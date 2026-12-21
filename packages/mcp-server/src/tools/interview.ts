@@ -18,6 +18,7 @@ import {
   hostingReach,
   inferredAnswers,
   NEW_CERTIFICATE_WARNING,
+  type PhaseDeps,
   type PortainerAccess,
   PortainerCertificateError,
   type PortainerInterviewOptions,
@@ -27,6 +28,7 @@ import {
   readServerAddresses,
   repositoryPrivate,
   requestedProvider,
+  resolveChosenProvider,
   runInterview,
   serverlessTargetsFor,
   skippedQuestionIdsForProvider,
@@ -34,7 +36,7 @@ import {
   withDeclaredFacts,
   withPlanSettings,
 } from "@opscrew/agents";
-import { isUserFacingError, type ProjectPaths, toPosixRelative } from "@opscrew/core";
+import { isUserFacingError, OpsCrewError, type ProjectPaths, toPosixRelative } from "@opscrew/core";
 import { detectProject, detectProjectDetails } from "@opscrew/detect";
 import {
   appsOf,
@@ -296,6 +298,60 @@ const CERTIFICATE_HINTS: Readonly<Record<PortainerCertificateError["reason"], st
 };
 
 /**
+ * Loads the full deterministic interview inputs (facts with declared overrides, previous answers,
+ * monorepo candidates, provider context, and built questions) so `opscrew_interview_questions` and
+ * `opscrew_save_requirements` evaluate the exact same question set.
+ */
+async function loadInterviewContext(
+  phase: PhaseDeps,
+  appKey: string | undefined,
+  env: Record<string, string | undefined>,
+) {
+  const { paths } = phase;
+  // A further app is the one in its record's folder (opscrew_app_add).
+  const appDir =
+    appKey === undefined
+      ? undefined
+      : (await appsOf(paths.root)).find((one) => one.key === appKey)?.dir;
+  const { facts: detectedFacts, source } = await loadFacts(paths, appDir);
+  const facts = withDeclaredFacts(detectedFacts, await readDeclared(paths.files));
+  const previous = await loadPrevious(paths);
+  // In a repository with several deployable folders, the first app's first question is
+  // which one to deploy; a further app's folder is its record's.
+  const { appCandidates } =
+    appKey === undefined ? await detectProjectDetails(paths.root) : { appCandidates: [] };
+  // The provider default follows the token that is set, as in `opscrew init`/`interview`.
+  const inferredProvider = providerFromTokens(env);
+  // The signing question says what signing makes public for this repository.
+  const isPrivate = await repositoryPrivate(phase);
+  // The server-less targets are offered where they fit the app, as design checks them.
+  const serverless = await serverlessTargetsFor(
+    paths.root,
+    facts,
+    previous?.keepExternalServices ?? {},
+  );
+  // A hosting account is offered when the environment reaches one, as in `opscrew interview`.
+  const hosting = hostingReach(env);
+  const context = {
+    ...(inferredProvider !== undefined ? { inferredProvider } : {}),
+    ...(hosting !== undefined ? { hosting: true } : {}),
+    ...(isPrivate !== undefined ? { repositoryPrivate: isPrivate } : {}),
+    ...(serverless.length > 0 ? { serverless } : {}),
+  };
+  const allQuestions = buildQuestions(facts, previous, appCandidates, context);
+  return {
+    facts,
+    source,
+    previous,
+    appCandidates,
+    isPrivate,
+    hosting,
+    context,
+    allQuestions,
+  };
+}
+
+/**
  * `opscrew_interview_questions` (read-only) and `opscrew_save_requirements` (writes
  * `opscrew/requirements.yaml`): the deterministic interview in two steps, so the user's own agent
  * asks the questions.
@@ -332,39 +388,26 @@ export function registerInterviewTools(
         const appKey = await toolApp(call.projectDir, app);
         const phase = await call.phaseDeps({ app: appKey });
         const { paths } = phase;
-        // A further app is the one in its record's folder (opscrew_app_add).
-        const appDir =
-          appKey === undefined
-            ? undefined
-            : (await appsOf(paths.root)).find((one) => one.key === appKey)?.dir;
-        const { facts: detectedFacts, source } = await loadFacts(paths, appDir);
-        const facts = withDeclaredFacts(detectedFacts, await readDeclared(paths.files));
-        const previous = await loadPrevious(paths);
-        // In a repository with several deployable folders, the first app's first question is
-        // which one to deploy; a further app's folder is its record's.
-        const { appCandidates } =
-          appKey === undefined ? await detectProjectDetails(paths.root) : { appCandidates: [] };
-        // The provider default follows the token that is set, as in `opscrew init`/`interview`.
-        const inferredProvider = providerFromTokens(deps.env);
-        // The signing question says what signing makes public for this repository.
-        const isPrivate = await repositoryPrivate(phase);
-        // The server-less targets are offered where they fit the app, as design checks them.
-        const serverless = await serverlessTargetsFor(
-          paths.root,
-          facts,
-          previous?.keepExternalServices ?? {},
-        );
-        // A hosting account is offered when the environment reaches one, as in `opscrew interview`.
-        const hosting = hostingReach(deps.env);
-        const context = {
-          ...(inferredProvider !== undefined ? { inferredProvider } : {}),
-          ...(hosting !== undefined ? { hosting: true } : {}),
-          ...(isPrivate !== undefined ? { repositoryPrivate: isPrivate } : {}),
-          ...(serverless.length > 0 ? { serverless } : {}),
-        };
+        const { facts, source, previous, hosting, context, allQuestions } =
+          await loadInterviewContext(phase, appKey, deps.env);
+        if (provider !== undefined) {
+          const providerQuestion = allQuestions.find((q) => q.id === "provider");
+          const offered = (providerQuestion?.options ?? []).map((o) => o.value);
+          if (!offered.includes(provider)) {
+            const hint =
+              provider === "hosting"
+                ? "Set OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN (or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY) in the MCP server's environment, or pick one of the offered providers."
+                : `Call opscrew_interview_questions with one of the offered providers (${offered.join(", ")}), or omit provider to list all targets.`;
+            throw new OpsCrewError(
+              "INVALID_INPUT",
+              `Provider "${provider}" is not offered for this app. Offered providers: ${offered.join(", ")}.`,
+              { hint },
+            );
+          }
+        }
         const skipped: ReadonlySet<QuestionId> =
           provider === undefined ? new Set() : skippedQuestionIdsForProvider(provider);
-        const questions = buildQuestions(facts, previous, appCandidates, context).filter((q) => {
+        const questions = allQuestions.filter((q) => {
           if (provider !== undefined && (q.id === "provider" || skipped.has(q.id))) return false;
           if (!includeAdvanced && ADVANCED_QUESTION_IDS.has(q.id)) return false;
           return true;
@@ -575,20 +618,21 @@ export function registerInterviewTools(
           access: options.portainerAccess ?? createPortainerAccess({ redactor: deps.redactor }),
           ...(ctx.supportsForms ? { confirmCertificate: certificateDialog(deps, ctx) } : {}),
         };
-        const isPrivate = await repositoryPrivate(phase);
+        const { previous, isPrivate, context, allQuestions } = await loadInterviewContext(
+          phase,
+          appKey,
+          deps.env,
+        );
         // Names a model wrapped in quotes are taken as the names the questions list (#142).
         const cleaned = bareAnswerNames(answers);
         // Fill omitted required advanced fields (uptime, and dataCriticality when the app stores
-        // data) from previous answers or the built questions' defaults, matching default CLI mode
-        // so callers that only asked essential questions from opscrew_interview_questions succeed.
-        const appDir =
-          appKey === undefined
-            ? undefined
-            : (await appsOf(phase.paths.root)).find((one) => one.key === appKey)?.dir;
-        const { facts: detectedFacts } = await loadFacts(phase.paths, appDir);
-        const facts = withDeclaredFacts(detectedFacts, await readDeclared(phase.paths.files));
-        const previous = await loadPrevious(phase.paths);
-        const advancedDefaults = defaultAdvancedAnswers(buildQuestions(facts, previous));
+        // data) from previous answers or the target-applicable built questions' defaults, matching
+        // default CLI mode so callers that only asked essential questions succeed.
+        const chosenProvider = resolveChosenProvider(cleaned, previous, context);
+        const skipped = skippedQuestionIdsForProvider(chosenProvider);
+        const advancedDefaults = defaultAdvancedAnswers(
+          allQuestions.filter((q) => !skipped.has(q.id)),
+        );
         const given: Record<string, unknown> = { ...cleaned };
         for (const [id, value] of Object.entries(advancedDefaults)) {
           if (!Object.hasOwn(given, id) || given[id] === undefined || given[id] === null) {

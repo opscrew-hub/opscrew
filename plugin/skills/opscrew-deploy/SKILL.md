@@ -51,10 +51,10 @@ reference file before giving target-specific or day-2 guidance:
    three sentences (framework, database, where it came from). Correct obvious misunderstandings by
    asking the user.
 3. **Interview.** Call `opscrew_interview_questions`. If the user already stated where they want to
-   deploy (for example `"own"`, `"hetzner"`, `"portainer"`, `"hosting"`, or `"localhost"`), pass
-   `provider` right away; otherwise pass `provider` once the user picks a target so OpsCrew filters
-   out irrelevant questions and returns only that target's follow-ups. Then call
-   `opscrew_save_requirements` with the answers.
+   deploy (for example `"own"`, `"hetzner"`, `"portainer"`, or `"hosting"` — `"localhost"` is for
+   non-prod environments via `opscrew_env_add`), pass `provider` right away; otherwise pass
+   `provider` once the user picks a target so OpsCrew filters out irrelevant questions and returns
+   only that target's follow-ups. Then call `opscrew_save_requirements` with the answers.
    - Ask **only** the essential questions returned by default. Do not ask for `region` or
      `budgetMonthly` on `own`, `proxmox`, `portainer`, `hosting`, or `localhost` (and do not ask
      for `region` on `cloudflare-workers` or `github-pages`), and do not ask `dnsProvider` when no

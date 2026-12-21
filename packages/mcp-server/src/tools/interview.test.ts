@@ -4,7 +4,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { forbiddenFetch, ScriptedRunner, testPlan } from "@opscrew/agents/testing";
+import { readOwnServer } from "@opscrew/agents";
+import {
+  forbiddenFetch,
+  ScriptedRunner,
+  sharedServerProject,
+  testPlan,
+} from "@opscrew/agents/testing";
 import type { CommandRunner, FetchLike } from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret, materializeFixture } from "@opscrew/core/testing";
@@ -589,6 +595,107 @@ describe("opscrew_interview_questions first-run defaults, provider filtering, an
     expect(hetznerData.encryptQuestions.map((q) => q.id)).toEqual(["encryptData"]);
     expect(hetznerData.serverQuestions).toEqual([]);
     expect(hetznerData.portainerQuestions).toEqual([]);
+
+    const cfAdvanced = await call("opscrew_interview_questions", {
+      provider: "cloudflare-workers",
+      advanced: true,
+    });
+    expect((cfAdvanced.structuredContent as Structured).encryptQuestions).toEqual([]);
+
+    const portainerAdvanced = await call("opscrew_interview_questions", {
+      provider: "portainer",
+      advanced: true,
+    });
+    expect((portainerAdvanced.structuredContent as Structured).encryptQuestions).toEqual([]);
+  });
+
+  it("rejects provider values not offered for this app (hosting without env, unoffered serverless)", async () => {
+    // Express app without hosting env: neither hosting nor serverless targets are offered.
+    const { call } = await connect({});
+
+    const hosting = await call("opscrew_interview_questions", { provider: "hosting" });
+    expect(hosting.isError).toBe(true);
+    const hostingText = textOf(hosting);
+    expect(hostingText).toContain('Provider "hosting" is not offered for this app.');
+    expect(hostingText).toContain("Offered providers:");
+    expect(hostingText).toContain("OPSCREW_HOSTING_");
+    expect(hostingText).toContain("OPSCREW_SFTP_");
+
+    const workers = await call("opscrew_interview_questions", {
+      provider: "cloudflare-workers",
+    });
+    expect(workers.isError).toBe(true);
+    expect(textOf(workers)).toContain('Provider "cloudflare-workers" is not offered for this app.');
+    expect(textOf(workers)).toContain("Offered providers:");
+
+    const pages = await call("opscrew_interview_questions", { provider: "github-pages" });
+    expect(pages.isError).toBe(true);
+    expect(textOf(pages)).toContain('Provider "github-pages" is not offered for this app.');
+
+    // Hosting IS offered when SFTP env vars are set, and filters out region/budget/other follow-ups.
+    const withHosting = await connect({
+      OPSCREW_SFTP_HOST: "sftp.example.com",
+      OPSCREW_SFTP_USER: "acct",
+      OPSCREW_SFTP_KEY: "/home/user/.ssh/id_ed25519",
+    });
+    const offeredHosting = await withHosting.call("opscrew_interview_questions", {
+      provider: "hosting",
+    });
+    expect(offeredHosting.isError, textOf(offeredHosting)).toBeFalsy();
+    const offeredData = offeredHosting.structuredContent as Structured;
+    expect(offeredData.questions.map((q) => q.id)).toEqual([
+      "expectedMonthlyUsers",
+      "domain",
+      "dnsProvider",
+    ]);
+    expect(offeredData.serverQuestions).toEqual([]);
+    expect(offeredData.portainerQuestions).toEqual([]);
+    expect(textOf(offeredHosting)).toContain("hosting.hostname");
+  });
+
+  it("preserves previous shared server when opscrew_save_requirements re-runs without server.* answers", async () => {
+    const shared = await sharedServerProject();
+    cleanups.push(() => rm(shared.ref.root, { recursive: true, force: true }));
+    await writeFile(
+      path.join(shared.deps.paths.root, "package.json"),
+      JSON.stringify({ name: "inventory", dependencies: { express: "^5.0.0" } }),
+    );
+    const server = createOpscrewMcpServer({
+      version: "0.0.0-test",
+      env: shared.deps.env,
+      fetch: forbiddenFetch,
+      runner: new ScriptedRunner(),
+      cwd: shared.deps.paths.root,
+    });
+    const client = new Client({ name: "opscrew-test", version: "0.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+    const saved = (await client.callTool({
+      name: "opscrew_save_requirements",
+      arguments: {
+        answers: {
+          provider: "own",
+          expectedMonthlyUsers: "1k-10k",
+          domain: "inventory.example.com",
+          dnsProvider: "cloudflare",
+        },
+      },
+    })) as CallToolResult;
+    expect(saved.isError, textOf(saved)).toBeFalsy();
+    const recorded = await readOwnServer(shared.deps.paths);
+    expect(recorded?.shares).toEqual(shared.ref);
+    const requirements = await readArtifact("requirements", shared.deps.paths.files.requirements);
+    expect(requirements).toMatchObject({
+      provider: "own",
+      expectedMonthlyUsers: "1k-10k",
+      budgetMonthly: { amount: 0, currency: "EUR" },
+      uptime: "standard",
+      dataCriticality: "none",
+    });
   });
 
   it("lets opscrew_save_requirements succeed with essential-only answers and preserves previous advanced values on re-run", async () => {
