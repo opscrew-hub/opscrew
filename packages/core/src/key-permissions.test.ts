@@ -158,12 +158,12 @@ describe("windowsFileIsOwnerOnly", () => {
   const FILE = "C:\\Users\\Alice\\.opscrew\\credentials.env";
 
   /** An `exec` answering `whoami` with `sid` and `icacls /save` with `sddl` (UTF-16LE, as icacls). */
-  function fakeWindows(sddl: string, sid: string | undefined = USER_SID) {
+  function fakeWindows(sddl: string, sid: string | null = USER_SID) {
     const calls: Array<[string, readonly string[]]> = [];
     const exec = async (file: string, args: readonly string[]) => {
       calls.push([file, args]);
       if (file.endsWith("whoami.exe")) {
-        if (sid === undefined) throw new Error("whoami missing");
+        if (sid === null) throw new Error("whoami missing");
         return { stdout: `"PC\\Alice","${sid}"\r\n`, stderr: "" };
       }
       await writeFile(args[2] as string, `\uFEFF${args[0]}\r\n${sddl}\r\n`, "utf16le");
@@ -198,7 +198,7 @@ describe("windowsFileIsOwnerOnly", () => {
   });
 
   it("refuses when the user's SID is unknown or icacls fails", async () => {
-    const noSid = fakeWindows(`D:PAI(A;;FA;;;SY)(A;;FA;;;${USER_SID})`, undefined);
+    const noSid = fakeWindows(`D:PAI(A;;FA;;;SY)(A;;FA;;;${USER_SID})`, null);
     expect(await windowsFileIsOwnerOnly(FILE, noSid)).toBe(false);
     expect(noSid.calls).toHaveLength(1);
 
