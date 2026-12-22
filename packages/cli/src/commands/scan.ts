@@ -1,7 +1,7 @@
 import { runScanPhase } from "@opscrew/agents";
 import type { ScanReport, Severity } from "@opscrew/contracts";
 import { SEVERITIES } from "@opscrew/contracts";
-import { toPosixRelative } from "@opscrew/core";
+import { OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { renderScanSummary, SEVERITY_RANK } from "@opscrew/secops";
 import type { Command } from "commander";
 import { type CliContext, colorEnabled } from "../context";
@@ -41,10 +41,10 @@ export function register(program: Command, ctx: CliContext): void {
     .action(async (flags: ScanFlags) => {
       const failOn = flags.failOn.trim().toLowerCase();
       if (!(SEVERITIES as readonly string[]).includes(failOn)) {
-        ctx.reporter.error(
+        throw new OpsCrewError(
+          "INVALID_INPUT",
           `--fail-on must be one of ${SEVERITIES.join(", ")}, not "${flags.failOn}".`,
         );
-        throw new CliExit(ERROR_EXIT_CODE);
       }
       const json = flags.json === true;
       const report = await scan(ctx, { offline: flags.offline === true, json });

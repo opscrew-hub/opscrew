@@ -1,4 +1,7 @@
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
 import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { OpsCrewError } from "@opscrew/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { CliExit, exitCodeFor, printError } from "./exit";
@@ -14,6 +17,33 @@ describe("exitCodeFor", () => {
     expect(exitCodeFor(new OpsCrewError("INVALID_INPUT", "Bad."))).toBe(2);
     expect(exitCodeFor(new Error("boom"))).toBe(2);
     expect(exitCodeFor(new CliExit(3))).toBe(3);
+  });
+});
+
+describe("every printError call", () => {
+  // Event mode's `result` carries an error's code, message and hint only when the run ends with
+  // it (FR-9610): a `CliExit` thrown after printing must name the error it printed. `program.ts`
+  // hands its printed errors to the `result` line itself.
+  it("is followed by a CliExit naming the error it printed", async () => {
+    const src = fileURLToPath(new URL(".", import.meta.url));
+    const files = (await readdir(src, { recursive: true }))
+      .map((file) => file.split(path.sep).join("/"))
+      .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+      .filter((file) => !["exit.ts", "program.ts"].includes(file));
+    const printing: string[] = [];
+    const unnamed: string[] = [];
+    for (const file of files) {
+      const text = await readFile(path.join(src, file), "utf8");
+      const calls = text.match(/printError\([^;]*;(?:\s*throw[^;]*;)?/g) ?? [];
+      if (calls.length > 0) printing.push(file);
+      for (const call of calls) {
+        const [, printed] = /printError\(ctx, (\w+)/.exec(call) ?? [];
+        const named = new RegExp(`throw new CliExit\\([^;]*, ${printed}\\);$`);
+        if (printed === undefined || !named.test(call)) unnamed.push(`${file}: ${call}`);
+      }
+    }
+    expect(printing).toEqual(expect.arrayContaining(["commands/scan.ts", "ui/deploy.ts"]));
+    expect(unnamed).toEqual([]);
   });
 });
 
