@@ -33,15 +33,17 @@ export function configResourceExpressions(
   return map;
 }
 
+/** The value the plan gives the root variable `name`, or `undefined` when it has none. */
+export function rootVariable(planJson: unknown, name: string): unknown {
+  if (!isRecord(planJson) || !isRecord(planJson.variables)) return undefined;
+  const variable = planJson.variables[name];
+  return isRecord(variable) ? variable.value : undefined;
+}
+
 /**
  * True when the root holds its Access applications back (`access_applications = false`): Cloudflare
  * refuses them on a zone that is not active yet, during a Cloudflare account move.
  */
 export function accessApplicationsHeldBack(planJson: unknown): boolean {
-  return (
-    isRecord(planJson) &&
-    isRecord(planJson.variables) &&
-    isRecord(planJson.variables.access_applications) &&
-    planJson.variables.access_applications.value === false
-  );
+  return rootVariable(planJson, "access_applications") === false;
 }

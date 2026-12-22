@@ -38,13 +38,13 @@ function deployPlan(target: Record<string, unknown>) {
 
 const ownPlan = (access: "tunnel" | "public" = "tunnel") =>
   deployPlan({ provider: "own", mode: "vps-compose", arch: "amd64", access });
-const portainerPlan = () =>
+const portainerPlan = (redeploy: "cloudflare" | "updater" = "cloudflare") =>
   deployPlan({
     provider: "portainer",
     mode: "portainer-stack",
     environmentId: 3,
     arch: "amd64",
-    redeploy: "cloudflare",
+    redeploy,
     web: { mode: "tunnel" },
   });
 
@@ -346,6 +346,9 @@ function portainerUi(): Resource[] {
   ];
 }
 
+/** The Portainer root's webhook hostname, as OpsCrew writes it from the deploy plan. */
+const PORTAINER_VARIABLES = { portainer_hostname: PORTAINER_HOST };
+
 /** The Portainer root: the app's tunnel to Caddy, and the webhook's tunnel behind Access. */
 function portainerResources(): Resource[] {
   return [
@@ -418,7 +421,10 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
   });
 
   it("checks the Portainer root's tunnels and the webhook's Access and record", () => {
-    const results = evaluatePlanPolicies(planJson(portainerResources()), portainerPlan());
+    const results = evaluatePlanPolicies(
+      planJson(portainerResources(), undefined, { variables: PORTAINER_VARIABLES }),
+      portainerPlan(),
+    );
     expect(blockingPolicyFailures(results)).toEqual([]);
     expect(tunnelResults(results).map((r) => [r.policyId, r.resource, r.passed])).toEqual([
       [
@@ -446,8 +452,81 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
   });
 
   describe("Portainer's webhook (#492 on the Portainer root)", () => {
-    const portainerResults = (resources: Resource[]) =>
-      evaluatePlanPolicies(planJson(resources), portainerPlan());
+    const portainerResults = (
+      resources: Resource[],
+      variables: Record<string, unknown> = PORTAINER_VARIABLES,
+    ) => evaluatePlanPolicies(planJson(resources, undefined, { variables }), portainerPlan());
+    /** The root with the webhook's route changed by `change`. */
+    const webhookRoute = (
+      resources: Resource[],
+      change: (rule: Record<string, unknown>) => Record<string, unknown>,
+    ) =>
+      mutate(resources, "cloudflare_zero_trust_tunnel_cloudflared_config", "this", (r) => {
+        if (r.module !== "portainer_tunnel") return r;
+        const ingress = (r.values.config as { ingress: Record<string, unknown>[] }).ingress;
+        return { ...r, values: { config: { ingress: [change(ingress[0] ?? {}), CATCH_ALL] } } };
+      });
+
+    it("checks the deploy plan's webhook hostname when its route loses the path and its policy is no longer Service Auth", () => {
+      const resources = mutate(
+        webhookRoute(portainerResources(), (rule) => ({ ...rule, path: null })),
+        ACCESS_POLICY,
+        "ssh",
+        (r) => ({
+          ...r,
+          values: { ...r.values, decision: "allow", include: [include({ everyone: {} })] },
+        }),
+      );
+      const result = only(portainerResults(resources), "tunnel-ssh-access");
+      expect(result.passed).toBe(false);
+      expect(result.message).toContain(PORTAINER_HOST);
+      expect(result.message).toContain("the policy OpsCrew deploy (shop) lets in more");
+    });
+
+    it("fails a plan that does not name the webhook's hostname", () => {
+      for (const variables of [{}, { portainer_hostname: "" }, { portainer_hostname: null }]) {
+        const failures = portainerResults(portainerResources(), variables).filter(
+          (r) => r.policyId === "tunnel-ssh-access" && !r.passed,
+        );
+        expect(failures.map((r) => r.message)).toContain(
+          "The plan does not name Portainer's webhook hostname (the root's portainer_hostname variable), so OpsCrew cannot check what protects the deploy's webhook. Render the infrastructure again with `opscrew provision`.",
+        );
+      }
+    });
+
+    it("fails when no route serves the webhook's hostname", () => {
+      const elsewhere = webhookRoute(portainerResources(), (rule) => ({
+        ...rule,
+        hostname: "portainer-2-shop.example.com",
+      }));
+      const failures = portainerResults(elsewhere).filter((r) => !r.passed);
+      expect(failures.map((r) => r.message)).toContain(
+        `No tunnel route serves ${PORTAINER_HOST}, the deploy's webhook hostname. Render the infrastructure again with \`opscrew provision\`.`,
+      );
+    });
+
+    it("fails a missing webhook record unless the root holds the protected records back", () => {
+      const noRecord = portainerResources().filter(
+        (r) => !(r.type === "cloudflare_dns_record" && r.values.name === PORTAINER_HOST),
+      );
+      const result = only(portainerResults(noRecord), "tunnel-ssh-dns");
+      expect(result.passed).toBe(false);
+      expect(result.message).toContain(PORTAINER_HOST);
+      const heldBack = portainerResults(
+        noRecord.filter((r) => r.type !== ACCESS_APPLICATION),
+        { ...PORTAINER_VARIABLES, access_applications: false, protected_route_records: false },
+      );
+      expect(blockingPolicyFailures(heldBack)).toEqual([]);
+      expect(heldBack.map((r) => r.policyId)).not.toContain("tunnel-ssh-dns");
+    });
+
+    it("needs no webhook hostname when Portainer's updater redeploys", () => {
+      const appTunnelOnly = portainerResources().filter((r) => r.module === "tunnel");
+      const results = evaluatePlanPolicies(planJson(appTunnelOnly, {}), portainerPlan("updater"));
+      expect(blockingPolicyFailures(results)).toEqual([]);
+      expect(results.map((r) => r.policyId)).not.toContain("tunnel-ssh-access");
+    });
+
     const withPolicyInclude = (resources: Resource[]) =>
       mutate(resources, ACCESS_POLICY, "ssh", (r) => ({
         ...r,
