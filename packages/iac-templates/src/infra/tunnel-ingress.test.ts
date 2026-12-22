@@ -1,9 +1,10 @@
 // Issue #492: secops allows only the tunnel routes OpsCrew renders for a deploy plan, from its own
 // copy of the rendering rules (secops can't import this package). This test renders every root
 // kind with a tunnel and checks that copy against the routes the roots really give each tunnel.
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { expectedTunnelIngress, type TunnelRoute } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
+import { testTarget } from "../__fixtures__/layouts";
 import { CF_RANGES, testCloudflareAccount, testContext, testPlan } from "../__fixtures__/plans";
 import { BESZEL_SUBDOMAIN, observabilityPlan } from "../addons/__fixtures__/plans";
 import { MODULE_FILES } from "../generated/modules";
@@ -11,7 +12,7 @@ import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { previewPlan } from "../previews/__fixtures__/plans";
 import type { RenderContext, RenderedFile } from "../types";
 import { accountVariables } from "./cloudflare-move";
-import { renderInfra } from "./index";
+import { moveLayout, renderInfra } from "./index";
 
 /** Portainer's address as the CLI passes it (TF_VAR_portainer_origin): a documentation address. */
 const PORTAINER_ORIGIN = "https://192.0.2.44:9443";
@@ -22,16 +23,20 @@ const PORTAINER = {
   allowedEmails: ["ops@example.com"],
 } as const;
 
-/** Account A, as every other test renders, with sshd's port from inspection when given. */
-const ctxA = (sshPort?: number): RenderContext =>
+/**
+ * Account A, as every other test renders, with sshd's port from inspection when given and the
+ * case's own context (`extra`).
+ */
+const ctxA = (sshPort?: number, extra: Partial<RenderContext> = {}): RenderContext =>
   testContext({
     cloudflare: testCloudflareAccount(),
     cloudflareRanges: CF_RANGES,
     ...(sshPort === undefined ? {} : { sshPort }),
+    ...extra,
   });
 
 /** Account B, the other side of a Cloudflare move (its zone not active yet). */
-const ctxB = (): RenderContext =>
+const ctxB = (extra: Partial<RenderContext> = {}): RenderContext =>
   testContext({
     cloudflare: {
       zoneId: "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
@@ -39,10 +44,17 @@ const ctxB = (): RenderContext =>
       oneTimePinIdentityProviderId: "b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2",
     },
     cloudflareRanges: CF_RANGES,
+    ...extra,
   });
 
-/** Every root kind, and the tunnels (module calls) it holds. */
-const CASES: { name: string; plan: () => DeployPlan; sshPort?: number; tunnels: string[] }[] = [
+/** Every root kind, the context it needs beyond the account (`ctx`), and the tunnels it holds. */
+const CASES: {
+  name: string;
+  plan: () => DeployPlan;
+  sshPort?: number;
+  ctx?: (plan: DeployPlan) => Partial<RenderContext>;
+  tunnels: string[];
+}[] = [
   {
     name: "a cloud server with Portainer at a subdomain",
     plan: () => testPlan({ domain: "shop.example.com", portainer: PORTAINER }),
@@ -81,6 +93,28 @@ const CASES: { name: string; plan: () => DeployPlan; sshPort?: number; tunnels: 
         },
       ),
     sshPort: 2222,
+    tunnels: ["tunnel"],
+  },
+  {
+    name: "an own server through a tunnel, with the app's own Access (security.cloudflareAccess)",
+    plan: () => {
+      const base = testPlan({
+        provider: "own",
+        access: "tunnel",
+        domain: "shop.example.com",
+        www: true,
+      });
+      return DeployPlanSchema.parse({
+        ...base,
+        security: { ...base.security, cloudflareAccess: { allowedEmails: ["ops@example.com"] } },
+      });
+    },
+    tunnels: ["tunnel"],
+  },
+  {
+    name: "a move between two cloud servers (ctx.layout), with Portainer at a subdomain",
+    plan: () => testPlan({ domain: "shop.example.com", portainer: PORTAINER }),
+    ctx: (plan) => ({ layout: moveLayout("both", testTarget("digitalocean"), plan.target) }),
     tunnels: ["tunnel"],
   },
   {
@@ -213,13 +247,15 @@ describe("secops's tunnel routes match what every root renders (#492)", () => {
     );
   });
 
-  for (const { name, plan, sshPort, tunnels } of CASES) {
+  for (const { name, plan, sshPort, ctx: caseCtx, tunnels } of CASES) {
     it(`expects exactly the routes of ${name}, in its account and after a move`, () => {
+      const deployPlan = plan();
+      const extra = caseCtx?.(deployPlan) ?? {};
       for (const [account, ctx] of [
-        ["A", ctxA(sshPort)],
-        ["B", ctxB()],
+        ["A", ctxA(sshPort, extra)],
+        ["B", ctxB(extra)],
       ] as const) {
-        const files = renderInfra(plan(), ctx);
+        const files = renderInfra(deployPlan, ctx);
         const tfvars: Record<string, unknown> = JSON.parse(
           rootFile(files, "terraform.tfvars.json") ?? "{}",
         );
@@ -234,7 +270,7 @@ describe("secops's tunnel routes match what every root renders (#492)", () => {
             (module) => `module.${module}.cloudflare_zero_trust_tunnel_cloudflared_config.this`,
           ),
         );
-        const expected = expectedTunnelIngress(plan(), (variable) => vars[variable]);
+        const expected = expectedTunnelIngress(deployPlan, (variable) => vars[variable]);
         expect(Object.fromEntries(expected), account).toStrictEqual(Object.fromEntries(rendered));
       }
     });
