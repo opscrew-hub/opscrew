@@ -155,7 +155,13 @@ reuse them.
       its permission (spec FR-9150);
     - a helper `gameRconPermission(agent)` returns `monitor` when `players.list` is the only
       moderation handler, `admin` otherwise, and `undefined` without a dialect;
-    - the existing `rcon` messages for plans without the new fields are unchanged.
+    - the existing `rcon` messages for plans without the new fields are unchanged;
+    - **handed over by 094's T9402 (094 plan.md Q9), once 094's `ports` is on `main`:**
+      - a native game's `ports[].set: "agent"` is valid only with `agent.rcon` on that same moved
+        port, and refused otherwise with a message naming `ports[].set`;
+      - `agent.rcon.port`, when set, is the moved port of one of `ports`' entries (094 FR-9403);
+      - T9402's test "refuses set: agent until feature 091's agent.rcon is in the schema" flips
+        to accept it.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`.
   - **Effort:** high.
 
