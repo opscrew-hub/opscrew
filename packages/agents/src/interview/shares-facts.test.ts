@@ -193,6 +193,7 @@ describe("runInterview with the server's facts", () => {
     const { project, facts, file } = await withFacts();
     const rounds: ServerQuestion[][] = [];
     const result = await runInterview(project.deps, {
+      advanced: true,
       ask: async () => ({ ...BASE, provider: "own" }),
       askServer: async (questions) => {
         rounds.push(questions);

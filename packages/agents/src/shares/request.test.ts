@@ -14,6 +14,7 @@ import { recordOwnServer } from "../shared/server-record";
 import {
   createTestPhaseDeps,
   ED25519,
+  ED25519_FINGERPRINT,
   ScriptedRunner,
   SERVER_IPV4,
   type SharedServerProject,
@@ -63,7 +64,13 @@ async function secondApp(project: SharedServerProject): Promise<PhaseDeps> {
 async function withFacts(project: SharedServerProject, app?: string) {
   const exported = await exportFacts({ ...project.deps, paths: project.first });
   const facts = app === undefined ? exported : { ...exported, app };
-  await recordOwnServer(project.deps.paths, { ...project.own, shares: { facts } });
+  // A second app with the server's facts is joined from the start, its host key pinned.
+  await recordOwnServer(project.deps.paths, {
+    ...project.own,
+    shares: { facts },
+    hostKey: ED25519_FINGERPRINT,
+    joined: true,
+  });
   return facts;
 }
 
