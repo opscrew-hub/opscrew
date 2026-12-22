@@ -13,7 +13,11 @@
  *   the application, is the deploy's Service Auth policy (`non_identity`, one of the plan's service
  *   tokens as its only include). The app's own Access and its health route's bypass sit on the
  *   app's hostname, so they are never read here.
- * - `tunnel-ssh-dns`, for each record of such a hostname: a proxied CNAME to the tunnel.
+ *   Without an application it passes only while the root holds Access applications back
+ *   (`access_applications = false`, a Cloudflare move's zone that is not active yet) and no record
+ *   sends the hostname to the tunnel.
+ * - `tunnel-ssh-dns`, for each record of such a hostname (in full or relative to the plan's zone):
+ *   a proxied CNAME to the tunnel.
  *
  * Values known only after apply: an application's policy ids on a first plan (the policies it
  * references in the configuration are checked instead, one for each entry without an id), a
@@ -26,7 +30,7 @@
 import type { PlannedResourceJson, PolicyResult } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { configResourceExpressions } from "./plan-json";
+import { accessApplicationsHeldBack, configResourceExpressions } from "./plan-json";
 
 const TUNNEL_CONFIG = "cloudflare_zero_trust_tunnel_cloudflared_config";
 const ACCESS_APPLICATION = "cloudflare_zero_trust_access_application";
@@ -287,18 +291,23 @@ function sshAccessResult(
   resources: readonly PlannedResourceJson[],
   plan: AccessPlan,
   records: readonly PlannedResourceJson[],
+  heldBack: boolean,
 ): PolicyResult {
   const title = "Cloudflare Access lets only the deploy's service token reach SSH";
   const applications = resources.filter((r) => r.type === ACCESS_APPLICATION && covers(r, host));
   const own = applications.find((a) => a.values.type === "self_hosted" && covers(a, host, true));
   if (own === undefined) {
+    // During a Cloudflare move the zone is not active yet: no application, and no record either.
+    const passed = heldBack && records.length === 0;
     return high(
       "tunnel-ssh-access",
       title,
-      records.length === 0,
-      records.length === 0
-        ? `${host} has no Access application yet, and no DNS record sends it to the tunnel, so nothing reaches SSH; its record comes once Access protects it.`
-        : `No self-hosted Access application covers ${host}, but its DNS record sends it to the tunnel, so anyone could reach the server's SSH. Render the infrastructure again with \`opscrew provision\`.`,
+      passed,
+      passed
+        ? `${host} has no Access application while the plan holds them back (access_applications = false), and no DNS record sends it to the tunnel, so nothing reaches SSH; its record comes once Access protects it.`
+        : records.length === 0
+          ? `No self-hosted Access application covers ${host}, and the plan does not hold Access applications back, so any DNS record sending it to the tunnel would let anyone reach the server's SSH. Render the infrastructure again with \`opscrew provision\`.`
+          : `No self-hosted Access application covers ${host}, but the plan gives it a DNS record, so anyone could reach the server's SSH. Render the infrastructure again with \`opscrew provision\`.`,
     );
   }
   const problems: string[] = [];
@@ -328,6 +337,16 @@ function sshAccessResult(
       : `On ${host}, ${problems.join("; ")}. Only OpsCrew's deploy policy (Service Auth, its service token as the only include) may guard SSH.`,
     own.address,
   );
+}
+
+/**
+ * True when a record's name is `host`: written in full, or relative to the plan's zone
+ * (`ssh-shop` in `example.com`). DNS names ignore case and a final dot.
+ */
+function namesHost(name: unknown, host: string, zone: string | undefined): boolean {
+  if (typeof name !== "string") return false;
+  const key = (value: string) => value.toLowerCase().replace(/\.$/, "");
+  return key(name) === key(host) || (zone !== undefined && `${key(name)}.${zone}` === key(host));
 }
 
 /** `tunnel-ssh-dns` for one record of an SSH hostname. */
@@ -377,9 +396,12 @@ export function evaluateTunnelPolicies(
     tokens: resources.filter((r) => r.type === SERVICE_TOKEN),
     expressions: configResourceExpressions(planJson),
   };
+  const heldBack = accessApplicationsHeldBack(planJson);
   for (const [host, tunnelIds] of sshHosts) {
-    const records = resources.filter((r) => r.type === DNS_RECORD && r.values.name === host);
-    results.push(sshAccessResult(host, resources, plan, records));
+    const records = resources.filter(
+      (r) => r.type === DNS_RECORD && namesHost(r.values.name, host, deployPlan.dns.zone),
+    );
+    results.push(sshAccessResult(host, resources, plan, records, heldBack));
     for (const record of records) results.push(sshRecordResult(host, record, tunnelIds));
   }
   return results;

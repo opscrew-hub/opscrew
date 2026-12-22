@@ -223,14 +223,17 @@ function references(type: string, names: string[]) {
 
 /**
  * `show -json` of a root: its resources in `planned_values` (unknown attributes left out, as the
- * engine does), their `after_unknown`, and the access module's configuration: the policies each
- * application references (`applications`, by application name) and the service tokens each
- * policy's include references (`includes`, by policy name).
+ * engine does), their `after_unknown`, the root's `variables`, and the access module's
+ * configuration: the policies each application references (`applications`, by application name)
+ * and the service tokens each policy's include references (`includes`, by policy name).
  */
 function planJson(
   resources: Resource[],
   applications: Record<string, string[]> = { ssh: ["ssh"] },
-  { includes = { ssh: ["ssh"] } }: { includes?: Record<string, string[]> } = {},
+  {
+    includes = { ssh: ["ssh"] },
+    variables = {},
+  }: { includes?: Record<string, string[]>; variables?: Record<string, unknown> } = {},
 ) {
   const address = (r: Resource) => `module.${r.module}.${r.type}.${r.name}${r.index ?? ""}`;
   const modules = [...new Set(resources.map((r) => r.module))];
@@ -252,6 +255,9 @@ function planJson(
         })),
       },
     },
+    variables: Object.fromEntries(
+      Object.entries(variables).map(([name, value]) => [name, { value }]),
+    ),
     resource_changes: resources.map((r) => ({
       address: address(r),
       type: r.type,
@@ -585,15 +591,76 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       expect(result.message).toContain(SSH_HOST);
     });
 
-    it("passes while Access applications and their records are held back", () => {
-      const heldBack = ownTunnelResources().filter(
-        (r) =>
-          r.type !== "cloudflare_zero_trust_access_application" &&
-          !(r.type === "cloudflare_dns_record" && r.values.name === SSH_HOST),
-      );
-      const results = evaluatePlanPolicies(planJson(heldBack, {}), ownPlan());
-      expect(only(results, "tunnel-ssh-access").passed).toBe(true);
-      expect(results.map((r) => r.policyId)).not.toContain("tunnel-ssh-dns");
+    describe("held back during a Cloudflare move", () => {
+      const heldBack = () =>
+        ownTunnelResources().filter(
+          (r) =>
+            r.type !== ACCESS_APPLICATION &&
+            !(r.type === "cloudflare_dns_record" && r.values.name === SSH_HOST),
+        );
+      const HELD_BACK = { access_applications: false, protected_route_records: false };
+
+      it("passes while the root holds Access applications and their records back", () => {
+        const results = evaluatePlanPolicies(
+          planJson(heldBack(), {}, { variables: HELD_BACK }),
+          ownPlan(),
+        );
+        expect(only(results, "tunnel-ssh-access").passed).toBe(true);
+        expect(results.map((r) => r.policyId)).not.toContain("tunnel-ssh-dns");
+      });
+
+      it("fails a missing application when the root does not hold them back", () => {
+        for (const variables of [{}, { access_applications: true }]) {
+          const result = only(
+            evaluatePlanPolicies(planJson(heldBack(), {}, { variables }), ownPlan()),
+            "tunnel-ssh-access",
+          );
+          expect(result.passed).toBe(false);
+          expect(result.message).toContain("does not hold Access applications back");
+        }
+      });
+
+      it("fails a wildcard SSH hostname, which no record named exactly and no application covers", () => {
+        const wildcard = mutate(
+          ownTunnelResources(),
+          "cloudflare_zero_trust_tunnel_cloudflared_config",
+          "this",
+          (r) => ({
+            ...r,
+            values: {
+              config: {
+                ingress: [
+                  route("http://localhost:18080", DOMAIN),
+                  route("ssh://localhost:22", "*.example.com"),
+                  CATCH_ALL,
+                ],
+              },
+            },
+          }),
+        );
+        const results = evaluatePlanPolicies(planJson(wildcard), ownPlan());
+        expect(only(results, "tunnel-ssh-access").passed).toBe(false);
+      });
+
+      it("finds a record named relative to the zone", () => {
+        // `ssh-shop` in example.com: an A record that would show the server's address.
+        const relative: Resource = {
+          ...record("tunnel", "ssh-shop"),
+          values: { name: "ssh-shop", type: "A", content: "203.0.113.7", ttl: 1, proxied: false },
+          unknown: { id: true },
+        };
+        const results = evaluatePlanPolicies(
+          planJson([...heldBack(), relative], {}, { variables: HELD_BACK }),
+          ownPlan(),
+        );
+        const access = only(results, "tunnel-ssh-access");
+        expect(access.passed).toBe(false);
+        expect(access.message).toContain("but the plan gives it a DNS record");
+        const dns = only(results, "tunnel-ssh-dns");
+        expect(dns.passed).toBe(false);
+        expect(dns.resource).toBe('module.tunnel.cloudflare_dns_record.route["ssh-shop"]');
+        expect(JSON.stringify(results)).not.toContain("203.0.113.7");
+      });
     });
   });
 
@@ -770,6 +837,21 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
         );
       expect(dnsResult(withTunnelId("tunnel-1.cfargotunnel.com")).passed).toBe(true);
       expect(dnsResult(withTunnelId("tunnel-2.cfargotunnel.com")).passed).toBe(false);
+    });
+
+    it("checks the SSH hostname's records whatever their case or final dot", () => {
+      for (const name of ["SSH-shop.example.com", `${SSH_HOST}.`, "Ssh-Shop"]) {
+        const extra: Resource = {
+          ...record("tunnel", name),
+          values: { name, type: "A", ttl: 1, proxied: true },
+        };
+        const results = evaluatePlanPolicies(planJson([...ownTunnelResources(), extra]), ownPlan());
+        const failed = results.filter((r) => r.policyId === "tunnel-ssh-dns" && !r.passed);
+        expect(
+          failed.map((r) => r.resource),
+          name,
+        ).toEqual([`module.tunnel.cloudflare_dns_record.route["${name}"]`]);
+      }
     });
 
     it("fails a known target while the tunnel's id is still unknown", () => {

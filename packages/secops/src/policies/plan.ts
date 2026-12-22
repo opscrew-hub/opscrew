@@ -20,6 +20,7 @@ import { evaluateAzurePlanPolicies } from "./azure";
 import { evaluateCompanionPolicies } from "./companions";
 import { evaluateGameServerPolicies } from "./game-server";
 import { evaluateGcpPlanPolicies } from "./gcp";
+import { accessApplicationsHeldBack } from "./plan-json";
 import { evaluateTunnelPolicies } from "./tunnel";
 
 const OPEN_TO_ALL = new Set(["0.0.0.0/0", "::/0"]);
@@ -1054,12 +1055,8 @@ function environmentProtectionPolicies(
       }
     }
     const missing = expectedHosts.filter((host) => !coveredHosts.has(host));
-    const accessApplicationsHeldBack =
-      isRecord(planJson) &&
-      isRecord(planJson.variables) &&
-      isRecord(planJson.variables.access_applications) &&
-      planJson.variables.access_applications.value === false;
-    const ok = accessApplicationsHeldBack
+    const heldBack = accessApplicationsHeldBack(planJson);
+    const ok = heldBack
       ? allowPolicies.length > 0
       : allowPolicies.length > 0 && apps.length > 0 && missing.length === 0;
     results.push(
@@ -1069,7 +1066,7 @@ function environmentProtectionPolicies(
         "high",
         ok,
         ok
-          ? accessApplicationsHeldBack
+          ? heldBack
             ? `Cloudflare Access allow policy is planned for ${cloudflareAccess.allowedEmails.length} allowed email(s); Access applications are held back (access_applications = false) until the new zone is active.`
             : `Cloudflare Access policy and self-hosted application protect ${listText(expectedHosts)} for ${cloudflareAccess.allowedEmails.length} allowed email(s).`
           : `security.cloudflareAccess is enabled, but the infrastructure plan is missing a Cloudflare Access allow policy or application covering ${listText(missing.length > 0 ? missing : expectedHosts)}. Run \`opscrew provision\` again to render module.access.`,
