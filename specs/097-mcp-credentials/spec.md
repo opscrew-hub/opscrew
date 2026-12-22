@@ -72,8 +72,10 @@ app on that computer.
   writes it that way and refuses to read one that others can read, with a fix hint.
 - **FR-9704**: Every tool call and CLI command that reads a token reads the environment first,
   then the file, each time it needs the token. The environment always wins.
-- **FR-9705**: Every value read from the file is registered with the redactor before use. No
-  value appears in any tool result, CLI output, log, audit entry, report or error.
+- **FR-9705**: Every secret value read from the file (a name the environment's redaction treats as
+  secret) is registered with the redactor before use, so a value is masked the same way whether it
+  comes from the file or the environment; plain settings such as an SFTP user stay readable. No
+  secret value appears in any tool result, CLI output, log, audit entry, report or error.
 - **FR-9706**: `opscrew credentials set <NAME>` stores a value from a hidden prompt (a TTY) or one
   line of stdin (a pipe), never from an argument. `remove <NAME>` deletes it. `list` shows names
   and sources only. Each write is atomic (a temp file in the same folder, then a rename).
