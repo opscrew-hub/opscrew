@@ -13,6 +13,7 @@ import type { PlannedResourceJson, PolicyResult, Severity } from "@opscrew/contr
 import { isRecord } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { plannedResources } from "./plan";
+import { configResourceExpressions } from "./plan-json";
 
 const DANGEROUS_MANAGED_POLICIES = [
   "AdministratorAccess",
@@ -57,34 +58,6 @@ function stringList(value: unknown): string[] {
   if (typeof value === "string") return [value];
   if (Array.isArray(value)) return value.filter((v): v is string => typeof v === "string");
   return [];
-}
-
-/** Extracts `configuration.root_module.resources` map keyed by `address` when present in plan JSON. */
-function configResourceExpressions(
-  planJson: unknown,
-): ReadonlyMap<string, Record<string, unknown>> {
-  const map = new Map<string, Record<string, unknown>>();
-  if (!isRecord(planJson) || !isRecord(planJson.configuration)) return map;
-  const root = planJson.configuration.root_module;
-  const walk = (mod: unknown, prefix: string) => {
-    if (!isRecord(mod)) return;
-    if (Array.isArray(mod.resources)) {
-      for (const res of mod.resources) {
-        if (!isRecord(res) || typeof res.address !== "string") continue;
-        const addr = prefix === "" ? res.address : `${prefix}.${res.address}`;
-        if (isRecord(res.expressions)) map.set(addr, res.expressions);
-      }
-    }
-    if (isRecord(mod.module_calls)) {
-      for (const [name, call] of Object.entries(mod.module_calls)) {
-        if (isRecord(call) && isRecord(call.module)) {
-          walk(call.module, prefix === "" ? `module.${name}` : `${prefix}.module.${name}`);
-        }
-      }
-    }
-  };
-  walk(root, "");
-  return map;
 }
 
 function checkPolicyStatementsForWildcards(doc: Record<string, unknown>): string | undefined {

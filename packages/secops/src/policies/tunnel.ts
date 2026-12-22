@@ -21,6 +21,7 @@
  */
 import type { PlannedResourceJson, PolicyResult } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
+import { configResourceExpressions } from "./plan-json";
 
 const TUNNEL_CONFIG = "cloudflare_zero_trust_tunnel_cloudflared_config";
 const ACCESS_APPLICATION = "cloudflare_zero_trust_access_application";
@@ -108,40 +109,36 @@ function ingressResult(config: PlannedResourceJson): PolicyResult {
   );
 }
 
+/** A resource's module prefix, without instance keys: `module.a[0].x.y` becomes `module.a.`. */
+function moduleOf(address: string): string {
+  return configAddress(address)
+    .split(".")
+    .slice(0, -2)
+    .map((part) => `${part}.`)
+    .join("");
+}
+
 /**
- * The access policies each application references in its `policies` expression, by application
- * address without instance keys, read from the plan's `configuration` section: on a first plan the
+ * The access policies (addresses without instance keys) an application references in its
+ * `policies` expression, read from the plan's `configuration` section: on a first plan the
  * policies' ids are unknown, so these references are the only link between the two.
  */
-function applicationPolicyReferences(planJson: unknown): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  const walk = (module: unknown, prefix: string) => {
-    if (!isRecord(module)) return;
-    for (const resource of Array.isArray(module.resources) ? module.resources : []) {
-      if (!isRecord(resource) || resource.type !== ACCESS_APPLICATION) continue;
-      if (typeof resource.address !== "string") continue;
-      const expressions = isRecord(resource.expressions) ? resource.expressions : {};
-      const policies = isRecord(expressions.policies) ? expressions.policies : {};
-      const references = Array.isArray(policies.references) ? policies.references : [];
-      const targets = new Set<string>();
-      for (const reference of references) {
-        if (typeof reference !== "string") continue;
-        const target = configAddress(reference).replace(/\.id$/, "");
-        if (target.startsWith(`${ACCESS_POLICY}.`) && target.split(".").length === 2) {
-          targets.add(`${prefix}${target}`);
-        }
-      }
-      out.set(`${prefix}${resource.address}`, targets);
+function applicationPolicyReferences(
+  application: PlannedResourceJson,
+  expressions: ReadonlyMap<string, Record<string, unknown>>,
+): Set<string> {
+  const policies = expressions.get(configAddress(application.address))?.policies;
+  const references =
+    isRecord(policies) && Array.isArray(policies.references) ? policies.references : [];
+  const targets = new Set<string>();
+  for (const reference of references) {
+    if (typeof reference !== "string") continue;
+    const target = configAddress(reference).replace(/\.id$/, "");
+    if (target.startsWith(`${ACCESS_POLICY}.`) && target.split(".").length === 2) {
+      targets.add(`${moduleOf(application.address)}${target}`);
     }
-    const calls = isRecord(module.module_calls) ? module.module_calls : {};
-    for (const [name, call] of Object.entries(calls)) {
-      if (isRecord(call)) walk(call.module, `${prefix}module.${name}.`);
-    }
-  };
-  if (isRecord(planJson) && isRecord(planJson.configuration)) {
-    walk(planJson.configuration.root_module, "");
   }
-  return out;
+  return targets;
 }
 
 /**
@@ -151,7 +148,7 @@ function applicationPolicyReferences(planJson: unknown): Map<string, Set<string>
 function applicationPolicies(
   application: PlannedResourceJson,
   policies: readonly PlannedResourceJson[],
-  references: Map<string, Set<string>>,
+  expressions: ReadonlyMap<string, Record<string, unknown>>,
 ): { found: PlannedResourceJson[]; unresolved: boolean } {
   const entries = Array.isArray(application.values.policies) ? application.values.policies : [];
   const found = new Set<PlannedResourceJson>();
@@ -168,7 +165,7 @@ function applicationPolicies(
     else found.add(policy);
   }
   if (unknownIds) {
-    const referenced = references.get(configAddress(application.address)) ?? new Set<string>();
+    const referenced = applicationPolicyReferences(application, expressions);
     const matching = policies.filter((p) => referenced.has(configAddress(p.address)));
     if (matching.length === 0) unresolved = true;
     for (const policy of matching) found.add(policy);
@@ -212,7 +209,7 @@ function policyName(policy: PlannedResourceJson): string {
 function sshAccessResult(
   host: string,
   resources: readonly PlannedResourceJson[],
-  references: Map<string, Set<string>>,
+  expressions: ReadonlyMap<string, Record<string, unknown>>,
   records: readonly PlannedResourceJson[],
 ): PolicyResult {
   const title = "Cloudflare Access lets only the deploy's service token reach SSH";
@@ -231,7 +228,7 @@ function sshAccessResult(
   const policies = resources.filter((r) => r.type === ACCESS_POLICY);
   const problems: string[] = [];
   for (const application of applications) {
-    const { found, unresolved } = applicationPolicies(application, policies, references);
+    const { found, unresolved } = applicationPolicies(application, policies, expressions);
     if (unresolved) {
       problems.push(`OpsCrew cannot tell which policies ${application.address} has`);
     }
@@ -292,10 +289,10 @@ export function evaluateTunnelPolicies(
     }
   }
   if (sshHosts.size === 0) return results;
-  const references = applicationPolicyReferences(planJson);
+  const expressions = configResourceExpressions(planJson);
   for (const [host, tunnelIds] of sshHosts) {
     const records = resources.filter((r) => r.type === DNS_RECORD && r.values.name === host);
-    results.push(sshAccessResult(host, resources, references, records));
+    results.push(sshAccessResult(host, resources, expressions, records));
     for (const record of records) results.push(sshRecordResult(host, record, tunnelIds));
   }
   return results;
