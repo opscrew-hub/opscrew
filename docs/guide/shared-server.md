@@ -144,14 +144,19 @@ app's server questions with its own login.
    Its host plan adds one line to the `deploy` user's keys: the second app's key. Every other line
    stays as it is. The summary names the second app's repository and its key's fingerprint, and
    repeats the [shared-access warning](#who-can-reach-what): that key can run Docker as `deploy`,
-   so it reaches every app on the server. You approve the plan by its hash, as every plan. A
-   request changed after the plan was shown changes the hash, so an approval of the old one changes
-   nothing. In a script, `--plan-only` shows the plan and its hash, and `--approve <hash>` applies
-   exactly that plan.
+   so it reaches every app on the server. When the second app is already on the server with another
+   key (a request made again, or on another computer), the summary names that key's fingerprint
+   and says it stops working: whatever still uses it can no longer log in. OpsCrew refuses a
+   request whose key is already another app's deploy key, the first app's included. You approve the
+   plan by its hash, as every plan. A request changed after the plan was shown changes the hash, so
+   an approval of the old one changes nothing. In a script, `--plan-only` shows the plan and its
+   hash, and `--approve <hash>` applies exactly that plan.
 
 5. **In the second app's repository, run `design`, `adapt` and `provision`** as in steps 3 to 5
    above. They read the first app's plan from the facts and log in with the second app's own key.
    A server that refuses that key stops them, saying the first app's project hasn't run step 4.
+   That also happens when the first app's project runs `provision` between steps 4 and 5: it
+   removes the joined key, which no app's record on the server names yet. Run step 4 again.
 
 6. **In the first app's repository, run `design` and `provision`** again, so its plan takes in
    the second app (a game server's ports, for example).

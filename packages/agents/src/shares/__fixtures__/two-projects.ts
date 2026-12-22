@@ -20,7 +20,12 @@ import type { InterviewAnswers } from "../../interview/questions";
 import type { SharedServer } from "../../provision/__fixtures__/second-app";
 import { runProvision } from "../../provision/run";
 import type { ProvisionServices } from "../../provision/types";
-import { knownHostsName, type OwnServerConnection, updateServerAddresses } from "../../shared";
+import {
+  generateEd25519KeyPair,
+  knownHostsName,
+  type OwnServerConnection,
+  updateServerAddresses,
+} from "../../shared";
 import { inspectOwnServerForDesign } from "../../shared/own-server-design";
 import {
   createTestPhaseDeps,
@@ -91,7 +96,7 @@ export interface FirstProject {
 /**
  * The first app `shop` provisioned on a Hetzner server at {@link SERVER_IPV4}, in a repository
  * folder and an OpsCrew home of its own: its plan, the server's address, its deploy key (synthetic
- * content) and the server's pinned host key ({@link ED25519}).
+ * content, its public half a real one made now) and the server's pinned host key ({@link ED25519}).
  */
 export async function firstProject(): Promise<FirstProject> {
   const root = await mkdtemp(join(tmpdir(), "opscrew-shop-"));
@@ -121,6 +126,8 @@ export async function firstProject(): Promise<FirstProject> {
   const key = fakeSecret("private-key-pem", "first-app-deploy-key");
   await mkdir(dirname(paths.files.deployKey), { recursive: true });
   await writeFile(paths.files.deployKey, key, { mode: 0o600 });
+  const publicKey = generateEd25519KeyPair("opscrew-deploy@shop").publicKeyOpenSsh;
+  await writeFile(paths.files.deployKeyPub, `${publicKey}\n`);
   await writeFile(
     paths.files.knownHosts,
     `${knownHostsName(SERVER_IPV4)} ssh-ed25519 ${ED25519}\n`,

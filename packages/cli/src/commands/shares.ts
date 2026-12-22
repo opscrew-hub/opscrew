@@ -67,7 +67,8 @@ function refused(message: string, hint: string): OpsCrewError {
 
 /**
  * Where `export` puts the facts, by contracts/commands.md's table: from a terminal `--out` is
- * required and every `--seal-*` refused; in a GitHub Actions run `--out` is refused (the facts
+ * required and every `--seal-*` refused, and a relative `--out` is taken from the current folder
+ * as `join --request` takes its file; in a GitHub Actions run `--out` is refused (the facts
  * would lie in plain text in the run's workspace) and `--seal-for` (`owner/repo`), `--seal-key-id`
  * and `--seal-key` are required, with a run report to carry the sealed box.
  */
@@ -92,7 +93,7 @@ function exportTo(ctx: CliContext, flags: ExportFlags): ExportTo {
         "Pass --out <file> with a file outside the repository folder, for example in your home folder, and run the command again.",
       );
     }
-    return { out };
+    return { out: path.resolve(ctx.cwd, out) };
   }
   if (out !== undefined) {
     throw refused(
@@ -151,8 +152,9 @@ async function exportCommand(ctx: CliContext, flags: ExportFlags): Promise<void>
 }
 
 /**
- * `opscrew shares request`: the join request of this project's app, written to `--out` or printed
- * (then standard output holds only its JSON, and the next step goes to standard error).
+ * `opscrew shares request`: the join request of this project's app, written to `--out` (a relative
+ * one taken from the current folder) or printed (then standard output holds only its JSON, and the
+ * next step goes to standard error).
  */
 async function requestCommand(ctx: CliContext, flags: RequestFlags): Promise<void> {
   const out = flags.out?.trim() || undefined;
@@ -174,7 +176,7 @@ async function requestCommand(ctx: CliContext, flags: RequestFlags): Promise<voi
     ctx.stderr(`\nNext: ${next}\n`);
     return;
   }
-  const file = await writeRequestFile(deps.paths, out, request);
+  const file = await writeRequestFile(deps.paths, path.resolve(ctx.cwd, out), request);
   ctx.stdout(`Wrote the join request of "${request.app}" to ${file}.\n`);
   printNextSteps(ctx, [next]);
 }

@@ -5,12 +5,12 @@
  * `deploy-key` as the login: only that app's own lines change.
  */
 import type { RunReportJoinRequest } from "@opscrew/contracts";
-import { APP_KEY_PATTERN, ENVIRONMENT_NAME_PATTERN } from "@opscrew/core";
+import { APP_KEY_PATTERN, ENVIRONMENT_NAME_PATTERN, listText } from "@opscrew/core";
 import { z } from "zod";
 import { keyFingerprint } from "./addons";
 import type { HostFacts } from "./facts";
 import { hostFindings } from "./findings";
-import { parseFacts, parseInput, secondAppKeyStep, secondAppPrivilege } from "./plan";
+import { keyBlob, parseFacts, parseInput, secondAppKeyStep, secondAppPrivilege } from "./plan";
 import {
   AppNameSchema,
   HOST_PLAN_SCHEMA_VERSION,
@@ -76,6 +76,23 @@ function otherServer(asked: JoinFirstApp, first: JoinFirstApp): HostFinding {
   };
 }
 
+function keyTaken(holder: string): HostFinding {
+  return {
+    code: "join-key-taken",
+    message: `This join request's key is already the deploy key of "${holder}" on this server, so OpsCrew does not add it as the key of another app.`,
+    hint: `Make the join request in the second app's own project (opscrew shares request), whose deploy key no other app uses, then run ${JOIN_COMMAND} again with it.`,
+  };
+}
+
+/** What the plan says of the keys of `app` it replaces (their lines on the server), "" for none. */
+function replacedKeys(app: string, lines: readonly string[]): string {
+  if (lines.length === 0) return "";
+  const prints = listText(lines.map(keyFingerprint));
+  return lines.length === 1
+    ? `It replaces the key "${app}" logged in with until now, ${prints}: it stops working, so anything that still uses it can no longer log in.`
+    : `It replaces the keys "${app}" logged in with until now, ${prints}: they stop working, so anything that still uses them can no longer log in.`;
+}
+
 function keyType(type: string): HostFinding {
   return {
     code: "join-key-type",
@@ -90,16 +107,19 @@ function keyType(type: string): HostFinding {
  * step, run as that login, writes the line `ssh-ed25519 <key> opscrew-join <app>` (the request's
  * comment never reaches the server) and drops the request's key and the keys of the app's record,
  * when one from the same repository is there (the app joined again with another key); every other
- * line stays, pinned. Its reason names the app, its repository and the key's fingerprint, and what
- * the key can reach. Blocked, with a finding: the first app's own name, an app whose record is
- * damaged or names another repository, a request for another first app or environment, a key
- * other than ssh-ed25519, and a login other than the deploy user that becomes root through Docker.
+ * line stays, pinned. Its reason names the app, its repository and the key's fingerprint, the
+ * fingerprint of each key of the record it replaces (that key stops working), and what the key can
+ * reach. Blocked, with a finding: the first app's own name, an app whose record is damaged or names
+ * another repository, a request for another first app or environment, a key other than
+ * ssh-ed25519, a key that is another app's recorded deploy key or the first app's own `firstKey`
+ * (its deploy public key), and a login other than the deploy user that becomes root through Docker.
  * Throws INVALID_INPUT for a request that is not one (a key line with options included).
  */
 export function planJoin(
   facts: HostFacts,
   request: RunReportJoinRequest,
   firstApp: JoinFirstApp,
+  firstKey: string,
 ): HostPlan {
   const f = parseFacts(facts);
   const r = parseInput(
@@ -124,6 +144,18 @@ export function planJoin(
   if (!sameFirst) found.push(otherServer(r.first, first));
   const [type = "", blob = ""] = r.publicKey.split(" ");
   if (type !== "ssh-ed25519") found.push(keyType(type));
+  // Every other app's recorded keys, and the first app's own: never taken as this app's line.
+  const keys: [string, string | undefined][] = [
+    ...f.apps
+      .filter((item) => item.name !== r.app)
+      .flatMap(({ name, record }): [string, string | undefined][] => [
+        [name, record?.deployKey],
+        [name, record?.previousDeployKey],
+      ]),
+    [first.name, firstKey],
+  ];
+  const taken = keys.find(([, key]) => key !== undefined && key !== "" && keyBlob(key) === blob);
+  if (taken !== undefined) found.push(keyTaken(taken[0]));
   const entry = f.apps.find((item) => item.name === r.app);
   if (entry !== undefined && entry.record === null) {
     found.push(findings.appRecordDamaged([r.app]));
@@ -150,10 +182,16 @@ export function planJoin(
   const line = `ssh-ed25519 ${blob} opscrew-join ${r.app}`;
   const recorded = [record?.deployKey ?? "", record?.previousDeployKey ?? ""];
   const drop = [line, ...recorded.filter((key) => key !== "")];
+  const old = new Set(drop.map(keyBlob).filter((key) => key !== blob));
+  const replaced = (f.deployUser?.keys ?? []).filter(
+    (key) => !key.startsWith("#") && old.has(keyBlob(key)),
+  );
   const authorized = secondAppKeyStep(f, r.app, first.name, [line], drop);
   // Only a removal with no line of the app's there has no step.
   if (authorized === undefined) throw new Error("A key to add always has a deploy-key step.");
   const intro = `Lets "${r.app}" (its ${r.environment} environment) from the repository ${r.repository} log in to this server as the deploy user with its own key, ${keyFingerprint(line)}.`;
-  const reason = [intro, DISCLOSURE, authorized.reason].filter((text) => text !== undefined);
+  const reason = [intro, replacedKeys(r.app, replaced), DISCLOSURE, authorized.reason].filter(
+    (text) => text !== undefined && text !== "",
+  );
   return plan({ ...authorized, reason: reason.join(" ") });
 }

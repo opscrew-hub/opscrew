@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { hostPlanHash, keyFingerprint } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
 import { ApprovalGate, MemoryApprovalStore, type OpsCrewError } from "@opscrew/core";
@@ -221,6 +221,27 @@ describe("joinPhase", () => {
     expect(error.message).toContain('This join request asks to join "other"');
     expect(s.handler.requests).toEqual([]);
     expect(s.host.applies).toEqual([]);
+  });
+
+  it("stops a request whose key is this app's own deploy key before any approval", async () => {
+    const s = await firstProject();
+    const own = (await readFile(s.project.first.files.deployKeyPub, "utf8")).trim();
+    const request = joinRequestOf({ publicKey: own.split(" ").slice(0, 2).join(" ") });
+    const error = await refusal(joinPhase(s.deps, request, { services: s.services }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain('already the deploy key of "shop"');
+    expect(s.handler.requests).toEqual([]);
+    expect(s.host.applies).toEqual([]);
+  });
+
+  it("refuses before any login when this app's deploy public key is not on this computer", async () => {
+    const s = await firstProject();
+    await rm(s.project.first.files.deployKeyPub);
+    const error = await refusal(joinPhase(s.deps, joinRequestOf(), { services: s.services }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("deploy key is not on this computer");
+    expect(sshCalls(s.deps)).toEqual([]);
+    expect(s.host.inspections).toBe(0);
   });
 });
 

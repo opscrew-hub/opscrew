@@ -2471,7 +2471,7 @@ function recordedKeys(own: AppRecord | null): string[] {
 }
 
 /** The key (the base64 word) of an authorized_keys line, as a second app's deploy-key step reads it. */
-function keyBlob(line: string): string {
+export function keyBlob(line: string): string {
   return line.trim().split(/\s+/)[1] ?? "";
 }
 

@@ -165,6 +165,19 @@ describe("opscrew shares export", () => {
     expect(JSON.stringify(written)).not.toContain(SERVER_IPV4);
   });
 
+  it("takes a relative --out from the current folder, as join takes --request", async () => {
+    const project = await shared();
+    const file = path.join(await outside(), "shop.facts.json");
+    const ctx = contextIn(project, project.ref.root);
+
+    const relative = path.relative(ctx.cwd, file);
+    expect(await run(ctx, "shares", "export", "--out", relative)).toBe(0);
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({
+      kind: "opscrew-shared-server",
+    });
+    expect(ctx.output).toContain(file);
+  });
+
   it("from a terminal refuses --out inside the repository folder, writing nothing", async () => {
     const project = await shared();
     const ctx = contextIn(project, project.ref.root);
@@ -371,6 +384,21 @@ describe("opscrew shares request", () => {
     const written = await reportOf(report);
     expect(written.joinRequest).toEqual(request);
     expect(written.nextSteps).toEqual([REQUEST_NEXT]);
+  });
+
+  it("takes a relative --out from the current folder, and refuses one inside the repository", async () => {
+    const project = await shared();
+    const file = path.join(await outside(), "join.json");
+    const ctx = await secondApp(project);
+
+    expect(await run(ctx, "shares", "request", "--out", path.relative(ctx.cwd, file))).toBe(0);
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ app: "landing" });
+    expect(ctx.output).toContain(file);
+
+    const inside = await secondApp(project);
+    expect(await run(inside, "shares", "request", "--out", "join.json")).not.toBe(0);
+    expect(inside.errors).toContain("inside the repository folder");
+    await expect(stat(path.join(inside.cwd, "join.json"))).rejects.toThrow();
   });
 });
 

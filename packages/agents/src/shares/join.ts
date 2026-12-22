@@ -19,6 +19,7 @@ import {
 } from "../shared/host-plan";
 import { inspectOwnHost } from "../shared/own-server";
 import { appServerShell } from "../shared/server-address";
+import { readDeployPublicKey } from "../shared/ssh-keys";
 import { firstApp } from "./first-app";
 import { readShares } from "./reference";
 import type { JoinRequest } from "./request";
@@ -97,7 +98,8 @@ export function readJoinRequest(text: string, source: string): JoinRequest {
  * itself runs on another app's server, and every refusal of `firstApp` on this project. Then logs
  * in with this app's own deploy login, inspects the server read-only as a second app does (the
  * deploy user, root through Docker in `SECOND_APP_ROOT_IMAGE`), audited, and plans the join
- * (`planJoin`: its findings stop it before any change). The plan is saved and shown (the second
+ * (`planJoin`, given this app's own deploy public key, which the request's key must not be: its
+ * findings stop it before any change). The plan is saved and shown (the second
  * app, its repository, its key's fingerprint and what the key can reach), approved by its hash
  * (`host-apply`) and applied as the deploy login; an applied join is audited with the hash, the
  * app and its repository. With `planOnly` it stops after showing the plan.
@@ -124,6 +126,7 @@ export async function joinPhase(
   const first = await firstApp(deps, { root: paths.root, ...which, environment });
   const name = first.plan.app.name;
   const server = `the server of "${name}"`;
+  const firstKey = await readDeployPublicKey(deps, `cannot let another app join ${server}`);
   const { remote, host } = options.services ?? {};
   deps.reporter.step(`Connecting to ${server}`);
   const shell = await appServerShell(
@@ -143,7 +146,7 @@ export async function joinPhase(
       machine: { noun: server, target: "server" },
     },
   );
-  const plan = planJoin(facts, request, { ...which, environment, name });
+  const plan = planJoin(facts, request, { ...which, environment, name }, firstKey);
   const flags = await commandFlags(paths.root, environment, paths.app);
   const command = `opscrew shares join${flags} --request <the same join request>`;
   const outcome = await approveAndApplyHostPlan(deps, {
