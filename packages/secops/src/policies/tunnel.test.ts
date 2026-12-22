@@ -419,6 +419,7 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       const result = accessResult(...args);
       expect(result.passed).toBe(false);
       expect(result.severity).toBe("high");
+      expect(result.message).toMatch(/Render the infrastructure again with `opscrew provision`\.$/);
       return result;
     };
     /**

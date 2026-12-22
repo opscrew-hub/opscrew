@@ -334,7 +334,7 @@ function sshAccessResult(
     problems.length === 0,
     problems.length === 0
       ? `Only the deploy's service token passes Cloudflare Access on ${host}.`
-      : `On ${host}, ${problems.join("; ")}. Only OpsCrew's deploy policy (Service Auth, its service token as the only include) may guard SSH.`,
+      : `On ${host}, ${problems.join("; ")}. Only OpsCrew's deploy policy (Service Auth, its service token as the only include) may guard SSH. Render the infrastructure again with \`opscrew provision\`.`,
     own.address,
   );
 }
