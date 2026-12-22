@@ -2,6 +2,12 @@
 import { isRecord } from "@opscrew/core";
 
 /**
+ * What the plan JSON OpsCrew keeps and evaluates holds in place of every sensitive value (agents'
+ * `maskSensitivePlanJson` writes it).
+ */
+export const SENSITIVE_VALUE = "(sensitive value)";
+
+/**
  * Every resource's configuration `expressions`, from the plan's `configuration` section (the root
  * module and its module calls), keyed by address without instance keys
  * (`module.access.cloudflare_zero_trust_access_application.ssh`).
@@ -31,6 +37,20 @@ export function configResourceExpressions(
   };
   walk(root, "");
   return map;
+}
+
+/**
+ * The arguments' expressions the root module's call `module "<name>"` passes its module, from the
+ * plan's `configuration` section, or `undefined` when it has none.
+ */
+export function moduleCallExpressions(
+  planJson: unknown,
+  name: string,
+): Record<string, unknown> | undefined {
+  if (!isRecord(planJson) || !isRecord(planJson.configuration)) return undefined;
+  const root = planJson.configuration.root_module;
+  const call = isRecord(root) && isRecord(root.module_calls) ? root.module_calls[name] : undefined;
+  return isRecord(call) && isRecord(call.expressions) ? call.expressions : undefined;
 }
 
 /** The value the plan gives the root variable `name`, or `undefined` when it has none. */

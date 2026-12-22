@@ -7,4 +7,5 @@ export * from "./gcp";
 export * from "./gitea";
 export * from "./headscale";
 export * from "./plan";
+export { SENSITIVE_VALUE } from "./plan-json";
 export { expectedTunnelIngress, type TunnelRoute } from "./tunnel";

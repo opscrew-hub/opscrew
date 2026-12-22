@@ -2,6 +2,7 @@ import type { PolicyResult } from "@opscrew/contracts";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "./plan";
+import { SENSITIVE_VALUE } from "./plan-json";
 
 const ACCESS_APPLICATION = "cloudflare_zero_trust_access_application";
 const ACCESS_POLICY = "cloudflare_zero_trust_access_policy";
@@ -288,7 +289,8 @@ function expressionsOf(
  * `show -json` of a root: its resources in `planned_values` (unknown attributes left out, as the
  * engine does, and only those the plan keeps), their actions and `after_unknown`, the root's
  * `variables` (sshd's port 22 unless given), and each module's configuration
- * ({@link expressionsOf}).
+ * ({@link expressionsOf}), with the arguments' expressions the root passes each module in
+ * `calls`.
  */
 function planJson(
   resources: Resource[],
@@ -296,7 +298,12 @@ function planJson(
   {
     includes = { ssh: ["ssh"] },
     variables = {},
-  }: { includes?: Record<string, string[]>; variables?: Record<string, unknown> } = {},
+    calls = {},
+  }: {
+    includes?: Record<string, string[]>;
+    variables?: Record<string, unknown>;
+    calls?: Record<string, Record<string, unknown>>;
+  } = {},
 ) {
   const actions = (r: Resource) => r.actions ?? ["create"];
   const planned = resources.filter(
@@ -348,7 +355,11 @@ function planJson(
             }
             return [
               module,
-              { source: `../modules/${module}`, module: { resources: [...configured.values()] } },
+              {
+                source: `../modules/${module}`,
+                ...(calls[module] === undefined ? {} : { expressions: calls[module] }),
+                module: { resources: [...configured.values()] },
+              },
             ];
           }),
         ),
@@ -816,6 +827,57 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       const result = only(portainerResults(wholePortainer), "tunnel-ssh-access");
       expect(result.passed).toBe(false);
       expect(result.message).toContain(PORTAINER_HOST);
+    });
+
+    describe("the webhook's service in the plan provision evaluates, with sensitive values masked", () => {
+      const WEBHOOK_CONFIG =
+        "module.portainer_tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.this";
+      /**
+       * Portainer's address (a sensitive variable) and the webhook route's service read
+       * SENSITIVE_VALUE. The webhook tunnel's `config` references `inner`, and the root passes its
+       * module `routes` referencing `routes` (no expression when `undefined`).
+       */
+      const masked = (routes: string[] | undefined, inner = ["var.routes"]) => {
+        const resources = mutate(
+          webhookRoute(portainerResources(), (rule) => ({ ...rule, service: SENSITIVE_VALUE })),
+          TUNNEL_CONFIG,
+          "this",
+          (r) =>
+            r.module === "portainer_tunnel"
+              ? { ...r, expressions: { config: { references: inner } } }
+              : r,
+        );
+        return evaluatePlanPolicies(
+          planJson(resources, undefined, {
+            variables: { ...PORTAINER_VARIABLES, portainer_origin: SENSITIVE_VALUE },
+            calls:
+              routes === undefined ? {} : { portainer_tunnel: { routes: { references: routes } } },
+          }),
+          portainerPlan(),
+        );
+      };
+      const webhookIngress = (results: PolicyResult[]) =>
+        results.find((r) => r.policyId === "tunnel-ingress" && r.resource === WEBHOOK_CONFIG);
+
+      it("passes it while the configuration builds it from var.portainer_origin", () => {
+        const results = masked(["var.portainer_hostname", "var.portainer_origin"]);
+        expect(webhookIngress(results)?.passed).toBe(true);
+        expect(blockingPolicyFailures(results)).toEqual([]);
+      });
+
+      it("fails it built from another variable, or with no expression to show where it comes from", () => {
+        for (const results of [
+          masked(["var.portainer_hostname", "var.other_secret"]),
+          masked(undefined),
+          masked(["var.portainer_hostname", "var.portainer_origin"], ["var.routes", "var.other"]),
+        ]) {
+          const result = webhookIngress(results);
+          expect(result?.passed).toBe(false);
+          expect(result?.message).toBe(
+            `The plan hides the service of the route for ${PORTAINER_HOST} (a sensitive value), and its configuration does not show that it is Portainer's address alone (var.portainer_origin), so OpsCrew cannot check where the route goes. Render the infrastructure again with \`opscrew provision\`.`,
+          );
+        }
+      });
     });
   });
 

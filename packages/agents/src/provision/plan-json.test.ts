@@ -1,10 +1,11 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
+import { SENSITIVE_VALUE } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, FakeEngine, planJsonFor, testPlan } from "../testing";
 import { planAndApply } from "./plan-apply";
-import { maskBySensitivity, maskSensitivePlanJson, SENSITIVE_VALUE } from "./plan-json";
+import { maskBySensitivity, maskSensitivePlanJson } from "./plan-json";
 
 const SECRET = fakeSecret("cloudflare-token", "plan-json");
 const PASSWORD = fakeSecret("generic-password", "plan-json");

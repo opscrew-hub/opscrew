@@ -90,6 +90,7 @@ export {
   type GiteaPolicyInput,
   type HeadscalePolicyInput,
   type PlannedServerFirewallUpdate,
+  SENSITIVE_VALUE,
   type ServerFirewallNetworks,
   serverFirewallUpdates,
   type TunnelRoute,

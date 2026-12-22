@@ -6,10 +6,8 @@
  */
 
 import { isRecord } from "@opscrew/core";
+import { SENSITIVE_VALUE } from "@opscrew/secops";
 import { z } from "zod";
-
-/** What a sensitive value is replaced with. */
-export const SENSITIVE_VALUE = "(sensitive value)";
 
 type Json = Record<string, unknown>;
 

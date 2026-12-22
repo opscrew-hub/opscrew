@@ -9,10 +9,13 @@
  *   with its routes kept in Cloudflare (`config_src = "cloudflare"`), and its config names it. Each
  *   tunnel's routes are exactly the ones its root renders for the deploy plan
  *   ({@link expectedTunnelIngress}): hostname, path, service and `origin_request` (only
- *   `no_tls_verify`), in order, then the `http_status:404` catch-all. A tunnel config where OpsCrew
- *   renders none, settings for all of a tunnel's routes, any Zero Trust resource but a tunnel, its
- *   config and Access's application, policy and service token (a hostname or private-network
- *   route, a virtual network), and origin rules (a `cloudflare_ruleset` in phase
+ *   `no_tls_verify`), in order, then the `http_status:404` catch-all. In the plan JSON OpsCrew
+ *   masks, Portainer's address (`portainer_origin`, sensitive) and the webhook route's service
+ *   both read {@link SENSITIVE_VALUE}, so that route passes only while the configuration shows
+ *   the service comes from `var.portainer_origin` ({@link maskedOriginRendered}). A tunnel config
+ *   where OpsCrew renders none, settings for all of a tunnel's routes, any Zero Trust resource but
+ *   a tunnel, its config and Access's application, policy and service token (a hostname or
+ *   private-network route, a virtual network), and origin rules (a `cloudflare_ruleset` in phase
  *   `http_request_origin`) fail too.
  * - `tunnel-checkable`: in a tunnel, Access, DNS record or ruleset, a value may be unknown before
  *   apply only where OpsCrew's render leaves it so ({@link UNKNOWN_IDS}): the id of a resource of
@@ -39,7 +42,12 @@
 import type { PlannedResourceJson, PolicyResult } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { configResourceExpressions, rootVariable } from "./plan-json";
+import {
+  configResourceExpressions,
+  moduleCallExpressions,
+  rootVariable,
+  SENSITIVE_VALUE,
+} from "./plan-json";
 
 const TUNNEL = "cloudflare_zero_trust_tunnel_cloudflared";
 const TUNNEL_CONFIG = "cloudflare_zero_trust_tunnel_cloudflared_config";
@@ -332,10 +340,14 @@ function single(plan: CheckPlan, address: string): PlannedResourceJson | undefin
   return found.length === 1 ? found[0] : undefined;
 }
 
+/** The references a configuration expression makes. */
+function referencesIn(expression: unknown): unknown[] {
+  return isRecord(expression) && Array.isArray(expression.references) ? expression.references : [];
+}
+
 /** The references the configuration's expression `field` of the resource at `address` makes. */
 function referencesOf(address: string, field: string, plan: CheckPlan): unknown[] {
-  const expression = plan.expressions.get(configAddress(address))?.[field];
-  return isRecord(expression) && Array.isArray(expression.references) ? expression.references : [];
+  return referencesIn(plan.expressions.get(configAddress(address))?.[field]);
 }
 
 /**
@@ -520,11 +532,42 @@ function namesTunnel(config: PlannedResourceJson, address: string, plan: CheckPl
   );
 }
 
+/** The root variable Portainer's address reaches the webhook's tunnel in. */
+const ORIGIN_VARIABLE = "var.portainer_origin";
+
+/**
+ * True when the configuration shows that the masked service of a route of the tunnel config is
+ * Portainer's address, as the Portainer root renders it: the config's `config` comes from its
+ * module's `routes` alone, and the root passes that module `routes` built from
+ * `var.portainer_origin` and `var.portainer_hostname` only (the hostname is checked unmasked). The
+ * plan JSON lists an expression's references, not its shape, so a function of
+ * `var.portainer_origin` would pass too.
+ */
+function maskedOriginRendered(
+  config: PlannedResourceJson,
+  planJson: unknown,
+  plan: CheckPlan,
+): boolean {
+  const name = /^module\.([\w-]+)\./.exec(config.address)?.[1];
+  if (name === undefined) return false;
+  const inner = referencesOf(config.address, "config", plan);
+  const routes = referencesIn(moduleCallExpressions(planJson, name)?.routes);
+  return (
+    inner.length === 1 &&
+    inner[0] === "var.routes" &&
+    routes.includes(ORIGIN_VARIABLE) &&
+    routes.every(
+      (reference) => reference === ORIGIN_VARIABLE || reference === "var.portainer_hostname",
+    )
+  );
+}
+
 /** `tunnel-ingress` for one tunnel's config, against the routes OpsCrew renders for it. */
 function ingressResult(
   config: PlannedResourceJson,
   expected: readonly TunnelRoute[] | undefined,
   plan: CheckPlan,
+  planJson: unknown,
 ): PolicyResult {
   const fail = (problem: string) =>
     high("tunnel-ingress", INGRESS_TITLE, false, `${problem} ${RENDER_AGAIN}`, config.address);
@@ -548,15 +591,24 @@ function ingressResult(
   }
   const tunnelWide = setKeys(value).filter((key) => key !== "ingress");
   const problems = new Set(tunnelWide.map((key) => `the tunnel-wide ${key}`));
+  // Only the webhook's service comes from a sensitive variable: equal masks prove nothing.
+  let hidden: string | undefined;
   for (let index = 0; index < Math.max(ingress.length, expected.length); index += 1) {
     const want = expected[index];
     if (want === undefined || !sameRoute(ingress[index], want)) {
       problems.add(routeName(ingress[index], want));
+    } else if (want.service === SENSITIVE_VALUE && !maskedOriginRendered(config, planJson, plan)) {
+      hidden = want.hostname ?? "a route without a hostname";
     }
   }
   if (problems.size > 0) {
     return fail(
       `The tunnel's routes are not the ones OpsCrew renders for the deploy plan, at: ${[...problems].join("; ")}.`,
+    );
+  }
+  if (hidden !== undefined) {
+    return fail(
+      `The plan hides the service of the route for ${hidden} (a sensitive value), and its configuration does not show that it is Portainer's address alone (var.portainer_origin), so OpsCrew cannot check where the route goes.`,
     );
   }
   return high(
@@ -858,7 +910,7 @@ export function evaluateTunnelPolicies(
   const expected = expectedTunnelIngress(deployPlan, (name) => rootVariable(planJson, name));
   const results = resources
     .filter((r) => r.type === TUNNEL_CONFIG)
-    .map((config) => ingressResult(config, expected.get(config.address), plan));
+    .map((config) => ingressResult(config, expected.get(config.address), plan, planJson));
   for (const resource of resources) {
     const problem = unrenderedProblem(resource);
     if (problem !== undefined) {
