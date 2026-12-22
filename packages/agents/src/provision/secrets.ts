@@ -650,7 +650,13 @@ export async function placeDeploySecrets(
       : [];
   const secrets = capability.environments ? "environment" : "prefixed";
   let kept:
-    | { view: EnvironmentView; created: boolean; declined: boolean; ruleBranch?: string }
+    | {
+        view: EnvironmentView;
+        created: boolean;
+        declined: boolean;
+        ruleBranch?: string;
+        secretsBranch?: string;
+      }
     | undefined;
   if (secrets === "environment") {
     const record = await readSecretsRecord(deps);
@@ -671,6 +677,7 @@ export async function placeDeploySecrets(
         created: ours?.createdEnvironment === true,
         declined: ours?.reviewersDeclined === true,
         ...(ours?.deploymentBranch !== undefined ? { ruleBranch: ours.deploymentBranch } : {}),
+        ...(ours?.branch !== undefined ? { secretsBranch: ours.branch } : {}),
       };
     }
   }
@@ -809,8 +816,11 @@ const CUSTOM_BRANCHES: BranchPolicy = { protectedBranches: false, customBranchPo
  *   deploy, or none (custom branch policies without a branch, left by a failed earlier run).
  *   Where its only branch is still the one OpsCrew let deploy last (`ruleBranch`, recorded) and the
  *   environment's runs are now on another (`opscrew env set --branch`), that branch replaces it,
- *   also in an environment OpsCrew did not create that has no other rule. A branch rule of the
- *   user's stays as it is, and the user is told where to let that branch deploy.
+ *   also in an environment OpsCrew did not create that has no other rule. A record from before
+ *   OpsCrew kept that branch counts the only branch as OpsCrew's when the environment's deploy
+ *   workflow is on it (OpsCrew's workflow deployed from there), and warns that pushes to it still
+ *   start that workflow. A branch rule of the user's stays as it is, and the user is told where to
+ *   let that branch deploy.
  * - A required reviewer (`capability.reviewers`), for an environment promoted to that has none:
  *   offered only in an interactive run, the repository's owner when it is a user. Otherwise
  *   none is added, and the setting to add one is shown. Once declined (`declined`, the record's
@@ -827,6 +837,8 @@ async function setEnvironmentRules(
     declined: boolean;
     /** The branch OpsCrew let deploy last (the record's `deploymentBranch`). */
     ruleBranch?: string;
+    /** The record's `branch`, whose left workflow {@link setDeploySecrets} warns of. */
+    secretsBranch?: string;
     capability: EnvironmentCapability;
     command: string;
     audit: (action: string, detail?: string) => Promise<unknown>;
@@ -847,14 +859,19 @@ async function setEnvironmentRules(
     capability.branchPolicies && view.branchPolicy?.customBranchPolicies === true
       ? await api.listDeploymentBranches(owner, repo, env)
       : undefined;
-  // OpsCrew's branch rule, still the only one, for a branch the environment's runs left.
-  const movedFrom =
-    input.ruleBranch !== undefined &&
-    input.ruleBranch !== branch &&
-    listed?.length === 1 &&
-    listed[0] === input.ruleBranch
-      ? input.ruleBranch
-      : undefined;
+  // OpsCrew's branch rule, still the only one, for a branch the environment's runs left: the
+  // recorded one, or without a record of it, the branch the environment's deploy workflow is on.
+  const only = listed?.length === 1 && listed[0] !== branch ? listed[0] : undefined;
+  let movedFrom: string | undefined;
+  if (only !== undefined && input.ruleBranch !== undefined) {
+    movedFrom = only === input.ruleBranch ? only : undefined;
+  } else if (only !== undefined) {
+    const path = plan.cicd.workflowPath;
+    movedFrom = (await api.fileSha(owner, repo, path, only)) !== undefined ? only : undefined;
+    if (movedFrom !== undefined && input.secretsBranch === undefined) {
+      deps.reporter.warn(leftWorkflowText(plan, movedFrom));
+    }
+  }
   const noReviewOrWait = view.reviewers.length === 0 && view.waitTimer === 0;
   // Every branch may deploy, no required reviewer, no wait timer: nothing of the user's to change.
   const ruleless = view.branchPolicy === null && noReviewOrWait;
@@ -1411,10 +1428,14 @@ async function reportLeftWorkflow(
 ): Promise<void> {
   const path = plan.cicd.workflowPath;
   if ((await github.api.fileSha(github.owner, github.repo, path, before)) === undefined) return;
+  deps.reporter.warn(leftWorkflowText(plan, before));
+}
+
+/** The warning that `before` still has the environment's deploy workflow, and how to delete it. */
+function leftWorkflowText(plan: DeployPlan, before: string): string {
+  const path = plan.cicd.workflowPath;
   const name = plan.environment?.name ?? "prod";
-  deps.reporter.warn(
-    `The branch ${before}, which ${name} was deployed from before, still has its deploy workflow ${path}, so each push to ${before} still starts a deploy of ${name}. To stop that, delete ${path} on ${before}: \`git switch ${before} && git pull && git rm ${path} && git commit -m "Stop deploying ${name} from ${before}" && git push\`, or delete it on GitHub.`,
-  );
+  return `The branch ${before}, which ${name} was deployed from before, still has its deploy workflow ${path}, so each push to ${before} still starts a deploy of ${name}. To stop that, delete ${path} on ${before}: \`git switch ${before} && git pull && git rm ${path} && git commit -m "Stop deploying ${name} from ${before}" && git push\`, or delete it on GitHub.`;
 }
 
 /** What the approval says before the names of the secrets stored. */

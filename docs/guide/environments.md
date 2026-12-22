@@ -457,16 +457,18 @@ the environment. Its server, data and domain stay as they are.
 - **The branch rule moves.** Where GitHub enforces branch rules, the provision shows, in the
   `github-settings` approval, the rule's change from the old branch to the right one, and makes it
   once you approve. It does so only for the rule OpsCrew set itself: the old branch is the only one
-  allowed, and OpsCrew recorded it on this computer as the branch it let deploy. Any other rule
-  stays as it is, and OpsCrew names the setting to change in **Settings → Environments**. A rule
-  an older OpsCrew set has no such record, so you change that one there yourself.
+  allowed, and OpsCrew recorded it on this computer as the branch it let deploy. An older OpsCrew
+  kept no such record, so there the old branch counts as OpsCrew's when the environment's deploy
+  workflow is on it, the one OpsCrew's deploy-setup pull request put there. Any other rule stays as
+  it is, and OpsCrew names the setting to change in **Settings → Environments**.
 - **The old branch keeps its workflow.** OpsCrew doesn't change the old branch. Its copy of the
   environment's deploy workflow (`.github/workflows/opscrew-deploy.yml` for prod,
   `opscrew-deploy-<name>.yml` for another environment) still starts on each push to it. Where
   GitHub enforces the branch rule, that run can no longer deploy. On GitHub Free, in a private
   repository, it still deploys. The provision that moves the environment says so when the file is
-  still there (an older OpsCrew recorded no branch, so then it can't tell). Delete the file on the
-  old branch, or delete the old branch if you no longer need it:
+  still there. On GitHub Free, in a private repository, an older OpsCrew recorded no branch and
+  there is no rule to read it from, so that provision can't tell: check the old branch yourself.
+  Delete the file on the old branch, or delete the old branch if you no longer need it:
 
   ```bash
   git switch wrong-branch && git pull
