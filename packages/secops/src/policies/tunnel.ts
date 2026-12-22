@@ -882,8 +882,11 @@ export function evaluateTunnelPolicies(
   // that keeps tunnels but not the one OpsCrew puts a deploy hostname on has moved or dropped it.
   const tunnels = resources.filter((r) => r.type === TUNNEL);
   for (const resource of tunnels) {
-    const config = resource.address.replace(`.${TUNNEL}.this`, `.${TUNNEL_CONFIG}.this`);
-    if (TUNNEL_ADDRESS.test(resource.address) && !expected.has(config)) {
+    const moduleName = /^module\.([\w-]+)\./.exec(resource.address)?.[1];
+    if (
+      TUNNEL_ADDRESS.test(resource.address) &&
+      (moduleName === undefined || !expected.has(tunnelConfigAddress(moduleName)))
+    ) {
       results.push(
         high(
           "tunnel-ingress",

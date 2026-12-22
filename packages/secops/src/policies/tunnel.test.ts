@@ -676,6 +676,7 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
         const failures = ingressFailures(portainerResources(), portainerPlan("updater"));
         expect(failures.map((r) => r.resource)).toEqual([
           "module.portainer_tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.this",
+          "module.portainer_tunnel.cloudflare_zero_trust_tunnel_cloudflared.this",
         ]);
         expect(failures[0]?.message).toContain(
           "OpsCrew renders no tunnel here for this deploy plan, so nothing may route through it.",
@@ -1637,6 +1638,24 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
           (r) =>
             r.policyId === "tunnel-ingress" &&
             r.resource === "module.edge.cloudflare_zero_trust_tunnel_cloudflared.this",
+        ),
+      ).toBe(true);
+    });
+
+    it("fails a plan that moves the webhook's tunnel into the app's module (round 4)", () => {
+      // The app's tunnel destroyed, the webhook's tunnel, config and record moved to module.tunnel.
+      const moved = portainerResources()
+        .filter((resource) => resource.module !== "tunnel")
+        .map((resource) =>
+          resource.module === "portainer_tunnel" ? { ...resource, module: "tunnel" } : resource,
+        );
+      const failures = evaluatePlanPolicies(
+        planJson(moved, undefined, { variables: PORTAINER_VARIABLES }),
+        portainerPlan(),
+      ).filter((r) => !r.passed);
+      expect(
+        failures.some(
+          (r) => r.policyId === "tunnel-ssh-access" && /moves or drops the tunnel/.test(r.message),
         ),
       ).toBe(true);
     });
