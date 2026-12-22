@@ -42,13 +42,13 @@ export async function requireWorkersTokens(
   deps: Pick<PhaseDeps, "env" | "fetch" | "redactor" | "version">,
   input: {
     client: CloudflareClient;
-    cloudflare: Pick<CloudflareSetup, "accountId" | "zoneName">;
+    cloudflare: { accountId: string; zoneName?: string };
     deployToken: boolean;
     command: string;
     /**
      * The tokens' variables and the account in words, for another account's tokens (a move's new
      * account). By default `CLOUDFLARE_API_TOKEN`, the deploy token's variable and "the account
-     * that holds" the zone.
+     * that holds" the zone (or "your Cloudflare account" when `zoneName` is absent).
      */
     names?: { apiToken: string; deployToken: string; account: string };
   },
@@ -62,7 +62,7 @@ export async function requireWorkersTokens(
   } = input.names ?? {
     apiToken: "CLOUDFLARE_API_TOKEN",
     deployToken: DEPLOY_TOKEN_VAR,
-    account: `the account that holds ${zoneName}`,
+    account: zoneName ? `the account that holds ${zoneName}` : "your Cloudflare account",
   };
   const main = await input.client.workersPermissions(accountId);
   if (main.missing.length > 0) {

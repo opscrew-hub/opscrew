@@ -1147,4 +1147,25 @@ describe("non-app env var filtering (#202)", () => {
     const facts = await detectProject(dir, { appDir: "sites/docs", rootFiles: false });
     expect(facts.envVars.map((v) => v.name)).toEqual(["DOCS_SEARCH_KEY"]);
   });
+
+  it("classifies APP_KEY, APP_KEYS and APP_PREVIOUS_KEYS as secrets while keeping DB_FOREIGN_KEYS plain (#487)", async () => {
+    const dir = await tree({
+      "package.json": JSON.stringify({
+        name: "keyring-app",
+        dependencies: { express: "^5.0.0" },
+        scripts: { start: "node server.js" },
+      }),
+      ".env.example": ["APP_KEY=", "APP_KEYS=", "APP_PREVIOUS_KEYS=", "DB_FOREIGN_KEYS=", ""].join(
+        "\n",
+      ),
+    });
+    const facts = await detectProject(dir);
+    const byName = Object.fromEntries(facts.envVars.map((v) => [v.name, v.secretLikely]));
+    expect(byName).toEqual({
+      APP_KEY: true,
+      APP_KEYS: true,
+      APP_PREVIOUS_KEYS: true,
+      DB_FOREIGN_KEYS: false,
+    });
+  });
 });

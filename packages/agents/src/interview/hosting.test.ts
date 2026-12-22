@@ -160,6 +160,47 @@ describe("a hosting account with a panel", () => {
     expect(text).not.toContain(TOKEN);
   });
 
+  it("still asks dnsProvider for hosting when domain is left blank and preserves cloudflare", async () => {
+    for (const advanced of [false, true]) {
+      const fake = fakeCpanel({ user: "acct", token: TOKEN, mainDomain: "example.com" });
+      const deps = await project(PANEL_ENV("https://panel.example.com", "acct"), {
+        fetch: panelHost(2083, "cpsrvd/11.130.0.4", fake.fetch),
+      });
+      const askedIds: string[] = [];
+      const result = await runInterview(deps, {
+        advanced,
+        ask: async (questions) => {
+          askedIds.push(...questions.map((q) => q.id));
+          return Object.fromEntries(
+            questions.map((q) => [
+              q.id,
+              q.id === "expectedMonthlyUsers"
+                ? "<1k"
+                : q.id === "provider"
+                  ? "hosting"
+                  : q.id === "domain"
+                    ? ""
+                    : q.id === "dnsProvider"
+                      ? "cloudflare"
+                      : q.default,
+            ]),
+          );
+        },
+        askHosting: async () => ({ "hosting.hostname": "notes.example.com" }),
+        confirmAdvanced: async () => false,
+      });
+      expect(askedIds, `advanced=${advanced}`).toContain("dnsProvider");
+      expect(askedIds, `advanced=${advanced}`).not.toContain("region");
+      expect(askedIds, `advanced=${advanced}`).not.toContain("budgetMonthly");
+      expect(result.requirements).toMatchObject({
+        provider: "hosting",
+        domain: "notes.example.com",
+        dnsProvider: "cloudflare",
+        budgetMonthly: { amount: 0, currency: "EUR" },
+      });
+    }
+  });
+
   it("refuses a hostname the account serves already, unless OpsCrew made it", async () => {
     const fake = fakeCpanel({ user: "acct", token: TOKEN, mainDomain: "example.com" });
     fake.state.domains.push({ name: "shop.example.com", kind: "subdomain", documentRoot: "shop" });

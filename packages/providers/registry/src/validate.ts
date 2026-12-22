@@ -300,7 +300,11 @@ const texts = z.object({
     titleSuffix: z.string(),
     livePricesVar: z.string().optional(),
   }),
-  init: z.object({ fix: z.string(), scopeNote: z.string() }),
+  init: z.object({
+    fix: z.string(),
+    tokenSteps: z.string().min(1).optional(),
+    scopeNote: z.string(),
+  }),
   runbook: z.object({
     serverLabel: fn<Texts["runbook"]["serverLabel"]>(),
     console: z.string(),

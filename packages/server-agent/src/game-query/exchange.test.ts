@@ -1,6 +1,16 @@
 import { createSocket as createUdpSocket } from "node:dgram";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { challenge, HIDDEN_TEXTS, MALFORMED, reforger, sourceWithExtras } from "./__fixtures__/a2s";
+import * as rootExports from "../index";
+import { queryA2sInfo } from "../index";
+import {
+  challenge,
+  HIDDEN_TEXTS,
+  MALFORMED,
+  nameNotUtf8,
+  reforger,
+  sourceWithEdfNoPort,
+  sourceWithExtras,
+} from "./__fixtures__/a2s";
 import { connectionRefused, fakeSockets } from "./__fixtures__/fake-socket";
 import { a2sInfoRequest } from "./a2s";
 import { A2S_DEADLINE_MS, queryA2s } from "./exchange";
@@ -355,6 +365,219 @@ describe("queryA2s with Node's dgram and a fake A2S server on the loopback addre
         maxPlayers: 64,
         map: "Fixture Scenario Alpha",
       });
+      expect(received.map((message) => new Uint8Array(message))).toEqual([
+        a2sInfoRequest(),
+        a2sInfoRequest(new Uint8Array(KEY)),
+      ]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe("queryA2sInfo (root export, feature 092)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: START });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps the root export surface minimal (no a2sInfoRequest or parseA2sReply)", () => {
+    expect(typeof rootExports.queryA2sInfo).toBe("function");
+    expect("a2sInfoRequest" in rootExports).toBe(false);
+    expect("parseA2sReply" in rootExports).toBe(false);
+    expect("parseA2sInfoReply" in rootExports).toBe(false);
+  });
+
+  it("returns map, folder, game, maxPlayers and EDF gamePort, with no name property", async () => {
+    const fake = fakeSockets({ answers: [{ reply: sourceWithExtras }] });
+    const result = await queryA2sInfo({
+      createSocket: fake.createSocket,
+      host: LOOPBACK,
+      port: 27016,
+    });
+    expect(result).toEqual({
+      state: "ok",
+      info: {
+        map: "fixture_dust",
+        folder: "fixturefolderzq",
+        game: "Fixture Game Brindle",
+        maxPlayers: 24,
+        gamePort: 27016,
+      },
+    });
+    expect("name" in result).toBe(false);
+    if (result.state === "ok") {
+      expect("name" in result.info).toBe(false);
+    }
+    expect(JSON.stringify(result)).not.toContain("Fixture Server Quillon Nine");
+    expect(fake.sockets[0]?.calls).toEqual([`connect ${LOOPBACK}:27016`, "send", "close"]);
+  });
+
+  it("answers a 0x41 challenge once and reads the info reply without EDF", async () => {
+    const fake = fakeSockets({ answers: [{ reply: challenge(KEY) }, { reply: reforger }] });
+    const result = await queryA2sInfo({
+      createSocket: fake.createSocket,
+      host: LOOPBACK,
+      port: 17777,
+    });
+    expect(result).toEqual({
+      state: "ok",
+      info: {
+        map: "Fixture Scenario Alpha",
+        folder: "fixturefolderzq",
+        game: "Fixture Game Brindle",
+        maxPlayers: 64,
+      },
+    });
+    if (result.state === "ok") {
+      expect("gamePort" in result.info).toBe(false);
+      expect("name" in result.info).toBe(false);
+    }
+    expect(fake.sockets[0]?.sent).toEqual([a2sInfoRequest(), a2sInfoRequest(new Uint8Array(KEY))]);
+  });
+
+  it("omits gamePort when EDF is present without 0x80", async () => {
+    const fake = fakeSockets({ answers: [{ reply: sourceWithEdfNoPort }] });
+    const result = await queryA2sInfo({
+      createSocket: fake.createSocket,
+      host: LOOPBACK,
+      port: 27016,
+    });
+    expect(result).toEqual({
+      state: "ok",
+      info: {
+        map: "fixture_noports",
+        folder: "fixturefolderzq",
+        game: "Fixture Game Brindle",
+        maxPlayers: 20,
+      },
+    });
+    if (result.state === "ok") {
+      expect("gamePort" in result.info).toBe(false);
+    }
+  });
+
+  it("succeeds when server name contains non-UTF-8 bytes (proving name is never decoded)", async () => {
+    const fake = fakeSockets({ answers: [{ reply: nameNotUtf8 }] });
+    const result = await queryA2sInfo({
+      createSocket: fake.createSocket,
+      host: LOOPBACK,
+      port: 17777,
+    });
+    expect(result).toEqual({
+      state: "ok",
+      info: {
+        map: "Fixture Raw Name Map",
+        folder: "fixturerawfolder",
+        game: "Fixture Raw Game",
+        maxPlayers: 32,
+        gamePort: 2001,
+      },
+    });
+    expect("name" in result).toBe(false);
+    if (result.state === "ok") {
+      expect("name" in result.info).toBe(false);
+    }
+  });
+
+  it("returns malformed on a truncated packet or a second challenge", async () => {
+    const truncated = fakeSockets({
+      answers: [{ reply: sourceWithExtras.subarray(0, sourceWithExtras.length - 1) }],
+    });
+    expect(
+      await queryA2sInfo({ createSocket: truncated.createSocket, host: LOOPBACK, port: 27016 }),
+    ).toEqual({ state: "malformed" });
+    expect(truncated.sockets[0]?.closeCount).toBe(1);
+
+    const doubleChallenge = fakeSockets({
+      answers: [{ reply: challenge(KEY) }, { reply: challenge([1, 2, 3, 4]) }],
+    });
+    expect(
+      await queryA2sInfo({
+        createSocket: doubleChallenge.createSocket,
+        host: LOOPBACK,
+        port: 27016,
+      }),
+    ).toEqual({ state: "malformed" });
+    expect(doubleChallenge.sockets[0]?.sent).toHaveLength(2);
+    expect(doubleChallenge.sockets[0]?.closeCount).toBe(1);
+  });
+
+  it("returns unavailable on deadline timeout or socket error", async () => {
+    const silent = fakeSockets({});
+    const pending = queryA2sInfo({
+      createSocket: silent.createSocket,
+      host: LOOPBACK,
+      port: 27016,
+    });
+    await vi.advanceTimersByTimeAsync(A2S_DEADLINE_MS);
+    expect(await pending).toEqual({ state: "unavailable" });
+    expect(silent.sockets[0]?.closeCount).toBe(1);
+
+    const refused = fakeSockets({ answers: [{ error: connectionRefused() }] });
+    expect(
+      await queryA2sInfo({ createSocket: refused.createSocket, host: LOOPBACK, port: 27016 }),
+    ).toEqual({ state: "unavailable" });
+    expect(refused.sockets[0]?.closeCount).toBe(1);
+  });
+
+  it("leaves queryA2s output unchanged on the same packet with EDF", async () => {
+    const fake = fakeSockets({ answers: [{ reply: sourceWithExtras }] });
+    const sample = await queryA2s({
+      createSocket: fake.createSocket,
+      host: "app",
+      port: 27016,
+      now: Date.now,
+    });
+    expect(expectContract(sample)).toEqual({
+      v: 1,
+      protocol: "a2s",
+      state: "ok",
+      sampledAt: iso(START),
+      players: 12,
+      maxPlayers: 24,
+      bots: 2,
+      map: "fixture_dust",
+    });
+    expect("folder" in sample).toBe(false);
+    expect("game" in sample).toBe(false);
+    expect("gamePort" in sample).toBe(false);
+    expect("name" in sample).toBe(false);
+  });
+});
+
+describe("queryA2sInfo with Node's dgram on loopback", () => {
+  it("completes a challenge round and decodes map, folder, game, maxPlayers and gamePort", async () => {
+    const server = createUdpSocket("udp4");
+    const received: Buffer[] = [];
+    server.on("message", (message, peer) => {
+      received.push(message);
+      const reply = received.length === 1 ? challenge(KEY) : sourceWithExtras;
+      server.send(reply, peer.port, peer.address);
+    });
+    await new Promise<void>((resolve) => server.bind(0, LOOPBACK, resolve));
+    try {
+      const result = await queryA2sInfo({
+        createSocket: createUdpSocket,
+        host: LOOPBACK,
+        port: server.address().port,
+      });
+      expect(result).toEqual({
+        state: "ok",
+        info: {
+          map: "fixture_dust",
+          folder: "fixturefolderzq",
+          game: "Fixture Game Brindle",
+          maxPlayers: 24,
+          gamePort: 27016,
+        },
+      });
+      expect("name" in result).toBe(false);
+      if (result.state === "ok") {
+        expect("name" in result.info).toBe(false);
+      }
       expect(received.map((message) => new Uint8Array(message))).toEqual([
         a2sInfoRequest(),
         a2sInfoRequest(new Uint8Array(KEY)),

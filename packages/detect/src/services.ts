@@ -269,6 +269,27 @@ const DEPENDENCY_SERVICES: Record<DependencyEcosystem, Record<string, ServiceKin
     "neo4j.driver": ["neo4j"],
     cassandracsharpdriver: ["cassandra"],
   },
+  cargo: {},
+  hex: {
+    postgrex: ["postgres"],
+    myxql: ["mysql"],
+    mariaex: ["mariadb"],
+    ecto_sqlite3: ["sqlite"],
+    mongodb_driver: ["mongodb"],
+    redix: ["redis"],
+    amqp: ["amqp"],
+    broadway_rabbitmq: ["amqp"],
+    gnat: ["nats"],
+    broadway_kafka: ["kafka"],
+    brod: ["kafka"],
+    // Oban runs on Postgres inside the BEAM supervision tree (detected via detectElixirRuntime),
+    // so it must not imply a separate queue broker like Valkey or RabbitMQ.
+    ex_aws_s3: ["s3"],
+    swoosh: ["email"],
+    bamboo: ["email"],
+    stripity_stripe: ["stripe"],
+    phoenix_live_view: ["websocket"],
+  },
 };
 
 const PRISMA_PROVIDERS: Record<string, ServiceKind> = {

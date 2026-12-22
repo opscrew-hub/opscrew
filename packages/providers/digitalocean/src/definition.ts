@@ -1,4 +1,4 @@
-import type { CloudProviderDefinition, ModuleCall } from "@opscrew/contracts";
+import type { BuiltInCloudProviderDefinition, ModuleCall } from "@opscrew/contracts";
 import declaration from "../declaration.json";
 import { DIGITALOCEAN_CREDENTIALS, digitaloceanConnector } from "./connector";
 import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
@@ -41,7 +41,7 @@ function httpArguments({ extra }: ModuleCall): (readonly [string, string])[] {
 }
 
 /** DigitalOcean, as OpsCrew creates Droplets there (ADR 0029). */
-export const definition: CloudProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: DISPLAY_NAME,
@@ -271,6 +271,7 @@ export const definition: CloudProviderDefinition = {
     },
     init: {
       fix: `Create a personal access token with custom scopes at ${TOKEN_URL}, select these scopes (${SCOPES}), and set ${TOKEN_VARS[0]} to it.`,
+      tokenSteps: `Create a personal access token with custom scopes at ${TOKEN_URL}, select these scopes (${SCOPES}), and copy the token.`,
       scopeNote: ` ${DISPLAY_NAME} cannot report which scopes a token has, so make sure it has these (${SCOPES}).`,
     },
     runbook: {

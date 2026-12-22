@@ -30,10 +30,10 @@ async function interview(example: string, answers: InterviewAnswers = ANSWERS) {
   const root = await mkdtemp(join(tmpdir(), `opscrew-interview-${example}-`));
   await materializeFixture(join(examples, example), root);
   const deps = await createTestPhaseDeps({ root });
-  let asked: Question[] = [];
+  const asked: Question[] = [];
   const result = await runInterview(deps, {
     ask: async (questions) => {
-      asked = questions;
+      asked.push(...questions);
       return answers;
     },
   });
@@ -90,6 +90,18 @@ describe("the interview's server-less targets", () => {
       "portainer",
       "localhost",
     ]);
+  });
+
+  it("allows Cloudflare hosting with no domain (workers.dev)", async () => {
+    const { result } = await interview("static-vite", {
+      ...ANSWERS,
+      provider: "cloudflare-workers",
+      domain: "",
+      dnsProvider: "none",
+    });
+    expect(result.requirements.provider).toBe("cloudflare-workers");
+    expect(result.requirements.domain).toBeUndefined();
+    expect(result.requirements.dnsProvider).toBe("none");
   });
 
   it("defaults to a server-less answer given before only while the question offers it", () => {

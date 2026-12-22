@@ -422,6 +422,7 @@ describe("runInterview with a server the user already has", () => {
     const rounds: string[][] = [];
     let defaults: Record<string, unknown> = {};
     const result = await runInterview(d, {
+      advanced: true,
       ask: async () => ({ ...BASE, provider: "own" }),
       askServer: async (questions) => {
         rounds.push(questions.map((q) => q.id));
@@ -448,6 +449,7 @@ describe("runInterview with a server the user already has", () => {
       let options: string[] = [];
       let help = "";
       await runInterview(d, {
+        advanced: true,
         ask: async () => ({ ...BASE, provider: "own", ...answers }),
         askServer: async (questions) => {
           const serve = questions.find((q) => q.id === "server.serve");
@@ -830,6 +832,7 @@ describe("a server at home", () => {
   async function terminal(typed: { host: string; home?: boolean }, d?: PhaseDepsOf) {
     const rounds: ServerQuestion[][] = [];
     const result = await runInterview(d ?? (await deps()), {
+      advanced: true,
       ask: async () => ({
         ...BASE,
         provider: "own",

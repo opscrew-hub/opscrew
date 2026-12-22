@@ -198,7 +198,18 @@
               "properties": {
                 "language": {
                   "type": "string",
-                  "enum": ["node", "python", "ruby", "go", "java", "dotnet", "php", "rust", "other"]
+                  "enum": [
+                    "node",
+                    "python",
+                    "ruby",
+                    "go",
+                    "java",
+                    "dotnet",
+                    "php",
+                    "rust",
+                    "elixir",
+                    "other"
+                  ]
                 },
                 "version": {
                   "type": "string",
@@ -381,6 +392,34 @@
             "rubyJemalloc": {
               "description": "false keeps Ruby's own memory allocator instead of jemalloc.",
               "type": "boolean"
+            },
+            "jvmMaxRamPercentage": {
+              "description": "JVM -XX:MaxRAMPercentage (10 to 95); left out, 75.0 in the hardened Java/Kotlin image.",
+              "type": "number",
+              "minimum": 10,
+              "maximum": 95
+            },
+            "javaNativeImage": {
+              "description": "true builds a GraalVM Native Image instead of a JVM JAR.",
+              "type": "boolean"
+            },
+            "goCgoEnabled": {
+              "description": "true enables CGO (CGO_ENABLED=1) for Go builds that link C libraries.",
+              "type": "boolean"
+            },
+            "dotnetNativeAot": {
+              "description": "true publishes a .NET Native AOT binary on the chiseled runtime-deps image.",
+              "type": "boolean"
+            },
+            "elixirVersion": {
+              "description": "The Elixir minor version of the Mix Release builder image, 1.17 to 1.19.",
+              "type": "string",
+              "enum": ["1.17", "1.18", "1.19"]
+            },
+            "otpVersion": {
+              "description": "The Erlang/OTP major version of the Mix Release builder image, 26 to 28.",
+              "type": "string",
+              "enum": ["26", "27", "28"]
             }
           },
           "additionalProperties": false

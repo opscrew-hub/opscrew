@@ -22,7 +22,7 @@ import {
 } from "../runtime/game-agent";
 import { NATIVE_GAME_URL_PATTERN } from "../runtime/native-game-agent-script";
 import { shellQuote } from "../runtime/services";
-import { printfFormat, secret } from "./shared";
+import { MOVE_HELD_TEST, printfFormat, secret } from "./shared";
 
 /** Per-environment bearer token secret for the game-server action agent (ADR 0043 D2). */
 export const GAME_AGENT_TOKEN_SECRET = "OPSCREW_GAME_AGENT_TOKEN";
@@ -98,14 +98,19 @@ export function gameAgentUploadEnv(plan: DeployPlan): string[] {
 /**
  * The folders the game agent's Compose services bind-mount, relative to the app's folder, which
  * the deploy (and a restore drill, in its own folder) creates as the deploy user before Compose
- * would create them as root: `game-data/<dataDir>`, its `<worldDir>` when set,
+ * would create them as root: `game-data/<dataDir>`, its `<worldDir>` when set (unless
+ * `includeWorldDir` is `false`, while a migration move marker holds the app),
  * `game-backups/<backupLimits.dir>` when set, and `game-control/<dataDir>` with `game-update`.
  */
-export function gameAgentFolders(agent: GameServerAgent): string[] {
+export function gameAgentFolders(
+  agent: GameServerAgent,
+  options: { includeWorldDir?: boolean } = {},
+): string[] {
+  const { includeWorldDir = true } = options;
   const dataRoot = `${GAME_AGENT_DATA_PREFIX}/${agent.dataDir}`;
   return [
     dataRoot,
-    ...(agent.worldDir !== undefined ? [`${dataRoot}/${agent.worldDir}`] : []),
+    ...(includeWorldDir && agent.worldDir !== undefined ? [`${dataRoot}/${agent.worldDir}`] : []),
     ...(agent.backupLimits !== undefined
       ? [`${GAME_AGENT_BACKUP_PREFIX}/${agent.backupLimits.dir}`]
       : []),
@@ -147,7 +152,13 @@ export function gameAgentUploadLines(
   if (linuxGsmOf(plan) !== undefined || agent === undefined) return [];
   const ids =
     '{ sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env 2> /dev/null || true; printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
-  const prepare = `mkdir -p ${gameAgentFolders(agent).join(" ")}${gameAgentPrivateMkdir(agent)} && touch ${GAME_AGENT_AUDIT_LOG_FILE} && chmod 0640 ${GAME_AGENT_AUDIT_LOG_FILE}`;
+  const allFolders = gameAgentFolders(agent).join(" ");
+  const privateMkdir = gameAgentPrivateMkdir(agent);
+  const mkdir =
+    agent.worldDir === undefined
+      ? `mkdir -p ${allFolders}${privateMkdir}`
+      : `if ${MOVE_HELD_TEST}; then mkdir -p ${gameAgentFolders(agent, { includeWorldDir: false }).join(" ")}; else mkdir -p ${allFolders}; fi${privateMkdir}`;
+  const prepare = `${mkdir} && touch ${GAME_AGENT_AUDIT_LOG_FILE} && chmod 0640 ${GAME_AGENT_AUDIT_LOG_FILE}`;
   return [
     `    printf '${GAME_AGENT_URL_VARIABLE}=%s\\n${GAME_AGENT_TOKEN_SECRET}=%s\\n' "\${${GAME_AGENT_URL_VARIABLE}:-}" "\${${GAME_AGENT_TOKEN_SECRET}:-}" | ${on(`umask 077 && cat > ${dir}/${GAME_AGENT_ENV_FILE}`)}`,
     `    ${on(`cd ${dir} && ${ids} && ${prepare}`)}`,

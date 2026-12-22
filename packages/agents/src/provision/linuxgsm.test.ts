@@ -1,4 +1,4 @@
-import { hostPlanHash, linuxGsmUnitName } from "@opscrew/connector-ssh-host";
+import { hostPlanHash, linuxGsmUnitName, planLinuxGsm } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { IMAGES, linuxGsmService, TOOLS } from "@opscrew/iac-templates";
@@ -18,6 +18,7 @@ import {
   applyOwnLinuxGsm,
   type CloudLinuxGsmHost,
   cloudLinuxGsmPlan,
+  nativeToDockerWorldNote,
 } from "./linuxgsm";
 
 function linuxGsmPlan(overrides: {
@@ -443,5 +444,167 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
     expect(outcome?.applied).toBe(true);
     expect(seenRootImage).toBeUndefined();
     expect(appliedStepId).toBe("linuxgsm");
+  });
+
+  it("warns in the provision summary once when switching from native LinuxGSM to Docker, emits no note when removing gameServer, and keeps host plans and hashes byte-identical (T9213, FR-9271, D12)", async () => {
+    const nativePlan = linuxGsmPlan({ serverScript: "armarserver" });
+    expect(nativeToDockerWorldNote(nativePlan)).toBeUndefined();
+
+    // (a) Removing `gameServer` entirely produces NO native-to-Docker note.
+    const removedGameServer = testPlan();
+    expect(removedGameServer.gameServer).toBeUndefined();
+    expect(nativeToDockerWorldNote(removedGameServer)).toBeUndefined();
+
+    const base = testPlan();
+    const dockerGame = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    const note = nativeToDockerWorldNote(dockerGame);
+    expect(note).toContain(`/srv/gamesrv/${dockerGame.app.name}`);
+    expect(note).toContain("opscrew game migrate");
+
+    const installedFacts = {
+      userPresent: true,
+      homePresent: true,
+      tmuxDirPresent: true,
+      envPresent: false,
+      serverScriptPresent: true,
+      unitActive: true,
+    };
+
+    // (c) D12 byte identity: host plans and SHA-256 hashes are identical with and without the note.
+    const expectedHostPlan = planLinuxGsm({
+      app: dockerGame.app.name,
+      enabled: false,
+      keepAgentBounds: false,
+      current: installedFacts,
+    });
+    const expectedHash = hostPlanHash(expectedHostPlan);
+    const withNotePlan = cloudLinuxGsmPlan(dockerGame, installedFacts, { removing: true });
+    const withoutNotePlan = cloudLinuxGsmPlan(removedGameServer, installedFacts, {
+      removing: true,
+    });
+    expect(withNotePlan).toEqual(expectedHostPlan);
+    expect(withoutNotePlan).toEqual(expectedHostPlan);
+    expect(withNotePlan && hostPlanHash(withNotePlan)).toBe(expectedHash);
+    expect(withoutNotePlan && hostPlanHash(withoutNotePlan)).toBe(expectedHash);
+
+    const makeRemote = () => ({
+      remote: (host: string) => ({
+        host,
+        run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      }),
+    });
+
+    // (a) applyCloudLinuxGsm when removing gameServer entirely shows NO note.
+    {
+      const { root } = await createProject(removedGameServer);
+      const approvals: ApprovalRequest[] = [];
+      const deps = await createTestPhaseDeps({
+        root,
+        approvalHandler: new ScriptedApprovalHandler((req) => {
+          approvals.push(req);
+          return true;
+        }),
+      });
+      await ensureDeployKey(deps.paths, deps.redactor);
+      await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+
+      const outcome = await applyCloudLinuxGsm(deps, {
+        plan: removedGameServer,
+        services: makeRemote(),
+        phase: "provision",
+        command: "opscrew provision",
+        hadLinuxGsm: true,
+        host: {
+          inspect: async () => installedFacts,
+          apply: async (_remote, hostPlan) => ({
+            planHash: hostPlanHash(hostPlan),
+            applied: ["linuxgsm"],
+            skipped: [],
+            results: [],
+          }),
+        },
+      });
+      expect(outcome?.applied).toBe(true);
+      expect(outcome?.hash).toBe(expectedHash);
+      expect(approvals).toHaveLength(1);
+      expect(approvals[0]?.details).not.toContain("starts a fresh world");
+      expect(approvals[0]?.details).not.toContain("opscrew game migrate");
+      expect(approvals[0]?.planHash).toBe(expectedHash);
+    }
+
+    // (b) Native -> Docker shows the note exactly once in the summary/approval, and omits it when
+    // `skipNativeToDockerNote` is set (already shown by provisionFlow's approvalNotes).
+    {
+      const { root } = await createProject(dockerGame);
+      const approvals: ApprovalRequest[] = [];
+      const deps = await createTestPhaseDeps({
+        root,
+        approvalHandler: new ScriptedApprovalHandler((req) => {
+          approvals.push(req);
+          return true;
+        }),
+      });
+      await ensureDeployKey(deps.paths, deps.redactor);
+      await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+
+      const outcome = await applyCloudLinuxGsm(deps, {
+        plan: dockerGame,
+        services: makeRemote(),
+        phase: "provision",
+        command: "opscrew provision",
+        hadLinuxGsm: true,
+        host: {
+          inspect: async () => installedFacts,
+          apply: async (_remote, hostPlan) => ({
+            planHash: hostPlanHash(hostPlan),
+            applied: ["linuxgsm"],
+            skipped: [],
+            results: [],
+          }),
+        },
+      });
+
+      expect(outcome?.applied).toBe(true);
+      expect(outcome?.hash).toBe(expectedHash);
+      expect(approvals).toHaveLength(1);
+      const details = approvals[0]?.details ?? "";
+      expect(details.match(/opscrew game migrate/g)).toHaveLength(1);
+      expect(details).toContain(`/srv/gamesrv/${dockerGame.app.name}`);
+      expect(approvals[0]?.planHash).toBe(expectedHash);
+
+      const skippedApprovals: ApprovalRequest[] = [];
+      const deps2 = await createTestPhaseDeps({
+        root,
+        approvalHandler: new ScriptedApprovalHandler((req) => {
+          skippedApprovals.push(req);
+          return true;
+        }),
+      });
+      await ensureDeployKey(deps2.paths, deps2.redactor);
+      await recordServerAddress(deps2.paths, { ipv4: SERVER_IPV4 });
+      const skipped = await applyCloudLinuxGsm(deps2, {
+        plan: dockerGame,
+        services: makeRemote(),
+        phase: "provision",
+        command: "opscrew provision",
+        hadLinuxGsm: true,
+        skipNativeToDockerNote: true,
+        host: {
+          inspect: async () => installedFacts,
+          apply: async (_remote, hostPlan) => ({
+            planHash: hostPlanHash(hostPlan),
+            applied: ["linuxgsm"],
+            skipped: [],
+            results: [],
+          }),
+        },
+      });
+      expect(skipped?.hash).toBe(expectedHash);
+      expect(skippedApprovals[0]?.details).not.toContain("opscrew game migrate");
+    }
   });
 });

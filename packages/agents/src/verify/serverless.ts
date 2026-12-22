@@ -356,6 +356,27 @@ function siteHeadersCheck(
 }
 
 /**
+ * Hostnames to verify for a server-less site: custom domain hostnames when set, else the
+ * `*.workers.dev` hostname from `plan.deployment.url` for a workers.dev-only Cloudflare Worker.
+ */
+function siteVerifyHosts(plan: DeployPlan): string[] {
+  const hosts = verifyHosts(plan);
+  if (hosts.length > 0) return hosts;
+  if (
+    plan.target.provider === "cloudflare-workers" &&
+    plan.target.workersDev &&
+    plan.deployment.url !== undefined
+  ) {
+    try {
+      return [new URL(plan.deployment.url).hostname];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+/**
  * OpsCrew's security headers on Cloudflare's hosting: on the domain's front page and, for a
  * server-rendered site, on an answer of the Worker itself ({@link WORKER_PATH}).
  */
@@ -363,7 +384,7 @@ export async function siteHeaderChecks(
   plan: DeployPlan,
   input: Pick<VerifySiteInput, "fetch" | "timeoutMs" | "flag">,
 ): Promise<CheckResult[]> {
-  const [domain] = verifyHosts(plan);
+  const [domain] = siteVerifyHosts(plan);
   if (domain === undefined || plan.target.provider !== "cloudflare-workers") return [];
   const read = (url: string) => readHeaders(input, url);
   const front = `https://${domain}/`;
@@ -499,10 +520,11 @@ export async function verifySite(
   const { provider } = plan.target;
   if (!isServerlessProvider(provider)) throw new Error("verifySite is for a server-less target.");
   const where = siteHost(provider);
-  const hosts = verifyHosts(plan);
+  const hosts = siteVerifyHosts(plan);
   const [domain] = hosts;
-  // The schema gives every server-less plan a domain on Cloudflare.
-  if (domain === undefined) throw new Error("A server-less plan without a domain.");
+  if (domain === undefined) {
+    throw new Error("A server-less plan without a domain or workers.dev deployment URL.");
+  }
   const url = `https://${domain}`;
   const now = deps.clock.now();
   const pages = cloudflare(plan) ? undefined : await readPages(input.github, input.flag);

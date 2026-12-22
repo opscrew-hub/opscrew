@@ -19,6 +19,7 @@ import {
   realSleep,
 } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import type { LocalDocker } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import type { LocalRequest } from "./https";
 import type { LocalRegistry } from "./image";
@@ -41,6 +42,8 @@ export interface LocalhostServices {
   homedir?: string;
   /** The app's image on GHCR (default: the GitHub connector with the user's token). */
   registry?: LocalRegistry;
+  /** Local Docker runner for post-build image checks such as `scanElixirImage` (default: `localDocker(deps.runner)`). */
+  docker?: LocalDocker;
   /** Waits between tries (default: a real sleep). */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -54,8 +57,8 @@ export function computerArch(arch: string): "amd64" | "arm64" | undefined {
 }
 
 /** {@link LocalhostServices} with every default filled in. */
-export type Computer = Required<Omit<LocalhostServices, "registry" | "request">> &
-  Pick<LocalhostServices, "registry" | "request">;
+export type Computer = Required<Omit<LocalhostServices, "registry" | "request" | "docker">> &
+  Pick<LocalhostServices, "registry" | "request" | "docker">;
 
 /** The services with the real defaults for what a test did not replace. */
 export function computer(deps: Pick<PhaseDeps, "env">, services: LocalhostServices = {}): Computer {
@@ -69,6 +72,7 @@ export function computer(deps: Pick<PhaseDeps, "env">, services: LocalhostServic
     sleep: services.sleep ?? realSleep,
     ...(services.request !== undefined ? { request: services.request } : {}),
     ...(services.registry !== undefined ? { registry: services.registry } : {}),
+    ...(services.docker !== undefined ? { docker: services.docker } : {}),
   };
 }
 

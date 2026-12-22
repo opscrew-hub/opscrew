@@ -1,0 +1,44 @@
+{
+  "dockerArmar": {
+    "from": "docker",
+    "to": "linuxgsm",
+    "serverScript": "armarserver",
+    "carriedTopLevel": [".steam", "config-lgsm", "serverfiles"],
+    "carriedPaths": [
+      ".steam/abs-link",
+      ".steam/relative-link",
+      ".steam/sdk64/steamclient.so",
+      "lgsm/config-lgsm/armarserver/armarserver.cfg",
+      "lgsm/config-lgsm/armarserver/common.cfg",
+      "lgsm/config-lgsm/armarserver/secrets-armarserver.cfg",
+      "serverfiles/ArmaReforgerServer",
+      "serverfiles/profile/save.bin"
+    ]
+  },
+  "nativeValheim": {
+    "from": "linuxgsm",
+    "to": "docker",
+    "serverScript": "vhserver",
+    "carriedTopLevel": [".config", ".steam", "lgsm", "serverfiles"],
+    "carriedPaths": [
+      ".config/unity3d/IronGate/Valheim/worlds_local/valheim.db",
+      ".config/unity3d/IronGate/Valheim/worlds_local/valheim.fwl",
+      ".steam/abs-link",
+      "config-lgsm/vhserver/common.cfg",
+      "config-lgsm/vhserver/secrets-vhserver.cfg",
+      "config-lgsm/vhserver/vhserver.cfg",
+      "serverfiles/steamapps/libraryfolders.vdf",
+      "serverfiles/valheim_server.x86_64"
+    ]
+  },
+  "hytserver": {
+    "from": "docker",
+    "to": "linuxgsm",
+    "serverScript": "hytserver",
+    "carriedTopLevel": ["config-lgsm", "serverfiles"],
+    "carriedPaths": [
+      "lgsm/config-lgsm/hytserver/common.cfg",
+      "serverfiles/HytaleServer"
+    ]
+  }
+}

@@ -1,4 +1,10 @@
 export {
+  type CompiledRuntimeConfigInput,
+  type CompiledRuntimeFile,
+  type CompiledRuntimeLanguage,
+  checkCompiledRuntimeConfig,
+} from "./compiled-runtime";
+export {
   DEEP_NOISE,
   DEEP_TOOL_NAME,
   type DeepPins,
@@ -22,6 +28,13 @@ export {
   skippedTool,
   type TestsslItem,
 } from "./deep";
+export {
+  checkElixirRuntimeConfig,
+  type ElixirRuntimeConfigInput,
+  type ElixirRuntimeFile,
+  type ScanElixirImageOptions,
+  scanElixirImage,
+} from "./elixir-runtime";
 export {
   CERTIFICATE_WARN_DAYS,
   certbotFailureCommand,

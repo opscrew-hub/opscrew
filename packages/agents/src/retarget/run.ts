@@ -13,6 +13,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { refuseEncryptedMove } from "../crypt";
 import { commandFlags } from "../environments/choice";
+import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { runPhase } from "../shared/phase-status";
@@ -170,6 +171,10 @@ export async function runRetarget(
   options: RetargetOptions = {},
 ): Promise<RetargetResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  if (hasGameMigration(plan)) {
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    requireNoGameMigration(plan, `opscrew retarget${flags}`, { flags });
+  }
   // Before any phase, connection or file (093, D7).
   if (linuxGsmOf(plan) !== undefined && hasExtraServers(plan)) throw nativeServersNoMove(plan);
   if (gameServerAgentOf(plan) !== undefined && linuxGsmOf(plan) === undefined) {

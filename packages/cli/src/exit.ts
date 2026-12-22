@@ -3,8 +3,11 @@ import type { CliContext } from "./context";
 
 /** Thrown by a command to end the process with `exitCode` after it has printed its own output. */
 export class CliExit extends Error {
-  constructor(readonly exitCode: number) {
-    super(`exit ${exitCode}`);
+  constructor(
+    readonly exitCode: number,
+    cause?: unknown,
+  ) {
+    super(`exit ${exitCode}`, cause === undefined ? undefined : { cause });
     this.name = "CliExit";
   }
 }
@@ -21,6 +24,7 @@ const REFUSED_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
   "PLAN_HASH_MISMATCH",
   "DESTROY_NOT_APPROVED",
   "PHASE_PRECONDITION",
+  "DOCKERFILE_NOT_COMMITTED",
   "ARTIFACT_MISSING",
 ]);
 

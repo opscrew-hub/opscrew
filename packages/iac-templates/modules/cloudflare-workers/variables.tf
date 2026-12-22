@@ -6,6 +6,7 @@ variable "account_id" {
 variable "zone_id" {
   description = "Cloudflare zone id of the domain."
   type        = string
+  default     = ""
 }
 
 variable "worker" {
@@ -16,6 +17,13 @@ variable "worker" {
 variable "domain" {
   description = "Hostname of the app, for example app.example.com."
   type        = string
+  default     = ""
+}
+
+variable "workers_dev_subdomain" {
+  description = "Account's workers.dev subdomain, used for the url output when no custom domain is configured."
+  type        = string
+  default     = ""
 }
 
 variable "www" {

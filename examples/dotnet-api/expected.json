@@ -1,7 +1,7 @@
 {
   "facts": {
     "platformExport": { "platform": "none" },
-    "appKind": "unknown",
+    "appKind": "api",
     "services": []
   },
   "scan": { "clean": true, "mustInclude": [] },

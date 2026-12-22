@@ -651,6 +651,58 @@ async function askSharesQuestions(
   return { ...folder, ...which, ...environment };
 }
 
+/** Essential own-server follow-up questions asked in default (non-advanced) mode. */
+export const ESSENTIAL_SERVER_IDS: ReadonlySet<ServerQuestionId> = new Set([
+  "server.host",
+  "server.user",
+  "server.key",
+]);
+
+/**
+ * Asks only the 3 essential follow-up questions for a server the user already has (`server.host`,
+ * `server.user`, `server.key`) in default (non-advanced) interview mode.
+ */
+export async function askEssentialServerQuestions(
+  ask: (questions: ServerQuestion[]) => Promise<InterviewAnswers>,
+  context: OwnServerContext = {},
+): Promise<InterviewAnswers> {
+  const essential = buildServerQuestions(context).filter((q) => ESSENTIAL_SERVER_IDS.has(q.id));
+  return ask(essential);
+}
+
+/**
+ * Asks the remaining advanced own-server follow-up questions when the user opts into advanced
+ * options after already answering `server.host`, `server.user`, `server.key`: first `server.kind`
+ * (allowing them to switch to a shared server), then for their own server `server.home` (with
+ * their already-typed host as context) followed by every remaining non-essential question from
+ * `buildServerQuestions` (matching {@link askServerQuestions}). Merges the already-answered
+ * essential fields.
+ */
+export async function askAdvancedServerQuestions(
+  ask: (questions: ServerQuestion[]) => Promise<InterviewAnswers>,
+  context: OwnServerContext = {},
+  essentialAnswers: InterviewAnswers = {},
+): Promise<{ kind: "own" | "shares"; answers: InterviewAnswers }> {
+  const kind = await ask([serverKindQuestion(context)]);
+  if (String(kind[SERVER_KIND_ID] ?? "").trim() === SERVER_KINDS.shares) {
+    return { kind: "shares", answers: await askSharesQuestions(ask, context) };
+  }
+  const host = isBlank(essentialAnswers["server.host"])
+    ? context.host
+    : String(essentialAnswers["server.host"]).trim();
+  const typed = { ...context, ...(host === undefined ? {} : { host }) };
+  const second = await ask(only(buildServerQuestions(typed), "server.home"));
+  const home = booleanAnswer(second["server.home"]);
+  const rest = buildServerQuestions({ ...typed, ...(home === undefined ? {} : { home }) }).filter(
+    (q) =>
+      !ESSENTIAL_SERVER_IDS.has(q.id) &&
+      q.id !== "server.home" &&
+      !(home === true && q.id === "server.reachable"),
+  );
+  const more = rest.length > 0 ? await ask(rest) : {};
+  return { kind: "own", answers: { ...essentialAnswers, ...second, ...more } };
+}
+
 /**
  * Asks the follow-up questions in a terminal: first which kind of server
  * ({@link serverKindQuestion}). For the server of another of the user's OpsCrew apps, the questions

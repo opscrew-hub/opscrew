@@ -49,6 +49,7 @@
               "php",
               "java",
               "rust",
+              "elixir",
               "other"
             ]
           }
@@ -218,6 +219,10 @@
               "minLength": 1
             },
             "rust": {
+              "type": "string",
+              "minLength": 1
+            },
+            "elixir": {
               "type": "string",
               "minLength": 1
             }
