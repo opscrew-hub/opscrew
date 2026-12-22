@@ -1348,10 +1348,25 @@ const LinuxGsmFileTargetSchema = z
     ) {
       return;
     }
-    // A port's field has a port's name: access read skips the rule keeping those read-only.
-    const pointerIssue = gameConfigPointerIssue(target.pointer, target.format, "read");
+    // A port's field has a port's name, which 089 keeps read-only: only a key whose own name (its
+    // last part, past any number) is a port's skips that rule (access read), so an address, a
+    // command or a location stays refused, /rconPortCommand too.
+    const last = readOnlyNameParts(pointerKey(target.pointer))
+      .filter((part) => !/^\d+$/.test(part))
+      .at(-1);
+    const portNamed = last !== undefined && last.endsWith("PORT") && !EDITABLE_NAME_PARTS.has(last);
+    const pointerIssue = gameConfigPointerIssue(
+      target.pointer,
+      target.format,
+      portNamed ? "read" : "read-write",
+    );
     if (pointerIssue !== undefined) {
-      ctx.addIssue({ code: "custom", path: ["pointer"], message: pointerIssue });
+      // A port target has no access to set: point it at the port's own field instead.
+      const message = pointerIssue.replace(
+        "; set access: read, or drop this field",
+        "; point this target at the port's own field",
+      );
+      ctx.addIssue({ code: "custom", path: ["pointer"], message });
     }
   });
 
@@ -1607,7 +1622,7 @@ function pointersOverlap(a: string, b: string, ignoreCase: boolean): boolean {
   return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
 }
 
-/** The key a pointer of an `ini`, `properties` or `keyvalue` file names: its last token. */
+/** The key or member a pointer names: its last token, unescaped. */
 function pointerKey(pointer: string): string {
   const token = pointer.slice(pointer.lastIndexOf("/") + 1);
   return token.replace(/~1/g, "/").replace(/~0/g, "~");
@@ -2560,17 +2575,17 @@ export const GameServerSchema = z
     const query = gameServer.agent?.query;
     if (ports !== undefined && query !== undefined) {
       const offset = gameServer.linuxgsm?.portOffset ?? 0;
-      const udp = ports.flatMap((entry) =>
-        entry.protocol === "udp" ? [String(entry.default + offset)] : [],
+      const moved = ports.flatMap((entry) =>
+        entry.protocol === "udp" ? [entry.default + offset] : [],
       );
-      if (!udp.includes(String(query.port))) {
+      if (!moved.includes(query.port)) {
         ctx.addIssue({
           code: "custom",
           path: ["agent", "query", "port"],
           message:
-            udp.length === 0
+            moved.length === 0
               ? `is ${query.port}, but linuxgsm.ports has no udp port; add the game's query port there, and set this to where it moves`
-              : `is ${query.port}, where no udp port in linuxgsm.ports moves to; set it to the moved query port, ${orText(udp)}`,
+              : `is ${query.port}, where no udp port in linuxgsm.ports moves to; set it to the moved query port, ${orText(moved.map(String))}`,
         });
       }
     }
