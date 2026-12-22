@@ -1620,6 +1620,32 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       }
     });
 
+    it("fails page rules, load balancers and the provider's older Access and record names", () => {
+      for (const type of [
+        "cloudflare_page_rule",
+        "cloudflare_load_balancer",
+        "cloudflare_load_balancer_pool",
+        "cloudflare_access_application",
+        "cloudflare_record",
+      ]) {
+        const extra: Resource = {
+          module: "edge",
+          type,
+          name: "extra",
+          values: { hostname: SSH_HOST },
+          unknown: { id: true },
+        };
+        const failures = evaluatePlanPolicies(
+          planJson([...ownTunnelResources(), extra]),
+          ownPlan(),
+        ).filter((r) => r.policyId === "tunnel-ingress" && !r.passed);
+        expect(
+          failures.map((r) => r.resource),
+          type,
+        ).toEqual([`module.edge.${type}.extra`]);
+      }
+    });
+
     it("fails origin rules, which can send a request on to the SSH hostname (finding 9)", () => {
       const ruleset = (phase: string): Resource => ({
         module: "edge",

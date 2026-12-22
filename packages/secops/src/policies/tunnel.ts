@@ -50,6 +50,12 @@ const ACCESS_POLICY = "cloudflare_zero_trust_access_policy";
 const SERVICE_TOKEN = "cloudflare_zero_trust_access_service_token";
 const DNS_RECORD = "cloudflare_dns_record";
 const RULESET = "cloudflare_ruleset";
+/**
+ * Cloudflare resources OpsCrew never plans that can send a hostname's traffic elsewhere past its
+ * Access application: page rules (a host or resolve override), load balancers and their pools,
+ * and the provider's older names for Access and DNS records.
+ */
+const NEVER_RENDERED = /^cloudflare_(?:page_rule|load_balancer|access_|record$)/;
 /** The phase of Cloudflare's origin rules, which can send a request on to another hostname. */
 const ORIGIN_PHASE = "http_request_origin";
 /** The Zero Trust resources OpsCrew renders: tunnels, their configs and Access. */
@@ -484,6 +490,9 @@ function unrenderedProblem(resource: PlannedResourceJson): string | undefined {
     !ZERO_TRUST_TYPES.has(type)
   ) {
     return `OpsCrew never plans a ${type}: only its tunnels, their routes and Access, so nothing reaches past the hostnames Access protects.`;
+  }
+  if (NEVER_RENDERED.test(type)) {
+    return `OpsCrew never plans a ${type}: it could send a request on to a tunnel's hostname past its Access application.`;
   }
   if (type === RULESET && (typeof values.phase !== "string" || values.phase === ORIGIN_PHASE)) {
     const phase =
