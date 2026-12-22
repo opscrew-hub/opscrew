@@ -9,16 +9,19 @@
  *   connectors run in its stacks and reach Caddy on the stack's network or the user's Portainer, so
  *   there only SSH routes (never OpsCrew's) must stay on the connector's host.
  * - `tunnel-ssh-access`, for each hostname a route sends to `ssh://`: a self-hosted Access
- *   application covers it, and every policy of every application on it is the deploy's Service
- *   Auth policy (`non_identity`, the service token as its only include). The app's own Access and
- *   its health route's bypass sit on the app's hostname, so they are never read here.
+ *   application covers it, and every policy of every application on it, referenced or written into
+ *   the application, is the deploy's Service Auth policy (`non_identity`, one of the plan's service
+ *   tokens as its only include). The app's own Access and its health route's bypass sit on the
+ *   app's hostname, so they are never read here.
  * - `tunnel-ssh-dns`, for each record of such a hostname: a proxied CNAME to the tunnel.
  *
  * Values known only after apply: an application's policy ids on a first plan (the policies it
- * references in the configuration are checked instead), a service token include's token id (the
- * include still names `service_token`) and a record's content (the tunnel's id; the module always
- * sets it to `<tunnel id>.cfargotunnel.com`, so an unknown content passes when the record is a
- * proxied CNAME). Unknown routes or policies fail: what can't be read can't be approved.
+ * references in the configuration are checked instead, one for each entry without an id), a
+ * service token include's token id (the include must then reference only the plan's service tokens
+ * in the configuration) and a record's content (the tunnel's id; the module always sets it to
+ * `<tunnel id>.cfargotunnel.com`, so an unknown content passes when the record is a proxied CNAME).
+ * Unknown routes or policies, and references to anything else (a variable, a data source, another
+ * module), fail: what can't be read can't be approved.
  */
 import type { PlannedResourceJson, PolicyResult } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
@@ -28,6 +31,7 @@ import { configResourceExpressions } from "./plan-json";
 const TUNNEL_CONFIG = "cloudflare_zero_trust_tunnel_cloudflared_config";
 const ACCESS_APPLICATION = "cloudflare_zero_trust_access_application";
 const ACCESS_POLICY = "cloudflare_zero_trust_access_policy";
+const SERVICE_TOKEN = "cloudflare_zero_trust_access_service_token";
 const DNS_RECORD = "cloudflare_dns_record";
 const CATCH_ALL = "http_status:404";
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -131,74 +135,133 @@ function moduleOf(address: string): string {
     .join("");
 }
 
+/** What the Access checks read from the plan: its policies, its service tokens, its configuration. */
+interface AccessPlan {
+  policies: readonly PlannedResourceJson[];
+  tokens: readonly PlannedResourceJson[];
+  expressions: ReadonlyMap<string, Record<string, unknown>>;
+}
+
 /**
- * The access policies (addresses without instance keys) an application references in its
- * `policies` expression, read from the plan's `configuration` section: on a first plan the
- * policies' ids are unknown, so these references are the only link between the two.
+ * The resources of `type` in the module of `address` (addresses without instance keys) that its
+ * configuration's expression `field` references, or `undefined` when that expression references
+ * anything else: a variable, a local value, a data source, another module or another attribute.
+ * On a first plan the ids are unknown, so these references are the only link between the two.
  */
-function applicationPolicyReferences(
-  application: PlannedResourceJson,
+function localReferences(
+  address: string,
+  field: string,
+  type: string,
   expressions: ReadonlyMap<string, Record<string, unknown>>,
-): Set<string> {
-  const policies = expressions.get(configAddress(application.address))?.policies;
+): Set<string> | undefined {
+  const expression = expressions.get(configAddress(address))?.[field];
   const references =
-    isRecord(policies) && Array.isArray(policies.references) ? policies.references : [];
+    isRecord(expression) && Array.isArray(expression.references) ? expression.references : [];
   const targets = new Set<string>();
   for (const reference of references) {
-    if (typeof reference !== "string") continue;
-    const target = configAddress(reference).replace(/\.id$/, "");
-    if (target.startsWith(`${ACCESS_POLICY}.`) && target.split(".").length === 2) {
-      targets.add(`${moduleOf(application.address)}${target}`);
-    }
+    if (typeof reference !== "string") return undefined;
+    // The engine lists every step of a reference: `<type>.<name>[0].id`, `<type>.<name>[0]`, ….
+    const [kind, name, attribute, ...rest] = configAddress(reference).split(".");
+    if (kind !== type || name === undefined || rest.length > 0) return undefined;
+    if (attribute !== undefined && attribute !== "id") return undefined;
+    targets.add(`${moduleOf(address)}${kind}.${name}`);
   }
   return targets;
 }
 
 /**
  * The planned policies of an application: by id where the id is known, by the configuration's
- * references where it is not. `unresolved` when one of them can't be found in the plan.
+ * references where it is not. `unresolved` when one of them can't be found in the plan: an id no
+ * planned policy has, fewer referenced policies than entries without a known id, or a reference to
+ * anything but a policy of the application's module.
  */
 function applicationPolicies(
   application: PlannedResourceJson,
-  policies: readonly PlannedResourceJson[],
-  expressions: ReadonlyMap<string, Record<string, unknown>>,
+  plan: AccessPlan,
 ): { found: PlannedResourceJson[]; unresolved: boolean } {
   const entries = Array.isArray(application.values.policies) ? application.values.policies : [];
+  const referenced = localReferences(
+    application.address,
+    "policies",
+    ACCESS_POLICY,
+    plan.expressions,
+  );
   const found = new Set<PlannedResourceJson>();
-  let unresolved = entries.length === 0;
-  let unknownIds = false;
+  let unresolved = entries.length === 0 || referenced === undefined;
+  let unknownIds = 0;
   for (const entry of entries) {
     const id = isRecord(entry) ? entry.id : undefined;
     if (!text(id)) {
-      unknownIds = true;
+      unknownIds += 1;
       continue;
     }
-    const policy = policies.find((p) => p.values.id === id);
+    const policy = plan.policies.find((p) => p.values.id === id);
     if (policy === undefined) unresolved = true;
     else found.add(policy);
   }
-  if (unknownIds) {
-    const referenced = applicationPolicyReferences(application, expressions);
-    const matching = policies.filter((p) => referenced.has(configAddress(p.address)));
-    if (matching.length === 0) unresolved = true;
+  if (unknownIds > 0) {
+    const matching = plan.policies.filter((p) => referenced?.has(configAddress(p.address)));
+    if (matching.length < unknownIds) unresolved = true;
     for (const policy of matching) found.add(policy);
   }
   return { found: [...found], unresolved };
 }
 
-/** True for the deploy's policy: Service Auth, with service tokens as its only includes. */
-function isDeployPolicy(policy: PlannedResourceJson): boolean {
-  const includes = Array.isArray(policy.values.include) ? policy.values.include : [];
+/**
+ * True when every include is one of the plan's service tokens: by its token id when known, else
+ * (`referenced`) when the configuration's include references only the plan's service tokens.
+ */
+function serviceTokenIncludes(
+  include: unknown,
+  unknown: unknown,
+  plan: AccessPlan,
+  referenced: boolean,
+): boolean {
+  if (!Array.isArray(include) || include.length === 0) return false;
+  const tokenIds = plan.tokens.map((token) => token.values.id).filter(text);
+  return include.every((item, index) => {
+    if (!isRecord(item)) return false;
+    // Plan JSON writes every selector the include does not use as null.
+    const selectors = Object.keys(item).filter((key) => item[key] !== null);
+    if (selectors.length !== 1 || selectors[0] !== "service_token") return false;
+    if (!isRecord(item.service_token)) return false;
+    const tokenId = item.service_token.token_id;
+    if (text(tokenId)) return tokenIds.includes(tokenId);
+    const unknownItem = Array.isArray(unknown) ? unknown[index] : undefined;
+    return (
+      referenced &&
+      isRecord(unknownItem) &&
+      isRecord(unknownItem.service_token) &&
+      unknownItem.service_token.token_id === true
+    );
+  });
+}
+
+/** True for the deploy's policy: Service Auth, with the plan's service tokens as its only includes. */
+function isDeployPolicy(policy: PlannedResourceJson, plan: AccessPlan): boolean {
+  const tokens = localReferences(policy.address, "include", SERVICE_TOKEN, plan.expressions);
+  const referenced =
+    tokens !== undefined &&
+    tokens.size > 0 &&
+    [...tokens].every((target) => plan.tokens.some((t) => configAddress(t.address) === target));
   return (
     policy.values.decision === "non_identity" &&
-    includes.length > 0 &&
-    includes.every((item) => {
-      if (!isRecord(item)) return false;
-      // Plan JSON writes every selector the include does not use as null.
-      const selectors = Object.keys(item).filter((key) => item[key] !== null);
-      return selectors.length === 1 && selectors[0] === "service_token";
-    })
+    serviceTokenIncludes(policy.values.include, policy.unknown.include, plan, referenced)
   );
+}
+
+/**
+ * True when an application's policy entry carries a decision or includes of its own (an inline
+ * policy) that let in more than the plan's service tokens. An unknown token id can't be traced from
+ * an entry, so it fails here.
+ */
+function inlineLetsMoreIn(entry: unknown, plan: AccessPlan): boolean {
+  if (!isRecord(entry)) return false;
+  const { decision, include } = entry;
+  if (decision !== undefined && decision !== null && decision !== "non_identity") return true;
+  if (include === undefined || include === null) return false;
+  if (!Array.isArray(include)) return true;
+  return include.length > 0 && !serviceTokenIncludes(include, undefined, plan, false);
 }
 
 /** True when an application's hostname, or one of its destinations, is `host` or a path on it. */
@@ -222,7 +285,7 @@ function policyName(policy: PlannedResourceJson): string {
 function sshAccessResult(
   host: string,
   resources: readonly PlannedResourceJson[],
-  expressions: ReadonlyMap<string, Record<string, unknown>>,
+  plan: AccessPlan,
   records: readonly PlannedResourceJson[],
 ): PolicyResult {
   const title = "Cloudflare Access lets only the deploy's service token reach SSH";
@@ -238,14 +301,19 @@ function sshAccessResult(
         : `No self-hosted Access application covers ${host}, but its DNS record sends it to the tunnel, so anyone could reach the server's SSH. Render the infrastructure again with \`opscrew provision\`.`,
     );
   }
-  const policies = resources.filter((r) => r.type === ACCESS_POLICY);
   const problems: string[] = [];
   for (const application of applications) {
-    const { found, unresolved } = applicationPolicies(application, policies, expressions);
+    const { found, unresolved } = applicationPolicies(application, plan);
     if (unresolved) {
       problems.push(`OpsCrew cannot tell which policies ${application.address} has`);
     }
-    for (const policy of found.filter((p) => !isDeployPolicy(p))) {
+    const entries = Array.isArray(application.values.policies) ? application.values.policies : [];
+    if (entries.some((entry) => inlineLetsMoreIn(entry, plan))) {
+      problems.push(
+        `a policy written into ${application.address} lets in more than the deploy's service token`,
+      );
+    }
+    for (const policy of found.filter((p) => !isDeployPolicy(p, plan))) {
       problems.push(
         `the policy ${policyName(policy)} lets in more than the deploy's service token`,
       );
@@ -304,10 +372,14 @@ export function evaluateTunnelPolicies(
     }
   }
   if (sshHosts.size === 0) return results;
-  const expressions = configResourceExpressions(planJson);
+  const plan: AccessPlan = {
+    policies: resources.filter((r) => r.type === ACCESS_POLICY),
+    tokens: resources.filter((r) => r.type === SERVICE_TOKEN),
+    expressions: configResourceExpressions(planJson),
+  };
   for (const [host, tunnelIds] of sshHosts) {
     const records = resources.filter((r) => r.type === DNS_RECORD && r.values.name === host);
-    results.push(sshAccessResult(host, resources, expressions, records));
+    results.push(sshAccessResult(host, resources, plan, records));
     for (const record of records) results.push(sshRecordResult(host, record, tunnelIds));
   }
   return results;

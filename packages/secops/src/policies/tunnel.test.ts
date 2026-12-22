@@ -3,6 +3,9 @@ import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "./plan";
 
+const ACCESS_APPLICATION = "cloudflare_zero_trust_access_application";
+const ACCESS_POLICY = "cloudflare_zero_trust_access_policy";
+const SERVICE_TOKEN = "cloudflare_zero_trust_access_service_token";
 const DOMAIN = "shop.example.com";
 const SSH_HOST = "ssh-shop.example.com";
 const PORTAINER_HOST = "portainer-shop.example.com";
@@ -205,21 +208,30 @@ function appAccess(): Resource[] {
   ];
 }
 
-/** References of `policies = [{ id = cloudflare_zero_trust_access_policy.<name>[0].id, … }]`. */
-function policyReferences(...names: string[]) {
-  return names.flatMap((name) => [
-    `cloudflare_zero_trust_access_policy.${name}[0].id`,
-    `cloudflare_zero_trust_access_policy.${name}[0]`,
-    `cloudflare_zero_trust_access_policy.${name}`,
-  ]);
+/**
+ * The references the engine lists for `<type>.<name>[0].id` of each name, as in
+ * `policies = [{ id = cloudflare_zero_trust_access_policy.<name>[0].id, … }]`. A name with a dot is
+ * a whole reference of its own (`var.extra_policy_id`), listed as it is.
+ */
+function references(type: string, names: string[]) {
+  return names.flatMap((name) =>
+    name.includes(".")
+      ? [name]
+      : [`${type}.${name}[0].id`, `${type}.${name}[0]`, `${type}.${name}`],
+  );
 }
 
 /**
  * `show -json` of a root: its resources in `planned_values` (unknown attributes left out, as the
- * engine does), their `after_unknown`, and the access module's configuration with the policies
- * each application references (`references` by application name).
+ * engine does), their `after_unknown`, and the access module's configuration: the policies each
+ * application references (`applications`, by application name) and the service tokens each
+ * policy's include references (`includes`, by policy name).
  */
-function planJson(resources: Resource[], references: Record<string, string[]> = { ssh: ["ssh"] }) {
+function planJson(
+  resources: Resource[],
+  applications: Record<string, string[]> = { ssh: ["ssh"] },
+  { includes = { ssh: ["ssh"] } }: { includes?: Record<string, string[]> } = {},
+) {
   const address = (r: Resource) => `module.${r.module}.${r.type}.${r.name}${r.index ?? ""}`;
   const modules = [...new Set(resources.map((r) => r.module))];
   return {
@@ -251,13 +263,24 @@ function planJson(resources: Resource[], references: Record<string, string[]> = 
           access: {
             source: "../modules/cloudflare-access",
             module: {
-              resources: Object.entries(references).map(([name, policies]) => ({
-                address: `cloudflare_zero_trust_access_application.${name}`,
-                mode: "managed",
-                type: "cloudflare_zero_trust_access_application",
-                name,
-                expressions: { policies: { references: policyReferences(...policies) } },
-              })),
+              resources: [
+                ...Object.entries(applications).map(([name, policies]) => ({
+                  address: `cloudflare_zero_trust_access_application.${name}`,
+                  mode: "managed",
+                  type: "cloudflare_zero_trust_access_application",
+                  name,
+                  expressions: {
+                    policies: { references: references(ACCESS_POLICY, policies) },
+                  },
+                })),
+                ...Object.entries(includes).map(([name, tokens]) => ({
+                  address: `${ACCESS_POLICY}.${name}`,
+                  mode: "managed",
+                  type: ACCESS_POLICY,
+                  name,
+                  expressions: { include: { references: references(SERVICE_TOKEN, tokens) } },
+                })),
+              ],
             },
           },
         },
@@ -377,18 +400,47 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
   });
 
   describe("SSH's Access application", () => {
-    const failsAccess = (
+    const accessResult = (
       resources: Resource[],
-      references: Record<string, string[]> = OWN_REFERENCES,
-    ) => {
-      const result = only(
-        evaluatePlanPolicies(planJson(resources, references), ownPlan()),
+      applications: Record<string, string[]> = OWN_REFERENCES,
+      includes?: Record<string, string[]>,
+    ) =>
+      only(
+        evaluatePlanPolicies(planJson(resources, applications, { includes }), ownPlan()),
         "tunnel-ssh-access",
       );
+    const failsAccess = (...args: Parameters<typeof accessResult>) => {
+      const result = accessResult(...args);
       expect(result.passed).toBe(false);
       expect(result.severity).toBe("high");
       return result;
     };
+    /**
+     * A later plan: every id known, the deploy's policy including the planned token by its id, and
+     * the SSH application's one entry pointing at `sshPolicyId`, with `entry`'s fields added.
+     */
+    const withIds = (sshPolicyId: string, entry: Record<string, unknown> = {}) =>
+      ownTunnelResources({ appAccess: true }).map((r) => {
+        if (r.type === SERVICE_TOKEN) {
+          return { ...r, values: { ...r.values, id: "token-ssh" }, unknown: {} };
+        }
+        if (r.type === ACCESS_POLICY) {
+          const includes =
+            r.name === "ssh" ? [include({ service_token: { token_id: "token-ssh" } })] : undefined;
+          const values = {
+            ...r.values,
+            id: `policy-${r.name}`,
+            ...(includes ? { include: includes } : {}),
+          };
+          return { ...r, values, unknown: {} };
+        }
+        if (r.type === ACCESS_APPLICATION) {
+          const id = r.name === "ssh" ? sshPolicyId : `policy-${r.name}`;
+          const policies = [{ id, precedence: 1, ...(r.name === "ssh" ? entry : {}) }];
+          return { ...r, values: { ...r.values, policies }, unknown: {} };
+        }
+        return r;
+      });
 
     it("fails an everyone include next to the service token", () => {
       failsAccess(
@@ -436,23 +488,89 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
     });
 
     it("matches known policy ids on a later plan, and fails one that is not the deploy's", () => {
-      const withIds = (sshPolicyId: string) =>
-        ownTunnelResources({ appAccess: true }).map((r) => {
-          if (r.type === "cloudflare_zero_trust_access_policy") {
-            return { ...r, values: { ...r.values, id: `policy-${r.name}` }, unknown: {} };
-          }
-          if (r.type === "cloudflare_zero_trust_access_application") {
-            const id = r.name === "ssh" ? sshPolicyId : `policy-${r.name}`;
-            const policies = [{ id, precedence: 1 }];
-            return { ...r, values: { ...r.values, policies }, unknown: {} };
-          }
-          return r;
-        });
-      const ok = evaluatePlanPolicies(planJson(withIds("policy-ssh"), {}), ownPlan());
-      expect(only(ok, "tunnel-ssh-access").passed).toBe(true);
+      expect(accessResult(withIds("policy-ssh"), {}).passed).toBe(true);
       failsAccess(withIds("policy-app_health"), {});
       // A policy the plan does not hold cannot be checked.
       failsAccess(withIds("policy-elsewhere"), {});
+    });
+
+    it("fails two entries without known ids when only one planned policy is referenced", () => {
+      const twoEntries = mutate(ownTunnelResources(), ACCESS_APPLICATION, "ssh", (r) => ({
+        ...r,
+        values: { ...r.values, policies: [{ precedence: 1 }, { precedence: 2 }] },
+        unknown: { id: true, policies: [{ id: true }, { id: true }] },
+      }));
+      // `policies = [{ id = …access_policy.ssh[0].id }, { id = var.extra_policy_id }]`
+      const result = failsAccess(twoEntries, { ssh: ["ssh", "var.extra_policy_id"] });
+      expect(result.message).toContain(
+        "OpsCrew cannot tell which policies module.access.cloudflare_zero_trust_access_application.ssh[0] has",
+      );
+      // The second entry's policy is not in the configuration's references at all.
+      failsAccess(twoEntries, { ssh: ["ssh"] });
+    });
+
+    it("fails a policies expression that references anything but the module's access policies", () => {
+      for (const reference of [
+        "var.extra_policy_id",
+        "local.policy_id",
+        "data.cloudflare_zero_trust_access_policy.shared.id",
+        "module.policies.id",
+        "cloudflare_zero_trust_access_policy.app[0].decision",
+      ]) {
+        const result = failsAccess(ownTunnelResources(), { ssh: ["ssh", reference] });
+        expect(result.message, reference).toContain("OpsCrew cannot tell which policies");
+      }
+    });
+
+    it("checks a policy written into the application's own entry", () => {
+      // A first plan: the entry's id is unknown, and it carries a bypass for everyone.
+      const inline = mutate(ownTunnelResources(), ACCESS_APPLICATION, "ssh", (r) => ({
+        ...r,
+        values: {
+          ...r.values,
+          policies: [{ precedence: 1, decision: "bypass", include: [include({ everyone: {} })] }],
+        },
+      }));
+      expect(failsAccess(inline).message).toContain(
+        "a policy written into module.access.cloudflare_zero_trust_access_application.ssh[0] lets in more than the deploy's service token",
+      );
+      // A later plan: the entry carries the deploy's own decision and include, or other ones.
+      const token = include({ service_token: { token_id: "token-ssh" } });
+      expect(
+        accessResult(withIds("policy-ssh", { decision: "non_identity", include: [token] }), {})
+          .passed,
+      ).toBe(true);
+      failsAccess(withIds("policy-ssh", { decision: "bypass" }), {});
+      failsAccess(
+        withIds("policy-ssh", { decision: "non_identity", include: [include({ everyone: {} })] }),
+        {},
+      );
+      failsAccess(
+        withIds("policy-ssh", {
+          decision: "non_identity",
+          include: [include({ service_token: { token_id: "token-elsewhere" } })],
+        }),
+        {},
+      );
+    });
+
+    it("accepts only a service token the plan holds in the deploy's policy", () => {
+      // A later plan: the include's known token id must be a planned token's.
+      const otherToken = mutate(withIds("policy-ssh"), ACCESS_POLICY, "ssh", (r) => ({
+        ...r,
+        values: {
+          ...r.values,
+          include: [include({ service_token: { token_id: "token-elsewhere" } })],
+        },
+      }));
+      expect(failsAccess(otherToken, {}).message).toContain(
+        "the policy OpsCrew deploy (shop) lets in more than the deploy's service token",
+      );
+      // A first plan: the unknown token id must come from a service token of the module.
+      failsAccess(ownTunnelResources(), OWN_REFERENCES, { ssh: ["module.tokens.token_id"] });
+      failsAccess(ownTunnelResources(), OWN_REFERENCES, { ssh: ["ssh", "var.token_id"] });
+      failsAccess(ownTunnelResources(), OWN_REFERENCES, { ssh: ["missing"] });
+      failsAccess(ownTunnelResources(), OWN_REFERENCES, {});
     });
 
     it("fails closed when it cannot tell which policies the application has", () => {
