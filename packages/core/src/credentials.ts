@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isSecretEnvName } from "./env";
 import { isUserFacingError, OpsCrewError } from "./errors";
 import {
   restrictPrivateKeyPermissions,
@@ -59,12 +60,25 @@ function isNote(line: string): boolean {
   return trimmed === "" || trimmed.startsWith("#");
 }
 
-/** The file's text, `undefined` when there is no file. */
+/** Errors that mean the path is there but OpsCrew can't read it: another owner, or a folder. */
+const UNREADABLE = new Set(["EACCES", "EPERM", "EISDIR"]);
+
+/**
+ * The file's text, `undefined` when there is no file. Refuses one OpsCrew can't read (owned by
+ * root after a `sudo` run, or a folder at that path) with what to do.
+ */
 async function readText(file: string): Promise<string | undefined> {
   try {
     return await readFile(file, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    if (code !== undefined && UNREADABLE.has(code)) {
+      throw new OpsCrewError("PHASE_PRECONDITION", `OpsCrew can't read ${file}.`, {
+        hint: "Make sure it's a file you own (a run with sudo can leave it owned by root), or remove it, then try again.",
+        cause: error,
+      });
+    }
     throw error;
   }
 }
@@ -82,11 +96,12 @@ function unknownName(name: string): OpsCrewError {
 }
 
 /**
- * The tokens stored in the credentials file, each value registered with `redactor` (labelled with
- * its name) before it is returned. A missing file holds none. Lines that aren't blank, a comment or
+ * The tokens stored in the credentials file, each secret value ({@link isSecretEnvName}, as
+ * `registerEnvSecrets` masks the environment's) registered with `redactor` (labelled with its name)
+ * before it is returned. A missing file holds none. Lines that aren't blank, a comment or
  * `NAME=value` with one of `io.allowed` are ignored with a warning naming their line
- * number. Refuses a file other users may be able to open: POSIX mode bits for group or others, or
- * on Windows an ACL that isn't owner-only.
+ * number. Refuses a file OpsCrew can't read, and one other users may be able to open: POSIX mode
+ * bits for group or others, or on Windows an ACL that isn't owner-only.
  */
 export async function readStoredTokens(
   io: CredentialsIo,
@@ -122,13 +137,16 @@ export async function readStoredTokens(
     }
     tokens[match[1] as string] = value;
   }
-  for (const [name, value] of Object.entries(tokens)) redactor.addLiteral(value, name);
+  for (const [name, value] of Object.entries(tokens)) {
+    if (isSecretEnvName(name)) redactor.addLiteral(value, name);
+  }
   return { tokens, warnings };
 }
 
 /**
- * Replaces the credentials file with `lines` atomically: an owner-only temp file in the same
- * folder, then a rename over the file. Saves nothing when the temp file can't be made owner-only.
+ * Replaces the credentials file with `lines` atomically: a temp file in the same folder, created
+ * empty and made owner-only before the tokens go in (Windows ignores the mode), then a rename over
+ * the file. Saves nothing when the temp file can't be made owner-only.
  */
 async function replaceFile(io: CredentialsIo, lines: string[], change: string): Promise<void> {
   const platform = io.platform ?? process.platform;
@@ -138,7 +156,7 @@ async function replaceFile(io: CredentialsIo, lines: string[], change: string): 
   const restrict =
     io.restrict ?? ((file: string) => restrictPrivateKeyPermissions(file, { platform }));
   try {
-    await writeFile(temp, lines.map((line) => `${line}\n`).join(""), { mode: 0o600, flag: "wx" });
+    await writeFile(temp, "", { mode: 0o600, flag: "wx" });
     if (!(await restrict(temp))) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
@@ -151,6 +169,7 @@ async function replaceFile(io: CredentialsIo, lines: string[], change: string): 
         },
       );
     }
+    await writeFile(temp, lines.map((line) => `${line}\n`).join(""));
     await rename(temp, io.file);
   } catch (error) {
     await rm(temp, { force: true });
@@ -260,9 +279,9 @@ export function credentialsSetHint(
     .sort((a, b) => a.at - b.at)
     .map(({ name }) => name);
   if (named.length === 0) return undefined;
-  const store =
+  const command =
     named.length === 1
-      ? `store it in OpsCrew's credentials file: run \`npx opscrew credentials set ${named[0]}\``
-      : `store the ones it needs in OpsCrew's credentials file: run \`npx opscrew credentials set <NAME>\` for each of ${named.join(", ")}`;
-  return `Or ${store} in your terminal and paste the token at its hidden prompt, then ${retry}.`;
+      ? `\`npx opscrew credentials set ${named[0]}\``
+      : `\`npx opscrew credentials set <NAME>\` for the one you use (${named.slice(0, -1).join(", ")} or ${named.at(-1)})`;
+  return `Or store it in OpsCrew's credentials file: run ${command} in your terminal and paste the token at its hidden prompt, then ${retry}.`;
 }

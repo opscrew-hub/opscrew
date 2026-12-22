@@ -1,4 +1,4 @@
-import { chmod, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -108,6 +108,61 @@ describe("readStoredTokens", () => {
     expect(out).toContain("[REDACTED:GITHUB_TOKEN]");
   });
 
+  it("registers only secret names' values, as the environment's are, not plain settings", async () => {
+    const io = await store({ allowed: [...ALLOWED, "OPSCREW_HOSTING_URL", "OPSCREW_SFTP_USER"] });
+    const url = "https://panel.example.com:2083";
+    await writeFile(
+      io.file,
+      `HCLOUD_TOKEN=${HCLOUD}\nOPSCREW_HOSTING_URL=${url}\nOPSCREW_SFTP_USER=deploy-user\n`,
+    );
+    const redactor = new Redactor({ rules: [] });
+    const { tokens } = await readStoredTokens(io, redactor);
+    expect(tokens).toEqual({
+      HCLOUD_TOKEN: HCLOUD,
+      OPSCREW_HOSTING_URL: url,
+      OPSCREW_SFTP_USER: "deploy-user",
+    });
+    expect(redactor.redact(`${HCLOUD} ${url} deploy-user`)).toBe(
+      `[REDACTED:HCLOUD_TOKEN] ${url} deploy-user`,
+    );
+  });
+
+  it("refuses a folder at the file's path, saying to remove it, and set and remove refuse it too", async () => {
+    const io = await store();
+    await mkdir(io.file);
+    const error = await refusal(readStoredTokens(io, new Redactor()));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toBe(`OpsCrew can't read ${io.file}.`);
+    expect(error.hint).toBe(
+      "Make sure it's a file you own (a run with sudo can leave it owned by root), or remove it, then try again.",
+    );
+    for (const change of [
+      () => writeStoredToken(io, "HCLOUD_TOKEN", HCLOUD),
+      () => removeStoredToken(io, "HCLOUD_TOKEN"),
+    ]) {
+      const refused = await refusal(change());
+      expect(refused.code).toBe("PHASE_PRECONDITION");
+      expect(refused.message).toBe(`OpsCrew can't read ${io.file}.`);
+    }
+    expect(await readdir(dirname(io.file))).toEqual(["credentials.env"]);
+  });
+
+  // Root may open any file, so this runs only as another user.
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "refuses a file whose permissions shut OpsCrew out (EACCES)",
+    async () => {
+      const io = await store();
+      await writeFile(io.file, `HCLOUD_TOKEN=${HCLOUD}\n`);
+      await chmod(io.file, 0o000);
+      const error = await refusal(readStoredTokens(io, new Redactor()));
+      expect(error.message).toBe(`OpsCrew can't read ${io.file}.`);
+      const save = await refusal(writeStoredToken(io, "GITHUB_TOKEN", GITHUB));
+      expect(save.message).toBe(`OpsCrew can't read ${io.file}.`);
+      expect(save.hint).toContain("remove it, then try again");
+      await chmod(io.file, 0o600);
+    },
+  );
+
   it("refuses a file other users can read on POSIX, with the chmod to run", async () => {
     for (const mode of [0o100644, 0o100640, 0o100604, 0o100620]) {
       const io = await store({ fileMode: async () => mode });
@@ -160,6 +215,8 @@ describe("writeStoredToken", () => {
     const io = await store({
       restrict: async (file) => {
         restricted.push(file);
+        // Made owner-only while still empty: the token goes in only after (Windows ignores the mode).
+        expect(await readFile(file, "utf8")).toBe("");
         return true;
       },
     });
@@ -233,7 +290,13 @@ describe("writeStoredToken", () => {
   });
 
   it("saves nothing when the file can't be made owner-only, leaving the old file as it was", async () => {
-    const io = await store({ restrict: async () => false });
+    const seen: string[] = [];
+    const io = await store({
+      restrict: async (file) => {
+        seen.push(await readFile(file, "utf8"));
+        return false;
+      },
+    });
     await writeFile(io.file, `GITHUB_TOKEN=${GITHUB}\n`);
     const error = await refusal(writeStoredToken(io, "HCLOUD_TOKEN", HCLOUD));
     expect(error.code).toBe("PHASE_PRECONDITION");
@@ -245,6 +308,8 @@ describe("writeStoredToken", () => {
     );
     expect(await readFile(io.file, "utf8")).toBe(`GITHUB_TOKEN=${GITHUB}\n`);
     expect(await readdir(dirname(io.file))).toEqual(["credentials.env"]);
+    // The temp file it couldn't restrict never held the token, and is gone.
+    expect(seen).toEqual([""]);
 
     const windows = await store({ platform: "win32", restrict: async () => false });
     const onWindows = await refusal(writeStoredToken(windows, "HCLOUD_TOKEN", HCLOUD));
@@ -327,17 +392,20 @@ describe("credentialsSetHint", () => {
     );
   });
 
-  it("lists several named variables in the order the error names them", () => {
+  it("names the alternatives in the order the error names them, asking for the one used", () => {
     const error = new OpsCrewError(
       "CREDENTIALS_MISSING",
       "No GitHub token found: set GITHUB_TOKEN or GH_TOKEN.",
-      { hint: "Cloudflare also needs CLOUDFLARE_API_TOKEN." },
     );
-    const hint = credentialsSetHint(error, ALLOWED, "run the command again");
-    expect(hint).toContain(
-      "`npx opscrew credentials set <NAME>` for each of GITHUB_TOKEN, CLOUDFLARE_API_TOKEN",
+    expect(credentialsSetHint(error, [...ALLOWED, "GH_TOKEN"], "run the command again")).toBe(
+      "Or store it in OpsCrew's credentials file: run `npx opscrew credentials set <NAME>` for the one you use (GITHUB_TOKEN or GH_TOKEN) in your terminal and paste the token at its hidden prompt, then run the command again.",
     );
-    expect(hint).toContain("then run the command again.");
+    const three = new OpsCrewError("CREDENTIALS_MISSING", "Set HCLOUD_TOKEN.", {
+      hint: "Or GITHUB_TOKEN, or CLOUDFLARE_API_TOKEN.",
+    });
+    expect(credentialsSetHint(three, ALLOWED, "x")).toContain(
+      "for the one you use (HCLOUD_TOKEN, GITHUB_TOKEN or CLOUDFLARE_API_TOKEN)",
+    );
   });
 
   it("adds nothing to other errors, or to a missing token outside the allowed names", () => {
