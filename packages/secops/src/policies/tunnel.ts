@@ -878,11 +878,38 @@ export function evaluateTunnelPolicies(
   const recordsHeldBack = rootVariable(planJson, "protected_route_records") === false;
   const heldBack = recordsHeldBack && rootVariable(planJson, "access_applications") === false;
   const dnsRecords = resources.filter((r) => r.type === DNS_RECORD);
-  // Only a hostname whose tunnel the plan holds (forgetting one fails above): the routes check
-  // keeps it off every other tunnel.
+  // A plan with no tunnel at all (a destroy) checks no hostname; forgetting one fails above. A plan
+  // that keeps tunnels but not the one OpsCrew puts a deploy hostname on has moved or dropped it.
+  const tunnels = resources.filter((r) => r.type === TUNNEL);
+  for (const resource of tunnels) {
+    const config = resource.address.replace(`.${TUNNEL}.this`, `.${TUNNEL_CONFIG}.this`);
+    if (TUNNEL_ADDRESS.test(resource.address) && !expected.has(config)) {
+      results.push(
+        high(
+          "tunnel-ingress",
+          INGRESS_TITLE,
+          false,
+          `${resource.address} is a tunnel OpsCrew doesn't render for this deploy plan. ${RENDER_AGAIN}`,
+          resource.address,
+        ),
+      );
+    }
+  }
   for (const host of deployHosts(deployPlan)) {
     const tunnel = resources.find((r) => r.address === host.tunnel);
-    if (tunnel === undefined) continue;
+    if (tunnel === undefined) {
+      if (tunnels.length > 0) {
+        results.push(
+          high(
+            "tunnel-ssh-access",
+            accessTitle(host),
+            false,
+            `The plan keeps tunnels but not ${host.tunnel}, which carries ${host.name}: it moves or drops the tunnel in front of ${serviceOf(host)}. ${RENDER_AGAIN}`,
+          ),
+        );
+      }
+      continue;
+    }
     if (!host.ssh) {
       const named = rootVariable(planJson, "portainer_hostname");
       if (typeof named !== "string" || dnsName(named) !== dnsName(host.name)) {

@@ -1620,6 +1620,27 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       }
     });
 
+    it("fails a plan that moves the deploy's tunnel to another module (round 4)", () => {
+      // The tunnel and its SSH record moved to module.edge, module.tunnel's config dropped: the
+      // checks of the SSH hostname must not be skipped because its tunnel isn't where it was.
+      const moved = ownTunnelResources().map((resource) =>
+        resource.module === "tunnel" ? { ...resource, module: "edge" } : resource,
+      );
+      const failures = evaluatePlanPolicies(planJson(moved), ownPlan()).filter((r) => !r.passed);
+      expect(
+        failures.some(
+          (r) => r.policyId === "tunnel-ssh-access" && /moves or drops the tunnel/.test(r.message),
+        ),
+      ).toBe(true);
+      expect(
+        failures.some(
+          (r) =>
+            r.policyId === "tunnel-ingress" &&
+            r.resource === "module.edge.cloudflare_zero_trust_tunnel_cloudflared.this",
+        ),
+      ).toBe(true);
+    });
+
     it("fails page rules, load balancers and the provider's older Access and record names", () => {
       for (const type of [
         "cloudflare_page_rule",
