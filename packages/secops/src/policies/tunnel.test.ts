@@ -271,9 +271,9 @@ function planJson(
             module: {
               resources: [
                 ...Object.entries(applications).map(([name, policies]) => ({
-                  address: `cloudflare_zero_trust_access_application.${name}`,
+                  address: `${ACCESS_APPLICATION}.${name}`,
                   mode: "managed",
-                  type: "cloudflare_zero_trust_access_application",
+                  type: ACCESS_APPLICATION,
                   name,
                   expressions: {
                     policies: { references: references(ACCESS_POLICY, policies) },

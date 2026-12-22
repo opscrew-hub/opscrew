@@ -221,11 +221,12 @@ function applicationPolicies(
 
 /**
  * True when every include is one of the plan's service tokens: by its token id when known, else
- * (`referenced`) when the configuration's include references only the plan's service tokens.
+ * (`unknownInclude` marks it unknown) when the configuration's include references only the plan's
+ * service tokens (`referenced`).
  */
 function serviceTokenIncludes(
   include: unknown,
-  unknown: unknown,
+  unknownInclude: unknown,
   plan: AccessPlan,
   referenced: boolean,
 ): boolean {
@@ -239,7 +240,7 @@ function serviceTokenIncludes(
     if (!isRecord(item.service_token)) return false;
     const tokenId = item.service_token.token_id;
     if (text(tokenId)) return tokenIds.includes(tokenId);
-    const unknownItem = Array.isArray(unknown) ? unknown[index] : undefined;
+    const unknownItem = Array.isArray(unknownInclude) ? unknownInclude[index] : undefined;
     return (
       referenced &&
       isRecord(unknownItem) &&
