@@ -1,5 +1,6 @@
 import { createInterface, emitKeypressEvents } from "node:readline";
 import { PassThrough } from "node:stream";
+import { text } from "@clack/prompts";
 import { afterEach, describe, expect, it } from "vitest";
 import { withEditableTerm } from "./prompts";
 
@@ -47,8 +48,22 @@ describe("withEditableTerm (#495)", () => {
     process.env.TERM = "dumb";
     const editor = lineEditor();
     await editor.type(`C:\\ax${BACKSPACE}bd`);
-    expect(editor.rl.line).not.toBe("C:\\abd");
+    expect(editor.rl.line).toBe(`C:\\ax${BACKSPACE}bd`);
     editor.rl.close();
+  });
+
+  it("lets a real clack prompt edit under an inherited TERM=dumb", async () => {
+    // Guards clack making its line editor before withEditableTerm puts TERM back: an await before
+    // it, in a later clack, would bring #495 back.
+    process.env.TERM = "dumb";
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const answer = withEditableTerm(() => text({ message: "Path", input, output }), {
+      interactive: true,
+    });
+    input.write(`${KEYS}\r`);
+    expect(await answer).toBe("C:\\abcd");
+    expect(process.env.TERM).toBe("dumb");
   });
 
   it("leaves TERM alone when it isn't dumb, or when no terminal is attached", () => {

@@ -28,7 +28,7 @@ import {
   systemClock,
 } from "@opscrew/core";
 import type { CliContext } from "./context";
-import { clackPrompts as uiPrompts } from "./ui/prompts";
+import { clackPrompts } from "./ui/prompts";
 
 /** The terminal prompts the interactive handler uses; replaced by fakes in tests. */
 export interface ApprovalPrompts {
@@ -36,9 +36,6 @@ export interface ApprovalPrompts {
   text(options: { message: string; placeholder?: string }): Promise<string | symbol>;
   isCancel(value: unknown): value is symbol;
 }
-
-/** The terminal's approval prompts: the CLI's clack prompts, which keep editing working (#495). */
-const clackPrompts: ApprovalPrompts = uiPrompts;
 
 export interface InteractiveApprovalHandlerOptions {
   /** Where the request summary is printed (already redacted by the context). */
