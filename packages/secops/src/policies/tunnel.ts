@@ -3,8 +3,9 @@
  * read from the plan JSON alone, so they cover every root that holds a tunnel: a server the user
  * owns, one OpsCrew created and serves through the tunnel, and a Portainer target.
  *
- * - `tunnel-ingress`, for each tunnel's routes: the last one is the `http_status:404` catch-all,
- *   and every route goes to the server itself, where the connector runs. A Portainer target's
+ * - `tunnel-ingress`, for each tunnel's routes: the last one, and only that one, has no hostname
+ *   and is the `http_status:404` catch-all; SSH goes only to one exact hostname (no wildcard); and
+ *   every route goes to the server itself, where the connector runs. A Portainer target's
  *   connectors run in its stacks and reach Caddy on the stack's network or the user's Portainer, so
  *   there only SSH routes (never OpsCrew's) must stay on the connector's host.
  * - `tunnel-ssh-access`, for each hostname a route sends to `ssh://`: a self-hosted Access
@@ -93,9 +94,18 @@ function ingressResult(config: PlannedResourceJson, onServer: boolean): PolicyRe
   if (last === undefined || last.service !== CATCH_ALL || text(last.hostname) || text(last.path)) {
     problems.push(`its last route is not the ${CATCH_ALL} catch-all for every other hostname`);
   }
-  for (const rule of ingress) {
+  for (const [index, rule] of ingress.entries()) {
+    const where = text(rule.hostname) ? rule.hostname : "a route without a hostname";
+    // cloudflared takes the first route that matches: one without a hostname matches every hostname.
+    if (!text(rule.hostname) && index < ingress.length - 1) {
+      problems.push(
+        "a route without a hostname comes before the last route, so it takes every hostname",
+      );
+    }
+    if (isSsh(rule) && (!text(rule.hostname) || rule.hostname.includes("*"))) {
+      problems.push(`${where} carries SSH, which OpsCrew routes only for its one exact hostname`);
+    }
     if ((onServer || isSsh(rule)) && !isLocal(rule.service)) {
-      const where = text(rule.hostname) ? rule.hostname : "a route without a hostname";
       problems.push(`${where} goes somewhere other than the server itself`);
     }
   }

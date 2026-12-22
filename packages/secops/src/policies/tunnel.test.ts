@@ -536,6 +536,45 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       expect(only(passing, "tunnel-ingress").passed).toBe(true);
     });
 
+    it("fails SSH on a route without a hostname ahead of the app's", () => {
+      // cloudflared would send the app's own hostname to sshd, with no Access in front of it.
+      const result = failsIngress([
+        route("ssh://localhost:22"),
+        route("http://localhost:18080", DOMAIN),
+        CATCH_ALL,
+      ]);
+      expect(result.message).toContain(
+        "a route without a hostname comes before the last route, so it takes every hostname",
+      );
+      expect(result.message).toContain(
+        "a route without a hostname carries SSH, which OpsCrew routes only for its one exact hostname",
+      );
+    });
+
+    it("fails SSH on a wildcard hostname", () => {
+      const result = failsIngress([
+        route("http://localhost:18080", DOMAIN),
+        route("ssh://localhost:22", "*.example.com"),
+        CATCH_ALL,
+      ]);
+      expect(result.message).toContain(
+        "*.example.com carries SSH, which OpsCrew routes only for its one exact hostname",
+      );
+    });
+
+    it("fails any route without a hostname before the last one", () => {
+      failsIngress([
+        route("http://localhost:18080"),
+        route("ssh://localhost:22", SSH_HOST),
+        CATCH_ALL,
+      ]);
+      failsIngress([
+        route("http://localhost:18080", null, "^/admin"),
+        route("ssh://localhost:22", SSH_HOST),
+        CATCH_ALL,
+      ]);
+    });
+
     it("fails SSH routed to another host", () => {
       failsIngress([
         route("http://localhost:18080", DOMAIN),
