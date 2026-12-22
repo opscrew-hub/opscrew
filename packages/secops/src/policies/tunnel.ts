@@ -4,9 +4,9 @@
  * owns, one OpsCrew created and serves through the tunnel, and a Portainer target.
  *
  * - `tunnel-ingress`, for each tunnel's routes: the last one is the `http_status:404` catch-all,
- *   and a tunnel that carries SSH (its connector runs on the server) routes only to the server
- *   itself. A tunnel without SSH runs in a Portainer stack and reaches Caddy on the stack's network
- *   or the user's Portainer, so only its catch-all is checked.
+ *   and every route goes to the server itself, where the connector runs. A Portainer target's
+ *   connectors run in its stacks and reach Caddy on the stack's network or the user's Portainer, so
+ *   there only SSH routes (never OpsCrew's) must stay on the connector's host.
  * - `tunnel-ssh-access`, for each hostname a route sends to `ssh://`: a self-hosted Access
  *   application covers it, and every policy of every application on it is the deploy's Service
  *   Auth policy (`non_identity`, the service token as its only include). The app's own Access and
@@ -21,6 +21,7 @@
  */
 import type { PlannedResourceJson, PolicyResult } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { configResourceExpressions } from "./plan-json";
 
 const TUNNEL_CONFIG = "cloudflare_zero_trust_tunnel_cloudflared_config";
@@ -71,8 +72,11 @@ function text(value: unknown): value is string {
   return typeof value === "string" && value !== "";
 }
 
-/** `tunnel-ingress` for one tunnel's config. Never names a route's service (an address). */
-function ingressResult(config: PlannedResourceJson): PolicyResult {
+/**
+ * `tunnel-ingress` for one tunnel's config; `onServer` when its connector runs on the server (every
+ * target but Portainer). Never names a route's service (an address).
+ */
+function ingressResult(config: PlannedResourceJson, onServer: boolean): PolicyResult {
   const title = "The tunnel routes only where it should";
   const ingress = ingressOf(config);
   if (ingress === undefined) {
@@ -89,7 +93,6 @@ function ingressResult(config: PlannedResourceJson): PolicyResult {
   if (last === undefined || last.service !== CATCH_ALL || text(last.hostname) || text(last.path)) {
     problems.push(`its last route is not the ${CATCH_ALL} catch-all for every other hostname`);
   }
-  const onServer = ingress.some(isSsh);
   for (const rule of ingress) {
     if ((onServer || isSsh(rule)) && !isLocal(rule.service)) {
       const where = text(rule.hostname) ? rule.hostname : "a route without a hostname";
@@ -103,7 +106,7 @@ function ingressResult(config: PlannedResourceJson): PolicyResult {
     problems.length > 0
       ? `The tunnel's routes are not OpsCrew's: ${problems.join("; ")}. Render the infrastructure again with \`opscrew provision\`.`
       : onServer
-        ? "Every route of the tunnel goes to the server itself (SSH to its own port), and any other hostname gets a 404."
+        ? "Every route of the tunnel goes to the server itself, and any other hostname gets a 404."
         : "Any hostname or path the tunnel does not route gets a 404.",
     config.address,
   );
@@ -276,9 +279,11 @@ function sshRecordResult(
 export function evaluateTunnelPolicies(
   resources: readonly PlannedResourceJson[],
   planJson: unknown,
+  deployPlan: DeployPlan,
 ): PolicyResult[] {
   const configs = resources.filter((r) => r.type === TUNNEL_CONFIG);
-  const results = configs.map(ingressResult);
+  const onServer = deployPlan.target.provider !== "portainer";
+  const results = configs.map((config) => ingressResult(config, onServer));
   // Each SSH hostname and the ids of the tunnels routing it.
   const sshHosts = new Map<string, unknown[]>();
   for (const config of configs) {

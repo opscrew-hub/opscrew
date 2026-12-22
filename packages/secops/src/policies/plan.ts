@@ -987,7 +987,7 @@ export function evaluatePlanPolicies(
       }
     }
   }
-  results.push(...evaluateTunnelPolicies(resources, planJson));
+  results.push(...evaluateTunnelPolicies(resources, planJson, deployPlan));
   results.push(...evaluateGameServerPolicies(deployPlan));
   results.push(...evaluateCompanionPolicies(deployPlan));
   results.push(...environmentProtectionPolicies(resources, deployPlan, planJson));

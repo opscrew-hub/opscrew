@@ -33,8 +33,8 @@ function deployPlan(target: Record<string, unknown>) {
   });
 }
 
-const ownPlan = () =>
-  deployPlan({ provider: "own", mode: "vps-compose", arch: "amd64", access: "tunnel" });
+const ownPlan = (access: "tunnel" | "public" = "tunnel") =>
+  deployPlan({ provider: "own", mode: "vps-compose", arch: "amd64", access });
 const portainerPlan = () =>
   deployPlan({
     provider: "portainer",
@@ -502,6 +502,38 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       ]);
       expect(result.message).toContain("db-shop.example.com");
       expect(result.message).not.toContain("db.internal");
+    });
+
+    it("fails a route that leaves the server on a tunnel without SSH (#492 item 2)", () => {
+      // A server whose tunnel serves only Portainer's UI: its connector runs on the server too.
+      const resources = [
+        tunnel("tunnel"),
+        tunnelConfig("tunnel", [
+          route("https://localhost:9443", PORTAINER_HOST),
+          route("tcp://db.internal:5432", "db-shop.example.com"),
+          CATCH_ALL,
+        ]),
+        record("tunnel", PORTAINER_HOST),
+      ];
+      const result = only(
+        evaluatePlanPolicies(planJson(resources, {}), ownPlan("public")),
+        "tunnel-ingress",
+      );
+      expect(result.passed).toBe(false);
+      expect(result.message).toContain("db-shop.example.com goes somewhere other than the server");
+      expect(result.message).not.toContain("db.internal");
+      const local = resources.map((r) =>
+        r.type === "cloudflare_zero_trust_tunnel_cloudflared_config"
+          ? {
+              ...r,
+              values: {
+                config: { ingress: [route("https://localhost:9443", PORTAINER_HOST), CATCH_ALL] },
+              },
+            }
+          : r,
+      );
+      const passing = evaluatePlanPolicies(planJson(local, {}), ownPlan("public"));
+      expect(only(passing, "tunnel-ingress").passed).toBe(true);
     });
 
     it("fails SSH routed to another host", () => {
