@@ -2957,6 +2957,27 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
       // 089 keeps a granted port field read-only; a port target writes exactly such a field.
       const bindPort = file("server.json", "json", "/game/bindPort");
       expect(gameIssues({ ports: [port("game", 2001, bindPort)] })).toEqual([]);
+      for (const [name, pointer, format] of [
+        ["a2s.json", "/a2s/port", "json"],
+        ["server.ini", "/QueryPort", "ini"],
+        ["server.properties", "/server-port", "properties"],
+      ] as const) {
+        expect(gameIssues({ ports: [port("game", 2001, file(name, format, pointer))] })).toEqual(
+          [],
+        );
+      }
+      // Only the port-named part of 089's rule is lifted: an address or a command stays refused.
+      for (const [pointer, key, part] of [
+        ["/bindAddress", "bindAddress", "BIND"],
+        ["/startCommand", "startCommand", "COMMAND"],
+        ["/modsDir", "modsDir", "MODS"],
+      ] as const) {
+        expect(
+          gameIssues({ ports: [port("game", 2001, file("a.json", "json", pointer))] }),
+        ).toEqual([
+          `linuxgsm.ports.0.set.0.pointer: names "${key}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`,
+        ]);
+      }
     });
 
     it("refuses two targets on the same variable, or on the same file and pointer", () => {

@@ -1348,8 +1348,16 @@ const LinuxGsmFileTargetSchema = z
     ) {
       return;
     }
-    // A port's field has a port's name: access read skips the rule keeping those read-only.
-    const pointerIssue = gameConfigPointerIssue(target.pointer, target.format, "read");
+    // A port's field has a port's name, which 089 keeps read-only: only such a name skips that rule
+    // (access read), so an address, a command or a location stays refused.
+    const portNamed = readOnlyNameParts(pointerKey(target.pointer)).some(
+      (part) => part.endsWith("PORT") && !EDITABLE_NAME_PARTS.has(part),
+    );
+    const pointerIssue = gameConfigPointerIssue(
+      target.pointer,
+      target.format,
+      portNamed ? "read" : "read-write",
+    );
     if (pointerIssue !== undefined) {
       ctx.addIssue({ code: "custom", path: ["pointer"], message: pointerIssue });
     }
@@ -1607,7 +1615,7 @@ function pointersOverlap(a: string, b: string, ignoreCase: boolean): boolean {
   return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
 }
 
-/** The key a pointer of an `ini`, `properties` or `keyvalue` file names: its last token. */
+/** The key or member a pointer names: its last token, unescaped. */
 function pointerKey(pointer: string): string {
   const token = pointer.slice(pointer.lastIndexOf("/") + 1);
   return token.replace(/~1/g, "/").replace(/~0/g, "~");
