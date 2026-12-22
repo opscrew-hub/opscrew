@@ -472,6 +472,46 @@ describe("arma-reforger dialect command lines and execution", () => {
     expect(fake.commands.at(-1)?.body).toBe(`#ban remove ${serverUuid}`);
   });
 
+  it("bans.remove builds its acting command only when it is sent, after the ban list was read", async () => {
+    const serverUuid = "AaBbCcDd-1111-4111-8111-111111111111";
+    const callerUuid = serverUuid.toLowerCase();
+    const page1 = `Ban list (page 1):\n${serverUuid} ; 3600s ; Griefer Case`;
+    let beforeReads: string | undefined;
+    const sent: string[] = [];
+    const dialect = createArmaReforgerDialect({
+      adapter: {
+        protocol: "bercon",
+        version: 1,
+        async runSession(steps) {
+          beforeReads = steps.at(-1)?.command;
+          const results: RconResult[] = [];
+          for (const step of steps) {
+            sent.push(step.command);
+            const res: RconResult = step.command.startsWith("#ban list")
+              ? {
+                  receipt: "answered",
+                  answer: step.command === "#ban list 1" ? page1 : banListEmpty(2),
+                }
+              : { receipt: "acknowledged" };
+            results.push(res);
+            if (step.check?.(res)?.stop) break;
+          }
+          return results;
+        },
+      },
+      redact: defaultRedact,
+    });
+    const result = await dialect.run(
+      "bans.remove",
+      { identityId: callerUuid, page: 1 },
+      { password: PASSWORD },
+    );
+    // Read before the ban list, the command still has the caller's casing; sent, the server's.
+    expect(beforeReads).toBe(`#ban remove ${callerUuid}`);
+    expect(sent).toEqual(["#ban list 1", "#ban list 2", `#ban remove ${serverUuid}`]);
+    expect(result).toEqual({ ok: true, receipt: "acknowledged" });
+  });
+
   it("bans.remove succeeds when a ban shifted to a neighbour page", async () => {
     const { fake, result } = await runDialect(
       {

@@ -29,14 +29,16 @@ import {
 } from "./dispatch";
 import { type ControlHandler, GAME_CONTROL_HANDLERS } from "./handlers";
 
-function deepFreeze<T>(value: T): T {
+/**
+ * Freezes `value` and everything reachable from it. An object already frozen at the top is still
+ * walked, since what it holds may not be; `seen` stops cycles.
+ */
+function deepFreeze<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
   if (value !== null && (typeof value === "object" || typeof value === "function")) {
+    if (seen.has(value)) return value;
+    seen.add(value);
     Object.freeze(value);
-    for (const prop of Object.values(value as Record<string, unknown>)) {
-      if (prop !== null && (typeof prop === "object" || typeof prop === "function")) {
-        if (!Object.isFrozen(prop)) deepFreeze(prop);
-      }
-    }
+    for (const prop of Object.values(value as Record<string, unknown>)) deepFreeze(prop, seen);
   }
   return value;
 }

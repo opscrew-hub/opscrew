@@ -47,6 +47,7 @@ function hostScript(): string {
     "  dialectUnsupported: throwsTypeError(() => { api.dialects['arma-reforger'].unsupported.push('x'); }),",
     "  rconLimits: throwsTypeError(() => { api.RCON_LIMITS.maxSteps = 99; }),",
     "  protocols: throwsTypeError(() => { api.protocols.push('x'); }),",
+    "  everyHandlerParam: Object.values(api.handlers).every((h) => Object.isFrozen(h) && Object.isFrozen(h.params) && Object.values(h.params).every((p) => Object.isFrozen(p))),",
     "};",
     "",
     "// Independent BERCon framing for the fake UDP server.",
@@ -275,6 +276,7 @@ describe("the game controls fragment", () => {
       dialectUnsupported: true,
       rconLimits: true,
       protocols: true,
+      everyHandlerParam: true,
     });
     expect(protocols).toEqual(["source", "bercon"]);
 
