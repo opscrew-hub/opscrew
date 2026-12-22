@@ -1482,12 +1482,17 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       expect(result.message).not.toContain("db.internal");
       const passing = evaluatePlanPolicies(planJson(portainerOnly([ui, CATCH_ALL]), {}), plan);
       expect(only(passing, "tunnel-ingress").passed).toBe(true);
-      // Without Portainer in the deploy plan, the server's root renders no tunnel at all.
+      // Without Portainer in the deploy plan, the server's root renders no tunnel at all: both the
+      // tunnel and its config fail.
       const none = evaluatePlanPolicies(
         planJson(portainerOnly([ui, CATCH_ALL]), {}),
         ownPlan("public"),
-      );
-      expect(only(none, "tunnel-ingress").message).toContain("OpsCrew renders no tunnel here");
+      ).filter((r) => r.policyId === "tunnel-ingress");
+      expect(none.map((r) => [r.resource, r.passed])).toEqual([
+        ["module.tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.this", false],
+        ["module.tunnel.cloudflare_zero_trust_tunnel_cloudflared.this", false],
+      ]);
+      expect(none[0]?.message).toContain("OpsCrew renders no tunnel here");
     });
 
     it("fails SSH on a route without a hostname ahead of the app's", () => {

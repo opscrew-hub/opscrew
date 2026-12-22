@@ -279,7 +279,7 @@ async function setup(options: SetupOptions = {}) {
   });
   const engine = new FakeEngine({
     changes: options.changes ?? [],
-    planJson: portainerPlanJson(),
+    planJson: portainerPlanJson(plan),
     outputs: {
       url: "https://shop.example.com",
       tunnel_id: "tunnel-app",
