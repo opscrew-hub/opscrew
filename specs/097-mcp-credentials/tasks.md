@@ -37,7 +37,7 @@ task. SC-9703: T9702, T9703.
   - `writeStoredToken` / `removeStoredToken` write atomically (temp file + rename in the folder),
     owner-only, keep comments and other lines, refuse empty or multi-line values and unknown names.
   - `tokenEnv(env, stored)` overlays: environment wins.
-  - Values read are registered with a given redactor.
+  - Secret values read (`isSecretEnvName`) are registered with a given redactor.
   - Tests cover each refusal's wording, both platforms' permission paths (injected), and no value
     in any error or warning.
 - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/core`

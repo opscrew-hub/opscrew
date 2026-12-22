@@ -5,7 +5,7 @@
 ## Summary
 
 One per-user `credentials.env` (owner-only) holds OpsCrew's tokens. A small `core` module reads
-it with the environment first, on every use, and registers each value with the redactor. The CLI
+it with the environment first, on every use, and registers each secret value with the redactor. The CLI
 gets `opscrew credentials set|remove|list`. The MCP server and the CLI build their token
 environment through the same lookup, so a token stored while the server runs works at the next
 tool call.
@@ -14,7 +14,7 @@ tool call.
 
 - **I (plans and approvals):** no infrastructure path changes. Storing a token on the user's own
   computer is not an infrastructure change; no approval or hash changes.
-- **IV (secrets):** values go only into `credentials.env`. They're registered with the redactor
+- **IV (secrets):** values go only into `credentials.env`. Secret ones are registered with the redactor
   before any use, never returned by a tool, never in arguments, logs, audit entries, reports or
   generated files. No MCP tool can write the file or take a token. Tested over every new path
   (SC-9702).
@@ -35,7 +35,7 @@ tool call.
 - **D4. Permissions:** owner-only on write; refuse to read a file others can read (R3). The
   Windows ACL helper moves to `core` (or `core` gets its own small one) so `core` doesn't import
   `agents`.
-- **D5. Redaction:** values registered with the context's redactor on read, labelled with their
+- **D5. Redaction:** secret values (`isSecretEnvName`) registered with the context's redactor on read, labelled with their
   name, as `registerEnvSecrets` does for the environment.
 - **D6. Errors:** the missing-token errors the MCP tools and CLI already raise gain the
   `npx opscrew credentials set <NAME>` hint (one shared helper).

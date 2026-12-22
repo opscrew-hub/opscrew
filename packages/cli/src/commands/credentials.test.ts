@@ -159,19 +159,27 @@ describe("opscrew credentials set", () => {
     const { p, file } = await setup();
     const ctx = context(p, unread);
     expect(await run(ctx, "credentials", "set", "MY_TOKEN")).not.toBe(0);
-    expect(ctx.errors).toContain("MY_TOKEN isn't one of the tokens OpsCrew uses");
+    expect(ctx.errors).toContain("That isn't one of OpsCrew's token names, so nothing changed.");
     expect(ctx.errors).toContain("npx opscrew credentials list");
     expect(await fileText(file)).toBeUndefined();
   });
 
   it("never echoes a name that isn't shaped like one: it may be a token pasted in its place", async () => {
     const { p, file } = await setup();
-    for (const command of ["set", "remove"]) {
-      const ctx = context(p, unread);
-      expect(await run(ctx, "credentials", command, OTHER)).not.toBe(0);
-      expect(ctx.errors).toContain("That isn't one of OpsCrew's token names, so nothing changed.");
-      expect(ctx.errors).toContain("npx opscrew credentials list");
-      expect(`${ctx.output}${ctx.errors}`).not.toContain(OTHER);
+    // Some providers' keys are all capitals and digits (Vultr's: 36 of them), shaped like a name.
+    const capitals = OTHER.toUpperCase()
+      .replace(/[^A-Z0-9]/g, "")
+      .slice(0, 36);
+    for (const pasted of [OTHER, capitals]) {
+      for (const command of ["set", "remove"]) {
+        const ctx = context(p, unread);
+        expect(await run(ctx, "credentials", command, pasted)).not.toBe(0);
+        expect(ctx.errors).toContain(
+          "That isn't one of OpsCrew's token names, so nothing changed.",
+        );
+        expect(ctx.errors).toContain("npx opscrew credentials list");
+        expect(`${ctx.output}${ctx.errors}`).not.toContain(pasted);
+      }
     }
     expect(await fileText(file)).toBeUndefined();
   });
@@ -194,7 +202,7 @@ describe("opscrew credentials set", () => {
     for (const name of ["OPSCREW_HOME", "OPSCREW_APP_ENV_FILE"]) {
       const ctx = context(p, unread);
       expect(await run(ctx, "credentials", "set", name)).not.toBe(0);
-      expect(ctx.errors).toContain(`${name} isn't one of the tokens OpsCrew uses`);
+      expect(ctx.errors).toContain("That isn't one of OpsCrew's token names, so nothing changed.");
     }
   });
 

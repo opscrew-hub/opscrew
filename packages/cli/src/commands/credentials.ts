@@ -30,9 +30,6 @@ const processStdin = (): Stdin => ({
   stream: process.stdin,
 });
 
-/** The shape of a token name, such as `CLOUDFLARE_API_TOKEN`. */
-const TOKEN_NAME = /^[A-Z][A-Z0-9_]*$/;
-
 /** The command that stores `name`'s token, as the user types it. */
 const setCommand = (name: string) => `npx opscrew credentials set ${name}`;
 
@@ -94,13 +91,14 @@ function checkName(ctx: CliContext, given: string): void {
     );
   }
   if (!CREDENTIAL_TOKEN_NAMES.includes(given)) {
-    // Something not shaped like a name may be a token pasted in its place: never echo it.
-    const what = TOKEN_NAME.test(given)
-      ? `${given} isn't one of the tokens OpsCrew uses.`
-      : "That isn't one of OpsCrew's token names, so nothing changed.";
-    throw new OpsCrewError("INVALID_INPUT", what, {
-      hint: "Run `npx opscrew credentials list` to see the names OpsCrew accepts.",
-    });
+    // It may be a token pasted in place of the name (some are all capitals): never echo it.
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "That isn't one of OpsCrew's token names, so nothing changed.",
+      {
+        hint: "Run `npx opscrew credentials list` to see the names OpsCrew accepts.",
+      },
+    );
   }
 }
 
