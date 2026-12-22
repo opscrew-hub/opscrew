@@ -12,7 +12,7 @@ const PORTAINER_HOST = "portainer-shop.example.com";
 // The user's Portainer as the webhook connector reaches it: a name, never an address.
 const PORTAINER_ORIGIN = "https://nas.home.arpa:9443";
 
-function deployPlan(target: Record<string, unknown>) {
+function deployPlan(target: Record<string, unknown>, dns: Record<string, unknown> = {}) {
   return DeployPlanSchema.parse({
     schemaVersion: 1,
     createdAt: "2026-12-21T00:00:00.000Z",
@@ -30,7 +30,7 @@ function deployPlan(target: Record<string, unknown>) {
     },
     codeChanges: [],
     infra: { engine: "tofu" },
-    dns: { provider: "cloudflare", domain: DOMAIN, zone: "example.com", proxied: true },
+    dns: { provider: "cloudflare", domain: DOMAIN, zone: "example.com", proxied: true, ...dns },
     cicd: { provider: "github-actions", registry: "ghcr", branch: "main" },
     security: {},
   });
@@ -38,15 +38,19 @@ function deployPlan(target: Record<string, unknown>) {
 
 const ownPlan = (access: "tunnel" | "public" = "tunnel") =>
   deployPlan({ provider: "own", mode: "vps-compose", arch: "amd64", access });
-const portainerPlan = (redeploy: "cloudflare" | "updater" = "cloudflare") =>
-  deployPlan({
-    provider: "portainer",
-    mode: "portainer-stack",
-    environmentId: 3,
-    arch: "amd64",
-    redeploy,
-    web: { mode: "tunnel" },
-  });
+/** A Portainer target serving the app and its `www.` alias (`www`) through the app's tunnel. */
+const portainerPlan = (redeploy: "cloudflare" | "updater" = "cloudflare", www = true) =>
+  deployPlan(
+    {
+      provider: "portainer",
+      mode: "portainer-stack",
+      environmentId: 3,
+      arch: "amd64",
+      redeploy,
+      web: { mode: "tunnel" },
+    },
+    { www },
+  );
 
 interface Resource {
   module: string;
@@ -525,6 +529,65 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       const results = evaluatePlanPolicies(planJson(appTunnelOnly, {}), portainerPlan("updater"));
       expect(blockingPolicyFailures(results)).toEqual([]);
       expect(results.map((r) => r.policyId)).not.toContain("tunnel-ssh-access");
+    });
+
+    describe("the hostnames a Portainer target's tunnels route", () => {
+      const ingressFailures = (resources: Resource[], plan = portainerPlan()) =>
+        evaluatePlanPolicies(
+          planJson(resources, undefined, { variables: PORTAINER_VARIABLES }),
+          plan,
+        ).filter((r) => r.policyId === "tunnel-ingress" && !r.passed);
+
+      it("passes every route OpsCrew renders: the app's domain, its www. alias and the webhook's", () => {
+        expect(ingressFailures(portainerResources())).toEqual([]);
+        // The updater's root has only the app's tunnel.
+        const appTunnelOnly = portainerResources().filter((r) => r.module === "tunnel");
+        expect(ingressFailures(appTunnelOnly, portainerPlan("updater"))).toEqual([]);
+      });
+
+      it("fails an extra hostname routed to Portainer, on either tunnel", () => {
+        const extra = route(PORTAINER_ORIGIN, "admin-shop.example.com");
+        for (const module of ["portainer_tunnel", "tunnel"]) {
+          const resources = mutate(
+            portainerResources(),
+            "cloudflare_zero_trust_tunnel_cloudflared_config",
+            "this",
+            (r) => {
+              if (r.module !== module) return r;
+              const ingress = (r.values.config as { ingress: Record<string, unknown>[] }).ingress;
+              return { ...r, values: { config: { ingress: [extra, ...ingress] } } };
+            },
+          );
+          const failures = ingressFailures(resources);
+          expect(
+            failures.map((r) => r.resource),
+            module,
+          ).toEqual([`module.${module}.cloudflare_zero_trust_tunnel_cloudflared_config.this`]);
+          expect(failures[0]?.message).toContain(
+            "admin-shop.example.com is not a hostname OpsCrew routes on a Portainer target",
+          );
+          expect(failures[0]?.message).toMatch(
+            /Render the infrastructure again with `opscrew provision`\.$/,
+          );
+          expect(failures[0]?.message).not.toContain(PORTAINER_ORIGIN);
+        }
+      });
+
+      it("fails the www. alias when the deploy plan has none", () => {
+        const failures = ingressFailures(portainerResources(), portainerPlan("cloudflare", false));
+        expect(failures).toHaveLength(1);
+        expect(failures[0]?.message).toContain(`www.${DOMAIN} is not a hostname OpsCrew routes`);
+      });
+
+      it("fails the webhook's hostname when the updater redeploys, which has no webhook", () => {
+        const failures = ingressFailures(portainerResources(), portainerPlan("updater"));
+        expect(failures.map((r) => r.resource)).toEqual([
+          "module.portainer_tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.this",
+        ]);
+        expect(failures[0]?.message).toContain(
+          `${PORTAINER_HOST} is not a hostname OpsCrew routes`,
+        );
+      });
     });
 
     const withPolicyInclude = (resources: Resource[]) =>

@@ -8,7 +8,9 @@
  *   and is the `http_status:404` catch-all; SSH goes only to one exact hostname (no wildcard); and
  *   every route goes to the server itself, where the connector runs. A Portainer target's
  *   connectors run in its stacks and reach Caddy on the stack's network or the user's Portainer, so
- *   there only SSH routes (never OpsCrew's) must stay on the connector's host.
+ *   there only SSH routes (never OpsCrew's) must stay on the connector's host, and every route's
+ *   hostname is one OpsCrew renders from the deploy plan: the app's domain, its `www.` alias, or
+ *   the webhook's hostname.
  * - `tunnel-ssh-access`, for each hostname behind the deploy's Access: one a route sends to
  *   `ssh://`, one a route with a path serves (Portainer's webhook), or one whose exact self-hosted
  *   application has a Service Auth policy. On a Portainer target redeployed through Cloudflare, the
@@ -88,10 +90,15 @@ function text(value: unknown): value is string {
 }
 
 /**
- * `tunnel-ingress` for one tunnel's config; `onServer` when its connector runs on the server (every
- * target but Portainer). Never names a route's service (an address).
+ * `tunnel-ingress` for one tunnel's config. Its connector runs on the server, so every route stays
+ * there, unless `portainer` gives the hostnames a Portainer target's tunnels may route. Never names
+ * a route's service (an address).
  */
-function ingressResult(config: PlannedResourceJson, onServer: boolean): PolicyResult {
+function ingressResult(
+  config: PlannedResourceJson,
+  portainer: ReadonlySet<string> | undefined,
+): PolicyResult {
+  const onServer = portainer === undefined;
   const title = "The tunnel routes only where it should";
   const ingress = ingressOf(config);
   if (ingress === undefined) {
@@ -122,6 +129,11 @@ function ingressResult(config: PlannedResourceJson, onServer: boolean): PolicyRe
     if ((onServer || isSsh(rule)) && !isLocal(rule.service)) {
       problems.push(`${where} goes somewhere other than the server itself`);
     }
+    if (portainer !== undefined && text(rule.hostname) && !portainer.has(rule.hostname)) {
+      problems.push(
+        `${rule.hostname} is not a hostname OpsCrew routes on a Portainer target (the app's domain, its www. alias or the webhook's)`,
+      );
+    }
   }
   return high(
     "tunnel-ingress",
@@ -131,7 +143,7 @@ function ingressResult(config: PlannedResourceJson, onServer: boolean): PolicyRe
       ? `The tunnel's routes are not OpsCrew's: ${problems.join("; ")}. Render the infrastructure again with \`opscrew provision\`.`
       : onServer
         ? "Every route of the tunnel goes to the server itself, and any other hostname gets a 404."
-        : "Any hostname or path the tunnel does not route gets a 404.",
+        : "The tunnel routes only the hostnames OpsCrew renders for the app, and any other hostname or path gets a 404.",
     config.address,
   );
 }
@@ -418,6 +430,17 @@ function recordResult(
   );
 }
 
+/**
+ * The hostnames OpsCrew routes on a Portainer target's root, from the deploy plan: the app's
+ * domain, its `www.` alias when the plan has one, and the webhook's hostname when there is one. It
+ * renders no other (Portainer's UI, Beszel and the add-ons run only on servers).
+ */
+function portainerHostnames(deployPlan: DeployPlan, webhook: string | undefined): Set<string> {
+  const { domain, www } = deployPlan.dns;
+  const app = domain === undefined ? [] : www ? [domain, `www.${domain}`] : [domain];
+  return new Set(webhook === undefined ? app : [...app, webhook]);
+}
+
 /** The tunnel and deploy-Access checks of a plan's planned resources (see the module comment). */
 export function evaluateTunnelPolicies(
   resources: readonly PlannedResourceJson[],
@@ -425,14 +448,6 @@ export function evaluateTunnelPolicies(
   deployPlan: DeployPlan,
 ): PolicyResult[] {
   const configs = resources.filter((r) => r.type === TUNNEL_CONFIG);
-  const onServer = deployPlan.target.provider !== "portainer";
-  const results = configs.map((config) => ingressResult(config, onServer));
-  const plan: AccessPlan = {
-    applications: resources.filter((r) => r.type === ACCESS_APPLICATION),
-    policies: resources.filter((r) => r.type === ACCESS_POLICY),
-    tokens: resources.filter((r) => r.type === SERVICE_TOKEN),
-    expressions: configResourceExpressions(planJson),
-  };
   // A Portainer target redeployed through Cloudflare: its webhook's hostname is the root's
   // `portainer_hostname`, which OpsCrew writes from the deploy plan, so it is checked whatever the
   // routes and policies of the HCL say about it.
@@ -441,6 +456,15 @@ export function evaluateTunnelPolicies(
     target.provider === "portainer" && target.redeploy === "cloudflare" && configs.length > 0;
   const named = webhookRoot ? rootVariable(planJson, "portainer_hostname") : undefined;
   const webhook = text(named) ? named : undefined;
+  const portainer =
+    target.provider === "portainer" ? portainerHostnames(deployPlan, webhook) : undefined;
+  const results = configs.map((config) => ingressResult(config, portainer));
+  const plan: AccessPlan = {
+    applications: resources.filter((r) => r.type === ACCESS_APPLICATION),
+    policies: resources.filter((r) => r.type === ACCESS_POLICY),
+    tokens: resources.filter((r) => r.type === SERVICE_TOKEN),
+    expressions: configResourceExpressions(planJson),
+  };
   if (webhookRoot && webhook === undefined) {
     results.push(
       high(
