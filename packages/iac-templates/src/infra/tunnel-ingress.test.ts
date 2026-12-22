@@ -259,7 +259,7 @@ describe("secops's tunnel routes match what every root renders (#492)", () => {
         const tfvars: Record<string, unknown> = JSON.parse(
           rootFile(files, "terraform.tfvars.json") ?? "{}",
         );
-        const vars = {
+        const vars: Record<string, unknown> = {
           ...tfvars,
           ...(account === "B" ? accountVariables(tfvars, ctx, { pendingZone: true }) : {}),
           portainer_origin: PORTAINER_ORIGIN,
