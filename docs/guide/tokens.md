@@ -38,8 +38,9 @@ npx opscrew credentials remove CLOUDFLARE_API_TOKEN
 ```
 
 `list` shows every token name OpsCrew uses and where each one comes from: `environment`, `file` or
-`missing`. It never shows a value. `remove` deletes the token from the file; a token set in the
-environment stays set there.
+`missing`. It never shows a value. `environment` means the environment of the terminal you run it
+in, which can differ from your AI app's: a variable set in the AI app's own settings wins there.
+`remove` deletes the token from the file; a token set in the environment stays set there.
 
 ## Which value wins
 
