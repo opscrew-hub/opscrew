@@ -440,6 +440,40 @@ branch, run `npx opscrew analyze` (so OpsCrew knows the new name), then
 `npx opscrew env set <name> --branch <new name>` for each environment that followed it, prod
 included.
 
+#### An environment set up on the wrong branch
+
+An environment set up to follow the wrong branch, prod included, needs no second environment and no
+destroy. Name the right branch, then provision it again:
+
+```bash
+npx opscrew env set prod --branch main
+npx opscrew provision --env prod
+```
+
+Switch to the right branch and pull it before the provision, since its deploy-setup pull request
+goes into that branch. Merge the pull request: from then on, each push to the right branch deploys
+the environment. Its server, data and domain stay as they are.
+
+- **The branch rule moves.** Where GitHub enforces branch rules, the provision shows, in the
+  `github-settings` approval, the rule's change from the old branch to the right one, and makes it
+  once you approve. It does so only for the rule OpsCrew set itself: the old branch is the only one
+  allowed, and OpsCrew recorded it on this computer as the branch it let deploy. Any other rule
+  stays as it is, and OpsCrew names the setting to change in **Settings → Environments**. A rule
+  an older OpsCrew set has no such record, so you change that one there yourself.
+- **The old branch keeps its workflow.** OpsCrew doesn't change the old branch. Its copy of the
+  environment's deploy workflow (`.github/workflows/opscrew-deploy.yml` for prod,
+  `opscrew-deploy-<name>.yml` for another environment) still starts on each push to it. Where
+  GitHub enforces the branch rule, that run can no longer deploy. On GitHub Free, in a private
+  repository, it still deploys. The provision that moves the environment says so when the file is
+  still there (an older OpsCrew recorded no branch, so then it can't tell). Delete the file on the
+  old branch, or delete the old branch if you no longer need it:
+
+  ```bash
+  git switch wrong-branch && git pull
+  git rm .github/workflows/opscrew-deploy.yml
+  git commit -m "Stop deploying prod from wrong-branch" && git push
+  ```
+
 ## Promotion
 
 An environment gets new versions in one of two ways:

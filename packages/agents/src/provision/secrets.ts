@@ -649,7 +649,9 @@ export async function placeDeploySecrets(
       ? await requireOtherSecretsApart(deps, github, plan, run.command)
       : [];
   const secrets = capability.environments ? "environment" : "prefixed";
-  let kept: { view: EnvironmentView; created: boolean; declined: boolean } | undefined;
+  let kept:
+    | { view: EnvironmentView; created: boolean; declined: boolean; ruleBranch?: string }
+    | undefined;
   if (secrets === "environment") {
     const record = await readSecretsRecord(deps);
     const ours = record?.repo === where ? record : undefined;
@@ -668,6 +670,7 @@ export async function placeDeploySecrets(
         view,
         created: ours?.createdEnvironment === true,
         declined: ours?.reviewersDeclined === true,
+        ...(ours?.deploymentBranch !== undefined ? { ruleBranch: ours.deploymentBranch } : {}),
       };
     }
   }
@@ -804,6 +807,10 @@ const CUSTOM_BRANCHES: BranchPolicy = { protectedBranches: false, customBranchPo
  *   (`workflowBranch`: the branch it follows, or the default branch for a promoted environment),
  *   as custom branch policies with that branch, where the environment still lets every branch
  *   deploy, or none (custom branch policies without a branch, left by a failed earlier run).
+ *   Where its only branch is still the one OpsCrew let deploy last (`ruleBranch`, recorded) and the
+ *   environment's runs are now on another (`opscrew env set --branch`), that branch replaces it,
+ *   also in an environment OpsCrew did not create that has no other rule. A branch rule of the
+ *   user's stays as it is, and the user is told where to let that branch deploy.
  * - A required reviewer (`capability.reviewers`), for an environment promoted to that has none:
  *   offered only in an interactive run, the repository's owner when it is a user. Otherwise
  *   none is added, and the setting to add one is shown. Once declined (`declined`, the record's
@@ -818,6 +825,8 @@ async function setEnvironmentRules(
     view: EnvironmentView;
     created: boolean;
     declined: boolean;
+    /** The branch OpsCrew let deploy last (the record's `deploymentBranch`). */
+    ruleBranch?: string;
     capability: EnvironmentCapability;
     command: string;
     audit: (action: string, detail?: string) => Promise<unknown>;
@@ -833,10 +842,23 @@ async function setEnvironmentRules(
   const promoted = plan.environment?.deploySource?.from === "promote";
   // The branch whose runs deploy.
   const branch = workflowBranch(plan, defaultBranch);
+  // The branches of its custom branch policies, where GitHub enforces them.
+  const listed =
+    capability.branchPolicies && view.branchPolicy?.customBranchPolicies === true
+      ? await api.listDeploymentBranches(owner, repo, env)
+      : undefined;
+  // OpsCrew's branch rule, still the only one, for a branch the environment's runs left.
+  const movedFrom =
+    input.ruleBranch !== undefined &&
+    input.ruleBranch !== branch &&
+    listed?.length === 1 &&
+    listed[0] === input.ruleBranch
+      ? input.ruleBranch
+      : undefined;
+  const noReviewOrWait = view.reviewers.length === 0 && view.waitTimer === 0;
   // Every branch may deploy, no required reviewer, no wait timer: nothing of the user's to change.
-  const ruleless =
-    view.branchPolicy === null && view.reviewers.length === 0 && view.waitTimer === 0;
-  if (!input.created && !ruleless) {
+  const ruleless = view.branchPolicy === null && noReviewOrWait;
+  if (!input.created && !ruleless && !(movedFrom !== undefined && noReviewOrWait)) {
     deps.reporter.info(
       `OpsCrew did not create the GitHub environment ${env}, so it changes none of its rules. To let only ${branch} deploy to it, or to have each deploy wait for a reviewer, set its rules yourself in ${settings}.`,
     );
@@ -844,10 +866,17 @@ async function setEnvironmentRules(
   }
   // Every branch may deploy, or custom branch policies without a branch (none may).
   const branchRule =
-    capability.branchPolicies &&
-    (view.branchPolicy === null ||
-      (view.branchPolicy.customBranchPolicies &&
-        (await api.listDeploymentBranches(owner, repo, env)).length === 0));
+    capability.branchPolicies && (view.branchPolicy === null || listed?.length === 0);
+  if (
+    listed !== undefined &&
+    listed.length > 0 &&
+    movedFrom === undefined &&
+    !listed.includes(branch)
+  ) {
+    deps.reporter.info(
+      `The GitHub environment ${env} lets only ${listText(listed)} deploy, a branch rule OpsCrew leaves as it is: it moves one only when it set it itself, for the branch ${name} followed before. If that leaves out ${branch}, the branch ${name} deploys from now, add ${branch} under Deployment branches of ${env} in ${settings}.`,
+    );
+  }
   let reviewer: EnvironmentReviewer | undefined;
   if (
     capability.reviewers &&
@@ -868,7 +897,7 @@ async function setEnvironmentRules(
       );
     }
   }
-  if (reviewer === undefined && !branchRule) return;
+  if (reviewer === undefined && !branchRule && movedFrom === undefined) return;
   const changes = [
     ...(reviewer !== undefined
       ? [
@@ -880,12 +909,22 @@ async function setEnvironmentRules(
           `Deployment branches: only ${branch}, ${branch === defaultBranch ? "the default branch" : `the branch ${name} follows`}. A workflow run on any other branch cannot deploy to ${env} or read its secrets.`,
         ]
       : []),
+    ...(movedFrom !== undefined
+      ? [
+          `Deployment branches: only ${branch} instead of ${movedFrom}, ${branch === defaultBranch ? "the default branch" : `the branch ${name} follows now`}. A workflow run on ${movedFrom} or any other branch cannot deploy to ${env} or read its secrets.`,
+        ]
+      : []),
   ];
+  const uses = input.created
+    ? `OpsCrew created ${env}`
+    : ruleless
+      ? `${env} has no rules yet, so OpsCrew uses it`
+      : `${env} has no rule but the branch rule OpsCrew set, so OpsCrew uses it`;
   const approval = await deps.approvals.request({
     kind: "github-settings",
     title: `Set the rules of the GitHub environment ${env} in ${where}`,
     details: [
-      `${input.created ? `OpsCrew created ${env}` : `${env} has no rules yet, so OpsCrew uses it`} for the deploy secrets of ${name}, and changes only these of its rules:`,
+      `${uses} for the deploy secrets of ${name}, and changes only these of its rules:`,
       ...changes.map((change) => `  ${change}`),
     ].join("\n"),
   });
@@ -899,9 +938,37 @@ async function setEnvironmentRules(
     // A declined reviewer is not offered again.
     await addToSecretsRecord(deps, where, { reviewersDeclined: true });
     deps.reporter.info(
-      `OpsCrew left the rules of the GitHub environment ${env} as they are, and does not offer a reviewer for ${name} again. To add one later, add required reviewers to ${env} in ${settings}.${branchRule ? ` The branch rule is offered again at the next \`${command}\`.` : ""}`,
+      `OpsCrew left the rules of the GitHub environment ${env} as they are, and does not offer a reviewer for ${name} again. To add one later, add required reviewers to ${env} in ${settings}.${branchRule || movedFrom !== undefined ? ` The branch rule is offered again at the next \`${command}\`.` : ""}`,
     );
     return;
+  }
+  if (movedFrom !== undefined) {
+    // The new branch first, so some branch may always deploy.
+    let added = false;
+    try {
+      await api.addDeploymentBranch(owner, repo, env, branch);
+      added = true;
+      await api.deleteDeploymentBranch(owner, repo, env, movedFrom);
+    } catch (error) {
+      await input.audit(
+        `set rules of environment ${env} (failed)`,
+        added
+          ? `${branch} was added to its deployment branches, but ${movedFrom} could not be removed`
+          : `${branch} could not be added to its deployment branches, which still hold only ${movedFrom}`,
+      );
+      throw new OpsCrewError(
+        codeOf(error),
+        deps.redactor.redact(
+          added
+            ? `OpsCrew let ${branch} deploy to the GitHub environment ${env}, but could not stop ${movedFrom} deploying to it (${errorText(error)}).`
+            : `OpsCrew could not let ${branch} deploy to the GitHub environment ${env} (${errorText(error)}), so only ${movedFrom} still may.`,
+        ),
+        {
+          hint: `In ${settings}, set Deployment branches of ${env} to only ${branch}. Then run \`${command}\` again.`,
+          cause: error,
+        },
+      );
+    }
   }
   // GitHub merges a PUT of an environment: a rule not sent keeps its value (checked live on a
   // public repository), so only the rules that change are sent.
@@ -953,6 +1020,10 @@ async function setEnvironmentRules(
         { hint: `${hintOf(error)}Then run \`${command}\` again.`, cause: error },
       );
     }
+  }
+  if (branchRule || movedFrom !== undefined) {
+    // Only this branch rule is OpsCrew's to move when the environment's runs go to another branch.
+    await addToSecretsRecord(deps, where, { deploymentBranch: branch });
   }
   await input.audit(`set rules of environment ${env}`, changes.join(" "));
   deps.reporter.success(`Set the rules of the GitHub environment ${env}: ${changes.join(" ")}`);
@@ -1243,6 +1314,10 @@ const SecretsRecordSchema = z.looseObject({
   createdEnvironment: z.literal(true).optional(),
   /** The user declined OpsCrew's offer of a required reviewer for that GitHub environment. */
   reviewersDeclined: z.literal(true).optional(),
+  /** The branch OpsCrew last let deploy to that GitHub environment (its branch rule). */
+  deploymentBranch: z.string().optional(),
+  /** The branch whose deploy workflow read the deploy secrets stored last (`workflowBranch`). */
+  branch: z.string().optional(),
 });
 
 type SecretsRecord = z.infer<typeof SecretsRecordSchema>;
@@ -1254,7 +1329,7 @@ type SecretsRecord = z.infer<typeof SecretsRecordSchema>;
 async function addToSecretsRecord(
   deps: Pick<PhaseDeps, "paths">,
   where: string,
-  fields: Pick<SecretsRecord, "createdEnvironment" | "reviewersDeclined">,
+  fields: Pick<SecretsRecord, "createdEnvironment" | "reviewersDeclined" | "deploymentBranch">,
 ): Promise<void> {
   const record = await readSecretsRecord(deps);
   const base = record?.repo === where ? record : { repo: where, names: [] };
@@ -1322,6 +1397,26 @@ function secretsToDelete(
   return { stale: [], moved };
 }
 
+/**
+ * Says how to stop the deploys from `before`, the branch the environment's runs were on when its
+ * deploy secrets were stored last (`opscrew env set --branch` moved them since), while that branch
+ * still has the environment's deploy workflow (`cicd.workflowPath`, read on GitHub): each push to
+ * it still starts that workflow, which deploys wherever GitHub enforces no branch rule.
+ */
+async function reportLeftWorkflow(
+  deps: PhaseDeps,
+  github: GitHubSetup,
+  plan: DeployPlan,
+  before: string,
+): Promise<void> {
+  const path = plan.cicd.workflowPath;
+  if ((await github.api.fileSha(github.owner, github.repo, path, before)) === undefined) return;
+  const name = plan.environment?.name ?? "prod";
+  deps.reporter.warn(
+    `The branch ${before}, which ${name} was deployed from before, still has its deploy workflow ${path}, so each push to ${before} still starts a deploy of ${name}. To stop that, delete ${path} on ${before}: \`git switch ${before} && git pull && git rm ${path} && git commit -m "Stop deploying ${name} from ${before}" && git push\`, or delete it on GitHub.`,
+  );
+}
+
 /** What the approval says before the names of the secrets stored. */
 const SEALED = "(names only; values are encrypted on this computer before upload and never shown)";
 
@@ -1365,6 +1460,7 @@ export async function setDeploySecrets(
   const { api, owner } = github;
   const repo = `${owner}/${github.repo}`;
   const environment = secretsEnvironment(plan);
+  const branch = workflowBranch(plan, github.defaultBranch);
   const read = new Set(deploySecretNamesFor(plan));
   const placed = new Map<string, SecretPlace & { value: string }>();
   for (const [name, value] of Object.entries(secrets)) {
@@ -1462,8 +1558,15 @@ export async function setDeploySecrets(
       ...(environment !== undefined ? { environment } : {}),
       ...(previous?.createdEnvironment === true ? { createdEnvironment: true } : {}),
       ...(previous?.reviewersDeclined === true ? { reviewersDeclined: true } : {}),
+      ...(previous?.deploymentBranch !== undefined
+        ? { deploymentBranch: previous.deploymentBranch }
+        : {}),
+      branch,
     })}\n`,
   );
+  if (previous?.branch !== undefined && previous.branch !== branch) {
+    await reportLeftWorkflow(deps, github, plan, previous.branch);
+  }
   // Once GitHub holds them: the record `opscrew values` renders the app's settings from (048).
   const appEnv = placed.get(deploySecretName(plan, DEPLOY_SECRETS.appEnv))?.value;
   if (appEnv !== undefined) {
