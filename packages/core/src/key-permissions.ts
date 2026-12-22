@@ -4,8 +4,6 @@ import { tmpdir, userInfo } from "node:os";
 import { join, win32 } from "node:path";
 import { promisify } from "node:util";
 
-const execFileAsync = promisify(execFile);
-
 /** Well-known locale-independent Windows SID for NT AUTHORITY\SYSTEM. */
 export const WINDOWS_SYSTEM_SID = "*S-1-5-18";
 
@@ -31,7 +29,9 @@ async function defaultExec(
   file: string,
   args: readonly string[],
 ): Promise<{ stdout: string; stderr: string }> {
-  const { stdout, stderr } = await execFileAsync(file, [...args], {
+  // Promisified here, not at the top of the module: a top-level call would keep this module (and
+  // node:child_process) in the controllers' decision bundle, which reaches core through its index.
+  const { stdout, stderr } = await promisify(execFile)(file, [...args], {
     timeout: 15_000,
     windowsHide: true,
     encoding: "utf8",
