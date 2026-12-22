@@ -9,6 +9,12 @@ const SERVICE_TOKEN = "cloudflare_zero_trust_access_service_token";
 const TUNNEL = "cloudflare_zero_trust_tunnel_cloudflared";
 const TUNNEL_CONFIG = "cloudflare_zero_trust_tunnel_cloudflared_config";
 const DOMAIN = "shop.example.com";
+/**
+ * A Portainer target's app domain: the zone itself, as a `www.` alias through the tunnel needs
+ * (Cloudflare's certificate covers only one level below the zone, so the plan schema refuses
+ * `www.shop.example.com`).
+ */
+const PORTAINER_DOMAIN = "example.com";
 const SSH_HOST = "ssh-shop.example.com";
 const PORTAINER_HOST = "portainer-shop.example.com";
 // The user's Portainer as the webhook connector reaches it: a name, never an address.
@@ -66,7 +72,7 @@ const portainerPlan = (redeploy: "cloudflare" | "updater" = "cloudflare", www = 
       redeploy,
       web: { mode: "tunnel" },
     },
-    { www },
+    { domain: PORTAINER_DOMAIN, www },
   );
 
 interface Resource {
@@ -416,12 +422,12 @@ function portainerResources(): Resource[] {
   return [
     tunnel("tunnel"),
     tunnelConfig("tunnel", [
-      route("http://caddy:80", DOMAIN),
-      route("http://caddy:80", `www.${DOMAIN}`),
+      route("http://caddy:80", PORTAINER_DOMAIN),
+      route("http://caddy:80", `www.${PORTAINER_DOMAIN}`),
       CATCH_ALL,
     ]),
-    record("tunnel", DOMAIN),
-    record("tunnel", `www.${DOMAIN}`),
+    record("tunnel", PORTAINER_DOMAIN),
+    record("tunnel", `www.${PORTAINER_DOMAIN}`),
     tunnel("portainer_tunnel"),
     tunnelConfig("portainer_tunnel", [
       {
@@ -669,7 +675,7 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       it("fails the www. alias when the deploy plan has none", () => {
         const failures = ingressFailures(portainerResources(), portainerPlan("cloudflare", false));
         expect(failures).toHaveLength(1);
-        expect(failures[0]?.message).toContain(`at: www.${DOMAIN};`);
+        expect(failures[0]?.message).toContain(`at: www.${PORTAINER_DOMAIN};`);
       });
 
       it("fails the webhook's hostname when the updater redeploys, which has no webhook", () => {
@@ -696,8 +702,8 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
                     values: {
                       config: {
                         ingress: [
-                          route(service, DOMAIN),
-                          route("http://caddy:80", `www.${DOMAIN}`),
+                          route(service, PORTAINER_DOMAIN),
+                          route("http://caddy:80", `www.${PORTAINER_DOMAIN}`),
                           CATCH_ALL,
                         ],
                       },
@@ -710,7 +716,7 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
             failures.map((r) => r.resource),
             service,
           ).toEqual(["module.tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.this"]);
-          expect(failures[0]?.message).toContain(`at: ${DOMAIN}.`);
+          expect(failures[0]?.message).toContain(`at: ${PORTAINER_DOMAIN}.`);
           expect(failures[0]?.message).not.toContain(PORTAINER_ORIGIN);
         }
       });
