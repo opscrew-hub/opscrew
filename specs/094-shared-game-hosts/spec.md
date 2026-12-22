@@ -174,7 +174,7 @@ An owner adds a second native game to their own server, where a first one alread
       `"agent"` (091's RCON sync writes it, only with `agent.rcon` on the same moved port; plan.md
       Q9), or 1 to 4 targets.
   - **A target is one of:**
-    - `{ lgsm: <variable> }`, the variable matching `^[a-z][a-z0-9]{0,30}port$`;
+    - `{ lgsm: <variable> }`, the variable matching `^(?:[a-z][a-z0-9]{0,30})?port$` (Valheim's is `port` alone);
     - `{ file, format, pointer }`, with feature 089's formats, extension check and pointer rules.
       The path is relative to `serverfiles`. It goes through no folder named `lgsm` or
       `config-lgsm` and names no `secrets-*` file. Port-named fields are allowed here.

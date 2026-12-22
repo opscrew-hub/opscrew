@@ -1,5 +1,5 @@
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
-import { orText } from "@opscrew/core";
+import { listText, orText } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
@@ -59,7 +59,12 @@ import {
   UrlPathSchema,
 } from "./enums";
 import { AbsolutePathSchema } from "./facts";
-import { GameServerSchema, gameServerAgentOf, linuxGsmOf } from "./game-server";
+import {
+  checkLinuxGsmPublicPorts,
+  GameServerSchema,
+  gameServerAgentOf,
+  linuxGsmOf,
+} from "./game-server";
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
 import { HeadscaleSchema, headscaleOf } from "./headscale";
@@ -76,7 +81,12 @@ import {
   ReplicaRecordSchema,
   targetName,
 } from "./placement";
-import { checkPublicPorts, PublicPortsSchema } from "./public-ports";
+import {
+  checkPublicPorts,
+  checkSharedPorts,
+  PublicPortsSchema,
+  SharedPortsSchema,
+} from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
@@ -232,6 +242,12 @@ export const CloudTargetSchema = z.strictObject({
   backups: z.boolean(),
   edge: EdgeSchema,
   caddyMemoryMb: CaddyMemoryMbSchema.optional(),
+  /**
+   * The public ports of the other apps on this server (spec FR-9406), which its cloud firewall and
+   * own firewall open beside this app's. Written by design from the second apps' records; never
+   * declared.
+   */
+  sharedPorts: SharedPortsSchema.optional(),
 });
 
 export { AppNameSchema, EnvironmentNameSchema };
@@ -366,9 +382,13 @@ export const OwnTargetSchema = z
 
 /**
  * An extra server OpsCrew creates: {@link CloudTargetSchema} without `edge` and `caddyMemoryMb`,
- * as it serves no web traffic.
+ * as it serves no web traffic, and without `sharedPorts`, as no other app runs on it.
  */
-const ExtraCloudTargetSchema = CloudTargetSchema.omit({ edge: true, caddyMemoryMb: true });
+const ExtraCloudTargetSchema = CloudTargetSchema.omit({
+  edge: true,
+  caddyMemoryMb: true,
+  sharedPorts: true,
+});
 
 /**
  * An extra server of the app (`servers[]`), for services placed on it (`services[].server`): one
@@ -1487,12 +1507,19 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       );
       return;
     }
+    // Spec FR-9405: design counts a shared server's games and moves their ports.
     if (plan.target.provider === "own" && plan.target.shares !== undefined) {
-      issue(
-        ["runtime"],
-        'cannot be used on a shared server (target.shares): bare-metal LinuxGSM runs one game server per Linux server in v1; use a dedicated server or runtime: "docker"',
+      const missing = (["memoryMb", "diskGb", "ports"] as const).flatMap((field) =>
+        linuxgsm[field] === undefined ? [`linuxgsm.${field}`] : [],
       );
+      if (missing.length > 0) {
+        issue(
+          ["linuxgsm"],
+          `needs ${listText(missing)} on a shared server (target.shares): OpsCrew counts every game's memory and disk on the server and moves its ports apart from the other apps'; set ${missing.length === 1 ? "it" : "them"}, or give the game a server of its own`,
+        );
+      }
     }
+    checkLinuxGsmPublicPorts(plan, ctx);
     if (plan.environment?.previews !== undefined) {
       issue(
         ["runtime"],
@@ -3643,6 +3670,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkHome(plan, ctx);
   checkHealthCheck(plan, ctx);
   checkPublicPorts(plan, ctx);
+  checkSharedPorts(plan, ctx);
   checkCompanions(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
   if (environment?.previews !== undefined) {
