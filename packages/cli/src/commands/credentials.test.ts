@@ -1,5 +1,5 @@
 // Feature 097 (T9703): `opscrew credentials set|remove|list`.
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { credentialsFile, resolveOpsCrewHomeDir } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -162,6 +162,31 @@ describe("opscrew credentials set", () => {
     expect(ctx.errors).toContain("MY_TOKEN isn't one of the tokens OpsCrew uses");
     expect(ctx.errors).toContain("npx opscrew credentials list");
     expect(await fileText(file)).toBeUndefined();
+  });
+
+  it("never echoes a name that isn't shaped like one: it may be a token pasted in its place", async () => {
+    const { p, file } = await setup();
+    for (const command of ["set", "remove"]) {
+      const ctx = context(p, unread);
+      expect(await run(ctx, "credentials", command, OTHER)).not.toBe(0);
+      expect(ctx.errors).toContain("That isn't one of OpsCrew's token names, so nothing changed.");
+      expect(ctx.errors).toContain("npx opscrew credentials list");
+      expect(`${ctx.output}${ctx.errors}`).not.toContain(OTHER);
+    }
+    expect(await fileText(file)).toBeUndefined();
+  });
+
+  it("refuses an unreadable file (a folder at its path) with what to do, saving nothing", async () => {
+    const { p, file } = await setup();
+    await mkdir(file, { recursive: true });
+    const ctx = context(p, piped(TOKEN));
+    expect(await run(ctx, "credentials", "set", "CLOUDFLARE_API_TOKEN")).not.toBe(0);
+    expect(ctx.errors).toContain(`OpsCrew can't read ${file}.`);
+    expect(ctx.errors).toContain("or remove it, then try again");
+    expect(`${ctx.output}${ctx.errors}`).not.toContain(TOKEN);
+    const removing = context(p, unread);
+    expect(await run(removing, "credentials", "remove", "CLOUDFLARE_API_TOKEN")).not.toBe(0);
+    expect(removing.errors).toContain(`OpsCrew can't read ${file}.`);
   });
 
   it("refuses the settings that aren't tokens", async () => {

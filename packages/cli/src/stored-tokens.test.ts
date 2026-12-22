@@ -1,4 +1,4 @@
-import { chmod, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { testPlan } from "@opscrew/agents/testing";
@@ -66,10 +66,27 @@ describe("the CLI's tokens and the credentials file", () => {
 
   it("misses a removed token at the next command", async () => {
     const { ctx, io } = await setup();
-    await writeStoredToken(io, "HCLOUD_TOKEN", fakeSecret("hcloud-token"));
+    const token = fakeSecret("hcloud-token");
+    await writeStoredToken(io, "HCLOUD_TOKEN", token);
+    expect((await probe(ctx)).env.HCLOUD_TOKEN).toBe(token);
+
     await removeStoredToken(io, "HCLOUD_TOKEN");
 
     expect((await probe(ctx)).env.HCLOUD_TOKEN).toBeUndefined();
+  });
+
+  it("goes on with the environment alone when it can't read the file, saying what to do", async () => {
+    const { ctx, io } = await setup();
+    await mkdir(io.file, { recursive: true });
+    ctx.env.CLOUDFLARE_API_TOKEN = fakeSecret("cloudflare-token");
+
+    const { code, env } = await probe(ctx);
+
+    expect(code).toBe(0);
+    expect(env.CLOUDFLARE_API_TOKEN).toBe(ctx.env.CLOUDFLARE_API_TOKEN);
+    expect(env.HCLOUD_TOKEN).toBeUndefined();
+    expect(ctx.errors).toContain(`OpsCrew can't read ${io.file}.`);
+    expect(ctx.errors).toContain("or remove it, then try again");
   });
 
   it("never reads a token from the repository's .env or OPSCREW_APP_ENV_FILE", async () => {

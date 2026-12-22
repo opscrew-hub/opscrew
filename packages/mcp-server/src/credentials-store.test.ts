@@ -1,4 +1,4 @@
-import { chmod, readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -107,19 +107,25 @@ describe("a running MCP server and the credentials file", () => {
 
   it("lets the environment win over the file, and fills in only what it lacks", async () => {
     const where = await setup();
-    const fromEnv = fakeSecret("hcloud-token", "env");
-    await writeStoredToken(where.io, "HCLOUD_TOKEN", fakeSecret("hcloud-token", "file"));
-    const digitalocean = fakeSecret("digitalocean-token");
-    await writeStoredToken(where.io, "DIGITALOCEAN_TOKEN", digitalocean);
-    const deps = resolveMcpDeps(serverDeps(where, { HCLOUD_TOKEN: fromEnv }));
+    const fromEnv = fakeSecret("digitalocean-token", "env");
+    await writeStoredToken(
+      where.io,
+      "DIGITALOCEAN_TOKEN",
+      fakeSecret("digitalocean-token", "file"),
+    );
+    // No built-in redaction rule matches a Hetzner token: only its registration masks it.
+    const hcloud = fakeSecret("hcloud-token");
+    await writeStoredToken(where.io, "HCLOUD_TOKEN", hcloud);
+    const deps = resolveMcpDeps(serverDeps(where, { DIGITALOCEAN_TOKEN: fromEnv }));
     const reporter = new CollectingReporter(deps.redactor.redact);
+    expect(deps.redactor.redact(`token ${hcloud}`)).toBe(`token ${hcloud}`);
 
     const phase = await deps.createPhaseDeps(where.project, { reporter, redactor: deps.redactor });
 
-    expect(phase.env.HCLOUD_TOKEN).toBe(fromEnv);
-    expect(phase.env.DIGITALOCEAN_TOKEN).toBe(digitalocean);
+    expect(phase.env.DIGITALOCEAN_TOKEN).toBe(fromEnv);
+    expect(phase.env.HCLOUD_TOKEN).toBe(hcloud);
     // A value read from the file is masked in everything the server returns.
-    expect(deps.redactor.redact(`token ${digitalocean}`)).not.toContain(digitalocean);
+    expect(deps.redactor.redact(`token ${hcloud}`)).toBe("token [REDACTED:HCLOUD_TOKEN]");
     expect(reporter.messages).toEqual([]);
   });
 
@@ -185,6 +191,22 @@ describe("a running MCP server and the credentials file", () => {
       await client.close();
     },
   );
+
+  it("goes on with the environment alone when it can't read the file, saying what to do", async () => {
+    const where = await setup();
+    await mkdir(where.io.file, { recursive: true });
+    const client = await connect(
+      serverDeps(where, { DIGITALOCEAN_TOKEN: fakeSecret("digitalocean-token") }),
+    );
+
+    const check = await providerCheck(client);
+
+    expect(check.status).toBe("pass");
+    // The result is JSON, where a Windows path's backslashes are escaped: match the words only.
+    expect(check.text).toContain("OpsCrew can't read ");
+    expect(check.text).toContain("or remove it, then try again");
+    await client.close();
+  });
 
   it("names the missing variable and its `credentials set` command, and says to call again", async () => {
     const where = await setup();

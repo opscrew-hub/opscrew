@@ -123,8 +123,9 @@ export interface ResolvedMcpDeps extends Required<Omit<OpscrewMcpDeps, "log" | "
   tokenNames: readonly string[];
   /**
    * The environment for one tool call: `env` with the tokens stored in the credentials file that it
-   * lacks, read now (see `credentials`). Each value read is registered with the redactor; ignored
-   * lines, and a file others could open (then not read), become warnings on `reporter`.
+   * lacks, read now (see `credentials`). Each secret value read is registered with the redactor;
+   * ignored lines, and a file OpsCrew can't read or others could open (then not read), become
+   * warnings on `reporter`.
    */
   callEnv(reporter: Reporter): Promise<Record<string, string | undefined>>;
 }
@@ -166,7 +167,8 @@ async function storedTokenEnv(
     for (const warning of warnings) reporter.warn(warning);
     return tokenEnv(env, tokens);
   } catch (error) {
-    // A file others could open is not read: the call goes on with the environment alone.
+    // A file OpsCrew can't read, or others could open, is not read: the call goes on with the
+    // environment alone.
     if (!isUserFacingError(error)) throw error;
     reporter.warn([error.message, error.hint].filter(Boolean).join(" "));
     return env;

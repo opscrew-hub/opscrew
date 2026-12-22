@@ -90,9 +90,9 @@ export function createDefaultContext(): CliContext {
 }
 
 /**
- * Reads the tokens stored in `ctx.credentialsFile` into `ctx.storedTokens`, each value registered
- * with `ctx.redactor`. Ignored lines, and a file others could open (then not read), are warnings:
- * the command goes on with the environment alone.
+ * Reads the tokens stored in `ctx.credentialsFile` into `ctx.storedTokens`, each secret value
+ * registered with `ctx.redactor`. Ignored lines, and a file OpsCrew can't read or others could open
+ * (then not read), are warnings: the command goes on with the environment alone.
  */
 export async function loadStoredTokens(ctx: CliContext): Promise<void> {
   if (ctx.credentialsFile === undefined) return;
