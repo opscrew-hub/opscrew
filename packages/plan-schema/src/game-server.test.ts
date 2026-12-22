@@ -2990,6 +2990,25 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
         "linuxgsm.ports.0.set.1.pointer: writes /bindPort of a.json, which a target of port game writes already; keep one target for it",
       ]);
     });
+
+    it("counts an ini pointer in another letter case as the same target", () => {
+      const upper = file("server.ini", "ini", "/Server/Port");
+      const lower = file("server.ini", "ini", "/server/port");
+      expect(gameIssues({ ports: [port("game", 2456, upper, lower)] })).toEqual([
+        "linuxgsm.ports.0.set.1.pointer: writes /server/port of server.ini, which a target of port game writes already; keep one target for it",
+      ]);
+    });
+
+    it("compares a target's file by its normalized path", () => {
+      const dotted = file("./a.json", "json", "/bindPort");
+      const plain = file("a.json", "json", "/bindPort");
+      expect(gameIssues({ ports: [port("game", 2001, dotted, plain)] })).toEqual([
+        expect.stringMatching(
+          /^linuxgsm\.ports\.0\.set\.0\.file: must not contain `\.` path segments/,
+        ),
+        "linuxgsm.ports.0.set.1.pointer: writes /bindPort of a.json, which a target of port game writes already; keep one target for it",
+      ]);
+    });
   });
 
   describe("refusals in the plan, each naming the field and what to do", () => {
@@ -3089,6 +3108,40 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
         (issue) => `${issue.path.join(".")}: ${issue.message}`,
       );
       expect(declaredIssues).toEqual([`game.${typedIssue}`]);
+    });
+
+    it("refuses a writableConfigs field holding a target's field, and an ini field or key in another letter case", () => {
+      const agent = (writableConfig: unknown) => ({
+        enabled: true,
+        console: "linuxgsm",
+        allowedActions: ["status", "config-edit"],
+        writableConfigs: [writableConfig],
+      });
+      const maxPlayers = { pointer: "/game/maxPlayers", type: "integer", min: 1, max: 128 };
+      const a2s = {
+        path: "armarserver_config.json",
+        format: "json",
+        fields: [maxPlayers, { pointer: "/a2s", type: "integer", min: 1, max: 65535 }],
+      };
+      expect(gameIssues({ ports: ARMA }, agent(a2s))).toEqual([
+        "agent.writableConfigs.0.fields.1.pointer: names /a2s of armarserver_config.json, which linuxgsm.ports' query port writes, and the agent never changes a port; remove this field",
+      ]);
+      const ini = [port("game", 2456, file("server.ini", "ini", "/Server/Port"))];
+      const typed = {
+        path: "server.ini",
+        format: "ini",
+        fields: [
+          { pointer: "/Server/MaxPlayers", type: "integer", min: 1, max: 64 },
+          { pointer: "/server/port", type: "integer", min: 1, max: 65535, access: "read" },
+        ],
+      };
+      expect(gameIssues({ ports: ini }, agent(typed))).toEqual([
+        "agent.writableConfigs.0.fields.1.pointer: names /server/port of server.ini, which linuxgsm.ports' game port writes, and the agent never changes a port; remove this field",
+      ]);
+      const legacy = { path: "server.ini", allowedKeys: ["motd", "PORT"] };
+      expect(gameIssues({ ports: ini }, agent(legacy))).toEqual([
+        "agent.writableConfigs.0.allowedKeys.1: names PORT of server.ini, which linuxgsm.ports' game port writes, and the agent never changes a port; remove this key",
+      ]);
     });
 
     it("refuses diskGb outside 1 to 4096", () => {
