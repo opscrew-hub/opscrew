@@ -84,7 +84,10 @@ Refused with `--ui events`, before anything runs: `--yes`, and the command `opsc
 - **`decline`:** only for `password` (see below).
 - An answer to an `id` that isn't open, a second answer, or a malformed line gets `invalid` and
   counts as nothing.
-- Closing standard input cancels the open ask and any later one.
+- Closing standard input cancels the open ask and any later one. It doesn't stop a command that
+  streams (`opscrew logs --follow`), and neither does closing standard output (the CLI then stops
+  writing but keeps following): the client must stop such a process with a signal (SIGINT or
+  SIGTERM), also when the client itself exits or crashes.
 
 ## Passwords (the founder, 2026-12-19)
 
@@ -95,7 +98,8 @@ The client **must**:
 
 The CLI:
 - never writes the answer in any line, error, audit entry or report, and redacts it from the
-  rest of the run's output;
+  rest of the run's output when it has 8 characters or more (the redactor ignores shorter
+  literals, which would garble ordinary text);
 - on `decline` (or with `--ui-passwords decline`) stops at that question, as a terminal does when
   the person cancels it, with a `result` (`INTERACTIVE_REQUIRED`, exit code 1) whose `hint` names
   the same command to run in a terminal. Most commands ask before any change; the few that ask

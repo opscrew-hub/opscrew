@@ -71,7 +71,10 @@ colours or control codes:
 `stream` says which terminal stream it would have gone to, `stdout` or `stderr`. Show these lines in
 an output panel or a log. A command that streams, such as `opscrew logs --follow`, sends one
 `progress` line per log line until your client stops the process with a signal (SIGINT or SIGTERM,
-as Ctrl-C in a terminal).
+as Ctrl-C in a terminal). Closing the CLI's input or output doesn't stop it: once its output is
+gone it stops writing but keeps following. So your client **must** stop the process itself,
+including when your client exits or crashes, for example by ending every process it started when it
+shuts down, or by starting the CLI in a process group (a job object on Windows) that ends with it.
 
 **`ask`** is a question. Each has a number, `id`, counting up from 1 in a run, and a `kind`:
 
@@ -125,6 +128,11 @@ A failure carries the error's `code`, `message` and, when there is one, `hint`, 
 ```
 
 An unexpected error (a bug, not one of OpsCrew's own) has `code` `INTERNAL` and never a stack trace.
+
+A command that reports its own outcome and then stops with exit code 1 (failed checks of `opscrew
+verify`, `opscrew secure` or `opscrew init`, findings at `opscrew scan --fail-on`, drift found by
+`opscrew drift`) ends with a `result` without `code`, `message` or `hint`; the `progress` lines
+before it say what failed and what to do.
 
 With `--plan-only`, a success lists every plan the run stopped before, each needing its own
 approval, and `approve`, the exact command that applies them, when the terminal prints one:
@@ -184,8 +192,10 @@ That is an `ask` of kind `password`. Your client **must**:
 - never log, store or echo it, nor put it in a report of its own. That covers your output panel,
   debug logs, telemetry and crash reports, and any copy of the lines you exchange with the CLI.
 
-OpsCrew never writes the answer in any line, error, audit entry or report, and masks it in
-everything the rest of the run prints. An `invalid` for a password never repeats it.
+OpsCrew never writes the answer in any line, error, audit entry or report. An answer of 8
+characters or more is also masked in everything the rest of the run prints; a shorter one isn't,
+because masking so short a string would garble ordinary text. An `invalid` for a password never
+repeats it.
 
 Your client may decline password questions:
 
@@ -229,7 +239,8 @@ Event mode gives your client no way around a person's approval:
   time a question is sent again after `invalid`.
 - **Closing the input:** when your client closes the CLI's standard input, the open question is
   cancelled, and so is every later one, at once. Close it to stop a run that is waiting for an
-  answer.
+  answer. It doesn't stop a command that streams, such as `opscrew logs --follow`: stop that one
+  with a signal (see `progress` under [From the CLI to your client](#from-the-cli-to-your-client)).
 
 A cancelled question changes nothing more; the run still ends with its `result`.
 
