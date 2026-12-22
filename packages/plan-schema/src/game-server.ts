@@ -2568,17 +2568,17 @@ export const GameServerSchema = z
     const query = gameServer.agent?.query;
     if (ports !== undefined && query !== undefined) {
       const offset = gameServer.linuxgsm?.portOffset ?? 0;
-      const udp = ports.flatMap((entry) =>
-        entry.protocol === "udp" ? [String(entry.default + offset)] : [],
+      const moved = ports.flatMap((entry) =>
+        entry.protocol === "udp" ? [entry.default + offset] : [],
       );
-      if (!udp.includes(String(query.port))) {
+      if (!moved.includes(query.port)) {
         ctx.addIssue({
           code: "custom",
           path: ["agent", "query", "port"],
           message:
-            udp.length === 0
+            moved.length === 0
               ? `is ${query.port}, but linuxgsm.ports has no udp port; add the game's query port there, and set this to where it moves`
-              : `is ${query.port}, where no udp port in linuxgsm.ports moves to; set it to the moved query port, ${orText(udp)}`,
+              : `is ${query.port}, where no udp port in linuxgsm.ports moves to; set it to the moved query port, ${orText(moved.map(String))}`,
         });
       }
     }
