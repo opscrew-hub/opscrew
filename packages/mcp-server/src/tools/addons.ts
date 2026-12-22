@@ -219,7 +219,7 @@ export function registerAddonTools(
     {
       title: "Turn an add-on on",
       description:
-        "Enable Beszel, Grafana Cloud, monitoring, Gitea, or Headscale. Tokens come from env only. USER approves plans in a dialog; monitoring writes plan for `npx opscrew provision`.",
+        "Enable Beszel, Grafana Cloud, monitoring, Gitea, or Headscale. Tokens come from the server's env or `npx opscrew credentials set`. USER approves plans in a dialog; monitoring writes plan for `npx opscrew provision`.",
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
