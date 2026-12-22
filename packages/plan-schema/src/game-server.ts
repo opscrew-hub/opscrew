@@ -1359,7 +1359,12 @@ const LinuxGsmFileTargetSchema = z
       portNamed ? "read" : "read-write",
     );
     if (pointerIssue !== undefined) {
-      ctx.addIssue({ code: "custom", path: ["pointer"], message: pointerIssue });
+      // A port target has no access to set: point it at the port's own field instead.
+      const message = pointerIssue.replace(
+        "; set access: read, or drop this field",
+        "; point this target at the port's own field",
+      );
+      ctx.addIssue({ code: "custom", path: ["pointer"], message });
     }
   });
 

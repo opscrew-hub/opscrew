@@ -2975,7 +2975,7 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
         expect(
           gameIssues({ ports: [port("game", 2001, file("a.json", "json", pointer))] }),
         ).toEqual([
-          `linuxgsm.ports.0.set.0.pointer: names "${key}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`,
+          `linuxgsm.ports.0.set.0.pointer: names "${key}", whose ${part} marks a port, address, command, file location or mod that owners may not change; point this target at the port's own field`,
         ]);
       }
     });
