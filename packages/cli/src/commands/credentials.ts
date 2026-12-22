@@ -103,7 +103,23 @@ function checkName(ctx: CliContext, given: string): void {
 }
 
 /** `credentials set <name>`: the token from a hidden prompt or a pipe, stored owner-only. */
-async function set(ctx: CliContext, name: string): Promise<void> {
+async function set(ctx: CliContext, name: string, extra: readonly string[] = []): Promise<void> {
+  if (extra.length > 0) {
+    // Only a known token name is named back: anything else typed there may be a value too.
+    const given = name.split("=")[0] ?? name;
+    const known = CREDENTIAL_TOKEN_NAMES.includes(given) ? given : undefined;
+    for (const value of [...extra, name.slice(given.length + 1)]) {
+      if (value !== "") ctx.redactor.addLiteral(value);
+    }
+    if (known === undefined) ctx.redactor.addLiteral(name);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `A token never goes on the command line, where your shell's history keeps it, so OpsCrew saved nothing${known === undefined ? "" : ` for ${known}`}.`,
+      {
+        hint: `Run \`${setCommand(known ?? "<NAME>")}\` and paste the token when asked, or pipe it in.`,
+      },
+    );
+  }
   checkName(ctx, name);
   const input = servicesOf(ctx).valueInput ?? standardInput(name);
   let value: string;
@@ -167,7 +183,11 @@ export function register(program: Command, ctx: CliContext): void {
       "Store a token from a hidden prompt in a terminal, or one line piped in (`… | opscrew credentials set NAME`)",
     )
     .argument("<name>", "The token's name, such as CLOUDFLARE_API_TOKEN")
-    .action((name: string) => set(ctx, name));
+    // A value typed after the name is refused by set(), never echoed in Commander's own error.
+    .allowExcessArguments(true)
+    .action((name: string, _options: unknown, command: Command) =>
+      set(ctx, name, command.args.slice(1)),
+    );
   credentials
     .command("remove")
     .description("Remove a token from the credentials file")

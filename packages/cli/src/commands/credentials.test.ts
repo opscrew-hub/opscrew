@@ -216,6 +216,13 @@ describe("opscrew credentials set", () => {
     const extra = context(p, unread);
     expect(await run(extra, "credentials", "set", "CLOUDFLARE_API_TOKEN", TOKEN)).not.toBe(0);
     expect(`${extra.output}${extra.errors}`).not.toContain(TOKEN);
+    expect(extra.errors).toContain("OpsCrew saved nothing for CLOUDFLARE_API_TOKEN");
+    expect(extra.errors).toContain("npx opscrew credentials set CLOUDFLARE_API_TOKEN");
+    // A token typed where the name goes, with another word after it, is never named back.
+    const swapped = context(p, unread);
+    expect(await run(swapped, "credentials", "set", TOKEN, "CLOUDFLARE_API_TOKEN")).not.toBe(0);
+    expect(`${swapped.output}${swapped.errors}`).not.toContain(TOKEN);
+    expect(swapped.errors).toContain("npx opscrew credentials set <NAME>");
     expect(await fileText(file)).toBeUndefined();
   });
 
