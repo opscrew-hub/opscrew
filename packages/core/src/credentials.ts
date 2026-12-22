@@ -282,6 +282,6 @@ export function credentialsSetHint(
   const command =
     named.length === 1
       ? `\`npx opscrew credentials set ${named[0]}\``
-      : `\`npx opscrew credentials set <NAME>\` for the one you use (${named.slice(0, -1).join(", ")} or ${named.at(-1)})`;
+      : `\`npx opscrew credentials set <NAME>\` for each one the message above asks for (${named.join(", ")})`;
   return `Or store it in OpsCrew's credentials file: run ${command} in your terminal and paste the token at its hidden prompt, then ${retry}.`;
 }

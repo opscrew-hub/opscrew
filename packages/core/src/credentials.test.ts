@@ -398,13 +398,13 @@ describe("credentialsSetHint", () => {
       "No GitHub token found: set GITHUB_TOKEN or GH_TOKEN.",
     );
     expect(credentialsSetHint(error, [...ALLOWED, "GH_TOKEN"], "run the command again")).toBe(
-      "Or store it in OpsCrew's credentials file: run `npx opscrew credentials set <NAME>` for the one you use (GITHUB_TOKEN or GH_TOKEN) in your terminal and paste the token at its hidden prompt, then run the command again.",
+      "Or store it in OpsCrew's credentials file: run `npx opscrew credentials set <NAME>` for each one the message above asks for (GITHUB_TOKEN, GH_TOKEN) in your terminal and paste the token at its hidden prompt, then run the command again.",
     );
     const three = new OpsCrewError("CREDENTIALS_MISSING", "Set HCLOUD_TOKEN.", {
       hint: "Or GITHUB_TOKEN, or CLOUDFLARE_API_TOKEN.",
     });
     expect(credentialsSetHint(three, ALLOWED, "x")).toContain(
-      "for the one you use (HCLOUD_TOKEN, GITHUB_TOKEN or CLOUDFLARE_API_TOKEN)",
+      "for each one the message above asks for (HCLOUD_TOKEN, GITHUB_TOKEN, CLOUDFLARE_API_TOKEN)",
     );
   });
 
