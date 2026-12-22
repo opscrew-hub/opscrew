@@ -1348,11 +1348,13 @@ const LinuxGsmFileTargetSchema = z
     ) {
       return;
     }
-    // A port's field has a port's name, which 089 keeps read-only: only such a name skips that rule
-    // (access read), so an address, a command or a location stays refused.
-    const portNamed = readOnlyNameParts(pointerKey(target.pointer)).some(
-      (part) => part.endsWith("PORT") && !EDITABLE_NAME_PARTS.has(part),
-    );
+    // A port's field has a port's name, which 089 keeps read-only: only a key whose own name (its
+    // last part, past any number) is a port's skips that rule (access read), so an address, a
+    // command or a location stays refused, /rconPortCommand too.
+    const last = readOnlyNameParts(pointerKey(target.pointer))
+      .filter((part) => !/^\d+$/.test(part))
+      .at(-1);
+    const portNamed = last !== undefined && last.endsWith("PORT") && !EDITABLE_NAME_PARTS.has(last);
     const pointerIssue = gameConfigPointerIssue(
       target.pointer,
       target.format,

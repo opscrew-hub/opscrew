@@ -2978,6 +2978,15 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
           `linuxgsm.ports.0.set.0.pointer: names "${key}", whose ${part} marks a port, address, command, file location or mod that owners may not change; point this target at the port's own field`,
         ]);
       }
+      // A port part elsewhere in the name isn't enough: the key's own name decides.
+      for (const pointer of ["/rconPortCommand", "/queryPortHost", "/portDir"]) {
+        const issues = gameIssues({ ports: [port("game", 2001, file("a.json", "json", pointer))] });
+        expect(issues, pointer).toHaveLength(1);
+        expect(issues[0], pointer).toMatch(/; point this target at the port's own field$/);
+      }
+      expect(
+        gameIssues({ ports: [port("game", 2001, file("a.json", "json", "/queryPort2"))] }),
+      ).toEqual([]);
     });
 
     it("refuses two targets on the same variable, or on the same file and pointer", () => {
