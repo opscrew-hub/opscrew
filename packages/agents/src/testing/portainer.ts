@@ -453,7 +453,7 @@ export function portainerPlanJson() {
                 mode: "managed",
                 type: "cloudflare_zero_trust_tunnel_cloudflared",
                 name: "this",
-                values: { name: "opscrew-shop" },
+                values: { name: "opscrew-shop", config_src: "cloudflare" },
               },
             ],
           },

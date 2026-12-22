@@ -5,27 +5,36 @@
  * OpsCrew created (Portainer's UI and Beszel's hub on subdomains), a Portainer target in either
  * redeploy mode, and a root rendered for another account during a Cloudflare move.
  *
- * - `tunnel-ingress`: each tunnel's routes are exactly the ones its root renders for the deploy plan
+ * - `tunnel-ingress`: each tunnel is `module.<name>.cloudflare_zero_trust_tunnel_cloudflared.this`
+ *   with its routes kept in Cloudflare (`config_src = "cloudflare"`), and its config names it. Each
+ *   tunnel's routes are exactly the ones its root renders for the deploy plan
  *   ({@link expectedTunnelIngress}): hostname, path, service and `origin_request` (only
  *   `no_tls_verify`), in order, then the `http_status:404` catch-all. A tunnel config where OpsCrew
- *   renders none, settings for all of a tunnel's routes, and any other tunnel resource (a
- *   private-network route, a virtual network) fail too.
+ *   renders none, settings for all of a tunnel's routes, any Zero Trust resource but a tunnel, its
+ *   config and Access's application, policy and service token (a hostname or private-network
+ *   route, a virtual network), and origin rules (a `cloudflare_ruleset` in phase
+ *   `http_request_origin`) fail too.
+ * - `tunnel-checkable`: in a tunnel, Access, DNS record or ruleset, a value may be unknown before
+ *   apply only where OpsCrew's render leaves it so ({@link UNKNOWN_IDS}): the id of a resource of
+ *   its module that the plan creates, or replaces on request (`-replace`, as `opscrew rotate
+ *   access-token` does). So may an address record's address (a new server's) and an attribute the
+ *   configuration does not set (the provider computes it). The plan may forget none of them
+ *   (`removed` with `destroy = false`): it would stay in Cloudflare, unchecked.
  * - `tunnel-ssh-access`, for each hostname the deploy reaches through a planned tunnel (SSH's
- *   `ssh-<app>.<zone>`, Portainer's webhook `portainer-<app>.<zone>`): every Access application on
- *   it has exactly one policy, its module's deploy policy (`ssh`), by known id or by reference. That
- *   policy is Service Auth (`non_identity`) and includes exactly its module's service token (`ssh`).
- *   Without an application it passes only while the root holds Access applications and their
- *   records back (a Cloudflare move's zone that is not active yet) and no record, a wildcard one
- *   included, sends the hostname to a tunnel. On a Portainer target the root's
- *   `portainer_hostname` must be the webhook's hostname.
+ *   `ssh-<app>.<zone>`, Portainer's webhook `portainer-<app>.<zone>`): the only Access applications
+ *   on it, by a wildcard too, are `module.access`'s deploy application (`ssh`). It has exactly one
+ *   policy, `module.access`'s deploy policy, by known id or by reference; that policy is Service
+ *   Auth (`non_identity`) and includes exactly `module.access`'s service token. Without an
+ *   application it passes only while the root holds Access applications and their records back (a
+ *   Cloudflare move's zone that is not active yet) and no record, a wildcard one included, sends
+ *   the hostname to a tunnel. On a Portainer target the root's `portainer_hostname` must be the
+ *   webhook's hostname.
  * - `tunnel-ssh-dns`, for each record of such a hostname (in full or relative to the plan's zone):
  *   a proxied CNAME to the tunnel. It must have one unless the root holds the records back.
  *
- * Values known only after apply: the deploy policy's and the service token's ids on a first plan
- * (the configuration's references are checked instead) and a record's content (the tunnel's id;
- * the module always sets it to `<tunnel id>.cfargotunnel.com`). Anything else unknown, or a
- * reference to anything else, fails: what can't be read can't be approved. DNS names compare in
- * lower case without a final dot.
+ * An id unknown before apply stands for a resource only by the configuration's references to it,
+ * and only while that resource's own id is unknown. DNS names compare in lower case without a
+ * final dot.
  */
 import type { PlannedResourceJson, PolicyResult } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
@@ -40,8 +49,35 @@ const ACCESS_APPLICATION = "cloudflare_zero_trust_access_application";
 const ACCESS_POLICY = "cloudflare_zero_trust_access_policy";
 const SERVICE_TOKEN = "cloudflare_zero_trust_access_service_token";
 const DNS_RECORD = "cloudflare_dns_record";
-/** The name of the deploy's Access policy and service token in OpsCrew's access module. */
-const DEPLOY = "ssh";
+const RULESET = "cloudflare_ruleset";
+/** The phase of Cloudflare's origin rules, which can send a request on to another hostname. */
+const ORIGIN_PHASE = "http_request_origin";
+/** The Zero Trust resources OpsCrew renders: tunnels, their configs and Access. */
+const ZERO_TRUST_TYPES: ReadonlySet<string> = new Set([
+  TUNNEL,
+  TUNNEL_CONFIG,
+  ACCESS_APPLICATION,
+  ACCESS_POLICY,
+  SERVICE_TOKEN,
+]);
+/** A tunnel where OpsCrew's tunnel module puts it. */
+const TUNNEL_ADDRESS = /^module\.[\w-]+\.cloudflare_zero_trust_tunnel_cloudflared\.this$/;
+/** The deploy's Access application, policy and service token, in OpsCrew's access module. */
+const DEPLOY_APPLICATION = `module.access.${ACCESS_APPLICATION}.ssh`;
+const DEPLOY_POLICY = `module.access.${ACCESS_POLICY}.ssh`;
+const DEPLOY_TOKEN = `module.access.${SERVICE_TOKEN}.ssh`;
+/**
+ * The values OpsCrew's render leaves unknown before apply, by resource type and attribute: the id
+ * of a resource of this type in the same module, which the plan creates. A tunnel config names its
+ * tunnel and a tunnel's record points at it; an Access application names its policy and a policy
+ * includes its service token.
+ */
+const UNKNOWN_IDS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  [TUNNEL_CONFIG]: { tunnel_id: TUNNEL },
+  [DNS_RECORD]: { content: TUNNEL },
+  [ACCESS_APPLICATION]: { policies: ACCESS_POLICY },
+  [ACCESS_POLICY]: { include: SERVICE_TOKEN },
+};
 /** The request paths a Portainer target's tunnel serves (iac-templates' PORTAINER_WEBHOOK_PATH). */
 const WEBHOOK_PATH = "^/api/stacks/webhooks/";
 const RENDER_AGAIN = "Render the infrastructure again with `opscrew provision`.";
@@ -230,16 +266,268 @@ function routeName(rule: unknown, expected: TunnelRoute | undefined): string {
 
 const INGRESS_TITLE = "The tunnel routes only where it should";
 
+/** What the checks read from the plan besides its planned resources. */
+interface CheckPlan {
+  resources: readonly PlannedResourceJson[];
+  expressions: ReadonlyMap<string, Record<string, unknown>>;
+  /** The resources (without instance keys) the plan creates, every instance of them. */
+  created: ReadonlySet<string>;
+}
+
+/** A managed resource's change in the plan's `resource_changes`. */
+interface ResourceChange {
+  address: string;
+  actions: readonly unknown[];
+  /** Why the plan replaces it (`action_reason`). */
+  reason: unknown;
+}
+
+function resourceChanges(planJson: unknown): ResourceChange[] {
+  if (!isRecord(planJson) || !Array.isArray(planJson.resource_changes)) return [];
+  return planJson.resource_changes.flatMap((entry) => {
+    if (!isRecord(entry) || entry.mode === "data" || typeof entry.address !== "string") return [];
+    const actions = isRecord(entry.change) ? entry.change.actions : undefined;
+    return [
+      {
+        address: entry.address,
+        actions: Array.isArray(actions) ? actions : [],
+        reason: entry.action_reason,
+      },
+    ];
+  });
+}
+
+/** A resource's type, from its address. */
+function typeOf(address: string): string {
+  const parts = configAddress(address).split(".");
+  return parts[parts.length - 2] ?? "";
+}
+
+/**
+ * The resources (without instance keys) whose every instance the plan creates: new ones, and ones
+ * replaced on request (`-replace`, as `opscrew rotate access-token` replaces the deploy's token).
+ */
+function createdResources(changes: readonly ResourceChange[]): Set<string> {
+  const created = new Map<string, boolean>();
+  for (const { address, actions, reason } of changes) {
+    const steps = actions.join();
+    const fresh =
+      steps === "create" ||
+      ((steps === "delete,create" || steps === "create,delete") && reason === "replace_by_request");
+    const resource = configAddress(address);
+    created.set(resource, (created.get(resource) ?? true) && fresh);
+  }
+  return new Set([...created].filter(([, fresh]) => fresh).map(([resource]) => resource));
+}
+
+/** The one planned resource at `address` (without instance keys), or `undefined`. */
+function single(plan: CheckPlan, address: string): PlannedResourceJson | undefined {
+  const found = plan.resources.filter((r) => configAddress(r.address) === address);
+  return found.length === 1 ? found[0] : undefined;
+}
+
+/** The references the configuration's expression `field` of the resource at `address` makes. */
+function referencesOf(address: string, field: string, plan: CheckPlan): unknown[] {
+  const expression = plan.expressions.get(configAddress(address))?.[field];
+  return isRecord(expression) && Array.isArray(expression.references) ? expression.references : [];
+}
+
+/**
+ * The resource a configuration reference of the resource at `address` names
+ * (`<module><type>.<name>`), and its type, when the reference is the whole resource, an instance
+ * of it or its `id`. The engine lists every step of a reference: `<type>.<name>[0].id`,
+ * `<type>.<name>[0]`, `<type>.<name>`.
+ */
+function referencedResource(
+  address: string,
+  reference: unknown,
+): { type: string; address: string } | undefined {
+  if (typeof reference !== "string") return undefined;
+  const [type = "", name, attribute, ...rest] = configAddress(reference).split(".");
+  if (name === undefined || (attribute !== undefined && attribute !== "id") || rest.length > 0) {
+    return undefined;
+  }
+  return { type, address: `${moduleOf(address)}${type}.${name}` };
+}
+
+/**
+ * True when the configuration's expression `field` of the resource at `address` references only
+ * `target`, a resource of its own module. On a first plan the ids are unknown, so these references
+ * are the only link between the two.
+ */
+function refersOnlyTo(address: string, field: string, target: string, plan: CheckPlan): boolean {
+  const references = referencesOf(address, field, plan);
+  return (
+    references.length > 0 &&
+    references.every((reference) => referencedResource(address, reference)?.address === target)
+  );
+}
+
+/** True when anything in an include is unknown before apply but a service token's id. */
+function unknownBesidesTokenId(unknownInclude: unknown): boolean {
+  if (!Array.isArray(unknownInclude)) return hasUnknown(unknownInclude);
+  return unknownInclude.some((item) =>
+    !isRecord(item)
+      ? hasUnknown(item)
+      : Object.entries(item).some(([selector, value]) =>
+          selector === "service_token" && isRecord(value)
+            ? Object.entries(value).some(([key, inner]) => key !== "token_id" && hasUnknown(inner))
+            : hasUnknown(value),
+        ),
+  );
+}
+
+/** True when an attribute's `after_unknown` marks nothing unknown but the ids OpsCrew leaves so. */
+function onlyIdsUnknown(attribute: string, marks: unknown): boolean {
+  switch (attribute) {
+    case "policies":
+      return (
+        Array.isArray(marks) &&
+        marks.every((entry) =>
+          isRecord(entry)
+            ? Object.entries(entry).every(([key, value]) => key === "id" || !hasUnknown(value))
+            : !hasUnknown(entry),
+        )
+      );
+    case "include":
+      return Array.isArray(marks) && !unknownBesidesTokenId(marks);
+    default:
+      return marks === true;
+  }
+}
+
+/** True when the resource's `attribute` may be unknown before apply (see `tunnel-checkable`). */
+function unknownAllowed(
+  resource: PlannedResourceJson,
+  attribute: string,
+  plan: CheckPlan,
+): boolean {
+  const expressions = plan.expressions.get(configAddress(resource.address));
+  // Without its configuration, a value the provider computes looks like one the plan hides.
+  if (expressions === undefined) return false;
+  // The configuration does not set it: the provider computes it (an id, a timestamp).
+  if (!(attribute in expressions)) return true;
+  const { type, values } = resource;
+  // A new server's address in its address record, which never reaches a tunnel.
+  if (
+    type === DNS_RECORD &&
+    attribute === "content" &&
+    (values.type === "A" || values.type === "AAAA")
+  ) {
+    return true;
+  }
+  const idType = UNKNOWN_IDS[type]?.[attribute];
+  const references = referencesOf(resource.address, attribute, plan);
+  return (
+    idType !== undefined &&
+    onlyIdsUnknown(attribute, resource.unknown[attribute]) &&
+    references.length > 0 &&
+    references.every((reference) => {
+      const target = referencedResource(resource.address, reference);
+      return target?.type === idType && plan.created.has(target.address);
+    })
+  );
+}
+
+/** True for a tunnel, Access, DNS record or ruleset: the resources these checks read. */
+function checked(type: string): boolean {
+  return (
+    type.startsWith("cloudflare_zero_trust_") ||
+    TUNNEL_TYPE.test(type) ||
+    type === DNS_RECORD ||
+    type === RULESET
+  );
+}
+
+const CHECKABLE_TITLE = "OpsCrew can check every tunnel, Access and DNS change it approves";
+
+/** `tunnel-checkable`: the plan forgets none of these resources and hides none of their values. */
+function checkableResults(changes: readonly ResourceChange[], plan: CheckPlan): PolicyResult[] {
+  const fail = (message: string, resource: string) =>
+    high("tunnel-checkable", CHECKABLE_TITLE, false, `${message} ${RENDER_AGAIN}`, resource);
+  const results = changes
+    .filter(({ address, actions }) => checked(typeOf(address)) && actions.includes("forget"))
+    .map(({ address }) =>
+      fail(
+        `The plan forgets ${address} (removed with destroy = false): it would stay in Cloudflare as it is, where OpsCrew no longer checks it.`,
+        address,
+      ),
+    );
+  for (const resource of plan.resources) {
+    if (!checked(resource.type)) continue;
+    const hidden = Object.keys(resource.unknown).filter(
+      (attribute) =>
+        hasUnknown(resource.unknown[attribute]) && !unknownAllowed(resource, attribute, plan),
+    );
+    if (hidden.length > 0) {
+      results.push(
+        fail(
+          `The plan leaves ${hidden.join(", ")} of ${resource.address} unknown until apply, so OpsCrew cannot check what it approves; its own render leaves unknown only the id of a tunnel or Access resource the plan creates.`,
+          resource.address,
+        ),
+      );
+    }
+  }
+  return results;
+}
+
+/** Why a planned resource is one OpsCrew never renders (see `tunnel-ingress`), or `undefined`. */
+function unrenderedProblem(resource: PlannedResourceJson): string | undefined {
+  const { type, address, values } = resource;
+  if (type === TUNNEL) {
+    return TUNNEL_ADDRESS.test(address) && values.config_src === "cloudflare"
+      ? undefined
+      : `${address} is not one of OpsCrew's tunnels, module.<name>.${TUNNEL}.this with its routes kept in Cloudflare (config_src = "cloudflare"), where the plan shows them.`;
+  }
+  if (
+    (type.startsWith("cloudflare_zero_trust_") || TUNNEL_TYPE.test(type)) &&
+    !ZERO_TRUST_TYPES.has(type)
+  ) {
+    return `OpsCrew never plans a ${type}: only its tunnels, their routes and Access, so nothing reaches past the hostnames Access protects.`;
+  }
+  if (type === RULESET && (typeof values.phase !== "string" || values.phase === ORIGIN_PHASE)) {
+    const phase =
+      typeof values.phase === "string"
+        ? `in phase ${ORIGIN_PHASE}`
+        : "whose phase is not known before apply";
+    return `${address} is a ${RULESET} ${phase}: OpsCrew never plans origin rules, which could send a request on to a tunnel's hostname past its Access application.`;
+  }
+  return undefined;
+}
+
+/**
+ * True when a tunnel config's `tunnel_id` is the planned tunnel's at `address`: its known id, or,
+ * while both are unknown, a reference to that tunnel alone.
+ */
+function namesTunnel(config: PlannedResourceJson, address: string, plan: CheckPlan): boolean {
+  const tunnel = single(plan, address);
+  if (tunnel === undefined) return false;
+  const id = config.values.tunnel_id;
+  if (text(id)) return id === tunnel.values.id;
+  return (
+    config.unknown.tunnel_id === true &&
+    tunnel.unknown.id === true &&
+    refersOnlyTo(config.address, "tunnel_id", address, plan)
+  );
+}
+
 /** `tunnel-ingress` for one tunnel's config, against the routes OpsCrew renders for it. */
 function ingressResult(
   config: PlannedResourceJson,
   expected: readonly TunnelRoute[] | undefined,
+  plan: CheckPlan,
 ): PolicyResult {
   const fail = (problem: string) =>
     high("tunnel-ingress", INGRESS_TITLE, false, `${problem} ${RENDER_AGAIN}`, config.address);
   if (expected === undefined) {
     return fail(
       "OpsCrew renders no tunnel here for this deploy plan, so nothing may route through it.",
+    );
+  }
+  const tunnel = `${moduleOf(config.address)}${TUNNEL}.this`;
+  if (!namesTunnel(config, tunnel, plan)) {
+    return fail(
+      `The tunnel config's tunnel_id does not name ${tunnel}, the tunnel of its module, so its routes could serve another tunnel.`,
     );
   }
   const value = config.values.config;
@@ -271,45 +559,10 @@ function ingressResult(
   );
 }
 
-/** What the Access checks read from the plan: its resources and their configuration. */
-interface AccessPlan {
-  resources: readonly PlannedResourceJson[];
-  expressions: ReadonlyMap<string, Record<string, unknown>>;
-}
-
-/** The one planned resource at `address` (without instance keys), or `undefined`. */
-function single(plan: AccessPlan, address: string): PlannedResourceJson | undefined {
-  const found = plan.resources.filter((r) => configAddress(r.address) === address);
-  return found.length === 1 ? found[0] : undefined;
-}
-
-/**
- * True when the configuration's expression `field` of the resource at `address` references only
- * `target`, a resource of its own module (`<type>.<name>`, its instance or its `id`). On a first
- * plan the ids are unknown, so these references are the only link between the two.
- */
-function refersOnlyTo(address: string, field: string, target: string, plan: AccessPlan): boolean {
-  const expression = plan.expressions.get(configAddress(address))?.[field];
-  const references =
-    isRecord(expression) && Array.isArray(expression.references) ? expression.references : [];
-  return (
-    references.length > 0 &&
-    references.every((reference) => {
-      if (typeof reference !== "string") return false;
-      // The engine lists every step of a reference: `<type>.<name>[0].id`, `<type>.<name>[0]`, ….
-      const [type, name, attribute, ...rest] = configAddress(reference).split(".");
-      return (
-        `${moduleOf(address)}${type}.${name}` === target &&
-        (attribute === undefined || attribute === "id") &&
-        rest.length === 0
-      );
-    })
-  );
-}
-
 /**
  * True when `include` is exactly the service token `token`: by its known id, or (`unknownInclude`
- * marks the id unknown) when the configuration references only that token (`referenced`).
+ * marks the id unknown) while the token's own id is unknown and the configuration references only
+ * that token (`referenced`).
  */
 function tokenInclude(
   include: unknown,
@@ -327,23 +580,10 @@ function tokenInclude(
   const unknownItem = Array.isArray(unknownInclude) ? unknownInclude[0] : undefined;
   return (
     referenced &&
+    token.unknown.id === true &&
     isRecord(unknownItem) &&
     isRecord(unknownItem.service_token) &&
     unknownItem.service_token.token_id === true
-  );
-}
-
-/** True when anything in an include is unknown before apply but a service token's id. */
-function unknownBesidesTokenId(unknownInclude: unknown): boolean {
-  if (!Array.isArray(unknownInclude)) return hasUnknown(unknownInclude);
-  return unknownInclude.some((item) =>
-    !isRecord(item)
-      ? hasUnknown(item)
-      : Object.entries(item).some(([selector, value]) =>
-          selector === "service_token" && isRecord(value)
-            ? Object.entries(value).some(([key, inner]) => key !== "token_id" && hasUnknown(inner))
-            : hasUnknown(value),
-        ),
   );
 }
 
@@ -352,22 +592,20 @@ function policyName(policy: PlannedResourceJson): string {
 }
 
 /**
- * Why an Access application on a deploy hostname lets in more than the deploy's service token: it
- * must have exactly one policy entry, its module's deploy policy by known id or by reference, with
- * no decision or include of its own beyond the deploy policy's; that policy is Service Auth and
- * includes exactly its module's service token.
+ * Why the deploy's Access application lets in more than the deploy's service token: it must have
+ * exactly one policy entry, the deploy policy by known id or (while the policy's own id is unknown)
+ * by reference, with no decision or include of its own beyond the deploy policy's; that policy is
+ * Service Auth and includes exactly the deploy's service token.
  */
-function applicationProblems(application: PlannedResourceJson, plan: AccessPlan): string[] {
+function applicationProblems(application: PlannedResourceJson, plan: CheckPlan): string[] {
   const { address } = application;
   const entries = application.values.policies;
   if (!Array.isArray(entries)) return [`OpsCrew cannot tell which policy ${address} uses`];
   if (entries.length !== 1) {
     return [`${address} has ${entries.length} policies, where OpsCrew gives it only the deploy's`];
   }
-  const module = moduleOf(address);
-  const policy = single(plan, `${module}${ACCESS_POLICY}.${DEPLOY}`);
-  const tokenAddress = `${module}${SERVICE_TOKEN}.${DEPLOY}`;
-  const token = single(plan, tokenAddress);
+  const policy = single(plan, DEPLOY_POLICY);
+  const token = single(plan, DEPLOY_TOKEN);
   const [entry] = entries;
   const unknownEntries = application.unknown.policies;
   const unknownEntry = Array.isArray(unknownEntries) ? unknownEntries[0] : unknownEntries;
@@ -379,9 +617,10 @@ function applicationProblems(application: PlannedResourceJson, plan: AccessPlan)
     }
   } else if (
     policy === undefined ||
+    policy.unknown.id !== true ||
     !isRecord(unknownEntry) ||
     unknownEntry.id !== true ||
-    !refersOnlyTo(address, "policies", `${module}${ACCESS_POLICY}.${DEPLOY}`, plan)
+    !refersOnlyTo(address, "policies", DEPLOY_POLICY, plan)
   ) {
     problems.push(`OpsCrew cannot tell which policy ${address} uses`);
   }
@@ -401,7 +640,7 @@ function applicationProblems(application: PlannedResourceJson, plan: AccessPlan)
     problems.push(`a policy written into ${address} lets in more than the deploy's service token`);
   }
   if (policy !== undefined && problems.length === 0) {
-    const referenced = refersOnlyTo(policy.address, "include", tokenAddress, plan);
+    const referenced = refersOnlyTo(policy.address, "include", DEPLOY_TOKEN, plan);
     if (unknownBesidesTokenId(policy.unknown.include)) {
       problems.push(`OpsCrew cannot read the includes of the policy ${policyName(policy)}`);
     } else if (
@@ -416,37 +655,53 @@ function applicationProblems(application: PlannedResourceJson, plan: AccessPlan)
   return problems;
 }
 
-/** True when an application's hostname, or one of its destinations, is `host` or a path on it. */
+/** An Access hostname as a pattern: Cloudflare's `*` stands for any characters, dots included. */
+function hostPattern(name: string): RegExp {
+  const parts = dnsName(name)
+    .split("*")
+    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(`^${parts.join(".*")}$`);
+}
+
+/**
+ * True when an application's hostname, one of its destinations or of its self-hosted domains is
+ * `host` or a path on it, by a wildcard too. `exactly` takes only `host` itself, without a path.
+ */
 function covers(application: PlannedResourceJson, host: string, exactly = false): boolean {
-  const uris: unknown[] = [application.values.domain];
-  if (Array.isArray(application.values.destinations)) {
-    for (const destination of application.values.destinations) {
+  const { domain, destinations, self_hosted_domains: selfHosted } = application.values;
+  const uris: unknown[] = [domain, ...(Array.isArray(selfHosted) ? selfHosted : [])];
+  if (Array.isArray(destinations)) {
+    for (const destination of destinations) {
       if (isRecord(destination)) uris.push(destination.uri);
     }
   }
   return uris.some((uri) => {
     if (typeof uri !== "string") return false;
     const [name = "", ...path] = uri.split("/");
-    return dnsName(name) === dnsName(host) && (!exactly || path.length === 0);
+    return exactly
+      ? dnsName(name) === dnsName(host) && path.length === 0
+      : hostPattern(name).test(dnsName(host));
   });
 }
 
-/** A hostname the deploy reaches through a tunnel, and the tunnel config that routes it. */
+/** A hostname the deploy reaches through a tunnel, and the tunnel that routes it. */
 interface DeployHost {
   name: string;
   /** SSH's hostname; Portainer webhook's otherwise. */
   ssh: boolean;
-  config: string;
+  /** The tunnel's address. */
+  tunnel: string;
 }
 
 function deployHosts(plan: DeployPlan): DeployHost[] {
   const ssh = sshHostname(plan);
   const webhook = webhookHostname(plan);
+  const tunnel = (module: string) => `module.${module}.${TUNNEL}.this`;
   return [
-    ...(ssh === undefined ? [] : [{ name: ssh, ssh: true, config: tunnelConfigAddress("tunnel") }]),
+    ...(ssh === undefined ? [] : [{ name: ssh, ssh: true, tunnel: tunnel("tunnel") }]),
     ...(webhook === undefined
       ? []
-      : [{ name: webhook, ssh: false, config: tunnelConfigAddress("portainer_tunnel") }]),
+      : [{ name: webhook, ssh: false, tunnel: tunnel("portainer_tunnel") }]),
   ];
 }
 
@@ -490,10 +745,19 @@ function wildcardCovers(
   );
 }
 
+/** True for the deploy's own application on `host`: self-hosted on exactly that hostname. */
+function deployApplication(application: PlannedResourceJson, host: string): boolean {
+  return (
+    configAddress(application.address) === DEPLOY_APPLICATION &&
+    application.values.type === "self_hosted" &&
+    covers(application, host, true)
+  );
+}
+
 /** `tunnel-ssh-access` for one deploy hostname. */
 function accessResult(
   host: DeployHost,
-  plan: AccessPlan,
+  plan: CheckPlan,
   records: readonly PlannedResourceJson[],
   wildcard: boolean,
   heldBack: boolean,
@@ -503,10 +767,8 @@ function accessResult(
   const applications = plan.resources.filter(
     (r) => r.type === ACCESS_APPLICATION && covers(r, host.name),
   );
-  const own = applications.find(
-    (a) => a.values.type === "self_hosted" && covers(a, host.name, true),
-  );
-  if (own === undefined) {
+  const [first] = applications;
+  if (first === undefined) {
     const missing = `No self-hosted Access application covers ${host.name}`;
     const passed = heldBack && records.length === 0 && !wildcard;
     return high(
@@ -522,31 +784,44 @@ function accessResult(
             : `${missing}, and the plan does not hold Access applications and their records back (access_applications and protected_route_records = false), so any DNS record sending it to the tunnel would let anyone reach ${service}. ${RENDER_AGAIN}`,
     );
   }
-  const problems = applications.flatMap((application) => applicationProblems(application, plan));
+  const own = applications.find((application) => deployApplication(application, host.name));
+  const problems = [
+    ...(own === undefined
+      ? [`no self-hosted application ${DEPLOY_APPLICATION} covers exactly ${host.name}`]
+      : []),
+    ...applications.flatMap((application) =>
+      configAddress(application.address) === DEPLOY_APPLICATION
+        ? applicationProblems(application, plan)
+        : [`${application.address} is an Access application on it too`],
+    ),
+  ];
   return high(
     "tunnel-ssh-access",
     title,
     problems.length === 0,
     problems.length === 0
       ? `Only the deploy's service token passes Cloudflare Access on ${host.name}.`
-      : `On ${host.name}, ${problems.join("; ")}. Only OpsCrew's deploy policy (Service Auth, its service token as the only include) may guard ${service}. ${RENDER_AGAIN}`,
-    own.address,
+      : `On ${host.name}, ${problems.join("; ")}. Only OpsCrew's deploy application, with its deploy policy (Service Auth, its service token as the only include), may guard ${service}. ${RENDER_AGAIN}`,
+    (own ?? first).address,
   );
 }
 
-/** `tunnel-ssh-dns` for one record of a deploy hostname, routed by the tunnel `tunnelId`. */
+/** `tunnel-ssh-dns` for one record of a deploy hostname, routed by `tunnel`. */
 function recordResult(
   host: DeployHost,
   record: PlannedResourceJson,
-  tunnelId: unknown,
+  tunnel: PlannedResourceJson,
 ): PolicyResult {
   const content = record.values.content;
+  const tunnelId = tunnel.values.id;
   const known =
     typeof content === "string" &&
     text(tunnelId) &&
     dnsName(content) === dnsName(`${tunnelId}.cfargotunnel.com`);
   // The tunnel's id, and so the record's content, is unknown until the tunnel exists.
-  const target = known || (content === undefined && record.unknown.content === true);
+  const target =
+    known ||
+    (content === undefined && record.unknown.content === true && tunnel.unknown.id === true);
   const passed = record.values.type === "CNAME" && record.values.proxied === true && target;
   return high(
     "tunnel-ssh-dns",
@@ -565,33 +840,40 @@ export function evaluateTunnelPolicies(
   planJson: unknown,
   deployPlan: DeployPlan,
 ): PolicyResult[] {
-  const configs = resources.filter((r) => r.type === TUNNEL_CONFIG);
+  const changes = resourceChanges(planJson);
+  const plan: CheckPlan = {
+    resources,
+    expressions: configResourceExpressions(planJson),
+    created: createdResources(changes),
+  };
   const expected = expectedTunnelIngress(deployPlan, (name) => rootVariable(planJson, name));
-  const results = configs.map((config) => ingressResult(config, expected.get(config.address)));
+  const results = resources
+    .filter((r) => r.type === TUNNEL_CONFIG)
+    .map((config) => ingressResult(config, expected.get(config.address), plan));
   for (const resource of resources) {
-    if (!TUNNEL_TYPE.test(resource.type) || resource.type === TUNNEL) continue;
-    if (resource.type === TUNNEL_CONFIG) continue;
-    results.push(
-      high(
-        "tunnel-ingress",
-        INGRESS_TITLE,
-        false,
-        `OpsCrew never plans a ${resource.type}: it reaches past the hostnames Access protects. ${RENDER_AGAIN}`,
-        resource.address,
-      ),
-    );
+    const problem = unrenderedProblem(resource);
+    if (problem !== undefined) {
+      results.push(
+        high(
+          "tunnel-ingress",
+          INGRESS_TITLE,
+          false,
+          `${problem} ${RENDER_AGAIN}`,
+          resource.address,
+        ),
+      );
+    }
   }
-  const plan: AccessPlan = { resources, expressions: configResourceExpressions(planJson) };
+  results.push(...checkableResults(changes, plan));
   const zone = deployPlan.dns.zone;
-  const heldBack =
-    rootVariable(planJson, "access_applications") === false &&
-    rootVariable(planJson, "protected_route_records") === false;
   const recordsHeldBack = rootVariable(planJson, "protected_route_records") === false;
+  const heldBack = recordsHeldBack && rootVariable(planJson, "access_applications") === false;
   const dnsRecords = resources.filter((r) => r.type === DNS_RECORD);
-  // Only a hostname whose tunnel the plan holds: the routes check keeps it off every other tunnel.
+  // Only a hostname whose tunnel the plan holds (forgetting one fails above): the routes check
+  // keeps it off every other tunnel.
   for (const host of deployHosts(deployPlan)) {
-    const config = configs.find((c) => c.address === host.config);
-    if (config === undefined) continue;
+    const tunnel = resources.find((r) => r.address === host.tunnel);
+    if (tunnel === undefined) continue;
     if (!host.ssh) {
       const named = rootVariable(planJson, "portainer_hostname");
       if (typeof named !== "string" || dnsName(named) !== dnsName(host.name)) {
@@ -609,7 +891,7 @@ export function evaluateTunnelPolicies(
     const wildcard = dnsRecords.some((r) => wildcardCovers(r, host.name, zone));
     results.push(accessResult(host, plan, records, wildcard, heldBack));
     for (const record of records) {
-      results.push(recordResult(host, record, config.values.tunnel_id));
+      results.push(recordResult(host, record, tunnel));
     }
     if (records.length === 0 && !recordsHeldBack) {
       results.push(

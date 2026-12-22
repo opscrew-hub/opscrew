@@ -443,6 +443,7 @@ describe("evaluatePlanPolicies on a Portainer target", () => {
               resources: [
                 resource("tunnel", "cloudflare_zero_trust_tunnel_cloudflared", "this", {
                   name: "opscrew-shop",
+                  config_src: "cloudflare",
                 }),
                 resource("tunnel", "cloudflare_dns_record", "route", {
                   name: "shop.example.com",
