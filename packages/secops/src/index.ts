@@ -86,11 +86,13 @@ export {
   evaluateHeadscalePolicies,
   evaluatePlanPolicies,
   existingOwnFirewallServers,
+  expectedTunnelIngress,
   type GiteaPolicyInput,
   type HeadscalePolicyInput,
   type PlannedServerFirewallUpdate,
   type ServerFirewallNetworks,
   serverFirewallUpdates,
+  type TunnelRoute,
 } from "./policies";
 export {
   type ProxyAdditionsContext,

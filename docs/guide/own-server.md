@@ -322,11 +322,13 @@ only SSH.
   protects with a service token only your repository's deploy secrets hold. GitHub Actions gets
   only that hostname, never your server's address.
 - Before you approve the infrastructure plan, OpsCrew checks it, and stops on a failure:
-  - The tunnel's last route answers 404 for every other hostname, and its routes go only to
-    the server itself.
-  - The only policy on the SSH hostname's Access application is the deploy's: Service Auth,
-    with the deploy's service token as its only include. A bypass or an "everyone" include there
-    fails.
+  - The tunnel's routes are exactly the ones OpsCrew renders for your plan (the app, SSH, and
+    Portainer or Beszel when you serve them on a subdomain), each to its service on the server,
+    and every other hostname gets a 404. Any other route, or a private network through the
+    tunnel, fails.
+  - The SSH hostname's Access application has one policy, the deploy's: Service Auth, with the
+    deploy's service token as its only include. A bypass, an "everyone" include or a second
+    policy there fails.
   - The SSH hostname's DNS record is a proxied CNAME to the tunnel, never an address record.
 
   A plan that no automated check covers says so in its summary.
