@@ -315,6 +315,37 @@ function ownTunnelResources(options: { appAccess?: boolean } = {}): Resource[] {
 
 const OWN_REFERENCES = { ssh: ["ssh"], app: ["app"], app_health: ["app_health"] };
 
+/** Portainer on a subdomain of a server, behind the listed emails' one-time PIN login. */
+function portainerUi(): Resource[] {
+  return [
+    {
+      module: "access",
+      type: ACCESS_POLICY,
+      name: "portainer",
+      index: "[0]",
+      values: {
+        name: "OpsCrew Portainer (shop)",
+        decision: "allow",
+        include: [include({ email: { email: "alice@example.com" } })],
+      },
+      unknown: { id: true },
+    },
+    {
+      module: "access",
+      type: ACCESS_APPLICATION,
+      name: "portainer",
+      index: "[0]",
+      values: {
+        type: "self_hosted",
+        domain: PORTAINER_HOST,
+        destinations: [{ type: "public", uri: PORTAINER_HOST }],
+        policies: [{ precedence: 1 }],
+      },
+      unknown: { id: true, policies: [{ id: true }] },
+    },
+  ];
+}
+
 /** The Portainer root: the app's tunnel to Caddy, and the webhook's tunnel behind Access. */
 function portainerResources(): Resource[] {
   return [
@@ -386,7 +417,7 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
     }
   });
 
-  it("checks the Portainer root's tunnels, whose routes reach Caddy and Portainer", () => {
+  it("checks the Portainer root's tunnels and the webhook's Access and record", () => {
     const results = evaluatePlanPolicies(planJson(portainerResources()), portainerPlan());
     expect(blockingPolicyFailures(results)).toEqual([]);
     expect(tunnelResults(results).map((r) => [r.policyId, r.resource, r.passed])).toEqual([
@@ -400,9 +431,124 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
         "module.portainer_tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.this",
         true,
       ],
+      ["tunnel-ssh-access", "module.access.cloudflare_zero_trust_access_application.ssh[0]", true],
+      [
+        "tunnel-ssh-dns",
+        `module.portainer_tunnel.cloudflare_dns_record.route["${PORTAINER_HOST}"]`,
+        true,
+      ],
     ]);
+    expect(only(results, "tunnel-ssh-access").title).toBe(
+      "Cloudflare Access lets only the deploy's service token reach its webhook",
+    );
     // The messages never carry the Portainer's origin.
     expect(JSON.stringify(results)).not.toContain(PORTAINER_ORIGIN);
+  });
+
+  describe("Portainer's webhook (#492 on the Portainer root)", () => {
+    const portainerResults = (resources: Resource[]) =>
+      evaluatePlanPolicies(planJson(resources), portainerPlan());
+    const withPolicyInclude = (resources: Resource[]) =>
+      mutate(resources, ACCESS_POLICY, "ssh", (r) => ({
+        ...r,
+        values: {
+          ...r.values,
+          include: [include({ service_token: {} }), include({ everyone: {} })],
+        },
+      }));
+
+    it("fails an everyone include on the webhook's Service Auth policy", () => {
+      const result = only(
+        portainerResults(withPolicyInclude(portainerResources())),
+        "tunnel-ssh-access",
+      );
+      expect(result.passed).toBe(false);
+      expect(result.message).toContain(PORTAINER_HOST);
+      expect(result.message).toContain("may guard the deploy's webhook");
+    });
+
+    it("fails the webhook's hostname with a record and no Access application", () => {
+      const result = only(
+        portainerResults(portainerResources().filter((r) => r.type !== ACCESS_APPLICATION)),
+        "tunnel-ssh-access",
+      );
+      expect(result.passed).toBe(false);
+      expect(result.message).toContain("anyone could reach the deploy's webhook");
+    });
+
+    it("fails an address record or an unproxied record for the webhook's hostname", () => {
+      for (const values of [{ type: "A" }, { proxied: false }]) {
+        const resources = portainerResources().map((r) =>
+          r.type === "cloudflare_dns_record" && r.values.name === PORTAINER_HOST
+            ? { ...r, values: { ...r.values, ...values } }
+            : r,
+        );
+        const result = only(portainerResults(resources), "tunnel-ssh-dns");
+        expect(result.passed).toBe(false);
+        expect(result.title).toBe("The webhook's DNS record points at the tunnel");
+      }
+    });
+
+    it("still checks the webhook's hostname when its route loses the path, by its Service Auth application", () => {
+      const wholePortainer = mutate(
+        withPolicyInclude(portainerResources()),
+        "cloudflare_zero_trust_tunnel_cloudflared_config",
+        "this",
+        (r) =>
+          r.module === "portainer_tunnel"
+            ? {
+                ...r,
+                values: {
+                  config: { ingress: [route(PORTAINER_ORIGIN, PORTAINER_HOST), CATCH_ALL] },
+                },
+              }
+            : r,
+      );
+      const result = only(portainerResults(wholePortainer), "tunnel-ssh-access");
+      expect(result.passed).toBe(false);
+      expect(result.message).toContain(PORTAINER_HOST);
+    });
+  });
+
+  it("leaves Portainer's UI on a server to its own email login", () => {
+    // Portainer on a subdomain of a server: an allow policy for the listed emails, not Service Auth.
+    const resources = mutate(
+      [...ownTunnelResources(), ...portainerUi()],
+      "cloudflare_zero_trust_tunnel_cloudflared_config",
+      "this",
+      (r) => ({
+        ...r,
+        values: {
+          config: {
+            ingress: [
+              route("http://localhost:18080", DOMAIN),
+              route("ssh://localhost:22", SSH_HOST),
+              {
+                ...route("https://localhost:9443", PORTAINER_HOST),
+                origin_request: { no_tls_verify: true },
+              },
+              CATCH_ALL,
+            ],
+          },
+        },
+      }),
+    );
+    const results = evaluatePlanPolicies(
+      planJson([...resources, record("tunnel", PORTAINER_HOST)], {
+        ...OWN_REFERENCES,
+        portainer: ["portainer"],
+      }),
+      ownPlan(),
+    );
+    expect(blockingPolicyFailures(results)).toEqual([]);
+    expect(
+      tunnelResults(results)
+        .filter((r) => r.policyId !== "tunnel-ingress")
+        .map((r) => r.resource),
+    ).toEqual([
+      "module.access.cloudflare_zero_trust_access_application.ssh[0]",
+      `module.tunnel.cloudflare_dns_record.route["${SSH_HOST}"]`,
+    ]);
   });
 
   describe("SSH's Access application", () => {

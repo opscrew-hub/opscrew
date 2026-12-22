@@ -1,21 +1,23 @@
 /**
- * Policy checks of a plan's Cloudflare Tunnels and of the deploy's SSH they carry (issue #492),
- * read from the plan JSON alone, so they cover every root that holds a tunnel: a server the user
- * owns, one OpsCrew created and serves through the tunnel, and a Portainer target.
+ * Policy checks of a plan's Cloudflare Tunnels and of the deploy's way in through them, its SSH or
+ * Portainer's webhook (issue #492), read from the plan JSON alone, so they cover every root that
+ * holds a tunnel: a server the user owns, one OpsCrew created and serves through the tunnel, and a
+ * Portainer target.
  *
  * - `tunnel-ingress`, for each tunnel's routes: the last one, and only that one, has no hostname
  *   and is the `http_status:404` catch-all; SSH goes only to one exact hostname (no wildcard); and
  *   every route goes to the server itself, where the connector runs. A Portainer target's
  *   connectors run in its stacks and reach Caddy on the stack's network or the user's Portainer, so
  *   there only SSH routes (never OpsCrew's) must stay on the connector's host.
- * - `tunnel-ssh-access`, for each hostname a route sends to `ssh://`: a self-hosted Access
- *   application covers it, and every policy of every application on it, referenced or written into
- *   the application, is the deploy's Service Auth policy (`non_identity`, one of the plan's service
- *   tokens as its only include). The app's own Access and its health route's bypass sit on the
- *   app's hostname, so they are never read here.
- *   Without an application it passes only while the root holds Access applications back
+ * - `tunnel-ssh-access`, for each hostname behind the deploy's Access: one a route sends to
+ *   `ssh://`, one a route with a path serves (Portainer's webhook), or one whose exact self-hosted
+ *   application has a Service Auth policy. A self-hosted Access application covers it, and every
+ *   policy of every application on it, referenced or written into the application, is the deploy's
+ *   Service Auth policy (`non_identity`, one of the plan's service tokens as its only include). The
+ *   app's own Access and its health route's bypass sit on the app's hostname, so they are never
+ *   read here. Without an application it passes only while the root holds Access applications back
  *   (`access_applications = false`, a Cloudflare move's zone that is not active yet) and no record
- *   sends the hostname to the tunnel.
+ *   names the hostname.
  * - `tunnel-ssh-dns`, for each record of such a hostname (in full or relative to the plan's zone):
  *   a proxied CNAME to the tunnel.
  *
@@ -104,7 +106,7 @@ function ingressResult(config: PlannedResourceJson, onServer: boolean): PolicyRe
   }
   for (const [index, rule] of ingress.entries()) {
     const where = text(rule.hostname) ? rule.hostname : "a route without a hostname";
-    // cloudflared takes the first route that matches: one without a hostname matches every hostname.
+    // cloudflared takes the first route that matches; one without a hostname matches every one.
     if (!text(rule.hostname) && index < ingress.length - 1) {
       problems.push(
         "a route without a hostname comes before the last route, so it takes every hostname",
@@ -139,11 +141,17 @@ function moduleOf(address: string): string {
     .join("");
 }
 
-/** What the Access checks read from the plan: its policies, its service tokens, its configuration. */
+/** What the Access checks read from the plan: Access resources, service tokens, configuration. */
 interface AccessPlan {
+  applications: readonly PlannedResourceJson[];
   policies: readonly PlannedResourceJson[];
   tokens: readonly PlannedResourceJson[];
   expressions: ReadonlyMap<string, Record<string, unknown>>;
+}
+
+/** An application's `policies` entries: each a policy's id, or a policy written into it. */
+function policyEntries(application: PlannedResourceJson): unknown[] {
+  return Array.isArray(application.values.policies) ? application.values.policies : [];
 }
 
 /**
@@ -183,7 +191,7 @@ function applicationPolicies(
   application: PlannedResourceJson,
   plan: AccessPlan,
 ): { found: PlannedResourceJson[]; unresolved: boolean } {
-  const entries = Array.isArray(application.values.policies) ? application.values.policies : [];
+  const entries = policyEntries(application);
   const referenced = localReferences(
     application.address,
     "policies",
@@ -241,7 +249,7 @@ function serviceTokenIncludes(
   });
 }
 
-/** True for the deploy's policy: Service Auth, with the plan's service tokens as its only includes. */
+/** True for the deploy's policy: Service Auth, the plan's service tokens as its only includes. */
 function isDeployPolicy(policy: PlannedResourceJson, plan: AccessPlan): boolean {
   const tokens = localReferences(policy.address, "include", SERVICE_TOKEN, plan.expressions);
   const referenced =
@@ -285,16 +293,39 @@ function policyName(policy: PlannedResourceJson): string {
   return text(policy.values.name) ? policy.values.name : policy.address;
 }
 
-/** `tunnel-ssh-access` for one SSH hostname. */
-function sshAccessResult(
+/**
+ * True when an exact self-hosted application of `host` has a Service Auth (`non_identity`) policy,
+ * referenced or written into it: the hostname is the deploy's way in (Portainer's webhook).
+ */
+function servesDeploy(host: string, plan: AccessPlan): boolean {
+  return plan.applications.some(
+    (application) =>
+      application.values.type === "self_hosted" &&
+      covers(application, host, true) &&
+      (applicationPolicies(application, plan).found.some(
+        (policy) => policy.values.decision === "non_identity",
+      ) ||
+        policyEntries(application).some((e) => isRecord(e) && e.decision === "non_identity")),
+  );
+}
+
+/** What a hostname behind the deploy's Access serves, for the messages. */
+function serviceOf(ssh: boolean): string {
+  return ssh ? "the server's SSH" : "the deploy's webhook";
+}
+
+/** `tunnel-ssh-access` for one hostname behind the deploy's Access (`ssh` when it carries SSH). */
+function accessResult(
   host: string,
-  resources: readonly PlannedResourceJson[],
+  ssh: boolean,
   plan: AccessPlan,
   records: readonly PlannedResourceJson[],
   heldBack: boolean,
 ): PolicyResult {
-  const title = "Cloudflare Access lets only the deploy's service token reach SSH";
-  const applications = resources.filter((r) => r.type === ACCESS_APPLICATION && covers(r, host));
+  const service = serviceOf(ssh);
+  const reach = ssh ? "SSH" : "its webhook";
+  const title = `Cloudflare Access lets only the deploy's service token reach ${reach}`;
+  const applications = plan.applications.filter((a) => covers(a, host));
   const own = applications.find((a) => a.values.type === "self_hosted" && covers(a, host, true));
   if (own === undefined) {
     // During a Cloudflare move the zone is not active yet: no application, and no record either.
@@ -304,10 +335,10 @@ function sshAccessResult(
       title,
       passed,
       passed
-        ? `${host} has no Access application while the plan holds them back (access_applications = false), and no DNS record sends it to the tunnel, so nothing reaches SSH; its record comes once Access protects it.`
+        ? `${host} has no Access application while the plan holds them back (access_applications = false), and no DNS record sends it to the tunnel, so nothing reaches ${service}; its record comes once Access protects it.`
         : records.length === 0
-          ? `No self-hosted Access application covers ${host}, and the plan does not hold Access applications back, so any DNS record sending it to the tunnel would let anyone reach the server's SSH. Render the infrastructure again with \`opscrew provision\`.`
-          : `No self-hosted Access application covers ${host}, but the plan gives it a DNS record, so anyone could reach the server's SSH. Render the infrastructure again with \`opscrew provision\`.`,
+          ? `No self-hosted Access application covers ${host}, and the plan does not hold Access applications back, so any DNS record sending it to the tunnel would let anyone reach ${service}. Render the infrastructure again with \`opscrew provision\`.`
+          : `No self-hosted Access application covers ${host}, but the plan gives it a DNS record, so anyone could reach ${service}. Render the infrastructure again with \`opscrew provision\`.`,
     );
   }
   const problems: string[] = [];
@@ -316,8 +347,7 @@ function sshAccessResult(
     if (unresolved) {
       problems.push(`OpsCrew cannot tell which policies ${application.address} has`);
     }
-    const entries = Array.isArray(application.values.policies) ? application.values.policies : [];
-    if (entries.some((entry) => inlineLetsMoreIn(entry, plan))) {
+    if (policyEntries(application).some((entry) => inlineLetsMoreIn(entry, plan))) {
       problems.push(
         `a policy written into ${application.address} lets in more than the deploy's service token`,
       );
@@ -334,7 +364,7 @@ function sshAccessResult(
     problems.length === 0,
     problems.length === 0
       ? `Only the deploy's service token passes Cloudflare Access on ${host}.`
-      : `On ${host}, ${problems.join("; ")}. Only OpsCrew's deploy policy (Service Auth, its service token as the only include) may guard SSH. Render the infrastructure again with \`opscrew provision\`.`,
+      : `On ${host}, ${problems.join("; ")}. Only OpsCrew's deploy policy (Service Auth, its service token as the only include) may guard ${service}. Render the infrastructure again with \`opscrew provision\`.`,
     own.address,
   );
 }
@@ -349,9 +379,10 @@ function namesHost(name: unknown, host: string, zone: string | undefined): boole
   return key(name) === key(host) || (zone !== undefined && `${key(name)}.${zone}` === key(host));
 }
 
-/** `tunnel-ssh-dns` for one record of an SSH hostname. */
-function sshRecordResult(
+/** `tunnel-ssh-dns` for one record of a hostname behind the deploy's Access. */
+function recordResult(
   host: string,
+  ssh: boolean,
   record: PlannedResourceJson,
   tunnelIds: readonly unknown[],
 ): PolicyResult {
@@ -363,16 +394,16 @@ function sshRecordResult(
   const passed = record.values.type === "CNAME" && record.values.proxied === true && target;
   return high(
     "tunnel-ssh-dns",
-    "SSH's DNS record points at the tunnel",
+    ssh ? "SSH's DNS record points at the tunnel" : "The webhook's DNS record points at the tunnel",
     passed,
     passed
-      ? `${host} is a proxied CNAME to the tunnel, so the server's address stays hidden.`
+      ? `${host} is a proxied CNAME to the tunnel, so the address behind it stays hidden.`
       : `${host} must be a proxied CNAME to its tunnel (<tunnel id>.cfargotunnel.com), never an address record or a record Cloudflare does not proxy. Render the infrastructure again with \`opscrew provision\`.`,
     record.address,
   );
 }
 
-/** The tunnel and deploy-SSH checks of a plan's planned resources (see the module comment). */
+/** The tunnel and deploy-Access checks of a plan's planned resources (see the module comment). */
 export function evaluateTunnelPolicies(
   resources: readonly PlannedResourceJson[],
   planJson: unknown,
@@ -381,28 +412,34 @@ export function evaluateTunnelPolicies(
   const configs = resources.filter((r) => r.type === TUNNEL_CONFIG);
   const onServer = deployPlan.target.provider !== "portainer";
   const results = configs.map((config) => ingressResult(config, onServer));
-  // Each SSH hostname and the ids of the tunnels routing it.
-  const sshHosts = new Map<string, unknown[]>();
-  for (const config of configs) {
-    for (const rule of ingressOf(config) ?? []) {
-      if (!isSsh(rule) || !text(rule.hostname)) continue;
-      const tunnelIds = sshHosts.get(rule.hostname) ?? [];
-      sshHosts.set(rule.hostname, [...tunnelIds, config.values.tunnel_id]);
-    }
-  }
-  if (sshHosts.size === 0) return results;
   const plan: AccessPlan = {
+    applications: resources.filter((r) => r.type === ACCESS_APPLICATION),
     policies: resources.filter((r) => r.type === ACCESS_POLICY),
     tokens: resources.filter((r) => r.type === SERVICE_TOKEN),
     expressions: configResourceExpressions(planJson),
   };
+  // Each hostname behind the deploy's Access (SSH, or Portainer's webhook: a route with a path, or
+  // a hostname whose own application is Service Auth), whether it carries SSH, its tunnels' ids.
+  const entries = new Map<string, { ssh: boolean; tunnelIds: unknown[] }>();
+  for (const config of configs) {
+    for (const rule of ingressOf(config) ?? []) {
+      if (!text(rule.hostname)) continue;
+      const host = rule.hostname;
+      if (!isSsh(rule) && !text(rule.path) && !servesDeploy(host, plan)) continue;
+      const entry = entries.get(host) ?? { ssh: false, tunnelIds: [] };
+      entries.set(host, {
+        ssh: entry.ssh || isSsh(rule),
+        tunnelIds: [...entry.tunnelIds, config.values.tunnel_id],
+      });
+    }
+  }
   const heldBack = accessApplicationsHeldBack(planJson);
-  for (const [host, tunnelIds] of sshHosts) {
+  for (const [host, { ssh, tunnelIds }] of entries) {
     const records = resources.filter(
       (r) => r.type === DNS_RECORD && namesHost(r.values.name, host, deployPlan.dns.zone),
     );
-    results.push(sshAccessResult(host, resources, plan, records, heldBack));
-    for (const record of records) results.push(sshRecordResult(host, record, tunnelIds));
+    results.push(accessResult(host, ssh, plan, records, heldBack));
+    for (const record of records) results.push(recordResult(host, ssh, record, tunnelIds));
   }
   return results;
 }
