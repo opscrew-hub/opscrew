@@ -502,8 +502,8 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
         "The maintenance window failed: shop started again on other servers during the window (app on server web-2), so what it wrote there may be missing from the copy.",
       );
       expect(w.trail).toContain("rclone sync");
-      expect(w.trail).toContain("back to A");
-      expect(w.trail).not.toContain("secrets");
+      expect(w.trail).toContain("back to A (deploys paused)");
+      expect(w.trail.some((step) => step.startsWith("secrets"))).toBe(false);
       expect(w.trail.slice(-2)).toEqual(["start app", "start worker"]);
       expect(await windowOf(w)).toBeUndefined();
       expect(w.paused()).toEqual({ deploys: false, check: false });
