@@ -396,7 +396,6 @@ OBSERVED_ACTIVE=""
 NEW_CPU_HOT_MS="$PREV_CPU_HOT_MS" NEW_CPU_COOL_MS="$PREV_CPU_COOL_MS"
 NEW_MEM_HOT_MS="$PREV_MEM_HOT_MS" NEW_MEM_COOL_MS="$PREV_MEM_COOL_MS"
 WORKER_READINGS=""
-RECOVERED=""
 # Copies that run while their server still has them as stopped: " <worker>:<server>" each.
 UNTOLD=""
 # Of the servers in $1, those the list of worker $W may name: an untold one stays off it, so the
@@ -419,8 +418,8 @@ observe_worker() {
       if grep -qxF "$_ow_s" "$WORKERS_DIR/$W"; then _ow_listed="\${_ow_listed:+$_ow_listed,}$_ow_s"; fi
     done
   fi
-  # A new recipe no longer names the server a stop went to.
-  case " $W_SERVERS " in *" $S_DRAIN "*) ;; *) S_DRAIN="" S_DRAIN_SINCE="" ;; esac
+  # A new recipe no longer names the server a stop went to, and with the stop goes what was said of it.
+  case " $W_SERVERS " in *" \${S_DRAIN:-app} "*) ;; *) S_DRAIN="" S_DRAIN_SINCE="" S_REFUSED="" ;; esac
   for _ow_s in $W_SERVERS; do
     if ! worker_on "$W" "$_ow_s"; then _ow_silent=$_ow_s; break; fi
     if [ "$_ow_s" = "$S_DRAIN" ]; then
@@ -451,7 +450,7 @@ observe_worker() {
         else
           worker_log drained "Worker \\"$W\\" on $S_DRAIN finished its job and stopped." false
         fi
-        S_DRAIN="" S_DRAIN_SINCE=""
+        S_DRAIN="" S_DRAIN_SINCE="" S_REFUSED=""
       elif [ $(( (NOW_MS - \${S_DRAIN_SINCE:-0}) / 1000 )) -gt $(( W_GRACE + ${RESEND_AFTER_SECONDS} )) ]; then
         _ow_code=0
         send_stop "$W" "$S_DRAIN" || _ow_code=$?
@@ -484,7 +483,7 @@ observe_worker() {
   fi
   if [ -z "$_ow_trouble" ]; then
     S_BAD_SINCE=""
-    if [ -n "$S_ALERTED" ]; then S_ALERTED="" RECOVERED=$W; fi
+    S_ALERTED=""
     WORKER_READINGS="\${WORKER_READINGS:+$WORKER_READINGS,}\\"$W\\":{\\"value\\":$_ow_value,\\"sustainedSeconds\\":$(( (NOW_MS - S_SINCE) / 1000 ))}"
   else
     S_BAD_SINCE=\${S_BAD_SINCE:-$NOW_MS}
@@ -605,6 +604,17 @@ stop_worker() { # server, reason
   fi
 }
 
+# What was refused may be so still: a stop is pending, no reading came, or the queue asks for a copy.
+still_due() {
+  _sd_count=$(count_csv "$S_ACTIVE")
+  if [ -n "$S_DRAIN" ] || [ -z "$S_SIDE" ] || [ "$_sd_count" -lt "$W_MIN" ]; then return 0; fi
+  if [ "$S_SIDE" = high ] && [ "$_sd_count" -lt "$W_MAX" ]; then return 0; fi
+  # Without a copy, any job starts one.
+  if [ "$_sd_count" -gt 0 ]; then return 1; fi
+  case "$S_BACKLOG" in *[1-9]*) return 0 ;; esac
+  return 1
+}
+
 for _d_worker in $WORKER_NAMES; do
   get_worker "$_d_worker"
   _d_line=$(printf '%s\\n' "$DECISIONS" | grep -F "\\"worker\\":\\"$W\\"" | head -n 1) || _d_line=""
@@ -612,7 +622,9 @@ for _d_worker in $WORKER_NAMES; do
   _d_was=$S_REFUSED
   S_REFUSED=""
   case "$(json_str "$_d_line" action)" in
-    noop|cooldown) ;;
+    noop) if still_due; then S_REFUSED=$_d_was; fi ;;
+    # It only puts off an attempt, perhaps one that failed before.
+    cooldown) S_REFUSED=$_d_was ;;
     scale-out) start_worker "$(json_str "$_d_line" ensureCopy)" "$_d_reason" ;;
     scale-in) stop_worker "$(json_str "$_d_line" removeCopy)" "$_d_reason" ;;
     # Said once, not in every run, while it lasts.
@@ -620,19 +632,14 @@ for _d_worker in $WORKER_NAMES; do
     refused-state) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "$_d_reason"; fi ;;
     *) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "Decision program gave no valid answer for worker \\"$W\\"."; fi ;;
   esac
-  if [ -n "$_d_was" ] && [ -z "$S_REFUSED" ]; then RECOVERED=$W; fi
   put_worker
 done
 
 # The newest line of actions.log says whether an alert is open (ADR 0042 D9), so a worker still held
-# back is said again after another line, and the last one to recover closes it.
+# back is said again after another line. The alert closes once no worker is held back and its own has no
+# stop pending, also when the run that saw it recover was cut off. The web copies' decision closes theirs.
 settle_alerts() {
-  # A worker's line names it after the holder; the web copies' own decision closes their alert.
-  case "$(newest_action)" in
-    *'"holder":"'*:*'","alertOwner":true'*) _sa_open=worker ;;
-    ${ALERT_LINE}) _sa_open=web ;;
-    *) _sa_open=no ;;
-  esac
+  case "$(newest_action)" in ${ALERT_LINE}) _sa_open=yes ;; *) _sa_open=no ;; esac
   for _sa_worker in $WORKER_NAMES; do
     get_worker "$_sa_worker"
     if [ -n "$S_ALERTED$S_REFUSED" ]; then
@@ -642,10 +649,11 @@ settle_alerts() {
       return 0
     fi
   done
-  if [ -n "$RECOVERED" ] && [ "$_sa_open" = worker ]; then
-    get_worker "$RECOVERED"
-    worker_log resumed "Worker \\"$W\\" can be scaled again." false
-  elif [ "$WEB" = no ] || [ "$_sa_open" = worker ]; then
+  if ! alert_open; then return 0; fi
+  if scaled_worker "$ALERT_WORKER"; then
+    get_worker "$ALERT_WORKER"
+    if [ -z "$S_DRAIN" ]; then worker_log resumed "Worker \\"$W\\" can be scaled again." false; fi
+  elif [ "$WEB" = no ] || [ -n "$ALERT_WORKER" ]; then
     close_alert
   fi
 }

@@ -413,19 +413,25 @@ append_action() {
 # This controller's newest line in actions.log says whether an alert is open (ADR 0042 D9).
 newest_action() { tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"autoscale"' | tail -n 1 || true; }
 
-# close_alert: closes the alert an earlier run left open, once this run found nothing wrong${w ? " (not one of a\n# worker that is still scaled: settle_alerts)" : ""}. A fault that lasts is said again.
-close_alert() {
-  _ca_last=$(newest_action)
-  case "$_ca_last" in ${ALERT_LINE}) ;; *) return 0 ;; esac
-  case "$_ca_last" in *'"holder":"'"$HOLDER"'"'* | *'"holder":"'"$HOLDER:"*) return 0 ;; esac
+# alert_open: whether an earlier run left an alert open${
+    w ? ", and in ALERT_WORKER the worker it names" : ""
+  }. This run's own stays.
+alert_open() {
+  _ao_last=$(newest_action)
+  case "$_ao_last" in ${ALERT_LINE}) ;; *) return 1 ;; esac
+  case "$_ao_last" in *'"holder":"'"$HOLDER"'"'* | *'"holder":"'"$HOLDER:"*) return 1 ;; esac
 ${
   w
-    ? `  _ca_worker=$(printf '%s\\n' "$_ca_last" | sed -n 's/^.*"holder":"[^"]*:\\([a-z][a-z0-9-]*\\)".*$/\\1/p')
-  case " $(printf '%s' "$WORKER_NAMES" | tr '\\n' ' ') " in *" \${_ca_worker:-,} "*) return 0 ;; esac
+    ? `  ALERT_WORKER=$(printf '%s\\n' "$_ao_last" | sed -n 's/^.*"holder":"[^"]*:\\([a-z][a-z0-9-]*\\)".*$/\\1/p')
+}
+scaled_worker() {
+  case " $(printf '%s' "$WORKER_NAMES" | tr '\\n' ' ') " in *" \${1:-,} "*) return 0 ;; esac
+  return 1
 `
     : ""
-}  append_action "resumed" "The autoscaler works again." "" false "$EXPECTED_RECIPE_SHA"
-}
+}}
+# A fault that lasts is said again.
+close_alert() { append_action "resumed" "The autoscaler works again." "" false "$EXPECTED_RECIPE_SHA"; }
 
 sha_of() {
   sha256sum "$1" 2>/dev/null | cut -d ' ' -f 1
@@ -914,11 +920,26 @@ scaling_due() {
   [ "$(printf '%s\\n' "$NEW_CPU_COOL_MS" "$NEW_MEM_COOL_MS" | grep -c .)" = "$(printf '%s\\n' "$TRIGGERS_TABLE" | grep -c .)" ]
 }
 
+update_upstreams() { [ -f "$START_SCRIPT" ] && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1; }
+
+# stop_unused <seconds>: stops the copy that was started and doesn't serve, <seconds> after the front
+# proxy surely sends nothing to it. Otherwise it runs on, and its alert stays open.
+stop_unused() {
+  if ! update_upstreams; then return 0; fi
+  if [ "$1" -gt 0 ]; then sleep "$1"; fi
+  copy_ssh "$_t_addr" "$_t_port" stop >/dev/null 2>&1 || true
+}
+
 case "$DEC_ACTION" in
   noop|cooldown)
     release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
-    # A cooldown only puts off an attempt, perhaps one that failed before.
-    if [ "$DEC_ACTION" = noop ] && [ "$NO_FIGURES_SAID$LEFT_COPY" = no ] && ! scaling_due; then close_alert; fi
+    # A cooldown only puts off an attempt, perhaps one that failed before. The front proxy may still
+    # have another list than this controller, which an update that works puts right.
+    if [ "$DEC_ACTION" = noop ] && [ "$NO_FIGURES_SAID$LEFT_COPY" = no ] && ! scaling_due && alert_open${
+      w ? ' && ! scaled_worker "$ALERT_WORKER"' : ""
+    } && update_upstreams; then
+      close_alert
+    fi
     exit 0
     ;;
   refused-budget)
@@ -988,6 +1009,7 @@ case "$DEC_ACTION" in
     if [ "$_healthy" -ne 1 ]; then
       release_lease "$OBSERVED_JSON" "$NOW_MS" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS"
       append_action "refused-state" "Copy $DEC_ENSURE did not pass health check after start." "" true "$EXPECTED_RECIPE_SHA"
+      stop_unused 0
       exit 1
     fi
     # Add copy to active-copies in declared order and reload front edge via start.sh upstreams.
@@ -1007,6 +1029,7 @@ case "$DEC_ACTION" in
       write_active_copies "$OBSERVED_ACTIVE"
       release_lease "$OBSERVED_JSON" "$NOW_MS" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS"
       append_action "refused-state" "Updating front upstreams for copy $DEC_ENSURE failed; reverted active-copies." "" true "$EXPECTED_RECIPE_SHA"
+      stop_unused $(( DRAIN_SEC + 2 * HEALTH_INTERVAL_SEC ))
       exit 1
     fi
     NEXT_JSON=$(names_to_json_array "$NEXT_ACTIVE")
