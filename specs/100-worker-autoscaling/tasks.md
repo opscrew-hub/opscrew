@@ -108,7 +108,7 @@
 Today only Hetzner declares `controllerToken`. DigitalOcean, IONOS, Kamatera, Linode, OVHcloud
 (public cloud), Scaleway, UpCloud and Vultr also bill by the hour with no setup fee.
 
-- [ ] T10011 Research each of the eight, from its official documentation
+- [x] T10011 Research each of the eight, from its official documentation
   - **Owns:** `specs/100-worker-autoscaling/research.md`
   - **Accept:** for each: whether an API credential can be held to one project (or an equal
     boundary) that has only the pool; how OpsCrew can test that without changing anything; how
@@ -120,4 +120,11 @@ Today only Hetzner declares `controllerToken`. DigitalOcean, IONOS, Kamatera, Li
   - **Accept:** ADR 0042 D3 and D5 hold unchanged: `controllerToken`, the token's probe and the
     pool's resources, as Hetzner has them. A token that reaches anything outside its pool is
     refused. The live test's steps and cost are in the pull request, for the founder to run.
+  - **Order (research.md):** Scaleway, OVHcloud and UpCloud, which have a boundary inside the user's
+    account; then DigitalOcean with a team of its own for the pool, and IONOS with a data centre of
+    its own. Linode and Vultr need a second account for the pool: decided after the architecture
+    review. Kamatera documents no way to limit a key, so it stays out.
+  - **The probe** also takes a real server outside the pool, found with the provisioning
+    credential, and requires the controller's credential to be refused on it. An empty list proves
+    nothing. It refuses an owner's or administrator's credential.
   - **Effort:** high.
