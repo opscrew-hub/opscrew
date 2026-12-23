@@ -6,9 +6,11 @@
  * named explicitly here so the installing host plan's SHA-256 approval binds to it and the target
  * action agent enforces the root-owned read-only bounds manifest locally.
  */
+import { orText } from "@opscrew/core";
 import { z } from "zod";
 import { AbsContainerPathSchema, normalizeContainerPath } from "./companions";
 import { EnvVarNameSchema, PortSchema } from "./enums";
+import { type PublicPort, PublicPortProtocolSchema } from "./public-ports";
 
 /** Every day-to-day action the game-server standing approval may permit (ADR 0043 D2). */
 export const GAME_SERVER_ACTIONS = [
@@ -135,29 +137,44 @@ export const ALLOWED_LINUXGSM_APT_PACKAGES = [
 export const LinuxGsmAptPackageSchema = z.enum(ALLOWED_LINUXGSM_APT_PACKAGES);
 export type LinuxGsmAptPackage = z.output<typeof LinuxGsmAptPackageSchema>;
 
-/** Bare-metal LinuxGSM runtime settings (`runtime: "linuxgsm"`, Feature 082, #346). */
-export const LinuxGsmConfigSchema = z.strictObject({
-  /** LinuxGSM server script name (e.g. `armarserver`, `fctrserver`, `sfserver`). */
-  serverScript: z
-    .string()
-    .regex(
-      LINUXGSM_SERVER_SCRIPT_RE,
-      "must be a lowercase LinuxGSM script name of 2–32 letters and digits starting with a letter (for example armarserver or fctrserver)",
-    ),
-  /** Optional extra Debian/Ubuntu runtime packages from OpsCrew's allowlist (unique). */
-  aptPackages: z
-    .array(LinuxGsmAptPackageSchema)
-    .max(24)
-    .refine((list) => new Set(list).size === list.length, {
-      message: "must not repeat package names in aptPackages",
-    })
-    .optional(),
-  /** Optional systemd MemoryMax cap in MiB (defaults from server sizing with SSH headroom). */
-  memoryMb: z.number().int().min(256).max(262_144).optional(),
-  /** Optional systemd CPUQuota percentage (10–6400, e.g. 200 = 2 vCPUs). */
-  cpuQuotaPercent: z.number().int().min(10).max(6400).optional(),
-});
-export type LinuxGsmConfig = z.output<typeof LinuxGsmConfigSchema>;
+/**
+ * Checks `rcon` against the runtime (feature 091, spec FR-9102), for the plan's agent and the
+ * declared app's `game` and `game.agent`: natively, `rcon` takes only a dialect that runs on bare
+ * metal, with that dialect's `linuxgsm.serverScript`. `rconPath` is where `rcon` sits. Without a
+ * dialect, {@link checkGameRcon} refuses `rcon` natively; `console: rcon` natively is
+ * {@link checkGameRuntime}'s.
+ */
+export function checkGameRconRuntime(
+  game: {
+    readonly runtime?: GameServerRuntime | undefined;
+    readonly linuxgsm?: LinuxGsmConfig | undefined;
+    readonly console?: GameServerConsole | undefined;
+    readonly rcon?: GameServerRcon | undefined;
+  },
+  ctx: z.core.$RefinementCtx,
+  rconPath: readonly (string | number)[],
+): void {
+  const dialect = game.rcon?.dialect;
+  // `console: rcon` natively keeps checkGameRuntime's message alone.
+  if (game.runtime === "linuxgsm" && dialect !== undefined && game.console !== "rcon") {
+    const own: GameRconDialect = GAME_RCON_DIALECTS[dialect];
+    const script = own.nativeServerScript;
+    const serverScript = game.linuxgsm?.serverScript;
+    if (script === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...rconPath, "dialect"],
+        message: `is ${dialect}, which OpsCrew reaches only in Docker; remove rcon, or set runtime: "docker"`,
+      });
+    } else if (serverScript !== undefined && serverScript !== script) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...rconPath],
+        message: `with dialect ${dialect} is only for linuxgsm.serverScript: ${script} on runtime: "linuxgsm", not ${serverScript}; remove rcon, or set runtime: "docker" to reach this game over RCON`,
+      });
+    }
+  }
+}
 
 /**
  * Validates `runtime`, `linuxgsm`, and `console` compatibility on both `DeclaredAppSchema.game`
@@ -180,7 +197,7 @@ export function checkGameRuntime(
           'is required with runtime: "linuxgsm": set linuxgsm.serverScript (for example { serverScript: "armarserver" })',
       });
     }
-    // The native agent reaches the game only through its tmux session; nothing sets up RCON.
+    // Natively, console commands go only through the game's tmux session; RCON serves controls.
     if (game.console === "attach" || game.console === "rcon") {
       ctx.addIssue({
         code: "custom",
@@ -204,11 +221,12 @@ export function checkGameRuntime(
 export const GAME_RCON_PASSWORD_MIN_LENGTH = 24;
 
 /**
- * The RCON protocols the game-server agent speaks (feature 091, spec FR-9101): `source` is Valve's
- * Source RCON over TCP, the agent's client today. Read by the plan's schema; the agents get the
- * plan's choice through the bounds manifest.
+ * The RCON protocols the game-server agent speaks (feature 091, spec FR-9101, FR-9103): `source` is
+ * Valve's Source RCON over TCP, the agent's client today; `bercon` is BattlEye's RCON framing over
+ * UDP, which Arma Reforger speaks. Read by the plan's schema; the agents get the plan's choice
+ * through the bounds manifest and pick their adapter only from it.
  */
-export const GAME_RCON_PROTOCOLS = ["source"] as const;
+export const GAME_RCON_PROTOCOLS = ["source", "bercon"] as const;
 
 export const GameRconProtocolSchema = z.enum(GAME_RCON_PROTOCOLS, {
   error: `must be one of: ${GAME_RCON_PROTOCOLS.join(", ")}, the RCON protocols OpsCrew speaks; leave it out for source`,
@@ -216,30 +234,131 @@ export const GameRconProtocolSchema = z.enum(GAME_RCON_PROTOCOLS, {
 export type GameRconProtocol = z.output<typeof GameRconProtocolSchema>;
 
 /**
- * RCON's settings with `console: rcon`: the TCP port the game listens on for RCON inside its
- * container, the app variable holding its password, which design adds to `app.env` as a generated
- * secret, and optionally the protocol.
+ * The game's own RCON rights a dialect's handler needs (spec FR-9150): `monitor` runs only commands
+ * that don't change the server's state, `admin` any command. Read by the plan's schema and
+ * {@link gameRconPermission}; natively the agents write the derived one into the game's config.
  */
-export const GameServerRconSchema = z.strictObject({
-  /** The TCP port of RCON in the game's container, reached only on the agent's private network. */
-  port: PortSchema,
-  /** The app variable the game reads RCON's password from, such as `RCON_PASSWORD`. */
-  passwordVar: EnvVarNameSchema,
+export const GAME_RCON_PERMISSIONS = ["monitor", "admin"] as const;
+
+export type GameRconPermission = (typeof GAME_RCON_PERMISSIONS)[number];
+
+/** The moderation handlers' ids: the handlers in {@link GAME_CONTROL_HANDLERS} marked `moderation`. */
+export type GameModerationHandlerId = {
+  [K in GameControlHandlerId]: (typeof GAME_CONTROL_HANDLERS)[K] extends {
+    readonly moderation: true;
+  }
+    ? K
+    : never;
+}[GameControlHandlerId];
+
+/**
+ * A game's RCON command set (plan.md D1, D5): the protocol it speaks, the LinuxGSM script whose game
+ * may use it on bare metal, each moderation handler it runs with the game permission that handler
+ * needs, and the capabilities it opts out of.
+ */
+export interface GameRconDialect {
+  /** The protocol the game speaks; `rcon.protocol` must name it. */
+  readonly protocol: GameRconProtocol;
   /**
-   * The protocol RCON speaks, one of {@link GAME_RCON_PROTOCOLS} (spec FR-9101). Left out, it is
-   * `source`, today's behaviour, and nothing writes a default. Read by the game agents through
-   * the bounds manifest once feature 091's agents land; until then the renderer refuses it.
+   * The only `linuxgsm.serverScript` with which a native plan may name this dialect; absent, the
+   * dialect is for Docker only.
    */
-  protocol: GameRconProtocolSchema.optional(),
+  readonly nativeServerScript?: string;
+  /** The moderation handlers the dialect runs, each with the game permission it needs. */
+  readonly handlers: Readonly<
+    Partial<Record<GameModerationHandlerId, { readonly permission: GameRconPermission }>>
+  >;
+  /** Capabilities the dialect declares unsupported, so no handler is built for them. */
+  readonly unsupported: readonly string[];
+}
+
+/**
+ * The RCON dialects (spec FR-9101, FR-9150; ADR 0043, the 2026-12-17 amendment for #383 and #391):
+ * `arma-reforger` speaks `bercon`, runs natively only with the `armarserver` script, and runs every
+ * moderation handler; it has no announce command. Read by the plan's schema here, by
+ * {@link gameRconPermission}, and by the agents' dialects, whose own copy a parity test compares.
+ */
+export const GAME_RCON_DIALECTS = {
+  "arma-reforger": {
+    protocol: "bercon",
+    nativeServerScript: "armarserver",
+    handlers: {
+      "players.list": { permission: "monitor" },
+      "players.kick": { permission: "admin" },
+      "players.ban": { permission: "admin" },
+      "players.ban-permanent": { permission: "admin" },
+      "bans.list": { permission: "admin" },
+      "bans.remove": { permission: "admin" },
+    },
+    unsupported: ["announce"],
+  },
+} as const satisfies Readonly<Record<string, GameRconDialect>>;
+
+export type GameRconDialectId = keyof typeof GAME_RCON_DIALECTS;
+
+/** The dialects' ids, in {@link GAME_RCON_DIALECTS}' order. */
+export const GAME_RCON_DIALECT_IDS = Object.keys(GAME_RCON_DIALECTS) as [
+  GameRconDialectId,
+  ...GameRconDialectId[],
+];
+
+const GAME_RCON_DIALECT_LIST = GAME_RCON_DIALECT_IDS.join(", ");
+
+export const GameRconDialectSchema = z.enum(GAME_RCON_DIALECT_IDS, {
+  error: `must be one of: ${GAME_RCON_DIALECT_LIST}, the RCON dialects built into the agent; leave it out for console-command alone`,
 });
+
+/**
+ * RCON's settings: the port the game listens on for RCON (inside its container in Docker, on the
+ * loopback address natively), the app variable holding its password, which design adds to
+ * `app.env` as a generated secret, and optionally the protocol and the dialect.
+ */
+export const GameServerRconSchema = z
+  .strictObject({
+    /**
+     * RCON's port: TCP for `source`, UDP for `bercon` (spec FR-9103). Reached only on the agent's
+     * private network in Docker and on the loopback address natively; never a public port.
+     */
+    port: PortSchema,
+    /** The app variable the game reads RCON's password from, such as `RCON_PASSWORD`. */
+    passwordVar: EnvVarNameSchema,
+    /**
+     * The protocol RCON speaks, one of {@link GAME_RCON_PROTOCOLS} (spec FR-9101). Left out, it is
+     * `source`, today's behaviour, and nothing writes a default. Read by the game agents through
+     * the bounds manifest once feature 091's agents land; until then the renderer refuses it.
+     */
+    protocol: GameRconProtocolSchema.optional(),
+    /**
+     * The game's command set, one of {@link GAME_RCON_DIALECTS} (spec FR-9101): needed for the
+     * moderation handlers, and for `rcon` without `console: rcon`. `protocol` must name the
+     * dialect's protocol. Read by the game agents through the bounds manifest once feature 091's
+     * agents land; until then the renderer refuses it.
+     */
+    dialect: GameRconDialectSchema.optional(),
+  })
+  .superRefine((rcon, ctx) => {
+    if (rcon.dialect === undefined) return;
+    const speaks = GAME_RCON_DIALECTS[rcon.dialect].protocol;
+    if (rcon.protocol !== speaks) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["protocol"],
+        message: `is ${rcon.protocol ?? "left out, which means source"}, but dialect ${rcon.dialect} speaks ${speaks}; set protocol: ${speaks}`,
+      });
+    }
+  });
 export type GameServerRcon = z.output<typeof GameServerRconSchema>;
 
 /**
- * Requires `rcon` exactly when `console` is `rcon`, for the plan's game settings and the declared
- * app's `game`.
+ * Checks `rcon` against `console` (plan.md D1), for the plan's agent and the declared app's `game`:
+ * `console: rcon` requires `rcon`; any other console takes `rcon` only with a dialect, for
+ * controls. Runtime rules are {@link checkGameRuntime}'s.
  */
 export function checkGameRcon(
-  game: { readonly console?: GameServerConsole | undefined; readonly rcon?: unknown },
+  game: {
+    readonly console?: GameServerConsole | undefined;
+    readonly rcon?: GameServerRcon | undefined;
+  },
   ctx: z.core.$RefinementCtx,
 ): void {
   if (game.console === "rcon" && game.rcon === undefined) {
@@ -249,11 +368,21 @@ export function checkGameRcon(
       message:
         "is required with console: rcon: the port the game listens on for RCON and the variable holding its password, such as { port: 25575, passwordVar: RCON_PASSWORD }",
     });
-  } else if (game.console !== "rcon" && game.rcon !== undefined) {
+  } else if (
+    game.console !== "rcon" &&
+    game.rcon !== undefined &&
+    game.rcon.dialect === undefined
+  ) {
+    const where =
+      game.console === undefined ? "without console: rcon" : `with console: ${game.console}`;
     ctx.addIssue({
       code: "custom",
       path: ["rcon"],
-      message: "is only for console: rcon; remove it, or set console: rcon",
+      // A plan without the new fields keeps today's message.
+      message:
+        game.rcon.protocol === undefined
+          ? "is only for console: rcon; remove it, or set console: rcon"
+          : `serves only controls ${where}, and they need its dialect; set rcon.dialect (${GAME_RCON_DIALECT_LIST}) with its protocol, ${game.console === "attach" ? "set console: rcon, " : ""}or remove rcon`,
     });
   }
 }
@@ -871,6 +1000,14 @@ export function gameServerBuildMarkerPathIssue(rawPath: string): string | undefi
   return own === undefined ? undefined : `${own}; choose another marker file`;
 }
 
+/** Why `rawPath`'s extension doesn't fit `format` (spec FR-8902), or `undefined` when it does. */
+function formatExtensionIssue(rawPath: string, format: GameConfigFormat): string | undefined {
+  const extensions = GAME_CONFIG_FORMAT_EXTENSIONS[format];
+  const lower = rawPath.toLowerCase();
+  if (extensions.some((ext) => lower.endsWith(ext))) return undefined;
+  return `must end in ${extensions.join(", ")} for format: ${format}; choose the format that fits the file, or another file`;
+}
+
 /**
  * Validates a writable config file path: must satisfy {@link gameServerPathIssue}, not be a file
  * LinuxGSM or the system reads (`lgsm`/`config-lgsm`/`tmux`/`environment.d`/`systemd`/`pip`/`gnupg`
@@ -888,14 +1025,8 @@ export function gameServerWritableConfigPathIssue(
   if (baseIssue !== undefined) return baseIssue;
   const own = notGameFileIssue(rawPath);
   if (own !== undefined) return `${own}; remove this writableConfigs entry`;
+  if (format !== undefined) return formatExtensionIssue(rawPath, format);
   const lower = rawPath.toLowerCase();
-  if (format !== undefined) {
-    const extensions = GAME_CONFIG_FORMAT_EXTENSIONS[format];
-    if (!extensions.some((ext) => lower.endsWith(ext))) {
-      return `must end in ${extensions.join(", ")} for format: ${format}; choose the format that fits the file, or another file`;
-    }
-    return undefined;
-  }
   if (!ALLOWED_GAME_CONFIG_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
     return `must use a supported key=value config extension (${ALLOWED_GAME_CONFIG_EXTENSIONS.join(", ")}) so config-edit never corrupts structured files like JSON or YAML`;
   }
@@ -1258,6 +1389,11 @@ function writableConfigEntryError(issue: z.core.$ZodRawIssue): string | undefine
   if (issues === undefined) {
     return "must list allowedKeys (a key=value file edited by key) or format and fields (a typed file)";
   }
+  return joinIssues(issues);
+}
+
+/** One union branch's issues as one message, each `path: message`. */
+function joinIssues(issues: readonly z.core.$ZodIssue[]): string {
   return issues
     .map((inner) =>
       inner.path.length === 0 ? inner.message : `${inner.path.join(".")}: ${inner.message}`,
@@ -1275,6 +1411,469 @@ export const GameServerWritableConfigSchema = z.union(
   { error: writableConfigEntryError },
 );
 export type GameServerWritableConfig = z.output<typeof GameServerWritableConfigSchema>;
+
+/**
+ * The limits of a native game's ports (spec FR-9401, FR-9402 and FR-9404). Read by the plan's
+ * schema here and by design's offset picker.
+ */
+export const LINUXGSM_PORT_LIMITS = {
+  /** Entries in `linuxgsm.ports`. */
+  ports: 16,
+  /** Targets per entry. */
+  targetsPerPort: 4,
+  /** The largest `linuxgsm.portOffset`. */
+  offset: 1000,
+  /** The lowest moved port: the game's own Linux user can't open a lower one. */
+  lowestPort: 1024,
+  /** The largest `linuxgsm.diskGb`. */
+  diskGb: 4096,
+} as const;
+
+/** A `linuxgsm.ports` entry's name, such as `game` or `query` (spec FR-9401). */
+export const LINUXGSM_PORT_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+/**
+ * A LinuxGSM port setting a target writes, such as `port` or `queryport` (spec FR-9401). The prefix
+ * is optional, so Valheim's `port` (plan.md D2) fits.
+ */
+export const LINUXGSM_PORT_VARIABLE_RE = /^(?:[a-z][a-z0-9]{0,30})?port$/;
+
+/**
+ * A port written as a LinuxGSM setting, in OpsCrew's block at the end of the instance config.
+ * Read by the `linuxgsm` host step.
+ */
+const LinuxGsmVariableTargetSchema = z.strictObject({
+  /** The setting's name, such as `port` or `queryport`. */
+  lgsm: z
+    .string()
+    .regex(
+      LINUXGSM_PORT_VARIABLE_RE,
+      "must be a LinuxGSM port setting, lowercase letters and digits ending in port, such as port or queryport; use the name the game's _default.cfg gives it",
+    ),
+});
+
+/**
+ * Why a port target can't write `file` (spec FR-9401), or `undefined` when it can: a path under
+ * `serverfiles` as feature 089's are, outside LinuxGSM's own folders and `secrets-*` files, with an
+ * extension that fits `format`.
+ */
+function portFileIssue(file: string, format: GameConfigFormat): string | undefined {
+  const pathIssue = gameServerPathIssue(file);
+  if (pathIssue !== undefined) {
+    return `${pathIssue}; give the game's config file relative to serverfiles, such as armarserver_config.json`;
+  }
+  const own = notGameFileIssue(file);
+  if (own !== undefined) {
+    return `${own}; name the game's own config file, or write a LinuxGSM setting with { lgsm: <name> }`;
+  }
+  return formatExtensionIssue(file, format);
+}
+
+/**
+ * A port written into one field of the game's own config file. Read by the ports helper, which
+ * patches the field through feature 089's adapters.
+ */
+const LinuxGsmFileTargetSchema = z
+  .strictObject({
+    /** The game's config file, relative to `serverfiles`, with an extension that fits `format`. */
+    file: z
+      .string()
+      .min(
+        1,
+        "must name the game's config file relative to serverfiles, such as armarserver_config.json",
+      ),
+    /** How the ports helper parses and patches the file: a typed grant's formats. */
+    format: GameServerTypedConfigSchema.shape.format,
+    /** RFC 6901 pointer to the port's field, checked as a typed grant's is, port names allowed. */
+    pointer: gameConfigFieldBase.pointer,
+  })
+  .superRefine((target, ctx) => {
+    const fileIssue = portFileIssue(target.file, target.format);
+    if (fileIssue !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["file"], message: fileIssue });
+    }
+    // The pointer's own schema already refused one too long or with other characters.
+    if (
+      target.pointer.length > GAME_CONFIG_LIMITS.pointerLength ||
+      !POINTER_CHARACTERS.test(target.pointer)
+    ) {
+      return;
+    }
+    // A port's field has a port's name, which 089 keeps read-only: only a key whose own name (its
+    // last part, past any number) is a port's skips that rule (access read), so an address, a
+    // command or a location stays refused, /rconPortCommand too.
+    const last = readOnlyNameParts(pointerKey(target.pointer))
+      .filter((part) => !/^\d+$/.test(part))
+      .at(-1);
+    const portNamed = last !== undefined && last.endsWith("PORT") && !EDITABLE_NAME_PARTS.has(last);
+    const pointerIssue = gameConfigPointerIssue(
+      target.pointer,
+      target.format,
+      portNamed ? "read" : "read-write",
+    );
+    if (pointerIssue !== undefined) {
+      // A port target has no access to set: point it at the port's own field instead.
+      const message = pointerIssue.replace(
+        "; set access: read, or drop this field",
+        "; point this target at the port's own field",
+      );
+      ctx.addIssue({ code: "custom", path: ["pointer"], message });
+    }
+  });
+
+/** A plain answer when a port target fits neither shape. */
+function portTargetError(issue: z.core.$ZodRawIssue): string | undefined {
+  if (issue.code !== "invalid_union") return undefined;
+  const input = issue.input;
+  const keys =
+    typeof input === "object" && input !== null && !Array.isArray(input) ? Object.keys(input) : [];
+  const branch = keys.includes("lgsm")
+    ? 0
+    : keys.some((key) => key === "file" || key === "format" || key === "pointer")
+      ? 1
+      : -1;
+  const issues = issue.errors[branch];
+  if (issues === undefined) {
+    return "must be { lgsm: <LinuxGSM port setting> }, or { file, format, pointer } naming the port's field in the game's config file";
+  }
+  return joinIssues(issues);
+}
+
+/** A plain answer when a port's `set` is neither `derived`, `agent` nor a list of targets. */
+function portSetError(issue: z.core.$ZodRawIssue): string | undefined {
+  if (issue.code !== "invalid_union") return undefined;
+  const targets = Array.isArray(issue.input) ? issue.errors[1] : undefined;
+  if (targets !== undefined) return joinIssues(targets);
+  return 'must be "derived" (the game derives the port from another one, so OpsCrew writes nothing), "agent" (the agent\'s RCON writes it, with agent.rcon on this port) or a list of 1 to 4 targets, such as [{ lgsm: port }]';
+}
+
+/**
+ * Where OpsCrew writes a moved port (spec FR-9401): a LinuxGSM setting (`{ lgsm }`), or a field of
+ * the game's config file (`{ file, format, pointer }`).
+ */
+export const LinuxGsmPortTargetSchema = z.union(
+  [LinuxGsmVariableTargetSchema, LinuxGsmFileTargetSchema],
+  { error: portTargetError },
+);
+export type LinuxGsmPortTarget = z.output<typeof LinuxGsmPortTargetSchema>;
+
+/**
+ * One port of a native game (`gameServer.linuxgsm.ports[]`, spec FR-9401). Read by design's offset
+ * picker, the `linuxgsm` host step and the firewalls.
+ */
+export const LinuxGsmPortSchema = z.strictObject({
+  /** The port's name, unique in the game, such as `game` or `query`. */
+  name: z
+    .string()
+    .regex(
+      LINUXGSM_PORT_NAME_RE,
+      "must be 1 to 32 lowercase letters, digits and -, starting with a letter, such as game or query",
+    ),
+  /** The port's protocol. */
+  protocol: PublicPortProtocolSchema,
+  /** The game's own port, before `portOffset` moves it. */
+  default: PortSchema,
+  /** False for a port only the server itself reaches, such as RCON; absent, true. */
+  public: z.boolean().default(true),
+  /**
+   * How the port moves: `derived` when the game derives it from another port (OpsCrew writes
+   * nothing, checks it is free and opens it), `agent` when the native agent's RCON writes it (only
+   * with `agent.rcon` on this moved port, feature 091, 094 plan.md Q9), or the 1 to 4 targets
+   * OpsCrew writes it to.
+   */
+  set: z.union(
+    [
+      z.literal(["derived", "agent"]),
+      z
+        .array(LinuxGsmPortTargetSchema)
+        .min(1, 'must list at least one target, or be "derived"')
+        .max(
+          LINUXGSM_PORT_LIMITS.targetsPerPort,
+          "may list at most 4 targets; keep the places the game reads this port from",
+        ),
+    ],
+    { error: portSetError },
+  ),
+});
+export type LinuxGsmPort = z.output<typeof LinuxGsmPortSchema>;
+
+/** A file target with the name of the port it writes. */
+type NamedFileTarget = Extract<LinuxGsmPortTarget, { file: string }> & { readonly port: string };
+
+/** The file targets of `ports`, each with its port's name. */
+function fileTargetsOf(ports: readonly LinuxGsmPort[]): NamedFileTarget[] {
+  return ports.flatMap((entry) =>
+    typeof entry.set === "string"
+      ? []
+      : entry.set.flatMap((target) => ("file" in target ? [{ ...target, port: entry.name }] : [])),
+  );
+}
+
+/**
+ * What a port target writes: the target's field naming it, a key the same for every target writing
+ * the same setting or field (`ini` without letter case), and words for it.
+ */
+function targetWrites(target: LinuxGsmPortTarget): { field: string; key: string; text: string } {
+  if ("lgsm" in target) {
+    return {
+      field: "lgsm",
+      key: `lgsm ${target.lgsm}`,
+      text: `the LinuxGSM setting ${target.lgsm}`,
+    };
+  }
+  const pointer = target.format === "ini" ? target.pointer.toLowerCase() : target.pointer;
+  return {
+    field: "pointer",
+    key: `file ${normalizeGameRelativePath(target.file)} ${pointer}`,
+    text: `${target.pointer} of ${target.file}`,
+  };
+}
+
+/**
+ * The rules between a game's ports (spec FR-9401): unique names, ports and targets, and at least
+ * one port with targets. Paths start at `linuxgsm.ports`.
+ */
+function checkPortEntries(ports: readonly LinuxGsmPort[], ctx: z.core.$RefinementCtx): void {
+  const issue = (path: (string | number)[], message: string) =>
+    ctx.addIssue({ code: "custom", path, message });
+  const names = new Set<string>();
+  const byPort = new Map<string, string>();
+  const writers = new Map<string, string>();
+  for (const [index, entry] of ports.entries()) {
+    if (names.has(entry.name)) {
+      issue([index, "name"], `repeats ${entry.name}; give each port its own name`);
+    }
+    names.add(entry.name);
+    const port = `${entry.default}/${entry.protocol}`;
+    const other = byPort.get(port);
+    if (other !== undefined) {
+      issue([index, "default"], `is ${port}, as port ${other} is; list each port once`);
+    } else {
+      byPort.set(port, entry.name);
+    }
+    if (typeof entry.set === "string") continue;
+    for (const [at, target] of entry.set.entries()) {
+      const { field, key, text } = targetWrites(target);
+      const writer = writers.get(key);
+      if (writer !== undefined) {
+        issue(
+          [index, "set", at, field],
+          `writes ${text}, which a target of port ${writer} writes already; keep one target for it`,
+        );
+      } else {
+        writers.set(key, entry.name);
+      }
+    }
+  }
+  if (writers.size === 0) {
+    issue(
+      [],
+      "must have at least one port with targets in set: OpsCrew moves the game's ports by writing those, and the derived ones follow; give the game's main port its LinuxGSM setting or config field",
+    );
+  }
+}
+
+/** A native game's ports (`gameServer.linuxgsm.ports`, spec FR-9401): 1 to 16 entries. */
+export const LinuxGsmPortsSchema = z
+  .array(LinuxGsmPortSchema)
+  .min(1, "must list at least one port, or leave ports out")
+  .max(
+    LINUXGSM_PORT_LIMITS.ports,
+    "may list at most 16 ports; leave out the ones the game doesn't need",
+  )
+  .superRefine(checkPortEntries);
+
+const DISK_GB_MESSAGE =
+  "must be a whole number of GB from 1 to 4096: the disk the game's installation and worlds need, such as 8";
+
+const PORT_OFFSET_MESSAGE =
+  "must be a whole number from 0 to 1000: how far every port in linuxgsm.ports moves, such as 10";
+
+/** Bare-metal LinuxGSM runtime settings (`runtime: "linuxgsm"`, Feature 082, #346; feature 094). */
+export const LinuxGsmConfigSchema = z
+  .strictObject({
+    /** LinuxGSM server script name (e.g. `armarserver`, `fctrserver`, `sfserver`). */
+    serverScript: z
+      .string()
+      .regex(
+        LINUXGSM_SERVER_SCRIPT_RE,
+        "must be a lowercase LinuxGSM script name of 2–32 letters and digits starting with a letter (for example armarserver or fctrserver)",
+      ),
+    /** Optional extra Debian/Ubuntu runtime packages from OpsCrew's allowlist (unique). */
+    aptPackages: z
+      .array(LinuxGsmAptPackageSchema)
+      .max(24)
+      .refine((list) => new Set(list).size === list.length, {
+        message: "must not repeat package names in aptPackages",
+      })
+      .optional(),
+    /** Optional systemd MemoryMax cap in MiB (defaults from server sizing with SSH headroom). */
+    memoryMb: z.number().int().min(256).max(262_144).optional(),
+    /** Optional systemd CPUQuota percentage (10–6400, e.g. 200 = 2 vCPUs). */
+    cpuQuotaPercent: z.number().int().min(10).max(6400).optional(),
+    /**
+     * The disk the game's installation and worlds need, in GB (spec FR-9404). Read by design's
+     * capacity checks; required on a shared server.
+     */
+    diskGb: z
+      .int({ error: DISK_GB_MESSAGE })
+      .min(1, { error: DISK_GB_MESSAGE })
+      .max(LINUXGSM_PORT_LIMITS.diskGb, { error: DISK_GB_MESSAGE })
+      .optional(),
+    /**
+     * The game's ports and where OpsCrew writes them (spec FR-9401). Absent, the game is alone on
+     * its server with the ports the plan gives it; required on a shared server.
+     */
+    ports: LinuxGsmPortsSchema.optional(),
+    /**
+     * How far every port moves, design's pick (spec FR-9402); only with `ports`. Absent, 0.
+     * Never declared.
+     */
+    portOffset: z
+      .int({ error: PORT_OFFSET_MESSAGE })
+      .min(0, { error: PORT_OFFSET_MESSAGE })
+      .max(LINUXGSM_PORT_LIMITS.offset, { error: PORT_OFFSET_MESSAGE })
+      .optional(),
+  })
+  .superRefine((linuxgsm, ctx) => {
+    if (linuxgsm.ports === undefined) {
+      if (linuxgsm.portOffset !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["portOffset"],
+          message:
+            "is only for a game with ports: it moves the ports linuxgsm.ports lists; remove portOffset, or list the game's ports",
+        });
+      }
+      return;
+    }
+    const offset = linuxgsm.portOffset ?? 0;
+    for (const [index, entry] of linuxgsm.ports.entries()) {
+      const moved = entry.default + offset;
+      const at = offset === 0 ? `is ${moved}` : `moves to ${moved} with portOffset ${offset}`;
+      if (moved < LINUXGSM_PORT_LIMITS.lowestPort) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["ports", index, "default"],
+          message: `${at}, under 1024, which the game's own Linux user can't open; set the game to a port from 1024 up, in its config and here`,
+        });
+      } else if (moved > 65535) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["ports", index, "default"],
+          message: `${at}, over 65535, the highest port; lower portOffset`,
+        });
+      }
+    }
+  });
+export type LinuxGsmConfig = z.output<typeof LinuxGsmConfigSchema>;
+
+/** True when two pointers are equal or one names a member of the other (`ignoreCase` for ini). */
+function pointersOverlap(a: string, b: string, ignoreCase: boolean): boolean {
+  const x = ignoreCase ? a.toLowerCase() : a;
+  const y = ignoreCase ? b.toLowerCase() : b;
+  return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
+}
+
+/** The key or member a pointer names: its last token, unescaped. */
+function pointerKey(pointer: string): string {
+  const token = pointer.slice(pointer.lastIndexOf("/") + 1);
+  return token.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+/**
+ * Refuses a `writableConfigs` grant on a field or key a `linuxgsm.ports` target writes (spec
+ * FR-9409): the agent never changes a port. Both paths are relative to `serverfiles`. For the
+ * plan's `gameServer` and the declared app's `game`; paths start there.
+ */
+export function checkLinuxGsmPortGrants(
+  linuxgsm: { readonly ports?: readonly LinuxGsmPort[] | undefined } | undefined,
+  writableConfigs: readonly GameServerWritableConfig[] | undefined,
+  ctx: z.core.$RefinementCtx,
+): void {
+  const targets = fileTargetsOf(linuxgsm?.ports ?? []);
+  if (targets.length === 0) return;
+  for (const [index, grant] of (writableConfigs ?? []).entries()) {
+    const file = normalizeGameRelativePath(grant.path);
+    const written = targets.filter((target) => normalizeGameRelativePath(target.file) === file);
+    const refuse = (path: (string | number)[], name: string, port: string, what: string) =>
+      ctx.addIssue({
+        code: "custom",
+        path: ["agent", "writableConfigs", index, ...path],
+        message: `names ${name} of ${grant.path}, which linuxgsm.ports' ${port} port writes, and the agent never changes a port; remove this ${what}`,
+      });
+    if ("fields" in grant) {
+      for (const [at, field] of grant.fields.entries()) {
+        const target = written.find((one) =>
+          pointersOverlap(one.pointer, field.pointer, grant.format === "ini"),
+        );
+        if (target !== undefined) {
+          refuse(["fields", at, "pointer"], field.pointer, target.port, "field");
+        }
+      }
+    } else {
+      for (const [at, key] of grant.allowedKeys.entries()) {
+        const target = written.find((one) => {
+          if (one.format === "json") return false;
+          const writes = pointerKey(one.pointer);
+          return one.format === "ini" ? writes.toLowerCase() === key.toLowerCase() : writes === key;
+        });
+        if (target !== undefined) {
+          refuse(["allowedKeys", at], key, target.port, "key");
+        }
+      }
+    }
+  }
+}
+
+/**
+ * With `linuxgsm.ports`, the public ports' moved ports are exactly the native game's
+ * `app.publicPorts`, with the same protocols, and no other port is there (spec FR-9403). Called
+ * from the plan's game-server rules.
+ */
+export function checkLinuxGsmPublicPorts(
+  plan: {
+    readonly app: { readonly publicPorts?: readonly PublicPort[] | undefined };
+    readonly gameServer?: GameServerSettings | undefined;
+  },
+  ctx: z.core.$RefinementCtx,
+): void {
+  const linuxgsm = linuxGsmOf(plan);
+  const ports = linuxgsm?.ports;
+  if (ports === undefined) return;
+  const offset = linuxgsm?.portOffset ?? 0;
+  const published = plan.app.publicPorts ?? [];
+  for (const entry of ports) {
+    const port = entry.default + offset;
+    if (!entry.public || published.some((p) => p.port === port && p.protocol === entry.protocol)) {
+      continue;
+    }
+    ctx.addIssue({
+      code: "custom",
+      path: ["app", "publicPorts"],
+      message: `must list ${port}/${entry.protocol}, where linuxgsm.ports' public ${entry.name} port moves to; add it, or set public: false on that port`,
+    });
+  }
+  for (const [index, listed] of published.entries()) {
+    const entry = ports.find(
+      (one) => one.default + offset === listed.port && one.protocol === listed.protocol,
+    );
+    const port = `${listed.port}/${listed.protocol}`;
+    if (entry === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["app", "publicPorts", index],
+        message: `is ${port}, where no port in gameServer.linuxgsm.ports moves to: with ports set, app.publicPorts lists exactly the game's public ports; remove it, or add it to linuxgsm.ports`,
+      });
+    } else if (!entry.public) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["app", "publicPorts", index],
+        message: `is ${port}, linuxgsm.ports' ${entry.name} port, which is not public; remove it, or set public: true on that port`,
+      });
+    }
+  }
+}
 
 /** Safety bounds required when `"game-update"` is in `allowedActions` (ADR 0043 D2 & D3). */
 export const GameServerUpdateLimitsSchema = z.strictObject({
@@ -1332,22 +1931,100 @@ export const GAME_CONTROL_ID_RE = /^[a-z][a-z0-9-]{1,31}\.[a-z][a-z0-9-]{1,31}$/
 /** A control parameter's name, such as `durationSeconds` (spec FR-9142). */
 export const GAME_CONTROL_PARAM_NAME_RE = /^[a-z][a-zA-Z0-9]{0,31}$/;
 
+/** One atom of a valid `u`-flag pattern, other than a group: an escape, a class or a character. */
+const PATTERN_ATOM_RE = /\\[pPu]\{[^}]*\}|\\.|\[(?:\\.|[^\\\]])*\]|./suy;
+const PATTERN_GROUP_RE = /\((?:\?(?:<?[=!]|<[^>]*>|[a-z-]*:))?/uy;
+/** A group that switches flags, such as `(?i:`, once escapes and classes are taken out. */
+const PATTERN_FLAG_GROUP_RE = /\(\?[a-z-]+:/;
+const PATTERN_ESCAPE_OR_CLASS_RE = /\\.|\[(?:\\.|[^\\\]])*\]/gsu;
+const PATTERN_QUANTIFIER_RE = /(?:[*+?]|\{(\d+)(,?)(\d*)\})\??/uy;
+
+/**
+ * Whether a valid `pattern` repeats a group that can match the same text in several ways: one with
+ * a repeat of varying length inside it (`(a+)+`), or with choices that may overlap (`(a|ab)*`).
+ * Choices are taken as distinct only when each starts with its own literal character.
+ */
+function repeatsAmbiguously(pattern: string): boolean {
+  /** `varies`: it can match one text in several ways. `starts`: each choice's first atom. */
+  interface Group {
+    varies: boolean;
+    readonly starts: string[];
+  }
+  let at = 0;
+  const take = (re: RegExp): RegExpExecArray | null => {
+    re.lastIndex = at;
+    const match = re.exec(pattern);
+    if (match !== null) at = re.lastIndex;
+    return match;
+  };
+  const outer: Group[] = [];
+  let group: Group = { varies: false, starts: [""] };
+  const startWith = (atom: string) => {
+    if (group.starts.at(-1) === "") group.starts[group.starts.length - 1] = atom;
+  };
+  while (at < pattern.length) {
+    if (take(PATTERN_GROUP_RE) !== null) {
+      startWith("(");
+      outer.push(group);
+      group = { varies: false, starts: [""] };
+      continue;
+    }
+    if (pattern[at] === "|") {
+      group.starts.push("");
+      at += 1;
+      continue;
+    }
+    let varies = false;
+    if (pattern[at] === ")") {
+      const { starts } = group;
+      const distinct =
+        new Set(starts).size === starts.length &&
+        starts.every((start) => start !== "" && !/^[\\[(.^$]/.test(start));
+      varies = group.varies || (starts.length > 1 && !distinct);
+      group = outer.pop() ?? group;
+      at += 1;
+    } else {
+      startWith(take(PATTERN_ATOM_RE)?.[0] ?? "");
+    }
+    const quantifier = take(PATTERN_QUANTIFIER_RE);
+    if (quantifier !== null) {
+      const [, min, comma, max] = quantifier;
+      const fixed = min !== undefined && Number(min) > 0 && (comma === "" || min === max);
+      const once =
+        quantifier[0].startsWith("?") || (comma === "" ? Number(min) : Number(max || 2)) <= 1;
+      if (varies && !once) return true;
+      varies ||= !fixed;
+    }
+    group.varies ||= varies;
+  }
+  return false;
+}
+
 /**
  * Why `pattern` can't bound a `string` parameter, or `undefined` when it can: it must start with
  * `^`, end with an unescaped `$`, and compile as a JavaScript regular expression with the `u` flag.
  * The agents test a value against `new RegExp("^(?:" + pattern + ")$", "u")`, so a top-level
  * alternation such as `^a|b$` still bounds the whole value; that wrapped form must compile too.
+ * One that can backtrack exponentially is refused, since the agents test values on their only thread.
+ * A group that switches flags (`(?i:a)`) is refused too: older Node.js versions can't compile it, and
+ * it makes different letters match the same text.
  */
 function controlPatternIssue(pattern: string): string | undefined {
   const escapes = /(\\*)\$$/.exec(pattern)?.[1];
   if (!pattern.startsWith("^") || escapes === undefined || escapes.length % 2 === 1) {
     return "must start with ^ and end with $, so it bounds the whole value, such as ^[A-Za-z0-9 ]+$";
   }
+  if (PATTERN_FLAG_GROUP_RE.test(pattern.replace(PATTERN_ESCAPE_OR_CLASS_RE, ""))) {
+    return "switches flags inside a group, such as (?i:a), which not every server's Node.js can read; write both cases instead, such as ^[A-Za-z]+$";
+  }
   try {
     new RegExp(pattern, "u");
     new RegExp(`^(?:${pattern})$`, "u");
   } catch {
     return "is not a valid regular expression (JavaScript, with the u flag); fix it, such as ^[a-z0-9-]+$";
+  }
+  if (repeatsAmbiguously(pattern)) {
+    return "repeats a group that has another repeat or overlapping choices inside it, so checking a long value could hang the agent; repeat a single set of characters instead, such as ^[a-z0-9-]+$";
   }
   return undefined;
 }
@@ -1428,20 +2105,44 @@ export type GameControlParam = z.output<typeof GameControlParamSchema>;
 
 /**
  * A handler built into the agent (spec FR-9141): the action it runs, which `allowedActions` must
- * also grant (absent for `test.ping`), and the parameters it takes with its widest limits, which a
- * control may only narrow (`"any"`: any names, as `test.ping` takes).
+ * also grant (absent for `test.ping` and the moderation handlers), whether it is a moderation
+ * handler, which needs `rcon.dialect` and a dialect that runs it, and the parameters it takes with
+ * its widest limits, which a control may only narrow (`"any"`: any names, as `test.ping` takes).
  */
 export interface GameControlHandler {
   readonly action?: GameServerAction;
+  readonly moderation?: true;
   readonly params: Readonly<Record<string, GameControlParam>> | "any";
 }
 
+/** The largest `playerId` a moderation handler takes, 2^31 - 1 (spec FR-9151). */
+const GAME_PLAYER_ID_MAX = 2_147_483_647;
+
+/** The longest ban a `players.ban` control may grant: 365 days, in seconds (spec FR-9151). */
+const GAME_BAN_SECONDS_MAX = 31_536_000;
+
+/** `playerId` and `playerName`, which the kick and ban handlers take (spec FR-9151). */
+const GAME_PLAYER_PARAMS = {
+  playerId: { type: "integer", min: 0, max: GAME_PLAYER_ID_MAX },
+  // Printable: no control characters. Only compared with the roster, never sent.
+  playerName: { type: "string", pattern: "^\\P{Cc}+$", maxLength: 64 },
+} as const;
+
+/** A ban list page: 25 bans a page, at most 40 pages (spec FR-9151). */
+const GAME_BAN_PAGE = { type: "integer", min: 1, max: 40 } as const;
+
 /**
- * The closed list of handlers a control may name (spec FR-9141; ADR 0043, Amendment A): the bounded
- * actions, each also needing its action in `allowedActions`, and `test.ping`, which touches nothing
- * and echoes its validated arguments. `console-command` and `config-edit` are never handlers. Read
- * by the plan's schema here and by the agents' dispatch (feature 091, T9108), whose own table must
- * match it.
+ * The closed list of handlers a control may name (spec FR-9141; ADR 0043, Amendment A and the
+ * 2026-12-17 amendment for #383 and #391):
+ * - the bounded actions, each also needing its action in `allowedActions`;
+ * - `test.ping`, which touches nothing and echoes its validated arguments;
+ * - the moderation handlers, each needing `rcon.dialect` and a dialect that runs it, with their
+ *   fixed arguments (spec FR-9151): `players.ban`'s `durationSeconds` from 60 to 31536000, a
+ *   `bans.remove` `identityId` as a lowercase or uppercase UUID (provisional until T9110's
+ *   transcripts settle it).
+ *
+ * `console-command` and `config-edit` are never handlers. Read by the plan's schema here and by the
+ * agents' dispatch (feature 091, T9108), whose own table must match it.
  */
 export const GAME_CONTROL_HANDLERS = {
   start: { action: "start", params: {} },
@@ -1455,6 +2156,28 @@ export const GAME_CONTROL_HANDLERS = {
   "world-backup": { action: "world-backup", params: {} },
   "game-update": { action: "game-update", params: {} },
   "test.ping": { params: "any" },
+  "players.list": { moderation: true, params: {} },
+  "players.kick": { moderation: true, params: GAME_PLAYER_PARAMS },
+  "players.ban": {
+    moderation: true,
+    params: {
+      ...GAME_PLAYER_PARAMS,
+      durationSeconds: { type: "integer", min: 60, max: GAME_BAN_SECONDS_MAX },
+    },
+  },
+  "players.ban-permanent": { moderation: true, params: GAME_PLAYER_PARAMS },
+  "bans.list": { moderation: true, params: { page: GAME_BAN_PAGE } },
+  "bans.remove": {
+    moderation: true,
+    params: {
+      identityId: {
+        type: "string",
+        pattern: "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+        maxLength: 36,
+      },
+      page: GAME_BAN_PAGE,
+    },
+  },
 } as const satisfies Readonly<Record<string, GameControlHandler>>;
 
 export type GameControlHandlerId = keyof typeof GAME_CONTROL_HANDLERS;
@@ -1507,13 +2230,15 @@ export const GameControlSchema = z
       },
     }),
     /**
-     * What the plan must have for this control: its runtime and the agent's console. Read by the
-     * plan's schema, which refuses a control whose prerequisites the plan doesn't meet.
+     * What the plan must have for this control: its runtime, the agent's console and RCON's
+     * dialect. Read by the plan's schema, which refuses a control whose prerequisites the plan
+     * doesn't meet.
      */
     requires: z
       .strictObject({
         runtime: GameServerRuntimeSchema.optional(),
         console: GameServerConsoleSchema.optional(),
+        dialect: GameRconDialectSchema.optional(),
       })
       .optional(),
     /**
@@ -1558,7 +2283,9 @@ export const GameControlSchema = z
       } else if (param.type !== own.type) {
         message = `must be ${own.type === "integer" || own.type === "enum" ? "an" : "a"} ${own.type}, as ${control.handler}'s ${name} is`;
       } else if (own.type === "integer" && param.type === "integer") {
-        if (param.min < own.min || param.max > own.max) {
+        if (control.handler === "players.ban" && name === "durationSeconds" && param.min === 0) {
+          message = `must not take 0, which bans permanently; grant players.ban-permanent for that, and keep min within ${own.min} to ${own.max}`;
+        } else if (param.min < own.min || param.max > own.max) {
           message = `must stay within ${own.min} to ${own.max}, ${control.handler}'s own limits for ${name}; narrow min and max`;
         }
       } else if (JSON.stringify(param) !== JSON.stringify(own)) {
@@ -1572,14 +2299,57 @@ export const GameControlSchema = z
 export type GameControl = z.output<typeof GameControlSchema>;
 
 /**
- * Checks each control's `requires` against the game server's runtime and the agent's console (spec
- * FR-9140), for the plan's `gameServer` and the declared app's `game`; a value it doesn't know is
- * not checked. Paths start at `agent.controls`.
+ * Why `handler` can't run with RCON's `dialect`, or `undefined` when it can (spec FR-9141): a
+ * moderation handler needs a dialect, and one that runs it. `dialects` is the table to read
+ * ({@link GAME_RCON_DIALECTS}). Read by the plan's schema; SecOps relies on it.
+ */
+export function gameControlDialectIssue(
+  handler: GameControlHandlerId,
+  dialect: string | undefined,
+  dialects: Readonly<Record<string, GameRconDialect>> = GAME_RCON_DIALECTS,
+): string | undefined {
+  const own: GameControlHandler = GAME_CONTROL_HANDLERS[handler];
+  if (own.moderation !== true) return undefined;
+  if (dialect === undefined) {
+    return `runs ${handler} through the game's RCON, which needs rcon.dialect; set rcon with protocol and dialect (${GAME_RCON_DIALECT_LIST}), or remove this control`;
+  }
+  const handlers: Readonly<Record<string, unknown>> = dialects[dialect]?.handlers ?? {};
+  if (handlers[handler] === undefined) {
+    return `runs ${handler}, which dialect ${dialect} doesn't support; remove this control`;
+  }
+  return undefined;
+}
+
+/**
+ * The game permission OpsCrew writes into the game's RCON settings natively (spec FR-9156;
+ * plan.md D5): `admin` when a granted moderation handler needs it, otherwise `monitor` (with
+ * `players.list` alone, or no moderation handler); `undefined` without `rcon.dialect`. Read by the
+ * native agent's manifest and the approval note (feature 091, T9111, T9112).
+ */
+export function gameRconPermission(agent: {
+  readonly rcon?: GameServerRcon | undefined;
+  readonly controls?: readonly GameControl[] | undefined;
+}): GameRconPermission | undefined {
+  const dialect = agent.rcon?.dialect;
+  if (dialect === undefined) return undefined;
+  const handlers: GameRconDialect["handlers"] = GAME_RCON_DIALECTS[dialect].handlers;
+  const admin = (agent.controls ?? []).some((control) => {
+    const own = handlers[control.handler as GameModerationHandlerId];
+    return own?.permission === "admin";
+  });
+  return admin ? "admin" : "monitor";
+}
+
+/**
+ * Checks each control's `requires` against the game server's runtime, the agent's console and
+ * RCON's dialect (spec FR-9140), for the plan's `gameServer` and the declared app's `game`; a
+ * console it doesn't know is not checked. Paths start at `agent.controls`.
  */
 export function checkGameControlRequires(
   game: {
     readonly runtime: GameServerRuntime;
     readonly console: GameServerConsole | undefined;
+    readonly dialect?: GameRconDialectId | undefined;
     readonly controls: readonly GameControl[] | undefined;
   },
   ctx: z.core.$RefinementCtx,
@@ -1600,6 +2370,17 @@ export function checkGameControlRequires(
         code: "custom",
         path: [...path, "console"],
         message: `is ${wanted}, but the agent's console is ${game.console}; set requires.console to ${game.console}, or remove this control`,
+      });
+    }
+    const dialect = control.requires?.dialect;
+    if (dialect !== undefined && dialect !== game.dialect) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...path, "dialect"],
+        message:
+          game.dialect === undefined
+            ? `is ${dialect}, but rcon has no dialect; set rcon.dialect: ${dialect} with its protocol, or remove this control`
+            : `is ${dialect}, but rcon.dialect is ${game.dialect}; set requires.dialect to ${game.dialect}, or remove this control`,
       });
     }
   }
@@ -1712,6 +2493,14 @@ export const GameServerAgentSchema = z
           code: "custom",
           path: ["controls", index, "handler"],
           message: `runs the ${handler.action} action, which allowedActions doesn't grant, and a control never widens the plan's actions; add ${handler.action} to allowedActions, or remove this control`,
+        });
+      }
+      const dialectIssue = gameControlDialectIssue(control.handler, agent.rcon?.dialect);
+      if (dialectIssue !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["controls", index, "handler"],
+          message: dialectIssue,
         });
       }
     }
@@ -1920,6 +2709,7 @@ export const GameMigrationFromSchema = z
       {
         runtime: from.runtime,
         console: from.agent?.console ?? (from.runtime === "docker" ? "attach" : undefined),
+        dialect: from.agent?.rcon?.dialect,
         controls: from.agent?.controls,
       },
       ctx,
@@ -2078,6 +2868,39 @@ export const GameMigrationSchema = z.strictObject(
 );
 export type GameMigration = z.output<typeof GameMigrationSchema>;
 
+/**
+ * RCON's port among a native game's ports (094 spec FR-9403, plan.md Q9): a port with
+ * `set: agent` is the one `agent.rcon` is on, and `agent.rcon.port` is where a port of `ports`
+ * moves. Paths start at `gameServer`.
+ */
+function checkRconPort(
+  ports: readonly LinuxGsmPort[],
+  offset: number,
+  rcon: GameServerRcon | undefined,
+  ctx: z.core.$RefinementCtx,
+): void {
+  for (const [index, entry] of ports.entries()) {
+    const moved = entry.default + offset;
+    if (entry.set !== "agent" || rcon?.port === moved) continue;
+    ctx.addIssue({
+      code: "custom",
+      path: ["linuxgsm", "ports", index, "set"],
+      message:
+        rcon === undefined
+          ? `is "agent", but the agent has no rcon to write port ${entry.name}; add agent.rcon on port ${moved}, or list the port's targets in set`
+          : `is "agent", but agent.rcon.port is ${rcon.port}, not ${moved}, where port ${entry.name} moves; set agent.rcon.port to ${moved}, or list the port's targets in set`,
+    });
+  }
+  const movedPorts = ports.map((entry) => entry.default + offset);
+  if (rcon !== undefined && !movedPorts.includes(rcon.port)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["agent", "rcon", "port"],
+      message: `is ${rcon.port}, where no port in linuxgsm.ports moves to; list the game's RCON port there with set: "agent", and set this to where it moves`,
+    });
+  }
+}
+
 /** Optional game-server settings on `opscrew/plan.yaml` (`plan.gameServer`, ADR 0043, Feature 082). */
 export const GameServerSchema = z
   .strictObject({
@@ -2101,12 +2924,23 @@ export const GameServerSchema = z
       },
       ctx,
     );
+    checkGameRconRuntime(
+      {
+        runtime: gameServer.runtime,
+        linuxgsm: gameServer.linuxgsm,
+        console: gameServer.agent?.console,
+        rcon: gameServer.agent?.rcon,
+      },
+      ctx,
+      ["agent", "rcon"],
+    );
     const runtime = gameServer.runtime ?? "docker";
     checkGameControlRequires(
       {
         runtime,
         // In Docker, an agent without console attaches; natively it must name linuxgsm.
         console: gameServer.agent?.console ?? (runtime === "docker" ? "attach" : undefined),
+        dialect: gameServer.agent?.rcon?.dialect,
         controls: gameServer.agent?.controls,
       },
       ctx,
@@ -2122,6 +2956,29 @@ export const GameServerSchema = z
         message:
           'is required when gameServer.runtime is "linuxgsm" and gameServer.agent.enabled is true: set console to "linuxgsm"',
       });
+    }
+    checkLinuxGsmPortGrants(gameServer.linuxgsm, gameServer.agent?.writableConfigs, ctx);
+    // Spec FR-9403: the agent queries the game where its query port moved.
+    const ports = gameServer.linuxgsm?.ports;
+    const query = gameServer.agent?.query;
+    if (ports !== undefined && query !== undefined) {
+      const offset = gameServer.linuxgsm?.portOffset ?? 0;
+      const moved = ports.flatMap((entry) =>
+        entry.protocol === "udp" ? [entry.default + offset] : [],
+      );
+      if (!moved.includes(query.port)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["agent", "query", "port"],
+          message:
+            moved.length === 0
+              ? `is ${query.port}, but linuxgsm.ports has no udp port; add the game's query port there, and set this to where it moves`
+              : `is ${query.port}, where no udp port in linuxgsm.ports moves to; set it to the moved query port, ${orText(moved.map(String))}`,
+        });
+      }
+    }
+    if (ports !== undefined) {
+      checkRconPort(ports, gameServer.linuxgsm?.portOffset ?? 0, gameServer.agent?.rcon, ctx);
     }
     if (gameServer.migration !== undefined && gameServer.migration.from.runtime === runtime) {
       ctx.addIssue({

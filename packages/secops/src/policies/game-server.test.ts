@@ -549,6 +549,111 @@ describe("evaluateGameServerPolicies with console: rcon (ADR 0043, 2026-12-11 am
   });
 });
 
+describe("evaluateGameServerPolicies for native games on a shared server (feature 094, FR-9443)", () => {
+  const SHARED_ID = "game-server-linuxgsm-shared-limits";
+  const GRANTS_ID = "game-server-agent-grants-skip-ports";
+  const PORTS = [
+    { name: "game", protocol: "udp", default: 2456, set: [{ lgsm: "port" }] },
+    { name: "query", protocol: "udp", default: 2457, set: "derived" },
+    {
+      name: "java",
+      protocol: "tcp",
+      default: 25565,
+      set: [{ file: "server.properties", format: "properties", pointer: "/server-port" }],
+    },
+  ];
+
+  /** A raw native game on the user's own server that another app's server is shared with. */
+  function sharedGame(
+    linuxgsm: Record<string, unknown>,
+    agent?: Record<string, unknown>,
+  ): DeployPlan {
+    return {
+      app: { name: "valheim", env: [] },
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        shares: { firstAppDir: "../first", firstApp: "first" },
+      },
+      deploy: { strategy: "recreate" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "vhserver", ...linuxgsm },
+        ...(agent === undefined ? {} : { agent }),
+      },
+    } as never;
+  }
+
+  const result = (plan: DeployPlan, id: string) =>
+    evaluateGameServerPolicies(plan).find((entry) => entry.policyId === id);
+
+  it("takes a shared native game with memoryMb, diskGb and ports, under the renamed rule", () => {
+    const results = evaluateGameServerPolicies(
+      sharedGame({ memoryMb: 4096, diskGb: 8, ports: PORTS }),
+    );
+    const shared = results.find((entry) => entry.policyId === SHARED_ID);
+    expect(shared?.passed).toBe(true);
+    expect(shared?.severity).toBe("high");
+    expect(results.map((entry) => entry.policyId)).not.toContain("game-server-linuxgsm-single-app");
+  });
+
+  it("refuses a shared native game without memoryMb, diskGb or ports, naming each missing field", () => {
+    const none = result(sharedGame({}), SHARED_ID);
+    expect(none?.passed).toBe(false);
+    expect(none?.message).toContain("linuxgsm.memoryMb, linuxgsm.diskGb and linuxgsm.ports");
+    const noDisk = result(sharedGame({ memoryMb: 4096, ports: PORTS }), SHARED_ID);
+    expect(noDisk?.passed).toBe(false);
+    expect(noDisk?.message).toContain("needs linuxgsm.diskGb");
+    expect(noDisk?.message).not.toContain("linuxgsm.memoryMb");
+    expect(noDisk?.message).not.toContain("linuxgsm.ports");
+  });
+
+  it("still takes a native game alone on its server without those fields", () => {
+    const base = sharedGame({});
+    const alone = {
+      ...base,
+      target: { provider: "hetzner", mode: "vps-compose", location: "nbg1", serverType: "cx23" },
+    } as never;
+    const shared = result(alone, SHARED_ID);
+    expect(shared?.passed).toBe(true);
+    expect(shared?.message).toBe("Bare-metal LinuxGSM targets a dedicated Linux server.");
+  });
+
+  it("refuses a writableConfigs grant on a key a ports target writes", () => {
+    const agent = {
+      enabled: true,
+      console: "linuxgsm",
+      allowedActions: ["status", "config-edit"],
+      writableConfigs: [{ path: "server.properties", allowedKeys: ["motd", "server-port"] }],
+    };
+    const grants = result(
+      sharedGame({ memoryMb: 4096, diskGb: 8, ports: PORTS }, agent),
+      GRANTS_ID,
+    );
+    expect(grants?.passed).toBe(false);
+    expect(grants?.severity).toBe("critical");
+    expect(grants?.message).toContain("server-port");
+    expect(grants?.message).toContain("java port");
+
+    const apart = result(
+      sharedGame(
+        { memoryMb: 4096, diskGb: 8, ports: PORTS },
+        { ...agent, writableConfigs: [{ path: "server.properties", allowedKeys: ["motd"] }] },
+      ),
+      GRANTS_ID,
+    );
+    expect(apart?.passed).toBe(true);
+  });
+
+  it("adds no grant rule to a game without ports, so existing plans' results are unchanged", () => {
+    const plan = rawPlanWithAgent({});
+    expect(evaluateGameServerPolicies(plan).map((entry) => entry.policyId)).not.toContain(
+      GRANTS_ID,
+    );
+  });
+});
+
 describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-8941)", () => {
   it("gives a plan with only legacy entries the same findings as before typed grants", () => {
     const passing = rawPlanWithAgent({});

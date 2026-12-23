@@ -1,12 +1,15 @@
 import { join, posix } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
 import {
+  type AppRecord,
   appDirs,
   applyHostPlan,
   cryptConfigPath,
   cryptMountPoint,
+  type HostFacts,
   inspectCryptMoveInventory,
   inspectDataCrypt,
+  inspectHost,
   otherActiveApps,
 } from "@opscrew/connector-ssh-host";
 import type { IacEngine } from "@opscrew/contracts";
@@ -58,9 +61,11 @@ import {
   isServerlessProvider,
   linuxGsmOf,
   readArtifact,
+  rendersServerFirewall,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { ordersInLocation } from "@opscrew/providers";
+import { closedPublicPorts } from "@opscrew/secops";
 import { z } from "zod";
 import { runAwsProvision } from "../aws";
 import {
@@ -212,7 +217,14 @@ import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
 import { keysFor, knownHostsName } from "../shared/wait";
-import { appWords, otherAppsOnServer, requireNoOtherApps, unreachableHint } from "../shares/guard";
+import {
+  appWords,
+  type OtherAppsServices,
+  otherAppsOnServer,
+  requireNoOtherApps,
+  unreachableHint,
+} from "../shares/guard";
+import { requirePortsApart, sharedPortsOf } from "../shares/ports";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
@@ -337,6 +349,7 @@ import {
   portainerWaitsForNetwork,
   prepareExtraOwnServer,
   prepareOwnServer,
+  secondAppPortsStep,
 } from "./own";
 import { provisionOwnSwarm } from "./own-swarm";
 import {
@@ -869,16 +882,26 @@ async function provisionFlow(
   // Nor, while apps from other repositories share the server OpsCrew created, a replace, another
   // set of addresses on the web ports or a new private network; a resize keeps room for them
   // (FR-3012, FR-3013). Before anything is written, so a refused `--plan-only` leaves no files.
+  // Both looks at the server read it once: nothing changes there between them.
+  const lookOnce = { ...services, otherApps: inspectOnce(services.otherApps) };
   const restarts =
     sharedHost === undefined
       ? await requireRoomForOtherApps(deps, plan, {
           reach: beforeApply(plan),
           again: rerun,
           options,
-          services,
+          services: lookOnce,
         })
       : [];
   for (const line of restarts) deps.reporter.warn(line);
+  const portsUnseen =
+    sharedHost === undefined &&
+    (await requireSharedPortsListed(deps, plan, {
+      reach: beforeApply(plan),
+      again: rerun,
+      options,
+      services: lookOnce,
+    }));
   // Managed cloud load balancers are not yet supported on servers shared by multiple apps (030):
   // their private-network CIDRs and :18090 bindings assume dedicated web servers for this app.
   if (usesManagedLoadBalancer(plan) && sharedHost !== undefined) {
@@ -1764,6 +1787,13 @@ async function provisionFlow(
         ...(services.sleep !== undefined ? { sleep: services.sleep } : {}),
         ...(approvalNotes.length > 0 ? { notes: approvalNotes } : {}),
       });
+  // What the plan closes while OpsCrew doesn't know every other app's ports: said once it is made.
+  const warnClosed = (saved: Pick<SavedPlan, "planJson">): string[] => {
+    const warning = portsUnseen ? closedPortsWarning(saved, plan) : undefined;
+    if (warning === undefined) return [];
+    deps.reporter.warn(warning);
+    return [warning];
+  };
   // A server the plan removes at a provider that cancels it at the end of its term.
   const cancel = { deps, plan, services, command, phase };
   let applied: Awaited<ReturnType<typeof planAndApply>>;
@@ -1798,6 +1828,7 @@ async function provisionFlow(
         if (nativeToDockerNote !== undefined) nativeToDockerNoteShown = true;
         return [
           ...first.hooks.approvalNotes(saved),
+          ...warnClosed(saved),
           ...(nativeToDockerNote === undefined ? [] : [nativeToDockerNote]),
           ...removalNotes(
             plan,
@@ -1852,6 +1883,7 @@ async function provisionFlow(
     }
     throw first.stopped(error);
   }
+  if (options.planOnly === true && applied.plan !== undefined) warnClosed(applied.plan);
   // Applied, or nothing left to apply: no apply of this environment stopped halfway any more.
   if (options.planOnly !== true) await clearApplyMarker(deps);
   // After an apply that imported servers the state holds them, so the root's main.tf goes back to
@@ -3115,6 +3147,8 @@ async function provisionFlow(
   }
   // A server at home: the router's settings, then the check from outside the home.
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
+  // A second app: the first app's step that opens its ports in the firewall (FR-9428).
+  for (const line of await secondAppPortsStep(deps, plan, ownRun?.first)) deps.reporter.info(line);
   const pausedNote = await pausedMergeNote(deps, plan, pinned);
   if (pausedNote !== undefined) deps.reporter.info(pausedNote);
   // A database's promotion paused the deploys until the branch holds its rewritten plan (057 plan
@@ -3311,6 +3345,129 @@ async function appServerChanges(
 }
 
 /**
+ * Refuses the first app's provision before any change while an active app on its server has a
+ * public port that `target.sharedPorts` doesn't list, so the server's firewall would leave it
+ * closed (spec FR-9427): the plan was made before that app joined or changed, and `opscrew design`
+ * lists it. Names each app, its ports and the commands. An active app's port that is one of this
+ * app's own is refused too (`requirePortsApart`). It looks at every deployed server whose firewall
+ * OpsCrew renders from the plan's ports (`rendersServerFirewall`), whether or not the plan lists
+ * other apps' ports. When the server can't be looked at, it refuses only when the plan lists other
+ * apps' ports and the app's first deploy was checked (`deployment.firstDeployAt`, set by verify);
+ * otherwise it warns and goes on. The ports the plan lists stay open either way, so going on harms
+ * no app a current plan knows of; a plan from before another app joined closes that app's ports,
+ * which {@link closedPortsWarning} names once the infrastructure is planned. When an app's record
+ * there can't be read, it refuses. `--skip-other-apps-check` only warns in both cases; the flag is
+ * no part of any plan or its hash.
+ * @returns whether the run goes on without knowing every other app's ports.
+ */
+async function requireSharedPortsListed(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: {
+    reach: DeployPlan;
+    again: string;
+    options: ProvisionOptions;
+    services: ProvisionServices;
+  },
+): Promise<boolean> {
+  const { target } = plan;
+  if (!rendersServerFirewall(target) || !hasDeployment(plan)) return false;
+  const { again } = input;
+  const skip = input.options.skipOtherAppsCheck === true;
+  const found = await otherAppsOnServer(deps, input.reach, {
+    services: input.services.otherApps ?? {},
+  });
+  if (!found.reached) {
+    const why = `OpsCrew couldn't look at the server for other apps (${found.reason}), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists every other app's public ports`;
+    if (skip) {
+      deps.reporter.warn(`${why}, and is going on as you asked (--skip-other-apps-check).`);
+      return true;
+    }
+    const listsPorts = (target.sharedPorts ?? []).length > 0;
+    if (!listsPorts || plan.deployment.firstDeployAt === undefined) {
+      deps.reporter.warn(
+        `${why}. It goes on: the ports listed there stay open, and the server's firewall closes another app's port that isn't listed. If another app shares this server, run \`opscrew design\` once the server can be reached, which lists its public ports.`,
+      );
+      return true;
+    }
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${why}.`,
+      `${unreachableHint(found.reason, again)} Where it reaches the server, \`opscrew design\` lists the other apps' public ports in target.sharedPorts.`,
+    );
+  }
+  const open = new Set(
+    (target.sharedPorts ?? []).map((entry) => `${entry.port}/${entry.protocol}`),
+  );
+  requirePortsApart(plan, found.apps, [], again);
+  const missing = sharedPortsOf(found.apps).filter(
+    (entry) => !open.has(`${entry.port}/${entry.protocol}`),
+  );
+  if (missing.length > 0) {
+    const apps = [...new Set(missing.map((entry) => entry.app))];
+    const words = listText(
+      apps.map((app) => {
+        const ports = missing.filter((entry) => entry.app === app);
+        return `"${app}" (${listText(ports.map((entry) => `${entry.port}/${entry.protocol}`))})`;
+      }),
+    );
+    const one = missing.length === 1;
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${words} ${apps.length === 1 ? "runs" : "run"} on this app's server, and target.sharedPorts in opscrew/plan.yaml doesn't list ${one ? "its public port" : "those public ports"}, so the server's firewall would keep ${one ? "it" : "them"} closed.`,
+      `Run \`opscrew design\`, which lists ${one ? "it" : "them"}, then \`${again}\` again.`,
+    );
+  }
+  // A record OpsCrew can't read never counts as an app without ports. Only its name is shown.
+  const { unreadable } = found;
+  if (unreadable.length === 0) return false;
+  const one = unreadable.length === 1;
+  const why = `The server also runs ${listText(unreadable.map((app) => `"${app}"`))}, whose ${one ? "record" : "records"} on the server OpsCrew can't read (written by a newer OpsCrew, or damaged), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists ${one ? "its" : "their"} public ports`;
+  if (skip) {
+    deps.reporter.warn(
+      `${why}; going on as you asked (--skip-other-apps-check), the server's firewall may close them.`,
+    );
+    return true;
+  }
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `${why}.`,
+    `Provision ${one ? "it" : "each one"} again with a current OpsCrew in ${one ? "its" : "each one's"} repository, then run \`opscrew design\` here, which lists the other apps' public ports, and \`${again}\` again; or run \`${again} --skip-other-apps-check\` to go on without checking ${one ? "its" : "their"} ports.`,
+  );
+}
+
+/**
+ * The warning of a run that doesn't know every other app's public ports, once its infrastructure
+ * plan (`saved`) closes ports that are open now, naming them: a plan.yaml from before another app
+ * joined closes that app's. `undefined` when it closes none.
+ */
+function closedPortsWarning(
+  saved: Pick<SavedPlan, "planJson">,
+  plan: DeployPlan,
+): string | undefined {
+  const closed = closedPublicPorts(saved.planJson, plan.target.provider);
+  if (closed.length === 0) return undefined;
+  const one = closed.length === 1;
+  return `This plan closes ${listText(closed)} in the server's firewall, which ${one ? "is" : "are"} open now, and OpsCrew couldn't check whether another app on the server uses ${one ? "it" : "them"}. If one does, don't approve this plan: run \`opscrew design\` once the server can be reached, which lists the other apps' ports.`;
+}
+
+/**
+ * `services` whose inspection reads the server once: the first inspection's facts, or its failure,
+ * answer every later one, for the looks that run back to back before any change.
+ */
+function inspectOnce(services: OtherAppsServices = {}): OtherAppsServices {
+  const { inspect = inspectHost } = services;
+  let facts: Promise<HostFacts> | undefined;
+  return {
+    ...services,
+    inspect: (remote, options) => {
+      facts ??= inspect(remote, options);
+      return facts;
+    },
+  };
+}
+
+/**
  * The first app's look at its server OpsCrew created before this run changes what holds the apps
  * from other repositories that share it (FR-3012, FR-3013), through `reach` (the plan the server
  * is reached by before the infrastructure apply): a change of {@link appServerChanges} refuses
@@ -3374,15 +3531,22 @@ async function requireRoomForOtherApps(
   ).catalog.listOffers();
   const memoryGb = offers.find((offer) => offer.id === resizeTo)?.memoryGb;
   const appMb = appMemoryMb(plan);
-  const othersMb = active.reduce((sum, record) => sum + record.memoryMb + KAMAL_PROXY_MEMORY_MB, 0);
-  // The apps share the server's Caddy, which has at least its default limit.
-  const edgeMb = serverEdgeMemoryMb(plan, true);
+  // The apps share the server's Caddy, which has at least its default limit; it runs only when one
+  // of them serves the web, and only an app with web has a proxy of its own (spec FR-9431).
+  const edgeMb = serverEdgeMemoryMb(
+    plan,
+    true,
+    active.some((record) => record.web !== false),
+  );
+  const proxyMb = (record: AppRecord) =>
+    edgeMb > 0 && record.web !== false ? KAMAL_PROXY_MEMORY_MB : 0;
+  const othersMb = active.reduce((sum, record) => sum + record.memoryMb + proxyMb(record), 0);
   const needMb = appMb + othersMb + edgeMb + SYSTEM_RESERVE_MB;
   const instead = `Pick a server type with at least ${needMb} MB of memory with \`opscrew design\`, lower the memory limits in opscrew/plan.yaml, or remove an app from the server; then run \`${again}\` again.`;
   if (memoryGb === undefined) {
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
-      `The provider's catalogue doesn't list ${resizeTo}, so OpsCrew can't tell whether it holds ${them} beside this app (${needMb} MB with the system and the edge).`,
+      `The provider's catalogue doesn't list ${resizeTo}, so OpsCrew can't tell whether it holds ${them} beside this app (${needMb} MB with the system${edgeMb > 0 ? " and the edge" : ""}).`,
       instead,
     );
   }
@@ -3391,12 +3555,12 @@ async function requireRoomForOtherApps(
     const each = listText(
       active.map(
         (record) =>
-          `"${record.app}" ${record.memoryMb} MB and ${KAMAL_PROXY_MEMORY_MB} MB for its proxy`,
+          `"${record.app}" ${record.memoryMb} MB${proxyMb(record) > 0 ? ` and ${proxyMb(record)} MB for its proxy` : ""}`,
       ),
     );
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
-      `${resizeTo} has ${serverMb} MB of memory. After ${SYSTEM_RESERVE_MB} MB for the system and ${edgeMb} MB for OpsCrew's edge, it doesn't hold this app's ${appMb} MB of memory limits beside the ${othersMb} MB of the other ${one ? "app" : "apps"} on the server (${each}).`,
+      `${resizeTo} has ${serverMb} MB of memory. After ${SYSTEM_RESERVE_MB} MB for the system${edgeMb > 0 ? ` and ${edgeMb} MB for OpsCrew's edge` : ""}, it doesn't hold this app's ${appMb} MB of memory limits beside the ${othersMb} MB of the other ${one ? "app" : "apps"} on the server (${each}).`,
       instead,
     );
   }
@@ -3405,6 +3569,7 @@ async function requireRoomForOtherApps(
     name: record.app,
     memoryMb: record.memoryMb,
     tunnel: false,
+    proxy: record.web !== false,
   }));
   const low = ownServerMemory(serverMb, appMb, others, edgeMb)?.warning;
   return low === undefined ? [restart] : [restart, low];

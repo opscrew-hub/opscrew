@@ -34,9 +34,10 @@ or extra `app.servers`) on:
 
 They are refused on serverless targets (`cloudflare-workers`, `github-pages`), shared hosting
 accounts (`hosting`), managed cloud targets (`aws`, `azure`, `gcp`), Portainer (`portainer`),
-`localhost`, and preview environments. Bare-metal LinuxGSM is additionally single-app-per-server
-(refused when combined with `shares`). Setting `gameServer.agent.enabled: false` is accepted
-anywhere and removes the agent and root-owned host bounds manifest cleanly.
+`localhost`, and preview environments. A bare-metal LinuxGSM game can share its server with other
+apps: see [Several games on one server](#several-games-on-one-server). Setting
+`gameServer.agent.enabled: false` is accepted anywhere and removes the agent and root-owned host
+bounds manifest cleanly.
 
 ## Bare-metal LinuxGSM runtime (`gameServer.runtime: "linuxgsm"`)
 
@@ -147,6 +148,184 @@ game:
 - **Security disclosure (Constitution I / ADR 0043 D7):** `root` and anything able to edit systemd
   units, `/etc/sudoers.d/`, or `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy`
   user if in the `docker` group) can exceed these bounds.
+
+## Several games on one server
+
+One server can run several native LinuxGSM games, for example two Valheim worlds. Each game is an
+app of its own: it has its own folder on your computer, its own `opscrew/declared.yaml`, its own
+Linux user and files on the server, and its own agent. You add, change and remove one without
+touching the others. A game can also run beside your other OpsCrew apps.
+
+It works on two kinds of servers:
+
+- **a server OpsCrew created** for your first app. The other games join it as
+  [a second app](shared-server.md);
+- **[a server of yours](own-server.md)**. None of the games needs a domain.
+
+### Tell OpsCrew about the game's ports
+
+Two games can't use the same port. OpsCrew moves the new game's ports for you, but it doesn't know
+which ports each game uses, so you list them in the game's `opscrew/declared.yaml`. A game that
+joins a server OpsCrew created must have all three of `memoryMb`, `diskGb` and `ports`. Design names
+the one that is missing. Set them for every game that shares a server, so OpsCrew counts right.
+
+Valheim uses two ports. LinuxGSM has a setting for the first one, `port`, and the game itself always
+uses the next number for the second one:
+
+```yaml
+schemaVersion: 1
+app:
+  healthCheck: { kind: process }
+  publicPorts:
+    - { port: 2456, protocol: udp }
+    - { port: 2457, protocol: udp }
+game:
+  runtime: linuxgsm
+  linuxgsm:
+    serverScript: vhserver
+    memoryMb: 4096
+    diskGb: 8
+    ports:
+      - { name: game, protocol: udp, default: 2456, set: [{ lgsm: port }] }
+      - { name: query, protocol: udp, default: 2457, set: derived }
+```
+
+Arma Reforger keeps its ports in its own config file, and writes the first one in two places:
+
+```yaml
+schemaVersion: 1
+app:
+  healthCheck: { kind: process }
+  publicPorts:
+    - { port: 2001, protocol: udp }
+    - { port: 17777, protocol: udp }
+game:
+  runtime: linuxgsm
+  linuxgsm:
+    serverScript: armarserver
+    memoryMb: 8192
+    diskGb: 30
+    ports:
+      - name: game
+        protocol: udp
+        default: 2001
+        set:
+          - { file: armarserver_config.json, format: json, pointer: /bindPort }
+          - { file: armarserver_config.json, format: json, pointer: /publicPort }
+      - name: query
+        protocol: udp
+        default: 17777
+        set: [{ file: armarserver_config.json, format: json, pointer: /a2s/port }]
+```
+
+For each port:
+
+- `default` is the port the game uses on its own. Always write the game's normal ports, also for a
+  second game: here, in `app.publicPorts`, and in the agent's `query` when you set one. Design moves
+  them together.
+- `set` says where the port is written:
+  - `{ lgsm: port }` is a LinuxGSM setting. Its name is `port` or ends with `port`;
+  - `{ file, format, pointer }` is a field in the game's config file. `file` is its path inside the
+    game's `serverfiles` folder;
+  - `derived` means the game works this port out from another one, so OpsCrew writes nothing.
+- `public: false` marks a port only the server itself uses, such as RCON. OpsCrew keeps it apart
+  from the other games' ports and never opens it. Leave it out of `app.publicPorts`.
+
+`set: agent` is for RCON through OpsCrew's agent on a native game. This version doesn't have that
+yet, so it refuses the setting.
+
+### How OpsCrew picks the ports
+
+`opscrew design` looks at the server and finds the ports that are in use. It then moves **all** the
+new game's ports up by the same number: 0 when they are free, else 10, 20 and so on, up to 1000.
+The second Valheim world gets 2466 and 2467. Design shows the ports, and writes the number in
+`opscrew/plan.yaml` as `portOffset`. Your players connect to the new port, here 2466.
+
+Once a game is installed, its ports stay the same, because your players know them. If another
+program takes one of them, design stops and says which program it is.
+
+Keep `ports` in `opscrew/declared.yaml` once the game is installed. If its ports were moved and you
+remove the list, design stops: the firewall would open the wrong ports, and players couldn't
+connect. Put the list back and run design again. If an older OpsCrew already let you remove it, put
+it back too: design then reads from the server which ports the game uses, and keeps them. If the
+server doesn't show them, because the game is stopped for example, design stops and says what to do.
+
+Provision then writes the ports into the game's settings. When a port of an installed game changes,
+**the game restarts**. The plan says so before you approve it. If the change fails halfway, the game
+starts again; if it can't start, the error says that the game is stopped, and running the command
+again starts it. OpsCrew never writes into LinuxGSM's `secrets-<script>.cfg`: when that file sets
+one of the ports, provision stops and names it, and you remove that line yourself.
+
+### Is the server large enough?
+
+Design and provision add up what everything needs, and stop before any change when it doesn't fit:
+
+- **memory:** every app's and game's `memoryMb`, 64 MB for each game's agent, and 384 MB for the
+  system. OpsCrew's web proxy counts only when one of the apps is a website;
+- **disk:** the new game's `diskGb` and 10 GB for its updates and logs must be free. This is checked
+  until the game is installed.
+
+On a server OpsCrew created, the message names the cheapest larger size that holds everything, with
+its price. You change the size from the first app's folder.
+
+### Adding a second game to a server OpsCrew created
+
+On this example's computer, the first game is in `/home/you/games/world1` and is already running.
+
+1. Make a folder with its own GitHub repository for the second game, and write its
+   `opscrew/declared.yaml` as above.
+2. In that folder, run `npx opscrew interview`. Choose **A server you already have**, then
+   **A server another of your OpsCrew apps runs on**, and give the first game's folder,
+   `/home/you/games/world1`.
+3. Run `npx opscrew design`, and check the ports, memory and disk it shows.
+4. Run `npx opscrew provision`, and merge the pull request it opens. The second game now runs, but
+   the cloud provider's firewall still keeps its ports closed.
+5. **Go to the first game's folder** and run `npx opscrew design`, then `npx opscrew provision`. The
+   firewall belongs to the first app, so only its plan can open the ports. Design adds them to
+   `target.sharedPorts` in the first app's plan.
+
+Until step 5 is done, `npx opscrew status` in the second game's folder says which ports are still
+closed. If you forget it, the first app's next provision stops and tells you to run design.
+
+### Adding a game to a server of yours
+
+Follow steps 1 to 4, but in step 2 choose **A server you already have**, then **A server of yours
+that OpsCrew reaches over SSH**. There is no step 5: provision opens the ports in the server's own
+firewall. If your provider has a firewall in front of the server, open the ports there yourself.
+
+If the first game was set up by an older OpsCrew, the server's notes about it don't say yet that it
+has no website, and the second game is refused. Run `npx opscrew provision` once in the first game's
+folder. It asks you to approve one small change, then you go on with the second game.
+
+### A game beside a website
+
+A game can run beside a website when the website answers on the server's own address (DNS only). It
+can't when the website is behind Cloudflare's proxy or a Cloudflare Tunnel: design or provision
+stops and says so. On a server OpsCrew created for a game, the other apps can't be websites: the
+first app must be the website.
+
+### Removing a game
+
+Run `npx opscrew destroy` in the game's folder. It stops that game, removes its service, agent and
+helpers, and closes its ports in the server's own firewall. The other games go on running. Its
+worlds stay on the server unless you add `--delete-data`.
+
+On a server OpsCrew created, the cloud provider's firewall still lists the removed game's ports. Go
+to the first app's folder and run `npx opscrew design`, then `npx opscrew provision`, to close them
+there too. Destroy reminds you.
+
+The first app of a server OpsCrew created can't be destroyed while other apps run there, because
+that deletes the server.
+
+### Who can reach what
+
+Each game has its own Linux user and can't read another game's files. Each game's agent can do only
+what you approved for that game.
+
+But **every game's agent runs as the same login, `deploy`**, and so do the deploys of every app on
+the server. That login can become root through Docker. So a person who can change one game's deploy
+workflow, or has its deploy key, can reach every other game on the server: its worlds, its passwords
+and its agent's token. Put games on one server only when the same people look after all of them.
 
 ## Moving a game server between Docker and native LinuxGSM
 
@@ -404,8 +583,11 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
 - **`worldDir` and `backupLimits`**: backups are stored in an isolated sibling host folder
   `./game-backups/<backupLimits.dir>` mounted at `/game-backups` inside `opscrew-game-agent` alone
   (never mounted in `app`). `world-backup` copies `/game-data/<worldDir>` into a timestamped folder
-  inside `/game-backups` after checking `minFreeDiskMb`, and prunes only the oldest `world-*`
-  folders above `maxCount`. [Snapshots](snapshots.md) hold this folder as `game-backups.tar`, so
+  inside `/game-backups` after checking `minFreeDiskMb`, and prunes only the oldest backups
+  above `maxCount`. A backup is a folder with the exact name the agent gives it
+  (`world-<date and time>-<random ending>`): your own folders there, such as `world-before-mods`,
+  are neither counted nor removed. A request can
+  [keep its backup through rotation](#keeping-a-backup-through-rotation-pinseconds). [Snapshots](snapshots.md) hold this folder as `game-backups.tar`, so
   the encrypted off-server copy (`snapshots.offsite`) takes the world backups off the server too;
   a restore puts the folder back exactly, and a restore drill restores it into the drill's own
   folder, never over the live one.
@@ -419,6 +601,53 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in the audit log. The reply to
   `game-update` carries `buildBefore` and `buildAfter` only when a build marker path is configured
   (each one only when the marker's file could be read then).
+
+## Keeping a backup through rotation (`pinSeconds`)
+
+A client that watches a game after an update needs the backup taken before it, however many backups
+follow. `world-backup` and `game-update` can pin the backup they take:
+
+```json
+{ "requestId": "r1", "action": "game-update", "pinSeconds": 3600 }
+```
+
+- **`pinSeconds`**: a whole number from 60 to 86400 (a day). The reply adds `pinnedUntil`, by the
+  agent's clock. In Docker the time counts from the backup; on bare metal a `game-update` counts it
+  from the end of the update.
+- **One pin, within `maxCount`:** a pinned backup counts toward `backupLimits.maxCount`, and pruning
+  removes the next oldest one instead, so the agent keeps no more copies than you approved. The
+  newest backup is never pruned. With `maxCount: 1` a pin is refused before anything runs.
+- **One backup at a time:** a second backup is refused while one runs. On bare metal that also holds
+  when the agent restarts during an update, whose backup goes on without it. A `world-backup` then
+  answers that another backup is still running. A `game-update` answers with its general error, and
+  the game starts again if it was running. Try again when the first backup has finished. After a
+  crash or a restart of the server during a backup, this answer can go on for up to an hour.
+- **It ends by itself,** at `pinnedUntil`, or when a newer pinned backup replaces it. A backup that
+  fails leaves the earlier pin in place.
+- **Releasing it early:** `world-backup` with `releasePin` set to the `backupId`, and no other
+  option, takes no backup and drops the pin. The reply says `released: true`, or `released: false`
+  when that backup wasn't pinned (any more). This needs `world-backup` in the plan's
+  `allowedActions`. Where a plan grants `game-update` without it, an update can still set a
+  pin (on bare metal, with `config-edit`), but nothing can release it: it holds until it ends or a
+  newer one replaces it.
+- **If the server's clock is set back,** a pin close to the longest time can then end more than a day
+  ahead. The agent takes such a pin as invalid, so the backup isn't protected until the clock has
+  caught up.
+- **If the pin can't be saved:** a `world-backup` fails, and a `game-update` in Docker fails before
+  it asks for the update. On bare metal the update has run by then, so its reply has no
+  `pinnedUntil`: check for it before you rely on the backup.
+- **A failed `game-update`** still names its pinned backup (`backupId`, `pinnedUntil`), so you can
+  release it.
+- **On bare metal, a `game-update` can pin only when the plan also grants `world-backup` or
+  `config-edit`,** whose helper sets the pin. Without either, the request is refused before the game
+  stops.
+- **The hello:** an agent that can pin announces `backupPin: { maxSeconds: 86400 }`. An older agent
+  doesn't, and ignores both `pinSeconds` and `releasePin`: it takes an ordinary backup instead, even
+  for a `releasePin`. Send them only to an agent that announces `backupPin`.
+- **The record** is `.pin.json` beside the backups. If it is damaged, or names a backup that isn't
+  there, nothing is pinned.
+- **The audit log** records each pin set (`pinnedUntil`), replaced (`replacedPin`) and released
+  (`releasePin`, `released`).
 
 ## Typed config edits (`format` and `fields`)
 
@@ -997,6 +1226,34 @@ the reach `console-command` already gives. And through the game container's insp
 the game's environment, RCON's password included, as redaction already requires; it still mounts
 none of the app's env files.
 
+## The times in a `status` reply
+
+A `status` reply carries the server's own times, so a client can tell how long the game has run
+without comparing its clock with the server's:
+
+- **`at`**: the agent's clock when it answers, in RFC 3339 and UTC. Every `status` that worked has
+  it.
+- **`startedAt`**: when the running game started. In Docker it is the container's start, as Docker
+  gives it. On bare-metal LinuxGSM it is the start of the game's own process, to the second, so it
+  moves when a start script restarts a crashed game.
+
+`startedAt` is left out when the game isn't running or the agent can't tell. On bare metal that is
+also when the game runs as more than one process beside LinuxGSM's own (tmux, the console log's
+writer and shells), or when the server hides other users' processes. Read a missing `startedAt` as
+unknown, never as a fresh start. An older agent sends neither field.
+
+### A bare-metal game that isn't running
+
+On bare-metal LinuxGSM, `status` also tells how the game's systemd unit was left:
+
+- **`exited` with `endedByItself: true`**: the unit is still up, but none of the game's processes is
+  left. Nobody stopped the unit. That isn't necessarily a crash: a quit typed in the game's own
+  console looks the same.
+- **`exited` without it**: the unit is down, as after a stop through the agent or `systemctl`. An
+  older agent never sends the field, so from one it says nothing.
+- **`failed`**: the unit's last start or stop command failed. It stays until the next start that
+  succeeds.
+
 ## Player counts from the game's local query port (`query`)
 
 When `gameServer.agent.query` is set in `opscrew/plan.yaml`, the agent reads aggregate player
@@ -1070,6 +1327,8 @@ When `query` is configured, `status` keeps every field it already returned (`ok`
   "ok": true,
   "requestId": "r1",
   "status": "running",
+  "at": "2026-12-17T10:00:02.000Z",
+  "startedAt": "2026-12-17T08:30:00Z",
   "query": {
     "v": 1,
     "protocol": "a2s",
@@ -1123,7 +1382,7 @@ UDP reply never leave the server.**
 
 ### Compatibility and plans without `query`
 
-- **Plans without `query`** render byte for byte as before: no `game-query` network, no query
+- **Plans without `query`** get none of it: no `game-query` network, no query
   code in either agent script, and unchanged manifest and host-plan hashes. Adding or changing
   `query` updates the bounds manifest and host-plan hashes and requires a fresh SHA-256 approval.
 - **Older agents** ignore `query` in the bounds manifest and keep answering `status` without

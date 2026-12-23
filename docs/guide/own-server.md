@@ -16,7 +16,14 @@ change it would make, and changes nothing until you approve that exact list.
   (for example a Raspberry Pi with the 64-bit OS).
 - SSH access with a key, as `root` or as a user that can run `sudo` without a password. OpsCrew
   never asks for a password or a passphrase: give it the path to your key file, or let it use your
-  SSH agent (which also covers a key with a passphrase).
+  SSH agent (which also covers a key with a passphrase). A PuTTY key file (`.ppk`) works as it is
+  when it has no passphrase. For one with a passphrase, load the key into your SSH agent and answer
+  `agent`, or in PuTTYgen load it, clear the passphrase, choose **Conversions > Export OpenSSH key**
+  and give that file's path.
+  Some server images make you set a new
+  password at the first login, and until then no command runs, even with a working key. OpsCrew
+  says so and gives you the `ssh` command: set the password in your own terminal, then run the
+  OpsCrew command again.
 - Room for the app: one server can hold several OpsCrew apps, each with its own components and
   folders (see [Several apps on one server](#several-apps-on-one-server)).
 - On your computer: [Node.js](https://nodejs.org/) 22.9 or newer, [git](https://git-scm.com/), [OpenTofu](https://opentofu.org/) or [Terraform](https://developer.hashicorp.com/terraform), and a GitHub repository with
@@ -222,6 +229,9 @@ up by its own `npx opscrew provision`, and they share only what must be shared:
 - **The server's setup is shared:** Docker, the `deploy` user, SSH, the firewall, fail2ban and
   automatic updates. A later app's host plan finds them in place and changes nothing there.
 
+Native LinuxGSM games can share the server too, with each other and with your other apps: see
+[Several games on one server](game-server-agent.md#several-games-on-one-server).
+
 A deploy or a change of one app never touches another app's containers or files, and
 `npx opscrew drift` and `npx opscrew status` look only at the app of the repository you run them in.
 
@@ -229,7 +239,8 @@ Before any change, OpsCrew refuses an app when:
 
 - another app on the server uses its name (or the name `opscrew-edge`, which the edge keeps);
 - another app already serves one of its hostnames;
-- one of them has no domain (each app needs its own hostnames on a shared edge);
+- one of them is a website with no domain (each website needs its own hostnames on a shared edge; an
+  app without a website, such as a game, needs none);
 - the apps would reach visitors in different ways: all apps on a server use the same one of the
   three ways below (the tunnel, behind Cloudflare's proxy with the filter, or DNS only), and are
   all [at home](home-hosting.md#several-apps-on-one-server-at-home) or none;

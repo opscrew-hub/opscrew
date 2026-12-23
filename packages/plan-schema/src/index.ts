@@ -141,6 +141,16 @@ export {
   writeArtifact,
 } from "./io";
 export {
+  JS_BUILD_FIELDS,
+  JS_RUNTIME_MATRIX,
+  JS_RUNTIMES,
+  type JsBuildField,
+  type JsFramework,
+  type JsRuntime,
+  JsRuntimeSchema,
+} from "./js-runtime";
+export { ENABLED_JS_RUNTIMES } from "./js-runtime-gate";
+export {
   MIGRATION_TOOLS,
   type Migrations,
   MigrationsSchema,
@@ -187,6 +197,7 @@ export {
   serverOfService,
   servicesOn,
   TAILSCALE_INTERFACE,
+  WIREGUARD_FIRST_PORT,
   WireGuardKeySchema,
   webServers,
   workerServers,
@@ -198,12 +209,18 @@ export {
   hasMailPublicPorts,
   MAIL_PUBLIC_PORTS,
   MAX_PUBLIC_PORTS,
+  MAX_SHARED_PORTS,
   type PublicPort,
   type PublicPortProtocol,
   PublicPortProtocolSchema,
   PublicPortSchema,
   PublicPortsSchema,
   publicPortsOf,
+  rendersServerFirewall,
+  type SharedPort,
+  SharedPortSchema,
+  SharedPortsSchema,
+  serverPublicPortsOf,
 } from "./public-ports";
 export {
   PYTHON_BUILD_FIELD_KINDS,

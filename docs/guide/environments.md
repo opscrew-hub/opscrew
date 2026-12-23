@@ -149,6 +149,37 @@ npx opscrew status --env staging
 npx opscrew destroy --env staging --confirm shop-staging
 ```
 
+### Designing an environment again
+
+`npx opscrew design` records the option you chose in that environment's plan, as `designOption`
+(for example `hetzner-single-cx33-nbg1`), so a later design knows which one the app is on:
+
+- **In a terminal,** the list marks that option as the current choice, beside the recommended one,
+  and you choose again.
+- **Without a terminal** (a script or CI) and without `--option`, design keeps the recorded option,
+  even when it now recommends another, and prints `Kept the recorded option, <id>.` A plan that
+  records none, from an older OpsCrew version, gets the recommended option, which is then recorded.
+- **With `--option <id>`,** design uses the option you name and records it.
+
+Without a terminal, design stops and leaves the plan as it was when it can't tell which option you
+want:
+
+- the recorded option is no longer on offer, for example because the provider dropped that server
+  type or you changed your answers; or
+- the plan's provider, location or server type changed after you chose it, for example by
+  `opscrew retarget`, by a resize you applied, or on AWS, Azure or Google Cloud by a `--set` that
+  picked another compute.
+
+The message lists the options on offer. Run the command again with the one you want, and with the
+same `--set` values if you use any:
+
+```bash
+npx opscrew design --env staging --option hetzner-single-cx33-nbg1
+```
+
+`opscrew env add` designs a new environment, so without a terminal it takes the recommended option
+and records it.
+
 ### What each environment has of its own
 
 | | prod | Another environment `<env>` |
@@ -439,6 +470,42 @@ when it is built from main again (`npx opscrew env set <name> --from main`).
 branch, run `npx opscrew analyze` (so OpsCrew knows the new name), then
 `npx opscrew env set <name> --branch <new name>` for each environment that followed it, prod
 included.
+
+#### An environment set up on the wrong branch
+
+An environment set up to follow the wrong branch, prod included, needs no second environment and no
+destroy. Name the right branch, then provision it again:
+
+```bash
+npx opscrew env set prod --branch main
+npx opscrew provision --env prod
+```
+
+Switch to the right branch and pull it before the provision, since its deploy-setup pull request
+goes into that branch. Merge the pull request: from then on, each push to the right branch deploys
+the environment. Its server, data and domain stay as they are.
+
+- **The branch rule moves.** Where GitHub enforces branch rules, the provision shows, in the
+  `github-settings` approval, the rule's change from the old branch to the right one, and makes it
+  once you approve. It does so only for the rule OpsCrew set itself: the old branch is the only one
+  allowed, and OpsCrew recorded it on this computer as the branch it let deploy. An older OpsCrew
+  kept no such record, so there the old branch counts as OpsCrew's when the environment's deploy
+  workflow is on it, the one OpsCrew's deploy-setup pull request put there. Any other rule stays as
+  it is, and OpsCrew names the setting to change in **Settings → Environments**.
+- **The old branch keeps its workflow.** OpsCrew doesn't change the old branch. Its copy of the
+  environment's deploy workflow (`.github/workflows/opscrew-deploy.yml` for prod,
+  `opscrew-deploy-<name>.yml` for another environment) still starts on each push to it. Where
+  GitHub enforces the branch rule, that run can no longer deploy. On GitHub Free, in a private
+  repository, it still deploys. The provision that moves the environment says so when the file is
+  still there. On GitHub Free, in a private repository, an older OpsCrew recorded no branch and
+  there is no rule to read it from, so that provision can't tell: check the old branch yourself.
+  Delete the file on the old branch, or delete the old branch if you no longer need it:
+
+  ```bash
+  git switch wrong-branch && git pull
+  git rm .github/workflows/opscrew-deploy.yml
+  git commit -m "Stop deploying prod from wrong-branch" && git push
+  ```
 
 ## Promotion
 

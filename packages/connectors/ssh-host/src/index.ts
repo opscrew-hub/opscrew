@@ -166,11 +166,13 @@ export {
   ALLOY_COMPOSE_TEMPLATE_FILE,
   ALLOY_CONF_DIR,
   ALLOY_DESTINATIONS_FILE,
+  ALLOY_HTTP_PORT,
   ALLOY_NEEDS_FILE,
   ALLOY_SERVER_CONFIG,
   ALLOY_SHARED_VERSION_FILE,
   addonDir,
   appDirs,
+  BESZEL_AGENT_PORT,
   CADDY_RELOAD,
   checkKeyComment,
   checkKeyLine,
@@ -646,6 +648,7 @@ export {
   linuxGsmInstalled,
   linuxGsmJournalHelperPath,
   linuxGsmJournalSudoersPath,
+  linuxGsmPortsHelperPath,
   linuxGsmSendHelperPath,
   linuxGsmStepScripts,
   linuxGsmSudoersPath,
@@ -665,6 +668,7 @@ export {
   renderLinuxGsmSendHelper,
   renderLinuxGsmUnit,
 } from "./linuxgsm";
+export { type DesiredLinuxGsmPorts, linuxGsmUfwComment } from "./linuxgsm-ports";
 export { localExec } from "./local";
 export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";
@@ -676,7 +680,7 @@ export {
   type NetworkFilterRule,
   readNetworkFilter,
 } from "./network-filter";
-export { canonicalSshSource, isPublicAddress } from "./parse";
+export { canonicalSshSource, isPublicAddress, publishesHostPort } from "./parse";
 export {
   type AddonConnector,
   type AddonEnable,

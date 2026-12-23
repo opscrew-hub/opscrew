@@ -3,6 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { canonicalSshSource, isPublicAddress, MAX_SSH_SOURCES } from "@opscrew/connector-ssh-host";
 import {
   ensureStateDir,
+  looksLikePrivateKey,
   OpsCrewError,
   orText,
   type ProjectPaths,
@@ -45,13 +46,13 @@ const HostNameSchema = z
 
 /**
  * Absolute path to a private key file: `/…`, `~/…`, `C:\…` or `C:/…` (spaces allowed). Never the
- * key itself, and never something `ssh` could read as an option: a leading `-` or a PEM marker
- * (`-----BEGIN`, `PRIVATE KEY`) is refused.
+ * key itself ({@link looksLikePrivateKey}), and never something `ssh` could read as an option: a
+ * leading `-` is refused.
  */
 const KeyPathSchema = z
   .string()
   .refine((path) => !path.startsWith("-"), { message: "must not start with -" })
-  .refine((path) => !path.includes("-----BEGIN") && !path.includes("PRIVATE KEY"), {
+  .refine((path) => !looksLikePrivateKey(path), {
     message: "must be the path to the key file, never the key itself",
   })
   .regex(/^(?:\/|~\/|[A-Za-z]:[\\/])[^\0\r\n]*$/, {

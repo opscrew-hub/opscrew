@@ -1,5 +1,4 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation in expected contents, not JavaScript templates.
-import { readFileSync } from "node:fs";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   DEFAULT_GAME_DATA_DIR,
@@ -68,6 +67,7 @@ import {
   renderGameAgentBounds,
   renderGameAgentFiles,
 } from "./game-agent";
+import { renderGameAgentScript } from "./game-agent-script";
 import { renderCompose, renderRuntimeFiles, renderServerCompose } from "./index";
 
 const VERSION = "0.2.14";
@@ -822,9 +822,7 @@ describe("typed config grants (feature 089)", () => {
     );
     expect(typed).toContain("actions: bounds.allowedActions, config: CONFIG_CAPABILITY }");
     const legacy = script(legacyPlan());
-    expect(legacy).toBe(
-      readFileSync(new URL("./__fixtures__/game-agent-0.2.17.mjs", import.meta.url), "utf8"),
-    );
+    expect(legacy).toBe(renderGameAgentScript());
     expect(legacy).not.toContain("OpsCrewGameConfig");
   });
 
@@ -945,6 +943,21 @@ describe("controls and rcon.protocol before the agents that run them (feature 09
       /can't take gameServer\.agent\.rcon\.protocol yet.*Remove protocol from gameServer\.agent\.rcon/,
     );
     expect(() => renderCompose(plan)).toThrow(/rcon\.protocol/);
+  });
+
+  it("refuses rcon.dialect in Docker and natively, saying to remove it", () => {
+    const rcon = { ...RCON, port: 19999, protocol: "bercon", dialect: "arma-reforger" };
+    const docker = gamePlan({ ...FULL_GAME_AGENT, console: "attach", rcon });
+    for (const plan of [
+      docker,
+      gamePlan({ ...FULL_GAME_AGENT, console: "rcon", rcon }),
+      native({ rcon }),
+    ]) {
+      expect(thrown(() => checkGameServerAgent(plan))).toMatch(
+        /can't take gameServer\.agent\.rcon\.dialect yet.*Remove rcon from gameServer\.agent/,
+      );
+    }
+    expect(() => renderCompose(docker)).toThrow(/rcon\.dialect/);
   });
 
   it("leaves plans without them as they were", () => {
@@ -1319,9 +1332,7 @@ describe("query: player counts from the game's query port (feature 090)", () => 
       expect(legacy).not.toContain("node:dgram");
       expect(legacy).not.toContain("QUERY_HOST");
     }
-    expect(script(gamePlan(STATUS_AGENT))).toBe(
-      readFileSync(new URL("./__fixtures__/game-agent-0.2.17.mjs", import.meta.url), "utf8"),
-    );
+    expect(script(gamePlan(STATUS_AGENT))).toBe(renderGameAgentScript());
   });
 
   it("puts the game and the agent alone on an internal game-query network, publishing nothing", () => {

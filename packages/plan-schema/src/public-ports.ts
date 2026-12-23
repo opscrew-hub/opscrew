@@ -5,7 +5,14 @@
  */
 import { z } from "zod";
 import { APP_SERVER } from "./components";
-import { isManagedCloudProvider, onOneServer, PortSchema } from "./enums";
+import {
+  type CloudProvider,
+  isCloudProvider,
+  isManagedCloudProvider,
+  onOneServer,
+  PortSchema,
+} from "./enums";
+import { AppNameSchema } from "./names";
 import { targetName } from "./placement";
 
 /** Transport protocol for a public port outside the web edge. */
@@ -19,6 +26,16 @@ export const MAX_PUBLIC_PORTS = 32;
 export const MAIL_PUBLIC_PORTS: ReadonlySet<number> = new Set([
   25, 110, 143, 465, 587, 993, 995, 4190,
 ]);
+
+/** What a reserved port is kept for: host SSH (22/tcp) or OpsCrew's web edge (80/tcp, 443). */
+function reservedFor(entry: {
+  readonly port: number;
+  readonly protocol: PublicPortProtocol;
+}): "ssh" | "web" | undefined {
+  if (entry.port === 22 && entry.protocol === "tcp") return "ssh";
+  if ((entry.port === 80 && entry.protocol === "tcp") || entry.port === 443) return "web";
+  return undefined;
+}
 
 /**
  * One extra public TCP or UDP port exposed on the app's server outside OpsCrew's web edge
@@ -41,16 +58,14 @@ export const PublicPortSchema = z
       .describe("Short plain-text description of what the port serves (for plans and reports)."),
   })
   .superRefine((entry, ctx) => {
-    if (entry.port === 22 && entry.protocol === "tcp") {
+    const reserved = reservedFor(entry);
+    if (reserved === "ssh") {
       ctx.addIssue({
         code: "custom",
         path: ["port"],
         message: "22/tcp is reserved for host SSH administration; choose a different port",
       });
-    } else if (
-      (entry.port === 80 && entry.protocol === "tcp") ||
-      (entry.port === 443 && (entry.protocol === "tcp" || entry.protocol === "udp"))
-    ) {
+    } else if (reserved === "web") {
       ctx.addIssue({
         code: "custom",
         path: ["port"],
@@ -115,6 +130,109 @@ export function allPublicPortsOf(plan: {
     companion.enabled ? (companion.publicPorts ?? []) : [],
   );
   return [...appPorts, ...companionPorts];
+}
+
+/** The most ports `target.sharedPorts` may list (spec FR-9406). */
+export const MAX_SHARED_PORTS = 128;
+
+/**
+ * A public port of another app on this server (`target.sharedPorts[]`, spec FR-9406): the app's
+ * name, the port and its protocol.
+ */
+export const SharedPortSchema = z
+  .strictObject({
+    /** The app on this server the port is for (its plan's `app.name`). */
+    app: AppNameSchema,
+    port: PortSchema,
+    protocol: PublicPortProtocolSchema,
+  })
+  .superRefine((entry, ctx) => {
+    const reserved = reservedFor(entry);
+    if (reserved === undefined) return;
+    ctx.addIssue({
+      code: "custom",
+      path: ["port"],
+      message: `${entry.port}/${entry.protocol} is reserved for ${reserved === "ssh" ? "host SSH administration" : "OpsCrew's web edge"}, which the server opens on its own; remove this entry`,
+    });
+  });
+export type SharedPort = z.output<typeof SharedPortSchema>;
+
+/**
+ * The public ports of the other apps on a server OpsCrew created (`target.sharedPorts`, spec
+ * FR-9406): at most 128, each port and protocol once. Written by the first app's design from the
+ * second apps' records; read by the server's cloud firewall and its own.
+ */
+export const SharedPortsSchema = z
+  .array(SharedPortSchema)
+  .max(MAX_SHARED_PORTS, {
+    message: `may list at most ${MAX_SHARED_PORTS} ports; the server's firewalls open no more for the other apps`,
+  })
+  .superRefine((ports, ctx) => {
+    const seen = new Set<string>();
+    for (const [index, entry] of ports.entries()) {
+      const key = `${entry.port}/${entry.protocol}`;
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "port"],
+          message: `repeats ${key}; list each port and protocol once, as two apps can't share a port`,
+        });
+      }
+      seen.add(key);
+    }
+  });
+
+/** What {@link serverPublicPortsOf} and {@link checkSharedPorts} read of a plan. */
+interface ServerPortsPlanFields {
+  readonly app: { readonly publicPorts?: readonly PublicPort[] | undefined };
+  readonly companions?:
+    | readonly {
+        readonly enabled: boolean;
+        readonly publicPorts?: readonly PublicPort[] | undefined;
+      }[]
+    | undefined;
+  readonly target: {
+    readonly provider: string;
+    readonly sharedPorts?: readonly SharedPort[] | undefined;
+  };
+}
+
+/**
+ * Every public port the server's firewalls open (spec FR-9407): {@link allPublicPortsOf}, then
+ * `target.sharedPorts`, the other apps' ports on a server OpsCrew created.
+ */
+export function serverPublicPortsOf(plan: ServerPortsPlanFields): readonly PublicPort[] {
+  const shared = (plan.target.sharedPorts ?? []).map(({ port, protocol }) => ({ port, protocol }));
+  return [...allPublicPortsOf(plan), ...shared];
+}
+
+/**
+ * True for a server OpsCrew creates at a cloud provider, whose firewall it renders from
+ * {@link serverPublicPortsOf}: the provider's cloud firewall, or the server's own where the
+ * provider has none. A `target.sharedPorts` that misses another app's port closes it there.
+ */
+export function rendersServerFirewall<T extends { provider: string }>(
+  target: T,
+): target is Extract<T, { provider: CloudProvider }> {
+  return isCloudProvider(target.provider);
+}
+
+/**
+ * `target.sharedPorts` never lists one of the plan's own public ports (spec FR-9406). Called from
+ * `DeployPlanObjectSchema`.
+ */
+export function checkSharedPorts(plan: ServerPortsPlanFields, ctx: z.RefinementCtx): void {
+  const own = allPublicPortsOf(plan);
+  for (const [index, entry] of (plan.target.sharedPorts ?? []).entries()) {
+    if (!own.some((port) => port.port === entry.port && port.protocol === entry.protocol)) {
+      continue;
+    }
+    ctx.addIssue({
+      code: "custom",
+      path: ["target", "sharedPorts", index],
+      message: `is ${entry.port}/${entry.protocol}, this app's own public port too, and two apps can't share a port; move ${entry.app} or this app to another port, then remove this entry`,
+    });
+  }
 }
 
 /**

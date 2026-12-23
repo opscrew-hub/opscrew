@@ -129,7 +129,7 @@ const AnswerValueSchema = z.union([
 ]);
 
 const ANSWER_HELP: Record<string, string> = {
-  provider: `Where the app runs: ${CLOUD_PROVIDERS.map((p) => `"${p.id}" (${p.displayName}), `).join("")}"own" (a server the user already has; then also answer the server.* questions), "portainer" (a Portainer the user already runs; then also answer the portainer.* questions), "localhost" (the user's computer, for an environment beside prod such as dev, through opscrew_env_add), and for a site that needs no server, only where the question offers them: "cloudflare-workers" (Cloudflare's hosting, static or server-rendered; uses a domain on Cloudflare or Cloudflare's *.workers.dev address when no domain is given) or "github-pages" (GitHub Pages, static only; needs the domain's DNS on Cloudflare). And "hosting" (a shared hosting account the user already pays for, with cPanel, Plesk or DirectAdmin, or reached over SFTP; offered only when the MCP server's environment has OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN, or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY; then also answer the hosting.* questions).`,
+  provider: `Where the app runs: ${CLOUD_PROVIDERS.map((p) => `"${p.id}" (${p.displayName}), `).join("")}"own" (a server the user already has; then also answer the server.* questions), "portainer" (a Portainer the user already runs; then also answer the portainer.* questions), "localhost" (the user's computer, for an environment beside prod such as dev, through opscrew_env_add), and for a site that needs no server, only where the question offers them: "cloudflare-workers" (Cloudflare's hosting, static or server-rendered; uses a domain on Cloudflare or Cloudflare's *.workers.dev address when no domain is given) or "github-pages" (GitHub Pages, static only; needs the domain's DNS on Cloudflare). And "hosting" (a shared hosting account the user already pays for, with cPanel, Plesk or DirectAdmin, or reached over SFTP; offered only when the MCP server's environment or OpsCrew's credentials file (\`npx opscrew credentials set <NAME>\`) has OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN, or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY; then also answer the hosting.* questions).`,
   expectedMonthlyUsers: "One of <1k, 1k-10k, 10k-100k, >100k.",
   budgetMonthly:
     'Monthly hosting budget, for example "10 EUR", "$20" or { amount: 10, currency: "EUR" }. Skipped for already-owned/unpriced targets ("own", "proxmox", "portainer", "hosting", "localhost") and with server.shares: leave it out there.',
@@ -229,7 +229,7 @@ function answerHelpLines(ids: readonly string[]): string[] {
 /** What to ask, by how the environment reaches the hosting account, when the user chooses it. */
 const HOSTING_FOLLOW_UPS: Readonly<Record<"panel" | "sftp", string>> = {
   panel:
-    "Only when the user chooses \"hosting\" (their hosting account), also ask which hostname the app should answer on and pass it as hosting.hostname: a new subdomain of one of the account's domains, or a domain of theirs the account doesn't serve yet (default: the domain answer). OpsCrew finds the panel and reads the account with OPSCREW_HOSTING_TOKEN from the MCP server's environment: never ask for the token or a password.",
+    "Only when the user chooses \"hosting\" (their hosting account), also ask which hostname the app should answer on and pass it as hosting.hostname: a new subdomain of one of the account's domains, or a domain of theirs the account doesn't serve yet (default: the domain answer). OpsCrew finds the panel and reads the account with OPSCREW_HOSTING_TOKEN from the MCP server's environment or OpsCrew's credentials file (`npx opscrew credentials set OPSCREW_HOSTING_TOKEN`): never ask for the token or a password.",
   sftp: "Only when the user chooses \"hosting\" (their host reached over SFTP), also ask these and pass them as hosting.* answers: hosting.hostname (the hostname they point at the app's folder in their host's panel), hosting.port (usually 22), hosting.folder (where OpsCrew deploys, outside the web root, default opscrew), hosting.phpPath (that folder's full path as PHP sees it) and hosting.hostKey (the SHA-256 fingerprint of the host's SSH key, which the user reads from their host; never one you read yourself). The key comes from the file OPSCREW_SFTP_KEY names: never ask for it or a password.",
 };
 
@@ -302,12 +302,8 @@ const CERTIFICATE_HINTS: Readonly<Record<PortainerCertificateError["reason"], st
  * monorepo candidates, provider context, and built questions) so `opscrew_interview_questions` and
  * `opscrew_save_requirements` evaluate the exact same question set.
  */
-async function loadInterviewContext(
-  phase: PhaseDeps,
-  appKey: string | undefined,
-  env: Record<string, string | undefined>,
-) {
-  const { paths } = phase;
+async function loadInterviewContext(phase: PhaseDeps, appKey: string | undefined) {
+  const { paths, env } = phase;
   // A further app is the one in its record's folder (opscrew_app_add).
   const appDir =
     appKey === undefined
@@ -389,7 +385,7 @@ export function registerInterviewTools(
         const phase = await call.phaseDeps({ app: appKey });
         const { paths } = phase;
         const { facts, source, previous, hosting, context, allQuestions } =
-          await loadInterviewContext(phase, appKey, deps.env);
+          await loadInterviewContext(phase, appKey);
         if (provider !== undefined) {
           const providerQuestion = allQuestions.find((q) => q.id === "provider");
           if (providerQuestion !== undefined) {
@@ -397,7 +393,7 @@ export function registerInterviewTools(
             if (!offered.includes(provider)) {
               const hint =
                 provider === "hosting"
-                  ? "Set OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN (or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY) in the MCP server's environment, or pick one of the offered providers."
+                  ? "Ask the user to store OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN (or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY), each with `npx opscrew credentials set <NAME>` in a terminal (or to set them in the MCP server's environment), then call this tool again; or pick one of the offered providers."
                   : `Call opscrew_interview_questions with one of the offered providers (${offered.join(", ")}), or omit provider to list all targets.`;
               throw new OpsCrewError(
                 "INVALID_INPUT",
@@ -545,7 +541,7 @@ export function registerInterviewTools(
             : []),
           ...(showPortainer
             ? [
-                `${provider === "portainer" ? "Also ask these about the user's Portainer" : 'Only when the user chooses "portainer" (a Portainer they already run), also ask these'} and pass them as portainer.* answers. The access token comes only from the PORTAINER_API_KEY environment variable of the MCP server: never ask for it or a password. The address stays on the user's computer only; do not write it into any file. When OpsCrew connects, the user confirms Portainer's certificate in a dialog; never confirm it or pass a fingerprint yourself. The choices for web and redeploy follow the domain answered above: a Cloudflare Tunnel and Cloudflare redeploys need a domain on Cloudflare, Caddy needs a domain.`,
+                `${provider === "portainer" ? "Also ask these about the user's Portainer" : 'Only when the user chooses "portainer" (a Portainer they already run), also ask these'} and pass them as portainer.* answers. The access token comes only from PORTAINER_API_KEY in the MCP server's environment or OpsCrew's credentials file (\`npx opscrew credentials set PORTAINER_API_KEY\` in the user's terminal): never ask for it or a password. The address stays on the user's computer only; do not write it into any file. When OpsCrew connects, the user confirms Portainer's certificate in a dialog; never confirm it or pass a fingerprint yourself. The choices for web and redeploy follow the domain answered above: a Cloudflare Tunnel and Cloudflare redeploys need a domain on Cloudflare, Caddy needs a domain.`,
                 ...(portainer !== undefined
                   ? [
                       "How OpsCrew reached the user's Portainer before is saved; leave portainer.url out to keep it.",
@@ -623,7 +619,6 @@ export function registerInterviewTools(
         const { previous, isPrivate, context, allQuestions } = await loadInterviewContext(
           phase,
           appKey,
-          deps.env,
         );
         // Names a model wrapped in quotes are taken as the names the questions list (#142).
         const cleaned = bareAnswerNames(answers);

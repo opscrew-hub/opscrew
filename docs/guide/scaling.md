@@ -128,6 +128,11 @@ PgBouncer's memory on the database server. If your database runs PostgreSQL 14 o
 database without `logins: separate`, design leaves the database untouched and prints a warning
 explaining how to turn connection pooling on.
 
+PgBouncer opens at most 20 connections to PostgreSQL and takes at most 100 from your app. With more
+web copies, raise them with `poolSize` and `maxClients` under the database's options
+([Changing its limits](databases.md#changing-its-limits)). Workers connect to PostgreSQL directly,
+so each worker copy you add leaves one connection less for the pool.
+
 ## Cross-provider and cross-region database latency
 
 Databases, caches and message brokers remain on one server each

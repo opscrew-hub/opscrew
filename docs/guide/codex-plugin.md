@@ -87,11 +87,15 @@ If a call ever runs longer, Codex stops waiting for it: run the same step in you
 ### Your tokens
 
 OpsCrew reads your tokens (`HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`, `GITHUB_TOKEN` and the others the
-guide's pages name) from the environment Codex starts in.
+guide's pages name) from the environment Codex starts in, then from OpsCrew's
+[credentials file](tokens.md).
 
-- **Where to set them:** in the shell you start the Codex CLI from. On Windows, the desktop app
+- **Without a restart:** run `npx opscrew credentials set <NAME>` in your terminal, paste the
+  token at the hidden prompt, and ask Codex to try again. The next tool call uses it. A tool that
+  needs a missing token names this command. See [Your provider tokens](tokens.md).
+- **In the environment:** in the shell you start the Codex CLI from. On Windows, the desktop app
   reads your user environment variables: set the tokens there, in Windows' settings, then restart
-  the app.
+  the app. A token in the environment wins over the stored one.
 - **How they reach OpsCrew:** Codex passes OpsCrew's server only a short list of its own variables
   and the names the plugin lists (its `env_vars`, names only, never a value). The list holds every
   token OpsCrew reads; it's the same as the `config.toml` entry in

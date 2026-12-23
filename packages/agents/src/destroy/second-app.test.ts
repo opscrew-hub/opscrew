@@ -5,7 +5,7 @@
  * and Cloudflare rules as for a server the user owns. `--undo-host` is refused.
  */
 import { readFile, rm } from "node:fs/promises";
-import { HostApplyError } from "@opscrew/connector-ssh-host";
+import { HostApplyError, linuxGsmHomeDir, linuxGsmUfwComment } from "@opscrew/connector-ssh-host";
 import { IMAGES } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import {
@@ -207,5 +207,31 @@ describe("a second app's destroy", () => {
     expect(s.handler.requests).toEqual([]);
     expect(s.host.applies).toHaveLength(applies);
     expect(s.host.facts.deployUser?.keys).toEqual([...BEFORE, s.key.publicKeyOpenSsh]);
+  });
+});
+
+describe("a second app's destroy of its native game (094 T9412)", () => {
+  it("removes its own game and its ufw rules, and nothing of the first app's game", async () => {
+    const s = await provisioned();
+    // Both apps run a native game on the server, each with its ufw rules under its own comment.
+    s.host.facts.linuxGsm = [
+      { app: "shop", unit: true, home: true },
+      { app: "inventory", unit: true, home: true },
+    ];
+    const applies = s.host.applies.length;
+    await runDestroy(s.deps, { services: services(s), confirm: async () => true });
+
+    expect(s.host.applies).toHaveLength(applies + 1);
+    const teardown = s.host.applies.at(-1);
+    expect(teardown?.plan.purpose).toBe("teardown");
+    const games = teardown?.plan.steps.filter((step) => step.id === "linuxgsm") ?? [];
+    expect(games.map((step) => step.params)).toEqual([{ app: "inventory", remove: true }]);
+    expect(games[0]?.title).toBe(
+      `Stop and remove the bare-metal LinuxGSM service of "inventory" (its files in ${linuxGsmHomeDir("inventory")} stay)`,
+    );
+    // The step closes only the rules under the game's own comment, which names the app.
+    expect(linuxGsmUfwComment("inventory")).not.toBe(linuxGsmUfwComment("shop"));
+    const shops = (teardown?.plan.steps ?? []).filter((step) => step.params.app === "shop");
+    expect(shops).toEqual([]);
   });
 });

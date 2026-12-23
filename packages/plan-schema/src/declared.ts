@@ -30,7 +30,9 @@ import {
 import {
   checkGameControlRequires,
   checkGameRcon,
+  checkGameRconRuntime,
   checkGameRuntime,
+  checkLinuxGsmPortGrants,
   GameServerAgentSchema,
   GameServerConsoleSchema,
   GameServerRconSchema,
@@ -38,6 +40,7 @@ import {
   LinuxGsmConfigSchema,
 } from "./game-server";
 import { HealthCheckSchema } from "./health-check";
+import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
@@ -132,7 +135,7 @@ const DeclaredVariableSchema = z
       .boolean()
       .optional()
       .describe(
-        "True when the image's build reads it as a BuildKit secret of its name (a PHP app's COMPOSER_AUTH); only with secret: true.",
+        "True when the image's build reads it as a BuildKit secret of its name (a PHP app's COMPOSER_AUTH, a Ruby app's NPM_TOKEN); only with secret: true.",
       ),
     ...byDesign("source"),
   })
@@ -208,6 +211,12 @@ const DeclaredBuildSchema = z
       elixirVersion: "The Elixir minor version of the Mix Release builder image, 1.17 to 1.19.",
       otpVersion: "The Erlang/OTP major version of the Mix Release builder image, 26 to 28.",
     }),
+    ...declaredFields(JS_BUILD_FIELDS, {
+      jsRuntime:
+        "The runtime of the JavaScript app's image; left out, the app builds as it did before.",
+      denoPermissions:
+        'What Deno allows the app: "net", "env", "read" or "write", each alone or with a list, such as "net=0.0.0.0:3000". Only with jsRuntime "deno".',
+    }),
   })
   .superRefine((build, ctx) => {
     // Design fills in what is left out; a rule on a field not declared waits for the plan.
@@ -224,6 +233,9 @@ const DeclaredBuildSchema = z
       ctx.addIssue({ code: "custom", path: [path], message });
     }
     for (const { path, message } of elixirBuildIssues(build)) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of jsBuildIssues(build, "declared")) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });
@@ -371,6 +383,12 @@ const DeclaredServiceSchema = z.discriminatedUnion(
 );
 
 /**
+ * A declared game's LinuxGSM settings: the plan's, its ports and disk included, without
+ * `portOffset`, which design picks (spec FR-9408).
+ */
+const DeclaredLinuxGsmConfigSchema = LinuxGsmConfigSchema.safeExtend(byDesign("portOffset"));
+
+/**
  * The agent's own issues when a declared `game.agent` isn't `{ enabled: false }`, so a typed grant's
  * message names its field and the fix rather than "Invalid input".
  */
@@ -440,7 +458,7 @@ export const DeclaredAppSchema = z
         runtime: GameServerRuntimeSchema.optional().describe(
           'How the game server runs: "linuxgsm" (bare metal on Linux via pinned LinuxGSM, first choice for game servers) or "docker" (opt-in container runtime; default when omitted for backwards compatibility).',
         ),
-        linuxgsm: LinuxGsmConfigSchema.optional().describe(
+        linuxgsm: DeclaredLinuxGsmConfigSchema.optional().describe(
           'With runtime: "linuxgsm" only: LinuxGSM server script name (for example armarserver), optional allowlisted Debian/Ubuntu apt packages, and optional systemd memory/CPU caps.',
         ),
         agent: z
@@ -461,6 +479,14 @@ export const DeclaredAppSchema = z
       .superRefine((game, ctx) => {
         checkGameRuntime(game, ctx);
         checkGameRcon(game, ctx);
+        checkGameRconRuntime(game, ctx, ["rcon"]);
+        checkLinuxGsmPortGrants(
+          game.linuxgsm,
+          game.agent !== undefined && "writableConfigs" in game.agent
+            ? game.agent.writableConfigs
+            : undefined,
+          ctx,
+        );
         if (game.agent !== undefined) {
           if (game.runtime !== "linuxgsm") {
             ctx.addIssue({
@@ -482,15 +508,27 @@ export const DeclaredAppSchema = z
                 'the native action agent uses tmux. Set the console to "linuxgsm" and remove RCON settings.',
             });
           }
-          if ("controls" in game.agent) {
+          if ("allowedActions" in game.agent) {
             // Design gives a declared native agent the linuxgsm console.
+            const effective =
+              agentConsole ??
+              game.console ??
+              (game.runtime === "linuxgsm" ? "linuxgsm" : undefined);
+            checkGameRconRuntime(
+              {
+                runtime: game.runtime,
+                linuxgsm: game.linuxgsm,
+                console: effective,
+                rcon: game.agent.rcon,
+              },
+              ctx,
+              ["agent", "rcon"],
+            );
             checkGameControlRequires(
               {
                 runtime: game.runtime ?? "docker",
-                console:
-                  agentConsole ??
-                  game.console ??
-                  (game.runtime === "linuxgsm" ? "linuxgsm" : undefined),
+                console: effective,
+                dialect: game.agent.rcon?.dialect,
                 controls: game.agent.controls,
               },
               ctx,
@@ -515,6 +553,7 @@ export const DeclaredAppSchema = z
       "updatedAt",
       "environment",
       "target",
+      "designOption",
       "servers",
       "scaling",
       "deploy",

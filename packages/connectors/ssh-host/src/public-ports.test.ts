@@ -1,13 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
+import { ed25519PublicKey, TUNNEL_COMPOSE, TUNNEL_ID } from "./__fixtures__/helpers";
+import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
 import { applyHostPlan } from "./apply";
 import { UFW_NETWORK_COMMENT, UFW_PUBLIC_PORT_COMMENT } from "./constants";
+import type { AppRecord, HostFacts } from "./facts";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
 import { parseSs } from "./parse";
-import { planHost, planUndo } from "./plan";
-import { appRecord } from "./steps";
-import type { DesiredHost } from "./types";
+import { planHost, planTeardown, planUndo } from "./plan";
+import { appRecord, stepScripts } from "./steps";
+import { type DesiredHost, DesiredHostSchema, type HostPlan } from "./types";
 
 const DEPLOY_KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockDeployKeyForPublicPortsTests0000000000 deploy@opscrew";
@@ -357,5 +360,291 @@ describe("own-server ufw publicPorts (feature 067)", () => {
     );
     expect(ownPlan.findings).toEqual([]);
     expect(ownPlan.steps.find((s) => s.id === "ufw")?.state).toBe("change");
+  });
+});
+
+describe("several native games on a server the user owns (feature 094)", () => {
+  const VALHEIM = ["2456/udp", "2457/udp"];
+  const CF = { ipv4: ["173.245.48.0/20", "103.21.244.0/22"] };
+  const RECORD = "/etc/opscrew/apps/valheim.json";
+  /** Each app's deploy key, made once per app at runtime (a public key). */
+  const keys = new Map<string, string>();
+  const keyOf = (app: string) => {
+    const key = keys.get(app) ?? ed25519PublicKey();
+    keys.set(app, key);
+    return key;
+  };
+
+  /** A native game without a domain: `app`'s own project, repository and deploy key. */
+  function game(app: string, overrides: Partial<DesiredHost> = {}): DesiredHost {
+    return desired({
+      app,
+      projectId: `proj-${app}`,
+      repositoryUrl: `https://github.com/acme/${app}`,
+      deploy: { user: "deploy", publicKey: keyOf(app) },
+      hostnames: [],
+      linuxGsm: true,
+      publicPorts: VALHEIM,
+      ...overrides,
+    });
+  }
+
+  /** A web app "site" with its own domain, project and deploy key. */
+  function site(overrides: Partial<DesiredHost> = {}): DesiredHost {
+    return desired({
+      app: "site",
+      projectId: "proj-site",
+      repositoryUrl: "https://github.com/acme/site",
+      deploy: { user: "deploy", publicKey: keyOf("site") },
+      hostnames: ["site.example.com"],
+      ...overrides,
+    });
+  }
+
+  async function apply(fake: FakeHost, plan: HostPlan) {
+    expect(plan.findings).toEqual([]);
+    await applyHostPlan(fake, plan, {
+      approvedHash: hostPlanHash(plan),
+      command: "opscrew provision",
+      verifyLogin: async () => true,
+    });
+  }
+
+  /** A server the user owns with the native game "valheim" provisioned on it. */
+  async function withValheim(): Promise<FakeHost> {
+    const fake = new FakeHost();
+    await apply(fake, planHost(await inspectHost(fake), game("valheim"), "opscrew provision"));
+    return fake;
+  }
+
+  /** Writes `record` as another app's record, as its own host plan would have. */
+  function addRecord(fake: FakeHost, record: AppRecord): void {
+    fake.files.set(`/etc/opscrew/apps/${record.app}.json`, JSON.stringify(record));
+  }
+
+  /** The record of another app on the server, by name, with `extra` fields. */
+  function otherRecord(app: string, extra: Partial<Parameters<typeof appRecord>[0]> = {}) {
+    return appRecord({
+      app,
+      projectId: `proj-${app}`,
+      access: "public",
+      hostnames: [],
+      services: [],
+      memoryMb: 1024,
+      deployKey: keyOf(app),
+      ...extra,
+    });
+  }
+
+  const codes = (plan: HostPlan) => plan.findings.map((finding) => finding.code);
+
+  it("records an app with no web as web: false, and a web app's record byte for byte as before", async () => {
+    const fake = await withValheim();
+    expect(JSON.parse(fake.files.get(RECORD) ?? "{}")).toMatchObject({
+      app: "valheim",
+      hostnames: [],
+      publicPorts: VALHEIM,
+      web: false,
+    });
+    expect(fake.files.get(RECORD)?.endsWith(',"web":false}')).toBe(true);
+    const again = planHost(await inspectHost(fake), game("valheim"), "opscrew provision");
+    expect(again.steps.find((step) => step.id === "app-record")).toMatchObject({
+      state: "in-place",
+      params: { web: false },
+    });
+
+    const web = new FakeHost();
+    const plan = planHost(await inspectHost(web), desired(), "opscrew provision");
+    expect(plan.steps.find((step) => step.id === "app-record")?.params).not.toHaveProperty("web");
+    await apply(web, plan);
+    expect(web.files.get("/etc/opscrew/apps/mc.json")).toBe(
+      `{"schemaVersion":1,"app":"mc","projectId":"proj-mc","state":"active","access":"public","hostnames":["mc.example.com"],"folders":{"app":"/srv/apps/mc","data":"/srv/data/mc"},"composeProject":"mc","services":[],"memoryMb":2048,"deployKey":"${DEPLOY_KEY}"}`,
+    );
+  });
+
+  it("lets two native games without domains share the server; a web app without a domain is still refused", async () => {
+    const fake = await withValheim();
+    const second = planHost(
+      await inspectHost(fake),
+      game("valheim2", { publicPorts: ["2466/udp", "2467/udp"] }),
+      "opscrew provision",
+    );
+    expect(second.findings).toEqual([]);
+    expect(second.steps.find((step) => step.id === "app-record")?.params).toMatchObject({
+      web: false,
+    });
+    // The apply checks the claim again and must keep its `web: false`.
+    await apply(fake, second);
+    expect(JSON.parse(fake.files.get("/etc/opscrew/apps/valheim2.json") ?? "{}")).toMatchObject({
+      web: false,
+    });
+
+    addRecord(fake, otherRecord("valheim2", { publicPorts: ["2466/udp", "2467/udp"], web: false }));
+    const noDomain = planHost(
+      await inspectHost(fake),
+      site({ hostnames: [] }),
+      "opscrew provision",
+    );
+    expect(codes(noDomain)).toEqual(["no-domain-shared"]);
+    expect(noDomain.findings[0]?.message).toContain('"valheim"');
+    expect(noDomain.findings[0]?.message).toContain('"valheim2"');
+    // A web app with its own domain is fine next to them: they hold no port 80.
+    expect(planHost(await inspectHost(fake), site(), "opscrew provision").findings).toEqual([]);
+  });
+
+  it("says to provision an old native-game record without web again", async () => {
+    const fake = await withValheim();
+    const { web: _web, ...old } = JSON.parse(fake.files.get(RECORD) ?? "{}");
+    fake.files.set(RECORD, JSON.stringify(old));
+    const facts: HostFacts = await inspectHost(fake);
+    facts.linuxGsm = [{ app: "valheim", unit: true, home: true }];
+    const plan = planHost(facts, site(), "opscrew provision");
+    expect(codes(plan)).toEqual(["no-domain-shared"]);
+    expect(plan.findings[0]?.message).toContain('"valheim"');
+    expect(plan.findings[0]?.hint).toContain(
+      'Run opscrew provision again in the project of "valheim"',
+    );
+    // Without the game on the inspected host, it reads as a web app without a domain.
+    facts.linuxGsm = [];
+    expect(planHost(facts, site(), "opscrew provision").findings[0]?.hint).toContain(
+      'Give "valheim" a domain',
+    );
+    // Another game, with no web, is not refused for it.
+    facts.linuxGsm = [{ app: "valheim", unit: true, home: true }];
+    expect(
+      codes(planHost(facts, game("valheim2", { publicPorts: ["2466/udp"] }), "opscrew provision")),
+    ).toEqual([]);
+  });
+
+  it("refuses a public game next to an app behind the proxy or a tunnel, and the reverse (FR-9424)", async () => {
+    const fake = await withValheim();
+    const tunnel = {
+      access: "tunnel" as const,
+      tunnel: { compose: TUNNEL_COMPOSE, tunnelId: TUNNEL_ID },
+    };
+    for (const behind of [site({ webFilter: CF }), site(tunnel)]) {
+      expect(codes(planHost(await inspectHost(fake), behind, "opscrew provision"))).toContain(
+        "access-mode-conflict",
+      );
+    }
+    for (const access of ["web-filter", "tunnel"] as const) {
+      const other = new FakeHost();
+      addRecord(other, otherRecord("site", { access, hostnames: ["site.example.com"] }));
+      const plan = planHost(await inspectHost(other), game("valheim"), "opscrew provision");
+      expect(codes(plan), access).toContain("access-mode-conflict");
+      expect(
+        plan.findings.find((finding) => finding.code === "access-mode-conflict")?.message,
+      ).toContain('"site"');
+    }
+  });
+
+  it("removes a stale opscrew-public-port rule no other active record lists, also beside other apps", async () => {
+    const fake = await withValheim();
+    addRecord(fake, otherRecord("valheim2", { publicPorts: ["2476/udp"], web: false }));
+    for (const port of ["2466/udp", "2476/udp"]) {
+      fake.ufwRules.push({ rule: `allow ${port}`, comment: UFW_PUBLIC_PORT_COMMENT });
+    }
+    const plan = planHost(await inspectHost(fake), game("valheim"), "opscrew provision");
+    const ufw = plan.steps.find((step) => step.id === "ufw");
+    expect(ufw?.state).toBe("change");
+    expect(ufw?.params.publicPortRemove).toBe("2466/udp");
+    expect(plan.findings).toEqual([]);
+  });
+
+  it("closes the app's own ports in its teardown, keeping one another record lists (Q7)", async () => {
+    const fake = await withValheim();
+    const teardown = async () =>
+      planTeardown(
+        await inspectHost(fake),
+        {
+          deleteData: false,
+          app: "valheim",
+          projectId: "proj-valheim",
+          repositoryUrl: "https://github.com/acme/valheim",
+        },
+        "opscrew destroy",
+      );
+    const alone = (await teardown()).steps.find((step) => step.id === "ufw");
+    expect(alone).toMatchObject({
+      state: "change",
+      scope: "app",
+      params: { publicPortRemove: "2456/udp 2457/udp" },
+    });
+
+    addRecord(fake, otherRecord("other", { publicPorts: ["2457/udp"], web: false }));
+    const plan = await teardown();
+    expect(plan.steps.find((step) => step.id === "ufw")?.params).toEqual({
+      publicPortRemove: "2456/udp",
+    });
+    // A web app without public ports closes nothing.
+    const web = new FakeHost();
+    await apply(web, planHost(await inspectHost(web), desired(), "opscrew provision"));
+    const webPlan = planTeardown(
+      await inspectHost(web),
+      {
+        deleteData: false,
+        app: "mc",
+        projectId: "proj-mc",
+        repositoryUrl: "https://github.com/acme/mc",
+      },
+      "opscrew destroy",
+    );
+    expect(webPlan.steps.map((step) => step.id)).not.toContain("ufw");
+  });
+
+  it("refuses LinuxGSM ports on an app that is not a native game", () => {
+    const parsed = DesiredHostSchema.safeParse(desired({ linuxGsmPorts: ["19999/udp"] }));
+    expect(parsed.error?.issues.map((issue) => issue.path[0])).toEqual(["linuxGsmPorts"]);
+    expect(
+      DesiredHostSchema.safeParse(game("valheim", { linuxGsmPorts: ["19999/udp"] })).success,
+    ).toBe(true);
+  });
+
+  describe.skipIf(!BASH_AVAILABLE)("the teardown's ufw step in a real shell", () => {
+    let h: ShellHarness | undefined;
+    afterEach(() => h?.dispose());
+
+    it("deletes only the app's own opscrew-public-port rules", () => {
+      h = new ShellHarness();
+      h.stub(
+        "ufw",
+        `case "$1" in
+  show) cat "$S/ufw-added" ;;
+  *) exit 0 ;;
+esac`,
+      );
+      h.write(
+        "/state/ufw-added",
+        [
+          "Added user rules (see 'ufw status' for running firewall):",
+          "ufw allow 22/tcp comment 'opscrew-ssh'",
+          "ufw allow 2456/udp comment 'opscrew-public-port'",
+          "ufw allow 2457/udp comment 'my-own-rule'",
+          "",
+        ].join("\n"),
+      );
+      const step = {
+        id: "ufw" as const,
+        title: "ufw",
+        state: "change" as const,
+        scope: "app" as const,
+        params: { publicPortRemove: "2456/udp 2457/udp" },
+      };
+      const plan: HostPlan = {
+        schemaVersion: 1,
+        purpose: "teardown",
+        app: "valheim",
+        steps: [step],
+        findings: [],
+        deleteData: false,
+      };
+      const scripts = stepScripts(plan, step);
+      expect(scripts.deadMan).toBeUndefined();
+      const run = h.run(scripts.apply);
+      expect(run.status, run.stderr).toBe(0);
+      expect(h.calls().filter((call) => call.includes("delete"))).toEqual([
+        "ufw --force delete allow 2456/udp",
+      ]);
+    });
   });
 });

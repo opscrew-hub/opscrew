@@ -259,7 +259,8 @@ This is for the amendment. It is settled here so version 1 builds nothing that b
   - `opscrew status` compares the installed hash with the last approved one.
 - **The lock** is the app's `.start.lock` (`flock -n`), the one deploys, snapshots and drills
   hold.
-  - A run that can't take it does nothing and records nothing.
+  - A run that can't take it does nothing and writes nothing to `actions.log`; its run line says
+    `busy` (amendment of 2026-12-23).
   - A deploy that finds a controller holding it waits, as it waits for a snapshot.
   - A canary rollout in progress (#136) is skipped the same way.
 - **The lease is a record on the target,** in the controller's state file
@@ -284,6 +285,8 @@ This is for the amendment. It is settled here so version 1 builds nothing that b
 
 ### D7. The crash-loop rollback
 
+- **Not built for several servers:** the install refuses a plan with web or worker copies on other
+  servers.
 - **The deploy records each release on the server,** in a small `.release` record written at the
   switch, with the previous one kept as `.release.previous`. It holds:
   - the digest;
@@ -528,8 +531,6 @@ Design writes `previousReleaseSource: recorded-digest` on server targets.
 - **Copies created through OpenTofu from day one:** it needs the pool's own root and state on the
   server, static mesh peers, image transfer and a provider token with a probe. That is version 2,
   and none of it is needed to meet the constitution with kept servers.
-- **Copies created outside OpenTofu's state through the provider's API:** the next `provision`
-  would not know them, and the lead's review rules it out.
 - **A webhook URL on the server for faster alerts:** the webhook is shared by every environment of
   the repository.
 - **The previous release from the registry's `opscrew-<env>-previous` tag:** a registry read
@@ -630,6 +631,8 @@ for it.
 
 ## Amendment: Version 2 — On-demand cloud pool (2026-12-06, #194; accepted 2026-12-06, founder & engineering lead)
 
+**Never installable; see the amendment of 2026-12-23 on created servers.**
+
 This amendment settles **Version 2 (on-demand cloud pool)** of the autoscaling controller (D3/D5
 amendment signed off 2026-12-06), building directly on Version 1's loop, lock, lease, drain, and
 audit model (Follow-up PR 6).
@@ -692,3 +695,103 @@ audit model (Follow-up PR 6).
      to the provider project's quota beyond the monthly cap, and recommend setting a provider
      project server limit or spending alert.
 
+
+## Amendment: workers that scale on their queue (2026-12-23, #502; approved by the founder, 2026-12-23)
+
+D3 said the autoscaler never scales a worker, since a worker has no request trigger. The app itself
+can say how long its queue is, so that reason no longer holds. Details are in
+[specs/100-worker-autoscaling/plan.md](../../specs/100-worker-autoscaling/plan.md).
+
+1. **The same controller.** The recipe gets a `workers` section. Web and workers share one unit,
+   lock, lease, cap and `actions.log`, and one run makes at most one change.
+2. **What scales:** a worker's service on a named server, between its fewest and most copies. A
+   `single` worker, cron, release commands and native games never do.
+3. **The trigger** is a command of the recipe, run in the app's image with the worker's environment
+   on `app`. It prints one number. Anything else is no reading: nothing changes, and it alerts once
+   this outlasts the cooldown. Its output is never logged.
+4. **The copy command** accepts `worker-status`, `worker-start` and `worker-stop` for the workers
+   named in that server's forced command, and no others.
+5. **Scale-in** sends the worker's stop signal and lets a later run see it stopped, so a long job
+   never holds the deploy's lock. A created server is deleted only after that.
+6. **The budget** has the environment's cap, unchanged, and a share for each worker. A scale-out
+   must fit both.
+7. **Created servers** follow version 2 above: the same pool root, token, isolation probe and
+   eligible providers. They run no web container and open no port.
+8. **Who can exceed the bounds** is as D4 and D5 say. In addition, whoever can change the app's
+   image can change what the backlog command prints, and so when it scales, but not past the
+   counts or the budget. The plan, design's summary and the guide say so.
+
+## Amendment: one hold, and created servers without OpenTofu (2026-12-23, #502)
+
+Version 2 shipped in 0.2.17 as code and a guide section, but no command installs it. Its only
+record of the created servers is on `app`: losing a file there deletes servers that serve, or
+leaves servers that cost money and that nothing knows. This replaces points 3 and 4 of version 2,
+the state, mesh and image of D3, and point 7 of the workers' amendment. Points 1, 2 and 5 stay, as
+changed here. Creating servers through the provider's API is no longer a rejected alternative:
+with the pool's state on `app`, `provision` didn't know those servers either.
+
+1. **One hold.** `.snapshots/.held` says who holds the app: empty for a restore, else
+   `rotation <hash>`, `move <id>` or `promotion <id>`.
+   - One table in `@opscrew/core` lists every marker and what it stops. The check rendered from it
+     is in every script that starts, stops or deploys a container, right after the lock.
+   - Whoever stops the app to change its data writes the hold first, on `app` and on every server
+     where it stops something, and removes it last.
+   - The controllers also wait while the app is stopped, its data is locked, its deploys are
+     paused or a canary runs. They read a canary from its container and kamal-proxy.
+2. **The copy command takes its server's lock** for every start and stop, and answers 75 while a
+   deploy or a hold has it. The controller puts the copy back and tries again at its next run,
+   without spending the cooldown. A web `start` names the release `app` runs; no other starts.
+3. **Every run leaves a mark:** `.controllers/<controller>.run` holds one line, the time and `ok` or
+   why it waited. `status` and the scheduled check alert when it is over 10 minutes old, or gives
+   the same reason for over 30, except for an app stopped on purpose.
+4. **Created servers have their own program,** `opscrew-pool@<app>`, with its own timer. It never
+   takes the app's lock.
+   - The controller writes the names it wants to `.controllers/pool.wanted`, and treats a created
+     server that is ready as a kept one.
+   - The program is a typed adapter in the decision program's image, with network access. It runs
+     as the deploy user and gets the token through `LoadCredential=`. It checks its recipe by the
+     hash in the root-owned drop-in, and refuses a name, a count or a price outside it.
+   - While a server is made or deleted, that worker, or the web, gets no other change.
+5. **The provider's list is the state.** Each run lists everything with the pool's labels.
+   - The program looks for a name before it creates it, and creates one server at a time.
+   - It labels the address and disks that come with a server.
+   - It deletes what isn't wanted, every run, until the list shows nothing of it: server,
+     addresses and disks.
+   - Anything unwanted, unfinished or failing for 10 minutes alerts.
+6. **A server is deleted** only after its copy is seen stopped. Where started hours are billed
+   whole, that waits for the last five minutes of the paid hour, by the provider's own times.
+   Until then it is a spare that the next scale-out takes first.
+7. **The most it can cost** is checked at install: the environment's fixed cost, plus each slot's
+   hourly price for 744 hours. A monthly maximum belongs to one server, so a slot that gets new
+   ones can pass it. Before each create, where the provider's API gives the price, the program
+   refuses one it can't read or that is above the approved one.
+8. **The pool names its own provider, location and server types.** They need not be the app's.
+9. **Network:** each slot is a member of the app's own network from the install, with a key made on
+   `app`, and a peer of every server its copy needs. The copy opens the tunnel, so its firewall
+   lets no new connection in.
+10. **A new copy** is set up at first boot like every server OpsCrew creates. Its containers can't
+    reach the provider's metadata address, since the first-boot data holds the slot's key. The
+    controller then sends the compose file, the settings that each deploy and rotation writes on
+    `app` for this, and the image, through a forced command only created copies have. It accepts
+    the server's SSH key over the tunnel, and forgets it with the server.
+11. **Releases:** a created copy on another image than `app` is drained, sent the new one and
+    started again, one at a time. The deploy workflow doesn't reach created copies.
+12. **Every command counts them.** One function gives the app's copies on other servers, kept and
+    created. Restore, database rollback, moves, promotion, rotation, stop, start, the crash-loop
+    install and PgBouncer use it.
+13. **The token's probe** passes only when:
+    - everything the token lists is the pool's, for every kind the provider's API has;
+    - OpsCrew's own credential can read something outside the pool, the pool's token gets 403 or
+      404 for it, and the pool's token can read the pool's own list;
+    - the account or project is the pool's, where the API names it;
+    - it is not an owner's or administrator's, and can't make users or credentials.
+
+    With nothing outside the pool to try, only a token the provider itself binds to one project
+    passes. Any answer the probe doesn't expect refuses the install.
+14. **The rehearsal:** the install makes one created copy, starts the app there, checks it, deletes
+    it and waits until the list is empty, while the user watches. The approval says what it costs.
+    If it fails, autoscaling stays off and the install names what is left at the provider.
+15. **Removal and `destroy`** ask for no servers, wait until the list is empty, and only then remove
+    the token. Otherwise they keep it and name what remains.
+16. **If `app` is lost,** created servers cost money until `provision`, `drift` or `destroy` runs with
+    the token, or the user deletes them. The approval and the guide say so.

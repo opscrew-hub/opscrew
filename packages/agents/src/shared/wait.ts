@@ -360,7 +360,7 @@ export function nothingDeletedHint(command: string): string {
 }
 
 /** Quotes a path for a copy-pasteable shell command. */
-function quotePath(path: string): string {
+export function quotePath(path: string): string {
   return `"${path.replace(/"/g, '\\"')}"`;
 }
 

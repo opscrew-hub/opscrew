@@ -1,7 +1,13 @@
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { canonicalSshSource, isPublicAddress, MAX_SSH_SOURCES } from "@opscrew/connector-ssh-host";
-import { listText, normalizeHostName, OpsCrewError, type ProjectPaths } from "@opscrew/core";
+import {
+  listText,
+  looksLikePrivateKey,
+  normalizeHostName,
+  OpsCrewError,
+  type ProjectPaths,
+} from "@opscrew/core";
 import {
   AppKeySchema,
   appsOf,
@@ -183,7 +189,7 @@ const OwnServerAnswersSchema = z
     keyPath: z
       .string()
       .regex(ABSOLUTE_PATH)
-      .refine((path) => !looksLikeKeyMaterial(path))
+      .refine((path) => !looksLikePrivateKey(path))
       .optional(),
     agent: z.boolean(),
     reachable: z.boolean().optional(),
@@ -202,10 +208,6 @@ const OwnServerAnswersSchema = z
   .refine((own) => own.agent !== (own.keyPath !== undefined))
   .refine((own) => (own.home === undefined) === (own.reachable !== undefined))
   .refine((own) => own.swarm !== true || own.home === undefined);
-
-function looksLikeKeyMaterial(text: string): boolean {
-  return text.includes("-----BEGIN") || text.includes("PRIVATE KEY");
-}
 
 /** Keys that would hold a secret OpsCrew never takes. */
 const SECRET_KEYS = /pass(word|phrase)?$|^secret$|^private_?key$/i;
@@ -861,7 +863,7 @@ function keyAnswer(
   if (isBlank(value)) return current;
   const key = String(value).trim();
   if (key.toLowerCase() === "agent") return { agent: true };
-  if (looksLikeKeyMaterial(key)) {
+  if (looksLikePrivateKey(key)) {
     // Never echo what looks like a private key.
     throw new OpsCrewError(
       "INVALID_INPUT",

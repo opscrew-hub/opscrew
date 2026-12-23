@@ -1,5 +1,10 @@
 import { join } from "node:path";
-import type { HomeNetwork, HostFacts, SwapDeviceFact } from "@opscrew/connector-ssh-host";
+import {
+  type HomeNetwork,
+  type HostFacts,
+  readableRecords,
+  type SwapDeviceFact,
+} from "@opscrew/connector-ssh-host";
 import type { ComputeCatalog, VpsProviderId } from "@opscrew/contracts";
 import {
   canonicalJson,
@@ -17,12 +22,14 @@ import {
   detectPhpNeeds,
   detectProjectDetails,
   detectPythonRuntime,
+  detectRubyRuntime,
   detectSite,
   type ElixirRuntimeSignals,
   listProjectFiles,
   normalizeAppDir,
   type PhpRuntimeSignals,
   type PythonRuntimeSignals,
+  type RubyRuntimeSignals,
   type SiteDetection,
 } from "@opscrew/detect";
 import {
@@ -33,11 +40,13 @@ import {
   ELIXIR_DEFAULT_PORT,
   edgeMemoryMb,
   edgeProxy,
+  GAME_AGENT_MEMORY_MB,
   gameAgentTypedConfigLine,
   gameServerBoundsDisclosure,
   KAMAL_PROXY_MEMORY_MB,
   nativeLocalServices,
   nativeRemoteServices,
+  type RubyBuiltApp,
   serviceSpec,
   webOnlyFromCloudflare,
 } from "@opscrew/iac-templates";
@@ -59,10 +68,12 @@ import {
   type HealthCheck,
   infraDirFor,
   isCloudProvider,
+  isCloudTarget,
   isHostingTarget,
   isManagedCloudTarget,
   isServerlessProvider,
   isServerlessTarget,
+  type LinuxGsmPort,
   type LocalhostDeployTarget,
   linuxGsmOf,
   type MonitoringSettings,
@@ -87,6 +98,7 @@ import {
   elixirRuntimeDockerfileOf,
   plannedPythonDockerfile,
   pythonRuntimeDockerfileOf,
+  rubyRuntimeDockerfileOf,
 } from "../adapt/build-files";
 import {
   type CompiledBuiltAppPayload,
@@ -117,6 +129,7 @@ import {
   withDeclaredFacts,
   withoutDeclaredChanges,
 } from "../declared";
+import { movedGamePort } from "../declared/apply";
 import { defaultBranchOf } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
@@ -141,7 +154,7 @@ import { githubRegistry, type LocalRegistry } from "../localhost/image";
 import type { LocalhostServices } from "../localhost/services";
 import type { NetworkHostFacts } from "../network";
 import { requireSwarmStack } from "../portainer/swarm";
-import { sharedPreviewsLimit } from "../previews/host";
+import { refusedBeforeChange, sharedPreviewsLimit } from "../previews/host";
 import {
   DEFAULT_CLOUD_PROVIDER,
   type OwnServerFacts,
@@ -178,6 +191,8 @@ import { githubClientFromToken } from "../shared/github";
 import type { OwnServerSession } from "../shared/own-server";
 import { requireSecondAppFits } from "../shared/own-server-design";
 import { buildStatusLines, runPhase, supplyChainLines } from "../shared/phase-status";
+import type { OtherAppsServices } from "../shares/guard";
+import { firstAppSharedPorts } from "../shares/ports";
 import { vercelAdditions } from "./additions";
 import { backgroundJobsWarning } from "./background-jobs";
 import { backupsOnOrderPage, orderPageBackupsText } from "./backups";
@@ -232,6 +247,13 @@ import {
   elixirSetFlags,
   elixirSettingsOf,
 } from "./elixir-runtime";
+import { gameExtraDiskGb, gameServerFit } from "./game-capacity";
+import {
+  type GamePortFacts,
+  installedPortOffset,
+  pickGamePortOffset,
+  takenPorts,
+} from "./game-ports";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
 import { keptEdits } from "./kept-edits";
@@ -305,9 +327,20 @@ import {
   pythonSettingsOf,
   servedPythonApp,
 } from "./python-runtime";
+import { currentOption, requireCurrentOption } from "./recorded";
 import { releaseCommandNote } from "./release";
+import { checkRubyApp } from "./ruby-checks";
+import {
+  designRubyBuild,
+  rubyBuiltApp,
+  rubyDockerfileWarning,
+  rubyPlanWarnings,
+  rubySetFlags,
+  rubySettingsOf,
+  rubyUnusedTokenWarning,
+} from "./ruby-runtime";
 import { resolveRuntime } from "./runtime-version";
-import { withLoadBalancerCost } from "./scaling";
+import { checkPoolSize, withLoadBalancerCost } from "./scaling";
 import { applied, appServerChange, deployedAppServer } from "./server-changes";
 import {
   buildServerlessOption,
@@ -320,6 +353,7 @@ import {
 } from "./serverless";
 import {
   designedCaddyMemoryMb,
+  ownServerFreeDiskGb,
   ownServerMemory,
   regionLocations,
   type ServerApp,
@@ -337,12 +371,19 @@ import { designWording } from "./wording";
  */
 export interface RunDesignOptions extends PlacementOptions {
   /**
-   * Interactive picker: receives the options and returns the chosen option id. Ignored when
-   * `optionId` is set; without either, the recommended option is used.
+   * Interactive picker: receives the options, and the id of the one the plan is on now when it
+   * records one, and returns the chosen option id. Ignored when `optionId` is set; without either,
+   * the recommended option is used.
    */
-  choose?: (options: readonly DesignOption[]) => Promise<string>;
+  choose?: (options: readonly DesignOption[], currentId?: string) => Promise<string>;
   /** Option id chosen up front (`opscrew design --option <id>`). */
   optionId?: string;
+  /**
+   * With neither `optionId` nor `choose`: use the option the plan records (`designOption`) instead
+   * of the recommended one, and stop when it is no longer on offer or the plan no longer is on it
+   * (`opscrew design` with no terminal, feature 098). A plan that records none gets the recommended.
+   */
+  reuseRecorded?: boolean;
   /**
    * Repeatable `--set <component>.<field>=<value>`: overrides for managed-cloud targets (e.g. AWS),
    * and on the other targets a Python app's runtime and workers (`build.pythonRuntime`,
@@ -396,6 +437,12 @@ export interface RunDesignOptions extends PlacementOptions {
    * committed files decide).
    */
   agentGitHub?: AgentGitHub["api"] | null;
+  /**
+   * The first app's look at the server OpsCrew created for it, for the other apps' public ports
+   * (`target.sharedPorts`, feature 094; default: SSH with the deploy key and ssh-host's
+   * `inspectHost`; a fake in tests).
+   */
+  otherApps?: OtherAppsServices;
 }
 
 /**
@@ -439,9 +486,18 @@ export interface OwnServerDesignInput {
    * follows how it is served.
    */
   shares?: SharedServerDesignInput;
+  /**
+   * The user's own server's topology (ports, listeners, apps, add-ons, networks and installed
+   * games), read with its size, from which design moves a native game's ports apart from what
+   * holds them there (feature 094, US2); absent: the game keeps its ports as declared.
+   */
+  gameHost?: GameHostFacts;
   /** Active swap devices read during own-server inspection (feature 081, FR-8113). */
   swap?: readonly SwapDeviceFact[];
 }
+
+/** What design reads of a server to move a native game's ports: its topology, never a credential. */
+export type GameHostFacts = GamePortFacts & Pick<HostFacts, "apps" | "linuxGsm">;
 
 /** A second app's server as design reads it ({@link OwnServerDesignInput.shares}). */
 export interface SharedServerDesignInput {
@@ -456,6 +512,8 @@ export interface SharedServerDesignInput {
 export interface DesignResult {
   options: DesignOption[];
   chosen: DesignOption;
+  /** True when `chosen` is the option the plan recorded, reused (`reuseRecorded`). */
+  keptRecorded: boolean;
   plan: DeployPlan;
   /** Where prices came from. */
   priceSource: "live" | "static";
@@ -506,7 +564,7 @@ export async function runDesign(
   if (onDisk !== undefined) {
     requireNoMoveInProgress(onDisk.plan, { allowCloudflareMove: true });
   }
-  return runPhase(deps, "design", () => design(deps, options));
+  return runPhase(deps, "design", () => design(deps, options, onDisk?.plan));
 }
 
 export interface PreviewDesignOptions {
@@ -522,6 +580,8 @@ export interface PreviewDesignOptions {
 
 export interface DesignPreview {
   options: DesignOption[];
+  /** The option the plan records, when it is on offer and the plan still is on it (feature 098). */
+  currentId?: string;
   priceSource: "live" | "static";
   warnings: string[];
   facts: ProjectFacts;
@@ -666,7 +726,7 @@ export async function previewDesignOptions(
     previousPlan: previous,
     requirements: inputs.requirements,
   });
-  return priceOptions(deps, inputs, options.catalog, warnings, options.ownServer, {
+  const preview = await priceOptions(deps, inputs, options.catalog, warnings, options.ownServer, {
     previous,
     shared: source?.plan,
     agent: await designAgent(deps, previous, inputs.facts.git),
@@ -679,6 +739,8 @@ export async function previewDesignOptions(
         ? {}
         : storageBasis(read.edits)),
   });
+  const current = currentOption(previous, preview.options, inputs.requirements.provider);
+  return { ...preview, ...(current === undefined ? {} : { currentId: current.id }) };
 }
 
 /**
@@ -1361,8 +1423,22 @@ async function priceOptions(
       : undefined;
   const withCrypt =
     designedCrypt === undefined ? {} : { dataEncryption: designedCrypt.dataEncryption };
-  // A server OpsCrew creates and then sets up as one the user owns (ADR 0029, D15).
+  // A native game's disk (`linuxgsm.diskGb`) adds to the disk its server needs (spec FR-9434),
+  // until it is installed there: its files then take it already (FR-9432).
+  const cryptDiskGb = designedCrypt?.extraServerDiskGb;
+  const gameInstalled = gameInstalledOn(ownServer, previous?.app.name);
+  const extraDiskGb = gameInstalled
+    ? (cryptDiskGb ?? 0)
+    : gameExtraDiskGb(
+        { gameServer: plannedGameServer(previous?.gameServer, inputs.declared) },
+        cryptDiskGb,
+      );
+  // A server OpsCrew creates and then sets up as one the user owns (ADR 0029, D15), with room
+  // for its native game's disk.
   if (isCloudProvider(requirements.provider) && setsUpByHostPlan(requirements.provider)) {
+    const gameDiskGb = gameExtraDiskGb({
+      gameServer: plannedGameServer(previous?.gameServer, inputs.declared),
+    });
     const created = await priceCreated(deps, {
       facts,
       requirements,
@@ -1373,6 +1449,7 @@ async function priceOptions(
       edge,
       ...withCaddyMb,
       ...(agent === undefined ? {} : { agent }),
+      ...(gameDiskGb > 0 ? { extraDiskGb: gameDiskGb } : {}),
       previous,
       warn: warner(deps, warnings),
       warnings,
@@ -1395,7 +1472,7 @@ async function priceOptions(
       basis.previews,
       noWeb,
       agent,
-      designedCrypt?.extraServerDiskGb,
+      extraDiskGb,
     );
     return {
       ...own,
@@ -1462,12 +1539,8 @@ async function priceOptions(
       ...(monitoring === undefined ? {} : { monitoring }),
       ...(sized === undefined ? {} : { previewCap: sized.cap }),
       ...(basis.sharedPreviews === undefined ? {} : { sharedPreviews: basis.sharedPreviews }),
-      ...(designedCrypt === undefined
-        ? {}
-        : {
-            extraDiskGb: designedCrypt.extraServerDiskGb,
-            dataEncryption: designedCrypt.dataEncryption,
-          }),
+      ...(extraDiskGb > 0 ? { extraDiskGb } : {}),
+      ...(designedCrypt === undefined ? {} : { dataEncryption: designedCrypt.dataEncryption }),
     });
     return { options, cap: sized?.cap };
   };
@@ -1525,7 +1598,47 @@ async function priceOptions(
   };
 }
 
-async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<DesignResult> {
+/**
+ * How this run chooses its option: `optionId`, the caller's picker (told the current one), or with
+ * `reuseRecorded` the option `recorded`, the plan on disk, names. It goes on as a picker because
+ * the recorded option is checked against the options on offer, which each target prices itself.
+ */
+async function optionChoice(
+  deps: PhaseDeps,
+  options: RunDesignOptions,
+  recorded: DeployPlan | undefined,
+  provider: DeployProvider,
+): Promise<{ pick: Pick<RunDesignOptions, "optionId" | "choose">; keptRecorded: boolean }> {
+  const { optionId, choose } = options;
+  if (optionId !== undefined) return { pick: { optionId }, keptRecorded: false };
+  if (choose !== undefined) {
+    return {
+      pick: {
+        choose: (offered) => choose(offered, currentOption(recorded, offered, provider)?.id),
+      },
+      keptRecorded: false,
+    };
+  }
+  const designOption = recorded?.designOption;
+  if (options.reuseRecorded !== true || recorded === undefined || designOption === undefined) {
+    return { pick: {}, keptRecorded: false };
+  }
+  const { root, environment, app } = deps.paths;
+  const command = `opscrew design${await commandFlags(root, environment, app)}`;
+  return {
+    pick: {
+      choose: async (offered) =>
+        requireCurrentOption({ ...recorded, designOption }, offered, provider, command).id,
+    },
+    keptRecorded: true,
+  };
+}
+
+async function design(
+  deps: PhaseDeps,
+  options: RunDesignOptions,
+  recorded: DeployPlan | undefined,
+): Promise<DesignResult> {
   const { paths, reporter } = deps;
   const say = (text: string) => deps.redactor.redact(text);
   const warnings: string[] = [];
@@ -1539,19 +1652,25 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   ) {
     requireDataEncryptionSupported({ provider: inputs.requirements.provider, services: [] });
   }
+  const { pick: chooseBy, keptRecorded } = await optionChoice(
+    deps,
+    options,
+    recorded,
+    inputs.requirements.provider,
+  );
   if (inputs.requirements.provider === "aws") {
     const awsRes = await runAwsDesign(deps, {
       facts: inputs.rawFacts,
       requirements: inputs.requirements,
       ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
-      ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
-      ...(options.choose === undefined ? {} : { choose: options.choose }),
+      ...chooseBy,
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
       ...(options.branch === undefined ? {} : { branch: options.branch }),
     });
     return {
       options: awsRes.options,
       chosen: awsRes.chosen,
+      keptRecorded,
       plan: awsRes.plan,
       priceSource: awsRes.priceSource,
       warnings: awsRes.warnings,
@@ -1563,14 +1682,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       facts: inputs.rawFacts,
       requirements: inputs.requirements,
       ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
-      ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
-      ...(options.choose === undefined ? {} : { choose: options.choose }),
+      ...chooseBy,
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
       ...(options.branch === undefined ? {} : { branch: options.branch }),
     });
     return {
       options: azureRes.options,
       chosen: azureRes.chosen,
+      keptRecorded,
       plan: azureRes.plan,
       priceSource: azureRes.priceSource,
       warnings: azureRes.warnings,
@@ -1582,14 +1701,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       facts: inputs.rawFacts,
       requirements: inputs.requirements,
       ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
-      ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
-      ...(options.choose === undefined ? {} : { choose: options.choose }),
+      ...chooseBy,
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
       ...(options.branch === undefined ? {} : { branch: options.branch }),
     });
     return {
       options: gcpRes.options,
       chosen: gcpRes.chosen,
+      keptRecorded,
       plan: gcpRes.plan,
       priceSource: gcpRes.priceSource,
       warnings: gcpRes.warnings,
@@ -1599,10 +1718,12 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // `--set build.python*`: a Python app's runtime and workers (084), refused here when malformed.
   // `--set build.elixirVersion` / `build.otpVersion`: an Elixir app's pinned Mix Release versions (087).
   // `--set build.jvmMaxRamPercentage` / `javaNativeImage` / `goCgoEnabled` / `dotnetNativeAot`: feature 088.
+  // `--set build.rubyRuntime` / `rubyWorkers` / `rubyThreads`: a Ruby app's runtime and tuning (085).
   // The rest go on to the PHP step's reader (083), which refuses any other `build.*` flag.
   const { settings: pythonSet, rest: afterPython } = pythonSetFlags(options.setFlags);
   const { settings: elixirSet, rest: afterElixir } = elixirSetFlags(afterPython);
   const { settings: compiledSet, rest: afterCompiled } = compiledSetFlags(afterElixir);
+  const { settings: rubySet, rest: afterRuby } = rubySetFlags(afterCompiled);
   const name = paths.environment;
   const prodPlan = name === "prod" ? undefined : await prodPlanOf(deps);
   // The plan without its placement, which design completes from the user's edits below.
@@ -1790,7 +1911,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const budget = requirements.budgetMonthly;
   const now = deps.clock.now();
 
-  const chosen = await pick(designOptions, options);
+  const chosen = await pick(designOptions, chooseBy);
   // Without the chooser (a script, or `--option`), the chosen option's terms it would show.
   if (options.choose === undefined || options.optionId !== undefined) {
     for (const line of await chosenTerms(chosen, preview.catalog)) reporter.info(say(line));
@@ -1816,6 +1937,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   let compiledSignals: CompiledRuntimeSignals | undefined;
   let compiledLanguage: CompiledRuntimeLanguage | undefined;
   let compiledBuiltApps: CompiledBuiltAppPayload | undefined;
+  /** A Ruby app's detection signals and what OpsCrew's image for it is built of (feature 085). */
+  let ruby: { signals: RubyRuntimeSignals; app: RubyBuiltApp } | undefined;
   if (serverless === undefined && hosting === undefined) {
     const declaredBuilder =
       inputs.declared?.app?.build?.builder === undefined
@@ -1861,7 +1984,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
                 file: toPosixRelative(paths.root, paths.files.declared),
               },
             }),
-        set: phpSetFlags(afterCompiled).settings,
+        set: phpSetFlags(afterRuby).settings,
         command: `opscrew design${await appFlag(paths.root, paths.app)}`,
       });
       for (const warning of php.warnings) warn(warning);
@@ -1976,6 +2099,55 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       for (const warning of elixir.warnings) warn(warning);
       build = { ...choice, elixir: elixir.settings };
     }
+    if (choice.runtime.language === "ruby") {
+      // Feature 085: the Ruby runtime and its tuning, from --set, declared.yaml and plan.yaml, and
+      // the builder they need.
+      const signals = await detectRubyRuntime(paths.root, facts.appDir);
+      const app = await rubyBuiltApp(paths.root, facts, signals);
+      ruby = { signals, app };
+      const declaredRuby = rubySettingsOf(inputs.declared?.app?.build);
+      const recorded = (basis?.plan ?? previous)?.app.build;
+      const designed = designRubyBuild({
+        facts,
+        signals,
+        builder: choice.builder,
+        chosen: choice.chosen,
+        // The renderer's own refusals, before anything is written: adapt runs the same renderer.
+        render: (settings) => {
+          const rubyBuild = appBuildOf(
+            { ...choice, builder: "generated-dockerfile", ruby: settings },
+            facts,
+          );
+          rubyRuntimeDockerfileOf(facts, { build: rubyBuild }, facts.port ?? 3000, app);
+        },
+        ...(recorded === undefined ? {} : { recorded }),
+        ...(Object.keys(declaredRuby).length === 0
+          ? {}
+          : {
+              declared: {
+                settings: declaredRuby,
+                file: toPosixRelative(paths.root, paths.files.declared),
+              },
+            }),
+        set: rubySet,
+        buildSecrets: [
+          ...((basis?.plan ?? previous)?.app.env ?? []),
+          ...(inputs.declared?.app?.env ?? []),
+        ]
+          .filter((variable) => variable.buildSecret === true)
+          .map((variable) => variable.name),
+        command: designCommand,
+      });
+      for (const line of designed.lines) reporter.info(say(line));
+      for (const warning of designed.warnings) warn(warning);
+      build = {
+        ...choice,
+        builder: designed.builder,
+        ...(designed.reason === undefined ? {} : { reason: designed.reason }),
+        ...(designed.builder === "generated-dockerfile" ? { probe: "ruby" as const } : {}),
+        ruby: designed.settings,
+      };
+    }
     if (isCompiledLanguage(choice.runtime.language)) {
       // Feature 088: Java/Kotlin, Go, Rust, and .NET hardened Dockerfile proposals & build flags.
       // Pre-write Dockerfile render + SecOps validation runs below after `plan` is assembled so it
@@ -2044,10 +2216,22 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     );
   }
 
+  if (Object.keys(rubySet).length > 0 && ruby === undefined) {
+    const fields = Object.keys(rubySet).map((field) => `--set build.${field}`);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${listText(fields)} ${fields.length === 1 ? "is" : "are"} only for a Ruby app whose image OpsCrew builds, and ${build === undefined ? "this app has no image" : "OpsCrew doesn't read this app as one"}. Nothing was written.`,
+      { hint: `Run \`${designCommand}\` without ${fields.length === 1 ? "it" : "them"}.` },
+    );
+  }
+
   const [signals, scan] = await Promise.all([
     collectCodeChangeSignals(paths.root, facts).catch((): CodeChangeSignals => ({})),
     readScanReport(paths.files.scanReportJson),
   ]);
+  if (build?.ruby?.rubyRuntime !== undefined && build.builder === "generated-dockerfile") {
+    signals.npmTokenFiles = ruby?.app.npmTokenFiles;
+  }
   const derivedChanges = withoutDeclaredChanges(
     deriveCodeChanges(
       facts,
@@ -2234,28 +2418,66 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const whole = read?.whole;
   // A server at home: `target.home` and the server's runner, on the plan as the user keeps it.
   const atHome = home === undefined ? placement.plan : homePlan(placement.plan, home);
-  // A second app: `target.shares`, and the proxy its server runs unless its plan has its own.
+  // A second app: `target.shares`, and the proxy its server runs unless its plan has its own; a
+  // native game there, its ports moved apart from the other apps' (feature 094). The first app on
+  // a server OpsCrew created: the other apps' public ports (`target.sharedPorts`).
   const shares = ownServer?.shares;
+  requireInstalledPortsKept(atHome, previous, ownServer, `opscrew design${flags}`);
+  if (shares !== undefined) requireSharedGameSettings(atHome, shares.first.app.name);
+  // A native game moves its ports apart from what holds them on a shared server, and on the
+  // user's own server whose topology was read (094, US2).
+  const gameHost = ownServer?.gameHost;
   const shaped =
-    shares === undefined
-      ? atHome
-      : sharedPlan(atHome, shares.first, previous !== undefined && "edge" in previous.target);
+    shares !== undefined
+      ? withGamePortOffset(
+          sharedPlan(atHome, shares.first, previous !== undefined && "edge" in previous.target),
+          shares,
+          `opscrew design${flags}`,
+        )
+      : gameHost !== undefined && atHome.target.provider === "own"
+        ? withGamePortOffset(atHome, { facts: gameHost }, `opscrew design${flags}`)
+        : await withSharedPorts(
+            deps,
+            atHome,
+            previous,
+            options.otherApps,
+            `opscrew design${flags}`,
+          );
   // The cost's times (031 US4): what is still planned keeps its start, what no longer is ends now.
   const costWithLb = withLoadBalancerCost(shaped, shaped.cost);
   const designed: DeployPlan = {
     ...shaped,
+    designOption: chosen.id,
     cost: keepCostTimes(costWithLb, previous?.cost, now.toISOString()),
   };
   const plan =
     whole !== undefined && !answeredLater && samePlan(designed, whole) ? whole : designed;
   // Reject grants the native backend cannot enforce before replacing a working plan.
   if (inputs.declared?.game?.agent?.enabled) checkGameServerAgent(plan);
+  checkPoolSize(plan, {
+    planFile: toPosixRelative(paths.root, paths.files.plan),
+    flags,
+    ...(source === undefined
+      ? {}
+      : {
+          source: {
+            planFile: toPosixRelative(paths.root, environmentPaths(paths, source.name).files.plan),
+            flags: await commandFlags(paths.root, source.name, paths.app),
+          },
+        }),
+  });
   if (shares !== undefined) {
     requireSharedEdge(plan, shares.first, {
       planFile: toPosixRelative(paths.root, paths.files.plan),
       flags,
     });
   }
+  // A native game beside other apps: T9409's fit of its memory and disk (spec FR-9431 to
+  // FR-9433), then the look ahead at its host plan, before the memory check below, which counts
+  // a proxy for every app there.
+  const sharedGame = shares !== undefined && linuxGsmOf(plan) !== undefined;
+  if (shares !== undefined && sharedGame) await requireSecondAppFits(deps, shares, plan);
+  if (shares === undefined && ownServer !== undefined) requireOwnGameFits(plan, ownServer);
   const servers = plan.servers ?? [];
   // What runs on the app's server: the services placed elsewhere run on theirs.
   const onApp = onAppServer(plan);
@@ -2292,7 +2514,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       ],
       ownEdgeMb,
     );
-    if (memory?.refused !== undefined) {
+    // A native game beside other apps passed its own fit above.
+    if (memory?.refused !== undefined && !sharedGame) {
       throw new OpsCrewError("PHASE_PRECONDITION", memory.refused.message, {
         hint: memory.refused.hint,
       });
@@ -2393,6 +2616,42 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       }
     }
   }
+  if (ruby !== undefined) {
+    // Feature 085: OpsCrew's check of the app's own Ruby settings, which a high finding stops.
+    const checked = await checkRubyApp(paths.root, facts, plan, ruby.app);
+    if (checked.refused.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        say(
+          `OpsCrew can't plan rubyRuntime "${plan.app.build?.rubyRuntime}" for this app: its check of the app's Ruby settings found ${plural(checked.refused.length, "problem")} that would put production at risk. Nothing was written.\n${checked.refused.map((line) => `- ${line}`).join("\n")}`,
+        ),
+        {
+          hint: `Make ${checked.refused.length === 1 ? "that change" : "those changes"} in the app, then run \`${designCommand}\` again.`,
+        },
+      );
+    }
+    for (const warning of checked.warnings) warn(warning);
+    for (const warning of rubyPlanWarnings(plan, facts, ruby.signals, designCommand)) {
+      warn(warning);
+    }
+    if (
+      plan.app.build?.builder === "generated-dockerfile" &&
+      plan.app.build.rubyRuntime !== undefined
+    ) {
+      // A Dockerfile in the repository written for other Ruby settings: adapt leaves it as it is,
+      // so design says which setting differs, on every run, until it is deleted.
+      const dockerfile = plan.app.dockerfile;
+      const existing = await readTextIfExists(join(paths.root, ...dockerfile.split("/")));
+      const planned = rubyRuntimeDockerfileOf(facts, plan.app, facts.port ?? 3000, ruby.app);
+      const unused = rubyUnusedTokenWarning(plan.app, planned);
+      if (unused !== undefined) warn(unused);
+      const stale =
+        existing === undefined
+          ? undefined
+          : rubyDockerfileWarning(dockerfile, existing, planned, designCommand);
+      if (stale !== undefined) warn(stale);
+    }
+  }
   if (elixirSignals !== undefined) {
     // Feature 087: static Elixir/BEAM SecOps checks (releases/COOKIE, Erlang distribution,
     // baked SECRET_KEY_BASE, check_origin: false); high findings fail closed.
@@ -2479,7 +2738,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   );
   if (plan.target.provider === "github-pages") await requireOnePagesSite(paths, self);
   // A name or hostname another app on the shared server holds stops here, not first in provision.
-  if (shares !== undefined) await requireSecondAppFits(deps, shares, plan);
+  if (shares !== undefined && !sharedGame) await requireSecondAppFits(deps, shares, plan);
   if (plan !== whole) {
     // The new network members' private keys and pair PSKs stay on this computer, with the generated values.
     if (networkKeys.length > 0) {
@@ -2654,6 +2913,12 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // in the design summary whenever gameServer.agent is enabled, and state bare-metal LinuxGSM
   // runtime details when runtime is "linuxgsm" (feature 082).
   const lgsm = linuxGsmOf(plan);
+  // Feature 094 (FR-9435): a native game sharing its server names the other apps there, its ports
+  // and offset, its memory and disk, and the reach across games.
+  const sharedGameLines = sharedGameSummary(
+    plan,
+    (ownServer?.apps ?? []).map((app) => app.name).filter((app) => app !== plan.app.name),
+  );
   const linuxGsmLines =
     lgsm === undefined
       ? []
@@ -2675,10 +2940,13 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
               `Service ${service} runs on server ${server}: the game reaches it at ${address}:${port} over the private network. The game and any mod or plugin it loads connect there with the login in /srv/apps/${plan.app.name}/app.env on the game server.`,
             ),
           ),
+          ...sharedGameLines.lines.map(say),
         ];
   for (const line of linuxGsmLines) reporter.info(line);
-  const gameAgentLines =
-    gameServerAgentOf(plan) === undefined ? [] : [say(gameServerBoundsDisclosure(plan))];
+  const gameAgentLines = [
+    ...(gameServerAgentOf(plan) === undefined ? [] : [say(gameServerBoundsDisclosure(plan))]),
+    ...sharedGameLines.warnings.map(say),
+  ];
   for (const line of gameAgentLines) warn(line);
   // Feature 089: a line of its own for the typed config grants, each file with the fields owners
   // may change (spec FR-8940). None without them.
@@ -2708,6 +2976,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   return {
     options: designOptions,
     chosen,
+    keptRecorded,
     plan,
     priceSource,
     warnings,
@@ -3288,7 +3557,13 @@ function declaredGameAgent(
   };
 }
 
-/** Merges `declared.game` (runtime, linuxgsm, agent console/rcon) into `existing` `gameServer`, keeping any active `migration` record. */
+/**
+ * Merges `declared.game` (runtime, linuxgsm, agent console/rcon) into `existing` `gameServer`,
+ * keeping any active `migration` record. A native game's declared `ports` keep `existing`'s
+ * `portOffset`, which is design's (feature 094), and a declared agent's query and RCON ports move
+ * with it ({@link movedAgentPorts}), so the plan's ports stay where the previous plan put them
+ * until design picks the offset again.
+ */
 function withDeclaredGameServer(
   existing: DeployPlan["gameServer"],
   game: NonNullable<DeclaredApp["game"]>,
@@ -3297,7 +3572,13 @@ function withDeclaredGameServer(
   const agent = declaredGameAgent(existing?.agent, game);
   const migration = existing?.migration;
   if (runtime === "linuxgsm") {
-    const linuxgsm = game.linuxgsm ?? existing?.linuxgsm;
+    const offset = existing?.linuxgsm?.portOffset;
+    const linuxgsm =
+      game.linuxgsm === undefined
+        ? existing?.linuxgsm
+        : game.linuxgsm.ports === undefined || offset === undefined
+          ? game.linuxgsm
+          : { ...game.linuxgsm, portOffset: offset };
     if (linuxgsm === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
@@ -3305,10 +3586,14 @@ function withDeclaredGameServer(
         { hint: "Add game.linuxgsm.serverScript in opscrew/declared.yaml." },
       );
     }
+    const moved =
+      agent === undefined || game.agent === undefined
+        ? agent
+        : movedAgentPorts(agent, linuxgsm.ports ?? [], 0, linuxgsm.portOffset ?? 0);
     return {
       runtime: "linuxgsm",
       linuxgsm,
-      ...(agent === undefined ? {} : { agent }),
+      ...(moved === undefined ? {} : { agent: moved }),
       ...(migration === undefined ? {} : { migration }),
     };
   }
@@ -3320,16 +3605,311 @@ function withDeclaredGameServer(
   };
 }
 
+/** The game settings design plans: `declared`'s game over `existing` ones, else `existing`. */
+function plannedGameServer(
+  existing: DeployPlan["gameServer"],
+  declared: DeclaredApp | undefined,
+): DeployPlan["gameServer"] {
+  return declared?.game === undefined ? existing : withDeclaredGameServer(existing, declared.game);
+}
+
+/**
+ * `agent` with its query and RCON ports where a native game's `portOffset` `to` puts them, from
+ * where `from` did ({@link movedGamePort}): the query port among the game's `udp` ports.
+ */
+function movedAgentPorts(
+  agent: GameAgent,
+  ports: readonly LinuxGsmPort[],
+  from: number,
+  to: number,
+): GameAgent {
+  const { query, rcon } = agent;
+  return {
+    ...agent,
+    ...(query === undefined
+      ? {}
+      : { query: { ...query, port: movedGamePort(query.port, ports, from, to, "udp") } }),
+    ...(rcon === undefined
+      ? {}
+      : { rcon: { ...rcon, port: movedGamePort(rcon.port, ports, from, to) } }),
+  };
+}
+
+/**
+ * `plan`, a native game with `linuxgsm.ports`, with `portOffset` `offset` and its ports moved there
+ * from where its plan's offset put them (spec FR-9413): `app.publicPorts`, `agent.query.port` and
+ * `agent.rcon.port`.
+ */
+function withPortOffset(plan: DeployPlan, offset: number): DeployPlan {
+  const { gameServer } = plan;
+  const linuxgsm = linuxGsmOf(plan);
+  if (gameServer === undefined || linuxgsm?.ports === undefined) return plan;
+  const { ports } = linuxgsm;
+  const from = linuxgsm.portOffset ?? 0;
+  const { publicPorts } = plan.app;
+  return DeployPlanSchema.parse({
+    ...plan,
+    app: {
+      ...plan.app,
+      ...(publicPorts === undefined
+        ? {}
+        : {
+            publicPorts: publicPorts.map((entry) => ({
+              ...entry,
+              port: movedGamePort(entry.port, ports, from, offset, entry.protocol),
+            })),
+          }),
+    },
+    gameServer: {
+      ...gameServer,
+      linuxgsm: { ...linuxgsm, portOffset: offset },
+      ...(gameServer.agent === undefined
+        ? {}
+        : { agent: movedAgentPorts(gameServer.agent, ports, from, offset) }),
+    },
+  });
+}
+
+/**
+ * Stops a native game that shares a server without the settings design needs to fit it there and
+ * move its ports apart from the other apps' (spec FR-9405, plan.md Q5): `linuxgsm.memoryMb`,
+ * `diskGb` and `ports`, each one missing named. Any other plan passes.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before anything is written.
+ */
+function requireSharedGameSettings(plan: DeployPlan, first: string): void {
+  const linuxgsm = linuxGsmOf(plan);
+  if (linuxgsm === undefined) return;
+  const missing = (["memoryMb", "diskGb", "ports"] as const).filter(
+    (field) => linuxgsm[field] === undefined,
+  );
+  if (missing.length === 0) return;
+  const file = declaredFile(plan.app.key);
+  const fields = listText(missing.map((field) => `game.linuxgsm.${field}`));
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `This game shares the server of "${first}", so OpsCrew counts its memory and disk beside the other apps' and moves its ports apart from theirs, and ${file} doesn't set ${fields}. plan.yaml was not changed.`,
+    {
+      hint: `Set ${fields} in ${file}, or give the game a server of its own, then run \`opscrew design\` again.`,
+    },
+  );
+}
+
+/**
+ * Stops the design of an installed native game whose ports OpsCrew moved (`previous`'s
+ * `portOffset` above 0) once its `linuxgsm.ports` are gone: without them the plan's public ports are
+ * the game's own again, so the firewall would open those while the game keeps the moved ones, and
+ * its players couldn't connect. Whether it is installed is read from the inspected server, else
+ * from `previous`'s deployment. Any other plan passes.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before anything is written.
+ */
+function requireInstalledPortsKept(
+  plan: DeployPlan,
+  previous: DeployPlan | undefined,
+  server: Pick<OwnServerDesignInput, "gameHost" | "shares"> | undefined,
+  again: string,
+): void {
+  const before = previous === undefined ? undefined : linuxGsmOf(previous);
+  const offset = before?.portOffset ?? 0;
+  const after = linuxGsmOf(plan);
+  if (previous === undefined || before?.ports === undefined || offset === 0) return;
+  if (after === undefined || after.ports !== undefined) return;
+  const inspected = server?.gameHost !== undefined || server?.shares !== undefined;
+  if (!(inspected ? gameInstalledOn(server, plan.app.name) : hasDeployment(previous))) return;
+  const file = declaredFile(plan.app.key);
+  const ports = listText(
+    before.ports.map((entry) => `${entry.default + offset}/${entry.protocol} (${entry.name})`),
+  );
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `This game's files on the server have its ports moved ${offset} up, ${ports}, but ${file} no longer lists game.linuxgsm.ports. Without the list, the firewall would open the game's own ports while the game keeps the moved ones, so its players couldn't connect.`,
+    `Put game.linuxgsm.ports back in ${file} as it was, then run \`${again}\` again.`,
+  );
+}
+
+/**
+ * The native game `plan`, a second app on the server `shares` describes, with its `portOffset` and
+ * its ports moved there (spec FR-9411 and FR-9413, `pickGamePortOffset` over `takenPorts`): the
+ * offset it is installed with while its LinuxGSM home is on the server (the plan's, else the one
+ * the server shows, `serverPortOffset`), else the smallest that frees every port of the game. Any
+ * other plan is `plan` itself. The offset is chosen here only: it goes into the plan, under the
+ * approvals' hash.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming each holder when the game's ports aren't free,
+ * before anything is written; its hint says to run `again` then.
+ */
+function withGamePortOffset(
+  plan: DeployPlan,
+  host: { facts: GameHostFacts; first?: DeployPlan },
+  again: string,
+): DeployPlan {
+  const linuxgsm = linuxGsmOf(plan);
+  if (linuxgsm?.ports === undefined) return plan;
+  const { facts, first } = host;
+  const self = plan.app.name;
+  const game = (facts.linuxGsm ?? []).find((item) => item.app === self && item.home);
+  const records = readableRecords(facts.apps);
+  const taken = takenPorts(facts, first, records, self, plan);
+  const picked = pickGamePortOffset(
+    linuxgsm.ports,
+    taken,
+    game === undefined
+      ? undefined
+      : (linuxgsm.portOffset ?? serverPortOffset(plan, linuxgsm.ports, facts, game.unit, again)),
+  );
+  if ("refused" in picked) {
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      picked.refused,
+      `Once the ports are free, run \`${again}\` again.`,
+    );
+  }
+  return withPortOffset(plan, picked.offset);
+}
+
+/**
+ * The offset the installed game `plan` runs with on its server while its plan has none
+ * (`installedPortOffset`): 0 would move an installed game from the ports its players know. A game
+ * whose service is gone (`unit` false: destroyed, its files kept) has no players to keep, so it
+ * gets a new one (`undefined`).
+ * @throws OpsCrewError `PHASE_PRECONDITION` saying what to do when the server doesn't show it,
+ * before anything is written.
+ */
+function serverPortOffset(
+  plan: DeployPlan,
+  ports: readonly LinuxGsmPort[],
+  facts: GameHostFacts,
+  unit: boolean,
+  again: string,
+): number | undefined {
+  const found = installedPortOffset(ports, facts, readableRecords(facts.apps), plan.app.name);
+  if ("offset" in found) return found.offset;
+  if (!unit) return undefined;
+  const file = declaredFile(plan.app.key);
+  const { unknown } = found;
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `This game is installed on the server, and opscrew/plan.yaml doesn't say which ports it runs on. ${
+      unknown.length === 0
+        ? "It has no open port now, as when it is stopped, and the server's record of it doesn't fit the ports"
+        : `It listens on ${listText(unknown)}, which doesn't fit the ports`
+    } ${file} lists, so OpsCrew can't tell which ones its players use.`,
+    unknown.length === 0
+      ? `Start the game, so OpsCrew sees its ports, then run \`${again}\` again. If its settings hold other ports than the game's own, set those as \`default\` in game.linuxgsm.ports in ${file}, and in app.publicPorts.`
+      : `Set the ports the game uses now as \`default\` in game.linuxgsm.ports in ${file}, and in app.publicPorts, then run \`${again}\` again.`,
+  );
+}
+
+/** Whether the native game `app` is installed on the inspected server design is for. */
+function gameInstalledOn(
+  server: Pick<OwnServerDesignInput, "gameHost" | "shares"> | undefined,
+  app: string | undefined,
+): boolean {
+  const games = server?.gameHost?.linuxGsm ?? server?.shares?.facts.linuxGsm ?? [];
+  return games.some((game) => game.app === app && game.home);
+}
+
+/**
+ * Stops a native game with `diskGb` that isn't installed yet on the user's own server when that
+ * can't hold it beside the other apps there (spec FR-9431 to FR-9433, `gameServerFit`), as
+ * provision would. An installed game, one without `diskGb` and any other app pass: the memory
+ * check of every own server follows.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before anything is written.
+ */
+function requireOwnGameFits(plan: DeployPlan, server: OwnServerDesignInput): void {
+  if (plan.target.provider !== "own" || linuxGsmOf(plan)?.diskGb === undefined) return;
+  if (server.facts === undefined || gameInstalledOn(server, plan.app.name)) return;
+  const refusal = gameServerFit({
+    plan,
+    server: server.facts,
+    others: (server.apps ?? [])
+      .filter((app) => app.name !== plan.app.name)
+      .map((app) => ({ name: app.name, memoryMb: app.memoryMb, web: app.proxy !== false })),
+  });
+  if (refusal !== undefined) {
+    throw refusedBeforeChange("PHASE_PRECONDITION", refusal.message, refusal.hint);
+  }
+}
+
+/**
+ * `plan`, the first app's on a server OpsCrew created for it, with `target.sharedPorts`: the other
+ * apps' public ports from their records there (spec FR-9426, `firstAppSharedPorts`, which keeps
+ * the ports `previous` listed and says so when the server can't be looked at), left out when there
+ * are none. On any other target, `plan` itself.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming the app and the port when one is also `plan`'s
+ * own, before anything is written; its hint says to run `again` then.
+ */
+async function withSharedPorts(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  previous: DeployPlan | undefined,
+  services: OtherAppsServices | undefined,
+  again: string,
+): Promise<DeployPlan> {
+  if (previous === undefined || !isCloudTarget(plan.target)) return plan;
+  const sharedPorts = await firstAppSharedPorts(deps, previous, {
+    ...(services === undefined ? {} : { services }),
+    designed: plan,
+    again,
+  });
+  return sharedPorts.length === 0 ? plan : { ...plan, target: { ...plan.target, sharedPorts } };
+}
+
+/** The reach across games on one server (plan.md "Security model"), said as a warning. */
+const SHARED_GAMES_REACH =
+  "Every game on this server runs its agent as the same deploy login: a change to one game's deploy workflow or key reaches the others.";
+
+/**
+ * What the design summary says of a native game that shares its server with the apps `others`
+ * (spec FR-9435): the other apps there, its ports and `portOffset` (when design picked it), its
+ * memory and disk, and the reach across games ({@link SHARED_GAMES_REACH}) among `warnings`.
+ * Nothing for any other plan, or a game alone on its server.
+ */
+function sharedGameSummary(
+  plan: DeployPlan,
+  others: readonly string[],
+): { lines: string[]; warnings: string[] } {
+  const linuxgsm = linuxGsmOf(plan);
+  if (linuxgsm === undefined || others.length === 0) return { lines: [], warnings: [] };
+  const offset = linuxgsm.portOffset;
+  const ports = linuxgsm.ports ?? [];
+  const words = listText(
+    ports.map(
+      (entry) =>
+        `${entry.default + (offset ?? 0)}/${entry.protocol} (${entry.name}${entry.public ? "" : ", not public"})`,
+    ),
+  );
+  const portLine =
+    offset === undefined || ports.length === 0
+      ? []
+      : [
+          offset === 0
+            ? `Its ports: ${words}, the game's own (portOffset 0).`
+            : `Its ports: ${words}, each moved ${offset} up from the game's own, apart from the other apps' and programs' ports (portOffset ${offset}).`,
+        ];
+  const { memoryMb, diskGb } = linuxgsm;
+  const agent =
+    gameServerAgentOf(plan) === undefined ? "" : ` and ${GAME_AGENT_MEMORY_MB} MB for its agent`;
+  const needGb = ownServerFreeDiskGb(plan, diskGb);
+  const sizes = [
+    ...(memoryMb === undefined ? [] : [`takes ${memoryMb} MB of memory for the game${agent}`]),
+    ...(diskGb === undefined
+      ? []
+      : [
+          `needs ${needGb} GB of free disk on the server: its diskGb, ${diskGb} GB, and ${needGb - diskGb} GB for its updates and logs`,
+        ]),
+  ];
+  return {
+    lines: [
+      `This game shares its server with ${listText(others.map((name) => `"${name}"`))}.`,
+      ...portLine,
+      ...(sizes.length === 0 ? [] : [`It ${sizes.join(", and ")}.`]),
+    ],
+    warnings: [SHARED_GAMES_REACH],
+  };
+}
+
 /** Applies `declared.game` on a fresh plan (no previous `plan.yaml`), defaulting strategy to `recreate` for LinuxGSM. */
 function withFreshDeclaredGame(fresh: DeployPlan, declared: DeclaredApp | undefined): DeployPlan {
   if (declared?.game?.runtime !== "linuxgsm" || declared.game.linuxgsm === undefined) return fresh;
-  if (fresh.target.provider === "own" && fresh.target.shares !== undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      'Bare-metal LinuxGSM (game.runtime: "linuxgsm") requires a dedicated server and cannot share a server with another app. plan.yaml was not changed.',
-      { hint: "Deploy this game server on its own server without shares." },
-    );
-  }
   const gameServer = withDeclaredGameServer(undefined, declared.game);
   return {
     ...fresh,
@@ -3459,10 +4039,7 @@ function keepPlanSettings(
   const { registration } = previous.dns;
   // The game runtime, linuxgsm config, console and RCON the app declares (the dashboard's catalog
   // sets them) win, like every declared field; without them, plan.yaml's own stay.
-  const gameServer =
-    declared?.game === undefined
-      ? previous.gameServer
-      : withDeclaredGameServer(previous.gameServer, declared.game);
+  const gameServer = plannedGameServer(previous.gameServer, declared);
   if (
     gameServer?.runtime === "linuxgsm" &&
     previous.gameServer?.runtime !== "linuxgsm" &&
@@ -3474,17 +4051,6 @@ function keepPlanSettings(
       {
         hint: "Set game.runtime back to docker in opscrew/declared.yaml and run `opscrew design` again. To switch, back up the game and use a fresh dedicated server.",
       },
-    );
-  }
-  if (
-    gameServer?.runtime === "linuxgsm" &&
-    ((fresh.target.provider === "own" && fresh.target.shares !== undefined) ||
-      (previous.target.provider === "own" && previous.target.shares !== undefined))
-  ) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      'Bare-metal LinuxGSM (game.runtime: "linuxgsm") requires a dedicated server and cannot share a server with another app. plan.yaml was not changed.',
-      { hint: "Deploy this game server on its own server without shares." },
     );
   }
   const leavingWorkersDev =
@@ -3786,7 +4352,7 @@ async function chosenTerms(
 
 async function pick(
   designOptions: readonly DesignOption[],
-  options: RunDesignOptions,
+  options: Pick<RunDesignOptions, "optionId" | "choose">,
 ): Promise<DesignOption> {
   let id = options.optionId;
   if (id === undefined && options.choose !== undefined) id = await options.choose(designOptions);

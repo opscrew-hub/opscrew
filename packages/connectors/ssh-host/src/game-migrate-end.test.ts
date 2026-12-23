@@ -727,10 +727,12 @@ describe("game-migrate-end script validation and safety invariants (T9208)", () 
       remove: true,
       keepBounds: true,
     });
+    // The Docker destination publishes the same ports: ufw keeps their rules (094).
     expect(nativeFinishWithAgent.steps[2]?.params).toEqual({
       app: "valheim",
       remove: true,
       purgeData: true,
+      retainPorts: "2456/udp 2457/udp",
     });
     expect(nativeFinishWithAgent.steps[3]?.params).toMatchObject({
       app: "valheim",
@@ -797,10 +799,12 @@ describe("game-migrate-end script validation and safety invariants (T9208)", () 
       phase: "discard",
       guardOnly: true,
     });
+    // The Docker source, running again, publishes the same ports: ufw keeps their rules (094).
     expect(nativeDiscard.steps[1]?.params).toEqual({
       app: "armar",
       remove: true,
       purgeData: true,
+      retainPorts: "2001/udp 17777/udp",
     });
     expect(nativeDiscard.steps[2]?.params).toMatchObject({
       app: "armar",

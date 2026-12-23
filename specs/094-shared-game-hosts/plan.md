@@ -180,6 +180,9 @@ Arma Reforger, with one port in two fields and a loopback-only RCON port:
   - The first app's provision refuses when a record's port is missing from it. Otherwise it would
     close a running game's ports (ADR 0035 D6).
   - Docker second apps' public ports go into the same list (Q8). They have the same gap today.
+- **Ports that aren't public** (a loopback RCON port) are kept in the game's record as
+  `loopbackPorts`, optional and left out when there are none, so another game never takes them while
+  the first is stopped.
 - **Order for a second game.**
   1. Its provision installs it and opens ufw.
   2. It prints the first app's next step.

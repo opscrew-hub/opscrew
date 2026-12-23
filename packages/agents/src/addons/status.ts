@@ -1,5 +1,11 @@
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { errorText, exists, isUserFacingError, OpsCrewError } from "@opscrew/core";
+import {
+  errorText,
+  exists,
+  isUserFacingError,
+  OpsCrewError,
+  withOpenSshKeyFile,
+} from "@opscrew/core";
 import { type AddonKind, BESZEL_PORT, beszelHostname } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -381,28 +387,38 @@ function tunnelArgs(login: TunnelLogin, knownHosts: string, local: number, remot
 }
 
 /**
- * Runs `ssh args` until it is stopped (`signal`, Ctrl+C), which ends it quietly whether the runner
- * then rejects or resolves; any other end is an error, `stoppedText` and `hint` saying what to do.
+ * Runs `ssh` with the login's `args` until it is stopped (`signal`, Ctrl+C), which ends it quietly
+ * whether the runner then rejects or resolves; any other end is an error, `stoppedText` and `hint`
+ * saying what to do. A PuTTY key file is converted for as long as ssh runs.
  */
 async function runTunnel(
-  deps: Pick<PhaseDeps, "runner">,
-  args: string[],
+  deps: Pick<PhaseDeps, "paths" | "runner" | "redactor">,
+  login: TunnelLogin,
+  args: (login: TunnelLogin) => string[],
   signal: AbortSignal | undefined,
   stoppedText: string,
   hint: string,
 ): Promise<void> {
   const stopped = () => signal?.aborted === true;
-  let result: CommandResult;
-  try {
-    result = await deps.runner.run("ssh", args, {
-      timeoutMs: Number.POSITIVE_INFINITY,
-      ...(signal !== undefined ? { signal } : {}),
-    });
-  } catch (error) {
-    if (stopped()) return;
-    throw error;
-  }
-  if (stopped()) return;
+  const run = async (as: TunnelLogin): Promise<CommandResult | undefined> => {
+    try {
+      return await deps.runner.run("ssh", args(as), {
+        timeoutMs: Number.POSITIVE_INFINITY,
+        ...(signal !== undefined ? { signal } : {}),
+      });
+    } catch (error) {
+      if (stopped()) return undefined;
+      throw error;
+    }
+  };
+  const result = await (login.keyFile === undefined
+    ? run(login)
+    : withOpenSshKeyFile(
+        login.keyFile,
+        { homeDir: deps.paths.homeDir, redactor: deps.redactor },
+        (keyFile) => run({ ...login, keyFile }),
+      ));
+  if (result === undefined || stopped()) return;
   if (result.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -507,12 +523,8 @@ export async function addonOpen(
   );
   await runTunnel(
     deps,
-    tunnelArgs(
-      { ...server, user: "deploy", keyFile: deps.paths.files.deployKey },
-      deps.paths.files.knownHosts,
-      BESZEL_PORT,
-      BESZEL_PORT,
-    ),
+    { ...server, user: "deploy", keyFile: deps.paths.files.deployKey },
+    (login) => tunnelArgs(login, deps.paths.files.knownHosts, BESZEL_PORT, BESZEL_PORT),
     options.signal,
     "Beszel's dashboard",
     `Check that the server is on and that port ${BESZEL_PORT} on this computer is free, then run \`opscrew addon open beszel\` again.`,
@@ -566,7 +578,8 @@ async function monitoringOpen(
   );
   await runTunnel(
     deps,
-    tunnelArgs(login, stack.deps.paths.files.knownHosts, local, MONITORING_GRAFANA_PORT),
+    login,
+    (as) => tunnelArgs(as, stack.deps.paths.files.knownHosts, local, MONITORING_GRAFANA_PORT),
     options.signal,
     "Grafana",
     `Check that server ${stack.server} is on and that port ${local} on this computer is free (\`--port\` picks another), then run \`opscrew addon open monitoring${flag}\` again.`,

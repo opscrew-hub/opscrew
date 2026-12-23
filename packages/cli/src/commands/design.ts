@@ -5,10 +5,16 @@ import {
   type OwnServerDesignInput,
   PHP_SET_FIELDS,
   PYTHON_SET_FIELDS,
+  RUBY_SET_FIELDS,
   readEnvironmentRequirements,
   runDesign,
 } from "@opscrew/agents";
-import { ENABLED_PYTHON_RUNTIMES, type Money, type Requirements } from "@opscrew/plan-schema";
+import {
+  ENABLED_PYTHON_RUNTIMES,
+  ENABLED_RUBY_RUNTIMES,
+  type Money,
+  type Requirements,
+} from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
 import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
@@ -30,8 +36,9 @@ interface DesignFlags {
 }
 
 /**
- * `--set`'s help. Its Python example names a runtime this release takes, and while the release
- * takes none (the Python release gate is empty) it says so instead of an example design refuses.
+ * `--set`'s help. Its Python and Ruby examples name a runtime this release takes, and while the
+ * release takes none (the language's release gate is empty) it says so instead of an example design
+ * refuses.
  */
 function setHelp(): string {
   const fields = PYTHON_SET_FIELDS.map((field) => `build.${field}`).join(", ");
@@ -40,14 +47,21 @@ function setHelp(): string {
     runtime === undefined
       ? `${fields}, once a Python runtime is available: this release takes none yet`
       : `${fields}; e.g. build.pythonRuntime=${runtime}`;
+  const rubyFields = RUBY_SET_FIELDS.map((field) => `build.${field}`).join(", ");
+  const [rubyRuntime] = ENABLED_RUBY_RUNTIMES;
+  const ruby =
+    rubyRuntime === undefined
+      ? `${rubyFields}, once a Ruby runtime is available: this release takes none yet`
+      : `${rubyFields}; e.g. build.rubyRuntime=${rubyRuntime}`;
   const php = `${PHP_SET_FIELDS.map((field) => `build.${field}`).join(", ")}; e.g. build.phpRuntime=php-fpm`;
-  return `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${php}), a Python app's build (build.<setting>=<value>, for ${python}) or a managed-cloud component (e.g. compute.service=ec2-compose)`;
+  return `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${php}), a Python app's build (build.<setting>=<value>, for ${python}), a Ruby app's build (build.<setting>=<value>, for ${ruby}) or a managed-cloud component (e.g. compute.service=ec2-compose)`;
 }
 
 /**
  * `opscrew design`: prices 2–3 options on the provider chosen in the interview (live when its API
- * token is set, otherwise its dated static price table), lets the user pick one in the terminal (or takes `--option <id>`, or the
- * recommendation when no terminal is available) and writes `opscrew/plan.yaml` (FR-107). For a
+ * token is set, otherwise its dated static price table), lets the user pick one in the terminal (or
+ * takes `--option <id>`; with no terminal, the option the plan records, or the recommendation when
+ * it records none) and writes `opscrew/plan.yaml` (FR-107). For a
  * server the user already owns it first connects (the host key confirmed in the terminal, or
  * `--host-key`, and pinned) and inspects the server read-only, then offers it as the one option,
  * without a price (FR-913). `--env` designs another environment again, from its own answers over
@@ -94,6 +108,7 @@ export function register(program: Command, ctx: CliContext): void {
     const setFlags = flags.set?.map((s) => s.trim()).filter((s) => s.length > 0);
     const result = await runDesign(deps, {
       ...(optionId === undefined ? {} : { optionId }),
+      reuseRecorded: true,
       ...(setFlags !== undefined && setFlags.length > 0 ? { setFlags } : {}),
       ...(flags.encryptData === undefined ? {} : { encryptData: flags.encryptData }),
       ...(ownServer === undefined ? {} : { ownServer }),
@@ -110,10 +125,11 @@ export function register(program: Command, ctx: CliContext): void {
       ...(extraServers === undefined ? {} : { extraServers }),
       ...(interactive
         ? {
-            choose: (options) =>
+            choose: (options, currentId) =>
               chooseOption(options, {
                 prompts,
                 write: ctx.stdout,
+                ...(currentId === undefined ? {} : { currentId }),
                 ...(budget === undefined ? {} : { budget }),
               }),
           }
@@ -124,7 +140,7 @@ export function register(program: Command, ctx: CliContext): void {
       const nextFlag = await commandFlags(ctx.cwd, name, app);
       const others = result.options.filter((option) => option.id !== result.chosen.id);
       ctx.stdout(
-        `\nChose the recommended option, ${result.chosen.id}.${
+        `\n${result.keptRecorded ? "Kept the recorded option" : "Chose the recommended option"}, ${result.chosen.id}.${
           others.length > 0
             ? ` To plan another one, run \`opscrew design${nextFlag} --option <id>\` with one of: ${others.map((o) => o.id).join(", ")}.`
             : ""

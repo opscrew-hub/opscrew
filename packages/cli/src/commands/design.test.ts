@@ -12,7 +12,7 @@ import {
   type TempProject,
   tempProject,
 } from "../ui/__fixtures__/harness";
-import { RECOMMENDED_MARKER } from "../ui/options";
+import { CURRENT_MARKER, RECOMMENDED_MARKER } from "../ui/options";
 
 let project: TempProject | undefined;
 afterEach(async () => {
@@ -87,6 +87,43 @@ describe("opscrew design", () => {
     expect(ctx.output).not.toContain("Chose the recommended option");
     const plan = await planOf(project);
     expect(JSON.stringify(plan)).toContain(other.split("-")[2] as string);
+  });
+
+  it("keeps the recorded option without a terminal, marks it in one, and stops once the plan left it (feature 098)", async () => {
+    project = await prepared();
+    const first = projectContext(project);
+    expect(await run(first, "design")).toBe(0);
+    expect(first.output).toContain("Chose the recommended option, ");
+    const ids = optionIds(first.output);
+    const other = ids[ids.length - 1] as string;
+    expect(await run(projectContext(project), "design", "--option", other)).toBe(0);
+    expect((await planOf(project)).designOption).toBe(other);
+
+    const again = projectContext(project);
+    expect(await run(again, "design")).toBe(0);
+    expect(again.output).toContain(`Kept the recorded option, ${other}.`);
+    expect(again.output).not.toContain("Chose the recommended option");
+    expect((await planOf(project)).designOption).toBe(other);
+
+    const prompts = new ScriptedPrompts([other]);
+    const asked = projectContext(project, { interactive: true, services: { prompts } });
+    expect(await run(asked, "design")).toBe(0);
+    const hints = prompts.calls[0]?.options?.map(({ value, hint }) => [
+      value,
+      hint?.includes(CURRENT_MARKER),
+    ]);
+    expect(hints).toEqual(ids.map((id) => [id, id === other]));
+
+    const paths = resolveProjectPaths(project.root, { env: project.env });
+    const plan = await planOf(project);
+    plan.target.serverType = "cx53";
+    await writeFile(paths.files.plan, stringify(plan));
+    const before = await readFile(paths.files.plan, "utf8");
+    const stopped = projectContext(project);
+    expect(await run(stopped, "design")).not.toBe(0);
+    expect(stopped.errors).toContain("The plan was not changed.");
+    expect(stopped.errors).toContain("opscrew design --option <id>");
+    expect(await readFile(paths.files.plan, "utf8")).toBe(before);
   });
 
   it("shows the builder, the deploy strategy and the supply-chain settings with their reasons", async () => {

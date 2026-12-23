@@ -13,6 +13,10 @@ are in [Deploy to a hosting account](hosting-accounts.md); this page is what is 
 | `OPSCREW_SFTP_USER` | Your SFTP user |
 | `OPSCREW_SFTP_KEY` | The path of your SSH key file on your computer, such as `~/.ssh/id_ed25519`; never the key itself |
 
+The key file must have no passphrase. A PuTTY key file (`.ppk`) works as it is; for one with a
+passphrase, load it in PuTTYgen, clear the passphrase, choose **Conversions > Export OpenSSH key**
+and set `OPSCREW_SFTP_KEY` to that file's path.
+
 Leave the `OPSCREW_HOSTING_*` variables unset: when they are set, OpsCrew reaches the account
 through its panel instead. Your computer needs `sftp` and `ssh-keyscan` (OpenSSH);
 `npx opscrew init` checks them.

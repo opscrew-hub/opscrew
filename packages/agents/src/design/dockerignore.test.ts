@@ -289,3 +289,16 @@ describe("outdated .dockerignore and .env.example detection and minimal patching
     expect(changes.find((c) => c.kind === "health-endpoint")).toBeUndefined();
   });
 });
+
+describe("further files to keep out (085)", () => {
+  it("adds each one the file doesn't cover, once", () => {
+    const { content } = patchDockerignore("node_modules\n", undefined, [
+      "web/.npmrc",
+      "a[b]/.npmrc",
+    ]);
+    expect(content.split("\n")).toEqual(expect.arrayContaining(["web/.npmrc", "a?b?/.npmrc"]));
+    const again = patchDockerignore(content, undefined, ["web/.npmrc", "a[b]/.npmrc"]);
+    expect(again.changed).toBe(false);
+    expect(analyzeDockerignore(content).missing).toEqual([]);
+  });
+});

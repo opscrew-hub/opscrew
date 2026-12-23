@@ -119,7 +119,7 @@ async function attempt<T>(
 function unreachable(command: string): (error: UserFacingError) => string {
   return (error) =>
     error.code === "PHASE_PRECONDITION"
-      ? `this computer lacks the login or address OpsCrew needs (\`${command}\` says which)`
+      ? `OpsCrew could not log in to it, or this computer lacks its login or address (\`${command}\` says which)`
       : `OpsCrew could not reach it (\`${command}\` says why)`;
 }
 

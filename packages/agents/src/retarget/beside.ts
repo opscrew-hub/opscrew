@@ -10,6 +10,7 @@ import {
   type CostEstimate,
   type DeployPlan,
   isCloudTarget,
+  linuxGsmOf,
   monitoringOf,
   type OwnDeployTarget,
   targetArch,
@@ -88,6 +89,14 @@ export async function besideFirstApp(
 ): Promise<BesideFirstApp> {
   const { plan, ref } = input;
   const app = plan.app.name;
+  // A native game's files live in its own user's home, which a retarget doesn't carry (094).
+  if (linuxGsmOf(plan) !== undefined) {
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${app} is a native game (gameServer.runtime: linuxgsm), and \`${RUN_COMMAND}\` doesn't move one onto another app's server.`,
+      "Provision it as a second app there instead: name that app's folder in `opscrew interview`, then run `opscrew design` and `opscrew provision`.",
+    );
+  }
   if ("facts" in ref) {
     throw firstAppFolderNeeded(
       ref,

@@ -25,6 +25,8 @@ import {
   GAME_MIGRATION_ID_RE,
   GAME_MIGRATION_STEPS,
   GAME_QUERY_PROTOCOLS,
+  GAME_RCON_DIALECT_IDS,
+  GAME_RCON_DIALECTS,
   GAME_RCON_PROTOCOLS,
   GAME_SERVER_ACTIONS,
   GAME_SERVER_CONSOLES,
@@ -37,12 +39,18 @@ import {
   GameServerAgentSchema,
   GameServerQuerySchema,
   GameServerRconSchema,
+  GameServerSchema,
   gameConfigPointerIssue,
+  gameControlDialectIssue,
   gamePathsOverlap,
+  gameRconPermission,
   gameServerAgentOf,
   gameServerMigrationOf,
   isSecretGameConfigKey,
+  LINUXGSM_PORT_NAME_RE,
+  LINUXGSM_PORT_VARIABLE_RE,
   LinuxGsmConfigSchema,
+  linuxGsmOf,
   parseGameConfigPointer,
   readArtifact,
 } from "./index";
@@ -1208,18 +1216,25 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const queries: unknown[] = [];
       const controls: unknown[] = [];
       const protocols: unknown[] = [];
+      const dialects: unknown[] = [];
+      const linuxGsmFields: Record<string, unknown[]> = { diskGb: [], ports: [], portOffset: [] };
+      const sharedPorts: unknown[] = [];
       const migrations: unknown[] = [];
       /**
        * The schema with each `writableConfigs` union put back to its legacy branch, each
        * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
-       * `protocol` (feature 091) left out, `gameServer.migration` (feature 092) left out, and
-       * feature 088's optional compiled build fields left out.
+       * `protocol` and `dialect` (feature 091) left out, `gameServer.migration` (feature 092)
+       * left out, feature 088's optional compiled build fields and feature 086's `jsRuntime` and
+       * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
+       * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) left out.
        */
-      const compiledBuildKeys = new Set([
+      const laterBuildKeys = new Set([
         "jvmMaxRamPercentage",
         "javaNativeImage",
         "goCgoEnabled",
         "dotnetNativeAot",
+        "jsRuntime",
+        "denoPermissions",
       ]);
       const legacyOnly = (node: unknown): unknown => {
         if (Array.isArray(node)) return node.map(legacyOnly);
@@ -1228,8 +1243,21 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         const gameServerProperties = "linuxgsm" in node && "agent" in node && "migration" in node;
         const agentProperties = "allowedActions" in node && "query" in node;
         const rconProperties = "passwordVar" in node && "protocol" in node;
+        const linuxGsmProperties = "serverScript" in node && "ports" in node;
+        const cloudTargetProperties = "serverType" in node && "sharedPorts" in node;
         const buildProperties = "builder" in node && "jvmMaxRamPercentage" in node;
         for (const [key, value] of Object.entries(node)) {
+          // Feature 098: the plan's `designOption`, which the declared app names only to refuse it.
+          if (key === "designOption" && "schemaVersion" in node) continue;
+          const linuxGsmField = linuxGsmProperties ? linuxGsmFields[key] : undefined;
+          if (linuxGsmField !== undefined) {
+            linuxGsmField.push(value);
+            continue;
+          }
+          if (cloudTargetProperties && key === "sharedPorts") {
+            sharedPorts.push(value);
+            continue;
+          }
           if (gameServerProperties && key === "migration") {
             migrations.push(value);
             continue;
@@ -1246,7 +1274,22 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             protocols.push(value);
             continue;
           }
-          if (buildProperties && compiledBuildKeys.has(key)) {
+          if (rconProperties && key === "dialect") {
+            dialects.push(value);
+            continue;
+          }
+          if (buildProperties && laterBuildKeys.has(key)) {
+            continue;
+          }
+          // Feature 100: PgBouncer's optional limits beside `pooler`.
+          if ("pooler" in node && (key === "poolSize" || key === "maxClients")) continue;
+          // Feature 085: the Ruby runtimes its release gate opened, and T8508's build secret.
+          if (key === "rubyRuntime" && buildProperties) {
+            out[key] = { ...(legacyOnly(value) as object), enum: [] };
+            continue;
+          }
+          if (key === "description" && typeof value === "string") {
+            out[key] = value.replace("COMPOSER_AUTH, a Ruby app's NPM_TOKEN)", "COMPOSER_AUTH)");
             continue;
           }
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
@@ -1320,6 +1363,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
               properties: {
                 runtime: { enum: ["docker", "linuxgsm"] },
                 console: { enum: [...GAME_SERVER_CONSOLES] },
+                dialect: { enum: [...GAME_RCON_DIALECT_IDS] },
               },
             },
             params: {
@@ -1334,6 +1378,60 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       for (const protocol of protocols) {
         expect(protocol).toEqual({ type: "string", enum: [...GAME_RCON_PROTOCOLS] });
       }
+      expect(dialects).toHaveLength(3);
+      for (const dialect of dialects) {
+        expect(dialect).toEqual({ type: "string", enum: [...GAME_RCON_DIALECT_IDS] });
+      }
+      // Feature 094: the plan's gameServer.linuxgsm and the declared app's game.linuxgsm each gain
+      // the same optional diskGb and ports; portOffset is the plan's, and design's in the declared
+      // app. The plan's target and its move's old target each gain the same optional sharedPorts.
+      const { diskGb, ports, portOffset } = linuxGsmFields;
+      expect(diskGb).toEqual([
+        { type: "integer", minimum: 1, maximum: 4096 },
+        { type: "integer", minimum: 1, maximum: 4096 },
+      ]);
+      expect(ports).toHaveLength(2);
+      expect(ports?.[1]).toEqual(ports?.[0]);
+      expect(ports?.[0]).toMatchObject({
+        type: "array",
+        minItems: 1,
+        maxItems: 16,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["name", "protocol", "default", "set"],
+          properties: {
+            name: { type: "string", pattern: LINUXGSM_PORT_NAME_RE.source },
+            protocol: { enum: ["tcp", "udp"] },
+            default: { type: "integer", minimum: 1, maximum: 65535 },
+            public: { type: "boolean", default: true },
+            set: {
+              anyOf: [
+                { type: "string", enum: ["derived", "agent"] },
+                {
+                  type: "array",
+                  minItems: 1,
+                  maxItems: 4,
+                  items: {
+                    anyOf: [
+                      {
+                        additionalProperties: false,
+                        required: ["lgsm"],
+                        properties: { lgsm: { pattern: LINUXGSM_PORT_VARIABLE_RE.source } },
+                      },
+                      {
+                        additionalProperties: false,
+                        required: ["file", "format", "pointer"],
+                        properties: { format: { enum: [...GAME_CONFIG_FORMATS] } },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      });
       // Feature 092: only plan.schema.json's gameServer gains the optional migration record;
       // declared.schema.json and every other schema stay byte-identical.
       expect(migrations).toHaveLength(1);
@@ -1365,6 +1463,25 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
               files: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
             },
           },
+        },
+      });
+      expect(portOffset).toHaveLength(2);
+      expect(portOffset).toContainEqual({ type: "integer", minimum: 0, maximum: 1000 });
+      expect(portOffset).toContainEqual({ description: "Set by design, not declared.", not: {} });
+      expect(sharedPorts).toHaveLength(2);
+      expect(sharedPorts[1]).toEqual(sharedPorts[0]);
+      expect(sharedPorts[0]).toEqual({
+        type: "array",
+        maxItems: 128,
+        items: {
+          type: "object",
+          properties: {
+            app: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,40}$" },
+            port: { type: "integer", minimum: 1, maximum: 65535 },
+            protocol: { type: "string", enum: ["tcp", "udp"] },
+          },
+          required: ["app", "port", "protocol"],
+          additionalProperties: false,
         },
       });
     });
@@ -2217,8 +2334,8 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
   describe("rcon.protocol", () => {
     const rcon = { port: 25575, passwordVar: "RCON_PASSWORD" };
 
-    it("lists source alone, parses it, and writes no default when it is absent", () => {
-      expect(GAME_RCON_PROTOCOLS).toEqual(["source"]);
+    it("lists source and bercon, parses source, and writes no default when it is absent", () => {
+      expect(GAME_RCON_PROTOCOLS).toEqual(["source", "bercon"]);
       expect(GameServerRconSchema.parse({ ...rcon, protocol: "source" })).toEqual({
         ...rcon,
         protocol: "source",
@@ -2239,10 +2356,10 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       expect(declared.game?.rcon).toEqual({ ...rcon, protocol: "source" });
     });
 
-    for (const protocol of ["bercon", "SOURCE", ""]) {
+    for (const protocol of ["BERCON", "SOURCE", "telnet", ""]) {
       it(`refuses the protocol ${JSON.stringify(protocol)}, naming the supported list`, () => {
         expect(issuesOf(agent({ console: "rcon", rcon: { ...rcon, protocol } }))).toEqual([
-          expect.stringMatching(/^rcon\.protocol: must be one of: source\b.*leave it out/),
+          expect.stringMatching(/^rcon\.protocol: must be one of: source, bercon\b.*leave it out/),
         ]);
       });
     }
@@ -2314,6 +2431,12 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
         "world-backup",
         "game-update",
         "test.ping",
+        "players.list",
+        "players.kick",
+        "players.ban",
+        "players.ban-permanent",
+        "bans.list",
+        "bans.remove",
       ]);
       expect(GAME_CONTROL_HANDLER_IDS).not.toContain("console-command");
       expect(GAME_CONTROL_HANDLER_IDS).not.toContain("config-edit");
@@ -2378,7 +2501,7 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
     it("refuses an unknown handler, naming the built-in ones", () => {
       expect(issuesOf(agent({ controls: [control({ handler: "shell" })] }))).toEqual([
         expect.stringMatching(
-          /^controls\.0\.handler: must be one of: start, .*test\.ping, the handlers built into the agent/,
+          /^controls\.0\.handler: must be one of: start, .*test\.ping, .*bans\.remove, the handlers built into the agent/,
         ),
       ]);
     });
@@ -2507,6 +2630,57 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
         expect.stringMatching(/^controls\.0\.params\.count\.pattern: is not a valid regular/),
       ]);
     });
+
+    for (const pattern of ["^(?i:a|A)+$", "^(?-i:a)$", "^(?i-s:a)$"]) {
+      it(`refuses the flag switch in ${JSON.stringify(pattern)}`, () => {
+        expect(paramIssues({ type: "string", pattern, maxLength: 16 })).toEqual([
+          expect.stringMatching(
+            /^controls\.0\.params\.count\.pattern: switches flags inside a group/,
+          ),
+        ]);
+      });
+    }
+
+    for (const pattern of [
+      "^(a+)+$",
+      "^(?:[a-z]*-?)*$",
+      "^(?:a?){40}$",
+      "^(?<word>\\p{L}+ ?)+$",
+      "^((ab+)c){2,}$",
+      "^(?:a{0}b|b)+$",
+      "^(?:a|a)*$",
+      "^(?:a|ab)+$",
+      "^(?:[a-z]|b)+$",
+      "^(?:(?:a|\\w)c)+$",
+      "^(?:|a)+$",
+    ]) {
+      it(`refuses the pattern ${JSON.stringify(pattern)}, which could hang the agent`, () => {
+        expect(paramIssues({ type: "string", pattern, maxLength: 16 })).toEqual([
+          expect.stringMatching(
+            /^controls\.0\.params\.count\.pattern: repeats a group .* could hang the agent; repeat a single set/,
+          ),
+        ]);
+      });
+    }
+
+    for (const pattern of [
+      // OpsCrew's own: a player's name and an identity id.
+      "^\\P{Cc}+$",
+      "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+      "^[A-Za-z0-9 ]+$",
+      "^[a-z]+(?:-[a-z]+)?$",
+      "^(?:[0-9]{4}-){3}[0-9]{4}$",
+      "^(?:red|blue|green)$",
+      "^(?:ab|c)+$",
+      "^[(+)*|]+\\)+\\|$",
+      // Neither opens a group: a class, and an optional parenthesis.
+      "^[(?i:]+$",
+      "^\\(?i:$",
+    ]) {
+      it(`takes the pattern ${JSON.stringify(pattern)}`, () => {
+        expect(paramIssues({ type: "string", pattern, maxLength: 64 })).toEqual([]);
+      });
+    }
 
     it("takes a top-level alternation, which the agents' wrapped form bounds as a whole", () => {
       const pattern = "^a|b$";
@@ -2644,9 +2818,898 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       expect(issuesOf(agent({ controls: [control({ command: "say hi" })] }))).toEqual([
         expect.stringMatching(/^controls\.0: .*command/),
       ]);
-      expect(issuesOf(agent({ controls: [control({ requires: { dialect: "x" } })] }))).toEqual([
-        expect.stringMatching(/^controls\.0\.requires: .*dialect/),
+      expect(
+        issuesOf(agent({ controls: [control({ requires: { protocol: "bercon" } })] })),
+      ).toEqual([expect.stringMatching(/^controls\.0\.requires: .*protocol/)]);
+    });
+  });
+});
+
+describe("bercon, the arma-reforger dialect, moderation handlers and native RCON (feature 091, ADR 0043 Amendment B)", () => {
+  const RCON = {
+    port: 19999,
+    passwordVar: "RCON_PASSWORD",
+    protocol: "bercon",
+    dialect: "arma-reforger",
+  };
+  const LEGACY_RCON = { port: 25575, passwordVar: "RCON_PASSWORD" };
+  const NATIVE = { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } };
+  /** The moderation controls of plan.md D1. */
+  const MODERATION = [
+    { id: "players.list", version: 1, handler: "players.list" },
+    { id: "players.kick", version: 1, handler: "players.kick" },
+    {
+      id: "players.ban-temporary",
+      version: 1,
+      handler: "players.ban",
+      params: { durationSeconds: { type: "integer", min: 300, max: 604800 } },
+    },
+    { id: "players.ban-permanent", version: 1, handler: "players.ban-permanent" },
+    { id: "bans.list", version: 1, handler: "bans.list" },
+    { id: "bans.remove", version: 1, handler: "bans.remove" },
+  ];
+  const CONTROLS = [{ id: "gamesrv.restart-now", version: 1, handler: "restart" }, ...MODERATION];
+
+  const agent = (extra: Record<string, unknown> = {}) => ({
+    enabled: true,
+    allowedActions: ["status", "restart"],
+    ...extra,
+  });
+
+  /** Every issue of parsing `gameServer` in a plan, as `path: message`. */
+  const planIssues = async (gameServer: unknown) => {
+    const base = await basePlan();
+    return (
+      DeployPlanSchema.safeParse({ ...base, deploy: recreateDeploy(base), gameServer }).error
+        ?.issues ?? []
+    ).map((issue) => `${issue.path.join(".")}: ${issue.message}`);
+  };
+
+  /** Every issue of parsing a declared app's `game`, as `path: message`. */
+  const declaredIssues = (game: unknown) =>
+    (DeclaredAppSchema.safeParse({ schemaVersion: 1, game }).error?.issues ?? []).map(
+      (issue) => `${issue.path.join(".")}: ${issue.message}`,
+    );
+
+  describe("D1's table, for the plan and the declared app", () => {
+    it("docker, console rcon, protocol absent or source, no dialect: console-command as today", async () => {
+      for (const rcon of [LEGACY_RCON, { ...LEGACY_RCON, protocol: "source" }]) {
+        expect(await planIssues({ agent: agent({ console: "rcon", rcon }) })).toEqual([]);
+        expect(declaredIssues({ runtime: "docker", console: "rcon", rcon })).toEqual([]);
+      }
+    });
+
+    it("docker, console rcon, bercon with arma-reforger or no dialect: console-command and controls", async () => {
+      const { dialect: _dialect, ...bercon } = RCON;
+      for (const [rcon, controls] of [
+        [RCON, CONTROLS],
+        [bercon, CONTROLS.slice(0, 1)],
+      ] as const) {
+        expect(await planIssues({ agent: agent({ console: "rcon", rcon, controls }) })).toEqual([]);
+        expect(declaredIssues({ runtime: "docker", console: "rcon", rcon })).toEqual([]);
+      }
+    });
+
+    it("docker, console attach or linuxgsm, with the dialect: controls only", async () => {
+      for (const console of ["attach", "linuxgsm"]) {
+        const parsed = DeployPlanSchema.parse({
+          ...(await basePlan()),
+          deploy: recreateDeploy(await basePlan()),
+          gameServer: { agent: agent({ console, rcon: RCON, controls: CONTROLS }) },
+        });
+        expect(parsed.gameServer?.agent?.rcon).toEqual(RCON);
+        expect(parsed.gameServer?.agent?.controls).toEqual(CONTROLS);
+        expect(declaredIssues({ runtime: "docker", console, rcon: RCON })).toEqual([]);
+      }
+    });
+
+    it("linuxgsm with armarserver, console linuxgsm, bercon and arma-reforger: plan.md D1's example", async () => {
+      const gameServer = {
+        ...NATIVE,
+        agent: agent({ console: "linuxgsm", rcon: RCON, controls: CONTROLS }),
+      };
+      const base = await basePlan();
+      const parsed = DeployPlanSchema.parse({ ...base, deploy: recreateDeploy(base), gameServer });
+      expect(parsed.gameServer?.agent).toMatchObject({ rcon: RCON, controls: CONTROLS });
+      const declared = DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        game: { ...NATIVE, console: "linuxgsm", agent: agent({ rcon: RCON, controls: CONTROLS }) },
+      });
+      expect(declared.game?.agent).toMatchObject({ rcon: RCON, controls: CONTROLS });
+    });
+
+    it("keeps a control's requires.dialect in gameServer.migration.from (feature 092)", () => {
+      const control = { ...MODERATION[0], requires: { dialect: "arma-reforger" } };
+      const from = {
+        ...NATIVE,
+        agent: agent({ console: "linuxgsm", rcon: RCON, controls: [control] }),
+      };
+      expect(GameMigrationFromSchema.safeParse(from).error?.issues ?? []).toEqual([]);
+    });
+  });
+
+  describe("refusals, each saying what to change", () => {
+    it("refuses dialect arma-reforger with protocol source, or with protocol left out", async () => {
+      for (const protocol of ["source", undefined]) {
+        const rcon = { ...RCON, protocol };
+        const said = protocol ?? "left out, which means source";
+        expect(await planIssues({ agent: agent({ console: "rcon", rcon }) })).toEqual([
+          `gameServer.agent.rcon.protocol: is ${said}, but dialect arma-reforger speaks bercon; set protocol: bercon`,
+        ]);
+        expect(declaredIssues({ runtime: "docker", console: "rcon", rcon })).toEqual([
+          `game.rcon.protocol: is ${said}, but dialect arma-reforger speaks bercon; set protocol: bercon`,
+        ]);
+      }
+    });
+
+    it("refuses rcon natively without dialect arma-reforger", async () => {
+      const { dialect: _dialect, ...bercon } = RCON;
+      const message =
+        "serves only controls with console: linuxgsm, and they need its dialect; set rcon.dialect (arma-reforger) with its protocol, or remove rcon";
+      expect(
+        await planIssues({ ...NATIVE, agent: agent({ console: "linuxgsm", rcon: bercon }) }),
+      ).toEqual([`gameServer.agent.rcon: ${message}`]);
+      expect(
+        declaredIssues({ ...NATIVE, console: "linuxgsm", agent: agent({ rcon: bercon }) }),
+      ).toEqual([
+        "game.agent.rcon: serves only controls without console: rcon, and they need its dialect; set rcon.dialect (arma-reforger) with its protocol, or remove rcon",
       ]);
+    });
+
+    it("refuses rcon natively with another serverScript", async () => {
+      const other = { runtime: "linuxgsm", linuxgsm: { serverScript: "mcserver" } };
+      const message =
+        'with dialect arma-reforger is only for linuxgsm.serverScript: armarserver on runtime: "linuxgsm", not mcserver; remove rcon, or set runtime: "docker" to reach this game over RCON';
+      expect(
+        await planIssues({ ...other, agent: agent({ console: "linuxgsm", rcon: RCON }) }),
+      ).toEqual([`gameServer.agent.rcon: ${message}`]);
+      expect(
+        declaredIssues({ ...other, console: "linuxgsm", agent: agent({ rcon: RCON }) }),
+      ).toEqual([`game.agent.rcon: ${message}`]);
+      expect(declaredIssues({ ...other, console: "linuxgsm", rcon: RCON })).toEqual([
+        `game.rcon: ${message}`,
+      ]);
+    });
+
+    it("refuses console: rcon natively with today's message alone", async () => {
+      const today =
+        'cannot be "rcon" with runtime: "linuxgsm": bare-metal LinuxGSM sends console commands through the game\'s tmux session, so set console to "linuxgsm" (or use runtime: "docker" to reach the game over RCON)';
+      expect(
+        await planIssues({ ...NATIVE, agent: agent({ console: "rcon", rcon: RCON }) }),
+      ).toEqual([`gameServer.console: ${today}`]);
+      expect(declaredIssues({ ...NATIVE, console: "rcon", rcon: RCON })).toEqual([
+        `game.console: ${today}`,
+      ]);
+    });
+
+    it("refuses rcon in Docker with neither console: rcon nor a dialect", async () => {
+      const { dialect: _dialect, ...bercon } = RCON;
+      expect(await planIssues({ agent: agent({ console: "attach", rcon: bercon }) })).toEqual([
+        "gameServer.agent.rcon: serves only controls with console: attach, and they need its dialect; set rcon.dialect (arma-reforger) with its protocol, set console: rcon, or remove rcon",
+      ]);
+      expect(declaredIssues({ runtime: "docker", console: "linuxgsm", rcon: bercon })).toEqual([
+        "game.rcon: serves only controls with console: linuxgsm, and they need its dialect; set rcon.dialect (arma-reforger) with its protocol, or remove rcon",
+      ]);
+    });
+
+    it("refuses a moderation handler without a dialect", async () => {
+      for (const control of MODERATION) {
+        expect(
+          await planIssues({
+            agent: agent({ console: "rcon", rcon: LEGACY_RCON, controls: [control] }),
+          }),
+          control.handler,
+        ).toEqual([
+          `gameServer.agent.controls.0.handler: runs ${control.handler} through the game's RCON, which needs rcon.dialect; set rcon with protocol and dialect (arma-reforger), or remove this control`,
+        ]);
+      }
+      expect(
+        await planIssues({ agent: agent({ console: "attach", controls: MODERATION.slice(0, 1) }) }),
+      ).toEqual([
+        "gameServer.agent.controls.0.handler: runs players.list through the game's RCON, which needs rcon.dialect; set rcon with protocol and dialect (arma-reforger), or remove this control",
+      ]);
+    });
+
+    it("refuses a moderation handler with a dialect that lacks it", () => {
+      const { "bans.remove": _remove, ...handlers } = GAME_RCON_DIALECTS["arma-reforger"].handlers;
+      const lacking = { lacking: { protocol: "bercon" as const, handlers, unsupported: [] } };
+      expect(gameControlDialectIssue("bans.remove", "lacking", lacking)).toBe(
+        "runs bans.remove, which dialect lacking doesn't support; remove this control",
+      );
+      expect(gameControlDialectIssue("bans.list", "lacking", lacking)).toBeUndefined();
+      // Action handlers and test.ping need no dialect.
+      expect(gameControlDialectIssue("restart", undefined)).toBeUndefined();
+      expect(gameControlDialectIssue("test.ping", undefined)).toBeUndefined();
+      for (const control of MODERATION) {
+        expect(
+          gameControlDialectIssue(control.handler as "players.list", "arma-reforger"),
+        ).toBeUndefined();
+      }
+    });
+
+    it("refuses requires.dialect that doesn't match rcon.dialect", async () => {
+      const control = {
+        id: "test.ping",
+        version: 1,
+        handler: "test.ping",
+        requires: { dialect: "arma-reforger" },
+      };
+      expect(
+        await planIssues({
+          agent: agent({ console: "rcon", rcon: LEGACY_RCON, controls: [control] }),
+        }),
+      ).toEqual([
+        "gameServer.agent.controls.0.requires.dialect: is arma-reforger, but rcon has no dialect; set rcon.dialect: arma-reforger with its protocol, or remove this control",
+      ]);
+      expect(
+        declaredIssues({ ...NATIVE, console: "linuxgsm", agent: agent({ controls: [control] }) }),
+      ).toEqual([
+        "game.agent.controls.0.requires.dialect: is arma-reforger, but rcon has no dialect; set rcon.dialect: arma-reforger with its protocol, or remove this control",
+      ]);
+      expect(
+        await planIssues({ agent: agent({ console: "rcon", rcon: RCON, controls: [control] }) }),
+      ).toEqual([]);
+    });
+
+    const ban = (min: number, max: number) =>
+      planIssues({
+        agent: agent({
+          console: "rcon",
+          rcon: RCON,
+          controls: [
+            {
+              id: "players.ban",
+              version: 1,
+              handler: "players.ban",
+              params: { durationSeconds: { type: "integer", min, max } },
+            },
+          ],
+        }),
+      });
+
+    for (const [min, max] of [
+      [59, 3600],
+      [60, 31_536_001],
+      [-1, 3600],
+    ] as const) {
+      it(`refuses players.ban's durationSeconds from ${min} to ${max}, outside 60 to 31536000`, async () => {
+        expect(await ban(min, max)).toEqual([
+          "gameServer.agent.controls.0.params.durationSeconds: must stay within 60 to 31536000, players.ban's own limits for durationSeconds; narrow min and max",
+        ]);
+      });
+    }
+
+    it("refuses players.ban's durationSeconds with min 0, a permanent ban", async () => {
+      expect(await ban(0, 3600)).toEqual([
+        "gameServer.agent.controls.0.params.durationSeconds: must not take 0, which bans permanently; grant players.ban-permanent for that, and keep min within 60 to 31536000",
+      ]);
+      expect(await ban(60, 31_536_000)).toEqual([]);
+    });
+
+    it("refuses a moderation handler's fixed argument changed, or one it doesn't take", async () => {
+      const kick = (params: unknown) =>
+        planIssues({
+          agent: agent({
+            console: "rcon",
+            rcon: RCON,
+            controls: [{ id: "players.kick", version: 1, handler: "players.kick", params }],
+          }),
+        });
+      expect(
+        await kick({ playerName: { type: "string", pattern: "^.+$", maxLength: 64 } }),
+      ).toEqual([
+        expect.stringMatching(
+          /^gameServer\.agent\.controls\.0\.params\.playerName: must be players\.kick's own playerName/,
+        ),
+      ]);
+      expect(await kick({ reason: { type: "string", pattern: "^.+$", maxLength: 64 } })).toEqual([
+        "gameServer.agent.controls.0.params.reason: players.kick takes only playerId, playerName; remove reason",
+      ]);
+      expect(await kick({ playerId: { type: "integer", min: 0, max: 2 ** 31 } })).toEqual([
+        "gameServer.agent.controls.0.params.playerId: must stay within 0 to 2147483647, players.kick's own limits for playerId; narrow min and max",
+      ]);
+    });
+  });
+
+  describe("the tables", () => {
+    it("lists arma-reforger's protocol, native script, every handler with its permission, and announce as unsupported", () => {
+      expect(GAME_RCON_DIALECT_IDS).toEqual(["arma-reforger"]);
+      expect(GAME_RCON_DIALECTS["arma-reforger"]).toEqual({
+        protocol: "bercon",
+        nativeServerScript: "armarserver",
+        handlers: {
+          "players.list": { permission: "monitor" },
+          "players.kick": { permission: "admin" },
+          "players.ban": { permission: "admin" },
+          "players.ban-permanent": { permission: "admin" },
+          "bans.list": { permission: "admin" },
+          "bans.remove": { permission: "admin" },
+        },
+        unsupported: ["announce"],
+      });
+    });
+
+    it("gives the moderation handlers their fixed arguments (spec FR-9151) and no action", () => {
+      const player = {
+        playerId: { type: "integer", min: 0, max: 2_147_483_647 },
+        playerName: { type: "string", pattern: "^\\P{Cc}+$", maxLength: 64 },
+      };
+      const page = { type: "integer", min: 1, max: 40 };
+      expect({
+        "players.list": GAME_CONTROL_HANDLERS["players.list"],
+        "players.kick": GAME_CONTROL_HANDLERS["players.kick"],
+        "players.ban": GAME_CONTROL_HANDLERS["players.ban"],
+        "players.ban-permanent": GAME_CONTROL_HANDLERS["players.ban-permanent"],
+        "bans.list": GAME_CONTROL_HANDLERS["bans.list"],
+        "bans.remove": GAME_CONTROL_HANDLERS["bans.remove"],
+      }).toEqual({
+        "players.list": { moderation: true, params: {} },
+        "players.kick": { moderation: true, params: player },
+        "players.ban": {
+          moderation: true,
+          params: { ...player, durationSeconds: { type: "integer", min: 60, max: 31_536_000 } },
+        },
+        "players.ban-permanent": { moderation: true, params: player },
+        "bans.list": { moderation: true, params: { page } },
+        "bans.remove": {
+          moderation: true,
+          params: {
+            identityId: {
+              type: "string",
+              pattern:
+                "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+              maxLength: 36,
+            },
+            page,
+          },
+        },
+      });
+      const name = new RegExp(`^(?:${player.playerName.pattern})$`, "u");
+      expect(["Zoë the 2nd", 'a "quoted" #name;'].every((value) => name.test(value))).toBe(true);
+      expect(["", "line\nbreak", "tab\there", "nul\u0000"].some((value) => name.test(value))).toBe(
+        false,
+      );
+      const identity = new RegExp(
+        `^(?:${GAME_CONTROL_HANDLERS["bans.remove"].params.identityId.pattern})$`,
+        "u",
+      );
+      expect(identity.test("0f8fad5b-d9cb-469f-a165-70867728950e")).toBe(true);
+      expect(identity.test("0f8fad5b-d9cb-469f-a165-70867728950e #kick 1")).toBe(false);
+    });
+  });
+
+  describe("gameRconPermission", () => {
+    const withControls = (handlers: readonly string[], rcon: unknown = RCON) =>
+      gameRconPermission(
+        GameServerAgentSchema.parse(
+          agent({
+            console: "linuxgsm",
+            rcon,
+            controls: handlers.map((handler) => ({
+              id: `ctl.${handler.replace(".", "-")}`,
+              version: 1,
+              handler,
+            })),
+          }),
+        ),
+      );
+
+    it("is monitor when players.list is the only moderation handler", () => {
+      expect(withControls(["players.list"])).toBe("monitor");
+      expect(withControls(["players.list", "restart", "test.ping"])).toBe("monitor");
+    });
+
+    it("is admin when any other moderation handler is granted", () => {
+      for (const handler of [
+        "players.kick",
+        "players.ban",
+        "players.ban-permanent",
+        "bans.list",
+        "bans.remove",
+      ]) {
+        expect(withControls(["players.list", handler]), handler).toBe("admin");
+        expect(withControls([handler]), handler).toBe("admin");
+      }
+    });
+
+    it("is monitor with a dialect and no moderation handler, and undefined without a dialect", () => {
+      expect(withControls([])).toBe("monitor");
+      expect(withControls(["restart"])).toBe("monitor");
+      expect(gameRconPermission({})).toBeUndefined();
+      expect(gameRconPermission({ rcon: GameServerRconSchema.parse(LEGACY_RCON) })).toBeUndefined();
+      const { dialect: _dialect, ...bercon } = RCON;
+      expect(gameRconPermission({ rcon: GameServerRconSchema.parse(bercon) })).toBeUndefined();
+    });
+  });
+
+  it("keeps the existing rcon messages for plans without the new fields", async () => {
+    expect(await planIssues({ agent: agent({ console: "attach", rcon: LEGACY_RCON }) })).toEqual([
+      "gameServer.agent.rcon: is only for console: rcon; remove it, or set console: rcon",
+    ]);
+    expect(await planIssues({ agent: agent({ console: "rcon" }) })).toEqual([
+      "gameServer.agent.rcon: is required with console: rcon: the port the game listens on for RCON and the variable holding its password, such as { port: 25575, passwordVar: RCON_PASSWORD }",
+    ]);
+    expect(
+      await planIssues({ ...NATIVE, agent: agent({ console: "linuxgsm", rcon: LEGACY_RCON }) }),
+    ).toEqual([
+      "gameServer.agent.rcon: is only for console: rcon; remove it, or set console: rcon",
+    ]);
+    expect(declaredIssues({ runtime: "docker", console: "attach", rcon: LEGACY_RCON })).toEqual([
+      "game.rcon: is only for console: rcon; remove it, or set console: rcon",
+    ]);
+  });
+});
+
+describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () => {
+  const NO_WEB_PLAN = path.resolve(import.meta.dirname, "__fixtures__/plan-no-web.yaml");
+
+  /** Valheim's ports from plan.md D2: the query port is the game port plus 1. */
+  const VALHEIM = [
+    { name: "game", protocol: "udp", default: 2456, set: [{ lgsm: "port" }] },
+    { name: "query", protocol: "udp", default: 2457, set: "derived" },
+  ];
+
+  /** Arma Reforger's from plan.md D2, one port in two fields, without RCON's `set: agent` (Q9). */
+  const ARMA = [
+    {
+      name: "game",
+      protocol: "udp",
+      default: 2001,
+      set: [
+        { file: "armarserver_config.json", format: "json", pointer: "/bindPort" },
+        { file: "armarserver_config.json", format: "json", pointer: "/publicPort" },
+      ],
+    },
+    {
+      name: "query",
+      protocol: "udp",
+      default: 17777,
+      set: [{ file: "armarserver_config.json", format: "json", pointer: "/a2s/port" }],
+    },
+  ];
+
+  /** Arma Reforger's ports and RCON's, which the native agent's RCON writes (Q9), moved by 10. */
+  const ARMA_RCON = {
+    serverScript: "armarserver",
+    ports: [
+      ...ARMA,
+      { name: "rcon", protocol: "udp", default: 19999, public: false, set: "agent" },
+    ],
+    portOffset: 10,
+  };
+
+  /** A native agent with feature 091's RCON on `rconPort`, or without RCON. */
+  const rconAgent = (rconPort?: number) => ({
+    enabled: true,
+    console: "linuxgsm",
+    allowedActions: ["status"],
+    ...(rconPort === undefined
+      ? {}
+      : {
+          rcon: {
+            port: rconPort,
+            passwordVar: "RCON_PASSWORD",
+            protocol: "bercon",
+            dialect: "arma-reforger",
+          },
+        }),
+  });
+
+  const udp = (...ports: number[]) => ports.map((port) => ({ port, protocol: "udp" }));
+
+  /** A native game's plan without web: `linuxgsm` beside its script, and its public ports. */
+  async function nativePlan(
+    linuxgsm: Record<string, unknown>,
+    publicPorts: unknown[],
+    extra: Record<string, unknown> = {},
+  ) {
+    const base = await readArtifact("plan", NO_WEB_PLAN);
+    return {
+      ...base,
+      app: { ...base.app, publicPorts },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "vhserver", ...linuxgsm } },
+      ...extra,
+    };
+  }
+
+  /** Every issue of parsing `plan`, as `path: message`. */
+  const planIssues = (plan: unknown) =>
+    (DeployPlanSchema.safeParse(plan).error?.issues ?? []).map(
+      (issue) => `${issue.path.join(".")}: ${issue.message}`,
+    );
+
+  /** Every issue of parsing a native game's `gameServer` with `linuxgsm` and `agent`. */
+  const gameIssues = (linuxgsm: Record<string, unknown>, agent?: unknown) => {
+    const game = { runtime: "linuxgsm", linuxgsm: { serverScript: "vhserver", ...linuxgsm } };
+    return (GameServerSchema.safeParse({ ...game, agent }).error?.issues ?? []).map(
+      (issue) => `${issue.path.join(".")}: ${issue.message}`,
+    );
+  };
+
+  /** A port with one target, as `set` gives it. */
+  const port = (name: string, defaultPort: number, ...set: unknown[]) => ({
+    name,
+    protocol: "udp",
+    default: defaultPort,
+    set,
+  });
+
+  /** A target in a config file, as `set` gives it. */
+  const file = (name: string, format = "ini", pointer = "/port") => ({
+    file: name,
+    format,
+    pointer,
+  });
+
+  it("parses Valheim's and Arma Reforger's ports from plan.md D2, with and without portOffset", async () => {
+    const games: [readonly object[], readonly number[]][] = [
+      [VALHEIM, [2456, 2457]],
+      [ARMA, [2001, 17777]],
+    ];
+    for (const [ports, defaults] of games) {
+      for (const offset of [undefined, 10]) {
+        const moved = defaults.map((one) => one + (offset ?? 0));
+        const plan = DeployPlanSchema.parse(
+          await nativePlan({ ports, portOffset: offset, diskGb: 8 }, udp(...moved)),
+        );
+        const linuxgsm = linuxGsmOf(plan);
+        expect(linuxgsm?.portOffset).toBe(offset);
+        expect(linuxgsm?.diskGb).toBe(8);
+        // public defaults to true; nothing else is added.
+        expect(linuxgsm?.ports).toEqual(ports.map((entry) => ({ ...entry, public: true })));
+      }
+    }
+  });
+
+  it("parses a native game sharing a server with memoryMb, diskGb and ports, and refuses each one missing by name", async () => {
+    const shares = {
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        shares: { app: "first-app", provider: "hetzner" },
+        edge: "caddy",
+      },
+    };
+    const full = { memoryMb: 4096, diskGb: 8, ports: VALHEIM };
+    const shared = DeployPlanSchema.parse(await nativePlan(full, udp(2456, 2457), shares));
+    expect(linuxGsmOf(shared)).toMatchObject({ memoryMb: 4096, diskGb: 8 });
+    for (const field of ["memoryMb", "diskGb", "ports"] as const) {
+      const { [field]: _missing, ...rest } = full;
+      expect(planIssues(await nativePlan(rest, udp(2456, 2457), shares))).toEqual([
+        `gameServer.linuxgsm: needs linuxgsm.${field} on a shared server (target.shares): OpsCrew counts every game's memory and disk on the server and moves its ports apart from the other apps'; set it, or give the game a server of its own`,
+      ]);
+    }
+    expect(planIssues(await nativePlan({}, udp(2456, 2457), shares))).toEqual([
+      expect.stringMatching(
+        /^gameServer\.linuxgsm: needs linuxgsm\.memoryMb, linuxgsm\.diskGb and linuxgsm\.ports on a shared server .*; set them, or/,
+      ),
+    ]);
+  });
+
+  describe("refusals of an entry, each naming the field and what to do", () => {
+    it("refuses a duplicate name", () => {
+      expect(gameIssues({ ports: [VALHEIM[0], { ...VALHEIM[1], name: "game" }] })).toEqual([
+        "linuxgsm.ports.1.name: repeats game; give each port its own name",
+      ]);
+    });
+
+    it("refuses two entries with the same port and protocol, but not on two protocols", () => {
+      expect(gameIssues({ ports: [VALHEIM[0], { ...VALHEIM[1], default: 2456 }] })).toEqual([
+        "linuxgsm.ports.1.default: is 2456/udp, as port game is; list each port once",
+      ]);
+      const tcp = { ...VALHEIM[1], default: 2456, protocol: "tcp" };
+      expect(gameIssues({ ports: [VALHEIM[0], tcp] })).toEqual([]);
+    });
+
+    it("refuses a default plus portOffset under 1024 or over 65535", () => {
+      expect(gameIssues({ ports: [port("game", 80, { lgsm: "port" })] })).toEqual([
+        "linuxgsm.ports.0.default: is 80, under 1024, which the game's own Linux user can't open; set the game to a port from 1024 up, in its config and here",
+      ]);
+      const over = gameIssues({ ports: [port("game", 65000, { lgsm: "port" })], portOffset: 1000 });
+      expect(over).toEqual([
+        "linuxgsm.ports.0.default: moves to 66000 with portOffset 1000, over 65535, the highest port; lower portOffset",
+      ]);
+    });
+
+    it("refuses ports of which none has targets", () => {
+      expect(gameIssues({ ports: [VALHEIM[1]] })).toEqual([
+        expect.stringMatching(
+          /^linuxgsm\.ports: must have at least one port with targets in set: .*; give the game's main port its LinuxGSM setting or config field$/,
+        ),
+      ]);
+    });
+
+    it("takes set: agent with feature 091's agent.rcon on that moved port (plan.md Q9)", () => {
+      expect(gameIssues(ARMA_RCON, rconAgent(20009))).toEqual([]);
+      expect(gameIssues({ ports: [VALHEIM[0], { ...VALHEIM[1], set: "auto" }] })).toEqual([
+        expect.stringMatching(
+          /^linuxgsm\.ports\.1\.set: must be "derived" .*, "agent" .* or a list of 1 to 4 targets/,
+        ),
+      ]);
+    });
+  });
+
+  describe("refusals of a target, each naming the field and what to do", () => {
+    it("takes LinuxGSM port settings and refuses another variable", () => {
+      for (const lgsm of ["port", "queryport", "rconport", "port2port"]) {
+        expect(gameIssues({ ports: [port("game", 2456, { lgsm })] })).toEqual([]);
+      }
+      for (const lgsm of ["Port", "servername", "query_port", "1port", `${"a".repeat(32)}port`]) {
+        expect(gameIssues({ ports: [port("game", 2456, { lgsm })] })).toEqual([
+          "linuxgsm.ports.0.set.0.lgsm: must be a LinuxGSM port setting, lowercase letters and digits ending in port, such as port or queryport; use the name the game's _default.cfg gives it",
+        ]);
+      }
+    });
+
+    it("refuses a file in lgsm or config-lgsm, a secrets-* file and an absolute path", () => {
+      for (const [name, why] of [
+        ["lgsm/config-lgsm/vhserver/vhserver.cfg", "inside LinuxGSM's own `lgsm` folder"],
+        ["config-lgsm/vhserver.cfg", "inside LinuxGSM's own `config-lgsm` folder"],
+        ["secrets-vhserver.cfg", "a LinuxGSM `secrets-*` file"],
+      ] as const) {
+        expect(gameIssues({ ports: [port("game", 2456, file(name))] })).toEqual([
+          expect.stringMatching(
+            new RegExp(
+              `^linuxgsm\\.ports\\.0\\.set\\.0\\.file: must not be ${why.replace(/[*]/g, "\\*")}.*; name the game's own config file, or write a LinuxGSM setting with \\{ lgsm: <name> \\}$`,
+            ),
+          ),
+        ]);
+      }
+      const absolute = file("/home/vhserver/server.cfg");
+      expect(gameIssues({ ports: [port("game", 2456, absolute)] })).toEqual([
+        expect.stringMatching(
+          /^linuxgsm\.ports\.0\.set\.0\.file: must be a relative path .*absolute path.*; give the game's config file relative to serverfiles/,
+        ),
+      ]);
+    });
+
+    it("refuses a format whose extension doesn't fit", () => {
+      const properties = file("server.properties", "json");
+      expect(gameIssues({ ports: [port("game", 2456, properties)] })).toEqual([
+        "linuxgsm.ports.0.set.0.file: must end in .json for format: json; choose the format that fits the file, or another file",
+      ]);
+    });
+
+    it("refuses a pointer feature 089 refuses, and takes a port-named one", () => {
+      const secret = file("server.json", "json", "/rcon/password");
+      expect(gameIssues({ ports: [port("game", 2001, secret)] })).toEqual([
+        expect.stringMatching(
+          /^linuxgsm\.ports\.0\.set\.0\.pointer: names "password", which looks like a secret/,
+        ),
+      ]);
+      const element = file("server.json", "json", "/players/0");
+      expect(gameIssues({ ports: [port("game", 2001, element)] })).toEqual([
+        expect.stringMatching(/^linuxgsm\.ports\.0\.set\.0\.pointer: names "0", an array index/),
+      ]);
+      // 089 keeps a granted port field read-only; a port target writes exactly such a field.
+      const bindPort = file("server.json", "json", "/game/bindPort");
+      expect(gameIssues({ ports: [port("game", 2001, bindPort)] })).toEqual([]);
+      for (const [name, pointer, format] of [
+        ["a2s.json", "/a2s/port", "json"],
+        ["server.ini", "/QueryPort", "ini"],
+        ["server.properties", "/server-port", "properties"],
+      ] as const) {
+        expect(gameIssues({ ports: [port("game", 2001, file(name, format, pointer))] })).toEqual(
+          [],
+        );
+      }
+      // Only the port-named part of 089's rule is lifted: an address or a command stays refused.
+      for (const [pointer, key, part] of [
+        ["/bindAddress", "bindAddress", "BIND"],
+        ["/startCommand", "startCommand", "COMMAND"],
+        ["/modsDir", "modsDir", "MODS"],
+      ] as const) {
+        expect(
+          gameIssues({ ports: [port("game", 2001, file("a.json", "json", pointer))] }),
+        ).toEqual([
+          `linuxgsm.ports.0.set.0.pointer: names "${key}", whose ${part} marks a port, address, command, file location or mod that owners may not change; point this target at the port's own field`,
+        ]);
+      }
+      // A port part elsewhere in the name isn't enough: the key's own name decides.
+      for (const pointer of ["/rconPortCommand", "/queryPortHost", "/portDir"]) {
+        const issues = gameIssues({ ports: [port("game", 2001, file("a.json", "json", pointer))] });
+        expect(issues, pointer).toHaveLength(1);
+        expect(issues[0], pointer).toMatch(/; point this target at the port's own field$/);
+      }
+      expect(
+        gameIssues({ ports: [port("game", 2001, file("a.json", "json", "/queryPort2"))] }),
+      ).toEqual([]);
+    });
+
+    it("refuses two targets on the same variable, or on the same file and pointer", () => {
+      const twice = [port("game", 2456, { lgsm: "port" }), port("query", 2457, { lgsm: "port" })];
+      expect(gameIssues({ ports: twice })).toEqual([
+        "linuxgsm.ports.1.set.0.lgsm: writes the LinuxGSM setting port, which a target of port game writes already; keep one target for it",
+      ]);
+      const bindPort = file("a.json", "json", "/bindPort");
+      expect(gameIssues({ ports: [port("game", 2001, bindPort, bindPort)] })).toEqual([
+        "linuxgsm.ports.0.set.1.pointer: writes /bindPort of a.json, which a target of port game writes already; keep one target for it",
+      ]);
+    });
+
+    it("counts an ini pointer in another letter case as the same target", () => {
+      const upper = file("server.ini", "ini", "/Server/Port");
+      const lower = file("server.ini", "ini", "/server/port");
+      expect(gameIssues({ ports: [port("game", 2456, upper, lower)] })).toEqual([
+        "linuxgsm.ports.0.set.1.pointer: writes /server/port of server.ini, which a target of port game writes already; keep one target for it",
+      ]);
+    });
+
+    it("compares a target's file by its normalized path", () => {
+      const dotted = file("./a.json", "json", "/bindPort");
+      const plain = file("a.json", "json", "/bindPort");
+      expect(gameIssues({ ports: [port("game", 2001, dotted, plain)] })).toEqual([
+        expect.stringMatching(
+          /^linuxgsm\.ports\.0\.set\.0\.file: must not contain `\.` path segments/,
+        ),
+        "linuxgsm.ports.0.set.1.pointer: writes /bindPort of a.json, which a target of port game writes already; keep one target for it",
+      ]);
+    });
+  });
+
+  describe("refusals in the plan, each naming the field and what to do", () => {
+    it("refuses portOffset without ports, or outside 0 to 1000", () => {
+      expect(gameIssues({ portOffset: 10 })).toEqual([
+        "linuxgsm.portOffset: is only for a game with ports: it moves the ports linuxgsm.ports lists; remove portOffset, or list the game's ports",
+      ]);
+      for (const portOffset of [-1, 1001]) {
+        expect(gameIssues({ ports: VALHEIM, portOffset })).toEqual([
+          "linuxgsm.portOffset: must be a whole number from 0 to 1000: how far every port in linuxgsm.ports moves, such as 10",
+        ]);
+      }
+    });
+
+    it("refuses a public port's moved port missing from app.publicPorts, or an extra port there", async () => {
+      const valheim = { ports: VALHEIM, portOffset: 10 };
+      expect(planIssues(await nativePlan(valheim, udp(2466)))).toEqual([
+        "app.publicPorts: must list 2467/udp, where linuxgsm.ports' public query port moves to; add it, or set public: false on that port",
+      ]);
+      expect(planIssues(await nativePlan(valheim, udp(2466, 2467, 27015)))).toEqual([
+        "app.publicPorts.2: is 27015/udp, where no port in gameServer.linuxgsm.ports moves to: with ports set, app.publicPorts lists exactly the game's public ports; remove it, or add it to linuxgsm.ports",
+      ]);
+    });
+
+    it("refuses a port that isn't public in app.publicPorts", async () => {
+      const ports = [
+        VALHEIM[0],
+        {
+          name: "rcon",
+          protocol: "tcp",
+          default: 2458,
+          public: false,
+          set: [{ lgsm: "rconport" }],
+        },
+      ];
+      const listed = [...udp(2456), { port: 2458, protocol: "tcp" }];
+      expect(planIssues(await nativePlan({ ports }, listed))).toEqual([
+        "app.publicPorts.1: is 2458/tcp, linuxgsm.ports' rcon port, which is not public; remove it, or set public: true on that port",
+      ]);
+      expect(planIssues(await nativePlan({ ports }, udp(2456)))).toEqual([]);
+    });
+
+    it("refuses agent.query.port that is no moved udp port", () => {
+      const agent = (queryPort: number) => ({
+        enabled: true,
+        console: "linuxgsm",
+        allowedActions: ["status"],
+        query: { protocol: "a2s", port: queryPort },
+      });
+      const valheim = { ports: VALHEIM, portOffset: 10 };
+      expect(gameIssues(valheim, agent(2467))).toEqual([]);
+      expect(gameIssues(valheim, agent(2457))).toEqual([
+        "agent.query.port: is 2457, where no udp port in linuxgsm.ports moves to; set it to the moved query port, 2466 or 2467",
+      ]);
+    });
+
+    it("refuses set: agent without agent.rcon, naming ports[].set", () => {
+      const issue =
+        'linuxgsm.ports.2.set: is "agent", but the agent has no rcon to write port rcon; add agent.rcon on port 20009, or list the port\'s targets in set';
+      expect(gameIssues(ARMA_RCON, rconAgent())).toEqual([issue]);
+      expect(gameIssues(ARMA_RCON)).toEqual([issue]);
+    });
+
+    it("refuses set: agent when agent.rcon is on another moved port, naming ports[].set", () => {
+      // 17787 is where the query port moves: a port of linuxgsm.ports, but not this one.
+      expect(gameIssues(ARMA_RCON, rconAgent(17787))).toEqual([
+        'linuxgsm.ports.2.set: is "agent", but agent.rcon.port is 17787, not 20009, where port rcon moves; set agent.rcon.port to 20009, or list the port\'s targets in set',
+      ]);
+    });
+
+    it("refuses agent.rcon.port that no port in linuxgsm.ports moves to", () => {
+      // RCON's own port before portOffset moves it, with no port of linuxgsm.ports on it.
+      expect(gameIssues({ ...ARMA_RCON, ports: ARMA }, rconAgent(19999))).toEqual([
+        'agent.rcon.port: is 19999, where no port in linuxgsm.ports moves to; list the game\'s RCON port there with set: "agent", and set this to where it moves',
+      ]);
+    });
+
+    it("refuses a writableConfigs field or key that a target writes, in the plan and the declared app", () => {
+      const minecraft = [
+        port("game", 25565, file("server.properties", "properties", "/server-port")),
+      ];
+      const agent = (...writableConfigs: unknown[]) => ({
+        enabled: true,
+        console: "linuxgsm",
+        allowedActions: ["status", "config-edit"],
+        writableConfigs,
+      });
+      const typed = {
+        path: "armarserver_config.json",
+        format: "json",
+        fields: [
+          { pointer: "/game/maxPlayers", type: "integer", min: 1, max: 128 },
+          { pointer: "/bindPort", type: "integer", min: 1, max: 65535, access: "read" },
+        ],
+      };
+      const legacy = { path: "server.properties", allowedKeys: ["motd", "server-port"] };
+      const typedIssue =
+        "agent.writableConfigs.0.fields.1.pointer: names /bindPort of armarserver_config.json, which linuxgsm.ports' game port writes, and the agent never changes a port; remove this field";
+      const legacyIssue =
+        "agent.writableConfigs.0.allowedKeys.1: names server-port of server.properties, which linuxgsm.ports' game port writes, and the agent never changes a port; remove this key";
+      expect(gameIssues({ ports: ARMA }, agent(typed))).toEqual([typedIssue]);
+      expect(gameIssues({ ports: minecraft }, agent(legacy))).toEqual([legacyIssue]);
+      // Other fields and keys of those files stay grantable.
+      const otherField = { ...typed, fields: [typed.fields[0]] };
+      expect(gameIssues({ ports: ARMA }, agent(otherField))).toEqual([]);
+      const otherKey = { ...legacy, allowedKeys: ["motd"] };
+      expect(gameIssues({ ports: minecraft }, agent(otherKey))).toEqual([]);
+      const declared = DeclaredAppSchema.safeParse({
+        schemaVersion: 1,
+        game: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver", ports: ARMA },
+          console: "linuxgsm",
+          agent: agent(typed),
+        },
+      });
+      const declaredIssues = (declared.error?.issues ?? []).map(
+        (issue) => `${issue.path.join(".")}: ${issue.message}`,
+      );
+      expect(declaredIssues).toEqual([`game.${typedIssue}`]);
+    });
+
+    it("refuses a writableConfigs field holding a target's field, and an ini field or key in another letter case", () => {
+      const agent = (writableConfig: unknown) => ({
+        enabled: true,
+        console: "linuxgsm",
+        allowedActions: ["status", "config-edit"],
+        writableConfigs: [writableConfig],
+      });
+      const maxPlayers = { pointer: "/game/maxPlayers", type: "integer", min: 1, max: 128 };
+      const a2s = {
+        path: "armarserver_config.json",
+        format: "json",
+        fields: [maxPlayers, { pointer: "/a2s", type: "integer", min: 1, max: 65535 }],
+      };
+      expect(gameIssues({ ports: ARMA }, agent(a2s))).toEqual([
+        "agent.writableConfigs.0.fields.1.pointer: names /a2s of armarserver_config.json, which linuxgsm.ports' query port writes, and the agent never changes a port; remove this field",
+      ]);
+      const ini = [port("game", 2456, file("server.ini", "ini", "/Server/Port"))];
+      const typed = {
+        path: "server.ini",
+        format: "ini",
+        fields: [
+          { pointer: "/Server/MaxPlayers", type: "integer", min: 1, max: 64 },
+          { pointer: "/server/port", type: "integer", min: 1, max: 65535, access: "read" },
+        ],
+      };
+      expect(gameIssues({ ports: ini }, agent(typed))).toEqual([
+        "agent.writableConfigs.0.fields.1.pointer: names /server/port of server.ini, which linuxgsm.ports' game port writes, and the agent never changes a port; remove this field",
+      ]);
+      const legacy = { path: "server.ini", allowedKeys: ["motd", "PORT"] };
+      expect(gameIssues({ ports: ini }, agent(legacy))).toEqual([
+        "agent.writableConfigs.0.allowedKeys.1: names PORT of server.ini, which linuxgsm.ports' game port writes, and the agent never changes a port; remove this key",
+      ]);
+    });
+
+    it("refuses diskGb outside 1 to 4096", () => {
+      expect(gameIssues({ diskGb: 4096 })).toEqual([]);
+      for (const diskGb of [0, 4097, 2.5]) {
+        expect(gameIssues({ diskGb })).toEqual([
+          "linuxgsm.diskGb: must be a whole number of GB from 1 to 4096: the disk the game's installation and worlds need, such as 8",
+        ]);
+      }
     });
   });
 });

@@ -506,7 +506,7 @@
             },
             "rubyRuntime": {
               "type": "string",
-              "enum": []
+              "enum": ["puma", "puma-thruster", "falcon"]
             },
             "rubyVersion": {
               "type": "string",
@@ -557,6 +557,17 @@
             "otpVersion": {
               "type": "string",
               "enum": ["26", "27", "28"]
+            },
+            "jsRuntime": {
+              "type": "string",
+              "enum": []
+            },
+            "denoPermissions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(net|env|read|write)(=[A-Za-z0-9_.:/-]+(?:,[A-Za-z0-9_.:/-]+)*)?$"
+              }
             }
           },
           "required": ["builder", "chosen", "reason", "runtime", "probe"],
@@ -625,6 +636,30 @@
               "type": "integer",
               "minimum": 64,
               "maximum": 4096
+            },
+            "sharedPorts": {
+              "maxItems": 128,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "app": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,40}$"
+                  },
+                  "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "enum": ["tcp", "udp"]
+                  }
+                },
+                "required": ["app", "port", "protocol"],
+                "additionalProperties": false
+              }
             }
           },
           "required": ["provider", "mode", "location", "serverType", "backups"],
@@ -1832,6 +1867,10 @@
         }
       ]
     },
+    "designOption": {
+      "type": "string",
+      "minLength": 1
+    },
     "servers": {
       "type": "array",
       "items": {
@@ -2729,6 +2768,16 @@
                   "pooler": {
                     "type": "string",
                     "const": "pgbouncer"
+                  },
+                  "poolSize": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "maxClients": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 900
                   }
                 },
                 "additionalProperties": false
@@ -4903,6 +4952,93 @@
               "type": "integer",
               "minimum": 10,
               "maximum": 6400
+            },
+            "diskGb": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            },
+            "ports": {
+              "minItems": 1,
+              "maxItems": 16,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "enum": ["tcp", "udp"]
+                  },
+                  "default": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "public": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "set": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": ["derived", "agent"]
+                      },
+                      {
+                        "minItems": 1,
+                        "maxItems": 4,
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "lgsm": {
+                                  "type": "string",
+                                  "pattern": "^(?:[a-z][a-z0-9]{0,30})?port$"
+                                }
+                              },
+                              "required": ["lgsm"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "file": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "format": {
+                                  "type": "string",
+                                  "enum": ["json", "ini", "properties", "keyvalue"]
+                                },
+                                "pointer": {
+                                  "type": "string",
+                                  "maxLength": 256,
+                                  "pattern": "^[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]*$"
+                                }
+                              },
+                              "required": ["file", "format", "pointer"],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "required": ["name", "protocol", "default", "set"],
+                "additionalProperties": false
+              }
+            },
+            "portOffset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
             }
           },
           "required": ["serverScript"],
@@ -4944,7 +5080,11 @@
                 },
                 "protocol": {
                   "type": "string",
-                  "enum": ["source"]
+                  "enum": ["source", "bercon"]
+                },
+                "dialect": {
+                  "type": "string",
+                  "enum": ["arma-reforger"]
                 }
               },
               "required": ["port", "passwordVar"],
@@ -5198,7 +5338,13 @@
                       "console-stream",
                       "world-backup",
                       "game-update",
-                      "test.ping"
+                      "test.ping",
+                      "players.list",
+                      "players.kick",
+                      "players.ban",
+                      "players.ban-permanent",
+                      "bans.list",
+                      "bans.remove"
                     ]
                   },
                   "requires": {
@@ -5211,6 +5357,10 @@
                       "console": {
                         "type": "string",
                         "enum": ["attach", "linuxgsm", "rcon"]
+                      },
+                      "dialect": {
+                        "type": "string",
+                        "enum": ["arma-reforger"]
                       }
                     },
                     "additionalProperties": false
@@ -5460,6 +5610,93 @@
                       "type": "integer",
                       "minimum": 10,
                       "maximum": 6400
+                    },
+                    "diskGb": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 4096
+                    },
+                    "ports": {
+                      "minItems": 1,
+                      "maxItems": 16,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                          },
+                          "protocol": {
+                            "type": "string",
+                            "enum": ["tcp", "udp"]
+                          },
+                          "default": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535
+                          },
+                          "public": {
+                            "default": true,
+                            "type": "boolean"
+                          },
+                          "set": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": ["derived", "agent"]
+                              },
+                              {
+                                "minItems": 1,
+                                "maxItems": 4,
+                                "type": "array",
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "lgsm": {
+                                          "type": "string",
+                                          "pattern": "^(?:[a-z][a-z0-9]{0,30})?port$"
+                                        }
+                                      },
+                                      "required": ["lgsm"],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "file": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        },
+                                        "format": {
+                                          "type": "string",
+                                          "enum": ["json", "ini", "properties", "keyvalue"]
+                                        },
+                                        "pointer": {
+                                          "type": "string",
+                                          "maxLength": 256,
+                                          "pattern": "^[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]*$"
+                                        }
+                                      },
+                                      "required": ["file", "format", "pointer"],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "required": ["name", "protocol", "default", "set"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "portOffset": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000
                     }
                   },
                   "required": ["serverScript"],
@@ -5501,7 +5738,11 @@
                         },
                         "protocol": {
                           "type": "string",
-                          "enum": ["source"]
+                          "enum": ["source", "bercon"]
+                        },
+                        "dialect": {
+                          "type": "string",
+                          "enum": ["arma-reforger"]
                         }
                       },
                       "required": ["port", "passwordVar"],
@@ -5755,7 +5996,13 @@
                               "console-stream",
                               "world-backup",
                               "game-update",
-                              "test.ping"
+                              "test.ping",
+                              "players.list",
+                              "players.kick",
+                              "players.ban",
+                              "players.ban-permanent",
+                              "bans.list",
+                              "bans.remove"
                             ]
                           },
                           "requires": {
@@ -5768,6 +6015,10 @@
                               "console": {
                                 "type": "string",
                                 "enum": ["attach", "linuxgsm", "rcon"]
+                              },
+                              "dialect": {
+                                "type": "string",
+                                "enum": ["arma-reforger"]
                               }
                             },
                             "additionalProperties": false
@@ -6524,6 +6775,30 @@
                       "type": "integer",
                       "minimum": 64,
                       "maximum": 4096
+                    },
+                    "sharedPorts": {
+                      "maxItems": 128,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "app": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9-]{0,40}$"
+                          },
+                          "port": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535
+                          },
+                          "protocol": {
+                            "type": "string",
+                            "enum": ["tcp", "udp"]
+                          }
+                        },
+                        "required": ["app", "port", "protocol"],
+                        "additionalProperties": false
+                      }
                     }
                   },
                   "required": ["provider", "mode", "location", "serverType", "backups"],
@@ -7050,7 +7325,7 @@
                 },
                 "rubyRuntime": {
                   "type": "string",
-                  "enum": []
+                  "enum": ["puma", "puma-thruster", "falcon"]
                 },
                 "rubyVersion": {
                   "type": "string",
@@ -7101,6 +7376,17 @@
                 "otpVersion": {
                   "type": "string",
                   "enum": ["26", "27", "28"]
+                },
+                "jsRuntime": {
+                  "type": "string",
+                  "enum": []
+                },
+                "denoPermissions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(net|env|read|write)(=[A-Za-z0-9_.:/-]+(?:,[A-Za-z0-9_.:/-]+)*)?$"
+                  }
                 }
               },
               "required": ["builder", "chosen", "reason", "runtime", "probe"],

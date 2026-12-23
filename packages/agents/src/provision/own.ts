@@ -127,6 +127,7 @@ import {
 } from "../shares/first-app";
 import { secondAppLogin } from "../shares/login";
 import { readShares } from "../shares/reference";
+import { portsNotShared, sharedPortsStep } from "../status/other-apps";
 import { hasAppInterface } from "../vpn/dashboards";
 import {
   crashLoopApprovalDetails,
@@ -139,6 +140,7 @@ import {
 import { setCreatedVariables } from "./created";
 import { type CloudflareSetup, cloudflareTokenMissing } from "./credentials";
 import { desiredDrills, drillEnv } from "./drills";
+import { linuxGsmHostPorts } from "./linuxgsm";
 import { type PlanAndApplyResult, planAndApply } from "./plan-apply";
 import type { ServerReach } from "./secrets";
 import type {
@@ -447,8 +449,9 @@ export async function desiredHost(
   const gameBoundsHash = gameAgentCfg === undefined ? undefined : gameAgentBoundsHash(plan);
   const crashLoop = desiredCrashLoopOf(plan);
   const first =
-    run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps)));
+    run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps, plan)));
   const publicPorts = allPublicPortsOf(plan).map((entry) => `${entry.port}/${entry.protocol}`);
+  const linuxGsmPorts = linuxGsmHostPorts(plan);
   return {
     ...(await hostLogin(deps, run, input)),
     hostnames: siteHosts(plan),
@@ -457,6 +460,7 @@ export async function desiredHost(
     access: run.target.access,
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
     ...(linuxGsmOf(plan) !== undefined ? { linuxGsm: true } : {}),
+    ...(linuxGsmPorts.length > 0 ? { linuxGsmPorts } : {}),
     ...(tunnel !== undefined ? { tunnel } : {}),
     ...(portainer !== undefined ? { portainer } : {}),
     ...(Object.keys(sysctl).length > 0 ? { sysctl } : {}),
@@ -479,16 +483,42 @@ export async function desiredHost(
 }
 
 /**
- * The first app of the second app `deps.paths` belongs to, read through its reference
- * (`own.shares`, its folder or the server's facts) as {@link firstAppView} reads it.
- * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no reference, or from `firstApp`.
+ * The first app of the second app `plan` (of `deps.paths`), read through its reference
+ * (`own.shares`, its folder or the server's facts) as {@link firstAppView} reads it, which compares
+ * the two apps' web and games.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no reference, or from
+ * `firstAppView`.
  */
 async function readFirst(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "clock">,
+  plan: DeployPlan,
 ): Promise<FirstAppView> {
   const ref = await readShares(deps.paths);
   if (ref === undefined) throw sharesUnknown();
-  return firstAppView(deps, ref);
+  return firstAppView(deps, ref, plan);
+}
+
+/**
+ * The second app's last line once provisioned, while the plan of its first app (`first`) doesn't
+ * list its public ports in `target.sharedPorts` (spec FR-9428): the first app's next step, naming
+ * the ports. The server's facts hold that plan as it was exported (feature 095), so then the line
+ * also says when to skip the step. None for any other app, or once every port is listed.
+ */
+export async function secondAppPortsStep(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  first: Pick<FirstAppView, "plan"> | undefined,
+): Promise<string[]> {
+  if (first === undefined) return [];
+  const ports = portsNotShared(plan, first.plan);
+  if (ports.length === 0) return [];
+  const ref = await readShares(deps.paths);
+  const root = ref !== undefined && "root" in ref ? ref.root : undefined;
+  const them = ports.length === 1 ? "it" : "them";
+  const skip = root === undefined ? ` Skip this when that plan already lists ${them}.` : "";
+  return [
+    `Next: ${sharedPortsStep(ports, first.plan.app.name, root)}. Until then, the cloud firewall keeps ${them} closed.${skip}`,
+  ];
 }
 
 /** The stop when the plan shares another app's server but this computer has no reference to it. */
@@ -863,7 +893,7 @@ export async function connectForProvision(
     phase: input.phase,
   });
   // Provision compares a second app with the first app's plan, from its folder or the facts.
-  const first = second.first ?? (await firstAppView(deps, second.ref));
+  const first = second.first ?? (await firstAppView(deps, second.ref, plan));
   return { session: second.session, facts: second.facts, first };
 }
 
