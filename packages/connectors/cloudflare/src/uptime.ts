@@ -830,8 +830,8 @@ async function createNamespace(client: CloudflareClient, accountId: string): Pro
  * Applies an approved plan, in its order: throws OpsCrewError PLAN_HASH_MISMATCH when
  * `approvedHash` differs or the script, secret or id given is not the plan's, PHASE_PRECONDITION
  * when the plan has findings or the account changed since the plan (nothing written), and
- * UptimeApplyError {applied} when a change fails part-way or, at the end, the environment's entry
- * or secret is missing. Every write is sent once. Just before deleting the Worker or the
+ * UptimeApplyError {applied} when a change fails part-way or, before an earlier entry goes and at
+ * the end, the environment's entry or secret is missing. Every write is sent once. Just before deleting the Worker or the
  * namespace, the entries are listed again: with another one there, both stay, and `notes` says so.
  */
 export async function applyUptime(
@@ -874,6 +874,7 @@ export async function applyUptime(
   const notes: string[] = [];
   let namespaceId = plan.expect.namespaceId;
   let keep: boolean | undefined;
+  let written = false;
   const ns = () => namespaceId as string;
   try {
     for (const change of plan.changes) {
@@ -920,6 +921,11 @@ export async function applyUptime(
           await client.deleteKv(accountId, ns(), change.key);
           break;
         case "delete-entry": {
+          // The earlier entry goes only once the new one is there with its secret.
+          if (desired.entry !== undefined && !written) {
+            await checkWritten(client, plan, ns());
+            written = true;
+          }
           // Listed now, so a report written since the plan goes too. The reports and the state
           // first: a stop before the entry goes leaves it, so the next plan deletes them all.
           const id = idOf(change.key);
