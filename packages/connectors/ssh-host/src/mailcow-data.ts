@@ -316,6 +316,8 @@ for volume in vmail crypt redis rspamd postfix mysql; do
   place=$(volume_dir "$volume") || fail "mailcow's volume $volume is not where Docker says, so OpsCrew copied nothing."
   size=$(du -sk "$place" 2>/dev/null | cut -f 1) || size=0
   need=$((need + \${size:-0}))
+  # The database is copied as it is first, then packed.
+  [ "$volume" != mysql ] || need=$((need + \${size:-0}))
 done
 free=$(df -Pk "$APP_DIR" | awk 'NR == 2 { print $4 }')
 [ "$free" -gt "$need" ] ||

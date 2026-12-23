@@ -357,6 +357,16 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     120_000,
   );
 
+  it("needs room for the database twice: mailcow's backup copies it before it packs it", () => {
+    setUp();
+    // Six volumes of 1 GiB, the database's once more, and 1 GiB to spare.
+    put("used", `${1024 ** 2}`);
+    put("free", `${8 * 1024 ** 2}`);
+    expect(take().stderr).toContain("can take 9 GiB here and 8 GiB is free");
+    put("free", `${8 * 1024 ** 2 + 1}`);
+    ok(take());
+  }, 60_000);
+
   it("waits for a copy Redis makes by itself", () => {
     setUp();
     put("busy-redis");
