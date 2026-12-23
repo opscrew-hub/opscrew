@@ -218,6 +218,22 @@ describe("AgentMessageSchema", () => {
     );
   });
 
+  it("takes a service's scaling fields, and a status without them from an older agent (feature 100)", () => {
+    const service = { name: "worker", state: "exited", restarts: 0, memoryMb: 0, image: "" };
+    const status = (extra: object) => ({
+      v: 1,
+      type: "status",
+      id: "a",
+      services: [{ ...service, ...extra }],
+    });
+    for (const extra of [{}, { running: 0 }, { running: 2, stoppedByAutoscaling: true }]) {
+      expect(AgentMessageSchema.parse(status(extra))).toEqual(status(extra));
+    }
+    for (const extra of [{ running: -1 }, { running: 0.5 }, { stoppedByAutoscaling: "yes" }]) {
+      expect(AgentMessageSchema.safeParse(status(extra)).success).toBe(false);
+    }
+  });
+
   it("takes a status without the agent's clock, from an older agent, but no bad one (feature 101)", () => {
     const status = { v: 1, type: "status", id: "a", services: [] };
     expect(AgentMessageSchema.parse(status)).toEqual(status);

@@ -58,6 +58,8 @@ const files: AgentFiles = {
   readdir: (path) => readdir(path),
   stat: async (path) => {
     const found = await stat(path);
+    // Reading a FIFO would wait forever.
+    if (!found.isFile()) throw new Error(`${path} is not a file.`);
     return { mtimeMs: found.mtimeMs, size: found.size };
   },
   readFile: (path) => readFile(path, "utf8"),

@@ -138,6 +138,21 @@ export function processServices(plan: DeployPlan, server: string = APP_SERVER): 
   ];
 }
 
+/** The folder in the app's folder for scaling controllers' runtime files (ADR 0042 D4, D6, D7). */
+export const CONTROLLERS_DIR = ".controllers";
+
+/**
+ * Per scaled worker on `app` (feature 100), a file of its name with the servers whose copy may run,
+ * one per line, `app` included. Without the file every copy of the worker runs.
+ */
+export const ACTIVE_WORKERS_DIR = `${CONTROLLERS_DIR}/active-workers`;
+
+/** The enabled workers of `server` whose copies the controller starts and stops (feature 100). */
+export function scaledWorkers(plan: DeployPlan, server: string = APP_SERVER): string[] {
+  const scaled = new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
+  return processServices(plan, server).filter((name) => scaled.has(name));
+}
+
 /**
  * The Compose services of enabled companion containers (`plan.companions`, Feature 070).
  * Companions always run on `APP_SERVER`.
