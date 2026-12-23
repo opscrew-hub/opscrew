@@ -15,8 +15,8 @@
  *   that opens the ports runs while it is there. `mailcow-admin` and `mailcow-open` follow it,
  *   because the database brings the admin password of its time back.
  */
-import type { RemoteExec } from "@opscrew/contracts";
-import { sha256Hex } from "@opscrew/core";
+import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { appDirs, snapshotScheduleTag, snapshotsDir } from "./constants";
 import {
@@ -27,7 +27,7 @@ import {
   scriptParams,
 } from "./mailcow";
 import { MAILCOW_BACKUP_SCRIPT, mailcowSnapshotCron } from "./mailcow-constants";
-import { type HostPrivilege, readAsRoot, readFailure } from "./privilege";
+import { callOptions, type HostPrivilege, readAsRoot, readFailure, rootCall } from "./privilege";
 import { APT_FUNCTIONS, buildScript, type ScriptParams } from "./shell";
 import type { StepScripts } from "./steps";
 import {
@@ -603,7 +603,8 @@ folders_inside() {
 }
 stray() { printf '%s/%s' "$MAILCOW_DIR" "$(head -n 1 "$work/stray" | tr -d '[:cntrl:]')"; }`;
 
-const RESTORE = `${MAILCOW_SCRIPT_FUNCTIONS}
+/** All that can refuse a restore before it changes anything. */
+const RESTORE_CHECKS = `${MAILCOW_SCRIPT_FUNCTIONS}
 ${DATA_FUNCTIONS}
 ${TOOL_KNOWN}
 ${ARCHIVE_CHECKS}
@@ -703,9 +704,10 @@ done
 # mailcow's own restore runs this file, for the database's settings alone, and writes them on.
 (umask 077 && sed -E "s/^([A-Z_]+)=['\\"]?([^'\\" ]*)['\\"]?( .*)?\\$/\\1=\\2/" "$saved/database" > "$folder/mailcow.conf") &&
   [ -s "$folder/mailcow.conf" ] ||
-  fail "The snapshot $ID does not say how to open its database, so nothing was changed."
+  fail "The snapshot $ID does not say how to open its database, so nothing was changed."`;
 
-# From here on: every port on the server itself first, and mailcow stopped.
+/** After {@link RESTORE_CHECKS}: every port on the server itself first, and mailcow stopped. */
+const RESTORE_CHANGES = `
 cat "$MAILCOW_DIR/mailcow.conf" > "$work/mailcow.conf"
 secured=no
 ! marked secured || secured=yes
@@ -843,6 +845,54 @@ fi`;
 
 const line64 = (text: string) => `${Buffer.from(text, "utf8").toString("base64")}\n`;
 
+/**
+ * Everything `mailcow-restore` checks before it changes anything, alone: the snapshot whole on the
+ * server, its settings and files, mailcow's release and the disk. Asked before what is there now
+ * is copied, so a snapshot the server refuses doesn't leave a full copy behind at each try. The
+ * step checks it all again: the copy takes room too.
+ * @throws OpsCrewError `COMMAND_FAILED` with what the restore would say.
+ */
+export async function checkMailcowRestore(
+  remote: RemoteExec,
+  options: {
+    app: string;
+    hostname: string;
+    id: string;
+    about: string;
+    privilege: HostPrivilege;
+    rootImage?: string;
+  },
+): Promise<void> {
+  const { app, hostname, id, about } = RestoreParamsSchema.omit({ domain: true }).parse({
+    app: options.app,
+    hostname: options.hostname,
+    id: options.id,
+    about: options.about,
+  });
+  const failed = `OpsCrew could not check the snapshot ${id} on the server, so nothing was changed.`;
+  const hint = "Fix what it names, then run the command again.";
+  const call = rootCall(
+    options.privilege,
+    buildScript(
+      "mailcow.restore.try",
+      dataParams(app, hostname, { ID: id, ABOUT: about }),
+      RESTORE_CHECKS,
+    ),
+    undefined,
+    options.rootImage,
+  );
+  let result: CommandResult;
+  try {
+    result = await remote.run(call.command, callOptions(call, DATA_TIMEOUT_MS));
+  } catch (error) {
+    throw new OpsCrewError("COMMAND_FAILED", failed, {
+      hint: "Check that the server is reachable over SSH, then run the command again.",
+      cause: error,
+    });
+  }
+  if (result.exitCode !== 0) throw readFailure(result, failed, hint);
+}
+
 /** The fixed scripts of `mailcow-snapshots` and `mailcow-restore`. They always run as root. */
 export function mailcowDataStepScripts(step: HostStep): StepScripts {
   if (step.id === "mailcow-snapshots") {
@@ -894,7 +944,7 @@ ${there}`,
   return {
     // Asked for by hand each time: whatever is there is replaced.
     check: buildScript("mailcow.restore.check", params, "echo state=change"),
-    apply: buildScript("mailcow.restore.apply", params, RESTORE),
+    apply: buildScript("mailcow.restore.apply", params, `${RESTORE_CHECKS}${RESTORE_CHANGES}`),
     verify: buildScript(
       "mailcow.restore.verify",
       params,

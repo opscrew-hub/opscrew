@@ -4,13 +4,14 @@
  * included. The restore is a host plan, approved by its hash and the app's name typed:
  * - before the approval everything that can refuse it is read: the snapshot's record, the mailcow on
  *   the server, its release and its folder of mails;
- * - after it the copy off the server, when asked for, goes onto the server, and what is there now
- *   is copied in a snapshot of its own;
+ * - after it the copy off the server, when asked for, goes onto the server, everything the step
+ *   itself would refuse is checked there, and what is there now is copied in a snapshot of its own;
  * - then every port is put on the server itself, the data is replaced, and mailcow's admin password
  *   is checked before the ports open again.
  * One that stops on the way leaves the ports on the server itself, and the error says how to go on.
  */
 import {
+  checkMailcowRestore,
   inspectMailcowRestore,
   MAILCOW_DIR,
   type MailcowFacts,
@@ -344,7 +345,7 @@ export async function restoreMailServer(
     `The snapshot ${id} ${KIND_WORDS[record.about.kind]}, ${formatUtc(record.about.taken)}, of mailcow ${settings.release}. The restore puts it in place of everything mailcow on ${shell.words} has now: every mail that came or was sent since then is lost, and so is every mailbox, domain, password and setting changed since.`,
     `While it runs, the mail server answers nobody. Other mail servers usually try again for a few days, so mail sent to you meanwhile arrives later.`,
     take
-      ? `First OpsCrew copies what is there now into the snapshot ${safety}, which \`opscrew restore ${safety}${flags}\` puts back. It is not put back by itself if the restore fails.`
+      ? `First OpsCrew checks the snapshot ${id} and the server's disk, then copies what is there now into the snapshot ${safety}, which \`opscrew restore ${safety}${flags}\` puts back. It is not put back by itself if the restore fails.`
       : unfinished !== undefined
         ? `An earlier restore stopped halfway, so what is there now is not copied.${safety === undefined ? "" : ` What was there before that restore is the snapshot ${safety}.`}`
         : "mailcow does not run, so what is there now can't be copied first: it is lost.",
@@ -384,7 +385,19 @@ export async function restoreMailServer(
             record,
           });
         }
-        if (take && safety !== undefined) await takeBefore(run, host, safety);
+        // A copy of what is there only for a restore the server doesn't refuse.
+        if (take && safety !== undefined) {
+          deps.reporter.step(`Checking the snapshot ${id} on ${shell.words}`);
+          await checkMailcowRestore(shell.remote, {
+            app: name,
+            hostname: mail.hostname,
+            id,
+            about: sha256Hex(record.text),
+            privilege: shell.privilege,
+            ...(shell.rootImage === undefined ? {} : { rootImage: shell.rootImage }),
+          });
+          await takeBefore(run, host, safety);
+        }
         deps.reporter.step(`Restoring the snapshot ${id} on ${shell.words}`);
         started = true;
         return shell.apply(remote, approved, {

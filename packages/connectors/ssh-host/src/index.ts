@@ -694,6 +694,7 @@ export {
   MAILCOW_PROJECT,
 } from "./mailcow-constants";
 export {
+  checkMailcowRestore,
   type DesiredMailcowSnapshots,
   inspectMailcowRestore,
   MAILCOW_SETS,
