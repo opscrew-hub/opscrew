@@ -420,6 +420,19 @@
               "description": "The Erlang/OTP major version of the Mix Release builder image, 26 to 28.",
               "type": "string",
               "enum": ["26", "27", "28"]
+            },
+            "jsRuntime": {
+              "description": "The runtime of the JavaScript app's image; left out, the app builds as it did before.",
+              "type": "string",
+              "enum": []
+            },
+            "denoPermissions": {
+              "description": "What Deno allows the app: \"net\", \"env\", \"read\" or \"write\", each alone or with a list, such as \"net=0.0.0.0:3000\". Only with jsRuntime \"deno\".",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(net|env|read|write)(=[A-Za-z0-9_.,:/-]+)?$"
+              }
             }
           },
           "additionalProperties": false

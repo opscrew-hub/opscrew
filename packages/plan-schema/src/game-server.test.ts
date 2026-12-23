@@ -1219,15 +1219,17 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
        * The schema with each `writableConfigs` union put back to its legacy branch, each
        * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
        * `protocol` (feature 091) left out, `gameServer.migration` (feature 092) left out,
-       * feature 088's optional compiled build fields left out, and each linuxgsm's optional
-       * `diskGb`, `ports` and `portOffset` and each cloud target's optional `sharedPorts`
-       * (feature 094) left out.
+       * feature 088's optional compiled build fields and feature 086's `jsRuntime` and
+       * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
+       * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) left out.
        */
-      const compiledBuildKeys = new Set([
+      const laterBuildKeys = new Set([
         "jvmMaxRamPercentage",
         "javaNativeImage",
         "goCgoEnabled",
         "dotnetNativeAot",
+        "jsRuntime",
+        "denoPermissions",
       ]);
       const legacyOnly = (node: unknown): unknown => {
         if (Array.isArray(node)) return node.map(legacyOnly);
@@ -1265,7 +1267,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             protocols.push(value);
             continue;
           }
-          if (buildProperties && compiledBuildKeys.has(key)) {
+          if (buildProperties && laterBuildKeys.has(key)) {
             continue;
           }
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
