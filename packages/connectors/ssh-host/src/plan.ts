@@ -121,6 +121,7 @@ import {
 import { buildGameAgentStep } from "./game-agent";
 import { type GrantParams, GrantParamsSchema, grantEngine } from "./grant";
 import { linuxGsmTeardownStep, linuxGsmUndoSteps } from "./linuxgsm";
+import { mailcowRemovalStep } from "./mailcow";
 import { nativeAgentRemovalStep } from "./native-game-agent";
 import {
   clashingRoutes,
@@ -1719,6 +1720,7 @@ function appRecordStep(
     home: desired.home,
     second,
     publicPorts: desired.publicPorts,
+    mailServer: desired.mailServer,
   });
   // A Compose project named like the app may only exist when it is this project's (for example
   // data kept by a teardown); the apply checks again.
@@ -1737,6 +1739,7 @@ function appRecordStep(
       ? {}
       : { previousDeployKey: second.previousDeployKey }),
     ...(record.publicPorts === undefined ? {} : { publicPorts: record.publicPorts.join(" ") }),
+    ...(record.mailServer === undefined ? {} : { mailServer: record.mailServer }),
   };
   const title = `Record the OpsCrew app "${desired.app}" on this server`;
   if (conflict !== undefined) return step("app-record", title, "blocked", params, conflict);
@@ -2191,7 +2194,7 @@ function allBlocked(desired: DesiredHost): HostStep[] {
     step("deploy-user", TITLES.deployUser, "blocked", {}, reason),
     step("deploy-key", `Authorize the deploy key of "${desired.app}"`, "blocked", {}, reason),
     step("sshd", TITLES.sshd, "blocked", {}, reason),
-    step("ufw", TITLES.ufw, "blocked", {}, reason),
+    ...(desired.mailServer === true ? [] : [step("ufw", TITLES.ufw, "blocked", {}, reason)]),
     ...(desired.sshFrom !== undefined
       ? [step("ssh-firewall", "SSH firewall", "blocked", {}, reason)]
       : []),
@@ -2413,7 +2416,8 @@ export function planHost(
     deployUserStep(ctx),
     deployKeyStep(ctx, [d.deploy.publicKey, ...(previous === undefined ? [] : [previous])]),
     sshdStep(ctx),
-    ufwStep(ctx),
+    // mailcow manages the firewall's rules itself and refuses to work beside ufw.
+    d.mailServer === true ? undefined : ufwStep(ctx),
     serverSshFirewallStep(ctx),
     webFilterStep(ctx),
     fail2banStep(ctx),
@@ -2754,6 +2758,8 @@ export function planTeardown(
     deployKey?: string;
     firstApp?: string;
     keepGameFiles?: true;
+    /** The app is a mail server: mailcow stops, and goes with all its mail with `deleteData`. */
+    mailServer?: true;
   },
   command: string,
 ): HostPlan {
@@ -2850,6 +2856,7 @@ export function planTeardown(
       ? linuxGsmTeardownStep(f, app, deleteData && opts.keepGameFiles !== true)
       : undefined;
   if (linuxGsm !== undefined) steps.push(linuxGsm);
+  if (opts.mailServer === true) steps.push(mailcowRemovalStep(app, deleteData));
   // The scheduled drills go before the app, so none starts while it goes, and so does whatever a
   // drill left: its copy is never the app's data.
   const drill = drillProject(app).name;

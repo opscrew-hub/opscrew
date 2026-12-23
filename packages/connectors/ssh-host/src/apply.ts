@@ -104,7 +104,25 @@ interface SecretCheck<K extends SecretName> {
   hint?: string;
 }
 
+/** One of mailcow's passwords, or its API key: letters and digits only (`ApplySecrets`). */
+function mailcowSecret(label: string, needs: string): SecretCheck<`mailcow${string}` & SecretName> {
+  return {
+    label,
+    needs,
+    valid: (value) => /^[A-Za-z0-9]{20,128}$/.test(value),
+    invalid: `${needs.charAt(0).toUpperCase()}${needs.slice(1)} must be 20 to 128 letters and digits.`,
+  };
+}
+
 const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
+  mailcowDbPassword: mailcowSecret("mailcow-db-password", "mailcow's database password"),
+  mailcowDbRootPassword: mailcowSecret(
+    "mailcow-db-root-password",
+    "mailcow's database root password",
+  ),
+  mailcowRedisPassword: mailcowSecret("mailcow-redis-password", "mailcow's Redis password"),
+  mailcowApiKey: mailcowSecret("mailcow-api-key", "mailcow's API key"),
+  mailcowAdminPassword: mailcowSecret("mailcow-admin-password", "mailcow's admin password"),
   tunnelToken: {
     label: "tunnel-token",
     needs: "the tunnel token",
@@ -888,6 +906,7 @@ const ClaimSchema = z
     hostnames: spaceList,
     homeIpv4: z.boolean().optional(),
     publicPorts: spaceList.optional(),
+    mailServer: z.literal(true).optional(),
   })
   .transform(({ homeIpv4, ...claim }) => ({
     ...claim,

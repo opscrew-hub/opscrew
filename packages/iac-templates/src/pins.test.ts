@@ -53,6 +53,7 @@ import {
   LINUXGSM_RELEASE,
   LOCAL_TOOLS,
   LYNIS_DOWNLOADS_PAGE,
+  MAILCOW,
   PACKAGE_MANAGERS,
   PECL_EXTENSIONS,
   PHP_RUNTIME_IMAGES,
@@ -383,6 +384,14 @@ describe("pins.ts", () => {
       sha256: "f0fa0f6e60c6d8fb296f4e50fe88ab441d7dd5ff930abaf1487a055961411f6e",
     });
     expect(LINUXGSM_RELEASE.commit).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it("pins mailcow by its release tag and the commit the tag must name (103)", () => {
+    expect(MAILCOW).toEqual({
+      url: "https://github.com/mailcow/mailcow-dockerized",
+      tag: expect.stringMatching(/^\d{4}-\d{2}[a-z]?$/),
+      commit: expect.stringMatching(/^[0-9a-f]{40}$/),
+    });
   });
 
   it("pins sops for the user's machine: each platform's release binary and its SHA-256", () => {

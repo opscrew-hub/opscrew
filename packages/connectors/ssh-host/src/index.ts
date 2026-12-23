@@ -663,6 +663,17 @@ export {
   renderLinuxGsmUnit,
 } from "./linuxgsm";
 export { localExec } from "./local";
+export {
+  type DesiredMailcow,
+  inspectMailcow,
+  type MailcowFacts,
+  MailcowFactsSchema,
+  mailcowBlockers,
+  mailcowRemovalStep,
+  parseMailcowFacts,
+  planMailcow,
+} from "./mailcow";
+export { MAIL_SERVER_HOST_PORTS, MAILCOW_DIR, MAILCOW_PROJECT } from "./mailcow-constants";
 export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";
 export { networkFileHashes, networkFilterFileHashes, networkUfwRules } from "./network-files";
@@ -809,6 +820,7 @@ export {
   type DesiredRunner,
   type DesiredRunnerHost,
   type DesiredUptimeReport,
+  type HostFinding,
   type HostPlan,
   HostPlanSchema,
   type HostStep,

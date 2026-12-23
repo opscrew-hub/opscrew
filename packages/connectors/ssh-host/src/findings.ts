@@ -77,6 +77,7 @@ export function claimFindings(
     hostnames: readonly string[];
     home?: HomeMode | undefined;
     publicPorts?: readonly string[] | undefined;
+    mailServer?: true | undefined;
   },
   findings: HostFindings,
 ): HostFinding[] {
@@ -86,6 +87,11 @@ export function claimFindings(
     found.push(findings.appNameTaken(claim.app, named.projectId, named.state === "data-kept"));
   }
   const others = otherActiveApps(apps, claim.app);
+  if (claim.mailServer === true && others[0] !== undefined) {
+    found.push(findings.mailServerNotAlone(others.map((record) => record.app)));
+  }
+  const mail = others.find((record) => record.mailServer === true);
+  if (mail !== undefined) found.push(findings.mailServerHere(mail.app));
   const wanted = new Set(claim.hostnames);
   const wantedPorts = new Set(claim.publicPorts ?? []);
   for (const other of others) {
@@ -305,6 +311,16 @@ export function hostFindings(command: string) {
       code: "hostname-taken",
       message: `The OpsCrew app "${app}" on this server already serves ${listText(hostnames)}, and a hostname belongs to one app.`,
       hint: `Use other hostnames for this app (opscrew interview), or remove "${app}" first with opscrew destroy in its project, ${rerun}.`,
+    }),
+    mailServerNotAlone: (apps: readonly string[]): HostFinding => ({
+      code: "mail-server-not-alone",
+      message: `This server already runs ${listText(apps.map((app) => `"${app}"`))}, and a mail server needs a server of its own, because three of mailcow's containers can control the whole server.`,
+      hint: `Choose a server nothing else runs on in \`opscrew interview\`, ${rerun}.`,
+    }),
+    mailServerHere: (app: string): HostFinding => ({
+      code: "mail-server-here",
+      message: `This server is the mail server "${app}", which needs it to itself: three of mailcow's containers can control the whole server.`,
+      hint: `Choose another server for this app in \`opscrew interview\`, ${rerun}.`,
     }),
     publicPortTaken: (app: string, ports: readonly string[]): HostFinding => ({
       code: "public-port-conflict",

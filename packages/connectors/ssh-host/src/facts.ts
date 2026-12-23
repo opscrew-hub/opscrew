@@ -54,6 +54,8 @@ export const AppRecordSchema = z.object({
   repository: z.string().optional(),
   /** Plan-declared extra public ports (`<port>/<tcp|udp>`, feature 067); absent when none. */
   publicPorts: z.array(z.string()).optional(),
+  /** The app is a mail server, which needs the server to itself (feature 103). */
+  mailServer: z.literal(true).optional(),
 });
 export type AppRecord = z.infer<typeof AppRecordSchema>;
 

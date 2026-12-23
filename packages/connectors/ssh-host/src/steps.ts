@@ -157,6 +157,7 @@ import { giteaStepScripts } from "./gitea";
 import { GrantParamsSchema, grantEngine } from "./grant";
 import { headscaleStepScripts } from "./headscale";
 import { linuxGsmStepScripts } from "./linuxgsm";
+import { mailcowStepScripts } from "./mailcow";
 import { nativeAgentScripts } from "./native-game-agent";
 import {
   DOCKER_POOLS,
@@ -3314,6 +3315,7 @@ export function appRecord(input: {
   home?: HomeMode | undefined;
   second?: SecondAppRecord | undefined;
   publicPorts?: readonly string[] | undefined;
+  mailServer?: true | undefined;
 }): AppRecord {
   const publicPorts = [...new Set(input.publicPorts ?? [])].sort();
   return {
@@ -3331,6 +3333,7 @@ export function appRecord(input: {
     ...(input.home === undefined ? {} : { home: { ipv4: input.home.ipv4 } }),
     ...secondAppFields(input.second),
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
+    ...(input.mailServer === true ? { mailServer: true } : {}),
   };
 }
 
@@ -3396,6 +3399,8 @@ const AppRecordParams = z
     homeIpv4: z.boolean().optional(),
     /** Plan-declared extra public ports (`<port>/<tcp|udp>`, feature 067); absent when none. */
     publicPorts: words(ServerFirewallPublicPortSchema).optional(),
+    /** The app is a mail server, alone on its server; absent for every other app. */
+    mailServer: z.literal(true).optional(),
   })
   .and(SecondAppParams);
 
@@ -6019,6 +6024,10 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
     }
     case "linuxgsm":
       return linuxGsmStepScripts(step);
+    case "mailcow-install":
+    case "mailcow-admin":
+    case "mailcow-open":
+      return mailcowStepScripts(step);
     case "copy-control":
       return copyControlStepScripts(step);
     case "crash-loop":
