@@ -1,6 +1,7 @@
 import { type DeployPlan, MONITORING_GRAFANA_PORT, monitoringOf } from "@opscrew/plan-schema";
 import { CHECK_LABEL, CHECK_WORKFLOW_FILE, checkDiskVia } from "../check";
 import { BESZEL_PORT, beszelHostname, tunnelMode } from "../tunnel";
+import { UPTIME_WORKER } from "../uptime";
 import { opscrew, runbookFolders } from "./shared";
 
 /** What the check does with the environment's disk, after "and its certificate's days left". */
@@ -20,13 +21,17 @@ function diskText(plan: DeployPlan): string {
 
 /**
  * "The scheduled check", when the plan has it on: what it checks for this environment, what an
- * `opscrew-check` issue means and how to pause it. Nothing without the check, nor for a repository
+ * `opscrew-check` issue means and how to pause it. With the Cloudflare uptime Worker as its runner,
+ * what the Worker does ({@link uptimeSection}). Nothing without the check, nor for a repository
  * that isn't on GitHub, where the check has no workflow.
  */
 export function checkSection(plan: DeployPlan, environments?: readonly string[]): string[] {
   if (plan.observability?.check?.enabled !== true) return [];
-  if (plan.cicd.provider !== "github-actions") return [];
   const status = opscrew(plan, "status", environments);
+  if (plan.observability.check.runner === "cloudflare") {
+    return uptimeSection(status, opscrew(plan, "logs", environments));
+  }
+  if (plan.cicd.provider !== "github-actions") return [];
   return [
     "## The scheduled check",
     "",
@@ -42,6 +47,23 @@ export function checkSection(plan: DeployPlan, environments?: readonly string[])
     "  `opscrew retarget` moves it or `opscrew destroy` removes it.",
     "- **In a public repository,** GitHub turns scheduled workflows off after 60 days without activity. The check opens",
     `  an issue from day 50; push any commit to keep it running. \`${status}\` says when GitHub turned it off.`,
+    "",
+  ];
+}
+
+/** "The scheduled check" where the Cloudflare uptime Worker runs it, on any git platform. */
+function uptimeSection(status: string, logs: string): string[] {
+  return [
+    "## The scheduled check",
+    "",
+    `The Worker \`${UPTIME_WORKER.name}\` in your Cloudflare account tries each of the app's hostnames over HTTPS every 5 minutes.`,
+    "It opens no issue: it posts to the repository's webhook (`observability.check.webhook` in `opscrew/plan.yaml`).",
+    "",
+    "- **A down message** comes once, after a second failure in a row, and names the hostname and why. Another message",
+    `  comes when it answers again. \`${status}\` lists the hostnames that are down and since when, and \`${logs}\``,
+    "  shows the app's lines.",
+    "- **During maintenance** it may post a down message and then a recovered one: OpsCrew doesn't pause it.",
+    `- **When the Worker or this environment's entry is gone,** \`${status}\` says so and what to run.`,
     "",
   ];
 }

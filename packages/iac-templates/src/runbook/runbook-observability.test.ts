@@ -60,6 +60,25 @@ describe("the runbook's scheduled check", () => {
     expect(text).not.toContain("opscrew-check.yml");
   });
 
+  it("describes the Cloudflare uptime Worker where it runs the check, on every git platform", () => {
+    const worker = { check: { enabled: true, runner: "cloudflare", webhook: "slack" } } as const;
+    const base = testPlan({ domain: "example.com" });
+    const cicd = { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" };
+    for (const text of [
+      renderRunbook(observed(base, worker), ctx).content,
+      renderRunbook(observed(DeployPlanSchema.parse({ ...base, cicd }), worker), ctx).content,
+      renderSiteRunbook(observed(cloudflarePlan(), worker), siteCtx).content,
+    ]) {
+      expect(text.split("## The scheduled check")).toHaveLength(2);
+      expect(text).toContain(
+        "The Worker `opscrew-uptime` in your Cloudflare account tries each of the app's hostnames over HTTPS every 5 minutes.",
+      );
+      expect(text).toContain("**A down message** comes once, after a second failure in a row");
+      expect(text).toContain("`opscrew status` lists the hostnames that are down");
+      expect(text).not.toContain("opscrew-check");
+    }
+  });
+
   it("names this environment in its commands", () => {
     const staging = observed(
       inEnvironment(testPlan({ domain: "example.com" }), { name: "staging" }),
