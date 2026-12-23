@@ -66,7 +66,7 @@ describe("opscrew status and the server's address", () => {
     const ctx = createTestContext({ cwd: dir });
     expect(await main(argv("status"), ctx)).toBe(0);
     expect(ctx.errors).toMatch(/can't be "on-demand" yet.*Use "kept".*goes on without it/);
-    expect(ctx.output).toContain("\nImage builder: ");
+    expect(ctx.output).toContain("\nImage signing: off (the default).");
     const ip = createTestContext({ cwd: dir });
     expect(await main(argv("status", "--ip"), ip)).toBe(0);
     expect(ip.output).toBe(`${SERVER_IPV4}\n`);
