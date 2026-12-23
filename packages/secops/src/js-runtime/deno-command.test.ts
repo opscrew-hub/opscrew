@@ -1,7 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell variables, not JavaScript.
 import { describe, expect, it } from "vitest";
 import { checkJsRuntimeConfig } from "./config";
-import { type DenoTasks, namesDeno, unreadDenoCommand } from "./deno-command";
+import { type DenoTasks, hidesProgram, namesDeno, unreadDenoCommand } from "./deno-command";
 
 const NONE: DenoTasks = { tasks: {}, dependencies: {}, folder: "." };
 const why = (command: string, known: Partial<DenoTasks> = {}) =>
@@ -150,6 +150,35 @@ describe("a plan's command that names Deno", () => {
     }
     for (const flag of ["--ext=php", "--seed x", "--vendor=no", "--node-modules-dir=web"]) {
       expect(why(`deno run ${flag} w.ts`), flag).toContain("Deno doesn't take the value of --");
+    }
+  });
+
+  it("is a warning in Deno's image when its program's name isn't written in it", () => {
+    for (const command of [
+      "$RUN w.ts",
+      '"$RUN" w.ts',
+      "den? run w.ts",
+      "/usr/local/bin/den* run w.ts",
+      "$(cat run) w.ts",
+      "`cat run` w.ts",
+      "cd jobs && MODE=x exec $RUN w.ts",
+      "true; $RUN w.ts",
+    ]) {
+      expect(hidesProgram(command), command).toBe(true);
+      const commands = [{ name: "The worker", command }];
+      expect(checkJsRuntimeConfig({ runtime: "deno", commands })).toEqual([
+        expect.objectContaining({ ruleId: "js-runtime/hidden-program", severity: "medium" }),
+      ]);
+      expect(checkJsRuntimeConfig({ runtime: "bun", commands })).toEqual([]);
+    }
+    for (const command of [
+      "node old.js $FLAGS",
+      "sh -c \"a; b\" '$RUN'",
+      "echo 'x; $RUN'",
+      "[ -f x ] && node *.js",
+      'A="$B" node a.js',
+    ]) {
+      expect(hidesProgram(command), command).toBe(false);
     }
   });
 

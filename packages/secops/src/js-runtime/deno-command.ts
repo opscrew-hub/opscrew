@@ -30,6 +30,30 @@ export function namesDeno(command: string): boolean {
   return /(?<![\w-])(?:deno|dx)(?![\w-])/.test(command.replace(/\\\n|['"\\]/g, ""));
 }
 
+/** Words before a program's name in a command: the program comes after them. */
+const BEFORE_PROGRAM =
+  /^(?:exec|env|command|nohup|time|[!{]|if|then|else|elif|while|until|do|[A-Za-z_]\w*=.*)$/s;
+/** A word of a shell line with its quotes, or what comes between two commands. */
+const SHELL_TOKEN = /(?:'[^']*'|"(?:[^"\\]|\\.)*"|\$\([^)]*\)|\\.|[^\s;&|()'"\\])+|[;&|()\n]+/gs;
+
+/**
+ * True when the name of a program `command` starts isn't written in it: a variable, a command's
+ * output or a pattern gives it (`$RUN w.ts`, `den? run w.ts`), so it can be Deno.
+ */
+export function hidesProgram(command: string): boolean {
+  let named = false;
+  for (const [token] of command.replace(/\\\n/g, "").matchAll(SHELL_TOKEN)) {
+    if (/^[;&|()\n]/.test(token)) named = false;
+    else if (!named && !BEFORE_PROGRAM.test(token)) {
+      named = true;
+      // `[` alone is a program too.
+      if (/^\[\[?$/.test(token)) continue;
+      if (/[$`*?[]/.test(token.replace(/'[^']*'/g, ""))) return true;
+    }
+  }
+  return false;
+}
+
 /** A word of a command; `plain` when nothing in it is filled in while the command runs. */
 interface Word {
   text: string;

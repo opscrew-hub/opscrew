@@ -402,6 +402,13 @@ describe("checkJsPlan", () => {
     expect(refused.join("\n")).toContain("The cron job clean");
   });
 
+  it("warns about a command whose program's name isn't written in it", () => {
+    const hidden = plan({ jsRuntime: "deno" }, { workers: [["mail", "$RUN w.ts"]] });
+    const { refused, warnings } = checkJsPlan(hidden, {}, {});
+    expect(refused).toEqual([]);
+    expect(warnings[0]).toContain("The worker mail takes the name of a program from a variable");
+  });
+
   it("refuses a command that names Deno in a form it doesn't read, with the form to write", () => {
     const refused = (command: string, tasks = {}) =>
       checkJsPlan(

@@ -31,6 +31,7 @@ export const BUILTIN_RULE_IDS: readonly string[] = [
   "firebase/test-mode-rules",
   "js-runtime/deno-allow-all",
   "js-runtime/deno-command",
+  "js-runtime/hidden-program",
   "js-runtime/deno-sandbox-escape",
   "js-runtime/node-env",
   "js-runtime/uncached-imports",

@@ -11,6 +11,8 @@
  * - `js-runtime/deno-command` (high), only of a plan's own commands: one that names Deno in a form
  *   that isn't read in full (`deno-command.ts`), so it could do either. In the user's Dockerfiles
  *   only the known ways are looked for;
+ * - `js-runtime/hidden-program` (medium), only of a Deno plan's own commands: one whose program's
+ *   name isn't written in it, so it could be Deno;
  * - `js-runtime/uncached-imports` (medium): a server that may download code while it runs: Deno
  *   without `--cached-only`, Bun with auto-install turned on, or `bunx` without `--no-install`;
  * - `js-runtime/unfrozen-install` (medium): `bun install`, `deno install` or `deno cache` that may
@@ -40,7 +42,7 @@ import {
   whereOf,
 } from "../scan/start-commands";
 import { basename } from "../scan/text";
-import { type DenoTasks, namesDeno, unreadDenoCommand } from "./deno-command";
+import { type DenoTasks, hidesProgram, namesDeno, unreadDenoCommand } from "./deno-command";
 
 /** What {@link checkJsRuntimeConfig} checks. */
 export interface JsRuntimeConfigInput {
@@ -174,9 +176,25 @@ function denoHits(
   return hits;
 }
 
-/** The findings of a plan's command that names Deno in a form OpsCrew doesn't read in full. */
-function unreadHit(command: string, place: string, known: DenoTasks): Hit[] {
-  const why = namesDeno(command) ? unreadDenoCommand(command, known) : undefined;
+/**
+ * The findings of a plan's command that names Deno in a form OpsCrew doesn't read in full, or, in
+ * Deno's own image (`denoImage`), whose program's name isn't written in it.
+ */
+function unreadHit(command: string, place: string, known: DenoTasks, denoImage: boolean): Hit[] {
+  const names = namesDeno(command);
+  if (!names && denoImage && hidesProgram(command)) {
+    return [
+      {
+        ruleId: "js-runtime/hidden-program",
+        severity: "medium",
+        title: "OpsCrew can't tell which program a command starts",
+        description: `${place} takes the name of a program from a variable or a pattern, so OpsCrew can't check it. If it is Deno, it could turn Deno's sandbox off.`,
+        remediation:
+          "Write the program's name in the command, such as `deno run --cached-only <file>`.",
+      },
+    ];
+  }
+  const why = names ? unreadDenoCommand(command, known) : undefined;
   if (why === undefined) return [];
   return [
     {
@@ -495,7 +513,8 @@ export function checkJsRuntimeConfig(input: JsRuntimeConfigInput): Finding[] {
       const deno = input.runtime === undefined || input.runtime === "deno";
       if (!deno || found.some(({ ruleId }) => OPENS_SANDBOX.has(ruleId))) return found;
       const { taskDependencies: dependencies = {}, taskFolder: folder = "." } = input;
-      return [...found, ...unreadHit(command, name, { tasks, dependencies, folder })];
+      const known = { tasks, dependencies, folder };
+      return [...found, ...unreadHit(command, name, known, input.runtime === "deno")];
     }),
   ];
   return sortFindings(hits.map(toFinding));
