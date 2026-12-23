@@ -294,6 +294,8 @@ describe.skipIf(!findExecutable("git"))("provision with the scheduled check", ()
       ".github/workflows/opscrew-check.yml",
       "opscrew/check/check.json",
       "opscrew/check/check.mjs",
+      // GitHub would still run it in a copy of the repository there.
+      ".github/workflows/opscrew-deploy.yml",
     ];
     for (const path of paths) expect(existsSync(join(root, path))).toBe(true);
     await git(root, "remote", "set-url", "origin", "https://codeberg.org/acme/shop.git");
@@ -312,7 +314,11 @@ describe.skipIf(!findExecutable("git"))("provision with the scheduled check", ()
       expect(existsSync(join(root, path))).toBe(false);
       expect(changed).toContain(`D\t${path}`);
     }
+    expect(existsSync(join(root, ".forgejo/workflows/opscrew-deploy.yml"))).toBe(true);
     expect(deps.reporter.text()).toContain("the pull request removes its files");
+    expect(deps.reporter.text()).toContain(
+      "The repository is on Forgejo now, so the pull request removes .github/workflows/opscrew-deploy.yml. The old repository on GitHub keeps its workflow and deploy secrets",
+    );
   });
 
   it("--plan-only shows and saves an existing server's check-key host plan, naming its hash", async () => {

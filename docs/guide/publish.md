@@ -75,6 +75,23 @@ archives; the plan says how many there are.
 - **It never changes an `origin` you have.** One that leads elsewhere, or uses `http://`, stops the
   run. To publish here instead, run `git remote rename origin old-origin` first.
 
+## Moving from GitHub to another host
+
+Once the project's `origin` is on the new host, set the `cicd` block in `opscrew/plan.yaml` as that
+host's guide says ([GitLab](gitlab.md), [Forgejo](forgejo.md), [Gitea](gitea.md),
+[Azure DevOps](azure-devops.md), [Bitbucket](bitbucket.md)) and run `npx opscrew provision`. Do it
+for each app and environment.
+
+- **The old workflow goes.** The change that provision opens also removes that environment's own
+  `.github/workflows/opscrew-deploy….yml` (or its preview workflow), if OpsCrew wrote it. Otherwise
+  a copy of the repository on GitHub would run it too, and deploy with older settings.
+- **The old repository on GitHub stays as it is,** with its workflow and its deploy secrets, so it
+  can still deploy. Delete the secrets there (**Settings > Secrets and variables > Actions**, and
+  **Settings > Environments**), or turn Actions off (**Settings > Actions**).
+- **The scheduled check** runs only on GitHub or in your Cloudflare account. Its files go in the
+  same change. [In your Cloudflare account](alerts.md#moves-and-planned-work) it goes on under the
+  repository's new name.
+
 ## The token
 
 OpsCrew reads the token from the environment, or from

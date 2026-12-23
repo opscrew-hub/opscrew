@@ -285,6 +285,7 @@ import {
   platformEnvironmentName,
   publishPlatformDeployment,
   registryLoginSecrets,
+  removeGitHubWorkflow,
   setPlatformDeploySecrets,
   setupGitPlatform,
 } from "./git-platform";
@@ -3093,6 +3094,8 @@ async function provisionFlow(
     ...files.map((f) => f.path),
     ...(ctx.additions === true ? [additionsPath(plan)] : []),
     ...check.removed,
+    // Moved off GitHub: the workflow GitHub would still run in a copy of the repository there goes.
+    ...(await removeGitHubWorkflow(deps, plan)),
     // Out of home with the repository's last app there: the outside check's workflow goes.
     ...(await removeUnusedOutsideCheck(deps, plan)),
     // Without OpsCrew's agent, its committed script and proxy settings go.
