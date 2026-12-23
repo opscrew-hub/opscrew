@@ -6,7 +6,8 @@
 // and names the file: render the plan on `main` and on the branch and diff that file. Each file is
 // hashed with its pins written as placeholders (`<pin:IMAGES.caddy>`), so a pin refresh changes no
 // hash. Only a change outside feature 086 that means to change these files for every app updates
-// the snapshot.
+// the snapshot, as #522 did for the Swarm stack: main changed the health check of every image
+// OpsCrew builds to Compose's own probe, which is no break of SC-8601.
 import { createHash } from "node:crypto";
 import {
   type AppBuild,

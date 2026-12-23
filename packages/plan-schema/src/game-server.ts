@@ -1931,22 +1931,100 @@ export const GAME_CONTROL_ID_RE = /^[a-z][a-z0-9-]{1,31}\.[a-z][a-z0-9-]{1,31}$/
 /** A control parameter's name, such as `durationSeconds` (spec FR-9142). */
 export const GAME_CONTROL_PARAM_NAME_RE = /^[a-z][a-zA-Z0-9]{0,31}$/;
 
+/** One atom of a valid `u`-flag pattern, other than a group: an escape, a class or a character. */
+const PATTERN_ATOM_RE = /\\[pPu]\{[^}]*\}|\\.|\[(?:\\.|[^\\\]])*\]|./suy;
+const PATTERN_GROUP_RE = /\((?:\?(?:<?[=!]|<[^>]*>|[a-z-]*:))?/uy;
+/** A group that switches flags, such as `(?i:`, once escapes and classes are taken out. */
+const PATTERN_FLAG_GROUP_RE = /\(\?[a-z-]+:/;
+const PATTERN_ESCAPE_OR_CLASS_RE = /\\.|\[(?:\\.|[^\\\]])*\]/gsu;
+const PATTERN_QUANTIFIER_RE = /(?:[*+?]|\{(\d+)(,?)(\d*)\})\??/uy;
+
+/**
+ * Whether a valid `pattern` repeats a group that can match the same text in several ways: one with
+ * a repeat of varying length inside it (`(a+)+`), or with choices that may overlap (`(a|ab)*`).
+ * Choices are taken as distinct only when each starts with its own literal character.
+ */
+function repeatsAmbiguously(pattern: string): boolean {
+  /** `varies`: it can match one text in several ways. `starts`: each choice's first atom. */
+  interface Group {
+    varies: boolean;
+    readonly starts: string[];
+  }
+  let at = 0;
+  const take = (re: RegExp): RegExpExecArray | null => {
+    re.lastIndex = at;
+    const match = re.exec(pattern);
+    if (match !== null) at = re.lastIndex;
+    return match;
+  };
+  const outer: Group[] = [];
+  let group: Group = { varies: false, starts: [""] };
+  const startWith = (atom: string) => {
+    if (group.starts.at(-1) === "") group.starts[group.starts.length - 1] = atom;
+  };
+  while (at < pattern.length) {
+    if (take(PATTERN_GROUP_RE) !== null) {
+      startWith("(");
+      outer.push(group);
+      group = { varies: false, starts: [""] };
+      continue;
+    }
+    if (pattern[at] === "|") {
+      group.starts.push("");
+      at += 1;
+      continue;
+    }
+    let varies = false;
+    if (pattern[at] === ")") {
+      const { starts } = group;
+      const distinct =
+        new Set(starts).size === starts.length &&
+        starts.every((start) => start !== "" && !/^[\\[(.^$]/.test(start));
+      varies = group.varies || (starts.length > 1 && !distinct);
+      group = outer.pop() ?? group;
+      at += 1;
+    } else {
+      startWith(take(PATTERN_ATOM_RE)?.[0] ?? "");
+    }
+    const quantifier = take(PATTERN_QUANTIFIER_RE);
+    if (quantifier !== null) {
+      const [, min, comma, max] = quantifier;
+      const fixed = min !== undefined && Number(min) > 0 && (comma === "" || min === max);
+      const once =
+        quantifier[0].startsWith("?") || (comma === "" ? Number(min) : Number(max || 2)) <= 1;
+      if (varies && !once) return true;
+      varies ||= !fixed;
+    }
+    group.varies ||= varies;
+  }
+  return false;
+}
+
 /**
  * Why `pattern` can't bound a `string` parameter, or `undefined` when it can: it must start with
  * `^`, end with an unescaped `$`, and compile as a JavaScript regular expression with the `u` flag.
  * The agents test a value against `new RegExp("^(?:" + pattern + ")$", "u")`, so a top-level
  * alternation such as `^a|b$` still bounds the whole value; that wrapped form must compile too.
+ * One that can backtrack exponentially is refused, since the agents test values on their only thread.
+ * A group that switches flags (`(?i:a)`) is refused too: older Node.js versions can't compile it, and
+ * it makes different letters match the same text.
  */
 function controlPatternIssue(pattern: string): string | undefined {
   const escapes = /(\\*)\$$/.exec(pattern)?.[1];
   if (!pattern.startsWith("^") || escapes === undefined || escapes.length % 2 === 1) {
     return "must start with ^ and end with $, so it bounds the whole value, such as ^[A-Za-z0-9 ]+$";
   }
+  if (PATTERN_FLAG_GROUP_RE.test(pattern.replace(PATTERN_ESCAPE_OR_CLASS_RE, ""))) {
+    return "switches flags inside a group, such as (?i:a), which not every server's Node.js can read; write both cases instead, such as ^[A-Za-z]+$";
+  }
   try {
     new RegExp(pattern, "u");
     new RegExp(`^(?:${pattern})$`, "u");
   } catch {
     return "is not a valid regular expression (JavaScript, with the u flag); fix it, such as ^[a-z0-9-]+$";
+  }
+  if (repeatsAmbiguously(pattern)) {
+    return "repeats a group that has another repeat or overlapping choices inside it, so checking a long value could hang the agent; repeat a single set of characters instead, such as ^[a-z0-9-]+$";
   }
   return undefined;
 }

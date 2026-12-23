@@ -160,7 +160,9 @@ describe("a Swarm stack", () => {
     return parse(renderSwarmStack(still, {}, options).stack.content).services.app;
   };
 
-  it("probes the app with its runtime, since the Bun and Deno images hold no wget or curl", () => {
+  // `withBuild`'s plan names Node.js as its probe: an app without a runtime is probed with it since
+  // #522, which gave every image OpsCrew builds Compose's own probe on Swarm.
+  it("probes the app with its runtime, as Compose does", () => {
     for (const runtime of JS_RUNTIMES) {
       const app = swarm(runtime);
       expect(app.healthcheck.test[1]).toBe(runtime);
@@ -169,6 +171,6 @@ describe("a Swarm stack", () => {
       // `docker stack deploy` ignores a service's tmpfs, so no read-only root either.
       expect(app).not.toHaveProperty("read_only");
     }
-    expect(swarm(undefined).healthcheck.test[1]).toContain("wget");
+    expect(swarm(undefined).healthcheck.test[1]).toBe("node");
   });
 });

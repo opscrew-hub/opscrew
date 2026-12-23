@@ -424,8 +424,8 @@ function toSwarmService(
 /**
  * Default HTTP healthcheck for Swarm rolling updates (`order: start-first`) on a web app; a PHP
  * runtime's boot warms its caches first, so its `start_period` is
- * {@link PHP_DEPLOY_TIMEOUT_SECONDS}. A JavaScript runtime's image holds neither wget nor curl, so it
- * is probed as Compose probes it (`probe`).
+ * {@link PHP_DEPLOY_TIMEOUT_SECONDS}. `probe` is the command Compose probes the image with
+ * ({@link imageProbe}); without one, the user's own image is asked with wget, else curl.
  */
 function swarmAppHealthcheck(
   port: number,
@@ -444,6 +444,21 @@ function swarmAppHealthcheck(
     retries: 3,
     start_period: `${startPeriodSeconds}s`,
   };
+}
+
+/** The health check command Compose gives the image of `plan`'s web app, if any. */
+function imageProbe(plan: DeployPlan): string[] | undefined {
+  return (appHealthcheck(plan) as { test: string[] } | undefined)?.test;
+}
+
+/**
+ * Whether OpsCrew chose how the app's image is built, so it knows what the image holds. Its images
+ * may have neither wget nor curl (Python, Ruby, Elixir), or no shell at all (compiled runtimes, whose
+ * probe is `none`): a check they can't run would fail every healthy task.
+ */
+function isBuiltImage(plan: DeployPlan): boolean {
+  const builder = plan.app.build?.builder;
+  return builder !== undefined && builder !== "own-dockerfile";
 }
 
 function resolveSwarmWeb(
@@ -675,6 +690,7 @@ export function renderSwarmStack(
   const { dataNodeId } = options;
   const web = resolveSwarmWeb(plan, options.web);
   const appWeb = webProcessOf(plan);
+  const probe = appWeb === undefined ? undefined : imageProbe(plan);
 
   if (web.mode !== "none" && appWeb === undefined) {
     throw new OpsCrewError(
@@ -730,16 +746,14 @@ export function renderSwarmStack(
     cap_drop: ["ALL"],
     ...appCapAdd(plan),
     logging: serviceLogging(),
-    ...(appWeb === undefined
+    ...(appWeb === undefined || (probe === undefined && isBuiltImage(plan))
       ? {}
       : {
           healthcheck: swarmAppHealthcheck(
             appWeb.port,
             appWeb.healthPath,
             phpRuntimeOf(plan) === undefined ? undefined : PHP_DEPLOY_TIMEOUT_SECONDS,
-            jsRuntimeOf(plan) === undefined
-              ? undefined
-              : (appHealthcheck(plan) as { test: string[] } | undefined)?.test,
+            probe,
           ),
         }),
     // A PHP, Python, Ruby, Elixir, compiled or JavaScript runtime drains its requests on SIGTERM;
