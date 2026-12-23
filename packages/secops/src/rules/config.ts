@@ -2,6 +2,7 @@ import type { Finding, ScanContext, Scanner } from "@opscrew/contracts";
 import { maskSecret } from "@opscrew/core";
 import { isClientExposed, isSecretLikely } from "@opscrew/detect";
 import { CLIENT_ENV_PREFIXES } from "@opscrew/plan-schema";
+import { checkJsRuntimeConfig } from "../js-runtime/config";
 import { createFinding, type FindingInput } from "../scan/finding";
 import {
   basename,
@@ -518,7 +519,12 @@ async function scanFile(context: ScanContext, file: string): Promise<Finding[]> 
   const text = await readText(context, file);
   if (text === undefined) return [];
   return [
-    ...(dockerfile ? scanDockerfile(file, text) : []),
+    ...(dockerfile
+      ? [
+          ...scanDockerfile(file, text),
+          ...checkJsRuntimeConfig({ files: [{ path: file, content: text }] }),
+        ]
+      : []),
     ...scanDjango(file, text),
     ...scanFlask(file, text),
     ...scanCors(file, text),
@@ -529,7 +535,8 @@ async function scanFile(context: ScanContext, file: string): Promise<Finding[]> 
 /**
  * Built-in configuration scanner (`opscrew-config`): Dockerfiles running as root (medium),
  * `latest` or untagged base images (low), base images without a digest (low), literal secrets
- * in `ENV`/`ARG` (high) and build arguments with a secret name (medium); Django
+ * in `ENV`/`ARG` (high) and build arguments with a secret name (medium); how a Dockerfile installs
+ * and starts Bun or Deno (`checkJsRuntimeConfig`); Django
  * `DEBUG = True` and Flask debug mode (high); CORS `*` combined with credentials (medium);
  * client-exposed env names containing `SECRET`, `SERVICE_ROLE`, `PRIVATE` or `PASSWORD`
  * (critical); and `.env` files that `.gitignore` does not exclude (medium).

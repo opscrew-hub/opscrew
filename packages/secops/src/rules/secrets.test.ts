@@ -12,7 +12,8 @@ import {
   materialize,
   scanWith,
 } from "../scan/test-utils";
-import { createSecretsScanner, findSecrets, holdsNpmToken, isUncheckedBinary } from "./secrets";
+import { holdsNpmToken, npmTokens } from "./npm-settings";
+import { createSecretsScanner, findSecrets, isUncheckedBinary } from "./secrets";
 
 let fixture: MaterializedFixture | undefined;
 afterEach(async () => {
@@ -374,7 +375,9 @@ describe("secrets/npm-registry-token", () => {
       expect(finding.remediation).toContain("buildSecret: true");
       expect(JSON.stringify(finding)).not.toContain(token);
     }
-    for (const text of Object.values(files)) expect(holdsNpmToken(text)).toBe(true);
+    for (const [file, text] of Object.entries(files)) {
+      expect(holdsNpmToken(file, text), file).toBe(true);
+    }
   });
 
   it("leaves a token read from a variable, a comment and other settings alone", async () => {
@@ -389,8 +392,8 @@ describe("secrets/npm-registry-token", () => {
     const findings = await scanFiles(files);
     // The comment's own token is still a guess of the generic rule.
     expect(keys(findings.filter((f) => f.ruleId !== "secrets/generic-high-entropy"))).toEqual([]);
-    expect(holdsNpmToken(files[".npmrc"])).toBe(false);
-    expect(holdsNpmToken(files[".yarnrc.yml"])).toBe(false);
+    expect(holdsNpmToken(".npmrc", files[".npmrc"])).toBe(false);
+    expect(holdsNpmToken(".yarnrc.yml", files[".yarnrc.yml"])).toBe(false);
   });
 
   it("keeps a known token's own finding and severity, and drops only the generic guess", async () => {
@@ -421,7 +424,9 @@ describe("secrets/npm-registry-token", () => {
     ]);
     expect(JSON.stringify(findings)).not.toContain(secret);
     expect(JSON.stringify(findings)).not.toContain(basic);
-    for (const text of Object.values(files)) expect(holdsNpmToken(text)).toBe(true);
+    for (const [file, text] of Object.entries(files)) {
+      expect(holdsNpmToken(file, text), file).toBe(true);
+    }
     for (const text of [
       // biome-ignore lint/suspicious/noTemplateCurlyInString: npm's own syntax, not a template.
       "//npm.example.com/:_auth=${NPM_AUTH}\n",
@@ -429,7 +434,123 @@ describe("secrets/npm-registry-token", () => {
       'npmAuthToken: "${NPM_TOKEN-none}"\n',
       "always-auth=true\nauth-type=legacy\n",
     ]) {
-      expect(holdsNpmToken(text), text).toBe(false);
+      expect(holdsNpmToken(".npmrc", text), text).toBe(false);
     }
+  });
+
+  it("reports what is written in Bun's bunfig.toml, in each way Bun takes it", async () => {
+    const secret = fakeSecret("generic-password", "npm");
+    const files = {
+      "bunfig.toml": [
+        "[install]",
+        `registry = { url = "https://npm.example.com", token = "${secret}" }`,
+        "[install.scopes]",
+        `acme = { username = "ci", password = '${secret}', url = "https://npm.example.com/#a" }`,
+        `other = "https://ci:${secret}@npm.example.org/"`,
+        '[install.scopes."@third"]',
+        `"token" = "${secret}" # the token`,
+        "",
+      ].join("\n"),
+      "apps/web/.bunfig.toml": `[install.registry]\ntoken = "${secret}"\n`,
+    };
+    const findings = await scanFiles(files);
+    expect(keys(findings)).toEqual([
+      "secrets/npm-registry-token@apps/web/.bunfig.toml:2",
+      "secrets/npm-registry-token@bunfig.toml:2",
+      "secrets/npm-registry-token@bunfig.toml:4",
+      "secrets/npm-registry-token@bunfig.toml:7",
+      // The password in an address has a rule of its own, for any file.
+      "secrets/url-credentials@bunfig.toml:5",
+    ]);
+    for (const { remediation, ruleId } of findings) {
+      if (ruleId !== "secrets/npm-registry-token") continue;
+      expect(remediation).toContain("read it from a variable ($NPM_TOKEN)");
+    }
+    for (const [file, text] of Object.entries(files)) {
+      expect(holdsNpmToken(file, text), file).toBe(true);
+    }
+    const address = `[install]\nregistry = "https://ci:${secret}@npm.example.org/"\n`;
+    expect(holdsNpmToken("bunfig.toml", address)).toBe(true);
+    expect(JSON.stringify(findings)).not.toContain(secret);
+  });
+
+  it("leaves bunfig.toml's variables, comments and other settings alone", () => {
+    const secret = fakeSecret("generic-password", "npm");
+    for (const text of [
+      'registry = { url = "https://npm.example.com", token = "$NPM_TOKEN" }',
+      'acme = { username = "ci", password = "$npm_password" }',
+      'registry = "https://ci:$NPM_TOKEN@npm.example.com/"',
+      `# token = "${secret}"`,
+      `registry = "https://npm.example.com/" # was { token = "${secret}" }`,
+      'token = ""',
+      'preload = ["./token.ts"]\nfrozenLockfile = true',
+    ]) {
+      expect(holdsNpmToken("bunfig.toml", text), text).toBe(false);
+    }
+  });
+
+  it("finds each other way a program reads a credential, on its line", () => {
+    const secret = fakeSecret("generic-password", "npm");
+    const at = (file: string, text: string) => npmTokens(file, text);
+    const value = (line: number, held = secret) => [{ line, secret: held, form: "value" }];
+    const address = (line: number) => [{ line, secret, form: "address" }];
+    for (const [file, text, expected] of [
+      [".npmrc", `a=b\n"//npm.example.com/:_authToken"="${secret}"\n`, value(2)],
+      [".npmrc", `'//npm.example.com/:_password' = ${secret}\n`, value(1)],
+      [".npmrc", `//npm.example.com/:_authToken[]=${secret}\n`, value(1)],
+      [".npmrc", `# old\r//npm.example.com/:_authToken=${secret}\r`, value(1)],
+      [".npmrc", `registry=https://ci:${secret}@npm.example.com/\n`, address(1)],
+      [".yarnrc", `lastUpdateCheck 1\n"//npm.example.com/:_authToken" "${secret}"\n`, value(2)],
+      [".yarnrc", `//npm.example.com/:_authToken ${secret}\n`, value(1)],
+      [".yarnrc", `registry "https://ci:${secret}@npm.example.com/"\n`, address(1)],
+      [".yarnrc.yml", `npmAuthToken: >-\n  ${secret}\n`, value(2)],
+      [".yarnrc.yml", `npmAuthToken:\n  ${secret}\n`, value(2)],
+      [".yarnrc.yml", `npmAuthToken: &token ${secret}\n`, value(1)],
+      [".yarnrc.yml", `npmAuthToken: !!str ${secret}\n`, value(1)],
+      [".yarnrc.yml", `? npmAuthToken\n: ${secret}\n`, value(2)],
+      [".yarnrc.yml", `npmAuthIdent: ci:a,#}${secret}\n`, value(1, `ci:a,#}${secret}`)],
+      [".yarnrc.yml", `npmScopes: { acme: { npmAuthToken: ${secret} } }\n`, value(1)],
+      [".yarnrc.yml", `npmRegistryServer: "https://ci:${secret}@npm.example.com"\n`, address(1)],
+      // Not valid YAML: its lines are looked at.
+      [".yarnrc.yml", `a: [\nnpmAuthToken: ${secret}\n`, value(2)],
+      ["bunfig.toml", `[install.registry]\ntoken = """${secret}"""\n`, value(2)],
+      ["bunfig.toml", `[install.registry]\ntoken = '''\n${secret}'''\n`, value(3)],
+      [
+        "bunfig.toml",
+        `[install]\nregistry = """https://ci:${secret}@npm.example.com/"""\n`,
+        address(2),
+      ],
+    ] as const) {
+      expect(at(file, text), `${file}: ${text}`).toEqual(expected);
+    }
+  });
+
+  it("leaves variables, comments and other settings of those files alone", () => {
+    const secret = fakeSecret("generic-password", "npm");
+    for (const [file, text] of [
+      [".npmrc", `; //npm.example.com/:_authToken=${secret}\n`],
+      [".npmrc", "registry=https://npm.example.com/\n//npm.example.com/:username=ci\n"],
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: npm's own syntax, not a template.
+      [".npmrc", "registry=https://ci:${NPM_TOKEN}@npm.example.com/\n"],
+      [".yarnrc", 'registry "https://npm.example.com/"\nyarn-path ".yarn/releases/yarn.js"\n'],
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Yarn's own syntax, not a template.
+      [".yarnrc.yml", "npmAuthToken: >-\n  ${NPM_TOKEN}\n"],
+      [".yarnrc.yml", `# npmAuthToken: ${secret}\nnpmAlwaysAuth: true\nnpmAuthToken: ""\n`],
+      ["bunfig.toml", '[install.registry]\ntoken = """$NPM_TOKEN"""\n'],
+    ] as const) {
+      expect(npmTokens(file, text), `${file}: ${text}`).toEqual([]);
+    }
+  });
+
+  it("reports a settings file git tracks that .gitignore matches", async () => {
+    const secret = fakeSecret("generic-password", "npm");
+    fixture = await materialize("secrets/app");
+    await writeFile(path.join(fixture.dir, ".gitignore"), ".npmrc\n");
+    await writeFile(path.join(fixture.dir, ".npmrc"), `//npm.example.com/:_authToken=${secret}\n`);
+    const context = await contextFor(fixture.dir);
+    expect(context.files).not.toContain(".npmrc");
+    const tracked = { ...context, gitTracked: new Set([...(context.gitTracked ?? []), ".npmrc"]) };
+    const findings = await scanWith(createSecretsScanner(), tracked);
+    expect(keys(findings)).toContain("secrets/npm-registry-token@.npmrc:1");
   });
 });

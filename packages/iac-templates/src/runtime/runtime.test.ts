@@ -329,6 +329,23 @@ describe("the app's healthcheck", () => {
     expect(healthcheck?.test).toEqual(["CMD", "python", "-c", PYTHON_PROBE]);
   });
 
+  it("runs bun -e for a Bun image, and for a Deno one a script that may reach only the app", () => {
+    const test = (probe: "bun" | "deno") =>
+      app(plan({ build: { builder: "generated-dockerfile", language: "node", probe } })).healthcheck
+        ?.test;
+    expect(test("bun")).toEqual(["CMD", "bun", "-e", NODE_PROBE]);
+    expect(test("deno")).toEqual([
+      "CMD",
+      "deno",
+      "run",
+      "--no-prompt",
+      "--no-config",
+      "--no-lock",
+      "--allow-net=127.0.0.1:3000",
+      "data:application/javascript,fetch('http://127.0.0.1:3000/api/health',{signal:AbortSignal.timeout(2000)}).then(r=>Deno.exit(r.ok?0:1),()=>Deno.exit(1))",
+    ]);
+  });
+
   it("runs the probe through the Buildpacks launcher, with `--` so the exit code counts", () => {
     const node = app(plan({ build: { builder: "buildpacks", language: "node", probe: "node" } }));
     expect(node.healthcheck?.test).toEqual([

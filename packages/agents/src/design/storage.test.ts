@@ -1,5 +1,12 @@
 import { IMAGES } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema, type ImageBuilder } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  type ImageBuilder,
+  JS_RUNTIMES,
+  type JsRuntime,
+} from "@opscrew/plan-schema";
+import { setEnabledJsRuntimesForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
 import { portainerPlan, testPlan } from "../testing";
 import { volumeOwnerWarning } from "./storage";
@@ -132,5 +139,31 @@ describe("volumeOwnerWarning", () => {
       `The app's image now runs as 10001:10001 instead of 1000:1000 (its PHP runtime is now php-fpm, app.build.phpRuntime in opscrew/plan.yaml), but its SQLite volume keeps the owner Docker gave it when it was made (1000:1000), so the new version may not be able to write its database. Before you deploy it, run on the server: \`docker run --rm --user 0 --entrypoint chown -v shop_sqlite:/d ${IMAGES.caddy.ref} -R 10001:10001 /d\`.`,
     );
     expect(volumeOwnerWarning(php("php-fpm"), php("php-fpm"))).toBeUndefined();
+  });
+
+  it("names the JavaScript runtime when that is what changed the image's user (086)", () => {
+    const restore = setEnabledJsRuntimesForTests(JS_RUNTIMES);
+    try {
+      // OpsCrew's image runs as 1000:1000 without jsRuntime, and as 10001:10001 with one.
+      const js = (jsRuntime?: JsRuntime) => {
+        const plan = onSqlite("generated-dockerfile");
+        const build = {
+          ...plan.app.build,
+          runtime: { language: "node", version: "24" },
+          probe: jsRuntime ?? "node",
+          ...(jsRuntime === undefined ? {} : { jsRuntime }),
+        };
+        return DeployPlanSchema.parse({ ...plan, app: { ...plan.app, build } });
+      };
+      expect(volumeOwnerWarning(js(), js("bun"))).toContain(
+        "now runs as 10001:10001 instead of 1000:1000 (its JavaScript runtime is now bun, app.build.jsRuntime in opscrew/plan.yaml), but its SQLite volume",
+      );
+      expect(volumeOwnerWarning(js("node"), js())).toContain(
+        "now runs as 1000:1000 instead of 10001:10001 (app.build.jsRuntime, which was node, is no longer in opscrew/plan.yaml), but",
+      );
+      expect(volumeOwnerWarning(js("node"), js("bun"))).toBeUndefined();
+    } finally {
+      restore();
+    }
   });
 });

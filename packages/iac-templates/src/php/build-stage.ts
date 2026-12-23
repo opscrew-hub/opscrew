@@ -33,6 +33,7 @@ import {
   type ResolveImageDigest,
   tagOnlyNote,
 } from "../docker/images";
+import { withoutNpmTokens } from "../docker/npm-tokens";
 import { appDirectory, copy, envLine, jsInstall } from "../docker/stacks";
 import { IMAGES } from "../pins";
 import { phpEntrypointEnv } from "./entrypoint";
@@ -81,6 +82,12 @@ export interface PhpBuildStagesOptions {
    * Laravel and Symfony always have one.
    */
   composer?: boolean;
+  /**
+   * The settings files with a package registry's token written in them, from the repository's root:
+   * the front end installs with them, and `/app` goes on without the token. Without a front end,
+   * `.dockerignore` keeps them out.
+   */
+  npmTokenFiles?: readonly string[];
 }
 
 /** The lines {@link phpBuildStages} renders. */
@@ -181,7 +188,12 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
   }
   const assets = frontEnd ? assetsStage(options) : undefined;
   // With a front end, AssetMapper compiles what its build made too.
-  if (assets !== undefined) stages.push(...assets, ...compile);
+  if (assets !== undefined) {
+    const files = (options.npmTokenFiles ?? [])
+      .filter((file) => dir === "." || file.startsWith(`${dir}/`))
+      .map((file) => (dir === "." ? file : file.slice(dir.length + 1)));
+    stages.push(...assets, ...compile, ...withoutNpmTokens(files, "/app"));
+  }
   const stage = assets === undefined ? "build" : "assets";
   const app = [`COPY --from=${stage} /app /app`, "WORKDIR /app"];
   app.push(...phpAppFolderLines(framework));

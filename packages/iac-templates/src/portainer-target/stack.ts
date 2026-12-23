@@ -37,6 +37,7 @@ import {
   caddyMemoryMb,
 } from "../edge";
 import { elixirReadOnly, elixirTmpfs, isElixirPlan } from "../elixir/server";
+import { jsRuntimeEnvironment, jsRuntimeOf, jsRuntimeSecurity } from "../js/server";
 import { offsiteVariables } from "../offsite";
 import { phpRuntimeOf, phpTmpfs } from "../php/server";
 import { IMAGES } from "../pins";
@@ -695,6 +696,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...pythonRuntimeEnvironment(plan),
     ...rubyRuntimeEnvironment(plan),
     ...compiledRuntimeEnvironment(plan),
+    ...jsRuntimeEnvironment(plan),
   });
   const backing = stackServices(plan);
   const snapshots = stackSnapshots(plan, backing, {
@@ -716,12 +718,14 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...elixirReadOnly(plan),
     ...elixirTmpfs(plan),
     ...compiledRuntimeSecurity(plan),
-    // A PHP, Python, Ruby, Elixir or compiled runtime drains its requests on SIGTERM; Docker's own
-    // 10 s would cut them.
+    ...jsRuntimeSecurity(plan),
+    // A PHP, Python, Ruby, Elixir, compiled or JavaScript runtime drains its requests on SIGTERM;
+    // Docker's own 10 s would cut them.
     ...(phpRuntimeOf(plan) === undefined &&
     pythonRuntimeOf(plan) === undefined &&
     rubyRuntimeOf(plan) === undefined &&
     !isElixirPlan(plan) &&
+    jsRuntimeOf(plan) === undefined &&
     compiledRuntimeLanguageOf(plan) === undefined
       ? {}
       : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
@@ -747,6 +751,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
       ...appVolumes(plan),
       ...elixirReadOnly(plan),
       ...elixirTmpfs(plan),
+      ...jsRuntimeSecurity(plan),
       // `$$` keeps Compose from substituting variables: the shell in the container sees `$`.
       ...oneOffStart(plan, `if [ "$OPSCREW_RELEASE" = skip ]; then exit 0; fi; ${release}`),
       ...memoryLimit(plan.app.memoryMb),
