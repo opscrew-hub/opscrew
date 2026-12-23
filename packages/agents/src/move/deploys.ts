@@ -29,7 +29,8 @@ type GitHub = Pick<GitHubSetup, "api" | "owner" | "repo">;
 /**
  * Runs `window` with the app's deploys paused: the variable set, then a wait for the deploys that
  * run, and the variable cleared however `window` ends (a failure to clear it is a warning saying
- * how to clear it by hand); the pause of a database's promotion stays as it is ({@link pauseForWindow}).
+ * how to clear it by hand); the pause of a database's promotion or a rollback stays as it is
+ * ({@link pauseForWindow}).
  * `command` holds the pause (`opscrew retarget` in a move between
  * targets, else `opscrew provision`): a deploy that still runs says to run it again.
  */

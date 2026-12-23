@@ -363,8 +363,8 @@ export async function setDeployPause(
 
 /**
  * Pauses the plan's environment's deploys for a move's window (`move`), unless a database's
- * promotion pauses them already: that entry stays through the window and after it, since only the
- * promoted plan on the deploys' branch may end it.
+ * promotion or a rollback pauses them already: that entry stays through the window and after it,
+ * since only the promoted plan on the deploys' branch, or the user, may end it.
  */
 export async function pauseForWindow(
   deps: Deps,
@@ -372,7 +372,8 @@ export async function pauseForWindow(
   plan: DeployPlan,
   since: string,
 ): Promise<void> {
-  if ((await deployPauseOf(github, plan))?.reason === "promote") return;
+  const reason = (await deployPauseOf(github, plan))?.reason;
+  if (reason === "promote" || reason === "rollback") return;
   await setDeployPause(deps, github, plan, { reason: "move", since });
 }
 
@@ -487,16 +488,18 @@ export async function requireDeploysRun(
 /**
  * Refuses what needs the environment's deploys later on, before it changes anything, while they
  * are paused for something else than a database's promotion (whose own check says more). A token
- * that may not read the pause counts as none, since the deploy's own check stops it then.
+ * that may not read the pause counts as none, since the deploy's own check stops it then. With
+ * `workflow: false` it never starts the deploy workflow, so a rollback's pin of it may stay.
  * @throws OpsCrewError `PHASE_PRECONDITION`; `what` needs the deploys, `next` ends the hint.
  */
 export async function requireNoOtherPause(
   github: Repo<"getRepoVariable">,
   plan: DeployPlan,
-  o: { branch: string; what: string; next: string },
+  o: { branch: string; what: string; next: string; workflow?: boolean },
 ): Promise<void> {
   const pause = await readableDeployPause(github, plan);
   if (pause === undefined || pause.reason === "promote") return;
+  if (pause.reason === "rollback" && o.workflow === false) return;
   const [why, end] = pausedFor(plan, pause, o.branch);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",

@@ -78,7 +78,12 @@ import {
 } from "./bucket";
 import { dnssrvMove } from "./dnssrv";
 import { recordMoveKey, startNetwork } from "./network";
-import { oldPrimaryNotMoved, oldPrimaryWarning } from "./old-primary";
+import {
+  type OldPrimary,
+  oldPrimariesOn,
+  oldPrimaryNotMoved,
+  oldPrimaryWarning,
+} from "./old-primary";
 import { promotionToEnd } from "./promotion";
 import { endMoveServers, startMoveServers } from "./servers";
 import { auditStep, type MoveSession, openSession, saveMove, userRecords } from "./session";
@@ -723,6 +728,7 @@ export function moveSummary(
   data: MoveData[],
   changes: string[],
   portainer: boolean,
+  left: readonly OldPrimary[],
   bucket?: { moves: MovingBucket; count: number },
 ): RetargetSummary {
   const from = plan.target;
@@ -764,7 +770,7 @@ export function moveSummary(
   const cloudOld = isCloudProvider(from.provider);
   const warnings = [
     gameWorldWarning(plan, from, { old, fresh }),
-    oldPrimaryWarning(plan, old),
+    oldPrimaryWarning(left, old),
   ].filter((warning) => warning !== undefined);
   const prepare = isCloudTarget(to)
     ? `Create ${fresh} (${to.serverType} in ${to.location}) next to ${old}.`
@@ -898,6 +904,7 @@ async function emptyChoices(
   plan: DeployPlan,
   volumes: readonly SideVolume[],
   options: Pick<RetargetOptions, "empty" | "chooseEmpty">,
+  left: readonly OldPrimary[],
 ): Promise<string[]> {
   const names = servicesOn(plan, APP_SERVER).map((service) => service.name);
   const allowed = new Set([
@@ -912,7 +919,7 @@ async function emptyChoices(
       "INVALID_INPUT",
       `--empty ${listText(unknown)}: no service of the app's server is named so. Nothing was changed.`,
       {
-        hint: `Name a service on the app's server${names.length > 0 ? ` (${listText(names)})` : ""}, or app for the app's own files.${oldPrimaryNotMoved(plan, unknown)}`,
+        hint: `Name a service on the app's server${names.length > 0 ? ` (${listText(names)})` : ""}, or app for the app's own files.${oldPrimaryNotMoved(left, unknown)}`,
       },
     );
   }
@@ -1194,15 +1201,18 @@ export async function startMove(
     await firstDeployInputs(session, "Nothing was changed.");
     // Deploys paused for a promotion that the branch doesn't hold yet: the move can't deploy.
     await promotionToEnd(session, "Nothing was changed.");
-    // Any other pause would stop the first deploy, once the new side is made.
+    // Any other pause would stop the first deploy, once the new side is made. OpsCrew sets up a
+    // Portainer's stacks itself, and starts no workflow in the rest of that move either.
     await requireNoOtherPause(session.github, plan, {
       branch: workflowBranch(plan, session.github.defaultBranch),
       what: "the move",
+      workflow: fresh.kind !== "portainer",
       next: `Then run \`${RUN_COMMAND}\` again.`,
     });
     deps.reporter.step(`Measuring the app's data on ${sideWords(plan.target, "old")}`);
     const volumes = await old.volumes(session);
-    const empty = await emptyChoices(deps, plan, volumes, options);
+    const left = await oldPrimariesOn(session, old);
+    const empty = await emptyChoices(deps, plan, volumes, options, left);
     const data: MoveData[] = volumes.map((volume) => ({
       owner: volume.owner,
       key: volume.key,
@@ -1227,6 +1237,7 @@ export async function startMove(
       data,
       buildChanges(plan, next),
       old.kind === "portainer" || fresh.kind === "portainer",
+      left,
       measured && { moves: measured.moves, count: measured.size.count },
     );
     deps.reporter.info(summaryText(summary, plan, bucketLines, next.notes ?? []));
