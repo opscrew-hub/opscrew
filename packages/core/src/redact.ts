@@ -143,6 +143,14 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
     validate: (secret) => !isPlaceholder(secret) && !/^\$\{\w+(?::?-)?\}$/.test(secret),
   },
   {
+    // npm's login for a registry (`_auth=<base64 of name:password>`), which no other rule's words
+    // name either: not `_authToken`, nor a longer name (`basic_auth`). Code's own values aren't it.
+    id: "npm-auth",
+    pattern: /(?<![A-Za-z0-9])_auth(?:\\*["'])?[ \t]*[:=][ \t]*(?:\\*["'])?([^\s"'\\,;&]{8,})/g,
+    group: 1,
+    validate: (secret) => !LABELLED_FORBIDDEN.test(secret) && !/^[a-z]+$/.test(secret),
+  },
+  {
     id: "labelled-secret",
     pattern:
       // `(?=(x{0,64}))\1` consumes the rest of the key atomically and with a bound, so long
