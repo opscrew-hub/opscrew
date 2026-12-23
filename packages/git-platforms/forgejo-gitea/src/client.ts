@@ -41,6 +41,14 @@ const PullSchema = z.object({
 });
 const SecretItemSchema = z.object({ name: z.string() });
 const RegistrationTokenSchema = z.object({ token: z.string().min(1) });
+const RegisteredRunnerSchema = z.object({
+  id: z.number(),
+  uuid: z.string().min(1),
+  token: z.string().min(1),
+});
+const VersionSchema = z.object({ version: z.string().min(1) });
+/** Both hosts' default largest page. */
+const RUNNER_PAGE = 50;
 const RunnerLabelSchema = z.union([z.string(), z.object({ name: z.string() })]);
 const RunnerSchema = z.object({
   id: z.number(),
@@ -114,7 +122,8 @@ function workflowFileName(workflowFile: string): string {
  * Shared typed REST v1 client for Forgejo and Gitea (Feature 043).
  *
  * Parameterized by `flavor: "forgejo" | "gitea"` for the three verified protocol divergences:
- * 1. Runner registration token uses `GET` on Forgejo vs `POST` on Gitea.
+ * 1. Forgejo registers a runner through its API and returns the runner's id, UUID and token; Gitea
+ *    returns a registration token the runner registers itself with.
  * 2. Workflow dispatch requests run metadata via JSON body `return_run_info: true` on Forgejo
  *    vs query `?return_run_details=true` on Gitea.
  * 3. Workflow run listing filters by `ref` on Forgejo vs `branch` on Gitea, and normalizes both
@@ -528,12 +537,29 @@ export class ForgejoGiteaClient implements GitPlatformClient {
     await this.request("POST", `${repoBase(remote)}/actions/runs/${runId}/rerun`);
   }
 
+  async hostVersion(remote: GitPlatformRemote): Promise<string> {
+    this.assertHost(remote);
+    const { data } = await this.request("GET", "/version");
+    return this.parsePayload(VersionSchema, data, "version").version;
+  }
+
   async listRunners(remote: GitPlatformRemote): Promise<GitPlatformRunnerInfo[]> {
     this.assertHost(remote);
-    const { data } = await this.request("GET", `${repoBase(remote)}/actions/runners`);
-    const parsed = this.parsePayload(RunnersResponseSchema, data, "runners list");
-    const items = Array.isArray(parsed) ? parsed : (parsed.runners ?? []);
-    return items.map((r) => {
+    const items = new Map<number, z.infer<typeof RunnerSchema>>();
+    // An instance may lower the page size, so only a page with nothing new is the last one.
+    for (let page = 1; ; page += 1) {
+      const { data } = await this.request(
+        "GET",
+        `${repoBase(remote)}/actions/runners?page=${page}&limit=${RUNNER_PAGE}`,
+      );
+      const parsed = this.parsePayload(RunnersResponseSchema, data, "runners list");
+      const before = items.size;
+      for (const runner of Array.isArray(parsed) ? parsed : (parsed.runners ?? [])) {
+        items.set(runner.id, runner);
+      }
+      if (items.size === before) break;
+    }
+    return [...items.values()].map((r) => {
       const status = (r.status ?? "").toLowerCase();
       return {
         id: r.id,
@@ -547,12 +573,20 @@ export class ForgejoGiteaClient implements GitPlatformClient {
 
   async createRunnerToken(
     remote: GitPlatformRemote,
-    _options?: { description?: string; labels?: readonly string[] },
+    options?: { description?: string; labels?: readonly string[] },
   ): Promise<GitPlatformRunnerToken> {
     this.assertHost(remote);
-    const method = this.flavor === "forgejo" ? "GET" : "POST";
+    if (this.flavor === "forgejo") {
+      const { data } = await this.request("POST", `${repoBase(remote)}/actions/runners`, {
+        name: options?.description ?? "opscrew",
+        description: "Installed by OpsCrew",
+      });
+      const runner = this.parsePayload(RegisteredRunnerSchema, data, "new runner");
+      this.redactor.addLiteral(runner.token, "forgejo-runner-token");
+      return { token: runner.token, runnerId: runner.id, runnerUuid: runner.uuid };
+    }
     const { data } = await this.request(
-      method,
+      "POST",
       `${repoBase(remote)}/actions/runners/registration-token`,
     );
     const { token } = this.parsePayload(RegistrationTokenSchema, data, "runner registration token");

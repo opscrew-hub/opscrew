@@ -51,12 +51,16 @@ const RunnerSchema = z.looseObject({
   description: z.string().nullable().optional(),
   online: z.boolean().optional(),
   status: z.string().optional(),
+  job_execution_status: z.string().optional(),
   tag_list: z.array(z.string()).optional(),
 });
 const CreatedRunnerSchema = z.looseObject({
   id: z.number(),
   token: z.string().min(1),
 });
+
+/** GitLab's largest page. */
+const RUNNER_PAGE = 100;
 
 /** GitLab's official masking rules (docs.gitlab.com/ee/ci/variables/#mask-a-cicd-variable). */
 export function isGitLabMaskable(value: string): boolean {
@@ -580,17 +584,23 @@ export class GitLabClient implements GitPlatformClient {
 
   async listRunners(remote: GitPlatformRemote): Promise<GitPlatformRunnerInfo[]> {
     const what = "list project runners";
-    const { json } = await this.#request(
-      "GET",
-      `/projects/${this.#project(remote)}/runners`,
-      what,
-      { host: remote.host },
-    );
-    return this.#parse(z.array(RunnerSchema), json, what).map((runner) => ({
+    const runners: z.infer<typeof RunnerSchema>[] = [];
+    for (let page = 1; ; page += 1) {
+      const { json } = await this.#request(
+        "GET",
+        `/projects/${this.#project(remote)}/runners?type=project_type&per_page=${RUNNER_PAGE}&page=${page}`,
+        what,
+        { host: remote.host },
+      );
+      const found = this.#parse(z.array(RunnerSchema), json, what);
+      runners.push(...found);
+      if (found.length < RUNNER_PAGE) break;
+    }
+    return runners.map((runner) => ({
       id: runner.id,
       name: runner.description ?? `runner-${runner.id}`,
       online: runner.online === true || runner.status === "online",
-      busy: false,
+      busy: runner.job_execution_status === "active",
       labels: runner.tag_list ?? [],
     }));
   }
@@ -610,6 +620,8 @@ export class GitLabClient implements GitPlatformClient {
         ...(options?.labels && options.labels.length > 0 ? { tag_list: [...options.labels] } : {}),
         run_untagged: false,
         locked: true,
+        // Only a job of a protected branch or tag runs on it, never one of another branch.
+        access_level: "ref_protected",
       },
     });
     const created = this.#parse(CreatedRunnerSchema, json, what);

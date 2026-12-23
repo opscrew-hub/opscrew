@@ -5,6 +5,7 @@ import {
   HOSTNAME_RE,
   MAX_COMPOSE_BYTES,
   MAX_RECIPE_FILE_BYTES,
+  PLATFORM_RUNNER_IDS,
   StorageRootSchema,
 } from "./constants";
 import { canonicalIpv4Cidr, canonicalSshSource } from "./ip-parse";
@@ -51,6 +52,7 @@ export const HOST_STEP_IDS = [
   "data-crypt",
   "storage",
   "github-runner",
+  "platform-runner",
   "edge",
   "tunnel-connector",
   "portainer",
@@ -217,11 +219,30 @@ export const TunnelIdSchema = z.string().regex(/^[0-9A-Fa-f-]{8,64}$/, {
 });
 
 /** A GitHub repository's URL, `https://github.com/<owner>/<repo>`. */
-export const RepositoryUrlSchema = z
+export const GitHubRepositoryUrlSchema = z
   .string()
   .regex(/^https:\/\/github\.com\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/, {
     message: "must be https://github.com/<owner>/<repo>",
   });
+
+/** An https URL of a Git host with a repository's path (a GitLab project's groups included). */
+const OTHER_REPOSITORY_RE =
+  /^https:\/\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::\d{1,5})?(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._-]{1,255}){2,21}$/;
+
+/**
+ * The project's repository: `https://github.com/<owner>/<repo>`, or the URL of a repository on
+ * another Git host (`https://<host>/<path>`).
+ */
+export const RepositoryUrlSchema = z
+  .string()
+  .max(2048)
+  .refine(
+    (url) =>
+      /^https:\/\/github\.com(?:[/:]|$)/i.test(url)
+        ? GitHubRepositoryUrlSchema.safeParse(url).success
+        : OTHER_REPOSITORY_RE.test(url),
+    { message: "must be https://github.com/<owner>/<repo>, or https://<host>/<path> elsewhere" },
+  );
 
 /** A GitHub repository as `<owner>/<repo>` (the check key's comment names it). */
 export const RepositoryNameSchema = z
@@ -230,7 +251,7 @@ export const RepositoryNameSchema = z
     message: "must be a GitHub repository as <owner>/<repo>",
   });
 
-/** The two URLs name one repository: GitHub's owner and repository names ignore case. */
+/** The two URLs name one repository: owner and repository names ignore case on every platform. */
 export function sameRepository(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
@@ -249,7 +270,7 @@ export const DesiredRunnerSchema = z.strictObject({
   name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, {
     message: "must be letters, digits, dots, dashes and underscores",
   }),
-  repositoryUrl: RepositoryUrlSchema,
+  repositoryUrl: GitHubRepositoryUrlSchema,
   version: z.string().regex(/^\d{1,4}\.\d{1,4}\.\d{1,4}$/, {
     message: "must be a pinned version such as 2.338.0",
   }),
@@ -266,6 +287,60 @@ export const DesiredRunnerSchema = z.strictObject({
   asset: z.enum(["linux-x64", "linux-arm64"]),
 });
 export type DesiredRunner = z.infer<typeof DesiredRunnerSchema>;
+
+const RunnerSha256Schema = DesiredRunnerSchema.shape.sha256;
+const RunnerVersionSchema = DesiredRunnerSchema.shape.version;
+
+/**
+ * The runner of a Git platform other than GitHub (`DesiredHost.runner`, step `platform-runner`):
+ * the pinned release (`PLATFORM_RUNNERS` in `@opscrew/iac-templates`) and how it registers with
+ * the repository. Never a token: `ApplyOptions.platformRunner` fetches it while the plan is applied.
+ */
+export const DesiredPlatformRunnerSchema = z.strictObject({
+  /** The Git platform's id; `PLATFORM_RUNNER_KINDS` says how each one's runner is set up. */
+  platform: z.enum(PLATFORM_RUNNER_IDS),
+  /** `opscrew-<app>-<env>`: the only label (GitLab: tag) the runner takes jobs of. */
+  label: DesiredRunnerSchema.shape.label,
+  name: DesiredRunnerSchema.shape.name,
+  repositoryUrl: z.string().max(2048).regex(OTHER_REPOSITORY_RE, {
+    message: "must be https://<host>/<path>",
+  }),
+  /** Where the runner connects to: the Git host's address, `https://<host>`. */
+  instanceUrl: z.string().regex(/^https:\/\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::\d{1,5})?$/, {
+    message: "must be https://<host>",
+  }),
+  version: RunnerVersionSchema,
+  asset: DesiredRunnerSchema.shape.asset,
+  url: z
+    .string()
+    .regex(
+      /^https:\/\/(?:gitlab-runner-downloads\.s3\.amazonaws\.com|code\.forgejo\.org\/forgejo\/runner\/releases\/download|gitea\.com\/gitea\/runner\/releases\/download)\/v[A-Za-z0-9./-]+$/,
+      { message: "must be a release of the platform's official runner" },
+    ),
+  sha256: RunnerSha256Schema,
+  /** The Node.js for the jobs' JavaScript actions, where the runner brings none. */
+  node: z
+    .strictObject({
+      version: RunnerVersionSchema,
+      url: z
+        .string()
+        .regex(/^https:\/\/nodejs\.org\/dist\/v[0-9.]+\/node-v[A-Za-z0-9.-]+\.tar\.xz$/, {
+          message: "must be a release archive of nodejs.org",
+        }),
+      sha256: RunnerSha256Schema,
+    })
+    .optional(),
+  /** The Git host no longer lists the runner: one on the server is registered again. */
+  unlisted: z.literal(true).optional(),
+});
+export type DesiredPlatformRunner = z.infer<typeof DesiredPlatformRunnerSchema>;
+
+/** The app's runner: GitHub's (no `platform`), or another Git platform's. */
+export const AnyRunnerSchema = z.discriminatedUnion("platform", [
+  DesiredRunnerSchema.extend({ platform: z.undefined().optional() }),
+  DesiredPlatformRunnerSchema,
+]);
+export type AnyRunner = z.infer<typeof AnyRunnerSchema>;
 
 /** More SSH sources (`sshFrom`) than anyone names by hand. */
 export const MAX_SSH_SOURCES = 32;
@@ -288,9 +363,7 @@ export const DesiredRunnerHostSchema = z
   .strictObject({
     /** A runner folder whose `.opscrew-runner` names another repository is never touched. */
     repositoryUrl: RepositoryUrlSchema,
-    runners: z.array(
-      z.strictObject({ app: AppNameSchema, runner: DesiredRunnerSchema.optional() }),
-    ),
+    runners: z.array(z.strictObject({ app: AppNameSchema, runner: AnyRunnerSchema.optional() })),
     /**
      * The machine's hardening, off by default and each part on its own (FR-1536). A part the
      * machine has from OpsCrew and `harden` leaves out is removed. `ssh`: the own server's SSH
@@ -705,10 +778,11 @@ export const DesiredHostSchema = z
     sysctl: z.partialRecord(z.enum(HOST_SYSCTL_KEYS), z.string().regex(/^\d{1,10}$/)).optional(),
     /**
      * The app's GitHub Actions runner (`runner: server`), installed by the `github-runner` step in
-     * `/srv/runners/<app>` and run as deploy's systemd user service. Absent: a runner the app has
-     * there is removed.
+     * `/srv/runners/<app>` and run as deploy's systemd user service, or another Git platform's
+     * runner, installed there the same way by the `platform-runner` step. Absent: a runner the app
+     * has there is removed.
      */
-    runner: DesiredRunnerSchema.optional(),
+    runner: AnyRunnerSchema.optional(),
     /**
      * A home app's address updater (DNS on Cloudflare), installed by the `dns-updater` step: its
      * timer keeps the app's A/AAAA records at this server's own address. Absent: an updater the app
@@ -946,6 +1020,29 @@ export interface ApplySecrets {
 
 export type SecretName = keyof ApplySecrets;
 
+/** What registering a runner returned: `id` and `uuid` where the platform makes them up-front. */
+export interface PlatformRunnerRegistration {
+  token: string;
+  id?: number;
+  uuid?: string;
+}
+
+/** The Git platform's API calls of the `platform-runner` step (`ApplyOptions.platformRunner`). */
+export interface PlatformRunnerCalls {
+  /**
+   * Deletes what an earlier or stopped run registered under this name (or `id`), then registers the
+   * runner for this one repository and returns its secrets.
+   */
+  register: (runner: {
+    app: string;
+    name: string;
+    label: string;
+    id?: number;
+  }) => Promise<PlatformRunnerRegistration>;
+  /** Deletes the app's runner registration; one that is already gone is no error. */
+  remove: (runner: { app: string; id?: number }) => Promise<void>;
+}
+
 export interface ApplyOptions {
   /** The hash the user approved; apply refuses any other plan. */
   approvedHash: string;
@@ -959,6 +1056,11 @@ export interface ApplyOptions {
    * the token goes to the server on stdin only and is never part of the plan.
    */
   runnerToken?: (kind: "registration" | "remove") => Promise<string>;
+  /**
+   * The Git platform's side of the `platform-runner` step, called only when that step runs, never
+   * for one in place. Its secrets go to the server on stdin only and are never part of the plan.
+   */
+  platformRunner?: PlatformRunnerCalls;
   /** Opens NEW connections (deploy user, admin login); true when both work. */
   verifyLogin: () => Promise<boolean>;
   /**

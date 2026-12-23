@@ -40,6 +40,15 @@ export function runnerUnit(app: string): string {
   return `opscrew-runner-${app}.service`;
 }
 
+/** The Git platforms other than GitHub whose runner OpsCrew installs (step `platform-runner`). */
+export const PLATFORM_RUNNER_IDS = ["gitlab", "forgejo", "gitea"] as const;
+
+/**
+ * OpsCrew's file in the folder of such a runner: `platform` and `url` from the install's start,
+ * `version`, `label` and `id` once it registered. No secret.
+ */
+export const PLATFORM_RUNNER_FILE = ".opscrew-platform-runner";
+
 /** The folders the apps share, which the `runtime-dirs` step creates for the deploy user. */
 export const SHARED_DIRS = [EDGE_DIR, APPS_DIR, DATA_DIR] as const;
 

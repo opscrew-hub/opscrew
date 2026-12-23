@@ -33,6 +33,7 @@ import {
   PREVIEW_KEY_LINE_RE,
   READY_FLAG,
   RECORD_PATH,
+  type PLATFORM_RUNNER_IDS,
   RUNNERS_DIR,
   RUNTIME_FILE_NAMES,
   runtimeFilePath,
@@ -56,6 +57,7 @@ import { GAME_AGENT_HOST_DIR } from "../game-agent";
 import { NETWORK_DROP_IN, networkPort } from "../network";
 import { NETWORK_FILTER_SCRIPT_PREFIX, NETWORK_FILTER_UNIT, networkFilterDropInPath } from "../network-filter";
 import { EXIT_MARK, SECTION_MARK } from "../parse";
+import { platformRunnerUnitText } from "../platform-runner";
 import { runnerUnitText } from "../runner-unit";
 import {
   SERVER_FIREWALL_NETWORKS_FILE,
@@ -201,11 +203,17 @@ export interface FakeRunner {
   label: string;
   url: string;
   oldUnit?: boolean;
+  /** Another Git platform's runner (`.opscrew-platform-runner`), with its id there. */
+  platform?: (typeof PLATFORM_RUNNER_IDS)[number];
+  id?: string;
 }
 
 /** The SHA-256 of `app`'s runner unit on the fake. */
 function runnerUnitSha256(app: string, runner: FakeRunner): string {
-  return sha256(runner.oldUnit ? "an older unit" : runnerUnitText(app));
+  if (runner.oldUnit) return sha256("an older unit");
+  return sha256(
+    runner.platform === undefined ? runnerUnitText(app) : platformRunnerUnitText(app, runner.platform),
+  );
 }
 
 export interface FakeCall {
@@ -606,6 +614,11 @@ export class FakeHost implements RemoteExec {
       if (!deploy) throw new Error(`fake host: ${name} must run as deploy`);
       return this.runnerScript(name, params, input ?? "");
     }
+    if (name === "platform-runner.tools.apply") return result();
+    if (/^platform-runner(\.remove)?\.(check|apply|verify)$/.test(name)) {
+      if (!deploy) throw new Error(`fake host: ${name} must run as deploy`);
+      return this.platformRunnerScript(name, params, input ?? "");
+    }
     if (/^grant\.(check|apply|verify)$/.test(name)) {
       if (!deploy) throw new Error(`fake host: ${name} must run as deploy`);
       return this.grantScript(name, params, input ?? "");
@@ -878,7 +891,29 @@ export class FakeHost implements RemoteExec {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(
         ([app, runner]) =>
+          runner.platform !== undefined
+            ? `${app} no ${runner.active ? "active" : "inactive"} - - - ${runnerUnitSha256(app, runner)}`
+            :
           `${app} ${runner.registered ? "yes" : "no"} ${runner.active ? "active" : "inactive"} ${runner.version} ${runner.label} ${runner.url} ${runnerUnitSha256(app, runner)}`,
+      )
+      .join("\n");
+  }
+
+  /** The other platforms' runners, as their snippet prints them. */
+  private platformRunnerLines(): string {
+    return [...this.runners.entries()]
+      .filter(([, runner]) => runner.platform !== undefined)
+      .map(([app, runner]) =>
+        [
+          app,
+          runner.platform,
+          runner.active ? "active" : "inactive",
+          runner.registered ? runner.version : "-",
+          runner.registered ? runner.label : "-",
+          runner.url,
+          runner.id ?? "-",
+          runnerUnitSha256(app, runner),
+        ].join(" "),
       )
       .join("\n");
   }
@@ -891,6 +926,7 @@ export class FakeHost implements RemoteExec {
     return [
       ["dpkg-arch", this.arch, 0],
       ["runners", this.runnerLines(), 0],
+      ["platform-runners", this.platformRunnerLines(), 0],
       ["drills", this.drillLines(), 0],
       ["runners-prepared", "", this.runnerPrepared ? 0 : 1],
     ]
@@ -1152,6 +1188,7 @@ export class FakeHost implements RemoteExec {
     );
     add("monitoring", this.monitoringLines());
     add("runners", this.runnerLines());
+    add("platform-runners", this.platformRunnerLines());
     add("previews", this.previewLines());
     add("snapshot-schedules", this.snapshotScheduleLines());
     add("snapshot-dirs", this.snapshotDirLines());
@@ -2592,12 +2629,14 @@ export class FakeHost implements RemoteExec {
         return this.verify(this.portainerOk(p), p);
 
       // the GitHub Actions runner's root parts on a server the user owns
+      case "platform-runner.root.apply":
       case "github-runner.root.apply": {
         this.runnerPrepared = true;
         const dir = this.dirs.get(RUNNERS_DIR);
         this.dirs.set(RUNNERS_DIR, { owner: "deploy", group: "deploy", mode: "750", entries: dir?.entries ?? 0 });
         return result();
       }
+      case "platform-runner.remove.root.apply":
       case "github-runner.remove.root.apply":
         // deploy's lingering goes with the last runner; the folder only when OpsCrew made it.
         if (this.runners.size === 0) {
@@ -3389,6 +3428,52 @@ export class FakeHost implements RemoteExec {
     if (name.endsWith(".verify")) return this.verify(ok, p);
     deploy.keys = [...deploy.keys.filter((key) => !ours(key)), ...(remove ? [] : [p.LINE ?? ""])];
     return result();
+  }
+
+  /** Another platform's runner's own scripts, which run as deploy; `register` reads three lines. */
+  private platformRunnerScript(name: string, p: Record<string, string>, input: string): CommandResult {
+    const app = p.APP ?? "";
+    const runner = this.runners.get(app);
+    if (name === "platform-runner.apply") {
+      const [token = "", id = ""] = input.split("\n");
+      if (!token) return fail("No runner token arrived on standard input, so OpsCrew did not change the runner.");
+      if (!this.runnerPrepared) {
+        return fail("/srv/runners is missing or not deploy's, so OpsCrew did not install the runner.");
+      }
+      this.runnerLog.push(`install ${p.PLATFORM} ${p.URL} ${p.NAME} ${p.LABEL} ${p.VERSION} from ${p.BINARY_URL}`);
+      this.runners.set(app, {
+        platform: p.PLATFORM as NonNullable<FakeRunner["platform"]>,
+        registered: true,
+        active: true,
+        version: p.VERSION ?? "",
+        label: p.LABEL ?? "",
+        url: p.URL ?? "",
+        // Gitea's runner learns its id when it registers.
+        id: id || "77",
+      });
+      return result();
+    }
+    if (name === "platform-runner.remove.apply") {
+      this.runners.delete(app);
+      return result();
+    }
+    const removed = name.includes(".remove.");
+    const ok = removed
+      ? runner === undefined
+      : runner?.registered === true &&
+        runner.active &&
+        runner.platform === p.PLATFORM &&
+        runner.version === p.VERSION &&
+        runner.label === p.LABEL &&
+        runner.url === p.URL &&
+        runnerUnitSha256(app, runner) === p.UNIT_SHA256;
+    const previous = removed
+      ? undefined
+      : { installed: runner?.registered ?? false, runners: this.dirs.has(RUNNERS_DIR) ? "present" : "absent" };
+    // Registered again (REWRITE): the check never skips the apply, as on a server.
+    return name.endsWith("check")
+      ? this.check(ok && p.REWRITE !== "true", previous)
+      : this.verify(ok, p);
   }
 
   /** The app's GitHub Actions runner's own scripts, which run as deploy. */

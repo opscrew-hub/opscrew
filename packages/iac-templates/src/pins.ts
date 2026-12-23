@@ -1075,6 +1075,84 @@ export const LINUXGSM_RELEASE = {
   commit: "9ca2e951c6e15d4db7184a60e1fd8a831b2cdb0f",
 } as const;
 
+/** One file a platform's runner install downloads, checked against its SHA-256 before it is used. */
+export interface PlatformRunnerAsset {
+  url: string;
+  sha256: string;
+}
+
+/** The pinned runner of a Git platform other than GitHub (feature 102). */
+export interface PlatformRunnerPin {
+  version: string;
+  assets: Record<"linux-x64" | "linux-arm64", PlatformRunnerAsset>;
+  /** The oldest version of the platform's host this runner works with; absent: any supported one. */
+  minimumHost?: string;
+  /** The Node.js its jobs' JavaScript actions need, where the runner brings none (Forgejo). */
+  node?: { version: string; assets: Record<"linux-x64" | "linux-arm64", PlatformRunnerAsset> };
+}
+
+/**
+ * Each Git platform's official runner for `runner: server` and `runner: host`, by platform id, from
+ * the project's own releases (checksums from the files published beside them; specs/102
+ * research.md, section 3). A platform absent here has no runner OpsCrew installs.
+ */
+export const PLATFORM_RUNNERS: Readonly<Partial<Record<string, PlatformRunnerPin>>> = {
+  gitlab: {
+    version: "19.7.0",
+    assets: {
+      "linux-x64": {
+        url: "https://gitlab-runner-downloads.s3.amazonaws.com/v19.7.0/binaries/gitlab-runner-linux-amd64",
+        sha256: "b6136a264e6576c6ac9df727d1922d39988e85e6163f39009d8bc529d64e8aa1",
+      },
+      "linux-arm64": {
+        url: "https://gitlab-runner-downloads.s3.amazonaws.com/v19.7.0/binaries/gitlab-runner-linux-arm64",
+        sha256: "496934e52fe0e86cd8b53e4bbcf69635f711f7a9f7f4e55b4257e5612ff13153",
+      },
+    },
+  },
+  forgejo: {
+    version: "13.3.0",
+    minimumHost: "15.0.0",
+    assets: {
+      "linux-x64": {
+        url: "https://code.forgejo.org/forgejo/runner/releases/download/v13.3.0/forgejo-runner-13.3.0-linux-amd64",
+        sha256: "29c95bf65db9444abdd08851c46c26fd81fc6849033d2b055cadcedb1014c5de",
+      },
+      "linux-arm64": {
+        url: "https://code.forgejo.org/forgejo/runner/releases/download/v13.3.0/forgejo-runner-13.3.0-linux-arm64",
+        sha256: "ab81eb1bf3e473b7c18be44810e1ff4d73467f93d181754dcab20bd495152a6d",
+      },
+    },
+    node: {
+      version: "24.24.0",
+      assets: {
+        "linux-x64": {
+          url: "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz",
+          sha256: "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",
+        },
+        "linux-arm64": {
+          url: "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.xz",
+          sha256: "1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31",
+        },
+      },
+    },
+  },
+  gitea: {
+    version: "6.2.1",
+    minimumHost: "1.26.2",
+    assets: {
+      "linux-x64": {
+        url: "https://gitea.com/gitea/runner/releases/download/v6.2.1/gitea-runner-6.2.1-linux-amd64.xz",
+        sha256: "33bc8cbfa9ae8f509f82c9a998000d041bb6e6d735dc444955739321957e297a",
+      },
+      "linux-arm64": {
+        url: "https://gitea.com/gitea/runner/releases/download/v6.2.1/gitea-runner-6.2.1-linux-arm64.xz",
+        sha256: "fa221a0a64e56acabec12f6c1037509e9b4501f5d2709a4cf5cb882005e4a0ce",
+      },
+    },
+  },
+};
+
 /** A tool {@link TOOL_RELEASES} lists: every tool with a checksum per architecture. */
 export type ReleasedTool = Exclude<
   ToolKey,

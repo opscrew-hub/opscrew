@@ -185,6 +185,7 @@ export {
   GAME_DATA_ENTRIES,
   HASHED_RUNTIME_FILES,
   MIN_DOCKER_MAJOR,
+  PLATFORM_RUNNER_IDS,
   PORTAINER_DIR,
   PORTAINER_PROJECT,
   previewCommand,
@@ -795,6 +796,7 @@ export {
   tailscaleMeshStepScripts,
 } from "./tailscale";
 export {
+  type AnyRunner,
   type ApplyOptions,
   type ApplyResult,
   type ApplySecrets,
@@ -806,6 +808,7 @@ export {
   DesiredCrashLoopSchema,
   type DesiredDnsUpdater,
   type DesiredHost,
+  type DesiredPlatformRunner,
   type DesiredRunner,
   type DesiredRunnerHost,
   type DesiredUptimeReport,
@@ -814,6 +817,7 @@ export {
   type HostStep,
   type HostStepId,
   MAX_SSH_SOURCES,
+  type PlatformRunnerCalls,
   UPTIME_REPORT_NAME_MAX,
 } from "./types";
 export {

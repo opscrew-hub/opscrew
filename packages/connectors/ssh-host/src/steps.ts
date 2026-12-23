@@ -66,6 +66,7 @@ import {
   nextTunnelDir,
   OLD_CHECK_KEY_LINE_RE,
   OPSCREW_DIR,
+  PLATFORM_RUNNER_FILE,
   PORTAINER_DIR,
   PORTAINER_PORT,
   PORTAINER_PROJECT,
@@ -189,6 +190,7 @@ import {
   networkFilterService,
 } from "./network-filter";
 import { canonicalIpv4Cidr, canonicalSshSource } from "./parse";
+import { PLATFORM_RUNNER_KINDS, platformRunnerUnitText } from "./platform-runner";
 import { postgresColdFenceScripts } from "./postgres-cold-fence";
 import { PINNED_IMAGE_RE } from "./privilege";
 import { networkSshRule, PublicSshFieldsSchema, publicSshRules } from "./public-ssh";
@@ -237,6 +239,7 @@ import {
   AddonFileNameSchema,
   AppNameSchema,
   ComposeTextSchema,
+  DesiredPlatformRunnerSchema,
   DesiredRunnerSchema,
   EnvNameSchema,
   type HomeMode,
@@ -324,6 +327,14 @@ export interface StepScripts {
   payload?: string;
   /** The GitHub runner token the apply script reads from stdin, fetched when the step runs. */
   runnerToken?: "registration" | "remove";
+  /**
+   * What the step asks of the Git platform's API while it runs (`ApplyOptions.platformRunner`):
+   * `register`, whose secrets the apply script reads from stdin (the token, the id and the UUID, a
+   * line each), or `remove`, before the apply script takes the runner off the server.
+   */
+  platformRunner?:
+    | { call: "register"; app: string; name: string; label: string; id?: number }
+    | { call: "remove"; app: string; id?: number };
   /**
    * The check, apply and verify run as the deploy user: through `runuser` when the step runs as
    * root, as the login itself otherwise (the deploy user, on a server OpsCrew created). The pre-
@@ -5689,7 +5700,7 @@ const TOKEN_ENV_NOTE = `# The token is never on a command line: the runner reads
  * user manager restarted when it lacks the docker group, and the runners' parent for deploy. The
  * servers OpsCrew creates have them from their first boot.
  */
-const RUNNER_ROOT_SETUP = `no_links "$RUNNERS_DIR"
+const RUNNER_ROOT_LIBRARIES = `no_links "$RUNNERS_DIR"
 # The runner's system libraries, each the first of its candidates this release offers, as GitHub's
 # bin/installdependencies.sh picks them, and curl for the runner's download.
 apt_get update || fail "apt-get update failed, so OpsCrew did not install the runner's system libraries; see ${APT_LOG} on the server."
@@ -5703,8 +5714,10 @@ for candidates in ${RUNNER_LIBRARIES.map(shellQuote).join(" ")}; do
   libs="$libs $found"
 done
 # shellcheck disable=SC2086 # a list of package names
-apt_get install $libs || fail "The runner's system libraries could not be installed; see ${APT_LOG} on the server."
-# deploy's services run without a login, from boot on.
+apt_get install $libs || fail "The runner's system libraries could not be installed; see ${APT_LOG} on the server."`;
+
+/** The rest of {@link RUNNER_ROOT_LIBRARIES}' preparation, the same for every platform's runner. */
+const RUNNER_ROOT_SERVICE = `# deploy's services run without a login, from boot on.
 loginctl enable-linger "$USER_NAME" || fail "OpsCrew could not let deploy's services run without a login (loginctl enable-linger)."
 # deploy's user manager keeps the groups it started with: one started before deploy joined the
 # docker group is restarted, so the services it starts have it. Only then, since a restart stops
@@ -5718,6 +5731,9 @@ if [ -n "$gid" ] && [ "\${pid:-0}" != 0 ] &&
 fi
 # The runners' parent, deploy's, as on the servers OpsCrew creates.
 install -d -m 0750 -o "$USER_NAME" -g "$USER_NAME" "$RUNNERS_DIR"`;
+
+const RUNNER_ROOT_SETUP = `${RUNNER_ROOT_LIBRARIES}
+${RUNNER_ROOT_SERVICE}`;
 
 /**
  * As root, on a server the user owns, after a runner went: deploy's lingering came with the first
@@ -5893,6 +5909,216 @@ quiet systemctl --user enable --now "$UNIT" || fail "The runner's service did no
 }
 
 /**
+ * What every other platform's runner and the jobs OpsCrew renders for it need on the server: git to
+ * check out, curl, xz to unpack, and ssh for a runner machine's deploy.
+ */
+const PLATFORM_RUNNER_PACKAGES = "bash ca-certificates curl git openssh-client xz-utils";
+
+/** Stops, before the platform makes a token, when a tool is missing or git is too old. */
+const PLATFORM_RUNNER_TOOLS = `for tool in bash curl git ssh xz; do
+  command -v "$tool" >/dev/null 2>&1 ||
+    fail "This server has no $tool, which the runner needs, so OpsCrew did not install the runner. Install it as root (apt-get install ${PLATFORM_RUNNER_PACKAGES}), then try again."
+done
+if [ -n "$MINIMUM_GIT" ]; then
+  git_version=$(git --version | sed -n 's/^git version \\([0-9.]*[0-9]\\).*/\\1/p')
+  [ "$(printf '%s\\n%s\\n' "$git_version" "$MINIMUM_GIT" | sort -t . -k 1,1n -k 2,2n -k 3,3n | head -n 1)" = "$MINIMUM_GIT" ] ||
+    fail "This server has git \${git_version:-of an unknown version}, and the runner needs $MINIMUM_GIT or newer, so OpsCrew did not install it. Use a server with a newer release (Ubuntu 22.04, Debian 12), or set environment.runner to github in the plan."
+fi`;
+
+/** Reads what {@link StepScripts.platformRunner}'s `register` returned, never exported. */
+const READ_REGISTRATION = `RUNNER_TOKEN=''
+RUNNER_ID=''
+RUNNER_UUID=''
+IFS= read -r RUNNER_TOKEN || true
+IFS= read -r RUNNER_ID || true
+IFS= read -r RUNNER_UUID || true
+exec </dev/null
+[ -n "$RUNNER_TOKEN" ] || fail "No runner token arrived on standard input, so OpsCrew did not change the runner."`;
+
+const PlatformRunnerParams = DesiredPlatformRunnerSchema.omit({
+  node: true,
+  unlisted: true,
+}).extend({
+  app: AppNameSchema,
+  user: z.literal("deploy"),
+  runAs: RunAsSchema.optional(),
+  nodeVersion: DesiredPlatformRunnerSchema.shape.version.optional(),
+  nodeUrl: DesiredPlatformRunnerSchema.shape.node.unwrap().shape.url.optional(),
+  nodeSha256: DesiredPlatformRunnerSchema.shape.sha256.optional(),
+  /** The registration an earlier install left here, deleted on the platform first. */
+  id: z.number().int().positive().optional(),
+  rewrite: z.literal(true).optional(),
+});
+
+/**
+ * The runner of a Git platform other than GitHub (`params.platform`), in the folder, under the
+ * user and in the systemd user service {@link runnerScripts} uses for GitHub's: the pinned files
+ * checked by their SHA-256, the registration of {@link PLATFORM_RUNNER_KINDS} with what the platform returned while
+ * this step runs, then the service. OpsCrew's file in the folder names the platform and repository
+ * from the start and the version and label only once it registered, so a stopped install is
+ * finished, or removed, by the next run. A removal deletes the registration through the platform's
+ * API first, so it never needs the server's copy of the token.
+ */
+function platformRunnerScripts(plan: HostPlan, step: HostStep): StepScripts {
+  const { app } = params(step, z.object({ app: AppNameSchema }));
+  if (plan.app !== "" && app !== plan.app) throw invalid(step, "app");
+  const base = {
+    APP: app,
+    DIR: runnerDir(app),
+    RUNNERS_DIR,
+    USER_NAME: "deploy",
+    UNIT: runnerUnit(app),
+  };
+  const asRoot = runAsOf(step) === "root";
+  if (plan.purpose !== "setup" || step.params.remove === true) {
+    const p = params(
+      step,
+      z.object({
+        app: AppNameSchema,
+        remove: z.literal(true),
+        platform: DesiredPlatformRunnerSchema.shape.platform,
+        id: z.number().int().positive().optional(),
+        runAs: RunAsSchema.optional(),
+        removeParent: z.boolean().optional(),
+      }),
+    );
+    return scripts({
+      name: "platform-runner.remove",
+      params: base,
+      helpers: RUNNER_HELPERS,
+      verify: `  [ ! -e "$DIR" ] && [ ! -L "$DIR" ] && [ ! -e "$UNIT_FILE" ]`,
+      apply: `exec </dev/null
+no_links "$RUNNERS_DIR" "$DIR"
+if [ -e "$UNIT_FILE" ]; then
+  systemctl --user disable --now "$UNIT" >/dev/null 2>&1 || true
+  if systemctl --user is-active --quiet "$UNIT"; then fail "The runner's service did not stop (systemctl --user disable --now $UNIT)."; fi
+  rm -f "$UNIT_FILE"
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+fi
+rm -rf "$DIR"`,
+      failed: "The runner's folder or its service's unit is still on the server.",
+      platformRunner: { call: "remove", app, ...(p.id === undefined ? {} : { id: p.id }) },
+      asDeploy: true,
+      ...(asRoot
+        ? {
+            postApply: applyScript(
+              "platform-runner.remove.root",
+              { RUNNERS_DIR, USER_NAME: "deploy", REMOVE_PARENT: p.removeParent === true },
+              NO_LINKS,
+              RUNNER_ROOT_CLEANUP,
+            ),
+          }
+        : {}),
+      doing: `removing the ${PLATFORM_RUNNER_KINDS[p.platform].name} runner`,
+      timeoutMs: 5 * MINUTE,
+    });
+  }
+  const p = params(step, PlatformRunnerParams);
+  const kind = PLATFORM_RUNNER_KINDS[p.platform];
+  const unit = platformRunnerUnitText(app, p.platform);
+  const tools = { MINIMUM_GIT: kind.minimumGit ?? "" };
+  return scripts({
+    name: "platform-runner",
+    params: {
+      ...base,
+      PLATFORM: p.platform,
+      URL: p.repositoryUrl,
+      INSTANCE_URL: p.instanceUrl,
+      NAME: p.name,
+      LABEL: p.label,
+      VERSION: p.version,
+      BINARY_URL: p.url,
+      SHA256: p.sha256,
+      NODE_URL: p.nodeUrl ?? "",
+      NODE_SHA256: p.nodeSha256 ?? "",
+      UNIT_B64: base64(unit),
+      UNIT_SHA256: sha256Hex(unit),
+    },
+    helpers: `${RUNNER_HELPERS}
+MARKER="$DIR/${PLATFORM_RUNNER_FILE}"
+fetch() {
+  curl -fsSL --retry 3 -o "$3" "$1" || fail "$4 could not be downloaded from $1."
+  printf '%s  %s\\n' "$2" "$3" | sha256sum -c - >/dev/null 2>&1 ||
+    fail "The downloaded $4 does not match its pinned SHA-256, so OpsCrew did not install it."
+}`,
+    rewrite: p.rewrite === true,
+    verify: `  [ "$(sed '/^id=/d' "$MARKER" 2>/dev/null)" = "$(printf 'platform=%s\\nurl=%s\\nversion=%s\\nlabel=%s' "$PLATFORM" "$URL" "$VERSION" "$LABEL")" ] || return 1
+  [ -x "$DIR/runner" ] || return 1
+  [ -f "$UNIT_FILE" ] && [ "$(sha256sum "$UNIT_FILE" | cut -d ' ' -f 1)" = "$UNIT_SHA256" ] || return 1
+  systemctl --user is-enabled --quiet "$UNIT" || return 1
+  systemctl --user is-active --quiet "$UNIT"`,
+    snapshot: `if grep -q '^version=' "$MARKER" 2>/dev/null; then echo prev.installed=true; else echo prev.installed=false; fi
+if [ -e "$RUNNERS_DIR" ] || [ -L "$RUNNERS_DIR" ]; then echo prev.runners=present; else echo prev.runners=absent; fi`,
+    apply: `${READ_REGISTRATION}
+umask 077
+no_links "$RUNNERS_DIR" "$DIR"
+[ -d "$RUNNERS_DIR" ] && [ -w "$RUNNERS_DIR" ] ||
+  fail "$RUNNERS_DIR is missing or not deploy's, so OpsCrew did not install the runner."
+[ -e "/var/lib/systemd/linger/$USER_NAME" ] ||
+  fail "deploy's services stop when it logs out (it does not linger), so OpsCrew did not install the runner."
+user_manager
+# 1. The pinned files, each checked against its SHA-256 before anything in it runs.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fetch "$BINARY_URL" "$SHA256" "$tmp/runner${kind.xz ? ".xz" : ""}" "The runner"
+${kind.xz ? `quiet xz -d "$tmp/runner.xz" || fail "The runner could not be unpacked ($last)."` : ":"}
+if [ -n "$NODE_URL" ]; then
+  fetch "$NODE_URL" "$NODE_SHA256" "$tmp/node.tar.xz" "Node.js"
+  mkdir "$tmp/node"
+  quiet tar -xJf "$tmp/node.tar.xz" -C "$tmp/node" --strip-components=1 || fail "Node.js could not be unpacked ($last)."
+fi
+# 2. A runner already here is not the planned one: its service stops and its registration goes.
+# A folder without OpsCrew's file of this kind of runner is an install of another kind.
+systemctl --user stop "$UNIT" >/dev/null 2>&1 || true
+if [ ! -f "$MARKER" ]; then rm -rf "$DIR"; fi
+install -d -m 0750 "$DIR"
+cd "$DIR"
+rm -rf "$MARKER" runner node ${kind.files.join(" ")}
+printf 'platform=%s\\nurl=%s\\n' "$PLATFORM" "$URL" | write_file "$MARKER" 0644
+install -d -m 0700 home work
+install -m 0755 "$tmp/runner" "$DIR/runner"
+if [ -n "$NODE_URL" ]; then mv "$tmp/node" "$DIR/node"; fi
+# 3. Registered. The token is never on a command line, which every user could read.
+${kind.register}
+unset RUNNER_TOKEN
+# 4. deploy's systemd user service, which starts it at boot and again whenever it stops.
+install -d -m 0755 "$(dirname "$UNIT_FILE")"
+printf '%s' "$UNIT_B64" | base64 -d | write_file "$UNIT_FILE" 0644
+quiet systemctl --user daemon-reload || fail "deploy's systemd user manager could not read the runner's unit ($last)."
+quiet systemctl --user enable --now "$UNIT" || fail "The runner's service did not start (systemctl --user enable --now $UNIT: $last)."
+# A runner with a configuration it refuses stops at once, and systemd starts it again and again.
+sleep 5
+systemctl --user is-active --quiet "$UNIT" ||
+  fail "The runner's service stopped right after it started; see journalctl --user -u $UNIT as deploy on the server."
+# 5. What it is, for the next plan and for its removal.
+printf 'platform=%s\\nurl=%s\\nversion=%s\\nlabel=%s\\nid=%s\\n' "$PLATFORM" "$URL" "$VERSION" "$LABEL" "$RUNNER_ID" | write_file "$MARKER" 0644`,
+    failed: "The runner is not registered and running.",
+    platformRunner: {
+      call: "register",
+      app,
+      name: p.name,
+      label: p.label,
+      ...(p.id === undefined ? {} : { id: p.id }),
+    },
+    asDeploy: true,
+    preApply: asRoot
+      ? applyScript(
+          "platform-runner.root",
+          { RUNNERS_DIR, USER_NAME: "deploy", ...tools },
+          NO_LINKS,
+          `no_links "$RUNNERS_DIR"
+apt_get update || fail "apt-get update failed, so OpsCrew did not install what the runner needs; see ${APT_LOG} on the server."
+apt_get install ${PLATFORM_RUNNER_PACKAGES} || fail "What the runner needs (${PLATFORM_RUNNER_PACKAGES}) could not be installed; see ${APT_LOG} on the server."
+${PLATFORM_RUNNER_TOOLS}
+${RUNNER_ROOT_SERVICE}`,
+        )
+      : applyScript("platform-runner.tools", tools, "", PLATFORM_RUNNER_TOOLS),
+    doing: `installing the ${kind.name} runner`,
+    timeoutMs: 15 * MINUTE,
+  });
+}
+
+/**
  * Steps that run as the login (the deploy user) on the servers OpsCrew creates (`runAs: "login"`):
  * a second app's deploy key and folders too.
  */
@@ -5901,6 +6127,7 @@ const LOGIN_STEPS: ReadonlySet<HostStepId> = new Set([
   "canary-rollout",
   "tunnel-connector",
   "github-runner",
+  "platform-runner",
   "check-key",
   "unlock-key",
   "previews",
@@ -5979,6 +6206,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return dataCryptStepScripts(step);
     case "storage":
       return storageScripts(plan, step);
+    case "platform-runner":
+      return platformRunnerScripts(plan, step);
     case "github-runner":
       return runnerScripts(plan, step);
     case "edge":

@@ -1,0 +1,30 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`in a real shell > installs, checks and removes the forgejo runner > forgejo config.yaml 1`] = `
+"runner:
+  capacity: 1
+cache:
+  enabled: false
+host:
+  workdir_parent: /srv/runners/shop/work
+server:
+  connections:
+    opscrew:
+      url: "https://git.example.com/"
+      uuid: "uuid-1234-5678"
+      token_url: "file:/srv/runners/shop/token"
+      labels:
+        - "opscrew-shop-prod:host"
+"
+`;
+
+exports[`in a real shell > installs, checks and removes the gitea runner > gitea config.yaml 1`] = `
+"runner:
+  capacity: 1
+  file: /srv/runners/shop/registration.json
+cache:
+  enabled: false
+host:
+  workdir_parent: /srv/runners/shop/work
+"
+`;

@@ -122,10 +122,12 @@ export interface GitPlatformRunnerInfo {
 
 /** Result of creating a runner registration / authentication token on the platform. */
 export interface GitPlatformRunnerToken {
-  /** Short-lived registration token (GitHub) or `glrt-` authentication token (GitLab). */
+  /** Registration token (GitHub, Gitea) or the runner's own token (GitLab's `glrt-`, Forgejo). */
   token: string;
-  /** Runner id when created up-front (GitLab `POST /user/runners`). */
+  /** Runner id when created up-front (GitLab `POST /user/runners`, Forgejo `POST .../actions/runners`). */
   runnerId?: number;
+  /** The name Forgejo knows the runner by when it connects. */
+  runnerUuid?: string;
 }
 
 /** Unified platform API implemented by each git platform package. */
@@ -197,6 +199,9 @@ export interface GitPlatformClient {
   getPipelineRun(remote: GitPlatformRemote, runId: number): Promise<GitPlatformPipelineRun>;
   retryPipelineRun(remote: GitPlatformRemote, runId: number): Promise<void>;
 
+  /** The version of the instance `remote` is on, where a runner OpsCrew installs needs a minimum one. */
+  hostVersion?(remote: GitPlatformRemote): Promise<string>;
+  /** Every runner registered for this repository, and no shared one. */
   listRunners(remote: GitPlatformRemote): Promise<GitPlatformRunnerInfo[]>;
   createRunnerToken(
     remote: GitPlatformRemote,

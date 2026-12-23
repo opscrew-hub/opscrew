@@ -428,6 +428,32 @@ describe("GitLabClient REST API v4", () => {
       tag_list: ["opscrew-shop-prod"],
       run_untagged: false,
       locked: true,
+      access_level: "ref_protected",
+    });
+  });
+
+  it("lists every page of the project's own runners, and says which one is busy", async () => {
+    const runner = (id: number) => ({ id, description: `runner-${id}`, status: "offline" });
+    const list = "GET /projects/acme%2Fsub%2Fshop/runners?type=project_type&per_page=100";
+    const { fetch } = fakeFetch(
+      {
+        [`${list}&page=1`]: { body: Array.from({ length: 100 }, (_, i) => runner(i + 1)) },
+        [`${list}&page=2`]: {
+          body: [
+            { id: 555, description: "shop-prod", online: true, job_execution_status: "active" },
+          ],
+        },
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    const runners = await new GitLabClient({ token, fetch }).listRunners(remote);
+    expect(runners).toHaveLength(101);
+    expect(runners.at(-1)).toEqual({
+      id: 555,
+      name: "shop-prod",
+      online: true,
+      busy: true,
+      labels: [],
     });
   });
 });

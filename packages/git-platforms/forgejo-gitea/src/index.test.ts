@@ -107,15 +107,18 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
   const forgejoToken = fakeSecret("forgejo-token");
   const giteaToken = fakeSecret("gitea-token");
 
-  it("handles Forgejo GET registration-token, dispatch return_run_info, and ActionRun fields", async () => {
+  it("registers a Forgejo runner through the API, and handles dispatch return_run_info, and ActionRun fields", async () => {
     const remote = parseForgejoRemote("https://codeberg.org/alice/demo.git");
     if (!remote) throw new Error("expected Forgejo remote");
     const { fetch, requests } = makeFakeFetch((req) => {
       if (req.method === "GET" && req.url.endsWith("/api/v1/user")) {
         return { status: 200, body: { login: "alice" } };
       }
-      if (req.method === "GET" && req.url.endsWith("/actions/runners/registration-token")) {
-        return { status: 200, body: { token: "fj-reg-token" } };
+      if (req.method === "POST" && req.url.endsWith("/repos/alice/demo/actions/runners")) {
+        return { status: 201, body: { id: 8, uuid: "runner-uuid", token: "fj-runner-token" } };
+      }
+      if (req.method === "GET" && req.url.endsWith("/api/v1/version")) {
+        return { status: 200, body: { version: "15.0.4+gitea-1.22.0" } };
       }
       if (
         req.method === "POST" &&
@@ -164,11 +167,15 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
     const envCap = await client.environmentCapability(remote);
     expect(envCap.available).toBe(false);
 
-    const reg = await client.createRunnerToken(remote);
-    expect(reg.token).toBe("fj-reg-token");
-    expect(
-      requests.find((r) => r.url.endsWith("/actions/runners/registration-token"))?.method,
-    ).toBe("GET");
+    expect(await client.createRunnerToken(remote, { description: "demo-prod" })).toEqual({
+      token: "fj-runner-token",
+      runnerId: 8,
+      runnerUuid: "runner-uuid",
+    });
+    expect(requests.find((r) => r.url.endsWith("/actions/runners"))?.body).toMatchObject({
+      name: "demo-prod",
+    });
+    expect(await client.hostVersion?.(remote)).toBe("15.0.4+gitea-1.22.0");
 
     await expect(client.triggerPipeline(remote, { ref: "main" })).rejects.toThrow(
       /workflowFile is required/,
@@ -241,15 +248,13 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
         };
       }
       if (req.method === "GET" && req.url.includes("/actions/runners")) {
-        return {
-          status: 200,
-          body: {
-            total_count: 1,
-            runners: [
-              { id: 5, name: "srv-1", status: "idle", busy: false, labels: ["opscrew-app-prod"] },
-            ],
-          },
-        };
+        const runners = {
+          "1": [
+            { id: 5, name: "srv-1", status: "idle", busy: false, labels: ["opscrew-app-prod"] },
+          ],
+          "2": [{ id: 6, name: "srv-2", status: "offline", busy: false, labels: [] }],
+        }[new URL(req.url).searchParams.get("page") ?? ""];
+        return { status: 200, body: { total_count: 2, runners: runners ?? [] } };
       }
       return { status: 404 };
     });
@@ -284,6 +289,7 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
     const runners = await client.listRunners(remote);
     expect(runners).toEqual([
       { id: 5, name: "srv-1", online: true, busy: false, labels: ["opscrew-app-prod"] },
+      { id: 6, name: "srv-2", online: false, busy: false, labels: [] },
     ]);
   });
 
