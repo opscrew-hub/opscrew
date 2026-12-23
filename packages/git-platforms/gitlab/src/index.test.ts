@@ -74,6 +74,23 @@ describe("@opscrew/git-gitlab remote & image parsing", () => {
     );
   });
 
+  it("gives an origin that isn't https the port of GITLAB_HOST for the same host", () => {
+    const env = { GITLAB_HOST: "https://code.example.com:8443" };
+    for (const url of [
+      "git@code.example.com:team/api.git",
+      "ssh://git@code.example.com:2222/team/api.git",
+      "http://code.example.com:8080/team/api.git",
+    ]) {
+      expect(parseGitLabRemote(url, env)?.host, url).toBe("code.example.com:8443");
+    }
+    expect(parseGitLabRemote("git@gitlab.example.com:team/api.git", env)?.host).toBe(
+      "gitlab.example.com",
+    );
+    expect(parseGitLabRemote("http://gitlab.example.com:8080/team/api.git")?.host).toBe(
+      "gitlab.example.com",
+    );
+  });
+
   it("computes lower-case GitLab Container Registry image names", () => {
     expect(gitlabContainerImage({ host: "gitlab.com", fullPath: "Acme/Team/Shop" })).toBe(
       "registry.gitlab.com/acme/team/shop",
@@ -121,7 +138,7 @@ describe("resolveGitLabToken", () => {
     }
   }
 
-  it("takes the token glab keeps for the host, in either wording, and asks for that host", async () => {
+  it("takes the token glab keeps for the host, in each wording, and asks for that host", async () => {
     const both = `${heading("gitlab.com")}  ✓ Logged in to gitlab.com as ana\n  ✓ Token: ${cloud}\n${heading("git.example.com")}  ✓ Token found in configuration file (plaintext): ${own}\n`;
     const { token, asked } = await withGlab(both, "git.example.com", {
       OAUTH_TOKEN: cloud,
@@ -131,6 +148,8 @@ describe("resolveGitLabToken", () => {
     // glab would give the environment's token for every host.
     expect(asked[0]?.env?.OAUTH_TOKEN).toBeUndefined();
     expect((await withGlab(both, undefined)).token).toBe(cloud);
+    const between = `${heading("gitlab.com")}  ✓ Token found: ${cloud}\n`;
+    expect((await withGlab(between, "gitlab.com")).token).toBe(cloud);
   });
 
   it("takes no other host's token, and none that is hidden", async () => {

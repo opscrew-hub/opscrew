@@ -1,4 +1,5 @@
 import type { GitPlatformRemote } from "@opscrew/contracts";
+import { webHostOf } from "@opscrew/core";
 
 /** Normalizes a host value from env (strips scheme, trailing slash, and lower-cases). */
 export function normalizeGitLabHost(raw: string | undefined): string | undefined {
@@ -11,22 +12,29 @@ export function normalizeGitLabHost(raw: string | undefined): string | undefined
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-/** An address's host and path; the port only of a web address, since SSH has one of its own. */
-function splitGenericGitUrl(url: string): { host: string; fullPath: string } | undefined {
+/**
+ * An address's host and path, with the port GitLab's https address has: the origin's own when that
+ * is https, otherwise the one in `setting` (`GITLAB_HOST`) for the same host.
+ */
+function splitGenericGitUrl(
+  url: string,
+  setting?: string,
+): { host: string; fullPath: string } | undefined {
   const trimmed = url.trim();
   const schemeMatch =
     /^(https?|ssh):\/\/(?:[^@/\s]+@)?([^:/\s]+)(:\d+)?\/(.+?)(?:\.git)?\/?$/i.exec(trimmed);
   if (schemeMatch) {
     const [, scheme = "", hostname = "", port = "", path = ""] = schemeMatch;
+    const https = scheme.toLowerCase() === "https";
     return {
-      host: `${hostname}${/^http/i.test(scheme) ? port : ""}`.toLowerCase(),
+      host: https ? `${hostname}${port}`.toLowerCase() : webHostOf(hostname.toLowerCase(), setting),
       fullPath: path.replace(/^\/+/, "").replace(/\/+$/, ""),
     };
   }
   const scpMatch = /^(?:[^@:\s]+@)?([a-z0-9.-]+):([^/\s].*?)(?:\.git)?\/?$/i.exec(trimmed);
   if (scpMatch) {
     return {
-      host: (scpMatch[1] as string).toLowerCase(),
+      host: webHostOf((scpMatch[1] as string).toLowerCase(), setting),
       fullPath: (scpMatch[2] as string).replace(/^\/+/, "").replace(/\/+$/, ""),
     };
   }
@@ -50,7 +58,7 @@ export function parseGitLabRemote(
   url: string,
   env?: Record<string, string | undefined>,
 ): GitPlatformRemote | undefined {
-  const split = splitGenericGitUrl(url);
+  const split = splitGenericGitUrl(url, env?.GITLAB_HOST);
   if (!split) return undefined;
   if (!isGitLabHost(split.host, env)) return undefined;
   const segments = split.fullPath.split("/").filter(Boolean);

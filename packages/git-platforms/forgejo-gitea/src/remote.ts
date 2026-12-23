@@ -1,4 +1,5 @@
 import type { GitPlatformRemote } from "@opscrew/contracts";
+import { webHostOf } from "@opscrew/core";
 
 export type ForgeFlavor = "forgejo" | "gitea";
 
@@ -25,18 +26,22 @@ const HOST_ENV: Record<ForgeFlavor, string> = {
 
 /**
  * Matches SSH (`git@host:owner/repo.git`, `ssh://git@host[:port]/owner/repo.git`) and
- * HTTPS (`https://host/owner/repo[.git]`) git remote URLs.
+ * HTTPS (`https://host/owner/repo[.git]`) git remote URLs. An SSH address has the https port of
+ * `setting` (`FORGEJO_HOST` or `GITEA_HOST`) for the same host.
  */
-function extractHostAndPath(url: string): { host: string; fullPath: string } | undefined {
+function extractHostAndPath(
+  url: string,
+  setting?: string,
+): { host: string; fullPath: string } | undefined {
   const trimmed = url.trim();
   const scp = /^git@([^:/\s]+):([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(trimmed);
   if (scp?.[1] && scp[2]) {
-    return { host: scp[1].toLowerCase(), fullPath: scp[2] };
+    return { host: webHostOf(scp[1].toLowerCase(), setting), fullPath: scp[2] };
   }
   const sshUrl =
     /^ssh:\/\/(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?\/([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(trimmed);
   if (sshUrl?.[1] && sshUrl[2]) {
-    return { host: sshUrl[1].toLowerCase(), fullPath: sshUrl[2] };
+    return { host: webHostOf(sshUrl[1].toLowerCase(), setting), fullPath: sshUrl[2] };
   }
   const http =
     /^https?:\/\/(?:[^@/\s]+@)?([^:/\s]+(?::\d+)?)\/([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(
@@ -72,7 +77,7 @@ function parseForgeRemote(
   url: string,
   env?: Record<string, string | undefined>,
 ): GitPlatformRemote | undefined {
-  const parsed = extractHostAndPath(url);
+  const parsed = extractHostAndPath(url, env?.[HOST_ENV[flavor]]);
   if (!parsed) return undefined;
   if (!hostMatchesFlavor(parsed.host, flavor, env)) return undefined;
   const slash = parsed.fullPath.indexOf("/");

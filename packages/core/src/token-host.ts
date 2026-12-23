@@ -21,6 +21,16 @@ function hostOf(raw: string | undefined): string | undefined {
 }
 
 /**
+ * The web host of an SSH remote on `host`. SSH has a port of its own, so an https port other than
+ * the usual one is known only from the user's `setting` (`GITLAB_HOST` and the like), when that
+ * names the same host.
+ */
+export function webHostOf(host: string, setting: string | undefined): string {
+  const own = hostOf(setting);
+  return own?.replace(/:\d+$/, "") === host.toLowerCase() ? own : host;
+}
+
+/**
  * The first token set in `variables`, for requests to `host` (absent: the platform's default host).
  * A token in the environment doesn't say which host it is for, so it goes only to the default host
  * and to the one the user set in `rule.hostVariable`.

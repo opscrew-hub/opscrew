@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { fakeSecret } from "./testing";
-import { envTokenFor } from "./token-host";
+import { envTokenFor, webHostOf } from "./token-host";
 
 const TOKEN = fakeSecret("generic-password", "token-host");
 const RULE = { displayName: "GitLab", defaultHost: "gitlab.com", hostVariable: "GITLAB_HOST" };
 const get = (env: Record<string, string>, host?: string) =>
   envTokenFor(env, ["GITLAB_TOKEN", "GL_TOKEN"], RULE, host);
+
+describe("webHostOf", () => {
+  it("gives an SSH host the https port of the user's setting for the same host alone", () => {
+    expect(webHostOf("git.example.com", "https://Git.Example.com:8443/")).toBe(
+      "git.example.com:8443",
+    );
+    expect(webHostOf("git.example.com", "git.example.com")).toBe("git.example.com");
+    for (const setting of [undefined, " ", "example.com:8443", "git.example.com.org:8443"]) {
+      expect(webHostOf("git.example.com", setting)).toBe("git.example.com");
+    }
+  });
+});
 
 describe("envTokenFor", () => {
   it("gives the token for the default host and the one the user set", () => {

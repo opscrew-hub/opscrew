@@ -24,7 +24,8 @@ const GLAB_TOKEN_VARIABLES = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKE
 
 /**
  * The token under `host`'s own heading in what `glab auth status --show-token` prints: a line per
- * host, then its details indented, such as `Token: <token>` or `Token found in <place>: <token>`.
+ * host, then its details indented, such as `Token: <token>`, `Token found: <token>` or
+ * `Token found in <place>: <token>`.
  */
 function glabTokenOf(output: string, host: string): string | undefined {
   let heading = "";
@@ -32,7 +33,7 @@ function glabTokenOf(output: string, host: string): string | undefined {
   for (const line of output.replace(/\u001b\[[0-9;]*m/g, "").split(/\r?\n/)) {
     if (/^\S/.test(line)) heading = line.trim().toLowerCase();
     if (heading !== host) continue;
-    const token = /^\s.*\bToken(?: found in [^:]*)?:\s*(\S+)\s*$/.exec(line)?.[1];
+    const token = /^\s.*\bToken(?: found(?: in [^:]*)?)?:\s*(\S+)\s*$/.exec(line)?.[1];
     if (token !== undefined && !/^\*+$/.test(token)) return token;
   }
   return undefined;

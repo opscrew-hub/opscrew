@@ -89,6 +89,22 @@ describe("parseForgejoRemote & parseGiteaRemote", () => {
     );
   });
 
+  it("gives an SSH remote the https port of the user's setting for the same host", () => {
+    for (const [parse, variable] of [
+      [parseForgejoRemote, "FORGEJO_HOST"],
+      [parseGiteaRemote, "GITEA_HOST"],
+    ] as const) {
+      const env = { [variable]: "https://git.example.com:3000/" };
+      for (const url of [
+        "git@git.example.com:team/app.git",
+        "ssh://git@git.example.com:2222/team/app.git",
+      ]) {
+        expect(parse(url, env)?.host, url).toBe("git.example.com:3000");
+      }
+      expect(parse("git@other.example.com:team/app.git", env)).toBeUndefined();
+    }
+  });
+
   it("formats container image names for default and custom registry hosts", () => {
     expect(forgeContainerImage({ host: "codeberg.org", fullPath: "Alice/Demo" })).toBe(
       "codeberg.org/alice/demo",
