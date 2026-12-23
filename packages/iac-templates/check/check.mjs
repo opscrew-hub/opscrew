@@ -1326,7 +1326,7 @@ async function checkStandby(check, t, read, readAgain, io) {
     state = standbyState(output, app, standby);
     if (state === undefined) {
       io.log(
-        `::warning::The server ${server.id} said nothing about the standby of PostgreSQL ${service}, so it is not known how it does. Either the database didn't answer (\`npx opscrew status\` shows its state), or the server was set up before the scheduled check read standbys: \`npx opscrew provision\` gives the app's server and the servers you own the new key line; another server OpsCrew created gets it when it is created again.`,
+        `::warning::The server ${server.id} said nothing about the standby of PostgreSQL ${service}, so it is not known how it does. Either the database didn't answer (\`npx opscrew status\` shows its state), or the server was set up before the scheduled check read standbys: \`npx opscrew provision\` gives the app's server and the servers you own the new key line, and \`npx opscrew rotate check-key\` gives every server one.`,
       );
       return undefined;
     }
