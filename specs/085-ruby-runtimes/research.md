@@ -52,3 +52,10 @@ Sources: Rails 8.1's guides (Configuring Rails Applications, Securing Rails Appl
 - **`config.assume_ssl`** makes the app treat every request as HTTPS, so `config.force_ssl` doesn't redirect the plain HTTP health check. Rails 8's `production.rb` sets both.
 - **Trusted proxies:** `RemoteIp::TRUSTED_PROXIES` already covers the loopback and private ranges OpsCrew's proxies use, and a list given to `trusted_proxies` replaces it. So the check reports a list that trusts every address, not a missing one.
 - **`config/master.key`** or `RAILS_MASTER_KEY` decrypts the app's credentials, so either in an image layer exposes all of them.
+
+## A private npm registry's token (T8508, checked 2026-12-23)
+
+Sources: the rake tasks of jsbundling-rails, cssbundling-rails and Vite Ruby, and the settings readers of npm, Yarn 1 and Yarn (their repositories' main branches).
+
+- **Second install:** `assets:precompile` runs the front end's install again before its build: `javascript:install` and `css:install` unless `SKIP_YARN_INSTALL` is set (for every package manager), and `vite:install_dependencies` (`npm ci`) unless `VITE_RUBY_SKIP_ASSETS_PRECOMPILE_INSTALL` is `true`. OpsCrew's image has just installed the packages, so with a token it skips the second one, which would need the token too.
+- **An unset variable:** npm keeps `${NPM_TOKEN}` as text when it isn't set, but Yarn 1 stops with "Failed to replace env in config", for `yarn run` too, so the asset step sets a plain word in its place.

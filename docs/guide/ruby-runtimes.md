@@ -138,15 +138,46 @@ secret it generates. Design warns when a Rails app's plan has none. An app that 
 
 ## Private npm packages
 
-An `.npmrc` or `.yarnrc.yml` with a registry's token written in it is a leak: anyone with a copy of
-the repository can use the token. `npx opscrew scan` reports it as `secrets/npm-registry-token`,
-and OpsCrew's `.dockerignore` keeps such a file out of the image.
+A Rails front end built with jsbundling-rails, cssbundling-rails or Vite Ruby may install packages
+from a private registry. OpsCrew's Dockerfile gives its install step the registry's token from a
+build secret named `NPM_TOKEN`, when the plan has one.
 
-Revoke the token at the registry, and write the new one as a variable: `${NPM_TOKEN}`. OpsCrew's
-own Ruby Dockerfile can't give the build that variable yet, so a front end that needs private
-packages builds only with your own Dockerfile. There, mark `NPM_TOKEN` with `secret: true` and
-`buildSecret: true` in the plan and mount it in the install step
-(see [How OpsCrew builds your app's image](builders.md)).
+First make the app's settings file read the token from that variable. In `.npmrc`:
+
+```ini
+@acme:registry=https://npm.example.com/
+//npm.example.com/:_authToken=${NPM_TOKEN}
+```
+
+In `.yarnrc.yml` it is `npmAuthToken: "${NPM_TOKEN}"`. Then add the variable to `app.env` in
+`opscrew/plan.yaml`:
+
+```yaml
+app:
+  env:
+    - name: NPM_TOKEN
+      secret: true
+      source: user
+      buildSecret: true
+```
+
+`npx opscrew provision` asks for its value, and `npx opscrew values set NPM_TOKEN` changes it later.
+
+- **Where the token goes:** only the install step gets it, as a BuildKit secret. It is in no layer
+  of the image, no build argument, and not in the running app's environment. The packages' own
+  install scripts run in that step and can read it, as on your computer.
+- **The asset step** doesn't install the packages a second time, as the gems would by default, so
+  it needs no token.
+- **A Dockerfile that is already there** doesn't change: delete it and let adapt write it again
+  (see [Changing a setting later](#changing-a-setting-later)). In a Dockerfile of your own, mount
+  the secret yourself (see [How OpsCrew builds your app's image](builders.md)).
+
+### A token written in the file
+
+An `.npmrc` or `.yarnrc.yml` with a registry's token or login written in it is a leak: anyone with
+a copy of the repository can use it. `npx opscrew scan` reports it as `secrets/npm-registry-token`,
+or as the token it recognises (a GitHub token, for example), and OpsCrew's `.dockerignore` keeps
+such a file out of the image. Revoke the token at the registry, and give the new one as above.
 
 ## The check before the plan is written
 

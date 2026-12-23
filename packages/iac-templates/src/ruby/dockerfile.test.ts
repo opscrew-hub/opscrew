@@ -468,6 +468,38 @@ describe("rubyRuntimeDockerfile: the app's build", () => {
     );
   });
 
+  describe("a private npm registry's token (T8508)", () => {
+    const app: RubyBuiltApp = { ...RAILS_8, assetPipelines: ["jsbundling", "propshaft"] };
+
+    it("mounts it for the front end's install step only, whatever the package manager", () => {
+      for (const packageManager of ["npm", "pnpm", "yarn"] as const) {
+        const f = facts({ packageManager });
+        const text = render({ app, npmToken: true }, f);
+        const named = text.split("\n").filter((l) => !l.startsWith("#") && l.includes("NPM_TOKEN"));
+        expect(named).toEqual([
+          `RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN ${jsInstall(f)}`,
+          // The assets' step installs nothing again, and gets a word in the token's place: Yarn
+          // refuses to run with a settings file that reads a variable that isn't set.
+          `${ASSETS.replace(
+            " bundle exec",
+            " NPM_TOKEN=unused SKIP_YARN_INSTALL=1 VITE_RUBY_SKIP_ASSETS_PRECOMPILE_INSTALL=true bundle exec",
+          )} node_modules`,
+        ]);
+        expect(stages(text).runtime).not.toContain("NPM_TOKEN");
+        expect(text).not.toMatch(/^(?:ARG|ENV)\b.*NPM_TOKEN/m);
+      }
+    });
+
+    it("changes nothing but those two steps, and nothing without a front end to install", () => {
+      const f = facts({ packageManager: "npm" });
+      const lines = (npmToken: boolean) => render({ app, npmToken }, f).split("\n");
+      const without = new Set(lines(false));
+      expect(render({ app, npmToken: false }, f)).toBe(render({ app }, f));
+      expect(lines(true).filter((l) => !without.has(l) && !l.startsWith("#"))).toHaveLength(2);
+      expect(render({ npmToken: true })).toBe(render());
+    });
+  });
+
   it("refuses a runtime the matrix doesn't run the framework on", () => {
     for (const runtime of RUBY_RUNTIMES) {
       const frameworks: readonly string[] = RUBY_RUNTIME_MATRIX[runtime].frameworks;

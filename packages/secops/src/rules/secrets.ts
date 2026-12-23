@@ -354,7 +354,7 @@ function npmTokenFinding(file: string, line: number, secret: string): Finding {
     line,
     evidence: maskSecret(secret),
     description: `${file} holds a package registry's token. Anyone with a copy of the repository, or of an image built with the file in it, can use it to read your private packages, and to publish when the token may.`,
-    remediation: `Revoke the token at the registry and make a new one. In ${file} read it from a variable (\${NPM_TOKEN}), and give the build its value as a secret: NPM_TOKEN with secret: true and buildSecret: true in opscrew/plan.yaml, mounted in the install step of your own Dockerfile (RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN npm ci); the Dockerfile OpsCrew writes for a Ruby runtime mounts it itself.`,
+    remediation: `Revoke the token at the registry and make a new one. In ${file} read it from a variable (\${NPM_TOKEN}), and give the build its value as a secret: NPM_TOKEN with secret: true and buildSecret: true in opscrew/plan.yaml, mounted in the install step of your own Dockerfile (RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN npm ci); OpsCrew's own Dockerfile for a Ruby runtime already mounts it there.`,
     source: SOURCE,
     rawMatch: secret,
   });

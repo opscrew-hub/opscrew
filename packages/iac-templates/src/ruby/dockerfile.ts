@@ -10,7 +10,9 @@
  *   library), only here; the gems; for a Rails app with Bootsnap its cache, compiled into
  *   `/app/.bootsnap`, which the app reads read-only (`BOOTSNAP_READONLY`: the app's files are
  *   root's); for a Rails app on jsbundling-rails, cssbundling-rails or Vite Ruby the pinned
- *   Node.js and the front end's packages; and for a Rails app with an asset pipeline the assets,
+ *   Node.js and the front end's packages, whose private registry's token reaches that one install
+ *   step only, as the BuildKit secret `NPM_TOKEN` (the plan's variable of that name marked
+ *   `buildSecret: true`), never as an `ARG` or an `ENV`; and for a Rails app with an asset pipeline the assets,
  *   compiled with throwaway keys set inline on that RUN line only (Rails 7.1+'s
  *   `SECRET_KEY_BASE_DUMMY`, and {@link ASSETS_PLACEHOLDER_KEY} as `SECRET_KEY_BASE` for older
  *   Rails, which ignores the dummy), never in an `ENV` or `ARG`, so neither reaches the image: no
@@ -142,6 +144,12 @@ export interface RubyImageOptions {
   /** The image's architecture when the plan has a cron job, for supercronic. */
   cron?: PinArch;
   kept?: KeptFolders;
+  /**
+   * The plan's {@link NPM_TOKEN} is a build secret: the front end's install step mounts it, so an
+   * `.npmrc` or `.yarnrc.yml` that reads it reaches a private registry. A Dockerfile without that
+   * step ignores it.
+   */
+  npmToken?: boolean;
   /** Finds the digest of a Node.js image OpsCrew has no pin for, as for the other Dockerfiles. */
   resolveImageDigest?: ResolveImageDigest;
 }
@@ -183,6 +191,17 @@ const NODE_PIPELINES = ["jsbundling", "cssbundling", "vite"];
  * (OpsCrew's secret scan takes it for the placeholder it is), set on that RUN line only.
  */
 const ASSETS_PLACEHOLDER_KEY = "opscrew-assets-precompile-placeholder";
+
+/** The npm registry's token for private packages, the one build secret the image's build mounts. */
+export const NPM_TOKEN = "NPM_TOKEN";
+
+/**
+ * What the asset step gets when only the install step has the token. jsbundling-rails,
+ * cssbundling-rails and Vite Ruby install the packages again before they build, which would ask the
+ * registry without it; and Yarn stops at a settings file reading a variable that isn't set, so the
+ * variable holds a plain word there.
+ */
+const NO_SECOND_INSTALL = `${NPM_TOKEN}=unused SKIP_YARN_INSTALL=1 VITE_RUBY_SKIP_ASSETS_PRECOMPILE_INSTALL=true `;
 
 /**
  * The Ruby minor the image is built with: `rubyVersion`, else the plan's Ruby runtime version (the
@@ -231,6 +250,7 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
       ? nodeDebianImage(nodeMajor(facts, undefined), options.resolveImageDigest)
       : undefined;
   if (node !== undefined) checkPackageManager(facts);
+  const npmToken = node !== undefined && options.npmToken === true;
   const jemalloc = build.rubyJemalloc !== false;
   const db = databasePackages(facts);
   const from = (path: string) => (dir === "." ? path : `${dir}/${path}`);
@@ -323,13 +343,22 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
     ...(bootsnap ? ["RUN bundle exec bootsnap precompile -j 1 app/ lib/"] : []),
     ...(node === undefined
       ? []
-      : ["# The front end's packages, which the asset build bundles.", `RUN ${jsInstall(facts)}`]),
+      : [
+          "# The front end's packages, which the asset build bundles.",
+          ...(npmToken
+            ? [
+                `# The private registry's token reaches this step only, as the BuildKit secret ${NPM_TOKEN}:`,
+                "# never an ARG or an ENV.",
+                `RUN --mount=type=secret,id=${NPM_TOKEN},env=${NPM_TOKEN} ${jsInstall(facts)}`,
+              ]
+            : [`RUN ${jsInstall(facts)}`]),
+        ]),
     ...(assets
       ? [
           "# The assets, compiled with throwaway keys set on this line only: SECRET_KEY_BASE_DUMMY for",
           "# Rails 7.1 and later (the key file it may write goes after), and a fixed placeholder",
           "# SECRET_KEY_BASE for older Rails. The app's secrets are set only when the container runs.",
-          `RUN SECRET_KEY_BASE_DUMMY=1 SECRET_KEY_BASE=${ASSETS_PLACEHOLDER_KEY} bundle exec rails assets:precompile && rm -rf tmp/cache tmp/local_secret.txt${node === undefined ? "" : " node_modules"}`,
+          `RUN SECRET_KEY_BASE_DUMMY=1 SECRET_KEY_BASE=${ASSETS_PLACEHOLDER_KEY} ${npmToken ? NO_SECOND_INSTALL : ""}bundle exec rails assets:precompile && rm -rf tmp/cache tmp/local_secret.txt${node === undefined ? "" : " node_modules"}`,
         ]
       : []),
     "",

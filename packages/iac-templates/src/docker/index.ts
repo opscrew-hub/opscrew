@@ -19,7 +19,7 @@ import {
 import { type ElixirBuiltApp, elixirDockerfile, elixirReleaseCommand } from "../elixir/dockerfile";
 import type { PinArch } from "../pins";
 import { type PythonServedApp, pythonRuntimeDockerfile } from "../python/dockerfile";
-import { type RubyBuiltApp, rubyDockerfile } from "../ruby/dockerfile";
+import { NPM_TOKEN, type RubyBuiltApp, rubyDockerfile } from "../ruby/dockerfile";
 import type { RenderedFile } from "../types";
 import { planFilePath } from "../workflow/shared";
 import { nodeImage, nodeMajor, pythonImage, pythonMinor, type ResolveImageDigest } from "./images";
@@ -56,7 +56,8 @@ export interface DockerAssetOptions {
    * The plan's `app`: `build.runtime.version` picks the runtime version, `releaseCommand` the
    * migration tool a Node.js server image keeps, and a further app's `key` the plan the
    * Dockerfile's notes name, and the variables of `env` marked `buildArg: true` the Node.js images'
-   * build reads as the client-exposed ones. Absent: the version the app declares (else OpsCrew's
+   * build reads as the client-exposed ones, and the `NPM_TOKEN` marked `buildSecret: true` a Ruby
+   * image's front end installs with. Absent: the version the app declares (else OpsCrew's
    * default), the detected release command, the first app's plan and no marked variable.
    */
   app?: Pick<DeployPlan["app"], "build" | "releaseCommand" | "key"> &
@@ -155,6 +156,9 @@ function rubyRuntimeImage(
     planFile: planFilePath({ app: { key: options.app?.key } }, "prod"),
     ...(options.supercronic === undefined ? {} : { cron: options.supercronic }),
     kept: keptFolders(options),
+    npmToken: (options.app?.env ?? []).some(
+      (variable) => variable.name === NPM_TOKEN && variable.buildSecret === true,
+    ),
     ...(options.resolveImageDigest === undefined
       ? {}
       : { resolveImageDigest: options.resolveImageDigest }),

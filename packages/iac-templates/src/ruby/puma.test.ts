@@ -1,7 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell variables in the web command, not JavaScript.
 // Feature 085's Puma images (T8504): the web server `puma` and `puma-thruster` give the shared
 // Ruby image, and the Dockerfile `rubyDockerfile` writes with it.
-import type { AppBuild, ProjectFacts, RubyRuntime } from "@opscrew/plan-schema";
+import type { AppBuild, DeployPlan, ProjectFacts, RubyRuntime } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { dockerignore, renderDockerAssets } from "../docker";
 import { IMAGES } from "../pins";
@@ -317,6 +317,23 @@ describe("renderDockerAssets with a Ruby runtime", () => {
       "!app/assets/builds/.keep",
       ".kamal",
     ]);
+  });
+
+  it("mounts NPM_TOKEN for the front end when the plan marks it as a build secret", () => {
+    const front = facts({ languages: ["javascript", "ruby"], packageManager: "npm" });
+    const image = (env: DeployPlan["app"]["env"]) =>
+      renderDockerAssets(front, {
+        appPort: 3000,
+        healthPath: "/up",
+        app: { build: build("puma"), env },
+        rubyApp: { ...RAILS_8, assetPipelines: ["vite"] },
+      })[0]?.content;
+    const token = { name: "NPM_TOKEN", secret: true, source: "user" } as const;
+    expect(image([{ ...token, buildSecret: true }])).toContain(
+      "RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN if [ -f package-lock.json ]",
+    );
+    // A value only the running app reads is not the build's.
+    expect(image([token])).toBe(image([]));
   });
 
   it("keeps the settings files with a registry's token out of the image, and no other", () => {
