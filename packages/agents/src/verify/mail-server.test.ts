@@ -83,6 +83,17 @@ describe.skipIf(!findExecutable("git"))("verify of a mail server (FR-10309, FR-1
     }
   });
 
+  it("names an unfinished restore, and never provision as its end", async () => {
+    const { result, by } = await verify({
+      change: (s) => {
+        s.mailcow.restoring = "20261223T100000Z 20261223T100000Zbefore1";
+      },
+    });
+    expect(by("mailcow-restore").detail).toContain("opscrew restore 20261223T100000Z`");
+    expect(by("mailcow-ports")).toBeUndefined();
+    expect(result.passed).toBe(false);
+  });
+
   it("names each record that is missing or someone else's", async () => {
     const { by } = await verify({
       dns: {

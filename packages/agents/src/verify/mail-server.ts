@@ -25,6 +25,7 @@ import {
   readMailcow,
   savedPasswordChanged,
   savedPasswordText,
+  unfinishedRestoreText,
   unwellContainers,
 } from "../status/mailcow";
 import { reportChecks } from "./checks";
@@ -333,6 +334,17 @@ function mailcowChecks(facts: MailcowFacts, again: string): CheckResult[] {
         {
           remediation: `Run \`${provision}\`.`,
         },
+      ),
+    ];
+  }
+  if (facts.restoring !== undefined) {
+    return [
+      checkResult(
+        "mailcow-restore",
+        "No restore of mailcow is unfinished",
+        "critical",
+        "fail",
+        unfinishedRestoreText(facts.restoring, again),
       ),
     ];
   }

@@ -1,5 +1,7 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FakeDocker } from "@opscrew/connector-docker/testing";
 import { hostPlanHash } from "@opscrew/connector-ssh-host";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -10,8 +12,10 @@ import { ED25519_FINGERPRINT, everythingPrinted } from "../drift/__fixtures__/ow
 import {
   createProject,
   createTestPhaseDeps,
+  FAKE_SOPS,
   FakeEngine,
   FakeGitHub,
+  FakeSops,
   ownCloudflare,
   projectRunner,
   ScriptedApprovalHandler,
@@ -27,6 +31,7 @@ import {
 } from "./__fixtures__/mail-server";
 import { mailcowSecretsFile } from "./mailcow-secrets";
 import { runProvision } from "./run";
+import { OFFSITE_KEY_VARS } from "./storage";
 import type { ProvisionOptions, ProvisionServices } from "./types";
 
 let close: () => void;
@@ -202,6 +207,70 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
       expect(text).toContain(record);
     }
     expect(s.zone.all).toEqual([]);
+  });
+
+  it("sets up its snapshots, on a schedule when the plan has one (FR-10311)", async () => {
+    const off = await mailProject();
+    await provision(off);
+    expect(off.mailcow.snapshots.split(" ").slice(2)).toEqual(["none", "0"]);
+    const s = await mailProject({ snapshots: { schedule: { every: "daily", keep: 7 } } });
+    await provision(s);
+    expect(s.mailcow.snapshots.split(" ").slice(2)).toEqual(["none", "1"]);
+    // Taken off the server's schedule: only that step changes.
+    s.engine.changes = [];
+    s.mailcow.snapshots = s.mailcow.snapshots.replace(/1$/, "0");
+    await provision(s);
+    expect(
+      mailcowPlans(s)
+        .at(-1)
+        ?.plan.steps.map(({ state }) => state),
+    ).toEqual(["in-place", "in-place", "in-place", "change"]);
+    expect(s.mailcow.snapshots.endsWith(" 1")).toBe(true);
+  });
+
+  it("sends the off-server copy's key only with the approved step, and nothing the second time", async () => {
+    const key = fakeSecret("aws-secret-access-key", "mail-offsite");
+    const s = await mailProject({
+      snapshots: {
+        offsite: {
+          provider: "s3",
+          endpoint: "https://s3.eu-central-1.wasabisys.com",
+          bucket: "post-backups",
+          region: "eu-central-1",
+        },
+      },
+    });
+    const sops = new FakeSops();
+    Object.assign(s.deps, { runner: sops.runner(s.runner) });
+    Object.assign(s.deps.env, {
+      OPSCREW_SOPS_BIN: FAKE_SOPS,
+      [OFFSITE_KEY_VARS.accessKeyId]: fakeSecret("aws-access-key-id", "mail-offsite"),
+      [OFFSITE_KEY_VARS.secretAccessKey]: key,
+    });
+    s.services.docker = () => new FakeDocker();
+    const keyOut = join(await mkdtemp(join(tmpdir(), "opscrew-mail-key-")), "age-key.txt");
+    const recovery = { recovery: { keyOut: async () => keyOut } };
+
+    const planned = await provision(s, { ...recovery, planOnly: true });
+    expect(planned.applied).toBe(false);
+    expect(s.host.applies).toEqual([]);
+
+    await provision(s, recovery);
+    const sent = mailcowPlans(s).at(-1)?.options.secrets?.mailcowOffsiteEnv;
+    expect(sent).toContain(`${OFFSITE_KEY_VARS.secretAccessKey}=${key}`);
+    expect(sent).toMatch(/OPSCREW_OFFSITE_RECIPIENT=age1/);
+    for (const text of [
+      everythingPrinted(s as never),
+      JSON.stringify(s.handler.requests),
+      JSON.stringify(s.host.applies.map(({ plan }) => plan)),
+      JSON.stringify(s.runner.calls.map(({ command, args }) => [command, args])),
+    ]) {
+      expect(text).not.toContain(key);
+    }
+    s.engine.changes = [];
+    const applies = s.host.applies.length;
+    await provision(s, recovery);
+    expect(s.host.applies).toHaveLength(applies);
   });
 
   /** A mail server on a server OpsCrew creates, reached as `deploy`. */
