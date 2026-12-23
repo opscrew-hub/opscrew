@@ -1013,6 +1013,18 @@ also when the game runs as more than one process beside LinuxGSM's own (tmux, th
 writer and shells), or when the server hides other users' processes. Read a missing `startedAt` as
 unknown, never as a fresh start. An older agent sends neither field.
 
+### A bare-metal game that isn't running
+
+On bare-metal LinuxGSM, `status` also tells how the game's systemd unit was left:
+
+- **`exited` with `endedByItself: true`**: the unit is still up, but none of the game's processes is
+  left. Nobody stopped the unit. That isn't necessarily a crash: a quit typed in the game's own
+  console looks the same.
+- **`exited` without it**: the unit is down, as after a stop through the agent or `systemctl`. An
+  older agent never sends the field, so from one it says nothing.
+- **`failed`**: the unit's last start or stop command failed. It stays until the next start that
+  succeeds.
+
 ## Player counts from the game's local query port (`query`)
 
 When `gameServer.agent.query` is set in `opscrew/plan.yaml`, the agent reads aggregate player

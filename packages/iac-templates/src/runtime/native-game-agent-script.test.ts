@@ -597,7 +597,26 @@ describe("native LinuxGSM action agent (#381)", () => {
       expect((await ask(kernel({ 13: GAME }), elsewhere)).reply).not.toHaveProperty("startedAt");
     });
 
-    it("carries only the clock when the game isn't running", async () => {
+    it("tells a game that ended by itself from one whose unit was stopped", async () => {
+      const at = "2026-12-23T10:00:00.250Z";
+      const base = { type: "result", requestId: "request-1", ok: true, at };
+      const readKernel = kernel({ 13: GAME });
+      const ended = await ask(readKernel, ["active\n", "0\n"]);
+      expect(ended.reply).toEqual({ ...base, status: "exited", endedByItself: true });
+      const stopped = await ask(readKernel, ["inactive\n"]);
+      expect(stopped.reply).toEqual({ ...base, status: "exited" });
+      expect((await ask(readKernel)).reply).not.toHaveProperty("endedByItself");
+      // The commands are the ones status had: no sudo beyond is-active.
+      expect(ended.execute.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+        ["/usr/bin/sudo", ["-n", "/usr/bin/systemctl", "is-active", "opscrew-gamesrv-bot.service"]],
+        [
+          "/usr/bin/systemctl",
+          ["show", "--property=TasksCurrent", "--value", "opscrew-gamesrv-bot.service"],
+        ],
+      ]);
+    });
+
+    it("carries no start when the game isn't running", async () => {
       for (const replies of [["inactive\n"], ["active\n", "0\n"]]) {
         const { reply, execute } = await ask(kernel({ 13: GAME }), replies);
         expect(reply).toMatchObject({ status: "exited", at: "2026-12-23T10:00:00.250Z" });

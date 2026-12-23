@@ -229,7 +229,8 @@ const QUERY_STATUS = `        if (bounds.query !== undefined && result.ok) {
  * changes `ok` or `status`. Without a query, the script has none of that.
  *
  * A working `status` reply carries the agent's clock (`at`) and, while the game runs, its process's
- * start (`startedAt`, feature 101), read as the agent's own user and left out when unknown.
+ * start (`startedAt`, feature 101), read as the agent's own user and left out when unknown. An
+ * `exited` game whose unit is still up has `endedByItself: true`.
  */
 export function renderNativeGameAgentScript(plan?: DeployPlan): string {
   const agent = plan === undefined ? undefined : gameServerAgentOf(plan);
@@ -434,7 +435,10 @@ ${typed ? '    if (action === "config-edit" && globalThis.OpsCrewGameConfig.isTy
           // A oneshot unit with RemainAfterExit may have no live game tasks.
           const tasks = await execute(SYSTEMCTL, ["show", "--property=TasksCurrent", "--value", unit], 4000);
           if (tasks.code === 0 && /^\d+$/.test(tasks.stdout.trim())) {
-            result = { ok: true, status: Number(tasks.stdout) > 0 ? "running" : "exited" };
+            // The unit is up with no process left: nobody stopped it, the game ended by itself.
+            result = Number(tasks.stdout) > 0
+              ? { ok: true, status: "running" }
+              : { ok: true, status: "exited", endedByItself: true };
           }
         }
 ${query ? QUERY_STATUS : ""}        if (result.ok) {
