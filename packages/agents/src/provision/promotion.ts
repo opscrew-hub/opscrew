@@ -1,0 +1,588 @@
+/**
+ * A database's promotion (057) made while the app's zone moves to another Cloudflare account
+ * (T10022). Provision waits for that move and the move's next step needs a deploy, which the
+ * promotion paused: so `opscrew provision` then publishes the promotion and nothing else. In this
+ * order: the promoted plan and the files that follow from it go to the deploys' branch after their
+ * approval; the deploy secrets that held the old primary's address take the new one's after a
+ * `github-secrets` approval bound to their hash; once the branch holds those files, the deploys run
+ * again. It calls neither Cloudflare nor a server provider, and each step reads what is done, so a
+ * run after a stop goes on from there.
+ */
+import type { GitClient } from "@opscrew/connector-github";
+import {
+  canonicalJson,
+  isUserFacingError,
+  listText,
+  OpsCrewError,
+  replaceNames,
+  sha256Hex,
+  toPosixRelative,
+} from "@opscrew/core";
+import {
+  appDir,
+  checkEnvironmentKey,
+  copyServerEnvSecrets,
+  DEPLOY_PAUSED_VARIABLE,
+  DEPLOY_SECRETS,
+  providerBucket,
+  RELEASE_DB_ENV,
+  type RenderedFile,
+  renderCompose,
+  renderRuntimeFiles,
+  renderServerCompose,
+  renderWorkflowFiles,
+  WORKER_DB_ENV,
+} from "@opscrew/iac-templates";
+import { APP_SERVER, type CloudflareMove, type DeployPlan } from "@opscrew/plan-schema";
+import { moveFolder, recordedHash, recordHash } from "../cloudflare-move/paths";
+import type { PhaseDeps } from "../context";
+import { workflowBranch } from "../environments/branches";
+import { commandFlags } from "../environments/choice";
+import { moveShell } from "../move/shells";
+import { primaryServer } from "../replica/bootstrap";
+import { PROMOTE_COMMAND } from "../replica/commands";
+import { keptServiceSecrets, serverSwitches, withEnvChanges } from "../replica/env-switches";
+import { type PromotePause, pauseByHand } from "../replica/left-over";
+import { promotionOnBranch, promotionRecorded } from "../replica/stay-paused";
+import { planFile } from "../runners/words";
+import {
+  approveAndWriteRenderedFiles,
+  diffRenderedFiles,
+  prepareRenderedFile,
+  requestApproval,
+  requireGitRepo,
+  sameRenderedCopy,
+  serverWords,
+} from "../shared";
+import {
+  appEnvText,
+  copyServerAppEnv,
+  readDotenvLine,
+  registerAppValues,
+  storageVariableKind,
+} from "../shared/app-env";
+import { deployPauseOf, readableDeployPause } from "../shared/deploy-pause";
+import { reasonOf } from "../shared/errors";
+import { readAppValues, recordAppEnvText } from "../values/record";
+import { type GitHubSetup, setupGitHub } from "./credentials";
+import { cloudflareMoveNext } from "./guard";
+import {
+  chooseDeployBranch,
+  commitAndPropose,
+  type PathChange,
+  type Proposal,
+  type PublishResult,
+  requireDeployCheckout,
+} from "./publish";
+import { recordedRenderContext } from "./render";
+import {
+  deploySecretPlace,
+  placeText,
+  releaseDbEnvFile,
+  type SecretPlace,
+  setSecretAt,
+  workerDbEnvFile,
+} from "./secrets";
+import { resumePromotedDeploys } from "./steps";
+import type { ProvisionOptions, ProvisionResult, ProvisionServices } from "./types";
+
+/** What the pull request and the messages call the files. */
+const FILES = "the promotion's files";
+
+/**
+ * The refusal of a plan that doesn't record the promotion the deploys are paused for (one that
+ * stopped part way, or another computer's checkout from before it): its files would point the app
+ * back at the old primary. `rerun` is the command that goes on, `flags` its environment's.
+ */
+export function promotionNotRecorded(
+  plan: DeployPlan,
+  pause: PromotePause,
+  o: { rerun: string; flags: string },
+): OpsCrewError {
+  const { db, since } = pause;
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The deploys of ${checkEnvironmentKey(plan)} are paused since ${since} for a database's promotion, and this computer's ${planFile(plan)} does not record it (no deployment.replicas entry fenced since then): its files would point the app back at the old primary. Nothing was changed.`,
+    {
+      hint: `If the promotion stopped part way, run \`${PROMOTE_COMMAND}${db === undefined ? "" : ` ${db}`}${o.flags}\` to finish ${db === undefined ? "it" : "or end it (it says why when it can't end it)"}. If it finished, on this computer or another, pull the latest ${planFile(plan)} (\`git pull\`), then run \`${o.rerun}\` again.${db === undefined ? ` The pause doesn't name its database (OpsCrew 0.2.17 or earlier wrote it), so OpsCrew can't end it without a promotion: if none is under way or finished, and ${plan.cicd.branch} holds this computer's files, remove ${pauseByHand(plan)}.` : ""}`,
+    },
+  );
+}
+
+/** One run of the publishing: what it publishes, for which pause, and how. */
+interface Run {
+  deps: PhaseDeps;
+  options: ProvisionOptions;
+  services: ProvisionServices;
+  git: GitClient;
+  github: GitHubSetup;
+  /** The promoted plan. */
+  plan: DeployPlan;
+  /** The plan as it was before the promotion, for what the promotion changes. */
+  before: DeployPlan;
+  pause: PromotePause;
+  /** The databases the pause's promotions moved. */
+  databases: string[];
+  /** The command that goes on. */
+  rerun: string;
+}
+
+/**
+ * `plan` before the promotions since `since`: each database they moved back on the server its
+ * record names as the stopped old primary, with its standby where it is the primary now.
+ */
+function beforePromotion(plan: DeployPlan, since: string): { before: DeployPlan; names: string[] } {
+  const records = Object.entries(plan.deployment.replicas ?? {}).filter(([, record]) =>
+    promotionRecorded({ record }, since),
+  );
+  const from = new Map(records.map(([name, record]) => [name, record.server]));
+  const now = new Map(plan.services.map((service) => [service.name, primaryServer(service)]));
+  const before: DeployPlan = {
+    ...plan,
+    services: plan.services.map((service) => {
+      const old = from.get(service.name);
+      if (old === undefined) return service;
+      const { server: _now, ...rest } = service;
+      return {
+        ...rest,
+        ...(old === APP_SERVER ? {} : { server: old }),
+        ...(service.replica === undefined
+          ? {}
+          : { replica: { ...service.replica, server: primaryServer(service) } }),
+      };
+    }),
+    deployment: {
+      ...plan.deployment,
+      placement: { ...plan.deployment.placement, ...Object.fromEntries(from) },
+      replicas: Object.fromEntries(
+        Object.entries(plan.deployment.replicas ?? {}).map(([name, record]) => {
+          if (!from.has(name)) return [name, record];
+          const { fencedAt: _stopped, ...standby } = record;
+          return [name, { ...standby, server: now.get(name) ?? record.server }];
+        }),
+      ),
+    },
+  };
+  return { before, names: [...from.keys()] };
+}
+
+/**
+ * The files the promotion changes, as they are with it: those of the deploy that say where a
+ * service runs, rendered from this computer's records alone, that differ from the ones before it.
+ * The infrastructure's files stay: they go with the plan that applies them, at the provision after
+ * the move. The proxy's stay too: a promotion changes nothing in them, and only Cloudflare says
+ * which addresses they trust.
+ */
+async function promotedFiles(run: Run): Promise<RenderedFile[]> {
+  const { deps, plan, before, github } = run;
+  const { context } = await recordedRenderContext(deps, plan, {
+    github: { owner: github.owner, repo: github.repo },
+    createDeployKey: false,
+    cannot: "cannot render the promotion's files",
+  });
+  const render = (one: DeployPlan) => [
+    renderCompose(one, {
+      serverAgent: context.serverAgent,
+      opscrewVersion: context.opscrewVersion,
+      loadBalancerStage: context.loadBalancerStage,
+    }),
+    ...(one.servers ?? []).map(({ name }) =>
+      renderServerCompose(one, name, { loadBalancerStage: context.loadBalancerStage }),
+    ),
+    ...renderRuntimeFiles(one, context),
+    ...renderWorkflowFiles(one, context),
+  ];
+  const old = new Map(render(before).map((file) => [file.path, file.content]));
+  return render(plan).filter((file) => old.get(file.path) !== file.content);
+}
+
+/** The pull request of the promotion's files. */
+function proposal(run: Run, changes: readonly PathChange[]): Proposal {
+  const { deps, plan, databases } = run;
+  const app = plan.app.name;
+  const subject = `the promotion of ${listText(databases)} for ${app}`;
+  return {
+    title: `OpsCrew: ${subject}`,
+    body: [
+      `\`opscrew db promote\` made the standby of ${listText(databases)} the primary. This pull request publishes what follows from it: the plan (\`${planFile(plan)}\`) and the deployment files that say where ${databases.length === 1 ? "that database runs" : "those databases run"}.`,
+      "",
+      ...changes.map(({ path }) => `- \`${path}\``),
+      "",
+      `The deploys of **${checkEnvironmentKey(plan)}** are paused until \`${run.rerun}\` runs again after the merge, so merging this deploys nothing by itself.`,
+      "",
+      `Opened by OpsCrew ${deps.version}.`,
+    ].join("\n"),
+    commitMessage: `chore(opscrew): ${subject}\n\nGenerated by OpsCrew ${deps.version} from ${planFile(plan)}.`,
+  };
+}
+
+/** A deploy secret that takes the new primary's address, with the variables that change in it. */
+interface ChangedSecret {
+  place: SecretPlace;
+  value: string;
+  names: string[];
+}
+
+/** What {@link changedSecrets} found. */
+interface SecretChange {
+  set: ChangedSecret[];
+  /** The app's settings among them, for OpsCrew's record of the app's values. */
+  appEnv?: string;
+  /** Settings this computer recorded with another value than the server has. */
+  recorded: string[];
+  hash: string;
+}
+
+/** The app's settings on its server, as its last deploy and the promotion left them. */
+async function serverAppEnv(run: Run): Promise<string> {
+  const { deps, plan, services, rerun } = run;
+  const words = serverWords(APP_SERVER);
+  const failed = (said: string, host?: string) =>
+    new OpsCrewError(
+      "COMMAND_FAILED",
+      replaceNames(
+        deps.redactor.redact(
+          `OpsCrew could not read the app's settings on ${words}: ${said.replace(/\.$/, "")}. Nothing was changed.`,
+        ),
+        host === undefined ? [] : [host],
+        words,
+      ),
+      {
+        hint: `The deploy secrets take their other values from there. Check that ${words} is on and reachable (\`opscrew status\`), then run \`${rerun}\` again. The move needs that server too: its finish deploys the app there.`,
+      },
+    );
+  const { remote } = await moveShell(deps, plan, services, APP_SERVER);
+  const result = await remote
+    .run(`cat ${appDir(plan)}/app.env`, { timeoutMs: 60_000 })
+    .catch((error: unknown) => {
+      throw failed(reasonOf(error), remote.host);
+    });
+  if (result.exitCode !== 0) {
+    throw failed(result.stderr.trim() || `exit code ${result.exitCode}`, remote.host);
+  }
+  return result.stdout;
+}
+
+/** The variables of an env file OpsCrew wrote, by name, in its order. */
+function envValues(text: string): Map<string, string> {
+  return new Map(
+    text.split(/\r?\n/).flatMap((line) => {
+      const pair = readDotenvLine(line);
+      return pair === undefined ? [] : [pair];
+    }),
+  );
+}
+
+/**
+ * The deploy secrets the promotion changes, for every server that runs the app: the ones whose env
+ * file `opscrew db promote` rewrites there (no service's own env file names another service). The
+ * app's other settings are those its server runs with, or this computer's record where it has
+ * another value: one changed since the last deploy. A bucket's settings are always the server's,
+ * since the move changes them and the record doesn't hold its key.
+ */
+async function changedSecrets(run: Run): Promise<SecretChange> {
+  const { deps, plan, before, github } = run;
+  const switches = await serverSwitches(deps, before, plan);
+  const kept = await keptServiceSecrets(deps, plan);
+  const files = switches.flatMap(({ server, files }) =>
+    files.map(({ file, changes }) => ({ server, file, changes })),
+  );
+  const own = switches.find(({ server }) => server === APP_SERVER)?.files ?? [];
+  const recorded: string[] = [];
+  let appEnv: string | undefined;
+  const values = new Map<string, string>();
+  if (files.some(({ file }) => file === "app.env")) {
+    const changes = own.find(({ file }) => file === "app.env")?.changes ?? new Map();
+    appEnv = withEnvChanges(await serverAppEnv(run), changes);
+    for (const [name, value] of envValues(appEnv)) values.set(name, value);
+    const bucket = providerBucket(plan) !== undefined;
+    for (const [name, value] of Object.entries((await readAppValues(deps))?.app ?? {})) {
+      if (changes.has(name) || values.get(name) === value) continue;
+      if (bucket && storageVariableKind(name) !== undefined) continue;
+      values.set(name, value);
+      recorded.push(name);
+    }
+    if (recorded.length > 0) appEnv = appEnvText(Object.fromEntries(values));
+    registerAppValues(deps, plan, values);
+  }
+  const app = Object.fromEntries(values);
+  const secretOf = (server: string, file: string): { name: string; value: string | undefined } => {
+    const own = server === APP_SERVER;
+    const copy = copyServerEnvSecrets(server);
+    if (file === RELEASE_DB_ENV.file) {
+      return { name: RELEASE_DB_ENV.secret, value: releaseDbEnvFile(plan, kept) };
+    }
+    if (file === WORKER_DB_ENV.file) {
+      return own
+        ? { name: WORKER_DB_ENV.secret, value: workerDbEnvFile(plan, kept) }
+        : { name: copy.workerDbEnv, value: workerDbEnvFile(plan, kept, server) };
+    }
+    return own
+      ? { name: DEPLOY_SECRETS.appEnv, value: appEnv }
+      : {
+          name: copy.appEnv,
+          value: copyServerAppEnv(plan, { values: { app, build: {}, services: kept } }, server),
+        };
+  };
+  const set = files.flatMap(({ server, file, changes }): ChangedSecret[] => {
+    const { name, value } = secretOf(server, file);
+    if (value === undefined) return [];
+    deps.redactor.addLiteral(value, "deploy-secret");
+    return [{ place: deploySecretPlace(plan, name), value, names: [...changes.keys()] }];
+  });
+  return {
+    set,
+    ...(own.some(({ file }) => file === "app.env") && appEnv !== undefined ? { appEnv } : {}),
+    recorded,
+    hash: sha256Hex(
+      canonicalJson({
+        action: "promotion",
+        environment: deps.paths.environment,
+        repository: `${github.owner}/${github.repo}`,
+        since: run.pause.since,
+        set: set.map(({ place, value }) => ({ ...place, sha256: sha256Hex(value) })),
+      }),
+    ),
+  };
+}
+
+/** The approval of {@link changedSecrets}: names only. */
+function secretsText(run: Run, change: SecretChange): { title: string; details: string } {
+  const { plan, databases } = run;
+  return {
+    title: `Give ${change.set.length} deploy secret${change.set.length === 1 ? "" : "s"} of ${checkEnvironmentKey(plan)} the new address of ${listText(databases)}`,
+    details: [
+      `These deploy secrets still name the server where ${listText(databases)} ran before the promotion, and a deploy would write that on the app's servers again. They take the new primary's address (names only; the values are encrypted on this computer before upload and never shown):`,
+      ...change.set.map(({ place, names }) => `  ${placeText(place)}: ${names.join(", ")}`),
+      "The other settings in them stay as the app's server has them.",
+      ...(change.recorded.length === 0
+        ? []
+        : [
+            `This computer has another value than the server for ${listText(change.recorded)}, and OpsCrew stores this computer's (changed here since the last deploy). If the server's is newer, run this on the computer that set it.`,
+          ]),
+      `Hash: ${change.hash}`,
+    ].join("\n"),
+  };
+}
+
+/** Where the hash of the change of secrets that was stored last is kept. */
+const storedFile = (run: Run) => moveFolder(run.deps.paths, "promotion-secrets.json");
+
+/** Stores the changed secrets after their approval; nothing once an earlier run stored them. */
+async function storeSecrets(run: Run, change: SecretChange): Promise<void> {
+  const { deps, plan, github } = run;
+  if (change.set.length === 0 || (await recordedHash(storedFile(run))) === change.hash) return;
+  await requestApproval(deps, {
+    kind: "github-secrets",
+    ...secretsText(run, change),
+    hash: change.hash,
+    refused: {
+      plan: "change of the deploy's GitHub secrets",
+      unchanged: `No GitHub secret was changed, and the deploys of ${checkEnvironmentKey(plan)} stay paused.`,
+      again: run.rerun,
+    },
+  });
+  for (const { place, value } of change.set) {
+    await setSecretAt(deps, github, place, value, "provision");
+  }
+  if (change.appEnv !== undefined) await recordAppEnvText(deps, plan, change.appEnv);
+  // Only now: a run that stopped between two of them stores them all again.
+  await recordHash(storedFile(run), change.hash);
+  deps.reporter.success(
+    `The deploy secrets of ${checkEnvironmentKey(plan)} hold the new address of ${listText(run.databases)}.`,
+  );
+}
+
+/** Those of `files` the deploys' branch doesn't hold as OpsCrew writes them, its pins aside. */
+async function notOnBranch(run: Run, files: readonly RenderedFile[]): Promise<string[]> {
+  const { deps, github, plan } = run;
+  const branch = workflowBranch(plan, github.defaultBranch);
+  const missing: string[] = [];
+  for (const file of files) {
+    const text = await github.api.fileText?.(github.owner, github.repo, file.path, branch);
+    const same =
+      text !== undefined && sameRenderedCopy(text, prepareRenderedFile(file, text, deps.version));
+    if (!same) missing.push(file.path);
+  }
+  return missing;
+}
+
+/** Commits and proposes the promoted plan and `files`, after the approval of those that changed. */
+async function publish(run: Run, files: readonly RenderedFile[]): Promise<PublishResult> {
+  const { deps, git, github, plan, options } = run;
+  const { root } = deps.paths;
+  await requireDeployCheckout(git, plan, "provision");
+  const chosen = await chooseDeployBranch(deps, git, github, plan, "provision");
+  await approveAndWriteRenderedFiles(deps, root, files, { what: FILES });
+  return commitAndPropose(deps, {
+    git,
+    github,
+    plan,
+    chosen,
+    files: [],
+    paths: [...files.map(({ path }) => path), toPosixRelative(root, deps.paths.files.plan)],
+    what: FILES,
+    push: options.push !== false,
+    phase: "provision",
+    describe: (changes) => proposal(run, changes),
+  });
+}
+
+/** What the run would do, with `--plan-only`. */
+async function show(
+  run: Run,
+  o: { files: readonly RenderedFile[]; published: boolean; change: SecretChange },
+): Promise<void> {
+  const { deps, plan, github, rerun } = run;
+  const branch = workflowBranch(plan, github.defaultBranch);
+  const key = checkEnvironmentKey(plan);
+  if (o.published) {
+    deps.reporter.info(`${branch} holds ${FILES} already.`);
+  } else {
+    const diff = await diffRenderedFiles(deps.paths.root, o.files, { version: deps.version });
+    const changed = [...diff.created, ...diff.changed].map(({ path }) => path);
+    deps.reporter.info(
+      [
+        `OpsCrew would commit ${FILES} and open a pull request into ${branch}:`,
+        ...[planFile(plan), ...o.files.map(({ path }) => path)].map(
+          (path) => `  ${path}${changed.includes(path) ? " (written again)" : ""}`,
+        ),
+      ].join("\n"),
+    );
+  }
+  const stored =
+    o.change.set.length === 0 || (await recordedHash(storedFile(run))) === o.change.hash;
+  const text = secretsText(run, o.change);
+  deps.reporter.info(
+    stored
+      ? "The deploy secrets hold the new primary's address already."
+      : `${text.title}\n${text.details}`,
+  );
+  deps.reporter.info(
+    `The deploys of ${key} resume once ${branch} holds those files and the secrets are stored. Nothing was changed. Run \`${rerun}\` to do it.`,
+  );
+}
+
+/** That the deploys stay paused, and `why` with what to do. */
+function waitingText(run: Run, why: string): string {
+  return `The deploys of ${checkEnvironmentKey(run.plan)} stay paused: ${why}`;
+}
+
+/**
+ * Publishes a database's promotion while `plan`'s zone moves to another Cloudflare account (see
+ * the module's comment), for `opscrew provision`; `undefined` when the deploys are not paused for
+ * one, so provision waits for the move as always. With `planOnly` it shows the files, the change
+ * of the secrets with its hash and what is left, and changes nothing; with `push: false` it only
+ * commits, and with `secrets: false` it stores nothing: the pause stays then.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a plan that doesn't record the promotion, and
+ * `COMMAND_FAILED` when the app's server can't be read (nothing is changed either way);
+ * `APPROVAL_REFUSED` when an approval is not given, saying what stayed.
+ */
+export async function publishPromotionDuringMove(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ProvisionOptions = {},
+): Promise<ProvisionResult | undefined> {
+  const move: CloudflareMove | undefined = plan.cloudflareMove;
+  const replicas = plan.deployment.replicas ?? {};
+  if (move === undefined || Object.keys(replicas).length === 0) return undefined;
+  if (plan.cicd.provider !== "github-actions") return undefined;
+  const services = options.services ?? {};
+  // Without a promotion on record, a computer or a token that can't tell is no reason to stop
+  // with another message than the move's.
+  const promoted = Object.values(replicas).some((record) => record.fencedAt !== undefined);
+  const found = await (async () => {
+    const git = await requireGitRepo(deps);
+    const github = await setupGitHub(deps, git, services);
+    return {
+      git,
+      github,
+      pause: await (promoted ? deployPauseOf : readableDeployPause)(github, plan),
+    };
+  })().catch((error: unknown) => {
+    if (promoted || !isUserFacingError(error)) throw error;
+    return undefined;
+  });
+  if (found?.pause?.reason !== "promote") return undefined;
+  const { git, github, pause } = found;
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const rerun = `opscrew provision${flags}`;
+  if (!promotionRecorded(replicas, pause.since)) {
+    throw promotionNotRecorded(plan, pause, { rerun, flags });
+  }
+  const { before, names } = beforePromotion(plan, pause.since);
+  const run: Run = {
+    deps,
+    options,
+    services,
+    git,
+    github,
+    plan,
+    before,
+    pause,
+    databases: names,
+    rerun,
+  };
+  const branch = workflowBranch(plan, github.defaultBranch);
+  const key = checkEnvironmentKey(plan);
+  const shell = (server: string) => moveShell(deps, plan, services, server);
+  deps.reporter.step(
+    `${move.zone} is moving to another Cloudflare account: publishing only the promotion of ${listText(names)}`,
+  );
+
+  // Everything read first: a run that can't store the secrets publishes nothing either.
+  const change = await changedSecrets(run);
+  const files = await promotedFiles(run);
+  const published =
+    (await promotionOnBranch(github, plan, pause.since, shell)).merged &&
+    (await notOnBranch(run, files)).length === 0;
+  const secretsHash = change.set.length === 0 ? {} : { secretsHash: change.hash };
+  if (options.planOnly === true) {
+    await show(run, { files, published, change });
+    return { applied: false, outputs: {}, promotion: { ...secretsHash, resumed: false } };
+  }
+  const result = published ? undefined : await publish(run, files);
+  const done = (resumed: boolean): ProvisionResult => ({
+    applied: false,
+    outputs: {},
+    ...(result === undefined
+      ? {}
+      : {
+          branch: result.branch,
+          base: result.base,
+          published: result.published,
+          pushed: result.pushed,
+          ...(result.prUrl === undefined ? {} : { prUrl: result.prUrl }),
+        }),
+    promotion: { ...secretsHash, resumed },
+  });
+  if (options.secrets === false) {
+    deps.reporter.warn(
+      waitingText(
+        run,
+        `this run stored no deploy secrets, and those on GitHub may still hold the old primary's address. Run \`${rerun}\` in a terminal to store them.`,
+      ),
+    );
+    return done(false);
+  }
+  await storeSecrets(run, change);
+  // The plan's own checks come first (`resumePromotedDeploys`): most often it isn't merged yet.
+  const { merged } = await promotionOnBranch(github, plan, pause.since, shell);
+  const missing = merged ? await notOnBranch(run, files) : [];
+  if (missing.length > 0) {
+    deps.reporter.warn(
+      waitingText(
+        run,
+        `${branch} doesn't have ${listText(missing)} as OpsCrew writes ${missing.length === 1 ? "it" : "them"} for the promoted database, so a deploy from there could start the old primary again. Run \`${rerun}\` again and approve OpsCrew's copy, then merge its pull request. If you keep your own copy and it has the database on its new server, remove ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (Settings → Secrets and variables → Actions → Variables).`,
+      ),
+    );
+    return done(false);
+  }
+  const resumed = await resumePromotedDeploys(deps, github, plan, pause, rerun, shell);
+  if (resumed) {
+    deps.reporter.info(
+      `The move of ${move.zone} can go on. ${cloudflareMoveNext(move, plan.app.key)} Provision waits for it again.`,
+    );
+  }
+  return done(resumed);
+}

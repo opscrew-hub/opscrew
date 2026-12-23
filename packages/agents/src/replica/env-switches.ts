@@ -19,7 +19,13 @@ import {
   type PlanService,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { copyServerAppEnv, parseDotenv, readValidJson } from "../shared";
+import {
+  copyServerAppEnv,
+  dotenvLine,
+  parseDotenv,
+  readDotenvLine,
+  readValidJson,
+} from "../shared";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 
 /** One env file on a server, with each variable whose value the promotion changes. */
@@ -127,4 +133,18 @@ export async function serverSwitches(
       restart: [...(web ? ["app"] : []), ...processes],
     };
   });
+}
+
+/** `text`, an env file, with each variable `changes` names holding its new value where it held the old one. */
+export function withEnvChanges(text: string, changes: Map<string, [string, string]>): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      const variable = readDotenvLine(line);
+      const pair = variable === undefined ? undefined : changes.get(variable[0]);
+      return variable !== undefined && pair !== undefined && variable[1] === pair[0]
+        ? dotenvLine(variable[0], pair[1])
+        : line;
+    })
+    .join("\n");
 }

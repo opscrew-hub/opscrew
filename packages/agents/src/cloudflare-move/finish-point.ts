@@ -55,8 +55,8 @@ import {
   appEnvText,
   dotenvLine,
   parseDotenv,
+  registerAppValues,
   storageLoginValue,
-  storageVariableKind,
 } from "../shared/app-env";
 import { reasonOf } from "../shared/errors";
 import { readAppValues, recordAppEnvText } from "../values/record";
@@ -169,24 +169,6 @@ function storagePairs(
 }
 
 /**
- * Registers each value of the app's settings `values` with the redactor, by itself, but those the
- * plan says are not secret and its bucket's public settings (its name, region and endpoint), which
- * the move's messages name.
- */
-function registerValues(
-  deps: Pick<PhaseDeps, "redactor">,
-  plan: DeployPlan,
-  values: ReadonlyMap<string, string>,
-): void {
-  const open = new Set(plan.app.env.filter((variable) => !variable.secret).map((one) => one.name));
-  for (const [name, value] of values) {
-    const kind = storageVariableKind(name);
-    if (open.has(name) || (kind !== undefined && kind !== "key")) continue;
-    deps.redactor.addLiteral(value, "app-env");
-  }
-}
-
-/**
  * The app's settings on its server (`app.env` in the app's folder, as the last deploy wrote it),
  * read over SSH as `deploy`; `undefined` when no `app.env` exists there yet (the server was
  * provisioned before its first deploy ran). Never shown; the server's address is never said.
@@ -235,7 +217,7 @@ async function serverAppEnv(
     }
     throw failed(result.stderr.trim() || `exit code ${result.exitCode}`);
   }
-  registerValues(deps, plan, parseDotenv(result.stdout));
+  registerAppValues(deps, plan, parseDotenv(result.stdout));
   return result.stdout;
 }
 
@@ -261,7 +243,7 @@ async function recordedAppEnvForSide(
     const next = storageLoginValue(name, storage, login);
     if (next !== undefined) values[name] = next;
   }
-  registerValues(deps, plan, new Map(Object.entries(values)));
+  registerAppValues(deps, plan, new Map(Object.entries(values)));
   return appEnvText(values);
 }
 

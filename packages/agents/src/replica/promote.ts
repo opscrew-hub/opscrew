@@ -44,9 +44,7 @@ import { setupGitHub } from "../provision/credentials";
 import { appReadyTimeoutMs, serverOps, waitAppReady } from "../retarget/server-ops";
 import { sizeText } from "../retarget/texts";
 import {
-  dotenvLine,
   hasDeployment,
-  readDotenvLine,
   requireGitRepo,
   requireNoCreatedCopies,
   serverWords,
@@ -85,7 +83,7 @@ import {
   type ServerCommand,
   shownCommand,
 } from "./commands";
-import { serverSwitches } from "./env-switches";
+import { serverSwitches, withEnvChanges } from "./env-switches";
 import {
   endLeftPromotion,
   endPause,
@@ -153,20 +151,6 @@ function cloudflareMoveNote(plan: DeployPlan, db: string, oldWords: string): str
   return [
     `${move.zone} is moving to another Cloudflare account, and \`opscrew provision\` waits for that move. Before its switch, run \`${run} --abort\` after this promotion, then \`opscrew provision\`, then start the move again. Once the switch has begun, OpsCrew can't publish the promotion's files yet: the app runs on ${db}'s new primary, its deploys stay paused, and \`${run} --finish\` stops where it needs a deploy. While ${db} still runs on ${oldWords}, finish the move first.`,
   ];
-}
-
-/** `text`, an env file, with each variable `changes` names holding its new value where it held the old one. */
-function switched(text: string, changes: Map<string, [string, string]>): string {
-  return text
-    .split("\n")
-    .map((line) => {
-      const variable = readDotenvLine(line);
-      const pair = variable === undefined ? undefined : changes.get(variable[0]);
-      return variable !== undefined && pair !== undefined && variable[1] === pair[0]
-        ? dotenvLine(variable[0], pair[1])
-        : line;
-    })
-    .join("\n");
 }
 
 /** The command that recreates `services` in the app's folder, never starting what they depend on. */
@@ -868,7 +852,7 @@ async function rewrite(
   }
   const written = await shell.remote.run(
     `umask 077 && cat > ${path}.opscrew && mv ${path}.opscrew ${path}`,
-    { input: switched(read.stdout, changes), timeoutMs: 60_000 },
+    { input: withEnvChanges(read.stdout, changes), timeoutMs: 60_000 },
   );
   if (written.exitCode !== 0) {
     throw new OpsCrewError(
