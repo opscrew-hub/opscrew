@@ -383,7 +383,7 @@ export function planDataCrypt(facts: CryptFacts, input: DataCryptInput): HostPla
     ...(findings[0] !== undefined ? { blockedBy: findings[0].message } : {}),
     reason:
       findings[0]?.message ??
-      `Prepares ${p.target} (${p.backing}, ${p.sizeGb} GB, key ${p.keyId}) with LUKS2 (argon2id 64 MiB), makes ${p.mountPoint} immutable while empty, mounts nodev,nosuid, writes/verifies ${CRYPT_MARKER_FILE}, installs ${UNLOCK_SCRIPT}, ${HEADER_SCRIPT}, ${cryptUnitName(p.app)}, config and visudo-checked sudoers rule, links .snapshots, and returns a base64 header backup.${swapNote}`,
+      `Prepares ${p.target} (${p.backing}, ${p.sizeGb} GB, key ${p.keyId}) with LUKS2 (argon2id 64 MiB), makes ${p.mountPoint} immutable while empty, mounts nodev,nosuid, writes/verifies ${CRYPT_MARKER_FILE}, installs ${UNLOCK_SCRIPT}, ${HEADER_SCRIPT}, ${cryptUnitName(p.app)}, config and visudo-checked sudoers rule, links .snapshots (unless it holds snapshots, which the data's move brings in), and returns a base64 header backup.${swapNote}`,
     params: p as unknown as HostStep["params"],
   };
 
@@ -402,6 +402,11 @@ const FAIL_FN = `fail() { echo "opscrew: $1" >&2; exit "\${2:-1}"; }\n`;
 const SUDO_RS_FN = `is_sudo_rs() {
   case "$(visudo --version 2>/dev/null | head -n 1)" in visudo-rs*) return 0 ;; esac
   return 1
+}`;
+
+/** Whether folder `$1` holds a file, however deep: what a data move moves. */
+const HOLDS_FILES_FN = `holds_files() {
+  [ -n "$(find "$1" -type f 2>/dev/null | head -n 1)" ]
 }`;
 
 /** Shell snippet checking whether swap device `$1` is safe (`/dev/zram*` or random-key dm-crypt). */
@@ -608,12 +613,18 @@ export function dataCryptStepScripts(step: HostStep): StepScripts {
 
   const verifyBody = `${SWAP_SAFE_FN}
 ${SUDO_RS_FN}
+${HOLDS_FILES_FN}
 file_sha() { sha256sum "$1" 2>/dev/null | cut -d ' ' -f 1; }
 mountpoint -q "$MOUNT_POINT" || return 1
 [ -e "$MAPPER_DEV" ] || return 1
 [ -f "$MOUNT_POINT/${CRYPT_MARKER_FILE}" ] || return 1
 [ "$(head -c 256 "$MOUNT_POINT/${CRYPT_MARKER_FILE}" | head -n 1)" = "$MARKER" ] || return 1
-[ -L "$SNAP_LINK" ] && [ "$(readlink "$SNAP_LINK")" = "$MOUNT_POINT/snapshots" ] || return 1
+# Snapshots taken before encryption stay a folder until the data's move brings them in.
+if [ -L "$SNAP_LINK" ]; then
+  [ "$(readlink "$SNAP_LINK")" = "$MOUNT_POINT/snapshots" ] || return 1
+else
+  holds_files "$SNAP_LINK" || return 1
+fi
 for _d in ${CRYPT_SUBDIRS.join(" ")}; do [ -d "$MOUNT_POINT/$_d" ] || return 1; done
 [ "$(file_sha "$UNLOCK_PATH")" = "$UNLOCK_SHA" ] || return 1
 [ "$(file_sha "$HEADER_PATH")" = "$HEADER_SHA" ] || return 1
@@ -648,6 +659,7 @@ _fsbytes=$(dumpe2fs -h "$MAPPER_DEV" 2>/dev/null | awk -F: '/^Block count:/ { c 
 
   const applyBody = `${FAIL_FN}${SWAP_SAFE_FN}
 ${SUDO_RS_FN}
+${HOLDS_FILES_FN}
 # 1. Read the key once from stdin (never written to disk, argv, env or logs) and verify keyId.
 _KEY=''
 IFS= read -r _KEY || true
@@ -908,11 +920,11 @@ done
 if [ -L "$SNAP_LINK" ]; then
   [ "$(readlink "$SNAP_LINK")" = "$MOUNT_POINT/snapshots" ] || fail "$SNAP_LINK points to $(readlink "$SNAP_LINK"), not $MOUNT_POINT/snapshots."
 elif [ -d "$SNAP_LINK" ]; then
-  if [ -n "$(ls -A "$SNAP_LINK")" ]; then
-    fail "$SNAP_LINK already holds snapshots on the root disk; move existing data with the encryption move plan before linking."
+  # Snapshots from before encryption stay where they are: the data's move brings them in and links.
+  if ! holds_files "$SNAP_LINK"; then
+    find "$SNAP_LINK" -depth -type d -exec rmdir {} + || fail "$SNAP_LINK holds something that is neither a snapshot nor a folder, so OpsCrew left it as it is."
+    ln -s "$MOUNT_POINT/snapshots" "$SNAP_LINK"
   fi
-  rmdir "$SNAP_LINK"
-  ln -s "$MOUNT_POINT/snapshots" "$SNAP_LINK"
 elif [ ! -e "$SNAP_LINK" ]; then
   ln -s "$MOUNT_POINT/snapshots" "$SNAP_LINK"
 else
