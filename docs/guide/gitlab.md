@@ -16,7 +16,8 @@ store deploy secrets as **GitLab CI/CD variables** scoped to the app's environme
   or a `glab auth login` session):
   - `api` scope (for repository files, merge requests, CI/CD variables, environments, pipelines, and
     the container registry);
-  - `create_runner` scope as well if you install a self-hosted GitLab Runner on your server.
+  - `create_runner` scope as well when OpsCrew installs a runner on your server or runner machine,
+    with a role that may manage the project's runners (Owner is always enough).
 - For a self-managed host whose hostname does not contain `gitlab`, set `GITLAB_HOST=<your-host>`
   (or `OPSCREW_GIT_PLATFORM=gitlab`).
 
@@ -35,7 +36,7 @@ token.
 | Multiline secrets (SSH deploy key, `.env` files) | Stored as `variable_type: file` (`raw: true`) per GitLab's SSH key guidelines, never echoed in logs |
 | Protected environments | Probed automatically; used when available (GitLab Premium/Ultimate) and skipped cleanly on Free |
 | Merge-request previews | Review Apps (`$CI_MERGE_REQUEST_IID` + `environment.on_stop`), excluding forks, invoking the same server-side `opscrew-preview` standing approval |
-| Self-hosted runner | Not installed by OpsCrew yet ([#384](https://github.com/opscrew-hub/opscrew/issues/384)) |
+| Self-hosted runner | GitLab Runner with its shell executor, for this project only, tagged `opscrew-<app>-<env>` ([below](#self-hosted-gitlab-runner)) |
 
 ## Plan fields
 
@@ -124,7 +125,17 @@ and the label job tags the image `opscrew-<env>`.
 
 ## Self-hosted GitLab Runner
 
-When `environment.runner` is `server` or `host`, OpsCrew tags the environment's build, deploy,
-rollback and label jobs with `opscrew-<app>-<env>`. **OpsCrew doesn't install the GitLab Runner
-itself yet** ([#384](https://github.com/opscrew-hub/opscrew/issues/384)), so leave
-`environment.runner` at its default for now: GitLab's own runners then run these jobs.
+With `environment.runner: server` or `host`, OpsCrew installs a pinned GitLab Runner on your server
+or [runner machine](runners.md#runner-machines) and tags the environment's build, deploy, health
+check, rollback and label jobs `opscrew-<app>-<env>`. Merge request previews stay on GitLab's own
+runners.
+
+- **The project must be private** and the deploy branch protected. OpsCrew refuses the runner
+  before any change otherwise.
+- **The jobs run in the machine's shell,** not in containers: they use the Docker and the tools the
+  host plan installs there. With `runner: server` the image is built on the server itself.
+- **A runner machine needs the server's CPU type,** since it builds the image for its own.
+- **GitLab advises a runner of the same version as the server.** OpsCrew pins one version; a much
+  older self-managed GitLab is untested.
+
+See [GitLab, Forgejo, and Gitea runners](runners.md#gitlab-forgejo-and-gitea-runners) for the rest.

@@ -48,9 +48,25 @@ npx opscrew init
   repository scope with per-environment prefixes (`OPSCREW_*` for prod, `OPSCREW_STAGING_*` for
   staging).
 - **`runs-on` labels:** standard docker-mode jobs request `ubuntu-latest`; self-hosted OpsCrew
-  server runners (`environment.runner: server`) request `opscrew-<app>-<env>` directly.
+  server runners (`environment.runner: server` or `host`) request `opscrew-<app>-<env>` directly.
 - **Action mirrors:** OpsCrew keeps commit-pinned shorthand action references, which respect your
   Gitea instance's `[actions] DEFAULT_ACTIONS_URL` setting (default `github`).
+
+## Self-hosted runner
+
+With `environment.runner: server` or `host`, OpsCrew installs a pinned Gitea Runner on your server or
+[runner machine](runners.md#runner-machines), for this repository only, with the label
+`opscrew-<app>-<env>`.
+
+- **It needs Gitea 1.26.2 or later** and a private repository. OpsCrew refuses it before any change
+  otherwise.
+- **It runs the deploy job only.** The build and the other jobs ask for `ubuntu-latest`, so an app
+  with an image still needs a runner of your own with that label. A native game server has only the
+  deploy job.
+- **Your token's account must administer the repository,** on top of `write:repository`.
+
+See [GitLab, Forgejo, and Gitea runners](runners.md#gitlab-forgejo-and-gitea-runners) for the rest,
+including what the jobs still fetch from GitHub.
 
 ## Live verification checklist
 
@@ -60,5 +76,5 @@ Before relying on a new Gitea instance:
 
 1. Run `npx opscrew init` with `GITEA_TOKEN` and confirm it signs in against `/api/v1/user`.
 2. Verify Actions Secrets and Variables are enabled on the repository.
-3. Confirm an `act_runner` matching `ubuntu-latest` (or `opscrew-<app>-<env>:host`) is online and
-   can push to `https://<host>/v2/<owner>/<repo>`.
+3. Confirm an `act_runner` matching `ubuntu-latest` is online and can push to
+   `https://<host>/v2/<owner>/<repo>`.
