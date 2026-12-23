@@ -73,11 +73,11 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
   });
 
   it("leaves every other hold as it is, and says whose it is and how it ends", async () => {
-    for (const [line, who, end = "--env staging"] of [
-      ["", "A restore"],
-      ["rotation 3f2a\n", "A credential rotation"],
-      [`promotion db2:${AT}\n`, "A database promotion"],
-      [`move cloudflare:${AT}\n`, "A move of the app"],
+    for (const [line, who, end] of [
+      ["", "A restore", "--env staging"],
+      ["rotation 3f2a\n", "A credential rotation", "--env staging"],
+      [`promotion db2:${AT}\n`, "A database promotion", "--env staging"],
+      [`move cloudflare:${AT}\n`, "A move of the app", "--env staging"],
       ["something new\n", "Something this version of OpsCrew doesn't know", "Update OpsCrew"],
     ] as const) {
       const s = server();
