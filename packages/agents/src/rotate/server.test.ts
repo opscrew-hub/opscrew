@@ -693,6 +693,18 @@ describe("rotateServices when a step fails", () => {
     const values = await pendingValues(w);
     expectNoValue(w, values, error);
 
+    // Another version of OpsCrew starts cache otherwise. Provision refuses an unfinished rotation, so
+    // the hint names the version it began with.
+    const start = w.servers.app.starts.get("cache");
+    if (start === undefined) throw new Error("no start of cache");
+    w.servers.app.starts.set("cache", { ...start, cmd: ["valkey-server"] });
+    const otherVersion = await failure(w.run(["db", "cache"]));
+    expect(otherVersion.message).toContain("still runs on a start command from before");
+    expect(otherVersion.hint).toBe(
+      "Put opscrew/ back as it was when the rotation began and use the same version of OpsCrew, then run `opscrew rotate db cache` again.",
+    );
+    w.servers.app.starts.set("cache", start);
+
     await w.run(["db", "cache"]);
     const [failed, again] = w.servers.data.runs;
     expect(again?.hash).toBe(failed?.hash);

@@ -554,9 +554,7 @@ export async function rotateThroughDocker(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The plan of the unfinished rotation of ${listText(began.names)} changed since it was approved (as ${began.hash}), so OpsCrew does not go on with it. Nothing was changed.`,
-      {
-        hint: `Put the plan back as it was, then run \`${again}\` to finish it or \`${again} --undo\` to put the old values back.`,
-      },
+      { hint: asItBegan(again) },
     );
   }
   await target.check(steps, values, began?.hash ?? identity);
@@ -603,6 +601,11 @@ export async function rotateThroughDocker(
   });
 }
 
+/** How to go on with a rotation that began with another plan or version of OpsCrew. */
+function asItBegan(again: string): string {
+  return `Put the plan back as it was when the rotation began and use the same version of OpsCrew, then run \`${again}\` to finish it or \`${again} --undo\` to put the old values back.`;
+}
+
 /**
  * Refuses, before anything changes, a service a step runs commands in that does not run on the
  * target (the commands run in its container) while the rotation has not `begun` (one that began
@@ -610,8 +613,8 @@ export async function rotateThroughDocker(
  * whose container still runs another start command than the catalog's (one from before 025, or a
  * plan change not deployed yet): only the catalog's start writes the container file of its current
  * value, which the rotation's commands read and rewrite. `again` goes on, `flags` are the commands'.
- * @throws OpsCrewError `PHASE_PRECONDITION` saying that a deploy starts it, or that provision puts
- * it on the new start command.
+ * @throws OpsCrewError `PHASE_PRECONDITION` saying that a deploy starts it, that provision puts it
+ * on the new start command, or for a rotation that began, that its own version of OpsCrew goes on.
  */
 async function requireCurrentStart(
   target: DockerRotationTarget,
@@ -644,7 +647,10 @@ async function requireCurrentStart(
       "PHASE_PRECONDITION",
       `${service.name} ${target.where} still runs on a start command from before this version of OpsCrew (or one the plan changed since it was last deployed), so its container has no file of its current value for the rotation to change. Nothing was changed.`,
       {
-        hint: `Run \`opscrew provision${flags}\` first: it creates ${service.name} again on the plan's start command. Then run the command again.`,
+        // Provision refuses while a rotation is unfinished.
+        hint: begun
+          ? asItBegan(again)
+          : `Run \`opscrew provision${flags}\` first: it creates ${service.name} again on the plan's start command. Then run the command again.`,
       },
     );
   }

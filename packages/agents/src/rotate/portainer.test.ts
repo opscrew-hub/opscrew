@@ -493,6 +493,15 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
     const error = await failure(w.rotate(["db", "cache"]));
     expect(error.message).toContain("while changing cache to its new value");
     w.docker.answer = () => 0;
+    // Another version of OpsCrew starts cache otherwise. Provision refuses an unfinished rotation,
+    // so the hint names the version it began with.
+    w.docker.stale.add("cache");
+    const otherVersion = await failure(w.rotate(["db", "cache"]));
+    expect(otherVersion.message).toContain("still runs on a start command from before");
+    expect(otherVersion.hint).toBe(
+      "Put the plan back as it was when the rotation began and use the same version of OpsCrew, then run `opscrew rotate db cache` to finish it or `opscrew rotate db cache --undo` to put the old values back.",
+    );
+    w.docker.stale.clear();
     w.docker.running.delete("db");
     // The stack plan's apply creates the app's containers again, db among them.
     const before = w.portainer.calls.length;
