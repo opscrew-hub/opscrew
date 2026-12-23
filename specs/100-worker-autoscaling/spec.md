@@ -47,7 +47,8 @@ bounded scaling recipe of Principle I to workers. Nothing else about that recipe
 - **FR-10008 (out):** above the threshold, one copy is added per decision, up to the most copies, and
   only when the resulting monthly cost is known to fit the worker's share and the environment's cap.
 - **FR-10009 (in):** below the lower threshold, the last added copy gets the worker's stop signal
-  and its full grace period, so it finishes or releases its job. A copy still running after that is
+  and its full grace period, so it finishes or releases its job. The run doesn't wait for it, so a
+  deploy isn't held up. A copy still running after that is
   stopped as a deploy would stop it, and the record says so. A server is deleted only once its
   worker has stopped.
 - **FR-10010 (pool modes):** `kept` starts and stops worker copies on servers the plan already has.
