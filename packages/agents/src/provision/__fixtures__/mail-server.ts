@@ -16,8 +16,13 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, CommandOptions, RemoteExec } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
-import { MAILCOW } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
+import { MAILCOW, snapshotParts } from "@opscrew/iac-templates";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { ownProject } from "../../drift/__fixtures__/own-project";
 import {
   ED25519_FINGERPRINT,
@@ -64,6 +69,48 @@ export function mailPlan(o: { cloud?: boolean; dns?: "cloudflare" | "none" } = {
   });
 }
 
+/** The user's own bucket for the copies off the server. */
+export const MAIL_BUCKET = {
+  provider: "s3",
+  endpoint: "https://s3.eu-central-1.wasabisys.com",
+  bucket: "post-backups",
+  region: "eu-central-1",
+} as const;
+
+/** The `about.json` of a mail server's snapshot, without `without`'s parts. */
+export function snapshotRecord(o: {
+  id: string;
+  taken?: string;
+  without?: string;
+  settings?: Record<string, string>;
+}): string {
+  return JSON.stringify({
+    id: o.id,
+    kind: "manual",
+    taken: o.taken ?? "2026-12-23T10:00:00Z",
+    version: "",
+    services: snapshotParts(mailPlan()).map(({ name, kind, file }) =>
+      name === o.without
+        ? { name, kind, skipped: true }
+        : {
+            name,
+            kind,
+            file,
+            size: 10,
+            ...(name === "mailcow-settings"
+              ? {
+                  release: MAILCOW.tag,
+                  commit: MAILCOW.commit,
+                  hostname: MAIL.hostname,
+                  maildir: "",
+                  ...o.settings,
+                }
+              : {}),
+          },
+    ),
+  });
+}
+
 /** A server with what mailcow needs. */
 export const mailFacts = (): HostFacts => freshFacts({ memoryGb: 8 });
 
@@ -104,6 +151,11 @@ export class FakeMailcow {
   abouts: string[] = [];
   takes: string[] = [];
   failTake = false;
+  /** The id `snapshot.sh take manual` gives its snapshot. */
+  next = "20261223T120000Z";
+  /** The snapshots copied off the server, and what the script says of a copy that failed. */
+  offsite: string[] = [];
+  offsiteSaid: string | undefined;
   /** Other mail servers answer it on port 25. */
   port25 = true;
 
@@ -176,8 +228,22 @@ export class FakeMailcow {
         ? { exitCode: 1, stdout: "", stderr: "mailcow's own backup failed.\n" }
         : { exitCode: 0, stdout: `${this.takes.at(-1)}\n`, stderr: "" };
     }
+    if (script.includes('print "disk"')) {
+      return { exitCode: 0, stdout: "disk 100000000 60000000\n", stderr: "" };
+    }
+    if (/snapshot\.sh\b[^\n]*\btake\b[^\n]*\bmanual\b/.test(script)) {
+      if (this.failTake) return { exitCode: 1, stdout: "", stderr: "mailcow does not run.\n" };
+      this.abouts.push(snapshotRecord({ id: this.next }));
+      return { exitCode: 0, stdout: `${this.next}\n`, stderr: this.offsiteSaid ?? "" };
+    }
     if (/snapshot\.sh\b[^\n]*\blist\b/.test(script)) {
-      return { exitCode: 0, stdout: this.abouts.map((line) => `${line}\n`).join(""), stderr: "" };
+      const copied = script.includes("offsite.done") ? this.offsite.map((id) => `offsite ${id}`) : [];
+      const lines = [...this.abouts, ...copied];
+      return { exitCode: 0, stdout: lines.map((line) => `${line}\n`).join(""), stderr: "" };
+    }
+    // The folder a copy off the server is received in.
+    if (script.includes("echo \"owner $(id -u) $(id -g)\"")) {
+      return { exitCode: 0, stdout: "owner 1000 1000\n", stderr: "" };
     }
     if (script.includes("mailcow.password")) {
       return { exitCode: 0, stdout: `password=${this.saved}\n`, stderr: "" };
@@ -306,6 +372,17 @@ export async function provisionedMailProject(o: Parameters<typeof mailProject>[0
   s.engine.changes = [];
   s.handler.requests.length = 0;
   return { ...s, plan: await readArtifact("plan", s.deps.paths.files.plan) };
+}
+
+/** Turns the copy off the server on in the plan of `s`, in {@link MAIL_BUCKET}. */
+export async function turnOnOffsite(s: MailProject): Promise<DeployPlan> {
+  const file = s.deps.paths.files.plan;
+  const plan = DeployPlanSchema.parse({
+    ...(await readArtifact("plan", file)),
+    snapshots: { offsite: MAIL_BUCKET },
+  });
+  await writeArtifact("plan", file, plan);
+  return plan;
 }
 
 export type MailProject = Awaited<ReturnType<typeof mailProject>>;

@@ -1,13 +1,18 @@
 import { stat } from "node:fs/promises";
+import { HostFactsSchema, MAILCOW_DIR, MAILCOW_PROJECT } from "@opscrew/connector-ssh-host";
 import { findExecutable } from "@opscrew/core";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type MailProject, mailProject } from "../provision/__fixtures__/mail-server";
+import {
+  type MailProject,
+  mailProject,
+  turnOnOffsite,
+} from "../provision/__fixtures__/mail-server";
 import { mailcowSecretsFile } from "../provision/mailcow-secrets";
 import { runProvision } from "../provision/run";
 import { ED25519_FINGERPRINT } from "../testing";
 import { runDestroy } from "./run";
-import type { DestroyOptions } from "./types";
+import type { DestroyOptions, DestroyPreview } from "./types";
 
 let close: () => void;
 beforeAll(() => {
@@ -92,6 +97,68 @@ describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", (
     expect(s.zone.all.map((r) => [r.type, r.content])).toEqual([
       ["TXT", '"v=spf1 mx include:example.net ~all"'],
     ]);
+  });
+
+  describe("with copies off the server", () => {
+    const COPIES =
+      "The off-server copies of the snapshots stay in your bucket post-backups at https://s3.eu-central-1.wasabisys.com (eu-central-1): OpsCrew never deletes them";
+
+    /** One with mail and snapshots on the server, and copies in the user's bucket. */
+    async function withCopies() {
+      const s = await deployed();
+      await turnOnOffsite(s);
+      s.host.facts = HostFactsSchema.parse({
+        ...s.host.facts,
+        volumeProjects: [MAILCOW_PROJECT],
+        snapshotDirs: ["post"],
+      });
+      const previews: DestroyPreview[] = [];
+      const run = (options: DestroyOptions = {}) =>
+        destroy(s, {
+          ...options,
+          confirm: async (preview) => {
+            previews.push(preview);
+            return true;
+          },
+        });
+      /** Nothing went to the bucket. */
+      const bucketUntouched = () =>
+        expect(
+          s.runner.calls.filter(({ command }) => command === "docker" || command === "rclone"),
+        ).toEqual([]);
+      return { s, previews, run, bucketUntouched };
+    }
+
+    it("keeps the mail and the snapshots, and says where they are and how to remove them", async () => {
+      const { s, previews, run, bucketUntouched } = await withCopies();
+      const { remaining } = await run();
+      expect(previews[0]?.dataWarning).toBeUndefined();
+      const said = s.deps.reporter.text();
+      expect(said).toContain("its snapshots in /srv/apps/post/.snapshots");
+      expect(said).toContain(`all the mail with mailcow's settings in ${MAILCOW_DIR}) is kept.`);
+      const left = remaining.join("\n");
+      expect(left).toContain(`the folder ${MAILCOW_DIR} and the Docker volumes`);
+      expect(left).toContain("the app's snapshots in /srv/apps/post/.snapshots");
+      expect(left).toContain(`\`rm -rf ${MAILCOW_DIR}\``);
+      expect(s.host.facts.snapshotDirs).toEqual(["post"]);
+      bucketUntouched();
+    });
+
+    it("deletes the mail with the snapshots on the server when asked, and never the copies", async () => {
+      const { s, previews, run, bucketUntouched } = await withCopies();
+      const { remaining } = await run({ deleteData: true });
+      const teardown = s.handler.requests.find((r) => r.kind === "host-apply");
+      expect(teardown).toMatchObject({ allowDestroy: true, confirmPhrase: "post" });
+      for (const text of [previews[0]?.dataWarning, teardown?.details]) {
+        expect(text).toContain("all the mail, mailboxes and settings of the mail server");
+        expect(text).toContain("its snapshots in /srv/apps/post/.snapshots");
+        expect(text).toContain(COPIES);
+      }
+      expect(s.host.facts.snapshotDirs).toEqual([]);
+      expect(remaining.join("\n")).not.toContain(MAILCOW_DIR);
+      expect(await exists(mailcowSecretsFile(s.deps.paths))).toBe(false);
+      bucketUntouched();
+    });
   });
 
   it("deletes nothing when the DNS removal is refused", async () => {

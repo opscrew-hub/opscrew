@@ -30,9 +30,12 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime, WEBHOOK_URL } from "../check/uptime.fakes";
 import { FakeDnssrv } from "../dnssrv/testing";
+import { mailPlan } from "../provision/__fixtures__/mail-server";
+import { mailcowSecretsFile } from "../provision/mailcow-secrets";
 import { applyMarkerFile } from "../provision/takeover";
 import { ensureStatePassphrase, readServerAddresses, recordServerAddress } from "../shared";
 import {
@@ -896,6 +899,46 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
     expect(s.handler.requests[1]?.details).toContain(stay);
     // A script sees no approval's details: the preview says it too.
     expect(s.deps.reporter.text()).toContain(stay);
+  });
+
+  it("deletes a mail server with all its mail, and says its copies stay in OpsCrew's bucket (103)", async () => {
+    const close = setMailServerEnabledForTests(true);
+    try {
+      const base = mailPlan({ cloud: true, dns: "none" });
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, name: "shop" },
+        deployment: { ...deployedPlan().deployment, url: undefined },
+        snapshots: {
+          offsite: { provider: "hetzner", bucket: "shop-prod-backups", region: "fsn1" },
+        },
+      });
+      const s = await setup({ plan });
+      await writeFile(mailcowSecretsFile(s.deps.paths), "{}\n");
+      let warned: string | undefined;
+      const result = await runDestroy(s.deps, {
+        services: s.services,
+        snapshot: false,
+        deleteData: true,
+        confirm: async (preview) => {
+          warned = preview.dataWarning;
+          return true;
+        },
+      });
+      expect(warned).toContain("all the mail, mailboxes and settings of the mail server");
+      const stay =
+        "The off-server copies of the snapshots in the bucket shop-prod-backups stay until its lifecycle rule expires them.";
+      const request = s.handler.requests.find((r) => r.title.startsWith("Delete shop"));
+      expect(request).toMatchObject({ allowDestroy: true, confirmPhrase: "shop" });
+      expect(request?.details).toContain(stay);
+      expect(s.deps.reporter.text()).toContain(stay);
+      // Only the server goes: no plan of the bucket's own, and its passwords open nothing any more.
+      expect(result.destroyed).toEqual(deployedResources());
+      expect(s.engine.applied.map(({ kind }) => kind)).toEqual(["unprotect", "destroy"]);
+      expect(existsSync(mailcowSecretsFile(s.deps.paths))).toBe(false);
+    } finally {
+      close();
+    }
   });
 
   it("auto takes no snapshot when no data lives only on the server", async () => {
