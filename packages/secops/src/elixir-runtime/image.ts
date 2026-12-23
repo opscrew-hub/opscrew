@@ -6,13 +6,10 @@
  */
 import type { Finding, FindingCategory } from "@opscrew/contracts";
 import type { LocalDocker } from "../deep";
-import { lastLine, runLocalContainer } from "../deep/shared";
 import { createFinding, sortFindings } from "../scan/finding";
+import { type ImageMetadata, imageListing, imageMetadata } from "../scan/image-layers";
 
 const SOURCE = "opscrew-elixir-image";
-const DONE = "opscrew-probe-done";
-const TIMEOUT_MS = 120_000;
-const MEMORY = "--memory=1g";
 
 const SECRET_KEY_BASE_SET = /\bSECRET_KEY_BASE=(?!\s|$|""|''|\$)/;
 const RELEASE_COOKIE_SET = /\bRELEASE_COOKIE=(?!\s|$|""|''|\$)/;
@@ -40,7 +37,6 @@ done
 for c in mix elixirc gcc g++ cc c++ clang clang++ make autoconf; do
   p=$(command -v "$c" 2>/dev/null) && echo "build-tool $p"
 done
-echo ${DONE}
 `;
 
 interface Hit {
@@ -65,22 +61,6 @@ function toFinding(hit: Hit): Finding {
     source: SOURCE,
     rawMatch: `${hit.rule}:${hit.evidence}`,
   });
-}
-
-function parseListing(stdout: string): Map<string, string[]> {
-  const found = new Map<string, string[]>();
-  for (const line of stdout.split(/\r?\n/)) {
-    const space = line.indexOf(" ");
-    if (space === -1) continue;
-    const kind = line.slice(0, space);
-    found.set(kind, [...(found.get(kind) ?? []), line.slice(space + 1)]);
-  }
-  return found;
-}
-
-interface ImageMetadata {
-  env: string[];
-  history: string[];
 }
 
 function deletesCookieInCommand(command: string): boolean {
@@ -247,61 +227,7 @@ export async function scanElixirImage(
   image: string,
   options: ScanElixirImageOptions = {},
 ): Promise<Finding[]> {
-  const listing = await runLocalContainer(
-    docker,
-    "elixir-image",
-    ["--network=none", MEMORY, "--user=0", "--entrypoint=/bin/sh", image, "-c", LISTING],
-    TIMEOUT_MS,
-  );
-  if (listing.exitCode !== 0 || listing.timedOut) {
-    throw new Error(
-      `OpsCrew couldn't look inside the image ${image} (${lastLine(listing)}). Build it and check that Docker runs (docker image inspect ${image}), then run the check again.`,
-    );
-  }
-  if (!listing.stdout.split(/\r?\n/).includes(DONE)) {
-    throw new Error(
-      `OpsCrew's look inside the image ${image} stopped before it finished (${lastLine(listing)}); the image needs /bin/sh. Run the check again, and if it stops again, run the image's shell by hand to see why.`,
-    );
-  }
-  const found = parseListing(listing.stdout);
+  const found = await imageListing(docker, image, "elixir-image", LISTING);
   const metadata = await imageMetadata(docker, image);
   return sortFindings(imageHits(found, metadata, options).map(toFinding));
-}
-
-async function imageMetadata(docker: LocalDocker, image: string): Promise<ImageMetadata> {
-  const read = async (what: string, args: string[]) => {
-    const result = await docker.run(args, { timeoutMs: TIMEOUT_MS });
-    if (result.exitCode !== 0 || result.timedOut) {
-      throw new Error(
-        `OpsCrew couldn't read the ${what} of the image ${image} (${lastLine(result)}). Build it and check that Docker runs (docker image inspect ${image}), then run the check again.`,
-      );
-    }
-    return result.stdout;
-  };
-  const inspected = await read("environment", [
-    "image",
-    "inspect",
-    "--format",
-    "{{json .Config.Env}}",
-    image,
-  ]);
-  let env: unknown;
-  try {
-    env = JSON.parse(inspected.trim() || "null");
-  } catch {
-    throw new Error(
-      `OpsCrew couldn't read the environment of the image ${image}: docker image inspect didn't answer with JSON. Check that the docker command is Docker's own, then run the check again.`,
-    );
-  }
-  const history = await read("history", [
-    "history",
-    "--no-trunc",
-    "--format",
-    "{{.CreatedBy}}",
-    image,
-  ]);
-  return {
-    env: Array.isArray(env) ? env.map(String) : [],
-    history: history.split(/\r?\n/),
-  };
 }

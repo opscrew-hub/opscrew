@@ -35,7 +35,9 @@ import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { NodeCommandRunner } from "@opscrew/core";
 import type { AppBuild, ProjectFacts, RubyRuntime } from "@opscrew/plan-schema";
+import { localDocker, scanRubyImage } from "@opscrew/secops";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
 import { testPlan } from "../__fixtures__/plans";
@@ -397,6 +399,11 @@ describe.skipIf(SKIP !== undefined)("the Puma images", () => {
       },
       THIRTY_MINUTES,
     );
+
+    it("passes OpsCrew's scan of the built image: no key, no development setting, no compiler", async () => {
+      const local = localDocker(new NodeCommandRunner({ defaultTimeoutMs: 600_000 }));
+      expect(await scanRubyImage(local, tag)).toEqual([]);
+    }, 600_000);
 
     it("serves 200 hardened, sized, with the scheme kamal-proxy forwards, and drains a stop", async () => {
       const name = await start(tag, env);

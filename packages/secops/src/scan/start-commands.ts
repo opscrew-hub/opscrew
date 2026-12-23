@@ -222,3 +222,84 @@ export function flagValue(words: readonly string[], name: string): string | unde
   }
   return undefined;
 }
+
+/**
+ * A shell line's simple commands: its words split at `;`, `&&`, `||`, `|` and `&`, also where one
+ * ends a word (`--reload;`), without the comment a word starting with `#` begins. The words come
+ * with their quotes removed, so a quoted word starting with `#` (`echo "# boot"`) also ends the
+ * line here: a rare miss, accepted over changing the shared word splitter.
+ */
+export function simpleCommands(words: readonly string[]): string[][] {
+  const commands: string[][] = [];
+  let current: string[] = [];
+  for (const raw of words) {
+    if (raw.startsWith("#")) break;
+    const end = /(?:;;?|&&|\|\||\||&)$/.exec(raw);
+    const word = end ? raw.slice(0, end.index) : raw;
+    if (word !== "") current.push(word);
+    if (end) {
+      commands.push(current);
+      current = [];
+    }
+  }
+  commands.push(current);
+  return commands.filter((command) => command.length > 0);
+}
+
+const ASSIGNMENT = /^([A-Za-z_]\w*)=(.*)$/s;
+
+/**
+ * The variables a simple command sets for what it runs: leading `NAME=value` words, and those
+ * of `export` and of `env` (after `exec`, too).
+ */
+export function assignedIn(words: readonly string[]): [name: string, value: string][] {
+  const found: [string, string][] = [];
+  let at = words[0] === "exec" ? 1 : 0;
+  const first = words[at];
+  const prefixed = first === "export" || (first !== undefined && basename(first) === "env");
+  if (prefixed) at++;
+  for (; at < words.length; at++) {
+    const word = words[at] as string;
+    const assignment = ASSIGNMENT.exec(word);
+    if (assignment) found.push([assignment[1] as string, assignment[2] as string]);
+    // `env`'s options (`-u NAME`, `--chdir=…`) and `export`'s bare names come between them.
+    else if (!prefixed || !(word.startsWith("-") || words[at - 1] === "-u" || first === "export")) {
+      break;
+    }
+  }
+  return found;
+}
+
+/**
+ * A Dockerfile's scripts: the body of each `COPY <<EOF` that starts with `#!`, as OpsCrew's
+ * entrypoint is written, on the lines it has in the Dockerfile. `dockerfile` is the file without
+ * any heredoc's body, which is not Dockerfile instructions.
+ */
+export function heredocs(file: StartFile): { dockerfile: StartFile; scripts: string[] } {
+  const kept: string[] = [];
+  const scripts: string[] = [];
+  let open: { end: string; script: string[] | undefined } | undefined;
+  for (const [index, line] of splitLines(file.content).entries()) {
+    if (open === undefined) {
+      kept.push(line);
+      const start = /^\s*(RUN|COPY|ADD)\b.*(?<!<)<<-?(["']?)([A-Za-z_]\w*)\2/i.exec(line);
+      if (start) {
+        const copies = (start[1] as string).toUpperCase() === "COPY";
+        open = {
+          end: start[3] as string,
+          script: copies ? new Array(index + 1).fill("") : undefined,
+        };
+      }
+      continue;
+    }
+    kept.push("");
+    if (line.trim() === open.end) {
+      const body = open.script?.find((text) => text !== "");
+      if (open.script !== undefined && body?.startsWith("#!")) scripts.push(open.script.join("\n"));
+      open = undefined;
+    } else {
+      open.script?.push(line);
+    }
+  }
+  return { dockerfile: { path: file.path, content: kept.join("\n") }, scripts };
+}

@@ -44,3 +44,11 @@ Sources: Falcon's deployment, Rails and performance guides (socketry.github.io/f
 - **Rails:** the `falcon` gem's railtie sets `config.active_support.isolation_level = :fiber` when `Bundler.require` loads the gem; with `require: false` the app has to set it. The database pool still limits how many requests use the database at once.
 - **The service file's DSL:** a `service` block runs in async-service's `BasicObject` builder, where any method call (`Integer(…)` too) defines a setting, so the service file works values out before the block.
 - **OpenSSL headers:** async-http depends on io-endpoint, which depends on the `openssl` gem. Bundler compiles it, so the build stage needs `libssl-dev` (found by the smoke test: without it `bundle install` stops at openssl 4.1.0). The library itself is in the Ruby image.
+
+## Rails settings the check reads (T8506, checked 2026-12-23)
+
+Sources: Rails 8.1's guides (Configuring Rails Applications, Securing Rails Applications) and its code (`ActionDispatch::RemoteIp`, the `production.rb` template).
+
+- **`config.assume_ssl`** makes the app treat every request as HTTPS, so `config.force_ssl` doesn't redirect the plain HTTP health check. Rails 8's `production.rb` sets both.
+- **Trusted proxies:** `RemoteIp::TRUSTED_PROXIES` already covers the loopback and private ranges OpsCrew's proxies use, and a list given to `trusted_proxies` replaces it. So the check reports a list that trusts every address, not a missing one.
+- **`config/master.key`** or `RAILS_MASTER_KEY` decrypts the app's credentials, so either in an image layer exposes all of them.

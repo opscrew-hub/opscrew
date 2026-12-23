@@ -7,8 +7,8 @@ import {
   RUBY_RUNTIMES,
   RUBY_VERSIONS,
 } from "@opscrew/plan-schema";
-import { createSecretsScanner, scanDockerfile } from "@opscrew/secops";
-import { describe, expect, it } from "vitest";
+import { checkRubyRuntimeConfig, createSecretsScanner, scanDockerfile } from "@opscrew/secops";
+import { describe, expect, it, vi } from "vitest";
 import { nodeDebianImage } from "../docker/images";
 import { jsInstall } from "../docker/stacks";
 import { IMAGES, RUBY_RUNTIME_IMAGES, TOOLS, toolDownloadUrl } from "../pins";
@@ -16,10 +16,16 @@ import {
   type RubyBuiltApp,
   type RubyImageBuild,
   type RubyImageOptions,
+  rubyDockerfile,
   rubyMinor,
   rubyRuntimeDockerfile,
 } from "./dockerfile";
 import { RUBY_ENTRYPOINT_PATH, rubyEntrypointSh } from "./entrypoint";
+
+vi.mock("@opscrew/secops", async (importOriginal) => {
+  const secops = await importOriginal<typeof import("@opscrew/secops")>();
+  return { ...secops, checkRubyRuntimeConfig: vi.fn(secops.checkRubyRuntimeConfig) };
+});
 
 function facts(overrides: Partial<ProjectFacts> = {}): ProjectFacts {
   return {
@@ -547,5 +553,60 @@ describe("rubyRuntimeDockerfile: Node for jsbundling-rails, cssbundling-rails an
     expect(dockerfile).toContain("# node:22-trixie-slim is pinned by tag only");
     const resolved = render({ app, resolveImageDigest: () => `sha256:${"a".repeat(64)}` }, node22);
     expect(resolved).toContain(`COPY --from=node:22-trixie-slim@sha256:${"a".repeat(64)} `);
+  });
+});
+
+describe("OpsCrew's own check of the image it renders", () => {
+  it.each(RUBY_RUNTIMES)("checks the %s image it wrote, and finds nothing", (rubyRuntime) => {
+    const frameworks: readonly string[] = RUBY_RUNTIME_MATRIX[rubyRuntime].frameworks;
+    for (const app of [RAILS_8, RAILS_API, RACK].filter((a) => frameworks.includes(a.framework))) {
+      vi.mocked(checkRubyRuntimeConfig).mockClear();
+      const dockerfile = rubyDockerfile(facts(), {
+        app,
+        port: 3000,
+        planFile: "opscrew/plan.yaml",
+        build: { rubyRuntime },
+      });
+      expect(vi.mocked(checkRubyRuntimeConfig).mock.calls).toEqual([
+        [{ framework: app.framework, files: [{ path: "Dockerfile", content: dockerfile }] }],
+      ]);
+      expect(vi.mocked(checkRubyRuntimeConfig).mock.results[0]?.value).toEqual([]);
+    }
+  });
+
+  it("would see a key, a development setting or a compiler in it", () => {
+    const image = render();
+    const last = image.lastIndexOf("\nEXPOSE ");
+    const withLine = (line: string) => `${image.slice(0, last)}\n${line}${image.slice(last)}`;
+    const rules = (content: string) =>
+      checkRubyRuntimeConfig({
+        framework: "rails",
+        files: [{ path: "Dockerfile", content }],
+      }).map((f) => f.ruleId);
+    expect(rules(withLine("COPY config/master.key config/"))).toEqual(["ruby-runtime/baked-key"]);
+    expect(rules(withLine("ENV RAILS_ENV=development"))).toEqual(["ruby-runtime/rails-env"]);
+    expect(rules(withLine("RUN apt-get install -y build-essential"))).toEqual([
+      "ruby-runtime/compilers",
+    ]);
+  });
+
+  it("refuses the image when the check finds anything in it, a warning included", () => {
+    vi.mocked(checkRubyRuntimeConfig).mockReturnValueOnce([
+      {
+        id: "medium",
+        ruleId: "ruby-runtime/compilers",
+        title: "A finding",
+        severity: "medium",
+        category: "config",
+        file: "Dockerfile",
+        line: 3,
+        description: "What is wrong.",
+        remediation: "What to do.",
+        source: "opscrew-ruby-runtime",
+      },
+    ]);
+    expect(() => render()).toThrow(
+      /OpsCrew refused the puma image it rendered[\s\S]*This is a fault in OpsCrew, not in your app: please report it as a bug \(opscrew bug-report\)\.[\s\S]*A finding \(Dockerfile:3\): What is wrong\. What to do\./,
+    );
   });
 });

@@ -8,17 +8,20 @@ import type { PhpRuntime } from "@opscrew/plan-schema";
 import type { LocalDocker } from "../deep";
 import { lastLine, runLocalContainer } from "../deep/shared";
 import { createFinding, sortFindings } from "../scan/finding";
+import {
+  IMAGE_MEMORY,
+  IMAGE_TIMEOUT_MS,
+  type ImageMetadata,
+  imageListing,
+  imageMetadata,
+} from "../scan/image-layers";
 
 const SOURCE = "opscrew-php-image";
-const DONE = "opscrew-probe-done";
-const TIMEOUT_MS = 120_000;
-/** The most memory a throwaway container of the image may use, on a machine others share. */
-const MEMORY = "--memory=1g";
 /** A non-empty `COMPOSER_AUTH` value, as an environment entry or in a history command. */
 const COMPOSER_AUTH_SET = /\bCOMPOSER_AUTH=(?!\s|$|""|'')/;
 
 /**
- * Lists, one `<kind> <value>` line each, what the checks look for, then {@link DONE}: a cached
+ * Lists, one `<kind> <value>` line each, what the checks look for: a cached
  * Laravel configuration, `auth.json` files, the `frankenphp` binary (with `getcap`'s view of it
  * when the image has `getcap`), PHP-FPM's `listen` lines and compilers. POSIX `sh`, so it runs on
  * busybox too.
@@ -36,7 +39,6 @@ done
 for c in gcc g++ cc c++ clang clang++ make autoconf; do
   p=$(command -v "$c" 2>/dev/null) && echo "compiler $p"
 done
-echo ${DONE}
 `;
 
 interface Hit {
@@ -63,18 +65,6 @@ function toFinding(hit: Hit): Finding {
   });
 }
 
-/** The listing's values by kind. */
-function parseListing(stdout: string): Map<string, string[]> {
-  const found = new Map<string, string[]>();
-  for (const line of stdout.split(/\r?\n/)) {
-    const space = line.indexOf(" ");
-    if (space === -1) continue;
-    const kind = line.slice(0, space);
-    found.set(kind, [...(found.get(kind) ?? []), line.slice(space + 1)]);
-  }
-  return found;
-}
-
 function capabilityHit(binary: string, why: string): Hit {
   return {
     rule: "frankenphp-capability",
@@ -84,12 +74,6 @@ function capabilityHit(binary: string, why: string): Hit {
     remediation: `Drop the capability in the Dockerfile's final stage: RUN setcap -r ${binary} (or copy the binary over itself), and serve on port 8080.`,
     evidence: binary,
   };
-}
-
-/** The image's own metadata: its environment entries and the commands of its history. */
-interface ImageMetadata {
-  env: string[];
-  history: string[];
 }
 
 /**
@@ -210,23 +194,7 @@ export async function scanPhpImage(
   image: string,
   runtime: PhpRuntime,
 ): Promise<Finding[]> {
-  const listing = await runLocalContainer(
-    docker,
-    "php-image",
-    ["--network=none", MEMORY, "--user=0", "--entrypoint=/bin/sh", image, "-c", LISTING],
-    TIMEOUT_MS,
-  );
-  if (listing.exitCode !== 0 || listing.timedOut) {
-    throw new Error(
-      `OpsCrew couldn't look inside the image ${image} (${lastLine(listing)}). Build it and check that Docker runs (docker image inspect ${image}), then run the check again.`,
-    );
-  }
-  if (!listing.stdout.split(/\r?\n/).includes(DONE)) {
-    throw new Error(
-      `OpsCrew's look inside the image ${image} stopped before it finished (${lastLine(listing)}); the image needs /bin/sh. Run the check again, and if it stops again, run the image's shell by hand to see why.`,
-    );
-  }
-  const found = parseListing(listing.stdout);
+  const found = await imageListing(docker, image, "php-image", LISTING);
   const binary = found.get("frankenphp")?.[0];
   const start =
     binary === undefined
@@ -238,7 +206,7 @@ export async function scanPhpImage(
             "php-image",
             [
               "--network=none",
-              MEMORY,
+              IMAGE_MEMORY,
               "--cap-drop=ALL",
               "--security-opt=no-new-privileges",
               "--user=10001:10001",
@@ -246,53 +214,14 @@ export async function scanPhpImage(
               image,
               "version",
             ],
-            TIMEOUT_MS,
+            IMAGE_TIMEOUT_MS,
           ),
         };
   if (start?.result.timedOut) {
     throw new Error(
-      `frankenphp version didn't finish within ${TIMEOUT_MS / 1000} seconds in the image ${image} (${lastLine(start.result)}). Check that Docker isn't short of memory or CPU, then run the check again.`,
+      `frankenphp version didn't finish within ${IMAGE_TIMEOUT_MS / 1000} seconds in the image ${image} (${lastLine(start.result)}). Check that Docker isn't short of memory or CPU, then run the check again.`,
     );
   }
   const metadata = await imageMetadata(docker, image);
   return sortFindings(imageHits(found, metadata, start, runtime).map(toFinding));
-}
-
-/** The image's environment (`docker image inspect`) and history (`docker history`) commands. */
-async function imageMetadata(docker: LocalDocker, image: string): Promise<ImageMetadata> {
-  const read = async (what: string, args: string[]) => {
-    const result = await docker.run(args, { timeoutMs: TIMEOUT_MS });
-    if (result.exitCode !== 0 || result.timedOut) {
-      throw new Error(
-        `OpsCrew couldn't read the ${what} of the image ${image} (${lastLine(result)}). Build it and check that Docker runs (docker image inspect ${image}), then run the check again.`,
-      );
-    }
-    return result.stdout;
-  };
-  const inspected = await read("environment", [
-    "image",
-    "inspect",
-    "--format",
-    "{{json .Config.Env}}",
-    image,
-  ]);
-  let env: unknown;
-  try {
-    env = JSON.parse(inspected.trim() || "null");
-  } catch {
-    throw new Error(
-      `OpsCrew couldn't read the environment of the image ${image}: docker image inspect didn't answer with JSON. Check that the docker command is Docker's own, then run the check again.`,
-    );
-  }
-  const history = await read("history", [
-    "history",
-    "--no-trunc",
-    "--format",
-    "{{.CreatedBy}}",
-    image,
-  ]);
-  return {
-    env: Array.isArray(env) ? env.map(String) : [],
-    history: history.split(/\r?\n/),
-  };
 }
