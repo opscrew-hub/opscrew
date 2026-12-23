@@ -33,6 +33,7 @@ import { buildDesignOptions } from "../design";
 import { appBuildOf, chooseBuilder } from "../design/builder";
 import { buildOwnServerOption, sharedAccessWarning } from "../design/own";
 import { pythonSettingsOf } from "../design/python-runtime";
+import { rubySettingsOf } from "../design/ruby-runtime";
 import { withoutServerCost } from "../design/servers";
 import { ownServerFreeDiskGb } from "../design/sizing";
 import { deployStrategyFor, ROLLING_NOTE, snapshotSettings } from "../design/strategy";
@@ -322,10 +323,22 @@ interface NewSide {
   diskFreeGb?: number;
 }
 
+/** Stops when the Dockerfile the plan's image builds from isn't in the repository. */
+async function requireDockerfile(deps: PhaseDeps, plan: DeployPlan): Promise<void> {
+  if (!(await exists(join(deps.paths.root, plan.app.dockerfile)))) throw dockerfileMissing();
+}
+
+const dockerfileMissing = () =>
+  new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "The new side's builder needs a Dockerfile this repository lacks: run `opscrew design` and `opscrew adapt` first. Nothing was changed.",
+  );
+
 /**
  * The image builder for the new side's architecture (`chooseBuilder`), as design picks it. Stops
  * with `INVALID_INPUT` when the plan's builder cannot build there, and with `PHASE_PRECONDITION`
- * when the builder needs a Dockerfile (`app.dockerfile`) the repository lacks.
+ * when the builder, or the plan's Ruby runtime, needs a Dockerfile (`app.dockerfile`) the repository
+ * lacks.
  */
 async function builderFor(
   deps: PhaseDeps,
@@ -347,12 +360,13 @@ async function builderFor(
         },
       );
     }
-    if (!(await exists(join(deps.paths.root, plan.app.dockerfile)))) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        "The new side's builder needs a Dockerfile this repository lacks: run `opscrew design` and `opscrew adapt` first. Nothing was changed.",
-      );
-    }
+    await requireDockerfile(deps, plan);
+    return recorded;
+  }
+  // OpsCrew's Dockerfile for a Ruby runtime (085) builds for both architectures, so a move keeps the
+  // build as it is; chosen again without the runtime, the builder would be Buildpacks or Railpack.
+  if (recorded?.builder === "generated-dockerfile" && recorded.rubyRuntime !== undefined) {
+    await requireDockerfile(deps, plan);
     return recorded;
   }
   const choice = chooseBuilder(facts, plan, arch);
@@ -361,23 +375,22 @@ async function builderFor(
       hint: `Change app.build.builder in opscrew/plan.yaml, then run \`${RUN_COMMAND}\` again.`,
     });
   }
-  const dockerfileBuild =
-    choice.builder === "generated-dockerfile" || choice.builder === "own-dockerfile";
-  if (dockerfileBuild && !(await exists(join(deps.paths.root, plan.app.dockerfile)))) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "The new side's builder needs a Dockerfile this repository lacks: run `opscrew design` and `opscrew adapt` first. Nothing was changed.",
-    );
+  if (choice.builder === "generated-dockerfile" || choice.builder === "own-dockerfile") {
+    await requireDockerfile(deps, plan);
+  } else if (recorded?.rubyRuntime !== undefined) {
+    // The app's own Dockerfile was deleted since design: Buildpacks and Railpack take no Ruby runtime.
+    throw dockerfileMissing();
   }
   for (const warning of choice.warnings) deps.reporter.warn(deps.redactor.redact(warning));
   // As design records it: a plain PHP app's web root, the PHP extensions design found, the own
-  // image's working directory and a Python app's runtime and tuning (084) stay.
+  // image's working directory and a Python or Ruby app's runtime and tuning (084, 085) stay.
   const phpExtensions = plan.app.build?.phpExtensions;
   return appBuildOf(
     {
       ...choice,
       ...(phpExtensions === undefined ? {} : { phpExtensions }),
       python: pythonSettingsOf(plan.app.build),
+      ruby: rubySettingsOf(plan.app.build),
     },
     facts,
   );

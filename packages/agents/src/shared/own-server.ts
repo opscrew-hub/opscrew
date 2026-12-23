@@ -199,7 +199,7 @@ export async function requireOwnServerKey(
 
 /** The admin login's shell on the server: never reuses a connection, keeps long commands alive. */
 function adminRemote(
-  deps: Pick<OwnServerDeps, "runner" | "env">,
+  deps: Pick<OwnServerDeps, "paths" | "runner" | "env" | "redactor">,
   connection: OwnServerConnection,
   knownHostsFile: string,
   homeDir?: string,
@@ -210,6 +210,7 @@ function adminRemote(
     port: connection.port,
     user: connection.user,
     ...(keyFile !== undefined ? { keyFile } : {}),
+    userKey: { homeDir: deps.paths.homeDir, redactor: deps.redactor },
     knownHostsFile,
     runner: deps.runner,
     fresh: true,
@@ -320,7 +321,7 @@ export interface PinnedLogin {
  * talks to the pinned key.
  */
 export async function connectPinnedLogin(
-  deps: Omit<OwnServerDeps, "paths">,
+  deps: OwnServerDeps,
   login: PinnedLogin,
   options: ConnectOwnServerOptions = {},
 ): Promise<OwnServerSession> {
@@ -616,6 +617,8 @@ async function testLogin(
   try {
     result = await remote.run("true", { timeoutMs: 30_000 });
   } catch (error) {
+    // A key file OpsCrew can't use says so itself: nothing was sent to the server.
+    if (error instanceof OpsCrewError && error.code !== "COMMAND_FAILED") throw error;
     throw unreachable(sshSaid(deps, errorMessage(error)));
   }
   if (result.exitCode === 0) return;
@@ -674,7 +677,7 @@ async function testLogin(
  * SSH or firewall change and lets the server undo the change on its own otherwise.
  */
 export function ownServerLoginCheck(
-  deps: Pick<OwnServerDeps, "runner" | "env">,
+  deps: Pick<OwnServerDeps, "paths" | "runner" | "env" | "redactor">,
   session: Pick<OwnServerSession, "connection" | "knownHostsFile" | "reach">,
   options: { deployKeyFile?: string; homeDir?: string },
 ): () => Promise<boolean> {
@@ -686,6 +689,7 @@ export function ownServerLoginCheck(
       port: at.port,
       user,
       ...(keyFile !== undefined ? { keyFile } : {}),
+      userKey: { homeDir: deps.paths.homeDir, redactor: deps.redactor },
       knownHostsFile,
       runner: deps.runner,
       fresh: true,

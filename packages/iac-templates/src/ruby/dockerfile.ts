@@ -10,7 +10,9 @@
  *   library), only here; the gems; for a Rails app with Bootsnap its cache, compiled into
  *   `/app/.bootsnap`, which the app reads read-only (`BOOTSNAP_READONLY`: the app's files are
  *   root's); for a Rails app on jsbundling-rails, cssbundling-rails or Vite Ruby the pinned
- *   Node.js and the front end's packages; and for a Rails app with an asset pipeline the assets,
+ *   Node.js and the front end's packages, whose private registry's token reaches that one install
+ *   step only, as the BuildKit secret `NPM_TOKEN` (the plan's variable of that name marked
+ *   `buildSecret: true`), never as an `ARG` or an `ENV`; and for a Rails app with an asset pipeline the assets,
  *   compiled with throwaway keys set inline on that RUN line only (Rails 7.1+'s
  *   `SECRET_KEY_BASE_DUMMY`, and {@link ASSETS_PLACEHOLDER_KEY} as `SECRET_KEY_BASE` for older
  *   Rails, which ignores the dummy), never in an `ENV` or `ARG`, so neither reaches the image: no
@@ -36,6 +38,7 @@ import {
   type RubyFramework,
   type RubyRuntime,
 } from "@opscrew/plan-schema";
+import { checkRubyRuntimeConfig } from "@opscrew/secops";
 import { nodeDebianImage, nodeMajor, type ResolveImageDigest, tagOnlyNote } from "../docker/images";
 import {
   appDirectory,
@@ -61,7 +64,8 @@ import {
   RUBY_RUNTIME_USER,
   rubyEntrypointSh,
 } from "./entrypoint";
-import { type PumaRuntime, pumaWebServer } from "./puma";
+import { falconWebServer } from "./falcon";
+import { pumaWebServer } from "./puma";
 import { type RubySizingFields, rubySizerEnv } from "./sizer";
 
 /**
@@ -84,6 +88,12 @@ export interface RubyBuiltApp {
    * which its image variants need.
    */
   activeStorage: boolean;
+  /**
+   * The app's npm and Yarn settings files (`.npmrc`, `.yarnrc.yml`) with a registry token written in
+   * them (secops' `holdsNpmToken`), from the repository root: `.dockerignore` keeps them out of
+   * `/app`. The others stay, since the front end's install reads them.
+   */
+  npmTokenFiles?: readonly string[];
 }
 
 /** A gem the web server's command runs, which the build checks the app's bundle has. */
@@ -105,6 +115,8 @@ export interface RubyWebServer {
   env?: Readonly<Record<string, string>>;
   /** Files it loads, written into the image root's and readable by all, after the entrypoint. */
   files?: ReadonlyArray<{ path: string; content: string }>;
+  /** Debian packages its gems build against, in the build stage only. */
+  buildPackages?: readonly string[];
   /** The gems it runs: the build stops, saying what to change, when the bundle lacks one. */
   gems?: readonly RubyGemRequirement[];
 }
@@ -132,6 +144,12 @@ export interface RubyImageOptions {
   /** The image's architecture when the plan has a cron job, for supercronic. */
   cron?: PinArch;
   kept?: KeptFolders;
+  /**
+   * The plan's {@link NPM_TOKEN} is a build secret: the front end's install step mounts it, so an
+   * `.npmrc` or `.yarnrc.yml` that reads it reaches a private registry. A Dockerfile without that
+   * step ignores it.
+   */
+  npmToken?: boolean;
   /** Finds the digest of a Node.js image OpsCrew has no pin for, as for the other Dockerfiles. */
   resolveImageDigest?: ResolveImageDigest;
 }
@@ -174,6 +192,17 @@ const NODE_PIPELINES = ["jsbundling", "cssbundling", "vite"];
  */
 const ASSETS_PLACEHOLDER_KEY = "opscrew-assets-precompile-placeholder";
 
+/** The npm registry's token for private packages, the one build secret the image's build mounts. */
+export const NPM_TOKEN = "NPM_TOKEN";
+
+/**
+ * What the asset step gets when only the install step has the token. jsbundling-rails,
+ * cssbundling-rails and Vite Ruby install the packages again before they build, which would ask the
+ * registry without it; and Yarn stops at a settings file reading a variable that isn't set, so the
+ * variable holds a plain word there.
+ */
+const NO_SECOND_INSTALL = `${NPM_TOKEN}=unused SKIP_YARN_INSTALL=1 VITE_RUBY_SKIP_ASSETS_PRECOMPILE_INSTALL=true `;
+
 /**
  * The Ruby minor the image is built with: `rubyVersion`, else the plan's Ruby runtime version (the
  * one the app declares), else OpsCrew's default.
@@ -203,7 +232,8 @@ export function rubyMinor(build: Pick<RubyImageBuild, "rubyVersion" | "runtime">
  * @throws OpsCrewError `INVALID_INPUT` for a framework the runtime doesn't serve
  * (`RUBY_RUNTIME_MATRIX`), a Ruby version OpsCrew has no image for ({@link rubyMinor}), or a
  * jsbundling-rails or cssbundling-rails front end built with another package manager than npm,
- * pnpm or Yarn.
+ * pnpm or Yarn. A plain `Error` when OpsCrew's own check (`checkRubyRuntimeConfig`) finds anything
+ * in the image it wrote.
  */
 export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOptions): string {
   const { build, app, web, port, planFile } = options;
@@ -220,6 +250,7 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
       ? nodeDebianImage(nodeMajor(facts, undefined), options.resolveImageDigest)
       : undefined;
   if (node !== undefined) checkPackageManager(facts);
+  const npmToken = node !== undefined && options.npmToken === true;
   const jemalloc = build.rubyJemalloc !== false;
   const db = databasePackages(facts);
   const from = (path: string) => (dir === "." ? path : `${dir}/${path}`);
@@ -243,7 +274,7 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
     ...web.env,
   };
   const entrypoint = rubyEntrypointSh({ runtime, webCommand: web.command });
-  return [
+  const dockerfile = [
     `# syntax=${IMAGES.dockerfileSyntax.ref}`,
     `# Generated by OpsCrew (ruby-${rails ? "rails" : "rack"}). You own this file: edit it freely; OpsCrew only creates it`,
     "# when it is missing.",
@@ -276,7 +307,14 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
     "",
     "# The build: compilers and the headers the app's native gems build against stay in this stage.",
     "FROM base AS build",
-    aptInstall(["build-essential", "git", "pkg-config", "libyaml-dev", ...db.build]),
+    aptInstall([
+      "build-essential",
+      "git",
+      "pkg-config",
+      "libyaml-dev",
+      ...db.build,
+      ...(web.buildPackages ?? []),
+    ]),
     "# The Gemfile, its lock and the files its `ruby file:` line may read the version from.",
     copy(
       "COPY",
@@ -305,13 +343,22 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
     ...(bootsnap ? ["RUN bundle exec bootsnap precompile -j 1 app/ lib/"] : []),
     ...(node === undefined
       ? []
-      : ["# The front end's packages, which the asset build bundles.", `RUN ${jsInstall(facts)}`]),
+      : [
+          "# The front end's packages, which the asset build bundles.",
+          ...(npmToken
+            ? [
+                `# The private registry's token reaches this step only, as the BuildKit secret ${NPM_TOKEN}:`,
+                "# never an ARG or an ENV.",
+                `RUN --mount=type=secret,id=${NPM_TOKEN},env=${NPM_TOKEN} ${jsInstall(facts)}`,
+              ]
+            : [`RUN ${jsInstall(facts)}`]),
+        ]),
     ...(assets
       ? [
           "# The assets, compiled with throwaway keys set on this line only: SECRET_KEY_BASE_DUMMY for",
           "# Rails 7.1 and later (the key file it may write goes after), and a fixed placeholder",
           "# SECRET_KEY_BASE for older Rails. The app's secrets are set only when the container runs.",
-          `RUN SECRET_KEY_BASE_DUMMY=1 SECRET_KEY_BASE=${ASSETS_PLACEHOLDER_KEY} bundle exec rails assets:precompile && rm -rf tmp/cache tmp/local_secret.txt${node === undefined ? "" : " node_modules"}`,
+          `RUN SECRET_KEY_BASE_DUMMY=1 SECRET_KEY_BASE=${ASSETS_PLACEHOLDER_KEY} ${npmToken ? NO_SECOND_INSTALL : ""}bundle exec rails assets:precompile && rm -rf tmp/cache tmp/local_secret.txt${node === undefined ? "" : " node_modules"}`,
         ]
       : []),
     "",
@@ -357,6 +404,23 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
     `ENTRYPOINT [${RUBY_IMAGE_ENTRYPOINT.map((word) => JSON.stringify(word)).join(", ")}]`,
     "",
   ].join("\n");
+  // The image is OpsCrew's alone, so a warning in it is as much a fault of the renderer as an error.
+  const findings = checkRubyRuntimeConfig({
+    framework: app.framework,
+    files: [{ path: "Dockerfile", content: dockerfile }],
+  });
+  if (findings.length > 0) {
+    throw new Error(
+      [
+        `OpsCrew refused the ${runtime} image it rendered for this app. This is a fault in OpsCrew, not in your app: please report it as a bug (opscrew bug-report). OpsCrew's Ruby runtime check found`,
+        ...findings.map(
+          (f) =>
+            `- ${f.title}${f.file === undefined ? "" : ` (${f.file}${f.line === undefined ? "" : `:${f.line}`})`}: ${f.description} ${f.remediation}`,
+        ),
+      ].join("\n"),
+    );
+  }
+  return dockerfile;
 }
 
 /** What {@link rubyDockerfile} renders: the image's options without the web server it picks. */
@@ -364,26 +428,17 @@ export type RubyDockerfileOptions = Omit<RubyImageOptions, "web">;
 
 /**
  * The Dockerfile of the image for the plan's Ruby runtime (`options.build.rubyRuntime`), with that
- * runtime's web server: Puma, or Puma behind Thruster ({@link pumaWebServer}).
- * @throws OpsCrewError `INVALID_INPUT` for Falcon, whose image OpsCrew doesn't write yet, and as
- * {@link rubyRuntimeDockerfile} and {@link pumaWebServer} do.
+ * runtime's web server: Puma, Puma behind Thruster ({@link pumaWebServer}) or Falcon
+ * ({@link falconWebServer}).
+ * @throws OpsCrewError `INVALID_INPUT` as {@link rubyRuntimeDockerfile} and {@link pumaWebServer} do.
  */
 export function rubyDockerfile(facts: ProjectFacts, options: RubyDockerfileOptions): string {
   const runtime = options.build.rubyRuntime;
-  if (!isPuma(runtime)) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `OpsCrew can't write the image for rubyRuntime "${runtime}" yet.`,
-      {
-        hint: 'Set rubyRuntime to "puma" in app.build, or build the image with your own Dockerfile.',
-      },
-    );
-  }
-  return rubyRuntimeDockerfile(facts, { ...options, web: pumaWebServer(runtime, options.port) });
-}
-
-function isPuma(runtime: RubyRuntime): runtime is PumaRuntime {
-  return runtime === "puma" || runtime === "puma-thruster";
+  const web =
+    runtime === "falcon"
+      ? falconWebServer(options.app.framework, options.port)
+      : pumaWebServer(runtime, options.port);
+  return rubyRuntimeDockerfile(facts, { ...options, web });
 }
 
 /** An absolute path a `COPY` line holds as it is. */

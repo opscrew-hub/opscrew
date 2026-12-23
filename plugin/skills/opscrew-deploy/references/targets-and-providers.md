@@ -21,7 +21,8 @@ Ask the returned server questions and pass them with the `server.` answer ids th
 SSH port, user, key, whether the internet reaches the server and how the site is served):
 
 - The key is a path to the private key file, or `agent` for the SSH agent (which also covers a key
-  with a passphrase). Never ask for a password, a passphrase or the key itself.
+  with a passphrase). A PuTTY key file (`.ppk`) without a passphrase works as it is. Never ask for a
+  password, a passphrase or the key itself.
 - The address stays on the user's computer (`.opscrew/server.json`); tool results say "your server"
   instead. Never write the address into a file, a commit or a pull request.
 - How visitors reach the server, in plain words:

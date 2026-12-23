@@ -1453,13 +1453,21 @@ function checkAppCapAdd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
  * which a PHP app's build stage gives its `composer install` step and nothing else.
  */
 const COMPOSER_AUTH_BUILD_SECRET = "COMPOSER_AUTH";
+/** The same for a Ruby runtime's front end: the npm registry's token, for its install step only. */
+const NPM_TOKEN_BUILD_SECRET = "NPM_TOKEN";
+
+/** True when OpsCrew's own Dockerfile for `build` mounts the build secret `name`. */
+const mountsBuildSecret = (build: AppBuild, name: string): boolean =>
+  build.runtime.language === "php"
+    ? name === COMPOSER_AUTH_BUILD_SECRET
+    : build.rubyRuntime !== undefined && name === NPM_TOKEN_BUILD_SECRET;
 
 /**
  * A variable marked `buildSecret: true` only where the image's build can mount it: never with a
  * serverless target or a hosting account (no image is built), nor a managed cloud (its workflow
  * builds the image without build secrets); never with Buildpacks (no secret mounts); and with
- * OpsCrew's own Dockerfile only as a PHP app's {@link COMPOSER_AUTH_BUILD_SECRET}, the one secret
- * it mounts for the mark (a client-exposed secret is mounted there by its name, without it). The
+ * OpsCrew's own Dockerfile only as a secret it mounts for the mark: a PHP app's
+ * {@link COMPOSER_AUTH_BUILD_SECRET}, a Ruby runtime's {@link NPM_TOKEN_BUILD_SECRET} (a client-exposed secret is mounted there by its name, without it). The
  * user's own Dockerfile and Railpack get every build secret.
  *
  * Not checked here: a mark on a variable a planned service fills (`DATABASE_URL`). The catalog
@@ -1480,9 +1488,8 @@ function checkBuildSecrets(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
           ? `is refused with a managed cloud target: its workflow builds the image without build secrets, so ${name} would never reach the build; ${remove}, or choose a server target`
           : build?.builder === "buildpacks"
             ? `is refused with Buildpacks: Buildpacks has no secret mounts, so ${name} would never reach the build; set app.build.builder to "railpack" or "own-dockerfile", or ${remove}`
-            : build?.builder === "generated-dockerfile" &&
-                !(build.runtime.language === "php" && name === COMPOSER_AUTH_BUILD_SECRET)
-              ? `is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's ${COMPOSER_AUTH_BUILD_SECRET}, which its Composer step mounts; build the image with your own Dockerfile, which can mount ${name}, or ${remove}`
+            : build?.builder === "generated-dockerfile" && !mountsBuildSecret(build, name)
+              ? `is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's ${COMPOSER_AUTH_BUILD_SECRET} and a Ruby runtime's ${NPM_TOKEN_BUILD_SECRET}, which its install steps mount; build the image with your own Dockerfile, which can mount ${name}, or ${remove}`
               : undefined;
     if (message === undefined) return;
     ctx.addIssue({ code: "custom", path: ["app", "env", index, "buildSecret"], message });
@@ -3050,7 +3057,7 @@ export const AppVariableSchema = z
     buildArg: z.boolean().optional(),
     /**
      * True when the image's build reads it as a BuildKit secret of its name, as a PHP app's
-     * Composer credentials (`COMPOSER_AUTH`): it reaches the build only as that secret mount,
+     * Composer credentials (`COMPOSER_AUTH`) or a Ruby app's npm registry token (`NPM_TOKEN`): it reaches the build only as that secret mount,
      * never as a build argument, an image layer or a log, and the running app does not get it.
      * Only with `secret: true`, and only where a build can mount it ({@link checkBuildSecrets}).
      * Absent means false.

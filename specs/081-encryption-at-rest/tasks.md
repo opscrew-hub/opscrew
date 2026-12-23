@@ -135,7 +135,8 @@ names the spec's user story it serves.
       the app's Compose project, no `[Install]`;
     - **sudoers:** exactly four command lines with fixed arguments, plus
       `Defaults!/usr/local/sbin/opscrew-unlock !log_input, !log_output` so sudo's I/O logging never
-      records the key (the lead, 2026-12-13, #339's review); `visudo -cf` accepts it where
+      records the key (the lead, 2026-12-13, #339's review), except on Ubuntu 26.04's sudo-rs,
+      which logs neither and refuses that line (#513); `visudo -cf` accepts it where
       `visudo` exists (skipped otherwise); a test with sudo's matching rules (or `sudo -l` in Docker)
       shows another app, another source or an extra argument refused (SC-8103);
     - **Docker** (`crypt.docker.test.ts`, design 14 points 1, 4, 5, 7, 8 and 10's header size): each

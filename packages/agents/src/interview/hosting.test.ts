@@ -9,7 +9,7 @@ import { FakeDirectAdmin } from "@opscrew/connector-directadmin";
 import { fakePlesk } from "@opscrew/connector-plesk";
 import type { FetchLike } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { fakeSecret, materializeFixture } from "@opscrew/core/testing";
+import { fakePpk, fakeSecret, materializeFixture } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { hostingRecordFile, readHostingRecord, updateHostingRecord } from "../hosting/record";
 import { hostKeyFingerprint } from "../shared";
@@ -500,12 +500,14 @@ describe("an SFTP host", () => {
     await expect(runInterview(option, { answers: SFTP_ANSWERS })).rejects.toThrow(
       "OPSCREW_SFTP_HOST isn't a host's address.",
     );
-    const material = await project(
-      { ...SFTP_ENV, OPSCREW_SFTP_KEY: `-----BEGIN OPENSSH ${"PRIVATE"} KEY-----` },
-      { runner: keyscan() },
-    );
-    await expect(runInterview(material, { answers: SFTP_ANSWERS })).rejects.toThrow(
-      "OPSCREW_SFTP_KEY must be the path of your SSH key file, never the key itself.",
-    );
+    for (const text of [`-----BEGIN OPENSSH ${"PRIVATE"} KEY-----`, fakePpk().text]) {
+      const material = await project(
+        { ...SFTP_ENV, OPSCREW_SFTP_KEY: text },
+        { runner: keyscan() },
+      );
+      await expect(runInterview(material, { answers: SFTP_ANSWERS })).rejects.toMatchObject({
+        message: "OPSCREW_SFTP_KEY must be the path of your SSH key file, never the key itself.",
+      });
+    }
   });
 });

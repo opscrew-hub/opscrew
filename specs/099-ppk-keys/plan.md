@@ -12,7 +12,8 @@
 - **D3, owner-only files:** `restrictPrivateKeyPermissions` moves into `@opscrew/core` with 097
   (#497), so this branch is stacked on that one.
 - **D4, sweep:** converted files live in `<OpsCrew home>/tmp-keys/`, named by process id and a
-  random part. A conversion first removes files there whose process no longer runs.
+  random part. A conversion first removes files there whose process no longer runs. The name also
+  holds the computer's name, and another computer's files go only after a day (review of #510).
 - **D5, no dependency:** version 3's Argon2 lines are read only to recognise an encrypted file. An
   unencrypted file's MAC needs no key derivation: HMAC-SHA-1 keyed from a fixed string for version
   2, HMAC-SHA-256 with an empty key for version 3.

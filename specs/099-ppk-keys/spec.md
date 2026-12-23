@@ -1,6 +1,6 @@
 # Specification: PuTTY private keys (099)
 
-**Feature:** `099` · **Issue:** [#483](https://github.com/opscrew-hub/opscrew/issues/483) · **Target release:** 0.2.19
+**Feature:** `099` · **Issue:** [#483](https://github.com/opscrew-hub/opscrew/issues/483) · **Target release:** 0.2.18
 
 ## Goal
 

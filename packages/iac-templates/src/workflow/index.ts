@@ -879,6 +879,23 @@ function scriptShell(reach: Reach, ctx: RuntimeContext): string {
   return ctx.serverAgent === "on" ? reach.shWithRunId : reach.sh;
 }
 
+/** The health step's condition: this run started the app here, not held by or moving in a move. */
+const APP_STARTED = "steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'";
+
+/**
+ * The health step of a Docker game server without a web process, under the web apps' name and
+ * condition, so a reader of the run can tell a started game from one that waits for a move's data
+ * (#509). It checks nothing itself: the start script already waited for the app's container.
+ */
+function dockerGameHealthStep(plan: DeployPlan): string[] {
+  if (plan.gameServer?.runtime !== "docker") return [];
+  return [
+    "- name: Check that the app is healthy",
+    `  if: ${APP_STARTED}`,
+    '  run: echo "The start step already waited until the app\'s container passed its checks."',
+  ];
+}
+
 /**
  * The start step. Saving the running version is the first thing done on the machine (its image is
  * the job's `previous` output), and the rollback only switches back when `.env` already names this
@@ -890,7 +907,9 @@ function scriptShell(reach: Reach, ctx: RuntimeContext): string {
  * the job's temp folder too: when a move's marker held the app ({@link MOVE_WAITING_NOTICE}), the
  * step's output `waiting` is `true`; when it deployed the app on a move's copied data
  * ({@link MOVE_COPIED_NOTICE}), `moved` is. Either skips the health check, which would find no
- * app, or the server the app moves from: the move checks the app on the server itself.
+ * app, or the server the app moves from: the move checks the app on the server itself. A Docker
+ * game server without a web process sets only `waiting`: on copied data it starts and is checked
+ * here ({@link dockerGameHealthStep}).
  */
 function startStep(
   plan: DeployPlan,
@@ -954,10 +973,14 @@ function startStep(
     "    {",
     `      ${scriptShell(reach, ctx)} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""}${canary ? ' "$CANARY_PERCENT"' : ""} < "$RUNNER_TEMP/opscrew-start.sh"`,
     '    } | tee "$RUNNER_TEMP/opscrew-start.out"',
+    ...(webProcessOf(plan) !== undefined || plan.gameServer?.runtime === "docker"
+      ? [
+          `    if grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi`,
+        ]
+      : []),
     ...(webProcessOf(plan) === undefined
       ? []
       : [
-          `    if grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi`,
           `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi`,
           ...(hasRemoteAppCopies(plan) &&
           !usesManagedLoadBalancer(plan) &&
@@ -2053,8 +2076,8 @@ function copySwitchSteps(
       `- id: ${copyStepId(name)}`,
       `  name: Deploy to copy server ${name}`,
       canary && !isWebCopy
-        ? `  if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true' && inputs.${CANARY_INPUTS.mode} != 'canary'`
-        : "  if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'",
+        ? `  if: ${APP_STARTED} && inputs.${CANARY_INPUTS.mode} != 'canary'`
+        : `  if: ${APP_STARTED}`,
       "  env:",
       `    HOST: ${extraServerHost(plan, server)}`,
       `    IMAGE: ${imageOutput(plan, "image")}`,
@@ -2541,12 +2564,12 @@ function renderVpsFiles(
     ...startStep(plan, ctx, edgeFiles, reach, others),
     ...copySwitchSteps(plan, ctx, copies),
     ...(webProcessOf(plan) === undefined
-      ? []
+      ? dockerGameHealthStep(plan)
       : [
           "- id: health",
           "  name: Check that the app is healthy",
           // A move to the server started only the app's services: the app starts after the copy.
-          "  if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'",
+          `  if: ${APP_STARTED}`,
           "  env:",
           `    URL: ${healthUrl(plan, local)}`,
           ...(homeDnsOnly(plan) && onRunnerMachine(plan)
