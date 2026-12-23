@@ -762,6 +762,7 @@ describe.skipIf(!findExecutable("git"))(
         });
         const web = [rule("tcp", "22"), rule("tcp", "80"), rule("tcp", "443"), rule("udp", "443")];
         const firewall = "module.server.hcloud_firewall.this";
+        const planned = planJsonFor() as { resource_changes: { address: string }[] };
         const t = await firstAppProject(
           deployedPlan("cx23"),
           rendered(),
@@ -777,8 +778,9 @@ describe.skipIf(!findExecutable("git"))(
               },
             ],
             planJson: {
-              ...(planJsonFor() as Record<string, unknown>),
+              ...planned,
               resource_changes: [
+                ...planned.resource_changes.filter((change) => change.address !== firewall),
                 {
                   address: firewall,
                   type: "hcloud_firewall",
@@ -797,13 +799,13 @@ describe.skipIf(!findExecutable("git"))(
           "This plan closes 2466/udp in the server's firewall, which is open now, and OpsCrew couldn't check whether another app on the server uses it. If one does, don't approve this plan: run `opscrew design` once the server can be reached, which lists the other apps' ports.";
         const warned = () =>
           t.deps.reporter.lines.filter((line) => line.level === "warn" && line.message === closes);
-        const planned = await t.provision();
-        wentOnUnseen({ ...t, ...planned });
+        const first = await t.provision();
+        wentOnUnseen({ ...t, ...first });
         expect(warned()).toHaveLength(1);
 
         await t.provision({
           planOnly: false,
-          approveHashes: [planned.result?.planHash as string],
+          approveHashes: [first.result?.planHash as string],
         });
         expect(warned()).toHaveLength(2);
         const approval = t.handler.requests.find((request) => request.kind === "iac-apply");
