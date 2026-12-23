@@ -135,10 +135,14 @@ describe("who holds the app", () => {
   });
 
   it("says how each hold ends", () => {
-    for (const text of ["", `rotation ${HASH}`, "move m1", "promotion p1", "x"]) {
+    for (const text of ["", `rotation ${HASH}`, "move m1", "promotion p1"]) {
       const said = describeHold(parseHold(text), " --env staging");
       expect(said.who).not.toBe("");
       expect(said.end).toMatch(/`opscrew [a-z ]+.* --env staging`/);
     }
+    // No command of this version shows it, so none is named.
+    expect(describeHold(parseHold("x")).end).toBe(
+      "Update OpsCrew, then try again: a newer version says what holds the app and how to end it.",
+    );
   });
 });

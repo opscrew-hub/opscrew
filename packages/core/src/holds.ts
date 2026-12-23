@@ -204,7 +204,7 @@ export function describeHold(hold: AppHold, flags = ""): { who: string; end: str
     default:
       return {
         who: "Something this version of OpsCrew doesn't know",
-        end: `Update OpsCrew, then run \`opscrew status${flags}\` to see what holds it.`,
+        end: "Update OpsCrew, then try again: a newer version says what holds the app and how to end it.",
       };
   }
 }
