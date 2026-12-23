@@ -148,7 +148,10 @@ export const CostEstimateSchema = z
   });
 export type CostEstimate = z.infer<typeof CostEstimateSchema>;
 
-/** One deployment option offered by the Architect (not persisted). */
+/**
+ * One deployment option offered by the Architect. Only the chosen one's `id` is persisted, as the
+ * plan's `designOption`.
+ */
 export const DesignOptionSchema = z.strictObject({
   /** `<provider>-single-<server type>-<location>` for a cloud server, for example. */
   id: z.string().min(1),
