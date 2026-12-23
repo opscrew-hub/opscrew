@@ -26,6 +26,7 @@ import type { PromoteGitHubApi } from "../promote/types";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import type { ProvisionServices } from "../provision/types";
 import { runnerStatusLines } from "../runners";
+import { readReleases, releaseLines } from "../scaling/copies";
 import {
   appServerShell,
   hasDeployment,
@@ -289,6 +290,8 @@ export interface ServerStatus {
   resources?: ResourceReading;
   /** What it should publish on its private address and does not. */
   unpublished: Omit<UnpublishedPort, "server">[];
+  /** The digest of the app's release it holds (100); only with copies on several servers. */
+  release?: string;
 }
 
 /** `blocks` joined with an empty line between them, empty ones left out. */
@@ -597,6 +600,11 @@ async function componentsReport(
     ...extras.map((extra) => extra.reading),
   ];
   const links = await readLinks(deps, plan, options.services, options.network);
+  const releases = await readReleases(deps, plan, options.services);
+  for (const server of servers) {
+    const release = releases.get(server.name);
+    if (release !== undefined) server.release = release;
+  }
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const unpublished = servers.flatMap((server) =>
     server.unpublished.map((port) => ({ server: server.name, ...port })),
@@ -608,6 +616,7 @@ async function componentsReport(
       app.lines,
       publicPortLines,
       ...extras.map((extra) => extra.lines),
+      releaseLines(releases).map((line) => deps.redactor.redact(line)),
       section.map((line) => deps.redactor.redact(line)),
     ),
     servers,
