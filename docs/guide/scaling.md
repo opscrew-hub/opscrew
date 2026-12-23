@@ -181,7 +181,10 @@ Day-to-day commands cover all copy servers automatically:
   every copy server cleanly (`verify` checks each copy server's WireGuard `app-proxy` port, running
   web/worker containers, and private network links).
 - A copy that autoscaling keeps stopped is no failure: `verify` says it is stopped and why. A copy
-  that should run and doesn't still fails.
+  that should run and doesn't still fails, and so does every stopped copy while autoscaling isn't
+  installed on `app` yet.
+- When autoscaling couldn't start a copy or keeps refusing, `verify` warns about each stopped copy
+  and quotes what autoscaling wrote. It fails when fewer copies run than the least you set.
 - A copy on another release than `app` is named by `status` and `verify`: deploy again to bring it
   to the same one.
 - With a [managed load balancer](#managed-cloud-load-balancers-optional-ha), `drift` names each of its

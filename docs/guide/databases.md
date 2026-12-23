@@ -591,7 +591,8 @@ After a promotion, the line names the old primary's server instead, for example
   applied.
 - **The slot's state**, PostgreSQL's own word for how safe the kept changes are: `reserved` and
   `extended` are fine; `unreserved` means the primary keeps more than the limit for the standby and
-  may soon drop changes it still needs; `lost` means it has dropped them.
+  may soon drop changes it still needs; `lost` means it has dropped them. A slot that is gone counts
+  as `lost`.
 - **`npx opscrew advise`** warns at `unreserved`, with how much the primary can still write before
   the standby is lost, and asks you to check that the standby's server is on. A standby that
   connects again catches up by itself. At `lost` it explains that the standby must be copied again

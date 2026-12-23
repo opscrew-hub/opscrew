@@ -49,6 +49,10 @@ Without monitoring, advise sees one moment: the figures as they are while it run
 and a quiet one look very different, so it is careful with them:
 
 - **It never proposes a smaller server on one reading,** or with fewer than 7 days of history.
+- **It takes nothing away on days that show another setup:** a smaller server or one copy fewer
+  needs days with today's servers and copies. When you removed a copy, added one, or changed a
+  server to a smaller type in the 14 days, or a server's figures stopped, advise waits until the
+  days show how it runs now.
 - **It still proposes a larger server, a higher memory limit or a fix for the disk** on one reading,
   since waiting costs more than checking.
 - Each figure says what it rests on: 14 days (or as many as there are), or one reading.
@@ -92,15 +96,27 @@ larger server when that costs no more, as it gives every part of the app more ro
 server to look after. Otherwise it recommends the server more. You choose; nothing is refused
 because of this advice.
 
+Do one change at a time, then look at the figures again:
+
+- **While something needs more room, nothing is taken away.** Advise proposes no smaller server and
+  no copy fewer in the same report.
+- **Room to spare on several servers is counted once.** Advise proposes one copy fewer and names the
+  smaller types as the other way to spend less, with what each saves, or else one smaller server.
+- **It looks at what fills the server first.** When that's the database, or a worker that must run
+  as one copy (`single: true`), another web server wouldn't help, and advise proposes a larger
+  server.
+
 | Proposal | When |
 |---|---|
 | **A second web server** (`size.app.scale-out`) | The app runs on one server and its load was above the CPUs for 25% of the time or more, or the web process keeps running out of memory on a full server, or no larger type is left |
-| **Another copy of a worker, on a server of its own** (`size.app.worker-<name>-copy`) | As above, but your [workers](workers-and-cron.md) are what fills the server: with at least 1 day of history, together they use half of its CPU time or memory or more, and more than the web process does. The first copy stays on the app's server |
-| **One more web server** (`size.app.one-more-copy`) | You have several, and the load was above the CPUs of every one of them for 25% of the time or more, over at least 1 day of history. For a worker with several copies it is `size.app.worker-<name>-copy` |
+| **Another copy of a worker, on a server of its own** (`size.app.worker-<name>-copy`) | As above, but your [workers](workers-and-cron.md) are what fills the server: with at least 1 day of history, together they use half of its CPU time or memory or more, and more than the web process or the database does. The first copy stays on the app's server |
+| **One more web server** (`size.app.one-more-copy`) | You have several, and the load was above the CPUs of every one of them for 25% of the time or more, over at least 1 day of history, and no worker or database is what fills one. For a worker that fills all of its servers it is `size.app.worker-<name>-copy` |
 | **One copy fewer** (`cost.app.one-fewer-copy`, `cost.app.worker-<name>-one-fewer-copy`) | With at least 7 days of history, every server with a copy was idle, and the others hold all of the work at or under 60% of their CPUs. It names the last server that holds nothing else |
 
-If something keeps your app on one server (a SQLite database, files on the server's disk), the
-proposal lists that first, with what to do about it, and its id ends with `-blocked`.
+If something keeps your app on one server, the proposal lists that first, with what to do about it,
+and its id ends with `-blocked`. That can be a SQLite database, files on the server's disk, ports
+the app publishes itself (`app.publicPorts`), a game server's agent or LinuxGSM, or having no web
+process.
 
 A copy that [autoscaling](scaling.md#bounded-autoscaling-version-1-kept-server-pool) keeps stopped
 is idle on purpose. Advise never proposes one more copy, one fewer or a smaller server because of it.
@@ -110,13 +126,14 @@ advise also says:
 
 | Proposal | When |
 |---|---|
-| **Autoscaling at its most** (`size.app.autoscale-at-most`) | Every copy it may start has run for 24 hours or more, so it can do no more when the load rises further. If its recipe never lets it stop a copy, the proposal is to allow that |
-| **Autoscaling that never scaled** (`size.app.autoscale-never-scaled`) | On for 7 days or more with the same settings, without starting or stopping one copy: its trigger may be one your app never reaches, or you may not need it |
-| **Autoscaling that keeps refusing** (`reliability.app.autoscale-refusing`) | Every run for an hour or more refused to act. It gives the reason the autoscaler wrote |
+| **Autoscaling at its most** (`size.app.autoscale-at-most`) | Every copy it may start has run for 24 hours or more, also when that's since autoscaling was installed, so it can do no more when the load rises further. If its recipe never lets it stop a copy, the proposal is to allow that |
+| **Autoscaling that never scaled** (`size.app.autoscale-never-scaled`) | On for 7 days or more with the same settings, without starting or stopping one copy, and not all of them run: its trigger may be one your app never reaches, or you may not need it |
+| **Autoscaling that keeps refusing** (`reliability.app.autoscale-refusing`) | It has refused to act for an hour or more. It gives the reason the autoscaler wrote |
 | **A canary left running** (`reliability.app.canary-left-running`) | It started 3 days ago or more, and nobody promoted or aborted it |
 
-For a worker, the first two ids are `size.app.worker-<name>-autoscale-at-most` and
-`size.app.worker-<name>-autoscale-never-scaled`. Advise says nothing about the copies of an
+For a worker, the first three ids are `size.app.worker-<name>-autoscale-at-most`,
+`size.app.worker-<name>-autoscale-never-scaled` and
+`reliability.app.worker-<name>-autoscale-refusing`. Advise says nothing about the copies of an
 autoscaler that is paused or was never approved; [`opscrew status`](logs-and-status.md) shows that.
 
 **Autoscaling isn't proposed as a way to save money yet.** On servers you keep, it saves nothing: a
@@ -188,7 +205,7 @@ once. The [scheduled check](alerts.md) alerts on the same three in the same word
 |---|---|---|
 | **Not connected** (`db.data.replica-stopped`) | No standby is connected to the primary, so changes are on one server only | Soon |
 | **Falling too far behind** (`db.data.replica-unreserved`) | The primary keeps more changes for it than the replica's limit and may drop them | Now |
-| **To be copied again** (`db.data.replica-lost`) | The primary dropped changes it still needs. It names `npx opscrew db replica rebuild` | Soon |
+| **To be copied again** (`db.data.replica-lost`) | The primary dropped changes it still needs, or no longer keeps any for it. It names `npx opscrew db replica rebuild` | Soon |
 
 **A missing index** (`db.app.index-orders`, when convenient): a table of 10,000 rows or more that was
 read in full 100 times or more, 5,000 rows a time on average, against fewer index scans than a tenth
