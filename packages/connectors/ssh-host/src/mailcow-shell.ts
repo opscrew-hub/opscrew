@@ -101,7 +101,8 @@ close_ports() {
  * and no file. Prints the answer, then `opscrew <status> <redirect>`. `api GET|POST <path>
  * [<body>]`: a call with the API key from `mailcow.conf`; `<body>` is JSON with `\\"` for `"`.
  * `login <password>`: whether the admin can log in with it, `accepted`, `refused` (only when
- * mailcow says so) or `unknown`. `wait_ready`: until the API and the login page answer.
+ * mailcow says so, which it is asked to do in English) or `unknown`. `wait_ready`: until the API
+ * and the login page answer.
  */
 const WEB = `ask() {
   curl -q --silent --insecure --noproxy '*' --connect-timeout 10 --max-time "$ASK_SECONDS" --resolve "$HOST:443:127.0.0.1" --write-out '\\nopscrew %{http_code} %{redirect_url}' --config - "https://$HOST$1"
@@ -115,7 +116,7 @@ api() {
   } | ask "/api/v1/$2"
 }
 login() {
-  page=$(printf 'data = "login_user=admin&pass_user=%s"\\n' "$1" | ask /admin) || page=''
+  page=$(printf 'data = "login_user=admin&pass_user=%s"\\n' "$1" | ask '/admin?lang=en-gb') || page=''
   case "\${page##*
 }" in
     "opscrew 302 https://$HOST/admin"*) echo accepted; return 0 ;;

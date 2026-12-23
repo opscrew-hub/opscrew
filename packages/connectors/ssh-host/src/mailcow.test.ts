@@ -413,6 +413,50 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's host scripts", () => {
     expect(asked.join("\n")).not.toContain(ADMIN);
   }, 60_000);
 
+  it("knows that the published password is refused, whatever mailcow's own language", () => {
+    put("german", "x");
+    ok(install());
+    ok(admin());
+    ok(open());
+    expect(h.exists("/state/exposed")).toBe(false);
+    // The page in another language alone would not tell.
+    const seen = h.run(
+      `curl --config - https://mail.example.com/admin <<'EOF'\ndata = "login_user=admin&pass_user=wrong"\nEOF`,
+    );
+    expect(seen.stdout).toContain("Anmeldung");
+  }, 60_000);
+
+  it("reads a DKIM key that mailcow gives in quoted pieces", async () => {
+    ok(install());
+    ok(admin());
+    ok(open());
+    const remote: RemoteExec = {
+      host: "server",
+      run: async (command, options) => {
+        const script = /^sh -c '([\s\S]*)'$/.exec(command)?.[1]?.replaceAll("'\\''", "'") ?? "";
+        const result = h.run(script, String(options?.input ?? ""));
+        return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+      },
+    };
+    const read = () =>
+      inspectMailcow(remote, {
+        app: "post",
+        hostname: "mail.example.com",
+        domain: "example.com",
+        created: true,
+        privilege: "root",
+      });
+    const plain = (await read()).dkim;
+    expect(plain).toEqual({ selector: "dkim", value: "v=DKIM1;k=rsa;t=s;s=email;p=AB/cd+E=" });
+    h.write(
+      "/state/answer-dkim",
+      '{\n    "dkim_txt": "\\"v=DKIM1;k=rsa;t=s;s=email;p=AB\\" \\"\\/cd+E=\\"",\n    "dkim_selector": "dkim",\n    "privkey": ""\n}\nopscrew 200 ',
+    );
+    const inPieces = await read();
+    expect(inPieces.domainReady).toBe(true);
+    expect(inPieces.dkim).toEqual(plain);
+  }, 60_000);
+
   it("an install run again closes the ports first, and keeps the server's own secrets", () => {
     ok(install());
     ok(admin());

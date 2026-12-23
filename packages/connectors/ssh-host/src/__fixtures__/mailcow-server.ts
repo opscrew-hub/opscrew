@@ -142,6 +142,9 @@ special() {
 }
 [ -e "$S/bindings" ] || exit 7
 form='<input name="login_user">'
+failed='Login\\\\u0020failed'
+# mailcow's own default language, unless the request names another.
+case "$path" in *'?lang=en-gb') path=\${path%'?lang=en-gb'} ;; *) [ ! -e "$S/german" ] || failed='Anmeldung\\\\u0020fehlgeschlagen' ;; esac
 case "$path" in
   /admin)
     case "$config" in
@@ -149,7 +152,7 @@ case "$path" in
         pass=\${config##*pass_user=}; pass=\${pass%%'"'*}
         if [ "$pass" = moohoo ]; then special published; else special new; fi
         if [ "$pass" = "$(cat "$S/password")" ]; then end 302 https://mail.example.com/admin/dashboard; fi
-        printf '%s\\n%s' "$form" "mailcow_alert_box('Login\\\\u0020failed', 'danger');"
+        printf '%s\\n%s' "$form" "mailcow_alert_box('$failed', 'danger');"
         end 200 ;;
       *) special page; printf '%s' "$form"; end 200 ;;
     esac ;;
@@ -172,6 +175,7 @@ case "$path" in
     if [ -e "$S/domain" ]; then printf '{\\n    "domain_name": "example.com"\\n}'; else printf '{}'; fi
     end 200 ;;
   /api/v1/get/dkim/example.com)
+    special dkim
     if [ -e "$S/domain" ]; then printf '{\\n    "dkim_txt": "v=DKIM1;k=rsa;t=s;s=email;p=AB\\\\/cd+E=",\\n    "dkim_selector": "dkim",\\n    "privkey": ""\\n}'; else printf '{}'; fi
     end 200 ;;
 esac

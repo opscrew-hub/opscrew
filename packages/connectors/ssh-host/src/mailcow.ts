@@ -182,7 +182,10 @@ const FUNCTIONS = `${FAIL_FUNCTION}\n${MAILCOW_FUNCTIONS}`;
 /** The functions of the steps on mailcow's data (`mailcow-data.ts`). */
 export const MAILCOW_SCRIPT_FUNCTIONS = FUNCTIONS;
 
-/** `domain_ready`: mailcow has the mail domain and a DKIM key for it; sets `$dkim`. */
+/**
+ * `domain_ready`: mailcow has the mail domain and a DKIM key for it; sets `$dkim`. mailcow gives a
+ * long key as quoted pieces, whose quotes go.
+ */
 const DOMAIN_FUNCTIONS = `flat() { printf '%s' "$1" | tr -d ' \\n' | sed 's|\\\\/|/|g'; }
 domain_ready() {
   answer=$(api GET "get/domain/$DOMAIN") || return 1
@@ -191,7 +194,7 @@ domain_ready() {
 }
 dkim_ready() {
   dkim=$(api GET "get/dkim/$DOMAIN") || return 1
-  dkim=$(flat "$dkim")
+  dkim=$(flat "$dkim" | sed 's/\\\\"//g')
   case "$dkim" in *'"dkim_txt":"v=DKIM1;'*) ;; *) return 1 ;; esac
 }`;
 
