@@ -96,6 +96,94 @@ the second app's provision, deploys and removal never restart the first app's co
 is shared, though, so a deploy that brings a newer version of it (after you update OpsCrew)
 restarts the edge once, for both apps.
 
+## From GitHub Actions or without the first app's folder
+
+The steps above need both repositories on the computer that provisioned the first app. When the
+second app is set up on another computer, or in GitHub Actions from the hosted dashboard, the first
+app's project hands over the server's **facts** instead, and lets the second app in with a plan you
+approve. The first app's deploy key never leaves its own project. This works for a server OpsCrew
+created; for a [server of yours](#when-the-other-app-is-on-a-server-of-yours), answer the second
+app's server questions with its own login.
+
+1. **In the first app's repository, export the facts.** This changes nothing:
+
+   ```bash
+   cd /home/you/code/shop
+   npx opscrew shares export --out ~/shop-server-facts.json
+   ```
+
+   The facts are the first app's name, environment and plan, the server's address, its SSH port and
+   its host key. They hold no password or key, but they do hold the server's address, so the file
+   must be outside the repository folder (OpsCrew refuses a path inside it) and never committed.
+   Export stops, as step 2's checks do, when the first app can't take a second one.
+
+2. **In the second app's repository, run the interview** and answer the server question with the
+   facts file instead of a folder:
+
+   ```yaml
+   provider: own
+   server.shares: /home/you/shop-server-facts.json
+   ```
+
+   OpsCrew asks nothing about the first app's apps or environments: the facts name them. It saves
+   the server's address on this computer only, and pins its host key, so a different server at
+   that address later stops every command. Running the interview again asks for the facts again.
+
+3. **Still in the second app's repository, make the join request:**
+
+   ```bash
+   npx opscrew shares request --out ~/blog-join.json
+   ```
+
+   It makes the app's deploy key when it has none, and writes a short request: the app's name,
+   environment, repository, its public key, and which first app it joins. Without `--out` it
+   prints the request.
+
+4. **In the first app's repository, let it in:**
+
+   ```bash
+   npx opscrew shares join --request ~/blog-join.json
+   ```
+
+   Its host plan adds one line to the `deploy` user's keys: the second app's key. Every other line
+   stays as it is. The summary names the second app's repository and its key's fingerprint, and
+   repeats the [shared-access warning](#who-can-reach-what): that key can run Docker as `deploy`,
+   so it reaches every app on the server. When the second app is already on the server with another
+   key (a request made again, or on another computer), the summary names that key's fingerprint
+   and says it stops working: whatever still uses it can no longer log in. OpsCrew refuses a
+   request whose key is already another app's deploy key, the first app's included. You approve the
+   plan by its hash, as every plan. A request changed after the plan was shown changes the hash, so
+   an approval of the old one changes nothing. In a script, `--plan-only` shows the plan and its
+   hash, and `--approve <hash>` applies exactly that plan.
+
+5. **In the second app's repository, run `design`, `adapt` and `provision`** as in steps 3 to 5
+   above. They read the first app's plan from the facts and log in with the second app's own key.
+   A server that refuses that key stops them, saying the first app's project hasn't run step 4.
+   That also happens when the first app's project runs `provision` between steps 4 and 5: it
+   removes the joined key, which no app's record on the server names yet. Run step 4 again.
+
+6. **In the first app's repository, run `design` and `provision`** again, so its plan takes in
+   the second app (a game server's ports, for example).
+
+Use the same OpsCrew release in both repositories: a second app whose release can't read the first
+app's plan in the facts stops and says so.
+
+From the hosted dashboard, the same steps run as GitHub Actions runs in each repository (see
+[Running OpsCrew in GitHub Actions](actions-runs.md)), and nothing goes through your computer:
+
+- **step 1** runs in the first repository with `--seal-for <owner/repo>` and the second
+  repository's Actions public key (`--seal-key-id`, `--seal-key`) instead of `--out`. The facts
+  leave the run only sealed to that key, and the dashboard stores them as the second repository's
+  secret `OPSCREW_SHARED_SERVER`. `--out` is refused there, so the address never lands in the
+  runner's workspace;
+- **steps 2 and 3** run in the second repository, the interview answering
+  `server.shares: $OPSCREW_SHARED_SERVER` from that secret;
+- **step 4** runs in the first repository as two runs: a plan run that shows you the plan and its
+  hash, and, once you type that hash in the dashboard, the apply run. Nobody else can approve it;
+- **steps 5 and 6** run as any design and provision runs do.
+
+The first repository's run page names the second app's repository.
+
 ## When the other app is on a server of yours
 
 The same interview option takes an app on a [server you already have](own-server.md), when that
@@ -264,6 +352,19 @@ from its repository folder on this computer. Keep that folder where the intervie
 the interview again with its new place.
 
 `destroy` doesn't need it: it logs in with the second app's own key.
+
+A second app set up [from the server's facts](#from-github-actions-or-without-the-first-apps-folder)
+reads the first app's plan from the facts instead, so these commands need no folder. Three things
+still need the first app's folder on this computer, and stop before any change with the facts,
+saying so:
+
+- moving the second app beside another app with `npx opscrew retarget --to own`;
+- [moving the app to another Cloudflare account](cloudflare-move.md);
+- `npx opscrew env add` putting a new environment on the shared server. Give the environment a
+  server of its own, or run the interview with the first app's folder.
+
+Removing a second app set up from the facts also forgets its login, so setting it up again starts
+from step 2 with fresh facts.
 
 ## Removing the second app
 
