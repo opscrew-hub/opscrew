@@ -12,7 +12,7 @@
 import { readFile } from "node:fs/promises";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { PhaseName, ServerSnapshotApi, VpsConnector } from "@opscrew/contracts";
-import { durationText, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { durationText, isPpk, OpsCrewError, publicKeyFromPpk, sha256Hex } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider, ordersInLocation } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
@@ -166,13 +166,14 @@ function variableKey(value: string): string {
  * The public half of the login OpsCrew records for the server it creates (074 design 5), which
  * the server gets when it is created: `OPSCREW_ADMIN_SSH_PUBLIC_KEY` when set (a run on the user's
  * own runner, which has neither the key file nor an agent); otherwise the key file's `.pub` beside
- * it (the private key is never read), or with the SSH agent the one key it holds (`ssh-add -L`).
+ * it, else a PuTTY key file's own public key (any other private key is never used), or with the SSH
+ * agent the one key it holds (`ssh-add -L`).
  * @throws OpsCrewError `PHASE_PRECONDITION` before anything changes when the variable holds
  * anything but one public key line, the `.pub` file is missing or holds no key, or the agent holds
- * no key or several.
+ * no key or several; `INVALID_INPUT` for a PuTTY key file OpsCrew can't use (`publicKeyFromPpk`).
  */
 export async function adminPublicKey(
-  deps: Pick<PhaseDeps, "env" | "runner">,
+  deps: Pick<PhaseDeps, "env" | "runner" | "redactor">,
   created: Pick<CreatedServer, "agent" | "keyPath">,
   homeDir?: string,
 ): Promise<string> {
@@ -191,9 +192,13 @@ export async function adminPublicKey(
       { hint: NAME_THE_KEY },
     );
   }
-  const file = `${ownServerKeyFile(created, deps.env, homeDir)}.pub`;
-  const [key] = publicKeys(await readFile(file, "utf8").catch(() => ""));
+  const file = `${ownServerKeyFile(created, deps.env, homeDir)}`;
+  const [key] = publicKeys(await readFile(`${file}.pub`, "utf8").catch(() => ""));
   if (key !== undefined) return key;
+  const ppk = await readFile(file).catch(() => undefined);
+  if (ppk !== undefined && isPpk(ppk.toString("latin1"))) {
+    return publicKeyFromPpk(ppk, file, deps.redactor);
+  }
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `OpsCrew needs the public half of the SSH key it logs in to the server with, ${created.keyPath}.pub, which is not on this computer or holds no public key. Nothing was changed.`,

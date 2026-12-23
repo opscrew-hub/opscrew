@@ -87,19 +87,23 @@ function openSshKey(type: string, publicBlob: Buffer, fields: Buffer[], comment:
   ].join("\n");
 }
 
+/** The key in a PuTTY key file, its MAC checked. */
+interface PpkKey {
+  type: string;
+  publicBlob: Buffer;
+  /** Its own fields in OpenSSH's private section. */
+  fields: Buffer[];
+  comment: string;
+}
+
 /**
- * The OpenSSH private key in an unencrypted PuTTY key file (version 2 or 3; the format is in
- * appendix C of PuTTY's manual). `data` is the content of `file`, which only the errors name. The
- * file's private lines and the converted text are registered with `redactor` as soon as they are
- * read or made.
+ * The key in an unencrypted PuTTY key file (version 2 or 3; the format is in appendix C of PuTTY's
+ * manual). `data` is the content of `file`, which only the errors name. The file's private lines
+ * are registered with `redactor` as soon as they are read.
  * @throws OpsCrewError `INVALID_INPUT` for a file with a passphrase, a damaged one (its MAC is
  * checked), another version, or a key type OpsCrew doesn't convert. No error quotes the content.
  */
-export function openSshFromPpk(
-  data: Buffer,
-  file: string,
-  redactor: Pick<Redactor, "addLiteral">,
-): string {
+function readPpkKey(data: Buffer, file: string, redactor: Pick<Redactor, "addLiteral">): PpkKey {
   // The comment may hold any bytes, and the MAC covers them: latin1 keeps each as it is.
   const lines = data.toString("latin1").split(/\r\n|\n|\r/);
   let at = 0;
@@ -162,10 +166,37 @@ export function openSshFromPpk(
   if (header("Private-MAC").toLowerCase() !== mac.digest("hex") || fields === undefined) {
     throw damaged();
   }
+  return { type, publicBlob, fields, comment };
+}
 
+/**
+ * The OpenSSH private key in an unencrypted PuTTY key file, always the same text for the same key
+ * file. `data` is the content of `file`, which only the errors name. The file's private lines and
+ * the converted text are registered with `redactor`.
+ * @throws OpsCrewError `INVALID_INPUT`, as {@link readPpkKey}.
+ */
+export function openSshFromPpk(
+  data: Buffer,
+  file: string,
+  redactor: Pick<Redactor, "addLiteral">,
+): string {
+  const { type, publicBlob, fields, comment } = readPpkKey(data, file, redactor);
   const text = openSshKey(type, publicBlob, fields, comment);
   for (const secret of [text, ...text.split("\n").filter((line) => !line.startsWith("-----"))]) {
     redactor.addLiteral(secret, "ssh-key");
   }
   return text;
+}
+
+/**
+ * The public key of an unencrypted PuTTY key file, as `<type> <base64>`, once the file's MAC is
+ * checked. The arguments and errors are {@link openSshFromPpk}'s.
+ */
+export function publicKeyFromPpk(
+  data: Buffer,
+  file: string,
+  redactor: Pick<Redactor, "addLiteral">,
+): string {
+  const { type, publicBlob } = readPpkKey(data, file, redactor);
+  return `${type} ${publicBlob.toString("base64")}`;
 }

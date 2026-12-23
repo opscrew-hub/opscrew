@@ -7,6 +7,7 @@ import {
   findExecutable,
   isPpk,
   openSshFromPpk,
+  publicKeyFromPpk,
   Redactor,
   restrictPrivateKeyPermissions,
 } from "./index";
@@ -62,6 +63,18 @@ describe("openSshFromPpk (FR-9902)", () => {
       expect(read.stdout.trim().split(" ").slice(0, 2).join(" ")).toBe(ppk.publicKey);
     },
   );
+
+  it.each(cases)("reads the public key of a %s key of version %i (FR-9909)", (type, version) => {
+    const ppk = fakePpk({ type, version: version as 2 | 3 });
+    const redactor = new Redactor();
+    expect(publicKeyFromPpk(Buffer.from(ppk.text), FILE, redactor)).toBe(ppk.publicKey);
+    expect(redactor.redact(ppk.publicKey)).toBe(ppk.publicKey);
+    for (const line of ppk.privateLines.filter((text) => text.length >= 8)) {
+      expect(redactor.redact(line)).not.toContain(line);
+    }
+    const changed = Buffer.from(ppk.text.replace("test key", "other key"));
+    expect(() => publicKeyFromPpk(changed, FILE, redactor)).toThrow("is damaged");
+  });
 
   it("pads an Ed25519 key PuTTY wrote without its leading zeros", () => {
     const seed = Buffer.concat([Buffer.alloc(30, 7), Buffer.alloc(2)]);
