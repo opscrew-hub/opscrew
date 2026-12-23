@@ -379,7 +379,8 @@ export function serverSteps(
   /** `$RUNNING_IMAGE`: the image the server runs now (empty before the first deploy). */
   const runningImageLine = `RUNNING_IMAGE="$( ${onTarget(`cat ${targetDir}/.env 2> /dev/null || true`)} | sed -n 's/^APP_IMAGE=//p')"`;
   const serverLoginLine = onServer
-    ? `umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && printf '%s\\n' "${token}" | DOCKER_CONFIG=${targetDockerConfig} docker login "$REGISTRY_HOST" -u "${user}" --password-stdin`
+    ? // In a subshell: the files the job copies next keep the modes the app's containers can read.
+      `(umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && printf '%s\\n' "${token}" | DOCKER_CONFIG=${targetDockerConfig} docker login "$REGISTRY_HOST" -u "${user}" --password-stdin)`
     : `printf '%s\\n' "${token}" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && DOCKER_CONFIG=${targetDockerConfig} docker login '$REGISTRY_HOST' -u '${user}' --password-stdin"`;
   const serverLogoutFunc = onServer
     ? `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true;${onExit} }`

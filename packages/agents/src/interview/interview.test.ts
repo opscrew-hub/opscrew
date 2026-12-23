@@ -243,6 +243,27 @@ describe("signing and deploy tags", () => {
     ).toThrow(/deployTags must be one of off, tag, tag-and-release/);
   });
 
+  it("asks neither for a repository that isn't on GitHub, and leaves both out of its answers", async () => {
+    expect(question("signImages", { platform: "GitLab" })).toBeUndefined();
+    expect(question("deployTags", { platform: "GitLab" })).toBeUndefined();
+
+    const runner = new ScriptedRunner((_command, args) => ({
+      exitCode: 0,
+      stdout: args.includes("get-url") ? "https://codeberg.org/acme/shop.git\n" : "true\n",
+      stderr: "",
+    }));
+    const deps = await createTestPhaseDeps({ root: await project("static-vite"), runner });
+    const { requirements } = await runInterview(deps, {
+      answers: { ...BASE_ANSWERS, signImages: true, deployTags: "tag" },
+    });
+    expect(requirements.signImages).toBeUndefined();
+    expect(requirements.deployTags).toBeUndefined();
+    const warnings = deps.reporter.lines.filter((l) => l.level === "warn").map((l) => l.message);
+    expect(warnings).toContain(
+      "Left out of your answers: signing images and tagging deploys. OpsCrew does that only for a repository on GitHub so far, and this one is on Forgejo.",
+    );
+  });
+
   it("warns once signing is on for a private repository, and shows image retention", async () => {
     const deps = await createTestPhaseDeps({ root: await project("static-vite") });
     await runInterview(deps, {

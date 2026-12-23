@@ -192,7 +192,7 @@ export async function destroySftp(
   if (!hasDeployment(plan) && (recorded?.objects.length ?? 0) === 0) throw nothingDeployed(plan);
   deps.reporter.step("Checking your SFTP host and GitHub access");
   const reach = await reachSftpHost(deps, plan);
-  const github = await resolveGitHub(deps, options.services ?? {});
+  const github = await resolveGitHub(deps, plan, options.services ?? {});
   const { hostname, account, folder } = reach;
   const destroyPlan = buildSftpDestroyPlan(
     { account, environment: environmentOf(plan), hostname },

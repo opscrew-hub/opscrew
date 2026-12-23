@@ -7,7 +7,7 @@ import type { CheckWorkflowState } from "@opscrew/connector-github";
 import { errorText, isUserFacingError } from "@opscrew/core";
 import { CHECK_LABEL, CHECK_WORKFLOW_FILE } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { checksInActions, usesUptimeWorker } from "../check/settings";
+import { checkLeftOut, checksInActions, usesUptimeWorker } from "../check/settings";
 import { uptimeStatusLines } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import type { GitHubApi } from "../provision/types";
@@ -53,6 +53,8 @@ export async function checkStateReport(
   github?: Pick<GitHubApi, "checkWorkflowState" | "openIssues"> | null,
 ): Promise<{ lines: string[]; check?: CheckState }> {
   if (usesUptimeWorker(plan)) return { lines: await uptimeStatusLines(deps, plan) };
+  const leftOut = checkLeftOut(plan);
+  if (leftOut !== undefined) return { lines: [leftOut] };
   if (!checksInActions(plan)) return { lines: [] };
   const head = `Scheduled check (.github/workflows/${CHECK_WORKFLOW_FILE}, read from GitHub now):`;
   try {

@@ -509,6 +509,11 @@ the environment. Its server, data and domain stay as they are.
 
 ## Promotion
 
+`opscrew promote` works only for a repository on GitHub so far. On
+[Forgejo](forgejo.md#roll-back-or-promote) and [Gitea](gitea.md#roll-back-or-promote) it stops
+before anything happens and names the workflow to start by hand, with its inputs. The pipelines of
+GitLab, Azure DevOps and Bitbucket promote no image.
+
 An environment gets new versions in one of two ways:
 
 - **From its branch:** each push builds the image once and deploys it to this environment.

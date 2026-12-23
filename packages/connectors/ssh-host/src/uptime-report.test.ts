@@ -269,11 +269,79 @@ describe("planning the uptime-report step", () => {
     ).toBe("change");
   });
 
+  it("takes the entry of an Azure DevOps project, a GitLab subgroup and a group with _ (102)", () => {
+    for (const entry of [
+      "acme.2FMy.20Project/web/shop/prod",
+      "group.2Fsub/web/shop/prod",
+      "my_group/web/shop/prod",
+      // An owner that starts with a letter outside ASCII.
+      ".C3.9Cbung/web/shop/prod",
+    ]) {
+      const enable = { ...REPORT, entry };
+      const plan = planUptimeReport({ app: "shop", facts: NO_FACTS, enable });
+      expect(plan.steps.map((step) => step.id)).toEqual(["uptime-report"]);
+      expect(uptimeReportConfigText("shop", enable)).toContain(entry);
+    }
+  });
+
+  it("names the entry in the title as it's given: the repository's own name, not its id (102)", () => {
+    const enable = { ...REPORT, entry: "acme.2FMy.20Project/web/shop/prod" };
+    const named = planUptimeReport({
+      app: "shop",
+      facts: NO_FACTS,
+      enable,
+      name: "acme/My Project/web/shop/prod",
+    });
+    expect(stepOf(named).title).toContain("checks of acme/My Project/web/shop/prod to");
+    expect(stepOf(named).params.entry).toBe(enable.entry);
+    const plain = planUptimeReport({ app: "shop", facts: NO_FACTS, enable: REPORT, name: ENTRY });
+    expect(hostPlanHash(plain)).toBe(
+      hostPlanHash(planUptimeReport({ app: "shop", facts: NO_FACTS, enable: REPORT })),
+    );
+  });
+
+  it("removes the same app's report for the repository's earlier address in a second step, never another app's (102)", () => {
+    const facts = installed();
+    facts.instances.push(
+      ...installed({ ...REPORT, entry: "acme/shop/blog/prod" }, "blog").instances,
+    );
+    const enable = { ...REPORT, entry: "acme/store/shop/prod" };
+    const plan = planUptimeReport({ app: "shop", facts, enable });
+    expect(plan.steps).toHaveLength(2);
+    expect(plan.steps[0]?.params.instance).toBe(uptimeReportInstance(enable.entry));
+    expect(plan.steps[1]).toMatchObject({
+      id: "uptime-report",
+      title: `Remove the uptime report ${INSTANCE}, the one for the repository's earlier address`,
+      state: "change",
+      params: { remove: true, instances: INSTANCE, shared: false },
+    });
+  });
+
+  it("turns the app's reports off by its name, also one for the repository's earlier address (102)", () => {
+    const facts = installed();
+    facts.instances.push(
+      ...installed({ ...REPORT, entry: "acme/shop/blog/prod" }, "blog").instances,
+    );
+    const disable = { entry: "acme/store/shop/prod" };
+    const step = stepOf(planUptimeReport({ app: "shop", facts, disable }));
+    expect(step).toMatchObject({
+      title: `Remove the uptime report ${INSTANCE}, the one for the repository's earlier address`,
+      state: "change",
+      params: { remove: true, instances: INSTANCE, shared: false },
+    });
+    const last = stepOf(planUptimeReport({ app: "shop", facts: installed(), disable }));
+    expect(last.params).toEqual({ remove: true, instances: INSTANCE, shared: true });
+    expect(
+      stepOf(planUptimeReport({ app: "docs", facts, disable: { entry: "acme/shop/docs/prod" } })),
+    ).toMatchObject({ state: "in-place", reason: "Not on this server." });
+  });
+
   it("refuses settings that are not valid before anything is planned", () => {
     for (const enable of [
       { ...REPORT, url: "https://example.com/report" },
       { ...REPORT, url: "http://opscrew-uptime.acme.workers.dev/report" },
       { ...REPORT, entry: "acme/shop" },
+      { ...REPORT, entry: "acme/My Project/web/shop/prod" },
       { ...REPORT, server: "a b" },
       { ...REPORT, hosts: ["Shop.Example.com"] },
       { ...REPORT, keySha256: KEY_SHA256.toUpperCase() },

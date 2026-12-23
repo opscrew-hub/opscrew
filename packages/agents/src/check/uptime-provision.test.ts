@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { UPTIME_RESOURCES, uptimeEntryKey, uptimeSecretName } from "@opscrew/connector-cloudflare";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { ApprovalRequest, ResourceChange } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { UPTIME_WORKER } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -21,6 +22,7 @@ import {
   createTestPhaseDeps,
   FakeEngine,
   FakeGitHub,
+  FakeGitPlatform,
   fakeCloudflare,
   fakeSharedCloudflare,
   planJsonFor,
@@ -33,6 +35,7 @@ import {
 } from "../testing";
 import { readReportKey } from "./key";
 import { UPTIME_ONLY_LINE } from "./reports";
+import { applyUptimeTeardown, planUptimeTeardown, uptimeTeardownNote } from "./uptime";
 import {
   FakeReportServer,
   fakeUptimeAccount,
@@ -194,6 +197,96 @@ describe.skipIf(!findExecutable("git"))("provision with the Cloudflare uptime Wo
     const seen = JSON.stringify([deps.reporter.lines, deps.audit.entries, handler.requests]);
     expect(seen).not.toContain(WEBHOOK_URL);
     expect(seen).not.toContain(key?.value);
+  });
+
+  it("applies the uptime plan for a repository on Forgejo too, under its own name there", async () => {
+    const cicd = { provider: "forgejo-actions", registry: "forgejo-registry", branch: "main" };
+    const s = await setup(DeployPlanSchema.parse({ ...workerPlan(), cicd }));
+    const url = "https://codeberg.org/alice/shop.git";
+    await s.git(s.root, "remote", "set-url", "origin", url);
+    await s.git(s.root, "remote", "set-url", "--push", "origin", s.bare);
+    const services = { ...s.services, github: null, gitPlatform: new FakeGitPlatform().client };
+    await runProvision(s.deps, { services });
+
+    const id = "alice/shop/shop/prod";
+    expect(s.account.uptime.namespace("opscrew-uptime")?.values.has(uptimeEntryKey(id))).toBe(true);
+    expect(s.account.uptime.scripts.get("opscrew-uptime")?.secrets.has(uptimeSecretName(id))).toBe(
+      true,
+    );
+    expect(s.deps.reporter.text()).not.toContain("The scheduled check does NOT run");
+  });
+
+  it.each([
+    {
+      what: "in an Azure DevOps project with a space",
+      url: "https://acme@dev.azure.com/acme/My%20Project/_git/web",
+      cicd: {
+        provider: "azure-pipelines",
+        registry: "acr",
+        registryHost: "acmeshop.azurecr.io",
+        branch: "main",
+      },
+      id: "acme.2FMy.20Project/web/shop/prod",
+      label: "acme/My Project/web (shop, prod)",
+    },
+    {
+      what: "in a GitLab subgroup",
+      url: "git@gitlab.com:group/sub/web.git",
+      cicd: { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" },
+      id: "group.2Fsub/web/shop/prod",
+      label: "group/sub/web (shop, prod)",
+    },
+    {
+      what: "in a GitLab group with an underscore",
+      url: "git@gitlab.com:my_group/web.git",
+      cicd: { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" },
+      id: "my_group/web/shop/prod",
+      label: "my_group/web (shop, prod)",
+    },
+  ])("plans, applies and removes the entry of a repository $what", async (c) => {
+    const plan = DeployPlanSchema.parse({ ...workerPlan(), cicd: c.cicd });
+    const s = await setup(plan);
+    await s.git(s.root, "remote", "set-url", "origin", c.url);
+    await s.git(s.root, "remote", "set-url", "--push", "origin", s.bare);
+    const platform = Object.assign(new FakeGitPlatform(), {
+      ensurePipeline: async () => undefined,
+      restrictPipelineVariables: async () => undefined,
+    });
+    const services = { ...s.services, github: null, gitPlatform: platform.client };
+    const env = {
+      ...s.deps.env,
+      OPSCREW_REGISTRY_USER: "acmeshop",
+      OPSCREW_REGISTRY_TOKEN: fakeSecret("generic-password", "registry"),
+    };
+    await runProvision({ ...s.deps, env }, { services });
+
+    const uptime = s.handler.requests.filter((r) => r.title.includes("uptime plan"));
+    expect(uptime.map((r) => r.title)).toEqual([
+      expect.stringContaining(`Apply the Cloudflare uptime plan for ${c.label} (`),
+    ]);
+    const values = () => s.account.uptime.namespace("opscrew-uptime")?.values;
+    expect(values()?.has(uptimeEntryKey(c.id))).toBe(true);
+    const secrets = s.account.uptime.scripts.get("opscrew-uptime")?.secrets;
+    expect(secrets?.has(uptimeSecretName(c.id))).toBe(true);
+    // The server reports for that same entry.
+    expect(s.server.applies).toHaveLength(1);
+    expect(JSON.stringify(s.server.applies[0]?.plan)).toContain(c.id);
+
+    // The teardown finds the entry again, with this computer's record gone too.
+    await rm(join(s.deps.paths.stateDir, "uptime.json"));
+    const step = await planUptimeTeardown(s.deps, plan, {
+      services,
+      github: {},
+      command: "opscrew destroy",
+    });
+    if (step === undefined) throw new Error("no teardown planned");
+    expect(uptimeTeardownNote(step)[0]).toContain(`the uptime check's entry for ${c.label} from`);
+    await applyUptimeTeardown(s.deps, plan, step, {
+      command: "opscrew destroy",
+      phase: "provision",
+    });
+    expect(s.account.uptime.namespace("opscrew-uptime")).toBeUndefined();
+    expect(s.account.uptime.scripts.has("opscrew-uptime")).toBe(false);
   });
 
   it("--plan-only shows the uptime plan with its hash and changes nothing in Cloudflare", async () => {

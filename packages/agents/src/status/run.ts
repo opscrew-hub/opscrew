@@ -93,6 +93,7 @@ export interface ComponentStatusOptions {
     | "own"
     | "portainer"
     | "runnerGitHub"
+    | "gitPlatform"
     | "cloudflare"
     | "sharedCloudflare"
     | "github"
@@ -379,7 +380,7 @@ export async function componentStatusReport(
         : [];
     // A second app's public ports its first app's plan doesn't open in the firewall yet (094).
     const sharedPorts = await secondAppPortsLines(deps, plan);
-    const runner = await runnerStatusLines(deps, plan, options.services?.runnerGitHub);
+    const runner = await runnerStatusLines(deps, plan, options.services);
     const remote = options.services?.remote;
     // Self-hosted monitoring's line (feature 020): this environment's servers still sending.
     const monitoring = await monitoringStatusReport(deps, plan, remote ? { remote } : {});

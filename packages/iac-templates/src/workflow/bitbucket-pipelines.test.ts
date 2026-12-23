@@ -118,6 +118,23 @@ describe("Bitbucket Cloud Pipelines renderer (Feature 062)", () => {
     expect(deploySecretNamesFor(plan)).not.toContain("OPSCREW_REGISTRY_USER");
   });
 
+  it("stops the build on a runner without the server's CPU, before anything else", () => {
+    const { content } = renderBitbucketPipeline(bitbucketPlan("bitbucket-packages"), testContext());
+    const [build, ...others] = collectScripts(parsedDoc(content));
+    const [first, check] = build?.script.split("\n") ?? [];
+    expect(first).toBe("set -eu");
+    expect(check).toContain("The server is x86-64 and this runner is not");
+    expect(others.some((s) => s.script.includes("uname -m"))).toBe(false);
+    if (SH_BIN === undefined) return;
+    for (const [machine, status] of [
+      ["x86_64", 0],
+      ["aarch64", 1],
+    ] as const) {
+      const run = spawnSync(SH_BIN, ["-c", `uname() { echo ${machine}; }\n${check}`]);
+      expect(run.status, machine).toBe(status);
+    }
+  });
+
   it("fails closed when target host and known_hosts are unpinned and ignores runtime OPSCREW_HOST when pinned", () => {
     const plan = bitbucketPlan("ghcr", "ghcr.io/acme");
     const unpinned = renderBitbucketPipeline(plan, testContext());

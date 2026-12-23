@@ -18,6 +18,7 @@ pipelines:
                   - docker
                 script:
                   - set -eu
+                  - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Bitbucket'\\''s own runners build it, so deploy to a server with this runner'\\''s CPU type, or from a repository on another Git host.' >&2; exit 1 ;; esac
                   - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
                   - REGISTRY_HOST='crg.apkg.io'
                   - APP_IMAGE_BASE='crg.apkg.io/acme/shop'
@@ -1112,6 +1113,7 @@ pipelines:
                   - docker
                 script:
                   - set -eu
+                  - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Bitbucket'\\''s own runners build it, so deploy to a server with this runner'\\''s CPU type, or from a repository on another Git host.' >&2; exit 1 ;; esac
                   - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
                   - REGISTRY_HOST='docker.io'
                   - APP_IMAGE_BASE='docker.io/acme/shop'
@@ -2206,6 +2208,7 @@ pipelines:
                   - docker
                 script:
                   - set -eu
+                  - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Bitbucket'\\''s own runners build it, so deploy to a server with this runner'\\''s CPU type, or from a repository on another Git host.' >&2; exit 1 ;; esac
                   - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
                   - REGISTRY_HOST='ghcr.io'
                   - APP_IMAGE_BASE='ghcr.io/acme/shop'

@@ -60,7 +60,7 @@ describe("Forgejo and Gitea Actions workflows (Feature 043)", () => {
     expect(rendered.content).toContain(
       "REGISTRY_TOKEN: ${{ secrets.OPSCREW_REGISTRY_TOKEN || secrets.GITHUB_TOKEN }}",
     );
-    expect(rendered.content).toContain("identity=https://codeberg.org/$GITHUB_REPOSITORY/");
+    expect(rendered.content).toContain('"https://codeberg.org/api/v1/repos/$GITHUB_REPOSITORY/');
     expect(rendered.content).not.toContain("https://github.com/$GITHUB_REPOSITORY");
     expect(rendered.content).not.toContain("ghcr.io");
     expect(rendered.content).not.toContain("ubuntu-24.04-arm");
@@ -87,7 +87,7 @@ describe("Forgejo and Gitea Actions workflows (Feature 043)", () => {
       "REGISTRY_TOKEN: ${{ secrets.OPSCREW_REGISTRY_TOKEN || secrets.GITHUB_TOKEN }}",
     );
     expect(rendered.content).toContain(
-      "identity=https://gitea.example.internal/$GITHUB_REPOSITORY/",
+      '"https://gitea.example.internal/api/v1/repos/$GITHUB_REPOSITORY/',
     );
     expect(rendered.content).toContain("runs-on: opscrew-shop-prod");
     expect(rendered.content).not.toContain("[self-hosted,");
@@ -108,6 +108,20 @@ describe("Forgejo and Gitea Actions workflows (Feature 043)", () => {
     expect(rendered.content).toContain("github.ref == 'refs/heads/production'");
     expect(rendered.content).toContain('BUILD_BRANCH: "production"');
     expect(rendered.content).not.toContain("\n    environment:");
+  });
+
+  it("names the pushed image in the build job's log too, which GitHub's workflow leaves to the summary", () => {
+    const line = 'echo "Pushed $NAME:$GITHUB_SHA as $ref."';
+    for (const [provider, registry] of [
+      ["forgejo-actions", "forgejo-registry"],
+      ["gitea-actions", "gitea-registry"],
+    ] as const) {
+      const { content } = renderWorkflow(makePlan({ provider, registry }), testContext());
+      expect(content).toContain(line);
+      expect(content).toContain('as \\`$ref\\`." >> "$GITHUB_STEP_SUMMARY"');
+    }
+    const github = renderWorkflow(testPlan({ domain: "shop.example.com" }), testContext());
+    expect(github.content).not.toContain(line);
   });
 
   it("refuses non-VPS targets in renderWorkflow for forgejo-actions and gitea-actions", () => {

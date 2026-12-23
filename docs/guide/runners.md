@@ -1,5 +1,8 @@
 # Self-hosted runners: where the deploy job runs
 
+This page describes GitHub's runners; [GitLab, Forgejo, and Gitea
+runners](#gitlab-forgejo-and-gitea-runners) says what differs there.
+
 Each environment's deploy job can run in one of four places. By default the image is built on
 [GitHub](https://github.com/)'s machines; an environment can also build it on its own runner (see
 [Builds on your own hardware](#builds-on-your-own-hardware)).
@@ -351,7 +354,97 @@ and removal tokens, the runner list and the fork pull request policy. See
 
 ## GitLab, Forgejo, and Gitea runners
 
-OpsCrew installs a runner only for repositories on GitHub so far. Installing one for GitLab, Forgejo
-and Gitea is being built ([#384](https://github.com/opscrew-hub/opscrew/issues/384)). Until then,
-leave `environment.runner` at its default there: the jobs run on GitLab's own runners, or on the
-runner your Forgejo or Gitea already has.
+`runner: server` and `runner: host` also work for a repository on [GitLab](gitlab.md),
+[Forgejo](forgejo.md) or [Gitea](gitea.md). OpsCrew installs that platform's own runner the same way
+as GitHub's: a pinned version checked by its SHA-256, run by `deploy` as its own service, in
+`/srv/runners/<app>`, through the host plan you approve (its step is `platform-runner`). `status`,
+`secure`, `drift` and `destroy` treat it as they do GitHub's, and `runner: github` means the
+platform's own machines, or the runners your instance already has. `runner: local` works with GitHub
+only, and `build: runner` is untested on these platforms.
+
+| | GitLab | Forgejo | Gitea |
+|---|---|---|---|
+| Runner installed | GitLab Runner, with its shell executor | Forgejo Runner, in host mode | Gitea Runner, in host mode |
+| Oldest server it works with | no fixed limit; GitLab advises a runner of its own version, and a much older self-managed GitLab is untested | Forgejo 15 | Gitea 1.26.2 |
+| Jobs it runs with `runner: server` | deploy and rollback, and the health check of a [server at home](home-hosting.md) without Cloudflare's proxy | deploy | deploy |
+| Jobs it runs with `runner: host` | all but merge request previews | deploy | deploy |
+| Needs another runner | with `runner: server`, one that takes untagged jobs and can run Docker in Docker, such as GitLab's own; with `runner: host`, only for previews | one with the label `ubuntu-latest`, for the build and the other jobs | the same |
+| Token rights on top of the usual | `create_runner`, and a role that may manage the project's runners | administration of the repository | administration of the repository |
+
+A native game server has no image to build, so its workflow is the deploy job alone, and needs no
+other runner.
+
+OpsCrew checks these before it changes anything, and stops with what to do when one fails:
+
+- **The repository is private.** A public one is refused, and so is GitLab's "internal", which every
+  account on the instance can read. There is no approval setting to make up for it, as there is on
+  GitHub.
+- **The server is new enough** for the runner (Forgejo 15, Gitea 1.26.2).
+- **On GitLab, the deploy branch is protected,** because the runner takes only protected branches'
+  jobs. Protect it under **Settings > Repository > Protected branches**.
+
+**Only this repository, only this environment.** The runner is registered for the one repository
+and has only the label `opscrew-<app>-<env>`. On GitLab it is also locked to the project and takes
+no untagged jobs. Forgejo and Gitea choose a runner by label alone, so give no other runner of the
+instance or the organization that label.
+
+**The token.** OpsCrew asks the platform for it only while the approved host plan is applied, and
+passes it to the setup on standard input. OpsCrew never stores or shows it. Gitea's registration
+token can be used again until someone resets it, so a leak of it would matter longer than one of
+GitHub's; reset it in the repository's runner settings when in doubt.
+
+**What the runner's jobs can do.** They run as `deploy`, whose Docker access is close to root on the
+server, and they can read the runner's own credentials in its folder. Who can use that depends on
+the platform:
+
+- **GitLab:** anyone who can push to a protected branch, since the runner takes only those branches'
+  jobs.
+- **Forgejo and Gitea:** anyone who can push to **any** branch of the repository, because a workflow
+  on any branch can name the runner's label. Protecting the deploy branch doesn't change that, so
+  give write access only to people you would trust with the server.
+- **Pull requests from forks, on Forgejo and Gitea:** the jobs of someone with only read access wait
+  for an approval, so read the change first. Gitea stops asking once that person has a merged pull
+  request in the repository, and Forgejo after you choose "Approve always" for them.
+
+**The production server never builds the image** ([why](#why-the-production-server-never-builds)).
+With `runner: server`, the build runs on another runner: GitLab's own, or one your GitLab, Forgejo
+or Gitea already has. When it has none, the build job waits. On GitLab the answer is
+`runner: host`: the [runner machine](#runner-machines) then runs the build too, and must have the
+server's CPU type, since it builds for its own. On any other runner the build first checks that its
+CPU type (x86-64 or ARM64) is the server's, and stops with what to change when it isn't.
+
+### What the jobs still fetch from GitHub
+
+The jobs use no GitHub account or token. These public downloads can still come from GitHub:
+
+- **`actions/checkout` on Forgejo and Gitea,** in the deploy job. The build and image jobs on your
+  other runner also use `docker/login-action`, `docker/setup-buildx-action` and
+  `docker/build-push-action`. Where they come from is your server's setting, not OpsCrew's:
+  Forgejo takes them from `data.forgejo.org` by default, Gitea from `github.com`. To stop using
+  GitHub, mirror those four repositories to your own Gitea under the same names, with their commits
+  unchanged (OpsCrew pins each by commit), and set `DEFAULT_ACTIONS_URL = self` in the `[actions]`
+  section of its `app.ini`. On Forgejo, set the same option to the address of your mirror.
+- **Your own Dockerfile and dependencies,** when they name `ghcr.io` or `github.com`.
+
+GitLab's jobs use no actions. The runners themselves come from GitLab's, Forgejo's and Gitea's own
+download sites, and Forgejo's Node.js from `nodejs.org`.
+
+### Old images stay in the registry
+
+OpsCrew removes old images only from GitHub's registry. On Forgejo and Gitea every deploy's image
+stays until you remove it. Both have cleanup rules for the packages of a user or an organization, in
+that owner's package settings ([Forgejo](https://forgejo.org/docs/latest/user/packages/),
+[Gitea](https://docs.gitea.com/usage/packages/storage)). A rule that keeps what OpsCrew needs:
+
+| Setting | Value |
+|---|---|
+| Type | Container |
+| Keep the most recent | `10` |
+| Keep versions matching | `opscrew-.+` |
+| Remove versions older than | the number of days you choose |
+| Remove versions matching | `[0-9a-f]{40}(-.+)?` |
+
+`opscrew-<env>` and `opscrew-<env>-previous` mark the image each environment runs and the one before
+it, so never remove those. The last pattern matches only the images OpsCrew's builds tag with their
+commit. The rule applies to every container image of that owner, so look at its preview before you
+turn it on. `opscrew rollback` can't go back to an image you removed.

@@ -12,7 +12,12 @@ import { templateOf } from "./template";
  */
 export const FORGE_REGISTRY_TOKEN_SECRET = "OPSCREW_REGISTRY_TOKEN";
 
-function escapeRegex(value: string): string {
+/** Whether the plan's workflow runs on Forgejo or Gitea. */
+export function onForge(plan: Pick<DeployPlan, "cicd">): boolean {
+  return plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions";
+}
+
+export function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
@@ -24,6 +29,25 @@ function normalizeHost(raw: string | undefined, fallback: string): string {
     .replace(/\/.*$/, "")
     .toLowerCase();
   return cleaned.length > 0 ? cleaned : fallback;
+}
+
+/**
+ * The Forgejo or Gitea instance the plan's repository is on (`cicd.host`, or Codeberg or
+ * gitea.com), and its container registry. Both go into the workflow's scripts, so each must be a
+ * plain host name, with or without a port.
+ */
+export function forgeHosts(plan: Pick<DeployPlan, "cicd">): { host: string; registryHost: string } {
+  const fallback = plan.cicd.provider === "forgejo-actions" ? "codeberg.org" : "gitea.com";
+  const named = (field: "host" | "registryHost", raw: string | undefined): string => {
+    const host = normalizeHost(raw, fallback);
+    if (/^[a-z0-9._-]+(:[0-9]+)?$/.test(host)) return host;
+    throw new OpsCrewError("INVALID_INPUT", `cicd.${field} in the plan is not a host name.`, {
+      hint: `Set cicd.${field} to the instance's address without https:// or a path, for example git.example.com, then run the command again.`,
+    });
+  };
+  const host = named("host", plan.cicd.host);
+  const { registryHost } = plan.cicd;
+  return { host, registryHost: registryHost ? named("registryHost", registryHost) : host };
 }
 
 /**
@@ -42,6 +66,10 @@ function normalizeHost(raw: string | undefined, fallback: string): string {
  * 4. `runs-on:` targets `<runnerLabel>` directly for self-hosted `forgejo-runner` / `act_runner`
  *    daemons (rather than `[self-hosted, <runnerLabel>]`) and `ubuntu-latest` for docker-mode
  *    runners (never GitHub-only `ubuntu-24.04-arm`).
+ * 5. No image retention job, which knows only GitHub's packages API: the hosts' own cleanup rules
+ *    remove old images.
+ * 6. The check of a rollback's or a promotion's image asks the instance's own API about the run
+ *    that built it (`jobs.ts`), and nothing signs images.
  */
 export function renderForgejoOrGiteaWorkflow(
   plan: DeployPlan,
@@ -59,11 +87,8 @@ export function renderForgejoOrGiteaWorkflow(
       },
     );
   }
-  const defaultHost = isForgejo ? "codeberg.org" : "gitea.com";
-  const host = normalizeHost(plan.cicd.host, defaultHost);
-  const registryHost = normalizeHost(plan.cicd.registryHost ?? plan.cicd.host, defaultHost);
+  const { registryHost } = forgeHosts(plan);
   const escapedRegistry = escapeRegex(registryHost);
-  const escapedHost = escapeRegex(host);
   const registryTokenExpr = `\${{ secrets.${deploySecretName(plan, FORGE_REGISTRY_TOKEN_SECRET)} || secrets.GITHUB_TOKEN }}`;
 
   const rendered = renderVpsTemplate(plan, ctx);
@@ -79,9 +104,7 @@ export function renderForgejoOrGiteaWorkflow(
       `    REGISTRY_TOKEN: ${registryTokenExpr}`,
     )
     .replaceAll("runs-on: ubuntu-24.04-arm", "runs-on: ubuntu-latest")
-    .replace(/runs-on: \[self-hosted, ([^\]]+)\]/g, "runs-on: $1")
-    .replaceAll("https://github\\.com/", `https://${escapedHost}/`)
-    .replaceAll("https://github.com/$GITHUB_REPOSITORY", `https://${host}/$GITHUB_REPOSITORY`);
+    .replace(/runs-on: \[self-hosted, ([^\]]+)\]/g, "runs-on: $1");
 
   return {
     path: plan.cicd.workflowPath,
