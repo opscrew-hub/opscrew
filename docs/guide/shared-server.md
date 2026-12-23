@@ -87,9 +87,9 @@ at the end that opens the game's ports: see
      the `deploy` user's keys. It changes nothing of the server's setup, and every other key line
      stays as it is. Its approval repeats the [shared-access warning](#who-can-reach-what).
 
-   It then stores the deploy secrets in GitHub (the server's address, its host key and `blog`'s own
-   deploy key) and opens a pull request with the deploy workflow. Merging it runs the first deploy.
-   Provisioning again shows no changes.
+   It then stores the deploy secrets on GitHub, or the Git platform `blog`'s repository is on (the
+   server's address, its host key and `blog`'s own deploy key), and opens a pull request with the
+   deploy workflow. Merging it runs the first deploy. Provisioning again shows no changes.
 
 From then on, `blog`'s commands log in with its own deploy key. `shop` keeps serving throughout:
 the second app's provision, deploys and removal never restart the first app's containers. The edge
@@ -137,7 +137,16 @@ app's server questions with its own login.
 
    It makes the app's deploy key when it has none, and writes a short request: the app's name,
    environment, repository, its public key, and which first app it joins. Without `--out` it
-   prints the request.
+   prints the request. Either repository can be on GitHub, GitLab, Forgejo, Gitea, Bitbucket or
+   Azure DevOps, the two on different ones too. The request names a GitHub repository as
+   `owner/repo` and any other by its `https://` address, never with the user name or token your
+   `origin` remote may hold.
+
+   For your own instance on a port other than 443, a repository cloned over SSH doesn't say the
+   port: set `GITLAB_HOST`, `FORGEJO_HOST`, `GITEA_HOST` or `AZURE_DEVOPS_HOST` to the host with its
+   port, such as `git.example.com:8443`, for every OpsCrew command in that repository. Otherwise
+   OpsCrew takes the address without the port for another repository. A project or repository whose name has a
+   space, as Azure DevOps allows, can't join: rename it first.
 
 4. **In the first app's repository, let it in:**
 
@@ -168,8 +177,9 @@ app's server questions with its own login.
 Use the same OpsCrew release in both repositories: a second app whose release can't read the first
 app's plan in the facts stops and says so.
 
-From the hosted dashboard, the same steps run as GitHub Actions runs in each repository (see
-[Running OpsCrew in GitHub Actions](actions-runs.md)), and nothing goes through your computer:
+From the hosted dashboard, with both repositories on GitHub, the same steps run as GitHub Actions
+runs in each repository (see [Running OpsCrew in GitHub Actions](actions-runs.md)), and nothing goes
+through your computer:
 
 - **step 1** runs in the first repository with `--seal-for <owner/repo>` and the second
   repository's Actions public key (`--seal-key-id`, `--seal-key`) instead of `--out`. The facts
@@ -238,8 +248,9 @@ Before anything is written, design stops, saying what to change, when:
 - **a native game doesn't fit:** its `diskGb` and 10 GB more must be free on the server's disk, and
   `memoryMb`, `diskGb` and `ports` must be set.
 
-Design also needs the second app's repository to have its GitHub remote, `origin`, and it reads
-Cloudflare's published IP ranges, because it checks the host plan provision will make.
+Design also needs the second app's repository to have its `origin` remote, on GitHub or another Git
+platform OpsCrew supports, and it reads Cloudflare's published IP ranges, because it checks the host
+plan provision will make.
 
 The first app must itself be a fit. Design refuses a first app that has previews on its server or
 is itself a preview environment, has [public SSH](public-ssh.md) closed, runs a
