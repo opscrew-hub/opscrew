@@ -264,8 +264,8 @@ Every runtime on this page serves a Laravel app. Its production settings and its
 - **Octane.** OpsCrew starts FrankenPHP, Swoole or RoadRunner itself rather than through
   `php artisan octane:start`, so a request in flight when the container stops is allowed to finish.
   On FrankenPHP the app needs no `public/frankenphp-worker.php`; the build adds Octane's own when
-  there is none. The app must have `laravel/octane` in `composer.json`; on FrankenPHP and Swoole the
-  build says so when it doesn't.
+  there is none. The app must have `laravel/octane` in `composer.json`; the build says so when it
+  doesn't.
 
 ## Symfony
 
