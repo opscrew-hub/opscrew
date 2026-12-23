@@ -247,7 +247,7 @@ import {
   elixirSetFlags,
   elixirSettingsOf,
 } from "./elixir-runtime";
-import { gameExtraDiskGb } from "./game-capacity";
+import { gameExtraDiskGb, gameServerFit } from "./game-capacity";
 import { type GamePortFacts, pickGamePortOffset, takenPorts } from "./game-ports";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
@@ -1418,11 +1418,16 @@ async function priceOptions(
       : undefined;
   const withCrypt =
     designedCrypt === undefined ? {} : { dataEncryption: designedCrypt.dataEncryption };
-  // A native game's disk (`linuxgsm.diskGb`) adds to the disk its server needs (spec FR-9434).
-  const extraDiskGb = gameExtraDiskGb(
-    { gameServer: plannedGameServer(previous?.gameServer, inputs.declared) },
-    designedCrypt?.extraServerDiskGb,
-  );
+  // A native game's disk (`linuxgsm.diskGb`) adds to the disk its server needs (spec FR-9434),
+  // until it is installed there: its files then take it already (FR-9432).
+  const cryptDiskGb = designedCrypt?.extraServerDiskGb;
+  const gameInstalled = gameInstalledOn(ownServer, previous?.app.name);
+  const extraDiskGb = gameInstalled
+    ? (cryptDiskGb ?? 0)
+    : gameExtraDiskGb(
+        { gameServer: plannedGameServer(previous?.gameServer, inputs.declared) },
+        cryptDiskGb,
+      );
   // A server OpsCrew creates and then sets up as one the user owns (ADR 0029, D15), with room
   // for its native game's disk.
   if (isCloudProvider(requirements.provider) && setsUpByHostPlan(requirements.provider)) {
@@ -2425,7 +2430,13 @@ async function design(
         )
       : gameHost !== undefined && atHome.target.provider === "own"
         ? withGamePortOffset(atHome, { facts: gameHost }, `opscrew design${flags}`)
-        : await withSharedPorts(deps, atHome, previous, options.otherApps);
+        : await withSharedPorts(
+            deps,
+            atHome,
+            previous,
+            options.otherApps,
+            `opscrew design${flags}`,
+          );
   // The cost's times (031 US4): what is still planned keeps its start, what no longer is ends now.
   const costWithLb = withLoadBalancerCost(shaped, shaped.cost);
   const designed: DeployPlan = {
@@ -2460,6 +2471,7 @@ async function design(
   // a proxy for every app there.
   const sharedGame = shares !== undefined && linuxGsmOf(plan) !== undefined;
   if (shares !== undefined && sharedGame) await requireSecondAppFits(deps, shares, plan);
+  if (shares === undefined && ownServer !== undefined) requireOwnGameFits(plan, ownServer);
   const servers = plan.servers ?? [];
   // What runs on the app's server: the services placed elsewhere run on theirs.
   const onApp = onAppServer(plan);
@@ -3711,24 +3723,58 @@ function withGamePortOffset(
   return withPortOffset(plan, picked.offset);
 }
 
+/** Whether the native game `app` is installed on the inspected server design is for. */
+function gameInstalledOn(
+  server: Pick<OwnServerDesignInput, "gameHost" | "shares"> | undefined,
+  app: string | undefined,
+): boolean {
+  const games = server?.gameHost?.linuxGsm ?? server?.shares?.facts.linuxGsm ?? [];
+  return games.some((game) => game.app === app && game.home);
+}
+
+/**
+ * Stops a native game with `diskGb` that isn't installed yet on the user's own server when that
+ * can't hold it beside the other apps there (spec FR-9431 to FR-9433, `gameServerFit`), as
+ * provision would. An installed game, one without `diskGb` and any other app pass: the memory
+ * check of every own server follows.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before anything is written.
+ */
+function requireOwnGameFits(plan: DeployPlan, server: OwnServerDesignInput): void {
+  if (plan.target.provider !== "own" || linuxGsmOf(plan)?.diskGb === undefined) return;
+  if (server.facts === undefined || gameInstalledOn(server, plan.app.name)) return;
+  const refusal = gameServerFit({
+    plan,
+    server: server.facts,
+    others: (server.apps ?? [])
+      .filter((app) => app.name !== plan.app.name)
+      .map((app) => ({ name: app.name, memoryMb: app.memoryMb, web: app.proxy !== false })),
+  });
+  if (refusal !== undefined) {
+    throw refusedBeforeChange("PHASE_PRECONDITION", refusal.message, refusal.hint);
+  }
+}
+
 /**
  * `plan`, the first app's on a server OpsCrew created for it, with `target.sharedPorts`: the other
  * apps' public ports from their records there (spec FR-9426, `firstAppSharedPorts`, which keeps
  * the ports `previous` listed and says so when the server can't be looked at), left out when there
  * are none. On any other target, `plan` itself.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming the app and the port when one is also `plan`'s
+ * own, before anything is written; its hint says to run `again` then.
  */
 async function withSharedPorts(
   deps: PhaseDeps,
   plan: DeployPlan,
   previous: DeployPlan | undefined,
   services: OtherAppsServices | undefined,
+  again: string,
 ): Promise<DeployPlan> {
   if (previous === undefined || !isCloudTarget(plan.target)) return plan;
-  const sharedPorts = await firstAppSharedPorts(
-    deps,
-    previous,
-    services === undefined ? {} : { services },
-  );
+  const sharedPorts = await firstAppSharedPorts(deps, previous, {
+    ...(services === undefined ? {} : { services }),
+    designed: plan,
+    again,
+  });
   return sharedPorts.length === 0 ? plan : { ...plan, target: { ...plan.target, sharedPorts } };
 }
 

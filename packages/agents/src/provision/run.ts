@@ -1,6 +1,7 @@
 import { join, posix } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
 import {
+  type AppRecord,
   appDirs,
   applyHostPlan,
   cryptConfigPath,
@@ -222,7 +223,7 @@ import {
   requireNoOtherApps,
   unreachableHint,
 } from "../shares/guard";
-import { sharedPortsOf } from "../shares/ports";
+import { requirePortsApart, sharedPortsOf } from "../shares/ports";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
@@ -3337,11 +3338,14 @@ async function appServerChanges(
  * Refuses the first app's provision before any change while an active app on its server has a
  * public port that `target.sharedPorts` doesn't list, so the server's firewall would leave it
  * closed (spec FR-9427): the plan was made before that app joined or changed, and `opscrew design`
- * lists it. Names each app, its ports and the commands. It looks at every deployed server whose
- * firewall OpsCrew renders from the plan's ports (`rendersServerFirewall`), whether or not the plan
- * lists other apps' ports. When the server can't be looked at, or an app's record there can't be
- * read, it refuses unless `--skip-other-apps-check`, which only warns; the flag is no part of any
- * plan or its hash.
+ * lists it. Names each app, its ports and the commands. An active app's port that is one of this
+ * app's own is refused too (`requirePortsApart`). It looks at every deployed server whose firewall
+ * OpsCrew renders from the plan's ports (`rendersServerFirewall`), whether or not the plan lists
+ * other apps' ports. When the server can't be looked at, it refuses only when the plan lists other
+ * apps' ports and the app was deployed before (`deployment.firstDeployAt`); otherwise it warns and
+ * goes on, since a port the plan never listed was never open, so going on closes nothing. When an
+ * app's record there can't be read, it refuses. `--skip-other-apps-check` only warns in both cases;
+ * the flag is no part of any plan or its hash.
  */
 async function requireSharedPortsListed(
   deps: PhaseDeps,
@@ -3366,6 +3370,13 @@ async function requireSharedPortsListed(
       deps.reporter.warn(`${why}, and is going on as you asked (--skip-other-apps-check).`);
       return;
     }
+    const listsPorts = (target.sharedPorts ?? []).length > 0;
+    if (!listsPorts || plan.deployment.firstDeployAt === undefined) {
+      deps.reporter.warn(
+        `${why}. It goes on: ${listsPorts ? "this app was never deployed, so no other app relies on them yet" : "the plan lists none, so this closes no port that was open"}. If another app shares this server, run \`opscrew design\` once the server can be reached, which lists its public ports.`,
+      );
+      return;
+    }
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
       `${why}.`,
@@ -3375,7 +3386,8 @@ async function requireSharedPortsListed(
   const open = new Set(
     (target.sharedPorts ?? []).map((entry) => `${entry.port}/${entry.protocol}`),
   );
-  const missing = sharedPortsOf(found.apps, plan).filter(
+  requirePortsApart(plan, found.apps, [], again);
+  const missing = sharedPortsOf(found.apps).filter(
     (entry) => !open.has(`${entry.port}/${entry.protocol}`),
   );
   if (missing.length > 0) {
@@ -3491,15 +3503,22 @@ async function requireRoomForOtherApps(
   ).catalog.listOffers();
   const memoryGb = offers.find((offer) => offer.id === resizeTo)?.memoryGb;
   const appMb = appMemoryMb(plan);
-  const othersMb = active.reduce((sum, record) => sum + record.memoryMb + KAMAL_PROXY_MEMORY_MB, 0);
-  // The apps share the server's Caddy, which has at least its default limit.
-  const edgeMb = serverEdgeMemoryMb(plan, true);
+  // The apps share the server's Caddy, which has at least its default limit; it runs only when one
+  // of them serves the web, and only an app with web has a proxy of its own (spec FR-9431).
+  const edgeMb = serverEdgeMemoryMb(
+    plan,
+    true,
+    active.some((record) => record.web !== false),
+  );
+  const proxyMb = (record: AppRecord) =>
+    edgeMb > 0 && record.web !== false ? KAMAL_PROXY_MEMORY_MB : 0;
+  const othersMb = active.reduce((sum, record) => sum + record.memoryMb + proxyMb(record), 0);
   const needMb = appMb + othersMb + edgeMb + SYSTEM_RESERVE_MB;
   const instead = `Pick a server type with at least ${needMb} MB of memory with \`opscrew design\`, lower the memory limits in opscrew/plan.yaml, or remove an app from the server; then run \`${again}\` again.`;
   if (memoryGb === undefined) {
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
-      `The provider's catalogue doesn't list ${resizeTo}, so OpsCrew can't tell whether it holds ${them} beside this app (${needMb} MB with the system and the edge).`,
+      `The provider's catalogue doesn't list ${resizeTo}, so OpsCrew can't tell whether it holds ${them} beside this app (${needMb} MB with the system${edgeMb > 0 ? " and the edge" : ""}).`,
       instead,
     );
   }
@@ -3508,12 +3527,12 @@ async function requireRoomForOtherApps(
     const each = listText(
       active.map(
         (record) =>
-          `"${record.app}" ${record.memoryMb} MB and ${KAMAL_PROXY_MEMORY_MB} MB for its proxy`,
+          `"${record.app}" ${record.memoryMb} MB${proxyMb(record) > 0 ? ` and ${proxyMb(record)} MB for its proxy` : ""}`,
       ),
     );
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
-      `${resizeTo} has ${serverMb} MB of memory. After ${SYSTEM_RESERVE_MB} MB for the system and ${edgeMb} MB for OpsCrew's edge, it doesn't hold this app's ${appMb} MB of memory limits beside the ${othersMb} MB of the other ${one ? "app" : "apps"} on the server (${each}).`,
+      `${resizeTo} has ${serverMb} MB of memory. After ${SYSTEM_RESERVE_MB} MB for the system${edgeMb > 0 ? ` and ${edgeMb} MB for OpsCrew's edge` : ""}, it doesn't hold this app's ${appMb} MB of memory limits beside the ${othersMb} MB of the other ${one ? "app" : "apps"} on the server (${each}).`,
       instead,
     );
   }
@@ -3522,6 +3541,7 @@ async function requireRoomForOtherApps(
     name: record.app,
     memoryMb: record.memoryMb,
     tunnel: false,
+    proxy: record.web !== false,
   }));
   const low = ownServerMemory(serverMb, appMb, others, edgeMb)?.warning;
   return low === undefined ? [restart] : [restart, low];

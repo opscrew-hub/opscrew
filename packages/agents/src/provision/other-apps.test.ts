@@ -36,6 +36,8 @@ const SERVER_FIREWALL_PROVIDERS = CLOUD_TARGET_PROVIDER_IDS.filter(
 
 const HCLOUD = fakeSecret("hcloud-token");
 const APPLIED = { lastApplyAt: "2026-10-11T12:30:00.000Z", lastPlanHash: "a".repeat(64) };
+/** {@link APPLIED}, once the app's first deploy ran. */
+const DEPLOYED = { ...APPLIED, firstDeployAt: "2026-10-11T13:00:00.000Z" };
 const OPEN = ["0.0.0.0/0", "::/0"];
 /** Two of Cloudflare's ranges, as the last run rendered them for a proxied app. */
 const CLOUDFLARE = ["173.245.48.0/20", "2400:cb00::/32"];
@@ -437,6 +439,39 @@ describe.skipIf(!findExecutable("git"))(
         expect(error.message).toContain("and 192 MB for OpsCrew's edge");
       });
 
+      it("counts no edge and no proxies when no app on the server serves the web (FR-9431)", async () => {
+        // A game beside another game: neither Caddy nor a proxy runs there.
+        const base = deployedPlan("cx33");
+        const { name, memoryMb } = base.app;
+        const game = {
+          ...base,
+          app: { name, memoryMb, healthCheck: { kind: "process" }, env: [] },
+          deploy: { ...base.deploy, strategy: "recreate" },
+        } as unknown as DeployPlan;
+        const world: AppRecord = { ...secondAppRecord({ app: "world2" }), web: false };
+        const appMb = appMemoryMb(game);
+        const room = 8192 - 384 - appMb;
+        const fits = await provisionWith(game, before, {
+          records: [{ ...world, memoryMb: room }],
+        });
+        expect(String((fits.error as Error | undefined)?.message)).not.toContain("of memory");
+        const refused = await provisionWith(game, before, {
+          records: [{ ...world, memoryMb: room + 1 }],
+        });
+        expect((await refusedBeforeAnyChange(refused)).message).toBe(
+          `cx33 has 8192 MB of memory. After 384 MB for the system, it doesn't hold this app's ${appMb} MB of memory limits beside the ${room + 1} MB of the other app on the server ("world2" ${room + 1} MB). Nothing was changed.`,
+        );
+        // Beside an app with web, the edge and that app's proxy count.
+        const web = await provisionWith(game, before, {
+          records: [{ ...world, memoryMb: room - 200 }, secondAppRecord({ memoryMb: 150 })],
+        });
+        const both = (await refusedBeforeAnyChange(web)).message;
+        expect(both).toContain("for OpsCrew's edge");
+        expect(both).toContain(
+          `("world2" ${room - 200} MB and "inventory" 150 MB and 32 MB for its proxy)`,
+        );
+      });
+
       it("says that the other apps restart with the server when it fits", async () => {
         const t = await provisionWith(plan(), before, { records: [secondAppRecord()] });
         wentOn(t);
@@ -622,15 +657,16 @@ describe.skipIf(!findExecutable("git"))(
         wentOn(await provisionWith(listing([2466, 2467]), rendered(), { records: [world2()] }));
       });
 
-      it("stops when the server can't be reached, unless --skip-other-apps-check", async () => {
+      it("stops a deployed app that lists another app's ports when the server can't be reached, unless --skip-other-apps-check", async () => {
+        const deployed = { ...listing([2466]), deployment: DEPLOYED } as DeployPlan;
         const error = await refusedBeforeAnyChange(
-          await provisionWith(listing([2466]), rendered(), { fails: unreachable() }),
+          await provisionWith(deployed, rendered(), { fails: unreachable() }),
         );
         expect(error.message).toContain("OpsCrew couldn't look at the server for other apps");
         expect(error.message).toContain("target.sharedPorts");
         expect(error.hint).toContain("--skip-other-apps-check");
         const skipped = await provisionWith(
-          listing([2466]),
+          deployed,
           rendered(),
           { fails: unreachable() },
           { skipOtherAppsCheck: true },
@@ -656,19 +692,80 @@ describe.skipIf(!findExecutable("git"))(
         expect(t.server.inspections).toHaveLength(1);
       });
 
-      it("refuses when the server can't be read with no other app's ports listed, naming both fixes and design", async () => {
-        const t = await provisionWith(deployedPlan("cx23"), rendered(), { fails: unreachable() });
-        const error = await refusedBeforeAnyChange(t);
-        expect(error.message).toContain("OpsCrew couldn't look at the server for other apps");
-        expect(error.message).toContain("target.sharedPorts");
-        expect(error.hint).toContain("reaches it over SSH");
-        expect(error.hint).toContain("--skip-other-apps-check");
-        expect(error.hint).toContain("`opscrew design`");
+      /** The warning of a run that went on without looking at the server. */
+      const wentOnUnseen = (t: Outcome & Pick<Project, "deps">) => {
+        expect(t.error).toBeUndefined();
+        expect(t.result?.planHash).toMatch(/^[0-9a-f]{64}$/);
+        const warnings = t.deps.reporter.lines
+          .filter((line) => line.level === "warn")
+          .map((line) => line.message)
+          .filter((line) => line.includes("couldn't look at the server for other apps"));
+        expect(warnings).toHaveLength(1);
+        expect(t.printed()).not.toContain(SERVER_IPV4);
+        return warnings[0] as string;
+      };
+
+      it("warns and goes on with an ordinary app, which lists no other app's ports, when the server can't be reached", async () => {
+        const plan = deployedPlan("cx23", { deployment: DEPLOYED });
+        const t = await provisionWith(plan, rendered(), { fails: unreachable() });
+        const warning = wentOnUnseen(t);
+        expect(warning).toContain(
+          "It goes on: the plan lists none, so this closes no port that was open.",
+        );
+        expect(warning).toContain("run `opscrew design` once the server can be reached");
         expect(t.server.inspections).toHaveLength(1);
       });
 
-      it("refuses without the app's deploy key on this computer, naming it, the flag and design, unless --skip-other-apps-check", async () => {
-        const t = await firstAppProject(deployedPlan("cx23"), rendered(), { records: [world2()] });
+      it("warns and goes on with a changed SSH allow-list, which can open SSH to this computer again", async () => {
+        const plan = deployedPlan("cx23", { deployment: DEPLOYED });
+        const moved = {
+          ...plan,
+          security: { ...plan.security, sshAllowedCidrs: ["198.51.100.7/32"] },
+        } as DeployPlan;
+        const t = await provisionWith(
+          moved,
+          { ...rendered(), ssh_allowed_cidrs: ["203.0.113.9/32"] },
+          { fails: unreachable() },
+        );
+        wentOnUnseen(t);
+        expect(await readFile(t.tfvarsFile, "utf8")).toContain("198.51.100.7/32");
+      });
+
+      it("warns and goes on again after a first provision whose wait for SSH failed", async () => {
+        // The server was created, so the plan has its apply and no first deploy yet; its ports
+        // listed for another app can't be relied on by anyone.
+        for (const plan of [deployedPlan("cx23"), listing([2466])]) {
+          expect(plan.deployment.firstDeployAt).toBeUndefined();
+          wentOnUnseen(await provisionWith(plan, rendered(), { fails: unreachable() }));
+        }
+      });
+
+      it("warns and goes on without the app's deploy key on this computer when no port is listed", async () => {
+        const t = await firstAppProject(deployedPlan("cx23", { deployment: DEPLOYED }), rendered());
+        await rm(t.deps.paths.files.deployKey);
+        const run = await t.provision();
+        expect(wentOnUnseen({ ...t, ...run })).toContain("this computer has no deploy login to it");
+        expect(t.server.inspections).toEqual([]);
+      });
+
+      it("refuses an app's port that is one of this app's own, naming the app and the port (FR-9427)", async () => {
+        const base = deployedPlan("cx23");
+        const plan = {
+          ...base,
+          app: { ...base.app, publicPorts: [{ port: 2466, protocol: "udp" as const }] },
+          deploy: { ...base.deploy, strategy: "recreate" as const },
+        } as DeployPlan;
+        const t = await provisionWith(plan, rendered(), { records: [world2()] });
+        const error = await refusedBeforeAnyChange(t);
+        expect(error.message).toBe(
+          'This app uses a port that another app on its server has already: 2466/udp ("world2"). Only one app on a server can use a port. Nothing was changed.',
+        );
+        expect(error.hint).toContain("then run `opscrew provision");
+      });
+
+      it("refuses a plan with ports listed without the app's deploy key on this computer, naming it, the flag and design, unless --skip-other-apps-check", async () => {
+        const deployed = { ...listing([2466]), deployment: DEPLOYED } as DeployPlan;
+        const t = await firstAppProject(deployed, rendered(), { records: [world2()] });
         await rm(t.deps.paths.files.deployKey);
         const refused = { ...t, ...(await t.provision()) };
         const error = await refusedBeforeAnyChange(refused);

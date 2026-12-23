@@ -9,7 +9,7 @@ import {
   sharedServerProject,
   testPlan,
 } from "../testing";
-import { firstAppSharedPorts, sharedPortsOf } from "./ports";
+import { firstAppSharedPorts, requirePortsApart, sharedPortsOf } from "./ports";
 
 /** A second app's record with its public `ports` and, for a native game, `web: false`. */
 function withPorts(app: string, ports: string[], web?: false): AppRecord {
@@ -36,7 +36,7 @@ function firstPlan(): DeployPlan {
 
 describe("sharedPortsOf", () => {
   it("lists every active second app's public ports, a Docker app's too, sorted", () => {
-    expect(sharedPortsOf([world2, minecraft], firstPlan())).toEqual([
+    expect(sharedPortsOf([world2, minecraft])).toEqual([
       { app: "world2", port: 2466, protocol: "udp" },
       { app: "world2", port: 2467, protocol: "udp" },
       { app: "minecraft", port: 25565, protocol: "tcp" },
@@ -46,22 +46,86 @@ describe("sharedPortsOf", () => {
   it("sorts a port's tcp before its udp, and lists each port and protocol once", () => {
     const voice = withPorts("voice", ["9987/udp", "9987/tcp", "9987/udp"]);
     const again = withPorts("again", ["9987/tcp"]);
-    expect(sharedPortsOf([voice, again], firstPlan())).toEqual([
+    expect(sharedPortsOf([voice, again])).toEqual([
       { app: "again", port: 9987, protocol: "tcp" },
       { app: "voice", port: 9987, protocol: "udp" },
     ]);
   });
 
-  it("leaves out the first app's own ports, the apps with their data kept and apps without ports", () => {
-    const clash = withPorts("clash", ["7777/udp", "7778/udp"]);
+  it("leaves out the apps with their data kept and apps without ports", () => {
     const kept: AppRecord = {
       ...secondAppRecord({ app: "archive", state: "data-kept" }),
       publicPorts: ["3000/tcp"],
     };
-    expect(sharedPortsOf([clash, kept, secondAppRecord()], firstPlan())).toEqual([
-      { app: "clash", port: 7778, protocol: "udp" },
-    ]);
-    expect(sharedPortsOf([], firstPlan())).toEqual([]);
+    expect(sharedPortsOf([kept, secondAppRecord()])).toEqual([]);
+    expect(sharedPortsOf([])).toEqual([]);
+  });
+});
+
+describe("requirePortsApart", () => {
+  /** What refuses `records` (and the ports `listed` before) beside `plan`. */
+  const refused = (
+    plan: DeployPlan,
+    records: AppRecord[],
+    listed: Parameters<typeof requirePortsApart>[2] = [],
+  ) => {
+    try {
+      requirePortsApart(plan, records, listed, "opscrew provision");
+    } catch (error) {
+      return error as Error & { code: string; hint: string };
+    }
+    return undefined;
+  };
+
+  it("refuses a port that is the first app's own too, naming the app and the port", () => {
+    const error = refused(firstPlan(), [withPorts("clash", ["7777/udp", "7778/udp"]), world2]);
+    expect(error?.code).toBe("PHASE_PRECONDITION");
+    expect(error?.message).toBe(
+      'This app uses a port that another app on its server has already: 7777/udp ("clash"). Only one app on a server can use a port. Nothing was changed.',
+    );
+    expect(error?.hint).toContain("then run `opscrew provision` again");
+    expect(refused(firstPlan(), [], [{ app: "gone", port: 7777, protocol: "udp" }])?.message).toBe(
+      'This app uses a port that another app on its server has already: 7777/udp ("gone"). Only one app on a server can use a port. Nothing was changed.',
+    );
+  });
+
+  it("counts a native first app's LinuxGSM ports, and the ports another game keeps for itself", () => {
+    const base = testPlan({ deployed: true, postgres: false });
+    const game = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        name: "shop",
+        healthCheck: { kind: "process" },
+        publicPorts: [{ port: 2456, protocol: "udp" }],
+        env: [],
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: {
+          serverScript: "vhserver",
+          ports: [
+            { name: "game", protocol: "udp", default: 2456, set: [{ lgsm: "port" }] },
+            { name: "rcon", protocol: "tcp", default: 25575, public: false, set: "derived" },
+          ],
+        },
+      },
+    });
+    const rcon: AppRecord = { ...world2, loopbackPorts: ["25575/tcp"] };
+    expect(refused(game, [withPorts("minecraft", ["25575/tcp"]), rcon])?.message).toContain(
+      'has already: 25575/tcp ("minecraft") and 25575/tcp ("world2").',
+    );
+    expect(refused(game, [world2, minecraft])).toBeUndefined();
+  });
+
+  it("passes other protocols, apps with their data kept and ports apart", () => {
+    const kept: AppRecord = {
+      ...secondAppRecord({ app: "archive", state: "data-kept" }),
+      publicPorts: ["7777/udp"],
+    };
+    expect(
+      refused(firstPlan(), [withPorts("voice", ["7777/tcp"]), world2, minecraft, kept]),
+    ).toBeUndefined();
   });
 });
 
@@ -105,6 +169,26 @@ describe("firstAppSharedPorts", () => {
       { app: "minecraft", port: 25565, protocol: "tcp" },
     ]);
     expect(t.deps.reporter.text()).not.toContain("couldn't look");
+  });
+
+  it("refuses a port the new plan uses itself, from a record or, without a look, from the list before", async () => {
+    const designed = firstPlan();
+    const clash = withPorts("clash", ["7777/udp"]);
+    const t = await firstAppDesign({ facts: createdServerFacts([clash]) });
+    await expect(
+      firstAppSharedPorts(t.deps, t.plan, { services: t.services, designed }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining('7777/udp ("clash")'),
+      hint: expect.stringContaining("then run `opscrew design` again"),
+    });
+    const away = await firstAppDesign({
+      shared: [{ app: "clash", port: 7777, protocol: "udp" }],
+      fails: new Error("connection refused"),
+    });
+    await expect(
+      firstAppSharedPorts(away.deps, away.plan, { services: away.services, designed }),
+    ).rejects.toMatchObject({ message: expect.stringContaining('7777/udp ("clash")') });
   });
 
   it("drops the ports of an app that left the server", async () => {

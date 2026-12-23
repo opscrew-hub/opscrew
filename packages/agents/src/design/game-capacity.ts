@@ -46,6 +46,11 @@ export interface GameServerFitInput {
   server: Pick<OwnServerFacts, "memoryGb" | "diskFreeGb">;
   /** Every other active app on the server. */
   others: readonly FitApp[];
+  /**
+   * The game is installed on the server already: its files take their disk, so only the memory is
+   * checked (spec FR-9432).
+   */
+  installed?: boolean;
   /** Absent on the user's own server. */
   created?: CreatedServer;
 }
@@ -53,7 +58,8 @@ export interface GameServerFitInput {
 /**
  * Why the server can't hold the native game of `plan` (spec FR-9431 to FR-9433), or `undefined`
  * when it can: its memory must hold every app's memory, the system's reserve and the edge (counted
- * only when an app there serves the web), and its free disk the game's `diskGb` plus 10 GB. On a
+ * only when an app there serves the web), and until the game is installed there, its free disk the
+ * game's `diskGb` plus 10 GB. On a
  * server OpsCrew created, the hint names the cheapest size of its provider at its location that
  * holds every app, with its memory, disk and monthly price, to set from the first app's folder; on
  * the user's own server, the memory and free disk needed.
@@ -77,7 +83,7 @@ export function gameServerFit(
   const needDiskGb = ownServerFreeDiskGb(plan, diskGb);
   // A memory inspection couldn't read is 0: design warns about it already.
   const memoryShort = server.memoryGb > 0 && serverMb < needMb;
-  const diskShort = server.diskFreeGb < needDiskGb;
+  const diskShort = input.installed !== true && server.diskFreeGb < needDiskGb;
   if (!memoryShort && !diskShort) return undefined;
 
   const theirs =
@@ -102,22 +108,19 @@ export function gameServerFit(
   if (created === undefined) {
     return {
       message,
-      hint: `Give your server at least ${needMb} MB of memory and ${needDiskGb} GB of free disk, or move an app off it, then run this command again.`,
+      hint: `Give your server at least ${needMb} MB of memory${input.installed === true ? "" : ` and ${needDiskGb} GB of free disk`}, or move an app off it, then run this command again.`,
     };
   }
-  return { message, hint: sizeHint(created, server, needMb, needDiskGb) };
+  // A larger size keeps the disk the server has, plus what the game is short of.
+  const moreDiskGb = diskShort ? needDiskGb - server.diskFreeGb : 0;
+  return { message, hint: sizeHint(created, needMb, moreDiskGb) };
 }
 
 /**
  * The cheapest other size of the first app's provider at its location with `needMb` of memory and
- * the disk the server has, plus what the game is short of: a resize never makes a disk smaller.
+ * the disk the server has plus `moreDiskGb`: a resize never makes a disk smaller.
  */
-function sizeHint(
-  created: CreatedServer,
-  server: Pick<OwnServerFacts, "diskFreeGb">,
-  needMb: number,
-  needDiskGb: number,
-): string {
+function sizeHint(created: CreatedServer, needMb: number, moreDiskGb: number): string {
   const { first, provider, location, serverType, offers } = created;
   const wording = designWording(provider);
   const placeName = wording.profile.locationNames[location];
@@ -127,7 +130,7 @@ function sizeHint(
     offers.filter((candidate) => candidate.id !== serverType),
     location,
     { memoryMb: needMb, vcpus: current?.vcpus ?? 1 },
-    (current?.diskGb ?? 0) + Math.max(0, needDiskGb - server.diskFreeGb),
+    (current?.diskGb ?? 0) + moreDiskGb,
   );
   if (offer === undefined) {
     return `No ${wording.name} size in ${place} holds every app on the server of "${first}". Give this game a server of its own, or move an app off that one.`;

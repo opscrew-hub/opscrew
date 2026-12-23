@@ -5,7 +5,6 @@ import {
   FakeGitHub,
   FakeRunnerGitHub,
   FakeRunnerMachine,
-  firstAppLook,
   freshFacts,
   HOST_KEY,
   MACHINE_IPV4,
@@ -13,7 +12,7 @@ import {
   testPlan,
 } from "@opscrew/agents/testing";
 import type { CommandOptions, CommandResult } from "@opscrew/contracts";
-import { OpsCrewError, resolveProjectPaths } from "@opscrew/core";
+import { OpsCrewError } from "@opscrew/core";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
@@ -331,8 +330,6 @@ describe.skipIf(GIT === undefined)("opscrew runner host", () => {
         environment: { runner: "host", runnerHost: { name: "home", arch: "amd64" } },
       }),
     );
-    // Deployed from this computer, which holds its deploy key.
-    await firstAppLook(resolveProjectPaths(project.root, { env: project.env }));
     const fakes = machineFakes();
     await addHome(project, fakes);
     const services = () =>

@@ -207,7 +207,13 @@ export async function requireNoOtherApps(
 export function otherAppsMemory(facts: Pick<HostFacts, "apps">): ServerApp[] {
   return readableRecords(facts.apps)
     .filter((record) => record.state === "active")
-    .map((record) => ({ name: record.app, memoryMb: record.memoryMb, tunnel: false }));
+    .map((record) => ({
+      name: record.app,
+      memoryMb: record.memoryMb,
+      tunnel: false,
+      // An app without web runs no proxy of its own (feature 094).
+      ...(record.web === false ? { proxy: false } : {}),
+    }));
 }
 
 /** `"inventory" (from github.com/example/inventory)`: an app on the server by its record. */

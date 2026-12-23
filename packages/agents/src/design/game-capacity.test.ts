@@ -96,6 +96,25 @@ describe("gameServerFit", () => {
     expect(refusal?.hint).toContain("is cx43, with 16 GB of memory and 160 GB of disk, at €14.99");
   });
 
+  it("checks no disk for a game that is installed there, only its memory (FR-9432)", () => {
+    const server = { memoryGb: 16, diskFreeGb: 3 };
+    expect(gameServerFit({ plan: game(), server, others: [shop], installed: true, created })).toBe(
+      undefined,
+    );
+    expect(gameServerFit({ plan: game(), server, others: [shop], created })).toBeDefined();
+    const short = gameServerFit({
+      plan: game(),
+      server: { memoryGb: 3, diskFreeGb: 3 },
+      others: [shop],
+      installed: true,
+    });
+    expect(short?.message).toContain("It has 3072 MB of memory");
+    expect(short?.message).not.toContain("free disk");
+    expect(short?.hint).toMatch(
+      /^Give your server at least \d+ MB of memory, or move an app off it, then/,
+    );
+  });
+
   it("says so when no size of the provider there holds every app", () => {
     // Too small, as above, and the provider has no size there but the server's own.
     const refusal = gameServerFit({

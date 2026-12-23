@@ -35,7 +35,6 @@ import {
   FakeSops,
   fakeCloudflare,
   fakeSharedCloudflare,
-  noOtherApps,
   plainState,
   projectRunner,
   readyRemote,
@@ -507,7 +506,6 @@ async function flow(o: FlowOptions) {
     tcpConnect: async () => true,
     remote: readyRemote,
     sleep: async () => undefined,
-    otherApps: { inspect: noOtherApps },
     sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
     ...o.services,
   };

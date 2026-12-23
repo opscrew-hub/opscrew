@@ -172,6 +172,8 @@ function activeApps(
       name: record.app,
       memoryMb: record.memoryMb,
       tunnel: tunnelOf(facts, record.app).installed,
+      // An app without web runs no proxy of its own (feature 094).
+      ...(record.web === false ? { proxy: false } : {}),
     }));
 }
 
@@ -254,7 +256,12 @@ async function secondAppDesign(
   return {
     facts: ownServerFacts(facts),
     apps: [
-      { name, memoryMb: described.memoryMb, tunnel: false },
+      {
+        name,
+        memoryMb: described.memoryMb,
+        tunnel: false,
+        ...(described.web === false ? { proxy: false } : {}),
+      },
       ...otherAppsMemory(facts).filter((app) => app.name !== plan?.app.name),
     ],
     avx: facts.avx,
@@ -352,7 +359,8 @@ export async function requireSecondAppFits(
 /**
  * Stops a native game (`plan`) its shared server can't hold (feature 094, spec FR-9431 to FR-9433,
  * `gameServerFit`): its memory beside the first app's (from its plan) and every other active
- * record's (the game's own left out), the edge's and the system's, and its disk. The refusal names
+ * record's (the game's own left out), the edge's and the system's, and its disk until it is
+ * installed there. The refusal names
  * the cheapest size of the first app's provider at its location that holds every app; its prices
  * are read only then. Any other app passes.
  * @throws OpsCrewError `PHASE_PRECONDITION`, before anything is written.
@@ -375,12 +383,15 @@ async function requireGameFits(
         web: record.web !== false,
       })),
   ];
+  // An installed game's files already take their disk, as provision counts it.
+  const installed = (facts.linuxGsm ?? []).some((game) => game.app === plan.app.name && game.home);
   const { provider, location, serverType } = first.target;
   const fit = (offers: readonly ComputeOffer[]) =>
     gameServerFit({
       plan,
       server: ownServerFacts(facts),
       others,
+      installed,
       created: { first: first.app.name, provider, location, serverType, offers },
     });
   const short = fit([]);

@@ -30,7 +30,6 @@ import {
   FakeGitHub,
   FakeHostServer,
   fakeSharedCloudflare,
-  firstAppLook,
   OWN_IPV4,
   OwnEngine,
   ownCloudflare,
@@ -43,6 +42,7 @@ import {
   SERVER_IPV4,
   testKeyMaker,
 } from "../testing";
+import { noOtherApps } from "../testing/other-apps";
 import {
   cloudServerFacts,
   DATA_IPV4,
@@ -455,9 +455,7 @@ describe.skipIf(!findExecutable("git"))(
       const s = await setup("hetzner", "armarserver", old);
       // No service ran on the game host.
       await committedCompose(s, "services: {}\n");
-      // The look at the deployed game host for other apps' ports finds none.
-      const services = { ...s.services, otherApps: await firstAppLook(s.deps.paths) };
-      const result = await runProvision(s.deps, { services, planOnly: true });
+      const result = await runProvision(s.deps, { services: s.services, planOnly: true });
       expect(result.applied).toBe(false);
       expect(s.hosts.applies).toEqual([]);
 
@@ -476,15 +474,14 @@ describe.skipIf(!findExecutable("git"))(
       // The game ran alone on its host; the owner adds db there and only plans it.
       const s = await setup("hetzner", "armarserver", unrecorded(oneHost(plan)));
       await committedCompose(s, "services: {}\n");
-      // The looks at the deployed game host for other apps find none.
-      const services = { ...s.services, otherApps: await firstAppLook(s.deps.paths) };
-      await runProvision(s.deps, { services, planOnly: true });
+      await runProvision(s.deps, { services: s.services, planOnly: true });
       const working = await readFile(join(s.root, "opscrew", "runtime", "compose.yaml"), "utf8");
       expect(working).toContain("  db:\n");
 
       // Then places it on data: it never ran, so it goes there. The new private network looks
       // for other apps on the game host first; none run there.
       await writeArtifact("plan", s.deps.paths.files.plan, old);
+      const services = { ...s.services, otherApps: { inspect: noOtherApps } };
       const result = await runProvision(s.deps, { services, planOnly: true });
       expect(result.applied).toBe(false);
       expect(s.hosts.applies).toEqual([]);

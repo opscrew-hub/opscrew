@@ -14,6 +14,7 @@ import { ownServerFreeDiskGb, ownServerMemory, type ServerApp } from "../design/
 import { providerProfile, vpsConnector } from "../providers";
 import { appMemoryMb, serverEdgeMemoryMb } from "../shared/memory";
 import { ownServerFacts } from "../shared/own-server";
+import { hostDescription } from "../shares/first-app";
 import { containerService } from "../status/components";
 import { AGENT_TOTAL_MEMORY_MB } from "./agent";
 import type { OwnServerInspection } from "./own";
@@ -59,18 +60,25 @@ export function requireServerFit(
             name: first.plan.app.name,
             memoryMb: withAgent(first.plan.app.name, appMemoryMb(first.plan)),
             tunnel: false,
+            proxy: hostDescription(first.plan).web !== false,
           },
         ]),
     ...otherActiveApps(facts.apps, plan.app.name).map((record) => ({
       name: record.app,
       memoryMb: withAgent(record.app, record.memoryMb),
       tunnel: tunnelOf(facts, record.app).installed,
+      proxy: record.web !== false,
     })),
   ];
   if (others.length === 0 && !agent) return;
   const serverMb = ownServerFacts(facts).memoryGb * 1024;
-  // Apps that share the server share its Caddy, which then has at least its default limit.
-  const edgeMb = serverEdgeMemoryMb(plan, others.length > 0);
+  // Apps that share the server share its Caddy, which then has at least its default limit. It runs
+  // only when one of them serves the web (spec FR-9431).
+  const edgeMb = serverEdgeMemoryMb(
+    plan,
+    others.length > 0,
+    others.some((app) => app.proxy !== false),
+  );
   const memory = ownServerMemory(
     serverMb,
     appServerMb(plan) + (agent ? AGENT_TOTAL_MEMORY_MB : 0),

@@ -16,7 +16,6 @@ import {
   FakeGitHub,
   fakeSharedCloudflare,
   fakeWantedFirewall,
-  noOtherApps,
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
@@ -107,7 +106,6 @@ async function setup(scenario: ConstructorParameters<typeof FakeEngine>[0]) {
     tcpConnect: async () => true,
     remote: readyRemote,
     sleep: async () => undefined,
-    otherApps: { inspect: noOtherApps },
     sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
     firewalls: { contabo: firewalls },
   };

@@ -36,7 +36,6 @@ import {
   FakeEngine,
   FakeGitHub,
   fakeSharedCloudflare,
-  noOtherApps,
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
@@ -110,7 +109,6 @@ async function appInProd() {
     tcpConnect: async () => true,
     remote: readyRemote,
     sleep: async () => undefined,
-    otherApps: { inspect: noOtherApps },
     sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
   });
   const { git, root } = project;
