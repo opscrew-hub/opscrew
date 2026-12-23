@@ -1,15 +1,14 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
-  buildStatusLines,
   type ComponentStatusOptions,
   cloudflareMoveStatus,
   componentStatusReport,
+  imageStatusLines,
   moveInProgress,
   type PhaseDeps,
   phaseStatusLines,
   placeWords,
   sideWords,
-  supplyChainLines,
   type TlsStatusOptions,
   tlsStatusReport,
 } from "@opscrew/agents";
@@ -19,7 +18,6 @@ import {
   type DeployTarget,
   hasRemoteAppCopies,
   isCloudProvider,
-  isServerlessProvider,
   type Retarget,
   readDeployedPlan,
   webServers,
@@ -284,6 +282,8 @@ export function registerStatusTool(
           plan === undefined ? undefined : await componentsOf(phase, plan, options);
         const tls = plan === undefined ? undefined : await tlsOf(phase, plan, options);
         const scaling = plan === undefined ? undefined : scalingOf(plan);
+        const image =
+          plan === undefined ? [] : [...imageStatusLines(plan), ...(scaling?.lines ?? [])];
         const text = [
           `OpsCrew phases in ${paths.root}:`,
           ...lines,
@@ -293,15 +293,7 @@ export function registerStatusTool(
             (a) => `  ${a.path}: ${a.exists ? "present" : "missing"}`,
           ),
           ...(read?.notice === undefined ? [] : ["", read.notice]),
-          // A site on Cloudflare's hosting or GitHub Pages has no image: its version instead.
-          ...(plan === undefined || isServerlessProvider(plan.target.provider)
-            ? []
-            : [
-                "",
-                ...buildStatusLines(plan),
-                ...supplyChainLines(plan),
-                ...(scaling?.lines ?? []),
-              ]),
+          ...(image.length === 0 ? [] : ["", ...image]),
           ...(components === undefined ? [] : ["", ...components.lines]),
           ...(tls === undefined ? [] : ["", ...tls.lines]),
           ...moveLines,
@@ -320,6 +312,7 @@ export function registerStatusTool(
             ...(cloudflareMove === undefined ? {} : { cloudflareMove }),
             ...(scaling === undefined ? {} : { scaling: scaling.data }),
             ...(components?.status === undefined ? {} : { components: components.status }),
+            ...(components?.cloud === undefined ? {} : { cloud: components.cloud }),
             ...(components?.resources === undefined ? {} : { resources: components.resources }),
             ...(components?.check === undefined ? {} : { check: components.check }),
             // The version running, the one before and the pause (US6 #1).

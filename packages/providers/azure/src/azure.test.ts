@@ -392,3 +392,29 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     expect(AZURE_MANAGED_PROVIDER.id).toBe("azure");
   });
 });
+
+describe("Azure log lines (issue #531)", () => {
+  it("asks only for the lines since a time", async () => {
+    const queries: string[] = [];
+    const connector = createAzureConnector({
+      fetch: async (_url, init) => {
+        queries.push((JSON.parse(String(init?.body)) as { query: string }).query);
+        return new Response(JSON.stringify({ tables: [] }), { status: 200 });
+      },
+      env: {
+        AZURE_SUBSCRIPTION_ID: "sub-123",
+        AZURE_ACCESS_TOKEN: "tok-arm-test",
+        AZURE_LOG_ANALYTICS_ACCESS_TOKEN: "tok-log-test",
+      },
+      redactor: passThroughRedactor,
+    });
+    await connector.readLogs({ logGroup: "ws-1", region: "westeurope" });
+    await connector.readLogs({
+      logGroup: "ws-1",
+      region: "westeurope",
+      since: new Date("2026-11-27T11:00:00.000Z"),
+    });
+    expect(queries[0]).not.toContain("TimeGenerated >=");
+    expect(queries[1]).toContain("| where TimeGenerated >= datetime(2026-11-27T11:00:00.000Z) |");
+  });
+});

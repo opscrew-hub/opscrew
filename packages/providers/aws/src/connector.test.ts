@@ -436,3 +436,35 @@ describe("034 AWS GitHub OIDC provider read, other failures (issue #87)", () => 
     await expect(failure).rejects.not.toThrow(/iam:ListOpenIDConnectProviders/);
   });
 });
+
+describe("AWS log lines (issue #531)", () => {
+  it("asks for the newest first, and goes on past an empty page", async () => {
+    const payloads: Record<string, unknown>[] = [];
+    const pages = [
+      { events: [], nextToken: "page-2" },
+      { events: [{ timestamp: 1795780800000, logStreamName: "app/app/1", message: "newest" }] },
+    ];
+    const fetch: FetchLike = async (_url, init) => {
+      payloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify(pages[payloads.length - 1]), { status: 200 });
+    };
+    const connector = createAwsConnector({
+      fetch,
+      env: { AWS_ACCESS_KEY_ID: "test-access-key", AWS_SECRET_ACCESS_KEY: "test-secret-key" },
+      redactor: makeFakeRedactor(),
+      now: () => new Date("2026-11-27T12:00:00.000Z"),
+    });
+    const since = new Date("2026-11-27T11:00:00.000Z");
+    const lines = await connector.readLogs({
+      logGroup: "/opscrew/shop/prod/app",
+      region: "us-east-1",
+      since,
+      limit: 5,
+    });
+    expect(lines.map((line) => line.message)).toEqual(["newest"]);
+    expect(payloads).toEqual([
+      expect.objectContaining({ startFromHead: false, startTime: since.getTime(), limit: 5 }),
+      expect.objectContaining({ nextToken: "page-2" }),
+    ]);
+  });
+});

@@ -207,6 +207,11 @@ function xmlBlocks(xml: string, tag: string): string[] {
   return out;
 }
 
+/** How far back the log lines are looked for without a start: the default retention. */
+const LOG_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
+/** The most pages one read of the log lines asks for. */
+const MAX_LOG_PAGES = 20;
+
 /** Creates an injectable typed AWS connector implementing {@link ManagedCloudConnector}. */
 export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedCloudConnector & {
   getCloudFrontKvsKey(input: {
@@ -395,19 +400,30 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     },
 
     async readLogs(input): Promise<readonly ManagedCloudLogLine[]> {
-      const data = await callJsonApi({
-        service: "logs",
-        region: input.region,
-        target: "Logs_20140328.FilterLogEvents",
-        payload: {
-          logGroupName: input.logGroup,
-          limit: input.limit ?? 100,
-          ...(input.since !== undefined ? { startTime: input.since.getTime() } : {}),
-          ...(input.filterPattern !== undefined ? { filterPattern: input.filterPattern } : {}),
-        },
-      });
-      const events = Array.isArray(data.events) ? data.events : [];
-      return events.filter(isPlainObject).map((item) => ({
+      const limit = input.limit ?? 100;
+      const since = input.since?.getTime() ?? now().getTime() - LOG_LOOKBACK_MS;
+      const events: Record<string, unknown>[] = [];
+      let nextToken: string | undefined;
+      // The newest first; a page may hold fewer than asked, or none, with more behind it.
+      for (let page = 0; page < MAX_LOG_PAGES && events.length < limit; page++) {
+        const data = await callJsonApi({
+          service: "logs",
+          region: input.region,
+          target: "Logs_20140328.FilterLogEvents",
+          payload: {
+            logGroupName: input.logGroup,
+            limit: Math.min(limit - events.length, 10_000),
+            startTime: since,
+            startFromHead: false,
+            ...(input.filterPattern !== undefined ? { filterPattern: input.filterPattern } : {}),
+            ...(nextToken !== undefined ? { nextToken } : {}),
+          },
+        });
+        events.push(...(Array.isArray(data.events) ? data.events : []).filter(isPlainObject));
+        nextToken = typeof data.nextToken === "string" ? data.nextToken : undefined;
+        if (nextToken === undefined) break;
+      }
+      return events.map((item) => ({
         timestamp:
           typeof item.timestamp === "number"
             ? new Date(item.timestamp).toISOString()

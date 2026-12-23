@@ -12,7 +12,7 @@ import type {
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, isManagedCloudProvider, readArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { stateHoldsNothing } from "../drift/infra";
+import { stateHoldsNothing } from "./infra-state";
 
 const NAMES: Readonly<Record<ManagedCloudProviderId, string>> = {
   aws: "AWS",

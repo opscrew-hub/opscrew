@@ -196,6 +196,7 @@ export { previousEntries } from "./shared/app-secrets";
 export * from "./shared/apply-command";
 export * from "./shared/approval-text";
 export { type ModuleFirewall, wantedFirewalls } from "./shared/firewalls";
+export { isCloudHost, managedCloudName } from "./shared/managed-cloud";
 export * from "./shared/own-server-design";
 export * from "./shared/phase-deps";
 export * from "./shared/phase-status";

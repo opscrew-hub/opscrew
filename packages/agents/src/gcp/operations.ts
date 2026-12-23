@@ -57,8 +57,20 @@ async function resolvePlanAndTarget(
   return { plan, target };
 }
 
+/** The app's service or instance, named as the rendered files name it (49 characters at most). */
+function gcpServiceName(appName: string, environment: string): string {
+  const raw = `opscrew-${appName}-${environment}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  if (raw.length <= 49) return raw;
+  const suffix = createHash("sha256").update(raw).digest("hex").slice(0, 6);
+  return `${raw.slice(0, 42).replace(/-+$/g, "")}-${suffix}`;
+}
+
 function gcpDbInstanceName(appName: string, environment: string): string {
-  return `opscrew-${appName}-${environment}-db`.slice(0, 63);
+  return `${gcpServiceName(appName, environment)}-db`;
 }
 
 /** The outputs that hold the app's address, in order. */
@@ -83,6 +95,10 @@ export async function runGcpStatus(
     `GCP ${target.preset} (${target.compute}) in ${status.region}: ${status.healthy ? "healthy" : "unhealthy"}`,
     `Compute: ${status.compute.kind} — ${status.compute.status}${status.compute.endpoint === undefined ? "" : ` (${status.compute.endpoint})`}`,
     ...(address === undefined ? [] : [`App address: ${address}`]),
+    ...status.services.map(
+      (s) =>
+        `Service ${s.name} (${s.service}): ${s.status}${s.detail === undefined ? "" : ` — ${s.detail}`}`,
+    ),
   ].map((line) => deps.redactor.redact(line));
   return { status, lines, ...(address === undefined ? {} : { address }) };
 }
@@ -99,7 +115,7 @@ export async function runGcpLogs(
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
   const connector = resolveGcpConnector(plugin, deps, options);
-  const serviceName = options.serviceName ?? `opscrew-${plan.app.name}-${deps.paths.environment}`;
+  const serviceName = options.serviceName ?? gcpServiceName(plan.app.name, deps.paths.environment);
   const lines = await connector.readLogs({
     logGroup: serviceName,
     region: target.region,

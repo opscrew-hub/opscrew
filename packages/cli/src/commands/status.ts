@@ -1,15 +1,16 @@
 import {
-  buildStatusLines,
   cloudflareMoveStatus,
   componentStatusReport,
   formatServerAddress,
+  imageStatusLines,
+  isCloudHost,
+  managedCloudName,
   type PhaseDeps,
   phaseStatusLines,
   renewalStatusReport,
   type ServerAddress,
   serverAddress,
   serverAddressesFile,
-  supplyChainLines,
   tlsStatusReport,
 } from "@opscrew/agents";
 import { errorText, isUserFacingError, OpsCrewError, toPosixRelative } from "@opscrew/core";
@@ -212,6 +213,14 @@ export function register(program: Command, ctx: CliContext): void {
           { hint: `Run \`opscrew status${flag}\` to see the version it runs and its domains.` },
         );
       }
+      const cloud = plan === undefined ? undefined : managedCloudName(plan.target.provider);
+      if (plan !== undefined && cloud !== undefined && !isCloudHost(plan)) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `The app runs on ${cloud}'s managed services, so it has no server of OpsCrew's and no server address.`,
+          { hint: `Run \`opscrew status${flag}\` to see the app's address there.` },
+        );
+      }
       const address = await addressOf(deps, plan);
       if (address === undefined) {
         const record = toPosixRelative(paths.root, serverAddressesFile(paths));
@@ -255,6 +264,7 @@ export function register(program: Command, ctx: CliContext): void {
             projectDir: paths.root,
             phases: state.phases,
             ...(components?.status !== undefined ? { components: components.status } : {}),
+            ...(components?.cloud !== undefined ? { cloud: components.cloud } : {}),
             ...(components?.resources !== undefined ? { resources: components.resources } : {}),
             ...(components?.deploys !== undefined ? { deploys: components.deploys } : {}),
             ...(components?.snapshot !== undefined ? { snapshot: components.snapshot } : {}),
@@ -280,11 +290,8 @@ export function register(program: Command, ctx: CliContext): void {
     const moves = [...(move === undefined ? [] : [move]), ...(cloudflareMove?.lines ?? [])];
     const moveLines = moves.length === 0 ? [] : ["", "Move in progress:", ...moves];
     const serverLines = await addressLines(deps, plan);
-    // A site on Cloudflare's hosting or GitHub Pages has no image: its running version instead.
     const imageLines =
-      plan === undefined || isServerlessProvider(plan.target.provider)
-        ? []
-        : [...buildStatusLines(plan), ...supplyChainLines(plan), ...scalingStatusLines(plan)];
+      plan === undefined ? [] : [...imageStatusLines(plan), ...scalingStatusLines(plan)];
     const buildLines =
       plan === undefined
         ? []

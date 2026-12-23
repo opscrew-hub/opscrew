@@ -98,6 +98,7 @@ export async function runAzureLogs(
   deps: PhaseDeps,
   options: AzurePlanInput & {
     readonly workspaceId?: string;
+    readonly engine?: IacEngine;
     readonly since?: Date;
     readonly limit?: number;
     readonly filterPattern?: string;
@@ -109,7 +110,16 @@ export async function runAzureLogs(
   const workspaceId =
     options.workspaceId ??
     deps.env.AZURE_LOG_ANALYTICS_WORKSPACE_ID ??
-    `log-opscrew-${plan.app.name}-${deps.paths.environment}`;
+    (await readManagedAddress(deps, plan, ["log_analytics_workspace_id"], options.engine));
+  if (workspaceId === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew doesn't know the id of the app's Log Analytics workspace, so it could not read the logs.",
+      {
+        hint: `Run the command on the computer that ran \`opscrew provision\`, with OpenTofu or Terraform there, or set AZURE_LOG_ANALYTICS_WORKSPACE_ID to the Workspace ID the Azure portal shows for log-opscrew-${plan.app.name}-${deps.paths.environment}.`,
+      },
+    );
+  }
   const lines = await connector.readLogs({
     logGroup: workspaceId,
     region: target.region,

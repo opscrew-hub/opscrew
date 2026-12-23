@@ -1482,7 +1482,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       connector,
       allowWorkspaceFallback: true,
     });
-    expect(status.status.healthy).toBe(true);
+    expect(status.status?.healthy).toBe(true);
     expect(status.lines.some((l) => l.includes("ecs-fargate"))).toBe(true);
 
     const logs = await runAwsLogs(deps, {
@@ -1490,7 +1490,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       connector,
       allowWorkspaceFallback: true,
     });
-    expect(logs.logGroup).toBe("/opscrew/shop-api/prod");
+    expect(logs.logGroup).toBe("/opscrew/shop-api/prod/app");
     expect(logs.lines[0]?.message).toBe("ready on 3000");
 
     const verify = await runAwsVerify(deps, {

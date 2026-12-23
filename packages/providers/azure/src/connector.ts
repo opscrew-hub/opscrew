@@ -342,13 +342,17 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     async readLogs(input): Promise<readonly ManagedCloudLogLine[]> {
       const { token } = await acquireToken("https://api.loganalytics.io/.default");
       const limit = Math.max(1, Math.min(input.limit ?? 100, 1000));
+      const sinceClause =
+        input.since === undefined
+          ? ""
+          : ` | where TimeGenerated >= datetime(${input.since.toISOString()})`;
       const filterClause =
         input.filterPattern !== undefined && input.filterPattern.length > 0
           ? ` | where Message contains ${JSON.stringify(input.filterPattern)}`
           : "";
       // Union Container Apps, App Service, and Syslog tables into a normalized projection so
       // column lookup never relies on fragile positional indexes.
-      const query = `union isfuzzy=true (ContainerAppConsoleLogs_CL | project TimeGenerated, Stream=ContainerName_s, Message=Log_s), (AppServiceConsoleLogs | project TimeGenerated, Stream=Host, Message=ResultDescription), (Syslog | project TimeGenerated, Stream=ProcessName, Message=SyslogMessage)${filterClause} | order by TimeGenerated desc | take ${limit}`;
+      const query = `union isfuzzy=true (ContainerAppConsoleLogs_CL | project TimeGenerated, Stream=ContainerName_s, Message=Log_s), (AppServiceConsoleLogs | project TimeGenerated, Stream=Host, Message=ResultDescription), (Syslog | project TimeGenerated, Stream=ProcessName, Message=SyslogMessage)${sinceClause}${filterClause} | order by TimeGenerated desc | take ${limit}`;
       const url = `${LOG_ANALYTICS_BASE}/v1/workspaces/${encodeURIComponent(input.logGroup)}/query`;
       const res = await deps.fetch(url, {
         method: "POST",

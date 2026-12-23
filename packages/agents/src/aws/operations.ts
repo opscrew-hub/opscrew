@@ -77,6 +77,11 @@ async function resolvePlanAndTarget(
 /** The outputs that hold the app's address: the load balancer's DNS name, or the compute's. */
 const ADDRESS_OUTPUTS = ["app_endpoint"];
 
+/** The connector reads the state of ECS alone; for the rest it knows only that the login works. */
+function readsCompute(target: AwsTarget): boolean {
+  return target.compute === "ecs-fargate" || target.compute === "ecs-ec2";
+}
+
 /**
  * `opscrew status` for AWS targets: compute health, the app's address (`app_endpoint`), managed
  * services, and CloudWatch alarms.
@@ -84,10 +89,24 @@ const ADDRESS_OUTPUTS = ["app_endpoint"];
 export async function runAwsStatus(
   deps: PhaseDeps,
   options: AwsPlanInput & { readonly engine?: IacEngine } = {},
-): Promise<{ status: ManagedCloudStatusSummary; lines: string[]; address?: string }> {
+): Promise<{
+  /** Absent for a compute whose own state the connector doesn't read. */
+  status?: ManagedCloudStatusSummary;
+  lines: string[];
+  address?: string;
+}> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
+  if (!readsCompute(target)) {
+    await requireManagedAccess(deps, plugin, connector);
+    const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
+    const lines = [
+      `AWS ${target.preset} (${target.compute}) in ${target.region}: your AWS access works. OpsCrew doesn't read whether this compute runs; \`opscrew verify\` checks that the app answers.`,
+      ...(address === undefined ? [] : [`App address: ${address}`]),
+    ].map((line) => deps.redactor.redact(line));
+    return { lines, ...(address === undefined ? {} : { address }) };
+  }
   const status = await connector.readStatus({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -110,6 +129,25 @@ export async function runAwsStatus(
   return { status, lines, ...(address === undefined ? {} : { address }) };
 }
 
+/**
+ * The CloudWatch log group the app's lines go to, as the rendered files name it.
+ * @throws OpsCrewError `PHASE_PRECONDITION` on Lightsail, which keeps its containers' lines itself.
+ */
+function awsLogGroup(plan: DeployPlan, target: AwsTarget, environment: string): string {
+  if (target.compute === "lightsail-containers") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Lightsail keeps the app's log lines itself, and OpsCrew can't read them there.",
+      {
+        hint: `Open the Lightsail console (Containers, your service, Deployments, Open log), or run \`aws lightsail get-container-log --service-name opscrew-${plan.app.name}-${environment} --container-name app\`.`,
+      },
+    );
+  }
+  return target.compute === "lambda-web"
+    ? `/aws/lambda/opscrew-${plan.app.name}-${environment}`
+    : `/opscrew/${plan.app.name}/${environment}/app`;
+}
+
 /** `opscrew logs` for AWS targets: reads redacted CloudWatch Logs. */
 export async function runAwsLogs(
   deps: PhaseDeps,
@@ -123,7 +161,7 @@ export async function runAwsLogs(
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
-  const logGroup = options.logGroup ?? `/opscrew/${plan.app.name}/${deps.paths.environment}`;
+  const logGroup = options.logGroup ?? awsLogGroup(plan, target, deps.paths.environment);
   const lines = await connector.readLogs({
     logGroup,
     region: target.region,
@@ -173,21 +211,25 @@ export async function runAwsVerify(
     region: target.region,
     computeKind: target.compute,
   });
-  checks.push({
-    id: "aws-compute",
-    ok: status.healthy,
-    detail: `${status.compute.kind}: ${status.compute.status}`,
-  });
-
-  const firingAlarms = (status.alarms ?? []).filter((a) => a.state === "ALARM");
-  checks.push({
-    id: "aws-alarms",
-    ok: firingAlarms.length === 0,
-    detail:
-      firingAlarms.length === 0
-        ? "No CloudWatch alarms firing"
-        : `Alarms firing: ${firingAlarms.map((a) => a.name).join(", ")}`,
-  });
+  // Only what was read is a check: the login alone says nothing about the compute.
+  if (readsCompute(target)) {
+    checks.push({
+      id: "aws-compute",
+      ok: status.healthy,
+      detail: `${status.compute.kind}: ${status.compute.status}`,
+    });
+  }
+  if (status.alarms !== undefined) {
+    const firingAlarms = status.alarms.filter((a) => a.state === "ALARM");
+    checks.push({
+      id: "aws-alarms",
+      ok: firingAlarms.length === 0,
+      detail:
+        firingAlarms.length === 0
+          ? "No CloudWatch alarms firing"
+          : `Alarms firing: ${firingAlarms.map((a) => a.name).join(", ")}`,
+    });
+  }
 
   const healthPath = requireWebProcess(plan, "AWS verify").healthPath;
   const address =

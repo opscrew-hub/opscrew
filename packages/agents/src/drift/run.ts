@@ -24,6 +24,7 @@ import { ownEngineEnv, ownTarget } from "../provision/own";
 import { previewDeploymentFiles } from "../provision/render";
 import { requireStorageKey } from "../provision/storage";
 import { hasDeployment, stringOutput } from "../shared";
+import { stateHoldsNothing } from "../shared/infra-state";
 import { appDeployed } from "../status/run";
 import { storageVolumeDrift } from "../storage-server/status";
 import { adoptionDrift } from "./adopted";
@@ -38,7 +39,6 @@ import {
   driftEngine,
   finishDriftReport,
   inspectState,
-  stateHoldsNothing,
   storageDrift,
 } from "./infra";
 import { linuxGsmDrift } from "./linuxgsm";

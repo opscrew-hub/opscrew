@@ -1,5 +1,5 @@
 import type { HostFacts } from "@opscrew/connector-ssh-host";
-import type { RemoteExec } from "@opscrew/contracts";
+import type { ManagedCloudStatusSummary, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, OpsCrewError } from "@opscrew/core";
 import {
   homeMode,
@@ -11,6 +11,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   isCloudTarget,
+  isManagedCloudTarget,
   isServerlessProvider,
   linuxGsmOf,
   type Network,
@@ -36,6 +37,7 @@ import {
   serverAddress,
   serverlessNotSupported,
 } from "../shared";
+import { isCloudHost } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer, readOwnServerRecord } from "../shared/own-server";
 import { appServers, extraServers } from "../shared/servers";
 import { readStorageServerStatus, storageServerStatusLines } from "../storage-server/status";
@@ -43,6 +45,7 @@ import { appProcessCheck, readAppProcessState } from "../verify/process";
 import { type AgentState, agentState, agentStatusLines } from "./agent";
 import { deployShell } from "./certificates";
 import { type CheckState, checkStateReport } from "./check-state";
+import { cloudStatusReport } from "./cloud";
 import {
   type AppContainer,
   type ComponentStatus,
@@ -100,6 +103,7 @@ export interface ComponentStatusOptions {
     | "otherApps"
     | "poolConnector"
     | "provider"
+    | "engine"
   > & {
     /**
      * GitHub's API and registry the deploys' section reads (default: the client of the user's
@@ -251,6 +255,8 @@ async function readStackContainers(
 export interface ComponentStatusReport {
   lines: string[];
   status?: ComponentStatus;
+  /** What the cloud answered, for an app on AWS, Azure or Google Cloud whose state it reads. */
+  cloud?: ManagedCloudStatusSummary;
   /** The resource figures, once the app was deployed and its components could be read. */
   resources?: ResourceReading;
   /** The scheduled check's state, when the plan has it on and GitHub could be read. */
@@ -331,7 +337,9 @@ function readingLines(
  * or GitHub Pages has no components: its running version, custom domains or Pages site instead
  * (`siteStatusReport`), and the figures it cannot give. A preview environment shows its server's
  * figures and its previews instead (`previewStatusReport`). An app on a hosting account shows its
- * releases, certificate and disk instead (`hostingStatusReport`).
+ * releases, certificate and disk instead (`hostingStatusReport`). An app on AWS, Azure or Google
+ * Cloud shows what the cloud says of it (`cloudStatusReport`), and on an EC2 host of ours
+ * (`ec2-compose`) the host's own lines after that.
  */
 export async function componentStatusReport(
   deps: PhaseDeps,
@@ -340,6 +348,23 @@ export async function componentStatusReport(
 ): Promise<ComponentStatusReport> {
   if (plan.environment?.previews !== undefined) return previewStatusReport(deps, plan, options);
   if (plan.target.provider === "hosting") return hostingStatusReport(deps, plan);
+  if (isManagedCloudTarget(plan.target)) {
+    const engine = await options.services?.engine?.(plan.infra.engine);
+    const cloud = await cloudStatusReport(deps, plan, engine);
+    const rest = isCloudHost(plan)
+      ? await serverStatusReport(deps, plan, options)
+      : await checkStateReport(deps, plan, options.services?.github);
+    return { ...rest, ...cloud, lines: joinBlocks(cloud.lines, rest.lines) };
+  }
+  return serverStatusReport(deps, plan, options);
+}
+
+/** {@link componentStatusReport} of an app on a server, in a Portainer, or a site. */
+async function serverStatusReport(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ComponentStatusOptions & { check?: () => Promise<void> },
+): Promise<ComponentStatusReport> {
   let report: Omit<ComponentStatusReport, "check" | "deploys">;
   let versions: Pick<DeployState, "running" | "previous"> = {};
   let deploys: Awaited<ReturnType<typeof deployStateReport>> = { lines: [] };
