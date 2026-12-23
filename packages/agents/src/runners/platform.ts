@@ -250,11 +250,17 @@ export async function deletePlatformRegistrations(
   return deleteListed(deps, repository, found, run.phase);
 }
 
+/** A runner of an app and environment on any server: `<8 hex>` before one of `endings`. */
+function namedFor(name: string, endings: readonly string[]): boolean {
+  return /^[0-9a-f]{8}-/.test(name) && endings.includes(name.slice(8));
+}
+
 /**
  * The host adapter's calls for the `platform-runner` step, made only while the approved plan is
  * applied. A runner's token is registered with the redactor and handed to the adapter, never
- * written anywhere. Only runners this repository lists are ever deleted: a job on the server could
- * change the id kept there.
+ * written anywhere. A job on the server could change the id kept there, so the id alone deletes
+ * nothing: the runner must be on this repository's list under a name OpsCrew gives the runners of
+ * that app and environment.
  */
 export function platformRunnerCalls(
   deps: Pick<PhaseDeps, "redactor" | "audit" | "reporter">,
@@ -269,7 +275,8 @@ export function platformRunnerCalls(
       await requirePrivate(repo);
       // What a stopped install, or a runner whose folder is gone, left there.
       const left = (await repo.client.listRunners(repo.remote)).filter(
-        (runner) => runner.name === name || runner.id === id,
+        (runner) =>
+          runner.name === name || (runner.id === id && namedFor(runner.name, [name.slice(8)])),
       );
       await deleteListed(deps, repo, left, run.phase);
       const made = await repo.client.createRunnerToken(repo.remote, {
@@ -292,9 +299,18 @@ export function platformRunnerCalls(
         );
         return;
       }
-      const found = (await repo.client.listRunners(repo.remote)).filter(
-        (runner) => runner.name === name || runner.id === id,
+      // Another app's environment is unknown here: a named one is part of the app's name.
+      const endings = name !== undefined ? [name.slice(8)] : [`-${app}`, `-${app}-prod`];
+      const listed = await repo.client.listRunners(repo.remote);
+      const found = listed.filter(
+        (runner) => runner.name === name || (runner.id === id && namedFor(runner.name, endings)),
       );
+      const other = listed.find((runner) => runner.id === id && !found.includes(runner));
+      if (other !== undefined) {
+        deps.reporter.warn(
+          `The server names the runner ${other.name} at ${repo.platform.displayName} as that of ${app}, but OpsCrew did not register it under that name, so it stays. Check the repository's runner settings there.`,
+        );
+      }
       await deleteListed(deps, repo, found, run.phase);
     },
   };

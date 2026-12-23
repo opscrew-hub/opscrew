@@ -320,8 +320,8 @@ describe("the registration calls", () => {
     ];
     const { deps, register, remove } = await calls(git);
     const runner = { app: "shop", name: NAME, label: "opscrew-shop-prod" };
-    // The id kept on the server is one a job could have changed: 999 is not this repository's.
-    const made = await register({ ...runner, id: 999 });
+    // The id kept on the server is one a job could have changed: 7 is another's runner.
+    const made = await register({ ...runner, id: 7 });
     expect(git.calls).toEqual([
       "delete acme/shop 5",
       `register acme/shop ${NAME} opscrew-shop-prod`,
@@ -329,13 +329,30 @@ describe("the registration calls", () => {
     expect(deps.redactor.redact(`x ${made.token} x`)).not.toContain(made.token);
 
     git.calls.length = 0;
-    await remove({ app: "shop", id: 999 });
+    await remove({ app: "shop", id: 7 });
     expect(git.calls).toEqual(["delete acme/shop 41"]);
+    expect(deps.reporter.text()).toContain(
+      "The server names the runner someone-elses at GitLab as that of shop, but OpsCrew did not register it under that name, so it stays.",
+    );
+    // Nor another environment's; another app's by its own name only.
+    git.runners.push(
+      listedPlatformRunner(8, "0123abcd-shop-staging"),
+      listedPlatformRunner(9, "0123abcd-docs-prod"),
+    );
+    await remove({ app: "shop", id: 8 });
+    await remove({ app: "docs", id: 8 });
+    expect(git.runners.map((r) => r.id)).toEqual([6, 7, 8, 9]);
+    await remove({ app: "docs", id: 9 });
+    // Registered before the server's address changed: the id finds it, its name fits.
+    git.runners.push(listedPlatformRunner(10, "89abcdef-shop-prod"));
+    await remove({ app: "shop", id: 10 });
     await remove({ app: "shop" });
-    expect(git.runners.map((r) => r.id)).toEqual([6, 7]);
+    expect(git.runners.map((r) => r.id)).toEqual([6, 7, 8]);
     expect(deps.audit.entries.map((entry) => entry.action)).toEqual([
       `delete the self-hosted runner ${NAME}`,
       `delete the self-hosted runner ${NAME}`,
+      "delete the self-hosted runner 0123abcd-docs-prod",
+      "delete the self-hosted runner 89abcdef-shop-prod",
     ]);
   });
 
