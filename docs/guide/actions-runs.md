@@ -105,10 +105,20 @@ npx opscrew secrets restore --from-env --use-copy --report hydrate-report.json
 Before it changes a server OpsCrew created that is already deployed, `opscrew provision` logs in to
 it over SSH with the app's deploy key and reads, without changing anything, which other apps run
 there and their public ports. The server's firewall opens only the ports the plan lists, so a plan
-that misses another app's port would close it. Provision refuses, before any change, when it can't
-read the server: the runner has no deploy key or server address, or can't reach the server over
-SSH. The plan run and the `--approve <hash>` run both read it, whether or not other apps share
-the server.
+that misses another app's port would close it. The plan run and the `--approve <hash>` run both
+read the server, whether or not other apps share it.
+
+Sometimes provision can't read the server: the runner has no deploy key or server address, or can't
+reach the server over SSH. What it does then depends on the plan:
+
+- **It refuses, before any change,** when the plan lists other apps' ports (`target.sharedPorts`)
+  and `opscrew verify` has already passed for this app.
+- **Otherwise it warns and goes on.** The ports the plan lists stay open. The firewall closes a
+  port that isn't listed. When the plan closes a public port in the cloud provider's firewall, a
+  second warning names that port, and the approval shows it too. If another app uses that port,
+  don't approve the plan: run `opscrew design` where the server can be read.
+
+To let provision read the server from Actions, or to go on when it refuses:
 
 - **Recommended:** keep `OPSCREW_RECOVERY_KEY` in the CI secret store. The hydrate step above then
   restores the deploy key and the server's address from the recovery copy. The runner must also

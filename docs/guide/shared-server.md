@@ -190,9 +190,11 @@ Design reads the other apps' ports from the server and lists them in the first a
 - `npx opscrew status` in the second app's folder names the ports that are still closed.
 - If a port isn't in the list, the first app's provision stops and says to run design.
 - If both apps want the same port, the first app's design and provision stop and name it.
-- If OpsCrew can't reach the server to check, provision goes on with a warning when the plan lists no
-  shared ports. When it lists some and the app was deployed before, provision stops, since it could
-  close a port another app uses.
+- If OpsCrew can't reach the server to check, provision stops only when the plan lists other apps'
+  ports and `npx opscrew verify` has already passed for the first app. Otherwise it warns and goes
+  on: the listed ports stay open, and the firewall closes a port that isn't listed. When the plan
+  closes a public port in the cloud provider's firewall, the warning names it. If another app uses
+  that port, don't approve the plan: run design first, once the server can be reached.
 
 Run the same two commands after you remove an app that had ports, to close them.
 
@@ -225,7 +227,9 @@ blog"), `npx opscrew drift` doesn't count their key lines and files as drift, an
 ### `--skip-other-apps-check`
 
 To look for other apps, the first app's commands log in to the server. When they can't (the server
-is off, or this computer isn't the one that provisioned the app), they stop. With
+is off, or this computer isn't the one that provisioned the app), a command that could break another
+app stops. A `provision` that only needs the other apps' ports
+[doesn't always stop](#ports-other-than-the-webs): it can warn and go on. With
 `--skip-other-apps-check`, a command goes on:
 
 - when OpsCrew can't look at the server for other apps, with a warning;

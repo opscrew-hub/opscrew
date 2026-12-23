@@ -244,10 +244,17 @@ The second Valheim world gets 2466 and 2467. Design shows the ports, and writes 
 Once a game is installed, its ports stay the same, because your players know them. If another
 program takes one of them, design stops and says which program it is.
 
+Keep `ports` in `opscrew/declared.yaml` once the game is installed. If its ports were moved and you
+remove the list, design stops: the firewall would open the wrong ports, and players couldn't
+connect. Put the list back and run design again. If an older OpsCrew already let you remove it, put
+it back too: design then reads from the server which ports the game uses, and keeps them. If the
+server doesn't show them, because the game is stopped for example, design stops and says what to do.
+
 Provision then writes the ports into the game's settings. When a port of an installed game changes,
 **the game restarts**. The plan says so before you approve it. If the change fails halfway, the game
-starts again. OpsCrew never writes into LinuxGSM's `secrets-<script>.cfg`: when that file sets one of
-the ports, provision stops and names it, and you remove that line yourself.
+starts again; if it can't start, the error says that the game is stopped, and running the command
+again starts it. OpsCrew never writes into LinuxGSM's `secrets-<script>.cfg`: when that file sets
+one of the ports, provision stops and names it, and you remove that line yourself.
 
 ### Is the server large enough?
 
@@ -267,8 +274,8 @@ On this example's computer, the first game is in `/home/you/games/world1` and is
 
 1. Make a folder with its own GitHub repository for the second game, and write its
    `opscrew/declared.yaml` as above.
-2. In that folder, run `npx opscrew interview`. Choose **A server you already have**, then **A server
-   another of your OpsCrew apps runs on**, and give the first game's folder,
+2. In that folder, run `npx opscrew interview`. Choose **A server you already have**, then
+   **A server another of your OpsCrew apps runs on**, and give the first game's folder,
    `/home/you/games/world1`.
 3. Run `npx opscrew design`, and check the ports, memory and disk it shows.
 4. Run `npx opscrew provision`, and merge the pull request it opens. The second game now runs, but
@@ -282,9 +289,9 @@ closed. If you forget it, the first app's next provision stops and tells you to 
 
 ### Adding a game to a server of yours
 
-Follow steps 1 to 4, but in step 2 choose **A server you already have**, then **A server of yours that
-OpsCrew reaches over SSH**. There is no step 5: provision opens the ports in the server's own firewall. If your provider has a firewall in
-front of the server, open the ports there yourself.
+Follow steps 1 to 4, but in step 2 choose **A server you already have**, then **A server of yours
+that OpsCrew reaches over SSH**. There is no step 5: provision opens the ports in the server's own
+firewall. If your provider has a firewall in front of the server, open the ports there yourself.
 
 If the first game was set up by an older OpsCrew, the server's notes about it don't say yet that it
 has no website, and the second game is refused. Run `npx opscrew provision` once in the first game's

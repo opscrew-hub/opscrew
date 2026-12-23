@@ -89,10 +89,10 @@ same time during a rolling deploy.
 ## Apps that share a server
 
 Several apps can run on one server, and two of them can't use the same port. OpsCrew keeps a small
-note on the server for each app, which lists its ports. For a game, the note also lists the ports only
-the server itself uses, such as RCON, so another game never takes them while the first one is stopped.
-An app without a website has `web: false` in its note, so several of them can share a server without
-a domain.
+note on the server for each app, which lists its ports. For a game, the note also lists the ports
+only the server itself uses, such as RCON, so another game never takes them while the first one is
+stopped. An app without a website has `web: false` in its note, so several of them can share a
+server without a domain.
 
 - **On a server of yours,** each app's provision opens and closes its own ports.
 - **On a server OpsCrew created,** the cloud provider's firewall belongs to the first app. After you
