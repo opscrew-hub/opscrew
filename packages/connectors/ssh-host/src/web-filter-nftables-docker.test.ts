@@ -136,7 +136,11 @@ iptables -w -n -L FLUSH-MARK >/dev/null 2>&1 || echo "ipv4 reload: flushed"
 chain_back && echo "ipv4 reload: filter back"
 docker_restarted "$before" && echo "ipv4 reload: docker restarted"
 sh /t/back-verify.sh && echo "ipv4 verify after reload: ok"
-iptables -w -n -L DOCKER >/dev/null 2>&1 && echo "ipv4 reload: docker's chain back"
+iptables -w -n -L DOCKER >/dev/null 2>&1 && echo "ipv4 reload: docker's chain back" || {
+  systemctl status --no-pager docker opscrew-web-filter nftables >&2
+  journalctl --no-pager -n 60 -o short-precise >&2
+  exit 1
+}
 `;
 
 /** The inspection between `@@inspect<n>` and `@@end<n>`. */
