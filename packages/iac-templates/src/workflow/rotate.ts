@@ -28,12 +28,14 @@ import {
   approvalExpiry,
   EDGE_FUNCTION,
   heldStop,
+  idleWorkerFunctions,
   proxyHosts,
   RESTORE_HELD,
   ROTATION_HOLDER,
   readApproval,
   SCRIPT_ROOTS,
   START_LOCK,
+  scaledWorkers,
   serverWords,
   startProcesses,
   switchApp,
@@ -309,9 +311,14 @@ function appSwitch(plan: DeployPlan, values: "new" | "old", server: string = APP
     'if [ -n "$OPSCREW_PRIVATE_IPV4" ]; then export OPSCREW_PRIVATE_IPV4; fi',
     ...(server === APP_SERVER ? writeCompanionEnvFilesScript(plan) : []),
     ...webSwitch,
-    ...startProcesses(processServices(plan, server), [
-      `${said(`The %s container did not keep running after it started with the ${values} values.`)} "$service" >&2`,
-    ]),
+    ...idleWorkerFunctions(plan, server),
+    ...startProcesses(
+      processServices(plan, server),
+      [
+        `${said(`The %s container did not keep running after it started with the ${values} values.`)} "$service" >&2`,
+      ],
+      scaledWorkers(plan, server).length > 0,
+    ),
     ...(envCompanions.length > 0
       ? [`docker compose up -d --force-recreate --no-deps --wait ${envCompanions.join(" ")}`]
       : []),

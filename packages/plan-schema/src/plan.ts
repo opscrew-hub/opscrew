@@ -18,7 +18,12 @@ import {
   StorageSchema,
   serviceOf,
 } from "./components";
-import { AutoscalePolicySchema, CrashLoopRollbackPolicySchema } from "./controller-policies";
+import {
+  AutoscalePolicySchema,
+  CrashLoopRollbackPolicySchema,
+  WorkerAutoscalePolicySchema,
+  workerAutoscaleIssues,
+} from "./controller-policies";
 import {
   checkDataEncryption,
   DATA_ENCRYPTION_RESERVED_ENV_VARS,
@@ -153,6 +158,11 @@ export const ScalingSchema = z.strictObject({
    * edge load balancer within `minCopies..maxCopies`, cooldown, and `monthlyBudgetCap`.
    */
   autoscale: AutoscalePolicySchema.optional(),
+  /**
+   * Workers whose copies the same controller starts and stops on their backlog (feature 100): each
+   * within its own counts, cooldown and `monthlyShare`, and all within the environment's cap.
+   */
+  workerAutoscale: WorkerAutoscalePolicySchema.optional(),
 });
 export type Scaling = z.output<typeof ScalingSchema>;
 
@@ -3704,6 +3714,15 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkCloudflareEdgeNames(plan, ctx);
   checkComponents(plan, ctx);
   checkPlacement(plan, ctx);
+  if (plan.scaling?.workerAutoscale !== undefined) {
+    for (const { path, message } of workerAutoscaleIssues(plan.scaling.workerAutoscale, plan)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["scaling", "workerAutoscale", ...path],
+        message,
+      });
+    }
+  }
   checkCicd(plan, ctx);
   checkDatabaseRollback(plan, ctx);
   checkSnapshots(plan, ctx);

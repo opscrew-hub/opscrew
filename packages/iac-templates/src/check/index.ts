@@ -384,11 +384,12 @@ function controllerCheckOf(
   enabled?: boolean,
 ): CheckEnvironment["controller"] {
   if (app === undefined) return undefined;
-  const scaling = plan.scaling as { crashLoopRollback?: unknown; autoscale?: unknown } | undefined;
+  const { scaling } = plan;
   const active =
     enabled === true ||
     scaling?.crashLoopRollback !== undefined ||
-    scaling?.autoscale !== undefined;
+    scaling?.autoscale !== undefined ||
+    scaling?.workerAutoscale !== undefined;
   return active ? { app: plan.app.name, server: app.id } : undefined;
 }
 

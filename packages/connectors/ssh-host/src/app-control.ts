@@ -80,6 +80,8 @@ export const AppControlFactsSchema = z.strictObject({
   locked: z.boolean(),
   held: z.string().optional(),
   activeCopies: z.array(ServerNameSchema).optional(),
+  /** Per worker that scales on its queue (feature 100), the servers whose copy may run, `app` included. */
+  activeWorkers: z.record(z.string(), z.array(z.string())).optional(),
   provisionedPoolCopies: z.array(ServerNameSchema),
   controllers: z.strictObject({
     autoscale: z.number().int().positive().optional(),
@@ -235,6 +237,13 @@ export function renderReadAppControlScript(app: string): string {
     "else",
     '  printf "%s\\n" "absent"',
     "fi",
+    'printf "%s\\n" "===ACTIVE_WORKERS==="',
+    'if [ ! -L "$APP_DIR/.controllers/active-workers" ]; then',
+    '  for _aw in "$APP_DIR/.controllers/active-workers"/*; do',
+    '    if [ ! -f "$_aw" ] || [ -L "$_aw" ]; then continue; fi',
+    '    printf "%s %s\\n" "${_aw##*/}" "$(tr "\\n" " " < "$_aw" 2>/dev/null || true)"',
+    "  done",
+    "fi",
     'printf "%s\\n" "===POOL_COPIES==="',
     'if [ -f "$APP_DIR/.controllers/pool/.provisioned-copies" ]; then',
     '  cat "$APP_DIR/.controllers/pool/.provisioned-copies" 2>/dev/null || true',
@@ -259,6 +268,7 @@ const SECTIONS = [
   "LOCK",
   "HELD",
   "ACTIVE_COPIES",
+  "ACTIVE_WORKERS",
   "POOL_COPIES",
   "CONTROLLERS",
   "END",
@@ -273,6 +283,7 @@ function splitSections(stdout: string): Record<SectionName, string[]> {
     LOCK: [],
     HELD: [],
     ACTIVE_COPIES: [],
+    ACTIVE_WORKERS: [],
     POOL_COPIES: [],
     CONTROLLERS: [],
   };
@@ -366,6 +377,13 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
   const activeCopies =
     activeHead === "present" ? parseServerNames(sections.ACTIVE_COPIES.slice(1)) : undefined;
 
+  const activeWorkers: Record<string, string[]> = {};
+  for (const line of sections.ACTIVE_WORKERS) {
+    const [worker = "", ...servers] = line.trim().split(/\s+/);
+    if (!/^[a-z][a-z0-9-]*$/.test(worker)) continue;
+    activeWorkers[worker] = servers.filter((name) => /^[a-z][a-z0-9-]*$/.test(name));
+  }
+
   const provisionedPoolCopies = parseServerNames(sections.POOL_COPIES);
 
   const controllers: { autoscale?: number; crashLoop?: number } = {};
@@ -388,6 +406,7 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
     locked,
     ...(held !== undefined ? { held } : {}),
     ...(activeCopies !== undefined ? { activeCopies } : {}),
+    ...(Object.keys(activeWorkers).length > 0 ? { activeWorkers } : {}),
     provisionedPoolCopies,
     controllers,
   });

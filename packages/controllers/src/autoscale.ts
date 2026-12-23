@@ -130,13 +130,21 @@ export type AutoscaleDecision =
  * Checks cooldown and D6 state-recorded lease before a mutating scale action.
  * Returns a blocking decision (`cooldown` or `refused-state`) or the verified `leaseHolder`.
  */
-function checkCooldownAndLease(
-  valid: AutoscalePolicy,
-  validState: AutoscaleControllerState,
+export function checkCooldownAndLease(
+  valid: Pick<AutoscalePolicy, "cooldownSeconds">,
+  validState: {
+    lastScaleAtMs?: number | undefined;
+    lease?: AutoscaleLease | undefined;
+  },
   nowMs: number,
   lease: AutoscaleLease | undefined,
   actionLabel: "scaling out" | "scaling in",
-): { ok: true; leaseHolder: string } | { ok: false; decision: AutoscaleDecision } {
+):
+  | { ok: true; leaseHolder: string }
+  | {
+      ok: false;
+      decision: Extract<AutoscaleDecision, { action: "cooldown" | "refused-state" }>;
+    } {
   if (validState.lastScaleAtMs !== undefined) {
     const elapsedMs = nowMs - validState.lastScaleAtMs;
     const cooldownMs = valid.cooldownSeconds * 1000;
@@ -389,6 +397,7 @@ export async function recordAutoscaleAudit(
   const allow =
     decision.action === "scale-out" ||
     decision.action === "scale-in" ||
+    decision.action === "drained" ||
     decision.action === "resumed" ||
     decision.action === "rearmed";
   const prefix =

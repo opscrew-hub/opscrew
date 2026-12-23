@@ -18,10 +18,12 @@ import {
   ownCloudflare,
   ownPlan,
   ownRunner,
+  projectRunner,
   TUNNEL_CHANGES,
   tunnelOutputs,
 } from "../testing";
 import { checkProvider, OWN_SERVER_CONNECT_HINT, setupCloudflare } from "./credentials";
+import { desiredHost } from "./own";
 import { deploySetupPullRequestBody } from "./publish";
 import { previewDeploymentFiles } from "./render";
 import { runProvision } from "./run";
@@ -48,6 +50,32 @@ async function zeroTrustDeps(answer: (url: string) => Response) {
   const deps = await createTestPhaseDeps({ env: { CLOUDFLARE_API_TOKEN: TOKEN }, fetch });
   return { deps, calls };
 }
+
+describe("The host plan of a scaled app", () => {
+  it("leaves the autoscaling controller, which has a plan of its own, alone", async () => {
+    const project = await createProject();
+    const deps = await createTestPhaseDeps({ root: project.root, runner: projectRunner() });
+    const apart = async (scaling: object | undefined) => {
+      const plan = { ...ownPlan({ domain: null }), scaling } as ReturnType<typeof ownPlan>;
+      const desired = await desiredHost(
+        deps,
+        {
+          session: {
+            connection: { user: "root", host: OWN_IPV4, port: 22 },
+            hostKey: { type: "ssh-ed25519" },
+          } as never,
+          facts: freshFacts(),
+          target: plan.target as never,
+        },
+        { plan, deployPublicKey: "ssh-ed25519 AAAA deploy" },
+      );
+      return desired.autoscaleApart;
+    };
+    expect(await apart(undefined)).toBeUndefined();
+    expect(await apart({ workerAutoscale: { workers: [] } })).toBe(true);
+    expect(await apart({ autoscale: { statelessCopies: [] } })).toBe(true);
+  });
+});
 
 describe("The client for OpsCrew's shared Cloudflare resources", () => {
   it("reads the account's organization and login methods through Cloudflare's client, read-only", async () => {

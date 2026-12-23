@@ -1018,10 +1018,17 @@ export function containerDifferences(
     });
   }
   const oneShot = oneShotServices(plan);
+  // The autoscaler stops and starts a scaled worker's copies itself (100); its status says which.
+  const scaled = new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
   const stopped = containers
     .filter((c) => {
       const svc = containerService(plan.app.name, c.name) ?? "";
-      return !c.running && !oneShot.has(svc) && !(gameMigrating && gameServices.has(svc));
+      return (
+        !c.running &&
+        !scaled.has(svc) &&
+        !oneShot.has(svc) &&
+        !(gameMigrating && gameServices.has(svc))
+      );
     })
     .map((c) => c.name);
   if (stopped.length > 0) {
