@@ -433,7 +433,13 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
       "x-litespeed-cache:",
     );
     expect(docker(["exec", id, "sh", "-c", openlitespeedCachePurge("blog")]).status).toBe(0);
-    expect(cache()).toBe("x-litespeed-cache: miss");
+    // Each worker process may still hold the kept answer in memory for a moment, so the first
+    // request after a purge is not always the one that asks the app again. Without a purge none
+    // would for a minute.
+    const deadline = Date.now() + 15_000;
+    let answer = cache();
+    while (!answer.endsWith("miss") && Date.now() < deadline) answer = cache();
+    expect(answer).toBe("x-litespeed-cache: miss");
   }, 180_000);
 
   it("after a switch, empties the app's cache and restarts gracefully under the edge's lock, and only says so on a refusal", () => {
@@ -468,19 +474,20 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
     expect(done.status, done.stderr).toBe(0);
     expect(done.stdout).toContain("finished");
     expect(done.stdout).not.toContain("::error::");
-    expect(cache()).toBe("x-litespeed-cache: miss");
-    // A graceful restart: a new main process, whose pid file is empty for a moment.
+    // A graceful restart: a new main process, whose pid file is empty for a moment, and the old
+    // one gone, whose workers may answer from memory until then.
     const restarted = docker(
       [
         "exec",
         id,
         "sh",
         "-c",
-        `for i in $(seq 1 20); do p="$(cat /tmp/lshttpd/lshttpd.pid 2> /dev/null)"; if [ -n "$p" ] && [ "$p" != ${before} ]; then exit 0; fi; sleep 1; done; exit 1`,
+        `for i in $(seq 1 20); do p="$(cat /tmp/lshttpd/lshttpd.pid 2> /dev/null)"; if [ -n "$p" ] && [ "$p" != ${before} ] && [ ! -d /proc/${before} ]; then exit 0; fi; sleep 1; done; exit 1`,
       ],
       60_000,
     );
     expect(restarted.status).toBe(0);
+    expect(cache()).toBe("x-litespeed-cache: miss");
     // A configuration the check refuses: the error says so, the script goes on, the site serves.
     const vhconf = join(work, "sites/blog.vhconf");
     const good = (openlitespeedSite(BLOG)["blog.vhconf"] ?? []).join("\n");
