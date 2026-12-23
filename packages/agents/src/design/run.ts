@@ -3038,7 +3038,7 @@ async function design(
           ? buildStatusLines(plan, fresh.deploy)
           : [serverlessDeployLine(serverless.provider)]
   ).map(say);
-  const supplyLines = noServer || mail !== undefined ? [] : supplyChainLines(plan);
+  const supplyLines = noServer ? [] : supplyChainLines(plan);
   for (const line of buildLines) reporter.info(line);
   for (const warning of mailText.warnings) warn(warning);
   if (serverless !== undefined) for (const warning of serverlessSecretWarnings(plan)) warn(warning);

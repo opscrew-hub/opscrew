@@ -8,9 +8,11 @@ import {
   isRemovalLiftRequest,
   knownRecipients,
   mailRecordWords,
+  mailServerRest,
   type PhaseDeps,
   type ProvisionOptions,
   type ProvisionResult,
+  pendingMailPlans,
   portainerImageOptions,
   REGISTRY_TOKEN_VAR,
   REPLACEABLE_TOKENS,
@@ -676,15 +678,16 @@ export async function runInfraCommand(
             planned.push({ label: "host plan for a runner machine", hash });
           }
         }
-        // The app's servers (feature 018): each extra server's setup and each private network.
-        for (const hash of result.serverHostPlanHashes ?? []) {
-          if (await planChanges(deps, "host", hash)) {
-            planned.push({ label: "host plan for one of the app's servers", hash });
+        if (result.mailServer !== undefined) {
+          // A mail server: mailcow's host plan, then its domain's new DNS records.
+          planned.push(...(await pendingMailPlans(deps.paths, result, DAMAGED_PLAN_HINT.host)));
+        } else {
+          // The app's servers (feature 018): each extra server's setup and each private network.
+          for (const hash of result.serverHostPlanHashes ?? []) {
+            if (await planChanges(deps, "host", hash)) {
+              planned.push({ label: "host plan for one of the app's servers", hash });
+            }
           }
-        }
-        // A mail server: its domain's new DNS records.
-        if (result.mailDnsPlanHash !== undefined) {
-          planned.push({ label: "mail DNS records", hash: result.mailDnsPlanHash });
         }
         if (portainer) stackFollows = stackFollowsReason(result, saved !== undefined);
         // This computer: the local plan, approved by its hash like a host plan.
@@ -816,6 +819,11 @@ export async function runInfraCommand(
       }
       return;
     }
+    if (result.result.mailServer !== undefined) {
+      const rest = mailServerRest(result.result.mailServer, `opscrew ${command}${flag}`);
+      ctx.stdout(`\n${rest.text}\n`);
+      return;
+    }
     if (result.plan?.target.provider === "localhost") {
       ctx.stdout("\nNothing to apply: the app on this computer already matches the local plan.\n");
       return;
@@ -879,6 +887,17 @@ export async function runInfraCommand(
   if (ipv4 !== undefined) {
     ctx.stdout(`\n${applied ? "Created or updated" : "Using"} the server at ${ipv4}.\n`);
   }
+  const snapshots = (data: string) =>
+    `take snapshots of ${data} with \`opscrew snapshot${flag}\`, on a schedule with \`opscrew snapshot schedule on${flag}\` and an encrypted copy off the server with \`opscrew snapshot offsite on --to <provider>${flag}\``;
+  // A mail server is set up by this run itself: no deploy run follows it.
+  if (result.result.mailServer !== undefined) {
+    printNextSteps(ctx, [
+      `run \`opscrew verify${flag}\` to check the mail server from outside and write ${result.runbook}.`,
+      secureServerStep(flag, result.securityReport),
+      `${snapshots("the mail and mailcow's settings")}.`,
+    ]);
+    return;
+  }
   printNextSteps(ctx, [
     ...push,
     verifyStep(flag, result.runbook, deploys),
@@ -886,9 +905,7 @@ export async function runInfraCommand(
       ? secureSiteStep(flag, result.securityReport)
       : secureServerStep(flag, result.securityReport),
     ...(result.own
-      ? [
-          `take snapshots of the app's data with \`opscrew snapshot${flag}\`, on a schedule with \`opscrew snapshot schedule on${flag}\` and an encrypted copy off the server with \`opscrew snapshot offsite on --to <provider>${flag}\`; backing up the server itself stays yours.`,
-        ]
+      ? [`${snapshots("the app's data")}; backing up the server itself stays yours.`]
       : []),
   ]);
 }

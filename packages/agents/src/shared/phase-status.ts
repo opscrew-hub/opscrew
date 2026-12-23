@@ -27,12 +27,14 @@ export function phaseStatusLines(phases: Partial<Record<PhaseName, PhaseRecord>>
  * The build and deploy lines of design and status (CLI and MCP): who builds the image and how a
  * new version replaces the running one, each with its reason (the builder line once design chose
  * one). `designed` is what design chose for the server, so a strategy the user set in `plan.yaml`
- * reads as theirs; without it the plan's own settings are taken as design's.
+ * reads as theirs; without it the plan's own settings are taken as design's. None for a mail
+ * server, which nothing is built for or deployed to.
  */
 export function buildStatusLines(
-  plan: Pick<DeployPlan, "app" | "deploy">,
+  plan: Pick<DeployPlan, "app" | "deploy" | "mailServer">,
   designed: Pick<DeployPlan["deploy"], "strategy" | "reason"> = plan.deploy,
 ): string[] {
+  if (plan.mailServer !== undefined) return [];
   const { build } = plan.app;
   const { deploy } = plan;
   return [
@@ -44,9 +46,13 @@ export function buildStatusLines(
 /**
  * The supply-chain lines of design and status (CLI and MCP): image signing, deploy tags and image
  * retention, each with what it does and the `opscrew/plan.yaml` setting that changes it. Signing,
- * on or off, says what it makes public for a private repository (FR-1219).
+ * on or off, says what it makes public for a private repository (FR-1219). None for a mail server,
+ * which has no image of its own.
  */
-export function supplyChainLines(plan: Pick<DeployPlan, "supplyChain" | "cicd">): string[] {
+export function supplyChainLines(
+  plan: Pick<DeployPlan, "supplyChain" | "cicd" | "mailServer">,
+): string[] {
+  if (plan.mailServer !== undefined) return [];
   const { deployTags, imageRetention } = plan.cicd;
   const publicLog = signingPublicLog(undefined);
   const onGitHub = plan.cicd.provider === "github-actions";

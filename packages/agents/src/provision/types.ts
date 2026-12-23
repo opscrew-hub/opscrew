@@ -433,6 +433,20 @@ export interface ProvisionOptions {
   services?: ProvisionServices;
 }
 
+/** What a run left of a mail server (feature 103), which has no deploy run or pull request. */
+export interface MailServerOutcome {
+  /** OpsCrew manages the mail domain's DNS records (on Cloudflare). */
+  dns: boolean;
+  /** What this run applied. */
+  applied: { mailcow: boolean; dns: boolean };
+  /** Why a plan can't be made yet, a sentence each; empty once there is none to follow. */
+  later: string[];
+  /** Someone else's records the mail server's would replace, each with the hash of its own plan. */
+  replaces: { record: string; hash: string }[];
+  /** The hashes among `serverHostPlanHashes` that are the server's firewall, not mailcow. */
+  firewall?: string[];
+}
+
 export interface ProvisionResult {
   planHash?: string;
   /**
@@ -510,6 +524,8 @@ export interface ProvisionResult {
    * `--plan-only` it is the hash to approve; a record it would replace has a plan of its own.
    */
   mailDnsPlanHash?: string;
+  /** A mail server (feature 103): what this run did with mailcow and its records, and what is left. */
+  mailServer?: MailServerOutcome;
   /**
    * A preview environment: the hash of the host plan that installs the previews' recipe (its file
    * is `.opscrew/plans/host-<hash>.json`), and whether this run applied it.

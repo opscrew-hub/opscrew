@@ -1001,6 +1001,6 @@ describe("opscrew_status: a mail server (103)", () => {
     const next = text.slice(text.indexOf("Next:"));
     expect(next).toContain("`npx opscrew provision`");
     expect(next).toContain("opscrew_verify");
-    expect(text).not.toMatch(/opscrew-adapt|Image signing|Deploy tags|Image retention/);
+    expect(text).not.toMatch(/opscrew-adapt|Image signing|Deploys:|Deploy tags|Image retention/);
   });
 });

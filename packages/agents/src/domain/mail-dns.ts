@@ -510,6 +510,14 @@ export function mailRecordPhrase(change: Pick<MailDnsChange, "role" | "name">): 
   return `${change.role} ${change.name}`;
 }
 
+/** ` --confirm MX --confirm example.com`: a {@link mailRecordPhrase} as a script gives it. */
+export function confirmFlags(phrase: string): string {
+  return phrase
+    .split(" ")
+    .map((word) => ` --confirm ${word}`)
+    .join("");
+}
+
 /** Every word of the {@link mailRecordPhrase}s of `mail`'s records: a script's `--confirm` values. */
 export function mailRecordWords(mail: Pick<MailServer, "hostname" | "domain">): Set<string> {
   const records = mailDnsRecords(mail, { selector: "dkim", value: "" });
@@ -557,8 +565,11 @@ export interface MailDnsOutcome {
   planHash?: string;
   approvals: ApprovalRecord[];
   applied: boolean;
-  /** Someone else's records the user didn't let OpsCrew replace, as `MX example.com`. */
-  left: string[];
+  /**
+   * Someone else's records that stay (`MX example.com`) with the hash of each one's plan: every one
+   * with `planOnly`, else those the user didn't let OpsCrew replace.
+   */
+  left: { record: string; hash: string }[];
 }
 
 /**
@@ -625,11 +636,9 @@ export async function syncMailDns(
     deps.reporter.info(details);
     if (input.planOnly) {
       if (phrase !== undefined) {
+        outcome.left.push({ record: phrase, hash: plan.planHash });
         deps.reporter.info(
-          `To replace the ${phrase} record without prompts, add this to the command: --approve ${plan.planHash}${phrase
-            .split(" ")
-            .map((word) => ` --confirm ${word}`)
-            .join("")}. Without it, that record stays.`,
+          `To replace the ${phrase} record without prompts, add this to the command: --approve ${plan.planHash}${confirmFlags(phrase)}. Without it, that record stays.`,
         );
       }
       continue;
@@ -656,7 +665,7 @@ export async function syncMailDns(
       });
     } catch (error) {
       if (phrase === undefined || !(error instanceof PlanRefusedError)) throw error;
-      outcome.left.push(phrase);
+      outcome.left.push({ record: phrase, hash: plan.planHash });
       deps.reporter.warn(
         `The ${phrase} record stays as it is${change?.role === "MX" ? ", so mail for the domain keeps going there and not to the new mail server" : ""}. Run \`${command}\` again to replace it.`,
       );
