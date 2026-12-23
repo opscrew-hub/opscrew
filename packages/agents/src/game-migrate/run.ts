@@ -255,7 +255,7 @@ export interface RunGameMigrationServices {
   readonly git?: GitClient | undefined;
   readonly githubSetup?: GitHubSetup | undefined;
   readonly githubApi?:
-    | Pick<RetargetGitHubApi, "dispatchWorkflow" | "waitForWorkflowRun">
+    | Pick<RetargetGitHubApi, "dispatchWorkflow" | "waitForWorkflowRun" | "getRepoVariable">
     | undefined;
   readonly readBranchSnapshot?:
     | ((branch: string) => Promise<PinnedBranchSnapshot | undefined>)

@@ -12,6 +12,7 @@ export * from "./context";
 export * from "./crypt";
 export { readDeclared, withDeclaredFacts } from "./declared";
 export * from "./design";
+export { requireMailServerAvailable } from "./design/mail-server";
 export * from "./destroy";
 export * from "./dns";
 export * from "./domain";
@@ -108,6 +109,7 @@ export {
   credentialListLines,
   type ListedCredential,
   listedCredentials,
+  mailcowPasswordsText,
 } from "./rotate/inventory";
 export {
   rotateSshKey,

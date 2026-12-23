@@ -169,10 +169,14 @@ function secretText(place: SecretPlace, repository: string): string {
 
 /**
  * True when GitHub holds no copy of the deploy key: the deploy workflow does not read it (it runs
- * on the server itself and reaches no other server), so the key is only this computer's.
+ * on the server itself and reaches no other server), so the key is only this computer's. A mail
+ * server has no deploy workflow at all.
  */
 function onlyHere(plan: DeployPlan, which: SshKeyName): boolean {
-  return which === "deploy-key" && !deploySecretNamesFor(plan).includes(DEPLOY_SECRETS.sshKey);
+  return (
+    which === "deploy-key" &&
+    (plan.mailServer !== undefined || !deploySecretNamesFor(plan).includes(DEPLOY_SECRETS.sshKey))
+  );
 }
 
 /** Refuses, before anything is made, a key the environment does not have. */

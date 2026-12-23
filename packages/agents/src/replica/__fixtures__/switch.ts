@@ -4,8 +4,10 @@ import { dirname } from "node:path";
 import type { CommandResult, RemoteRunOptions } from "@opscrew/contracts";
 import { NodeCommandRunner } from "@opscrew/core";
 import type { DeployPlan, PlanService } from "@opscrew/plan-schema";
+import { stringify } from "yaml";
 import { copyServerAppEnv } from "../../shared";
 import { generatedValuesFile } from "../../shared/app-secrets";
+import { FakeHold } from "../../shared/__fixtures__/app-hold";
 import { FakeGitHub } from "../../testing";
 import { type FakeDatabaseServer, type ReplicaWorldOptions, replicaWorld } from "./world";
 
@@ -19,6 +21,8 @@ export interface SwitchState {
   unreachable: boolean;
   /** The database's container has its restart off (fenced). */
   restartOff: boolean;
+  /** What holds the app there, and the autoscaler's lists on the app's server. */
+  held: FakeHold;
   /** The app's folder's env files, by name. */
   files: Map<string, string>;
   /**
@@ -30,7 +34,7 @@ export interface SwitchState {
 
 /**
  * `server` (named `name`) taught the commands of a promotion and a rebuild, each logged as
- * `<name>: <step>` in `log`: the standby's readings, `fence`, `promote`, `proveWrite`,
+ * `<name>: <step>` in `log`: the promotion's hold and its end, the standby's readings, `fence`, `promote`, `proveWrite`,
  * `clearStandby`, the env files' reads and writes, the app's restart, the pooler's, the health
  * check and the agent's reload. Everything else goes to the copy's fake.
  */
@@ -39,8 +43,10 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
     inRecovery: false,
     unreachable: false,
     restartOff: false,
+    held: new FakeHold((step) => log.push(`${name}: ${step}`)),
     files: new Map(),
   };
+  state.held.services = () => server.running;
   const base = server.run.bind(server);
   server.run = async (command: string, options: RemoteRunOptions = {}) => {
     const input = options.input;
@@ -53,7 +59,8 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       input?.includes("pg_last_xact_replay_timestamp") ||
       input?.includes("pg_promote") ||
       input?.includes("txid_current") ||
-      /docker update --restart=no|-mindepth 1 -delete|^cat \/srv|cat > \/srv|--force-recreate (app|db-pooler)|service=app --format|opscrew-agent/.test(
+      /the app's hold|app-control\.read/.test(`${input ?? ""}${command}`) ||
+      /docker update --restart=no|RestartPolicy|-mindepth 1 -delete|^cat \/srv|cat > \/srv|--force-recreate (app|db-pooler|mailer)|service=app --format|opscrew-agent/.test(
         command,
       );
     if (!own) {
@@ -71,6 +78,8 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
     if (server.fail?.test(command) || (input !== undefined && server.fail?.test(input))) {
       return { exitCode: 1, stdout: "", stderr: "something broke" };
     }
+    const held = state.held.answer(command, input);
+    if (held !== undefined) return held;
     if (input?.includes("pg_last_xact_replay_timestamp")) {
       return ok(`${state.inRecovery ? "t" : "f"}\0${1_791_720_000}\n==opscrew-replica:recovery\n`);
     }
@@ -83,6 +92,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       seen("proveWrite");
       return state.inRecovery ? { exitCode: 3, stdout: "", stderr: "read-only" } : ok("1\n");
     }
+    if (command.includes("RestartPolicy")) return ok(state.restartOff ? "no\n" : "unless-stopped\n");
     if (command.includes("docker update --restart=no")) {
       seen("fence");
       state.restartOff = true;
@@ -108,7 +118,13 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       state.files.set(written, input ?? "");
       return ok();
     }
-    const restarted = /--force-recreate (app.*)$/.exec(command)?.[1];
+    const left = /--no-start --no-deps --force-recreate (.*)$/.exec(command)?.[1];
+    if (left !== undefined) {
+      seen(`recreate ${left}`);
+      for (const each of left.split(" ")) server.running.delete(each);
+      return ok();
+    }
+    const restarted = /--force-recreate ((?:app|mailer).*)$/.exec(command)?.[1];
     if (restarted !== undefined) {
       seen(`restart ${restarted}`);
       for (const each of restarted.split(" ")) server.running.add(each);
@@ -174,6 +190,8 @@ export async function switchWorld(o: ReplicaWorldOptions = {}) {
     log.push("github: pause");
     return setVariable(...args);
   };
+  // The deploys' branch holds the plan as it is on this computer now.
+  Object.assign(github, { fileText: async () => stringify(w.plan) });
   const services = { ...w.services, github };
   const standbyAddress = w.plan.network?.members.find((m) => m.name === "standby")?.address ?? "";
   return { ...w, log, state, secrets, github, services, standbyAddress };

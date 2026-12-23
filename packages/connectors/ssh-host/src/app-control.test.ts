@@ -297,6 +297,18 @@ describe("input validation before any remote command (T7901)", () => {
     }
   });
 
+  it.each([
+    ["held", "restore"],
+    ["held ", "restore"],
+    ["held promotion 2026-12-23T10:00:00.000Z ", "promotion 2026-12-23T10:00:00.000Z"],
+    ["held move m1", "move m1"],
+    ["held somebody else", "unknown"],
+    ["none", undefined],
+  ])("reads who holds the app from %j", (line, held) => {
+    const facts = parseReadAppControlOutput(`===HELD===\n${line}\n===END===\n`);
+    expect(facts.held).toBe(held);
+  });
+
   it("parses unreadable markers without echoing their text, and parses controller versions", () => {
     const secret = fakeSecret("cloudflare-token");
     const facts = parseReadAppControlOutput(
@@ -456,7 +468,7 @@ describe.skipIf(!SH_AVAILABLE)("real sh execution with stub docker (T7901)", () 
       (err: unknown) =>
         err instanceof OpsCrewError &&
         err.code === "PHASE_PRECONDITION" &&
-        err.message.includes("restore or a credential rotation holds the app") &&
+        err.message.includes("a move or a database promotion holds the app") &&
         err.message.includes("nothing else was changed on this server"),
     );
 

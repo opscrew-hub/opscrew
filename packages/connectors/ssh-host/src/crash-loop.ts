@@ -18,7 +18,7 @@ import {
   CONTROLLER_DECISION_SHA256,
   CONTROLLER_DECISION_VERSION,
 } from "@opscrew/controllers";
-import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import { APP_WAITS_FNS, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
 import { type CrashLoopFacts, CrashLoopFactsSchema, type HostFacts } from "./facts";
@@ -37,7 +37,7 @@ import {
 } from "./types";
 
 /** The crash-loop script and units' version: a step never replaces a newer copy on the server. */
-export const CRASH_LOOP_SCRIPT_VERSION = 3;
+export const CRASH_LOOP_SCRIPT_VERSION = 4;
 
 /** Default timer interval in seconds (ADR 0042 D1). */
 export const CRASH_LOOP_DEFAULT_TIMER_INTERVAL_SEC = 30;
@@ -191,7 +191,9 @@ export function crashLoopTimerDropInText(app: string, timerIntervalSec: number):
  *
  * Enforces ADR 0042 D2, D6, D7, and D9:
  * - Verifies recipe and decision bundle SHA-256 against the root-owned unit drop-in before running;
- * - Takes non-blocking `.start.lock` (`flock -n`) and skips silently if locked or canary active;
+ * - Takes non-blocking `.start.lock` (`flock -n`), then skips silently while the app is held, stopped,
+ *   locked, paused or a canary runs ({@link APP_WAITS_FNS}); once an automatic rollback disarmed it,
+ *   paused deploys don't silence it, as it then only alerts;
  * - Exits immediately outside the post-deploy observation window;
  * - Records a lease (`holder`, `expiresAtMs`) under `.start.lock` before invoking the isolated
  *   decision container (`docker run --rm -i --network none --read-only`, no Docker socket);
@@ -250,6 +252,7 @@ NOW_SEC=\${NOW_PAIR#* }
 case "$NOW_SEC" in ''|*[!0-9]*) echo "crash-loop: date -u +%s failed" >&2; exit 2 ;; esac
 NOW_MS="\${NOW_SEC}000"
 
+${APP_WAITS_FNS}
 # json_clean <text>: strip characters that could break single-line JSON strings.
 json_clean() {
   printf '%s' "$1" | tr '\\r\\n\\t' '   ' | tr -d '"\\\\'
@@ -462,28 +465,10 @@ fi
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
 
-# Skip silently while the app is stopped on purpose (079) or encrypted data is locked (081).
-UNLOCKED_DIR="\${OPSCREW_UNLOCKED_DIR:-/run/opscrew/unlocked}"
-if [ -f "$APP_DIR/.stopped" ] || { [ -d "$APP_DIR/.crypt" ] && [ ! -f "$UNLOCKED_DIR/$APP" ]; }; then
+# Skip silently while a restore, a rotation, a move or a promotion changes the app's data, the app
+# is stopped on purpose (079), its encrypted data is locked (081) or a canary runs (ADR 0042 D6).
+if app_held "$APP_DIR" || data_locked "$APP_DIR" "$APP" || app_stopped "$APP_DIR" || canary_runs "$APP"; then
   exit 0
-fi
-
-# Skip silently while a canary rollout is active (ADR 0042 D6).
-CANARY_CID=$(docker ps --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=canary" --filter "status=running" -q 2>/dev/null | head -n 1 || true)
-if [ -n "$CANARY_CID" ]; then
-  exit 0
-fi
-PROXY_CID=$(docker ps --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app-proxy" --filter "status=running" -q 2>/dev/null | head -n 1 || true)
-if [ -n "$PROXY_CID" ]; then
-  _proxy_json=$(docker exec "$PROXY_CID" kamal-proxy list --json 2>/dev/null | tr -d ' \\t\\r\\n' || true)
-  case "$_proxy_json" in
-    *'"rollout":'*)
-      _rollout_part=\${_proxy_json#*'"rollout":'}
-      case "$_rollout_part" in
-        *'"enabled":true'*|*'"targets":["'*) exit 0 ;;
-      esac
-      ;;
-  esac
 fi
 
 # 3. Read .release (PR #181 schema) and return immediately outside the observation window (D1, D7).
@@ -524,6 +509,11 @@ if [ -f "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ]; then
   if [ -n "$_st_arr" ]; then ROLLED_BACK_JSON=$_st_arr; fi
   EXISTING_LEASE_HOLDER=$(json_str_of holder "$STATE_TEXT")
   EXISTING_LEASE_EXPIRES_MS=$(json_num_of expiresAtMs "$STATE_TEXT")
+fi
+
+# Deploys paused by hand or by a rollback: change nothing. A disarmed controller can only alert (D9).
+if [ "$DISARMED" != "true" ] && deploys_paused "$APP_DIR"; then
+  exit 0
 fi
 
 if [ -n "$EXISTING_LEASE_HOLDER" ] && digits "$EXISTING_LEASE_EXPIRES_MS" && [ "$EXISTING_LEASE_EXPIRES_MS" -gt "$NOW_MS" ]; then

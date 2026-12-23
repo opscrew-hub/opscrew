@@ -15,6 +15,7 @@ import {
   githubClientFromToken,
   isAppName,
   listedCredentials,
+  mailcowPasswordsText,
   type PhaseDeps,
   type ProvisionServices,
   publishDeploySetup,
@@ -587,6 +588,15 @@ async function rotate(
   const vpn = services.vpn ?? {};
   const undo = flags.undo === true;
 
+  // mailcow alone changes its passwords (feature 103), whatever name was given for them.
+  if (plan.mailServer !== undefined && request.kind === "services" && flags.all !== true) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${mailcowPasswordsText(deps.paths, plan.mailServer)} Nothing was changed.`,
+      { hint: `\`opscrew rotate${flag}\` lists what OpsCrew does rotate here.` },
+    );
+  }
+
   if (request.kind === "recovery-key") {
     const keyOut = await keyOutFor(ctx, flags, flag);
     const git = await requireGitRepo(deps);
@@ -631,6 +641,9 @@ async function rotate(
       .map((c) => `\`opscrew rotate ${c.name}${flag}\``);
     if (names.length === 0) {
       ctx.stdout(`${plan.app.name} has no services or app secrets to rotate in ${name}.\n`);
+      if (plan.mailServer !== undefined) {
+        ctx.stdout(`${mailcowPasswordsText(deps.paths, plan.mailServer)}\n`);
+      }
       printNextSteps(ctx, others);
       return;
     }

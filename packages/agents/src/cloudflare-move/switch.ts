@@ -14,6 +14,7 @@ import type { PhaseDeps } from "../context";
 import { hosts, sameHosts } from "../domain/switch";
 import { appliesNow } from "../retarget/steps";
 import { PlanRefusedError } from "../shared";
+import { switchBegun } from "./abort";
 import { gapText, measureGap } from "./gap";
 import { coverage, markName, parseMarks, type ReadMark } from "./marks";
 import {
@@ -22,6 +23,7 @@ import {
   type SwitchProgress,
   writeSwitchProgress,
 } from "./progress";
+import { requireNoPromotionToSwitch } from "./promotion";
 import { openMoveSession } from "./session";
 import { pendingStop } from "./shared";
 import { protectInB } from "./switch-access";
@@ -71,6 +73,7 @@ export async function switchMove(
 ): Promise<MoveResult> {
   const session = await openMoveSession(deps, { ...options, command: SWITCH_COMMAND });
   const move = requirePrepared(session);
+  await requireNotPromoted(session, move);
   const registrar = await findSwitchRegistrar(session);
   const found = await readSwitchProgress(session.paths);
   let progress = found?.zone === session.zone ? found : undefined;
@@ -83,6 +86,13 @@ export async function switchMove(
   }
   return afterSwitch(session, move, { registrar, zone: read.zone, progress });
 }
+
+/** Refuses to begin the switch while a database's promotion waits to be published. */
+const requireNotPromoted = (session: MoveSession, move: CloudflareMove) =>
+  requireNoPromotionToSwitch(
+    session,
+    async () => (await switchBegun(session, move)).begun !== undefined,
+  );
 
 /** The move's record, once this repository's app is prepared for it; refused otherwise. */
 function requirePrepared(session: MoveSession): CloudflareMove {
@@ -227,6 +237,7 @@ async function beforeSwitch(
         hint: `Run \`${command}\` again when you are ready (in a script: --confirm ${zone} --approve ${plan.planHash}).`,
       });
     }
+    await requireNotPromoted(session, move);
     // Everything read again (B's zone, the delegation, the coverage, the DS gate) and planned.
     const reread = await readDelegation(session, move, registrar, undefined);
     const again = await planFrom(session, move, registrar, reread);

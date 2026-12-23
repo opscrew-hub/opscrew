@@ -12,6 +12,7 @@
  *   its copy gets its current values again once its machine's restore is done (025 plan.md 12.,
  *   {@link restoreRelogins}); when that fails, its data is put back like a failed restore's.
  * - **The user's Portainer:** through its Docker API ({@link restoreInPortainer}).
+ * - **A mail server:** through a host plan, mailcow's own restore ({@link restoreMailServer}).
  * - **`--from offsite`:** the copy is downloaded and decrypted on this computer and streamed into
  *   the snapshots' folder first ({@link copyToServer}); the servers never hold the key.
  * Nothing it prints, audits or asks holds a password, a key, an address or data.
@@ -42,6 +43,7 @@ import { APPROVAL_SECONDS } from "../rollback/database";
 import { ON_DEMAND_FIELDS } from "../shared/created-copies";
 import { ensureColdFence } from "./cold-fence";
 import { coldPostgresPlan, coldPostgresScript, coldReceipt } from "./cold-postgres";
+import { requireNoFinishingCopies } from "./finishing-copies";
 import { type Relogin, reloginCommand, restoreRelogins } from "./generations";
 import {
   dataHosts,
@@ -52,6 +54,7 @@ import {
   scriptSaid,
   serverHost,
 } from "./hosts";
+import { requireNoOtherHold, restoreMayResume } from "./other-hold";
 import {
   approveRestore,
   checkImages,
@@ -62,6 +65,7 @@ import {
   type RestoreSnapshotOptions,
   snapshotVersion,
 } from "./restore-checks";
+import { restoreMailServer } from "./restore-mail-server";
 import {
   type BucketAbout,
   bucketAbout,
@@ -206,6 +210,8 @@ async function restoreOnHosts(
     environment,
     flags,
   });
+  await requireNoOtherHold(run, app);
+  await requireNoFinishingCopies(run, app);
   const partsOf = (server: string): SnapshotPart[] =>
     local ? snapshotParts(plan) : snapshotParts(plan, server);
   // 1. What each machine holds and runs, read-only.
@@ -281,6 +287,8 @@ async function restoreOnHosts(
     ...(cold ? { coldPostgres: cold } : {}),
   };
   await approveRestore(run, approval);
+  // Again after the wait for an answer: a provision may have taken a copy off meanwhile.
+  await requireNoFinishingCopies(run, app);
   // 4. The copies from the bucket, then the restores.
   for (const holder of holders.filter((each) => copies.has(each.server))) {
     const host = hosts.get(holder.server) as ScriptHost;
@@ -315,6 +323,7 @@ async function restoreOnHosts(
       );
     const fresh = await ensureColdFence(run, app, id, checked);
     if (!cold.archive) await approveRestore(run, { ...approval, coldPostgres: fresh });
+    await requireNoOtherHold(run, app);
     const restored = await app.run(coldPostgresScript(plan, id, fresh), RESTORE_TIMEOUT_MS);
     if (
       restored.exitCode !== 0 ||
@@ -615,7 +624,8 @@ async function restoreAll(
  * written before every machine is done. `resume` runs on every way out, but when a machine's data
  * may be partly changed (a put-back that failed or a machine that didn't answer, or any other error
  * once a restore began): then the app stays stopped and each machine's copy is named
- * ({@link stuckError}). A hold that fails resumes best effort. Returns the copies taken just
+ * ({@link stuckError}). A hold that fails resumes best effort. Refused right before `hold` while
+ * anything else holds the app ({@link requireNoOtherHold}), whose hold is never resumed here. Returns the copies taken just
  * before, by server.
  */
 async function restoreEach(
@@ -635,11 +645,13 @@ async function restoreEach(
   const appScript = (command: "hold" | "resume") =>
     app.run(scriptCommand([command]), READ_TIMEOUT_MS).catch(unanswered);
   const resumeApp = () => appScript("resume");
+  // Again right before the hold: something else may have taken one since the approval.
+  await requireNoOtherHold(run, app);
   deps.reporter.step(`Holding the app's requests and stopping it ${app.where}`);
   const held = await appScript("hold");
   if (held.exitCode !== 0) {
-    // A hold that stopped part-way lets the app go again, best effort.
-    await resumeApp();
+    // A hold that stopped part-way lets the app go again, best effort; never another's hold.
+    if (await restoreMayResume(run, app)) await resumeApp();
     throw hostFailure(run, app, held, "hold the app's requests before the restore");
   }
   const saved: Record<string, string> = {};
@@ -723,6 +735,9 @@ export async function restoreSnapshot(
   }
   if (options.from === "offsite") requireOffsite(run, id, options);
   await requireNoDeployOrMove(run, "restore a snapshot");
+  if (run.plan.mailServer !== undefined) {
+    return restoreMailServer(run, run.plan.mailServer, services, id, options);
+  }
   if (target === "portainer") return restoreInPortainer(run, services, id, options);
   return restoreOnHosts(run, services, id, options, target === "computer");
 }

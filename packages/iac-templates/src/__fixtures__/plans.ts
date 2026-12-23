@@ -246,6 +246,28 @@ export function noWebPlan(o: NoWebPlanOptions = {}): DeployPlan {
   });
 }
 
+/** mailcow on a server of its own (feature 103); the release's gate must be open. */
+export function mailServerPlan(
+  o: { provider?: CloudProvider | "own"; dns?: "cloudflare" | "none" } = {},
+): DeployPlan {
+  const plan = noWebPlan({ provider: o.provider ?? "hetzner" });
+  const hostname = "mail.example.com";
+  return DeployPlanSchema.parse({
+    ...plan,
+    app: { ...plan.app, name: "post" },
+    dns:
+      o.dns === "none"
+        ? { provider: "none", domain: hostname, proxied: false }
+        : { provider: "cloudflare", domain: hostname, zone: "example.com", proxied: false },
+    mailServer: {
+      runtime: "mailcow",
+      hostname,
+      domain: "example.com",
+      timezone: "Europe/Berlin",
+    },
+  });
+}
+
 /** Fixture plan without a web process using the `process` health check (T6803). */
 export function noWebProcessPlan(o: Omit<NoWebPlanOptions, "healthCheck"> = {}): DeployPlan {
   return noWebPlan({ ...o, healthCheck: { kind: "process" } });

@@ -55,6 +55,7 @@ import {
   type SshLogin,
   SshLoginSchema,
 } from "../shared";
+import { refuseMailServer } from "../shared/mail-server";
 import {
   connectPinnedLogin,
   inspectOwnHost,
@@ -524,6 +525,14 @@ export async function addRunnerHost(
   input: AddRunnerHostInput,
 ): Promise<{ plan: HostPlan; hash: string }> {
   const name = machineName(input.name);
+  for (const { plan } of await environmentPlans(deps.paths)) {
+    refuseMailServer(
+      plan,
+      "opscrew runner host add",
+      "it has no deploy workflow, so no job would run on that machine",
+      "Add the machine from the repository of an app that deploys.",
+    );
+  }
   const parsed = SshLoginSchema.safeParse({
     host: input.ssh.host.trim().replace(/^\[(.*)\]$/, "$1"),
     port: input.ssh.port ?? 22,

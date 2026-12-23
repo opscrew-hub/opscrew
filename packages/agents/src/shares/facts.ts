@@ -14,6 +14,7 @@ import { refusedBeforeChange } from "../previews/host";
 import { hostKeyFingerprint } from "../shared/wait";
 import { type SharedServerFacts, SharedServerFactsSchema } from "./facts-schema";
 import { type FirstAppDeps, firstApp } from "./first-app";
+import { mailServerAlone } from "./mail-server";
 import { isOutsideRepository } from "./outside-repository";
 
 export { type SharedServerFacts, SharedServerFactsSchema } from "./facts-schema";
@@ -110,7 +111,7 @@ export async function sealFacts(
  * computed from the key. Refused before any change: text that is not JSON or not the facts,
  * another version of them, a plan this release can't parse, a damaged field, and a first app that
  * can't take a second app (itself a second app, in the middle of a move, not on a server OpsCrew
- * created, or a preview environment).
+ * created, a mail server, or a preview environment).
  * @throws OpsCrewError `INVALID_INPUT`, ending "Nothing was changed.".
  */
 export function readFacts(text: string, source: string): ReadFacts {
@@ -195,6 +196,12 @@ function planProblem(plan: SharedServerFacts["plan"]): { what: string; hint: str
   if (!isCloudTarget(plan.target)) {
     return {
       what: `${name}, which does not run on a server OpsCrew created, so this app can't share it this way.`,
+      hint: ANOTHER_FIRST_APP,
+    };
+  }
+  if (plan.mailServer !== undefined) {
+    return {
+      what: `a server that takes no other app: ${mailServerAlone(name)}`,
       hint: ANOTHER_FIRST_APP,
     };
   }

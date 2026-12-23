@@ -62,6 +62,17 @@ export interface Holder {
   parts: SnapshotPart[];
 }
 
+/** What each part of a mail server's snapshot holds. */
+const MAILCOW_PART_WORDS: Readonly<Record<string, string>> = {
+  "mailcow-settings": "mailcow's settings and the files you added to it",
+  "mailcow-vmail": "the mail",
+  "mailcow-crypt": "the keys that encrypt the mail",
+  "mailcow-redis": "DKIM keys, quarantine settings and logs",
+  "mailcow-rspamd": "what the spam filter learned",
+  "mailcow-postfix": "mail waiting to be sent",
+  "mailcow-mariadb": "domains, mailboxes, calendars and contacts",
+};
+
 /**
  * A part in words: `db (PostgreSQL)`, `sqlite (the app's SQLite files)`, `files (the app's kept
  * folder)`.
@@ -86,7 +97,9 @@ export function partWords(part: Pick<SnapshotPart, "name" | "kind">): string {
                     ? "the encrypted container's LUKS2 header backup"
                     : part.kind === "storage-files"
                       ? "the storage server's files"
-                      : serviceSpec(part.kind).title;
+                      : part.kind === "mailcow"
+                        ? (MAILCOW_PART_WORDS[part.name] ?? "mailcow's data")
+                        : serviceSpec(part.kind).title;
   return `${part.name} (${kind})`;
 }
 

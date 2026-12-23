@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { cryptKeyId } from "@opscrew/connector-ssh-host";
+import { cryptKeyId, UNLOCKED_BUT_HELD } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, FetchLike, ServerSnapshotApi } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
@@ -28,7 +28,7 @@ function encryptedPlan() {
   });
 }
 
-async function setupReboot(options: { stopped?: boolean }) {
+async function setupReboot(options: { stopped?: boolean; held?: string }) {
   const key = randomBytes(32).toString("base64");
   const keyId = cryptKeyId(key);
   const handler = new ScriptedApprovalHandler(() => true);
@@ -95,7 +95,11 @@ async function setupReboot(options: { stopped?: boolean }) {
       }
       if (command === unlockCommand("shop", "user")) {
         events.push(`unlock:${runOpts?.input === `${key}\n` ? "ok" : "bad-key"}`);
-        return { exitCode: 0, stdout: "", stderr: "" };
+        const stdout = options.held === undefined ? "" : `Unlocked. A move${UNLOCKED_BUT_HELD}\n`;
+        return { exitCode: 0, stdout, stderr: "" };
+      }
+      if (command.includes(".snapshots/.held")) {
+        return { exitCode: 0, stdout: `${options.held}\n`, stderr: "" };
       }
       if (command.includes("tail -n 1")) {
         return { exitCode: 0, stdout: "2026-12-13T06:00:00Z user unlocked\n", stderr: "" };
@@ -135,6 +139,16 @@ describe("rebootServer with encryption at rest (T8115)", () => {
     expect(s.requests[0]?.details).toContain("OpsCrew unlocks the encrypted data");
     expect(s.requests[0]?.details).not.toContain(s.key);
     expect(s.events).toEqual(["powerOff:42", "powerOn:42", "unlock:ok", "health"]);
+  });
+
+  it("says what holds the app after the unlock, and checks no health", async () => {
+    const s = await setupReboot({ held: "move cloudflare:1" });
+    const result = await rebootServer(s.deps, { services: s.services });
+    expect(result).toMatchObject({ checked: false, unlocked: true });
+    expect(s.events).toEqual(["powerOff:42", "powerOn:42", "unlock:ok"]);
+    const text = s.deps.reporter.text();
+    expect(text).toContain("unlocked the encrypted data. A move of the app holds the app, so");
+    expect(text).toContain("Finish or undo the move first");
   });
 
   it("with .stopped unlocks after powerOn and does not wait for health", async () => {

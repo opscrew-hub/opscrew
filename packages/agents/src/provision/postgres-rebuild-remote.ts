@@ -1,5 +1,5 @@
 import type { RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { HELD_MESSAGE, holdTest, OpsCrewError } from "@opscrew/core";
 import {
   appDir,
   extensionsCheck,
@@ -62,6 +62,7 @@ export function prepareScript(input: RebuildInput, hash: string): string {
     `cd ${shellQuote(appDir(plan))}`,
     "exec 7>.start.lock",
     "flock -n 7 || { echo 'Another deployment or snapshot owns the application lock.' >&2; exit 1; }",
+    `if ${holdTest()}; then echo ${shellQuote(HELD_MESSAGE)} >&2; exit 1; fi`,
     `source_id=${source}`,
     `current="$(docker compose ps --status running -q ${shellQuote(service)})"`,
     '[ -n "$current" ] && [ "$(docker inspect -f \'{{.Id}}\' "$current")" = "$source_id" ] || { echo "The source container has changed. Generate a fresh plan." >&2; exit 1; }',

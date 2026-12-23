@@ -25,6 +25,7 @@ import {
   STORAGE_KEY_VARS,
 } from "../provision/storage";
 import { type StorageLogin, updateServerAddresses } from "../shared";
+import { FakeHold } from "../shared/__fixtures__/app-hold";
 import { portainerPlan, ScriptedApprovalHandler, SERVER_IPV4 } from "../testing";
 import { withBucket } from "../testing/storage";
 import { fakeClock } from "./connector.fakes";
@@ -220,13 +221,52 @@ export interface BucketWorldOptions {
   step?: CloudflareMove["step"];
   /** Extra servers with a web copy (`web`) or the worker's (`worker`), each running it. */
   copies?: "web" | "worker";
+  /** The autoscaler starts and stops those copies by itself. */
+  scaled?: boolean;
+  /** Each hold of the app and its end go into the trail too. */
+  trailHolds?: boolean;
+}
+
+/** The policy of an autoscaler that starts and stops the copies of {@link withCopies}. */
+function scalingOf(plan: DeployPlan, copies: "web" | "worker"): DeployPlan["scaling"] {
+  const share = { amount: 10, currency: "EUR" as const };
+  if (copies === "web") {
+    return {
+      loadBalancer: { kind: "edge" },
+      autoscale: {
+        app: plan.app.name,
+        environment: "prod",
+        statelessCopies: ["web-2"],
+        minCopies: 1,
+        maxCopies: 2,
+        triggers: [{ metric: "cpu_percent", scaleOutAbove: 70, scaleInBelow: 25 }],
+        monthlyBudgetCap: share,
+      },
+    } as unknown as DeployPlan["scaling"];
+  }
+  return {
+    workerAutoscale: {
+      monthlyBudgetCap: share,
+      workers: [
+        {
+          worker: "worker",
+          copies: ["web-2"],
+          minCopies: 0,
+          maxCopies: 2,
+          backlog: { command: "node queue.js", unit: "jobs", scaleOutAbove: 100, scaleInBelow: 5 },
+          monthlyShare: share,
+          allowScaleInRemoval: true,
+        },
+      ],
+    },
+  } as unknown as DeployPlan["scaling"];
 }
 
 /** The extra server of {@link withCopies}. */
 export const COPY_HOST = "203.0.113.40";
 
 /** `plan` with the extra server `web-2`, which runs a copy of the web process or of the worker. */
-export function withCopies(plan: DeployPlan, copies: "web" | "worker"): DeployPlan {
+export function withCopies(plan: DeployPlan, copies: "web" | "worker", scaled = false): DeployPlan {
   const { network: _none, ...base } = plan;
   return networked({
     ...base,
@@ -241,6 +281,7 @@ export function withCopies(plan: DeployPlan, copies: "web" | "worker"): DeployPl
           }
         : {}),
     },
+    ...(scaled ? { scaling: scalingOf(plan, copies) } : {}),
     servers: [
       {
         name: "web-2",
@@ -274,7 +315,7 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
     observability: { ...server.observability, check: { enabled: true } },
   });
   const bucketed = o.none ? base : o.appOnly ? withBucket(base, "r2") : withR2(base);
-  const plan = o.copies === undefined ? bucketed : withCopies(bucketed, o.copies);
+  const plan = o.copies === undefined ? bucketed : withCopies(bucketed, o.copies, o.scaled);
   const env: Record<string, string> = {
     [STORAGE_KEY_VARS.accessKeyId]: keys.a.storage.accessKeyId,
     [STORAGE_KEY_VARS.secretAccessKey]: keys.a.storage.secretAccessKey,
@@ -318,6 +359,17 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
   const dockerFailure = { on: false };
   /** The services that run on the extra server. */
   const copies = new Set(o.copies === undefined ? [] : [o.copies === "web" ? "app" : "worker"]);
+  const show = (server: string) => (step: string) => {
+    if (o.trailHolds === true) trail.push(`${server}: ${step}`);
+  };
+  /** What holds the app on its server and on the extra one. */
+  const holds = {
+    app: new FakeHold(show("app")),
+    copy: new FakeHold(show("web-2"), (service) => {
+      trail.push(`web-2: start ${service}`);
+      copies.add(service);
+    }),
+  };
   const remote = (host: string): RemoteExec => ({
     host,
     run: async (command: string, options?: RemoteRunOptions): Promise<CommandResult> => {
@@ -330,6 +382,14 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
         if (dockerFailure.on)
           return { exitCode: 1, stdout: "", stderr: "Cannot connect to Docker" };
         return { exitCode: 0, stdout: [...copies].map((name) => `${name}\n`).join(""), stderr: "" };
+      }
+      const held = (host === COPY_HOST ? holds.copy : holds.app).answer(command, options?.input);
+      if (held !== undefined) return held;
+      const stopped = /&& docker compose stop (.+)$/.exec(command)?.[1];
+      if (host === COPY_HOST && stopped !== undefined) {
+        trail.push(`web-2: stop ${stopped}`);
+        for (const service of stopped.split(" ")) copies.delete(service);
+        return { exitCode: 0, stdout: "", stderr: "" };
       }
       const compose = /^cd \/srv\/apps\/shop && docker compose (stop|up -d) (.+)$/.exec(command);
       if (compose === null) throw new Error(`unexpected command on the server: ${command}`);
@@ -433,6 +493,7 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
     trail,
     commands,
     copies,
+    holds,
     dockerFailure,
     docker,
     containers,

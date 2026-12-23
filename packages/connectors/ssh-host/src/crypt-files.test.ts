@@ -7,7 +7,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
 import {
   CRYPT_CONFIG_DIR,
   CRYPT_DIR,
@@ -44,6 +45,7 @@ import {
   renderHeaderScript,
   renderUnlockScript,
   UNLOCK_SCRIPT,
+  UNLOCKED_BUT_HELD,
   UNLOCKED_DIR,
   unlockScriptSha256,
 } from "./crypt-files";
@@ -208,6 +210,69 @@ describe("renderUnlockScript and renderHeaderScript", () => {
       if (check.error) continue;
       expect(check.status, `${name}: ${check.stderr}`).toBe(0);
     }
+  });
+});
+
+describe.skipIf(!BASH_AVAILABLE)("the unlock script while something holds the app (100)", () => {
+  let harness: ShellHarness | undefined;
+  afterEach(() => harness?.dispose());
+
+  /** The script on a server whose data is locked, or already `open`. */
+  function server(open: boolean) {
+    const h = new ShellHarness();
+    harness = h;
+    const config = renderCryptConfig({ app: "shop", backing: "file", keyId: KEY_ID });
+    h.write("/etc/opscrew/crypt/shop.conf", h.rooted(config));
+    h.write("/srv/opscrew-crypt/shop.luks", "");
+    h.write("/srv/crypt/shop/.opscrew-crypt", `${cryptMarkerText("shop")}\n`);
+    h.write("/srv/apps/shop/compose.yaml", "");
+    h.write("/run/opscrew/unlocked/other", "");
+    if (open) h.write("/run/opscrew/unlocked/shop", "");
+    h.stub("stat", "echo '0 600'", { log: false });
+    h.stub("losetup", 'case "$1" in -j) echo "/dev/loop1: x" ;; esac', { log: false });
+    h.stub("cryptsetup", "cat > /dev/null", { log: false });
+    h.stub("mountpoint", "exit 0", { log: false });
+    h.stub("mount", "exit 0", { log: false });
+    h.stub("systemctl", 'case "$1" in is-active) exit 3 ;; esac');
+    const script = renderUnlockScript()
+      .replaceAll('"/run/opscrew"', `"${h.posix("/run/opscrew")}"`)
+      .replace('[ -e "$MAPPER_DEV" ]', open ? "true" : "false")
+      .replace("set -eu\n", "set -eu\nset -- shop check\n");
+    return {
+      h,
+      unlock: () => {
+        h.clearCalls();
+        const run = h.run(script, "key\n");
+        expect(run).toMatchObject({ status: 0, stderr: "" });
+        return { said: run.stdout, calls: h.calls() };
+      },
+    };
+  }
+
+  it.each([false, true])("opens the data and starts nothing (open already: %s)", (open) => {
+    const { h, unlock } = server(open);
+    for (const [line, who] of [
+      ["", "A restore"],
+      [`rotation ${"ab".repeat(32)}`, "A credential rotation"],
+      ["move cloudflare:2026-12-23T10:00:00.000Z", "A move of the app"],
+      ["promotion db:2026-12-23T10:00:00.000Z", "A database promotion"],
+      ["x", "Something this version of OpsCrew doesn't know"],
+    ] as const) {
+      h.write("/srv/apps/shop/.snapshots/.held", `${line}\n`);
+      const { said, calls } = unlock();
+      expect(said).toContain(`The encrypted data of shop is unlocked. ${who}${UNLOCKED_BUT_HELD}`);
+      expect(calls.filter((call) => call.includes("systemctl start"))).toEqual([]);
+      expect(h.read("/srv/apps/shop/.crypt/unlock.log")).toMatch(
+        open ? / check already\n$/ : / check unlocked\n$/,
+      );
+      expect(h.exists("/run/opscrew/unlocked/shop")).toBe(true);
+      if (!open) rmSync(h.native("/run/opscrew/unlocked/shop"));
+    }
+    rmSync(h.native("/srv/apps/shop/.snapshots/.held"));
+    expect(unlock()).toEqual({
+      said: "",
+      calls: expect.arrayContaining(["systemctl start opscrew-crypt-shop.service"]),
+    });
   });
 });
 

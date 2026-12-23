@@ -6,7 +6,7 @@ import type {
   VpsProviderId,
 } from "@opscrew/contracts";
 import { formatMoney, OpsCrewError } from "@opscrew/core";
-import { EDGE_PROXIES, type EdgeProxy } from "@opscrew/iac-templates";
+import type { EdgeProxy } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -40,6 +40,7 @@ import {
   roundCents,
 } from "./cost";
 import { dataEncryptionVolumeCost } from "./data-encryption";
+import { noMailServerSize } from "./mail-server";
 import { previewMemoryText } from "./previews";
 import {
   keptTypeText,
@@ -49,9 +50,9 @@ import {
   type ServerSize,
 } from "./server-changes";
 import {
-  containersText,
   previewSizing,
   regionLocations,
+  runningText,
   type Sizing,
   sizeFor,
   usableOffer,
@@ -316,6 +317,11 @@ export async function buildDesignOptionSet(
   if (dedicated) picked.push(["dedicated", dedicated]);
   if (picked.length === 0) {
     const where = locations.map((l) => profile.locationNames[l] ?? l).join(" or ");
+    if (sizing.components.mailServer) {
+      throw noMailServerSize(
+        `No available x86 ${wording.name} ${profile.serverNoun} in ${where} has`,
+      );
+    }
     const memory = Math.round(sizing.memoryGb * 10) / 10;
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -461,7 +467,7 @@ function toOption(
   const price = `${formatMoney(cost.monthly)}/month (${label}, ${cost.pricesIncludeVat ? "including" : "excluding"} ${tax})`;
   const serverMb = offer.memoryGb * 1024;
   const summary = [
-    `One ${offer.id} ${wording.summaryNoun} (${offer.vcpus} ${offer.cpuType} vCPU, ${offer.memoryGb} GB memory, ${offer.diskGb} GB disk) in ${place} (${offer.location}) running ${containersText(sizing)} with Docker Compose behind ${EDGE_PROXIES[sizing.edge].label}.`,
+    `One ${offer.id} ${wording.summaryNoun} (${offer.vcpus} ${offer.cpuType} vCPU, ${offer.memoryGb} GB memory, ${offer.diskGb} GB disk) in ${place} (${offer.location}) ${runningText(sizing)}.`,
     `${price}.`,
     ...(offer.note === undefined ? [] : [offer.note]),
     ...terms,
@@ -490,7 +496,8 @@ function toOption(
     ...TIER_TRADEOFFS[tier],
   ];
   const headroom = memoryHeadroom(serverMb, sizing.limitsMb, sizing.edgeMb);
-  if (headroom.low) tradeoffs.push(lowHeadroomText(offer.id, headroom.free));
+  if (headroom.low && !sizing.components.mailServer)
+    tradeoffs.push(lowHeadroomText(offer.id, headroom.free));
   if (context.regionNote !== undefined) tradeoffs.push(context.regionNote);
   tradeoffs.push("A single server: if it fails, the app is down until the server is restored.");
   if (serviceOf(sizing, "postgres")) {

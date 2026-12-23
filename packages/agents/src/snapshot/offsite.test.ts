@@ -1,12 +1,20 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
-import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { dirname, join } from "node:path";
+import { backupsRootDir } from "@opscrew/iac-templates";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
-import { backupsStateFile } from "../provision/storage";
+import { backupsCreateFile, backupsStateFile } from "../provision/storage";
 import { hostKeyFingerprint } from "../shared";
 import {
   createTestPhaseDeps,
+  encryptedState,
+  FakeEngine,
   HOST_KEY,
   ownPlan,
   projectRunner,
@@ -15,9 +23,10 @@ import {
   type TestPhaseDepsOptions,
   testPlan,
   unsupportedKexRunner,
+  withStateList,
 } from "../testing";
 import { stagingPlan } from "./__fixtures__/world";
-import { snapshotOffsiteOff, snapshotOffsiteOn } from "./offsite";
+import { offsiteCopiesLeft, snapshotOffsiteOff, snapshotOffsiteOn } from "./offsite";
 
 const DB = [{ kind: "postgres" as const, name: "db" }];
 
@@ -511,5 +520,201 @@ describe("opscrew snapshot offsite on, to the user's own storage (T2756)", () =>
         /^The copies made so far stay in your bucket shop-backups at .* reads only the folder \/backups\/shop-staging\/backups on backup\.example\.com from now on\.$/,
       ),
     );
+  });
+});
+
+describe("the copies' bucket after `offsite off`, with its state encrypted (103)", () => {
+  const FRA = { to: "digitalocean", region: "fra1" } as const;
+  const FSN = { to: "hetzner", region: "fsn1" } as const;
+
+  /** The copies were on at Hetzner and are off now; `inside`: what the engine finds in the state. */
+  async function turnedOff(inside: string[] | undefined, code = true) {
+    const plan = stagingPlan(DB, {
+      base: testPlan({ deployed: true, domain: "shop.example.com" }),
+    });
+    const { deps, onDisk } = await world(plan);
+    await snapshotOffsiteOn(deps, FSN);
+    const state = backupsStateFile(deps.paths);
+    await mkdir(dirname(state), { recursive: true });
+    await writeFile(state, encryptedState());
+    await mkdir(dirname(deps.paths.files.statePassphrase), { recursive: true });
+    await writeFile(deps.paths.files.statePassphrase, `${"p".repeat(32)}\n`);
+    const dir = join(deps.paths.root, backupsRootDir(plan));
+    if (code) {
+      await mkdir(dir, { recursive: true });
+      const values = { bucket: "shop-staging-backups", region: "fsn1", days: 90 };
+      await writeFile(join(dir, "terraform.tfvars.json"), JSON.stringify(values));
+    }
+    await snapshotOffsiteOff(deps);
+    const before = await onDisk();
+    const engine = withStateList(new FakeEngine(), () => inside);
+    const on = (options: typeof FRA | typeof FSN | { to: "hetzner"; region: "hel1" }) =>
+      snapshotOffsiteOn(deps, options, { engine: async () => engine });
+    return { deps, state, on, unchanged: async () => expect(await onDisk()).toBe(before) };
+  }
+
+  it("refuses another provider or region, and takes the same again", async () => {
+    const { state, on, unchanged } = await turnedOff(["aws_s3_bucket.this"]);
+    for (const other of [FRA, { to: "hetzner", region: "hel1" }] as const) {
+      await expect(on(other)).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(
+          "are in the bucket shop-staging-backups on Hetzner Object Storage (fsn1), and OpsCrew does not move that bucket",
+        ),
+        hint: expect.stringContaining(state),
+      });
+      await unchanged();
+    }
+    await on(FSN);
+  });
+
+  it("names no region for R2, which has none", async () => {
+    const { deps } = await world(
+      stagingPlan(DB, { base: testPlan({ deployed: true, domain: "shop.example.com" }) }),
+    );
+    const marker = backupsCreateFile(deps.paths);
+    await mkdir(dirname(marker), { recursive: true });
+    const made = { provider: "r2", bucket: "shop-staging-backups", region: "auto" };
+    await writeFile(marker, JSON.stringify(made));
+    await expect(snapshotOffsiteOn(deps, FRA)).rejects.toMatchObject({
+      message: expect.stringContaining("on Cloudflare R2, and OpsCrew does not move that bucket"),
+    });
+  });
+
+  it("refuses when it can't read the state, and says what to do", async () => {
+    const { deps, state, on, unchanged } = await turnedOff(undefined);
+    await expect(on(FRA)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("can't read"),
+      hint: expect.stringContaining(deps.paths.files.statePassphrase),
+    });
+    await expect(on(FRA)).rejects.toMatchObject({ hint: expect.stringContaining(state) });
+    await unchanged();
+  });
+
+  it("refuses when nothing here says which bucket it is", async () => {
+    const { on, unchanged } = await turnedOff(["aws_s3_bucket.this"], false);
+    await expect(on(FRA)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("terraform.tfvars.json"),
+    });
+    await unchanged();
+  });
+
+  it("takes any provider once the state is empty", async () => {
+    const { on } = await turnedOff([]);
+    await on(FRA);
+  });
+
+  it("starts no engine for an app that never had copies", async () => {
+    const { deps } = await world(
+      stagingPlan(DB, { base: testPlan({ deployed: true, domain: "shop.example.com" }) }),
+    );
+    let started = false;
+    await snapshotOffsiteOn(deps, FRA, {
+      engine: async () => {
+        started = true;
+        throw new Error("no engine here");
+      },
+    });
+    expect(started).toBe(false);
+  });
+});
+
+describe("what a teardown leaves of the off-server copies", () => {
+  const OWN = { provider: "s3", endpoint: "https://s3.example.com", bucket: "own" } as const;
+  const withOffsite = (offsite?: NonNullable<DeployPlan["snapshots"]>["offsite"]) =>
+    DeployPlanSchema.parse({
+      ...stagingPlan(DB),
+      ...(offsite === undefined ? {} : { snapshots: { offsite } }),
+    });
+
+  it("names OpsCrew's bucket only once it was made, also after the copy was turned off", async () => {
+    const on = withOffsite({ provider: "digitalocean", bucket: "shop-copies", region: "fra1" });
+    const { deps } = await world(on);
+    expect(await offsiteCopiesLeft(deps, on)).toEqual([]);
+    const state = backupsStateFile(deps.paths);
+    await mkdir(dirname(state), { recursive: true });
+    await writeFile(state, JSON.stringify({ resources: [] }));
+    expect(await offsiteCopiesLeft(deps, on)).toEqual([]);
+    const attributes = { bucket: "shop-copies" };
+    await writeFile(
+      state,
+      JSON.stringify({ resources: [{ type: "aws_s3_bucket", instances: [{ attributes }] }] }),
+    );
+    const [item, ...more] = await offsiteCopiesLeft(deps, on);
+    expect(more).toEqual([]);
+    expect(item).toContain("The bucket shop-copies on DigitalOcean Spaces (fra1) with the");
+    expect(item).toContain("nothing deletes the old ones");
+    expect(item).toContain("in the DigitalOcean control panel (Spaces Object Storage)");
+    const [off] = await offsiteCopiesLeft(deps, withOffsite());
+    expect(off).toContain("The bucket shop-copies with the off-server copies");
+    expect(off).toContain("in its provider's console");
+    // Copies in the user's own bucket since, and the earlier bucket still there.
+    expect(await offsiteCopiesLeft(deps, withOffsite(OWN))).toHaveLength(2);
+  });
+
+  it("names a bucket that provision was making when it stopped", async () => {
+    const on = withOffsite({ provider: "hetzner", bucket: "shop-copies", region: "fsn1" });
+    const { deps } = await world(on);
+    const marker = backupsCreateFile(deps.paths);
+    await mkdir(dirname(marker), { recursive: true });
+    await writeFile(
+      marker,
+      JSON.stringify({ provider: "hetzner", bucket: "shop-copies", region: "fsn1" }),
+    );
+    for (const plan of [on, withOffsite()]) {
+      const items = await offsiteCopiesLeft(deps, plan);
+      expect(items).toHaveLength(1);
+      expect(items[0]).toContain("The bucket shop-copies on Hetzner Object Storage (fsn1), if");
+      expect(items[0]).toContain("delete the bucket in the Hetzner Console");
+    }
+  });
+
+  it("asks the engine what an encrypted state holds, and names the bucket by its code", async () => {
+    const off = withOffsite();
+    const { deps } = await world(off);
+    const state = backupsStateFile(deps.paths);
+    await mkdir(dirname(state), { recursive: true });
+    await writeFile(state, encryptedState());
+    await mkdir(dirname(deps.paths.files.statePassphrase), { recursive: true });
+    await writeFile(deps.paths.files.statePassphrase, `${"p".repeat(32)}\n`);
+    const code = join(deps.paths.root, backupsRootDir(off));
+    await mkdir(code, { recursive: true });
+    await writeFile(
+      join(code, "terraform.tfvars.json"),
+      JSON.stringify({ bucket: "own-name", region: "fsn1", days: 30 }),
+    );
+    let inside: string[] | undefined = [];
+    const engine = withStateList(new FakeEngine(), () => inside);
+    const left = () => offsiteCopiesLeft(deps, off, async () => engine);
+    expect(await left()).toEqual([]);
+    // One the engine can't read still counts.
+    for (inside of [["aws_s3_bucket.this"], undefined]) {
+      const items = await left();
+      expect(items).toHaveLength(1);
+      expect(items[0]).toContain("The bucket own-name on Hetzner Object Storage (fsn1) with the");
+      expect(items[0]).toContain("expires each copy after 30 days");
+    }
+  });
+
+  it("says where the copies on the user's own storage are, and how to delete them", async () => {
+    const { deps } = await world(withOffsite(OWN));
+    const [bucket] = await offsiteCopiesLeft(deps, withOffsite(OWN));
+    expect(bucket).toContain("in your bucket own at https://s3.example.com (us-east-1)");
+    expect(bucket).toContain("delete the folder shop-staging/ in the bucket");
+    const [folder] = await offsiteCopiesLeft(
+      deps,
+      withOffsite({
+        provider: "sftp",
+        host: "backup.example.com",
+        user: "shop",
+        path: "/backups",
+        hostKey: HOST_KEY,
+      }),
+    );
+    expect(folder).toContain("in the folder /backups/shop-staging/");
+    expect(folder).toContain("delete that folder on the machine");
+    expect(await offsiteCopiesLeft(deps, withOffsite())).toEqual([]);
   });
 });

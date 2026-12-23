@@ -6,6 +6,7 @@ export * from "./game-server";
 export * from "./gcp";
 export * from "./gitea";
 export * from "./headscale";
+export * from "./mail-server";
 export * from "./plan";
 export {
   isMaskedValue,

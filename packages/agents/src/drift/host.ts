@@ -159,6 +159,11 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "game-migrate": "Game-server runtime migration between Docker and native LinuxGSM",
   linuxgsm:
     "Bare-metal LinuxGSM game server (its user, /srv/gamesrv, linuxgsm.sh and systemd unit)",
+  "mailcow-install": "mailcow (its folder, release and containers)",
+  "mailcow-admin": "mailcow's admin password and mail domain",
+  "mailcow-open": "mailcow's ports",
+  "mailcow-snapshots": "mailcow's snapshots (their scripts, schedule and off-server copy)",
+  "mailcow-restore": "A restore of mailcow",
   "copy-control": "Copy-control command and forced SSH key (/usr/local/sbin/opscrew-copy-control)",
   "crash-loop": "Crash-loop auto-rollback controller (units, script, bundle and recipe)",
   autoscale: "Bounded autoscaling controller (units, script, bundle and recipe)",
@@ -939,6 +944,13 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "linuxgsm":
       // Its own host plan, compared by `linuxGsmDrift` (./linuxgsm).
       return [];
+    case "mailcow-install":
+    case "mailcow-admin":
+    case "mailcow-open":
+    case "mailcow-snapshots":
+    case "mailcow-restore":
+      // Their own host plan, compared by `mailServerDrift` (./mail-server).
+      return [];
     case "copy-control":
       return [
         "The copy-control script (/usr/local/sbin/opscrew-copy-control) or its forced-command authorized_keys line is missing or differs from the approved plan.",
@@ -1140,6 +1152,32 @@ export function hostDifferences(
   return out;
 }
 
+/** What OpsCrew renders now for the app's folder on a server the user owns. */
+async function ownRuntimeFiles(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: Pick<Parameters<typeof ownHostDrift>[2], "cloudflare" | "serverAgent">,
+): Promise<ExpectedRuntimeFiles> {
+  const contactEmail = (await readRequirements(deps))?.contactEmail;
+  const ranges = await siteRanges(deps, plan, options.cloudflare);
+  const rendered = expectedRuntimeFiles(
+    plan,
+    {
+      opscrewVersion: deps.version,
+      serverAgent: options.serverAgent,
+      ...(contactEmail ? { acmeEmail: contactEmail } : {}),
+      ...siteContext(
+        (await recordedEdge(deps, plan)).edge,
+        ranges === "unreadable" ? undefined : ranges,
+      ),
+    },
+    await committedText(deps.paths.root, [renderCompose(plan).path]),
+  );
+  // Without Cloudflare's current ranges the site cannot be rendered as provision would.
+  const { site: _site, ...withoutSite } = rendered.rendered;
+  return ranges === "unreadable" ? { ...rendered, rendered: withoutSite } : rendered;
+}
+
 /**
  * Host drift of a server the user owns: connects with the pinned host key (`connectOwnServer`;
  * `--host-key` on the first connection from this computer), inspects the server read-only and
@@ -1206,24 +1244,9 @@ export async function ownHostDrift(
       ...(passwordLogins !== undefined ? { passwordLogins } : {}),
     },
   );
-  const contactEmail = (await readRequirements(deps))?.contactEmail;
-  const ranges = await siteRanges(deps, plan, options.cloudflare);
-  const rendered = expectedRuntimeFiles(
-    plan,
-    {
-      opscrewVersion: deps.version,
-      serverAgent: options.serverAgent,
-      ...(contactEmail ? { acmeEmail: contactEmail } : {}),
-      ...siteContext(
-        (await recordedEdge(deps, plan)).edge,
-        ranges === "unreadable" ? undefined : ranges,
-      ),
-    },
-    await committedText(deps.paths.root, [renderCompose(plan).path]),
-  );
-  // Without Cloudflare's current ranges the site cannot be rendered as provision would.
-  const { site: _site, ...withoutSite } = rendered.rendered;
-  const runtimeFiles = ranges === "unreadable" ? { ...rendered, rendered: withoutSite } : rendered;
+  // A mail server has no runtime files or containers of OpsCrew's.
+  const runtimeFiles =
+    plan.mailServer === undefined ? await ownRuntimeFiles(deps, plan, options) : undefined;
   const differences = hostDifferences(
     facts,
     // Its findings say what stops `opscrew provision`, which puts the setup back.
@@ -1231,8 +1254,7 @@ export async function ownHostDrift(
     {
       name: plan.app.name,
       deployed: plan.deployment.firstDeployAt !== undefined,
-      runtimeFiles,
-      plan,
+      ...(runtimeFiles === undefined ? {} : { runtimeFiles, plan }),
     },
     setup,
   );

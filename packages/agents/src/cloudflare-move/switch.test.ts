@@ -1,7 +1,9 @@
 import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import { errorText, OpsCrewError } from "@opscrew/core";
+import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import { readArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OLD_DS } from "../testing";
+import { OLD_DS, type ScriptedApprovalHandler } from "../testing";
 import { readMarks } from "./marks";
 import { ZONE } from "./session.fakes";
 import { BLOG, DOCS, OPS, type SwitchHarness, switchHarness } from "./switch.fakes";
@@ -217,6 +219,36 @@ describe("switchMove: refusals", () => {
     expect(h.readOnly()).toBe(true);
     expect(h.cloudflare.calls.some((c) => c.path.endsWith("/activation_check"))).toBe(false);
     expect(await h.progress()).toBeUndefined();
+  });
+
+  it("refuses while a database's promotion waits to be published, before the approval and after it", async () => {
+    for (const when of ["before", "after"]) {
+      const h = await switchHarness();
+      h.deps.interactive = true;
+      const key = checkEnvironmentKey(await readArtifact("plan", h.deps.paths.files.plan));
+      const pause = () =>
+        h.github.variables.set(
+          DEPLOY_PAUSED_VARIABLE,
+          JSON.stringify({
+            [key]: { reason: "promote", since: "2026-11-20T11:00:00.000Z", db: "db" },
+          }),
+        );
+      if (when === "before") pause();
+      else {
+        const handler = h.deps.approvalHandler as ScriptedApprovalHandler;
+        const request = handler.request.bind(handler);
+        handler.request = async (asked) => {
+          pause();
+          return request(asked);
+        };
+      }
+      const error = await refused(h.run());
+      expect(error.message).toContain(`The deploys of ${key} are paused`);
+      expect(error.hint).toContain("opscrew cloudflare move --abort");
+      expect(error.hint).toContain("opscrew provision");
+      expect(h.readOnly()).toBe(true);
+      expect(h.asked()).toHaveLength(when === "before" ? 0 : 1);
+    }
   });
 
   it("refuses an app that is not prepared yet", async () => {
