@@ -104,6 +104,9 @@ expected length. Nothing changes until you continue.
    - An environment that takes only promotions gets the image its old side runs. OpsCrew checks it
      as `opscrew promote` does, for the new server's processor too, before it creates or stores
      anything.
+   - While the deploys are paused for a database's promotion, the move ends that pause right before
+     this deploy, once the deploy branch holds the promoted plan and files (see
+     [When the app's own server held the primary](databases.md#when-the-apps-own-server-held-the-primary)).
    - When the move copies data to a server, its deploys there bring up only the app's image and
      its services until the copy: the release command and the app start on the copied data, so an
      app whose migrations need its existing tables never runs on an empty database. OpsCrew checks that the image is there and the services run. A deploy workflow on
