@@ -226,7 +226,7 @@ describe("the provider catalogue", () => {
       "scaleway DEV1-M fr-par-1 16.17 EUR",
       "upcloud STARTER-2xCPU-2GB de-fra1 8.00 EUR",
       "ionos cube-xs de/fra/1 10.18 EUR",
-      "netcup vps-500-g12.5 NUE 7.29 EUR",
+      "netcup vps-500-g12.5 NUE 8.68 EUR",
       "ovhcloudvps vps-2027-model1 DE 4.49 EUR",
     ]);
 
@@ -242,7 +242,7 @@ describe("the provider catalogue", () => {
       "scaleway DEV1-S fr-par-1 7.27 EUR",
       "upcloud STARTER-1xCPU-2GB de-fra1 6.00 EUR",
       "ionos cube-xs de/fra/1 10.18 EUR",
-      "netcup vps-500-g12.5 NUE 7.29 EUR",
+      "netcup vps-500-g12.5 NUE 8.68 EUR",
       "ovhcloudvps vps-2027-model1 DE 4.49 EUR",
     ]);
   });
