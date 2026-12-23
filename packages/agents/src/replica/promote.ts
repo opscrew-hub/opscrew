@@ -72,7 +72,12 @@ import {
   takeHold,
 } from "../shared/app-hold";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
-import { deployPauseOf, setDeployPause, waitForDeploys } from "../shared/deploy-pause";
+import {
+  type DeployPause,
+  deployPauseOf,
+  setDeployPause,
+  waitForDeploys,
+} from "../shared/deploy-pause";
 import { codeOf, hintOf } from "../shared/errors";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import {
@@ -92,7 +97,14 @@ import {
   type ServerCommand,
   shownCommand,
 } from "./commands";
-import { endLeftPromotion, endPause, fenceBegan, leftPromotion } from "./left-over";
+import {
+  endLeftPromotion,
+  endPause,
+  fenceState,
+  leftPromotion,
+  type PromotionAt,
+  pauseOwner,
+} from "./left-over";
 import {
   type PrimaryReading,
   parsePrimaryReading,
@@ -336,9 +348,10 @@ function lagLine(
  *   details show the lag and every command; when the old primary can't be reached, a second one
  *   with its server's name typed to confirm it is off, under the same hash; nothing changes
  *   until both are given;
- * - then, each audited: the deploys paused (`OPSCREW_DEPLOY_PAUSED`) and the wait until none
- *   runs; the app held on each server until the end, which a run that stops before the fence
- *   takes back, with the pause, and a later one leaves for the next run; `fence` on the old primary; `promote` (not again when an earlier run did it) and
+ * - then, each audited: the deploys paused (`OPSCREW_DEPLOY_PAUSED`, unless a promotion of this
+ *   or another database pauses them already) and the wait until none runs; the app held on each
+ *   server until the end; what this run held and paused is taken back when it stops before the
+ *   fence and no other run went on meanwhile, and left for the next run after it; `fence` on the old primary; `promote` (not again when an earlier run did it) and
  *   `proveWrite` on the standby; the pooler beside it restarted; on every server that runs the app
  *   the env files rewritten from the rendering of the promoted plan and the app's processes
  *   recreated, those the autoscaler has stopped without starting them; the health route checked; `opscrew/plan.yaml` rewritten (plan 20.).
@@ -346,7 +359,7 @@ function lagLine(
  * What a run left that was stopped before the fence ({@link leftPromotion}) can end without a
  * promotion: when the plan is not approved, a second approval asks for that alone.
  *
- * The deploys stay paused until the next `opscrew provision` publishes the rewritten files.
+ * The deploys stay paused until `opscrew provision` finds the rewritten files on their branch.
  * Returns the plan as written.
  * @throws OpsCrewError `PHASE_PRECONDITION` for a refusal and `APPROVAL_REFUSED` when an approval
  * is not given (nothing changed either way); when a step fails, its error, saying what was done
@@ -362,6 +375,7 @@ export async function promoteReplica(
   const service = chooseReplica(plan, options.db);
   const db = service.name;
   const again = await againCommand(deps, PROMOTE_COMMAND, options.db);
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const record = plan.deployment.replicas?.[db];
   const from = primaryServer(service);
   const to = service.replica.server;
@@ -383,19 +397,22 @@ export async function promoteReplica(
   // The promotion's time: its pause's start and the old primary's fencedAt (provision resumes the
   // deploys once the published plan records a fence at or after the pause).
   const at = deps.clock.now().toISOString();
-  const after = promotedPlan(plan, service, record, at);
+  let after = promotedPlan(plan, service, record, at);
   const switches = await serverSwitches(deps, plan, after);
   const github = await setupGitHub(deps, await requireGitRepo(deps), services);
-  const pause = await deployPauseOf(github, plan);
-  if (pause !== undefined && pause.reason !== "promote") {
+  /** The pause there now, a promotion's; another operation's stops this run. */
+  const promotionPause = async (said = "") => {
+    const now: DeployPause | undefined = await deployPauseOf(github, plan);
+    if (now === undefined || now.reason === "promote") return now;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The deploys of ${key} are paused since ${pause.since} by another operation (${pause.reason}), so OpsCrew does not promote ${db} now. Nothing was changed.`,
+      `The deploys of ${key} are paused since ${now.since} by another operation (${now.reason}), so OpsCrew does not promote ${db} now.${said}`,
       {
         hint: `Finish that operation first, then run \`${again}\` again. If none runs, remove ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (Settings → Secrets and variables → Actions → Variables).`,
       },
     );
-  }
+  };
+  const pause = await promotionPause(" Nothing was changed.");
   const shell = (name: string) => moveShell(deps, plan, services, name);
   const standby = await shell(to);
   const primary = await shell(from);
@@ -447,12 +464,33 @@ export async function promoteReplica(
   };
   const hash = sha256Hex(canonicalJson(binding));
   const holder: Holder = { by: "promotion", what: db, again };
-  const position = { plan, db, from, to, github, pause };
+  const position: PromotionAt = { plan, db, from, to, github, pause, shell };
+  /**
+   * No run has begun to stop the old primary: whatever a run left can end without a promotion.
+   * Both servers are read again each time.
+   */
+  const asBefore = async () => {
+    const now = await readStandby(standby, target).catch(() => undefined);
+    const { reading } = await probePrimary(primary, standbyCopyOf(plan, service));
+    return (
+      now?.inRecovery === true &&
+      reading !== undefined &&
+      (await fenceState(primary, target)) === "none"
+    );
+  };
+  /**
+   * No other run went on with the promotion since this one began, as far as the servers say: a run
+   * stops an old primary that answers before it promotes, so a standby that went silent is no sign.
+   */
+  const alone = async () => {
+    const state = await fenceState(primary, target);
+    if (state === "began" || promoted) return false;
+    const now = await readStandby(standby, target).catch(() => undefined);
+    if (now === undefined) return state === "none";
+    return now.inRecovery && (state === "none" || !probe.reachable);
+  };
   // Not in the hash: ending an earlier run's hold must not make the reviewed plan another one.
-  /** No run has begun to stop the old primary: whatever a run left can end without a promotion. */
-  const asBefore = async () =>
-    probe.reading !== undefined && !promoted && !(await fenceBegan(primary, position));
-  const left = await leftPromotion(position, holder, shell, { servers: held, asBefore });
+  const left = await leftPromotion(deps, position, holder, { servers: held, asBefore });
   const web = webProcessOf(plan);
   const health =
     web === undefined ? "its process check" : `http://app:${web.port}${web.healthPath}`;
@@ -462,7 +500,7 @@ export async function promoteReplica(
       ? []
       : [
           left.endable
-            ? `An earlier run of this command stopped before it changed ${db}${left.servers.length === 0 ? "" : `, and the app is still held on ${listText(left.servers.map(serverWords))}`}. To end that promotion without promoting ${db}, don't approve this plan: OpsCrew then asks whether to end it.`
+            ? `An earlier run of this command stopped before it changed ${db}${left.holds.length === 0 ? "" : `, and the app is still held on ${listText(left.holds.map(({ server }) => serverWords(server)))}`}. To end that promotion without promoting ${db}, don't approve this plan: OpsCrew then asks whether to end it.`
             : `An earlier run of this command stopped part way, and ${db} on ${oldWords} no longer runs as before (or OpsCrew can't tell), so only running this command to its end ends its hold.`,
         ]),
     ...(promoted
@@ -470,8 +508,10 @@ export async function promoteReplica(
           `${db} on ${newWords} takes writes already: an earlier run promoted it, so it is not promoted again.`,
         ]
       : [lagLine(db, standbyReading, probe, oldWords)]),
-    `The app's deploys are paused (the repository variable ${DEPLOY_PAUSED_VARIABLE}; a deploy started meanwhile skips its deploy job) until the next \`npx opscrew provision\` publishes the new files, and OpsCrew waits until no deploy runs.`,
-    `Then the app is held on ${listText(held.map(serverWords))} until the end (${HOLD_FILE} in its folder${appServerDown ? "" : `, and ${STOPPED_MARKER} on the app's server`}), so no restore, start or stop and no autoscaler or crash-loop controller touches it meanwhile. A step that fails before ${db} is stopped ends the hold and the pause; after that, only \`${again}\` ends them.`,
+    pause === undefined
+      ? `The app's deploys are paused (the repository variable ${DEPLOY_PAUSED_VARIABLE}; a deploy started meanwhile skips its deploy job) until the next \`npx opscrew provision\` publishes the new files, and OpsCrew waits until no deploy runs.`
+      : `The app's deploys are paused already, since ${pause.since} for ${pauseOwner(pause)} (the repository variable ${DEPLOY_PAUSED_VARIABLE}), and stay so until \`npx opscrew provision\` finds every rewritten file published. OpsCrew waits until no deploy runs.`,
+    `Then the app is held on ${listText(held.map(serverWords))} until the end (${HOLD_FILE} in its folder${appServerDown ? "" : `, and ${STOPPED_MARKER} on the app's server`}), so no restore, start or stop and no autoscaler or crash-loop controller touches it meanwhile. A step that fails before ${db} is stopped ends the hold and the pause this run began; after that, only \`${again}\` ends them.`,
     ...(probe.reachable
       ? [
           `On ${oldWords}, as deploy (stops ${db}${commands.pooler === undefined ? "" : " and its pooler"} with the restart off, so ${commands.pooler === undefined ? "it never starts" : "they never start"} again, even after a reboot):`,
@@ -512,7 +552,7 @@ export async function promoteReplica(
     ...(appServerDown
       ? []
       : [
-          "If you stopped the app on purpose (`npx opscrew stop`), it stays so: what does not run is created again with --no-start in place of -d, and an app that is stopped gets no health check.",
+          "If you stopped the app on purpose (`npx opscrew stop`), it stays so: what does not run is created again with --no-start in place of -d, and an app that is stopped gets no health check. A single service you stopped (`npx opscrew stop --service <name>`) is started again, as a deploy does.",
         ]),
     `Then opscrew/plan.yaml is rewritten: ${db}'s server is ${to}, its replica.server ${from}, deployment.replicas.${db} records ${from} as the old primary, stopped (fencedAt), and deployment.placement.${db} is ${to}.`,
     `Run \`npx opscrew provision\` afterwards: it publishes the files and resumes the deploys. \`${REBUILD_COMMAND}\` then makes ${oldWords} the standby again.`,
@@ -520,8 +560,8 @@ export async function promoteReplica(
     `Typing ${to} approves it.`,
     `Promotion hash: ${hash}`,
   ];
-  /** What each server is held by; what an earlier run left first, until this one takes it on. */
-  const holds = new Map<string, HoldTaken>(left?.servers.map((server) => [server, "ours"]));
+  /** What each server is held by: `new` by this run, `ours` by an earlier one. */
+  const holds = new Map<string, HoldTaken>(left?.holds.map(({ server }) => [server, "ours"]));
   /** The servers in `holds`, the app's own last: it holds the controllers. */
   const heldNow = () => held.filter((server) => holds.has(server)).reverse();
   const audit = (action: string, server: string, detail?: string) =>
@@ -534,11 +574,11 @@ export async function promoteReplica(
       decision: "approved",
       ...(detail === undefined ? {} : { detail }),
     });
-  /** Ends the hold on `server`, with `since` only this run's; one that can't be ended stays in `holds`. */
+  /** Ends the hold on `server`, with `since` only the one begun then; one that can't be ended stays in `holds`. */
   const release = async (server: string, since?: string) => {
     await releaseHold(deps, await shell(server), plan, holder, {
       ...(since === undefined ? {} : { since }),
-      runs: server === APP_SERVER && (since === undefined || holds.get(server) === "new"),
+      runs: server === APP_SERVER,
     });
     holds.delete(server);
     await audit(`end the hold of the promotion of ${db}`, server);
@@ -561,10 +601,22 @@ export async function promoteReplica(
     );
     if (left?.endable !== true) throw refused;
     await endLeftPromotion(deps, position, left, {
-      again,
+      holder,
+      flags,
       refused,
       asBefore,
-      release: (server) => release(server),
+      release: ({ server, since }) => release(server, since),
+      runs: async () => {
+        try {
+          const app = await shell(APP_SERVER);
+          const facts = await readAppControl(app.remote, plan.app.name, { serverName: APP_SERVER });
+          return facts.containers.some(
+            (one) => one.service === "app" && ["running", "restarting"].includes(one.state),
+          );
+        } catch {
+          return undefined;
+        }
+      },
     });
     return plan;
   }
@@ -595,15 +647,15 @@ export async function promoteReplica(
 
   const done: string[] = [];
   let fenced = false;
-  /** This run stopped before it changed anything, and nothing holds or pauses the app for it. */
-  let ended = false;
+  /** This run paused the deploys, or tried to. */
+  let paused = false;
   /** The app was started on the new primary and passed its check. */
   let answers = false;
   const stopped = (error: unknown) => {
     const changed =
       done.length > 0
         ? `Done so far: ${done.join("; ")}.`
-        : `Nothing was changed.${left !== undefined && ended ? " What an earlier run held or paused is ended too." : ""}`;
+        : `Nothing was changed.${left?.endable === true ? " What an earlier run held or paused stays: run the command again and don't approve its plan to end that without promoting." : ""}`;
     const stays =
       " The app stays held until the promotion ends, so nothing else deploys, restores or scales it.";
     return new OpsCrewError(
@@ -615,11 +667,11 @@ export async function promoteReplica(
       },
     );
   };
-  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const hold = async (server: string, maySilent: boolean) => {
     const on = await shell(server);
+    const before = holds.get(server);
     // Until it answers: a server that fails halfway may hold already.
-    holds.set(server, "silent");
+    if (before !== "ours") holds.set(server, "silent");
     let taken: HoldTaken;
     try {
       taken = await takeHold(deps, on, plan, holder, {
@@ -634,42 +686,56 @@ export async function promoteReplica(
       throw error;
     }
     holds.set(server, taken);
-    await audit(
-      `hold the app for the promotion of ${db}`,
-      server,
-      taken === "silent" ? "no answer" : undefined,
-    );
+    if (taken !== before) {
+      await audit(
+        `hold the app for the promotion of ${db}`,
+        server,
+        taken === "silent" ? "no answer" : undefined,
+      );
+    }
     return taken;
   };
   /**
-   * Before this run changed anything, its holds and pause go, and those an earlier run left; those
-   * stay when the earlier run went further.
+   * Pauses the deploys, unless a promotion pauses them already, of this database or another: that
+   * one stays as it is, and so does its end. Returns when the pause there began.
+   */
+  const keepPaused = async (): Promise<string> => {
+    const now = await promotionPause();
+    if (now !== undefined) return now.since;
+    paused = true;
+    await setDeployPause(deps, github, plan, { reason: "promote", since: at, db }, true);
+    if (done.length === 0) done.push("the app's deploys paused");
+    return at;
+  };
+  /**
+   * Before this run changed anything, what it held and paused goes, never what an earlier run left:
+   * only the user ends that. It all stays when another run went on with the promotion meanwhile.
    */
   const giveBack = async () => {
-    const first = left === undefined && pause === undefined;
-    const endable = first || (left?.endable !== false && (await asBefore()));
-    for (const server of heldNow()) {
-      if (holds.get(server) === "ours" && !endable) continue;
+    const mine = () => heldNow().filter((server) => holds.get(server) !== "ours");
+    if ((paused || mine().length > 0) && !(await alone())) {
+      deps.reporter.warn(
+        `OpsCrew leaves this run's hold and pause as they are: ${db} on ${oldWords} or its standby isn't as it was before the promotion, or doesn't answer, so another run may have gone on with it. Run \`${again}\` again: it goes on, or offers to end it.`,
+      );
+      return;
+    }
+    for (const server of mine()) {
       try {
-        await release(server, endable ? undefined : at);
+        await release(server, at);
       } catch (error) {
         deps.reporter.warn(
           `${failureReason(error)}. The app may be held there still: once it answers, run \`${again}\` again, which goes on or ends that hold.`,
         );
       }
     }
-    // A pause without a hold would still stop every deploy; one that failed says how to end it.
-    const pauses = done.length > 0 || pause !== undefined;
-    if (!endable || holds.size > 0) return;
-    if (pauses && !(await endPause(deps, position))) return;
-    done.length = 0;
-    ended = true;
+    // A pause without a hold would still stop every deploy; one that stays says how it ends.
+    if (mine().length > 0) return;
+    if (await endPause(deps, position, paused ? at : undefined)) done.length = 0;
   };
   const sleep = services.sleep ?? realSleep;
   try {
     deps.reporter.step(`Pausing the deploys of ${key}`);
-    await setDeployPause(deps, github, plan, { reason: "promote", since: at });
-    done.push("the app's deploys paused");
+    await keepPaused();
     await waitForDeploys(deps, github, plan, services, {
       outcome: `${db} was not promoted.`,
       hint: `Let it end (https://github.com/${github.owner}/${github.repo}/actions).`,
@@ -714,6 +780,9 @@ export async function promoteReplica(
       );
     }
     const appStays = idle.get(APP_SERVER)?.includes("app") === true;
+    // What an earlier run left may have gone meanwhile, when that run was still at work and ended.
+    await keepPaused();
+    for (const server of held) if (holds.get(server) === "ours") await hold(server, false);
     // From here a stopped run leaves its holds: the app is between two databases.
     fenced = true;
     if (probe.reachable) {
@@ -758,7 +827,7 @@ export async function promoteReplica(
       deps.reporter.step(
         `Pointing ${plan.app.name} on ${serverWords(server)} at ${db} on ${newWords}`,
       );
-      if (holds.get(server) === "silent") await hold(server, false);
+      if (holds.get(server) !== "new") await hold(server, false);
       for (const { file, changes } of files) await rewrite(deps, at, plan, file, changes);
       await audit(
         `point the app at ${db} on ${to}`,
@@ -808,6 +877,12 @@ export async function promoteReplica(
       await audit("check the app's health", APP_SERVER, health);
     }
     answers = !appServerDown && !appStays;
+    // The pause outlives the holds, until the deploys' branch has the plan this run writes.
+    const pausedSince = await keepPaused();
+    // Never older than the pause, or provision would not see that this fence is what it waits for.
+    if (Date.parse(pausedSince) > Date.parse(at)) {
+      after = promotedPlan(plan, service, record, pausedSince);
+    }
     // Before the plan is written: run again after that, the command would refuse. The app's own
     // server last, so its controllers start nothing on a copy that is still held.
     for (const server of heldNow()) await release(server);

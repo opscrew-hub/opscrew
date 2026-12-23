@@ -23,6 +23,8 @@ import {
 } from "@opscrew/core";
 import {
   appDir,
+  checkEnvironmentKey,
+  DEPLOY_PAUSED_VARIABLE,
   portainerStackName,
   portainerTarget,
   processServices,
@@ -47,8 +49,14 @@ import {
   sizeText,
   windowMinutes,
 } from "../retarget/texts";
+import { planFile } from "../runners/words";
 import { portainerClientFor, type StorageLogin } from "../shared";
-import { clearDeployPause, setDeployPause, waitForDeploys } from "../shared/deploy-pause";
+import {
+  clearDeployPause,
+  deployPauseOf,
+  setDeployPause,
+  waitForDeploys,
+} from "../shared/deploy-pause";
 import { codeOf, hintOf } from "../shared/errors";
 import {
   type BucketSize,
@@ -71,6 +79,7 @@ import {
   writePending,
 } from "./progress";
 import {
+  ABORT_COMMAND,
   accountName,
   appCommand,
   appWords,
@@ -713,12 +722,28 @@ async function goForward(
 }
 
 /**
+ * Refuses the window while a database's promotion pauses the deploys (057): the window ends with a
+ * deploy from the branch, whose files still have the database on its old primary's server.
+ */
+async function requireNoPromotion(session: MoveSession, environment: MoveEnvironment) {
+  const { plan } = environment;
+  const pause = await deployPauseOf(session.github, plan);
+  if (pause?.reason !== "promote") return;
+  const key = checkEnvironmentKey(plan);
+  throw refusal(
+    `The deploys of ${key} are paused since ${pause.since} for a database's promotion, and ${plan.cicd.branch} may still have that database on its old primary's server: the deploy that ends the maintenance window would start it again.`,
+    `End this move with \`${await appCommand(session, ABORT_COMMAND)}\`, run \`opscrew provision\` until it has resumed the deploys, then start the move again. Or once ${plan.cicd.branch} holds this computer's ${planFile(plan)} and deployment files, remove ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (Settings → Secrets and variables → Actions → Variables) and run \`${await appCommand(session, session.command)}\` again.`,
+  );
+}
+
+/**
  * The finish's maintenance window around step 1 (plan 7.2), with an app bucket on R2, recorded in
  * the app's file as it goes (`stoppedAt`, `pointingAt`, `endedAt`):
  * - refused while another environment's window has not ended;
  * - ended already: the window is skipped, and only step 1 runs again;
  * - left once the app's settings pointed at B: it goes forward ({@link goForward});
- * - left with the app stopped before that: the app starts on A first ({@link recoverWindow}).
+ * - left with the app stopped before that: the app starts on A first ({@link recoverWindow});
+ * - refused while a database's promotion is being published ({@link requireNoPromotion}).
  *
  * Then the `remote-exec` approval with the window's length (scripts: `allowDowntime`; its title is a
  * maintenance window's), the deploys paused and a running one awaited, refused while a copy that
@@ -779,6 +804,7 @@ export async function bucketWindow(
     await pointAtB.deploy();
     return undefined;
   }
+  await requireNoPromotion(session, environment);
   const keys = {
     a: await bucketKey(session, environment, bucket, "a"),
     b: await bucketKey(session, environment, bucket, "b"),
@@ -842,6 +868,7 @@ export async function bucketWindow(
   // The deploys stay paused until the record says the settings point at B, or until A's are back:
   // no deploy ever runs on B's values while a rerun would still take the app back to A.
   const { github } = session;
+  await requireNoPromotion(session, environment);
   await setDeployPause(deps, github, plan, {
     reason: "move",
     since: deps.clock.now().toISOString(),

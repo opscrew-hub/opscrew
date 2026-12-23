@@ -27,7 +27,12 @@ import { pollUntil } from "./wait";
 /** An environment's entry in `OPSCREW_DEPLOY_PAUSED`. It holds no secret. */
 export type DeployPause =
   | { reason: "move"; since: string }
-  | { reason: "promote"; since: string }
+  | {
+      reason: "promote";
+      since: string;
+      /** The database promoted; absent in an entry of OpsCrew 0.2.17 or earlier. */
+      db?: string;
+    }
   | { reason: "postgres-rebuild"; since: string; hash: string }
   | {
       reason: "rotation";
@@ -51,7 +56,7 @@ export type DeployPause =
 /** An environment's entry in `OPSCREW_DEPLOY_PAUSED`, as OpsCrew reads it. */
 export const DeployPauseSchema: z.ZodType<DeployPause> = z.discriminatedUnion("reason", [
   z.object({ reason: z.literal("move"), since: z.string() }),
-  z.object({ reason: z.literal("promote"), since: z.string() }),
+  z.object({ reason: z.literal("promote"), since: z.string(), db: z.string().optional() }),
   z.object({
     reason: z.literal("postgres-rebuild"),
     since: z.string(),
@@ -147,8 +152,11 @@ async function readPauses(
 
 /** The entry as OpsCrew writes it, its keys always in this order. */
 function stored(entry: DeployPause): DeployPause {
-  if (entry.reason === "move" || entry.reason === "promote")
-    return { reason: entry.reason, since: entry.since };
+  if (entry.reason === "move") return { reason: entry.reason, since: entry.since };
+  if (entry.reason === "promote") {
+    const { since, db } = entry;
+    return { reason: "promote", since, ...(db !== undefined ? { db } : {}) };
+  }
   if (entry.reason === "postgres-rebuild")
     return { reason: entry.reason, since: entry.since, hash: entry.hash };
   if (entry.reason === "rotation") {
@@ -353,6 +361,21 @@ export async function setDeployPause(
 }
 
 /**
+ * Pauses the plan's environment's deploys for a move's window (`move`), unless a database's
+ * promotion pauses them already: that entry stays through the window and after it, since only the
+ * promoted plan on the deploys' branch may end it.
+ */
+export async function pauseForWindow(
+  deps: Deps,
+  github: Writable,
+  plan: DeployPlan,
+  since: string,
+): Promise<void> {
+  if ((await deployPauseOf(github, plan))?.reason === "promote") return;
+  await setDeployPause(deps, github, plan, { reason: "move", since });
+}
+
+/**
  * Puts back the entry {@link setDeployPause} replaced, or removes the environment's entry when it
  * replaced none; audited. Nothing changes when there is no entry to remove.
  */
@@ -369,8 +392,9 @@ export async function restoreDeployPause(
 }
 
 /**
- * Removes the environment's entry when it is of `reason`, never another reason's; audited.
- * Returns whether it removed one.
+ * Removes the environment's entry when it is of `reason`, never another reason's, and with
+ * `expected` only the one with that hash (one without a hash: begun then); audited. Returns whether
+ * it removed one.
  * @throws OpsCrewError `INVALID_INPUT` when the variable is not OpsCrew's JSON (nothing changes).
  */
 export async function clearDeployPause(
@@ -378,22 +402,22 @@ export async function clearDeployPause(
   github: Writable,
   plan: DeployPlan,
   reason: DeployPause["reason"],
-  expectedHash?: string,
+  expected?: string,
 ): Promise<boolean> {
   const { all, own } = await readPauses(github, plan);
-  if (reason === "postgres-rebuild" && expectedHash) {
+  if (reason === "postgres-rebuild" && expected) {
     const key = postgresPauseVariable(plan),
       owner = await postgresOwner(github, plan);
-    if (!key || owner?.hash !== expectedHash) return false;
-    if (own?.reason === reason && own.hash === expectedHash)
+    if (!key || owner?.hash !== expected) return false;
+    if (own?.reason === reason && own.hash === expected)
       await writePause(deps, github, plan, all, undefined, reason);
-    if ((await postgresOwner(github, plan))?.hash !== expectedHash) return false;
+    if ((await postgresOwner(github, plan))?.hash !== expected) return false;
     await github.api.deleteRepoVariable(github.owner, github.repo, key);
     return true;
   }
   if (
     own?.reason !== reason ||
-    (expectedHash !== undefined && (!("hash" in own) || own.hash !== expectedHash))
+    (expected !== undefined && ("hash" in own ? own.hash : own.since) !== expected)
   )
     return false;
   await writePause(deps, github, plan, all, undefined, reason);

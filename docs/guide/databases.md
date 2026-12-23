@@ -832,6 +832,8 @@ written to the audit log:
    app's processes restart, with the pooler beside the new primary.
 5. **The health route is checked.** An app you had stopped with `npx opscrew stop` stays stopped:
    its processes are created again on the new files without being started, and nothing is checked.
+   A single service you had stopped with `npx opscrew stop --service <name>` starts again, as it
+   does at each deploy.
 6. **`opscrew/plan.yaml` is rewritten:** the database's `server` is the former standby's server,
    `replica.server` the old primary's, and `deployment.replicas` says the old primary is stopped.
 
@@ -841,13 +843,21 @@ provider's console. In a script that is `--confirm-off <the old server>`. A data
 back on that server later is stopped by the next deploy, since its folder holds no standby copy.
 
 If a step fails, the run stops and says what it did. Before the old primary is stopped, it also ends
-the hold and the pause, so everything is as it was. After that, both stay, and the same command goes
-on from there. `opscrew/plan.yaml` changes only at the end.
+the hold and the pause that it began, so everything is as it was. After that, both stay, and the
+same command goes on from there. `opscrew/plan.yaml` changes only at the end. When it can see that
+another run went on with the same promotion meanwhile, or can't tell, it leaves both to that run.
+
+**With several databases**, you can promote a second one before the first one's pull request is
+merged, for example when a dead server held both. The first promotion's pause stays as it is, also
+when the second one fails or is ended: the deploys resume once the deploy branch has every service
+on the server it runs on now.
 
 **To end a promotion that was interrupted** (Ctrl-C, or this computer went off) without promoting,
 run `npx opscrew db promote` again and don't approve its plan. While the old primary still runs as
 before, OpsCrew then asks whether to end that promotion: it removes the hold and resumes the
-deploys, and starts or stops nothing. In a script, `--approve` with the ending's own hash, which a
+deploys, and starts or stops nothing. If a server restarted meanwhile, the app may be down
+(encrypted data opens, but the hold keeps the app stopped): OpsCrew then tells you to run
+`npx opscrew start`. In a script, `--approve` with the ending's own hash, which a
 run without `--approve` shows, does the same. Once OpsCrew began to stop the old primary, only
 finishing the promotion ends it.
 
@@ -865,7 +875,8 @@ rebuild has no tool: run it in your terminal.
 
 #### After a promotion
 
-The deploys stay paused until the deploy branch holds the promoted `opscrew/plan.yaml`:
+The deploys stay paused until the deploy branch holds the promoted `opscrew/plan.yaml`, with every
+service on the same server as in this computer's:
 
 1. Run `npx opscrew provision`. It publishes the rewritten files in a pull request.
 2. Merge the pull request.
@@ -920,9 +931,12 @@ answers as a primary is refused, since your `opscrew/plan.yaml` may be out of da
 brings the latest). Then it stops the database there again if it is an old primary, empties its
 data folder, copies the primary, waits for it to stream and records it.
 
-An old primary's server that was off when its promotion ended may still be held by that promotion,
-so deploys, restores and `opscrew start` refuse there. The rebuild ends that hold, after it made
-sure the old database is stopped; its plan says so. A hold of anything else stays.
+A server that was off when the promotion ended, the old primary's or another of the app's, may still
+be held by that promotion, so deploys, restores and `opscrew start` refuse there. The rebuild after a
+promotion ends that hold on each of the app's servers, after it made sure the old database is
+stopped; its plan says so. A hold of anything else stays. For a server that doesn't answer then, run
+`npx opscrew db promote` once it does and don't approve its plan: OpsCrew asks whether to end the
+hold.
 
 After a promotion away from the app's own server, the rebuild makes the app's server the standby:
 `replica.server` is then `app`, which `opscrew/plan.yaml` allows only after such a promotion.

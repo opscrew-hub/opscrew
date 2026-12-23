@@ -26,7 +26,7 @@ export class FakeHold {
   answer(command: string, input = ""): CommandResult | undefined {
     if (input.includes("read the app's hold")) {
       const mine = /in '([^']+)'/.exec(input)?.[1] ?? "?";
-      return ok(this.line?.startsWith(mine) === true ? "ours\n" : "");
+      return ok(this.line?.startsWith(mine) === true ? `${this.line}\n` : "");
     }
     if (input.includes("take the app's hold")) return this.take(input);
     if (input.includes("release the app's hold")) return this.release(input);
@@ -48,9 +48,11 @@ export class FakeHold {
   }
 
   private release(script: string): CommandResult {
+    const mine = /in '([^']+)'/.exec(script)?.[1] ?? "?";
+    // Only the hold begun at one time: with another, nothing changes.
+    if (script.includes("exit 0") && this.line !== undefined && this.line !== mine) return ok();
     const marker = /grep -qsF '([^']+)'/.exec(script)?.[1];
     if (marker !== undefined && this.stopped?.includes(marker) === true) this.stopped = undefined;
-    const mine = /in '([^']+)'/.exec(script)?.[1] ?? "?";
     if (this.line?.startsWith(mine) === true) {
       for (const [, service = ""] of script.matchAll(/docker compose start (\S+)/g)) {
         this.start(service);

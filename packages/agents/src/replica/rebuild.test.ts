@@ -224,7 +224,7 @@ describe("opscrew db replica rebuild", () => {
     w.state.data.held.stopped = '{"stoppedAt":"2026-10-11T11:00:00Z","runId":"promotion-db"}';
     await rebuildReplica(w.deps, { services: w.services });
     expect(w.handler.requests[0]?.details).toContain(
-      "If that promotion still holds the app on server data, server standby or the app's server (.snapshots/.held in its folder begins with promotion db: when a server was off as it ended), OpsCrew ends that hold. Any other hold stays.",
+      "If that promotion still holds the app on server data, server standby and the app's server (.snapshots/.held in its folder begins with promotion db: when a server was off as it ended), OpsCrew ends that hold. Any other hold stays.",
     );
     expect(w.state.data.held.line).toBeUndefined();
     expect(w.state.data.held.stopped).toBeUndefined();
@@ -258,6 +258,9 @@ describe("opscrew db replica rebuild", () => {
     expect(silent.state.app.held.line).toBe(HELD);
     expect(silent.deps.reporter.text()).toContain(
       "Could not end the hold of the app on the app's server",
+    );
+    expect(silent.deps.reporter.text()).toContain(
+      "run `npx opscrew db promote` and don't approve its plan, and OpsCrew asks whether to end that hold.",
     );
   });
 

@@ -14,6 +14,7 @@ import {
   OpsCrewError,
   parseHold,
   replaceNames,
+  sha256Hex,
 } from "@opscrew/core";
 import { appDir, shellQuote } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -160,30 +161,41 @@ export async function takeHold(
 }
 
 /**
- * True when `holder`'s hold is on `shell`'s server, whenever it began (read-only); false too when
- * the server can't say.
+ * When `holder`'s hold on `shell`'s server began, as its line says (read-only); `undefined` without
+ * one, and when the server can't say.
  */
-export async function holdsApp(
+export async function heldSince(
   shell: MoveShell,
   plan: DeployPlan,
   holder: Holder,
-): Promise<boolean> {
+): Promise<string | undefined> {
   const read = await shell.remote.run("sh -s", {
     input: [
       "# opscrew: read the app's hold",
       `cd ${appDir(plan)} || exit 1`,
       `if ${holdTest()}; then`,
-      `  case "$(head -n 1 ${HOLD_FILE})" in ${ours(holder)}) echo ours ;; esac`,
+      `  case "$(head -n 1 ${HOLD_FILE})" in ${ours(holder)}) head -n 1 ${HOLD_FILE} ;; esac`,
       "fi",
       "",
     ].join("\n"),
     timeoutMs: 60_000,
   });
-  return read.exitCode === 0 && read.stdout.trim() === "ours";
+  const line = read.stdout.trim();
+  const mine = lineOf(holder, "");
+  return read.exitCode === 0 && line.startsWith(mine) ? line.slice(mine.length) : undefined;
 }
 
-/** The run id that tells `holder`'s stopped marker from one of `opscrew stop`. */
-export const stoppedBy = (holder: Holder): string => `${holder.by}-${holder.what}`;
+/** The longest run id a stopped marker takes. */
+const RUN_ID_MAX = 64;
+
+/**
+ * The run id that tells `holder`'s stopped marker from one of `opscrew stop`; one that would be too
+ * long names a hash in place of the database.
+ */
+export function stoppedBy(holder: Holder): string {
+  const id = `${holder.by}-${holder.what}`;
+  return id.length <= RUN_ID_MAX ? id : `${holder.by}-${sha256Hex(holder.what).slice(0, 32)}`;
+}
 
 function stoppedText(holder: Holder, since: string): string {
   return JSON.stringify(
@@ -196,7 +208,7 @@ function stoppedText(holder: Holder, since: string): string {
 
 /**
  * Ends `holder`'s hold on `shell`'s server, with `since` only the one begun then; any other hold
- * stays. While the hold is still there, `start`'s services are started first; with `runs`, the app
+ * stays, with `since` its marker too. While the hold is still there, `start`'s services are started first; with `runs`, the app
  * no longer counts as stopped when only {@link takeHold} said so.
  * @returns the services of `start` that Docker did not start.
  */
@@ -213,6 +225,11 @@ export async function releaseHold(
     shell,
     [
       ...locked(plan, "release"),
+      ...(o.since === undefined
+        ? []
+        : [
+            `if ${holdTest()}; then case "$(head -n 1 ${HOLD_FILE})" in ${mine}) ;; *) exit 0 ;; esac; fi`,
+          ]),
       ...(o.runs === true
         ? [
             `if grep -qsF ${shellQuote(`"${stoppedBy(holder)}"`)} ${STOPPED_MARKER}; then rm -f ${STOPPED_MARKER}; fi`,
