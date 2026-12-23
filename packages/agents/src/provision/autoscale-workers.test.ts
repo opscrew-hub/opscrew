@@ -816,7 +816,7 @@ describe("the servers on demand in what the install writes (100, T10019)", () =>
     const desired = desiredAutoscaleOf(web, { copyKeySha256: PUB_KEY_SHA });
     const pool = desiredPoolOf(web);
     if (desired === undefined || pool === undefined) throw new Error("no pool");
-    const { steps } = planAutoscale({ app: web.app.name, desired, facts: {} });
+    const { steps } = planAutoscale({ app: web.app.name, desired });
     expect(steps.find((step) => step.id === "pool")?.params?.recipeSha256).toBe(
       sha256Hex(poolRecipeText(web.app.name, "prod", pool)),
     );
