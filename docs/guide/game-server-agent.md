@@ -1411,7 +1411,8 @@ hit another player. After `unknown`, you look and decide.
 ### Refusals and what to do
 
 A refused or failed control has `ok: false`, a `code` and an `error` in plain words. With the first
-thirteen, nothing was sent to the game.
+eleven, nothing was sent to the game. With `player-gone`, `player-changed` and `ban-gone`, the agent
+read a list from the game, but sent nothing that changes the game.
 
 | Code | Why | What to do |
 |---|---|---|
