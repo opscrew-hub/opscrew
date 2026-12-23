@@ -1077,20 +1077,25 @@ function demuxDockerLogs(buf) {
   if ((streamType === 1 || streamType === 2) && buf[1] === 0 && buf[2] === 0 && buf[3] === 0) {
     const parts = [];
     let offset = 0;
-    let total = 0;
-    while (offset + 8 <= buf.length && total < MAX_CONSOLE_OUTPUT_BYTES) {
+    while (offset + 8 <= buf.length) {
       const size = buf.readUInt32BE(offset + 4);
       offset += 8;
       if (size === 0) continue;
-      const end = Math.min(offset + size, buf.length);
-      const slice = buf.subarray(offset, end);
-      parts.push(slice.subarray(0, Math.max(0, MAX_CONSOLE_OUTPUT_BYTES - total)));
-      total += slice.length;
+      // A frame the answer's own limit cut is left out: the cut could split a secret.
+      if (offset + size > buf.length) break;
+      parts.push(buf.subarray(offset, offset + size));
       offset += size;
     }
     if (parts.length > 0) return Buffer.concat(parts).toString("utf8");
   }
-  return buf.subarray(0, MAX_CONSOLE_OUTPUT_BYTES).toString("utf8");
+  return buf.toString("utf8");
+}
+
+/** Lines cut to the console limit: redacted ones only, or the cut could split a secret. */
+function capLines(lines) {
+  const bytes = Buffer.from(lines.join("\\n"));
+  if (bytes.length <= MAX_CONSOLE_OUTPUT_BYTES) return lines;
+  return bytes.subarray(0, MAX_CONSOLE_OUTPUT_BYTES).toString("utf8").split("\\n");
 }
 
 async function refreshSecretsFromContainer() {
@@ -1445,11 +1450,13 @@ ${query ? QUERY_STATUS : ""}      appendAudit({ requestId, action, outcome: "ok"
         return { ok: false, requestId, status: res.status, error: "Could not read game container logs." };
       }
       const rawText = demuxDockerLogs(res.body);
-      const lines = rawText
-        .split(/\\r?\\n/)
-        .filter((line, idx, arr) => idx < arr.length - 1 || line.length > 0)
-        .slice(-tail)
-        .map((line) => redactString(line));
+      const lines = capLines(
+        rawText
+          .split(/\\r?\\n/)
+          .filter((line, idx, arr) => idx < arr.length - 1 || line.length > 0)
+          .slice(-tail)
+          .map((line) => redactString(line)),
+      );
       appendAudit({ requestId, action, lines: lines.length, outcome: "ok" });
       return { ok: true, requestId, lines };
     }

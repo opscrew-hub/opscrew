@@ -561,13 +561,14 @@ export async function connectAndInspectOwnServer(
   };
 }
 
-/** ssh's own words about a failed login: its last lines, redacted, for a hint. */
+/** ssh's own words about a failed login: the last lines of its redacted output, for a hint. */
 function sshSaid(deps: Pick<OwnServerDeps, "redactor">, stderr: string): string {
-  const lines = stderr
+  const lines = deps.redactor
+    .redact(stderr)
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line !== "" && !line.startsWith("**") && !/^@+$/.test(line));
-  const text = deps.redactor.redact(lines.slice(-3).join(" / ")).slice(0, 400);
+  const text = lines.slice(-3).join(" / ").slice(0, 400);
   return text === "" ? "" : ` (ssh said: ${text})`;
 }
 

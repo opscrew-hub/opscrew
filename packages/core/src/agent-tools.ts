@@ -189,6 +189,8 @@ export interface ToolExecutionContext {
   readonly fileExists?: (filePath: string) => boolean;
   /** Executable lookup on `PATH`; defaults to `findExecutable` (injectable for tests). */
   readonly findBin?: (name: string, env: Record<string, string | undefined>) => string | undefined;
+  /** Applied to an output before it is cut to its limit, so a cut can never split a secret. */
+  readonly redact?: (text: string) => string;
 }
 
 export interface ToolExecResult {
@@ -225,20 +227,21 @@ export async function executeBuiltinTool(
   ctx: ToolExecutionContext,
 ): Promise<ToolExecResult> {
   const deniedPaths = deniedPathsFromEnv(ctx.env);
+  const redact = ctx.redact ?? ((text: string) => text);
   try {
     switch (tool) {
       case "Read":
-        return await runRead(input, ctx.projectRoot, deniedPaths);
+        return await runRead(input, ctx.projectRoot, deniedPaths, redact);
       case "Write":
         return await runWrite(input, ctx.projectRoot, deniedPaths);
       case "Edit":
         return await runEdit(input, ctx.projectRoot, deniedPaths);
       case "Glob":
-        return await runGlob(input, ctx.projectRoot, deniedPaths);
+        return await runGlob(input, ctx.projectRoot, deniedPaths, redact);
       case "Grep":
-        return await runGrep(input, ctx.projectRoot, deniedPaths);
+        return await runGrep(input, ctx.projectRoot, deniedPaths, redact);
       case "Bash":
-        return await runBash(input, ctx);
+        return await runBash(input, ctx, redact);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -352,7 +355,7 @@ export async function gateAndRunBuiltinTool(
       actor: "agent",
       ...toolAuditFields(gate, tool, target),
       decision: auditDecision,
-      ...(exec.ok ? {} : { detail: gate.redact(`failed: ${shorten(exec.output)}`) }),
+      ...(exec.ok ? {} : { detail: `failed: ${shorten(gate.redact(exec.output))}` }),
     });
   } catch {
     // A failed audit write must not break the agent loop after the tool already ran.
@@ -561,7 +564,8 @@ function resolveInsideRoot(
   return { ok: true, absolute: resolvedReal, rootReal, rel: relReal.split(path.sep).join("/") };
 }
 
-function capOutput(text: string): string {
+function capOutput(raw: string, redact: (text: string) => string): string {
+  const text = redact(raw);
   if (text.length <= MAX_OUTPUT_CHARS) return text;
   const omitted = text.length - MAX_OUTPUT_CHARS;
   return `${text.slice(0, MAX_OUTPUT_CHARS)}\n… (${omitted} more characters truncated)`;
@@ -571,6 +575,7 @@ async function runRead(
   input: Record<string, unknown>,
   projectRoot: string,
   deniedPaths: ReadonlySet<string>,
+  redact: (text: string) => string,
 ): Promise<ToolExecResult> {
   const checked = resolveInsideRoot(projectRoot, input.file_path, "read", deniedPaths);
   if (!checked.ok) return { ok: false, output: checked.error };
@@ -601,7 +606,7 @@ async function runRead(
     offset - 1 + slice.length < lines.length
       ? `\n… (${lines.length - (offset - 1 + slice.length)} more lines)`
       : "";
-  return { ok: true, output: capOutput(formatted + suffix) };
+  return { ok: true, output: capOutput(formatted + suffix, redact) };
 }
 
 async function runWrite(
@@ -728,6 +733,7 @@ async function runGlob(
   input: Record<string, unknown>,
   projectRoot: string,
   deniedPaths: ReadonlySet<string>,
+  redact: (text: string) => string,
 ): Promise<ToolExecResult> {
   if (typeof input.pattern !== "string" || input.pattern === "") {
     return { ok: false, output: "The `pattern` argument is missing or not a string." };
@@ -757,13 +763,14 @@ async function runGlob(
   if (matches.length === 0) return { ok: true, output: "(no matching files)" };
   const suffix =
     matches.length >= MAX_GLOB_RESULTS ? `\n… (stopped at ${MAX_GLOB_RESULTS} files)` : "";
-  return { ok: true, output: capOutput(matches.join("\n") + suffix) };
+  return { ok: true, output: capOutput(matches.join("\n") + suffix, redact) };
 }
 
 async function runGrep(
   input: Record<string, unknown>,
   projectRoot: string,
   deniedPaths: ReadonlySet<string>,
+  redact: (text: string) => string,
 ): Promise<ToolExecResult> {
   if (typeof input.pattern !== "string" || input.pattern === "") {
     return { ok: false, output: "The `pattern` argument is missing or not a string." };
@@ -824,7 +831,7 @@ async function runGrep(
   if (hits.length === 0) return { ok: true, output: "(no matches)" };
   const suffix =
     hits.length >= MAX_GREP_MATCHES ? `\n… (stopped at ${MAX_GREP_MATCHES} matches)` : "";
-  return { ok: true, output: capOutput(hits.join("\n") + suffix) };
+  return { ok: true, output: capOutput(hits.join("\n") + suffix, redact) };
 }
 
 /** True when a Windows path points into System32, SysWOW64 or WindowsApps (WSL/store shims). */
@@ -905,6 +912,7 @@ export function resolveBashCommand(
 async function runBash(
   input: Record<string, unknown>,
   ctx: ToolExecutionContext,
+  redact: (text: string) => string,
 ): Promise<ToolExecResult> {
   if (typeof input.command !== "string" || input.command.trim() === "") {
     return { ok: false, output: "The `command` argument is missing or empty." };
@@ -937,7 +945,7 @@ async function runBash(
   if (result.stderr.trim() !== "") parts.push(`stderr:\n${result.stderr.trimEnd()}`);
   if (result.timedOut) parts.push(`(command timed out after ${requestedTimeout}ms)`);
   if (parts.length === 0) parts.push(`(exited with code ${result.exitCode})`);
-  const body = capOutput(parts.join("\n"));
+  const body = capOutput(parts.join("\n"), redact);
   if (result.exitCode !== 0 || result.timedOut) {
     return { ok: false, output: `Exit code ${result.exitCode}\n${body}` };
   }

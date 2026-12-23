@@ -461,14 +461,17 @@ function nextStep(command: string): string {
   return `fix the problem on the server, then run ${command} again; steps that are already done are skipped`;
 }
 
-/** Plain detail from a failed script: its `opscrew: ` lines, else the last stderr lines. */
+/**
+ * Plain detail from a failed script: its `opscrew: ` lines, else the last stderr lines. Redacted
+ * whole before any part is taken, so no secret is split.
+ */
 function detail(result: CommandResult, redactor: Redactor): string {
   if (result.timedOut) return "it took too long";
-  const lines = linesOf(result.stderr);
+  const lines = linesOf(redactor.redact(result.stderr));
   const own = lines.filter((line) => line.startsWith("opscrew: ")).map((line) => line.slice(9));
   const text = own.length > 0 ? own.join(" ") : lines.slice(-3).join(" / ");
   const clipped = text.length > 500 ? `${text.slice(0, 500)}…` : text;
-  return redactor.redact(clipped || `the command exited with code ${result.exitCode}`);
+  return clipped || `the command exited with code ${result.exitCode}`;
 }
 
 /** Sends `call` to the server. */

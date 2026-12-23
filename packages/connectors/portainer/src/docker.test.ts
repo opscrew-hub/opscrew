@@ -6,6 +6,9 @@ const T1 = "2026-10-28T09:00:01.000000001Z";
 const T2 = "2026-10-28T09:00:02.500000000Z";
 const T3 = "2026-10-28T09:00:03.999999999Z";
 
+/** `logLines` with a redactor that masks nothing. */
+const lines = (body: Uint8Array) => logLines(body, (text) => text);
+
 describe("logLines", () => {
   it("demultiplexes frames of both streams, in order, with each line's timestamp", () => {
     const body = dockerFrames(
@@ -13,7 +16,7 @@ describe("logLines", () => {
       [2, `${T2} warning: slow query\n${T3} \n`],
       [1, `${T3} GET / 200\n`],
     );
-    expect(logLines(body)).toEqual([
+    expect(lines(body)).toEqual([
       { stream: "stdout", time: T1, line: "listening on :3000" },
       { stream: "stderr", time: T2, line: "warning: slow query" },
       { stream: "stderr", time: T3, line: "" },
@@ -29,7 +32,7 @@ describe("logLines", () => {
       [2, `${T2} meanwhile\n`],
       [1, text.subarray(cut)],
     );
-    expect(logLines(body)).toEqual([
+    expect(lines(body)).toEqual([
       { stream: "stdout", time: T1, line: "hello wörld" },
       { stream: "stderr", time: T2, line: "meanwhile" },
     ]);
@@ -41,7 +44,7 @@ describe("logLines", () => {
       [1, `${T1} out one\n${T3} out three\n`],
       [2, `${T3} err three\n`],
     );
-    expect(logLines(body)).toEqual([
+    expect(lines(body)).toEqual([
       { stream: "stdout", time: T1, line: "out one" },
       { stream: "stderr", time: T2, line: "err two" },
       // Equal times keep the order Docker sent them in.
@@ -52,7 +55,7 @@ describe("logLines", () => {
 
   it("passes a TTY container's raw stream as stdout without carriage returns", () => {
     const body = Buffer.from(`${T1} one\r\n${T2} two\r\n${T3} last`, "utf8");
-    expect(logLines(body)).toEqual([
+    expect(lines(body)).toEqual([
       { stream: "stdout", time: T1, line: "one" },
       { stream: "stdout", time: T2, line: "two" },
       { stream: "stdout", time: T3, line: "last" },
@@ -60,16 +63,16 @@ describe("logLines", () => {
   });
 
   it("reads an empty answer as no lines", () => {
-    expect(logLines(new Uint8Array())).toEqual([]);
+    expect(lines(new Uint8Array())).toEqual([]);
   });
 
   it("refuses a frame cut short, an error frame and a line without a timestamp", () => {
     const whole = dockerFrames([1, `${T1} one\n`]);
-    expect(() => logLines(whole.subarray(0, whole.length - 2))).toThrow(/ended inside/);
-    expect(() => logLines(dockerFrames([3, "error from daemon in stream"]))).toThrow(
+    expect(() => lines(whole.subarray(0, whole.length - 2))).toThrow(/ended inside/);
+    expect(() => lines(dockerFrames([3, "error from daemon in stream"]))).toThrow(
       /error from daemon in stream/,
     );
-    expect(() => logLines(dockerFrames([1, "no timestamp\n"]))).toThrow(/timestamp/);
+    expect(() => lines(dockerFrames([1, "no timestamp\n"]))).toThrow(/timestamp/);
   });
 });
 

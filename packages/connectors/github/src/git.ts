@@ -190,9 +190,13 @@ export class GitClient {
       ...options,
     });
     if (result.exitCode !== 0 && !allowFailure) {
-      const detail = this.#redactor.redact(
-        (result.stderr || result.stdout).trim().split(/\r?\n/).slice(-3).join(" "),
-      );
+      // Redacted before the last lines are taken, so no part of a secret is left.
+      const detail = this.#redactor
+        .redact(result.stderr || result.stdout)
+        .trim()
+        .split(/\r?\n/)
+        .slice(-3)
+        .join(" ");
       if (/Please tell me who you are|empty ident/i.test(result.stderr)) {
         throw new OpsCrewError(
           "COMMAND_FAILED",

@@ -581,16 +581,19 @@ export class ScalewayClient {
       }
 
       const raw = await response.text().catch(() => "");
+      const redact = (text: string) =>
+        this.secretKey
+          ? this.redactor.redact(text).replaceAll(this.secretKey, "[REDACTED]")
+          : this.redactor.redact(text);
       let detail = `HTTP ${response.status}`;
       try {
         const parsed = ScalewayErrorSchema.safeParse(JSON.parse(raw));
         if (parsed.success && parsed.data.message) detail = parsed.data.message;
       } catch {
-        if (raw.trim().length > 0) detail = raw.trim().slice(0, 200);
+        // Redacted before the cut, so a cut can never split a secret.
+        if (raw.trim().length > 0) detail = redact(raw.trim()).slice(0, 200);
       }
-      const safeDetail = this.secretKey
-        ? this.redactor.redact(detail).replaceAll(this.secretKey, "[REDACTED]")
-        : this.redactor.redact(detail);
+      const safeDetail = redact(detail);
 
       if (response.status === 401) {
         throw new OpsCrewError(

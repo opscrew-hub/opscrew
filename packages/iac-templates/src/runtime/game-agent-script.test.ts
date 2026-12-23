@@ -2849,4 +2849,23 @@ describe("console-stream", () => {
     expect(lines.join("\n")).not.toContain("ghp_");
     expect(Buffer.byteLength(lines.join("\n"))).toBeLessThanOrEqual(65_536);
   });
+
+  it("leaves out a frame the answer's own limit cut, which could end inside a secret", async () => {
+    const frame = (text: string) => {
+      const header = Buffer.alloc(8);
+      header[0] = 1;
+      header.writeUInt32BE(Buffer.byteLength(text), 4);
+      return Buffer.concat([header, Buffer.from(text)]);
+    };
+    const { demuxDockerLogs } = await loadAgent<Agent & { demuxDockerLogs(body: Buffer): string }>(
+      renderGameAgentScript(),
+      "export { demuxDockerLogs };\n",
+    );
+    const whole = Buffer.concat([
+      frame("started\n"),
+      frame(`token ${fakeSecret("github-token", "frame")}\n`),
+    ]);
+    expect(demuxDockerLogs(whole)).toContain("ghp_");
+    expect(demuxDockerLogs(whole.subarray(0, whole.length - 10))).toBe("started\n");
+  });
 });

@@ -226,7 +226,7 @@ export async function runKeyScript(
 ): Promise<void> {
   const result: CommandResult = await shell.run(script, { timeoutMs: 60_000 });
   if (result.exitCode === 0) return;
-  const said = holder.deps.redactor.redact(result.stderr.trim().split(/\r?\n/).slice(-2).join(" "));
+  const said = holder.deps.redactor.redact(result.stderr).trim().split(/\r?\n/).slice(-2).join(" ");
   throw new OpsCrewError(
     "COMMAND_FAILED",
     result.exitCode === 255 || result.timedOut === true

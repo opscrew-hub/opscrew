@@ -226,7 +226,7 @@ export async function applyApprovedPlan(
   }
   await audit(result.ok);
   if (!result.ok) {
-    const log = deps.redactor.redact(lastLines(result.log));
+    const log = lastLines(deps.redactor.redact(result.log));
     throw new OpsCrewError("ENGINE_FAILED", `${upperFirst(options.what)} failed:\n${log}`, {
       hint: options.hint,
     });

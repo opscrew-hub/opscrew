@@ -263,8 +263,11 @@ export interface ProxmoxRequestOptions<S extends z.ZodType> {
   retryServerErrors?: false;
 }
 
-/** Extracts Proxmox's human-readable error message from a JSON or plain-text error response. */
-function extractProxmoxErrorMessage(text: string): string {
+/**
+ * Extracts Proxmox's human-readable error message from a JSON or plain-text error response; plain
+ * text is redacted, then cut, so no secret is split.
+ */
+function extractProxmoxErrorMessage(text: string, redact: (text: string) => string): string {
   const trimmed = text.trim();
   if (trimmed === "") return "";
   try {
@@ -284,7 +287,7 @@ function extractProxmoxErrorMessage(text: string): string {
   } catch {
     // Plain-text error body from pveproxy.
   }
-  return trimmed.replace(/\s+/g, " ").slice(0, 240);
+  return redact(trimmed.replace(/\s+/g, " ")).slice(0, 240);
 }
 
 /**
@@ -400,7 +403,7 @@ export class ProxmoxClient {
     action: string,
     method: string,
   ): OpsCrewError {
-    const detail = extractProxmoxErrorMessage(text);
+    const detail = extractProxmoxErrorMessage(text, (part) => this.redactor.redact(part));
     const suffix = detail === "" ? "" : `: ${detail}`;
     if (status === 401) {
       return this.error(

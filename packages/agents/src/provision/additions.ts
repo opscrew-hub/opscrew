@@ -12,6 +12,7 @@ import {
   findExecutable,
   generateP256,
   OpsCrewError,
+  type Redactor,
   readTextIfExists,
   selfSignedClientCertificate,
   toPosixRelative,
@@ -45,9 +46,14 @@ const CHECK_TIMEOUT_MS = 5 * 60_000;
 /** How long downloading the proxy's pinned image may take (OpenLiteSpeed's is about 1.1 GB). */
 const PULL_TIMEOUT_MS = 30 * 60_000;
 
-/** The last lines of a command's answer, its errors last. */
-function lastLines(result: CommandResult): string {
-  return `${result.stdout}\n${result.stderr}`.trim().split("\n").slice(-8).join("\n");
+/** The last lines of a command's redacted answer, its errors last. */
+function lastLines(redactor: Pick<Redactor, "redact">, result: CommandResult): string {
+  return redactor
+    .redact(`${result.stdout}\n${result.stderr}`)
+    .trim()
+    .split("\n")
+    .slice(-8)
+    .join("\n");
 }
 
 /**
@@ -72,7 +78,7 @@ async function downloadCheckImage(
   throw new OpsCrewError(
     "COMMAND_FAILED",
     deps.redactor.redact(
-      `Docker couldn't download ${label}'s image (${ref}) to check your additions in ${path}${result.timedOut ? " (the download did not finish in 30 minutes)" : ""}:\n${lastLines(result)}\nNothing was changed.`,
+      `Docker couldn't download ${label}'s image (${ref}) to check your additions in ${path}${result.timedOut ? " (the download did not finish in 30 minutes)" : ""}:\n${lastLines(deps.redactor, result)}\nNothing was changed.`,
     ),
     { hint: "Check this computer's connection to the internet, then run the command again." },
   );
@@ -207,7 +213,7 @@ async function runProxyChecker(
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         deps.redactor.redact(
-          `${label} refused this app's site with your additions in ${additions.path}${result.timedOut ? " (its check did not finish in time)" : ""}:\n${lastLines(result)}\nNothing was changed.`,
+          `${label} refused this app's site with your additions in ${additions.path}${result.timedOut ? " (its check did not finish in time)" : ""}:\n${lastLines(deps.redactor, result)}\nNothing was changed.`,
         ),
         { hint: `Fix ${additions.path} for the reason above, then run the command again.` },
       );
