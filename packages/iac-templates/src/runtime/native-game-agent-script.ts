@@ -241,7 +241,6 @@ import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 ${query ? QUERY_IMPORT : ""}import fs from "node:fs";
 import { createRequire } from "node:module";
-import os from "node:os";
 import path from "node:path";
 
 const ACTIONS = new Set(${JSON.stringify(NATIVE_GAME_ACTIONS)});
@@ -337,6 +336,10 @@ function dataResult(action, response, entry, { pinSeconds, releasePin } = {}) {
   const before = parse(lines[0]);
   const after = parse(lines[1]);
   const update = action === "game-update";
+  if (action === "world-backup" && before?.ok === false && before.error === BACKUP_RUNNING) {
+    entry.reason = BACKUP_RUNNING;
+    return { ok: false, error: BACKUP_RUNNING };
+  }
   const metadata = {};
   if (before?.ok === true) {
     if (typeof before.backupId === "string" && BACKUP_ID.test(before.backupId)) metadata.backupId = before.backupId;

@@ -132,15 +132,12 @@ function listBackups(root) {
     .filter((entry) => entry.isDirectory() && BACKUP_ID.test(entry.name)).map((entry) => entry.name);
 }
 
-// The oldest backups to remove so that maxCount remain, the pinned one included. With room for one
-// copy alone, no pin holds. earlier: listBackups from before the caller began its own backup. Only
-// those can go: never the caller's own, nor one that another helper finished meanwhile (after an
-// agent restart two can overlap), whatever the clock did to their names. Such an overlap can leave
-// a copy too many; the next backup finds both in its own list and returns the count to maxCount.
-function backupsToPrune(root, earlier, maxCount, now) {
+// The oldest backups to remove so that maxCount remain: never the newest one, just taken, nor the
+// pinned one, which counts too. With room for one copy alone, no pin holds.
+function backupsToPrune(root, newest, maxCount, now) {
   const pinned = maxCount >= 2 ? readPin(root, now)?.backupId : undefined;
   const names = listBackups(root);
-  return names.filter((name) => earlier.includes(name) && name !== pinned).sort()
+  return names.filter((name) => name !== newest && name !== pinned).sort()
     .slice(0, Math.max(0, names.length - maxCount));
 }
 
@@ -1003,7 +1000,6 @@ function runWorldBackup(bounds) {
     throw new Error(\`World directory \${bounds.worldDir} must not be a symlink.\`);
   }
   const backupRoot = resolveBackupRoot();
-  const earlier = listBackups(backupRoot);
   // What a crash left behind: only this agent's own folders, never a link.
   for (const entry of fs.readdirSync(backupRoot, { withFileTypes: true })) {
     if (entry.isDirectory() && STAGING.test(entry.name)) {
@@ -1023,7 +1019,7 @@ function runWorldBackup(bounds) {
     fs.rmSync(staging, { recursive: true, force: true });
     throw err;
   }
-  for (const oldest of backupsToPrune(backupRoot, earlier, bounds.backupLimits.maxCount, Date.now())) {
+  for (const oldest of backupsToPrune(backupRoot, backupId, bounds.backupLimits.maxCount, Date.now())) {
     fs.rmSync(path.join(backupRoot, oldest), { recursive: true, force: true });
   }
   return backupId;

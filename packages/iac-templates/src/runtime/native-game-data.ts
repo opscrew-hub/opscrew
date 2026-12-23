@@ -239,24 +239,39 @@ function writeAtomic(target, text, mode) {
   }
 }
 
-// A copy in progress, as mkdtemp names it. A helper is killed after 15 minutes (its timeout), so a
-// folder an hour old is a killed one's.
-const STAGING = /^\.pending-[A-Za-z0-9]{6}$/;
-const STAGING_MAX_SECONDS = 3600;
+// A copy in progress: .pending-<its helper's pid>-<mkdtemp's suffix>. Before 101 it had no pid.
+const STAGING = /^\.pending-(?:([1-9]\d{0,9})-)?[A-Za-z0-9]{6}$/;
+// A helper is killed after 15 minutes (its timeout), so an older folder's pid is another process's.
+const STAGING_MAX_MS = 3600000;
+const BACKUP_RUNNING = "Another backup is still running. Try again when it has finished.";
 
-// Removes what killed helpers left, never a link. A folder from the future stays. So does every one
-// in the server's first hour up: a clock set at boot can jump ahead and make a live copy look old.
-function removeStaleStaging(root) {
-  if (os.uptime() < STAGING_MAX_SECONDS) return;
-  for (const name of fs.readdirSync(root).filter((entry) => STAGING.test(entry))) {
-    const folder = path.join(root, name);
+function running(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
+// One backup at a time, also after an agent restart during an update: two could remove each other's
+// copies. Called once the caller's own staging folder is there, so of two that start together at
+// least one sees the other. Removes what killed helpers left, never a link.
+function claimBackup(root, own) {
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const match = STAGING.exec(entry.name);
+    if (!match || entry.name === own || !entry.isDirectory()) continue;
+    const folder = path.join(root, entry.name);
+    const st = fs.lstatSync(folder, { throwIfNoEntry: false });
+    if (!st) continue;
+    if (Date.now() - st.mtimeMs <= STAGING_MAX_MS) {
+      if (!match[1]) continue;
+      if (running(Number(match[1]))) throw new Error(BACKUP_RUNNING);
+    }
     try {
-      const st = fs.lstatSync(folder);
-      if (st.isDirectory() && Date.now() - st.mtimeMs > STAGING_MAX_SECONDS * 1000) {
-        fs.rmSync(folder, { recursive: true, force: true });
-      }
+      fs.rmSync(folder, { recursive: true, force: true });
     } catch {
-      // Gone meanwhile, or not removable: no reason to fail this backup.
+      // Not removable: no reason to fail this backup.
     }
   }
 }
@@ -266,20 +281,19 @@ function backup(data, backups, b, updating) {
   const world = directory(data, b.worldDir);
   requireSafe(path.dirname(data) === path.dirname(backups) && data !== backups);
   const root = directory(backups, limits.dir, true);
-  const earlier = listBackups(root);
-  removeStaleStaging(root);
   const reserve = Math.max(limits.minFreeDiskMb, updating ? b.updateLimits.minFreeDiskMb : 0) * 1048576;
   const space = (dir, required = 0) => {
     const st = fs.statfsSync(dir);
     requireSafe(st.bavail * st.bsize >= reserve + required);
   };
-  space(data);
-  space(root);
   const backupId = "world-" + new Date().toISOString().replace(/[:.]/g, "-") + "-" + randomBytes(6).toString("hex");
-  const staging = fs.mkdtempSync(path.join(root, ".pending-"));
+  const staging = fs.mkdtempSync(path.join(root, ".pending-" + process.pid + "-"));
   const copy = path.join(staging, "world");
   let files = 0;
   try {
+    claimBackup(root, path.basename(staging));
+    space(data);
+    space(root);
     fs.cpSync(world, copy, {
       recursive: true, force: false, errorOnExist: true,
       filter(source) {
@@ -293,12 +307,13 @@ function backup(data, backups, b, updating) {
     space(data);
     space(root);
     fs.renameSync(copy, path.join(root, backupId));
+    // Never prune an old copy until a complete replacement is in place.
+    for (const id of backupsToPrune(root, backupId, limits.maxCount, Date.now())) {
+      fs.rmSync(path.join(root, id), { recursive: true });
+    }
   } finally {
+    // Only after pruning: until then it keeps other backups out.
     fs.rmSync(staging, { recursive: true, force: true });
-  }
-  // Never prune an old copy until a complete replacement is in place.
-  for (const id of backupsToPrune(root, earlier, limits.maxCount, Date.now())) {
-    fs.rmSync(path.join(root, id), { recursive: true, force: true });
   }
   return backupId;
 }
@@ -317,7 +332,14 @@ function backupRequest(data, backups, b, input) {
   }
   requireSafe(action === "world-backup");
   if (releasePin !== undefined) return { ok: true, released: dropPin(root(), releasePin, Date.now()) };
-  const backupId = backup(data, backups, b, false);
+  let backupId;
+  try {
+    backupId = backup(data, backups, b, false);
+  } catch (err) {
+    // The one failure the agent passes on.
+    if (err.message === BACKUP_RUNNING) return { ok: false, error: BACKUP_RUNNING };
+    throw err;
+  }
   // An earlier pin goes only once this backup is complete.
   return { ok: true, backupId, ...(pinSeconds === undefined ? {} : setPin(root(), backupId, pinSeconds, Date.now())) };
 }

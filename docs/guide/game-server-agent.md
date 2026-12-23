@@ -437,8 +437,11 @@ follow. `world-backup` and `game-update` can pin the backup they take:
   from the end of the update.
 - **One pin, within `maxCount`:** a pinned backup counts toward `backupLimits.maxCount`, and pruning
   removes the next oldest one instead, so the agent keeps no more copies than you approved. The
-  newest backup is never pruned. On bare metal, two backups can overlap when the agent restarts
-  during an update. Both are then kept, and the next backup brings the count back to `maxCount`. With `maxCount: 1` a pin is refused before anything runs.
+  newest backup is never pruned. With `maxCount: 1` a pin is refused before anything runs.
+- **One backup at a time:** a second backup is refused while one runs. On bare metal that also holds
+  when the agent restarts during an update, whose backup goes on without it. A `world-backup` then
+  answers that another backup is still running. A `game-update` answers with its general error, and
+  the game starts again if it was running. Try again when the first backup has finished.
 - **It ends by itself,** at `pinnedUntil`, or when a newer pinned backup replaces it. A backup that
   fails leaves the earlier pin in place.
 - **Releasing it early:** `world-backup` with `releasePin` set to the `backupId`, and no other

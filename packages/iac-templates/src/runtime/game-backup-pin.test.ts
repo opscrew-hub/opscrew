@@ -1,6 +1,7 @@
 // The pinned backup (feature 101): one table of cases that the Docker agent and the native LinuxGSM
 // agent both pass (SC-10103). Each runs as rendered, on real folders, with its outside faked: Docker's
 // API for the first; for the second the sudo helpers, which run the script's own helper stages.
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs, {
@@ -16,7 +17,7 @@ import fs, {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
-import os, { tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { sha256Hex } from "@opscrew/core";
@@ -735,98 +736,134 @@ describe("a pinned game-update in the native LinuxGSM agent", () => {
   });
 });
 
-describe("the native data helper beside another one still running", () => {
+describe("the native data helper beside another one (feature 101)", () => {
   prepare(nativeHarness);
   const HOUR = 3600;
+  const RUNNING = "Another backup is still running. Try again when it has finished.";
+  const staged = () => readdirSync(harness.backups).filter((name) => name.startsWith(".pending-"));
+  const touch = (name: string, age = 0) => {
+    const at = Date.now() / 1000 - age;
+    utimesSync(join(harness.backups, name), at, at);
+  };
+  /** A staging folder there, its copy begun `age` seconds ago. */
+  function staging(name: string, age = 0) {
+    mkdirSync(join(harness.backups, name));
+    writeFileSync(join(harness.backups, name, "save"), "half");
+    touch(name, age);
+  }
+  const endedPid = () => spawnSync(process.execPath, ["--version"]).pid;
 
-  async function helper(): Promise<() => string> {
+  async function helper(maxCount = 2) {
     const { runData } = await moduleOf<{
-      runData(env: object, bounds: object, mode: string, input: object): Reply;
+      runData(env: object, bounds: object, mode: string, input?: object): Reply;
     }>(renderNativeGameAgentScript(), NATIVE_MAIN, "runData");
     const env = {
       OPSCREW_GAME_DATA_ROOT: join(root, "serverfiles"),
       OPSCREW_GAME_BACKUPS_ROOT: join(root, "game-backups"),
     };
-    return () =>
-      String(runData(env, boundsOf(2, ACTIONS), "--data", { action: "world-backup" }).backupId);
+    return {
+      run: () => runData(env, boundsOf(maxCount, ACTIONS), "--data", { action: "world-backup" }),
+      update: () => runData(env, boundsOf(maxCount, ACTIONS), "--backup-before-update"),
+    };
   }
 
+  // Wherever the first one is, and whichever way the clock moved, the second one refuses.
   it.each([
-    ["older", 5],
-    ["newer", -5],
-  ])(
-    "keeps both new copies when the %s one ends last, then returns to maxCount",
-    async (_name, seconds) => {
+    ["has its folder", "mkdtempSync", 5],
+    ["copies", "cpSync", 5],
+    ["copies, after the clock went back", "cpSync", -5],
+    ["has its copy in place but hasn't pruned", "renameSync", 5],
+  ] as const)(
+    "refuses while the first one %s, never over maxCount",
+    async (_name, step, seconds) => {
       const agent = await harness.start(2);
       const pinned = await backup(agent, { pinSeconds: 600 });
       await backup(agent);
-      const run = await helper();
+      const { run, update } = await helper();
       tick(30);
-      const copy = fs.cpSync;
-      let inner = "";
-      vi.spyOn(fs, "cpSync").mockImplementationOnce((...args) => {
-        // The other helper starts and ends while this one copies.
+      const real = fs[step] as (...args: unknown[]) => unknown;
+      let second: Reply = {};
+      vi.spyOn(fs, step).mockImplementationOnce(((...args: unknown[]) => {
+        const done = real(...args);
+        const first = staged();
+        expect(first).toEqual([
+          expect.stringMatching(`^\\.pending-${process.pid}-[A-Za-z0-9]{6}$`),
+        ]);
+        // Its folder's time by the test's clock.
+        for (const name of first) touch(name);
+        const before = copies();
         tick(seconds);
-        inner = run();
-        copy(...args);
-      });
-      const outer = run();
-      expect(inner < outer).toBe(seconds < 0);
-      expect(copies()).toEqual([String(pinned.backupId), inner, outer].sort());
+        second = run();
+        expect(update).toThrow(RUNNING);
+        expect(copies()).toEqual(before);
+        expect(staged()).toEqual(first);
+        return done;
+      }) as never);
+      const first = run();
+      expect(second).toEqual({ ok: false, error: RUNNING });
+      expect(copies()).toEqual([pinned.backupId, first.backupId]);
+      expect(staged()).toEqual([]);
       tick(30);
       const next = run();
-      expect(copies()).toEqual([pinned.backupId, next]);
+      expect(copies()).toEqual([pinned.backupId, next.backupId]);
     },
   );
 
-  it("removes what a killed one left, once none can still be using it", async () => {
-    const run = await helper();
-    vi.spyOn(os, "uptime").mockReturnValue(2 * HOUR);
-    const staging = (name: string, age: number) => {
-      mkdirSync(join(harness.backups, name));
-      writeFileSync(join(harness.backups, name, "save"), "half");
-      const at = Date.now() / 1000 - age;
-      utimesSync(join(harness.backups, name), at, at);
-    };
-    staging(".pending-aB3xY9", HOUR + 1);
-    const kept = {
-      ".pending-inUse1": HOUR - 1,
-      // Its clock was ahead.
-      ".pending-ahead1": -2 * HOUR,
-      ".pending-other": 2 * HOUR,
-      ".pending-aB3xY99": 2 * HOUR,
-      "x.pending-aB3xY9": 2 * HOUR,
-    };
-    for (const [name, age] of Object.entries(kept)) staging(name, age);
-    const file = join(harness.backups, ".pending-aFile1");
-    writeFileSync(file, "a file");
-    utimesSync(file, 0, 0);
-    const backupId = run();
-    expect(readdirSync(harness.backups).sort()).toEqual(
-      [...Object.keys(kept), ".pending-aFile1", backupId].sort(),
-    );
+  it("tells the client that another backup runs, and works once that one has ended", async () => {
+    const agent = await harness.start(2);
+    const other = `.pending-${process.pid}-aB3xY9`;
+    staging(other);
+    expect(await agent.ask("world-backup", { pinSeconds: 600 })).toEqual({
+      ok: false,
+      requestId: "r-1",
+      error: RUNNING,
+    });
+    expect(harness.audit.at(-1)).toMatchObject({ action: "world-backup", outcome: "failed" });
+    expect(await agent.ask("game-update")).toMatchObject({ ok: false });
+    expect(readdirSync(harness.backups)).toEqual([other]);
+    rmSync(join(harness.backups, other), { recursive: true });
+    await backup(agent);
   });
 
-  it("leaves every staging folder in the server's first hour, when its clock may still jump", async () => {
-    const run = await helper();
-    mkdirSync(join(harness.backups, ".pending-aB3xY9"));
-    utimesSync(join(harness.backups, ".pending-aB3xY9"), 0, 0);
-    const uptime = vi.spyOn(os, "uptime").mockReturnValue(HOUR - 1);
-    run();
-    expect(readdirSync(harness.backups)).toContain(".pending-aB3xY9");
-    uptime.mockReturnValue(HOUR + 1);
-    tick();
-    run();
-    expect(readdirSync(harness.backups)).not.toContain(".pending-aB3xY9");
+  it("counts a process it may not signal as running", async () => {
+    const { run } = await helper();
+    staging(".pending-4242-aB3xY9");
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+    });
+    expect(run()).toEqual({ ok: false, error: RUNNING });
+    expect(kill).toHaveBeenCalledWith(4242, 0);
+  });
+
+  it("removes what a killed one left at once, and nothing else", async () => {
+    const { run } = await helper();
+    const dead = endedPid();
+    staging(`.pending-${dead}-aB3xY9`);
+    // Its pid now belongs to another process.
+    staging(`.pending-${process.pid}-aB3xY9`, HOUR + 1);
+    // 0.2.17's folders name no process.
+    staging(".pending-aB3xY9", HOUR + 1);
+    const kept = [
+      ".pending-inUse1",
+      ".pending-other",
+      `.pending-${dead}-aB3xY99`,
+      ".pending-0-aB3xY9",
+      `x.pending-${dead}-aB3xY9`,
+    ];
+    for (const name of kept) staging(name, name === ".pending-inUse1" ? HOUR - 1 : 2 * HOUR);
+    const file = `.pending-${dead}-aFile1`;
+    writeFileSync(join(harness.backups, file), "a file");
+    touch(file, 2 * HOUR);
+    const { backupId } = run();
+    expect(readdirSync(harness.backups).sort()).toEqual([...kept, file, backupId].sort());
   });
 
   it.skipIf(process.platform === "win32")("never follows a staging link", async () => {
-    const run = await helper();
-    vi.spyOn(os, "uptime").mockReturnValue(2 * HOUR);
-    utimesSync(harness.world, 0, 0);
-    symlinkSync(harness.world, join(harness.backups, ".pending-aLink1"));
-    run();
-    expect(readdirSync(harness.backups)).toContain(".pending-aLink1");
+    const { run } = await helper();
+    const link = `.pending-${endedPid()}-aLink1`;
+    symlinkSync(harness.world, join(harness.backups, link));
+    expect(run()).toMatchObject({ ok: true });
+    expect(readdirSync(harness.backups)).toContain(link);
     expect(readFileSync(join(harness.world, "save"), "utf8")).toBe("the world");
   });
 });
