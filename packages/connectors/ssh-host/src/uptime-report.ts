@@ -886,12 +886,14 @@ export function uptimeReportStep(
 
 /**
  * The step that removes the instances `instances` (their timer, config, key and state) and, with
- * `shared`, the script and units once no other instance is left.
+ * `shared`, the script and units once no other instance is left. With `earlier` the title says
+ * they are for the repository's earlier address.
  */
 export function uptimeReportRemoval(
   instances: readonly string[],
   shared: boolean,
   scope: HostStep["scope"],
+  earlier = false,
 ): HostStep {
   const sorted = [...instances].sort();
   const whose =
@@ -902,7 +904,7 @@ export function uptimeReportRemoval(
         : "the uptime reports";
   return {
     id: "uptime-report",
-    title: `Remove ${whose}${shared && sorted.length > 0 ? ", and its script and units with the last one" : ""}`,
+    title: `Remove ${whose}${earlier ? `, the ${sorted.length === 1 ? "one" : "ones"} for the repository's earlier address` : ""}${shared && sorted.length > 0 ? ", and its script and units with the last one" : ""}`,
     state: "change",
     scope,
     reason: `${sorted.length > 0 ? `Stops and disables ${sorted.map(uptimeReportTimer).join(", ")}, and removes ${sorted.length === 1 ? "its" : "each one's"} config, key file and state. ` : ""}${shared ? `Once no other environment's report is left, ${UPTIME_REPORT_SCRIPT} and its units go too.` : "The other environments' reports stay."}`,

@@ -5196,7 +5196,12 @@ export function planUptimeReport(options: {
     const own = facts.instances.filter((found) => found.app === app).map((found) => found.instance);
     item =
       own.length > 0
-        ? uptimeReportRemoval(own, own.length === facts.instances.length, "app")
+        ? uptimeReportRemoval(
+            own,
+            own.length === facts.instances.length,
+            "app",
+            !own.includes(instance),
+          )
         : {
             ...uptimeReportRemoval([instance], facts.instances.length === 0, "app"),
             state: "in-place",
@@ -5207,7 +5212,7 @@ export function planUptimeReport(options: {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,
     purpose: "setup",
     app,
-    steps: [item, ...(former.length > 0 ? [uptimeReportRemoval(former, false, "app")] : [])],
+    steps: [item, ...(former.length > 0 ? [uptimeReportRemoval(former, false, "app", true)] : [])],
     findings: [],
   };
   // Validate now so bad settings fail before anything is approved.

@@ -11,6 +11,7 @@ import type {
   PhaseName,
 } from "@opscrew/contracts";
 import {
+  exists,
   isActionsRun,
   OpsCrewError,
   readTextIfExists,
@@ -691,10 +692,15 @@ export async function publishPlatformDeployment(
   };
   if (!input.push) return { plan, published: result };
 
+  const files = await Promise.all(
+    paths.map(async (path) =>
+      (await exists(join(deps.paths.root, path))) ? `  ${path}` : `  ${path} (deleted)`,
+    ),
+  );
   const pushApproval = await deps.approvals.request({
     kind: "git-push",
     title: `Push branch ${branch} to ${setup.remote.fullPath}`,
-    details: `Files:\n${paths.map((p) => `  ${p}`).join("\n")}`,
+    details: `Files:\n${files.join("\n")}`,
   });
   if (!pushApproval.approved) {
     deps.reporter.warn(
