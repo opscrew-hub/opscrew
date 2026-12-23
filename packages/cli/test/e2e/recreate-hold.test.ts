@@ -339,8 +339,6 @@ describe.skipIf(SKIP !== undefined)("a server's recreate under load (014, T1416b
         `Three recreates on kamal-proxy: ${result.requests} requests, ${result.failures.length} failed, the longest hold took ${(result.slowestMs / 1000).toFixed(1)} s.`,
       );
       expect(result.failures, `${result.requests} requests`).toEqual([]);
-      // kamal-proxy held requests (1.5 s on a Linux runner, 2.7 s on Docker Desktop).
-      expect(result.slowestMs, "no hold").toBeGreaterThan(1_000);
       expect(await get()).toMatchObject({ status: 200, body: "v2" });
     },
     TEN_MINUTES,

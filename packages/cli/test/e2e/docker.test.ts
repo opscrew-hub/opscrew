@@ -1779,10 +1779,19 @@ ${tail(logs.stdout, 40)}`,
           const value = `value-${randomBytes(6).toString("hex")}`;
           await write(value);
           await readBack(value, "after writing it");
+          // Only what keeps running, as after a restart of the server. A bare `restart` would also
+          // start the finished one-shot containers (MongoDB's replica set setup) again, and one that
+          // shares its service's network fails while that service restarts.
+          const running = await composeOk(at.project, `${example}: the running services`, [
+            "ps",
+            "--services",
+            "--status",
+            "running",
+          ]);
           await composeOk(
             at.project,
             `${example}: docker compose restart`,
-            ["restart"],
+            ["restart", ...running.split(/\s+/).filter(Boolean)],
             TEN_MINUTES,
           );
           await readBack(value, "after docker compose restart");
