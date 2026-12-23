@@ -1,10 +1,10 @@
 /**
- * Feature 103's release gate: whether this release takes a plan with `mailServer`. It is closed
- * until the host steps and provision can set up a whole mail server (T10304, T10305): the plan's
- * schema then refuses such a plan for every command, and design says so before it prices anything.
- * Opening it is only a change to this value.
+ * Feature 103's release gate: whether this release takes a plan with `mailServer`. It is open since
+ * OpsCrew can set up, restore and remove a whole mail server (T10304 to T10307). Closed, the plan's
+ * schema refuses such a plan for every command, and the interview and design say so before they ask
+ * or price anything. Closing it is only a change to this value.
  */
-let enabled = false;
+let enabled = true;
 
 /** True when this release can set up a mail server (`plan.mailServer`). */
 export function mailServerEnabled(): boolean {

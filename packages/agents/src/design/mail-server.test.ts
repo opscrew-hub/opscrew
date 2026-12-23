@@ -101,7 +101,13 @@ const ownProject = () => {
   return mailProject({ ...rest, region: undefined } as Partial<Requirements>);
 };
 
-describe("design of a mail server while the release can't set one up (103)", () => {
+describe("design of a mail server while the release's gate is closed (103)", () => {
+  let restore: () => void;
+  beforeEach(() => {
+    restore = setMailServerEnabledForTests(false);
+  });
+  afterEach(() => restore());
+
   it("refuses it before it prices or writes anything", async () => {
     const deps = await mailProject();
     for (const run of [

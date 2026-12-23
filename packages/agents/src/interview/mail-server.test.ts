@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { exists } from "@opscrew/core";
 import { type Question, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { createTestPhaseDeps, nextPostgresFacts } from "../testing";
 import { runInterview } from "./run";
 
@@ -35,7 +35,9 @@ const ANSWERS = {
 };
 
 describe("the interview for a mail server (103)", () => {
-  it("stops while the release can't set one up, before it asks anything", async () => {
+  it("stops while the release's gate is closed, before it asks anything", async () => {
+    const restore = setMailServerEnabledForTests(false);
+    onTestFinished(restore);
     const deps = await mailProject();
     let asked = false;
     const run = runInterview(deps, {

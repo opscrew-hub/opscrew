@@ -67,11 +67,20 @@ function issues(value: unknown): string[] {
 }
 
 describe("the mail server's release gate", () => {
-  it("is closed, and refuses any plan with mailServer until provision can set one up", () => {
-    expect(mailServerEnabled()).toBe(false);
-    const found = issues(mailPlan());
-    expect(found).toHaveLength(1);
-    expect(found[0]).toMatch(/^mailServer: isn't available in this version of OpsCrew yet/);
+  it("is open: this release takes a plan with mailServer", () => {
+    expect(mailServerEnabled()).toBe(true);
+    expect(issues(mailPlan())).toEqual([]);
+  });
+
+  it("refuses any plan with mailServer once closed", () => {
+    const restore = setMailServerEnabledForTests(false);
+    try {
+      const found = issues(mailPlan());
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatch(/^mailServer: isn't available in this version of OpsCrew yet/);
+    } finally {
+      restore();
+    }
   });
 
   it("leaves a plan without mailServer as it is (SC-10304)", () => {
