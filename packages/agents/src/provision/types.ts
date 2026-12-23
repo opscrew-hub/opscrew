@@ -455,6 +455,11 @@ export interface ProvisionResult {
    * applies no such plan.
    */
   postgresRebuildPlanHash?: string;
+  /**
+   * With `--plan-only`: the hash of the switch to separate PostgreSQL logins (047), to approve
+   * too; absent when no database switches.
+   */
+  postgresLoginsPlanHash?: string;
   /** Model-facing effects and duration, without host or database identifiers. */
   postgresRebuildSummary?: PostgresRebuildSummary;
   /** Verified archive checksum for an approved, isolated rehearsal. */
@@ -507,6 +512,17 @@ export interface ProvisionResult {
    * approve too; absent when it changes nothing.
    */
   uptimePlanHash?: string;
+  /** With `--plan-only`: the host plan of the server's report to that Worker, to approve too. */
+  uptimeReportPlanHash?: string;
+  /**
+   * With `--plan-only`: the hash of the deletion of the load balancer's uploaded certificate, once
+   * the app left it, to approve too (it has no saved plan file).
+   */
+  loadBalancerCertificatePlanHash?: string;
+  /** With `--plan-only`: the hash of the OpsCrew Managed DNS records' plan, to approve too. */
+  dnsRecordsPlanHash?: string;
+  /** The user's own Docker Swarm: the hash of its plan (`.opscrew/plans/swarm-<hash>.json`). */
+  swarmPlanHash?: string;
   /**
    * The runner machines' host plan hashes (each file is `.opscrew/plans/host-<hash>.json`): the
    * environment's runner removed from each machine it left, then, with `runner: host`, installed on
@@ -573,6 +589,11 @@ export interface ProvisionResult {
    * `--plan-only` they are the hashes to approve, each with its own `--approve <hash>`.
    */
   hostingPlanHashes?: string[];
+  /**
+   * With `--plan-only`: why something may be left although no plan waits, a sentence each: a plan
+   * that can't be made yet, or a step only a run that applies looks at. Absent when nothing is.
+   */
+  later?: string[];
   /** Root-module outputs after the run (server IPs, id, name, url). */
   outputs: Record<string, unknown>;
   /** Pull request with the generated files, when one was opened or already open. */

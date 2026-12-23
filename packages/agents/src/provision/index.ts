@@ -47,8 +47,6 @@ export { type MoveInProgress, moveInProgress, requireNoMoveInProgress } from "./
 export {
   mailReplaceLines,
   mailServerRest,
-  type PendingMailPlan,
-  pendingMailPlans,
 } from "./mail-outcome";
 export {
   applyOwnHostPlan,
@@ -62,6 +60,12 @@ export {
   prepareOwnServer,
   removeOldAccessMode,
 } from "./own";
+export {
+  laterText,
+  type PendingPlan,
+  type PlanField,
+  pendingPlans,
+} from "./pending-plans";
 export {
   approveLaterHint,
   changesNothing,
@@ -139,6 +143,7 @@ export {
   storageEngineEnv,
   storageKeyFile,
   storageLogin,
+  storageOrderPlanFile,
   storageStateFile,
 } from "./storage";
 export type {

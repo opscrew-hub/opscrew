@@ -1620,7 +1620,7 @@ export async function provisionPortainer(
       if (note !== undefined) deps.reporter.info(note);
     }
     // The Cloudflare uptime Worker's plan, shown with its hash (applied at the check's step).
-    const uptimePlanHash = await provisionUptime(deps, input.uptime, {
+    const uptimeHashes = await provisionUptime(deps, input.uptime, {
       command,
       phase,
       planOnly: true,
@@ -1631,7 +1631,7 @@ export async function provisionPortainer(
       ...cloudflareHash,
       ...storageHash,
       ...(stackHash !== undefined ? { stackPlanHash: stackHash } : {}),
-      ...(uptimePlanHash !== undefined ? { uptimePlanHash } : {}),
+      ...uptimeHashes,
       ...(originFollows ? { stackFollowsOriginTls: true as const } : {}),
       ...(recipientPending && !bucketPending && !backupsPending
         ? { stackFollowsRecoveryKey: true as const }

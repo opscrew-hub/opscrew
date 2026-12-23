@@ -303,6 +303,7 @@ import {
   ensureLoadBalancerOriginCertificate,
   type LoadBalancerCertResult,
   loadBalancerApprovalNote,
+  loadBalancerCertificateDeletionHash,
   loadBalancerNextStepNote,
   loadBalancerStageForRun,
   recordedLoadBalancer,
@@ -382,7 +383,7 @@ import {
   readRequirements,
   recordedEdge,
 } from "./render";
-import { planReplicas, provisionReplicas, withoutFilledCaps } from "./replica";
+import { planReplicas, provisionReplicas, replicasLeft, withoutFilledCaps } from "./replica";
 import {
   buildAppEnvironment,
   deploySecrets,
@@ -393,6 +394,7 @@ import {
 import { requireCloudServerFit, requireServerFit } from "./server-fit";
 import {
   deletedStorageVolumes,
+  follows,
   liftRemovedProtection,
   readyExtraServers,
   recordExtraServers,
@@ -1186,11 +1188,16 @@ async function provisionFlow(
     if (known !== undefined)
       dnssrvHash = (await dnssrvRecordsPlan(dnssrv, plan, known)).plan.planHash;
   }
+  // Likewise the deletion of a certificate the app's load balancer used.
+  const recordedLb = plan.deployment.loadBalancer;
+  const certificateHash =
+    recordedLb === undefined ? undefined : loadBalancerCertificateDeletionHash(plan, recordedLb);
   // The saved infrastructure plans the `--approve` hashes name (applied instead of planning again).
   const saved = await savedInfrastructureHashes(deps, options, plan, [
     ...cloudflarePlanHashes(shared),
     ...uptimeHashes,
     ...(dnssrvHash === undefined ? [] : [dnssrvHash]),
+    ...(certificateHash === undefined ? [] : [certificateHash]),
   ]);
   const approveHash = saved.apply;
   // `--plan-only` commits nothing.
@@ -1932,20 +1939,27 @@ async function provisionFlow(
   };
   if (options.planOnly && approveHash === undefined) {
     refuseVolumeShrink(applied.plan);
+    /** Why something may be left although no plan of this run waits. */
+    const later: string[] = [];
+    let dnsRecordsPlanHash: string | undefined;
     if (dnssrv !== undefined) {
       const known = sharedRun?.address ?? (await readServerAddresses(deps.paths)).deployment;
       if (known !== undefined) {
         // The server exists: the records plan and its hash, for `--approve` in a script.
-        await syncDnssrvRecords(deps, {
-          client: dnssrv,
-          plan,
-          address: known,
-          planOnly: true,
-          command: rerun,
-          phase,
-        });
+        dnsRecordsPlanHash = (
+          await syncDnssrvRecords(deps, {
+            client: dnssrv,
+            plan,
+            address: known,
+            planOnly: true,
+            command: rerun,
+            phase,
+          })
+        ).pendingHash;
       } else {
-        deps.reporter.info(
+        follows(
+          deps,
+          later,
           "The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at the server's address: `opscrew provision` then shows their plan and asks for its approval separately.",
         );
       }
@@ -1995,13 +2009,17 @@ async function provisionFlow(
         });
       } else {
         appPending = true;
-        deps.reporter.info(
+        follows(
+          deps,
+          later,
           "The host plan for your server follows once this infrastructure plan is applied, because it needs the Cloudflare Tunnel's id. Applying it shows the host plan and asks for its approval separately (in scripts: run with `--approve` and this hash, then again with `--approve` and the host plan's hash).",
         );
       }
     } else if (creating) {
       appPending = true;
-      deps.reporter.info(
+      follows(
+        deps,
+        later,
         "The host plan for the new server follows once this infrastructure plan is applied and the server answers SSH: applying it shows the host plan and asks for its approval separately.",
       );
     } else if (sharedRun === undefined) {
@@ -2057,7 +2075,7 @@ async function provisionFlow(
       }
     }
     // The Cloudflare uptime Worker's plan, shown with its hash (applied at the check's step).
-    const uptimePlanHash = await provisionUptime(deps, uptime, { command, phase, planOnly: true });
+    const uptimePlans = await provisionUptime(deps, uptime, { command, phase, planOnly: true });
     // The environment's runner on the runner machines it leaves and on its own: their host plans,
     // shown and saved.
     const machines = await provisionRunnerMachines(deps, {
@@ -2072,18 +2090,25 @@ async function provisionFlow(
     // then the monitoring's (feature 020), shown and saved in apply order where the servers exist.
     const serverPlans = [
       ...(applied.serverFirewallPlans ?? []),
-      ...(await serverHostPlans(deps, { ...serverPlansInput, plan, appPending, planOnly: true })),
+      ...(await serverHostPlans(deps, {
+        ...serverPlansInput,
+        plan,
+        appPending,
+        planOnly: true,
+        later,
+      })),
     ];
     if (storageServerOf(plan) !== undefined) {
       const storagePlanOnly = await storageServerHostPlans(deps, plan, {
         ...serverPlansInput,
         outputs: await currentOutputs(applied, engine, dir, engineEnv),
         planOnly: true,
+        later,
       });
       serverPlans.push(...storagePlanOnly.outcomes);
     }
     serverPlans.push(
-      ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: true })),
+      ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: true, later })),
     );
     // The only change such a run applies, a script's lift of delete protection, keeps its approval.
     if (approvals.length > 0) plan = { ...plan, approvals: [...plan.approvals, ...approvals] };
@@ -2092,11 +2117,15 @@ async function provisionFlow(
     }
     let lbCertDeletePlanHash: string | undefined;
     if (lbStage === "prepare") {
-      deps.reporter.info(
+      follows(
+        deps,
+        later,
         "Managed load balancer cutover run 2 (health gate + DNS cutover) follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18090.",
       );
     } else if (lbStage === "rollback") {
-      deps.reporter.info(
+      follows(
+        deps,
+        later,
         "Managed load balancer removal run 2 (destroying the idle load balancer) follows on a later `opscrew provision` after this rollback plan is applied, the deploy unbinds port 18090, and DNS TTL (5 minutes) elapses.",
       );
     } else if (lbStage === "edge" && previousLb !== undefined && !pending) {
@@ -2109,17 +2138,22 @@ async function provisionFlow(
       );
       lbCertDeletePlanHash = certDelPreview.planHash;
     }
-    const planOnlyHash = applied.planHash ?? lbCertDeletePlanHash;
+    later.push(...onlyWhenApplying(plan, hadAutoscale, phase));
     return {
-      ...(planOnlyHash ? { planHash: planOnlyHash } : {}),
+      ...(applied.planHash ? { planHash: applied.planHash } : {}),
+      ...(lbCertDeletePlanHash === undefined
+        ? {}
+        : { loadBalancerCertificatePlanHash: lbCertDeletePlanHash }),
+      ...(dnsRecordsPlanHash === undefined ? {} : { dnsRecordsPlanHash }),
       ...storageHash,
       ...cloudflareHash,
       ...leavingHashes(leavingHome),
       ...(hostPlanHash !== undefined ? { hostPlanHash } : {}),
       ...(checkKeyPlanHash !== undefined ? { checkKeyPlanHash } : {}),
-      ...(uptimePlanHash !== undefined ? { uptimePlanHash } : {}),
+      ...uptimePlans,
       ...(machines.length > 0 ? { runnerHostPlanHashes: machines.map((m) => m.hash) } : {}),
       ...serverHashes(serverPlans),
+      ...(later.length > 0 ? { later } : {}),
       applied: false,
       outputs: {},
     };
@@ -3551,6 +3585,8 @@ async function loginsFirst(
 ): Promise<{
   options: ProvisionOptions;
   switching?: readonly string[];
+  /** With `planOnly`: the hash of the switch's plan, to approve too. */
+  switchHash?: string;
   beforeSwitch?: () => Promise<void>;
   /** A `--plan-only` run that showed a PostgreSQL rebuild's plan (T4508) stops with this. */
   stop?: ProvisionResult;
@@ -3710,7 +3746,7 @@ async function loginsFirst(
           },
     switching: change.services,
     ...(options.planOnly === true
-      ? {}
+      ? { switchHash: change.hash }
       : { beforeSwitch: () => switchSnapshot(deps, plan, change, { command, snapshot }) }),
   };
 }
@@ -3740,7 +3776,9 @@ export async function runPhaseFlow(
           result.prUrl ? `deployment files in ${result.prUrl}` : `applied: ${result.applied}`,
         );
       }
-      return result;
+      return logins.switchHash === undefined
+        ? result
+        : { ...result, postgresLoginsPlanHash: logins.switchHash };
     } finally {
       // A plan-only run that showed a switch keeps none of the new logins' passwords it rendered.
       if (options.planOnly === true && logins.switching !== undefined) {
@@ -4155,6 +4193,36 @@ async function knownBitbucketTarget(
     pinnedForName.length > 0 ? pinnedForName : keysFor(knownHostsText, input.knownServer.ipv4);
   if (keys.length === 0) return undefined;
   return { host, knownHosts: `${keys.map((key) => `${name} ${key}`).join("\n")}\n` };
+}
+
+/**
+ * The steps of `plan` that only a run that applies looks at, a sentence each, so a `--plan-only`
+ * run that found nothing to approve doesn't say that nothing is left.
+ */
+function onlyWhenApplying(
+  plan: DeployPlan,
+  hadAutoscale: boolean,
+  phase: ProvisionPhase,
+): string[] {
+  const notes: string[] = [];
+  const scaling =
+    plan.scaling?.autoscale !== undefined || plan.scaling?.workerAutoscale !== undefined;
+  if (scaling || hadAutoscale) {
+    notes.push("A --plan-only run doesn't look at the autoscaling controller's host plans.");
+  }
+  if (plan.environment?.previews !== undefined) {
+    notes.push("A --plan-only run doesn't look at the previews' host plan.");
+  }
+  if (plan.move !== undefined && plan.move.step !== "switched") {
+    notes.push(`The move of ${plan.move.service} to another server isn't finished.`);
+  }
+  const standbys = phase === "provision" ? replicasLeft(plan) : [];
+  if (standbys.length > 0) {
+    notes.push(
+      `The standby of ${listText(standbys)} still has to be copied or removed, which has approvals of its own.`,
+    );
+  }
+  return notes;
 }
 
 /** The plans of leaving home a `--plan-only` run names for its approval command. */

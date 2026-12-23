@@ -194,14 +194,15 @@ export async function provisionOwnSwarm(
   const savedFile = swarmPlanFile(deps, hash);
   await writeFileAtomic(savedFile, `${JSON.stringify(swarmPlan, null, 2)}\n`);
 
+  const details = formatSwarmPlanDetails(swarmPlan, resolved.multiManagerNote);
+
   // Constitution Principle I: --plan-only NEVER mutates, even if approveHashes is also passed.
   if (options.planOnly === true) {
     deps.reporter.info(
-      `Saved Swarm host plan (${toPosixRelative(deps.paths.root, savedFile)}). Approve it with \`${rerun} --approve ${hash}\`.`,
+      `${details}\nSaved Swarm host plan (${toPosixRelative(deps.paths.root, savedFile)}). Approve it with \`${rerun} --approve ${hash}\`.`,
     );
     return {
-      planHash: hash,
-      stackPlanHash: hash,
+      swarmPlanHash: hash,
       applied: false,
       stackApplied: false,
       outputs: {
@@ -212,23 +213,20 @@ export async function provisionOwnSwarm(
     };
   }
 
-  const preApproved = (options.approveHashes ?? []).some(
-    (h) => h.trim().toLowerCase() === hash.toLowerCase(),
-  );
-  if (!preApproved) {
-    const decision = await deps.approvals.request({
-      kind: "host-apply",
-      planHash: hash,
-      title: `Deploy Docker Swarm stack "${swarmPlan.stackName}" on your own Swarm manager`,
-      details: formatSwarmPlanDetails(swarmPlan, resolved.multiManagerNote),
-    });
-    if (!decision.approved) {
-      throw new OpsCrewError(
-        "APPROVAL_REFUSED",
-        "Swarm host plan was not approved. Nothing on your Docker Swarm was changed.",
-        { hint: `Review the plan and run \`${rerun} --approve ${hash}\` when ready.` },
-      );
-    }
+  // Asked for whatever `--approve` names: the approval handler grants a hash the user gave in a
+  // terminal, and an MCP client's user answers a dialog.
+  const decision = await deps.approvals.request({
+    kind: "host-apply",
+    planHash: hash,
+    title: `Deploy Docker Swarm stack "${swarmPlan.stackName}" on your own Swarm manager`,
+    details,
+  });
+  if (!decision.approved) {
+    throw new OpsCrewError(
+      "APPROVAL_REFUSED",
+      "Swarm host plan was not approved. Nothing on your Docker Swarm was changed.",
+      { hint: `Review the plan and run \`${rerun} --approve ${hash}\` when ready.` },
+    );
   }
 
   const values = await assembleOwnSwarmValues(deps, plan, { registerSecrets: true });
@@ -270,8 +268,7 @@ export async function provisionOwnSwarm(
   );
 
   return {
-    planHash: hash,
-    stackPlanHash: hash,
+    swarmPlanHash: hash,
     applied: true,
     stackApplied: true,
     outputs: {
