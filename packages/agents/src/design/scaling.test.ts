@@ -395,7 +395,7 @@ describe("autoscaleThresholdWarnings (100, T10016)", () => {
 });
 
 describe("a design with web copies on demand (100, T10017)", () => {
-  it("completes the pool and the network from a provider and a location, until only T10008's refusal is left", async () => {
+  it("takes a pool with only a provider and a location, up to T10008's refusal", async () => {
     const deps = await setup();
     const hourly = { amount: 0.01, currency: "EUR" as const };
     const catalog = new MemoryCatalog(
@@ -430,7 +430,6 @@ describe("a design with web copies on demand (100, T10017)", () => {
       return `${error} ${(error as OpsCrewError).hint}`;
     };
     expect(await written(200)).toContain('can\'t be "on-demand" yet');
-    expect(await written(200)).not.toMatch(/scaling\.pool|network\./);
     expect(await written(10)).toContain("over monthlyBudgetCap");
   });
 });

@@ -1,7 +1,7 @@
 // Feature 100 (T10017): design completes the pool of servers on demand (ADR 0042, amendment of
 // 2026-12-23, points 7 to 9).
 import type { ComputeOffer } from "@opscrew/contracts";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { MemoryCatalog, offer, testKeyPair, testPlan } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
@@ -80,6 +80,20 @@ describe("designPool", () => {
     );
     // 2 servers x 0.009 x 744 hours = 13.40, beside the 10 that always run.
     expect(lines[2]).toMatch(/The most the app can cost is .*23\.40.*10\.00.*13\.40.*744 hours/);
+  });
+
+  it("makes a pool the plan's schema accepts, but for the refusals T10008 removes", async () => {
+    const network = { ...NETWORK, members: NETWORK.members.slice(0, 1) };
+    const { pool } = await design({}, { network });
+    const plan = withCreatedCopies(testPlan());
+    const parsed = DeployPlanSchema.safeParse({
+      ...plan,
+      network,
+      scaling: { ...plan.scaling, pool },
+    });
+    const left = (parsed.error?.issues ?? []).map((issue) => issue.message);
+    expect(left).toHaveLength(2);
+    for (const message of left) expect(message).toMatch(/^can't be "on-demand" (yet|for workers)/);
   });
 
   it("keeps the user's type and the slots with their keys, and prices anew", async () => {
