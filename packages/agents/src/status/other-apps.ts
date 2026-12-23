@@ -9,7 +9,7 @@ import {
   allPublicPortsOf,
   type DeployPlan,
   isCloudTarget,
-  readOptionalArtifact,
+  readOptionalDeployedPlan,
 } from "@opscrew/plan-schema";
 import {
   type OtherAppsDeps,
@@ -94,7 +94,7 @@ export async function removedAppPortsLines(
   const readFirst = async () =>
     ref === undefined || "facts" in ref
       ? undefined
-      : readOptionalArtifact("plan", firstAppPaths(deps.paths, ref).files.plan);
+      : readOptionalDeployedPlan(firstAppPaths(deps.paths, ref).files.plan);
   const first = await readFirst().catch(() => undefined);
   const closed = first === undefined ? [] : portsNotShared(plan, first);
   const ports = own.filter((rule) => !closed.includes(rule));
@@ -134,7 +134,7 @@ export async function secondAppPortsLines(
       `The facts this app has of "${name}"'s server don't list ${listText(ports)} in target.sharedPorts. If its firewall doesn't let ${them} in yet: ${sharedPortsStep(ports, name, undefined)}.`,
     ];
   }
-  const first = await readOptionalArtifact("plan", firstAppPaths(deps.paths, ref).files.plan);
+  const first = await readOptionalDeployedPlan(firstAppPaths(deps.paths, ref).files.plan);
   if (first === undefined) return [];
   const ports = portsNotShared(plan, first);
   if (ports.length === 0) return [];

@@ -929,7 +929,6 @@ export function register(program: Command, ctx: CliContext): void {
         "  opscrew rotate recovery-key --key-out <path>   a new age key for the recovery copy",
         "  opscrew rotate hetzner                  after you set a new HCLOUD_TOKEN",
         "  opscrew rotate dns-updater              a server at home: after you set a new OPSCREW_DNS_UPDATER_TOKEN",
-        "  opscrew rotate controller-token         on-demand cloud pool: probe & replace the scoped pool token",
       ].join("\n"),
     )
     .action(async (names: string[], flags: RotateFlags) => {

@@ -9,6 +9,7 @@ import {
   type MonitoringSettings,
   monitoringOf,
   readOptionalArtifact,
+  readOptionalDeployedPlan,
 } from "@opscrew/plan-schema";
 import { repositoryEnvironments } from "../apps/names";
 import type { PhaseDeps } from "../context";
@@ -17,9 +18,20 @@ import { otherServer } from "../network/owner";
 import { planFile } from "../runners/words";
 import { hasDeployment } from "../shared/server-address";
 
+/**
+ * How to read another environment's plan: with `deployed`, as `status` and `destroy` do
+ * (`readDeployedPlan`). Never for a caller that may write it back: the setting left out would go.
+ */
+interface ReadPlans {
+  deployed?: true;
+}
+
 /** Every designed plan of the repository's apps and environments. */
-async function repositoryPlans(deps: Pick<PhaseDeps, "paths">): Promise<DeployPlan[]> {
-  return (await repositoryEnvironments(deps.paths)).flatMap((entry) =>
+async function repositoryPlans(
+  deps: Pick<PhaseDeps, "paths">,
+  options: ReadPlans = {},
+): Promise<DeployPlan[]> {
+  return (await repositoryEnvironments(deps.paths, undefined, options)).flatMap((entry) =>
     entry.plan === undefined ? [] : [entry.plan],
   );
 }
@@ -42,9 +54,10 @@ export async function repositoryMonitoring(
 export async function senderPlans(
   deps: Pick<PhaseDeps, "paths">,
   ownerPlan: DeployPlan,
+  options: ReadPlans = {},
 ): Promise<DeployPlan[]> {
   const owner = planFile(ownerPlan);
-  return (await repositoryPlans(deps)).filter((plan) => {
+  return (await repositoryPlans(deps, options)).filter((plan) => {
     const where = monitoringOf(plan)?.where;
     return where?.kind === "shared" && where.owner.plan === owner;
   });
@@ -64,7 +77,7 @@ export async function requireNoSenders(
 ): Promise<void> {
   const where = monitoringOf(plan)?.where;
   if (where === undefined || where.kind === "shared") return;
-  const senders = (await senderPlans(deps, plan)).filter(hasDeployment);
+  const senders = (await senderPlans(deps, plan, { deployed: true })).filter(hasDeployment);
   if (senders.length === 0) return;
   const commands = await Promise.all(
     senders.map(
@@ -90,8 +103,13 @@ export async function readOwnerPlan(
   deps: Pick<PhaseDeps, "paths">,
   owner: { plan: string; server: string },
   end: string,
+  options: ReadPlans = {},
 ): Promise<DeployPlan> {
-  const plan = await readOptionalArtifact("plan", join(deps.paths.root, owner.plan));
+  const file = join(deps.paths.root, owner.plan);
+  const plan =
+    options.deployed === true
+      ? await readOptionalDeployedPlan(file)
+      : await readOptionalArtifact("plan", file);
   const where = plan === undefined ? undefined : monitoringOf(plan)?.where;
   if (plan !== undefined && where?.kind === "server" && where.server === owner.server) return plan;
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);

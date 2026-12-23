@@ -22,7 +22,7 @@ export const DEFAULT_AUTOSCALE_COOLDOWN_SECONDS = 300;
 export const DEFAULT_TRIGGER_SUSTAINED_SECONDS = 60;
 
 /** Supported autoscaling trigger metrics. */
-export const AUTOSCALE_METRICS = ["cpu_percent", "memory_percent", "request_latency_ms"] as const;
+export const AUTOSCALE_METRICS = ["cpu_percent", "memory_percent"] as const;
 export type AutoscaleMetric = (typeof AUTOSCALE_METRICS)[number];
 
 /** Billing mode set in the hashed autoscaling recipe (ADR 0042 decided point 3). */
@@ -53,7 +53,9 @@ export function imageRepositoryOf(digest: PinnedReleaseDigest): string {
 /** Metric trigger pair (scale out above `scaleOutAbove`, scale in below `scaleInBelow`). */
 export const MetricTriggerSchema = z
   .strictObject({
-    metric: z.enum(AUTOSCALE_METRICS),
+    metric: z.enum(AUTOSCALE_METRICS, {
+      error: 'must be "cpu_percent" or "memory_percent": the autoscaler measures nothing else',
+    }),
     scaleOutAbove: z.number().finite().positive(),
     scaleInBelow: z.number().finite().nonnegative(),
     /** Minimum consecutive seconds the metric must stay past the threshold (0 = immediate). */
@@ -571,8 +573,7 @@ function fullPoolCostIssues(
  * - policy `app` and `environment` match the plan;
  * - D7 crash-loop policy valid (`recorded-digest` only);
  * - D3/D8/point 4 autoscaler policy valid against plan, `plan.scaling.loadBalancer.kind === "edge"`,
- *   no unmeasured `request_latency_ms` trigger, and full kept pool monthly cost within
- *   `monthlyBudgetCap`.
+ *   and full kept pool monthly cost within `monthlyBudgetCap`.
  *
  * Returns an empty array when installation is allowed, or one plain-English refusal per issue.
  */
@@ -715,11 +716,6 @@ export function controllerInstallIssues(
       if (lbKind !== undefined && lbKind !== "edge") {
         issues.push(
           `Version 1 autoscaling only supports the edge load balancer (not ${lbKind}), because ${lbKind} load balancer members are managed in OpenTofu state.`,
-        );
-      }
-      if (policy.triggers.some((t) => t.metric === "request_latency_ms")) {
-        issues.push(
-          'Autoscaling cannot measure "request_latency_ms" yet; use "cpu_percent" or "memory_percent".',
         );
       }
       if (policy.poolMode === "on-demand") {

@@ -21,7 +21,7 @@ import {
   isCloudProvider,
   isServerlessProvider,
   type Retarget,
-  readArtifact,
+  readDeployedPlan,
   webServers,
   workerServers,
 } from "@opscrew/plan-schema";
@@ -245,9 +245,10 @@ export function registerStatusTool(
         const lines = phaseStatusLines(phases);
         // A move in progress (`opscrew retarget`, between any two server targets): where it stands and the
         // terminal command to continue it. An unreadable plan is not this tool's concern.
-        const plan = have.plan
-          ? await readArtifact("plan", paths.files.plan).catch(() => undefined)
+        const read = have.plan
+          ? await readDeployedPlan(paths.files.plan).catch(() => undefined)
           : undefined;
+        const plan = read?.plan;
         const move = plan === undefined ? undefined : moveInProgress(plan);
         const moveData =
           plan?.retarget === undefined
@@ -291,6 +292,7 @@ export function registerStatusTool(
           ...Object.values(artifacts).map(
             (a) => `  ${a.path}: ${a.exists ? "present" : "missing"}`,
           ),
+          ...(read?.notice === undefined ? [] : ["", read.notice]),
           // A site on Cloudflare's hosting or GitHub Pages has no image: its version instead.
           ...(plan === undefined || isServerlessProvider(plan.target.provider)
             ? []

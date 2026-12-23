@@ -19,6 +19,7 @@ import {
   sharedPreviewTestPlan,
   withLaptop,
 } from "../testing";
+import { addOnDemandCopies } from "../testing/on-demand";
 import { sitePlan } from "../testing/serverless";
 import { fakeShell, HOST_SSH_PORT, LIST_OUTPUT, sharedPreviewProject } from "./__fixtures__/plan";
 import { destroyPreview } from "./destroy";
@@ -132,6 +133,24 @@ describe("previewServer", () => {
       "The previews run on dev's server, and dev is not provisioned on this computer. Nothing was changed.",
     );
     expect(error.hint).toContain("`opscrew provision --env dev`");
+  });
+});
+
+describe("a plan with web copies on demand beside the one destroyed (100, T10016)", () => {
+  it("stops neither the previews' host nor the previews", async () => {
+    const { deps, plan, host } = await sharedPreviewProject();
+    await addOnDemandCopies(host.files.plan);
+    expect((await previewServer(deps, plan)).host).toBe("dev");
+    await addOnDemandCopies(deps.paths.files.plan);
+    const error = await failure(
+      requireNoSharedPreviews(host, "destroying dev", "opscrew destroy --env dev"),
+    );
+    expect(error.message).toContain("destroying dev would break them");
+    await requireNoSharedPreviews(
+      environmentPaths(deps.paths, "prod"),
+      "destroying prod",
+      "opscrew destroy --env prod",
+    );
   });
 });
 
