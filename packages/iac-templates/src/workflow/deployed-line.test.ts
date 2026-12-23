@@ -41,11 +41,10 @@ const PIPELINES = [
   ],
   ["Bitbucket", { provider: "bitbucket-pipelines", registry: "bitbucket-packages" }],
 ] as const;
-const pipelineCtx = () =>
-  testContext({
-    github: { owner: "acme/Shop", repo: "Web" },
-    pinnedTarget: { host: "203.0.113.7", knownHosts: "203.0.113.7 ssh-ed25519 AAAA" },
-  });
+const pipelineCtx = () => ({
+  ...testContext({ github: { owner: "acme/Shop", repo: "Web" } }),
+  pinnedTarget: { host: "203.0.113.7", knownHosts: "203.0.113.7 ssh-ed25519 AAAA" },
+});
 const pipeline = (plan: DeployPlan) => renderWorkflowFiles(plan, pipelineCtx())[0].content;
 
 /** Every script of a rendered pipeline, a job's entries joined. */
@@ -108,9 +107,11 @@ const summary = () =>
 
 /** Runs a job step's script with the fakes of `$WORK/bin`. */
 function bash(script: string, env: Record<string, string>, shell: "bash" | "sh" = "bash") {
+  // From a file, as the runner runs it: a start script is longer than Windows' command lines.
+  writeFileSync(`${work}/step.sh`, `${script}\n`);
   const run = spawnSync(
     shell,
-    ["-c", `PATH="$(cd "$WORK/bin" && pwd):$PATH"; export PATH\n${script}`],
+    ["-c", `PATH="$(cd "$WORK/bin" && pwd):$PATH"; export PATH; exec ${shell} "$WORK/step.sh"`],
     {
       env: {
         ...process.env,
