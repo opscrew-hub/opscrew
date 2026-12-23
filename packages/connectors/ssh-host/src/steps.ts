@@ -309,6 +309,8 @@ export interface StepScripts {
    * platform for anything: a failed download leaves the platform and the server as they were.
    */
   download?: string;
+  /** Takes the download away again, when the Git platform gives nothing to install it with. */
+  discard?: string;
   apply: string;
   /** Exits 0 when the step's end state holds. */
   verify: string;
@@ -6088,6 +6090,13 @@ if [ -n "$NODE_URL" ]; then
   quiet tar -xJf "$FETCHED/node.tar.xz" -C "$FETCHED/node" --strip-components=1 || fail "Node.js could not be unpacked ($last)."
 fi
 trap - EXIT`,
+    ),
+    discard: applyScript(
+      "platform-runner.discard",
+      base,
+      helpers,
+      `exec </dev/null
+rm -rf "$FETCHED"`,
     ),
     apply: `${READ_REGISTRATION}
 umask 077

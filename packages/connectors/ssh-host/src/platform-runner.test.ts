@@ -178,6 +178,28 @@ describe.each(PLATFORMS)("the platform-runner step (%s)", (platform) => {
     expect(fake.runners.size).toBe(0);
   });
 
+  it.each([false, true])(
+    "removes the downloaded files when the Git host refuses the runner (the removal failing: %s)",
+    async (failing) => {
+      const fake = new FakeHost();
+      if (failing) fake.failScripts.set("platform-runner.discard.apply", "no space left");
+      const plan = await planFor(fake, wants(fake, desired(platform)));
+      const api: PlatformRunnerCalls = {
+        ...platformApi(fake).api,
+        register: () => Promise.reject(new Error("the Git host said no")),
+      };
+      await expect(applyApproved(fake, plan, { platformRunner: api })).rejects.toThrow(
+        "the Git host said no",
+      );
+      const calls = fake.calls.filter((call) => call.name.startsWith("platform-runner."));
+      expect(calls.map((call) => [call.name, call.asUser ?? "root"]).slice(-2)).toEqual([
+        ["platform-runner.download.apply", "deploy"],
+        ["platform-runner.discard.apply", "deploy"],
+      ]);
+      expect(fake.runners.size).toBe(0);
+    },
+  );
+
   it("installs again after a run that registered it anew and then failed", async () => {
     const fake = new FakeHost();
     await installed(fake, platform);

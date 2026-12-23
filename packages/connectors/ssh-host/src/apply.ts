@@ -847,7 +847,13 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
   }
   const secrets =
     scripts.platformRunner?.call === "register"
-      ? await registerPlatformRunner(ctx, scripts.platformRunner)
+      ? await registerPlatformRunner(ctx, scripts.platformRunner).catch(async (error: unknown) => {
+          if (scripts.discard !== undefined) {
+            // The refusal is what the user needs to read, whether or not this works.
+            await send(ctx, own(scripts.discard), 60_000).catch(() => undefined);
+          }
+          throw error;
+        })
       : scripts.runnerToken !== undefined
         ? `${await fetchRunnerToken(ctx, scripts.runnerToken)}\n`
         : scripts.secrets

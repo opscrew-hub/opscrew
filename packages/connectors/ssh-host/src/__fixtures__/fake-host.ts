@@ -615,7 +615,7 @@ export class FakeHost implements RemoteExec {
       return this.runnerScript(name, params, input ?? "");
     }
     if (name === "platform-runner.tools.apply") return result();
-    if (/^platform-runner(\.remove)?\.(check|apply|verify)$|^platform-runner\.download\.apply$/.test(name)) {
+    if (/^platform-runner(\.remove)?\.(check|apply|verify)$|^platform-runner\.(download|discard)\.apply$/.test(name)) {
       if (!deploy) throw new Error(`fake host: ${name} must run as deploy`);
       return this.platformRunnerScript(name, params, input ?? "");
     }
@@ -3439,6 +3439,10 @@ export class FakeHost implements RemoteExec {
         return fail("/srv/runners is missing or not deploy's, so OpsCrew did not install the runner.");
       }
       this.runnerLog.push(`download ${p.BINARY_URL}`);
+      return result();
+    }
+    if (name === "platform-runner.discard.apply") {
+      this.runnerLog.push("discard");
       return result();
     }
     if (name === "platform-runner.apply") {
