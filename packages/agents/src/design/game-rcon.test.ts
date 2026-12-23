@@ -5,19 +5,10 @@ import { fileURLToPath } from "node:url";
 import { OpsCrewError } from "@opscrew/core";
 import { materializeFixture } from "@opscrew/core/testing";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { runAnalyze } from "../analyze";
 import { createTestPhaseDeps, euCatalog, makeRequirements, type TestPhaseDeps } from "../testing";
 import { runDesign } from "./run";
-
-/*
- * Feature 091's fields fail closed in the agents' guard until T9111 and T9112 build them; design's
- * own part, tested here, is what the declared app and plan.yaml put into the plan.
- */
-vi.mock("@opscrew/iac-templates", async (original) => ({
-  ...(await original<typeof import("@opscrew/iac-templates")>()),
-  checkGameServerAgent: () => undefined,
-}));
 
 const examples = fileURLToPath(new URL("../../../../examples/", import.meta.url));
 
@@ -41,11 +32,20 @@ const CONTROLS = [
   },
 ] as const;
 
-/** A native Arma Reforger game with an agent of `agent`'s fields (`game.agent`). */
+/**
+ * A native Arma Reforger game with an agent of `agent`'s fields (`game.agent`). `world-backup`
+ * brings the helper that writes RCON's settings, which `rcon` needs.
+ */
 const nativeGame = (agent: Record<string, unknown> = {}) => ({
   runtime: "linuxgsm",
   linuxgsm: { serverScript: "armarserver" },
-  agent: { enabled: true, allowedActions: ["status", "restart"], ...agent },
+  agent: {
+    enabled: true,
+    allowedActions: ["status", "restart", "world-backup"],
+    worldDir: "world",
+    backupLimits: { dir: "copies", maxCount: 3, minFreeDiskMb: 1024 },
+    ...agent,
+  },
 });
 
 async function setup(): Promise<TestPhaseDeps> {
@@ -124,6 +124,16 @@ describe("design with RCON protocols, dialects and controls (feature 091, T9113)
       expect(plan.gameServer?.agent?.rcon).toEqual(BERCON);
       expect(plan.gameServer?.agent).not.toHaveProperty("controls");
       expect(passwords(plan)).toEqual([GENERATED]);
+    });
+
+    it("refuses rcon without the helper that writes its settings, saying what to add", async () => {
+      const deps = await setup();
+      await declare(deps, {
+        game: nativeGame({ rcon: BERCON, allowedActions: ["status", "restart"] }),
+      });
+      await expect(design(deps)).rejects.toThrow(
+        "gameServer.agent.rcon needs world-backup or config-edit in gameServer.agent.allowedActions",
+      );
     });
 
     it("refuses a template that declares the password variable itself", async () => {

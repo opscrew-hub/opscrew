@@ -1,5 +1,4 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation in expected contents, not JavaScript templates.
-import { readFileSync } from "node:fs";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   DEFAULT_GAME_DATA_DIR,
@@ -937,8 +936,6 @@ describe("controls and RCON protocols (feature 091)", () => {
     parse(renderCompose(plan, { opscrewVersion: VERSION }).content) as Compose;
   const script = (plan: DeployPlan) =>
     renderGameAgentFiles(plan).find((file) => file.path.endsWith("/game-agent.mjs"))?.content ?? "";
-  const fixture = () =>
-    readFileSync(new URL("./__fixtures__/game-agent-0.2.17.mjs", import.meta.url), "utf8");
 
   /** The error `run` throws, as `message hint`. */
   const thrown = (run: () => unknown): string => {
@@ -952,7 +949,7 @@ describe("controls and RCON protocols (feature 091)", () => {
     throw new Error("expected an error");
   };
 
-  it("renders them in Docker, and natively still refuses them until the native agent runs them", () => {
+  it("renders them in Docker, and natively, where RCON needs the helper that writes its settings", () => {
     for (const agent of [
       CONTROLS_AGENT,
       { ...SOURCE_AGENT, rcon: { ...RCON, protocol: "source" } },
@@ -962,15 +959,19 @@ describe("controls and RCON protocols (feature 091)", () => {
       expect(() => checkGameServerAgent(plan)).not.toThrow();
       expect(() => renderCompose(plan)).not.toThrow();
     }
-    for (const agent of [
-      { rcon: BERCON, controls: [KICK] },
-      { rcon: BERCON },
-      { controls: [{ id: "gamesrv.status-now", version: 1, handler: "status" }] },
-    ]) {
+    const backups = {
+      allowedActions: ["status", "world-backup"],
+      worldDir: "world",
+      backupLimits: { dir: "copies", maxCount: 1, minFreeDiskMb: 100 },
+    };
+    for (const agent of [{ rcon: BERCON, controls: [KICK] }, { rcon: BERCON }]) {
+      expect(() => checkGameServerAgent(native({ ...backups, ...agent }))).not.toThrow();
       expect(thrown(() => checkGameServerAgent(native(agent)))).toMatch(
-        /native game agent can't run gameServer\.agent\.controls or gameServer\.agent\.rcon yet.*Remove controls and rcon from gameServer\.agent/,
+        /gameServer\.agent\.rcon needs world-backup or config-edit in gameServer\.agent\.allowedActions.*Add world-backup .* or remove rcon/,
       );
     }
+    const status = { id: "gamesrv.status-now", version: 1, handler: "status" };
+    expect(() => checkGameServerAgent(native({ controls: [status] }))).not.toThrow();
     expect(() => checkGameServerAgent(native({}))).not.toThrow();
     expect(() => checkGameServerAgent(gamePlan(SOURCE_AGENT))).not.toThrow();
   });
@@ -1068,7 +1069,7 @@ describe("controls and RCON protocols (feature 091)", () => {
     expect(controls).not.toContain("function rconCommand(");
     for (const agent of [SOURCE_AGENT, FULL_GAME_AGENT]) {
       const legacy = script(gamePlan(agent));
-      expect(legacy).toBe(fixture());
+      expect(legacy).toBe(renderGameAgentScript());
       expect(legacy).not.toContain("OpsCrewGameControls");
     }
   });

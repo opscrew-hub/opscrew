@@ -42,7 +42,7 @@ import type { RenderedFile } from "../types";
 import { environmentName, planFilePath } from "../workflow/shared";
 import { memoryLimit } from "./components";
 import { GAME_RELAY_CONSOLE_DIR, renderConsoleRelayScript } from "./console-relay-script";
-import { renderGameAgentScript } from "./game-agent-script";
+import { renderGameAgentScript, usesControls } from "./game-agent-script";
 import { linuxGsmService } from "./linuxgsm";
 import { NATIVE_CONFIG_KEY } from "./native-game-data";
 import { hardened } from "./services";
@@ -242,18 +242,6 @@ function gameQueryOf(plan: Pick<DeployPlan, "gameServer">): GameServerQuery | un
   return gameServerAgentOf(plan)?.query;
 }
 
-/**
- * Feature 091's new mode (plan.md D7): `rcon.protocol`, `rcon.dialect` or `controls`. Only then do
- * the bounds take version 3 and the agents render their controls mode.
- */
-function usesControls(agent: GameServerAgent): boolean {
-  return (
-    agent.rcon?.protocol !== undefined ||
-    agent.rcon?.dialect !== undefined ||
-    agent.controls !== undefined
-  );
-}
-
 /** The controls whose handler runs through RCON's dialect: the moderation handlers. */
 function rconControls(agent: GameServerAgent): GameControl[] {
   return (agent.controls ?? []).filter((control) => {
@@ -354,14 +342,20 @@ export function gameServerBoundsDisclosure(
 export function checkGameServerAgent(plan: DeployPlan): void {
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) return;
-  // Feature 091's new mode runs in the Docker agent; natively it fails closed until the native
-  // agent runs it (T9112).
-  if (linuxGsmOf(plan) !== undefined && usesControls(agent)) {
+  // The data helper writes RCON's settings into the game's config, and only these two actions
+  // install it with its sudo rule: RCON adds no sudo rule of its own (feature 091, FR-9163).
+  if (
+    linuxGsmOf(plan) !== undefined &&
+    agent.rcon !== undefined &&
+    !["config-edit", "world-backup"].some((action) =>
+      (agent.allowedActions as readonly string[]).includes(action),
+    )
+  ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "This version of OpsCrew's native game agent can't run gameServer.agent.controls or gameServer.agent.rcon yet.",
+      "On a LinuxGSM server, gameServer.agent.rcon needs world-backup or config-edit in gameServer.agent.allowedActions: OpsCrew's helper for the game's files, which sets up RCON in the game's config, comes with those two.",
       {
-        hint: `Remove controls and rcon from gameServer.agent in ${planFilePath(plan)}, then run \`opscrew provision\` again.`,
+        hint: `Add world-backup (with worldDir and backupLimits) or config-edit (with writableConfigs) to gameServer.agent in ${planFilePath(plan)}, or remove rcon and its controls, then run \`opscrew provision\` again.`,
       },
     );
   }

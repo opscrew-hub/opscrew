@@ -1,6 +1,11 @@
 import { type DeployPlan, type GameServerAction, gameServerAgentOf } from "@opscrew/plan-schema";
-import { GAME_CONFIG_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
-import { GAME_CONFIG_CAPABILITY, GAME_QUERY_HELPERS, GAME_REDACTOR } from "./game-agent-script";
+import { GAME_CONFIG_SCRIPT, GAME_CONTROLS_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
+import {
+  GAME_CONFIG_CAPABILITY,
+  GAME_QUERY_HELPERS,
+  GAME_REDACTOR,
+  usesControls,
+} from "./game-agent-script";
 import { renderNativeGameData } from "./native-game-data";
 
 /** Shared Bash ERE and JS regexp. Allow URI path characters and percent escapes,
@@ -20,6 +25,9 @@ const NATIVE_GAME_ACTIONS: readonly GameServerAction[] = [
   "game-update",
 ];
 
+/** What a mode that loads only its own bounds version says about another plan's. */
+const STALE_BOUNDS = `const STALE_BOUNDS = "The game agent's approved bounds and its script come from different plans. Apply the newest plan, then the agent starts again.";`;
+
 /**
  * Typed mode's module-level part (feature 089): the config fragment, given `require` first, and
  * the checks of a typed request and of what the game user's helper answers. Built only when typed
@@ -29,7 +37,7 @@ function typedHeader(): string {
   return String.raw`
 const require = createRequire(import.meta.url);
 ${GAME_CONFIG_SCRIPT}
-const STALE_BOUNDS = "The game agent's approved bounds and its script come from different plans. Apply the newest plan, then the agent starts again.";
+${STALE_BOUNDS}
 const CONFIG_HELLO = ${JSON.stringify(GAME_CONFIG_CAPABILITY)};
 const CONFIG_REQUEST = ["requestId", "action", "op", "file", "revision", "set"];
 const CONFIG_STATES = new Set(["set", "missing", "invalid", "ambiguous", "sensitive", "redacted"]);
@@ -117,13 +125,8 @@ function typedResult(cfg, request, running, response, token) {
 }`;
 }
 
-/**
- * Typed mode's part of the agent (feature 089), inside `createAgent`: the revision key, the
- * unprivileged running state, and the typed route, which checks the request's shape and grant and
- * hands it to the game user's data helper. Patches and rollbacks are changes; reads are not.
- */
-const TYPED_AGENT = String.raw`  const revisionKey = randomBytes(32).toString("hex");
-  // Unprivileged, so no sudo rule is added. A oneshot unit may stay active with no game tasks;
+/** Whether the game runs, for typed requests (feature 089) and RCON's controls (feature 091). */
+const GAME_RUNNING = `  // Unprivileged, so no sudo rule is added. A oneshot unit may stay active with no game tasks;
   // a state it can't tell counts as running.
   async function gameRunning() {
     const state = await execute(SYSTEMCTL, ["is-active", unit], 4000);
@@ -132,7 +135,15 @@ const TYPED_AGENT = String.raw`  const revisionKey = randomBytes(32).toString("h
     const tasks = await execute(SYSTEMCTL, ["show", "--property=TasksCurrent", "--value", unit], 4000);
     return !(tasks.code === 0 && tasks.stdout.trim() === "0");
   }
-  async function typedEdit(raw, token) {
+`;
+
+/**
+ * Typed mode's part of the agent (feature 089), inside `createAgent`: the revision key, the
+ * unprivileged running state, and the typed route, which checks the request's shape and grant and
+ * hands it to the game user's data helper. Patches and rollbacks are changes; reads are not.
+ */
+const TYPED_AGENT = String.raw`  const revisionKey = randomBytes(32).toString("hex");
+${GAME_RUNNING}  async function typedEdit(raw, token) {
     // Only the request's own keys go on: an envelope field never makes it a bad request.
     const request = {};
     for (const key of CONFIG_REQUEST) if (Object.hasOwn(raw, key)) request[key] = raw[key];
@@ -178,6 +189,168 @@ const TYPED_AGENT = String.raw`  const revisionKey = randomBytes(32).toString("h
       if (changes) mutating = false;
     }
   }
+`;
+
+/**
+ * Controls mode's module-level part (feature 091): the controls and RCON fragment and the check of
+ * version 3 bounds. Built only when controls mode renders.
+ */
+function controlsHeader(typed: boolean): string {
+  return `${typed ? "" : `\nconst require = createRequire(import.meta.url);\n${STALE_BOUNDS}`}
+// Game controls and RCON (feature 091): OpsCrew's control core and RCON adapters, which set only
+// globalThis.OpsCrewGameControls and reach only the game's RCON on the loopback address.
+${GAME_CONTROLS_SCRIPT.replace(/\n$/, "")}
+const GAME_CONTROLS = globalThis.OpsCrewGameControls;
+// RCON's passwords read since the start: a rotated one may still be in the game's output.
+const rconPasswords = new Set();
+
+// RCON natively is a dialect's own protocol and LinuxGSM server, for controls alone.
+function validateControlBounds(b) {
+  requireSafe(b.controls === undefined || Array.isArray(b.controls));
+  const { rcon } = b;
+  if (rcon === undefined) return;
+  requireSafe(rcon !== null && typeof rcon === "object" && Object.hasOwn(GAME_CONTROLS.dialects, rcon.dialect) &&
+    GAME_CONTROLS.dialects[rcon.dialect].protocol === rcon.protocol && rcon.configFile === rconConfigFile(rcon.dialect) &&
+    Number.isInteger(rcon.port) && rcon.port >= 1 && rcon.port <= 65535 &&
+    (rcon.permission === "monitor" || rcon.permission === "admin"));
+}
+`;
+}
+
+/**
+ * Controls mode's part of the agent (feature 091, plan.md D3, D4), inside `createAgent`: the sync
+ * of RCON's settings into the game's config, RCON's state, and the control core over the agent's
+ * own actions and RCON. `console-command` stays on the game's tmux; no command goes from one to the
+ * other.
+ */
+const CONTROLS_AGENT = String.raw`  // RCON's settings reach the game's config through the game user's data helper, at the start and
+  // when the deploy delivers another password. The game reads its config only when it starts.
+  let rconPassword;
+  let rconSynced = bounds.rcon === undefined && !updatePins;
+  let rconSyncing = false;
+  let rconSyncAt = 0;
+  let rconSyncFailed = false;
+  // The running game's start on systemd's monotonic clock, "" while it doesn't run.
+  let gameStart = "";
+  // The start of the game that still has RCON's settings from before, or that refused the password.
+  let rconStaleStart;
+  let rconRefusedStart;
+
+  // Unprivileged. False when systemd doesn't answer, or while the game starts or stops.
+  async function readGameStart() {
+    const shown = await execute(SYSTEMCTL, ["show", "--property=ActiveState", "--property=ActiveEnterTimestampMonotonic", unit], 4000);
+    const state = /^ActiveState=([a-z-]+)$/m.exec(shown.stdout)?.[1];
+    const entered = /^ActiveEnterTimestampMonotonic=(\d{1,16})$/m.exec(shown.stdout)?.[1];
+    if (shown.code !== 0 || !state || !entered) return false;
+    gameStart = state === "active" ? entered : "";
+    return ["active", "inactive", "failed"].includes(state);
+  }
+  // Starts the sync when one is due. Its password goes on the helper's standard input alone.
+  function syncRconConfig(password) {
+    if (bounds.rcon !== undefined && password !== rconPassword) {
+      rconPassword = password;
+      rconRefusedStart = undefined;
+      rconSynced = false;
+      rconSyncAt = 0;
+      if (password !== undefined) rconPasswords.add(password);
+    }
+    if (rconSynced || rconSyncing || mutating || now() < rconSyncAt || (bounds.rcon !== undefined && password === undefined)) return;
+    rconSyncing = mutating = true;
+    runRconSync(password).catch(() => 60000).then((wait) => {
+      rconSyncing = mutating = false;
+      rconSyncAt = now() + wait;
+      // Another password may have come meanwhile: that one still needs its own sync.
+      if (wait === 0 && (bounds.rcon === undefined || password === rconPassword)) rconSynced = true;
+    });
+  }
+  // One sync: 0 when it is done, or how long to wait before the next try, in milliseconds.
+  async function runRconSync(password) {
+    if (!(await readGameStart())) return 5000;
+    const start = gameStart;
+    // The start by the wall clock, which the helper compares with its last change of the file.
+    const startedAt = start === "" ? 0 : Math.max(0, Math.round(now() - (monotonic() - Number(start)) / 1000));
+    const input = bounds.rcon === undefined ? { action: "rcon-config", startedAt } : { action: "rcon-config", password, startedAt };
+    const response = await dataHelper(input, 10000);
+    const answer = response.code === 0 ? /^\{"changed":(true|false)\}\n$/.exec(response.stdout) : null;
+    if (!answer) {
+      if (!rconSyncFailed) record({ action: "rcon-config", outcome: "failed" });
+      rconSyncFailed = true;
+      return 60000;
+    }
+    rconSyncFailed = false;
+    const changed = answer[1] === "true";
+    rconStaleStart = changed && start !== "" ? start : undefined;
+    if (changed) record({ action: "rcon-config", outcome: "ok" });
+    return 0;
+  }
+
+  // Each of the two states lasts until the game has started again (spec FR-9114, FR-9115).
+  function rconState() {
+    if (bounds.rcon === undefined || rconPassword === undefined || !rconSynced) return "off";
+    if (rconRefusedStart !== undefined && rconRefusedStart !== gameStart) rconRefusedStart = undefined;
+    if (rconStaleStart !== undefined && rconStaleStart !== gameStart) rconStaleStart = undefined;
+    if (rconRefusedStart !== undefined) return "refused";
+    return rconStaleStart === undefined ? "ready" : "restart-needed";
+  }
+  function rconHello() {
+    if (bounds.rcon === undefined) return { state: "off" };
+    return { protocol: bounds.rcon.protocol, dialect: bounds.rcon.dialect, state: rconState() };
+  }
+  const rconDialect = bounds.rcon === undefined ? undefined : GAME_CONTROLS.createRconDialect(bounds.rcon.dialect, {
+    adapter: GAME_CONTROLS.createRconAdapter({ protocol: bounds.rcon.protocol, host: RCON_ADDRESS, port: bounds.rcon.port }),
+    redact: (text) => redact(text, current?.token),
+  });
+  // A read changes nothing, so it runs beside another action; every other one holds the agent.
+  const RCON_READS = new Set(["players.list", "bans.list"]);
+  const rconPort = rconDialect === undefined ? undefined : {
+    state: rconState,
+    supports: (handler) => rconDialect.supports(handler),
+    gameRunning,
+    run: async (handler, args) => {
+      const password = rconPassword;
+      const start = gameStart;
+      const changes = !RCON_READS.has(handler);
+      pending++;
+      if (changes) mutating = true;
+      try {
+        const reply = await rconDialect.run(handler, args, { password });
+        if (reply.code === "login-refused" && password === rconPassword) rconRefusedStart = start;
+        return reply;
+      } finally {
+        pending--;
+        if (changes) mutating = false;
+      }
+    },
+  };
+  const dispatchControl = GAME_CONTROLS.createControlDispatcher(bounds, {
+    // The WebSocket loop has already counted this request.
+    withinRateLimit: () => count <= 60,
+    hostBusy: () => mutating || pending >= 4,
+    runAction: (action, args, requestId) => dispatch({ ...args, requestId, action }, current?.token),
+    rcon: rconPort,
+    audit: record,
+  });
+  async function handleControl({ requestId, controlId, controlVersion, args }) {
+    if (bounds.rcon !== undefined) await readGameStart();
+    return dispatchControl({ requestId, controlId, controlVersion, args });
+  }
+  // The granted controls this agent can run, by id and version (spec FR-9144).
+  function controlsHello() {
+    const controls = (bounds.controls ?? []).filter(({ handler: name }) => {
+      if (!Object.hasOwn(GAME_CONTROLS.handlers, name)) return false;
+      const { action } = GAME_CONTROLS.handlers[name];
+      if (action !== undefined) return bounds.allowedActions.includes(action);
+      return name === "test.ping" || rconDialect?.supports(name) === true;
+    });
+    return { controls: controls.map(({ id, version }) => ({ id, version })), rcon: rconHello() };
+  }
+`;
+
+/** Controls mode's `status` (feature 091): RCON's state, after the game's own. */
+const CONTROLS_STATUS = `        if (result.ok) {
+          if (bounds.rcon !== undefined) await readGameStart();
+          result = { ...result, rcon: rconHello() };
+        }
 `;
 
 /** Query mode's import (feature 090): the UDP socket maker the agent hands the fragment. */
@@ -228,6 +401,11 @@ const QUERY_STATUS = `        if (bounds.query !== undefined && result.ok) {
  * 10 seconds) and in the hello. It works with either bounds version, adds no sudo rule, and never
  * changes `ok` or `status`. Without a query, the script has none of that.
  *
+ * Controls mode (feature 091) renders only when `plan` has `rcon.protocol`, `rcon.dialect` or
+ * `controls`, with bounds of schema version 3: the controls and RCON fragment, the control route,
+ * the sync of RCON's settings into the game's config, and `controls` and `rcon` in the hello. It
+ * adds no sudo rule: the sync goes through the data helper's own.
+ *
  * A working `status` reply carries the agent's clock (`at`) and, while the game runs, its process's
  * start (`startedAt`, feature 101), read as the agent's own user and left out when unknown. An
  * `exited` game whose unit is still up has `endedByItself: true`.
@@ -236,6 +414,8 @@ export function renderNativeGameAgentScript(plan?: DeployPlan): string {
   const agent = plan === undefined ? undefined : gameServerAgentOf(plan);
   const typed = (agent?.writableConfigs ?? []).some((entry) => "fields" in entry);
   const query = agent?.query !== undefined;
+  const controls = agent !== undefined && usesControls(agent);
+  const version = controls ? 3 : typed ? 2 : 1;
   return String.raw`// Generated by OpsCrew (ADR 0043). Runs unprivileged under systemd.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -249,7 +429,7 @@ const MAX_BYTES = 65536;
 const SYSTEMCTL = "/usr/bin/systemctl";
 const SUDO = "/usr/bin/sudo";
 const noLinks = fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
-${typed ? typedHeader() : ""}${query ? queryHeader() : ""}${renderNativeGameData(typed)}
+${typed ? typedHeader() : ""}${controls ? controlsHeader(typed) : ""}${query ? queryHeader() : ""}${renderNativeGameData(typed, controls)}
 
 function read(file, credentials) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | noLinks);
@@ -300,7 +480,7 @@ const SECRET_PATTERNS = [
   /((?:password|pass|pw|pwd|secret|token|key|auth|credential|webhook|dsn|cookie|session|salt)[\w.-]*["']?\s*[:=]\s*)[^\r\n]*/gi,
 ];
 function redact(value, token) {
-  const secretValues = token ? [token] : [];
+  const secretValues = ${controls ? "[token, ...rconPasswords].filter(Boolean)" : "token ? [token] : []"};
 ${GAME_REDACTOR.slice(1)}
   return redactValue(value);
 }
@@ -316,13 +496,13 @@ function loadBounds(env, read) {
   const text = read(env.OPSCREW_GAME_BOUNDS_FILE, false);
   if (createHash("sha256").update(text).digest("hex") !== hash) throw new Error("Bounds changed.");
   const b = JSON.parse(text);
-${typed ? "  if (b.schemaVersion !== 2) throw new Error(STALE_BOUNDS);\n" : ""}  if (b.schemaVersion !== ${typed ? 2 : 1} || b.app !== app || b.service !== unit || b.console !== "linuxgsm" ||
+${typed || controls ? `  if (b.schemaVersion !== ${version}) throw new Error(STALE_BOUNDS);\n` : ""}  if (b.schemaVersion !== ${version} || b.app !== app || b.service !== unit || b.console !== "linuxgsm" ||
       typeof b.environment !== "string" || !b.environment || !Array.isArray(b.allowedActions) ||
       !b.allowedActions.length || b.allowedActions.some((a) => !ACTIONS.has(a))) {
     throw new Error("Invalid approved actions.");
   }
   validateDataBounds(b);
-  return b;
+${controls ? "  validateControlBounds(b);\n" : ""}  return b;
 }
 
 const PIN_END = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
@@ -410,18 +590,18 @@ function gameStartedAt(controlGroup, unit, readKernel) {
   }
 }
 
-function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile }) {
+function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile${controls ? ", monotonic = () => Number(process.hrtime.bigint() / 1000n)" : ""} }) {
   const bounds = loadBounds(env, read);
   const app = bounds.app;
   const unit = bounds.service;
   const user = env.OPSCREW_GAME_USER;
   function credentials() {
     const text = read(env.OPSCREW_GAME_CREDENTIALS_FILE, true);
-    const match = /^OPSCREW_GAME_AGENT_URL=([^\r\n]+)\nOPSCREW_GAME_AGENT_TOKEN=(opscrew_game_agent_[a-zA-Z0-9_-]{43,128})\n$/.exec(text);
+    const match = /^OPSCREW_GAME_AGENT_URL=([^\r\n]+)\nOPSCREW_GAME_AGENT_TOKEN=(opscrew_game_agent_[a-zA-Z0-9_-]{43,128})\n${controls ? "(?:OPSCREW_GAME_RCON_PASSWORD=([A-Za-z0-9]{24,128})\\n)?" : ""}$/.exec(text);
     if (!match || match[0] !== text || !ENDPOINT.test(match[1])) throw new Error("Missing or malformed credentials.");
     const url = new URL(match[1]);
     if (!url.hostname || url.username || url.password || url.search || url.hash) throw new Error("Invalid game endpoint.");
-    return { url: url.href, token: match[2] };
+    return { url: url.href, token: match[2]${controls ? ", rconPassword: match[3]" : ""} };
   }
   const record = (entry) => audit(env.OPSCREW_GAME_AUDIT_LOG, redact(entry, current?.token));
   const dataHelper = (input, timeout) => {
@@ -435,9 +615,9 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, rea
   let mutating = false;
   let windowStart = now();
   let count = 0;
-${typed ? TYPED_AGENT : ""}  async function dispatch(request, token) {
+${typed ? TYPED_AGENT : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT : ""}  async function dispatch(request, token) {
     const { requestId, action } = request;
-    const allowed = bounds.allowedActions.includes(action);
+${controls ? '    // A control is no action: the controls in the bounds are its grant (spec FR-9143).\n    if (action === "control") return handleControl(request);\n' : ""}    const allowed = bounds.allowedActions.includes(action);
     const entry = { requestId, action: ACTIONS.has(action) ? action : "unknown" };
     const refuse = (reason) => {
       record({ ...entry, outcome: "refused", reason });
@@ -483,7 +663,7 @@ ${typed ? '    if (action === "config-edit" && globalThis.OpsCrewGameConfig.isTy
               : { ok: true, status: "exited", endedByItself: true };
           }
         }
-${query ? QUERY_STATUS : ""}        if (result.ok) {
+${query ? QUERY_STATUS : ""}${controls ? CONTROLS_STATUS : ""}        if (result.ok) {
           let startedAt;
           if (result.status === "running") {
             const group = await execute(SYSTEMCTL, ["show", "--property=ControlGroup", "--value", unit], 4000);
@@ -561,7 +741,7 @@ ${query ? QUERY_STATUS : ""}        if (result.ok) {
   }
   return function tick() {
     const next = authorized();
-    if (!next || socket || now() < retryAt) return;
+${controls ? "    if (next) syncRconConfig(next.rconPassword);\n    // The hello waits for the first sync, which its RCON state comes from.\n    if (rconSyncing) return;\n" : ""}    if (!next || socket || now() < retryAt) return;
     current = next;
     const ws = new WebSocket(next.url, {
       headers: { Authorization: "Bearer " + next.token },
@@ -571,7 +751,7 @@ ${query ? QUERY_STATUS : ""}        if (result.ok) {
     ws.on("open", () => {
       if (!authorized() || socket !== ws) return;
       delay = 1000;
-      ws.send(JSON.stringify({ type: "hello", app, environment: bounds.environment, ...pinHello(bounds, updatePins), actions: bounds.allowedActions${typed ? ", config: CONFIG_HELLO" : ""}${query ? ", ...queryHello(bounds)" : ""} }));
+      ws.send(JSON.stringify({ type: "hello", app, environment: bounds.environment, ...pinHello(bounds, updatePins), actions: bounds.allowedActions${typed ? ", config: CONFIG_HELLO" : ""}${query ? ", ...queryHello(bounds)" : ""}${controls ? ", ...controlsHello()" : ""} }));
     });
     ws.on("message", async (data, binary) => {
       if (!authorized() || socket !== ws) return;
@@ -623,8 +803,8 @@ try {
     const result = ${typed ? "await " : ""}runData(process.env, bounds, mode, input);
     process.stdout.write(JSON.stringify(result) + "\n");
   }
-} catch${typed ? " (error)" : ""} {
-  console.error(${typed ? "error?.message === STALE_BOUNDS ? STALE_BOUNDS : " : ""}"Native game agent failed. Check the approved bounds, permissions, game data and system packages.");
+} catch${typed || controls ? " (error)" : ""} {
+  console.error(${typed || controls ? "error?.message === STALE_BOUNDS ? STALE_BOUNDS : " : ""}"Native game agent failed. Check the approved bounds, permissions, game data and system packages.");
   process.exitCode = 1;
 }
 `;

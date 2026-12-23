@@ -2376,10 +2376,11 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       const again = await agent.handleAction(sourceBounds(rcon.port), command("r-2", "list"));
       expect(again).toMatchObject({ ok: false, receipt: "none", code: "rcon-refused" });
       expect(rcon.connections).toHaveLength(1);
-      expect(agent.controlsHello(sourceBounds(rcon.port)).rcon).toEqual({
-        protocol: "source",
-        state: "refused",
-      });
+      const down = { protocol: "source", state: "refused" };
+      expect(agent.controlsHello(sourceBounds(rcon.port)).rcon).toEqual(down);
+      const withStatus = { ...sourceBounds(rcon.port), allowedActions: ["status"] };
+      const reported = await agent.handleAction(withStatus, { requestId: "r-s", action: "status" });
+      expect(reported).toMatchObject({ ok: true, rcon: down });
 
       gameStart = "t2";
       const restarted = await agent.handleAction(sourceBounds(rcon.port), command("r-3", "list"));

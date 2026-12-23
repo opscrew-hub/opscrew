@@ -1,6 +1,18 @@
-import { GAME_RCON_PASSWORD_MIN_LENGTH } from "@opscrew/plan-schema";
+import { GAME_RCON_PASSWORD_MIN_LENGTH, type GameServerAgent } from "@opscrew/plan-schema";
 import { GAME_CONFIG_SCRIPT, GAME_CONTROLS_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
+
+/**
+ * Feature 091's new mode (plan.md D7): `rcon.protocol`, `rcon.dialect` or `controls`. Only then do
+ * the bounds take version 3 and the agents render their controls mode.
+ */
+export function usesControls(agent: GameServerAgent): boolean {
+  return (
+    agent.rcon?.protocol !== undefined ||
+    agent.rcon?.dialect !== undefined ||
+    agent.controls !== undefined
+  );
+}
 
 /** Shared recursive value redaction. Each runtime supplies its own secrets and output patterns. */
 export const GAME_REDACTOR = `
@@ -752,15 +764,17 @@ function controlsHello(bounds) {
       return control.handler === "test.ping" || dialect?.supports(control.handler) === true;
     })
     .map(({ id, version }) => ({ id, version }));
-  const rcon =
-    bounds.rcon === undefined
-      ? { state: "off" }
-      : {
-          protocol: bounds.rcon.protocol ?? "source",
-          ...(bounds.rcon.dialect === undefined ? {} : { dialect: bounds.rcon.dialect }),
-          state: rconState(bounds, latestGameInfo),
-        };
-  return { controls, rcon };
+  return { controls, rcon: rconHello(bounds, latestGameInfo) };
+}
+
+// RCON's protocol, dialect and state (spec FR-9114, FR-9144), in the hello and in status.
+function rconHello(bounds, info) {
+  if (bounds.rcon === undefined) return { state: "off" };
+  return {
+    protocol: bounds.rcon.protocol ?? "source",
+    ...(bounds.rcon.dialect === undefined ? {} : { dialect: bounds.rcon.dialect }),
+    state: rconState(bounds, info),
+  };
 }
 `;
 
@@ -1380,7 +1394,7 @@ ${controls ? CONTROL_ROUTE : ""}  if (!bounds.allowedActions.includes(action)) {
     if (action === "status") {
       const state = info?.State?.Status || "unknown";
 ${query ? QUERY_STATUS : ""}      appendAudit({ requestId, action, outcome: "ok" });
-      return { ok: true, requestId, status: state, image: redactString(info?.Image || ""), ...statusClock(info) };
+      return { ok: true, requestId, status: state, image: redactString(info?.Image || ""), ...statusClock(info)${controls ? ", rcon: rconHello(bounds, info)" : ""} };
     }
     if (action === "start" || action === "stop" || action === "restart") {
       const res = await dockerRequest("POST", \`/containers/\${encodeURIComponent(CONTAINER_NAME)}/\${action}\`);
