@@ -67,7 +67,7 @@ const images: string[] = [];
 const dirs: string[] = [];
 
 afterAll(() => {
-  for (const name of containers) docker(["rm", "-f", name], { timeoutMs: 120_000 });
+  for (const name of containers) docker(["rm", "-f", "-v", name], { timeoutMs: 120_000 });
   for (const tag of images) docker(["image", "rm", "-f", tag], { timeoutMs: 120_000 });
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });

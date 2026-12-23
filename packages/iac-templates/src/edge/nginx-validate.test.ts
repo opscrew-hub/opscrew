@@ -144,7 +144,7 @@ describe.skipIf(reason !== undefined)("the nginx edge (OPSCREW_DOCKER_TESTS=1)",
   }, 300_000);
 
   afterAll(() => {
-    spawnSync("docker", ["rm", "-f", id]);
+    spawnSync("docker", ["rm", "-f", "-v", id]);
     spawnSync("docker", ["network", "rm", id]);
     if (work) rmSync(work, { recursive: true, force: true });
   });

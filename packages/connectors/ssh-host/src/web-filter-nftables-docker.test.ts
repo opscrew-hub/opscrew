@@ -266,7 +266,7 @@ describe.skipIf(reason !== undefined)(
           });
           expect(ipv4.rules4.chain).toMatchObject({ sources: IPV4, dropsRest: true, other: 0 });
         } finally {
-          spawnSync("docker", ["rm", "-f", name], { encoding: "utf8", env });
+          spawnSync("docker", ["rm", "-f", "-v", name], { encoding: "utf8", env });
           rmSync(dir, { recursive: true, force: true });
         }
       },

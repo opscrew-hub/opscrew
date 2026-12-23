@@ -441,7 +441,7 @@ function tempFolder(name: string): string {
 
 afterAll(() => {
   for (const name of containers) {
-    spawnSync("docker", ["rm", "-f", name], { env: DOCKER_ENV, stdio: "ignore" });
+    spawnSync("docker", ["rm", "-f", "-v", name], { env: DOCKER_ENV, stdio: "ignore" });
   }
   for (const dir of folders) rmSync(dir, { recursive: true, force: true });
   for (const ref of pulled) {

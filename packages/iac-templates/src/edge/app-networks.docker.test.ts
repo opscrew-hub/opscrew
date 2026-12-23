@@ -431,7 +431,7 @@ describe.skipIf(SKIP !== undefined)("049 Option B: per-app kamal-proxy isolation
         docker(["exec", caddy, ...CADDY_RELOAD.split(" ")]);
         // 4. Only now remove app-a from shared kamal-proxy and stop old app-a.
         docker(["exec", sharedProxy, "kamal-proxy", "remove", "app-a"]);
-        docker(["rm", "-f", appAOld]);
+        docker(["rm", "-f", "-v", appAOld]);
         createdContainers.delete(appAOld);
 
         await until("a.test served by app-a-new", async () => {
@@ -657,7 +657,7 @@ describe.skipIf(SKIP !== undefined)("049 Option B: per-app kamal-proxy isolation
       expect(JSON.parse(firstB.body).app).toBe("app-b");
 
       // Recreate app-a's kamal-proxy (gets a new container IP), deploy route, reload OLS.
-      docker(["rm", "-f", proxyA]);
+      docker(["rm", "-f", "-v", proxyA]);
       createdContainers.delete(proxyA);
       proxyA = startKamalProxy(edgeNet, appProxyAlias("app-a"), netA);
       deployRoute(proxyA, "app-a", `${appA}:3000`, "a.test");
@@ -671,7 +671,7 @@ describe.skipIf(SKIP !== undefined)("049 Option B: per-app kamal-proxy isolation
 
       // Stopping app-b's kamal-proxy while its vhost is still present makes reload fail safely
       // while OpenLiteSpeed keeps serving app-a; removing app-b's site files first reloads cleanly.
-      docker(["rm", "-f", proxyB]);
+      docker(["rm", "-f", "-v", proxyB]);
       createdContainers.delete(proxyB);
       expect(dockerQuiet(["exec", ols, "sh", OPENLITESPEED_INPUT.reload]).status).not.toBe(0);
       const stillA = await httpGet(port, "a.test");

@@ -82,7 +82,7 @@ describe.skipIf(!runDocker)("Caddy and nginx locked-page switching in Docker (08
 
   afterAll(async () => {
     for (const c of containers) {
-      await runner.run("docker", ["rm", "-f", c]);
+      await runner.run("docker", ["rm", "-f", "-v", c]);
     }
     for (const n of networks) {
       await runner.run("docker", ["network", "rm", n]);

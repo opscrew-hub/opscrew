@@ -332,7 +332,7 @@ interface Deployment {
 type InitStep = ReturnType<typeof initStepsFor>[number];
 
 async function removeContainer(name: string): Promise<void> {
-  await docker(["rm", "-f", name]);
+  await docker(["rm", "-f", "-v", name]);
   containers.delete(name);
 }
 

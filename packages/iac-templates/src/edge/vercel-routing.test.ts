@@ -653,7 +653,7 @@ describe.skipIf(reason !== undefined)(
       }, 300_000);
 
       afterAll(() => {
-        spawnSync("docker", ["rm", "-f", `${id}-app`, `${id}-edge`]);
+        spawnSync("docker", ["rm", "-f", "-v", `${id}-app`, `${id}-edge`]);
         spawnSync("docker", ["network", "rm", id]);
       });
 

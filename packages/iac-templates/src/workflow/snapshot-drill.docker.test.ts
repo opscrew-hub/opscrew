@@ -90,7 +90,7 @@ afterAll(() => {
         .stdout.split("\n")
         .filter(Boolean);
       if (ids.length === 0) continue;
-      const remove = kind === "rm" ? ["rm", "-f"] : [kind, "rm"];
+      const remove = kind === "rm" ? ["rm", "-f", "-v"] : [kind, "rm"];
       spawnSync("docker", [...remove, ...ids], { encoding: "utf8" });
     }
   }

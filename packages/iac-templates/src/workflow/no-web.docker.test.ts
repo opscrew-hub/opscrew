@@ -90,7 +90,7 @@ afterAll(() => {
       .map((s) => s.trim())
       .filter(Boolean);
     if (ids.length === 0) continue;
-    if (kind === "rm") spawnSync("docker", ["rm", "-f", ...ids], { stdio: "ignore" });
+    if (kind === "rm") spawnSync("docker", ["rm", "-f", "-v", ...ids], { stdio: "ignore" });
     else spawnSync("docker", [kind, "rm", ...ids], { stdio: "ignore" });
   }
   for (const img of madeImages) {

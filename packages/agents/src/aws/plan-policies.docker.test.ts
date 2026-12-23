@@ -182,7 +182,7 @@ describe.skipIf(!RUN)("AWS first-provision policy gate on a real OpenTofu plan (
   }, 120_000);
 
   afterAll(async () => {
-    await execFileAsync("docker", ["rm", "-f", container]).catch(() => undefined);
+    await execFileAsync("docker", ["rm", "-f", "-v", container]).catch(() => undefined);
     await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
   });
 

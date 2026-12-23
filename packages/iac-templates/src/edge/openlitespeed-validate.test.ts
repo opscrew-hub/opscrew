@@ -255,7 +255,7 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
   }, 900_000);
 
   afterAll(() => {
-    docker(["rm", "-f", id, `${id}-app`]);
+    docker(["rm", "-f", "-v", id, `${id}-app`]);
     docker(["network", "rm", id]);
     if (work) rmSync(work, { recursive: true, force: true });
   }, 180_000);

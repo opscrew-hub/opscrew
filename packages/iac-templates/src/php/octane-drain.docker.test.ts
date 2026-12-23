@@ -663,7 +663,7 @@ async function measure(c: Case, appKey: string): Promise<Outcome> {
         .slice(-12),
     };
   } finally {
-    dockerQuiet(["rm", "-f", name]);
+    dockerQuiet(["rm", "-f", "-v", name]);
   }
 }
 
