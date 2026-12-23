@@ -37,7 +37,9 @@ installer. So OpsCrew runs that installer, as it does LinuxGSM's (082), on a ded
   DNS plan sets MX, autodiscover, autoconfig, SPF, DMARC and DKIM together, because mailcow makes the
   DKIM key. Records are never proxied. An existing MX or SPF record is shown with what would replace
   it, and is changed only when the user approves that by name; each has its own plan. The old value
-  is kept on the user's computer and shown again when the app is destroyed. A new DMARC record says
+  is kept on the user's computer and shown again when the app is destroyed, except for SPF: there
+  destroy names only the parts to take out, because the user may have added senders since. A new
+  DMARC record says
   `p=none` when the domain already had an SPF record or an MX (something else may send mail for it),
   otherwise `p=quarantine`.
 - **FR-10309 (sending mail):** before the approval it says what the provider requires for outgoing
