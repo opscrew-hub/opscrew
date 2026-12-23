@@ -113,7 +113,7 @@ export function nativeGameAgentStep(
       : [
           '    elif [[ ! "$_rcon" =~ ^[A-Za-z0-9]{24,128}$ ]]; then',
           `      ${clear}`,
-          `      echo "::error::RCON's password (the secret ${deploySecretName(plan, GAME_RCON_PASSWORD_SECRET)}) isn't 24 to 128 letters and digits. Leave ${rcon.passwordVar} to OpsCrew, which generates it: run opscrew provision, then this workflow again." >&2`,
+          `      echo "::error::RCON's password (the secret ${deploySecretName(plan, GAME_RCON_PASSWORD_SECRET)}) isn't 24 to 128 letters and digits. Leave ${rcon.passwordVar} to OpsCrew, which generates it: run opscrew provision (opscrew game migrate while a move from Docker is not finished), then this workflow again." >&2`,
           "      exit 1",
         ]),
     "    else",

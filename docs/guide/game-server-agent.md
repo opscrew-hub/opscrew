@@ -376,7 +376,9 @@ This command runs in your terminal only; no MCP tool runs it.
    and max players, with an advertised game port in `app.publicPorts`). It polls every 10 seconds
    for up to 15 minutes.
 5. When the check passes, OpsCrew records the move as `cut-over` and opens a pull request with the
-   native deploy files.
+   native deploy files. If the game has [RCON](#the-rcon-password), it first sets the GitHub secret
+   `OPSCREW_GAME_RCON_PASSWORD`, because the native deploy needs it. The game keeps the password it
+   had. The preview names the secret, never its value.
 6. Merge that pull request and check that the game works as expected.
 7. Run `opscrew game migrate --finish` to delete the old Docker data, backups and the move backup.
 
@@ -1451,7 +1453,8 @@ this agent, a `console-command` over RCON is recorded the same way.
 - **In Docker** the game reads it from its environment, and its image must copy it into the game's
   config. OpsCrew doesn't write that config or set the game's RCON permission: the image does.
 - **On bare metal** `opscrew provision` stores it as the deploy secret
-  `OPSCREW_GAME_RCON_PASSWORD`, and the deploy gives it to the agent on standard input. The agent
+  `OPSCREW_GAME_RCON_PASSWORD` (`opscrew game migrate` does it for a game that moves from Docker),
+  and the deploy gives it to the agent on standard input. The agent
   passes it, on standard input again, to its root-owned helper. As the game's user, the helper
   writes four settings into `armarserver_config.json`: the address `127.0.0.1`, the port, the
   password and the permission. It changes nothing else in the file. The permission is `monitor`

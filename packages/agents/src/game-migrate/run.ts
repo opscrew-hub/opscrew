@@ -53,6 +53,7 @@ import {
   hasRemoteServices,
   IMAGES,
   MOVE_HOLD_SENTINEL,
+  nativeRconVariable,
   type RenderedFile,
   ROLLBACK_INPUTS,
   renderDeployment,
@@ -79,7 +80,13 @@ import type { CreateQuerySocket } from "@opscrew/server-agent";
 import { parse as parseYaml } from "yaml";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
-import { deploymentRenderContext, type GitHubSetup, setupGitHub } from "../provision";
+import {
+  deploymentRenderContext,
+  type GitHubSetup,
+  nativeRconPasswordPlan,
+  setupGitHub,
+  storeNativeRconPassword,
+} from "../provision";
 import { requireValidGameServerPolicies } from "../provision/game-agent";
 import { gameUfwPorts, linuxGsmPortsOf } from "../provision/linuxgsm";
 import {
@@ -553,6 +560,24 @@ function formatDisclosure(app: string, id: string): string {
     `Disclosure (ADR 0043): during the move, root holds a copy of the carried files (game credentials included) in ${gameMigrateDir(app, id)}/ until \`${FINISH_COMMAND}\` or \`${DISCARD_COMMAND}\`.`,
     "The rollback host plan approved here runs automatically without asking again if any step after `hold` or the post-move check fails; it deletes nothing.",
   ].join(" ");
+}
+
+/**
+ * What the move does with RCON's password (feature 091), beside its host plans: the secret is
+ * GitHub's, which no host plan changes. `undefined` when the destination needs none.
+ */
+async function rconSecretDisclosure(
+  deps: Pick<PhaseDeps, "paths">,
+  destination: DeployPlan,
+): Promise<string | undefined> {
+  const planned = await nativeRconPasswordPlan(deps, destination);
+  if (planned === undefined) return undefined;
+  const { place, kept } = planned;
+  const where =
+    place.environment === undefined
+      ? "the repository's GitHub Actions secrets"
+      : `the GitHub environment ${place.environment}`;
+  return `Once the native game passes its check, OpsCrew sets the secret ${place.name} in ${where} (encrypted before upload, never shown), before it opens the pull request: the native deploy gives RCON's password to the game agent from there. ${kept ? "The game keeps the RCON password it has." : "The password is a new one that OpsCrew generates."}`;
 }
 
 function approveFlagsHint(plans: readonly GameMigrationPlanEntry[]): string {
@@ -1216,10 +1241,9 @@ function defaultGameMigrationHost(
 async function saveAndShowPlans(
   deps: Pick<PhaseDeps, "paths" | "reporter" | "redactor">,
   plans: readonly GameMigrationPlanEntry[],
-  app: string,
-  migrationId: string,
+  disclosure: string,
 ): Promise<void> {
-  const blocks: string[] = [formatDisclosure(app, migrationId)];
+  const blocks: string[] = [disclosure];
   for (const entry of plans) {
     await writeFileAtomic(
       hostPlanFile(deps.paths, entry.hash),
@@ -1449,9 +1473,21 @@ async function defaultRenderDeployFiles(
   return [...byPath.values()];
 }
 
+/** GitHub's API and repository, read once a run when a step needs them. */
+function gitHubOnce(deps: PhaseDeps, options: RunGameMigrationOptions): () => Promise<GitHubSetup> {
+  let setup: Promise<GitHubSetup> | undefined;
+  return () => {
+    setup ??= (async () =>
+      options.services?.githubSetup ??
+      setupGitHub(deps, options.services?.git ?? (await requireGitRepo(deps)), {}))();
+    return setup;
+  };
+}
+
 async function resolveDeployFileProposer(
   deps: PhaseDeps,
   options: RunGameMigrationOptions,
+  gitHub: () => Promise<GitHubSetup>,
 ): Promise<
   (input: {
     readonly plan: DeployPlan;
@@ -1464,7 +1500,7 @@ async function resolveDeployFileProposer(
   }
   return async ({ plan, files, branch }) => {
     const git = options.services?.git ?? (await requireGitRepo(deps));
-    const githubSetup = options.services?.githubSetup ?? (await setupGitHub(deps, git, {}));
+    const githubSetup = await gitHub();
     const snap =
       options.services?.readBranchSnapshot !== undefined
         ? await options.services.readBranchSnapshot(branch)
@@ -1614,7 +1650,16 @@ export async function runGameMigration(
   const renderFiles =
     options.services?.renderDeployFiles ??
     ((plan: DeployPlan) => defaultRenderDeployFiles(deps, plan, options.owner, options.repo));
-  const proposeFiles = await resolveDeployFileProposer(deps, options);
+  const gitHub = gitHubOnce(deps, options);
+  const proposeFiles = await resolveDeployFileProposer(deps, options, gitHub);
+  // The native deploy's pull request. Its agent's step needs RCON's password in GitHub, and
+  // provision, which stores it otherwise, waits until the move is finished.
+  const rconSecret = toRuntime === "linuxgsm" && nativeRconVariable(destination) !== undefined;
+  const proposeNativeFiles = async (): Promise<DeployFilesProposal> => {
+    const files = await renderFiles(destination);
+    if (rconSecret) await storeNativeRconPassword(deps, await gitHub(), destination, "provision");
+    return proposeFiles({ plan: destination, files, branch });
+  };
   const runDeploy = await resolveDeployWorkflowRunner(deps, options, branch);
 
   const outputsOptions =
@@ -1900,7 +1945,7 @@ export async function runGameMigration(
       currentBoundsSha256,
     });
     const plans = [rollbackEntry];
-    await saveAndShowPlans(deps, plans, app, migrationId);
+    await saveAndShowPlans(deps, plans, formatDisclosure(app, migrationId));
     if (options.planOnly === true) {
       return {
         outcome: "plan-only",
@@ -1959,8 +2004,7 @@ export async function runGameMigration(
     }
     let proposal: DeployFilesProposal | undefined;
     if (toRuntime === "linuxgsm") {
-      const nativeFiles = await renderFiles(destination);
-      proposal = await proposeFiles({ plan: destination, files: nativeFiles, branch });
+      proposal = await proposeNativeFiles();
     }
     return {
       outcome: "cut-over",
@@ -2114,7 +2158,7 @@ export async function runGameMigration(
       serverState,
     });
     const plans = [prepareEntry];
-    await saveAndShowPlans(deps, plans, app, migrationId);
+    await saveAndShowPlans(deps, plans, formatDisclosure(app, migrationId));
     if (options.planOnly === true) {
       return {
         outcome: "plan-only",
@@ -2362,7 +2406,12 @@ export async function runGameMigration(
   ];
 
   // 7e. Save and print EVERY host plan with its SHA-256 hash before asking for approval.
-  await saveAndShowPlans(deps, allPlans, app, migrationId);
+  const rconLine = await rconSecretDisclosure(deps, destination);
+  const disclosure = [
+    formatDisclosure(app, migrationId),
+    ...(rconLine === undefined ? [] : [rconLine]),
+  ].join(" ");
+  await saveAndShowPlans(deps, allPlans, disclosure);
   if (options.planOnly === true) {
     return {
       outcome: "plan-only",
@@ -2396,13 +2445,11 @@ export async function runGameMigration(
     );
   }
 
+  // The secret's GitHub access too: without it the native deploy after the cutover would fail.
+  if (rconSecret) await gitHub();
+
   // Approve EVERY changing plan UP FRONT before touching the server!
-  await approvePlansUpFront(
-    deps,
-    allPlans,
-    options.approveHashes,
-    formatDisclosure(app, migrationId),
-  );
+  await approvePlansUpFront(deps, allPlans, options.approveHashes, disclosure);
 
   // 7g. Check concurrent lock BEFORE pre-hold baseline / mutations.
   if ((await host.isLockHeld?.(remote, app, migrationId)) === true) {
@@ -2639,8 +2686,7 @@ export async function runGameMigration(
   // 10. For Docker -> native, open PR with the native deploy files AFTER check passes (FR-9241).
   let proposal: DeployFilesProposal | undefined;
   if (toRuntime === "linuxgsm") {
-    const nativeFiles = await renderFiles(destination);
-    proposal = await proposeFiles({ plan: destination, files: nativeFiles, branch });
+    proposal = await proposeNativeFiles();
   }
 
   const next =

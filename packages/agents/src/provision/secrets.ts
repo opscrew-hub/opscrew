@@ -69,6 +69,7 @@ import {
   dotenvLine,
   type GeneratedValues,
   hasDeployment,
+  newGeneratedValue,
   randomPassword,
   readValidJson,
   type StorageLogin,
@@ -1274,6 +1275,89 @@ export async function setSecretAt(
     await api.setEnvironmentSecret(owner, repo, place.environment, place.name, value);
   }
   await auditSecret(deps, "set", `${owner}/${repo}`, place, phase);
+}
+
+/** RCON's password as the deploy and the native agent take it. */
+const NATIVE_RCON_PASSWORD = /^[A-Za-z0-9]{24,128}$/;
+
+/**
+ * What {@link storeNativeRconPassword} will do for `plan`: the secret's name in GitHub, and whether
+ * this computer already holds RCON's password (`kept`) or a new one is generated. `undefined` for a
+ * plan without RCON on bare metal. Changes nothing.
+ * @throws OpsCrewError `ARTIFACT_INVALID` when the generated values are damaged; `INVALID_INPUT`
+ * when the password there can't go to a native game's agent.
+ */
+export async function nativeRconPasswordPlan(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<{ readonly place: SecretPlace; readonly kept: boolean } | undefined> {
+  const variable = nativeRconVariable(plan);
+  if (variable === undefined) return undefined;
+  const value = await keptGeneratedValue(deps, variable);
+  if (value !== undefined && !NATIVE_RCON_PASSWORD.test(value)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `RCON's password in ${variable} isn't 24 to 128 letters and digits, so a bare-metal game's agent can't use it. Nothing was changed.`,
+      {
+        hint: `Run \`opscrew rotate app:${variable}\` while the game still runs in Docker, which gives it a new password, then run the command again.`,
+      },
+    );
+  }
+  return { place: deploySecretPlace(plan, GAME_RCON_PASSWORD_SECRET), kept: value !== undefined };
+}
+
+/** The generated value of the app variable `name` this computer keeps, if any. */
+async function keptGeneratedValue(
+  deps: Pick<PhaseDeps, "paths">,
+  name: string,
+): Promise<string | undefined> {
+  const generated = await readGenerated(deps);
+  if (generated === undefined) {
+    // Says what is damaged and how to fix it, and writes nothing.
+    await changeGenerated(deps, (values) => values);
+  }
+  return GeneratedValuesSchema.shape.env.safeParse(generated?.env).data?.[name];
+}
+
+/**
+ * Stores RCON's password of a native game as the deploy secret its workflow reads, for a deploy
+ * that no provision comes before (a move from Docker, feature 092): the password the game already
+ * has, or a new one made as provision makes it and kept in the generated values, so that the next
+ * provision stores the same. Does nothing for a plan without RCON on bare metal.
+ */
+export async function storeNativeRconPassword(
+  deps: Pick<PhaseDeps, "paths" | "audit" | "redactor"> & Partial<Pick<PhaseDeps, "sealedSecrets">>,
+  github: Pick<GitHubSetup, "api" | "owner" | "repo">,
+  plan: DeployPlan,
+  phase: PhaseName,
+): Promise<void> {
+  const variable = nativeRconVariable(plan);
+  const planned = await nativeRconPasswordPlan(deps, plan);
+  if (variable === undefined || planned === undefined) return;
+  let value = await keptGeneratedValue(deps, variable);
+  if (value === undefined) {
+    const fresh = newGeneratedValue(variable);
+    await changeGenerated(deps, (values) => ({
+      ...values,
+      env: { ...GeneratedValuesSchema.shape.env.safeParse(values.env).data, [variable]: fresh },
+    }));
+    value = fresh;
+  }
+  deps.redactor.addLiteral(value, "app-env");
+  await setSecretAt(deps, github, planned.place, value, phase);
+  // In the record, a provision that no longer needs the secret deletes it.
+  const record = await readSecretsRecord(deps);
+  const { name, environment } = planned.place;
+  if (
+    record?.repo === `${github.owner}/${github.repo}` &&
+    record.environment === environment &&
+    !record.names.includes(name)
+  ) {
+    await writeFileAtomic(
+      deps.paths.files.deploySecrets,
+      `${JSON.stringify({ ...record, names: [...record.names, name].sort() })}\n`,
+    );
+  }
 }
 
 /**
