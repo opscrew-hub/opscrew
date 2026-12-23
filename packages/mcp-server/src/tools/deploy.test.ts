@@ -1496,6 +1496,72 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
     expect(textOf(reply)).toContain("`npx opscrew provision`");
   });
 
+  it("opscrew_plan lets a finished app go on when a plan only couldn't be checked", async () => {
+    const notChecked = ["The previews' host plan (no Cloudflare token)"];
+    const h = await connect({
+      plan: serversPlan(),
+      tools: { runProvision: async () => ({ applied: false, outputs: {}, notChecked }) },
+    });
+    const reply = await h.call("opscrew_plan");
+    const text = textOf(reply);
+    expect(reply.isError, text).toBeFalsy();
+    expect(dataOf(reply)).toMatchObject({ notChecked });
+    expect(dataOf(reply)).not.toHaveProperty("upToDate");
+    expect(dataOf(reply)).not.toHaveProperty("later");
+    expect(text).toContain(`Not checked here: ${notChecked[0]}.`);
+    expect(text).not.toContain("something is left");
+    expect(text).toContain("go on with opscrew_secure and opscrew_verify");
+    expect(text).toContain("The user runs `npx opscrew provision` in a terminal");
+  });
+
+  it("opscrew_plan says what is left and what it couldn't check beside the plans that wait", async () => {
+    const later = "The autoscaling controller's host plans follow once each server is set up.";
+    const notChecked = ["The previews' host plan (no Cloudflare token)"];
+    const provision = serversProvision({ pending: [SERVER] });
+    const h = await connect({
+      plan: serversPlan(),
+      tools: {
+        runProvision: async (phase, options) => ({
+          ...(await provision(phase, options)),
+          later: [later],
+          notChecked,
+        }),
+      },
+    });
+    const reply = await h.call("opscrew_plan");
+    expect(dataOf(reply)).toMatchObject({
+      otherPlanHashes: [SERVER],
+      later: [later],
+      notChecked,
+    });
+    expect(textOf(reply)).toContain(describeHost(SERVER));
+    expect(textOf(reply)).toContain(later);
+    expect(textOf(reply)).toContain(`Not checked here: ${notChecked[0]}.`);
+  });
+
+  it("opscrew_plan says why a name is typed: only a plan that deletes is called one", async () => {
+    const provision = serversProvision({ pending: [SERVER, NETWORK_APP] });
+    const reply = async (typedNames: Record<string, { phrase: string; deletes: boolean }>) => {
+      const h = await connect({
+        plan: serversPlan(),
+        tools: {
+          runProvision: async (phase, options) => ({
+            ...(await provision(phase, options)),
+            typedNames,
+          }),
+        },
+      });
+      return textOf(await h.call("opscrew_plan"));
+    };
+    const deletes = await reply({ [SERVER]: { phrase: "shop", deletes: true } });
+    expect(deletes).toContain(
+      'This plan deletes or replaces resources; the user must type "shop" to approve it.',
+    );
+    const moves = await reply({ [SERVER]: { phrase: "shop", deletes: false } });
+    expect(moves).not.toContain("deletes or replaces");
+    expect(moves).toContain(`(${SERVER.slice(0, 12)}), the user must type "shop".`);
+  });
+
   it("opscrew_apply takes those hashes, and the user approves each in a dialog of its own", async () => {
     const seen: Parameters<typeof runProvision>[1][] = [];
     const h = await connect({
@@ -1515,6 +1581,167 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
       expect(textOf(applied)).toContain(hash);
     }
     expect(seen[1]?.approveHashes).toEqual([UPTIME, SERVER, NETWORK_APP]);
+  });
+
+  it("opscrew_apply names a plan the run didn't ask for, and a hash given twice once", async () => {
+    const seen: Parameters<typeof runProvision>[1][] = [];
+    const h = await connect({
+      elicit: approveAll,
+      plan: serversPlan(),
+      tools: { runProvision: serversProvision({ pending: [SERVER] }, seen) },
+    });
+    await h.call("opscrew_plan");
+    const applied = await h.call("opscrew_apply", {
+      otherPlanHashes: [SERVER, SERVER.toUpperCase(), NETWORK_APP, NETWORK_APP],
+    });
+    const text = textOf(applied);
+    expect(applied.isError, text).toBeFalsy();
+    expect(seen[1]?.approveHashes).toEqual([SERVER, NETWORK_APP]);
+    expect(h.elicited).toHaveLength(1);
+    expect(text).toContain(`Applied the other plans the user approved: ${SERVER}.`);
+    expect(text).toContain(
+      `Not asked for in this run, so not applied by it: ${NETWORK_APP}. Call opscrew_plan again to see whether anything is left of that plan.`,
+    );
+    expect(dataOf(applied).otherPlanHashes).toEqual([SERVER]);
+  });
+
+  it("opscrew_apply answers a hash no plan has with the tool to call, not a terminal command", async () => {
+    const h = await connect({
+      elicit: approveAll,
+      plan: serversPlan(),
+      tools: {
+        runProvision: async () => {
+          throw new OpsCrewError("PLAN_HASH_MISMATCH", `No saved plan has the hash ${SERVER}.`, {
+            hint: "Run `opscrew provision --plan-only` again, review the plan and approve the new hash.",
+          });
+        },
+      },
+    });
+    const refused = await h.call("opscrew_apply", { otherPlanHashes: [SERVER] });
+    expect(refused.isError).toBe(true);
+    const text = JSON.stringify(refused);
+    expect(text).toContain(`No saved plan has the hash ${SERVER}.`);
+    expect(text).toContain("Call opscrew_plan again");
+    expect(text).not.toContain("--plan-only");
+  });
+
+  describe("a switch to separate PostgreSQL logins", () => {
+    const SWITCH = "5b".repeat(32);
+    const described = `Switch db to separate logins:\nTake a snapshot of db now.\nSwitch hash: ${SWITCH}`;
+    /** Provision that shows the switch, beside the host plan of a server with `beside`. */
+    const switching = (beside: boolean): typeof runProvision => {
+      const provision = serversProvision(beside ? { pending: [SERVER] } : {});
+      return async (phase, options) => {
+        const result = await provision(phase, options);
+        phase.reporter.info(described);
+        return { ...result, postgresLoginsPlanHash: SWITCH };
+      };
+    };
+
+    it("is left for the terminal when no production values are given to this server", async () => {
+      const h = await connect({ plan: serversPlan(), tools: { runProvision: switching(true) } });
+      const reply = await h.call("opscrew_plan");
+      const text = textOf(reply);
+      expect(dataOf(reply)).toMatchObject({
+        otherPlanHashes: [SERVER],
+        terminalPlanHashes: [SWITCH],
+      });
+      expect(text).toContain(described);
+      expect(text).toContain(`call opscrew_apply with otherPlanHashes ${JSON.stringify([SERVER])}`);
+      expect(text).toContain("Not for opscrew_apply: the switch to separate PostgreSQL logins");
+      expect(text).toContain(`--approve ${SWITCH}`);
+    });
+
+    it("alone asks for no opscrew_apply at all", async () => {
+      const h = await connect({ plan: serversPlan(), tools: { runProvision: switching(false) } });
+      const reply = await h.call("opscrew_plan");
+      expect(dataOf(reply)).not.toHaveProperty("otherPlanHashes");
+      expect(dataOf(reply)).not.toHaveProperty("upToDate");
+      expect(textOf(reply)).not.toContain("call opscrew_apply with");
+      expect(textOf(reply)).toContain("The user runs this in a terminal:");
+    });
+
+    it("goes to opscrew_apply when this server has the production values", async () => {
+      const h = await connect({
+        plan: serversPlan(),
+        env: { OPSCREW_APP_ENV_FILE: "app.env" },
+        tools: { runProvision: switching(true) },
+      });
+      const data = dataOf(await h.call("opscrew_plan"));
+      expect(data.otherPlanHashes).toEqual([SWITCH, SERVER]);
+      expect(data).not.toHaveProperty("terminalPlanHashes");
+    });
+
+    it("is passed on as left when an apply couldn't make it", async () => {
+      const later = "The switch of db to separate logins isn't made.";
+      const provision = serversProvision({ pending: [SERVER] });
+      const h = await connect({
+        elicit: approveAll,
+        plan: serversPlan(),
+        tools: {
+          runProvision: async (phase, options) => ({
+            ...(await provision(phase, options)),
+            ...(options?.planOnly === true ? {} : { later: [later] }),
+          }),
+        },
+      });
+      await h.call("opscrew_plan");
+      const applied = await h.call("opscrew_apply", { otherPlanHashes: [SERVER, SWITCH] });
+      expect(applied.isError, textOf(applied)).toBeFalsy();
+      expect(textOf(applied)).toContain(later);
+      expect(dataOf(applied).later).toEqual([later]);
+      expect(dataOf(applied).otherPlanHashes).toEqual([SERVER]);
+    });
+  });
+
+  it("a Swarm's plan goes through both tools, with a Swarm's next step", async () => {
+    const SWARM = "7d".repeat(32);
+    const text = `Swarm stack: shop (update existing)\nSaved Swarm host plan. Approve it with ${SWARM}.`;
+    const base = testPlan({ userSecret: false });
+    const h = await connect({
+      elicit: approveAll,
+      plan: DeployPlanSchema.parse({
+        ...base,
+        target: {
+          provider: "own",
+          mode: "vps-compose",
+          arch: "amd64",
+          access: "public",
+          swarm: true,
+        },
+        dns: { ...base.dns, proxied: false },
+        deploy: { ...base.deploy, snapshots: false },
+      }),
+      tools: {
+        runProvision: async (phase, options) => {
+          if (options?.planOnly === true) phase.reporter.info(text);
+          else {
+            await phase.approvals.request({
+              kind: "host-apply",
+              title: "Deploy Docker Swarm stack",
+              details: text,
+              planHash: SWARM,
+            });
+          }
+          const applied = options?.planOnly !== true;
+          return { applied, stackApplied: applied, outputs: {}, swarmPlanHash: SWARM };
+        },
+      },
+    });
+    const planned = await h.call("opscrew_plan");
+    expect(planned.isError, textOf(planned)).toBeFalsy();
+    expect(dataOf(planned).otherPlanHashes).toEqual([SWARM]);
+    expect(textOf(planned)).toContain("there is nothing to apply: go on with opscrew_verify");
+    const applied = await h.call("opscrew_apply", { otherPlanHashes: [SWARM] });
+    const said = textOf(applied);
+    expect(applied.isError, said).toBeFalsy();
+    expect(h.elicited).toHaveLength(1);
+    expect(said).toContain(`Deployed the app's stack on the user's Docker Swarm (plan ${SWARM}).`);
+    expect(said).toContain("Next: call opscrew_verify to check the live site.");
+    for (const wrong of ["merge the pull request", "NOT stored", "infrastructure needed no change"])
+      expect(said).not.toContain(wrong);
+    expect(dataOf(applied)).toMatchObject({ swarmPlanHash: SWARM, otherPlanHashes: [SWARM] });
+    expect(dataOf(applied)).not.toHaveProperty("nextStep");
   });
 
   it("takes the order of a provider's object storage, which has no infrastructure plan yet", async () => {

@@ -1,11 +1,19 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { resolveProjectPaths } from "@opscrew/core";
+import { exists, resolveProjectPaths } from "@opscrew/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { hostPlanFile } from "../shared/host-plan";
 import { testPlan } from "../testing";
-import { PLAN_FIELDS, pendingPlans, RESULT_FIELDS } from "./pending-plans";
+import {
+  keepShownHashes,
+  notCheckedText,
+  PLAN_FIELDS,
+  pendingPlans,
+  RESULT_FIELDS,
+  restText,
+  shownHashFile,
+} from "./pending-plans";
 import { stackPlanFile } from "./portainer";
 import type { ProvisionResult, SavedPlan } from "./types";
 
@@ -148,11 +156,79 @@ describe("the plans a --plan-only run leaves to approve", () => {
     ]);
   });
 
+  it("says which names a plan needs typed that provision named, and whether it deletes", async () => {
+    const { paths, host } = await project();
+    await host(hash(1));
+    const pending = await pendingPlans(
+      paths,
+      testPlan(),
+      result({
+        serverHostPlanHashes: [hash(1)],
+        dataMovePlanHash: hash(2),
+        typedNames: {
+          [hash(1)]: { phrase: "shop", deletes: true },
+          [hash(2)]: { phrase: "shop-production", deletes: false },
+        },
+      }),
+      HINTS,
+    );
+    expect(pending.map(({ field, confirm, deletes }) => [field, confirm, deletes])).toEqual([
+      ["serverHostPlanHashes", ["shop"], true],
+      ["dataMovePlanHash", ["shop-production"], undefined],
+    ]);
+  });
+
+  it("keeps the hash of each plan shown without a file of its own, and no other", async () => {
+    const { paths, host } = await project();
+    await host(hash(1));
+    await keepShownHashes(
+      paths,
+      result({ serverHostPlanHashes: [hash(1)], uptimePlanHash: hash(2) }),
+    );
+    expect(await exists(shownHashFile(paths, hash(2)))).toBe(true);
+    expect(await exists(shownHashFile(paths, hash(1)))).toBe(false);
+  });
+
   it("stops on a damaged host plan instead of passing it over", async () => {
     const { paths } = await project();
     await writeFile(hostPlanFile(paths, hash(1)), "not a plan");
     await expect(
       pendingPlans(paths, testPlan(), result({ serverHostPlanHashes: [hash(1)] }), HINTS),
     ).rejects.toMatchObject({ code: "ARTIFACT_INVALID", hint: "Plan again." });
+  });
+});
+
+describe("what a --plan-only run without a plan to approve says", () => {
+  const say = (fields: Partial<ProvisionResult>) =>
+    restText(result(fields), "opscrew provision", "`opscrew secure` and `opscrew verify`");
+
+  it("has nothing more to say when everything was looked at and nothing is left", () => {
+    expect(say({})).toBeUndefined();
+    expect(notCheckedText(result({}))).toBeUndefined();
+  });
+
+  it("says that something is left only when something is", () => {
+    const text = say({ later: ["The host plan follows once the server exists."] });
+    expect(text).toContain("something is left");
+    expect(text).toContain("The host plan follows once the server exists.");
+    expect(text).toContain("`opscrew provision` goes on from what is there");
+  });
+
+  it("lets an app go on when OpsCrew only couldn't look at something", () => {
+    const text = say({ notChecked: ["The previews' host plan (no token)"] });
+    expect(text).not.toContain("something is left");
+    expect(text).toContain("No plan waits for approval.");
+    expect(text).toContain("Not checked here: The previews' host plan (no token).");
+    expect(text).toContain("If opscrew/plan.yaml changed since `opscrew provision` last ran");
+    expect(text).toContain("go on with `opscrew secure` and `opscrew verify`");
+  });
+
+  it("keeps the two apart when both apply", () => {
+    const text = say({
+      later: ["The move isn't finished."],
+      notChecked: ["The filters (offline)"],
+    });
+    expect(text).toContain("something is left. The move isn't finished.");
+    expect(text).toContain("Not checked here: The filters (offline).");
   });
 });
