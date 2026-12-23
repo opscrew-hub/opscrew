@@ -2,7 +2,12 @@
  * The commands of an app that AWS, Azure or Google Cloud runs, as typed in a terminal (issue #531):
  * what OpsCrew doesn't do there is refused plainly, before anything is read or changed.
  */
-import { CLOUD_FACTS, MANAGED_CLOUDS, managedCloudProject } from "@opscrew/agents/testing";
+import {
+  CLOUD_FACTS,
+  MANAGED_CLOUDS,
+  managedCloudProject,
+  withAppSecret,
+} from "@opscrew/agents/testing";
 import { resolveProjectPaths } from "@opscrew/core";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,7 +25,7 @@ describe.each(MANAGED_CLOUDS)("the commands on %s", (id) => {
   /** Runs `args` in a project whose plan puts the app on the cloud. */
   async function command(...args: string[]) {
     project = await tempProject();
-    const { plan } = await managedCloudProject(id, { deployed: false });
+    const { plan } = await managedCloudProject(id, { deployed: false, edit: withAppSecret });
     const paths = resolveProjectPaths(project.root, { env: project.env });
     await writeArtifact("plan", paths.files.plan, plan);
     const ctx = projectContext(project);

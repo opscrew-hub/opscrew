@@ -44,7 +44,9 @@ const secretsOf = (plan: Pick<DeployPlan, "app">) =>
 function chosen(plan: DeployPlan, names: readonly string[], cloud: string, flags: string) {
   const known = secretsOf(plan);
   const others = names.filter((name) => !isAppName(name));
-  const variables = names.flatMap((name) => (name === "app" ? known : name.slice("app:".length)));
+  const variables = names
+    .filter(isAppName)
+    .flatMap((name) => (name === "app" ? known : name.slice("app:".length)));
   const wrong = [...others, ...variables.filter((name) => !known.includes(name))];
   if (wrong.length > 0 || variables.length === 0) {
     const what =
@@ -57,7 +59,7 @@ function chosen(plan: DeployPlan, names: readonly string[], cloud: string, flags
       {
         hint:
           known.length === 0
-            ? "Change a database's password in the cloud's own console."
+            ? `List the app's secret under \`app.env\` in opscrew/plan.yaml (\`name\`, \`secret: true\`, \`source: user\`) and run \`opscrew provision${flags}\`, then this command again. Change a database's password in the cloud's own console.`
             : `Run \`opscrew rotate app:<NAME>${flags}\` with one of ${listText(known)}. Change a database's password in the cloud's own console.`,
       },
     );

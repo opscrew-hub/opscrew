@@ -39,7 +39,7 @@ const AT = "2026-11-27T12:00:00.000Z";
 
 /** The compute OpsCrew picks for the app, a database's kind and a region, by cloud. */
 export const CLOUD_FACTS = {
-  aws: { compute: "ecs-fargate", database: "rds-postgres", region: "us-east-1", name: "AWS" },
+  aws: { compute: "ecs-fargate", database: "rds-postgres", region: "eu-central-1", name: "AWS" },
   azure: {
     compute: "container-apps",
     database: "flexible-postgres",
@@ -200,6 +200,13 @@ const REQUIREMENTS: Requirements = {
   keepExternalServices: {},
   dnsProvider: "none",
 };
+
+/** `plan` with `APP_SECRET` as a user lists it: only AWS's design lists the variables itself. */
+export function withAppSecret(plan: DeployPlan): DeployPlan {
+  const env = plan.app.env.filter((variable) => variable.name !== "APP_SECRET");
+  const secret = { name: "APP_SECRET", secret: true, source: "user" as const };
+  return { ...plan, app: { ...plan.app, env: [...env, secret] } };
+}
 
 export interface ManagedCloudProjectOptions extends Omit<TestPhaseDepsOptions, "app"> {
   /** The design's `--set` flags. */

@@ -31,6 +31,7 @@ import {
   managedCloudProject,
   ScriptedApprovalHandler,
   type TestPhaseDeps,
+  withAppSecret,
 } from "./testing";
 
 /** Each cloud's output that holds the app's address. */
@@ -448,6 +449,7 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
     const { deps, plan, cloud, engine } = await managedCloudProject(id, {
       outputs,
       env: { APP_SECRET: value },
+      edit: withAppSecret,
     });
     const asked = asks(deps).length;
     const rotated = await rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine });
@@ -467,6 +469,7 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
       const { deps, plan, engine } = await managedCloudProject(id, {
         outputs,
         env: { APP_SECRET: secret },
+        edit: withAppSecret,
       });
       hashes.push((await rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine })).hash);
     }
@@ -478,6 +481,7 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
     const { deps, plan, cloud, engine } = await managedCloudProject(id, {
       outputs,
       env: { APP_SECRET: value },
+      edit: withAppSecret,
       approvalHandler: new ScriptedApprovalHandler(() => approve),
     });
     approve = false;
@@ -488,7 +492,7 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
   });
 
   it("refuses a value it doesn't have, another name, an undo and an app not provisioned", async () => {
-    const { deps, plan, cloud } = await managedCloudProject(id, { env: {} });
+    const { deps, plan, cloud } = await managedCloudProject(id, { env: {}, edit: withAppSecret });
     const refusals = [
       [["app:APP_SECRET"], {}, /APP_SECRET has no value in this terminal/],
       [["db"], {}, /db is not among the secrets of shop-api/],
@@ -503,9 +507,20 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
     const none = await managedCloudProject(id, {
       deployed: false,
       env: { APP_SECRET: value },
+      edit: withAppSecret,
     });
     await expect(rotateCloudAppSecrets(none.deps, none.plan, ["app"])).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
+    });
+  });
+
+  it("says where to list a secret when the plan has none", async () => {
+    const { deps, plan } = await managedCloudProject(id, {
+      edit: (made) => ({ ...made, app: { ...made.app, env: [] } }),
+    });
+    await expect(rotateCloudAppSecrets(deps, plan, ["app"])).rejects.toMatchObject({
+      message: expect.stringContaining("shop-api has no secret variable in its plan"),
+      hint: expect.stringContaining("`app.env` in opscrew/plan.yaml"),
     });
   });
 });
