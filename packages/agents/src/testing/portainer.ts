@@ -439,54 +439,106 @@ export function fakeCertificate(seed = "portainer certificate") {
 }
 
 /**
- * `show -json` of the Portainer root `plan` renders (Cloudflare Tunnels and Access only), on a
- * later plan with every id known: the app's tunnel in web mode `tunnel` and, when Cloudflare
- * redeploys, the webhook's tunnel on `portainer-shop.example.com` (in the fake zone provision
- * learns) with its record, the deploy's Access and the root's `portainer_hostname`. The tunnels'
- * routes are left out; secops's tests check them. No policy fails.
+ * `show -json` of the Portainer root `plan` renders (its Cloudflare Tunnels and
+ * Access), on a later plan with every id known, in the fake zone provision learns
+ * (`example.com`): the app's tunnel in web mode `tunnel` and, when Cloudflare redeploys, the
+ * webhook's tunnel with its record, the deploy's Access, and the root's `portainer_hostname` and
+ * sensitive `portainer_origin`. No policy fails.
  */
-export function portainerPlanJson(plan: DeployPlan = portainerPlan()) {
+export function portainerPlanJson(plan: DeployPlan) {
   const resource = (
     module: string,
     type: string,
     name: string,
     key: string,
     values: Record<string, unknown>,
-  ) => ({ address: `module.${module}.${type}.${name}${key}`, mode: "managed", type, name, values });
-  const tunnel = (module: string, values: { id: string; name: string }) =>
-    resource(module, "cloudflare_zero_trust_tunnel_cloudflared", "this", "", {
-      ...values,
-      config_src: "cloudflare",
-    });
-  const { target, dns } = plan;
-  const cloudflare =
-    target.provider === "portainer" && dns.provider === "cloudflare" && dns.domain !== undefined;
-  const appTunnel = cloudflare && target.web.mode === "tunnel";
-  const webhookTunnel = cloudflare && target.redeploy === "cloudflare";
-  const webhook = "portainer-shop.example.com";
-  const modules = [
-    ...(appTunnel
-      ? [
-          {
-            address: "module.tunnel",
-            resources: [tunnel("tunnel", { id: "tunnel-app", name: "opscrew-shop" })],
+    sensitive: Record<string, unknown> = {},
+  ) => ({
+    address: `module.${module}.${type}.${name}${key}`,
+    mode: "managed",
+    type,
+    name,
+    values,
+    sensitive_values: sensitive,
+  });
+  const route = (hostname: string | null, service: string) => ({
+    hostname,
+    path: null as string | null,
+    service,
+    origin_request: null as { no_tls_verify: true } | null,
+  });
+  /** OpsCrew's tunnel module at `module.<module>`: the tunnel, its routes and their records. */
+  const tunnel = (
+    module: string,
+    { id, name }: { id: string; name: string },
+    routes: ReturnType<typeof route>[],
+    hidden: Record<string, unknown> = {},
+  ) => ({
+    address: `module.${module}`,
+    resources: [
+      resource(module, "cloudflare_zero_trust_tunnel_cloudflared", "this", "", {
+        id,
+        name,
+        config_src: "cloudflare",
+      }),
+      resource(
+        module,
+        "cloudflare_zero_trust_tunnel_cloudflared_config",
+        "this",
+        "",
+        {
+          tunnel_id: id,
+          config: {
+            ingress: [...routes, route(null, "http_status:404")],
+            origin_request: null,
           },
+        },
+        hidden,
+      ),
+      ...routes.map(({ hostname }) =>
+        resource(module, "cloudflare_dns_record", "route", `["${hostname}"]`, {
+          name: hostname,
+          type: "CNAME",
+          content: `${id}.cfargotunnel.com`,
+          proxied: true,
+        }),
+      ),
+    ],
+  });
+  const { target, dns } = plan;
+  const { domain } = dns;
+  const cloudflare =
+    target.provider === "portainer" && dns.provider === "cloudflare" && domain !== undefined;
+  const webhookTunnel = cloudflare && target.redeploy === "cloudflare";
+  const webhook = `portainer-${plan.app.name}.example.com`;
+  const app = `opscrew-${plan.app.name}`;
+  const modules = [
+    ...(cloudflare && target.web.mode === "tunnel"
+      ? [
+          tunnel(
+            "tunnel",
+            { id: "tunnel-app", name: app },
+            [domain, ...(dns.www ? [`www.${domain}`] : [])].map((name) =>
+              route(name, "http://caddy:80"),
+            ),
+          ),
         ]
       : []),
     ...(webhookTunnel
       ? [
-          {
-            address: "module.portainer_tunnel",
-            resources: [
-              tunnel("portainer_tunnel", { id: "tunnel-webhook", name: "opscrew-shop-portainer" }),
-              resource("portainer_tunnel", "cloudflare_dns_record", "route", `["${webhook}"]`, {
-                name: webhook,
-                type: "CNAME",
-                content: "tunnel-webhook.cfargotunnel.com",
-                proxied: true,
-              }),
+          tunnel(
+            "portainer_tunnel",
+            { id: "tunnel-webhook", name: `${app}-portainer` },
+            [
+              {
+                ...route(webhook, PORTAINER_URL),
+                path: "^/api/stacks/webhooks/",
+                origin_request: { no_tls_verify: true },
+              },
             ],
-          },
+            // The service comes from a sensitive variable, so the engine marks it.
+            { config: { ingress: [{ origin_request: {}, service: true }, {}] } },
+          ),
           {
             address: "module.access",
             resources: [
@@ -516,6 +568,13 @@ export function portainerPlanJson(plan: DeployPlan = portainerPlan()) {
     format_version: "1.2",
     planned_values: { root_module: { child_modules: modules } },
     resource_changes: [],
-    variables: webhookTunnel ? { portainer_hostname: { value: webhook } } : {},
+    variables: webhookTunnel
+      ? { portainer_hostname: { value: webhook }, portainer_origin: { value: PORTAINER_URL } }
+      : {},
+    configuration: {
+      root_module: {
+        variables: webhookTunnel ? { portainer_origin: { sensitive: true } } : {},
+      },
+    },
   };
 }
