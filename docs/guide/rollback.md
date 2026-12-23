@@ -479,6 +479,10 @@ servers: those would stay on the failing release. A database on its own server i
   hash, shows recent actions and any open alert, and copies new actions once into your local audit
   log.
 
+**After you update OpsCrew to 0.2.18,** run `npx opscrew provision` once if you installed the
+crash-loop rollback with an earlier version. It shows the controller's corrected script and asks for
+your approval again; until then the old one keeps running.
+
 ### Alerts and alert delay
 
 Installing the crash-loop controller requires an active alert path: either OpsCrew's scheduled
