@@ -301,13 +301,14 @@ describe("a repository's history", () => {
   it("finds a secret in the message of a tag that was merged", async () => {
     await repo();
     const token = fakeSecret("github-token");
-    await folder.git(["checkout", "-q", "-b", "side"]);
-    await folder.commit("side", { "s.txt": "s\n" });
-    await folder.git(["tag", "-a", "v1", "-m", `release\n\nwith ${token}`]);
-    await folder.git(["checkout", "-q", "main"]);
-    await folder.git(["merge", "-q", "--no-ff", "-m", "merge", "v1"]);
-    const merge = await folder.git(["rev-parse", "HEAD"]);
-    await folder.git(["tag", "-d", "v1"]);
+    const tagged = await folder.commit("side", { "s.txt": "s\n" });
+    // Git keeps a merged tag's message only when the tag is signed, so the header is added by hand.
+    const [head = "", ...rest] = (await folder.git(["cat-file", "commit", "HEAD"])).split("\n\n");
+    const tag = [`object ${tagged}`, "type commit", "tag v1", "", `with ${token}`].join("\n ");
+    const object = join(folder.outside, "merge");
+    await writeFile(object, `${head}\nmergetag ${tag}\n\n${rest.join("\n\n")}\n`);
+    const merge = await folder.git(["hash-object", "-t", "commit", "-w", object]);
+    await folder.git(["reset", "-q", "--soft", merge]);
     const { message } = await refusal(check(folder));
     expect(message).toContain(
       `- the commit's header, such as a merged tag's message, commit ${merge.slice(0, 12)}: GitHub token`,

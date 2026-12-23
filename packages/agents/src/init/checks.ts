@@ -31,6 +31,7 @@ import {
   isUserFacingError,
   listText,
   lowerFirst,
+  OpsCrewError,
   orText,
   resolveAnthropicOidcConfig,
   resolveOpenAIOidcConfig,

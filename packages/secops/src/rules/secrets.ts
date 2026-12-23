@@ -11,8 +11,8 @@ import {
   isPlaceholderValue,
   lineLocator,
   MAX_LINE_LENGTH,
-  plainText,
   mapConcurrent,
+  plainText,
   readText,
   splitLines,
 } from "../scan/text";
