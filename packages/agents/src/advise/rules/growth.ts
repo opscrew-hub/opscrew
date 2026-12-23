@@ -13,8 +13,8 @@ import {
   workerServers,
 } from "@opscrew/plan-schema";
 import { convertMoney, roundCents } from "../../design/cost";
-import { cancelTerm } from "../../destroy/texts";
 import { designWording } from "../../design/wording";
+import { cancelTerm } from "../../destroy/texts";
 import {
   type Basis,
   type Proposal,
@@ -88,11 +88,7 @@ export function anotherWorkerCopy(
       urgency: "when-convenient",
       server: APP_SERVER,
       title: `Let worker ${name} run on a second server: move what it keeps on this one first`,
-      reasons: [
-        ...pressure,
-        reason,
-        ...blockers.map((text): Reason => ({ text, basis: PLAN })),
-      ],
+      reasons: [...pressure, reason, ...blockers.map((text): Reason => ({ text, basis: PLAN }))],
       apply: {
         kind: "manual",
         text: `Resolve what is listed above, run \`opscrew analyze${flags}\`, then add a server under \`servers\` and list it in the worker's \`servers\` in opscrew/plan.yaml and run \`opscrew design${flags}\``,
@@ -312,7 +308,9 @@ export function withGrowthChoice(readings: Readings, proposals: readonly Proposa
       continue;
     }
     if (prices.length < servers.length) continue;
-    if (prices.some((p) => (p.includesVat?.after ?? false) !== (more.includesVat?.after ?? false))) {
+    if (
+      prices.some((p) => (p.includesVat?.after ?? false) !== (more.includesVat?.after ?? false))
+    ) {
       continue;
     }
     const { currency } = more;

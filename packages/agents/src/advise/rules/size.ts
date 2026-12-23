@@ -17,13 +17,13 @@ import { onAppServer } from "../../design/placement";
 import { copyServerLimits } from "../../design/scaling";
 import { cheapestServerOffer, extraServerNeed } from "../../design/servers";
 import { providerProfile } from "../../providers";
+import { scaledCopies } from "../../scaling/copies";
 import {
   appMemoryMb,
   memoryHeadroom,
   monitoringLimits,
   serverEdgeMemoryMb,
 } from "../../shared/memory";
-import { scaledCopies } from "../../scaling/copies";
 import { appImageRepository } from "../../status/resources";
 import {
   type Basis,

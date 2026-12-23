@@ -3,6 +3,7 @@
  * advise` prints them and the `opscrew_advise` MCP tool returns them.
  */
 import { formatMoney, listText, plural, taxLabel } from "@opscrew/core";
+import { serversOnDemandText } from "../status/controllers";
 import type { AppliedProposal } from "./apply";
 import {
   type AdviceReport,
@@ -71,7 +72,7 @@ function proposalLines(proposal: Proposal, flags: string): string[] {
 /**
  * `report` in words: its proposals grouped by urgency (now, soon, when convenient), each with its
  * title and id, its reasons with their figures and basis, its monthly price before and after and
- * how to apply it; then what was checked and what couldn't be read; with the report's
+ * how to apply it; then the servers autoscaling created, when it does, what was checked and what couldn't be read; with the report's
  * `suggestMonitoring` and a server read once, a closing line on the two weeks of figures monitoring
  * gives. `flags` are the commands' ` --app …`/` --env …` (empty for the default).
  */
@@ -92,6 +93,7 @@ export function renderAdviceReport(report: AdviceReport, flags: string): string 
       ? "Nothing to change: advise found nothing to propose."
       : "Advise's proposals, the most urgent first:",
     ...groups,
+    ...(report.onDemand === undefined ? [] : ["", `${serversOnDemandText(report.onDemand)}.`]),
     "",
     `Checked: ${listText(report.checked)}.`,
     ...(report.notRead.length === 0

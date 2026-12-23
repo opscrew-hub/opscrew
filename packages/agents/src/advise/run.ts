@@ -213,13 +213,11 @@ export async function adviseWithFlags(
   }
   const { readings, checked } = await readAdvice(deps, plan, flags, options);
   const found = RULES.flatMap((rule) => rule(readings));
-  const proposals = [
-    ...withGrowthChoice(readings, found),
-    ...onDemandRules(readings, found),
-  ].map((proposal) =>
-    proposal.apply.kind === "plan" && planHolds(plan, proposal.apply.change)
-      ? alreadyInPlan(proposal, flags)
-      : proposal,
+  const proposals = [...withGrowthChoice(readings, found), ...onDemandRules(readings, found)].map(
+    (proposal) =>
+      proposal.apply.kind === "plan" && planHolds(plan, proposal.apply.change)
+        ? alreadyInPlan(proposal, flags)
+        : proposal,
   );
   const move = moveProposal(plan, flags);
   const kept =
@@ -230,6 +228,7 @@ export async function adviseWithFlags(
           ...proposals.filter((p) => p.apply.kind !== "plan" && !SERVER_CATEGORIES.has(p.category)),
         ];
   const { provider } = plan.target;
+  const onDemand = readings.autoscaler?.controller?.onDemand;
   return {
     report: {
       proposals: ordered(kept),
@@ -237,6 +236,7 @@ export async function adviseWithFlags(
       checked,
       notRead: readings.notRead,
       suggestMonitoring: monitoringOf(plan) === undefined && isCloudProvider(provider),
+      ...(onDemand === undefined ? {} : { onDemand }),
     },
     flags,
   };

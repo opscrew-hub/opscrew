@@ -7,11 +7,7 @@
  * Read-only.
  */
 import { plural } from "@opscrew/core";
-import {
-  APP_SERVER,
-  postgresPooler,
-  serviceOf,
-} from "@opscrew/plan-schema";
+import { APP_SERVER, postgresPooler, serviceOf } from "@opscrew/plan-schema";
 import { cheapestServerOffer } from "../../design/servers";
 import {
   type Basis,

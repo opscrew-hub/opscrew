@@ -182,7 +182,12 @@ export function serverLike(readings: Readings, beside: string): AddedServer | un
       ? current
       : cheapestServerOffer(otherTypes(server), location, sizeOf(current), current.diskGb);
   if (offer === undefined) return undefined;
-  return { provider, offer, list: prices.list, cost: serverCost(provider, offer, prices.list, false) };
+  return {
+    provider,
+    offer,
+    list: prices.list,
+    cost: serverCost(provider, offer, prices.list, false),
+  };
 }
 
 /** `costs` as one price in the first one's currency; undefined without any. */

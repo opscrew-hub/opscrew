@@ -233,8 +233,8 @@ export function autoscalingRules(readings: Readings): Proposal[] {
   const { autoscaler } = readings;
   const found: Proposal[] = [];
   if (autoscaler !== undefined) {
-    // A disarmed autoscaler does nothing: its alert says so, and its counts mean nothing.
-    if (autoscaler.controller?.armed === true) {
+    // A disarmed or paused autoscaler does nothing, so its counts mean nothing; `status` says so.
+    if (autoscaler.controller?.state === "armed") {
       for (const scaled of scaledProcesses(readings, autoscaler)) {
         found.push(...atMost(readings, autoscaler, scaled));
         found.push(...neverScaled(readings, autoscaler, scaled));

@@ -12,14 +12,7 @@ import { designWording } from "../../design/wording";
 import { providerProfile, VPS_PROVIDERS } from "../../providers";
 import { createsOnDemand } from "../on-demand";
 import { type Proposal, type Readings, type Reason, THRESHOLDS } from "../types";
-import {
-  type AddedServer,
-  copyGroups,
-  costsOf,
-  holdsOnly,
-  serverLike,
-  sumOf,
-} from "./copies";
+import { type AddedServer, copyGroups, costsOf, holdsOnly, serverLike, sumOf } from "./copies";
 import {
   cheapestAt,
   EXCHANGE_RATE,
@@ -118,7 +111,8 @@ export function onDemandRules(readings: Readings, others: readonly Proposal[]): 
   // The three prices of one month.
   const first = sumOf(costsOf(readings, [APP_SERVER]));
   const like = copies.length === 0 ? serverLike(readings, APP_SERVER) : undefined;
-  const beside = copies.length === 0 ? (like === undefined ? [] : [like.cost]) : costsOf(readings, copies);
+  const beside =
+    copies.length === 0 ? (like === undefined ? [] : [like.cost]) : costsOf(readings, copies);
   const pool = poolOf(readings, app);
   const hourly = pool === undefined ? undefined : hourlyOf(pool.cost);
   if (first === undefined || beside.length < slots || pool === undefined || hourly === undefined) {

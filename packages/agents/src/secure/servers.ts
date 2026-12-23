@@ -200,6 +200,23 @@ export async function extraServerChecks(
   return { hostChecks, probes, hosts };
 }
 
+/**
+ * What `secure` says of the servers autoscaling creates (feature 100, `poolMode: "on-demand"`): it
+ * doesn't look at them, and why. Nothing for a plan without such a pool.
+ */
+export function onDemandServersNote(plan: Pick<DeployPlan, "scaling">): CheckResult[] {
+  if (plan.scaling?.autoscale?.poolMode !== "on-demand") return [];
+  return [
+    checkResult(
+      "servers-on-demand",
+      "Servers on demand",
+      "info",
+      "skip",
+      "`opscrew secure` doesn't look at the servers autoscaling creates: they come and go with the load, hold no data, and autoscaling deletes each one and makes a new one instead. `opscrew status` shows how many run now.",
+    ),
+  ];
+}
+
 /** A private address with the member it is: `server app (10.200.4.1)`, `device laptop (…)`. */
 export function memberName(network: NonNullable<DeployPlan["network"]>, address: string): string {
   const server = network.members.find((m) => m.address === address);
