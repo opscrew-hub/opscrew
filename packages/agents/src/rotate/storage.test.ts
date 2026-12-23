@@ -4,15 +4,21 @@ import type { HostPlan, StorageFacts } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
 import { copyServerEnvSecrets } from "@opscrew/iac-templates";
+import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { environmentPaths } from "../environments/paths";
+import { inEnvironment } from "../promote/__fixtures__/world";
 import type { ExtraOwnServerRun } from "../provision/own";
 import { runProvision } from "../provision/run";
 import { updateServerAddresses } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
+import { ensureDeployKey } from "../shared/ssh-keys";
 import { FILES_HOST, FILES_KNOWN_HOSTS, linksPlan } from "../storage-server/__fixtures__/plans";
 import { ensureStorageValues } from "../storage-server/values";
 import { createTestPhaseDeps } from "../testing/deps";
 import { withCreatedCopies } from "../testing/on-demand";
+import { PromotedWorkflow } from "../testing/registry";
+import { SiteGitHub } from "../testing/site-move";
 import { withBucket } from "../testing/storage";
 import { readAppValues, writeAppValues } from "../values/record";
 import {
@@ -468,6 +474,68 @@ describe("rotateStorageLinks (T7613)", () => {
     expect(copyEnv).toContain("STORAGE_SIGNING_KEY_ID=k2");
     expect(copyEnv).toContain(`STORAGE_SIGNING_SECRET=${"2".repeat(64)}`);
     expect(copyEnv).toContain(`AWS_ACCESS_KEY_ID=${bucketKey.accessKeyId}`);
+  });
+
+  it("deploys the image an environment that takes only promotions runs, and stores nothing when it can't tell which", async () => {
+    const base = linksPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      environment: { deploySource: { from: "promote", source: "staging" } },
+      cicd: { ...base.cicd, branch: "release" },
+      deployment: { lastApplyAt: "2026-10-12T08:00:00.000Z" },
+    });
+    const deps = await createTestPhaseDeps();
+    await writeArtifact(
+      "plan",
+      environmentPaths(deps.paths, "staging").files.plan,
+      inEnvironment(base, "staging"),
+    );
+    await updateServerAddresses(deps.paths, (current) => ({
+      ...current,
+      deployment: { ipv4: "203.0.113.10" },
+    }));
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await writeAppValues(deps, plan, { app: { STORAGE_SIGNING_KEY_ID: "k1" }, build: {} });
+    const running = `sha256:${"c".repeat(64)}`;
+    const commit = "1".repeat(40);
+    const github = new SiteGitHub();
+    github.promoted = new PromotedWorkflow("shop/prod");
+    let image = "";
+    const push = () =>
+      pushStorageEnvAndRedeploy(
+        deps,
+        plan,
+        { api: github, owner: "acme", repo: "shop", defaultBranch: "main" },
+        { STORAGE_SIGNING_KEY_ID: "k2" },
+        {
+          command: "opscrew rotate storage-links",
+          detail: "rotate storage-links (k2)",
+          services: {
+            remote: (host) => ({
+              host,
+              run: async () => ({
+                exitCode: 0,
+                stdout: `image=${image}\nmarker=none\n`,
+                stderr: "",
+              }),
+            }),
+          },
+        },
+      );
+    await expect(push()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("Nothing in GitHub was changed."),
+      hint: expect.stringContaining("`opscrew promote --to prod`"),
+    });
+    expect(github.secrets.size).toBe(0);
+    expect((await readAppValues(deps))?.app).toEqual({ STORAGE_SIGNING_KEY_ID: "k1" });
+
+    image = `ghcr.io/acme/shop@${running}`;
+    github.registry.build(running, { runId: 501, commit });
+    await push();
+    expect(github.dispatches).toEqual([{ workflowFile: "opscrew-deploy.yml", ref: "main" }]);
+    expect(github.inputs).toEqual([{ digest: running, tag: `${commit}-staging` }]);
+    expect(github.secrets.get("OPSCREW_APP_ENV")).toContain("STORAGE_SIGNING_KEY_ID=k2");
   });
 
   it("readPendingStorageRotation ignores staged-only files and refuses mid-rotation past staged (F6, R4)", async () => {

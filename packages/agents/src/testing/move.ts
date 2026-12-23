@@ -78,7 +78,7 @@ import { MemoryReporter, ScriptedRunner } from "./deps";
 import { FakeFirewalls, fakeWantedFirewall } from "./firewalls";
 import { firstAppLook } from "./other-apps";
 import { type FakePortainer, fakeCertificate, fakePortainer } from "./portainer";
-import { FakeImageRegistry, type PromotedWorkflow } from "./registry";
+import type { PromotedWorkflow } from "./registry";
 import { noProviderSchemas, plainStateResources } from "./state";
 
 export { HOST_KEY, SERVER_IPV4 as OLD_IPV4, SERVER_IPV6 as OLD_IPV6 };
@@ -1214,8 +1214,6 @@ export class FakeMoveGitHub extends FakeGitHub implements RetargetGitHubApi {
   checkFromOutside: (host: string) => boolean = () => true;
   /** The runs wait for a required reviewer first (they tell `onWaiting`). */
   reviewer = false;
-  /** The app's images on GHCR and the runs that built them. */
-  readonly registry = new FakeImageRegistry();
   /** Set for a promoted environment: what its workflow asks of each run. */
   promoted: PromotedWorkflow | undefined;
   #inputs: Record<string, string> = {};
@@ -1252,22 +1250,6 @@ export class FakeMoveGitHub extends FakeGitHub implements RetargetGitHubApi {
     });
     await onAccepted?.();
     return { runId: 99, url: "https://github.com/acme/shop/actions/runs/99" };
-  }
-
-  async taggedDigest(_owner: string, _image: string, tag: string) {
-    return this.registry.tags.get(tag);
-  }
-
-  async imageFacts(_owner: string, _image: string, digest: string) {
-    return this.registry.facts.get(digest);
-  }
-
-  async workflowRun(_owner: string, _repo: string, runId: number) {
-    return this.registry.runs.get(runId);
-  }
-
-  async runArtifacts(_owner: string, _repo: string, runId: number) {
-    return this.registry.artifacts.get(runId);
   }
 
   /** Branches deleted with `deleteBranch`, in order. */

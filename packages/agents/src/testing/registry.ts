@@ -52,6 +52,18 @@ export class FakeImageRegistry {
   }
 }
 
+/** The reads of {@link FakeImageRegistry} as GitHub's client has them, for a fake of its own. */
+export function imageReads(registry: FakeImageRegistry) {
+  return {
+    taggedDigest: async (_owner: string, _image: string, tag: string) => registry.tags.get(tag),
+    imageFacts: async (_owner: string, _image: string, digest: string) =>
+      registry.facts.get(digest),
+    workflowRun: async (_owner: string, _repo: string, runId: number) => registry.runs.get(runId),
+    runArtifacts: async (_owner: string, _repo: string, runId: number) =>
+      registry.artifacts.get(runId),
+  };
+}
+
 /**
  * What GitHub and the workflow of a promoted environment ask of its runs (the fakes of GitHub
  * take none of this unless they are given one): a run is started on the repository's default

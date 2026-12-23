@@ -176,6 +176,25 @@ describe.skipIf(!findExecutable("git"))("--finish and --abort on a server the us
     expectOnlyTheApp(s);
   });
 
+  it("--finish says that a promotion's old primary goes with the old server's data, never copied", async () => {
+    const s = await ownMove("old");
+    const { plan } = s.session;
+    const [db] = plan.services;
+    s.session.plan = {
+      ...plan,
+      services: db === undefined ? [] : [{ ...db, name: "db", server: "data" }],
+      deployment: {
+        ...plan.deployment,
+        replicas: { db: { server: "app", major: 17, fencedAt: "2026-10-12T08:00:00.000Z" } },
+      },
+    };
+    const name = typed();
+    await removeOldSide(s.session, { confirm: name.confirm });
+    const warned = name.previews[0]?.dataWarning ?? "";
+    expect(warned).toContain("The move copied it to the new side, except /srv/data/shop/db");
+    expect(warned).toContain("db runs on the server data since its promotion");
+  });
+
   it("--abort takes only the app off the new server, recording the abort at the typed name (SC-2304)", async () => {
     const s = await ownMove("new");
     // The abort is on record before the teardown changes the server.

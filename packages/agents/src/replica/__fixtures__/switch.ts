@@ -150,11 +150,15 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
   return state;
 }
 
-/** The app's settings as the deploy writes them from `plan`, with one value of the user's. */
-export function appEnvOf(plan: DeployPlan, services: Record<string, Record<string, string>>) {
+/** The app's settings as the deploy writes them from `plan`, with `values` and its own secret. */
+export function appEnvOf(
+  plan: DeployPlan,
+  services: Record<string, Record<string, string>>,
+  values: Record<string, string> = {},
+) {
   return copyServerAppEnv(
     plan,
-    { values: { app: { SESSION_SECRET: "kept-as-it-is" }, build: {}, services } },
+    { values: { app: { SESSION_SECRET: "kept-as-it-is", ...values }, build: {}, services } },
     "app",
   );
 }

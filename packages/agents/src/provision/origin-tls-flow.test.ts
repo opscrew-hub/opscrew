@@ -12,6 +12,8 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { environmentPaths } from "../environments/paths";
+import { inEnvironment } from "../promote/__fixtures__/world";
 import { recordOwnServer } from "../shared";
 import {
   createProject,
@@ -469,6 +471,58 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the app's origin TLS
     await again(s);
     expect(s.zone.originCertificates.find((c) => c.id === oldId)?.revoked_at).toBeDefined();
     expect((await record(s)).tls?.origin?.superseded).toEqual([]);
+  });
+
+  it("names the promotion that brings a renewed certificate to an environment that takes only promotions, until its server has it", async () => {
+    const base = testPlan({ domain: "shop.example.com" });
+    const s = await project({
+      plan: DeployPlanSchema.parse({
+        ...base,
+        environment: { deploySource: { from: "promote", source: "staging" } },
+      }),
+    });
+    await writeArtifact(
+      "plan",
+      environmentPaths(s.deps.paths, "staging").files.plan,
+      inEnvironment(base, "staging"),
+    );
+    const rerun = async () => {
+      s.deps.reporter.lines.length = 0;
+      await again(s);
+      return s.deps.reporter.text();
+    };
+    const promotes = "Run `opscrew promote --to prod`";
+    await runProvision(s.deps, { services: s.services });
+    await deploy(s);
+    expect(await rerun()).not.toContain(promotes);
+    const old = await record(s);
+    const tls = old.tls as NonNullable<SharedRecord["tls"]>;
+    await writeFile(
+      s.deps.paths.files.cloudflareRecord,
+      JSON.stringify({
+        ...old,
+        tls: { ...tls, origin: { ...tls.origin, expiresAt: "2026-11-09T12:00:00.000Z" } },
+      }),
+    );
+
+    expect(await rerun()).toContain(promotes);
+    const approval = s.requests.find((r) => r.kind === "cloudflare-apply");
+    expect(approval?.details).toContain(
+      "once the deploy secret holds it, run `opscrew promote --to prod`",
+    );
+    expect(approval?.details).not.toContain("OpsCrew starts the deploy workflow");
+
+    // Nobody promoted yet: a later run says it again, though it renews nothing.
+    expect(await rerun()).toContain(promotes);
+    expect(kinds(s)).not.toContain("cloudflare-apply");
+    // Nor can one that can't read the server take it for done.
+    s.server.down = true;
+    expect(await rerun()).toContain(promotes);
+    s.server.down = false;
+
+    await deploy(s);
+    expect(await rerun()).not.toContain(promotes);
+    expect(s.github.dispatches).toEqual([]);
   });
 
   it("a server it cannot read: the clean-up waits, the plan says so, and the run goes on", async () => {

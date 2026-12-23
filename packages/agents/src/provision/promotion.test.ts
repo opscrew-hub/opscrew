@@ -5,8 +5,7 @@
  * Cloudflare or a server provider; a run that stopped goes on when run again.
  */
 
-import { randomBytes } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import {
@@ -15,165 +14,21 @@ import {
   renderServerCompose,
   workerVariables,
 } from "@opscrew/iac-templates";
-import {
-  type DeployPlan,
-  DeployPlanSchema,
-  type PlanService,
-  readArtifact,
-  writeArtifact,
-} from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { appEnvOf, scaledWorld, switchWorld } from "../replica/__fixtures__/switch";
-import { promoteReplica } from "../replica/promote";
-import { appEnvText, copyServerAppEnv, writeRenderedFiles } from "../shared";
-import { generatedValuesFile } from "../shared/app-secrets";
-import { writeAppValues } from "../values/record";
-import { deploymentFiles, recordedRenderContext } from "./render";
-import { type RunProvisionOptions, runProvision } from "./run";
+import { appEnvOf } from "../replica/__fixtures__/switch";
+import { appEnvText, copyServerAppEnv, parseDotenv } from "../shared";
+import { testPlan } from "../testing";
+import { readAppValues, writeAppValues } from "../values/record";
+import { type MovingWorld, movingWorld, pauseOf, RANGE, SETUP } from "./__fixtures__/promotion";
+import { promotionNotRecorded } from "./promotion";
 
 const PLAN = "opscrew/plan.yaml";
 const EDGE = "opscrew/runtime/edge/compose.yaml";
-const SETUP = "opscrew/deploy-setup";
 const COPY_APP_ENV = "OPSCREW_SERVER_WEB_2_APP_ENV";
-/** What the disk's edge files hold that a render without Cloudflare can't know. */
-const RANGE = "192.0.2.0/24";
 
-type World = Awaited<ReturnType<typeof movingWorld>>;
+type World = MovingWorld;
 
-/**
- * The app `shop` with `db`'s standby, whose zone is on its way to another Cloudflare account
- * (`step`), as its last provision left it: the files committed and on `main`, the deploy secrets
- * on GitHub. `scaled` adds copies on other servers, `pooled` a pooler and separate logins.
- */
-async function movingWorld(
-  o: { step?: "prepared" | "adopted"; scaled?: boolean; pooled?: boolean; moving?: boolean } = {},
-) {
-  const w = o.scaled === true ? await scaledWorld() : await switchWorld();
-  const { step = "prepared" } = o;
-  const current = await readArtifact("plan", w.deps.paths.files.plan);
-  const plan = DeployPlanSchema.parse({
-    ...current,
-    dns: {
-      provider: "cloudflare",
-      domain: "shop.example.com",
-      proxied: true,
-      www: false,
-      zone: "example.com",
-    },
-    services: current.services.map((s) =>
-      s.name === "db" && o.pooled === true
-        ? { ...s, options: { ...s.options, pooler: "pgbouncer", logins: "separate" } }
-        : s,
-    ),
-    ...(o.moving === false
-      ? {}
-      : {
-          cloudflareMove: {
-            zone: "example.com",
-            from: { accountId: "a".repeat(32), zoneId: "b".repeat(32) },
-            to: { accountId: "c".repeat(32), zoneId: "d".repeat(32) },
-            dsAtStart: false,
-            step,
-            startedAt: "2026-10-10T10:00:00.000Z",
-            preparedAt: "2026-10-10T10:40:00.000Z",
-          },
-        }),
-  });
-  await writeArtifact("plan", w.deps.paths.files.plan, plan);
-  const services = {
-    db: {
-      ...w.secrets.db,
-      "runtime-password": randomBytes(16).toString("hex"),
-      "owner-password": randomBytes(16).toString("hex"),
-    },
-  };
-  await writeFile(
-    generatedValuesFile(w.deps),
-    JSON.stringify({ dbPassword: services.db.password, services }),
-  );
-  const secret = (_service: PlanService, name: string) => services.db[name as "password"] ?? "";
-  const env = appEnvOf(plan, services);
-  w.state.app.files.set("app.env", env);
-  if (o.pooled === true) {
-    w.state.app.files.set("release.db.env", appEnvText(releaseVariables(plan, secret)));
-    w.state.app.files.set("worker.db.env", appEnvText(workerVariables(plan, secret)));
-  }
-  w.github.secrets.set("OPSCREW_APP_ENV", env);
-
-  // The files as provision wrote them, with Cloudflare's ranges in the edge's.
-  const { context, values } = await recordedRenderContext(w.deps, plan, {
-    github: { owner: "acme", repo: "shop" },
-  });
-  await writeRenderedFiles(
-    w.root,
-    deploymentFiles(
-      plan,
-      { ...context, cloudflare: { zoneId: "b".repeat(32) }, cloudflareRanges: [RANGE] },
-      values,
-    ),
-    { version: w.deps.version },
-  );
-  await w.git(w.root, "add", "-A", "opscrew", ".github");
-  await w.git(w.root, "commit", "-q", "-m", "deployment");
-  await w.git(w.root, "push", "-q", "origin", "main");
-
-  /** What `main` holds on GitHub, by path. */
-  const onMain = new Map<string, string>();
-  const readMain = async () => {
-    onMain.clear();
-    for (const path of (await w.git(w.root, "ls-files", "opscrew", ".github")).split("\n")) {
-      onMain.set(path, await readFile(join(w.root, path), "utf8"));
-    }
-  };
-  await readMain();
-  const { github } = w;
-  const create = github.createPullRequest.bind(github);
-  Object.assign(github, {
-    fileText: async (_owner: string, _repo: string, path: string, ref: string) =>
-      ref === "main" ? onMain.get(path) : undefined,
-    createPullRequest: async (input: Parameters<typeof create>[0]) => {
-      const pull = await create(input);
-      github.openPulls.set(input.head, pull);
-      return pull;
-    },
-  });
-  /** Merges the pull request, and pulls `main` here. */
-  const merge = async () => {
-    await w.git(w.root, "checkout", "-q", "main");
-    await w.git(w.root, "merge", "-q", "--ff-only", SETUP);
-    await w.git(w.root, "push", "-q", "origin", "main");
-    github.openPulls.clear();
-    await readMain();
-  };
-  const refused = (what: string) => async () => {
-    throw new Error(`${what} was reached.`);
-  };
-  /** The primary's server is gone, and its standby promoted. */
-  const promote = async () => {
-    w.state.data.unreachable = true;
-    const promoted = await promoteReplica(w.deps, { services: w.services });
-    w.handler.requests.length = 0;
-    w.log.length = 0;
-    w.deps.reporter.lines.length = 0;
-    return promoted;
-  };
-  const provision = (options: RunProvisionOptions = {}) =>
-    runProvision(w.deps, {
-      ...options,
-      services: {
-        ...w.services,
-        engine: refused("The engine"),
-        provider: { configured: true, verify: refused("The server provider") },
-        ...options.services,
-      },
-    });
-  return { ...w, plan, services, secret, onMain, merge, promote, provision };
-}
-
-const pauseOf = (w: World) =>
-  (JSON.parse(w.github.variables.get(DEPLOY_PAUSED_VARIABLE) ?? "{}") as Record<string, unknown>)[
-    "shop/prod"
-  ];
 const kinds = (w: World) => w.handler.requests.map((request) => request.kind);
 const onDisk = (w: World, path: string) => readFile(join(w.root, path), "utf8");
 
@@ -360,27 +215,122 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
     ]);
   });
 
-  it("keeps a value changed since the last deploy, and says which", async () => {
-    const w = await movingWorld();
+  /** The app's settings on GitHub after the promotion was published, by name. */
+  const stored = (w: World) =>
+    Object.fromEntries(parseDotenv(w.github.secrets.get("OPSCREW_APP_ENV") ?? ""));
+
+  it("puts this computer's own values over the server's, by name, without saying which is newer", async () => {
+    const w = await movingWorld({ values: { STRIPE_SECRET_KEY: "on-the-server" } });
     await w.promote();
-    const old = appEnvOf(w.plan, w.services);
-    const url = /^DATABASE_URL=(.*)$/m.exec(old)?.[1] ?? "";
     await writeAppValues(w.deps, w.plan, {
-      app: { DATABASE_URL: url.replace(/^"|"$/g, ""), SESSION_SECRET: "set-after-the-deploy" },
+      app: { STRIPE_SECRET_KEY: "recorded-here", SESSION_SECRET: "kept-as-it-is" },
       build: {},
     });
     await w.provision();
-    const stored = w.github.secrets.get("OPSCREW_APP_ENV") ?? "";
-    expect(stored).toContain("SESSION_SECRET=set-after-the-deploy");
-    expect(stored).toContain(`@${w.standbyAddress}:5432/app`);
+    expect(stored(w)).toMatchObject({
+      STRIPE_SECRET_KEY: "recorded-here",
+      SESSION_SECRET: "kept-as-it-is",
+      DATABASE_URL: expect.stringContaining(`@${w.standbyAddress}:5432/app`),
+    });
     const details = w.handler.requests.at(-1)?.details ?? "";
-    expect(details).toContain("SESSION_SECRET");
-    expect(details).not.toContain("set-after-the-deploy");
+    expect(details).toContain(
+      "This computer's value replaces the server's for STRIPE_SECRET_KEY: they differ, and OpsCrew can't tell which is newer.",
+    );
+    expect(details).not.toContain("since the last deploy");
+    expect(details).not.toContain("recorded-here");
+    expect(details).not.toContain("on-the-server");
     // The same again: the record it wrote changes nothing.
     await w.merge();
     w.handler.requests.length = 0;
     expect((await w.provision()).promotion?.resumed).toBe(true);
     expect(kinds(w)).toEqual([]);
+  });
+
+  it("takes no service address nor generated key from a second computer's old record", async () => {
+    const w = await movingWorld({
+      env: [
+        { name: "REDIS_URL", secret: true, source: "derived" },
+        { name: "PUBLIC_NAME", secret: false, source: "user" },
+      ],
+      values: {
+        SESSION_SECRET: "rotated-since",
+        REDIS_URL: "redis://moved.example.com:6379",
+        STRIPE_SECRET_KEY: "same-on-both",
+      },
+    });
+    await w.promote();
+    const old = appEnvOf(w.plan, w.services);
+    await writeAppValues(w.deps, w.plan, {
+      app: {
+        DATABASE_URL: Object.fromEntries(parseDotenv(old)).DATABASE_URL ?? "",
+        SESSION_SECRET: "from-before-the-rotation",
+        REDIS_URL: "redis://before-the-move.example.com:6379",
+        STRIPE_SECRET_KEY: "same-on-both",
+      },
+      build: {},
+    });
+    await w.provision();
+    expect(stored(w)).toMatchObject({
+      SESSION_SECRET: "rotated-since",
+      REDIS_URL: "redis://moved.example.com:6379",
+      STRIPE_SECRET_KEY: "same-on-both",
+      DATABASE_URL: expect.stringContaining(`@${w.standbyAddress}:5432/app`),
+    });
+    const details = w.handler.requests.at(-1)?.details ?? "";
+    expect(details).not.toContain("This computer's value replaces");
+    expect(details).not.toContain("REDIS_URL");
+    expect(details).not.toContain("SESSION_SECRET");
+    // The record holds what is stored now.
+    expect((await readAppValues(w.deps))?.app).toMatchObject({ SESSION_SECRET: "rotated-since" });
+  });
+
+  it("leaves out a value removed since the last deploy, and says so", async () => {
+    const values = { OLD_FLAG: "removed-with-unset", STRIPE_SECRET_KEY: "on-the-server" };
+    const w = await movingWorld({ values });
+    await w.promote();
+    // `opscrew values unset OLD_FLAG` took it out of the plan and the record; the record of
+    // STRIPE_SECRET_KEY, which the plan lists, is missing here.
+    await writeAppValues(w.deps, w.plan, { app: { SESSION_SECRET: "kept-as-it-is" }, build: {} });
+    await w.provision();
+    expect(stored(w)).toHaveProperty("STRIPE_SECRET_KEY", "on-the-server");
+    expect(stored(w)).not.toHaveProperty("OLD_FLAG");
+    const details = w.handler.requests.at(-1)?.details ?? "";
+    expect(details).toContain(
+      "OLD_FLAG is on the server, but neither in the plan nor in this computer's record of the app's values, so OpsCrew leaves it out: the app no longer has it from the next deploy on.",
+    );
+    expect(details).not.toContain("STRIPE_SECRET_KEY");
+    expect(`${details}${w.deps.reporter.text()}`).not.toContain("removed-with-unset");
+  });
+
+  it("keeps a value the record has though the plan here lacks it, and a rotation's previous one", async () => {
+    const values = { NEW_FLAG: "set-here", APP_KEY: "current", APP_PREVIOUS_KEYS: "before" };
+    const w = await movingWorld({
+      values,
+      env: [{ name: "APP_KEY", secret: true, source: "generated" }],
+    });
+    await w.promote();
+    await writeAppValues(w.deps, w.plan, { app: { NEW_FLAG: "set-here" }, build: {} });
+    await w.provision();
+    expect(stored(w)).toMatchObject(values);
+    expect(w.handler.requests.at(-1)?.details).not.toContain("leaves");
+  });
+
+  it("publishes two databases promoted under one pause together", async () => {
+    const w = await movingWorld({ second: true });
+    await w.promote("db");
+    const since = (pauseOf(w) as { since: string }).since;
+    const promoted = await w.promote("db2");
+    expect(pauseOf(w)).toMatchObject({ reason: "promote", db: "db", since });
+    await w.provision();
+    const asked = w.handler.requests.at(-1);
+    expect(asked?.title).toContain("the new address of db and db2");
+    expect(asked?.details).toContain("OPSCREW_APP_ENV: DATABASE_URL, REPORTS_URL");
+    expect(w.github.secrets.get("OPSCREW_APP_ENV")).toBe(appEnvOf(promoted, w.services));
+    expect(stored(w).REPORTS_URL).toContain(`@${w.standbyAddress}:`);
+    expect(w.github.pulls.at(-1)?.body).toContain("db and db2");
+    await w.merge();
+    expect((await w.provision()).promotion?.resumed).toBe(true);
+    expect(pauseOf(w)).toBeUndefined();
   });
 
   it("changes nothing while the app's own server doesn't answer", async () => {
@@ -424,6 +374,20 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
     expect((await w.provision({ secrets: false })).promotion?.resumed).toBe(false);
     expect(pauseOf(w)).toMatchObject({ reason: "promote" });
     expect(w.deps.reporter.text()).toContain("The deploys of shop/prod stay paused");
+    expect(w.deps.reporter.text()).toContain("may still hold the old primary's address");
+  });
+
+  it("ends the pause without storing secrets once an earlier run stored this change", async () => {
+    const w = await movingWorld();
+    await w.promote();
+    await w.provision();
+    await w.merge();
+    w.handler.requests.length = 0;
+    w.deps.reporter.lines.length = 0;
+    expect((await w.provision({ secrets: false })).promotion?.resumed).toBe(true);
+    expect(kinds(w)).toEqual([]);
+    expect(pauseOf(w)).toBeUndefined();
+    expect(w.deps.reporter.text()).not.toContain("old primary's address");
   });
 
   it("refuses a plan that doesn't record the promotion", async () => {
@@ -435,6 +399,21 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
     const error = await failure(w.provision());
     expect(error.message).toContain("does not record it");
     await expectUntouched(w, before);
+  });
+
+  it("names the branch a promoted environment's workflow runs on, not the one its plan keeps", async () => {
+    const plan = testPlan({ deployed: true });
+    const pause = { reason: "promote", since: "2026-10-11T11:00:00.000Z" } as const;
+    const o = { rerun: "opscrew provision", flags: "", defaultBranch: "main" };
+    const release: DeployPlan = { ...plan, cicd: { ...plan.cicd, branch: "release" } };
+    expect(promotionNotRecorded(release, pause, o).hint).toContain("and release holds");
+    const promoted: DeployPlan = {
+      ...release,
+      environment: { deploySource: { from: "promote", source: "staging" }, runner: "github" },
+    };
+    const { hint } = promotionNotRecorded(promoted, pause, o);
+    expect(hint).toContain("and main holds this computer's files");
+    expect(hint).not.toContain("release");
   });
 
   it("waits for the move as before without a promotion's pause", async () => {

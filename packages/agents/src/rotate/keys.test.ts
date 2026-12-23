@@ -14,15 +14,20 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ensureCheckKey } from "../check/key";
+import { environmentPaths } from "../environments/paths";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { ensurePreviewKey } from "../previews/keys";
+import { inEnvironment } from "../promote/__fixtures__/world";
 import { ensureStatePassphrase } from "../shared/secret-files";
 import { updateServerAddresses } from "../shared/server-record";
 import { ensureDeployKey } from "../shared/ssh-keys";
 import {
   createTestPhaseDeps,
   FakeEngine,
+  FakeImageRegistry,
+  imageReads,
   ownPlan,
+  PromotedWorkflow,
   plainState,
   previewTestPlan,
   ScriptedApprovalHandler,
@@ -77,6 +82,8 @@ class FakeServers {
   readonly offline = new Set<string>();
   /** Hosts whose scripts fail (a full disk). */
   readonly failing = new Set<string>();
+  /** The image the app's server runs, by its digest (`APP_IMAGE`), as its last deploy left it. */
+  image = "";
   /** Hosts whose forced commands fail. */
   readonly forcedFails = new Set<string>();
   /** Every login: the host and the key file. */
@@ -127,6 +134,9 @@ class FakeServers {
       if (this.failing.has(host)) {
         return { exitCode: 1, stdout: "", stderr: "No space left on device" };
       }
+      if (command.includes("s/^APP_IMAGE=//p")) {
+        return { exitCode: 0, stdout: `image=${this.image}\nmarker=none\n`, stderr: "" };
+      }
       return sh(command, this.homes.get(host) as string, options?.input);
     },
   });
@@ -137,6 +147,11 @@ class FakeGitHub {
   /** By `<environment>/<name>` (`/<name>` for a repository secret). */
   readonly secrets = new Map<string, string>();
   readonly dispatched: string[] = [];
+  /** The inputs of each run started, in order. */
+  readonly inputs: Record<string, string>[] = [];
+  readonly registry = new FakeImageRegistry();
+  /** Set for a promoted environment: what its workflow asks of each run. */
+  promoted: PromotedWorkflow | undefined;
   conclusion = "success";
   status: "completed" | "waiting" = "completed";
   failSecrets = false;
@@ -164,9 +179,11 @@ class FakeGitHub {
     _repo: string,
     file: string,
     ref: string,
-    _inputs: Record<string, string>,
+    inputs: Record<string, string>,
     onAccepted?: () => Promise<void>,
   ) {
+    this.promoted?.check(ref, inputs);
+    this.inputs.push(inputs);
     this.dispatched.push(`${file}@${ref}`);
     await onAccepted?.();
     await this.onDispatch();
@@ -211,7 +228,7 @@ async function world(
   const servers = new FakeServers(await mkdtemp(join(deps.paths.root, "servers-")));
   const github = new FakeGitHub();
   const hostPlans: OwnHostPlanInput[] = [];
-  const api = github as unknown as SshKeyGitHub["api"];
+  const api = Object.assign(github, imageReads(github.registry)) as unknown as SshKeyGitHub["api"];
   return {
     deps,
     plan,
@@ -242,6 +259,7 @@ async function split(
   data: "cloud" | "own" = "cloud",
   answer?: ScriptedApprovalHandler,
   engine?: IacEngine,
+  more: Partial<DeployPlan> = {},
 ) {
   const { plan: networkedPlan } = networked(splitPlan({ data }), {
     app: { udpPortsInUse: [], wireguardInterfaces: [] },
@@ -249,6 +267,7 @@ async function split(
   });
   const plan = DeployPlanSchema.parse({
     ...networkedPlan,
+    ...more,
     deployment: { lastApplyAt: "2026-10-12T08:00:00.000Z" },
   });
   const w = await world(plan, {
@@ -288,6 +307,44 @@ function keyLines(privateKey: string): string[] {
 }
 
 describe("rotateSshKey: the deploy key", () => {
+  it("proves the new key of an environment that takes only promotions with the image it runs", async () => {
+    const running = `sha256:${"c".repeat(64)}`;
+    const commit = "1".repeat(40);
+    const base = testPlan();
+    const w = await split("cloud", undefined, undefined, {
+      environment: { deploySource: { from: "promote", source: "staging" }, runner: "github" },
+      cicd: { ...base.cicd, branch: "release" },
+    });
+    await writeArtifact(
+      "plan",
+      environmentPaths(w.deps.paths, "staging").files.plan,
+      inEnvironment(base, "staging"),
+    );
+    w.github.promoted = new PromotedWorkflow("shop/prod");
+    const handler = w.deps.approvalHandler as ScriptedApprovalHandler;
+    // OpsCrew can't tell what to deploy: no image there by digest, then one GitHub shows no build of.
+    for (const image of ["", `ghcr.io/acme/shop@${running}`]) {
+      w.servers.image = image;
+      const error = await failure(w.run("deploy-key"));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toContain("`opscrew promote --to prod`");
+      expect(error.hint).toContain("then run `opscrew rotate deploy-key` again");
+    }
+    expect(handler.requests).toEqual([]);
+    expect(await w.servers.keys(APP)).toEqual([w.old.publicKeyOpenSsh]);
+    expect(w.github.secrets.size).toBe(0);
+
+    w.github.registry.build(running, { runId: 501, commit });
+    await w.run("deploy-key");
+    expect(w.github.dispatched).toEqual(["opscrew-deploy.yml@main"]);
+    expect(w.github.inputs).toEqual([{ digest: running, tag: `${commit}-staging` }]);
+    expect(await w.servers.keys(APP)).toEqual([await deployKeyNow(w)]);
+    const asked = handler.requests.find((r) => r.kind === "remote-exec")?.details;
+    expect(asked).toContain("A deploy on main of the version it runs now");
+    expect(asked).not.toContain("release");
+  });
+
   it("adds the new key on every server, replaces the secret, proves it with a deploy, then removes the old one", async () => {
     const w = await split();
     const old = w.old.publicKeyOpenSsh;
