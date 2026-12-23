@@ -238,7 +238,8 @@ doesn't copy again.
 **In the window,** after your approval (which lists each step and each piece of data with its
 size):
 
-1. The app's deploys and the scheduled check pause.
+1. The app's deploys pause. Once none runs, and no copy of the app runs on another server, the
+   scheduled check pauses too, if it is on. A window that stops before this leaves the check on.
 2. The app, its workers and cron jobs stop on the old side, and PostgreSQL is dumped.
 3. The services stop cleanly on the old side, and the app and services stop on the new side.
 4. A bucket that moves gets its last copy.
@@ -259,7 +260,8 @@ If anything fails, the window rolls back: the data written on the new side is em
 deploys there go back to bringing up only the image and the services, the old side's services and
 app start again, and nothing has switched. Your visitors are served by the old side, and the next
 run copies that data again while the app serves, then repeats the window. If the DNS switch
-fails, the same happens. Finishing or aborting the move resumes the scheduled check.
+fails, the same happens. The scheduled check stays paused, also after a window that rolled back,
+until you finish or abort the move.
 
 Without data to copy (none, or a database hosted elsewhere) and without a bucket that moves, there
 is no window: the old side serves until the switch.
@@ -342,12 +344,16 @@ npx opscrew retarget --to github-pages
 ## Apps on several servers, and monitoring
 
 For an app with [services on servers of their own](split-placement.md), only the app server moves.
+An app with web or worker copies on other servers [can't move yet](#what-cant-move-yet).
+
 The extra servers stay where they are, with their data. The new app server joins the app's
 [private network](private-network.md), and the old one leaves it at `--finish` (or the new one at
 `--abort`). The services on the app server move with their data.
 
 [Self-hosted monitoring](monitoring.md) on the app server moves with its data, or starts empty
 (`--empty monitoring`). On a server of its own it stays, and the new app server sends to it.
+
+The [scheduled check](alerts.md) keeps watching every server of the app.
 
 ### To keep a service at the old provider
 
@@ -535,6 +541,18 @@ offers a snapshot first), so back up your data first and restore it on the new t
   the server first (a snapshot stays on the same server unless it has an
   [off-site copy](snapshots.md)), then remove the app with `destroy` and set it up on the new
   target. A move started before this check can still be stopped with `opscrew retarget --abort`.
+- **An app with [copies on other servers](scaling.md)** (`app.servers`, or a worker's `servers`):
+  the maintenance window stops the app on its own server only, so the copies would keep writing
+  while the data is copied, and those writes would be lost. Scale back first: in
+  `opscrew/plan.yaml`, remove `app.servers`, each worker's `servers`, `scaling.autoscale`
+  and `scaling.workerAutoscale`, and take each server that then runs nothing out of `servers`. Run
+  `npx opscrew design` and
+  `npx opscrew provision`, merge the pull request and wait for the deploy. Then move, and add the
+  copies back afterwards. A move already in progress stops the same way: run
+  `npx opscrew retarget --abort` first. The move doesn't start either while a server you took out
+  of `servers` has not been removed by `npx opscrew provision` yet. The window also looks at the
+  other servers, twice, and doesn't start while a copy still runs there. It looks once more after the
+  copy, and rolls back if one started meanwhile.
 - **A move within one cloud provider:** for another size, see
   [Advice on size, cost and upkeep](advise.md#applying-a-proposal). For another location, back up
   the data, run `destroy`, then `interview` with the new location, `design` and `provision`, and

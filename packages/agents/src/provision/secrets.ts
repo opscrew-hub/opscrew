@@ -21,10 +21,12 @@ import {
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
+  GAME_RCON_PASSWORD_SECRET,
   githubEnvironment,
   grantHashSecret,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
+  nativeRconVariable,
   OFFSITE_ENV_SECRET,
   PORTAINER_DEPLOY_SECRETS,
   processServices,
@@ -67,6 +69,7 @@ import {
   dotenvLine,
   type GeneratedValues,
   hasDeployment,
+  newGeneratedValue,
   randomPassword,
   readValidJson,
   type StorageLogin,
@@ -493,6 +496,7 @@ function dbEnvText(
  * PostgreSQL has its own logins (`OPSCREW_RELEASE_DB_ENV`), the workers' beside its pooler
  * (`OPSCREW_WORKER_DB_ENV`), the off-server copy's env file
  * (`OFFSITE_ENV_SECRET`) while `snapshots.offsite` is on (turning it off deletes it as stale),
+ * a native game's RCON password (`GAME_RCON_PASSWORD_SECRET`) while its agent has RCON,
  * each extra server's
  * address and known hosts and, on a server the user owns, the tunnel's service token. In the user's
  * Portainer: the build values and the webhook's.
@@ -518,6 +522,7 @@ export function deploySecretNames(plan: DeployPlan): string[] {
             ...(plan.services.some(postgresLogins) ? [RELEASE_DB_ENV.secret] : []),
             ...(plan.services.some(postgresPooler) ? [WORKER_DB_ENV.secret] : []),
             ...(snapshotOffsiteOf(plan) !== undefined ? [OFFSITE_ENV_SECRET] : []),
+            ...(nativeRconVariable(plan) !== undefined ? [GAME_RCON_PASSWORD_SECRET] : []),
             ...(plan.servers ?? []).flatMap((server) =>
               Object.values(serverDeploySecrets(server.name)),
             ),
@@ -1075,7 +1080,8 @@ export interface ServerReach {
  * With origin TLS, `originTls` is the origin certificate's PEM, then its key's
  * (`OPSCREW_ORIGIN_TLS`). Each of `servers`, the app's extra servers, gets its address and its
  * known hosts lines (`serverDeploySecrets`), which the deploy reaches it with. With the off-server
- * copy on, `offsite` is its env file (`offsiteEnvFile`) as `OFFSITE_ENV_SECRET`.
+ * copy on, `offsite` is its env file (`offsiteEnvFile`) as `OFFSITE_ENV_SECRET`. A native game's
+ * RCON password goes on its own as `GAME_RCON_PASSWORD_SECRET`, which its agent's step reads.
  */
 export function deploySecrets(input: {
   plan: DeployPlan;
@@ -1093,6 +1099,9 @@ export function deploySecrets(input: {
 }): Record<string, string> {
   const release = releaseDbEnvFile(input.plan, input.environment.values.services);
   const workers = workerDbEnvFile(input.plan, input.environment.values.services);
+  const rconVariable = nativeRconVariable(input.plan);
+  const rconPassword =
+    rconVariable === undefined ? undefined : input.environment.values.app[rconVariable];
   const copyEnvs = Object.fromEntries(
     appCopyServers(input.plan).flatMap((server) => {
       const secrets = copyServerEnvSecrets(server);
@@ -1141,6 +1150,7 @@ export function deploySecrets(input: {
       : {}),
     ...(input.basicAuth !== undefined ? { [DEPLOY_SECRETS.basicAuth]: input.basicAuth } : {}),
     ...(input.offsite !== undefined ? { [OFFSITE_ENV_SECRET]: input.offsite } : {}),
+    ...(rconPassword !== undefined ? { [GAME_RCON_PASSWORD_SECRET]: rconPassword } : {}),
   };
 }
 
@@ -1265,6 +1275,89 @@ export async function setSecretAt(
     await api.setEnvironmentSecret(owner, repo, place.environment, place.name, value);
   }
   await auditSecret(deps, "set", `${owner}/${repo}`, place, phase);
+}
+
+/** RCON's password as the deploy and the native agent take it. */
+const NATIVE_RCON_PASSWORD = /^[A-Za-z0-9]{24,128}$/;
+
+/**
+ * What {@link storeNativeRconPassword} will do for `plan`: the secret's name in GitHub, and whether
+ * this computer already holds RCON's password (`kept`) or a new one is generated. `undefined` for a
+ * plan without RCON on bare metal. Changes nothing.
+ * @throws OpsCrewError `ARTIFACT_INVALID` when the generated values are damaged; `INVALID_INPUT`
+ * when the password there can't go to a native game's agent.
+ */
+export async function nativeRconPasswordPlan(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<{ readonly place: SecretPlace; readonly kept: boolean } | undefined> {
+  const variable = nativeRconVariable(plan);
+  if (variable === undefined) return undefined;
+  const value = await keptGeneratedValue(deps, variable);
+  if (value !== undefined && !NATIVE_RCON_PASSWORD.test(value)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `RCON's password in ${variable} isn't 24 to 128 letters and digits, so a bare-metal game's agent can't use it. Nothing was changed.`,
+      {
+        hint: `Run \`opscrew rotate app:${variable}\` while the game still runs in Docker, which gives it a new password, then run the command again.`,
+      },
+    );
+  }
+  return { place: deploySecretPlace(plan, GAME_RCON_PASSWORD_SECRET), kept: value !== undefined };
+}
+
+/** The generated value of the app variable `name` this computer keeps, if any. */
+async function keptGeneratedValue(
+  deps: Pick<PhaseDeps, "paths">,
+  name: string,
+): Promise<string | undefined> {
+  const generated = await readGenerated(deps);
+  if (generated === undefined) {
+    // Says what is damaged and how to fix it, and writes nothing.
+    await changeGenerated(deps, (values) => values);
+  }
+  return GeneratedValuesSchema.shape.env.safeParse(generated?.env).data?.[name];
+}
+
+/**
+ * Stores RCON's password of a native game as the deploy secret its workflow reads, for a deploy
+ * that no provision comes before (a move from Docker, feature 092): the password the game already
+ * has, or a new one made as provision makes it and kept in the generated values, so that the next
+ * provision stores the same. Does nothing for a plan without RCON on bare metal.
+ */
+export async function storeNativeRconPassword(
+  deps: Pick<PhaseDeps, "paths" | "audit" | "redactor"> & Partial<Pick<PhaseDeps, "sealedSecrets">>,
+  github: Pick<GitHubSetup, "api" | "owner" | "repo">,
+  plan: DeployPlan,
+  phase: PhaseName,
+): Promise<void> {
+  const variable = nativeRconVariable(plan);
+  const planned = await nativeRconPasswordPlan(deps, plan);
+  if (variable === undefined || planned === undefined) return;
+  let value = await keptGeneratedValue(deps, variable);
+  if (value === undefined) {
+    const fresh = newGeneratedValue(variable);
+    await changeGenerated(deps, (values) => ({
+      ...values,
+      env: { ...GeneratedValuesSchema.shape.env.safeParse(values.env).data, [variable]: fresh },
+    }));
+    value = fresh;
+  }
+  deps.redactor.addLiteral(value, "app-env");
+  await setSecretAt(deps, github, planned.place, value, phase);
+  // In the record, a provision that no longer needs the secret deletes it.
+  const record = await readSecretsRecord(deps);
+  const { name, environment } = planned.place;
+  if (
+    record?.repo === `${github.owner}/${github.repo}` &&
+    record.environment === environment &&
+    !record.names.includes(name)
+  ) {
+    await writeFileAtomic(
+      deps.paths.files.deploySecrets,
+      `${JSON.stringify({ ...record, names: [...record.names, name].sort() })}\n`,
+    );
+  }
 }
 
 /**

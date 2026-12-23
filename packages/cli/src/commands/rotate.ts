@@ -44,6 +44,7 @@ import {
   rotateStatePassphrase,
   rotateStorageLinks,
   rotateStorageSftp,
+  rotatesNativeRcon,
   rotateTunnelToken,
   type SshKeyName,
   setupGitHub,
@@ -507,7 +508,7 @@ async function rotateServicesOf(
 ): Promise<RefreshRecoveryResult | undefined> {
   const { undo, github, provision, servers } = options;
   const provider = plan.target.provider;
-  if (onOneServer(provider)) {
+  if (onOneServer(provider) && !rotatesNativeRcon(plan, names)) {
     return (
       await rotateServices(deps, plan, names, {
         github: github(),
@@ -536,7 +537,8 @@ async function rotateServicesOf(
     );
   }
   // A site on Cloudflare's hosting or GitHub Pages: only the app's own secrets, which it refuses
-  // services for, through its GitHub secrets and a deploy followed to its end.
+  // services for, through its GitHub secrets and a deploy followed to its end. A native game's RCON
+  // password goes the same way.
   const api = servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
   return (
     await rotateSiteAppSecrets(deps, plan, names, {

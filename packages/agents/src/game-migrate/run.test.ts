@@ -1,5 +1,5 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
   type ApplyOptions,
   type ApplyResult,
@@ -53,7 +53,8 @@ import {
 import { describe, expect, it } from "vitest";
 import { linuxGsmPortsOf } from "../provision/linuxgsm";
 import type { DeployFilesProposal } from "../retarget/steps";
-import { createTestPhaseDeps, ScriptedApprovalHandler } from "../testing";
+import { generatedValuesFile } from "../shared/app-secrets";
+import { createTestPhaseDeps, FakeGitHub, ScriptedApprovalHandler } from "../testing";
 import {
   createFakeA2sSockets,
   DISTINCTIVE_SERVER_NAME,
@@ -693,14 +694,17 @@ interface HarnessOptions {
   readonly interactive?: boolean;
   readonly workflowOnBranch?: string;
   readonly faults?: FaultInjection;
+  /** Changes both designed plans the same way, such as RCON for their agents. */
+  readonly both?: (plan: DeployPlan) => DeployPlan;
   /** Changes the designed destination plan, such as its LinuxGSM ports. */
   readonly destination?: (plan: DeployPlan) => DeployPlan;
 }
 
 async function createRunHarness(opts: HarnessOptions) {
   const pair = await designGamePlanPair(opts.gameId, { direction: opts.direction });
-  const source = opts.direction === "docker-to-native" ? pair.docker : pair.native;
-  const designed = opts.direction === "docker-to-native" ? pair.native : pair.docker;
+  const both = opts.both ?? ((plan: DeployPlan) => plan);
+  const source = both(opts.direction === "docker-to-native" ? pair.docker : pair.native);
+  const designed = both(opts.direction === "docker-to-native" ? pair.native : pair.docker);
   const destination = opts.destination?.(designed) ?? designed;
 
   let approveDecision: (req: ApprovalRequest) => boolean = () => true;
@@ -2139,6 +2143,174 @@ describe("T9211: Review hardening — Blocking #1-#7 & Non-blocking #1-#5", () =
         commitSha: PINNED_COMMIT_SHA,
       });
     }
+  });
+});
+
+describe("091: RCON's password on a move to native", () => {
+  const SECRET = "OPSCREW_GAME_RCON_PASSWORD";
+  const withRcon = (plan: DeployPlan): DeployPlan =>
+    DeployPlanSchema.parse({
+      ...plan,
+      app: {
+        ...plan.app,
+        env: [...plan.app.env, { name: "RCON_PASSWORD", secret: true, source: "generated" }],
+      },
+      gameServer: {
+        ...plan.gameServer,
+        agent: {
+          ...plan.gameServer?.agent,
+          rcon: {
+            port: 19999,
+            passwordVar: "RCON_PASSWORD",
+            protocol: "bercon",
+            dialect: "arma-reforger",
+          },
+          controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+        },
+      },
+    });
+  async function setup(faults?: FaultInjection) {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      both: withRcon,
+      ...(faults === undefined ? {} : { faults }),
+    });
+    // As a provision before the move left them.
+    for (const file of [generatedValuesFile(h.deps), h.deps.paths.files.deploySecrets]) {
+      await mkdir(dirname(file), { recursive: true });
+    }
+    const api = new FakeGitHub();
+    const githubSetup = { api, owner: "acme", repo: "gameserver", defaultBranch: "main" };
+    /** The secret's value when the native deploy's pull request was opened. */
+    const atProposal: (string | undefined)[] = [];
+    const propose = h.buildOptions().services?.proposeDeployFiles;
+    const options = (more: Partial<RunGameMigrationOptions> = {}) =>
+      h.buildOptions({
+        ...more,
+        services: {
+          githubSetup,
+          proposeDeployFiles: async (input) => {
+            atProposal.push(api.secrets.get(SECRET));
+            if (propose === undefined) throw new Error("The harness proposes no files.");
+            return propose(input);
+          },
+        },
+      });
+    const generated = async () =>
+      JSON.parse(await readFile(generatedValuesFile(h.deps), "utf8")) as {
+        env?: Record<string, string>;
+      };
+    return { h, api, atProposal, options, generated };
+  }
+
+  it("keeps the password the game has, says so with the plans, and sets it before the pull request", async () => {
+    const { h, api, atProposal, options, generated } = await setup();
+    const password = fakeSecret("generic-password", "migrate-rcon").replace(/[^A-Za-z0-9]/g, "");
+    expect(password).toMatch(/^[A-Za-z0-9]{24,128}$/);
+    const values = { env: { RCON_PASSWORD: password, OTHER: "kept" }, dbPassword: "kept-too" };
+    await writeFile(generatedValuesFile(h.deps), JSON.stringify(values), "utf8");
+    await writeFile(
+      h.deps.paths.files.deploySecrets,
+      JSON.stringify({ repo: "acme/gameserver", names: ["OPSCREW_HOST"], host: "server" }),
+      "utf8",
+    );
+
+    const preview = await runGameMigration(h.deps, options({ planOnly: true }));
+    expect(preview.outcome).toBe("plan-only");
+    const line = `OpsCrew sets the secret ${SECRET} in the repository's GitHub Actions secrets`;
+    expect(h.deps.reporter.text()).toContain(line);
+    expect(h.deps.reporter.text()).toContain("The game keeps the RCON password it has.");
+    expect(api.secrets.size).toBe(0);
+
+    const result = await runGameMigration(h.deps, options());
+    expect(result.outcome).toBe("cut-over");
+    expect(h.approvalRequests.length).toBeGreaterThan(0);
+    for (const request of h.approvalRequests) expect(request.details).toContain(line);
+    expect(atProposal).toEqual([password]);
+    expect(await generated()).toEqual(values);
+    // A provision without RCON later finds the name in the record and deletes the secret.
+    expect(JSON.parse(await readFile(h.deps.paths.files.deploySecrets, "utf8"))).toMatchObject({
+      names: [SECRET, "OPSCREW_HOST"],
+      host: "server",
+    });
+    expect(h.deps.audit.entries.map((entry) => entry.action)).toContain(`set secret ${SECRET}`);
+    const shown = [
+      h.deps.reporter.text(),
+      JSON.stringify([h.deps.audit.entries, h.approvalRequests, result, h.server.state]),
+      await readFile(h.deps.paths.files.plan, "utf8"),
+    ].join("\n");
+    expect(shown).not.toContain(password);
+    await h.assertNoLeaks(result);
+  });
+
+  it("generates one as provision does when there is none, keeps it, and sets the same on a rerun", async () => {
+    const { h, api, atProposal, options, generated } = await setup();
+    const result = await runGameMigration(h.deps, options());
+    expect(result.outcome).toBe("cut-over");
+    expect(h.approvalRequests[0]?.details).toContain("a new one that OpsCrew generates");
+    const password = (await generated()).env?.RCON_PASSWORD;
+    expect(password).toMatch(/^[A-Za-z0-9]{32}$/);
+    expect(atProposal).toEqual([password]);
+
+    // The run again after the cutover: also what repairs a secret that didn't arrive.
+    api.secrets.clear();
+    expect((await runGameMigration(h.deps, options())).outcome).toBe("cut-over");
+    expect(atProposal).toEqual([password, password]);
+  });
+
+  it("with --plan-only after the cutover, says what is left and changes nothing", async () => {
+    const { h, api, atProposal, options } = await setup();
+    expect((await runGameMigration(h.deps, options())).outcome).toBe("cut-over");
+    api.secrets.clear();
+    const before = {
+      plan: await readFile(h.deps.paths.files.plan, "utf8"),
+      applied: h.server.appliedPlans.length,
+      proposals: atProposal.length,
+      audited: h.deps.audit.entries.filter((entry) => entry.kind === "secret-set").length,
+    };
+    const preview = await runGameMigration(h.deps, options({ planOnly: true }));
+    expect(preview).toMatchObject({ outcome: "plan-only", step: "cut-over", plans: [] });
+    expect(preview.proposal).toBeUndefined();
+    expect(preview.next.join("\n")).toContain(`to set the secret ${SECRET} before it`);
+    expect(preview.next.join("\n")).toContain("opscrew game migrate --finish");
+    expect(api.secrets.size).toBe(0);
+    expect({
+      plan: await readFile(h.deps.paths.files.plan, "utf8"),
+      applied: h.server.appliedPlans.length,
+      proposals: atProposal.length,
+      audited: h.deps.audit.entries.filter((entry) => entry.kind === "secret-set").length,
+    }).toEqual(before);
+  });
+
+  it("changes nothing on the server without GitHub's access, or with a password the agent can't take", async () => {
+    const { h, options, api } = await setup();
+    await writeFile(
+      generatedValuesFile(h.deps),
+      JSON.stringify({ env: { RCON_PASSWORD: "too-short" } }),
+      "utf8",
+    );
+    await expect(runGameMigration(h.deps, options())).rejects.toThrow(
+      "RCON's password in RCON_PASSWORD isn't 24 to 128 letters and digits",
+    );
+    await writeFile(generatedValuesFile(h.deps), "{}", "utf8");
+    const { githubSetup: _setup, ...services } = options().services ?? {};
+    await expect(runGameMigration(h.deps, { ...options(), services })).rejects.toThrow();
+    expect(h.server.appliedPlans).toHaveLength(0);
+    expect(h.server.sourceRunning).toBe(true);
+    expect(h.approvalRequests).toHaveLength(0);
+    expect(api.secrets.size).toBe(0);
+  });
+
+  it("sets nothing when the move rolls back, and shows no such line without RCON", async () => {
+    const { h, api, options } = await setup({ failDestinationCheck: true });
+    expect((await runGameMigration(h.deps, options())).outcome).toBe("rolled-back");
+    expect(api.secrets.size).toBe(0);
+
+    const plain = await createRunHarness({ gameId: "armarserver", direction: "docker-to-native" });
+    await runGameMigration(plain.deps, plain.buildOptions());
+    expect(plain.deps.reporter.text()).not.toContain(SECRET);
+    expect(plain.approvalRequests.map((r) => r.details).join("\n")).not.toContain(SECRET);
   });
 });
 

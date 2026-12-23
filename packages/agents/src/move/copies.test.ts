@@ -1,0 +1,188 @@
+import { OpsCrewError } from "@opscrew/core";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { updateServerAddresses } from "../shared";
+import { moveWorld } from "./__fixtures__/world";
+import {
+  requireCopiesStopped,
+  requireNoRemovedServers,
+  runningCopies,
+  stoppedCopiesNote,
+} from "./copies";
+
+const words = { again: "opscrew cloudflare move --finish", noWayBack: true };
+
+describe("runningCopies", () => {
+  it("counts a worker the plan no longer has by the app's image, and no other service", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    const { running, images } = w.servers.data;
+    images.set("db", "postgres:17@sha256:1");
+    for (const [service, image] of [
+      ["mailer", "ghcr.io/acme/shop@sha256:2"],
+      ["reports", "ghcr.io/acme/shop:abc"],
+      ["blog", "ghcr.io/acme/shop/blog@sha256:3"],
+    ] as const) {
+      running.add(service);
+      images.set(service, image);
+    }
+    expect(await runningCopies(w.deps, w.plan, w.services, words)).toEqual([
+      { server: "data", services: ["mailer", "reports"] },
+    ]);
+  });
+});
+
+describe("a container Docker names only by its image's id", () => {
+  it("counts for a service the plan doesn't have, never for one of its services", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    const { running, images } = w.servers.data;
+    images.set("db", "0123456789ab");
+    running.add("mailer");
+    images.set("mailer", "sha256:0123456789abcdef");
+    expect(await runningCopies(w.deps, w.plan, w.services, words)).toEqual([
+      { server: "data", services: ["mailer"] },
+    ]);
+  });
+});
+
+describe("a server that is gone", () => {
+  const GONE =
+    "If server data no longer exists, first check in the provider's console that it is deleted or lost for good, not just turned off or unreachable: OpsCrew won't look there any more, and what a copy there still writes would be lost. Only then take it out of opscrew/plan.yaml (servers, each servers list that names it, scaling.autoscale.statelessCopies and network.members) and remove data under servers and ownServers in .opscrew/server.json. Then run `opscrew cloudflare move --finish` again.";
+
+  it("gives the way on when the server doesn't answer, over SSH or the private network", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.data.run = async () => ({ exitCode: 255, stdout: "", stderr: "" });
+    await expect(runningCopies(w.deps, w.plan, w.services, words)).rejects.toMatchObject({
+      message: "OpsCrew could not reach server data over SSH to see what runs there.",
+      hint: `Check that it is on and reachable, then run \`opscrew cloudflare move --finish\` again. ${GONE}`,
+    });
+    w.servers.data.run = async () => {
+      throw new OpsCrewError("COMMAND_FAILED", "The tunnel looks down.", { hint: "Check it." });
+    };
+    await expect(runningCopies(w.deps, w.plan, w.services, words)).rejects.toMatchObject({
+      message: "The tunnel looks down.",
+      hint: `Check it. ${GONE}`,
+    });
+  });
+
+  it("says nothing of it when Docker there answers with an error: the server exists", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.data.fail = /docker ps --filter/;
+    const error = await runningCopies(w.deps, w.plan, w.services, words).catch((e: unknown) => e);
+    expect((error as OpsCrewError).hint).not.toContain("no longer exists");
+  });
+
+  it("goes on once the server is out of the plan and of this computer's record", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    const { servers: _none, ...plan } = w.plan;
+    await expect(requireNoRemovedServers(w.deps, plan, words)).rejects.toMatchObject({
+      hint: expect.stringContaining(
+        "remove data under servers and ownServers in .opscrew/server.json",
+      ),
+    });
+    await updateServerAddresses(w.deps.paths, ({ servers: _gone, ...rest }) => rest);
+    expect(await runningCopies(w.deps, plan, w.services, words)).toEqual([]);
+  });
+});
+
+describe("a server of the user's own that is out of the plan and gone", () => {
+  const WAY =
+    "If server web-2 no longer exists, first check in the provider's console that it is deleted or lost for good, not just turned off or unreachable: OpsCrew won't look there any more, and what a copy there still writes would be lost. Only then remove web-2 under ownServers in .opscrew/server.json instead, and run `opscrew retarget` again.";
+  const own = { host: "203.0.113.40", port: 22, user: "admin", agent: true as const };
+  const abort = { command: "opscrew retarget --abort", restart: "opscrew retarget --to own" };
+
+  it.each([
+    [
+      "at the start",
+      { again: "opscrew retarget" },
+      "Run `opscrew provision`: it takes the app off server web-2. Then run `opscrew retarget` again.",
+    ],
+    [
+      "in a move in progress",
+      { again: "opscrew retarget", abort },
+      "Run `opscrew retarget --abort` first, then `opscrew provision`: it takes the app off server web-2. Then run `opscrew retarget --to own` again.",
+    ],
+  ])("has a way on %s, which works", async (_when, ordinary, provision) => {
+    const w = await moveWorld({ step: "deployed" });
+    await updateServerAddresses(w.deps.paths, (c) => ({ ...c, ownServers: { "web-2": own } }));
+    await expect(requireNoRemovedServers(w.deps, w.plan, ordinary)).rejects.toMatchObject({
+      hint: `${provision} ${WAY}`,
+    });
+    await updateServerAddresses(w.deps.paths, ({ ownServers: _gone, ...rest }) => rest);
+    await requireNoRemovedServers(w.deps, w.plan, ordinary);
+  });
+
+  it("names only the user's own servers: provision removes a cloud server that is gone", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    await updateServerAddresses(w.deps.paths, (c) => ({
+      ...c,
+      servers: { ...c.servers, "web-3": { ipv4: "203.0.113.41" } },
+      ownServers: { "web-2": own },
+    }));
+    await expect(
+      requireNoRemovedServers(w.deps, w.plan, { again: "opscrew retarget" }),
+    ).rejects.toMatchObject({
+      hint: `Run \`opscrew provision\`: it takes the app off server web-3 and server web-2. Then run \`opscrew retarget\` again. ${WAY}`,
+    });
+  });
+});
+
+describe("a worker whose copies scale on its queue", () => {
+  /** The worker `mailer` with a copy on `data`, which `scaling.workerAutoscale` starts and stops. */
+  const scaled = (plan: DeployPlan) =>
+    ({
+      ...plan,
+      processes: {
+        ...plan.processes,
+        workers: [{ name: "mailer", command: "node mailer.js", source: "user", servers: ["data"] }],
+      },
+      scaling: { workerAutoscale: {} },
+    }) as unknown as DeployPlan;
+
+  it("counts a copy the controller started, not one it stopped", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.data.running.add("mailer");
+    expect(await runningCopies(w.deps, scaled(w.plan), w.services, words)).toEqual([
+      { server: "data", services: ["mailer"] },
+    ]);
+    // Its container stays there, exited: it writes nothing.
+    w.servers.data.running.delete("mailer");
+    expect(await runningCopies(w.deps, scaled(w.plan), w.services, words)).toEqual([]);
+  });
+
+  it("stops the controller's timer first, and says how to start it again", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.data.running.add("mailer");
+    await expect(
+      requireCopiesStopped(w.deps, scaled(w.plan), w.services, words),
+    ).rejects.toMatchObject({
+      hint: "First stop the controller that starts copies by itself, as an administrator on the app's server: `sudo systemctl stop opscrew-autoscale@shop.timer`. Then, as deploy, stop the copies for the move: on server data, run `cd /srv/apps/shop && docker compose stop mailer`. Then run `opscrew cloudflare move --finish` again. The deploy it runs starts the copies again; once the move is finished, start the controller again: `sudo systemctl start opscrew-autoscale@shop.timer`.",
+    });
+    expect(stoppedCopiesNote(scaled(w.plan))).toContain(
+      "Start the controller again too, as an administrator on the app's server: `sudo systemctl start opscrew-autoscale@shop.timer`.",
+    );
+  });
+});
+
+describe("the by-hand stop with automatic scaling", () => {
+  /** A copy on `data`, which `scaling.autoscale` starts by itself. */
+  const scaled = (plan: DeployPlan) =>
+    ({
+      ...plan,
+      app: { ...plan.app, servers: ["data"] },
+      scaling: { autoscale: {} },
+    }) as unknown as DeployPlan;
+
+  it("stops the controller's timer first, and says how to start it again", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.data.running.add("app");
+    await expect(
+      requireCopiesStopped(w.deps, scaled(w.plan), w.services, words),
+    ).rejects.toMatchObject({
+      hint: "First stop the controller that starts copies by itself, as an administrator on the app's server: `sudo systemctl stop opscrew-autoscale@shop.timer`. Then, as deploy, stop the copies for the move: on server data, run `cd /srv/apps/shop && docker compose stop app`. Then run `opscrew cloudflare move --finish` again. The deploy it runs starts the copies again; once the move is finished, start the controller again: `sudo systemctl start opscrew-autoscale@shop.timer`.",
+    });
+    expect(stoppedCopiesNote(scaled(w.plan))).toContain(
+      "Start the controller again too, as an administrator on the app's server: `sudo systemctl start opscrew-autoscale@shop.timer`.",
+    );
+    expect(stoppedCopiesNote(w.plan)).toBeUndefined();
+  });
+});

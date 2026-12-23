@@ -19,6 +19,7 @@ import {
 import { deleteDeployBranch } from "../destroy/portainer";
 import { cancelTerm, snapshotsOutlive } from "../destroy/texts";
 import { commandFlags } from "../environments/choice";
+import { lostWritesNote } from "../move/copies";
 import { publishDeploySetup } from "../provision";
 import { previousBucketKeyFile } from "../provision/storage";
 import { deployBranchOf, endBilling, readOldOwnServer, trackedFiles } from "../shared";
@@ -162,6 +163,14 @@ async function finish(
     ? earlierSnapshotsLine(previousCloud(move).provider, app, earlier, await takenSnapshot(session))
     : undefined;
   if (earlierLine !== undefined) deps.reporter.info(earlierLine);
+
+  // A move an older OpsCrew switched may have copied the data while copies elsewhere wrote.
+  const lost = lostWritesNote(session.plan, sideWords(fresh, "new"));
+  if (lost !== undefined) {
+    deps.reporter.warn(
+      `${lost} ${upperFirst(old)} still has it until this finish removes it: check, and copy over what is missing, before you type ${app}.`,
+    );
+  }
 
   // 0c. The old app server leaves the private network of the servers that stay.
   const left = await leaveMoveNetwork(session);

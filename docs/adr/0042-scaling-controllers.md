@@ -151,7 +151,8 @@ These facts shape the decision:
     waits. Workers' copies stay as ADR 0039 runs them.
   - It scales only on `cpu_percent` and `memory_percent`, read with `docker stats` on each web
     server. A recipe with `request_latency_ms` is refused at install until a front proxy metric
-    is chosen (decided point 4).
+    is chosen (decided point 4). Since #525 the plan's schema refuses it, so none reaches the
+    install (amended 2026-12-23).
 - **Version 2, created servers,** comes as an amendment to this ADR before anyone builds it. The
   copy becomes a server the controller creates and destroys at a provider whose servers bill by
   the hour. Its prerequisites:
