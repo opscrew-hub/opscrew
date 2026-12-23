@@ -138,6 +138,10 @@
     `github-secrets` approval; and it lets the deploys go on. Without the second step the next deploy
     writes the old primary's address back. `--plan-only` shows the same, a run that stops at any step
     goes on when run again, and `move --finish` works afterwards.
+    Also `opscrew retarget` after the app's own server was lost with the primary on it: today it
+    creates the server, then refuses its first deploy because of the promotion's pause, which the
+    guide ends by hand. It ends that pause itself after the same checks as provision, or refuses
+    before it creates or stores anything.
   - **Effort:** high.
 - [ ] T10015 A controller that doesn't run is seen (after T10014)
   - **Owns:** the controllers' scripts for the run line, `packages/agents/src/status/controllers.ts`,
@@ -180,6 +184,10 @@
     The kept controller's calls to the removed `autoscale-pool-action.sh` are replaced, and `stop`'s
     guard reads this program's own record instead of `.controllers/pool/.provisioned-copies`, which
     nothing writes since T10018.
+    From T10018's review: a created server that isn't ready after a set time is deleted (a failed
+    first start leaves it off for good), and a price in another currency than the approved one is
+    refused, as the pool's project can belong to another account than `HCLOUD_TOKEN`'s. A create
+    that is refused, say for a size out of stock, waits longer before each next try.
   - **Effort:** xhigh.
 - [ ] T10020 A created copy (after T10019)
   - **Accept:** points 10 and 11. A deploy during a create, and a rotation, end with every copy on
@@ -202,6 +210,8 @@
       share a key and an address.
     - Until then a record on this computer makes restore, promotion, rotation, `stop` and moves
       refuse, also when the pool is already out of the plan and `provision` didn't run or failed.
+    - From T10018's review: `status` calls an outage at the provider an isolation alert. A probe
+      that couldn't be read is a note there, as in `drift`.
   - **Effort:** high.
 - [ ] T10008 Web and worker servers on demand (after T10017 to T10021)
   - **Accept:** decision 9, FR-10010 and point 14. `on-demand` is accepted. The rehearsal also catches

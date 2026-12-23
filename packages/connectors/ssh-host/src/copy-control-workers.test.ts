@@ -190,16 +190,15 @@ describe.skipIf(!BASH_AVAILABLE)("opscrew-copy-control <app> --workers <names>",
     });
     expect(harness.exists(IDLE)).toBe(true);
     // The stop goes on after the answer.
-    for (let i = 0; i < 100 && !harness.exists("/state/compose.log"); i++) {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-    expect(harness.read("/state/compose.log")).toMatch(/ stop mailer image=\n$/);
+    expect(await until(harness, "/state/compose.log")).toMatch(/ stop mailer image=\n$/);
   });
 });
 
 /** Waits for what a command left running in the background. */
 async function until(harness: ShellHarness, path: string): Promise<string | undefined> {
-  for (let i = 0; i < 100 && !harness.exists(path); i++) {
+  // The shell makes the file before the command writes its line.
+  const written = () => harness.exists(path) && harness.read(path)?.endsWith("\n");
+  for (let i = 0; i < 100 && !written(); i++) {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   return harness.read(path);
