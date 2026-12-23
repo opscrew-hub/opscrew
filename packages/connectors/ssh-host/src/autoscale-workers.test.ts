@@ -658,6 +658,8 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       expect(fleet.active()).toEqual([]);
       rmSync(join(fleet.root, "wont-start"));
       expect(fleet.run(180)).toEqual([]);
+      // Its alert stays until the next attempt.
+      expect(fleet.actions.at(-1)).toMatchObject({ action: "refused-state", alertOwner: true });
       expect(fleet.run(3720)).toEqual(["start app mailer"]);
       expect(fleet.active()).toEqual(["app"]);
     },
@@ -993,11 +995,105 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
         next.run(0);
         next.run(60);
         expect(next.actions.map((a) => a.action)).toEqual(["refused-state", "resumed"]);
-        // One of a worker it still scales is that worker's to close.
+        // One of a worker it still scales, whose recovery a run cut off after its state never said.
         next.write("apps/shop/.controllers/actions.log", log.replace("reports", "mailer"));
         next.run(120);
-        expect(next.actions).toHaveLength(1);
+        next.run(180);
+        expect(next.actions.map((a) => [a.action, a.holder])).toEqual([
+          ["refused-state", "i:mailer"],
+          ["resumed", "run-120:mailer"],
+        ]);
       }
+    },
+    SLOW,
+  );
+
+  it(
+    "keeps the alert of a worker that doesn't start until a start works or the queue is short",
+    async () => {
+      const failing = async (entry: Entry) => {
+        const fleet = await Fleet.create(workersOnly([entry]));
+        fleet.set("app", "mailer", 1);
+        fleet.backlog("mailer", "echo 50");
+        fleet.write("refuse-w-2", "opscrew-copy-control: refused release\n");
+        return { fleet, said: () => fleet.actions.map((a) => a.action) };
+      };
+      const one = await failing({});
+      one.fleet.run(0);
+      expect(one.said()).toEqual(["refused-state"]);
+      // In its cooldown: neither closed nor said again.
+      one.fleet.run(60);
+      one.fleet.run(240);
+      expect(one.said()).toEqual(["refused-state"]);
+      one.fleet.run(300);
+      expect(one.said()).toEqual(["refused-state", "refused-state"]);
+      one.fleet.run(360);
+      rmSync(join(one.fleet.root, "refuse-w-2"));
+      expect(one.fleet.run(600)).toEqual(["start w-2 mailer"]);
+      one.fleet.run(660);
+      expect(one.said()).toEqual(["refused-state", "refused-state", "scale-out"]);
+
+      // After the cooldown the queue must be long for some time again, and nothing is decided.
+      const two = await failing({ cooldownSeconds: 60, sustainedSeconds: 120 });
+      for (const at of [0, 60, 120]) two.fleet.run(at);
+      expect(two.said()).toEqual(["refused-state"]);
+      two.fleet.run(180);
+      two.fleet.run(240);
+      expect(two.said()).toEqual(["refused-state"]);
+      // Without a reading nobody knows, too.
+      two.fleet.backlog("mailer", "exit 1");
+      two.fleet.run(270);
+      expect(two.said()).toEqual(["refused-state"]);
+      // Its last copy keeps a small backlog: nothing more is due.
+      two.fleet.backlog("mailer", "echo 1");
+      two.fleet.run(300);
+      two.fleet.run(360);
+      expect(two.said()).toEqual(["refused-state", "resumed"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "keeps the alert of a stop that a server didn't take until the copy has stopped, or isn't the worker's",
+    async () => {
+      const steady = async (servers: string[]) => {
+        const fleet = await Fleet.create(workersOnly([{ copies: servers }]));
+        fleet.set("app", "mailer", 1);
+        fleet.set("w-2", "mailer", 1);
+        fleet.backlog("mailer", "echo 5");
+        fleet.run(0);
+        fleet.backlog("mailer", "echo 0");
+        fleet.write("refuse-w-2", "opscrew-copy-control: refused release\n");
+        fleet.run(60);
+        expect(fleet.state.workers[0]).toMatchObject({ draining: "w-2" });
+        fleet.backlog("mailer", "echo 5");
+        const closed = () =>
+          fleet.actions.map((a) => a.action).filter((action) => action !== "refused-state");
+        return { fleet, closed };
+      };
+      const one = await steady(["w-2"]);
+      one.fleet.run(120);
+      one.fleet.run(180);
+      expect(one.closed()).toEqual([]);
+      rmSync(join(one.fleet.root, "refuse-w-2"));
+      expect(one.fleet.run(240)).toEqual(["stop w-2 mailer"]);
+      one.fleet.set("w-2", "mailer", 0);
+      // A long queue in the cooldown doesn't bring the alert back.
+      one.fleet.backlog("mailer", "echo 50");
+      one.fleet.run(300);
+      expect(one.closed()).toEqual(["drained"]);
+      expect(one.fleet.actions.at(-1)).toMatchObject({ action: "drained" });
+
+      const two = await steady(["w-2", "w-3"]);
+      two.fleet.write(
+        "apps/shop/.controllers/autoscale.json",
+        autoscaleRecipeText("shop", workersOnly([{ copies: ["w-3"] }])),
+      );
+      two.fleet.run(120);
+      expect(two.closed()).toEqual(["resumed"]);
+      two.fleet.run(180);
+      expect(two.closed()).toEqual(["resumed"]);
+      expect(two.fleet.actions.at(-1)).toMatchObject({ holder: "run-120:mailer" });
     },
     SLOW,
   );

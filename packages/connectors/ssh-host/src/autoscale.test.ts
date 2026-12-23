@@ -155,6 +155,8 @@ interface AutoscaleFixtureOptions {
   tamperRecipe?: boolean;
   tamperBundle?: boolean;
   startUpstreamsExitCode?: number;
+  /** How many of the first `start.sh upstreams` calls fail. */
+  startUpstreamsFails?: number;
   /** Replaces `docker run` decision output while keeping recipe/bundle SHA checks active. */
   decisionOverride?: Record<string, unknown>;
   /** For `poolMode: "on-demand"`: copies already in `.controllers/pool/.provisioned-copies`. */
@@ -271,6 +273,7 @@ if [ -f '${toPosixPath(join(ctrlDir, "active-copies"))}' ]; then
   active="$(tr '\\n' ',' < '${toPosixPath(join(ctrlDir, "active-copies"))}' | sed 's/,$//')"
 fi
 printf 'start.sh:%s:locked=%s:active=%s\\n' "\${1:-}" "\${OPSCREW_CONTROLLER_LOCKED:-}" "$active" >> '${toPosixPath(eventsLog)}'
+if [ "$(grep -c '^start.sh:' '${toPosixPath(eventsLog)}')" -le ${opts.startUpstreamsFails ?? 0} ]; then exit 1; fi
 exit ${startExit}
 `,
     "utf8",
@@ -1087,6 +1090,71 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
     }
     // A worker that an earlier recipe scaled: nothing here scales workers.
     expect(await actionsOfRuns([{}, {}], alertLine("run-x:reports"))).toEqual([["resumed"], []]);
+  }, 600_000);
+
+  it("stops a copy that never served, once the front proxy surely doesn't send to it, and starts it again later", async () => {
+    const nowSec = 1_760_000_600;
+    const hot = {
+      nowSec,
+      activeCopies: [],
+      primaryCpuPercent: 90,
+      state: { cpuHotSinceMs: (nowSec - 240) * 1000 },
+    };
+    const ill = {
+      "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, healthy: false },
+    };
+    const start = `ssh:deploy@10.99.0.12:start ${APP_IMAGE}`;
+    const stop = "ssh:deploy@10.99.0.12:stop";
+    const without = "start.sh:upstreams:locked=1:active=";
+    const cases: [AutoscaleFixtureOptions, string[]][] = [
+      [{ copies: ill }, [start, without, stop]],
+      // The proxy may have taken the new list all the same: its requests end first.
+      [{ startUpstreamsFails: 1 }, [start, `${without}web-2`, without, "sleep:40", stop]],
+      // Nobody knows what the proxy does: the copy goes on.
+      [{ startUpstreamsExitCode: 1 }, [start, `${without}web-2`, without]],
+      [{ copies: ill, startUpstreamsExitCode: 1 }, [start, without]],
+    ];
+    for (const [fault, events] of cases) {
+      const res = await runAutoscaleFixture({ ...hot, ...fault });
+      expect(res.exitCode).toBe(1);
+      expect(res.actions).toMatchObject([{ action: "refused-state", alertOwner: true }]);
+      expect(res.activeCopies).toEqual([]);
+      const seen = res.events.filter((e) => !/^(curl:|sleep:2$)|:(status|stats)$/.test(e));
+      expect([fault, seen]).toEqual([fault, events]);
+    }
+    const again = await runAutoscaleFixture({
+      ...hot,
+      state: { ...hot.state, lastScaleAtMs: (nowSec - 300) * 1000 },
+      log: alertLine("run-x"),
+    });
+    expect(again.events).toContain(start);
+    expect(again.actions.at(-1)).toMatchObject({ action: "scale-out" });
+    expect(again.activeCopies).toEqual(["web-2"]);
+  }, 600_000);
+
+  it("updates the front proxy before it closes an alert, and only then", async () => {
+    const calls = async (options: AutoscaleFixtureOptions) => {
+      const res = await runAutoscaleFixture({
+        activeCopies: ["web-2"],
+        copies: { "10.99.0.12": { running: true, cpuPercent: 50, memoryPercent: 10 } },
+        primaryCpuPercent: 50,
+        ...options,
+      });
+      expect(res.exitCode).toBe(0);
+      return [
+        res.events.filter((e) => e.startsWith("start.sh:")),
+        res.actions.slice(options.log === undefined ? 0 : 1).map((a) => a.action),
+      ];
+    };
+    const update = ["start.sh:upstreams:locked=1:active=web-2"];
+    const log = alertLine("run-x");
+    expect(await calls({ log })).toEqual([update, ["resumed"]]);
+    // It still leaves a copy out, so the alert stays.
+    expect(await calls({ log, startUpstreamsExitCode: 1 })).toEqual([update, []]);
+    // Nothing is open: the proxy is left alone.
+    expect(await calls({})).toEqual([[], []]);
+    const closed = log.replace("refused-state", "resumed").replace(',"alertOwner":true', "");
+    expect(await calls({ log: closed })).toEqual([[], []]);
   }, 600_000);
 
   it("honors live lease left by another run and proceeds once lease expires", async () => {
