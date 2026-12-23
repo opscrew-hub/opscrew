@@ -9,7 +9,6 @@
  * runtime by itself: a plan without `rubyRuntime` stays as it was. As feature 084's
  * `python-runtime.ts`, with the builder's switch of feature 083's `php-runtime.ts`.
  */
-import { join } from "node:path";
 import { listText, OpsCrewError } from "@opscrew/core";
 import { detectRubyRuntime, type RubyRuntimeSignals } from "@opscrew/detect";
 import { quotedOr, type RubyBuiltApp, rubySizing } from "@opscrew/iac-templates";
@@ -29,6 +28,7 @@ import {
 } from "@opscrew/plan-schema";
 import { BUILDER_NAMES } from "./builder";
 import { appDirOf } from "./code-changes";
+import { npmTokenFiles } from "./npm-tokens";
 
 /** The Ruby fields of `app.build` ({@link RUBY_BUILD_FIELD_KINDS}), any of them set. */
 export type RubySettings = Partial<Pick<AppBuild, RubyBuildField>>;

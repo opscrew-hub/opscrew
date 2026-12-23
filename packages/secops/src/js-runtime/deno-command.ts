@@ -121,7 +121,7 @@ const UNSTABLE =
   "bare-node-builtins|broadcast-channel|bundle|byonm|cron|detect-cjs|ffi|fs|http|kv|lazy-dynamic-imports|lockfile-v5|net|no-legacy-abort|node-globals|npm-lazy-caching|otel|process|raw-imports|sloppy-imports|subdomain-wildcards|temporal|tsgo|unsafe-proto|vsock|webgpu|worker-options";
 /** Deno's flags without a value, or with one that is never the next word. */
 const SWITCH = new RegExp(
-  String.raw`^(?:--(?:cached-only|no-prompt|quiet|no-lock|no-remote|no-npm|no-config|no-check|check|no-code-cache|parallel|reload|frozen|frozen-lockfile|vendor|node-modules-dir|use-env-proxy|no-use-env-proxy|env-file|env|unstable(?:-(?:${UNSTABLE}))?|allow-(?:net|env|read|write)|deny-(?:net|env|read|write|run|ffi|sys|import)|ignore-(?:read|env))|-[NERWqr]+)$`,
+  `^(?:--(?:cached-only|no-prompt|quiet|no-lock|no-remote|no-npm|no-config|no-check|check|no-code-cache|parallel|reload|frozen|frozen-lockfile|vendor|node-modules-dir|use-env-proxy|no-use-env-proxy|env-file|env|unstable(?:-(?:${UNSTABLE}))?|allow-(?:net|env|read|write)|deny-(?:net|env|read|write|run|ffi|sys|import)|ignore-(?:read|env))|-[NERWqr]+)$`,
 );
 /** Deno's flags with their value after `=`. */
 const SETTING =

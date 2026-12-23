@@ -57,7 +57,8 @@ export function isNpmSettingsFile(file: string): boolean {
 
 /** How `file`, a settings file ({@link isNpmSettingsFile}), names the variable NPM_TOKEN. */
 export function npmTokenVariable(file: string): string {
-  return isBunSettings(file) ? "$NPM_TOKEN" : "\${NPM_TOKEN}";
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: npm's own syntax, not a template.
+  return isBunSettings(file) ? "$NPM_TOKEN" : "${NPM_TOKEN}";
 }
 
 /** What `value` holds of a credential, or undefined for a variable, a placeholder and nothing. */

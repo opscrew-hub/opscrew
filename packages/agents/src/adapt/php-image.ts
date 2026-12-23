@@ -126,7 +126,7 @@ export async function renderPhpImage(
   const extensions = [...new Set(needs.extensions.map((name) => INSTALLER_NAMES[name] ?? name))];
   const arch = targetArch(plan.target);
   const digest = resolveImageDigest === undefined ? {} : { resolveImageDigest };
-  const found = await imageNpmTokens(root, facts, build);
+  const found = await imageNpmTokens(root, facts, plan.app.build);
   const tokens = found === undefined ? {} : { npmTokenFiles: found.files };
   try {
     if (build.runtime === "frankenphp-octane") {

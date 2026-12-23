@@ -466,7 +466,7 @@ describe("secrets/npm-registry-token", () => {
       // Not valid YAML: its lines are looked at.
       [".yarnrc.yml", `a: [\nnpmAuthToken: ${secret}\n`, value(2)],
       ["bunfig.toml", `[install.registry]\ntoken = """${secret}"""\n`, value(2)],
-      ["bunfig.toml", `[install.registry]\ntoken = \'\'\'\n${secret}\'\'\'\n`, value(3)],
+      ["bunfig.toml", `[install.registry]\ntoken = '''\n${secret}'''\n`, value(3)],
       [
         "bunfig.toml",
         `[install]\nregistry = """https://ci:${secret}@npm.example.com/"""\n`,

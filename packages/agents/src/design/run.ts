@@ -2769,17 +2769,18 @@ async function design(
           );
     if (stale !== undefined) warn(stale);
   }
-  const { build: planned, dockerfile: dockerfilePath } = plan.app;
+  const image = plan.app.build;
   // A Ruby and a JavaScript runtime's own checks, above, say it of theirs.
   const tokens =
-    planned === undefined || (planned.jsRuntime ?? planned.rubyRuntime) !== undefined
+    image === undefined || (image.jsRuntime ?? image.rubyRuntime) !== undefined
       ? undefined
-      : await imageNpmTokens(paths.root, facts, planned);
+      : await imageNpmTokens(paths.root, facts, image);
   if (tokens !== undefined) {
+    const { dockerfile } = plan.app;
     const checked = await checkNpmTokens(paths.root, tokens, {
-      path: dockerfilePath,
-      existing: await readTextIfExists(join(paths.root, ...dockerfilePath.split("/"))),
-      folder: planned?.runtime.language === "php" ? appDirOf(facts) : ".",
+      path: dockerfile,
+      existing: await readTextIfExists(join(paths.root, ...dockerfile.split("/"))),
+      folder: image?.runtime.language === "php" ? appDirOf(facts) : ".",
       command: designCommand,
     });
     if (checked.refused.length > 0) {

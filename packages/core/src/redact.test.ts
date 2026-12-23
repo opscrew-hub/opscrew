@@ -866,7 +866,7 @@ describe("DEFAULT_REDACTION_RULES", () => {
     const at = ids.indexOf("url-password");
     expect(declared.length).toBeGreaterThan(0);
     expect(ids.slice(at - declared.length, at)).toEqual(declared.map((entry) => entry.id));
-    expect(ids.slice(at)).toEqual(["url-password", "labelled-secret"]);
+    expect(ids.slice(at)).toEqual(["url-password", "npm-auth-ident", "labelled-secret"]);
     for (const entry of declared) {
       const rule = DEFAULT_REDACTION_RULES.find((r) => r.id === entry.id);
       expect(rule?.pattern).toBe(entry.pattern);
