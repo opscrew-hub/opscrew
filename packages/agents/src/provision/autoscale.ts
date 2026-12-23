@@ -17,6 +17,7 @@ import {
   type AutoscaleFacts,
   applyHostPlan,
   autoscaleRecipeText,
+  COPY_CONTROL_KEY_COMMENT,
   COPY_CONTROL_PRIVATE_KEY_REL,
   copyControlPublicKeySha256,
   type DesiredAutoscale,
@@ -45,7 +46,7 @@ import { APP_SERVER, type DeployPlan, onOneServer, workflowPathFor } from "@opsc
 import type { PhaseDeps } from "../context";
 import { convertMoney, roundCents } from "../design/cost";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
-import { loginShell } from "../shared/servers";
+import { extraServers, loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
 import { clearApprovedControllerHash, recordApprovedControllerHash } from "../status/controllers";
 import { buildCloudIsolationProbeCommand, parseCloudIsolationProbe } from "./crash-loop";
@@ -648,6 +649,86 @@ export function buildCopyKeyMisplacedProbeCommand(): string {
   return `sh -c ${shellQuote(body)}`;
 }
 
+/** Read-only: whether `app`'s server has the controller's key, which stays there once it was made. */
+function buildCopyKeyMadeProbeCommand(app: string): string {
+  const key = shellQuote(`/srv/apps/${app}/${COPY_CONTROL_PRIVATE_KEY_REL}`);
+  return `sh -c ${shellQuote(`if [ -f ${key} ]; then echo copy_key_made:yes; else echo copy_key_made:no; fi`)}`;
+}
+
+/**
+ * Read-only: the apps whose copy-control key line a server has, one `copy_key:<app>` line each,
+ * then `copy_keys:read`. A file that can't be read fails: it says nothing about the key.
+ */
+export function buildCopyKeysProbeCommand(): string {
+  const body = [
+    "set -eu",
+    'h="$(getent passwd deploy | cut -d: -f6)" || h=',
+    'ak="$h/.ssh/authorized_keys"',
+    'if [ -n "$h" ] && [ -e "$ak" ]; then',
+    '  keys="$(cat "$ak")"',
+    `  printf '%s\\n' "$keys" | sed -n 's/^.*[[:space:]]${COPY_CONTROL_KEY_COMMENT}\\([a-z0-9][a-z0-9-]*\\)$/copy_key:\\1/p'`,
+    "fi",
+    "echo copy_keys:read",
+  ].join("\n");
+  return `sh -c ${shellQuote(body)}`;
+}
+
+/**
+ * Takes the controller's key line off every server that runs no copies any more (T10014). Call it
+ * only once the controller's new recipe is in place, or no controller is: until then the installed
+ * one may still have a copy there to stop. A failure is said and never stops the run: the next
+ * provision looks at every server again, so nothing has to be remembered.
+ */
+async function removeLeftCopyKeys(
+  deps: PhaseDeps,
+  input: Parameters<typeof applyAutoscaleController>[1],
+  copyShell: (server: string) => Promise<RemoteExec>,
+  apply: HostAdapterApi["apply"],
+): Promise<HostPlanOutcome[]> {
+  const { app } = input.plan;
+  const controlled = new Set(controlledCopies(input.plan).map((copy) => copy.name));
+  const outcomes: HostPlanOutcome[] = [];
+  for (const server of extraServers(input.plan).filter((name) => !controlled.has(name))) {
+    try {
+      const remote = await copyShell(server);
+      const probe = await remote.run(buildCopyKeysProbeCommand(), { timeoutMs: 30_000 });
+      if (probe.exitCode !== 0 || !/^copy_keys:read$/m.test(probe.stdout)) {
+        throw new Error(`its SSH keys could not be read (exit ${probe.exitCode})`);
+      }
+      const keys = [...probe.stdout.matchAll(/^copy_key:(.+)$/gm)].map((match) => match[1]);
+      if (!keys.includes(app.name)) continue;
+      outcomes.push(
+        await approveAndApplyHostPlan(deps, {
+          plan: planCopyControl({
+            app: app.name,
+            enabled: false,
+            currentPresent: true,
+            // The command stays while another app's key runs it.
+            removeScript: keys.every((name) => name === app.name),
+          }),
+          remote,
+          apply,
+          verifyLogin: async () => true,
+          title: `Remove the autoscaling controller's key from server "${server}", which no longer runs copies of "${app.name}" that scale`,
+          server: `server "${server}"`,
+          planOf: `copy-control on "${server}"`,
+          upToDate: `Server "${server}" has no copy-control key for "${app.name}".`,
+          command: input.command,
+          phase: input.phase,
+          ...(input.planOnly === true ? { planOnly: true } : {}),
+          secrets: async () => ({}),
+          applying: `Removing the autoscaling controller's key from server "${server}"`,
+        }),
+      );
+    } catch (error) {
+      deps.reporter.warn(
+        `Server "${server}" may still accept the autoscaling controller's key, which can only start, stop and read this app's copies there, and which nothing uses any more: ${deps.redactor.redact(error instanceof Error ? error.message : String(error))}. \`${input.command}\` tries again at its next run.`,
+      );
+    }
+  }
+  return outcomes;
+}
+
 async function defaultInspectServerContext(
   remote: RemoteExec,
   app: string,
@@ -706,7 +787,9 @@ export async function applyAutoscaleController(
     input.host?.inspectApp !== undefined ||
     (input.hadAutoscale ??
       (await committedHasAutoscale(deps.paths.root, deps.paths.files.plan, deps.runner)));
-  if (!enabled && !hadAutoscale) return [];
+  // A server can still have the controller's key from an earlier run or version, in an app with
+  // extra servers.
+  if (!enabled && !hadAutoscale && extraServers(plan).length === 0) return [];
 
   if (enabled) {
     await requireDeployWorkflowSupportsAutoscale(deps.paths.root, plan, deps.runner);
@@ -716,6 +799,12 @@ export async function applyAutoscaleController(
     input.host?.appRemote !== undefined
       ? await input.host.appRemote()
       : await deployShell(deps, plan, input.services);
+  if (!hadAutoscale) {
+    const made = await appRemote?.run(buildCopyKeyMadeProbeCommand(plan.app.name), {
+      timeoutMs: 15_000,
+    });
+    if (made === undefined || !/^copy_key_made:yes$/m.test(made.stdout)) return [];
+  }
   if (appRemote === undefined) {
     if (input.planOnly === true) {
       deps.reporter.info(
@@ -747,6 +836,11 @@ export async function applyAutoscaleController(
   const baseApply = input.host?.apply ?? input.services.own?.host?.apply ?? applyHostPlan;
   const phrase = autoscaleConfirmPhrase(plan);
   const outcomes: HostPlanOutcome[] = [];
+  const apply: HostAdapterApi["apply"] = (r, p, opts) => baseApply(r, p, { ...opts, rootImage });
+  const copyShell = async (server: string) =>
+    input.host?.copyRemote !== undefined
+      ? await input.host.copyRemote(server)
+      : (await loginShell(deps, plan, server, input.services)).remote;
 
   if (!enabled) {
     const installed = appCtx.autoscaleFacts?.instances.some(
@@ -754,7 +848,7 @@ export async function applyAutoscaleController(
         item.app === plan.app.name &&
         (item.dropIn !== null || item.recipe !== null || item.timer.enabled || item.timer.active),
     );
-    if (!installed) return [];
+    if (!installed) return removeLeftCopyKeys(deps, input, copyShell, apply);
     const removePlan = planAutoscale({
       app: plan.app.name,
       remove: true,
@@ -764,7 +858,7 @@ export async function applyAutoscaleController(
     const outcome = await approveAndApplyHostPlan(deps, {
       plan: removePlan,
       remote: appRemote,
-      apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
+      apply,
       verifyLogin: async () => true,
       title: `Remove bounded autoscaling controller for "${plan.app.name}"`,
       server: "the app server",
@@ -782,6 +876,9 @@ export async function applyAutoscaleController(
       await clearApprovedControllerHash(deps.paths, "autoscale");
     }
     outcomes.push(outcome);
+    if (outcome.applied || input.planOnly === true) {
+      outcomes.push(...(await removeLeftCopyKeys(deps, input, copyShell, apply)));
+    }
     return outcomes;
   }
 
@@ -794,10 +891,7 @@ export async function applyAutoscaleController(
   let copyKeyMisplaced = appCtx.copyKeyMisplaced;
 
   for (const { name: copyServer } of copies) {
-    const copyRemote =
-      input.host?.copyRemote !== undefined
-        ? await input.host.copyRemote(copyServer)
-        : (await loginShell(deps, plan, copyServer, input.services)).remote;
+    const copyRemote = await copyShell(copyServer);
     copyRemotes.set(copyServer, copyRemote);
 
     const extra = plan.servers?.find((s) => s.name === copyServer);
@@ -869,7 +963,7 @@ export async function applyAutoscaleController(
     const copyOutcome = await approveAndApplyHostPlan(deps, {
       plan: copyPlan,
       remote: copyRemote,
-      apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
+      apply,
       verifyLogin: async () => true,
       title: `Install copy-control command on server "${copyServer}" for "${plan.app.name}"`,
       server: `server "${copyServer}"`,
@@ -908,7 +1002,7 @@ export async function applyAutoscaleController(
   const autoscaleOutcome = await approveAndApplyHostPlan(deps, {
     plan: hostPlan,
     remote: appRemote,
-    apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
+    apply,
     verifyLogin: async () => true,
     title: `Install bounded autoscaling controller for "${plan.app.name}"`,
     server: "the app server",
@@ -924,10 +1018,15 @@ export async function applyAutoscaleController(
     secrets: async () => ({}),
     applying: `Installing bounded autoscaling controller for "${plan.app.name}"`,
   }).catch(stillEarlier);
-  if (autoscaleOutcome.applied || hostPlan.steps.every((step) => step.state === "in-place")) {
+  const inPlace =
+    autoscaleOutcome.applied || hostPlan.steps.every((step) => step.state === "in-place");
+  if (inPlace) {
     const recipeSha256 = sha256Hex(autoscaleRecipeText(plan.app.name, desired));
     await recordApprovedControllerHash(deps.paths, "autoscale", recipeSha256);
   }
   outcomes.push(autoscaleOutcome);
+  if (inPlace || input.planOnly === true) {
+    outcomes.push(...(await removeLeftCopyKeys(deps, input, copyShell, apply)));
+  }
   return outcomes;
 }
