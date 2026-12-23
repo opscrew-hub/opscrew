@@ -2250,7 +2250,18 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     whole !== undefined && !answeredLater && samePlan(designed, whole) ? whole : designed;
   // Reject grants the native backend cannot enforce before replacing a working plan.
   if (inputs.declared?.game?.agent?.enabled) checkGameServerAgent(plan);
-  checkPoolSize(plan, toPosixRelative(paths.root, paths.files.plan));
+  checkPoolSize(plan, {
+    planFile: toPosixRelative(paths.root, paths.files.plan),
+    flags,
+    ...(source === undefined
+      ? {}
+      : {
+          source: {
+            planFile: toPosixRelative(paths.root, environmentPaths(paths, source.name).files.plan),
+            flags: await commandFlags(paths.root, source.name, paths.app),
+          },
+        }),
+  });
   if (shares !== undefined) {
     requireSharedEdge(plan, shares.first, {
       planFile: toPosixRelative(paths.root, paths.files.plan),

@@ -459,8 +459,14 @@ Set `poolSize` (the 20) and `maxClients` (the 100) next to `pooler` in `opscrew/
   which leaves 97 for the pool and everything that connects directly. Design counts one connection
   for the release command and one for each copy of each worker on each of its servers, and refuses a
   `poolSize` that doesn't fit beside them, with the numbers and the largest that does.
-- **What it can't count:** a worker that opens several connections of its own, or anything else you
-  connect to the database, such as a dashboard or a script. Leave room for those yourself.
+- **What it can't count:** leave room yourself for a worker that opens several connections of its
+  own, OpsCrew's monitoring, an app that reads from
+  [a standby](#read-replicas-and-a-standby) while its reads go to the primary, and any dashboard or
+  script you connect.
+- **Memory:** each open connection takes memory from the database's own limit. With a much larger
+  pool, raise the database's `memoryMb` too.
+- **A short interruption:** the deploy starts the pooler again with the new limits, which closes the
+  connections through it. Requests running at that moment can fail for a few seconds.
 
 ### Apps in other languages
 

@@ -274,9 +274,12 @@ describe("checkPoolSize (100, FR-10022)", () => {
     count,
     ...more,
   });
-  const refusal = (plan: DeployPlan): OpsCrewError | undefined => {
+  const refusal = (
+    plan: DeployPlan,
+    at: Partial<Parameters<typeof checkPoolSize>[1]> = {},
+  ): OpsCrewError | undefined => {
     try {
-      checkPoolSize(plan, "opscrew/plan.yaml");
+      checkPoolSize(plan, { planFile: "opscrew/plan.yaml", flags: "", ...at });
       return undefined;
     } catch (error) {
       if (error instanceof OpsCrewError) return error;
@@ -312,9 +315,23 @@ describe("checkPoolSize (100, FR-10022)", () => {
     );
   });
 
+  it("names the environment's own command, and the plan its services and workers come from", () => {
+    const plan = pooledPlan(97, { workers: [worker("jobs", 3, { servers: ["web2"] })] });
+    expect(refusal(plan, { flags: " --env staging" })?.hint).toBe(
+      "Set poolSize under the options of db in opscrew/plan.yaml to 91 or less, or run fewer worker copies (count or servers under processes.workers), then run `opscrew design --env staging` again.",
+    );
+    const source = {
+      planFile: "opscrew/environments/staging/plan.yaml",
+      flags: " --env staging",
+    };
+    expect(refusal(plan, { source })?.hint).toBe(
+      "Set poolSize under the options of db in opscrew/environments/staging/plan.yaml to 91 or less, or run fewer worker copies (count under processes.workers there, or servers in opscrew/plan.yaml), then run `opscrew design --env staging` and `opscrew design`.",
+    );
+  });
+
   it("asks for fewer worker copies when they leave no connection, and only of a plan with poolSize", () => {
     const workers = Array.from({ length: 10 }, (_, i) => worker(`w${i}`, 10));
-    expect(refusal(pooledPlan(1, { workers }))?.hint).toContain("Run fewer worker copies");
+    expect(refusal(pooledPlan(1, { workers }))?.hint).toContain("run fewer worker copies");
     expect(refusal(pooledPlan(undefined, { workers }))).toBeUndefined();
   });
 });
