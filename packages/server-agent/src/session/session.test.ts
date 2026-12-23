@@ -304,6 +304,7 @@ describe("status", () => {
         v: 1,
         type: "status",
         id: "s1",
+        at: "2026-11-26T10:00:00.000Z",
         services: [
           {
             name: "app",

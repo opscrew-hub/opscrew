@@ -294,7 +294,7 @@ const QUERY_STATUS = `      if (bounds.query !== undefined) {
         // stay as they are, and the audit records its state alone.
         const sample = await gameQuerySample(bounds, state === "running");
         appendAudit({ requestId, action, outcome: "ok", query: sample.state });
-        return { ok: true, requestId, status: state, image: redactString(info?.Image || ""), query: sample };
+        return { ok: true, requestId, status: state, image: redactString(info?.Image || ""), ...statusClock(info), query: sample };
       }
 `;
 
@@ -303,15 +303,15 @@ export interface GameAgentScriptOptions {
   /**
    * Typed mode (feature 089), only when the bounds have a typed `writableConfigs` entry: the
    * script embeds `GAME_CONFIG_SCRIPT`, serves typed `config-edit` requests, announces them in its
-   * hello and loads only version 2 bounds. Without it, the script renders byte for byte as before
-   * typed mode and loads only version 1 bounds.
+   * hello and loads only version 2 bounds. Without it, the script has none of that and loads
+   * only version 1 bounds.
    */
   readonly typedConfigs?: boolean;
   /**
    * Query mode (feature 090), only when the plan has `gameServer.agent.query`: the script embeds
    * `GAME_QUERY_SCRIPT`, imports `node:dgram`, and with a query in its bounds adds the game's
-   * player counts to `status` and announces them in its hello. Without it, the script renders
-   * byte for byte as before query mode.
+   * player counts to `status` and announces them in its hello. Without it, the script has
+   * none of that.
    */
   readonly query?: boolean;
 }
@@ -360,6 +360,8 @@ export interface GameAgentScriptOptions {
  *     a malformed or oversized packet or a closed connection is an error, never `ok`. The reply
  *     carries the game's answer, redacted, and says `delivery: "rcon"`; the audit entry records
  *     the answer's length, never its text;
+ * - answers `status` with the agent's clock (`at`) and, for a running game, the container's start
+ *   (`startedAt`, feature 101);
  * - recursively redacts secrets (including JSON-escaped forms) before serializing replies or
  *   appending JSONL audit entries via `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW`;
  * - in typed mode ({@link GameAgentScriptOptions.typedConfigs}), answers typed `config-edit`
@@ -922,6 +924,15 @@ function runWorldBackup(bounds) {
   return backupId;
 }
 
+// The status reply's times (feature 101): the agent's clock, and for a running game its container's
+// start as Docker gives it, left out when Docker names none.
+function statusClock(info) {
+  const startedAt = info?.State?.Status === "running" ? info.State.StartedAt : undefined;
+  const known = typeof startedAt === "string" && !startedAt.startsWith("0001-") &&
+    /^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d{1,9})?(?:Z|[+-]\\d\\d:\\d\\d)$/.test(startedAt);
+  return { at: new Date().toISOString(), ...(known ? { startedAt } : {}) };
+}
+
 let lastUpdateAt = 0;
 let updateInFlight = false;
 
@@ -936,7 +947,7 @@ async function handleAction(bounds, request) {
     if (action === "status") {
       const state = info?.State?.Status || "unknown";
 ${query ? QUERY_STATUS : ""}      appendAudit({ requestId, action, outcome: "ok" });
-      return { ok: true, requestId, status: state, image: redactString(info?.Image || "") };
+      return { ok: true, requestId, status: state, image: redactString(info?.Image || ""), ...statusClock(info) };
     }
     if (action === "start" || action === "stop" || action === "restart") {
       const res = await dockerRequest("POST", \`/containers/\${encodeURIComponent(CONTAINER_NAME)}/\${action}\`);

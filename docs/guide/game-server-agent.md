@@ -997,6 +997,22 @@ the reach `console-command` already gives. And through the game container's insp
 the game's environment, RCON's password included, as redaction already requires; it still mounts
 none of the app's env files.
 
+## The times in a `status` reply
+
+A `status` reply carries the server's own times, so a client can tell how long the game has run
+without comparing its clock with the server's:
+
+- **`at`**: the agent's clock when it answers, in RFC 3339 and UTC. Every `status` that worked has
+  it.
+- **`startedAt`**: when the running game started. In Docker it is the container's start, as Docker
+  gives it. On bare-metal LinuxGSM it is the start of the game's own process, to the second, so it
+  moves when a start script restarts a crashed game.
+
+`startedAt` is left out when the game isn't running or the agent can't tell. On bare metal that is
+also when the game runs as more than one process beside LinuxGSM's own (tmux, the console log's
+writer and shells), or when the server hides other users' processes. Read a missing `startedAt` as
+unknown, never as a fresh start. An older agent sends neither field.
+
 ## Player counts from the game's local query port (`query`)
 
 When `gameServer.agent.query` is set in `opscrew/plan.yaml`, the agent reads aggregate player
@@ -1070,6 +1086,8 @@ When `query` is configured, `status` keeps every field it already returned (`ok`
   "ok": true,
   "requestId": "r1",
   "status": "running",
+  "at": "2026-12-17T10:00:02.000Z",
+  "startedAt": "2026-12-17T08:30:00Z",
   "query": {
     "v": 1,
     "protocol": "a2s",
@@ -1123,7 +1141,7 @@ UDP reply never leave the server.**
 
 ### Compatibility and plans without `query`
 
-- **Plans without `query`** render byte for byte as before: no `game-query` network, no query
+- **Plans without `query`** get none of it: no `game-query` network, no query
   code in either agent script, and unchanged manifest and host-plan hashes. Adding or changing
   `query` updates the bounds manifest and host-plan hashes and requires a fresh SHA-256 approval.
 - **Older agents** ignore `query` in the bounds manifest and keep answering `status` without

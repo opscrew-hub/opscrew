@@ -86,7 +86,7 @@ async function editTyped(data, b, input) {
  * Shared by the outbound agent (request validation only) and its fixed game-user
  * helpers. Only --data accepts input. Neither update stage accepts a request. With `typed`
  * (bounds with a typed entry, plan.md D8) it also checks typed entries and runs typed requests;
- * without it, the text is byte for byte what it was before feature 089.
+ * without it, the text has none of that.
  */
 export function renderNativeGameData(typed: boolean): string {
   return String.raw`

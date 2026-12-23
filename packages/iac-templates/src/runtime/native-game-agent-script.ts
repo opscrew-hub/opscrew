@@ -219,14 +219,17 @@ const QUERY_STATUS = `        if (bounds.query !== undefined && result.ok) {
  *
  * Typed mode (plan.md D8) renders only when `plan` grants a typed `writableConfigs` entry: the
  * config fragment, the typed route, the hello's `config` and the unprivileged running state, with
- * bounds of schema version 2. Without one, the script is byte for byte what it was before feature
- * 089, and loads only version 1 bounds.
+ * bounds of schema version 2. Without one, the script has none of that and loads only version 1
+ * bounds.
  *
  * Query mode (feature 090) renders only when `plan` has `gameServer.agent.query`: the query
  * fragment and `node:dgram`, and with a query in its bounds, `query` in a working `status` reply
  * (one A2S_INFO exchange with `127.0.0.1` on the bounds' port alone, for a running game, reused for
  * 10 seconds) and in the hello. It works with either bounds version, adds no sudo rule, and never
- * changes `ok` or `status`. Without a query, the script is byte for byte what it was before.
+ * changes `ok` or `status`. Without a query, the script has none of that.
+ *
+ * A working `status` reply carries the agent's clock (`at`) and, while the game runs, its process's
+ * start (`startedAt`, feature 101), read as the agent's own user and left out when unknown.
  */
 export function renderNativeGameAgentScript(plan?: DeployPlan): string {
   const agent = plan === undefined ? undefined : gameServerAgentOf(plan);
@@ -350,7 +353,36 @@ function dataResult(action, response, entry) {
   return { ok: true, ...metadata };
 }
 
-function createAgent({ env, read, execute, audit, WebSocket, now = Date.now }) {
+// What runs beside the game in its unit: LinuxGSM's tmux, its console log's writer, and shells.
+const NOT_THE_GAME = /(?:^|\/)-?(?:tmux|sh|bash|dash|cat|gawk)$/;
+
+// When the game's own process started (feature 101), from the kernel's world-readable files about
+// the unit's processes. Undefined unless exactly one process of the unit can be the game: with a
+// wrapper or a second process, which one is the game would be a guess.
+function gameStartedAt(controlGroup, unit, readKernel) {
+  try {
+    const group = controlGroup.trim();
+    if (!/^(?:\/[A-Za-z0-9_.@:-]+)+$/.test(group) || group.split("/").includes("..") || path.posix.basename(group) !== unit) return undefined;
+    const pids = readKernel("/sys/fs/cgroup" + group + "/cgroup.procs").trim().split("\n");
+    if (pids.length > 512 || pids.some((pid) => !/^[1-9]\d{0,9}$/.test(pid))) return undefined;
+    const games = pids.filter((pid) => {
+      const program = readKernel("/proc/" + pid + "/cmdline").split("\0", 1)[0];
+      return program !== "" && !NOT_THE_GAME.test(program);
+    });
+    if (games.length !== 1) return undefined;
+    // Field 22 is the start in clock ticks (100 a second) since the boot; field 2, the name, may
+    // hold spaces and parentheses, so the fields are counted after its last one.
+    const stat = readKernel("/proc/" + games[0] + "/stat");
+    const ticks = /^\d+$/.exec(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
+    const boot = /^btime (\d+)$/m.exec(readKernel("/proc/stat"));
+    return ticks && boot ? new Date((Number(boot[1]) + Math.floor(Number(ticks[0]) / 100)) * 1000).toISOString() : undefined;
+  } catch {
+    // A process that just ended, or a server that hides other users' processes.
+    return undefined;
+  }
+}
+
+function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = (file) => fs.readFileSync(file, "utf8") }) {
   const bounds = loadBounds(env, read);
   const app = bounds.app;
   const unit = bounds.service;
@@ -405,7 +437,15 @@ ${typed ? '    if (action === "config-edit" && globalThis.OpsCrewGameConfig.isTy
             result = { ok: true, status: Number(tasks.stdout) > 0 ? "running" : "exited" };
           }
         }
-${query ? QUERY_STATUS : ""}      } else if (action === "start" || action === "stop" || action === "restart") {
+${query ? QUERY_STATUS : ""}        if (result.ok) {
+          let startedAt;
+          if (result.status === "running") {
+            const group = await execute(SYSTEMCTL, ["show", "--property=ControlGroup", "--value", unit], 4000);
+            if (group.code === 0) startedAt = gameStartedAt(group.stdout, unit, readKernel);
+          }
+          result = { ...result, at: new Date(now()).toISOString(), ...(startedAt ? { startedAt } : {}) };
+        }
+      } else if (action === "start" || action === "stop" || action === "restart") {
         const changed = await execute(SUDO, ["-n", SYSTEMCTL, action, unit], action === "restart" ? 125000 : 60000);
         if (changed.code === 0) result = { ok: true, status: 204 };
       } else if (action === "config-edit" || action === "world-backup") {
