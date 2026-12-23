@@ -115,6 +115,8 @@ export interface FrankenPhpOctaneOptions {
   extensions: readonly string[];
   /** Finds the digest of a Node.js image OpsCrew has no pin for (the front end's build). */
   resolveImageDigest?: ResolveImageDigest;
+  /** The settings files with a package registry's token, as `PhpBuildStagesOptions` has them. */
+  npmTokenFiles?: readonly string[];
   /** The plan's CPU and memory limits, which the sizer reads when the cgroup sets none. */
   planLimits?: PhpLimits;
   /**
@@ -166,6 +168,7 @@ export function renderFrankenPhpOctaneImage(
     ...(options.resolveImageDigest === undefined
       ? {}
       : { resolveImageDigest: options.resolveImageDigest }),
+    ...(options.npmTokenFiles === undefined ? {} : { npmTokenFiles: options.npmTokenFiles }),
   });
   const octane = octaneEnv(build);
   const minor = build.phpVersion;
@@ -253,7 +256,14 @@ export function renderFrankenPhpOctaneImage(
   }
   return {
     dockerfile,
-    dockerignore: dockerignore(options.facts, true),
+    dockerignore: dockerignore(
+      options.facts,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      options.npmTokenFiles,
+    ),
     files,
     env,
     warnings: findings,

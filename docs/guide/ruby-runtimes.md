@@ -177,7 +177,7 @@ a Dockerfile of your own that mounts it, and design proposes no runtime for it.
 
 ### A token written in the file
 
-An `.npmrc` or `.yarnrc.yml` with a registry's token or login written in it is a leak: anyone with
+An `.npmrc`, `.yarnrc.yml` or `.yarnrc` with a registry's token or login written in it is a leak: anyone with
 a copy of the repository can use it. `npx opscrew scan` reports it as `secrets/npm-registry-token`,
 or as the token it recognises (a GitHub token, for example), and OpsCrew's `.dockerignore` keeps
 such a file out of the image. Revoke the token at the registry, and give the new one as above.

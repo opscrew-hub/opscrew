@@ -63,12 +63,17 @@ function useOf(
   facts: ProjectFacts,
   build: Pick<AppBuild, "builder" | "runtime" | "jsRuntime" | "rubyRuntime"> | undefined,
 ): ImageNpmTokens["use"] | undefined {
+  if (build?.builder === "railpack" || build?.builder === "buildpacks") return "copied";
   if (build !== undefined && build.builder !== "generated-dockerfile") return undefined;
   if (build?.jsRuntime !== undefined || build?.rubyRuntime !== undefined) return "ignored";
   const stack = detectStack(facts);
   switch (build?.runtime.language ?? (stack?.startsWith("python-") ? "python" : "node")) {
     case "node":
       return stack === "node-server" || stack === "next-standalone" ? "emptied" : undefined;
+    case "php":
+      return facts.build.buildCommand === undefined ? "ignored" : "emptied";
+    case "python":
+      return "ignored";
     // The others' images get what the build made of the code, not the code.
     default:
       return undefined;

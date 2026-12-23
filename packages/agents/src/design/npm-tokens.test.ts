@@ -86,6 +86,31 @@ const build = (
   ...o,
 });
 
+describe("imageNpmTokens", () => {
+  it("knows what each image's build does with them, in the folder it copies", async () => {
+    const root = await repo({ ".npmrc": NPMRC, "web/.npmrc": NPMRC });
+    const withFrontEnd = { ...PHP, build: { buildCommand: "npm run build" } };
+    const all = [".npmrc", "web/.npmrc"];
+    const cases: [ProjectFacts, ReturnType<typeof build>, ImageNpmTokens | undefined][] = [
+      [NODE, build("node"), { use: "emptied", files: all }],
+      [NODE, undefined, { use: "emptied", files: all }],
+      [NODE, build("node", { jsRuntime: "bun" }), { use: "ignored", files: all }],
+      [PHP, build("php"), { use: "ignored", files: ["web/.npmrc"] }],
+      [withFrontEnd, build("php"), { use: "emptied", files: ["web/.npmrc"] }],
+      [PYTHON, build("python"), { use: "ignored", files: all }],
+      [NODE, build("node", { builder: "railpack" }), { use: "copied", files: all }],
+      [PHP, build("php", { builder: "buildpacks" }), { use: "copied", files: ["web/.npmrc"] }],
+      [NODE, build("node", { builder: "own-dockerfile" }), undefined],
+      [NODE, build("go"), undefined],
+      [NODE, build("elixir"), undefined],
+    ];
+    for (const [facts, plan, expected] of cases) {
+      expect(await imageNpmTokens(root, facts, plan), JSON.stringify(plan)).toEqual(expected);
+    }
+    expect(await imageNpmTokens(await repo({ "a.js": "" }), NODE, build("node"))).toBeUndefined();
+  });
+});
+
 describe("emptiesNpmTokens", () => {
   it("is false for a form the build can't empty, and when the credential is elsewhere too", () => {
     for (const [file, text] of [

@@ -127,13 +127,37 @@ To let OpsCrew choose again, set `chosen: auto` and run `npx opscrew design`.
   Actions by commit, and the [pack](https://github.com/buildpacks/pack) and Railpack versions exactly. The Railpack download is checked against its SHA-256 checksum.
 - **No secret is in the image.** Secret build values reach the build only as secret mounts, never as
   build arguments, so they are not in any layer, the image configuration or the provenance record.
-  When a Node.js or Next.js app has a package registry's token written in `.npmrc`, `.yarnrc.yml` or
-  `bunfig.toml`, OpsCrew's Dockerfile installs with it and then takes it out, so the image has the
-  file without the token. A Dockerfile an earlier release wrote doesn't: `npx opscrew design` says so,
-  and how to replace it. Anyone with a copy of the repository still has the token.
+  A package registry's token written in a settings file of the repository is a case of its own: see
+  [A token in the package manager's settings](#a-token-in-the-package-managers-settings).
 - **It is scanned.** After each build, Trivy lists the image's HIGH and CRITICAL vulnerabilities in
   the workflow run. The scan reports and does not stop the deploy. Turn it off with
   `security.imageScan: false` in `opscrew/plan.yaml`.
+
+### A token in the package manager's settings
+
+`.npmrc`, `.yarnrc.yml`, `.yarnrc` and `bunfig.toml` can hold a package registry's token. Anyone with
+a copy of the repository can use a token written there, so read it from a variable instead. When one
+is written there, `npx opscrew design` names the file and says what the image gets:
+
+| The image | What happens to the token |
+|---|---|
+| OpsCrew's Dockerfile for Node.js or Next.js, or for PHP with a front end | The build installs with it, then takes it out: the image has the file without the token |
+| OpsCrew's Dockerfile for Python, for PHP without a front end, and for a [JavaScript](js-runtimes.md#private-npm-packages) or [Ruby](ruby-runtimes.md#private-npm-packages) runtime | `.dockerignore` keeps the file out of the image |
+| OpsCrew's Dockerfile for a static site, Elixir, Go, Rust, Java or .NET | The image has only what the build made |
+| Railpack and Buildpacks | The file goes into the image as it is |
+
+- **On Railpack**, revoke the token, write `${NPM_TOKEN}` in its place (`$NPM_TOKEN` in
+  `bunfig.toml`) and mark that variable `buildSecret: true`
+  (see [A secret the build reads](#a-secret-the-build-reads)). Buildpacks can't give its build a
+  secret: an app with private packages needs Railpack or OpsCrew's Dockerfile.
+- **How to write it in `.yarnrc.yml`.** For the build to take a token out, write `npmAuthToken` or
+  `npmAuthIdent` on a line of its own with its value in double quotes on that line. Design stops, and
+  names the file, when the token is in another form (on the next line, for example) or a second time
+  in the file.
+- **A password in a registry's address** (`https://name:password@registry.example`) stays in the
+  image, since the address is needed. Design says so: write it as a setting of its own.
+- **A Dockerfile an earlier release wrote** doesn't take the token out. Design says so, and how to
+  replace it.
 
 ## Your own Dockerfile
 

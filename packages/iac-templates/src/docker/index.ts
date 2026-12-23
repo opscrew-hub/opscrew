@@ -116,8 +116,9 @@ export interface DockerAssetOptions {
    */
   jsApp?: JsBuiltApp;
   /**
-   * The settings files of a Node.js app without `app.build.jsRuntime` that have a package registry's
-   * token written in them, from the repository's root: its image gets them without the token.
+   * The settings files that have a package registry's token written in them, from the repository's
+   * root: a Node.js app's image without `app.build.jsRuntime` gets them without the token, and a
+   * Python app's `.dockerignore` keeps them out.
    */
   npmTokenFiles?: readonly string[];
   /**
@@ -330,7 +331,7 @@ function dockerfile(
     build?.jsRuntime === "node"
       ? nodeHardening({ port, planFile, kept, npmToken: mountsNpmToken(options) })
       : undefined;
-  // A JavaScript runtime's build context has no such file (`jsDockerignore`).
+  // A JavaScript runtime's build context has no such file (`ignoredTokenFiles`).
   const npmTokenFiles = build?.jsRuntime === undefined ? options.npmTokenFiles : undefined;
   switch (stack) {
     case "next-standalone":
@@ -476,13 +477,12 @@ export function ignorePattern(path: string): string {
   return path.replace(/[*?[\]\\]/g, "?");
 }
 
-/** {@link RUBY_DOCKERIGNORE} and the files with a registry's token, for an app in folder `dir` of the build context. */
-function rubyDockerignore(dir: string, npmTokenFiles: readonly string[]): string[] {
+/** {@link RUBY_DOCKERIGNORE} for an app in folder `dir` of the build context. */
+function rubyDockerignore(dir: string): string[] {
   const at = (path: string) => (dir === "." ? path : `${dir}/${path}`);
   return [
     "# Ruby: the image's build installs the gems and compiles the assets itself.",
     ...RUBY_DOCKERIGNORE.map((path) => (path.startsWith("!") ? `!${at(path.slice(1))}` : at(path))),
-    ...tokenFiles(npmTokenFiles),
   ];
 }
 
@@ -495,12 +495,11 @@ const tokenFiles = (files: readonly string[]): string[] =>
         ...files.map(ignorePattern),
       ];
 
-/** What OpsCrew's image for a JavaScript runtime builds itself (feature 086), and the token files. */
-const jsDockerignore = (npmTokenFiles: readonly string[]): string[] => [
+/** What OpsCrew's image for a JavaScript runtime builds itself (feature 086). */
+const JS_DOCKERIGNORE = [
   "# JavaScript runtimes: the image's build caches the modules and builds the app itself.",
   "**/.deno-cache",
   "**/_fresh",
-  ...tokenFiles(npmTokenFiles),
 ];
 
 /** Local build outputs kept out of OpsCrew's hardened compiled/JVM Dockerfiles (feature 088). */
@@ -593,8 +592,11 @@ function compiledRuntimeImage(
 
 /**
  * `.dockerignore` for an app with `facts`. The PHP, Ruby, Elixir, JavaScript-runtime (with
- * `jsTokenFiles`, feature 086) and compiled-runtime blocks go only into the build context of OpsCrew's own Dockerfile (`dockerfile` true): Railpack,
- * Buildpacks and the user's own Dockerfile keep the file they had.
+ * `jsRuntime`, feature 086) and compiled-runtime blocks go only into the build context of
+ * OpsCrew's own Dockerfile (`dockerfile` true): Railpack, Buildpacks and the user's own Dockerfile
+ * keep the file they had. So do the lines for `npmTokenFiles`, the settings files with a package
+ * registry's token that the image is built without; a PHP app's front end is built with them, so
+ * its Dockerfile takes the token out instead (`withoutNpmTokens`).
  */
 export function dockerignore(
   facts: ProjectFacts,
@@ -603,18 +605,19 @@ export function dockerignore(
   elixir?: boolean,
   compiledLanguage?: CompiledRuntimeLanguage,
   npmTokenFiles: readonly string[] = [],
-  jsTokenFiles?: readonly string[],
+  jsRuntime = false,
 ): string {
   const php = dockerfile && facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
-  const ruby =
-    dockerfile && rubyRuntime !== undefined
-      ? rubyDockerignore(appDirectory(facts), npmTokenFiles)
-      : [];
+  const ruby = dockerfile && rubyRuntime !== undefined ? rubyDockerignore(appDirectory(facts)) : [];
   const elixirBlock = dockerfile && elixir === true ? ELIXIR_DOCKERIGNORE : [];
   const compiled =
     dockerfile && compiledLanguage !== undefined ? COMPILED_DOCKERIGNORE[compiledLanguage] : [];
-  const js = dockerfile && jsTokenFiles !== undefined ? jsDockerignore(jsTokenFiles) : [];
-  return [...DOCKERIGNORE, ...php, ...ruby, ...js, ...elixirBlock, ...compiled, ""].join("\n");
+  const js = dockerfile && jsRuntime ? JS_DOCKERIGNORE : [];
+  const frontEnd = php.length > 0 && facts.build.buildCommand !== undefined;
+  const tokens = dockerfile && !frontEnd ? tokenFiles(npmTokenFiles) : [];
+  return [...DOCKERIGNORE, ...php, ...ruby, ...js, ...tokens, ...elixirBlock, ...compiled, ""].join(
+    "\n",
+  );
 }
 
 /**
@@ -630,6 +633,22 @@ export const DOCKERIGNORE_PROTECTIVE_RULES: readonly string[] = [
   ".opscrew",
   ".terraform",
 ];
+
+/** The files with a package registry's token that `.dockerignore` keeps out of the image. */
+function ignoredTokenFiles(
+  facts: ProjectFacts,
+  { app, rubyApp, jsApp, npmTokenFiles }: DockerAssetOptions,
+): readonly string[] | undefined {
+  const build = app?.build;
+  if (build?.rubyRuntime !== undefined) return rubyApp?.npmTokenFiles;
+  if (build?.jsRuntime !== undefined) return jsApp?.npmTokenFiles;
+  // A Python image has no npm to install with.
+  const python =
+    build === undefined
+      ? detectStack(facts)?.startsWith("python-")
+      : build.runtime.language === "python";
+  return python === true ? npmTokenFiles : undefined;
+}
 
 function envExample(facts: ProjectFacts): string {
   const lines = [
@@ -685,8 +704,8 @@ export function renderDockerAssets(
         options.app?.build?.rubyRuntime,
         isElixir,
         compiledLanguage,
-        options.rubyApp?.npmTokenFiles,
-        jsRuntime === undefined ? undefined : (options.jsApp?.npmTokenFiles ?? []),
+        ignoredTokenFiles(facts, options),
+        jsRuntime !== undefined,
       ),
       kind: "docker",
     },

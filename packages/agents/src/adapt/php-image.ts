@@ -26,6 +26,7 @@ import { type DeployPlan, type ProjectFacts, targetArch } from "@opscrew/plan-sc
 import { phpRuntimeSignals } from "../analyze/php";
 import { appDirOf, under } from "../design/code-changes";
 import { managedStopGraceSeconds } from "../design/managed-php";
+import { imageNpmTokens } from "../design/npm-tokens";
 import { phpFrameworkOf, readPhpSiteTexts, readsWpCron, WP_CRON_LINE } from "../design/php-runtime";
 
 /**
@@ -125,9 +126,18 @@ export async function renderPhpImage(
   const extensions = [...new Set(needs.extensions.map((name) => INSTALLER_NAMES[name] ?? name))];
   const arch = targetArch(plan.target);
   const digest = resolveImageDigest === undefined ? {} : { resolveImageDigest };
+  const found = await imageNpmTokens(root, facts, build);
+  const tokens = found === undefined ? {} : { npmTokenFiles: found.files };
   try {
     if (build.runtime === "frankenphp-octane") {
-      const image = renderFrankenPhpOctaneImage({ build, arch, facts, extensions, ...digest });
+      const image = renderFrankenPhpOctaneImage({
+        build,
+        arch,
+        facts,
+        extensions,
+        ...digest,
+        ...tokens,
+      });
       return {
         files: [
           { path: under(dir, "Dockerfile"), content: image.dockerfile, kind: "docker" },
@@ -148,6 +158,7 @@ export async function renderPhpImage(
             facts,
             build,
             ...digest,
+            ...tokens,
             ...(signals.assetMapper === undefined ? {} : { assetMapper: signals.assetMapper }),
           })
         : (base) => {
@@ -160,6 +171,7 @@ export async function renderPhpImage(
               build,
               composer,
               ...digest,
+              ...tokens,
             });
             return { lines: stages, stage };
           };
@@ -178,10 +190,11 @@ export async function renderPhpImage(
       appStages,
       ...(site === undefined ? {} : { wordpress: site }),
     });
+    const ignore = dockerignore(facts, true, undefined, undefined, undefined, found?.files);
     return {
       files: [
         { path: under(dir, "Dockerfile"), content: image.dockerfile, kind: "docker" },
-        { path: ".dockerignore", content: dockerignore(facts, true), kind: "docker" },
+        { path: ".dockerignore", content: ignore, kind: "docker" },
       ],
       warnings: image.warnings.map(findingText),
     };
