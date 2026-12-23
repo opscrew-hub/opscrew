@@ -392,6 +392,20 @@ describe.runIf(SH_AVAILABLE)("what stays wrong or unfinished", () => {
     expect(app.said.every(([, alert]) => alert)).toBe(true);
   });
 
+  it("isn't over while anything else is wrong or unfinished, however new that is", async () => {
+    const app = await App.create();
+    const failed = [says([], ["trouble create:web-2 refused-state No."], "result refused")];
+    app.run(0, failed);
+    app.run(600, failed);
+    expect(app.said).toEqual([["refused-state", true]]);
+    // Its server is there after all, or the record was lost: the money is still being spent.
+    app.run(660, [says([], ["trouble making:web-2 refused-state It isn't ready yet."])]);
+    app.run(720, [says([], ["trouble record refused-state The record was lost."])]);
+    expect(app.said).toEqual([["refused-state", true]]);
+    app.run(780, [says([])]);
+    expect(app.said.at(-1)).toEqual(["resumed", false]);
+  });
+
   it("alerts again after another line, as the newest line says whether one is open", async () => {
     const app = await App.create();
     const bad = (note: string[] = []) => [says([], [...note, TROUBLE], "result refused")];

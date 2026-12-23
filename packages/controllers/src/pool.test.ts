@@ -281,11 +281,96 @@ describe("a create that fails", () => {
       return Promise.reject(new Error("socket hang up"));
     };
     await world.run();
-    expect(world.state("web-2")).toBe("waiting");
+    expect(world.state("web-2")).toBe("unsure");
+    // The controller's word may be gone by now: the server is found all the same.
+    world.want();
+    world.failing = { list: refusal("503") };
+    await world.minutes(30);
+    expect(world.state("web-2")).toBe("unsure");
     world.failing = {};
-    await world.minutes(3);
-    expect(world.took()).toEqual(["create web-2"]);
+    await world.minutes(1);
     expect(world.state("web-2")).toBe("ready");
+    world.want("web-2");
+    await world.minutes(1);
+    expect(world.took()).toEqual(["create web-2"]);
+    expect(world.troubles).toEqual([]);
+  });
+
+  it("isn't on record as having no server until the list shows none, two minutes after the call", async () => {
+    const world = new World().want(NEW("web-2"));
+    world.failing.create = refusal("socket hang up");
+    await world.run();
+    world.want();
+    const states: (string | undefined)[] = [];
+    for (let minute = 0; minute < 3; minute += 1) {
+      states.push(world.state("web-2"));
+      await world.minutes(1);
+    }
+    expect(states).toEqual(["unsure", "unsure", "none"]);
+    // What wasn't even asked of the provider made nothing.
+    const dear = new World().want(NEW("web-2"));
+    dear.price = { amount: 1, currency: "EUR" };
+    await dear.run();
+    expect(dear.took()).not.toContain("create web-2");
+    expect(dear.state("web-2")).toBe("waiting");
+  });
+
+  it("keeps the slot taken by an address that a failed create left, until that is gone too", async () => {
+    const world = new World().want(NEW("web-2"));
+    let addresses = 0;
+    world.failing.create = () => {
+      if (world.resources.length === 0) world.addition("web-2");
+      addresses = Math.max(addresses, world.resources.length);
+      return Promise.reject(new Error("out of stock"));
+    };
+    await world.run();
+    // Wanted: tried again with it, after the same waits.
+    for (let minute = 0; minute < 30; minute += 1) {
+      await world.minutes(1);
+      expect(["unsure", "asked"]).toContain(world.state("web-2"));
+      expect(world.troubles).toEqual(["create:web-2"]);
+    }
+    expect(world.took().filter((call) => call === "create web-2")).toHaveLength(4);
+    expect(addresses).toBe(1);
+    // Not wanted: deleted, and the slot is free only once the list shows nothing.
+    world.want();
+    world.failing.delete = refusal("the address is locked");
+    await world.minutes(20);
+    expect(world.state("web-2")).toBe("deleting");
+    expect(world.troubles).toEqual(["create:web-2", "delete:web-2"]);
+    world.failing = {};
+    await world.minutes(1);
+    expect(world.resources).toEqual([]);
+    expect(world.state("web-2")).toBe("waiting");
+  });
+
+  it("keeps the slot taken when an address of its server shows up again", async () => {
+    const world = await ready(new World(), "web-2");
+    world.want();
+    await world.minutes(65);
+    expect(world.took()).toEqual(["delete web-2"]);
+    world.addition("web-2");
+    world.want({ name: "web-2", word: "used" });
+    await world.run();
+    expect(["unsure", "asked", "making"]).toContain(world.state("web-2"));
+    world.want();
+    world.resources = [];
+    world.addition("web-2");
+    await world.minutes(2);
+    expect(world.resources).toEqual([]);
+  });
+
+  it("isn't over because its record was lost: the run that finds it so ends nothing", async () => {
+    const world = new World().want(NEW("web-2"));
+    world.failing.create = refusal("out of stock");
+    await world.run();
+    for (const lost of [undefined, "slots 1 1\nweb-2 unsu"]) {
+      world.slots = lost;
+      await world.minutes(1);
+      expect(world.troubles).toContain("record");
+      await world.minutes(1);
+      expect(world.troubles).not.toContain("record");
+    }
   });
 
   it("uses the address it left, or deletes it once the name isn't wanted", async () => {

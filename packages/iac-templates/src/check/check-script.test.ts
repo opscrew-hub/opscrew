@@ -1305,7 +1305,7 @@ describe("scheduled restore drills", () => {
 /** The line CHECK_COMMAND prints about `app`'s latest unresolved controller alert. */
 function controllerLine(
   app: string,
-  alert?: { at: string; controller: "crash-loop" | "autoscale"; action: string },
+  alert?: { at: string; controller: "crash-loop" | "autoscale" | "pool"; action: string },
 ): string {
   return `scheduled ${app} controller${alert === undefined ? "" : ` ${alert.at} ${alert.controller} ${alert.action}`}\n`;
 }
@@ -1383,6 +1383,36 @@ describe("scaling controller alerts", () => {
       expect(w.posts).toHaveLength(1);
     },
   );
+
+  it.each([
+    [
+      "refused-state",
+      "has a server on demand that needs a look",
+      "couldn't make, check or delete a server on demand for 10 minutes. A server it made costs money until it is deleted.",
+    ],
+    [
+      "refused-budget",
+      "refused to make a server on demand (its price)",
+      "made no server on demand, because its price is above the one you approved, is in another currency or can't be read.",
+    ],
+    [
+      "recipe-changed",
+      "refused to run (recipe hash changed)",
+      "refused to run because its installed recipe file no longer matches the approved SHA-256 hash.",
+    ],
+  ])("says what is wrong with the servers on demand for %s", async (action, title, what) => {
+    const w = world(
+      controllerLine("example-app", { at: "2026-10-28T11:30:00Z", controller: "pool", action }),
+    );
+    expect(await run(env(), w.io())).toBe(0);
+    const [issue] = w.open();
+    expect(issue?.title).toBe(
+      `OpsCrew check: example-app (prod) pool controller ${title} on hetzner-example-app`,
+    );
+    expect(issue?.body).toContain(what);
+    expect(issue?.body).toContain("npx opscrew status");
+    expect(issue?.body).not.toContain("--resume");
+  });
 
   it("updates the open issue when the alert escalates and closes it when resolved", async () => {
     const w = world(
@@ -1537,6 +1567,16 @@ describe("a controller that doesn't run, or only waits (ADR 0042, one hold, poin
     }
   });
 
+  it("still alerts for the servers on demand of a stopped app, which cost money while they stay", async () => {
+    const w = world(
+      `${runLines(NOW, `crash-loop ${NOW - 9000} ok ${NOW}`, `pool ${NOW - 840} ok ${NOW}`)}scheduled example-app stopped 2026-10-28T09:00:00Z\n`,
+    );
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+    expect(w.open()[0]?.title).toContain("pool controller doesn't run");
+    expect(w.open()[0]?.body).not.toContain("crash-loop");
+  });
+
   it("leaves an open issue alone when the key or the controllers are an older OpsCrew's", async () => {
     const w = world(runLines(NOW, `crash-loop ${NOW - 840} ok ${NOW}`));
     await run(env(), w.io());
@@ -1574,12 +1614,32 @@ describe("a controller that doesn't run, or only waits (ADR 0042, one hold, poin
       await write("apps/shop/.controllers/autoscale.run", `1761651000 ${SECRETS.inBody} 1\n`);
       await write("apps/shop/.controllers/pool.run", "1761651000 held 1761650000");
       await write("apps/blog/x", "");
+      await write(
+        "apps/shop/.controllers/actions.log",
+        `${JSON.stringify({
+          time: "2025-10-28T11:30:00Z",
+          controller: "pool",
+          recipeHash: "a".repeat(64),
+          action: "refused-state",
+          reason: SECRETS.inBody,
+          holder: "h",
+          alertOwner: true,
+        })}\n`,
+      );
       const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
         encoding: "utf8",
       }).stdout.trim();
-      const command = STANDBY_CHECK_COMMAND.replaceAll("/srv/apps", `${root}/apps`);
-      const result = spawnSync("sh", ["-c", command], { encoding: "utf8" });
+      const answer = (command: string) =>
+        spawnSync("sh", ["-c", command.replaceAll("/srv/apps", `${root}/apps`)], {
+          encoding: "utf8",
+        });
+      const result = answer(STANDBY_CHECK_COMMAND);
       expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain(
+        "scheduled shop controller 2025-10-28T11:30:00Z pool refused-state\n",
+      );
+      // An app without a controller keeps the command it had.
+      expect(answer(CHECK_COMMAND).stdout).toContain("scheduled shop controller\n");
       const said = result.stdout.split("\n").filter((line) => / runs? /.test(line));
       expect(said.map((line) => line.replace(/ runs \d+$/, " runs <now>"))).toEqual([
         "scheduled blog runs <now>",

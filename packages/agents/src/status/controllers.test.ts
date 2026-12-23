@@ -31,6 +31,7 @@ const NOW = new Date("2026-12-04T20:30:00.000Z");
 const CRASH_HASH = sha256Hex("crash-loop-recipe-v1");
 const AUTOSCALE_HASH = sha256Hex("autoscale-recipe-v1");
 const OTHER_HASH = sha256Hex("tampered-recipe");
+const POOL_HASH = sha256Hex("pool-recipe-v1");
 const FROM_DIGEST = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
 const TO_DIGEST = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
 
@@ -70,6 +71,9 @@ function fakeControllersOutput(parts: {
   actions?: string[];
   /** The server's clock, then each controller's mark: `crash-loop <time> <result> <since>`. */
   runs?: (string | number)[];
+  /** `pool.json`, its hash and `pool.slots` of an app with servers on demand. */
+  poolRecipe?: unknown;
+  poolSlots?: string;
 }): string {
   const pausedExists =
     parts.pausedPresent ?? (parts.paused !== undefined || parts.pausedRaw !== undefined);
@@ -96,6 +100,16 @@ function fakeControllersOutput(parts: {
     `${CONTROLLERS_MARK}active-copies`,
     ...(parts.activeCopies ?? []),
     ...(parts.runs === undefined ? [] : [`${CONTROLLERS_MARK}runs`, ...parts.runs]),
+    ...(parts.poolRecipe === undefined
+      ? []
+      : [
+          `${CONTROLLERS_MARK}pool-hash`,
+          POOL_HASH,
+          `${CONTROLLERS_MARK}pool-recipe`,
+          JSON.stringify(parts.poolRecipe),
+          `${CONTROLLERS_MARK}pool-slots`,
+          ...(parts.poolSlots?.split("\n").slice(0, -1) ?? []),
+        ]),
     `${CONTROLLERS_MARK}actions`,
     ...(parts.actions ?? []),
     "",
@@ -437,6 +451,145 @@ describe("each controller's last run (ADR 0042, one hold, point 3)", () => {
         "    Last run: not known until `npx opscrew provision --env staging` updates it",
       );
     }
+  });
+});
+
+describe("the servers on demand (100, T10019)", () => {
+  const at = (minute: number) => Date.UTC(2026, 11, 4, 20, minute) / 1000;
+  const slot = (name: string, hourly: number) => ({
+    name,
+    serverType: "cx23",
+    hourlyPrice: { amount: hourly, currency: "EUR" },
+  });
+  const RECIPE = {
+    schemaVersion: 1,
+    controller: "pool",
+    app: "shop",
+    environment: "prod",
+    provider: "hetzner",
+    location: "nbg1",
+    startedHours: true,
+    apiPrices: true,
+    slots: [slot("web-2", 0.0136), slot("web-3", 0.0136), slot("job-2", 0.02)],
+  };
+  const shown = (over: Partial<Parameters<typeof fakeControllersOutput>[0]>) => {
+    const { controllers, entries } = parseControllersOutput(
+      fakeControllersOutput({
+        autoscaleHash: AUTOSCALE_HASH,
+        autoscaleRecipe: {
+          policy: { poolMode: "on-demand" },
+          pricing: {
+            provider: "hetzner",
+            serverType: "cx23",
+            unitMonthlyCost: 10.1184,
+            currency: "EUR",
+          },
+        },
+        activeCopies: ["web-2"],
+        poolRecipe: RECIPE,
+        ...over,
+      }),
+      { nowMs: NOW.getTime(), approvedHashes: { pool: POOL_HASH } },
+    );
+    const text = controllerStatusLines({ controllers, syncedAuditCount: 0 }, "").join("\n");
+    return { controllers, entries, text };
+  };
+  const SLOTS = [
+    "slots 1 4",
+    `web-2 ready 11 used ${at(0)} ${at(2)} - 0`,
+    `web-3 waiting 12 used ${at(0)} ${at(5)} ${at(41)} 1`,
+    `job-2 deleting 13 used ${at(1)} ${at(7)} - 0`,
+    `job-3 none - new - ${at(7)} - 0`,
+    "end",
+    "",
+  ].join("\n");
+
+  it("shows each server, its approved recipe and its last run", () => {
+    const { controllers, text } = shown({
+      poolSlots: SLOTS,
+      runs: [at(30), `pool ${at(29)} ok ${at(1)}`],
+    });
+    expect(controllers.map((each) => each.controller)).toEqual(["autoscale", "pool"]);
+    expect(controllers[1]).toMatchObject({
+      recipeHashMatches: true,
+      lastRun: { result: "ok" },
+      pool: [
+        { name: "web-2", state: "ready", since: "2026-12-04T20:02:00.000Z" },
+        { name: "web-3", state: "waiting", until: "2026-12-04T20:41:00.000Z" },
+        { name: "job-2", state: "deleting" },
+      ],
+    });
+    expect(text).toContain("  Servers on demand: on\n");
+    expect(text).toContain(
+      "    Servers: web-2 (ready since 2026-12-04 20:02 UTC), web-3 (none, and no new one before 2026-12-04 20:41 UTC) and job-2 (being deleted since 2026-12-04 20:07 UTC)\n",
+    );
+  });
+
+  it("counts what every server that exists costs, not only those with a copy", () => {
+    const { controllers, text } = shown({ poolSlots: SLOTS });
+    // (0.0136 + 0.02) x 744.
+    expect(controllers[0]?.onDemand).toEqual({
+      servers: ["web-2", "job-2"],
+      provider: "hetzner",
+      monthlyAll: { amount: 25, currency: "EUR" },
+    });
+    expect(text).toContain(
+      "Servers on demand: 2 servers run now (web-2 and job-2), each billed for the hours it runs: at most €25.00 for all of them for a whole month.",
+    );
+    const none = shown({ activeCopies: [], poolSlots: "slots 1 0\nend\n" });
+    expect(none.text).toContain("    Servers: none now, so they cost nothing\n");
+    expect(none.text).toContain("none run now, so they cost nothing now");
+  });
+
+  it("doesn't say that none exist when the record is missing or cut short", () => {
+    for (const poolSlots of [undefined, SLOTS.replace("end\n", "")]) {
+      const { controllers, text } = shown({
+        activeCopies: [],
+        ...(poolSlots === undefined ? {} : { poolSlots }),
+      });
+      expect(controllers[1]?.pool).toBe("unreadable");
+      expect(controllers[0]).not.toHaveProperty("onDemand");
+      expect(text).toContain("    Servers: not known: .controllers/pool.slots can't be read.");
+      expect(text).not.toContain("cost nothing");
+    }
+  });
+
+  it("rounds an older recipe's price for one server to cents", () => {
+    const { controllers } = shown({ poolRecipe: undefined });
+    expect(controllers.map((each) => each.controller)).toEqual(["autoscale"]);
+    expect(controllers[0]?.onDemand?.monthlyEach).toEqual({ amount: 10.12, currency: "EUR" });
+  });
+
+  it("shows the pool's own alert beside the autoscaler's, and what it did", async () => {
+    const pool = (over: Partial<ControllerActionEntry>) =>
+      actionLine({
+        controller: "pool",
+        recipeHash: POOL_HASH,
+        from: undefined,
+        to: undefined,
+        ...over,
+      });
+    const { controllers, entries, text } = shown({
+      poolSlots: SLOTS,
+      actions: [
+        pool({ action: "server-made", reason: "Made a server for web-2.", alertOwner: false }),
+        pool({
+          time: "2026-12-04T20:20:00Z",
+          action: "refused-state",
+          reason: "The server of job-2 isn't deleted yet.",
+        }),
+      ],
+    });
+    expect(controllers[0]).not.toHaveProperty("openAlert");
+    expect(controllers[1]?.openAlert?.reason).toBe("The server of job-2 isn't deleted yet.");
+    expect(text).toContain("server-made  Made a server for web-2.");
+
+    const deps = await createTestPhaseDeps({ clock: { now: () => NOW } });
+    expect(await syncControllerActionsToAudit(deps, deployedPlan(), entries)).toBe(2);
+    expect(deps.audit.entries.map(({ action, decision }) => [action, decision])).toEqual([
+      ["pool:server-made", "allow"],
+      ["pool:refused-state", "deny"],
+    ]);
   });
 });
 

@@ -347,6 +347,19 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
   );
 
   it(
+    "asks for another server when a create failed, and leaves what it may have made to the program",
+    async () => {
+      const pool = await Pool.create(web(), { "web-2": "unsure -", "web-3": "none -" });
+      pool.says("web-2 new");
+      pool.cpu(95);
+      expect(pool.fleet.run(0)).toEqual([]);
+      expect(pool.wanted).toEqual(["web-3 new"]);
+      expect(pool.said).toEqual([]);
+    },
+    SLOW,
+  );
+
+  it(
     "wants a server back that is about to go, when its copy runs after all",
     async () => {
       const pool = await Pool.create(web(), { "web-2": "leaving 12" });
@@ -813,6 +826,35 @@ describe.runIf(SH_AVAILABLE)("the controller and the program that makes the serv
       await both.minutes(8);
       expect(both.pool.copies).toEqual(["web-3"]);
       expect(both.world.took()).toEqual(["create web-2", "delete web-2", "create web-3"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "logs under its own name, so none of its lines closes an alert of the program's",
+    async () => {
+      const both = await Both.create();
+      const { fleet } = both.pool;
+      // The two write one log, each under its own name.
+      const alert = {
+        time: "2026-10-12T10:00:00Z",
+        controller: "pool",
+        recipeHash: "a".repeat(64),
+        action: "refused-state",
+        reason: "No server could be made for web-2.",
+        holder: "h",
+        alertOwner: true,
+      };
+      fleet.write("apps/shop/.controllers/actions.log", `${JSON.stringify(alert)}\n`);
+      both.pool.cpu(95);
+      await both.minutes(8);
+      expect(both.pool.copies).toEqual(["web-2"]);
+      const log = both.pool.file("actions.log") ?? "";
+      const lines = log.split("\n").filter((line) => line !== "");
+      expect(lines.length).toBeGreaterThan(1);
+      const own = lines.filter((line) => line.includes('"controller":"pool"'));
+      expect(own).toEqual([JSON.stringify(alert)]);
+      expect(lines.at(-1)).toContain('"controller":"autoscale"');
     },
     SLOW,
   );
