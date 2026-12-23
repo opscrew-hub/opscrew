@@ -171,6 +171,10 @@ app:
   (see [Changing a setting later](#changing-a-setting-later)). In a Dockerfile of your own, mount
   the secret yourself (see [How OpsCrew builds your app's image](builders.md)).
 
+`NPM_TOKEN` is the only build secret OpsCrew's Dockerfile for a Ruby runtime takes. An app whose
+`bundle install` needs a login for a private gem server (such as `BUNDLE_GEMS__EXAMPLE__COM`) needs
+a Dockerfile of your own that mounts it, and design proposes no runtime for it.
+
 ### A token written in the file
 
 An `.npmrc` or `.yarnrc.yml` with a registry's token or login written in it is a leak: anyone with

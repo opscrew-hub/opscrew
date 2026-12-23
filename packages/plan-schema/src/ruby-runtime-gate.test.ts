@@ -51,5 +51,6 @@ describe("where the seam is exported", () => {
     expect((await import("./testing")).setEnabledRubyRuntimesForTests).toBe(
       setEnabledRubyRuntimesForTests,
     );
-  });
+    // It loads the whole package twice, which takes seconds on a busy computer.
+  }, 30_000);
 });

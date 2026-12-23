@@ -67,6 +67,9 @@ const isSetField = (field: string): field is RubySetField =>
 
 const PLAN_FILE = "opscrew/plan.yaml";
 
+/** The build secret OpsCrew's Dockerfile for a Ruby runtime mounts: a private npm registry's token. */
+const NPM_TOKEN = "NPM_TOKEN";
+
 /** A value in a plan diff line. */
 const shown = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
 
@@ -200,6 +203,8 @@ export interface RubyBuildInput {
   declared?: { settings: RubySettings; file: string };
   /** The Ruby fields of `opscrew design --set build.*`. */
   set?: RubySettings;
+  /** The app's variables marked `buildSecret`: OpsCrew's Dockerfile mounts only {@link NPM_TOKEN}. */
+  buildSecrets?: readonly string[];
   /** `opscrew design` with the app's flag, for the proposal's command. */
   command: string;
   /**
@@ -419,12 +424,14 @@ interface Proposal {
  * The runtime design proposes for an app whose build sets none and whose image isn't built from the
  * user's own Dockerfile or by a builder the user chose: the first that this release takes, whose
  * gems the app installs and whose `--set` design wouldn't refuse, of Falcon, Puma behind Thruster
- * (Rails) and Puma.
+ * (Rails) and Puma. None with a build secret OpsCrew's Dockerfile doesn't mount (a private gem
+ * server's login), which the plan refuses.
  */
 function proposedRuntime(input: RubyBuildInput): Proposal | undefined {
   const { builder, chosen, signals } = input;
   if (builder === "own-dockerfile") return undefined;
   if (chosen === "user" && builder !== "generated-dockerfile") return undefined;
+  if (input.buildSecrets?.some((name) => name !== NPM_TOKEN)) return undefined;
   for (const runtime of ["falcon", "puma-thruster", "puma"] as const) {
     if (!ENABLED_RUBY_RUNTIMES.includes(runtime)) continue;
     if (!RUNTIME_GEMS[runtime].every((gem) => signals.servers.includes(gem))) continue;
@@ -518,10 +525,27 @@ function bakedRuby(text: string): Partial<Record<RubyBuildField, string>> {
   return Object.fromEntries(Object.entries(baked).filter(([, value]) => value !== undefined));
 }
 
+/** True when the Dockerfile `text` gives a step the build secret {@link NPM_TOKEN}. */
+const mountsNpmToken = (text: string) =>
+  text.split(/\r?\n/).some((line) => /^RUN .*--mount=\S*\bid=NPM_TOKEN\b/.test(line));
+
+/**
+ * A warning when the plan marks {@link NPM_TOKEN} as a build secret and the Dockerfile OpsCrew
+ * writes for it (`planned`) has no step that installs npm packages, so nothing would read it.
+ */
+export function rubyUnusedTokenWarning(
+  app: Pick<DeployPlan["app"], "env">,
+  planned: string,
+): string | undefined {
+  if (!app.env.some((v) => v.name === NPM_TOKEN && v.buildSecret === true)) return undefined;
+  if (mountsNpmToken(planned)) return undefined;
+  return `${NPM_TOKEN} is a build secret in ${PLAN_FILE}, and OpsCrew's Dockerfile for this app installs no npm packages, so nothing would use it. Remove ${NPM_TOKEN} from app.env, unless the app is about to get a front end that jsbundling-rails, cssbundling-rails or Vite Ruby builds.`;
+}
+
 /**
  * A warning when the Dockerfile in the repository at `path` (`existing`, its text) was not written
  * for the plan's Ruby settings, naming each that differs: it compares what that Dockerfile holds
- * with the one OpsCrew would write for the plan now (`planned`). Adapt leaves a Dockerfile that
+ * with the one OpsCrew would write for the plan now (`planned`), the npm token's mount included. Adapt leaves a Dockerfile that
  * exists as it is, so the warning stays, on every design, until the user deletes the file for adapt
  * to write it again. Undefined when they agree.
  */
@@ -542,6 +566,16 @@ export function rubyDockerfileWarning(
       (field) =>
         `app.build.${field} (${has[field] ?? "not set"} in the Dockerfile, ${wants[field] ?? "not set"} in the plan)`,
     );
+  if (
+    has.rubyRuntime === wants.rubyRuntime &&
+    mountsNpmToken(existing) !== mountsNpmToken(planned)
+  ) {
+    differs.push(
+      mountsNpmToken(planned)
+        ? `the build secret ${NPM_TOKEN} (not given to the install step in the Dockerfile, marked in the plan)`
+        : `the build secret ${NPM_TOKEN} (given to the install step in the Dockerfile, not used by the plan)`,
+    );
+  }
   if (differs.length === 0) return undefined;
   return `${path} was written for other Ruby settings than the plan's: ${listText(differs)}. \`opscrew adapt\` leaves a Dockerfile that exists as it is, so the image would not run as the plan says. Delete ${path}, then run \`opscrew analyze\`, \`${command}\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan.`;
 }
