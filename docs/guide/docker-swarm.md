@@ -33,6 +33,10 @@ Swarm stack in the environment you picked") with `target.swarm: true` in `opscre
   apart. Swarm watches each new task for 30 seconds and rolls the update back when one fails. An app
   that must stop before its new version starts (`deploy.strategy: recreate`, which SQLite needs)
   stops first, so it is briefly down during a deploy.
+- **The app's health check** asks its health route with a tool its image has, as on a single server.
+  OpsCrew's own Java, Go, Rust and .NET images have no shell to run a check in, so there Swarm
+  only sees whether the new task keeps running. Your own Dockerfile's image is asked with `wget` or
+  `curl`, so it needs one of them, or `app.build.probe` set to a runtime it has.
 - **The backing services** (databases, Valkey, queues and the other [components](components.md))
   run once each and stay on one node, the one that keeps their data (see
   [Your data stays on its node](#your-data-stays-on-its-node)).
