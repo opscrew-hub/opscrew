@@ -179,6 +179,30 @@ Actions. These always deploy in full on each push that starts their workflow: a 
 Pipelines and Bitbucket Pipelines. A promoted environment has no push trigger, and a preview
 environment builds each pull request.
 
+## Which version a run put live
+
+On a server, or the computer you work on, every deploy says in one fixed line of its log which
+image it put live. GitHub, Forgejo and Gitea write it into the run's summary too:
+
+```text
+opscrew-deployed: prod 9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d sha256:12ab34cd56ef12ab34cd56ef12ab34cd56ef12ab34cd56ef12ab34cd56ef12ab
+opscrew-deployed: prod none held
+```
+
+- **The first form** names the environment, the commit the image was built from, and the image's
+  digest. It comes once the new version passed its health check. After a rollback or a promotion it
+  names the older commit. The commit is `-` when the image doesn't say it: GitLab, Azure DevOps and
+  Bitbucket read it from the image, and one built before OpsCrew 0.2.18 doesn't have it.
+- **The second form** means the run put nothing live, and why: `waiting` (a move holds the app),
+  `paused` (deploys are paused) or `held` (a restore, a credential rotation or a database promotion
+  holds the app).
+- **An app that runs on several servers** gets the line once for each of them.
+- **A deploy that fails,** a run that skipped its deploy and a canary's start print no such line.
+
+On GitLab and Azure DevOps the deploy job prints the line after the health check on the server. The
+check of your public address is a later job, so look at that one too. A native game server, Portainer,
+a hosting account, a site without a server and the managed clouds don't print the line.
+
 ## Pushes with many files
 
 [GitHub](https://github.com/) looks at only the first 3,000 changed files of a push when it checks a workflow's paths. A
