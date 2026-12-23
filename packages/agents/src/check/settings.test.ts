@@ -9,9 +9,11 @@ import { describe, expect, it } from "vitest";
 import { hostingTestPlan } from "../hosting/__fixtures__/account";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { createTestPhaseDeps, testPlan } from "../testing";
+import { addOnDemandCopies } from "../testing/on-demand";
 import {
   checkRunner,
   checksInActions,
+  repositoryCheckSettings,
   requireCheckSettingsPlace,
   requireUptimeSettings,
   usesUptimeWorker,
@@ -155,6 +157,9 @@ describe("requireUptimeSettings", () => {
     const prod = resolveProjectPaths(deps.paths.root, { env: deps.env });
     await writeArtifact("plan", prod.files.plan, plan({ enabled: true, webhook: "slack" }));
     await expect(requireUptimeSettings(deps.paths, staging)).resolves.toBeUndefined();
+    // A teardown of staging's Worker reads it too, whatever copies that plan asks for (100).
+    await addOnDemandCopies(prod.files.plan);
+    expect((await repositoryCheckSettings(deps.paths, staging))?.webhook).toBe("slack");
   });
 
   it("refuses the Worker on a hosting account, saying to use the Actions check", async () => {

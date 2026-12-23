@@ -83,7 +83,7 @@ export async function monitoringStack(deps: PhaseDeps, plan: DeployPlan): Promis
   if (where.kind === "app") return { plan, deps, server: APP_SERVER };
   if (where.kind === "server") return { plan, deps, server: where.server };
   const owner = monitoringOwner(deps.paths, plan) as MonitoringOwner;
-  const ownerPlan = await readOwnerPlan(deps, owner, "Nothing was changed.");
+  const ownerPlan = await readOwnerPlan(deps, owner, "Nothing was changed.", { deployed: true });
   return { plan: ownerPlan, deps: { ...deps, paths: owner.paths }, server: owner.server };
 }
 
@@ -100,7 +100,7 @@ async function monitoredServers(
   deps: Pick<PhaseDeps, "paths">,
   ownerPlan: DeployPlan,
 ): Promise<Omit<MonitoredServer, "silent">[]> {
-  return [ownerPlan, ...(await senderPlans(deps, ownerPlan))].flatMap((plan) =>
+  return [ownerPlan, ...(await senderPlans(deps, ownerPlan, { deployed: true }))].flatMap((plan) =>
     appServers(plan).map((server) => ({ app: plan.app.name, env: envLabel(plan), server })),
   );
 }

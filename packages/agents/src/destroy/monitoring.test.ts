@@ -45,6 +45,7 @@ import {
   SERVER_IPV4,
   serverAttributes,
 } from "../testing";
+import { addOnDemandCopies } from "../testing/on-demand";
 import { firstAppLook } from "../testing/other-apps";
 import { runDestroy } from "./run";
 import type { DestroyPreview, DestroyServices } from "./types";
@@ -321,6 +322,24 @@ describe.skipIf(skipNoGit)("destroy of the environment that owns the monitoring 
     expect(s.hosts.applies).toEqual([]);
   });
 
+  it("reads its own plan and another environment's with web copies on demand (100, T10016)", async () => {
+    const s = await setup({
+      plan: ownerPlan(),
+      others: { staging: stagingPlan() },
+      extras: ["data", "monitoring"],
+    });
+    await addOnDemandCopies(s.deps.paths.files.plan);
+    await addOnDemandCopies(join(s.root, "opscrew/environments/staging/plan.yaml"));
+
+    // The refusal a sender causes, not one of a plan it only reads.
+    await expect(
+      runDestroy(s.deps, { services: s.services, confirm: async () => true }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("Other environments send their figures and logs"),
+    });
+  });
+
   it("deletes the monitoring server with the rest, after its own typed name, when no deployed environment sends to it", async () => {
     // Staging names prod's server, but was never deployed: nothing of it is there.
     const s = await setup({
@@ -429,6 +448,16 @@ describe.skipIf(skipNoGit)("destroy of an environment that sends to the monitori
     const text = shown(s);
     expect(text).not.toContain(s.grafana);
     expect(text).not.toContain(MONITORING_IPV4);
+  });
+
+  it("leaves it too when the owner's plan has web copies on demand (100, T10016)", async () => {
+    const s = await sender();
+    await addOnDemandCopies(join(s.root, "opscrew/plan.yaml"));
+
+    await runDestroy(s.deps, { services: s.services, snapshot: false, confirm: async () => true });
+
+    expect(s.hosts.applies.map((a) => a.host)).toEqual([MONITORING_IPV4, MONITORING_IPV4]);
+    expect(s.engine.applied.map((a) => a.kind)).toEqual(["unprotect", "destroy"]);
   });
 
   it("deletes nothing when leaving the monitoring server is not approved", async () => {
@@ -692,6 +721,18 @@ describe.skipIf(skipNoGit)(
       cloudflare: { verifyToken: async () => ({ ok: true, message: "ok" }) },
       ...(s.services.sharedCloudflare ? { sharedCloudflare: s.services.sharedCloudflare } : {}),
       ...(s.services.own !== undefined ? { own: s.services.own } : {}),
+    });
+
+    it("tears down a plan with web copies on demand (100, T10016)", async () => {
+      const s = await ownWithStack();
+      await addOnDemandCopies(s.deps.paths.files.plan);
+
+      await runDestroy(s.deps, { services: ownServices(s), confirm: async () => true });
+
+      expect(s.host.applies.at(-1)?.plan.purpose).toBe("teardown");
+      const plan = await readArtifact("plan", s.deps.paths.files.plan);
+      expect(plan.deployment.destroyedAt).toBeDefined();
+      expect(plan.scaling).toBeUndefined();
     });
 
     it.each([

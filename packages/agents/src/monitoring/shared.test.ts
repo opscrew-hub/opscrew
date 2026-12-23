@@ -26,6 +26,7 @@ import {
   testKeyMaker,
   testPlan,
 } from "../testing";
+import { addOnDemandCopies } from "../testing/on-demand";
 import { catalog, deployed } from "./__fixtures__/world";
 import { monitoringDisable } from "./disable";
 import { type MonitoringServices, monitoringEnable } from "./enable";
@@ -207,6 +208,16 @@ describe("the repository's monitoring server", () => {
     );
     // Design takes the copies as equal.
     await expect(requireOwnerCopies(staging.deps, after)).resolves.toBeUndefined();
+  });
+
+  it("refuses to join an owner whose plan has web copies on demand, which it may write (100)", async () => {
+    const { servers, prod, staging } = await repository();
+    await addOnDemandCopies(prod.deps.paths.files.plan);
+    const before = await readFile(prod.deps.paths.files.plan, "utf8");
+    await expect(
+      monitoringEnable(staging.deps, staging.plan, { services: servers.services() }),
+    ).rejects.toThrow(/can't be "on-demand" yet/);
+    expect(await readFile(prod.deps.paths.files.plan, "utf8")).toBe(before);
   });
 
   it("refuses a retention of its own for a sender: the owner's plan keeps it", async () => {

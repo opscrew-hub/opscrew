@@ -438,6 +438,21 @@ export async function readDeployedPlan(
 }
 
 /**
+ * {@link readDeployedPlan} for another environment's or app's plan that may not exist
+ * (`undefined` when the file is missing): `status` and `destroy` read those beside their own, and
+ * one's web copies on demand must not stop the other either. Its notice is that plan's own
+ * commands' to say.
+ * @throws ArtifactError with code `ARTIFACT_INVALID` as {@link readArtifact} does.
+ */
+export async function readOptionalDeployedPlan(
+  file: string,
+  options?: ParseArtifactOptions,
+): Promise<DeployPlan | undefined> {
+  if ((await readTextIfExists(file)) === undefined) return undefined;
+  return (await readDeployedPlan(file, options)).plan;
+}
+
+/**
  * Reads only the fields `fields` checks of an artefact that may not exist yet (`undefined` when
  * the file is missing), leaving the rest of the file unchecked: for a reader that needs a few
  * fields of a file the user may be editing, such as the environment of a plan design completes.

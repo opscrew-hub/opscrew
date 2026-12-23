@@ -11,6 +11,7 @@ import {
   readArtifact,
   readDeployedPlan,
   readOptionalArtifact,
+  readOptionalDeployedPlan,
   serializeArtifact,
   setCurrentOpscrewVersion,
   writeArtifact,
@@ -94,6 +95,14 @@ describe("readDeployedPlan: a plan with web copies on demand (100, T10016)", () 
       /newer than this OpsCrew/,
     );
     expect((await readDeployedPlan(newer, { currentVersion: "0.3.0" })).notice).toBeDefined();
+  });
+
+  it("reads another environment's plan that may not exist", async () => {
+    expect(await readOptionalDeployedPlan(join(dir, "none.yaml"))).toBeUndefined();
+    const file = await write(onDemand);
+    expect(await readOptionalDeployedPlan(file)).toEqual((await readDeployedPlan(file)).plan);
+    const other = await write(onDemand, (text) => text.replace("  serverType: ", "  typo: "));
+    await expect(readOptionalDeployedPlan(other)).rejects.toThrow(/target\.typo/);
   });
 
   it("reads any other plan as it is", async () => {
