@@ -422,6 +422,7 @@ export function designJsBuild(input: JsBuildInput): JsBuildDesign {
       );
     }
     warnings.push(...versionWarning(runtime, signals), ...flagsWarning(runtime, signals));
+    if (runtime === "deno") warnings.push(...loggerWarning(signals));
   }
   changes("generated-dockerfile");
   return {
@@ -449,6 +450,21 @@ function versionWarning(runtime: "bun" | "deno", { version }: JsRuntimeSignals):
   const title = JS_RUNTIME_TITLES[runtime];
   return [
     `The app declares ${title} ${version.version} (${version.file}), and OpsCrew's image has ${title} ${pinned}. Test the app on that version before you deploy it.`,
+  ];
+}
+
+/**
+ * A warning for a logger Deno stops the app with: pino reads the machine's name when it is loaded,
+ * which needs `--allow-sys`, and a plan can't grant that. Fastify loads it only for its own logger.
+ */
+function loggerWarning({ logger }: JsRuntimeSignals): string[] {
+  if (logger === undefined) return [];
+  const needs =
+    "reads the machine's name when it is loaded. Deno allows that only with --allow-sys, which OpsCrew never gives";
+  return [
+    logger === "fastify"
+      ? `The app uses Fastify, whose logger (pino) ${needs}: with \`logger\` turned on, the app stops when it starts. Leave Fastify's \`logger\` option out and log with console, or run the app on Node.js or Bun.`
+      : `The app logs with pino, which ${needs}, so the app stops when it starts. Log with console or another package, or run the app on Node.js or Bun.`,
   ];
 }
 

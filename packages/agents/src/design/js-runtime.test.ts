@@ -316,6 +316,29 @@ describe("designJsBuild", () => {
     const bun = input({ signals: fine, lockfile: () => true, set: { jsRuntime: "bun" } });
     expect(designJsBuild(bun).warnings).toEqual([]);
   });
+
+  it("warns that a logger Deno's sandbox stops ends the app, on Deno only", () => {
+    const on = (jsRuntime: "deno" | "node", logger: JsRuntimeSignals["logger"]) =>
+      designJsBuild(
+        input({
+          facts: NODE,
+          signals: { ...ON_NODE, logger },
+          lockfile: () => true,
+          needsRuntime: false,
+          set: { jsRuntime },
+        }),
+      ).warnings;
+    expect(on("deno", "fastify")).toEqual([
+      expect.stringMatching(
+        /^The app uses Fastify.*--allow-sys.*Leave Fastify's `logger` option out/,
+      ),
+    ]);
+    expect(on("deno", "pino")).toEqual([
+      expect.stringMatching(/^The app logs with pino.*--allow-sys/),
+    ]);
+    expect(on("deno", undefined)).toEqual([]);
+    expect(on("node", "fastify")).toEqual([]);
+  });
 });
 
 describe("chooseBuilder with OpsCrew's Dockerfile chosen", () => {
