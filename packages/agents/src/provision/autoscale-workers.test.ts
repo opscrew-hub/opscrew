@@ -1,0 +1,539 @@
+// Feature 100 (T10006, T10007): the controller's worker recipe from plan to approval, and how
+// design, status and drift show it.
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  AUTOSCALE_ACTIVE_WORKERS_REL,
+  AUTOSCALE_CREDENTIAL_DISCLOSURE,
+  AUTOSCALE_V1_NO_SAVINGS_NOTICE,
+  autoscaleRecipeText,
+  COPY_CONTROL_IDLE_WORKERS_REL,
+  copyControlKeyLine,
+  copyControlPublicKeySha256,
+  type HostPlan,
+  parseAutoscaleFacts,
+} from "@opscrew/connector-ssh-host";
+import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
+import { tempDir } from "@opscrew/core/testing";
+import {
+  ACTIVE_COPIES_NOTICE_PREFIX,
+  ACTIVE_WORKERS_DIR,
+  ACTIVE_WORKERS_NOTICE_PREFIX,
+  IDLE_WORKERS_DIR,
+  KEPT_START_SCRIPT,
+} from "@opscrew/iac-templates";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { autoscaleDesignLines, checkPoolSize } from "../design/scaling";
+import { containerDifferences } from "../drift/host";
+import { appMemoryLimits } from "../shared/memory";
+import {
+  CONTROLLERS_MARK,
+  controllerStatusLines,
+  parseControllersOutput,
+} from "../status/controllers";
+import { createProject, createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
+import {
+  applyAutoscaleController,
+  autoscaleApprovalDetails,
+  buildCopyKeyMisplacedProbeCommand,
+  committedHasAutoscale,
+  controlledCopies,
+  desiredAutoscaleOf,
+  requireDeployWorkflowSupportsAutoscale,
+  workerMonthlyCostsOf,
+} from "./autoscale";
+
+const PUB_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestCopyControlKey opscrew-copy-control:shop";
+const PUB_KEY_SHA = copyControlPublicKeySha256(PUB_KEY);
+const NOOP_REMOTE: RemoteExec = {
+  host: "10.200.4.1",
+  run: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+};
+const CLEAN = {
+  otherApps: [],
+  sharedWithPreviews: false,
+  otherAppRunner: false,
+  copyKeyMisplaced: false,
+  hasAlertPath: true,
+};
+const BOTH_NOTICES = `${KEPT_START_SCRIPT} ${ACTIVE_COPIES_NOTICE_PREFIX} ${ACTIVE_WORKERS_NOTICE_PREFIX}\n`;
+const COMMAND = 'node queue.js --size "$QUEUE"';
+
+function workersPlan(
+  o: { web?: boolean; minCopies?: number; scaleIn?: boolean; priced?: boolean } = {},
+): DeployPlan {
+  const base = testPlan();
+  const extra = (name: string) => ({
+    name,
+    target: {
+      provider: "hetzner",
+      mode: "vps-compose",
+      location: "fsn1",
+      serverType: "cx22",
+      backups: false,
+    },
+  });
+  const names = [...(o.web ? ["web-2"] : []), "w-2"];
+  return DeployPlanSchema.parse({
+    ...base,
+    app: { ...base.app, ...(o.web ? { servers: ["web-2"] } : {}) },
+    processes: {
+      ...base.processes,
+      workers: [
+        {
+          source: "user",
+          name: "mailer",
+          command: "node worker.js",
+          count: 2,
+          memoryMb: 300,
+          stopGraceSeconds: 45,
+          servers: ["w-2"],
+        },
+        { source: "user", name: "reports", command: "node reports.js", memoryMb: 700 },
+      ],
+    },
+    servers: names.map(extra),
+    network: {
+      range: "10.200.4.0/24",
+      members: ["app", ...names].map((name, i) => ({
+        name,
+        address: `10.200.4.${i + 1}`,
+        port: 51820,
+        publicKey: `${String.fromCharCode(65 + i).repeat(42)}A=`,
+      })),
+    },
+    cost: {
+      monthly: { amount: o.priced === false ? 5 : 12, currency: "EUR" },
+      source: "static",
+      pricesIncludeVat: false,
+      asOf: "2026-10-12T00:00:00Z",
+      breakdown: [
+        { item: "Server cx22 (fsn1)", monthly: { amount: 5, currency: "EUR" } },
+        ...(o.priced === false
+          ? []
+          : [{ item: "Server w-2 (cx22 in fsn1)", monthly: { amount: 7, currency: "EUR" } }]),
+      ],
+    },
+    scaling: {
+      ...(o.web
+        ? {
+            loadBalancer: { kind: "edge" },
+            autoscale: {
+              app: base.app.name,
+              environment: "prod",
+              statelessCopies: ["web-2"],
+              minCopies: 1,
+              maxCopies: 2,
+              triggers: [{ metric: "cpu_percent", scaleOutAbove: 70, scaleInBelow: 25 }],
+              monthlyBudgetCap: { amount: 25, currency: "EUR" },
+            },
+          }
+        : {}),
+      workerAutoscale: {
+        monthlyBudgetCap: { amount: 25, currency: "EUR" },
+        workers: [
+          {
+            worker: "mailer",
+            copies: ["w-2"],
+            minCopies: o.minCopies ?? 1,
+            maxCopies: 2,
+            backlog: { command: COMMAND, unit: "jobs", scaleOutAbove: 100, scaleInBelow: 10 },
+            monthlyShare: { amount: 10, currency: "EUR" },
+            allowScaleInRemoval: o.scaleIn ?? false,
+          },
+        ],
+      },
+    },
+  });
+}
+
+function write(root: string, path: string, text: string): void {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), text, "utf8");
+}
+
+describe("the worker recipe", () => {
+  it("names the same folders as the copy command, the deploy scripts and the controller", () => {
+    expect(AUTOSCALE_ACTIVE_WORKERS_REL).toBe(ACTIVE_WORKERS_DIR);
+    expect(COPY_CONTROL_IDLE_WORKERS_REL).toBe(IDLE_WORKERS_DIR);
+  });
+
+  it("needs no web part for only workers, and leaves the web's own recipe as it was", () => {
+    const desired = desiredAutoscaleOf(workersPlan(), { copyKeySha256: PUB_KEY_SHA });
+    expect(desired).toMatchObject({
+      environment: "prod",
+      workers: {
+        costs: { monthlyTotal: 12, workers: { mailer: 7 }, currency: "EUR" },
+        servers: [{ name: "w-2", address: "10.200.4.2", sshPort: 22 }],
+        // `$` is written `$$` for Compose, and the shell of the image reads it.
+        runs: [
+          {
+            worker: "mailer",
+            graceSeconds: 45,
+            command: ["sh", "-c", 'node queue.js --size "$$QUEUE"'],
+          },
+        ],
+      },
+    });
+    expect(desired).not.toHaveProperty("statelessCopies");
+
+    const both = workersPlan({ web: true });
+    const webOnly = { ...both, scaling: { ...both.scaling, workerAutoscale: undefined } };
+    const recipe = (plan: DeployPlan) => {
+      const d = desiredAutoscaleOf(plan, { copyKeySha256: PUB_KEY_SHA });
+      if (d === undefined) throw new Error("no recipe");
+      return JSON.parse(autoscaleRecipeText("shop", d));
+    };
+    const { workers, ...web } = recipe(both);
+    expect(workers).toBeDefined();
+    expect(web).toEqual(recipe(webOnly as DeployPlan));
+  });
+
+  it("takes each worker's cost from the plan's own server lines, and none for an unknown price", () => {
+    expect(workerMonthlyCostsOf(workersPlan())).toEqual({ mailer: 7 });
+    expect(workerMonthlyCostsOf(workersPlan({ priced: false }))).toEqual({});
+  });
+
+  it("says in the approval what may happen, what it costs and who can change the command", () => {
+    const text = autoscaleApprovalDetails(workersPlan({ minCopies: 0, scaleIn: true })).join("\n");
+    expect(text).toContain(AUTOSCALE_CREDENTIAL_DISCLOSURE);
+    expect(text).toContain('Worker "mailer"');
+    expect(text).toContain(
+      "minCopies=0, maxCopies=2, each copy 2 containers (count: 2), so 0 to 4 in all, copies on [app, w-2]",
+    );
+    expect(text).toContain(COMMAND);
+    expect(text).toContain("Whoever can change the app's image can change what the command does");
+    expect(text).toContain("its jobs then wait until the next reading");
+    expect(text).toContain("saves no money");
+    expect(text).toContain("Destructive scale-in enabled");
+    expect(text).not.toContain(AUTOSCALE_V1_NO_SAVINGS_NOTICE);
+    const single = workersPlan();
+    const [mailer, ...others] = single.processes.workers;
+    if (mailer === undefined) throw new Error("no worker");
+    single.processes.workers = [{ ...mailer, count: 1 }, ...others];
+    expect(autoscaleApprovalDetails(single).join("\n")).toContain("maxCopies=2, copies on [");
+    const kept = autoscaleApprovalDetails(workersPlan()).join("\n");
+    expect(kept).not.toContain("Destructive");
+    expect(kept).not.toContain("wait until the next reading");
+  });
+});
+
+describe("installing it", () => {
+  const install = async (
+    plan: DeployPlan,
+    workflow = `${ACTIVE_WORKERS_NOTICE_PREFIX}\n`,
+    o: { installed?: boolean; decline?: string } = {},
+  ) => {
+    const project = await createProject();
+    write(project.root, plan.cicd.workflowPath, workflow);
+    const requests: ApprovalRequest[] = [];
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: new ScriptedApprovalHandler((req) => {
+        requests.push(req);
+        if (o.decline !== undefined && req.title.includes(o.decline)) return { approved: false };
+        return {
+          approved: true,
+          ...(req.confirmPhrase !== undefined ? { confirmation: req.confirmPhrase } : {}),
+        };
+      }),
+    });
+    const plans: HostPlan[] = [];
+    const inspected: string[] = [];
+    const outcome = applyAutoscaleController(deps, {
+      plan,
+      services: {},
+      phase: "provision",
+      command: "opscrew provision",
+      host: {
+        appRemote: async () => NOOP_REMOTE,
+        copyRemote: async () => NOOP_REMOTE,
+        inspectApp: async () => ({
+          ...CLEAN,
+          ...(o.installed === true
+            ? {
+                autoscaleFacts: parseAutoscaleFacts(
+                  `version 5\napp shop\napp shop recipe 644 root ${"9".repeat(64)}`,
+                ),
+              }
+            : {}),
+        }),
+        inspectCopy: async (_remote, _app, server) => {
+          inspected.push(server);
+          return { ...CLEAN };
+        },
+        ensureCopyKey: async () => ({ publicKey: PUB_KEY, sha256: PUB_KEY_SHA }),
+        apply: async (_remote, p) => {
+          plans.push(p);
+          const notes = p.steps[0]?.id === "autoscale" ? ["Worker x wasn't started."] : [];
+          const dropped = p.steps[0]?.id === "copy-control" ? { droppedWorkers: ["mailer"] } : {};
+          return { applied: p.steps.map((s) => s.id), skipped: [], notes, ...dropped };
+        },
+      },
+    });
+    const error = await outcome.then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    if (error !== undefined && o.decline === undefined) throw error;
+    return { plans, requests, inspected, said: deps.reporter.text() };
+  };
+
+  it("inspects the worker's servers, limits the key there to the worker, and asks for one approval", async () => {
+    const { plans, requests, inspected } = await install(workersPlan());
+    expect(inspected).toEqual(["w-2"]);
+    expect(plans.map((p) => p.steps.map((s) => s.id))).toEqual([["copy-control"], ["autoscale"]]);
+    expect(plans[0]?.steps[0]?.params).toMatchObject({ workers: "mailer" });
+    expect(requests[1]?.confirmPhrase).toBe("shop-prod");
+    expect(requests[1]?.allowDestroy).toBeUndefined();
+    expect((await install(workersPlan({ scaleIn: true }))).requests[1]?.allowDestroy).toBe(true);
+  });
+
+  it("hands every step where the plan has its workers, and passes on what was left", async () => {
+    const { plans, said } = await install(workersPlan({ web: true }), BOTH_NOTICES);
+    expect(plans.map((p) => p.steps[0]?.params)).toMatchObject([
+      { planWorkers: "" },
+      { workers: "mailer", planWorkers: "mailer" },
+      { planServers: "web-2 w-2", planWorkers: "mailer:w-2 reports:" },
+    ]);
+    expect(said).toContain("Worker x wasn't started.");
+    expect(said).not.toContain("scale until");
+
+    // Without the autoscaler, with w-2 taken off the worker, and with the worker turned off.
+    const plan = workersPlan();
+    const [mailer, reports] = plan.processes.workers;
+    if (mailer === undefined || reports === undefined) throw new Error("no worker");
+    const removal = async (workers: typeof plan.processes.workers) => {
+      const next = { ...plan, scaling: undefined, processes: { ...plan.processes, workers } };
+      const res = await install(next as DeployPlan, "", { installed: true });
+      return res.plans.map((p) => p.steps[0]?.params);
+    };
+    expect(await removal([{ ...mailer, servers: undefined }, reports])).toMatchObject([
+      { remove: true, planServers: "w-2", planWorkers: "mailer: reports:" },
+    ]);
+    expect(await removal([{ ...mailer, enabled: false }, reports])).toMatchObject([
+      { remove: true, planWorkers: "reports:" },
+    ]);
+  });
+
+  it("says which worker doesn't scale when the keys changed and the controller's plan is declined", async () => {
+    const { plans, said } = await install(workersPlan(), undefined, {
+      decline: "bounded autoscaling controller",
+    });
+    expect(plans.map((p) => p.steps[0]?.id)).toEqual(["copy-control"]);
+    expect(said).toContain(
+      "so mailer doesn't scale until `opscrew provision` finishes: run it again.",
+    );
+  });
+
+  it("keeps the web copy's key line as it was beside a worker's", () => {
+    expect(controlledCopies(workersPlan({ web: true }))).toEqual([
+      { name: "web-2" },
+      { name: "w-2", workers: ["mailer"] },
+    ]);
+  });
+
+  it("refuses a server with no known price", async () => {
+    await expect(install(workersPlan({ priced: false }))).rejects.toThrow(/mailer/);
+  });
+
+  it("refuses a workflow that would start a stopped worker, and reads its moved scripts", async () => {
+    await expect(install(workersPlan(), "name: Deploy\n")).rejects.toThrow(
+      /copies and workers the controller stops/,
+    );
+    const { root } = await createProject();
+    const both = workersPlan({ web: true });
+    write(
+      root,
+      both.cicd.workflowPath,
+      `${KEPT_START_SCRIPT}\n      exec bash -e "$GITHUB_WORKSPACE/opscrew/deploy-steps/deploy-start.sh"\n`,
+    );
+    const script = "opscrew/deploy-steps/deploy-start.sh";
+    write(root, script, `echo ${ACTIVE_COPIES_NOTICE_PREFIX}\n`);
+    await expect(requireDeployWorkflowSupportsAutoscale(root, both)).rejects.toThrow();
+    write(root, script, `echo ${ACTIVE_COPIES_NOTICE_PREFIX} ${ACTIVE_WORKERS_NOTICE_PREFIX}\n`);
+    await requireDeployWorkflowSupportsAutoscale(root, both);
+  });
+
+  it("knows a committed plan with only workers, so taking them out removes the controller", async () => {
+    const { root } = await createProject();
+    write(root, "opscrew/plan.yaml", "scaling:\n  workerAutoscale:\n    workers: []\n");
+    expect(await committedHasAutoscale(root, join(root, "opscrew/plan.yaml"))).toBe(true);
+    write(root, "opscrew/plan.yaml", "scaling:\n  canary: {}\n");
+    expect(await committedHasAutoscale(root, join(root, "opscrew/plan.yaml"))).toBe(false);
+  });
+
+  it("takes OpsCrew's own key lines for what they are, and still finds an open one", async () => {
+    const home = await tempDir("opscrew-probe-");
+    const posix = (p: string) =>
+      p.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`);
+    write(home, "bin/getent", `#!/bin/sh\necho 'deploy:x:1000:1000::${posix(home)}:/bin/sh'\n`);
+    chmodSync(join(home, "bin/getent"), 0o755);
+    const probe = (lines: string[]) => {
+      write(home, ".ssh/authorized_keys", `${lines.join("\n")}\n`);
+      return spawnSync("sh", ["-c", buildCopyKeyMisplacedProbeCommand()], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${posix(join(home, "bin"))}:${process.env.PATH}` },
+      }).stdout.trim();
+    };
+    const own = [
+      copyControlKeyLine(PUB_KEY, "shop"),
+      copyControlKeyLine(PUB_KEY, "shop", ["mailer"]),
+    ];
+    expect(probe(own)).toBe("copy_key_misplaced:no");
+    expect(probe([...own, PUB_KEY])).toBe("copy_key_misplaced:yes");
+  }, 120_000);
+});
+
+describe("design", () => {
+  it("counts one more container on app, the largest scaled worker's", () => {
+    const plan = workersPlan();
+    const without = { ...plan, scaling: undefined };
+    const added = appMemoryLimits(plan).filter(
+      (limit) => !appMemoryLimits(without).some((l) => l.name === limit.name),
+    );
+    // `reports` is larger but doesn't scale.
+    expect(added).toEqual([{ name: "the backlog reading", memoryMb: 300 }]);
+  });
+
+  it("says what scaling workers does, costs and who can go beyond it", () => {
+    const text = autoscaleDesignLines(workersPlan({ minCopies: 0 })).join("\n");
+    expect(text).toContain("Worker mailer runs 0 to 2 copies by its backlog in jobs");
+    expect(text).toContain("its jobs wait until the next reading");
+    expect(text).toContain("saves no money");
+    expect(text).toContain("whoever can change the image can change what it does");
+    expect(text).toContain(AUTOSCALE_CREDENTIAL_DISCLOSURE);
+    expect(autoscaleDesignLines(testPlan())).toEqual([]);
+  });
+
+  it("checks the database's connections with every worker at its most copies (FR-10022)", () => {
+    const plan = workersPlan({ minCopies: 0 });
+    const pooled = (poolSize: number) =>
+      ({
+        ...plan,
+        services: [
+          {
+            name: "db",
+            kind: "postgres",
+            enabled: true,
+            version: "17",
+            options: { pooler: "pgbouncer", logins: "separate", poolSize },
+          },
+        ],
+      }) as unknown as DeployPlan;
+    const at = { planFile: "opscrew/plan.yaml", flags: "" };
+    // 97 free, 2 copies of 2 mailer containers and 1 of reports.
+    const free = 97 - 5 - (plan.app.releaseCommand === undefined ? 0 : 1);
+    expect(() => checkPoolSize(pooled(free), at)).not.toThrow();
+    expect(() => checkPoolSize(pooled(free + 1), at)).toThrow(/4 for worker mailer/);
+  });
+});
+
+describe("status and drift", () => {
+  const nowMs = Date.parse("2026-12-23T10:02:00Z");
+  const state = {
+    armed: true,
+    workers: [
+      {
+        worker: "mailer",
+        activeCopies: ["app"],
+        draining: "w-2",
+        drainingSinceMs: nowMs - 60_000,
+        scaledAtMs: nowMs - 60_000,
+        backlog: 3,
+        readAtMs: nowMs - 60_000,
+        side: "low",
+        sideSinceMs: nowMs - 60_000,
+      },
+      { worker: "reports", activeCopies: [] },
+    ],
+  };
+  const output = (section: Record<string, string>) =>
+    [
+      `${CONTROLLERS_MARK}present`,
+      ...Object.entries(section).flatMap(([name, text]) => [`${CONTROLLERS_MARK}${name}`, text]),
+    ].join("\n");
+
+  it("shows each worker's copies, the one that is stopping, its reading and its cooldown", () => {
+    const { controllers } = parseControllersOutput(
+      output({
+        "autoscale-state": JSON.stringify(state),
+        "autoscale-recipe": JSON.stringify({
+          workers: { policy: { workers: [{ worker: "mailer", cooldownSeconds: 300 }] } },
+        }),
+      }),
+      { nowMs },
+    );
+    expect(controllers[0]).not.toHaveProperty("activeCopies");
+    expect(controllers[0]?.workers).toEqual([
+      {
+        worker: "mailer",
+        activeCopies: ["app"],
+        draining: "w-2",
+        backlog: 3,
+        readAt: "2026-12-23T10:01:00.000Z",
+        cooldownLeftSeconds: 240,
+      },
+      { worker: "reports", activeCopies: [] },
+    ]);
+    const lines = controllerStatusLines({ controllers, syncedAuditCount: 0 }, "").join("\n");
+    expect(lines).toContain(
+      "Worker mailer: running on: app; finishing its job on w-2; backlog 3 at",
+    );
+    expect(lines).toContain("cooldown left: 240s");
+    expect(lines).toContain("Worker reports: running on: none; no valid backlog reading");
+  });
+
+  it("shows no cooldown for a sleeping worker, whose first job doesn't wait for it", () => {
+    const left = (over: object) =>
+      parseControllersOutput(
+        output({
+          "autoscale-state": JSON.stringify({
+            armed: true,
+            workers: [
+              {
+                worker: "mailer",
+                activeCopies: [],
+                scaledAtMs: nowMs,
+                lastChange: "stop",
+                ...over,
+              },
+            ],
+          }),
+          "autoscale-recipe": JSON.stringify({
+            workers: { policy: { workers: [{ worker: "mailer", cooldownSeconds: 300 }] } },
+          }),
+        }),
+        { nowMs },
+      ).controllers[0]?.workers?.[0]?.cooldownLeftSeconds;
+    expect(left({})).toBeUndefined();
+    expect(left({ lastChange: "start" })).toBe(300);
+    expect(left({ activeCopies: ["app"] })).toBe(300);
+  });
+
+  it("says which server doesn't answer, not that no copy runs", () => {
+    const line = (activeCopies: string[]) => {
+      const { controllers } = parseControllersOutput(
+        output({
+          "autoscale-state": JSON.stringify({
+            armed: true,
+            workers: [{ worker: "mailer", activeCopies, silent: "w-2" }],
+          }),
+        }),
+        { nowMs },
+      );
+      return controllerStatusLines({ controllers, syncedAuditCount: 0 }, "").join("\n");
+    };
+    expect(line([])).toContain("Worker mailer: running on: not known; w-2 doesn't answer");
+    expect(line(["app"])).toContain("Worker mailer: running on: app; w-2 doesn't answer");
+  });
+
+  it("doesn't call a worker the controller stopped a difference", () => {
+    const stopped = (plan: DeployPlan) =>
+      containerDifferences(plan, [{ name: "shop-mailer-1", running: false }], true, "w-2");
+    expect(stopped(workersPlan())).toEqual([]);
+    expect(stopped({ ...workersPlan(), scaling: undefined })).toHaveLength(1);
+  });
+});

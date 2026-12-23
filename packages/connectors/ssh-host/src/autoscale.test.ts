@@ -11,6 +11,7 @@ import {
   AUTOSCALE_LEASE_TTL_MS,
   AUTOSCALE_SCRIPT_VERSION,
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
+  AUTOSCALE_WORKERS_SCRIPT_VERSION,
   autoscaleFileHashes,
   autoscaleRecipeText,
   autoscaleServiceDropInText,
@@ -27,7 +28,7 @@ import type { AutoscaleFacts } from "./facts";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
 import { planHost, planTeardown, planUndo } from "./plan";
-import type { DesiredAutoscale } from "./types";
+import type { DesiredWebAutoscale as DesiredAutoscale } from "./types";
 
 const NODE_IMAGE = `node:24-alpine@sha256:${"1".repeat(64)}`;
 const COPY_KEY_SHA = "e".repeat(64);
@@ -332,7 +333,9 @@ esac`,
   writeShim(
     binDir,
     "ssh",
-    `target=""
+    `# Without -n, ssh reads the list its caller's loop still goes through.
+case " $* " in *" -n "*) ;; *) cat > /dev/null ;; esac
+target=""
 cmd=""
 for a in "$@"; do
   case "$a" in
@@ -539,7 +542,7 @@ describe("autoscale controller recipe, plan, and hash binding", () => {
 
     const newerFacts: AutoscaleFacts = {
       ...installedFacts(),
-      version: AUTOSCALE_SCRIPT_VERSION + 1,
+      version: AUTOSCALE_WORKERS_SCRIPT_VERSION + 1,
     };
     const blocked = autoscaleStep(newerFacts, "shop", BASE_DESIRED);
     expect(blocked?.state).toBe("blocked");
@@ -553,6 +556,12 @@ describe("autoscale controller recipe, plan, and hash binding", () => {
     facts.autoscale = installedFacts(desired.app, BASE_DESIRED);
     const setupPlan = planHost(facts, { ...desired, autoscale: BASE_DESIRED }, "opscrew provision");
     expect(setupPlan.steps.find((s) => s.id === "autoscale")?.state).toBe("in-place");
+
+    // A plan that scales installs the controller by a host plan of its own: this one leaves it.
+    const removed = planHost(facts, desired, "opscrew provision");
+    expect(removed.steps.find((s) => s.id === "autoscale")?.params.remove).toBe(true);
+    const apart = planHost(facts, { ...desired, autoscaleApart: true }, "opscrew provision");
+    expect(apart.steps.some((s) => s.id === "autoscale")).toBe(false);
 
     const teardownPlan = planTeardown(
       facts,
@@ -997,6 +1006,28 @@ printf 'ssh:%s:%s\\n' "$target" "$cmd" >> '${toPosixPath(logPath)}'`,
     expect(existsSync(bundleFile)).toBe(true);
     const log = readFileSync(logPath, "utf8").trim().split("\n");
     expect(log).toEqual(["ssh:deploy@10.99.0.12:start", "start.sh:upstreams"]);
+  });
+
+  it("asks every copy, not only the first: ssh never reads the list of them", async () => {
+    const copy = { running: true, cpuPercent: 40, memoryPercent: 40, healthy: true };
+    const names = ["web-2", "web-3", "web-4"];
+    const res = await runAutoscaleFixture({
+      desired: {
+        ...BASE_DESIRED,
+        statelessCopies: names,
+        maxCopies: 4,
+        copies: names.map((name, i) => ({ name, address: `10.99.0.${12 + i}`, sshPort: 22 })),
+      },
+      activeCopies: names,
+      copies: { "10.99.0.12": copy, "10.99.0.13": copy, "10.99.0.14": copy },
+    });
+    expect({ exitCode: res.exitCode, stderr: res.stderr }).toEqual({ exitCode: 0, stderr: "" });
+    for (const command of ["status", "stats"]) {
+      const asked = res.events.filter((e) => e.startsWith("ssh:") && e.endsWith(`:${command}`));
+      expect(new Set(asked)).toEqual(
+        new Set(["12", "13", "14"].map((n) => `ssh:deploy@10.99.0.${n}:${command}`)),
+      );
+    }
   });
 
   it("refuses out-of-bounds scale-out and scale-in decisions independently (never trusts decision bundle alone, ADR 0042 D2)", async () => {

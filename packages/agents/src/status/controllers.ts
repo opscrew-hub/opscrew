@@ -84,12 +84,58 @@ const AutoscaleStateFileSchema = z.object({
   activeCopies: z.array(z.string().min(1).max(64)).optional(),
   lastScaleAtMs: z.number().finite().nonnegative().optional(),
   cooldownSeconds: z.number().int().nonnegative().optional(),
+  /** Each scaled worker (feature 100), in the plan's order. */
+  workers: z
+    .array(
+      z.object({
+        worker: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
+        activeCopies: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)).max(50),
+        draining: z
+          .string()
+          .regex(/^[a-z][a-z0-9-]{0,63}$/)
+          .optional(),
+        scaledAtMs: z.number().finite().nonnegative().optional(),
+        lastChange: z.enum(["start", "stop"]).optional(),
+        backlog: z.number().finite().nonnegative().optional(),
+        readAtMs: z.number().finite().nonnegative().optional(),
+        silent: z
+          .string()
+          .regex(/^[a-z][a-z0-9-]{0,63}$/)
+          .optional(),
+      }),
+    )
+    .max(10)
+    .optional(),
 });
 
 /** Minimal non-secret fields read from `.controllers/autoscale.json` for cooldown display. */
 const AutoscaleRecipeHintSchema = z.object({
   cooldownSeconds: z.number().int().nonnegative().optional(),
+  workers: z
+    .object({
+      policy: z.object({
+        workers: z.array(
+          z.object({ worker: z.string(), cooldownSeconds: z.number().int().nonnegative() }),
+        ),
+      }),
+    })
+    .optional(),
 });
+
+/** One scaled worker as `status` shows it: where its copies run and what it last read. */
+export interface ScaledWorkerSummary {
+  worker: string;
+  /** Servers whose copy runs, `app` included. */
+  activeCopies: string[];
+  /** The server whose copy got its stop and is finishing its job. */
+  draining?: string;
+  /** The server that didn't answer the last run, so more copies may run than `activeCopies` says. */
+  silent?: string;
+  /** The last backlog reading; absent when the last one failed. */
+  backlog?: number;
+  readAt?: string;
+  cooldownLeftSeconds?: number;
+}
 
 /** `/srv/apps/<app>/.controllers/paused`. */
 export const ControllerPauseFileSchema = z.object({
@@ -113,6 +159,9 @@ const AuditSeenStoreSchema = z.object({
   seen: z.array(z.string()),
 });
 
+/** The latest time a JavaScript date holds, in milliseconds. */
+const MAX_DATE_MS = 8.64e15;
+
 /** Maximum `(time, holder)` keys retained in the local deduplication cursor. */
 const MAX_SEEN_KEYS = 2000;
 
@@ -131,6 +180,8 @@ export interface ControllerStateSummary {
   recipeHashMatches?: boolean;
   activeCopies?: string[];
   cooldownLeftSeconds?: number;
+  /** The autoscaler's workers (feature 100); absent without them. */
+  workers?: ScaledWorkerSummary[];
   openAlert?: ControllerActionEntry;
   /** Up to the last 5 actions recorded for this controller in `actions.log`, newest first. */
   recentActions: ControllerActionEntry[];
@@ -365,6 +416,32 @@ export function parseControllersOutput(
             Math.ceil((autoscaleState.lastScaleAtMs + cooldownSeconds * 1000 - input.nowMs) / 1000),
           )
         : undefined;
+    const workers = autoscaleState?.workers?.map((entry): ScaledWorkerSummary => {
+      const cooldown = autoscaleRecipe?.workers?.policy.workers.find(
+        (w) => w.worker === entry.worker,
+      )?.cooldownSeconds;
+      return {
+        worker: entry.worker,
+        activeCopies: entry.activeCopies,
+        ...(entry.draining !== undefined ? { draining: entry.draining } : {}),
+        ...(entry.silent !== undefined ? { silent: entry.silent } : {}),
+        ...(entry.backlog !== undefined ? { backlog: entry.backlog } : {}),
+        ...(entry.readAtMs !== undefined && entry.readAtMs <= MAX_DATE_MS
+          ? { readAt: new Date(entry.readAtMs).toISOString() }
+          : {}),
+        // A sleeping worker's first copy doesn't wait for the cooldown its stop left.
+        ...(entry.scaledAtMs !== undefined &&
+        cooldown !== undefined &&
+        !(entry.activeCopies.length === 0 && entry.lastChange === "stop")
+          ? {
+              cooldownLeftSeconds: Math.max(
+                0,
+                Math.ceil((entry.scaledAtMs + cooldown * 1000 - input.nowMs) / 1000),
+              ),
+            }
+          : {}),
+      };
+    });
     const openAlert = openControllerAlert(autoscaleEntries, "autoscale");
     controllers.push({
       controller: "autoscale",
@@ -381,6 +458,7 @@ export function parseControllersOutput(
         : {}),
       ...(activeCopies !== undefined ? { activeCopies } : {}),
       ...(cooldownLeftSeconds !== undefined ? { cooldownLeftSeconds } : {}),
+      ...(workers !== undefined ? { workers } : {}),
       ...(openAlert !== undefined ? { openAlert } : {}),
       recentActions: autoscaleEntries.slice(-5).reverse(),
     });
@@ -577,6 +655,21 @@ export function controllerStatusLines(status: ControllersStatus, flags: string):
       lines.push(`    ${parts.join("; ")}`);
     }
 
+    for (const w of ctrl.workers ?? []) {
+      const parts = [
+        `running on: ${w.activeCopies.length > 0 ? w.activeCopies.join(", ") : w.silent === undefined ? "none" : "not known"}`,
+        ...(w.silent === undefined ? [] : [`${w.silent} doesn't answer`]),
+        ...(w.draining === undefined ? [] : [`finishing its job on ${w.draining}`]),
+        w.backlog === undefined
+          ? "no valid backlog reading"
+          : `backlog ${w.backlog}${w.readAt === undefined ? "" : ` at ${formatUtc(w.readAt)}`}`,
+        ...(w.cooldownLeftSeconds === undefined || w.cooldownLeftSeconds === 0
+          ? []
+          : [`cooldown left: ${w.cooldownLeftSeconds}s`]),
+      ];
+      lines.push(`    Worker ${w.worker}: ${parts.join("; ")}`);
+    }
+
     if (ctrl.openAlert !== undefined) {
       lines.push(
         `    Open alert: ${ctrl.openAlert.action} at ${formatUtc(ctrl.openAlert.time)}: ${ctrl.openAlert.reason}`,
@@ -604,8 +697,12 @@ export function controllerStatusLines(status: ControllersStatus, flags: string):
 
 /** True when `plan` declares a scaling controller (forward-compatible with PR 3 / PR 6). */
 function planHasController(plan: DeployPlan): boolean {
-  const scaling = plan.scaling as { crashLoopRollback?: unknown; autoscale?: unknown } | undefined;
-  return scaling?.crashLoopRollback !== undefined || scaling?.autoscale !== undefined;
+  const { scaling } = plan;
+  return (
+    scaling?.crashLoopRollback !== undefined ||
+    scaling?.autoscale !== undefined ||
+    scaling?.workerAutoscale !== undefined
+  );
 }
 
 /**

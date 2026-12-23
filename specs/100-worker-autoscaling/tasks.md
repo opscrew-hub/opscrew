@@ -13,25 +13,25 @@
 ## Wave 1: kept servers (one pull request, `claude/502-worker-autoscaling`)
 
 - [x] T10002 (lead) `plan.md` and the amendments to ADR 0042 and Principle I
-- [ ] T10003 The decision for workers
+- [x] T10003 The decision for workers
   - **Owns:** `packages/controllers/src/**`
   - **Accept:** plan decisions 2, 3 and 6: FR-10003, FR-10004, FR-10007 to FR-10009 and FR-10012 as a
     pure evaluator. Cases for a missing reading, a draining copy, a share and a cap that don't fit,
     and web and worker both due. The web decisions don't change.
   - **Effort:** high.
-- [ ] T10004 (shared: plan-schema) `scaling.workerAutoscale`
+- [x] T10004 (shared: plan-schema) `scaling.workerAutoscale`
   - **Owns:** `packages/plan-schema/src/controller-policies.ts`, `plan.ts`, their tests and the
     generated schemas
   - **Accept:** decisions 1 and 3, with each refusal's message saying what to change.
     `poolMode: "on-demand"` is refused until T10008.
   - **Effort:** medium.
-- [ ] T10005 The copy command and deploys (after T10004)
+- [x] T10005 The copy command and deploys (after T10004)
   - **Owns:** `packages/connectors/ssh-host/src/copy-control.ts`,
     `packages/iac-templates/src/workflow/**`, their tests and snapshots
   - **Accept:** decisions 5 and 7, FR-10013 and SC-10004. A deploy, a canary and a rollback each
     keep an inactive worker stopped and on the right release.
   - **Effort:** high.
-- [ ] T10006 The controller's script and its install (after T10003 to T10005)
+- [x] T10006 The controller's script and its install (after T10003 to T10005)
   - **Owns:** `packages/connectors/ssh-host/src/autoscale.ts`,
     `packages/agents/src/provision/autoscale.ts`, `packages/agents/src/drift/**` and
     `packages/agents/src/status/**` where they name the autoscaler, and their tests
@@ -41,7 +41,7 @@
     last copy stopped waits for one reading, not for the cooldown; the approval, design and the
     guide say the same.
   - **Effort:** xhigh.
-- [ ] T10007 Design, status and the guide (after T10006)
+- [x] T10007 Design, status and the guide (after T10006)
   - **Owns:** `packages/agents/src/design/scaling.ts` and the design call for it,
     `packages/cli/src/commands/status.ts`, their tests, `docs/guide/scaling.md`,
     `docs/guide/workers-and-cron.md`

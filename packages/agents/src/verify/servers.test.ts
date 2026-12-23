@@ -144,5 +144,20 @@ describe("verify's checks of an app on two servers", () => {
       status: "fail",
       message: expect.stringContaining("Worker copy jobs (jobs) is not running on server data"),
     });
+
+    // One that scales on its queue (100) may be stopped at any time.
+    const idle = await serverChecks(
+      w.deps,
+      {
+        ...scaled,
+        scaling: { workerAutoscale: { workers: [{ worker: "jobs" }] } },
+      } as unknown as typeof scaled,
+      { remote: w.remote, network: w.network, flag: " --env prod" },
+    );
+    expect(idle.find((c) => c.id === "server-data-worker-jobs")).toMatchObject({
+      status: "pass",
+      message: expect.stringMatching(/scaling\.workerAutoscale.*opscrew status --env prod/),
+    });
+    expect(idle.find((c) => c.id === "server-data-web-copy")).toMatchObject({ status: "fail" });
   });
 });
