@@ -527,8 +527,9 @@ describe("provisionCheck with the Cloudflare uptime Worker", () => {
       expect(host?.details).toContain(`checks of ${now.owner}/${now.repo}/shop/prod`);
       expect(s.server.report.instances.map((i) => i.instance)).toEqual([uptimeReportInstance(id)]);
 
-      // Run again: nothing is left to change.
+      // Run again without the address: the stored one is kept, and nothing is left to change.
       s.handler.requests.length = 0;
+      s.deps.env.OPSCREW_CHECK_WEBHOOK = undefined;
       await s.provision(uptimePlan("cloudflare"));
       expect(s.handler.requests).toEqual([]);
     },
