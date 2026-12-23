@@ -3608,6 +3608,18 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
       ]);
     });
 
+    it("refuses RCON's port with a protocol its RCON doesn't run over, naming ports[].protocol", () => {
+      const rcon = { name: "rcon", protocol: "tcp", default: 19999, public: false };
+      const expected =
+        "linuxgsm.ports.2.protocol: is tcp, but agent.rcon on this port speaks bercon, which runs over udp; set protocol: udp";
+      for (const set of ["agent", "derived"]) {
+        expect(
+          gameIssues({ ...ARMA_RCON, ports: [...ARMA, { ...rcon, set }] }, rconAgent(20009)),
+          set,
+        ).toEqual([expected]);
+      }
+    });
+
     it("refuses set: agent without agent.rcon, naming ports[].set", () => {
       const issue =
         'linuxgsm.ports.2.set: is "agent", but the agent has no rcon to write port rcon; add agent.rcon on port 20009, or list the port\'s targets in set';
