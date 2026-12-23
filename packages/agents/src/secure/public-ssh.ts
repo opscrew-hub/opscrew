@@ -444,7 +444,7 @@ export async function closePublicSsh(
 ): Promise<PublicSshResult> {
   const services = options.services ?? {};
   const plan = await readArtifact("plan", deps.paths.files.plan);
-  requireServers(plan);
+  requireServers(plan, "opscrew secure --close-public-ssh");
   const command = await commandOf(deps, "--close-public-ssh");
   // A second app's server is its first app's, and its deploys reach it over public SSH (FR-3011).
   const first = plan.target.provider === "own" ? plan.target.shares?.app : undefined;
@@ -519,7 +519,7 @@ export async function openPublicSsh(
 ): Promise<PublicSshResult> {
   const services = options.services ?? {};
   const plan = await readArtifact("plan", deps.paths.files.plan);
-  requireServers(plan);
+  requireServers(plan, "opscrew secure --open-public-ssh");
   const finish = "run `opscrew provision` to open SSH in the cloud firewalls.";
   if (plan.network?.publicSsh !== false) {
     if (!hasCloudServer(plan)) {

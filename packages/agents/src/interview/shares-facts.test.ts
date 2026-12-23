@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { materializeFixture } from "@opscrew/core/testing";
+import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
 import { knownHostsName, readOwnServer, serverAddressesFile } from "../shared";
 import { exportFacts, type SharedServerFacts, writeFactsFile } from "../shares/facts";
@@ -168,6 +169,33 @@ describe("runInterview with the server's facts", () => {
     expect(all).not.toContain(SERVER_IPV4);
     expect(all).not.toContain(file);
     expect(all).not.toContain(project.firstKey);
+  });
+
+  it("refuses them for a mail server, which runs alone, and names the app they describe (103)", async () => {
+    const { project, file } = await withFacts();
+    const { deps } = project;
+    await mkdir(dirname(deps.paths.files.declared), { recursive: true });
+    await writeFile(
+      deps.paths.files.declared,
+      "schemaVersion: 1\nmailServer: { runtime: mailcow, hostname: mail.example.com, domain: example.com, timezone: UTC }\n",
+    );
+    const restore = setMailServerEnabledForTests(true);
+    try {
+      const refused = await refusal(
+        runInterview(deps, {
+          answers: {
+            provider: "own",
+            "server.shares": file,
+            budgetMonthly: "25 EUR",
+            uptime: "standard",
+          },
+        }),
+      );
+      expect(refused?.message).toMatch(/^The server already runs "shop", and /);
+      expect(await readOwnServer(deps.paths)).toBeUndefined();
+    } finally {
+      restore();
+    }
   });
 
   it("reads them from $OPSCREW_SHARED_SERVER of the injected environment", async () => {

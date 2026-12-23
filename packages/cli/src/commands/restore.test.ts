@@ -193,6 +193,33 @@ describe("opscrew restore <id>", () => {
     ]);
   });
 
+  it("restores a mail server, whose restore is a host plan, by the hash --plan-only showed (103)", async () => {
+    const ctx = await setup();
+    const decisions: (string | undefined)[] = [];
+    const request: ApprovalRequest = { ...RESTORE, kind: "host-apply" };
+    fake.answers.restoreSnapshot = asking(request, decisions, RESTORED, REFUSED);
+    const base = ["restore", ID, "--env", "staging"];
+    expect(await run(ctx, ...base, "--plan-only"), ctx.errors).toBe(0);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).not.toBe("approved");
+    expect(ctx.output).toContain(HASH);
+    expect(ctx.output).toContain("nothing was changed");
+    const typed = ["--confirm", "shop-staging", "--approve", HASH];
+    expect(await run(ctx, ...base, ...typed), ctx.errors).toBe(0);
+    expect(decisions[1]).toBe("approved");
+    // Its record changed since, so the restore asked for is another one.
+    fake.answers.restoreSnapshot = asking(
+      { ...request, planHash: OTHER },
+      decisions,
+      RESTORED,
+      REFUSED,
+    );
+    expect(await run(ctx, ...base, ...typed)).toBe(1);
+    expect(decisions[2]).toBe(
+      `--confirm shop-staging approves a restore only together with --approve and that plan's hash ${OTHER}`,
+    );
+  });
+
   it("keeps the key file's text out of every output, error and audit entry", async () => {
     const identity = `AGE-SECRET-KEY-1${"G".repeat(58)}`;
     const ctx = await setup();

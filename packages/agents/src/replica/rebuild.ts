@@ -22,6 +22,7 @@ import { confirmedServices, type MoveShell, moveShell } from "../move/shells";
 import type { ProvisionServices } from "../provision/types";
 import { sizeText } from "../retarget/texts";
 import { hasDeployment, serverWords, writePlanIfChanged } from "../shared";
+import { refuseMailServer } from "../shared/mail-server";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import {
   copyAndWait,
@@ -90,6 +91,16 @@ export function chooseReplica(plan: DeployPlan, db: string | undefined): Replica
           ? "Add `replica` to the database first: see the guide's Read replicas and a standby."
           : `Name the database, for example \`npx opscrew db promote ${only.name}\`.`,
     },
+  );
+}
+
+/** Stops `command` for a mail server, whose database is mailcow's own. */
+export function refuseMailReplica(plan: DeployPlan, command: string): void {
+  refuseMailServer(
+    plan,
+    command,
+    "mailcow runs its own database, without a standby",
+    "`opscrew snapshot` keeps copies of the mail server's data.",
   );
 }
 
@@ -361,6 +372,7 @@ export async function rebuildReplica(
 ): Promise<DeployPlan> {
   const services = options.services ?? {};
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  refuseMailReplica(plan, "opscrew db replica rebuild");
   if (!hasDeployment(plan)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

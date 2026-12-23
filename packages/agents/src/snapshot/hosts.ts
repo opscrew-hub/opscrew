@@ -136,6 +136,7 @@ export function hostFailure(
 ): OpsCrewError {
   const { deps, plan, flags } = run;
   const where = host.where;
+  const mail = plan.mailServer !== undefined;
   if (result.exitCode === 255 || result.timedOut === true) {
     return new OpsCrewError(
       "COMMAND_FAILED",
@@ -148,9 +149,11 @@ export function hostFailure(
       "PHASE_PRECONDITION",
       result.exitCode === NO_FOLDER
         ? `There is no folder of ${plan.app.name} ${where}, so OpsCrew could not ${what}.`
-        : `The app's folder ${where} has no ${SNAPSHOT_SCRIPT}, which each deploy uploads, so OpsCrew could not ${what}.`,
+        : `The app's folder ${where} has no ${SNAPSHOT_SCRIPT}, which each ${mail ? "`opscrew provision`" : "deploy"} uploads, so OpsCrew could not ${what}.`,
       {
-        hint: `Deploy the app again (push to ${plan.cicd.branch}, or run \`opscrew provision${flags}\`), then try again.`,
+        hint: mail
+          ? `Run \`opscrew provision${flags}\`, then try again.`
+          : `Deploy the app again (push to ${plan.cicd.branch}, or run \`opscrew provision${flags}\`), then try again.`,
       },
     );
   }

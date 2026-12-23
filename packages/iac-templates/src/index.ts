@@ -255,6 +255,7 @@ export {
 } from "./workflow/game-agent";
 export { dockerIgnoreRules } from "./workflow/ignore";
 export { workflowStepPaths } from "./workflow/long-runs";
+export { MAILCOW_SETS, MAILCOW_SETTINGS_PART } from "./workflow/mailcow-snapshots";
 export { migrationRecord, schemaRecordPath } from "./workflow/migrations";
 export {
   OUTSIDE_CHECK_JOBS,
@@ -293,6 +294,7 @@ export {
   ROLLBACK_APPROVAL_FILE,
   restoreFunctions,
   rollbackApprovalLine,
+  SNAPSHOT_FUNCTIONS,
   SNAPSHOT_GENERATIONS,
   scheduleHours,
   snapshotTakenPath,

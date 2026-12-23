@@ -64,7 +64,6 @@ import {
   rendersServerFirewall,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
-import { ordersInLocation } from "@opscrew/providers";
 import { closedPublicPorts } from "@opscrew/secops";
 import { z } from "zod";
 import { runAwsProvision } from "../aws";
@@ -101,6 +100,7 @@ import { ownServerMemory } from "../design/sizing";
 import { readStorageRemovalContext } from "../destroy/servers";
 import { createDnssrvClient } from "../dnssrv/client";
 import { dnssrvRecordsPlan, preflightDnssrv, syncDnssrvRecords } from "../dnssrv/records";
+import { mailDnsPlanFile } from "../domain/mail-dns";
 import { builderBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
@@ -155,7 +155,6 @@ import {
 import { provisionCloudflareWorkers, provisionGithubPages } from "../serverless";
 import {
   addressFromOutputs,
-  adoptsServers,
   approvalEntry,
   approveAndWriteRenderedFiles,
   chooseEngine,
@@ -174,7 +173,6 @@ import {
   type PlanApproval,
   prepareRenderedFile,
   publicPortsWarnings,
-  readCreatedServer,
   readServerAddresses,
   readyNewServer,
   recordOwnServer,
@@ -262,10 +260,7 @@ import {
   createdStop,
   createdTarget,
   handOffCreated,
-  ORDERED_VARIABLES,
-  recordOrderedAdminKey,
   requireNoUnknownServer,
-  resolveOrderedServerImage,
   withCurrentAddress,
 } from "./created";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
@@ -315,11 +310,13 @@ import {
   verifyReadyToDestroyLoadBalancer,
   withLoadBalancerRecord,
 } from "./load-balancer";
+import { provisionMailServer } from "./mail-server";
 import { managedCloudflareZone } from "./managed-dns";
 import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
 import { monitoringHostPlans } from "./monitoring";
 import { markMeshNodesFiltered } from "./network";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
+import { rebuildOrdered, resolveEarlierOrder } from "./ordered";
 import {
   deployRenewedCertificate,
   edgeSwitch,
@@ -597,6 +594,7 @@ async function namesHostOrLocalPlan(deps: PhaseDeps, hash: string): Promise<bool
     (await exists(hostPlanFile(deps.paths, name))) ||
     (await exists(localPlanFile(deps.paths, name))) ||
     (await exists(storageOrderPlanFile(deps.paths, name))) ||
+    (await exists(mailDnsPlanFile(deps.paths, name))) ||
     exists(serverInstallFile(deps.paths, name))
   );
 }
@@ -819,6 +817,28 @@ async function provisionFlow(
       );
     }
     return provisionHosting(deps, options, { plan, requirements, git });
+  }
+  // A mail server (feature 103): mailcow's own installer sets it up, with no image, workflow,
+  // deploy secrets or pull request.
+  if (plan.mailServer !== undefined) {
+    return provisionMailServer(deps, options, {
+      plan,
+      mail: plan.mailServer,
+      requirements,
+      git,
+      phase,
+      command: rerun,
+      saved: await savedInfrastructureHashes(deps, options, plan, uptimeHashes),
+      refreshAddress: (engine, dir, env) => refreshServerAddress(deps, engine, dir, env),
+      repair: (outputs, sshPublicKey) =>
+        appServerRepair(deps, plan, {
+          phase,
+          outputs,
+          services,
+          firstBoot: { sshPublicKey, checkKeyLine: undefined },
+          command: rerun,
+        }),
+    });
   }
   if (linuxGsmOf(plan) === undefined) await requireDockerfile(deps, git, plan);
   if (plan.target.provider === "portainer") {
@@ -1301,34 +1321,7 @@ async function provisionFlow(
         command: rerun,
       });
     }
-    // B1 recovery: if Plan 1 created an ordered VPS earlier but image resolution failed before
-    // `imageId` was saved for this `server_id`, resolve it now before the main plan so the main
-    // plan becomes the rebuild plan (with `image_id` + `public_ssh_key`) and passes SecOps.
-    const preOrderedSpec = createdTarget(plan);
-    if (
-      preOrderedSpec !== undefined &&
-      ordersInLocation(preOrderedSpec.provider) &&
-      !adoptsServers(preOrderedSpec.provider)
-    ) {
-      const existingServerId =
-        createdState === undefined ? undefined : stringOutput(createdState, "server_id");
-      if (existingServerId !== undefined) {
-        const existingRecord = await readCreatedServer(deps.paths);
-        if (
-          existingRecord !== undefined &&
-          (existingRecord.imageId === undefined ||
-            existingRecord.imageServerId !== existingServerId)
-        ) {
-          await resolveOrderedServerImage(deps, {
-            plan,
-            outputs: createdState ?? {},
-            ...(services.provider?.resolveServerImageId !== undefined
-              ? { connector: { resolveServerImageId: services.provider.resolveServerImageId } }
-              : {}),
-          });
-        }
-      }
-    }
+    await resolveEarlierOrder(deps, { plan, outputs: createdState, services });
     await ownEngineEnv(
       deps,
       { target: ownTarget(plan) },
@@ -2137,73 +2130,30 @@ async function provisionFlow(
   // created server and apply a second hash-approved plan to rebuild it with the admin SSH key.
   // Then wait for SSH, pin its host key, record its login, and prepare it for the host plan below.
   if (creating) {
-    const orderedSpec = createdTarget(plan);
-    if (
-      orderedSpec !== undefined &&
-      ordersInLocation(orderedSpec.provider) &&
-      !adoptsServers(orderedSpec.provider)
-    ) {
-      const orderOutputs = await currentOutputs(applied, engine, dir, engineEnv);
-      const orderServerId = stringOutput(orderOutputs, "server_id");
-      const currentRecord = await readCreatedServer(deps.paths);
-      const needsRebuildPlan =
-        orderServerId !== undefined &&
-        (currentRecord?.imageId === undefined || currentRecord.imageServerId !== orderServerId);
-      if (needsRebuildPlan) {
-        const imageId = await resolveOrderedServerImage(deps, {
-          plan,
-          outputs: orderOutputs,
-          ...(services.provider?.resolveServerImageId !== undefined
-            ? { connector: { resolveServerImageId: services.provider.resolveServerImageId } }
-            : {}),
-        });
-        engineEnv[ORDERED_VARIABLES.imageId] = imageId;
-        const rebuilt = await planAndApply(deps, {
-          engine,
-          dir,
-          env: engineEnv,
-          deployPlan: plan,
-          files,
-          command,
-          phase,
-          firewalls: services.firewalls,
-          providerBackups: services.providerBackups,
-          servers: (provider) => givenServers(cancel, provider),
-          approvalNotes: () => [
-            "Rebuilds the newly ordered VPS with your admin SSH key (plan 2 of 2).",
-          ],
-          afterApply: async (_saved, approval) => {
-            if (approval !== undefined) {
-              approvals.push(approvalEntry(approval));
-              await writePlanIfChanged(
-                deps,
-                persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
-              );
-            }
-          },
-        });
-        applied = rebuilt;
-        const adminKey = engineEnv[ORDERED_VARIABLES.adminKey];
-        if (rebuilt.applied && adminKey !== undefined) {
-          await recordOrderedAdminKey(deps, orderServerId, adminKey);
-        }
-      } else if (
-        orderServerId !== undefined &&
-        currentRecord?.imageId !== undefined &&
-        currentRecord.imageServerId === orderServerId &&
-        currentRecord.adminKeyFingerprint === undefined &&
-        approveHash === undefined
-      ) {
-        // Covers both B1 recovery applies and crash recovery where Plan 2 applied before
-        // `recordOrderedAdminKey` ran: a fresh zero-change plan proves `engineEnv`'s key already
-        // matches state. Skipped under `--approve <hash>` because a saved plan may carry an
-        // earlier key than the current environment.
-        const adminKey = engineEnv[ORDERED_VARIABLES.adminKey];
-        if (adminKey !== undefined) {
-          await recordOrderedAdminKey(deps, orderServerId, adminKey);
-        }
-      }
-    }
+    applied = await rebuildOrdered(deps, {
+      applied,
+      main: {
+        engine,
+        dir,
+        env: engineEnv,
+        deployPlan: plan,
+        files,
+        command,
+        phase,
+        firewalls: services.firewalls,
+        providerBackups: services.providerBackups,
+        servers: (provider) => givenServers(cancel, provider),
+      },
+      services,
+      saved: approveHash !== undefined,
+      record: async (approval) => {
+        approvals.push(approvalEntry(approval));
+        await writePlanIfChanged(
+          deps,
+          persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
+        );
+      },
+    });
     const handed = await handOffCreated(deps, {
       plan,
       outputs: await currentOutputs(applied, engine, dir, engineEnv),

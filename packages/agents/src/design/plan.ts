@@ -15,6 +15,7 @@ import {
   type DesignOption,
   type HealthCheck,
   isServerlessProvider,
+  type MailServer,
   onOneServer,
   type PlanService,
   type ProjectFacts,
@@ -44,6 +45,7 @@ import {
 } from "./code-changes";
 import { appNameFor, type Components, designComponents } from "./components";
 import { type HostingDesignChoice, hostingDatabaseVariables } from "./hosting";
+import { MAIL_SERVER_RECREATE_NOTE } from "./mail-server";
 import type { OwnServerAccess, OwnServerServing } from "./own";
 import type { PortainerDesignChoice } from "./portainer";
 import { migrationsInImage } from "./release";
@@ -70,6 +72,8 @@ export function noWebCheckOf(input: {
   previous?: Pick<DeployPlan, "app"> | undefined;
   facts: Pick<ProjectFacts, "appKind">;
 }): HealthCheck | undefined {
+  // mailcow has a web server of its own, and OpsCrew's proxy serves nothing for it (103).
+  if (input.declared?.mailServer !== undefined) return { kind: "process" };
   if (input.declared?.app?.healthCheck !== undefined) return input.declared.app.healthCheck;
   if (input.declared?.app?.port !== undefined || input.declared?.app?.healthPath !== undefined) {
     return undefined;
@@ -167,6 +171,8 @@ export interface OptionToPlanInput {
    * {@link NO_WEB_RECREATE_NOTE}, and `app.build.probe: "none"`.
    */
   noWeb?: HealthCheck | undefined;
+  /** The mail server the app is (feature 103), with `noWeb`: no image, and its own DNS name. */
+  mailServer?: MailServer | undefined;
   /** Encryption at rest for the app's data on a server target (feature 081). */
   dataEncryption?: DataEncryption | undefined;
 }
@@ -433,7 +439,7 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   // A value of the app's example that chose a service (`DB_CONNECTION=pgsql`) stays that value,
   // even where the code has a default: without it, the app would not use the service.
   for (const name of choosingSettings(facts, components)) env.set(name, derived(name, false));
-  const { build, serverless, hosting, noWeb } = input;
+  const { build, serverless, hosting, noWeb, mailServer } = input;
   if (noWeb !== undefined) requireNoWebCron(components.processes.cron);
   // Vercel's cron jobs send the generated secret the app checks (FR-1309).
   if (
@@ -466,23 +472,33 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
     refuseDeepDomain(onCloudflare, option.target.provider, input.access);
   }
   const dns: Record<string, unknown> =
-    noWeb !== undefined
-      ? { provider: "none", proxied: false }
-      : onCloudflare !== undefined
-        ? { provider: "cloudflare", domain: onCloudflare, ...(dnsOnly ? { proxied: false } : {}) }
-        : {
-            // Without Cloudflare nothing proxies the traffic, so HTTP must stay open to everyone.
-            provider: "none",
-            proxied: false,
-            ...(requirements.domain !== undefined ? { domain: requirements.domain } : {}),
-          };
+    mailServer !== undefined
+      ? {
+          provider: requirements.dnsProvider === "cloudflare" ? "cloudflare" : "none",
+          domain: mailServer.hostname,
+          proxied: false,
+        }
+      : noWeb !== undefined
+        ? { provider: "none", proxied: false }
+        : onCloudflare !== undefined
+          ? { provider: "cloudflare", domain: onCloudflare, ...(dnsOnly ? { proxied: false } : {}) }
+          : {
+              // Without Cloudflare nothing proxies the traffic, so HTTP must stay open to everyone.
+              provider: "none",
+              proxied: false,
+              ...(requirements.domain !== undefined ? { domain: requirements.domain } : {}),
+            };
 
   let buildContext: string;
   if (serverless !== undefined) buildContext = serverless.site.dir;
   else if (hosting !== undefined) buildContext = hosting.buildContext;
+  else if (mailServer !== undefined) buildContext = facts.appDir;
   else if (build !== undefined) buildContext = buildContextFor(facts, build.builder);
   else throw new Error("A design for a target with an image needs its image builder.");
-  const releaseCommand = serverless === undefined ? releaseCommandInImage(facts, build) : undefined;
+  const releaseCommand =
+    serverless === undefined && mailServer === undefined
+      ? releaseCommandInImage(facts, build)
+      : undefined;
   const migrations = migrationsInImage(facts, releaseCommand, build);
   const tags = requirements.deployTags;
   // The user's own Dockerfile is built where detection found it; OpsCrew's goes into the app's
@@ -552,7 +568,11 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
     deploy:
       noWeb === undefined
         ? deployStrategyFor(option, plannedStorage?.sqlite !== undefined)
-        : { strategy: "recreate" as const, reason: NO_WEB_RECREATE_NOTE },
+        : {
+            strategy: "recreate" as const,
+            reason: mailServer === undefined ? NO_WEB_RECREATE_NOTE : MAIL_SERVER_RECREATE_NOTE,
+          },
+    ...(mailServer === undefined ? {} : { mailServer }),
     processes: components.processes,
     // Only a server's vCPUs are known: not a Portainer host's or this computer's. A service placed
     // on another server takes that server's (`designPlacement`).
@@ -580,13 +600,17 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
       registry: "ghcr",
       branch: defaultBranchOf(facts),
       deployTags: {
-        enabled: tags !== undefined && tags !== "off",
-        release: tags === "tag-and-release",
+        enabled: mailServer === undefined && tags !== undefined && tags !== "off",
+        release: mailServer === undefined && tags === "tag-and-release",
       },
     },
     // cosign signs an image, and neither a server-less site nor a hosting account has one.
     supplyChain: {
-      sign: serverless === undefined && hosting === undefined && (requirements.signImages ?? false),
+      sign:
+        serverless === undefined &&
+        hosting === undefined &&
+        mailServer === undefined &&
+        (requirements.signImages ?? false),
     },
   });
   for (const variable of storageEnv(facts, plan)) env.set(variable.name, variable);

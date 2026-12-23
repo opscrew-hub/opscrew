@@ -294,6 +294,9 @@ export function deploymentFiles(
       }),
     ];
   }
+  // mailcow brings its own containers, proxy and certificates: no workflow or runtime files.
+  if (plan.mailServer !== undefined)
+    return [...renderInfra(plan, ctx), ...renderBackups(plan, ctx)];
   const files = [
     ...renderDeployment(plan, ctx),
     ...(plan.servers ?? []).map((server) =>

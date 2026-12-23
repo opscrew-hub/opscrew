@@ -152,6 +152,8 @@ export {
   JsRuntimeSchema,
 } from "./js-runtime";
 export { ENABLED_JS_RUNTIMES } from "./js-runtime-gate";
+export * from "./mail-server";
+export { mailServerEnabled } from "./mail-server-gate";
 export {
   MIGRATION_TOOLS,
   type Migrations,
@@ -215,6 +217,7 @@ export * from "./plan";
 export * from "./pool";
 export {
   allPublicPortsOf,
+  firewallPortsOf,
   formatPublicPort,
   hasMailPublicPorts,
   MAIL_PUBLIC_PORTS,

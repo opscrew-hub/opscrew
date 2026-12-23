@@ -31,7 +31,7 @@ const fingerprint = (text: string) => sha256Hex(text.replaceAll("\r", ""));
  * `<context>/.dockerignore`; the workflow then counts a missing `<Dockerfile>.dockerignore` as
  * absent) or of a Railpack build (`<context>/.dockerignore`), and Railpack's
  * `<context>/railpack.json`, each with its {@link fingerprint}, or as absent. Nothing for
- * Buildpacks, a server-less site or a hosting account. Every render of a server workflow
+ * Buildpacks, a server-less site, a hosting account or a mail server. Every render of a server workflow
  * (provision, drift, retarget, rollback, the local stack) takes them from here, so they agree.
  */
 export async function buildFilesContext(
@@ -42,6 +42,7 @@ export async function buildFilesContext(
   const builder = plan.app.build?.builder;
   if (
     linuxGsmOf(plan) !== undefined ||
+    plan.mailServer !== undefined ||
     isServerlessProvider(provider) ||
     isHostingProvider(provider) ||
     builder === "buildpacks"

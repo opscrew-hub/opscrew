@@ -123,6 +123,7 @@ import {
 import { buildGameAgentStep } from "./game-agent";
 import { type GrantParams, GrantParamsSchema, grantEngine } from "./grant";
 import { linuxGsmTeardownStep, linuxGsmUndoSteps } from "./linuxgsm";
+import { mailcowRemovalStep } from "./mailcow";
 import { nativeAgentRemovalStep } from "./native-game-agent";
 import {
   clashingRoutes,
@@ -1757,6 +1758,7 @@ function appRecordStep(
     home: desired.home,
     second,
     publicPorts: desired.publicPorts,
+    mailServer: desired.mailServer,
     loopbackPorts: desired.linuxGsmPorts?.filter((port) => !desired.publicPorts?.includes(port)),
     web: webOf(desired),
   });
@@ -1777,6 +1779,7 @@ function appRecordStep(
       ? {}
       : { previousDeployKey: second.previousDeployKey }),
     ...(record.publicPorts === undefined ? {} : { publicPorts: record.publicPorts.join(" ") }),
+    ...(record.mailServer === undefined ? {} : { mailServer: record.mailServer }),
     ...(record.loopbackPorts === undefined
       ? {}
       : { loopbackPorts: record.loopbackPorts.join(" ") }),
@@ -2368,7 +2371,7 @@ function allBlocked(desired: DesiredHost): HostStep[] {
     step("deploy-user", TITLES.deployUser, "blocked", {}, reason),
     step("deploy-key", `Authorize the deploy key of "${desired.app}"`, "blocked", {}, reason),
     step("sshd", TITLES.sshd, "blocked", {}, reason),
-    step("ufw", TITLES.ufw, "blocked", {}, reason),
+    ...(desired.mailServer === true ? [] : [step("ufw", TITLES.ufw, "blocked", {}, reason)]),
     ...(desired.sshFrom !== undefined
       ? [step("ssh-firewall", "SSH firewall", "blocked", {}, reason)]
       : []),
@@ -2456,9 +2459,11 @@ function accessMode(desired: DesiredHost): AccessMode {
 
 /**
  * `false` when the desired app serves no web: a server with no web (`web: false`) or a native
- * LinuxGSM game. Its record and claim say so (feature 094); undefined otherwise.
+ * LinuxGSM game. Its record and claim say so (feature 094); undefined otherwise, as for a mail
+ * server, whose own web server holds port 80.
  */
 function webOf(desired: DesiredHost): false | undefined {
+  if (desired.mailServer === true) return undefined;
   return desired.web === false || desired.linuxGsm === true ? false : undefined;
 }
 
@@ -2603,7 +2608,8 @@ export function planHost(
     deployUserStep(ctx, d.repositoryUrl),
     deployKeyStep(ctx, [d.deploy.publicKey, ...(previous === undefined ? [] : [previous])]),
     sshdStep(ctx),
-    ufwStep(ctx),
+    // mailcow manages the firewall's rules itself and refuses to work beside ufw.
+    d.mailServer === true ? undefined : ufwStep(ctx),
     serverSshFirewallStep(ctx),
     webFilterStep(ctx),
     fail2banStep(ctx),
@@ -2958,6 +2964,8 @@ export function planTeardown(
     deployKey?: string;
     firstApp?: string;
     keepGameFiles?: true;
+    /** The app is a mail server: mailcow stops, and goes with all its mail with `deleteData`. */
+    mailServer?: true;
   },
   command: string,
 ): HostPlan {
@@ -3049,6 +3057,7 @@ export function planTeardown(
   // files with its data (a move that copies only the app's data folders keeps them).
   const linuxGsm = linuxGsmTeardownStep(f, app, deleteData && opts.keepGameFiles !== true);
   if (linuxGsm !== undefined) steps.push(linuxGsm);
+  if (opts.mailServer === true) steps.push(mailcowRemovalStep(app, deleteData));
   // The scheduled drills go before the app, so none starts while it goes, and so does whatever a
   // drill left: its copy is never the app's data.
   const drill = drillProject(app).name;

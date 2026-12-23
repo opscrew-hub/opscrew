@@ -24,5 +24,11 @@
     "minGb": 1,
     "maxGb": 4096,
     "resize": "stopped"
+  },
+  "outgoingMail": {
+    "port25": "on-request",
+    "page": "https://upcloud.com/docs/guides/sending-email-smtp-best-practices/",
+    "requires": "Ask support, which verifies your identity and payment first; a trial account can't have it opened.",
+    "reverseDns": "Set it to the mail server's name on the server's IP address, through the provider's console or API."
   }
 }

@@ -9,11 +9,16 @@ import {
   findSavedPlan,
   isPostgresExtensionEnableRequest,
   isPostgresRehearsalRequest,
+  type MailServerOutcome,
+  mailReplaceLines,
+  mailServerRest,
   OFFSITE_KEY_VARS,
   OWN_SERVER_BACKUPS_NOTE,
+  type PendingMailPlan,
   PostgresRecoveryError,
   type ProvisionResult,
   type ProvisionServices,
+  pendingMailPlans,
   portainerImageOptions,
   portainerNotes,
   previewDeploymentFiles,
@@ -311,6 +316,153 @@ function hostingPlanReply(
 }
 
 /**
+ * `opscrew_plan` on a mail server (feature 103): every plan that waits, with its hash, and what
+ * follows them. opscrew_apply takes the server's own plans; mailcow's and the DNS records' have
+ * their own dialogs in that run, or are approved with the terminal command when only they wait.
+ */
+function mailPlanReply(
+  messages: readonly { message: string }[],
+  input: {
+    result: ProvisionResult & { mailServer: MailServerOutcome };
+    plan: DeployPlan;
+    saved: SavedPlan | undefined;
+    backups: SavedPlan | undefined;
+    /** The host plan of the server's own setup, when it changes something. */
+    hostHash: string | undefined;
+    pending: readonly PendingMailPlan[];
+    cost: DeployPlan["cost"] | undefined;
+  },
+  choices: {
+    flag: string;
+    engine?: "tofu" | "terraform";
+    passwordLogins?: "off" | "keep";
+    skipOtherAppsCheck: boolean | undefined;
+  },
+): { text: string; data: Record<string, unknown> } {
+  const { result, plan, saved, backups, hostHash, pending, cost } = input;
+  const { flag, skipOtherAppsCheck, ...choice } = choices;
+  const outcome = result.mailServer;
+  const provision = `npx opscrew provision${flag}`;
+  const applyHashes = [
+    ...(backups === undefined ? [] : [backups.planHash]),
+    ...(saved === undefined ? [] : [saved.planHash]),
+    ...(hostHash === undefined ? [] : [hostHash]),
+  ];
+  const hashes = [...applyHashes, ...pending.map(({ hash }) => hash)];
+  const described = (hash: string) =>
+    messages.find(({ message }) => message.includes(hash))?.message ?? hash;
+  const replaces = outcome.replaces.flatMap(({ hash }) => [described(hash), ""]);
+  if (hashes.length === 0) {
+    const rest = mailServerRest(outcome, provision);
+    return {
+      text: rest.upToDate
+        ? `${rest.text} Next: call opscrew_verify and opscrew_secure.`
+        : [
+            ...replaces,
+            rest.text,
+            "The user runs that in a terminal in the project directory.",
+          ].join("\n"),
+      data: {
+        ...(rest.upToDate ? { upToDate: true } : {}),
+        ...(outcome.later.length > 0 ? { later: outcome.later } : {}),
+        ...(outcome.replaces.length > 0 ? { replaces: outcome.replaces } : {}),
+        ...(cost === undefined ? {} : { cost }),
+      },
+    };
+  }
+  const command = `${applyCommand(`provision${flag}`, hashes, choice)}${skipOtherAppsFlag(skipOtherAppsCheck)}`;
+  const primary = saved?.planHash ?? hostHash;
+  const applyArgs = [
+    ...(primary === undefined ? [] : [`planHash ${primary}`]),
+    ...(saved !== undefined && hostHash !== undefined ? [`hostPlanHash ${hostHash}`] : []),
+    ...(backups === undefined ? [] : [`backupsPlanHash ${backups.planHash}`]),
+    ...(choice.passwordLogins === undefined ? [] : [`passwordLogins "${choice.passwordLogins}"`]),
+  ].join(" and ");
+  const own = plan.target.provider === "own";
+  const shown = hashes.length === 1 ? "this plan" : "these plans";
+  const text = [
+    ...(backups === undefined ? [] : [bucketPlanText(backups, plan, "backups"), ""]),
+    ...(saved === undefined
+      ? []
+      : [describePlan(saved, plan, own ? { costUnchanged: true } : {}), ""]),
+    ...(hostHash === undefined ? [] : [described(hostHash), ""]),
+    ...pending.flatMap(({ hash }) => [described(hash), ""]),
+    ...replaces,
+    `Nothing was created or changed. Show ${shown} to the user.`,
+    ...(applyHashes.length > 0
+      ? [
+          `To apply ${shown}, call opscrew_apply with ${applyArgs}: OpsCrew then asks the user to approve each plan in a dialog, mailcow's host plan and the mail DNS records' in the same run. Without that dialog, the user can run this in a terminal:`,
+        ]
+      : [
+          `Only ${pending.map(({ label }) => `the ${label}`).join(" and ")} ${pending.length === 1 ? "waits" : "wait"} for approval, which the user gives in a terminal in the project directory: \`${provision}\` shows each plan and asks. In a script:`,
+        ]),
+    `  ${command}`,
+    ...outcome.later,
+    ...mailReplaceLines(outcome, provision),
+    ...(saved?.hasDestroy === true
+      ? [
+          `This plan deletes or replaces resources; the user must type "${plan.app.name}" to approve it.`,
+        ]
+      : []),
+  ].join("\n");
+  return {
+    text,
+    data: {
+      ...(saved === undefined ? {} : planData(saved)),
+      ...(hostHash === undefined ? {} : { hostPlanHash: hostHash }),
+      ...(backups === undefined ? {} : { backupsPlanHash: backups.planHash }),
+      ...(result.serverHostPlanHashes === undefined
+        ? {}
+        : { serverHostPlanHashes: hashesOf(pending, result.serverHostPlanHashes) }),
+      ...(result.mailDnsPlanHash === undefined ? {} : { mailDnsPlanHash: result.mailDnsPlanHash }),
+      ...(outcome.later.length > 0 ? { later: outcome.later } : {}),
+      ...(outcome.replaces.length > 0 ? { replaces: outcome.replaces } : {}),
+      ...(cost === undefined ? {} : { cost }),
+      applyCommand: command,
+    },
+  };
+}
+
+/** The hashes among `all` of the plans that still wait. */
+function hashesOf(pending: readonly PendingMailPlan[], all: readonly string[]): string[] {
+  return pending.map(({ hash }) => hash).filter((hash) => all.includes(hash));
+}
+
+/**
+ * What `opscrew_apply` did with mailcow and the mail domain's records, what is left of them, and
+ * the next step: a mail server has no deploy secrets, pull request or deploy run.
+ */
+function mailApplyLines(
+  result: ProvisionResult & { mailServer: MailServerOutcome },
+  plan: DeployPlan,
+  flag: string,
+): string[] {
+  const { applied, later, dns, firewall = [] } = result.mailServer;
+  const mailcow = (result.serverHostPlanHashes ?? []).filter((hash) => !firewall.includes(hash));
+  return [
+    applied.mailcow
+      ? `Set up mailcow (host plan ${mailcow.join(", ")}).`
+      : "mailcow needed no change.",
+    ...(applied.dns
+      ? [
+          result.mailDnsPlanHash === undefined
+            ? "Wrote the mail DNS records the user approved."
+            : `Wrote the mail DNS records (plan ${result.mailDnsPlanHash}).`,
+        ]
+      : dns
+        ? ["OpsCrew's own mail DNS records needed no change."]
+        : [
+            `OpsCrew doesn't manage the mail domain's DNS records: \`npx opscrew provision${flag}\` in a terminal lists the ones to set.`,
+          ]),
+    ...later,
+    ...mailReplaceLines(result.mailServer, `npx opscrew provision${flag}`),
+    `The user signs in at https://${plan.mailServer?.hostname}/admin as "admin" and creates the mailboxes there. \`npx opscrew provision${flag}\` in a terminal says where the password is: never read it into the chat.`,
+    "",
+    "Next: call opscrew_verify to check the mail server from outside, then opscrew_secure. The user commits opscrew/plan.yaml and the files OpsCrew wrote.",
+  ];
+}
+
+/**
  * The dialogs of `opscrew_apply`, which show a Cloudflare plan (`cloudflare-apply`) only when its
  * hash is the `cloudflarePlanHash` opscrew_plan returned: any other Cloudflare plan (it changed
  * since, or the hash was not passed) is refused before a dialog, so the user never approves a
@@ -603,6 +755,7 @@ export function registerDeployTools(
         const own = plan.target.provider === "own";
         const portainer = plan.target.provider === "portainer";
         const local = plan.target.provider === "localhost";
+        const mailServer = result.mailServer;
         const cost = own || portainer ? undefined : plan.cost;
         const hostChanges = async (hash: string) =>
           (await readSavedPlanChanges(phase.paths, "host", hash, PLAN_AGAIN)) === true;
@@ -655,6 +808,26 @@ export function registerDeployTools(
             : await findSavedPlan(phase.paths.files.plansDir, backupsHash);
         if (backupsHash !== undefined && backups === undefined) {
           throw noSavedPlan("plan of the off-server copies' bucket", backupsHash);
+        }
+        if (mailServer !== undefined) {
+          return mailPlanReply(
+            call.reporter.messages,
+            {
+              result: { ...result, mailServer },
+              plan,
+              saved,
+              backups,
+              hostHash,
+              pending: await pendingMailPlans(phase.paths, result, PLAN_AGAIN),
+              cost,
+            },
+            {
+              flag,
+              ...(engine === "tofu" || engine === "terraform" ? { engine } : {}),
+              ...(passwordLogins === undefined ? {} : { passwordLogins }),
+              skipOtherAppsCheck,
+            },
+          );
         }
         const stackFollows = portainer
           ? stackFollowsReason(result, saved !== undefined)
@@ -1128,12 +1301,15 @@ export function registerDeployTools(
             ...servicesOption(options),
           });
         } catch (error) {
-          throw refusalWithNextStep(error, handler, gate, flag);
+          throw refusalWithNextStep(error, handler, gate, flag, plan.mailServer !== undefined);
         }
         // The user's computer without its local runner: no GitHub secrets, workflow or pull request.
         const localOnlyRun = local && result.published === undefined;
+        // Nor for a mail server, which deploys nothing.
+        const { mailServer } = result;
+        const deploysNothing = localOnlyRun || mailServer !== undefined;
         const secretsNote =
-          secrets || localOnlyRun
+          secrets || deploysNothing
             ? []
             : [
                 "",
@@ -1198,12 +1374,16 @@ export function registerDeployTools(
             ? [`The runner machines' host plans: ${result.runnerHostPlanHashes.join(", ")}.`]
             : []),
           ...outputsLines(result, own || portainer),
-          ...publishedLines(result),
-          ...secretsNote,
-          "",
-          localOnlyRun
-            ? "Next: call opscrew_verify to check the app on the user's computer."
-            : nextLine(result, secrets),
+          ...(mailServer !== undefined
+            ? mailApplyLines({ ...result, mailServer }, plan, flag)
+            : [
+                ...publishedLines(result),
+                ...secretsNote,
+                "",
+                localOnlyRun
+                  ? "Next: call opscrew_verify to check the app on the user's computer."
+                  : nextLine(result, secrets),
+              ]),
         ].join("\n");
         return {
           text,
@@ -1232,11 +1412,21 @@ export function registerDeployTools(
               ? { runnerHostPlanHashes: result.runnerHostPlanHashes }
               : {}),
             outputs: own || portainer ? {} : result.outputs,
-            secretsStored: secrets,
+            ...(mailServer === undefined
+              ? { secretsStored: secrets }
+              : {
+                  ...(result.serverHostPlanHashes === undefined
+                    ? {}
+                    : { serverHostPlanHashes: result.serverHostPlanHashes }),
+                  ...(result.mailDnsPlanHash === undefined
+                    ? {}
+                    : { mailDnsPlanHash: result.mailDnsPlanHash }),
+                  mailServer,
+                }),
             approvals: handler.decisions,
             ...(result.prUrl ? { prUrl: result.prUrl } : {}),
             ...(result.branch ? { branch: result.branch } : {}),
-            ...(secrets || localOnlyRun ? {} : { nextStep: `opscrew provision${flag}` }),
+            ...(secrets || deploysNothing ? {} : { nextStep: `opscrew provision${flag}` }),
           },
         };
       }),
@@ -1365,7 +1555,7 @@ export function registerDeployTools(
  * Adds the next step to a refusal: a new opscrew_plan when a Cloudflare or bucket plan
  * opscrew_plan did not return was refused (`gate`); otherwise the user declined in a dialog, so
  * the step is opscrew_apply again or plain `opscrew provision` in a terminal (which shows each plan
- * and asks), never `--approve <hash>`, which would apply without asking.
+ * and asks; always for a `mail` server), never `--approve <hash>`, which would apply without asking.
  */
 function refusalWithNextStep(
   error: unknown,
@@ -1375,6 +1565,7 @@ function refusalWithNextStep(
     "refusedOther" | "refusedBucket" | "refusedBackups" | "refusedPages"
   >,
   flag: string,
+  mail: boolean,
 ): unknown {
   if (!isUserFacingError(error) || error.code !== "APPROVAL_REFUSED") return error;
   if (gate.refusedPages) {
@@ -1427,6 +1618,14 @@ function refusalWithNextStep(
         cause: error,
       },
     );
+  }
+  if (mail) {
+    // opscrew_apply has no hash for mailcow's plan or the mail DNS records': they are approved in
+    // the run that made them, or in a terminal.
+    return new OpsCrewError("APPROVAL_REFUSED", error.message, {
+      hint: `When the user is ready, ask them to run \`opscrew provision${flag}\` in a terminal in the project directory: it goes on from what is there, shows each plan that is left and asks.`,
+      cause: error,
+    });
   }
   const hostRefused = handler.decisions.some((d) => d.kind === "host-apply" && !d.approved);
   const stackRefused = handler.decisions.some((d) => d.kind === "stack-apply" && !d.approved);

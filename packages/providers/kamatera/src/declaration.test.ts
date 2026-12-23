@@ -15,6 +15,13 @@ describe("Kamatera's declaration", () => {
       defaultImage: "Ubuntu 24.04",
       credentials: { envPrefixes: ["KAMATERA", "CLOUDCLI"], redaction: [] },
       agentPolicy: { commands: ["cloudcli"], configDirs: [] },
+      outgoingMail: {
+        port25: "open",
+        page: "https://www.kamatera.com/faq/answer/do-you-restrict-port-25/",
+        reverseDns:
+          "Ask support for it in a ticket; Kamatera sets conditions, such as the domain's website being hosted there.",
+        reverseDnsPage: "https://www.kamatera.com/faq/answer/do-you-offer-reverse-dns-lookup/",
+      },
     });
   });
 

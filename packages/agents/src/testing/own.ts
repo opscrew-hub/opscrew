@@ -376,13 +376,16 @@ export function preparedFacts(before: HostFacts, plan: HostPlan): HostFacts {
     memoryMb: Number(claim.memoryMb),
     deployKey: String(claim.deployKey),
     ...(claim.publicPorts === undefined ? {} : { publicPorts: words(claim.publicPorts) }),
+    ...(claim.mailServer === true ? { mailServer: true as const } : {}),
   };
   const keys = String((paramsOf(plan, "deploy-key") as Params).keys).split("\n");
   const sshd = paramsOf(plan, "sshd") as Params;
-  const ufw = paramsOf(plan, "ufw") as Params;
+  // A mail server's setup has no ufw step: mailcow manages the firewall's rules itself.
+  const ufw = paramsOf(plan, "ufw");
   const tunnel = paramsOf(plan, "tunnel-connector");
-  const ports = String(ufw.sshPorts).split(" ").map(Number);
-  const web = ufw.web === true;
+  const ports =
+    ufw === undefined ? (before.sshd?.ports ?? [22]) : String(ufw.sshPorts).split(" ").map(Number);
+  const web = ufw?.web === true;
   // The drop-in the sshd step writes for its parameters.
   const dropIn = sshdDropIn(sshd as unknown as Parameters<typeof sshdDropIn>[0]);
   const jail = [
@@ -435,19 +438,22 @@ export function preparedFacts(before: HostFacts, plan: HostPlan): HostFacts {
       kbdInteractiveAuthentication: false,
       dropIn,
     },
-    firewall: {
-      ...before.firewall,
-      ufw: "active",
-      ufwRules: [
-        ...ports.map((port) => ({ rule: `allow ${port}/tcp`, comment: "opscrew-ssh" })),
-        ...(web
-          ? ["80/tcp", "443/tcp", "443/udp"].map((rule) => ({
-              rule: `allow ${rule}`,
-              comment: "opscrew-web",
-            }))
-          : []),
-      ],
-    },
+    firewall:
+      ufw === undefined
+        ? before.firewall
+        : {
+            ...before.firewall,
+            ufw: "active",
+            ufwRules: [
+              ...ports.map((port) => ({ rule: `allow ${port}/tcp`, comment: "opscrew-ssh" })),
+              ...(web
+                ? ["80/tcp", "443/tcp", "443/udp"].map((rule) => ({
+                    rule: `allow ${rule}`,
+                    comment: "opscrew-web",
+                  }))
+                : []),
+            ],
+          },
     docker: {
       ...before.docker,
       kind: "docker-repo",

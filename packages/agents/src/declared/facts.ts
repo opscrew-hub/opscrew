@@ -8,6 +8,7 @@ import {
   storageDirsOverlap,
 } from "@opscrew/plan-schema";
 import { STANDS_FOR, workerName } from "../design/components";
+import { mailServerFacts } from "../design/mail-server";
 
 /** The evidence a service or database detection did not find, but the fragment declares, gets. */
 const DECLARED_EVIDENCE = "declared.yaml";
@@ -67,13 +68,15 @@ function envVarsWith(detected: readonly EnvVar[], declared: readonly DeclaredVar
  * command and `single`, matched by its name in the plan (`workerName`); the folder the app keeps;
  * and a declared SQLite database as a database the app uses. What detection cannot hold is merged
  * into the plan instead (`applyDeclared`): workers and cron jobs detection does not find (its
- * jobs have no names), and SQLite's folder. Undefined `declared` returns `facts` itself.
+ * jobs have no names), and SQLite's folder. Undefined `declared` returns `facts` itself,
+ * and a declared mail server leaves nothing of an app in them ({@link mailServerFacts}).
  */
 export function withDeclaredFacts(
   facts: ProjectFacts,
   declared: DeclaredApp | undefined,
 ): ProjectFacts {
   if (declared === undefined) return facts;
+  if (declared.mailServer !== undefined) return mailServerFacts(facts);
   const { app, processes, storage } = declared;
   const kinds = declaredKinds(declared);
   const used = [...kinds, ...(storage?.sqlite === undefined ? [] : ["sqlite" as const])];

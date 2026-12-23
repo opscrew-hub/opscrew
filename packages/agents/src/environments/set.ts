@@ -9,6 +9,7 @@ import type { PhaseDeps } from "../context";
 import { writePlan } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
 import { gitClient } from "../shared/github";
+import { refuseMailServer } from "../shared/mail-server";
 import { requireBranch } from "./branches";
 import { type RunnerAnswer, withRunner } from "./runner";
 import { withDeploySource } from "./source";
@@ -50,6 +51,12 @@ export async function setEnvironment(
 ): Promise<DeployPlan> {
   const { paths } = deps;
   const before = await readArtifact("plan", paths.files.plan);
+  refuseMailServer(
+    before,
+    "opscrew env set",
+    "it has no deploys to configure, and mailcow has its own login",
+    "`opscrew provision` applies a change to its plan.",
+  );
   let plan = before;
   if (settings.branch !== undefined) {
     const branch = await requireBranch(paths, gitClient(deps), settings.branch);

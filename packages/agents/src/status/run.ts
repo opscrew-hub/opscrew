@@ -60,6 +60,7 @@ import { type DeployState, deployStateReport } from "./deploys";
 import { drillStatusReport } from "./drill";
 import { type GameMigrationStatus, gameMigrationStatusReport } from "./game-migrate";
 import { type HomeRead, hideHomeAddresses, homeStatusLines, readHomeServer } from "./home";
+import { mailServerStatusLines } from "./mailcow";
 import { monitoringStatusReport } from "./monitoring";
 import { networkStatusLines, type UnpublishedPort } from "./network";
 import { otherAppsLines, secondAppPortsLines } from "./other-apps";
@@ -337,6 +338,23 @@ export async function componentStatusReport(
 ): Promise<ComponentStatusReport> {
   if (plan.environment?.previews !== undefined) return previewStatusReport(deps, plan, options);
   if (plan.target.provider === "hosting") return hostingStatusReport(deps, plan);
+  if (plan.mailServer !== undefined) {
+    // mailcow's containers are its own, and no workflow deploys them.
+    const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    const { services, check } = options;
+    const lines = await mailServerStatusLines(deps, plan, plan.mailServer, {
+      services,
+      check,
+      flag,
+    });
+    if (!hasDeployment(plan)) return { lines };
+    const remote = services?.remote;
+    const snapshots = await snapshotStatusReport(deps, plan, remote ? { remote } : {});
+    return {
+      lines: joinBlocks(lines, snapshots.lines),
+      ...(snapshots.snapshot === undefined ? {} : { snapshot: snapshots.snapshot }),
+    };
+  }
   let report: Omit<ComponentStatusReport, "check" | "deploys">;
   let versions: Pick<DeployState, "running" | "previous"> = {};
   let deploys: Awaited<ReturnType<typeof deployStateReport>> = { lines: [] };
