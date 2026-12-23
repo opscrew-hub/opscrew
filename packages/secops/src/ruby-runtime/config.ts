@@ -19,6 +19,7 @@ import {
   assignedIn,
   type Command,
   commandsOf,
+  commandWords,
   finalChain,
   heredocs,
   isDockerfile,
@@ -156,10 +157,97 @@ function commandHits(words: readonly string[], where: Where, place: string): Hit
 
 /** A Rails key file: `config/master.key`, `config/credentials/production.key`. */
 const KEY_FILE = /(?:^|\/)(?:master\.key|credentials\/[^/]+\.key)$/;
-/** A package manager's install, and a step that takes packages away again. */
-const INSTALL =
-  /\b(?:apt(?:-get)?\s[^;&|]*\binstall|apk\s[^;&|]*\badd|(?:dnf|yum|microdnf)\s[^;&|]*\binstall)\b/;
-const REMOVE = /\b(?:purge|autoremove|apk\s+del|(?:apt(?:-get)?|dnf|yum|microdnf)\s+remove)\b/;
+/** Key files as the last two parts of their path, which a `COPY` glob naming keys may match. */
+const KEY_SAMPLES = ["config/master.key", "credentials/production.key"];
+
+/**
+ * True for a `COPY` word that is a Rails key file or a glob for one (`config/*.key`). A broader glob
+ * (`config/*`), like `COPY . .`, takes what `.dockerignore` leaves it and passes.
+ */
+function namesKeyFile(word: string): boolean {
+  if (KEY_FILE.test(word)) return true;
+  const end = word.split("/").slice(-2).join("/");
+  if (!/[*?[]/.test(word) || !/master|key/.test(end)) return false;
+  const pattern = end.replace(/\*+|\?|\[[^\]]*\]|[.+^${}()|\\[\]]/g, (part) => {
+    if (part.startsWith("*")) return "[^/]*";
+    if (part === "?") return "[^/]";
+    return part.length > 1 ? part : `\\${part}`;
+  });
+  try {
+    return KEY_SAMPLES.some((sample) => new RegExp(`^${pattern}$`).test(sample));
+  } catch {
+    // A character class only Docker reads.
+    return false;
+  }
+}
+
+/** An instruction's words without its leading `--` options, in exec form or as a shell splits them. */
+const argumentWords = (args: string) => commandWords(args.trim().replace(/^(?:--\S+\s+)+/, ""));
+
+/** The simple commands of a line of shell, a separator inside a word (`gcc&&bundle`) read too. */
+const shellCommands = (text: string): string[][] =>
+  commandsOf({ file: "", line: 0 }, argumentWords(text)).flatMap(({ words }) =>
+    simpleCommands(words.flatMap((word) => word.replace(/;+|&&|\|\|/g, "$& ").split(" "))),
+  );
+
+/** Package managers, with the word of theirs that installs and those that take packages away. */
+const PACKAGE_MANAGERS: Readonly<Record<string, { install: string; remove: RegExp }>> = {
+  apt: { install: "install", remove: /^(?:purge|remove|autoremove)$/ },
+  "apt-get": { install: "install", remove: /^(?:purge|remove|autoremove)$/ },
+  apk: { install: "add", remove: /^del$/ },
+  dnf: { install: "install", remove: /^(?:remove|autoremove)$/ },
+  yum: { install: "install", remove: /^(?:remove|autoremove)$/ },
+  microdnf: { install: "install", remove: /^remove$/ },
+};
+
+/**
+ * The compilers a `RUN` step's shell lines install, by the install commands' own words; none when
+ * the step takes packages away again.
+ */
+function compilersIn(texts: readonly string[]): string[] {
+  const found: string[] = [];
+  for (const command of texts.flatMap(shellCommands)) {
+    const words = command.map((word) => word.replace(/^\(+|\)+$/g, ""));
+    const at = words.findIndex((word) => Object.hasOwn(PACKAGE_MANAGERS, basename(word)));
+    if (at === -1) continue;
+    const manager = PACKAGE_MANAGERS[basename(words[at] as string)];
+    const rest = words.slice(at + 1);
+    if (rest.some((word) => manager?.remove.test(word))) return [];
+    const install = rest.indexOf(manager?.install ?? "");
+    if (install === -1) continue;
+    found.push(
+      ...rest.slice(install + 1).filter((word) => COMPILERS.has(word.replace(/=.*$/, ""))),
+    );
+  }
+  return found;
+}
+
+/**
+ * The shell lines of each `RUN <<EOF` body in `content` (a whole Dockerfile), by the line of its
+ * `RUN`. The shared `heredocs` leaves these bodies out.
+ */
+function runBodies(content: string): Map<number, string[]> {
+  const bodies = new Map<number, string[]>();
+  const lines = splitLines(content);
+  for (let index = 0; index < lines.length; index += 1) {
+    const start = /^\s*(RUN|COPY|ADD)\b.*(?<!<)<<-?(["']?)([A-Za-z_]\w*)\2/i.exec(
+      lines[index] as string,
+    );
+    if (!start) continue;
+    let end = index + 1;
+    while (end < lines.length && lines[end]?.trim() !== start[3]) end += 1;
+    if (start[1]?.toUpperCase() === "RUN") {
+      const body = scriptLines(lines.slice(index + 1, end).join("\n"));
+      bodies.set(
+        index + 1,
+        body.map(({ text }) => text),
+      );
+    }
+    index = end;
+  }
+  return bodies;
+}
+
 const COMPILERS = new Set([
   "build-essential",
   "build-base",
@@ -170,8 +258,15 @@ const COMPILERS = new Set([
   "make",
 ]);
 
-/** What `file` (a Dockerfile without its heredocs' bodies) puts in the image, by `path`. */
-function dockerfileHits(content: string, path: string): Hit[] {
+/**
+ * What a Dockerfile puts in the image, by `path`: `content` is the file without its heredocs'
+ * bodies, and `bodies` those of its `RUN` steps ({@link runBodies}).
+ */
+function dockerfileHits(
+  content: string,
+  path: string,
+  bodies: ReadonlyMap<number, string[]>,
+): Hit[] {
   const { dockerfiles } = startModel([{ path: "Dockerfile", content }]);
   const stages = dockerfiles[0]?.stages ?? [];
   const shipped = new Set(finalChain(stages));
@@ -179,9 +274,15 @@ function dockerfileHits(content: string, path: string): Hit[] {
   for (const stage of stages) {
     for (const { keyword, args, line } of stage.instructions) {
       const where = { file: path, line };
+      if (keyword === "ENV" && shipped.has(stage)) {
+        // Each ENV, not only the value left at the end: the image's history keeps a cleared one.
+        for (const [name, value] of envPairs(keyword, args)) {
+          if (KEYS.includes(name)) hits.push(...variableHits(name, value ?? "", where, path));
+        }
+      }
       if (keyword === "ARG" || (keyword === "ENV" && !shipped.has(stage))) {
-        // The image's own ENV is read with the environment. SECRET_KEY_BASE in a build stage is
-        // the asset build's placeholder more often than a key, and `opscrew scan` reports it.
+        // SECRET_KEY_BASE in a build stage is the asset build's placeholder more often than a key,
+        // and `opscrew scan` reports it.
         for (const [name] of envPairs(keyword, args)) {
           if (name !== "RAILS_MASTER_KEY") continue;
           hits.push(
@@ -193,21 +294,22 @@ function dockerfileHits(content: string, path: string): Hit[] {
           );
         }
       }
-      if (keyword === "RUN" && /\bRAILS_MASTER_KEY=["']?[^\s"'$]/.test(args)) {
+      const run = keyword === "RUN" ? [args, ...(bodies.get(line) ?? [])] : [];
+      if (run.some((text) => /\bRAILS_MASTER_KEY=["']?[^\s"'$]/.test(text))) {
         hits.push(
           keyHit(`${path} writes RAILS_MASTER_KEY in a RUN step`, "RAILS_MASTER_KEY", where),
         );
       }
       if (keyword === "COPY" || keyword === "ADD") {
-        const key = shellWords(args.replace(/[[\],]/g, " ")).find((word) => KEY_FILE.test(word));
+        const key = argumentWords(args).find(namesKeyFile);
         if (key !== undefined) {
           hits.push(
             keyHit(`${path} copies the key file ${key} into the image`, "RAILS_MASTER_KEY", where),
           );
         }
       }
-      if (keyword === "RUN" && shipped.has(stage) && INSTALL.test(args) && !REMOVE.test(args)) {
-        const found = shellWords(args).filter((word) => COMPILERS.has(word.replace(/=.*$/, "")));
+      if (shipped.has(stage)) {
+        const found = compilersIn(run);
         if (found.length > 0) {
           hits.push({
             rule: "compilers",
@@ -229,50 +331,82 @@ function dockerfileHits(content: string, path: string): Hit[] {
 // ---------------------------------------------------------------------------------------------
 // Rails' production settings
 
-/** `config.<name> = true`. */
-const enabled = (name: string) => new RegExp(`\\bconfig\\.${name}\\s*=\\s*true\\b`);
-
 /** The lines of Ruby code in `content`, comments left out. */
 const rubyLines = (content: string) =>
   splitLines(content).map((line) => line.replace(/(?:^|\s)#(?!\{).*$/, ""));
 
+interface SettingsFile {
+  path: string;
+  lines: string[];
+}
+
+/**
+ * Where `config.<name>` is set to true, or undefined when it isn't: the last file of `settings`
+ * that sets it to true or false decides, as Rails loads them.
+ */
+function enabledAt(settings: readonly SettingsFile[], name: string): Where | undefined {
+  const set = (value: string) => new RegExp(`\\bconfig\\.${name}\\s*=\\s*${value}\\b`);
+  const file = settings.findLast(({ lines }) =>
+    lines.some((line) => set("(?:true|false)").test(line)),
+  );
+  const index = file?.lines.findIndex((line) => set("true").test(line)) ?? -1;
+  return file === undefined || index === -1 ? undefined : { file: file.path, line: index + 1 };
+}
+
+/** The statement that starts on line `from`: to where its brackets close and nothing continues it. */
+function statementAt(lines: readonly string[], from: number): string {
+  let text = "";
+  for (let index = from; index < lines.length; index += 1) {
+    text += `${lines[index]}\n`;
+    const open = text.match(/[[({]/g)?.length ?? 0;
+    const closed = text.match(/[\])}]/g)?.length ?? 0;
+    const goesOn = /(?:[=+,|&.\\]|<<)\s*$/.test(text) || /^\s*\./.test(lines[index + 1] ?? "");
+    if (open <= closed && !goesOn) break;
+  }
+  return text;
+}
+
+/** Every IPv4 or IPv6 address as a range, whatever quotes it is in. */
+const ANY_ADDRESS = /(?<![\w.:])(?:0\.0\.0\.0|::)\/0(?!\d)/;
+
 /** The settings of a Rails app behind OpsCrew's proxies: `config/application.rb`, then production's. */
 function railsHits(files: readonly RubyRuntimeFile[]): Hit[] {
-  const settings = files
-    .filter((file) =>
-      /^(?:config\/application|config\/environments\/production)\.rb$/.test(file.path),
-    )
-    .map((file) => ({ path: file.path, lines: rubyLines(file.content) }));
+  const settings = ["config/application.rb", "config/environments/production.rb"].flatMap((path) =>
+    files
+      .filter((file) => file.path === path)
+      .map((file): SettingsFile => ({ path, lines: rubyLines(file.content) })),
+  );
   const hits: Hit[] = [];
   const text = settings.flatMap((file) => file.lines).join("\n");
   const excluded = /\bconfig\.ssl_options\s*=[\s\S]*?\bexclude\b/.test(text);
+  const forced = enabledAt(settings, "force_ssl");
+  if (forced !== undefined && enabledAt(settings, "assume_ssl") === undefined && !excluded) {
+    hits.push({
+      rule: "ssl-redirect",
+      severity: "medium",
+      title: "Rails redirects the health check to HTTPS",
+      description: `${forced.file} sets config.force_ssl without config.assume_ssl. OpsCrew's proxy ends HTTPS in front of the app and checks the app's health over plain HTTP, so Rails answers the check with a redirect instead of 200 and the deploy fails.`,
+      remediation:
+        'Set config.assume_ssl = true beside it (Rails 7.1 and later). On an older Rails, leave the health path out of the redirect: config.ssl_options = { redirect: { exclude: ->(request) { request.path == "/up" } } }.',
+      ...forced,
+      match: "force_ssl without assume_ssl",
+    });
+  }
   for (const { path, lines } of settings) {
     for (const [index, line] of lines.entries()) {
-      const where = { file: path, line: index + 1 };
-      if (enabled("force_ssl").test(line) && !enabled("assume_ssl").test(text) && !excluded) {
-        hits.push({
-          rule: "ssl-redirect",
-          severity: "medium",
-          title: "Rails redirects the health check to HTTPS",
-          description: `${path} sets config.force_ssl without config.assume_ssl. OpsCrew's proxy ends HTTPS in front of the app and checks the app's health over plain HTTP, so Rails answers the check with a redirect instead of 200 and the deploy fails.`,
-          remediation:
-            'Set config.assume_ssl = true beside it (Rails 7.1 and later). On an older Rails, leave the health path out of the redirect: config.ssl_options = { redirect: { exclude: ->(request) { request.path == "/up" } } }.',
-          ...where,
-          match: "force_ssl without assume_ssl",
-        });
-      }
-      if (/\btrusted_proxies\b.*["'](?:0\.0\.0\.0|::)\/0["']/.test(line)) {
-        hits.push({
-          rule: "trusted-proxies",
-          severity: "medium",
-          title: "Rails trusts forwarded addresses from anywhere",
-          description: `${path} trusts every address as a proxy, so any client can set X-Forwarded-For and pose as another address.`,
-          remediation:
-            "Remove config.action_dispatch.trusted_proxies: Rails already trusts the loopback and private ranges OpsCrew's proxies use. Or name only your own proxy's addresses beside those.",
-          ...where,
-          match: "trusted_proxies any address",
-        });
-      }
+      if (!/\btrusted_proxies\b/.test(line)) continue;
+      if (!ANY_ADDRESS.test(statementAt(lines, index))) continue;
+      hits.push({
+        rule: "trusted-proxies",
+        severity: "medium",
+        title: "Rails trusts forwarded addresses from anywhere",
+        description: `${path} trusts every address as a proxy, so any client can set X-Forwarded-For and pose as another address.`,
+        remediation:
+          "Remove config.action_dispatch.trusted_proxies: Rails already trusts the loopback and private ranges OpsCrew's proxies use. Or name only your own proxy's addresses beside those.",
+        file: path,
+        line: index + 1,
+        match: "trusted_proxies any address",
+      });
     }
   }
   return hits;
@@ -283,7 +417,7 @@ function railsHits(files: readonly RubyRuntimeFile[]): Hit[] {
  *
  * - `ruby-runtime/baked-key` (high): `RAILS_MASTER_KEY` or `SECRET_KEY_BASE` in the image's or the
  *   container's plain environment, `RAILS_MASTER_KEY` as a build argument or written in a `RUN`
- *   step, or a Rails key file (`config/master.key`) copied by name;
+ *   step, or a Rails key file (`config/master.key`) copied by its name or a glob for it;
  * - `ruby-runtime/rails-env` (high): `RAILS_ENV` or `RACK_ENV` set to `development` or `test`, or a
  *   start command's option that does;
  * - `ruby-runtime/compilers` (medium): compilers installed in the stage the app runs from;
@@ -306,10 +440,12 @@ export function checkRubyRuntimeConfig(input: RubyRuntimeConfigInput): Finding[]
     if (isDockerfile(file.path) || file.kind === "dockerfile") {
       const { dockerfile, scripts: bodies } = heredocs(file);
       for (const body of bodies) scripts(file.path, body);
-      hits.push(...dockerfileHits(dockerfile.content, file.path));
+      hits.push(...dockerfileHits(dockerfile.content, file.path, runBodies(file.content)));
       const model = startModel([{ path: "Dockerfile", content: dockerfile.content }]);
       commands.push(...model.commands.map((command) => ({ ...command, file: file.path })));
       for (const [name, set] of model.env) {
+        // `dockerfileHits` reads every ENV for the keys.
+        if (KEYS.includes(name)) continue;
         hits.push(
           ...variableHits(name, set.value, { ...whereOf(set), file: file.path }, file.path),
         );

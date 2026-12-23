@@ -66,6 +66,61 @@ describe("checkRubyRuntimeConfig", () => {
       }
     });
 
+    it("refuses a key file a glob copies, not another folder's keys or one left out", () => {
+      for (const line of [
+        "COPY config/master.key* config/",
+        "COPY config/*.key config/",
+        "COPY --chown=1:1 ./config/m?ster.key ./config/",
+        "COPY config/credentials/*.key config/credentials/",
+        'COPY ["apps/web/config/[m]aster.key", "config/"]',
+        "ADD **/*.key config/",
+      ]) {
+        expect(rules(dockerfile(...CLEAN, line)), line).toEqual(["high ruby-runtime/baked-key"]);
+      }
+      for (const line of [
+        "COPY certs/*.key certs/",
+        "COPY config/*.yml config/",
+        "COPY --exclude=config/master.key config/ config/",
+      ]) {
+        expect(dockerfile(...CLEAN, line), line).toEqual([]);
+      }
+    });
+
+    it("refuses a key a later ENV clears, which the image's history keeps", () => {
+      const key = fakeSecret("generic-password");
+      const findings = dockerfile(
+        ...CLEAN,
+        `ENV SECRET_KEY_BASE=${key}`,
+        "RUN ./bin/rails assets:precompile",
+        "ENV SECRET_KEY_BASE=",
+      );
+      expect(findings.map((f) => `${f.ruleId}:${f.line}`)).toEqual(["ruby-runtime/baked-key:10"]);
+      expect(JSON.stringify(findings)).not.toContain(key);
+    });
+
+    it("refuses a key written in a RUN heredoc's body", () => {
+      const key = fakeSecret("generic-password");
+      const findings = dockerfile(
+        ...CLEAN,
+        "RUN <<EOF",
+        "set -e",
+        `export RAILS_MASTER_KEY=${key}`,
+        "./bin/rails assets:precompile",
+        "EOF",
+        "USER 1000",
+      );
+      expect(findings.map((f) => `${f.ruleId}:${f.line}`)).toEqual(["ruby-runtime/baked-key:10"]);
+      expect(JSON.stringify(findings)).not.toContain(key);
+      expect(
+        dockerfile(
+          ...CLEAN,
+          "RUN --mount=type=secret,id=key <<EOF",
+          'RAILS_MASTER_KEY="$(cat /run/secrets/key)" ./bin/rails assets:precompile',
+          "EOF",
+        ),
+      ).toEqual([]);
+    });
+
     it("lets a secret mount, an empty value and a build stage's placeholder pass", () => {
       const lines = CLEAN.flatMap((was) =>
         was === "COPY . ."
@@ -153,6 +208,27 @@ describe("checkRubyRuntimeConfig", () => {
     expect(dockerfile("FROM ruby:3.4-slim", "RUN make assets")).toEqual([]);
   });
 
+  it("reads compilers in the install's own words, before a separator and in a RUN heredoc", () => {
+    const run = (...lines: string[]) => rules(dockerfile("FROM ruby:3.4-slim", ...lines));
+    for (const lines of [
+      ["RUN apt-get update; apt-get install -y gcc; rm -rf /var/lib/apt/lists/*"],
+      ["RUN apt-get install -y gcc&&bundle install"],
+      ["RUN (apt-get update && apt-get -y install g++)"],
+      ["RUN sh -c 'apk add build-base'"],
+      ["RUN if true; then apt-get install -y make=4.3; fi"],
+      ["RUN <<EOF", "apt-get update", "apt-get install -y \\", "  gcc # for the gems", "EOF"],
+    ]) {
+      expect(run(...lines), lines[0]).toEqual(["medium ruby-runtime/compilers"]);
+    }
+    for (const lines of [
+      ["RUN apt-get install -y curl && make assets"],
+      ["RUN apt-get install -y curl; gcc --version"],
+      ["RUN <<EOF", "apt-get install -y gcc", "bundle install", "apt-get purge -y gcc", "EOF"],
+    ]) {
+      expect(run(...lines), lines[0]).toEqual([]);
+    }
+  });
+
   it("reads a Dockerfile by any name and names it in the finding", () => {
     const [finding] = check({
       files: [
@@ -197,6 +273,48 @@ describe("checkRubyRuntimeConfig", () => {
       expect(
         production('config.action_dispatch.trusted_proxies = [IPAddr.new("10.0.0.0/8")]'),
       ).toEqual([]);
+    });
+
+    it("reads trusted_proxies over several lines and in any of Ruby's quotes", () => {
+      for (const lines of [
+        ["config.action_dispatch.trusted_proxies = [", '  IPAddr.new("0.0.0.0/0"),', "]"],
+        [
+          "config.action_dispatch.trusted_proxies = %w[10.0.0.0/8 ::/0].map { |ip| IPAddr.new(ip) }",
+        ],
+        [
+          "config.action_dispatch.trusted_proxies =",
+          "  ActionDispatch::RemoteIp::TRUSTED_PROXIES +",
+          "  [IPAddr.new('0.0.0.0/0')]",
+        ],
+      ]) {
+        const findings = production(...lines);
+        expect(rules(findings), lines[0]).toEqual(["medium ruby-runtime/trusted-proxies"]);
+        expect(findings[0]?.line).toBe(2);
+      }
+      expect(
+        production(
+          "config.action_dispatch.trusted_proxies = [",
+          '  IPAddr.new("10.0.0.0/8"), # not 0.0.0.0/0',
+          "]",
+          'config.hosts_allowed = "0.0.0.0/0"',
+        ),
+      ).toEqual([]);
+    });
+
+    it("lets production.rb override application.rb", () => {
+      const both = (application: string, own: string) =>
+        check({
+          files: [
+            { path: "config/environments/production.rb", content: `${own}\n` },
+            { path: "config/application.rb", content: `${application}\n` },
+          ],
+        });
+      expect(both("config.force_ssl = true", "config.force_ssl = false")).toEqual([]);
+      const ssl = "config.force_ssl = true\nconfig.assume_ssl = true";
+      expect(rules(both(ssl, "config.assume_ssl = false"))).toEqual([
+        "medium ruby-runtime/ssl-redirect",
+      ]);
+      expect(both("config.force_ssl = true", "config.assume_ssl = true")).toEqual([]);
     });
 
     it("reads them only for Rails", () => {
