@@ -17,6 +17,7 @@ import {
   euCatalog,
   FakeHostServer,
   freshFacts,
+  MemoryCatalog,
   makeRequirements,
   nextPostgresFacts,
   OWN_IPV4,
@@ -25,6 +26,7 @@ import {
   testKeyMaker,
   testPlan,
 } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import { placementEstimate } from "./placement";
 import { runDesign } from "./run";
 import {
@@ -392,6 +394,46 @@ describe("autoscaleThresholdWarnings (100, T10016)", () => {
   });
 });
 
+describe("a design with web copies on demand (100, T10017)", () => {
+  it("takes a pool with only a provider and a location, up to T10008's refusal", async () => {
+    const deps = await setup();
+    const hourly = { amount: 0.01, currency: "EUR" as const };
+    const catalog = new MemoryCatalog(
+      euCatalog().offers.map((o) => ({ ...o, hourly })),
+      {
+        ipv4Monthly: { amount: 0.5, currency: "EUR" },
+        ipv4Hourly: { amount: 0.001, currency: "EUR" },
+        backupPercent: 20,
+        pricesIncludeVat: false,
+      },
+    );
+    const design = () => runDesign(deps, { catalog, keys: testKeyMaker() });
+    await design();
+    const written = async (cap: number) => {
+      await editPlan(deps, (raw) => {
+        raw.scaling = {
+          loadBalancer: { kind: "edge" },
+          autoscale: {
+            app: (raw.app as { name: string }).name,
+            environment: "prod",
+            poolMode: "on-demand",
+            statelessCopies: ["web-9"],
+            minCopies: 1,
+            maxCopies: 2,
+            triggers: [{ metric: "cpu_percent", scaleOutAbove: 70, scaleInBelow: 20 }],
+            monthlyBudgetCap: { amount: cap, currency: "EUR" },
+          },
+          pool: { provider: "hetzner", location: "nbg1" },
+        };
+      });
+      const error = await design().catch((e: unknown) => e);
+      return `${error} ${(error as OpsCrewError).hint}`;
+    };
+    expect(await written(200)).toContain('can\'t be "on-demand" yet');
+    expect(await written(10)).toContain("over monthlyBudgetCap");
+  });
+});
+
 describe("copyLatencyWarnings", () => {
   it("stays silent when copy server and database share the same provider and region", () => {
     expect(copyLatencyWarnings(multiCopyPlan())).toEqual([]);
@@ -736,5 +778,38 @@ describe("withLoadBalancerCost (058 Wave A)", () => {
       server: { provider: "own" },
     });
     expect(estimateWithPriorLbLine.total.amount).toBeCloseTo(liveCost.monthly.amount + 21.49, 2);
+  });
+});
+
+describe("copies on servers created on demand (100, T10017)", () => {
+  const plan = withCreatedCopies(multiCopyPlan());
+
+  it("count for memory, connections, PgBouncer and the stateless warnings", () => {
+    expect(copyServerLimits(plan, "web-9")).toEqual(copyServerLimits(plan, "web2"));
+    expect(copyServerLimits(plan, "job-9")).toEqual([{ name: "worker mailer", memoryMb: 256 }]);
+    expect(pgBouncerScaling(plan).lines.join()).toContain("3 web servers");
+    const issue = {
+      kind: "local-sessions" as const,
+      framework: "laravel",
+      evidence: "SESSION_DRIVER=file stores sessions on local disk",
+      remediation: "Set SESSION_DRIVER=redis or database.",
+    };
+    const web = withCreatedCopies(testPlan(), { worker: false });
+    expect(statelessReadinessWarnings(web, { statelessIssues: [issue] })[0]).toContain(
+      "2 web servers",
+    );
+    // A worker's copy serves no request.
+    const worker = withCreatedCopies(testPlan(), { web: false });
+    expect(statelessReadinessWarnings(worker, { statelessIssues: [issue] })).toEqual([]);
+  });
+
+  it("warn of the delay to the database from the pool's own location", () => {
+    const plan = withCreatedCopies(testPlan(), { worker: false });
+    const { pool } = plan.scaling ?? {};
+    if (pool === undefined || !("location" in plan.target)) throw new Error("no pool or location");
+    const at = (location: string) =>
+      copyLatencyWarnings({ ...plan, scaling: { ...plan.scaling, pool: { ...pool, location } } });
+    expect(at("ash").join()).toContain("web-9");
+    expect(at(plan.target.location)).toEqual([]);
   });
 });

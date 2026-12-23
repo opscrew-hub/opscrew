@@ -6,6 +6,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testKeyMaker } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import { monitoredPlan, senderPlan, splitPlan, withNetwork } from "./__fixtures__/plans";
 import { allocateNetwork, type NetworkHostFacts } from "./allocate";
 import { deviceConfig } from "./device";
@@ -359,5 +360,54 @@ describe("deviceConfig", () => {
     expect(() => deviceConfig(plan, "tablet", "x", {})).toThrow(
       'Device "tablet" is not on the plan\'s private network.',
     );
+  });
+});
+
+describe("the servers a pool creates (100, T10017)", () => {
+  const { plan, prefix } = planWithDevices();
+  const facts = {
+    endpoints: { app: APP_IP, data: DATA_IP },
+    wireguardInterfaces: [],
+    sshPort: 22,
+  };
+  const on = (server: "app" | "data", over: { installed: boolean }) =>
+    networkSteps(withCreatedCopies(plan, over), server, {
+      ...facts,
+      published: server === "data" ? [{ service: "db", port: 5432 }] : [],
+    });
+
+  it("change nothing before the install made their keys", () => {
+    for (const server of ["app", "data"] as const) {
+      const published = server === "data" ? [{ service: "db", port: 5432 }] : [];
+      expect(on(server, { installed: false })).toEqual(
+        networkSteps(plan, server, { ...facts, published }),
+      );
+    }
+  });
+
+  it("are peers of app and of the servers their copies need, which open the services' ports to them", () => {
+    for (const server of ["app", "data"] as const) {
+      const { peers } = on(server, { installed: true }).network;
+      const created = peers.filter((p) => ["web-9", "job-9"].includes(p.name));
+      expect(created.map((p) => p.allowedIp)).toEqual([`${prefix}.90/32`, `${prefix}.91/32`]);
+      // The created server opens the tunnel: nothing here knows where it is.
+      for (const peer of created) {
+        expect(peer).not.toHaveProperty("endpoint");
+        expect(peer).not.toHaveProperty("keepalive");
+      }
+    }
+    const [rule] = on("data", { installed: true }).filter.rules;
+    expect([...(rule?.sources ?? [])].sort()).toEqual(
+      [`${prefix}.1`, `${prefix}.100`, `${prefix}.90`, `${prefix}.91`].sort(),
+    );
+    expect(on("app", { installed: true }).filter.rules).toEqual([]);
+  });
+
+  it("are no peers of a server none of them needs", () => {
+    const steps = networkSteps(withCreatedCopies(plan, { installed: true }), "data", {
+      ...facts,
+      published: [],
+    });
+    expect(steps.network.peers.map((p) => p.name)).toEqual(["app", "laptop", "phone"]);
   });
 });

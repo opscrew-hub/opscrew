@@ -52,6 +52,12 @@ const FIRST_PORT = 51820;
 
 export { FIRST_PORT as WIREGUARD_FIRST_PORT };
 
+/**
+ * The last part of the addresses servers get on a network's `/24`: `.1` is `app`'s, and the user's
+ * devices start at `.100`.
+ */
+export const SERVER_ADDRESS_RANGE = { first: 2, last: 99 } as const;
+
 /** The private ranges OpsCrew picks a network's `/24` from: 10.200.0.0/13. */
 const NETWORKS_START = ipv4Number("10.200.0.0");
 const NETWORKS_END = ipv4Number("10.207.255.255");
@@ -331,53 +337,113 @@ export function workerServers(worker: {
   return [APP_SERVER, ...(worker.servers ?? [])];
 }
 
-/**
- * The unique extra servers (excluding {@link APP_SERVER}) running a copy of the web process or an
- * enabled worker, in declaration order (web copies first, then worker copies) (033).
- */
-export function appCopyServers(plan: {
+/** What {@link appCopies} reads of a plan. */
+export interface AppCopyFields {
   readonly app: { readonly servers?: readonly string[] | undefined };
   readonly processes?:
     | {
         readonly workers?:
           | readonly {
-              readonly enabled?: boolean;
+              readonly name: string;
+              readonly enabled?: boolean | undefined;
               readonly servers?: readonly string[] | undefined;
             }[]
           | undefined;
       }
     | undefined;
-}): string[] {
-  const result: string[] = [];
-  const seen = new Set<string>();
-  const add = (server: string) => {
-    if (server === APP_SERVER || seen.has(server)) return;
-    seen.add(server);
-    result.push(server);
-  };
-  for (const server of plan.app.servers ?? []) add(server);
-  for (const worker of plan.processes?.workers ?? []) {
-    if (worker.enabled === false) continue;
-    for (const server of worker.servers ?? []) add(server);
-  }
-  return result;
+  readonly scaling?:
+    | {
+        readonly autoscale?:
+          | {
+              readonly poolMode?: string | undefined;
+              readonly statelessCopies: readonly string[];
+            }
+          | undefined;
+        readonly workerAutoscale?:
+          | {
+              readonly poolMode?: string | undefined;
+              readonly workers: readonly {
+                readonly worker: string;
+                readonly copies: readonly string[];
+              }[];
+            }
+          | undefined;
+      }
+    | undefined;
 }
 
-/** True when at least one extra server runs a web copy or an enabled worker copy (033). */
-export function hasRemoteAppCopies(plan: {
-  readonly app: { readonly servers?: readonly string[] | undefined };
-  readonly processes?:
-    | {
-        readonly workers?:
-          | readonly {
-              readonly enabled?: boolean;
-              readonly servers?: readonly string[] | undefined;
-            }[]
-          | undefined;
-      }
-    | undefined;
-}): boolean {
-  return appCopyServers(plan).length > 0;
+/** A server beside `app` that runs copies of the app (033, 100). */
+export interface AppCopy {
+  server: string;
+  /** What it runs, as Compose names it: `app` for a web copy, or a worker's name. */
+  services: string[];
+  /**
+   * True for a server the pool creates and deletes (`poolMode: "on-demand"`), which is not in
+   * `servers`; false for one that is always there.
+   */
+  created: boolean;
+}
+
+/**
+ * Every server beside {@link APP_SERVER} that may run a copy of the app: the kept ones
+ * (`app.servers` and each worker's `servers`), then the ones the pool creates. Web copies come
+ * first, then worker copies, as the plan lists them. A command that stops, starts, moves or
+ * restores the app reads its copies here (ADR 0042, amendment of 2026-12-23, point 12).
+ */
+export function appCopies(plan: AppCopyFields): AppCopy[] {
+  const copies = new Map<string, AppCopy>();
+  const add = (server: string, service: string, created: boolean) => {
+    if (server === APP_SERVER) return;
+    const known = copies.get(server);
+    if (known === undefined) copies.set(server, { server, services: [service], created });
+    else if (!known.services.includes(service)) known.services.push(service);
+  };
+  for (const server of plan.app.servers ?? []) add(server, APP_SERVER, false);
+  for (const worker of plan.processes?.workers ?? []) {
+    if (worker.enabled === false) continue;
+    for (const server of worker.servers ?? []) add(server, worker.name, false);
+  }
+  const { autoscale, workerAutoscale } = plan.scaling ?? {};
+  if (autoscale?.poolMode === "on-demand") {
+    for (const server of autoscale.statelessCopies) add(server, APP_SERVER, true);
+  }
+  if (workerAutoscale?.poolMode === "on-demand") {
+    for (const { worker, copies: servers } of workerAutoscale.workers) {
+      for (const server of servers) add(server, worker, true);
+    }
+  }
+  return [...copies.values()];
+}
+
+/** The copies on servers the pool creates and deletes ({@link appCopies}). */
+export function createdCopies(plan: AppCopyFields): AppCopy[] {
+  return appCopies(plan).filter((copy) => copy.created);
+}
+
+/** The servers that may run `service` (`app`, or a worker's name): `app`, then its other copies'. */
+export function serversRunning(plan: AppCopyFields, service: string): string[] {
+  return [
+    APP_SERVER,
+    ...appCopies(plan)
+      .filter((copy) => copy.services.includes(service))
+      .map((copy) => copy.server),
+  ];
+}
+
+/**
+ * The servers of `servers[]` that run a copy of the web process or an enabled worker, web copies
+ * first (033): those the deploy workflow reaches. The pool's are not among them; whoever stops,
+ * moves or restores the app reads {@link appCopies}.
+ */
+export function appCopyServers(plan: AppCopyFields): string[] {
+  return appCopies(plan)
+    .filter((copy) => !copy.created)
+    .map((copy) => copy.server);
+}
+
+/** True when at least one server beside `app` may run a copy of the app, kept or created. */
+export function hasRemoteAppCopies(plan: AppCopyFields): boolean {
+  return appCopies(plan).length > 0;
 }
 
 /** A network member's WireGuard interface on its server: `wg-opscrew<port - 51820>`. */
@@ -768,18 +834,11 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
             'on-demand pools must use billing: "per-copy" (hourly cloud billing)',
           );
         }
-        const decl = CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === plan.target.provider);
-        if (decl?.controllerToken === undefined) {
-          issue(
-            ["scaling", "autoscale", "poolMode"],
-            `provider "${plan.target.provider}" does not declare a scoped controllerToken capability for on-demand pools; use poolMode: "kept" instead`,
-          );
-        }
         for (const server of autoscale.statelessCopies) {
           if (persistentServers.has(server)) {
             issue(
               ["scaling", "autoscale", "statelessCopies"],
-              `"${server}" is already declared in plan.servers; on-demand pool copies are managed exclusively by the pool OpenTofu root (ADR 0042 D3)`,
+              `"${server}" is already in servers: the pool creates and deletes its own servers; give this copy a name servers doesn't have`,
             );
           }
           const hostedServices = servicesOn(plan, server);

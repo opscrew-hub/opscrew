@@ -36,7 +36,13 @@ import {
 import { requireNoCloudflareMove } from "../provision/guard";
 import type { NetworkServer } from "../provision/network";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
-import { outcomeSummary, readValidJson, withApprovals, writePlanIfChanged } from "../shared";
+import {
+  outcomeSummary,
+  readValidJson,
+  requireNoCreatedCopies,
+  withApprovals,
+  writePlanIfChanged,
+} from "../shared";
 import {
   GeneratedValuesSchema,
   generatedValuesFile,
@@ -410,6 +416,10 @@ export async function rotateNetwork(
         : `${which}: a rotation of the network's keys stopped before it finished, so OpsCrew goes on with the keys already made.`,
     );
   } else {
+    await requireNoCreatedCopies(deps, plan, {
+      why: "it does not change the network's keys: copies there would lose their connection",
+      again,
+    });
     const endpoints = await publicEndpoints(deps, plan);
     hash = networkRotationHash(deps, plan, network);
     await approveNetworkRotation(deps, network, members, hash, again);

@@ -9,16 +9,33 @@ import {
   MoveSchema,
   type Network,
   NetworkSchema,
+  PoolSchema,
+  PoolSizeSchema,
   parseArtifact,
   type Replica,
   ReplicaSchema,
-  type Scaling,
   ScalingSchema,
   ServerNameSchema,
 } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { z } from "zod";
 import { EditedStorageServerSchema } from "./storage-server";
+
+/**
+ * `scaling.pool` as the user writes it (feature 100): where its servers are, and their types when
+ * the user wants others than the cheapest that fit. Design adds the rest, and every price anew.
+ */
+const EditedPoolSchema = z.strictObject({
+  provider: PoolSchema.shape.provider,
+  location: PoolSchema.shape.location,
+  sizes: z.array(PoolSizeSchema.partial({ hourlyPrice: true })).optional(),
+  slots: PoolSchema.shape.slots.optional(),
+});
+export type EditedPool = z.output<typeof EditedPoolSchema>;
+
+/** `scaling` as the user writes it: its pool may still miss what design adds. */
+export const EditedScalingSchema = ScalingSchema.extend({ pool: EditedPoolSchema.optional() });
+export type EditedScaling = z.output<typeof EditedScalingSchema>;
 
 /**
  * An extra server as the user wrote it in `opscrew/plan.yaml`. Design fills in what its target
@@ -55,7 +72,7 @@ const EditsSchema = z.strictObject({
   servers: z.array(EditedServerSchema).optional(),
   network: NetworkSchema.optional(),
   move: MoveSchema.optional(),
-  scaling: ScalingSchema.optional(),
+  scaling: EditedScalingSchema.optional(),
 });
 
 /** What `opscrew/plan.yaml` says about where the services and app copies run, read before its rules across them. */
@@ -73,8 +90,8 @@ export interface PlacementEdits {
   appServers?: string[];
   /** Extra servers running copies of each worker (`processes.workers[].servers`, 033), by worker name. */
   workerServers?: Record<string, string[]>;
-  /** Multi-server scaling settings (`plan.scaling`, 033). */
-  scaling?: Scaling;
+  /** Multi-server scaling settings (`plan.scaling`, 033), the pool as the user wrote it (100). */
+  scaling?: EditedScaling;
   network?: Network;
   move?: Move;
   /**
