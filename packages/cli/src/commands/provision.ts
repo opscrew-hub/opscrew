@@ -7,6 +7,7 @@ import {
   HOST_KEY_FINGERPRINT,
   isRemovalLiftRequest,
   knownRecipients,
+  mailRecordWords,
   type PhaseDeps,
   type ProvisionOptions,
   type ProvisionResult,
@@ -469,7 +470,13 @@ export async function runInfraCommand(
       const planInfo =
         command === "provision"
           ? await readArtifact("plan", planFile)
-              .then((plan) => ({ app: plan.app.name, env: plan.environment?.name ?? "prod" }))
+              .then((plan) => ({
+                app: plan.app.name,
+                env: plan.environment?.name ?? "prod",
+                // A mail server's record that isn't OpsCrew's: `--confirm MX --confirm example.com`.
+                records:
+                  plan.mailServer === undefined ? undefined : mailRecordWords(plan.mailServer),
+              }))
               .catch((error: unknown) => {
                 if (confirms.length > 0) throw error;
                 return undefined;
@@ -483,6 +490,7 @@ export async function runInfraCommand(
           (value) =>
             value !== planInfo.app &&
             value !== controllerPhrase &&
+            planInfo.records?.has(value) !== true &&
             !extraServerName(planInfo.app, value),
         );
         wrongName = wrong !== undefined;

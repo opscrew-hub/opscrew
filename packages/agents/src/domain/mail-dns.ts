@@ -421,6 +421,12 @@ export function mailRecordPhrase(change: Pick<MailDnsChange, "role" | "name">): 
   return `${change.role} ${change.name}`;
 }
 
+/** Every word of the {@link mailRecordPhrase}s of `mail`'s records: a script's `--confirm` values. */
+export function mailRecordWords(mail: Pick<MailServer, "hostname" | "domain">): Set<string> {
+  const records = mailDnsRecords(mail, { selector: "dkim", value: "" });
+  return new Set(records.flatMap((record) => mailRecordPhrase(record).split(" ")));
+}
+
 const REPLACED: Record<MailRecordRole, string> = {
   MX: "Mail for this domain goes to the server above now. Once this is applied, new mail arrives at the mail server OpsCrew set up instead, where the mailboxes must exist first; mail already delivered stays where it is.",
   SPF: "Everything the record allows to send stays allowed; the mail server is added.",

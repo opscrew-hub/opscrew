@@ -6,6 +6,7 @@ import { testKeyMaker, testPlan } from "@opscrew/agents/testing";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
+import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CliContext } from "../context";
 import { withServices } from "../deps";
@@ -307,6 +308,57 @@ describe("opscrew provision --confirm in a script, without --approve", () => {
     });
     expect(options.planOnly).toBeUndefined();
     expect(options.liftConfirmedBy).toBeUndefined();
+  });
+});
+
+describe("opscrew provision --confirm for a mail server's DNS (103)", () => {
+  it("takes the words of a record that isn't OpsCrew's, with its hash, and no other name", async () => {
+    const close = setMailServerEnabledForTests(true);
+    try {
+      const base = testPlan({ domain: "mail.example.com", deployed: true });
+      const { healthPath: _path, port: _port, ...app } = base.app;
+      const { ctx } = await setup(
+        DeployPlanSchema.parse({
+          ...base,
+          app: { ...app, name: "post", env: [], healthCheck: { kind: "process" } },
+          services: [],
+          codeChanges: [],
+          deploy: { strategy: "recreate" },
+          security: { ...base.security, httpAllowedFrom: "any" },
+          dns: { ...base.dns, domain: "mail.example.com", zone: "example.com", proxied: false },
+          mailServer: {
+            runtime: "mailcow",
+            hostname: "mail.example.com",
+            domain: "example.com",
+            timezone: "Europe/Berlin",
+          },
+        }),
+      );
+      const hash = "4".repeat(64);
+      const ask = async (flags: InfraFlags) => {
+        let approved: boolean | undefined;
+        await runInfraCommand(ctx, "provision", flags, async (deps) => {
+          const decision = await deps.approvals.request({
+            kind: "iac-apply",
+            title: "Replace the MX example.com record",
+            details: "…",
+            planHash: hash,
+            allowDestroy: true,
+            confirmPhrase: "MX example.com",
+          });
+          approved = decision.approved;
+          return { applied: false, outputs: {} };
+        });
+        return approved;
+      };
+      expect(await ask({ approve: [hash], confirm: ["MX", "example.com"] })).toBe(true);
+      expect(await ask({ approve: [hash], confirm: ["MX"] })).toBe(false);
+      await expect(ask({ approve: [hash], confirm: ["MX", "example.net"] })).rejects.toMatchObject({
+        code: "APPROVAL_REFUSED",
+      });
+    } finally {
+      close();
+    }
   });
 });
 

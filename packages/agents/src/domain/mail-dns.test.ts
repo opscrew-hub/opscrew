@@ -7,6 +7,7 @@ import { createTestPhaseDeps } from "../testing";
 import {
   mailDnsPlanFile,
   mailDnsRecords,
+  mailRecordWords,
   planMailDns,
   readReplacedRecords,
   syncMailDns,
@@ -272,6 +273,11 @@ describe("a mail server's DNS records (FR-10308)", () => {
     client.all.splice(0, client.all.length, ...client.all.filter((r) => r.type === "MX"));
     await sync(client, [], false, deps.paths.root);
     expect(dmarcOf(client)).toBe('"v=DMARC1; p=none"');
+  });
+
+  it("knows the words a script confirms a record with", () => {
+    expect([...mailRecordWords(MAIL)]).toEqual(expect.arrayContaining(["MX", "SPF", MAIL.domain]));
+    expect(mailRecordWords(MAIL).has("example.net")).toBe(false);
   });
 
   it("only shows and keeps the plans with planOnly", async () => {
