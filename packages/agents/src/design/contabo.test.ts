@@ -32,11 +32,11 @@ describe("buildDesignOptions on Contabo", () => {
       {
         item: "Server V153 (EU)",
         provider: "contabo",
-        monthly: { amount: 5.5, currency: "EUR" },
+        monthly: { amount: 6.4, currency: "EUR" },
         billing: "monthly",
       },
     ]);
-    expect(lean?.cost.monthly).toEqual({ amount: 5.5, currency: "EUR" });
+    expect(lean?.cost.monthly).toEqual({ amount: 6.4, currency: "EUR" });
     expect(lean?.summary).toContain(
       `Automated backups are on in prod, as the data matters. ${ORDER_PAGE}`,
     );

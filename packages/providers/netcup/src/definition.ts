@@ -168,8 +168,8 @@ export const definition: BuiltInCloudProviderDefinition = {
   },
   offering: {
     currency: "EUR",
-    // Monthly contracts (1M flexible with €4.20 net setup fee; 12M/24M have €0 setup fee).
-    billing: { model: "monthly", setupFee: true },
+    // Monthly contracts, with no setup fee on any term (read 2026-12-23).
+    billing: { model: "monthly", setupFee: false },
     defaultImage: declaration.defaultImage,
     backupPercent: 0,
     providerBackups: false,
@@ -284,7 +284,7 @@ export const definition: BuiltInCloudProviderDefinition = {
   samples: {
     location: "NUE",
     serverType: "vps-500-g12.5",
-    monthly: 7.29,
+    monthly: 8.68,
     pricesIncludeVat: false,
     server: { id: "1001", status: "running" },
     newServer: { id: "1002", ipv4: "198.51.100.42", ipv6: "2001:db8::42" },

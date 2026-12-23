@@ -2,17 +2,20 @@
  * Contabo's Cloud VPS prices. Contabo has no price API, so every Contabo price comes from this
  * dated table, and it is checked against contabo.com before each release.
  *
- * Source: https://contabo.com/en/vps/, read 2026-11-11. EUR a month at the standard (monthly
- * term) rate, excluding VAT, which Contabo adds at checkout at the buyer's country's rate; the
- * cheaper 12- and 24-month rates are not offered (plan decision 5). The page names no regional
- * surcharge, so every region has the EU price. Cloud VPS 4's one-time setup fee on a monthly term,
- * which the page names without its amount, is from a checkout on 2026-11-12. Product ids:
+ * Source: each plan's order page, https://contabo.com/en/vps/cloud-vps-core-4/ (and -6, -8, -12),
+ * read 2026-12-23. EUR a month at the standard (monthly term) rate, excluding VAT, which Contabo
+ * adds at checkout at the buyer's country's rate; the cheaper 12- and 24-month rates are not
+ * offered (plan decision 5). Outside the EU Contabo adds a monthly location fee, which only the
+ * order page's region choice shows: the plans' overview page doesn't mention it. Product ids:
  * https://api.contabo.com/ (create instance, `productId`).
  */
-export const STATIC_PRICES_AS_OF = "2026-11-11T00:00:00.000Z";
+export const STATIC_PRICES_AS_OF = "2026-12-23T00:00:00.000Z";
 
-/** Contabo's regions OpsCrew offers (EU, US-east, US-west, SIN). */
-export const STATIC_REGIONS: readonly string[] = ["EU", "US-east", "US-west", "SIN"];
+/** A Contabo region OpsCrew offers. */
+export type StaticRegion = "EU" | "US-east" | "US-west" | "SIN";
+
+/** Contabo's regions OpsCrew offers. */
+export const STATIC_REGIONS: readonly StaticRegion[] = ["EU", "US-east", "US-west", "SIN"];
 
 export interface StaticPlan {
   /** Contabo's `productId`. */
@@ -22,8 +25,10 @@ export interface StaticPlan {
   memoryGb: number;
   /** SSD. */
   diskGb: number;
-  /** EUR a month on a monthly term, excluding VAT. */
+  /** EUR a month on a monthly term in the EU, excluding VAT. */
   monthly: number;
+  /** EUR a month that each region adds to `monthly`, excluding VAT. */
+  locationFees: Readonly<Record<StaticRegion, number>>;
   /** EUR once, excluding VAT, when the server is created on a monthly term. */
   setupFee?: number;
   /** Whole-server snapshots the plan includes. */
@@ -38,7 +43,8 @@ export const STATIC_PLANS: readonly StaticPlan[] = [
     vcpus: 4,
     memoryGb: 8,
     diskGb: 100,
-    monthly: 5.5,
+    monthly: 6.4,
+    locationFees: { EU: 0, "US-east": 1.55, "US-west": 1.3, SIN: 2.5 },
     setupFee: 2,
     includedSnapshots: 1,
   },
@@ -48,7 +54,8 @@ export const STATIC_PLANS: readonly StaticPlan[] = [
     vcpus: 6,
     memoryGb: 12,
     diskGb: 200,
-    monthly: 7.5,
+    monthly: 8.3,
+    locationFees: { EU: 0, "US-east": 2.4, "US-west": 2, SIN: 3.95 },
     includedSnapshots: 2,
   },
   {
@@ -57,7 +64,8 @@ export const STATIC_PLANS: readonly StaticPlan[] = [
     vcpus: 8,
     memoryGb: 24,
     diskGb: 300,
-    monthly: 14,
+    monthly: 15.5,
+    locationFees: { EU: 0, "US-east": 4.75, "US-west": 4, SIN: 7.85 },
     includedSnapshots: 3,
   },
   {
@@ -66,7 +74,8 @@ export const STATIC_PLANS: readonly StaticPlan[] = [
     vcpus: 12,
     memoryGb: 48,
     diskGb: 400,
-    monthly: 25,
+    monthly: 27,
+    locationFees: { EU: 0, "US-east": 8.55, "US-west": 7.15, SIN: 14.05 },
     includedSnapshots: 3,
   },
 ];
