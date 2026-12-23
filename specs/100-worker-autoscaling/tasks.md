@@ -66,6 +66,15 @@
       for one that should run.
     - `advise` never bases a proposal on an idle copy's low use. It says when autoscaling stayed at
       its most copies, never scaled or keeps refusing, and when a canary has been left running.
+    - `advise` covers the whole way from one larger server to several (the founder, 2026-12-23).
+      Today it proposes a second web server for a single-server app under load, and nothing after.
+      - With both a larger server and a second one possible, it compares them: the price of each,
+        and which it recommends and why.
+      - It covers workers too: another copy of a worker, or a server of its own for it, when the
+        workers are what fills the server.
+      - With several copies already: one more when all are under load, one fewer when all are idle
+        over the history, and autoscaling when the load rises and falls through the day.
+      - Each names what stands in the way first (SQLite, local files, companions), as today.
     - The scheduled check alerts on a standby that stopped or fell far behind, in the same words as
       `advise`, and still on every controller's open alerts.
     - Servers a controller creates on demand: `status` and `advise` say how many run and what they
