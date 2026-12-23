@@ -1,17 +1,21 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { parse, stringify } from "yaml";
 import type { z } from "zod";
 import {
+  type ArtifactError,
   DeclaredAppSchema,
   DeployPlanSchema,
   formatPublicPort,
   hasMailPublicPorts,
   MAX_PUBLIC_PORTS,
+  MAX_SHARED_PORTS,
   PublicPortSchema,
   PublicPortsSchema,
   parseArtifact,
   publicPortsOf,
   serializeArtifact,
+  serverPublicPortsOf,
 } from "./index";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
@@ -311,5 +315,116 @@ describe("DeployPlan app.publicPorts rules (FR-6702, FR-6703)", () => {
         },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("target.sharedPorts and serverPublicPortsOf (feature 094, FR-9406 and FR-9407)", () => {
+  const shared = (port: number, protocol: "tcp" | "udp" = "udp", app = "second-game") => ({
+    app,
+    port,
+    protocol,
+  });
+
+  /** The no-web game's plan on a server OpsCrew created, with its 27015/udp and `sharedPorts`. */
+  async function cloudPlan(sharedPorts: unknown[]) {
+    const noWeb = parseArtifact("plan", await fixture("plan-no-web.yaml"), "plan-no-web.yaml");
+    return {
+      ...noWeb,
+      app: { ...noWeb.app, publicPorts: [{ port: 27015, protocol: "udp" }] },
+      target: { ...noWeb.target, sharedPorts },
+    };
+  }
+
+  it("returns the app's, the companions' and sharedPorts' ports, in that order", async () => {
+    expect(
+      serverPublicPortsOf({
+        app: { publicPorts: [{ port: 27015, protocol: "udp", purpose: "Game traffic" }] },
+        companions: [
+          { enabled: true, publicPorts: [{ port: 25, protocol: "tcp" }] },
+          { enabled: false, publicPorts: [{ port: 26, protocol: "tcp" }] },
+        ],
+        target: { provider: "hetzner", sharedPorts: [shared(2466), shared(2467)] },
+      }),
+    ).toEqual([
+      { port: 27015, protocol: "udp", purpose: "Game traffic" },
+      { port: 25, protocol: "tcp" },
+      { port: 2466, protocol: "udp" },
+      { port: 2467, protocol: "udp" },
+    ]);
+    expect(serverPublicPortsOf({ app: {}, target: { provider: "own" } })).toEqual([]);
+    const plan = DeployPlanSchema.parse(await cloudPlan([shared(2466), shared(2467)]));
+    expect(plan.target).toMatchObject({ sharedPorts: [shared(2466), shared(2467)] });
+    expect(serverPublicPortsOf(plan)).toEqual([
+      { port: 27015, protocol: "udp" },
+      { port: 2466, protocol: "udp" },
+      { port: 2467, protocol: "udp" },
+    ]);
+  });
+
+  it("refuses sharedPorts on an own target", async () => {
+    const noWeb = parse(await fixture("plan-no-web.yaml"));
+    const own = { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" };
+    const text = stringify({ ...noWeb, target: { ...own, sharedPorts: [shared(2466)] } });
+    let issues: unknown[] = [];
+    try {
+      parseArtifact("plan", text, "plan.yaml");
+    } catch (error) {
+      issues = (error as ArtifactError).issues;
+    }
+    expect(issues).toEqual([
+      {
+        path: "target.sharedPorts",
+        message: "is not a known field (check the spelling or remove it)",
+      },
+    ]);
+  });
+
+  it(`refuses more than ${MAX_SHARED_PORTS} entries`, async () => {
+    const tooMany = Array.from({ length: MAX_SHARED_PORTS + 1 }, (_, i) => shared(30000 + i));
+    expect(issuesOf(DeployPlanSchema.safeParse(await cloudPlan(tooMany)))).toEqual([
+      {
+        path: "target.sharedPorts",
+        message:
+          "may list at most 128 ports; the server's firewalls open no more for the other apps",
+      },
+    ]);
+  });
+
+  it("refuses a duplicate", async () => {
+    const twice = [shared(2466), shared(2466, "udp", "third-game")];
+    expect(issuesOf(DeployPlanSchema.safeParse(await cloudPlan(twice)))).toEqual([
+      {
+        path: "target.sharedPorts.1.port",
+        message:
+          "repeats 2466/udp; list each port and protocol once, as two apps can't share a port",
+      },
+    ]);
+  });
+
+  it("refuses one of the plan's own ports, 22/tcp, 80/tcp, 443/tcp and 443/udp", async () => {
+    expect(issuesOf(DeployPlanSchema.safeParse(await cloudPlan([shared(27015)])))).toEqual([
+      {
+        path: "target.sharedPorts.0",
+        message:
+          "is 27015/udp, this app's own public port too, and two apps can't share a port; move second-game or this app to another port, then remove this entry",
+      },
+    ]);
+    for (const [port, protocol, use] of [
+      [22, "tcp", "host SSH administration"],
+      [80, "tcp", "OpsCrew's web edge"],
+      [443, "tcp", "OpsCrew's web edge"],
+      [443, "udp", "OpsCrew's web edge"],
+    ] as const) {
+      const plan = await cloudPlan([shared(port, protocol)]);
+      expect(issuesOf(DeployPlanSchema.safeParse(plan))).toEqual([
+        {
+          path: "target.sharedPorts.0.port",
+          message: `${port}/${protocol} is reserved for ${use}, which the server opens on its own; remove this entry`,
+        },
+      ]);
+    }
+    // 22/udp and 80/udp are neither SSH nor the web edge.
+    const udp = await cloudPlan([shared(22), shared(80)]);
+    expect(DeployPlanSchema.safeParse(udp).error?.issues ?? []).toEqual([]);
   });
 });
