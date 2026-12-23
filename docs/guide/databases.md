@@ -823,13 +823,15 @@ standby is: writes the standby hasn't received yet don't reach the new primary. 
 written to the audit log:
 
 1. **The app's deploys pause**, so a deploy from the old files can't point the app back at the old
-   primary.
+   primary. The app is also held on its servers until the end, so no restore, `opscrew start` or
+   autoscaler touches it meanwhile; it counts as stopped on purpose in that time.
 2. **The old primary is stopped** (fenced): its database and pooler stop, and Docker won't start
    them again after a reboot. Two primaries never take writes at once.
 3. **The standby is promoted**, and OpsCrew checks that it takes a write.
 4. **The app is pointed at it**: its env files are rewritten on every server that runs it, and the
    app's processes restart, with the pooler beside the new primary.
-5. **The health route is checked.**
+5. **The health route is checked.** An app you had stopped with `npx opscrew stop` stays stopped:
+   its processes are created again on the new files without being started, and nothing is checked.
 6. **`opscrew/plan.yaml` is rewritten:** the database's `server` is the former standby's server,
    `replica.server` the old primary's, and `deployment.replicas` says the old primary is stopped.
 

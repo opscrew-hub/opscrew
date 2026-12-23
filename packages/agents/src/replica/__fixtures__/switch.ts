@@ -45,6 +45,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
     held: new FakeHold((step) => log.push(`${name}: ${step}`)),
     files: new Map(),
   };
+  state.held.services = () => server.running;
   const base = server.run.bind(server);
   server.run = async (command: string, options: RemoteRunOptions = {}) => {
     const input = options.input;
@@ -118,6 +119,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
     const left = /--no-start --no-deps --force-recreate (.*)$/.exec(command)?.[1];
     if (left !== undefined) {
       seen(`recreate ${left}`);
+      for (const each of left.split(" ")) server.running.delete(each);
       return ok();
     }
     const restarted = /--force-recreate ((?:app|mailer).*)$/.exec(command)?.[1];

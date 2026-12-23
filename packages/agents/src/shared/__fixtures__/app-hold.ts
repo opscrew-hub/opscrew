@@ -11,6 +11,8 @@ export class FakeHold {
   line: string | undefined;
   /** The app counts as stopped (`.stopped`), by this marker's text. */
   stopped: string | undefined;
+  /** The app's services that run there, as Docker says. */
+  services: () => Iterable<string> = () => [];
   /** The autoscaler's lists. */
   active: { copies?: string[]; workers?: Record<string, string[]> } = {};
 
@@ -58,7 +60,13 @@ export class FakeHold {
   private reading(): string {
     const { copies, workers = {} } = this.active;
     return [
-      ...["===CONTAINERS===", "===MARKER===", "absent", "===LOCK===", "free"],
+      "===CONTAINERS===",
+      ...[...this.services()].map(
+        (name) => `id-${name}|${name}|running|2026-10-11T09:00:00Z|shop:1`,
+      ),
+      "===MARKER===",
+      ...(this.stopped === undefined ? ["absent"] : ["present", this.stopped]),
+      ...["===LOCK===", "free"],
       ...["===HELD===", this.line === undefined ? "none" : `held ${this.line}`],
       ...["===ACTIVE_COPIES===", ...(copies === undefined ? ["absent"] : ["present", ...copies])],
       "===ACTIVE_WORKERS===",

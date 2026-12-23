@@ -160,7 +160,7 @@ export async function takeHold(
 }
 
 /** The run id that tells `holder`'s stopped marker from one of `opscrew stop`. */
-const stoppedBy = (holder: Holder): string => `${holder.by}-${holder.what}`;
+export const stoppedBy = (holder: Holder): string => `${holder.by}-${holder.what}`;
 
 function stoppedText(holder: Holder, since: string): string {
   return JSON.stringify(

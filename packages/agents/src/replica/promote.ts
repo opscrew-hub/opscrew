@@ -8,7 +8,7 @@
  * checked, and `opscrew/plan.yaml` rewritten (plan 20.). A failed step stops the run, saying what
  * was done and the command that goes on from there; the plan file changes only at the end.
  */
-import { readAppControl } from "@opscrew/connector-ssh-host";
+import { readAppControl, STOPPED_MARKER } from "@opscrew/connector-ssh-host";
 import {
   canonicalJson,
   durationText,
@@ -68,6 +68,7 @@ import {
   type Holder,
   type HoldTaken,
   releaseHold,
+  stoppedBy,
   takeHold,
 } from "../shared/app-hold";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
@@ -436,7 +437,9 @@ export async function promoteReplica(
         : { idle: recreateCommand(plan, scalable(plan, server, restart)) }),
     })),
     hold: held,
-    ...(appServerDown ? { appServer: "unreachable" } : {}),
+    ...(appServerDown
+      ? { appServer: "unreachable" }
+      : { marker: STOPPED_MARKER, whenStopped: "--no-start" }),
   };
   const hash = sha256Hex(canonicalJson(binding));
   const web = webProcessOf(plan);
@@ -450,7 +453,7 @@ export async function promoteReplica(
         ]
       : [lagLine(db, standbyReading, probe, oldWords)]),
     `The app's deploys are paused (the repository variable ${DEPLOY_PAUSED_VARIABLE}; a deploy started meanwhile skips its deploy job) until the next \`npx opscrew provision\` publishes the new files, and OpsCrew waits until no deploy runs.`,
-    `Then the app is held on ${listText(held.map(serverWords))} until the end (${HOLD_FILE} in its folder), so no restore, start or stop and no autoscaler or crash-loop controller touches it meanwhile. After ${db} is stopped, only \`${again}\` ends a hold that a failed step left.`,
+    `Then the app is held on ${listText(held.map(serverWords))} until the end (${HOLD_FILE} in its folder${appServerDown ? "" : `, and ${STOPPED_MARKER} on the app's server`}), so no restore, start or stop and no autoscaler or crash-loop controller touches it meanwhile. After ${db} is stopped, only \`${again}\` ends a hold that a failed step left.`,
     ...(probe.reachable
       ? [
           `On ${oldWords}, as deploy (stops ${db}${commands.pooler === undefined ? "" : " and its pooler"} with the restart off, so ${commands.pooler === undefined ? "it never starts" : "they never start"} again, even after a reboot):`,
@@ -488,6 +491,11 @@ export async function promoteReplica(
       : web === undefined
         ? `On the app's server: ${health}.`
         : `On the app's server: a health check of ${health}.`,
+    ...(appServerDown
+      ? []
+      : [
+          "If you stopped the app on purpose (`npx opscrew stop`), it stays so: what does not run is created again with --no-start in place of -d, and an app that is stopped gets no health check.",
+        ]),
     `Then opscrew/plan.yaml is rewritten: ${db}'s server is ${to}, its replica.server ${from}, deployment.replicas.${db} records ${from} as the old primary, stopped (fencedAt), and deployment.placement.${db} is ${to}.`,
     `Run \`npx opscrew provision\` afterwards: it publishes the files and resumes the deploys. \`${REBUILD_COMMAND}\` then makes ${oldWords} the standby again.`,
     `If a step fails, OpsCrew stops, says what it did, and \`${again}\` goes on from there; opscrew/plan.yaml changes only at the end.`,
@@ -534,6 +542,8 @@ export async function promoteReplica(
   const holder: Holder = { by: "promotion", what: db, again };
   const holds = new Map<string, HoldTaken>();
   let fenced = false;
+  /** The app was started on the new primary and passed its check. */
+  let answers = false;
   const stopped = (error: unknown) =>
     new OpsCrewError(
       codeOf(error),
@@ -557,7 +567,13 @@ export async function promoteReplica(
     holds.set(server, "silent");
     let taken: HoldTaken;
     try {
-      taken = await takeHold(deps, on, plan, holder, { since: at, flags, maySilent });
+      taken = await takeHold(deps, on, plan, holder, {
+        since: at,
+        flags,
+        maySilent,
+        // The controllers of earlier versions wait for that marker only.
+        stopped: server === APP_SERVER,
+      });
     } catch (error) {
       if (error instanceof HeldByOtherError) holds.delete(server);
       throw error;
@@ -572,13 +588,10 @@ export async function promoteReplica(
   };
   /** Ends the hold on `server`; one that can't be ended stays in `holds`. */
   const release = async (server: string, since?: string) => {
-    await releaseHold(
-      deps,
-      await shell(server),
-      plan,
-      holder,
-      since === undefined ? {} : { since },
-    );
+    await releaseHold(deps, await shell(server), plan, holder, {
+      ...(since === undefined ? {} : { since }),
+      runs: server === APP_SERVER,
+    });
     holds.delete(server);
     await audit(`end the hold of the promotion of ${db}`, server);
   };
@@ -614,21 +627,36 @@ export async function promoteReplica(
         );
       }
     }
-    const scales = reached.some((s) => scalable(plan, s.server, s.restart).length > 0);
-    // Under the hold, so what the autoscaler has stopped stays so. The copies of an app whose own
-    // server is down all start: nothing says which were stopped.
-    const facts =
-      scales && !appServerDown
-        ? await readAppControl((await shell(APP_SERVER)).remote, plan.app.name, {
-            serverName: APP_SERVER,
-          })
-        : undefined;
-    const idle = new Map(
-      reached.map((s) => [
-        s.server,
-        idleServices(facts, s.server, scalable(plan, s.server, s.restart)),
-      ]),
-    );
+    // Under the hold, so what the autoscaler or the user has stopped stays so. The copies of an app
+    // whose own server is down all start: nothing says which were stopped.
+    const read = async (server: string) =>
+      readAppControl((await shell(server)).remote, plan.app.name, { serverName: server });
+    const facts = appServerDown ? undefined : await read(APP_SERVER);
+    const marker = facts?.marker;
+    const stoppedByUser =
+      marker !== undefined && (marker === "unreadable" || marker.runId !== stoppedBy(holder));
+    const idle = new Map<string, string[]>();
+    for (const { server, restart } of reached) {
+      if (!stoppedByUser) {
+        idle.set(server, idleServices(facts, server, scalable(plan, server, restart)));
+        continue;
+      }
+      // The user stopped the app: only what runs all the same starts again.
+      const there =
+        server === APP_SERVER
+          ? facts
+          : holds.get(server) === "silent"
+            ? undefined
+            : await read(server);
+      const runs = (there?.containers ?? [])
+        .filter((container) => ["running", "restarting"].includes(container.state))
+        .map((container) => container.service);
+      idle.set(
+        server,
+        restart.filter((name) => !runs.includes(name)),
+      );
+    }
+    const appStays = idle.get(APP_SERVER)?.includes("app") === true;
     // From here a stopped run leaves its holds: the app is between two databases.
     fenced = true;
     if (probe.reachable) {
@@ -708,7 +736,7 @@ export async function promoteReplica(
       }
       done.push(`the app on ${serverWords(server)} pointed at ${db} on ${newWords}`);
     }
-    if (!appServerDown) {
+    if (!appServerDown && !appStays) {
       deps.reporter.step(
         web === undefined
           ? `Checking that the app passes its process check (up to ${durationText(appReadyTimeoutMs(plan))})`
@@ -722,6 +750,7 @@ export async function promoteReplica(
       });
       await audit("check the app's health", APP_SERVER, health);
     }
+    answers = !appServerDown && !appStays;
     // Before the plan is written: run again after that, the command would refuse. The app's own
     // server last, so its controllers start nothing on a copy that is still held.
     for (const server of [...holds.keys()].reverse()) await release(server);
@@ -744,8 +773,13 @@ export async function promoteReplica(
     );
   } else {
     deps.reporter.success(
-      `${db} runs on ${newWords} now, and the app answers there. Its old primary on ${oldWords} is stopped for good.`,
+      `${db} runs on ${newWords} now${answers ? ", and the app answers there" : ""}. Its old primary on ${oldWords} is stopped for good.`,
     );
+    if (!answers) {
+      deps.reporter.info(
+        `${plan.app.name} stays stopped, as it was before: start it with \`npx opscrew start${flags}\`. It uses ${db} on ${newWords} then.`,
+      );
+    }
   }
   deps.reporter.info(
     `Run \`npx opscrew provision\`: it publishes the rewritten files and resumes the deploys of ${key}, which stay paused until then. Then \`${REBUILD_COMMAND}\` makes ${oldWords} the standby of ${db} again.`,

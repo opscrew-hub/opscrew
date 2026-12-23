@@ -113,7 +113,7 @@ describe("opscrew db promote with the old primary reachable", () => {
       "app: release",
     ]);
     expect(details).toContain(
-      "Then the app is held on the app's server, server standby and server data until the end (.snapshots/.held in its folder)",
+      "Then the app is held on the app's server, server standby and server data until the end (.snapshots/.held in its folder, and .stopped on the app's server)",
     );
     expect(w.state.data.restartOff).toBe(true);
     expect(w.servers.data.running.has("db")).toBe(false);
@@ -405,6 +405,61 @@ describe("opscrew db promote's hold of the app (100)", () => {
     await promoteReplica(w.deps, { services: w.services });
     expect(holds(w)).toEqual([undefined, undefined, undefined]);
     expect(dbOf(await planOnDisk(w)).server).toBe("standby");
+  });
+
+  it("counts the app as stopped meanwhile, which controllers of earlier versions obey", async () => {
+    const w = await switchWorld();
+    w.servers.standby.fail = /pg_promote/;
+    await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(w.state.app.held.stopped).toContain('"promotion-db"');
+    expect(w.state.standby.held.stopped).toBeUndefined();
+
+    w.servers.standby.fail = undefined;
+    await promoteReplica(w.deps, { services: w.services });
+    // The marker of the first run is no stop of the user's: the app starts and answers.
+    expect(w.log).toContain("app: restart app");
+    expect(w.log).toContain("app: health");
+    expect(w.state.app.held.stopped).toBeUndefined();
+  });
+
+  it("leaves an app stopped that the user had stopped, with its marker", async () => {
+    const w = await switchWorld();
+    const stopped = '{"stoppedAt":"2026-10-11T09:00:00Z","runId":"local-0a1b2c3d"}';
+    w.state.app.held.stopped = stopped;
+    w.servers.app.running.delete("app");
+    const plan = await promoteReplica(w.deps, { services: w.services });
+
+    expect(w.log).toContain("app: recreate app");
+    expect(w.log).not.toContain("app: restart app");
+    expect(w.log).not.toContain("app: health");
+    expect(w.servers.app.running.has("app")).toBe(false);
+    expect(w.state.app.held.stopped).toBe(stopped);
+    expect(holds(w)).toEqual([undefined, undefined, undefined]);
+    expect(w.state.app.files.get("app.env")).toContain(`@${w.standbyAddress}:5432/app`);
+    expect(dbOf(plan).server).toBe("standby");
+    expect(w.handler.requests[0]?.details).toContain("stopped on purpose (`npx opscrew stop`)");
+    const text = w.deps.reporter.text();
+    expect(text).toContain(
+      "shop stays stopped, as it was before: start it with `npx opscrew start`",
+    );
+    expect(text).not.toContain("the app answers there");
+  });
+
+  it("starts only what runs of an app the user had stopped, on every server", async () => {
+    const w = await scaledWorld();
+    w.state.app.held.stopped = '{"stoppedAt":"2026-10-11T09:00:00Z","runId":"local-0a1b2c3d"}';
+    w.servers.app.running.delete("app");
+    w.servers.app.running.add("mailer");
+    await promoteReplica(w.deps, { services: w.services });
+    for (const step of [
+      "app: restart mailer",
+      "app: recreate app",
+      "web-2: recreate app",
+      "w-2: recreate mailer",
+    ]) {
+      expect(w.log).toContain(step);
+    }
+    expect(w.log.filter((step) => /restart app/.test(step))).toEqual([]);
   });
 
   /** With a copy of the web process on `web-2` and one of `mailer` on `w-2`, both scaled. */
