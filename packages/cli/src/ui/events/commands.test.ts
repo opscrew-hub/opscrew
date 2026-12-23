@@ -171,14 +171,10 @@ describe("questions in event mode", () => {
         "<1k", // users
         "digitalocean", // where the app runs
         "us-east", // region
-        "best-effort", // uptime
-        "none", // data criticality
         "", // no domain, so the DNS provider question is skipped
-        false, // no image signing
-        "off", // no deploy tags
-        false, // no encryption at rest
         "lots", // the budget, refused by its check
         "15 USD", // the budget again
+        false, // keep the defaults of the advanced options
       ]),
       "interview",
     );
@@ -189,14 +185,10 @@ describe("questions in event mode", () => {
       [1, "select"],
       [2, "select"],
       [3, "select"],
-      [4, "select"],
-      [5, "select"],
-      [6, "text"],
-      [7, "confirm"],
-      [8, "select"],
-      [9, "confirm"],
-      [10, "text"],
-      [10, "text"],
+      [4, "text"],
+      [5, "text"],
+      [5, "text"],
+      [6, "confirm"],
     ]);
     expect(questions[0]).toEqual({
       type: "ask",
@@ -210,11 +202,10 @@ describe("questions in event mode", () => {
         { value: "10k-100k", label: "10,000 to 100,000" },
         { value: ">100k", label: "More than 100,000" },
       ],
-      initial: "<1k",
     });
     const budget = {
       type: "ask",
-      id: 10,
+      id: 5,
       kind: "text",
       message:
         "What is your monthly budget for hosting?\nIn EUR or USD, for example 10 EUR. OpsCrew shows which options fit it.",
@@ -225,10 +216,18 @@ describe("questions in event mode", () => {
     const refused = lines.findIndex((line) => line.type === "invalid");
     expect(lines.slice(refused - 1, refused + 2)).toEqual([
       budget,
-      { type: "invalid", id: 10, message: "Write an amount such as 10 EUR or 20 USD." },
+      { type: "invalid", id: 5, message: "Write an amount such as 10 EUR or 20 USD." },
       budget,
     ]);
     expect(lines.filter((line) => line.type === "invalid")).toHaveLength(1);
+    // Without --advanced, the last question offers the options left at their defaults.
+    expect(questions.at(-1)).toEqual({
+      type: "ask",
+      id: 6,
+      kind: "confirm",
+      message: expect.stringMatching(/^Customize advanced options\?\n/),
+      initial: false,
+    });
     expect(lines.at(-1)).toEqual({ type: "result", ok: true, exitCode: 0 });
 
     const paths = resolveProjectPaths(p.root, { env: p.env });
@@ -272,7 +271,7 @@ describe("questions in event mode", () => {
     ]);
     expect(lines.at(-1)).toEqual({ type: "result", ok: true, exitCode: 0 });
     const plan = await readArtifact("plan", planFile(p.root, "staging"));
-    expect(plan.security.basicAuth).toEqual({ username: "reviewer" });
+    expect(plan.security.basicAuth).toEqual({ username: "reviewer", realm: "Restricted" });
     // The password's bcrypt hash, kept on this computer only, is swept too.
     const home = resolveProjectPaths(p.root, { env: p.env, environment: "staging" }).projectHomeDir;
     const kept = JSON.parse(await readFile(path.join(home, "generated_values.json"), "utf8")) as {

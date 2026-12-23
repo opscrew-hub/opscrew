@@ -338,7 +338,12 @@ describe("event mode (--ui events)", () => {
       "Ada Lovelace via opscrew-vscode",
       "ab".repeat(32),
     ]);
-    expect(byDefault.client.lines().map((line) => line.type)).toEqual(["hello", "ask", "ask"]);
+    expect(byDefault.client.lines().map((line) => line.type)).toEqual([
+      "hello",
+      "ask",
+      "ask",
+      "result",
+    ]);
     expect(byDefault.client.lines()[2]).toMatchObject({
       kind: "approval",
       planHash: "ab".repeat(32),
@@ -433,6 +438,7 @@ describe("event mode (--ui events)", () => {
     expect(flags.action).toHaveBeenCalledOnce();
     expect(flags.client.lines()).toEqual([
       { type: "hello", protocol: 1, version: flags.ctx.version, client: "opscrew-vscode" },
+      { type: "result", ok: true, exitCode: 0 },
     ]);
   });
 });
