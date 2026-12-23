@@ -192,7 +192,7 @@ database, uploads) and [self-hosted monitoring](monitoring.md) on the app's serv
 
 - **A database you promoted to another server** isn't moved: it already runs there. The old primary
   it left stopped on the app's old server is not copied and never started. The summary names its
-  folder, which `--finish` deletes.
+  folder, which `--finish` deletes, and `--finish` says so again before you type the app's name.
 
 The data streams through this computer and is never stored on it.
 
