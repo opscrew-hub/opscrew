@@ -495,6 +495,17 @@ check (with its check key on the server) or Cloudflare uptime server reports. Bo
 automatic rollbacks, stops for unknown schema compatibility or an invalid target, a changed recipe
 file, or a disarmed controller seeing another crash loop.
 
+The alert closes at the check or report after one of these:
+
+- **After an automatic rollback, or one that failed:** you run `opscrew rollback --resume`.
+- **After a stop that paused nothing** (unknown schema compatibility, an invalid target, a release
+  that was already rolled back, or a decision the controller refused): a later release passes its
+  health checks.
+- **After a changed recipe file:** the file matches the approved one again. `npx opscrew provision`
+  puts it back.
+
+While an automatic rollback still waits for `--resume`, only that closes any of them.
+
 Alerts are delivered on the schedule of the alert channel you use rather than instantaneously:
 
 - **GitHub Actions scheduled check:** alerts arrive on the check's interval (60 minutes by default

@@ -408,8 +408,11 @@ export async function run(env, io) {
     if (!results.has(key)) continue;
     const failure = results.get(key);
     if (failure && !issue) await report.open(key, failure);
-    else if (failure && issue.title !== failure.title) await report.changed(issue, failure);
-    else if (!failure && issue) {
+    else if (failure && issue.title !== failure.title) {
+      if (issue.title !== failure.saidMore || (await report.unlockStopsFailing(issue))) {
+        await report.changed(issue, failure);
+      }
+    } else if (!failure && issue) {
       const lasted = duration(io.now().getTime() - Date.parse(issue.created_at));
       await report.close(issue, key, `Resolved after ${lasted}.`, "completed");
     }
@@ -463,7 +466,7 @@ async function reportUnlockFailed(envKey, env, io) {
   const { app, server } = environment.crypt;
   const key = `${environment.key}/crypt/${server}`;
   const failure = {
-    title: `OpsCrew check: ${appLabel(key)} encrypted data unlock failed on ${server}`,
+    title: unlockFailedTitle(key, server),
     what: `The scheduled unlock job for ${app} on the server ${server} failed. The app's encrypted data stays locked and the site answers 503.`,
     hint: CRYPT_HINT,
   };
@@ -494,7 +497,13 @@ async function reportUnlockFailed(envKey, env, io) {
   const issue = open.get(key);
   if (!issue) await report.open(key, failure);
   else if (issue.title !== failure.title) await report.changed(issue, failure);
+  else await report.unlockFailedAgain(issue);
   return report.ok ? 0 : 1;
+}
+
+/** The title of an environment's `crypt` issue while its unlock job fails. */
+function unlockFailedTitle(key, server) {
+  return `OpsCrew check: ${appLabel(key)} encrypted data unlock failed on ${server}`;
 }
 
 /**
@@ -502,6 +511,8 @@ async function reportUnlockFailed(envKey, env, io) {
  * @property {string} title the issue's title: a new title is a change, which gets a comment
  * @property {string} what what failed
  * @property {string} hint where to look next
+ * @property {string} [saidMore] the title of an open issue that says more than this failure: it
+ *   stays while the unlock job goes on failing
  */
 
 /** The server id of `--only disk:<server id>` (empty for another value), undefined without it. */
@@ -1281,6 +1292,7 @@ async function checkCrypt(check, intervalMinutes, read, io, lockedEnvs) {
       title: `OpsCrew check: ${appLabel(check.key)} encrypted data stayed locked on ${server.id}`,
       what: `The encrypted data of ${app} on the server ${server.id} has stayed locked for more than ${plural(2 * intervalMinutes, "minute")} (over two check intervals). Until it is unlocked, the site answers 503.`,
       hint: CRYPT_HINT,
+      saidMore: unlockFailedTitle(check.key, server.id),
     };
   }
   return undefined;
@@ -1535,6 +1547,38 @@ class Reporter {
       await this.github("PATCH", `/issues/${issue.number}`, { title: failure.title });
       this.io.log(`Commented on issue #${issue.number}: ${failure.title}`);
     });
+  }
+
+  /**
+   * Whether the unlock job didn't fail in the run before this one, for an issue that says it did.
+   * The check can't read earlier runs, and editing the issue in each would tell everyone who
+   * follows it, so its own `eyes` reaction, which tells nobody, keeps count: each run that finds
+   * the data locked leaves it, and that run's unlock job takes it away when it fails.
+   */
+  async unlockStopsFailing(issue) {
+    let stopped = false;
+    await this.guard(async () => {
+      stopped = await this.takeEyes(issue);
+      if (!stopped) {
+        await this.github("POST", `/issues/${issue.number}/reactions`, { content: "eyes" });
+      }
+    });
+    return stopped;
+  }
+
+  /** The unlock job failed again: the issue stays as it is, also in the next run. */
+  async unlockFailedAgain(issue) {
+    await this.guard(() => this.takeEyes(issue));
+  }
+
+  /** Removes the check's own `eyes` reaction; false when there was none. */
+  async takeEyes(issue) {
+    const path = `/issues/${issue.number}/reactions`;
+    const reactions = await this.github("GET", `${path}?content=eyes&per_page=100`);
+    const own = reactions.find((each) => each.user?.login === "github-actions[bot]");
+    if (own === undefined) return false;
+    await this.github("DELETE", `${path}/${own.id}`);
+    return true;
   }
 
   async close(issue, key, sentence, reason = "not_planned") {

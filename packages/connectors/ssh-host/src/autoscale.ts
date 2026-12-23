@@ -1862,6 +1862,27 @@ restore_scaled() {
 }
 `;
 
+/**
+ * `close_removed_alert <web> [<recipe>]`, after `use_recipe`: writes the line that closes the
+ * autoscaler's open alert when it is about something the recipe no longer scales, as no later run
+ * would. A worker's line names it after the holder; any other is the web copies' or the whole
+ * controller's, which says it again if it still holds.
+ */
+const CLOSE_REMOVED_ALERT_FN = `close_removed_alert() { # yes while the web copies are scaled, [recipe]
+  if [ ! -f "$ctrl/actions.log" ] || [ -L "$ctrl/actions.log" ]; then return 0; fi
+  _cr_last=$(tail -n 200 "$ctrl/actions.log" | grep '"controller":"autoscale"' | tail -n 1) || _cr_last=''
+  case "$_cr_last" in *'"alertOwner":true'*) ;; *) return 0 ;; esac
+  _cr_worker=$(printf '%s\\n' "$_cr_last" | sed -n 's/^.*"holder":"[^"]*:\\([a-z][a-z0-9-]*\\)".*$/\\1/p')
+  if [ -n "$_cr_worker" ]; then
+    if [ -n "\${2:-}" ] && scales_worker "$2" "$_cr_worker"; then return 0; fi
+  elif [ "$1" = yes ]; then
+    return 0
+  fi
+  _cr_hash=$(printf '%s\\n' "$_cr_last" | sed -n 's/^.*"recipeHash":"\\([0-9a-f]*\\)".*$/\\1/p')
+  printf '{"time":"%s","controller":"autoscale","recipeHash":"%s","action":"resolved","reason":"The approved plan no longer scales this.","holder":"host-plan%s","alertOwner":false}\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_cr_hash" "\${_cr_worker:+:$_cr_worker}" >> "$ctrl/actions.log"
+}
+`;
+
 /** Renders check/apply/verify scripts for the `autoscale` host step (install, update, or removal). */
 export function autoscaleStepScripts(step: HostStep): StepScripts {
   // 1. Removal mode (ADR 0042 D10: keeps actions.log, starts stopped copies, restores upstreams).
@@ -1906,7 +1927,7 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
       apply: buildScript(
         "autoscale.remove.apply",
         scriptParams,
-        `${FAIL_FN}${RESTORE_SCALED_FN}for a in $APPS; do
+        `${FAIL_FN}${RESTORE_SCALED_FN}${CLOSE_REMOVED_ALERT_FN}for a in $APPS; do
   use_recipe "$a"
   if [ -d "$ctrl" ] && [ ! -L "$ctrl" ] && [ -n "$(left_copies)" ]; then
     # Before anything goes, so the next run finds the same recipe and tries again.
@@ -1927,6 +1948,7 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
     web=no
     if ! grep -q '^  "workers": {$' "$ctrl/autoscale.json" 2>/dev/null || grep -q '^  "policy": {$' "$ctrl/autoscale.json"; then web=yes; fi
     restore_scaled "$a" "$web" yes
+    close_removed_alert no
     rm -f "$ctrl/active-copies" "$ctrl/autoscale.json" "$ctrl/autoscale.state.json" "$ctrl/autoscale.alerted"
   fi
 done
@@ -2114,7 +2136,7 @@ echo state=change`,
     apply: buildScript(
       "autoscale.install.apply",
       scriptParams,
-      `${FAIL_FN}${RESTORE_SCALED_FN}IFS= read -r SCRIPT_B64
+      `${FAIL_FN}${RESTORE_SCALED_FN}${CLOSE_REMOVED_ALERT_FN}IFS= read -r SCRIPT_B64
 IFS= read -r BUNDLE_B64
 IFS= read -r SERVICE_B64
 IFS= read -r TIMER_B64
@@ -2195,6 +2217,8 @@ write_b64 "$RECIPE_FILE" 0644 "$RECIPE_SHA" "$RECIPE_B64"
 if [ "$HAS_KNOWN_HOSTS" = yes ]; then
   write_b64 "$KNOWN_HOSTS_FILE" 0644 "$KNOWN_HOSTS_SHA" "$KNOWN_HOSTS_B64"
 fi
+use_recipe "$APP"
+close_removed_alert "$SCALES_WEB" "$RECIPE_FILE"
 docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || docker pull "$NODE_IMAGE"
 systemctl daemon-reload
 systemctl enable --now --quiet "$TIMER_NAME"`,

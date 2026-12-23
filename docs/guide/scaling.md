@@ -500,7 +500,8 @@ until then the old one keeps running.
 - **Inspecting status:** `npx opscrew status` shows the active stateless copies, remaining cooldown,
   whether the installed recipe hash matches your locally approved hash, and recent actions from
   `.controllers/actions.log`. Alerts from `refused-budget`, `refused-state`, or `recipe-changed`
-  surface through your scheduled check or uptime report path.
+  surface through your scheduled check or uptime report path. When you stop scaling a worker or the
+  web copies, `npx opscrew provision` closes the open alert about them.
 
 ## Workers that scale on their queue
 

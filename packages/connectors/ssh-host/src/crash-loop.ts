@@ -200,7 +200,9 @@ export function crashLoopTimerDropInText(app: string, timerIntervalSec: number):
  * - Double-checks the returned decision independently against the recipe and `.env.previous`;
  * - On `rollback-once`, runs `OPSCREW_CONTROLLER_ROLLBACK=1 .controllers/start.sh <digest> rollback`,
  *   writes `.controllers/paused` and disarmed state, and appends a redacted JSONL line to
- *   `.controllers/actions.log` (mode `0640`).
+ *   `.controllers/actions.log` (mode `0640`);
+ * - Closes its own alert that paused nothing with one `resolved` line: when a later release passes
+ *   its health checks, or the recipe matches again. `rollback --resume` closes a rollback's.
  */
 export function renderCrashLoopScript(): string {
   return `#!/bin/sh
@@ -329,6 +331,18 @@ append_action_once() {
       mv -f "$_aao_tmp" "$ALERTED_FILE"
     )
   fi
+}
+
+# newest_action: this controller's newest line in actions.log, which says whether an alert is open.
+newest_action() {
+  if [ ! -f "$ACTIONS_LOG" ] || [ -L "$ACTIONS_LOG" ]; then return 0; fi
+  tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"crash-loop"' | tail -n 1 || true
+}
+
+# resolve_alert <reason>: closes the open alert; the same one is said again if it comes back.
+resolve_alert() {
+  append_action "resolved" "$1" false
+  rm -f "$ALERTED_FILE"
 }
 
 # write_paused <fromDigest> <toDigest> <reason>
@@ -464,6 +478,11 @@ fi
 [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] || exit 0
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
+
+# The approved recipe and program are back. After a rollback the alert waits for \`rollback --resume\`.
+if [ "$(json_str_of action "$(newest_action)")" = "recipe-changed" ] && [ "$(json_bool_of disarmed "$(cat "$STATE_FILE" 2>/dev/null || true)")" != "true" ]; then
+  resolve_alert "The recipe and the decision program match the approved hashes again."
+fi
 
 # Skip silently while a restore, a rotation, a move or a promotion changes the app's data, the app
 # is stopped on purpose (079), its encrypted data is locked (081) or a canary runs (ADR 0042 D6).
@@ -607,6 +626,15 @@ DEC_DISARM=$(json_bool_of disarmController "$DECISION_JSON")
 case "$DEC_ACTION" in
   noop)
     write_state "$DISARMED" "$DISARMED_REASON" "$ROLLED_BACK_JSON" '' '' "$LAST_ROLLBACK_AT"
+    # A release that finished after an alert that paused nothing passed its health checks.
+    NEWEST=$(newest_action)
+    case "$DISARMED $(json_str_of action "$NEWEST")" in
+      "false stop-schema-unknown" | "false stop-invalid-target" | "false already-rolled-back" | "false refused-decision")
+        if awk -v alert="$(json_str_of time "$NEWEST")" -v release="$(json_str_of finishedAt "$REL_TEXT")" 'BEGIN { exit !(release "" > alert "") }'; then
+          resolve_alert "A later release passed its health checks."
+        fi
+        ;;
+    esac
     exit 0
     ;;
   rollback-once)
@@ -1077,7 +1105,8 @@ export function planCrashLoop(options: PlanCrashLoopOptions): HostPlan {
 
 /**
  * Standalone hash-bindable {@link HostPlan} to clear `.controllers/paused` and re-arm the
- * crash-loop controller (`disarmed: false`, keeping `rolledBackReleases` and `actions.log`)
+ * crash-loop controller (`disarmed: false`, keeping `rolledBackReleases` and `actions.log`, where a
+ * `resumed` line closes the open alert)
  * during `opscrew rollback --resume` (ADR 0042 D7).
  */
 export function planCrashLoopRearm(options: {
@@ -1093,7 +1122,7 @@ export function planCrashLoopRearm(options: {
     state: needsChange ? "change" : "in-place",
     scope: "app",
     reason: needsChange
-      ? `Removes ${crashLoopControllersDir(options.app)}/paused and sets disarmed=false in crash-loop.state.json (preserving rolledBackReleases and actions.log). No recipe bound changes.`
+      ? `Removes ${crashLoopControllersDir(options.app)}/paused and sets disarmed=false in crash-loop.state.json (preserving rolledBackReleases), and adds a \`resumed\` line to actions.log, which closes the controller's open alert. No recipe bound changes.`
       : "Deploy pause marker is absent and crash-loop controller is already armed.",
     params: { rearm: true, app: options.app },
   };
@@ -1151,6 +1180,14 @@ if [ -d "$APP_DIR" ]; then
   flock -w 60 9 || fail "Could not acquire $APP_DIR/.start.lock to re-arm crash-loop controller."
 fi
 rm -f "$PAUSED_FILE" "$ALERTED_FILE"
+# The newest line says whether an alert is open: this one closes it.
+if [ -f "$ACTIONS_LOG" ] && [ ! -L "$ACTIONS_LOG" ]; then
+  newest=$(tail -n 200 "$ACTIONS_LOG" | grep '"controller":"crash-loop"' | tail -n 1) || newest=''
+  recipe=$(printf '%s\\n' "$newest" | sed -n 's/^.*"recipeHash":"\\([0-9a-f]*\\)".*$/\\1/p')
+  if [ -n "$recipe" ]; then
+    printf '{"time":"%s","controller":"crash-loop","recipeHash":"%s","action":"resumed","reason":"The owner resumed deploys and re-armed the controller.","alertOwner":false,"holder":"rollback-resume"}\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$recipe" >> "$ACTIONS_LOG"
+  fi
+fi
 if [ -f "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ]; then
   rolled=$(awk '{ buf = buf " " $0 } END { if (match(buf, /"rolledBackReleases"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\[[^\\]]*\\]/)) { m = substr(buf, RSTART, RLENGTH); sub(/^"rolledBackReleases"[ \\t\\r\\n]*:[ \\t\\r\\n]*/, "", m); gsub(/[ \\t\\r\\n]/, "", m); print m } }' "$STATE_FILE")
   [ -n "$rolled" ] || rolled='[]'
