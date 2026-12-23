@@ -13,7 +13,8 @@ import { autoscaleTimer } from "@opscrew/connector-ssh-host";
 import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { appDir } from "@opscrew/iac-templates";
 import {
-  appCopyServers,
+  appCopies,
+  createdCopies,
   type DeployPlan,
   ghcrImageFor,
   hasRemoteAppCopies,
@@ -24,7 +25,14 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { removedOwnServers } from "../provision/servers";
 import type { ProvisionServices } from "../provision/types";
-import { githubCoordinates, readServerAddresses, requireGitRepo, serverWords } from "../shared";
+import {
+  githubCoordinates,
+  ON_DEMAND_FIELDS,
+  readServerAddresses,
+  requireGitRepo,
+  requireNoCreatedCopies,
+  serverWords,
+} from "../shared";
 import { extraServers } from "../shared/servers";
 import { confirmedContainers, moveShell, type RunningContainer } from "./shells";
 
@@ -64,6 +72,11 @@ async function placeOf(
   };
 }
 
+/** Every server with a copy of the app ({@link appCopies}), as messages name it. */
+export function copyWords(plan: DeployPlan): string[] {
+  return appCopies(plan).map((copy) => serverWords(copy.server));
+}
+
 /**
  * Stops while `plan` runs the app's web process or a worker on other servers, naming them and how
  * to scale back. Reads only local files.
@@ -77,10 +90,11 @@ export async function requireNoCopiesElsewhere(
   if (!hasRemoteAppCopies(plan)) return;
   const { flags, file } = await placeOf(deps);
   const { abort } = words;
-  const scaleBack = `cale back to one server: in ${file}, remove app.servers, each worker's servers, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run \`opscrew design${flags}\`, then \`opscrew provision${flags}\`, merge its pull request and wait for the deploy to succeed. Then run \`${abort?.restart ?? words.again}\` again; add the copies back after the move.`;
+  const created = createdCopies(plan).length === 0 ? "" : ", scaling.pool";
+  const scaleBack = `cale back to one server: in ${file}, remove app.servers, each worker's servers${created}, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run \`opscrew design${flags}\`, then \`opscrew provision${flags}\`, merge its pull request and wait for the deploy to succeed. Then run \`${abort?.restart ?? words.again}\` again; add the copies back after the move.`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${plan.app.name} also runs on ${listText(appCopyServers(plan).map(serverWords))}, and ${words.what} stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. ${words.ending ?? "Nothing was changed."}`,
+    `${plan.app.name} also runs on ${listText(copyWords(plan))}, and ${words.what} stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. ${words.ending ?? "Nothing was changed."}`,
     {
       hint:
         abort === undefined
@@ -173,6 +187,15 @@ export async function runningCopies(
   services: Pick<ProvisionServices, "remote">,
   words: WindowWords,
 ): Promise<RunningCopy[]> {
+  // A move refuses such a plan before it starts, so this is one changed since.
+  if (createdCopies(plan).length > 0) {
+    await requireNoCreatedCopies(deps, plan, {
+      why: "it can't tell whether a copy there would keep writing while the data is copied",
+      again: words.again,
+      hint: (file) =>
+        `No move starts with such copies, so they are in the plan since. Take ${ON_DEMAND_FIELDS} out of ${file} again. If \`opscrew provision\` already ran with them, check in the provider's console that none of their servers is left. Then run \`${words.again}\` again.`,
+    });
+  }
   await requireNoRemovedServers(deps, plan, { ...words, ending: NO_WINDOW });
   const names = new Set(["app", ...plan.processes.workers.map((worker) => worker.name)]);
   const others = new Set(plan.services.flatMap((service) => [service.name, poolerName(service)]));
@@ -294,16 +317,9 @@ export async function requireCopiesStopped(
  * next deploy, with the commands that start them now. `undefined` for a plan without copies.
  */
 export function stoppedCopiesNote(plan: DeployPlan): string | undefined {
-  if (!hasRemoteAppCopies(plan)) return undefined;
-  const copies = appCopyServers(plan).map((server) => ({
-    server,
-    services: [
-      ...(plan.app.servers?.includes(server) === true ? ["app"] : []),
-      ...plan.processes.workers
-        .filter((worker) => worker.enabled !== false && worker.servers?.includes(server) === true)
-        .map((worker) => worker.name),
-    ],
-  }));
+  // Nobody stops a created copy by hand.
+  const copies = appCopies(plan).filter((copy) => !copy.created);
+  if (copies.length === 0) return undefined;
   const timer = controllerCommand(plan, "start");
   return `Copies you stopped by hand on other servers stay stopped until the finish deploys the app. To start them sooner, as deploy: ${byHand(plan, copies, "start")}.${timer === undefined ? "" : ` Start the controller again too, as an administrator on the app's server: ${timer}.`}`;
 }
@@ -314,5 +330,5 @@ export function stoppedCopiesNote(plan: DeployPlan): string | undefined {
  */
 export function lostWritesNote(plan: DeployPlan, fresh: string): string | undefined {
   if (!hasRemoteAppCopies(plan)) return undefined;
-  return `If ${plan.app.name} also ran on ${listText(appCopyServers(plan).map(serverWords))} while the app's data was copied, what those copies wrote during the maintenance window may be missing on ${fresh}.`;
+  return `If ${plan.app.name} also ran on ${listText(copyWords(plan))} while the app's data was copied, what those copies wrote during the maintenance window may be missing on ${fresh}.`;
 }

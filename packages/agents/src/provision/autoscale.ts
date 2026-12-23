@@ -41,9 +41,16 @@ import {
   shellQuote,
   workflowStepPaths,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, onOneServer, workflowPathFor } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  onOneServer,
+  poolMonthlyMost,
+  poolServers,
+  workflowPathFor,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { convertMoney, roundCents } from "../design/cost";
+import { convertedNote, convertMoney, convertMoneyUp, roundCents } from "../design/cost";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
@@ -115,10 +122,12 @@ export function knownHostLineForAddress(
 
 /**
  * Builds the dated pricing table and full-pool monthly cost figure required by ADR 0042 D8 &
- * decided point 3 from `plan.cost` (converted into `policy.monthlyBudgetCap.currency`).
+ * decided point 3 from `plan.cost` (converted into `policy.monthlyBudgetCap.currency`). For copies
+ * on demand the figure is the most the environment can cost (amendment of 2026-12-23, point 7), and
+ * a copy costs what the dearest web server of the pool does in a whole month.
  */
 export function autoscalePricingOf(
-  plan: Pick<DeployPlan, "target" | "servers" | "cost" | "scaling">,
+  plan: Pick<DeployPlan, "app" | "processes" | "target" | "servers" | "cost" | "scaling">,
   nowIso?: string,
 ): {
   pricing: DesiredWebAutoscale["pricing"];
@@ -129,6 +138,7 @@ export function autoscalePricingOf(
     throw new OpsCrewError("INVALID_INPUT", "Plan has no scaling.autoscale policy.");
   }
   const currency = policy.monthlyBudgetCap.currency;
+  if (policy.poolMode === "on-demand") return onDemandPricingOf(plan, currency, nowIso);
   const provider = plan.target.provider;
   const serverType =
     provider === "own"
@@ -186,18 +196,62 @@ export function autoscalePricingOf(
 }
 
 /**
+ * {@link autoscalePricingOf} for web copies on demand. The controller counts `app` as one of the
+ * copies, so its share comes off the fixed cost.
+ */
+function onDemandPricingOf(
+  plan: Pick<DeployPlan, "app" | "processes" | "cost" | "scaling">,
+  currency: "EUR" | "USD",
+  nowIso?: string,
+): ReturnType<typeof autoscalePricingOf> {
+  const web = poolServers(plan).filter((server) => server.runs === APP_SERVER);
+  const pool = plan.scaling?.pool;
+  const [first] = web;
+  const most = poolMonthlyMost(plan, APP_SERVER);
+  if (pool === undefined || first === undefined || most === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The plan has no prices for the servers scaling.autoscale creates on demand. Nothing was changed.",
+      { hint: "Run `opscrew design`, which adds them, then try again." },
+    );
+  }
+  // Every web server has the same type.
+  const each = { amount: most.amount / web.length, currency: most.currency };
+  const unitMonthlyCost = convertMoneyUp(each, currency).amount;
+  const { amount, asOf } = poolCostOf(plan, currency, nowIso);
+  return {
+    pricing: {
+      billing: "per-copy",
+      provider: pool.provider,
+      serverType: first.serverType,
+      unitMonthlyCost,
+      fixedMonthlyCost: roundCents(Math.max(0, amount - unitMonthlyCost * (1 + web.length))),
+      currency,
+      asOf: [asOf, first.hourlyPrice.asOf.slice(0, 10)].sort()[0] ?? asOf,
+    },
+    fullPoolMonthlyCost: { amount, currency },
+  };
+}
+
+/**
  * Each scaled worker's copy servers' monthly cost, in the cap's currency, from the plan's own
- * per-server cost lines (100, plan decision 3): 0 for a server the user already pays for. A worker
- * with a cloud server the plan has no price for is left out, which the install check refuses.
+ * per-server cost lines (100, plan decision 3): 0 for a server the user already pays for, and the
+ * most its servers on demand can cost. A worker with a server the plan has no price for is left
+ * out, which the install check refuses.
  */
 export function workerMonthlyCostsOf(
-  plan: Pick<DeployPlan, "servers" | "cost" | "scaling">,
+  plan: Pick<DeployPlan, "app" | "processes" | "servers" | "cost" | "scaling">,
 ): Record<string, number> {
   const policy = plan.scaling?.workerAutoscale;
   if (policy === undefined) return {};
   const { currency } = policy.monthlyBudgetCap;
   const costs: Record<string, number> = {};
   for (const { worker, copies } of policy.workers) {
+    if (policy.poolMode === "on-demand") {
+      const most = poolMonthlyMost(plan, worker);
+      if (most !== undefined) costs[worker] = convertMoneyUp(most, currency).amount;
+      continue;
+    }
     let total = 0;
     for (const name of copies) {
       if (plan.servers?.find((s) => s.name === name)?.target.provider === "own") continue;
@@ -210,19 +264,33 @@ export function workerMonthlyCostsOf(
   return costs;
 }
 
-/** The whole environment's monthly cost in `currency`, and the date of its prices. */
+/**
+ * The whole environment's monthly cost in `currency`, with the most its servers on demand can cost,
+ * and the date of its prices.
+ */
 function poolCostOf(
-  plan: Pick<DeployPlan, "cost">,
+  plan: Pick<DeployPlan, "app" | "processes" | "cost" | "scaling">,
   currency: "EUR" | "USD",
   nowIso?: string,
 ): { amount: number; asOf: string } {
   const monthly = plan.cost?.monthly;
+  const most = poolMonthlyMost(plan);
+  const onDemand = most === undefined ? 0 : convertMoneyUp(most, currency).amount;
+  // The most copies on demand can cost is rounded up; a kept pool's cost to the nearest cent.
+  const convert = most === undefined ? convertMoney : convertMoneyUp;
   return {
     amount: roundCents(
-      Math.max(0, monthly === undefined ? 0 : convertMoney(monthly, currency).amount),
+      Math.max(0, monthly === undefined ? 0 : convert(monthly, currency).amount) + onDemand,
     ),
     asOf: (plan.cost?.asOf ?? nowIso ?? new Date().toISOString()).slice(0, 10),
   };
+}
+
+/** What an approval of copies on demand adds when the fixed cost is in another currency. */
+function convertedCostNote(plan: Pick<DeployPlan, "cost">, currency: "EUR" | "USD"): string {
+  const monthly = plan.cost?.monthly;
+  if (monthly === undefined || monthly.currency === currency) return "";
+  return `; what always runs is ${convertedNote(monthly)}`;
 }
 
 /** What the approval says about the workers the controller scales (feature 100). */
@@ -246,7 +314,9 @@ function workerApprovalDetails(
           : `, each copy ${count} containers (count: ${count}), so ${w.minCopies * count} to ${w.maxCopies * count} in all`;
       return `Worker "${worker}" of ${plan.app.name}: minCopies=${w.minCopies}, maxCopies=${w.maxCopies}${each}, copies on [${[APP_SERVER, ...w.copies].join(", ")}] in this order, backlog in ${backlog.unit} (more above ${backlog.scaleOutAbove}, fewer below ${backlog.scaleInBelow}, for ${backlog.sustainedSeconds}s), cooldownSeconds=${w.cooldownSeconds}s, monthlyShare=${w.monthlyShare.amount} ${w.monthlyShare.currency}/mo (its copy servers cost ${cost === undefined ? "an unknown amount" : `${cost.toFixed(2)} ${currency}`}), allowScaleInRemoval=${w.allowScaleInRemoval}. Backlog command, at most ${backlog.timeoutSeconds}s every ${interval}s: ${backlog.command}`;
     }),
-    `Workers' monthlyBudgetCap=${amount} ${currency}/mo; the environment costs ${total.amount.toFixed(2)} ${currency}/mo as of ${total.asOf}, whether a worker's copy runs or not: every server stays yours, so scaling workers saves no money.`,
+    policy.poolMode === "on-demand"
+      ? `Workers' monthlyBudgetCap=${amount} ${currency}/mo; the environment costs at most ${total.amount.toFixed(2)} ${currency}/mo as of ${total.asOf}, with every server on demand running the whole month${convertedCostNote(plan, currency)}.`
+      : `Workers' monthlyBudgetCap=${amount} ${currency}/mo; the environment costs ${total.amount.toFixed(2)} ${currency}/mo as of ${total.asOf}, whether a worker's copy runs or not: every server stays yours, so scaling workers saves no money.`,
     `A backlog command runs on server "${APP_SERVER}" in a container of its worker's own service, with that worker's image, values, network and memory limit. Whoever can change the app's image can change what the command does. OpsCrew keeps nothing it prints but one number.`,
     "A worker that is stopped gets its own stop signal and grace period to finish its job, and nothing else changes for it until it has stopped.",
     ...policy.workers
@@ -293,7 +363,7 @@ export function autoscaleApprovalDetails(
   const priceSummary =
     pricing.billing === "kept"
       ? `kept pool ${pricing.monthlyTotal.toFixed(2)} ${pricing.currency}/mo (${pricing.provider}/${pricing.serverType}, as of ${pricing.asOf})`
-      : `${pricing.unitMonthlyCost.toFixed(2)} ${pricing.currency}/copy/mo + ${pricing.fixedMonthlyCost.toFixed(2)} fixed (${pricing.provider}/${pricing.serverType}, as of ${pricing.asOf})`;
+      : `${pricing.unitMonthlyCost.toFixed(2)} ${pricing.currency}/copy/mo + ${pricing.fixedMonthlyCost.toFixed(2)} fixed (${pricing.provider}/${pricing.serverType}, as of ${pricing.asOf})${policy.poolMode === "on-demand" ? convertedCostNote(plan, pricing.currency) : ""}`;
   const lines = [
     AUTOSCALE_CREDENTIAL_DISCLOSURE,
     ...(policy.billing === "kept" ? [AUTOSCALE_V1_NO_SAVINGS_NOTICE] : []),

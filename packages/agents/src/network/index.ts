@@ -7,6 +7,7 @@
 export {
   type AllocatedNetwork,
   allocateNetwork,
+  allocatePoolSlots,
   moveAppMember,
   type NetworkHostFacts,
   nextDeviceAddress,

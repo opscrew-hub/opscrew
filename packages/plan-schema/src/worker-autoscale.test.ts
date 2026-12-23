@@ -8,7 +8,10 @@ import {
   type DeployPlan,
   DeployPlanSchema,
   parseArtifact,
+  type ScaledWorker,
+  type WorkerAutoscalePolicy,
   type WorkerAutoscalePolicyInput,
+  workerAutoscaleIssues,
 } from "./index";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
@@ -185,6 +188,34 @@ describe("scaling.workerAutoscale (feature 100)", () => {
     expect((await issues([entry()], { poolMode: "on-demand" })).join("\n")).toMatch(
       /workerAutoscale\.poolMode: can't be "on-demand" for workers yet: use "kept"/,
     );
+  });
+
+  it("takes created servers for a worker that has none of its own, once they are built", async () => {
+    const check = async (over: Partial<WorkerAutoscalePolicy>, servers?: string[]) => {
+      const { scaling, ...rest } = DeployPlanSchema.parse(
+        await plan({ workerAutoscale: { monthlyBudgetCap: CAP, workers: [entry()] } }),
+      );
+      const policy = { ...(scaling?.workerAutoscale as WorkerAutoscalePolicy), ...over };
+      const processes = {
+        ...rest.processes,
+        workers: rest.processes.workers.map((worker) => ({ ...worker, servers })),
+      };
+      return workerAutoscaleIssues(policy, { ...rest, processes }).map((i) => i.message);
+    };
+    const mailer = DeployPlanSchema.parse(
+      await plan({ workerAutoscale: { monthlyBudgetCap: CAP, workers: [entry()] } }),
+    ).scaling?.workerAutoscale?.workers[0] as ScaledWorker;
+    const onDemand = (...copies: string[]) => ({
+      poolMode: "on-demand" as const,
+      workers: [{ ...mailer, copies }],
+    });
+    expect(await check(onDemand("job-2", "job-3"))).toEqual([]);
+    expect(await check(onDemand("w-2", "job-3"))).toEqual([
+      expect.stringMatching(/"w-2" is already in servers: the pool creates and deletes its own/),
+    ]);
+    expect(await check(onDemand("job-2", "job-3"), ["w-2"])).toEqual([
+      expect.stringMatching(/also runs on w-2, outside the approved counts/),
+    ]);
   });
 
   it("refuses the same worker or the same server twice", async () => {

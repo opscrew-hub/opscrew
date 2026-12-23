@@ -78,6 +78,12 @@ describe("readDeployedPlan: a plan with web copies on demand (100, T10016)", () 
     expect(notice).toContain("goes on without it");
   });
 
+  it("leaves the pool of those copies out too", async () => {
+    const pool = "  pool: { provider: hetzner, location: nbg1, sizes: [], slots: [] }\n";
+    const { plan } = await readDeployedPlan(await write((app) => `${onDemand(app)}${pool}`));
+    expect(plan.scaling).toBeUndefined();
+  });
+
   it("keeps the other scaling settings", async () => {
     const file = await write((app) => `${onDemand(app)}  loadBalancer: { kind: edge }\n`);
     expect((await readDeployedPlan(file)).plan.scaling).toEqual({
