@@ -459,6 +459,32 @@ describe("Redactor", () => {
     expect(r.redact(interpolated)).toBe(interpolated);
   });
 
+  it("masks the login in Yarn's npmAuthIdent, in each way it is written", () => {
+    const r = new Redactor();
+    const secret = `ci:${fakeSecret("generic-password", "npm")}`;
+    const masked = "[REDACTED:npm-auth-ident]";
+    for (const [text, expected] of [
+      [`npmAuthIdent: "${secret}"\na: b`, `npmAuthIdent: "${masked}"\na: b`],
+      [`npmAuthIdent: ${secret}\na: b`, `npmAuthIdent: ${masked}\na: b`],
+      [`npmAuthIdent: ci:a,#}'${secret}\r\na: b`, `npmAuthIdent: ${masked}\r\na: b`],
+      [`npmAuthIdent: >-\n  ${secret}\na: b`, `npmAuthIdent: >-\n  ${masked}\na: b`],
+      [`a: { npmAuthIdent: '${secret}', b: c }`, `a: { npmAuthIdent: '${masked}', b: c }`],
+      [`{"npmAuthIdent":"a\\"${secret}","b":1}`, `{"npmAuthIdent":"${masked}","b":1}`],
+      [`"{\\"npmAuthIdent\\":\\"${secret}\\"}"`, `"{\\"npmAuthIdent\\":\\"${masked}\\"}"`],
+    ] as const) {
+      expect(r.redact(text), text).toBe(expected);
+      expect(r.redact(r.redact(text)), text).toBe(expected);
+    }
+    for (const text of [
+      `npmAuthIdent: "${"$"}{NPM_IDENT}"`,
+      `npmAuthIdent: "${"$"}{NPM_IDENT:-}"`,
+      "npmAuthIdent:\nnodeLinker: node-modules",
+      "Set npmAuthIdent in .yarnrc.yml.",
+    ]) {
+      expect(r.redact(text), text).toBe(text);
+    }
+  });
+
   it("masks DigitalOcean personal, OAuth and refresh tokens by value anywhere", () => {
     const r = new Redactor();
     const token = fakeSecret("digitalocean-token");

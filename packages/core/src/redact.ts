@@ -133,6 +133,16 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
     validate: (secret) => !isPlaceholder(secret),
   },
   {
+    // Yarn's login for a registry (`npmAuthIdent: "name:password"`), which no other rule's words
+    // name. In quotes it ends at the one that closes it, else with the line; it may start on the
+    // next line.
+    id: "npm-auth-ident",
+    pattern:
+      /npmAuthIdent(?:\\*["'])?[ \t]*[:=][ \t]*(?:[|>][-+\d]*[ \t]*)?(?:\r?\n[ \t]+)?(?:\\*["'])?((?<=["'])(?:(?!\\*["'][ \t]*(?:[,}\]\\#"']|$))[^\r\n])+|(?<!["'])[^\s"'][^\r\n]*)/gm,
+    group: 1,
+    validate: (secret) => !isPlaceholder(secret) && !/^\$\{\w+(?::?-)?\}$/.test(secret),
+  },
+  {
     id: "labelled-secret",
     pattern:
       // `(?=(x{0,64}))\1` consumes the rest of the key atomically and with a bound, so long
