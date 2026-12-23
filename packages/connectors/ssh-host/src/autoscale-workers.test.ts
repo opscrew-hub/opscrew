@@ -263,7 +263,7 @@ case "$cmd" in
 esac
 w=\${cmd#* }
 # A deploy at work there: "busy-<server>" holds how often it still says so.
-case "$cmd" in worker-start* | worker-stop*)
+case "$cmd" in start* | worker-start* | worker-stop*)
   if [ -f "$R/busy-$s" ]; then
     echo "busy $s" >> "$R/events"
     left=$(cat "$R/busy-$s")
@@ -1043,6 +1043,13 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
         ...all.slice(2),
       ]);
       rmSync(join(fleet.root, "busy-w-2"));
+
+      // The waits are counted over the web copies and the workers together: 12 in all.
+      stopped();
+      for (const server of ["web-2", "w-2", "r-2"]) fleet.write(`busy-${server}`, "99\n");
+      const waits = apply(undefined, 'if [ "$SHARED" = yes ]; then');
+      expect(waits.filter((event) => event === "sleep 5")).toHaveLength(12);
+      for (const server of ["web-2", "w-2", "r-2"]) rmSync(join(fleet.root, `busy-${server}`));
 
       // Held, stopped or locked: no worker starts, and without their lists they start with the app.
       for (const file of [".snapshots/.held", ".move.waiting", ".stopped", ".crypt/header"]) {

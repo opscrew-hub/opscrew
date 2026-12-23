@@ -1710,12 +1710,20 @@ under_lock() { # app, command
     : >> "$_sa_lock"
     chown ${AUTOSCALE_USER}:${AUTOSCALE_USER} "$_sa_lock" 2>/dev/null || true
   fi
-  (
-    flock -w "$LOCK_WAIT" 9 || exit ${COPY_CONTROL_BUSY_EXIT}
-    if app_stopped "$APPS_DIR/$1" || app_held "$APPS_DIR/$1" || data_locked "$APPS_DIR/$1" "$1"; then exit 76; fi
+  if [ ! -r "$_sa_lock" ]; then return 1; fi
+  # No subshell: worker_command counts its waits and the silent servers in variables.
+  exec 9< "$_sa_lock"
+  _sa_code=0
+  if ! flock -w "$LOCK_WAIT" 9; then
+    _sa_code=${COPY_CONTROL_BUSY_EXIT}
+  elif app_stopped "$APPS_DIR/$1" || app_held "$APPS_DIR/$1" || data_locked "$APPS_DIR/$1" "$1"; then
+    _sa_code=76
+  else
     shift
-    "$@"
-  ) 9< "$_sa_lock"
+    "$@" || _sa_code=$?
+  fi
+  exec 9<&-
+  return "$_sa_code"
 }
 start_on_app() { # app, worker
   docker compose -p "$1" -f "$APPS_DIR/$1/compose.yaml" up -d --no-deps --pull never "$2" </dev/null >/dev/null 2>&1 9>&- || return 1
