@@ -185,7 +185,10 @@ describe("a deploy the pause skips", () => {
       "server",
       promoted,
       { digest: `sha256:${"e".repeat(64)}` },
-      { ...plan, environment: { deploySource: { from: "promote", source: "dev" } } },
+      {
+        ...plan,
+        environment: { deploySource: { from: "promote", source: "dev" }, runner: "github" },
+      },
     );
     await expect(refused).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
     expect(promoted.calls).toEqual([]);
