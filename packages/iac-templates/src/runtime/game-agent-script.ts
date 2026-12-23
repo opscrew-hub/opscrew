@@ -546,6 +546,15 @@ const CONTROL_ROUTE = `  // A control is no action: the controls in the bounds a
   const appendAudit = appendLastAudit;
 `;
 
+/** The audit log's write. */
+const AUDIT_WRITE = `    fs.writeSync(fd, line, undefined, "utf8");
+`;
+
+/** Controls mode's: a disk that fills up can take a part of an entry, which counts as none. */
+const AUDIT_WRITE_CHECKED = `    const written = fs.writeSync(fd, line, undefined, "utf8");
+    if (written !== Buffer.byteLength(line)) throw new Error("The action log took only a part of the entry.");
+`;
+
 /** Controls mode's `console-command` over RCON: the adapter of the bounds' protocol, with receipts. */
 const CONTROLS_RCON_CONSOLE = `      if (bounds.console === "rcon") return await rconConsoleCommand(bounds, info, requestId, rawCmd);
 `;
@@ -994,8 +1003,7 @@ function appendAudit(entry) {
     0o640,
   );
   try {
-    fs.writeSync(fd, line, undefined, "utf8");
-  } finally {
+${controls ? AUDIT_WRITE_CHECKED : AUDIT_WRITE}  } finally {
     fs.closeSync(fd);
   }
 }

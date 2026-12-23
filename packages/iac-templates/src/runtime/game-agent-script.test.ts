@@ -2680,6 +2680,33 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       ]);
     });
 
+    it("takes a partly written entry for none", async () => {
+      const game = await rosterGame();
+      const agent = await loadControls();
+      const bounds = controlsBounds(game.port);
+      const write = fs.writeSync.bind(fs) as (...args: unknown[]) => number;
+      const spy = vi.spyOn(fs, "writeSync").mockImplementation((...args: unknown[]) => {
+        const text = String(args[1]);
+        return text.startsWith('{"ts":') ? write(args[0], text.slice(0, 20)) : write(...args);
+      });
+      try {
+        for (const request of [
+          control("p-1", "players.boot", 3, ADA),
+          control("p-2", "gamesrv.stop-now", 1),
+          command("p-3", "say hi"),
+        ]) {
+          expect(await agent.handleAction(bounds, request), request.requestId).toMatchObject({
+            ok: false,
+            code: "audit-unavailable",
+          });
+        }
+      } finally {
+        spy.mockRestore();
+      }
+      expect(game.received).toEqual([]);
+      expect(docker.filter((call) => call.startsWith("POST"))).toEqual([]);
+    });
+
     it("answers an action as it ended when the log fills up while it runs", async () => {
       const agent = await loadControls();
       const bounds = controlsBounds(19999, {
