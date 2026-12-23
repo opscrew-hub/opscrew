@@ -127,7 +127,7 @@ export function settingsLeftOutText(about: About | undefined): string | undefine
   const database = names.filter((name) => name.startsWith("DB"));
   return database.length > 0
     ? `This snapshot can't be restored: mailcow's own restore needs ${settingsText(database)}, and ${UNSAFE_SETTINGS}. ${fix}`
-    : `A restore of this snapshot would leave out ${settingsText(names)}: ${UNSAFE_SETTINGS}. ${fix}`;
+    : `A restore of this snapshot would leave out ${settingsText(names)} (${UNSAFE_SETTINGS}). ${fix}`;
 }
 
 /** Refuses a snapshot that doesn't fit the mailcow on the server, before anything is approved. */
