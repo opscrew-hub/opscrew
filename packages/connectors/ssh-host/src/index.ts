@@ -674,7 +674,22 @@ export {
   parseMailcowFacts,
   planMailcow,
 } from "./mailcow";
-export { MAIL_SERVER_HOST_PORTS, MAILCOW_DIR, MAILCOW_PROJECT } from "./mailcow-constants";
+export {
+  MAIL_SERVER_HOST_PORTS,
+  MAILCOW_BACKUP_SCRIPT,
+  MAILCOW_DIR,
+  MAILCOW_PROJECT,
+} from "./mailcow-constants";
+export {
+  type DesiredMailcowSnapshots,
+  inspectMailcowRestore,
+  MAILCOW_SETS,
+  MAILCOW_SETTINGS_FILE,
+  type MailcowRestoreFacts,
+  mailcowBackupScript,
+  planMailcowRestore,
+  withMailcowSnapshots,
+} from "./mailcow-data";
 export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";
 export { networkFileHashes, networkFilterFileHashes, networkUfwRules } from "./network-files";

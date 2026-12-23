@@ -20,14 +20,17 @@
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
+import { appDirs } from "./constants";
 import {
   MAIL_SERVER_HOST_NEEDS,
+  MAILCOW_BACKUP_SCRIPT,
   MAILCOW_DIR,
   MAILCOW_LOG,
   MAILCOW_PROJECT,
   MAILCOW_SERVICES,
   MAILCOW_STATE_DIR,
   MAILCOW_WORK_DIR,
+  mailcowSnapshotCron,
 } from "./mailcow-constants";
 import { MAILCOW_FUNCTIONS, MAILCOW_PORT_LIST, MAILCOW_REQUIREMENTS } from "./mailcow-shell";
 import { linesOf } from "./parse";
@@ -128,6 +131,19 @@ export const MailcowFactsSchema = z.strictObject({
   /** The mail domain is set up, with its DKIM key. */
   domainReady: z.boolean(),
   dkim: z.strictObject({ selector: z.string(), value: z.string() }).optional(),
+  /** The snapshot whose restore stopped halfway, and the one of what was there before it. */
+  restoring: z.strictObject({ id: z.string(), safety: z.string().optional() }).optional(),
+  /** A restore set the snapshot's `docker-compose.override.yml` aside, which opened a port. */
+  overrideAside: z.boolean().optional(),
+  /** The snapshots' files on the server, by their SHA-256 (`none`), and their hourly cron line. */
+  snapshots: z
+    .strictObject({
+      backup: z.string(),
+      script: z.string(),
+      offsite: z.string(),
+      scheduled: z.boolean(),
+    })
+    .optional(),
   /** Every container of mailcow: its service, state (`running`) and health (`healthy`, or `none`). */
   containers: z.array(
     z.strictObject({ service: z.string(), state: z.string(), health: z.string() }),
@@ -136,7 +152,7 @@ export const MailcowFactsSchema = z.strictObject({
 export type MailcowFacts = z.infer<typeof MailcowFactsSchema>;
 
 /** The parameters every mailcow script gets. `ASK_SECONDS`: the longest one question may take. */
-function scriptParams(app: string, hostname: string, more: ScriptParams = {}): ScriptParams {
+export function scriptParams(app: string, hostname: string, more: ScriptParams = {}): ScriptParams {
   return {
     APP: app,
     HOST: hostname,
@@ -163,6 +179,9 @@ const needParams = (created: boolean): ScriptParams => ({
 
 const FUNCTIONS = `${FAIL_FUNCTION}\n${MAILCOW_FUNCTIONS}`;
 
+/** The functions of the steps on mailcow's data (`mailcow-data.ts`). */
+export const MAILCOW_SCRIPT_FUNCTIONS = FUNCTIONS;
+
 /** `domain_ready`: mailcow has the mail domain and a DKIM key for it; sets `$dkim`. */
 const DOMAIN_FUNCTIONS = `flat() { printf '%s' "$1" | tr -d ' \\n' | sed 's|\\\\/|/|g'; }
 domain_ready() {
@@ -180,7 +199,14 @@ dkim_ready() {
 function inspectScript(app: string, hostname: string, domain: string, created: boolean): string {
   return buildScript(
     "mailcow.inspect",
-    scriptParams(app, hostname, { ...needParams(created), DOMAIN: domain, ASK_SECONDS: 10 }),
+    scriptParams(app, hostname, {
+      ...needParams(created),
+      DOMAIN: domain,
+      ASK_SECONDS: 10,
+      APP_DIR: appDirs(app).app,
+      BACKUP_SCRIPT: MAILCOW_BACKUP_SCRIPT,
+      CRON_LINE: mailcowSnapshotCron(app),
+    }),
     `${FUNCTIONS}
 ${MAILCOW_REQUIREMENTS}
 ${DOMAIN_FUNCTIONS}
@@ -192,6 +218,10 @@ if [ -f "$MAILCOW_DIR/mailcow.conf" ]; then echo "hostname=$(conf_value MAILCOW_
 echo "commit=$(git -C "$MAILCOW_DIR" rev-parse HEAD 2>/dev/null || true)"
 if marked installed; then echo installed=true; fi
 if marked secured; then echo secured=true; fi
+if marked restoring; then echo "restoring=$(cat "$STATE_DIR/restoring")"; fi
+if [ -f "$MAILCOW_DIR/docker-compose.override.yml.restored" ]; then echo override=aside; fi
+sum_of() { if [ -f "$1" ] && [ ! -L "$1" ]; then sha256sum < "$1" | cut -d ' ' -f 1; else echo none; fi; }
+echo "snapshots=$(sum_of "$BACKUP_SCRIPT") $(sum_of "$APP_DIR/snapshot.sh") $(sum_of "$APP_DIR/offsite.env") $(crontab -u deploy -l 2>/dev/null | grep -cxF "$CRON_LINE")"
 docker ps -a --filter "label=com.docker.compose.project=$PROJECT" --format 'container={{.Label "com.docker.compose.service"}} {{.State}} {{.Status}}' 2>/dev/null || true
 published=$(bindings 2>/dev/null) || published=''
 if [ -z "$published" ]; then echo ports=none
@@ -246,6 +276,13 @@ export function parseMailcowFacts(stdout: string): MailcowFacts {
       if (/^[A-Za-z0-9._-]{1,63}$/.test(selector) && /^v=DKIM1;[A-Za-z0-9=;:+/ ]+$/.test(txt)) {
         facts.dkim = { selector, value: txt };
       }
+    } else if (key === "restoring") {
+      const [id = "", safety = "none"] = value.split(" ");
+      facts.restoring = { id, ...(safety === "none" ? {} : { safety }) };
+    } else if (key === "override") facts.overrideAside = true;
+    else if (key === "snapshots") {
+      const [backup = "none", script = "none", offsite = "none", lines = "0"] = value.split(" ");
+      facts.snapshots = { backup, script, offsite, scheduled: lines === "1" };
     } else if (key === "folder" || key === "published" || key === "ports") {
       Object.assign(facts, { [key]: value });
     } else if (key === "hostname" || key === "commit" || key === "version") {
@@ -463,6 +500,14 @@ export function planMailcow(
       hint: `Check mailcow's own web page and its containers, then run ${command} again.`,
     });
   }
+  if (current.restoring !== undefined) {
+    const { id, safety } = current.restoring;
+    findings.push({
+      code: "mailcow-restoring",
+      message: `A restore of the snapshot ${id} stopped halfway, so mailcow holds only part of its data. Its ports stay on the server itself until a restore is finished.`,
+      hint: `Run \`opscrew restore ${id}\` again${safety === undefined ? "" : `, or \`opscrew restore ${safety}\` to put back what was there before it`}.`,
+    });
+  }
   const installed = current.folder === "ours" && current.installed && current.running;
   const secured = installed && current.secured && current.published === "refused";
   const ready = secured && current.domainReady;
@@ -522,6 +567,33 @@ export function planMailcow(
   };
 }
 
+/** The admin password's and the ports' steps after a restore, both of which ask mailcow again. */
+export function mailcowAccessSteps(named: {
+  app: string;
+  hostname: string;
+  domain: string;
+}): HostStep[] {
+  return [
+    {
+      id: "mailcow-admin",
+      title: `Check that mailcow refuses its published admin password, and that the mail domain ${named.domain} has its DKIM key`,
+      state: "change",
+      scope: "app",
+      params: { ...named },
+      reason:
+        "The snapshot brings the admin password of its time back. OpsCrew replaces it only if it is the published one.",
+    },
+    {
+      id: "mailcow-open",
+      title: `Open mailcow's ports to the internet: ${MAILCOW_PORT_LIST.split(" ").join(", ")} (TCP)`,
+      state: "change",
+      scope: "app",
+      params: { ...named },
+      reason: "Only after the published password is refused once more.",
+    },
+  ];
+}
+
 /** The step that stops mailcow and, with `purgeData`, deletes it with all its mail. */
 export function mailcowRemovalStep(app: string, purgeData: boolean): HostStep {
   AppNameSchema.parse(app);
@@ -536,7 +608,7 @@ export function mailcowRemovalStep(app: string, purgeData: boolean): HostStep {
   };
 }
 
-function invalidStep(id: string): OpsCrewError {
+export function invalidStep(id: string): OpsCrewError {
   return new OpsCrewError("INVALID_INPUT", `The host plan's "${id}" step is invalid.`);
 }
 
@@ -647,6 +719,7 @@ if [ ! -e "$MAILCOW_DIR" ]; then
   rm -rf "$WORK_DIR"
 fi
 is_ours || fail "$MAILCOW_DIR holds a mailcow OpsCrew did not install, so OpsCrew does not change it."
+! marked restoring || fail "A restore of mailcow stopped halfway. Finish it with opscrew restore first."
 if ! marked installed; then
   [ "$(git -C "$MAILCOW_DIR" rev-parse HEAD)" = "$COMMIT" ] &&
     git -C "$MAILCOW_DIR" diff --quiet HEAD -- docker-compose.yml generate_config.sh _modules helper-scripts ||
@@ -726,6 +799,7 @@ fi`;
 /** Publishes the ports, only while the published password is refused. */
 const OPEN = `${FUNCTIONS}
 lock
+! marked restoring || fail "A restore of mailcow stopped halfway, so its ports stay on the server itself. Finish it with opscrew restore first."
 is_ours && marked installed && marked secured ||
   fail "mailcow's published admin password is not replaced yet, so its ports stay on the server itself."
 refuses() {

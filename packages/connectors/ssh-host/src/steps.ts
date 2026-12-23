@@ -158,6 +158,7 @@ import { GrantParamsSchema, grantEngine } from "./grant";
 import { headscaleStepScripts } from "./headscale";
 import { linuxGsmStepScripts } from "./linuxgsm";
 import { mailcowStepScripts } from "./mailcow";
+import { mailcowDataStepScripts } from "./mailcow-data";
 import { nativeAgentScripts } from "./native-game-agent";
 import {
   DOCKER_POOLS,
@@ -6028,6 +6029,9 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
     case "mailcow-admin":
     case "mailcow-open":
       return mailcowStepScripts(step);
+    case "mailcow-snapshots":
+    case "mailcow-restore":
+      return mailcowDataStepScripts(step);
     case "copy-control":
       return copyControlStepScripts(step);
     case "crash-loop":

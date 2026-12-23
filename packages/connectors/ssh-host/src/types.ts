@@ -71,6 +71,8 @@ export const HOST_STEP_IDS = [
   "mailcow-install",
   "mailcow-admin",
   "mailcow-open",
+  "mailcow-snapshots",
+  "mailcow-restore",
   "copy-control",
   "crash-loop",
   "autoscale",
@@ -960,6 +962,11 @@ export interface ApplySecrets {
   mailcowApiKey?: string;
   /** The password that replaces mailcow's published admin password (`mailcow-admin`), as those. */
   mailcowAdminPassword?: string;
+  /**
+   * The off-server copy's settings and key (`mailcow-snapshots`), `offsite.env` as a deploy writes
+   * it: lines of `NAME=value`.
+   */
+  mailcowOffsiteEnv?: string;
 }
 
 export type SecretName = keyof ApplySecrets;

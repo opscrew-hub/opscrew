@@ -123,6 +123,12 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
   mailcowRedisPassword: mailcowSecret("mailcow-redis-password", "mailcow's Redis password"),
   mailcowApiKey: mailcowSecret("mailcow-api-key", "mailcow's API key"),
   mailcowAdminPassword: mailcowSecret("mailcow-admin-password", "mailcow's admin password"),
+  mailcowOffsiteEnv: {
+    label: "offsite-key",
+    needs: "the key of the off-server copy",
+    valid: isPreviewValues,
+    invalid: "The off-server copy's settings must be lines of NAME=value, each name once.",
+  },
   tunnelToken: {
     label: "tunnel-token",
     needs: "the tunnel token",
@@ -343,6 +349,7 @@ function checkSecret<K extends SecretName>(
     }
     if (
       name === "previewValues" ||
+      name === "mailcowOffsiteEnv" ||
       name === "giteaEnv" ||
       name === "giteaPostgresEnv" ||
       name === "giteaBootstrapEnv"
@@ -409,6 +416,7 @@ export function stdinOf(names: readonly SecretName[], secrets: ApplySecrets): st
     const value = secrets[name] ?? "";
     return name === "beszelHubKey" ||
       name === "previewValues" ||
+      name === "mailcowOffsiteEnv" ||
       name === "previewBasicAuth" ||
       name === "giteaEnv" ||
       name === "giteaPostgresEnv" ||

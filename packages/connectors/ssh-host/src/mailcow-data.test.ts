@@ -1,0 +1,498 @@
+import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import { sha256Hex } from "@opscrew/core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  ADMIN,
+  COMMIT,
+  INSTALL_SECRETS,
+  mailcowServer,
+  value,
+} from "./__fixtures__/mailcow-server";
+import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
+import { applyHostPlan } from "./apply";
+import { hostPlanHash } from "./hash";
+import {
+  type DesiredMailcow,
+  type MailcowFacts,
+  mailcowStepScripts,
+  parseMailcowFacts,
+  planMailcow,
+} from "./mailcow";
+import {
+  type DesiredMailcowSnapshots,
+  inspectMailcowRestore,
+  MAILCOW_SETS,
+  mailcowBackupScript,
+  mailcowDataStepScripts,
+  mailcowSnapshotsStep,
+  planMailcowRestore,
+  withMailcowSnapshots,
+} from "./mailcow-data";
+import { stepScripts } from "./steps";
+import type { HostStep } from "./types";
+
+const NAMED = { app: "post", hostname: "mail.example.com", domain: "example.com" };
+const DESIRED: DesiredMailcow = {
+  ...NAMED,
+  timezone: "Europe/Berlin",
+  url: "https://github.com/mailcow/mailcow-dockerized",
+  tag: "2026-12a",
+  commit: COMMIT,
+  created: true,
+};
+const NEW: MailcowFacts = {
+  problems: [],
+  folder: "absent",
+  installed: false,
+  running: false,
+  secured: false,
+  published: "unasked",
+  ports: "none",
+  domainReady: false,
+  containers: [],
+};
+const DONE: MailcowFacts = {
+  ...NEW,
+  folder: "ours",
+  hostname: NAMED.hostname,
+  commit: COMMIT,
+  installed: true,
+  running: true,
+  secured: true,
+  published: "refused",
+  ports: "open",
+  domainReady: true,
+};
+const ID = "20261223T100000Z";
+const SAFETY = "20261224T100000Z";
+const OFFSITE = "OFFSITE_KEY=abcdefghijklmnop\nOFFSITE_RECIPIENT=age1example\n";
+const SNAPSHOTS: DesiredMailcowSnapshots = {
+  app: "post",
+  hostname: NAMED.hostname,
+  script: "# snapshot.sh\necho taken\n",
+  schedule: true,
+};
+
+describe("the snapshots' step", () => {
+  const factsOf = (desired: DesiredMailcowSnapshots): MailcowFacts => ({
+    ...DONE,
+    snapshots: {
+      backup: sha256Hex(mailcowBackupScript("post", NAMED.hostname)),
+      script: sha256Hex(desired.script),
+      offsite: desired.offsiteEnv === undefined ? "none" : sha256Hex(desired.offsiteEnv),
+      scheduled: desired.schedule,
+    },
+  });
+
+  it("changes nothing once the files, the key and the schedule are there", () => {
+    for (const desired of [SNAPSHOTS, { ...SNAPSHOTS, schedule: false, offsiteEnv: OFFSITE }]) {
+      expect(mailcowSnapshotsStep(desired, factsOf(desired)).state).toBe("in-place");
+    }
+  });
+
+  it.each<[string, Partial<DesiredMailcowSnapshots>]>([
+    ["another script", { script: "# newer\n" }],
+    ["no schedule any more", { schedule: false }],
+    ["a new off-server copy", { offsiteEnv: OFFSITE }],
+  ])("changes for %s", (_name, change) => {
+    expect(mailcowSnapshotsStep({ ...SNAPSHOTS, ...change }, factsOf(SNAPSHOTS)).state).toBe(
+      "change",
+    );
+  });
+
+  it("removes the off-server copy's key when the copy is off", () => {
+    const step = mailcowSnapshotsStep(SNAPSHOTS, factsOf({ ...SNAPSHOTS, offsiteEnv: OFFSITE }));
+    expect(step).toMatchObject({ state: "change", params: { offsite: "off" } });
+  });
+
+  it("names the key only by what happens to it", () => {
+    const step = mailcowSnapshotsStep({ ...SNAPSHOTS, offsiteEnv: OFFSITE }, DONE);
+    expect(step.params.offsite).toBe("new");
+    expect(JSON.stringify(step)).not.toContain("abcdefghijklmnop");
+    expect(JSON.stringify(step)).not.toContain(sha256Hex(OFFSITE));
+  });
+
+  it("goes after the mail server's own steps, and waits with them", () => {
+    const plan = (facts: MailcowFacts) =>
+      withMailcowSnapshots(planMailcow(DESIRED, facts, "opscrew provision"), SNAPSHOTS, facts);
+    expect(plan(NEW).steps.map((step) => step.id)).toEqual([
+      "mailcow-install",
+      "mailcow-admin",
+      "mailcow-open",
+      "mailcow-snapshots",
+    ]);
+    const blocked = plan({ ...NEW, problems: [{ what: "memory", detail: "3900" }] });
+    expect(blocked.steps.every((step) => step.state === "blocked")).toBe(true);
+  });
+
+  it("sends the key on standard input only", async () => {
+    const ran: { command: string; input?: string }[] = [];
+    const remote: RemoteExec = {
+      host: "server",
+      async run(command, options): Promise<CommandResult> {
+        ran.push({ command, ...(options?.input ? { input: String(options.input) } : {}) });
+        const name = /# opscrew-host: (\S+)/.exec(command)?.[1] ?? "";
+        const stdout =
+          name === "privilege" ? "root\n" : name.endsWith(".check") ? "state=change\n" : "";
+        return { exitCode: 0, stdout, stderr: "" };
+      },
+    };
+    const plan = withMailcowSnapshots(
+      planMailcow(DESIRED, DONE, "opscrew provision"),
+      { ...SNAPSHOTS, offsiteEnv: OFFSITE },
+      DONE,
+    );
+    const options = {
+      approvedHash: hostPlanHash(plan),
+      command: "opscrew provision",
+      verifyLogin: async () => true,
+    };
+    await expect(applyHostPlan(remote, plan, options)).rejects.toThrow(/off-server copy/);
+    const done = await applyHostPlan(remote, plan, {
+      ...options,
+      secrets: { mailcowOffsiteEnv: OFFSITE },
+    });
+    expect(done.applied).toEqual(["mailcow-snapshots"]);
+    const encoded = Buffer.from(OFFSITE).toString("base64");
+    expect(ran.some(({ input }) => input?.startsWith(`${encoded}\n`))).toBe(true);
+    const commands = ran.map(({ command }) => command).join("\n");
+    expect(commands).not.toContain("abcdefghijklmnop");
+    expect(commands).not.toContain(encoded);
+  });
+});
+
+describe("planMailcowRestore", () => {
+  it("restores, then checks the admin password and opens the ports", () => {
+    const plan = planMailcowRestore({ ...NAMED, id: ID, safety: SAFETY });
+    expect(plan.steps.map((step) => [step.id, step.state])).toEqual([
+      ["mailcow-restore", "change"],
+      ["mailcow-admin", "change"],
+      ["mailcow-open", "change"],
+    ]);
+    // Every step has its scripts.
+    for (const step of plan.steps) expect(stepScripts(plan, step).apply).not.toBe("");
+  });
+
+  it("refuses an id that isn't one", () => {
+    expect(() => planMailcowRestore({ ...NAMED, id: "../x" })).toThrow();
+  });
+});
+
+describe("a restore that stopped halfway", () => {
+  it("blocks the mail server's plan and says how to go on", () => {
+    const facts = parseMailcowFacts(
+      [
+        "folder=ours",
+        `hostname=${NAMED.hostname}`,
+        "installed=true",
+        `restoring=${ID} ${SAFETY}`,
+        "override=aside",
+        "snapshots=aa bb none 1",
+        "ports=none",
+      ].join("\n"),
+    );
+    expect(facts.restoring).toEqual({ id: ID, safety: SAFETY });
+    expect(facts.overrideAside).toBe(true);
+    expect(facts.snapshots).toEqual({
+      backup: "aa",
+      script: "bb",
+      offsite: "none",
+      scheduled: true,
+    });
+    const plan = planMailcow(DESIRED, facts, "opscrew provision");
+    expect(plan.steps.every((step) => step.state === "blocked")).toBe(true);
+    expect(plan.findings[0]?.hint).toContain(`opscrew restore ${ID}`);
+    expect(plan.findings[0]?.hint).toContain(`opscrew restore ${SAFETY}`);
+    expect(parseMailcowFacts(`restoring=${ID} none`).restoring).toEqual({ id: ID });
+  });
+});
+
+describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
+  let h: ShellHarness;
+  const MAILCOW = "/opt/mailcow-dockerized";
+  const STORE = "/srv/apps/post/.snapshots";
+  const put = (name: string, text = "x") => h.write(`/state/${name}`, `${text}\n`);
+  const remove = (path: string) => h.run(`rm -rf '${h.posix(path)}'`);
+  const short = (script: string) => script.replace("WAIT_TRIES='120'", "WAIT_TRIES='2'");
+  const mails = () => h.read("/state/volumes/vmail/_data/mail")?.trim();
+  const published = () => (h.read("/state/bindings") ?? "").trim().split("\n").filter(Boolean);
+  const isClosed = () => published().every((line) => line.includes(" 127.0.0.1 "));
+  const conf = () => h.read(`${MAILCOW}/mailcow.conf`) ?? "";
+
+  beforeEach(() => {
+    h = new ShellHarness();
+    mailcowServer(h);
+    h.write("/run/opscrew-mailcow.lock", "");
+    for (const volume of ["vmail", "vmail-index", "crypt", "redis", "rspamd", "postfix", "mysql"]) {
+      h.write(`/state/volumes/${volume}/_data/kept`, `${volume}\n`);
+    }
+  });
+  afterEach(() => h.dispose());
+
+  const ok = (result: { status: number | null; stderr: string }) =>
+    expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: "" });
+  const setUp = (password = ADMIN) => {
+    for (const step of planMailcow(DESIRED, NEW, "opscrew provision").steps) {
+      const input =
+        step.id === "mailcow-install"
+          ? INSTALL_SECRETS
+          : step.id === "mailcow-admin"
+            ? `${password}\n`
+            : undefined;
+      ok(h.run(short(mailcowStepScripts(step).apply), input));
+    }
+  };
+  const take = (id = ID) => {
+    h.write(`${STORE}/${id}.taking/started`, "");
+    const result = h.run(`set -- ${id}.taking\n${mailcowBackupScript("post", NAMED.hostname)}`);
+    if (result.status === 0)
+      h.run(`mv '${h.posix(`${STORE}/${id}`)}.taking' '${h.posix(`${STORE}/${id}`)}'`);
+    return result;
+  };
+  const restorePlan = (id = ID) => planMailcowRestore({ ...NAMED, id, safety: SAFETY }).steps;
+  const restore = (id = ID) =>
+    h.run(short(mailcowDataStepScripts(restorePlan(id)[0] as HostStep).apply));
+  const access = (step: 1 | 2, input?: string) =>
+    h.run(short(mailcowStepScripts(restorePlan()[step] as HostStep).apply), input);
+  const wasMarked = (name: string) => h.exists(`/etc/opscrew/mailcow/${name}`);
+
+  /** A mail server with one snapshot, whose data, settings and password changed since. */
+  const withSnapshot = () => {
+    setUp();
+    h.write("/state/volumes/vmail/_data/mail", "of the snapshot\n");
+    h.write(`${MAILCOW}/data/conf/postfix/extra.cf`, "message_size_limit = 1\n");
+    h.write(`${MAILCOW}/mailcow.conf`, `${conf()}SKIP_CLAMD=y\nMAILDIR_SUB=Maildir\n`);
+    ok(take());
+    h.write("/state/volumes/vmail/_data/mail", "of later\n");
+    h.write("/state/volumes/vmail/_data/newer", "of later\n");
+    h.write("/state/volumes/vmail-index/_data/index", "of later\n");
+    h.write(`${MAILCOW}/data/conf/postfix/extra.cf`, "message_size_limit = 2\n");
+    h.write(
+      `${MAILCOW}/mailcow.conf`,
+      conf().replace("SKIP_CLAMD=y", "SKIP_CLAMD=n").replace(value("s"), value("S")),
+    );
+    put("password", value("L"));
+  };
+
+  it("copies everything in one run, with the settings and the user's own files", () => {
+    withSnapshot();
+    const folder = `${STORE}/${ID}`;
+    for (const set of MAILCOW_SETS) expect(h.exists(`${folder}/mailcow-${set}.tar.zst`)).toBe(true);
+    expect(h.read(`${folder}/mailcow-settings.meta`)).toBe(
+      `,"release":"2026-12a","commit":"${COMMIT}","hostname":"mail.example.com","maildir":"Maildir"`,
+    );
+    const inside = h.run(
+      `cd '${h.posix(folder)}' && tar -xf mailcow-settings.tar -O files.tar | tar -tf -`,
+    );
+    expect(inside.stdout.trim()).toBe("data/conf/postfix/extra.cf");
+    expect(h.exists("/srv/apps/post/.mailcow-backup")).toBe(false);
+    // No secret in a command, and no mailbox in the log.
+    const seen = `${h.calls().join("\n")}\n${h.read("/var/log/opscrew/mailcow.log")}`;
+    expect(seen).not.toContain("someone@example.com");
+    for (const secret of ["d", "r", "s", "k", "N"].map(value)) expect(seen).not.toContain(secret);
+  }, 120_000);
+
+  it.each<[string, () => void, string]>([
+    ["a failed copy", () => put("fail-set", "redis"), "own backup failed"],
+    ["too little disk", () => put("free", "1000"), "a full disk stops the mail"],
+    ["mailcow stopped", () => remove("/state/bindings"), "does not run"],
+    [
+      "a restore that stopped",
+      () => h.write("/etc/opscrew/mailcow/restoring", "x none\n"),
+      "halfway",
+    ],
+  ])(
+    "makes no snapshot after %s",
+    (_name, arrange, said) => {
+      setUp();
+      arrange();
+      const result = take();
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(said);
+      expect(h.exists(`${STORE}/${ID}.taking/mailcow-vmail.tar.zst`)).toBe(false);
+      expect(h.exists("/srv/apps/post/.mailcow-backup")).toBe(false);
+    },
+    120_000,
+  );
+
+  it("replaces everything, keeps the snapshot's password and opens the ports last", () => {
+    withSnapshot();
+    ok(restore());
+    expect(isClosed()).toBe(true);
+    expect(wasMarked("secured")).toBe(false);
+    expect(wasMarked("restoring")).toBe(false);
+    expect(mails()).toBe("of the snapshot");
+    expect(h.exists("/state/volumes/vmail/_data/newer")).toBe(false);
+    expect(h.exists("/state/volumes/vmail-index/_data/index")).toBe(false);
+    expect(h.read(`${MAILCOW}/data/conf/postfix/extra.cf`)).toContain("= 1");
+    expect(conf()).toContain("SKIP_CLAMD=y");
+    // The server's own Redis password and API key stay.
+    expect(conf()).toContain(`REDISPASS=${value("S")}`);
+    expect(conf()).toContain(`API_KEY=${value("k")}`);
+    expect(h.read("/state/password")?.trim()).toBe(ADMIN);
+    const edits = () => h.calls().filter((call) => call.includes("edit/admin")).length;
+    const before = edits();
+    ok(access(1, `${value("Q")}\n`));
+    expect(edits()).toBe(before);
+    ok(access(2));
+    expect(isClosed()).toBe(false);
+    expect(h.exists("/state/exposed")).toBe(false);
+    expect(h.exists("/srv/apps/post/.mailcow-restore")).toBe(false);
+  }, 180_000);
+
+  it("replaces the published password when the snapshot brings it back", () => {
+    withSnapshot();
+    // As a snapshot of a mailcow whose admin was made again.
+    h.run(
+      `cd '${h.posix(`${STORE}/${ID}`)}' && mkdir x && echo moohoo > x/password && tar -C x -cf mailcow-mariadb.tar.zst . && rm -rf x`,
+    );
+    ok(restore());
+    expect(h.read("/state/password")?.trim()).toBe("moohoo");
+    expect(isClosed()).toBe(true);
+    expect(access(2).stderr).toContain("not replaced yet");
+    expect(isClosed()).toBe(true);
+    ok(access(1, `${ADMIN}\n`));
+    ok(access(2));
+    expect(h.exists("/state/exposed")).toBe(false);
+  }, 180_000);
+
+  it.each<[string, () => void, string]>([
+    ["is damaged", () => put("damaged"), "damaged"],
+    ["is of a newer mailcow", () => put("older"), "./update.sh"],
+    [
+      "is of another server",
+      () =>
+        h.write(`${MAILCOW}/mailcow.conf`, conf().replace("MAILDIR_SUB=Maildir", "MAILDIR_SUB=")),
+      "another folder",
+    ],
+    ["lacks a file", () => remove(`${STORE}/${ID}/mailcow-crypt.tar.zst`), "has no mailcow-crypt"],
+  ])(
+    "changes nothing when the snapshot %s",
+    (_name, arrange, said) => {
+      withSnapshot();
+      arrange();
+      const result = restore();
+      expect(result.status).toBe(3);
+      expect(result.stderr).toContain(said);
+      expect(result.stderr).toContain("nothing was changed");
+      expect(mails()).toBe("of later");
+      expect(isClosed()).toBe(false);
+      expect(wasMarked("secured")).toBe(true);
+      expect(wasMarked("restoring")).toBe(false);
+    },
+    120_000,
+  );
+
+  it.each<[string, () => void, () => void]>([
+    ["the containers can't be made", () => put("fail-create"), () => remove("/state/fail-create")],
+    ["a copy can't be read", () => put("fail-set", "crypt"), () => remove("/state/fail-set")],
+    ["the database fails", () => put("fail-set", "mariadb"), () => remove("/state/fail-set")],
+    ["the mail fails", () => put("fail-set", "vmail"), () => remove("/state/fail-set")],
+    ["it asks something new", () => put("extra-question"), () => remove("/state/extra-question")],
+    ["it leaves a question out", () => put("skip-question"), () => remove("/state/skip-question")],
+    ["mailcow doesn't start", () => put("fail-up"), () => remove("/state/fail-up")],
+    [
+      "mailcow doesn't answer",
+      () => h.write("/state/answer-version", "<html>\nopscrew 200 "),
+      () => remove("/state/answer-version"),
+    ],
+  ])(
+    "leaves every port on the server itself when %s, and goes on at the next run",
+    (_name, arrange, repair) => {
+      withSnapshot();
+      h.run(`rm -f '${h.posix("/state/exposed")}'`);
+      arrange();
+      const result = restore();
+      expect(result.status).toBe(3);
+      expect(result.stderr).toContain("The restore is not finished");
+      expect(isClosed()).toBe(true);
+      expect(conf()).toContain("HTTP_BIND=127.0.0.1");
+      expect(h.read("/etc/opscrew/mailcow/restoring")?.trim()).toBe(`${ID} ${SAFETY}`);
+      // Nothing opens the ports or copies half a restore meanwhile.
+      expect(access(2).stderr).toContain("stopped halfway");
+      const install = planMailcow(DESIRED, NEW, "x").steps[0] as HostStep;
+      expect(h.run(mailcowStepScripts(install).apply, INSTALL_SECRETS).stderr).toContain("halfway");
+      expect(take(SAFETY).stderr).toContain("halfway");
+      expect(isClosed()).toBe(true);
+      repair();
+      ok(restore());
+      expect(mails()).toBe("of the snapshot");
+      ok(access(1));
+      ok(access(2));
+      expect(h.exists("/state/exposed")).toBe(false);
+    },
+    240_000,
+  );
+
+  it("sets a file of the snapshot aside that would open a port", () => {
+    setUp();
+    h.write("/state/volumes/vmail/_data/mail", "of the snapshot\n");
+    h.write(`${MAILCOW}/docker-compose.override.yml`, "ports: 0.0.0.0:8025\n");
+    ok(take());
+    remove(`${MAILCOW}/docker-compose.override.yml`);
+    ok(restore());
+    expect(isClosed()).toBe(true);
+    expect(h.exists("/state/leaked")).toBe(false);
+    expect(h.exists(`${MAILCOW}/docker-compose.override.yml`)).toBe(false);
+    expect(h.exists(`${MAILCOW}/docker-compose.override.yml.restored`)).toBe(true);
+  }, 120_000);
+
+  it("leaves the spam filter's data of another processor out, as mailcow does", () => {
+    withSnapshot();
+    h.write("/state/volumes/rspamd/_data/kept", "of later\n");
+    h.stub("uname", "echo aarch64");
+    ok(restore());
+    expect(h.read("/state/volumes/rspamd/_data/kept")?.trim()).toBe("of later");
+    expect(mails()).toBe("of the snapshot");
+  }, 120_000);
+
+  it("says whether the server's mailcow is new enough, and changes nothing", async () => {
+    setUp();
+    const remote: RemoteExec = {
+      host: "server",
+      run: async (command, options) => {
+        const script = /^sh -c '([\s\S]*)'$/.exec(command)?.[1]?.replaceAll("'\\''", "'") ?? "";
+        const result = h.run(script, String(options?.input ?? ""));
+        return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+      },
+    };
+    const ask = () =>
+      inspectMailcowRestore(remote, {
+        app: "post",
+        hostname: NAMED.hostname,
+        commit: COMMIT,
+        privilege: "root",
+      });
+    expect((await ask()).release).toBe("ok");
+    put("older");
+    expect((await ask()).release).toBe("older");
+  }, 60_000);
+
+  it("installs the snapshots' files and the schedule, and takes them away again", () => {
+    setUp();
+    h.stub(
+      "crontab",
+      'case "$*" in *-l*) [ -e "$S/tab" ] || { echo "no crontab for deploy" >&2; exit 1; }; cat "$S/tab" ;; *) cat > "$S/tab" ;; esac',
+    );
+    put("tab", "5 * * * * sh /home/deploy/own.sh");
+    const run = (desired: DesiredMailcowSnapshots, input = "") => {
+      const scripts = mailcowDataStepScripts(mailcowSnapshotsStep(desired, DONE));
+      const result = h.run(scripts.apply, `${input}${scripts.payload}`);
+      ok(result);
+      ok(h.run(scripts.verify));
+      return h.run(scripts.check).stdout;
+    };
+    const on = { ...SNAPSHOTS, offsiteEnv: OFFSITE };
+    run(on, `${Buffer.from(OFFSITE).toString("base64")}\n`);
+    expect(h.read("/srv/apps/post/offsite.env")).toBe(OFFSITE);
+    expect(h.read("/srv/apps/post/snapshot.sh")).toBe(SNAPSHOTS.script);
+    expect(h.read("/etc/opscrew/mailcow/backup.sh")).toBe(
+      mailcowBackupScript("post", NAMED.hostname),
+    );
+    expect(h.read("/state/tab")).toContain("own.sh");
+    expect(h.read("/state/tab")?.trim().split("\n")).toHaveLength(2);
+    expect(run({ ...SNAPSHOTS, schedule: false })).toContain("state=in-place");
+    expect(h.exists("/srv/apps/post/offsite.env")).toBe(false);
+    expect(h.read("/state/tab")?.trim()).toBe("5 * * * * sh /home/deploy/own.sh");
+  }, 120_000);
+});

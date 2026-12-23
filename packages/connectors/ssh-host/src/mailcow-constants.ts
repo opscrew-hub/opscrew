@@ -1,4 +1,5 @@
 /** Where mailcow's host steps keep it on the server, and what it needs there (feature 103). */
+import { appDirs, snapshotScheduleTag } from "./constants";
 
 /** mailcow's folder, where its own documentation puts it: its settings, code and `mailcow.conf`. */
 export const MAILCOW_DIR = "/opt/mailcow-dockerized";
@@ -8,6 +9,17 @@ export const MAILCOW_WORK_DIR = "/opt/.opscrew-mailcow";
 
 /** OpsCrew's root-only marks: the app mailcow is, and the steps that finished. */
 export const MAILCOW_STATE_DIR = "/etc/opscrew/mailcow";
+
+/**
+ * The root-only script that copies mailcow's data into a snapshot. Also `MAILCOW_BACKUP_SCRIPT` in
+ * `@opscrew/iac-templates`' `workflow/mailcow-snapshots.ts`, whose `snapshot.sh` runs it.
+ */
+export const MAILCOW_BACKUP_SCRIPT = `${MAILCOW_STATE_DIR}/backup.sh`;
+
+/** The app's hourly line in the deploy user's crontab, as a deploy writes it for every other app. */
+export function mailcowSnapshotCron(app: string): string {
+  return `0 * * * * sh ${appDirs(app).app}/snapshot.sh take scheduled > /dev/null 2>&1${snapshotScheduleTag(app)}`;
+}
 
 /** mailcow's Compose project, as its installer names it. */
 export const MAILCOW_PROJECT = "mailcowdockerized";
