@@ -293,28 +293,38 @@ describe("opscrew shares export", () => {
     expect((await reportOf(report)).secrets).toEqual([]);
   });
 
-  it("in CI refuses a --seal-for that is not owner/repo, before sealing", async () => {
-    const project = await shared();
-    const pair = await keyPair();
-    const report = path.join(await outside(), "report.json");
-    const ctx = contextIn(project, project.ref.root, { ci: true });
-    const code = await run(
-      ctx,
-      "--report",
-      report,
-      "shares",
-      "export",
-      "--seal-for",
-      "https://github.com/example/inventory",
-      "--seal-key-id",
-      "k1",
-      "--seal-key",
-      pair.publicKey,
-    );
-    expect(code).toBe(2);
-    expect(ctx.errors).toContain("owner/repo");
-    expect((await reportOf(report)).secrets).toEqual([]);
-  });
+  it.each([
+    ["https://github.com/example/inventory", "example/inventory"],
+    [`https://oauth2:${fakeSecret("gitlab-token")}@gitlab.com/acme/blog`, "acme/blog"],
+  ])(
+    "in CI refuses a --seal-for that is not owner/repo, before sealing (case %#)",
+    async (given, name) => {
+      const project = await shared();
+      const pair = await keyPair();
+      const report = path.join(await outside(), "report.json");
+      const ctx = contextIn(project, project.ref.root, { ci: true });
+      const code = await run(
+        ctx,
+        "--report",
+        report,
+        "shares",
+        "export",
+        "--seal-for",
+        given,
+        "--seal-key-id",
+        "k1",
+        "--seal-key",
+        pair.publicKey,
+      );
+      expect(code).toBe(2);
+      expect(ctx.errors).toContain("a repository on GitHub as owner/repo");
+      expect(ctx.errors).toContain("opscrew shares export --out <file>");
+      // Neither the address nor a token in it is repeated.
+      expect(ctx.errors).not.toContain(given);
+      if (name === "acme/blog") expect(ctx.errors).not.toContain(name);
+      expect((await reportOf(report)).secrets).toEqual([]);
+    },
+  );
 
   it("in CI refuses a run without a report, where the sealed facts would go nowhere", async () => {
     const project = await shared();

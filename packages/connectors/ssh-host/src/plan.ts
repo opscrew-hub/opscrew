@@ -303,14 +303,14 @@ const RepositoryInputSchema = z.object({ repositoryUrl: RepositoryUrlSchema.opti
 
 /**
  * The project's repository a teardown or an undo is for (`input.repositoryUrl`); undefined when
- * it is unknown (the project has no GitHub remote named origin).
+ * it is unknown (the project has no usable remote named origin).
  */
 function projectRepository(input: { repositoryUrl?: string }): string | undefined {
   return parseInput(
     RepositoryInputSchema,
     input,
     "The project's repository is not valid",
-    "Check that the project's origin remote is its GitHub repository, then try again.",
+    "Point the project's remote named origin at its repository's own address, then try again. After the host, the address may hold only names of letters, digits, spaces, dots, dashes and underscores.",
   ).repositoryUrl;
 }
 

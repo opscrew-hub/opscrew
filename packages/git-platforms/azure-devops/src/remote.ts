@@ -7,11 +7,14 @@ export const AZURE_DEVOPS_SERVICES_HOST = "dev.azure.com";
 const SERVICES_SSH_HOSTS = new Set(["ssh.dev.azure.com", "vs-ssh.visualstudio.com"]);
 const VISUALSTUDIO_SUFFIX = ".visualstudio.com";
 
-/** The name `segment` spells; `undefined` when an escape hides a slash, which would name another. */
+/**
+ * The name `segment` spells; `undefined` when an escape hides a slash, or for `.` and `..`: in an
+ * API path each would name another project or organisation.
+ */
 function decode(segment: string): string | undefined {
   try {
     const name = decodeURIComponent(segment);
-    return name.includes("/") ? undefined : name;
+    return name.includes("/") || name === "." || name === ".." ? undefined : name;
   } catch {
     return undefined;
   }

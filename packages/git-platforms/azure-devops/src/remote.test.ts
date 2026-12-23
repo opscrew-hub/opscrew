@@ -97,6 +97,15 @@ describe("parseAzureDevOpsRemote", () => {
     }
   });
 
+  it("is undefined for a name that is only dots, which would leave the project in an API path", () => {
+    for (const dots of [".", "..", "%2e", "%2e%2e", "%2E."]) {
+      for (const path of [`${dots}/Shop/web`, `acme/${dots}/web`, `acme/Shop/${dots}`]) {
+        const url = `git@ssh.dev.azure.com:v3/${path}`;
+        expect(parseAzureDevOpsRemote(url), url).toBeUndefined();
+      }
+    }
+  });
+
   it("reads the short /_git/{project} form as the repository named like its project", () => {
     expect(parseAzureDevOpsRemote("https://dev.azure.com/acme/_git/Shop")).toEqual(
       services("acme/Shop", "Shop"),
