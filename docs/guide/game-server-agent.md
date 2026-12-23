@@ -240,6 +240,10 @@ game:
 
 Without RCON, leave out the `rcon` port and the agent's `rcon` and `controls`.
 
+After the first deploy of a new Arma Reforger game with RCON, restart the game once. It starts with
+LinuxGSM's own RCON port and password, and takes yours only at its next start. Until then its RCON
+can be on the port of another game on the server.
+
 For each port:
 
 - `default` is the port the game uses on its own. Always write the game's normal ports, also for a
@@ -1487,7 +1491,8 @@ this agent, a `console-command` over RCON is recorded the same way.
   replaces the deploy secret and runs the deploy, and you restart the game afterwards.
 
 **Turning RCON off.** On bare metal LinuxGSM's own config for Arma Reforger starts with RCON on and
-with a password every install shares, so an empty password is the safe way to leave it.
+with a password every install shares, so an empty password is the safe way to leave it. If the game
+has `linuxgsm.ports`, remove the port with `set: agent` there too: it can't stay without `rcon`.
 
 - **The agent stays, with `controls`:** remove `rcon` and the controls that use it. Keep the
   `controls` list, even empty (`controls: []`), and `world-backup` or `config-edit`. Apply the plan
