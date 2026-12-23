@@ -20,6 +20,10 @@ change it would make, and changes nothing until you approve that exact list.
   when it has no passphrase. For one with a passphrase, load the key into your SSH agent and answer
   `agent`, or in PuTTYgen load it, clear the passphrase, choose **Conversions > Export OpenSSH key**
   and give that file's path.
+  Some server images make you set a new
+  password at the first login, and until then no command runs, even with a working key. OpsCrew
+  says so and gives you the `ssh` command: set the password in your own terminal, then run the
+  OpsCrew command again.
 - Room for the app: one server can hold several OpsCrew apps, each with its own components and
   folders (see [Several apps on one server](#several-apps-on-one-server)).
 - On your computer: [Node.js](https://nodejs.org/) 22.9 or newer, [git](https://git-scm.com/), [OpenTofu](https://opentofu.org/) or [Terraform](https://developer.hashicorp.com/terraform), and a GitHub repository with

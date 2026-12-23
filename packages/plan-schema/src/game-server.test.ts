@@ -1219,15 +1219,17 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
        * The schema with each `writableConfigs` union put back to its legacy branch, each
        * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
        * `protocol` (feature 091) left out, `gameServer.migration` (feature 092) left out,
-       * feature 088's optional compiled build fields left out, and each linuxgsm's optional
-       * `diskGb`, `ports` and `portOffset` and each cloud target's optional `sharedPorts`
-       * (feature 094) left out.
+       * feature 088's optional compiled build fields and feature 086's `jsRuntime` and
+       * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
+       * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) left out.
        */
-      const compiledBuildKeys = new Set([
+      const laterBuildKeys = new Set([
         "jvmMaxRamPercentage",
         "javaNativeImage",
         "goCgoEnabled",
         "dotnetNativeAot",
+        "jsRuntime",
+        "denoPermissions",
       ]);
       const legacyOnly = (node: unknown): unknown => {
         if (Array.isArray(node)) return node.map(legacyOnly);
@@ -1240,6 +1242,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         const cloudTargetProperties = "serverType" in node && "sharedPorts" in node;
         const buildProperties = "builder" in node && "jvmMaxRamPercentage" in node;
         for (const [key, value] of Object.entries(node)) {
+          // Feature 098: the plan's `designOption`, which the declared app names only to refuse it.
+          if (key === "designOption" && "schemaVersion" in node) continue;
           const linuxGsmField = linuxGsmProperties ? linuxGsmFields[key] : undefined;
           if (linuxGsmField !== undefined) {
             linuxGsmField.push(value);
@@ -1265,9 +1269,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             protocols.push(value);
             continue;
           }
-          if (buildProperties && compiledBuildKeys.has(key)) {
+          if (buildProperties && laterBuildKeys.has(key)) {
             continue;
           }
+          // Feature 100: PgBouncer's optional limits beside `pooler`.
+          if ("pooler" in node && (key === "poolSize" || key === "maxClients")) continue;
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
           if (key === "writableConfigs" && items?.anyOf !== undefined) {
             expect(items.anyOf).toHaveLength(2);

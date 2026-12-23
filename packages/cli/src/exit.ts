@@ -1,14 +1,19 @@
 import { credentialsSetHint, type ErrorCode, isUserFacingError } from "@opscrew/core";
 import type { CliContext } from "./context";
 import { CREDENTIAL_TOKEN_NAMES } from "./credentials-names";
+import { recordFailure } from "./ui/events/result";
 
-/** Thrown by a command to end the process with `exitCode` after it has printed its own output. */
+/**
+ * Thrown by a command to end the process with `exitCode` after it has printed its own output, or
+ * `error` with `printError` (event mode's `result` line then carries that error; it is also the
+ * error's `cause`, which the bug report reads).
+ */
 export class CliExit extends Error {
   constructor(
     readonly exitCode: number,
-    cause?: unknown,
+    readonly error?: unknown,
   ) {
-    super(`exit ${exitCode}`, cause === undefined ? undefined : { cause });
+    super(`exit ${exitCode}`, error === undefined ? undefined : { cause: error });
     this.name = "CliExit";
   }
 }
@@ -21,6 +26,7 @@ export const ERROR_EXIT_CODE = 2;
 /** Error codes that mean "stopped on purpose" (exit 1) rather than "could not run" (exit 2). */
 const REFUSED_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
   "APPROVAL_REFUSED",
+  "INTERACTIVE_REQUIRED",
   "PLAN_NOT_APPROVED",
   "PLAN_HASH_MISMATCH",
   "DESTROY_NOT_APPROVED",
@@ -46,21 +52,28 @@ export function exitCodeFor(error: unknown): number {
  * (once), and for a missing token with a credentials file to read, its
  * `npx opscrew credentials set <NAME>` command; anything else as `<unexpected>: <message>` with how
  * to see the details. The stack follows only with `OPSCREW_DEBUG=1`, and `extraHint` (advice for
- * this run) comes last.
+ * this run) comes last. In event mode nothing is printed: the error goes in the run's `result` line
+ * instead (`recordFailure`), when it is the one the run ends with (a {@link CliExit} thrown after
+ * it names it).
  */
 export function printError(
   ctx: CliContext,
   error: unknown,
   options: { unexpected?: string; extraHint?: string } = {},
 ): void {
+  const stored =
+    ctx.credentialsFile === undefined
+      ? undefined
+      : credentialsSetHint(error, CREDENTIAL_TOKEN_NAMES, "run the command again");
+  if (ctx.ui === "events") {
+    const extraHint = [stored, options.extraHint].filter(Boolean).join(" ");
+    recordFailure(ctx, error, { ...options, ...(extraHint === "" ? {} : { extraHint }) });
+    return;
+  }
   const debug = ctx.env.OPSCREW_DEBUG === "1";
   if (isUserFacingError(error)) {
     ctx.reporter.error(error.message);
     if (error.hint && !error.message.includes(error.hint)) ctx.stderr(`  ${error.hint}\n`);
-    const stored =
-      ctx.credentialsFile === undefined
-        ? undefined
-        : credentialsSetHint(error, CREDENTIAL_TOKEN_NAMES, "run the command again");
     if (stored !== undefined) ctx.stderr(`  ${stored}\n`);
   } else {
     const message = error instanceof Error ? error.message : String(error);

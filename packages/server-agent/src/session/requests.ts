@@ -250,7 +250,9 @@ export class Requests {
       if (running.controller.signal.aborted) return undefined;
       try {
         await this.refresh();
-        return { v, type: "status", id, services: await this.services() };
+        const services = await this.services();
+        const at = new Date(this.deps.clock.now()).toISOString();
+        return { v, type: "status", id, at, services };
       } catch (error) {
         return { v, type: "error", id, code: "unavailable", message: failure(error) };
       }

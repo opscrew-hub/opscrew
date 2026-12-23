@@ -1,4 +1,5 @@
 // Feature 083 (T8312): `opscrew wordpress install` and the `--set build.php*` help of `design`.
+import { PassThrough } from "node:stream";
 import type { PhaseDeps } from "@opscrew/agents";
 import { fakeSecret } from "@opscrew/core/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,6 +62,42 @@ describe("opscrew wordpress install", () => {
     ).not.toBe(0);
     expect(ctx.errors).toContain("needs your approval in a terminal");
     expect(fake.calls).toEqual([]);
+  });
+
+  it("refuses in event mode before any change, naming the terminal command", async () => {
+    const ctx = await setup({ interactive: true });
+    const chunks: string[] = [];
+    withServices(ctx, {
+      events: { input: new PassThrough(), output: { write: (text: string) => chunks.push(text) } },
+    });
+    const code = await run(
+      ctx,
+      "--ui",
+      "events",
+      "--ui-client",
+      "opscrew-vscode",
+      "wordpress",
+      "install",
+      "--env",
+      "staging",
+      "--admin-user",
+      "ana",
+      "--admin-email",
+      "ana@example.com",
+      "--title",
+      "Ana Shop",
+    );
+    expect(code).toBe(1);
+    expect(fake.calls).toEqual([]);
+    expect(chunks.map((chunk) => JSON.parse(chunk)).at(-1)).toEqual({
+      type: "result",
+      ok: false,
+      exitCode: 1,
+      code: "INTERACTIVE_REQUIRED",
+      message:
+        "`opscrew wordpress install` shows the new admin's password only once, and event mode never sends a new password to a client. Nothing was changed.",
+      hint: "Run `opscrew wordpress install --env staging --admin-user ana --admin-email ana@example.com --title 'Ana Shop'` in a terminal.",
+    });
   });
 
   it("shows the password once, unredacted, with where to sign in and where it is kept", async () => {

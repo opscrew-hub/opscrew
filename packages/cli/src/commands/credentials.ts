@@ -123,7 +123,8 @@ async function set(ctx: CliContext, name: string, extra: readonly string[] = [])
   checkName(ctx, name);
   const input = servicesOf(ctx).valueInput ?? standardInput(name);
   let value: string;
-  if (input.isTTY) {
+  // In event mode standard input carries the client's answers, so the client asks for the token.
+  if (input.isTTY || ctx.ui === "events") {
     const prompts = promptsOf(ctx);
     const answer = await prompts.password({
       message: `Paste the token for ${name} (it isn't shown)`,

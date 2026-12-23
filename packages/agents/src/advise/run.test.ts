@@ -419,7 +419,7 @@ describe("runAdvise: each source on its own", () => {
     {
       name: "the login to the server",
       setup: () => oneServer({ init: { addresses: {} } }),
-      line: "secure's host checks on server app: this computer lacks the login or address OpsCrew needs (`opscrew secure` says which)",
+      line: "secure's host checks on server app: OpsCrew could not log in to it, or this computer lacks its login or address (`opscrew secure` says which)",
       still: "security.env.dependabot-alerts",
     },
     {
