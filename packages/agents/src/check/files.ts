@@ -1,6 +1,12 @@
 import type { ProjectPaths } from "@opscrew/core";
 import { checkEnvironmentKey, type RenderedFile, renderCheck } from "@opscrew/iac-templates";
-import { appsOf, type DeployPlan, environmentsOf, readDeployedPlan } from "@opscrew/plan-schema";
+import {
+  appsOf,
+  type DeployPlan,
+  environmentsOf,
+  readArtifact,
+  readDeployedPlan,
+} from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -26,17 +32,26 @@ export function ownServerId(hostKey: string): string {
     .replace(/\//g, "_")}`;
 }
 
-/** Every other app's and environment's plan in the repository than `plan`'s, with its paths. */
+/**
+ * Every other app's and environment's plan in the repository than `plan`'s, with its paths, read as
+ * `destroy` reads them (`readDeployedPlan`) unless `whole`: then a plan with web copies on demand
+ * stops the caller, which would render from it without the setting left out.
+ */
 export async function otherPlans(
   paths: Pick<ProjectPaths, "root" | "homeDir">,
   plan: DeployPlan,
+  options: { whole?: true } = {},
 ): Promise<{ plan: DeployPlan; paths: ProjectPaths }[]> {
   const key = checkEnvironmentKey(plan);
   const others: { plan: DeployPlan; paths: ProjectPaths }[] = [];
   for (const app of await appsOf(paths.root)) {
     for (const name of await environmentsOf(paths.root, app.key)) {
       const own = appPaths(paths, app.key, name);
-      const { plan: other } = await readDeployedPlan(own.files.plan);
+      const file = own.files.plan;
+      const other =
+        options.whole === true
+          ? await readArtifact("plan", file)
+          : (await readDeployedPlan(file)).plan;
       if (checkEnvironmentKey(other) !== key) others.push({ plan: other, paths: own });
     }
   }
@@ -65,7 +80,8 @@ export async function checkedCredentialNames(
  * record on this computer, so environments on one server are checked once. With
  * `check.credentials` on, the credentials the check dates (`checkedCredentialNames`), with the flags
  * `opscrew rotate` needs there. None when no plan has the check on in GitHub Actions
- * (the repository's visibility is then not read).
+ * (the repository's visibility is then not read). Another plan with web copies on demand is
+ * refused: without its `scaling.autoscale`, the check would stop watching an installed controller.
  */
 export async function checkFiles(
   deps: Pick<PhaseDeps, "paths" | "env" | "clock">,
@@ -75,7 +91,7 @@ export async function checkFiles(
   const { paths } = deps;
   const entries = [
     { plan, paths: appPaths(paths, plan.app.key, plan.environment?.name) },
-    ...(await otherPlans(paths, plan)),
+    ...(await otherPlans(paths, plan, { whole: true })),
   ];
   const checked = entries.some(
     (entry) => checksInActions(entry.plan) && entry.plan.deployment.destroyedAt === undefined,
