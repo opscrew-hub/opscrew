@@ -11,7 +11,7 @@ import { designPool, type PoolInput } from "./pool";
 const eur = (amount: number) => ({ amount, currency: "EUR" as const });
 
 const OFFERS: ComputeOffer[] = [
-  offer({ id: "cx13", vcpus: 1, memoryGb: 1, diskGb: 20, price: 2, hourly: eur(0.003) }),
+  offer({ id: "cx13", vcpus: 1, memoryGb: 0.5, diskGb: 20, price: 2, hourly: eur(0.003) }),
   offer({
     id: "cax11",
     vcpus: 2,
@@ -127,7 +127,7 @@ describe("designPool", () => {
   it.each([
     ["a provider with no token for the pool", { provider: "linode" as const }, /can't be "linode"/],
     ["a type that is not offered", size("cx99"), /no server type cx99 in nbg1/],
-    ["a type that is too small", size("cx13"), /cx13 .* has 1 GB of memory/],
+    ["a type that is too small", size("cx13"), /cx13 .* has 0\.5 GB of memory/],
     ["another processor", size("cax11"), /has an ARM processor/],
     ["a type without an hourly price", size("cx43"), /no hourly price for cx43/],
     ["a location without servers", { location: "hel1" }, /No available .* in hel1/],
