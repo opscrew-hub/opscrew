@@ -2656,7 +2656,7 @@ export function keyBlob(line: string): string {
  * every other line of the deploy user's authorized_keys, which stays as inspection read it, in its
  * order, pinned by the SHA-256 of the key lines among them: the first app's (`first`) and other
  * apps' deploy keys and any line OpsCrew did not write. Undefined for a removal with no line of the
- * app's there.
+ * app's there. `repositoryUrl` (the app's) says what deploys it.
  */
 export function secondAppKeyStep(
   facts: HostFacts,
@@ -2664,6 +2664,7 @@ export function secondAppKeyStep(
   first: string | undefined,
   keys: readonly string[],
   drop: readonly string[],
+  repositoryUrl?: string,
 ): HostStep | undefined {
   const blobs = new Set(drop.map(keyBlob));
   const found = facts.deployUser?.keys ?? [];
@@ -2685,8 +2686,10 @@ export function secondAppKeyStep(
   if (mine.length === keys.length && keys.every((key) => mine.includes(key))) {
     return step("deploy-key", title, "in-place", params, "Already authorized.");
   }
+  const onGitHub = repositoryUrl === undefined || /^https:\/\/github\.com\//i.test(repositoryUrl);
+  const deployer = onGitHub ? "GitHub Actions" : "The pipeline of its repository";
   const reason = [
-    removal ? "" : `GitHub Actions deploys "${app}" as the deploy user with this key.`,
+    removal ? "" : `${deployer} deploys "${app}" as the deploy user with this key.`,
     keys.length > 1
       ? "The app's old deploy key stays beside it until a deploy with the new one passed."
       : "",
@@ -2877,7 +2880,7 @@ function secondAppPlan(
   const copyControl = buildCopyControlStep(d.app, d.copyControl, f, [first.app]);
   found.push(...copyControl.findings);
   const steps = [
-    secondAppKeyStep(f, d.app, first.app, keys, [...keys, ...recorded]),
+    secondAppKeyStep(f, d.app, first.app, keys, [...keys, ...recorded], d.repositoryUrl),
     runAsLogin(appDirsStep(ctx)),
     appRecordStep(ctx, {
       shares: first.app,

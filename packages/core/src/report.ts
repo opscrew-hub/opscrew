@@ -58,6 +58,31 @@ const RunReportPlanSchema: z.ZodType<RunReportPlan> = z.object({
 /** A GitHub repository as `owner/repo`. */
 const REPOSITORY_PATTERN = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 
+/**
+ * An `https://` address with a host, perhaps a port, and a path of two names or more: no user,
+ * password, query or fragment, and nothing a shell reads as more than text.
+ */
+const REPOSITORY_ADDRESS_PATTERN =
+  /^https:\/\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::\d{1,5})?(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._-]{1,255}){2,21}$/;
+
+/**
+ * A join request's `repository`: `owner/repo` on GitHub, elsewhere its `https://` address. A GitHub
+ * repository has no second spelling here.
+ */
+export const JoinRepositorySchema = z
+  .string()
+  .max(2048)
+  .refine(
+    (repository) =>
+      REPOSITORY_PATTERN.test(repository) ||
+      (REPOSITORY_ADDRESS_PATTERN.test(repository) &&
+        !/^https:\/\/github\.com[/:]/.test(repository)),
+    {
+      message:
+        "must be owner/repo on GitHub, or the https:// address of a repository elsewhere, without a user name, password, query or fragment",
+    },
+  );
+
 const RunReportSecretPlaceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("repo") }),
   z.object({ kind: z.literal("environment"), environment: z.string().min(1) }),
@@ -110,7 +135,7 @@ export const RunReportJoinRequestSchema: z.ZodType<RunReportJoinRequest> = z.str
   kind: z.literal("opscrew-join-request"),
   app: z.string().min(1),
   environment: z.string().min(1),
-  repository: z.string().regex(REPOSITORY_PATTERN),
+  repository: JoinRepositorySchema,
   publicKey: z.string().regex(/^ssh-ed25519 [A-Za-z0-9+/]+={0,3}$/),
   first: z.strictObject({
     app: z.string().min(1).optional(),
