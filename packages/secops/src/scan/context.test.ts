@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { CommandRunner } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createScanContext } from "./context";
