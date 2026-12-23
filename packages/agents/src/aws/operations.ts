@@ -289,6 +289,7 @@ export async function runAwsDrift(
   },
 ): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
+  const web = requireWebProcess(plan, "the AWS render");
   const plugin = await loadAwsPlugin(deps, options);
   // As provision renders it: lambda-web's function once the app's image exists.
   const connector = resolveAwsConnector(plugin, deps, options);
@@ -308,8 +309,8 @@ export async function runAwsDrift(
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,
-    containerPort: requireWebProcess(plan, "the AWS render").port,
-    healthPath: requireWebProcess(plan, "the AWS render").healthPath,
+    containerPort: web.port,
+    healthPath: web.healthPath,
     secretNames: ec2Compose
       ? awsSecretNames(plan)
       : await managedStoreNames(

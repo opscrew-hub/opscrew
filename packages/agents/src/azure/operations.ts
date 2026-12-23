@@ -231,6 +231,7 @@ export async function runAzureDrift(
   },
 ): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
+  const { port } = requireWebProcess(plan, "the Azure render");
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
   await requireManagedAccess(deps, plugin, connector);
@@ -245,7 +246,7 @@ export async function runAzureDrift(
       dnsProvider: plan.dns.provider,
       githubRepo: options.githubRepo,
       branch: plan.cicd.branch,
-      containerPort: requireWebProcess(plan, "the Azure render").port,
+      containerPort: port,
       secretNames,
       ...managedRenderInputs(plan),
     });

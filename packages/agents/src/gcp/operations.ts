@@ -226,6 +226,7 @@ export async function runGcpDrift(
   },
 ): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
+  const { port } = requireWebProcess(plan, "the Google Cloud render");
   const plugin = await loadGcpPlugin(deps, options);
   const own = await withOwnProject(deps, plan, options.engine);
   const connector = resolveGcpConnector(plugin, own, options);
@@ -239,7 +240,7 @@ export async function runGcpDrift(
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,
-    containerPort: requireWebProcess(plan, "the Google Cloud render").port,
+    containerPort: port,
     ...(secretNames.length > 0 ? { secretNames } : {}),
     ...managedRenderInputs(plan),
   });

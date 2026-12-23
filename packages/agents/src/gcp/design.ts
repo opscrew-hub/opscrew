@@ -317,6 +317,7 @@ export async function runGcpDesign(
     updatedAt: nowIso,
     app: {
       ...planned,
+      env: [],
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
     ...planEnvironment(envName, options.environment ?? previous?.environment),

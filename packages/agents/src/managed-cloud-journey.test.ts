@@ -35,8 +35,6 @@ const FACTS: NonNullable<ManagedCloudProjectOptions["facts"]> = {
     { name: "APP_SECRET", files: ["src/auth.ts"], clientExposed: false, secretLikely: true },
     { name: "AUTH_SECRET", files: ["src/auth.ts"], clientExposed: false, secretLikely: true },
     { name: "DATABASE_URL", files: ["src/db.ts"], clientExposed: false, secretLikely: true },
-    { name: "REDIS_URL", files: ["src/cache.ts"], clientExposed: false, secretLikely: true },
-    { name: "SUPPORT_EMAIL", files: ["src/mail.ts"], clientExposed: false, secretLikely: false },
     {
       name: "PAGE_SIZE",
       files: ["src/list.ts"],
@@ -44,6 +42,8 @@ const FACTS: NonNullable<ManagedCloudProjectOptions["facts"]> = {
       secretLikely: false,
       hasDefault: true,
     },
+    { name: "REDIS_URL", files: ["src/cache.ts"], clientExposed: false, secretLikely: true },
+    { name: "SUPPORT_EMAIL", files: ["src/mail.ts"], clientExposed: false, secretLikely: false },
   ],
   services: [
     { kind: "postgres", evidence: ["dependency:prisma"], variable: "DATABASE_URL" },

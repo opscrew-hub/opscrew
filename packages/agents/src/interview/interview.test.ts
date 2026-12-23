@@ -367,6 +367,21 @@ describe("provider question", () => {
               : {}),
         })),
         {
+          value: "aws",
+          label: "Amazon Web Services (AWS)",
+          hint: "AWS's own services run the app, its database and its files; needs an AWS account; usually costs more than a server",
+        },
+        {
+          value: "azure",
+          label: "Microsoft Azure",
+          hint: "Azure's own services run the app, its database and its files; needs an Azure subscription; usually costs more than a server",
+        },
+        {
+          value: "gcp",
+          label: "Google Cloud",
+          hint: "Google Cloud's own services run the app, its database and its files; needs a Google Cloud project; usually costs more than a server",
+        },
+        {
           value: "own",
           label: "A server you already have",
           hint: "an Ubuntu or Debian server you reach over SSH with a key, rented anywhere, also a computer at home; you already pay for it",

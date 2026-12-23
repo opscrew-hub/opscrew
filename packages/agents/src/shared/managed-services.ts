@@ -43,6 +43,7 @@ export function managedPlanServices(
       name,
       version: spec.defaultVersion,
       memoryMb: spec.memory.defaultMb,
+      options: {},
       reason: "The cloud runs it.",
       licence: spec.licence.id,
       ...(variable === undefined ? {} : { variable }),
