@@ -18,10 +18,12 @@ import {
   ScriptedApprovalHandler,
   sitePlan,
   type TestPhaseDeps,
+  testPlan,
 } from "../testing";
-import { rotateSiteAppSecrets } from "./app-site";
+import { rotateSiteAppSecrets, rotatesNativeRcon } from "./app-site";
 import { dropPreviousNames } from "./app-values";
 import { credentialsRecordFile } from "./record";
+import { rotateServices } from "./server";
 import { pendingRotationFile } from "./values-pending";
 
 const hex = () => randomBytes(32).toString("hex");
@@ -96,7 +98,7 @@ interface World {
   run(names: readonly string[], undo?: boolean): ReturnType<typeof rotateSiteAppSecrets>;
 }
 
-async function world(p = plan()): Promise<World> {
+async function world(p = plan(), more: Record<string, string> = {}): Promise<World> {
   const handler = new ScriptedApprovalHandler(() => true);
   const deps = await createTestPhaseDeps({ approvalHandler: handler });
   await writeArtifact("plan", deps.paths.files.plan, p);
@@ -104,6 +106,7 @@ async function world(p = plan()): Promise<World> {
     APP_KEY: `base64:${randomBytes(32).toString("base64")}`,
     BETTER_AUTH_SECRET: hex(),
     SESSION_SECRET: hex(),
+    ...more,
   };
   await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
   await writeFile(generatedValuesFile(deps), `${JSON.stringify({ env: old })}\n`);
@@ -286,5 +289,99 @@ describe("rotateSiteAppSecrets", () => {
       "deploys the site built for the environment it is promoted from",
     );
     expect(promoted.github.log).toEqual([]);
+  });
+});
+
+describe("a native game's RCON password (feature 091)", () => {
+  /** A LinuxGSM game on the server whose agent has RCON, with `more` app variables. */
+  function native(more: object[] = []): DeployPlan {
+    const base = testPlan({ deployed: true, userSecret: false });
+    return DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [{ name: "RCON_PASSWORD", secret: true, source: "generated" }, ...more],
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          allowedActions: ["status", "world-backup"],
+          worldDir: "world",
+          backupLimits: { dir: "copies", maxCount: 3, minFreeDiskMb: 1024 },
+          rcon: {
+            port: 19999,
+            passwordVar: "RCON_PASSWORD",
+            protocol: "bercon",
+            dialect: "arma-reforger",
+          },
+          controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+        },
+      },
+    });
+  }
+  const SESSION = { name: "SESSION_SECRET", secret: true, source: "generated" };
+  const NAME = "app:RCON_PASSWORD";
+
+  it("replaces the agent's own deploy secret, deploys, and says to restart the game; nobody is logged out", async () => {
+    const password = hex();
+    const w = await world(native(), { RCON_PASSWORD: password });
+    expect(rotatesNativeRcon(w.plan, [NAME])).toBe(true);
+    const result = await w.run([NAME]);
+
+    const env = await generatedEnv(w.deps);
+    expect(env.RCON_PASSWORD).toMatch(/^[A-Za-z0-9]{24,128}$/);
+    expect(env.RCON_PASSWORD).not.toBe(password);
+    expect(w.github.secrets).toEqual(new Map([["OPSCREW_GAME_RCON_PASSWORD", env.RCON_PASSWORD]]));
+    expect(w.github.log).toEqual([
+      "secret OPSCREW_GAME_RCON_PASSWORD",
+      `dispatch ${w.plan.cicd.workflowPath.split("/").at(-1)} ${w.plan.cicd.branch}`,
+    ]);
+    const [request, ...others] = w.handler.requests;
+    expect(others).toEqual([]);
+    expect(request?.planHash).toBe(result.hash);
+    expect(request?.confirmPhrase).toBeUndefined();
+    expect(request?.details).not.toMatch(/logged out|the site/i);
+    expect(request?.details).toContain("Restart the game to use it");
+    const said = everythingShown(w);
+    expect(said).not.toContain(password);
+    expect(said).not.toContain(env.RCON_PASSWORD);
+    expect(said).toContain("until then its RCON controls answer restart-needed");
+  });
+
+  it("puts the old password back with --undo after a failed deploy", async () => {
+    const password = hex();
+    const w = await world(native(), { RCON_PASSWORD: password });
+    w.github.conclusion = "failure";
+    await failure(w.run([NAME]));
+    expect(w.github.secrets.get("OPSCREW_GAME_RCON_PASSWORD")).not.toBe(password);
+    w.github.conclusion = "success";
+    await w.run([NAME], true);
+    expect(w.github.secrets.get("OPSCREW_GAME_RCON_PASSWORD")).toBe(password);
+    expect((await generatedEnv(w.deps)).RCON_PASSWORD).toBe(password);
+  });
+
+  it("goes this way alone or as the game's only generated secret, never for Docker or beside others", async () => {
+    expect(rotatesNativeRcon(native(), ["app"])).toBe(true);
+    expect(rotatesNativeRcon(native([SESSION]), ["app"])).toBe(false);
+    expect(rotatesNativeRcon(native([SESSION]), [NAME])).toBe(true);
+    expect(rotatesNativeRcon(native(), [NAME, "db"])).toBe(false);
+    expect(rotatesNativeRcon(native(), [])).toBe(false);
+    const docker = native();
+    expect(rotatesNativeRcon({ ...docker, gameServer: undefined }, [NAME])).toBe(false);
+
+    // The services' rotation would leave the agent's own secret behind, so it refuses.
+    const w = await world(native([SESSION]), { RCON_PASSWORD: hex() });
+    const error = await failure(
+      rotateServices(w.deps, w.plan, ["app"], {
+        github: { api: w.github, owner: "acme", repo: "docs", defaultBranch: "main" },
+      } as unknown as Parameters<typeof rotateServices>[3]),
+    );
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.hint).toContain("`opscrew rotate app:RCON_PASSWORD`");
+    expect(w.github.log).toEqual([]);
   });
 });

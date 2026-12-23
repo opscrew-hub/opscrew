@@ -325,14 +325,13 @@ export const GameServerRconSchema = z
     /**
      * The protocol RCON speaks, one of {@link GAME_RCON_PROTOCOLS} (spec FR-9101). Left out, it is
      * `source`, today's behaviour, and nothing writes a default. Read by the game agents through
-     * the bounds manifest once feature 091's agents land; until then the renderer refuses it.
+     * the bounds manifest.
      */
     protocol: GameRconProtocolSchema.optional(),
     /**
      * The game's command set, one of {@link GAME_RCON_DIALECTS} (spec FR-9101): needed for the
      * moderation handlers, and for `rcon` without `console: rcon`. `protocol` must name the
-     * dialect's protocol. Read by the game agents through the bounds manifest once feature 091's
-     * agents land; until then the renderer refuses it.
+     * dialect's protocol. Read by the game agents through the bounds manifest.
      */
     dialect: GameRconDialectSchema.optional(),
   })
@@ -2410,7 +2409,7 @@ export const GameServerAgentSchema = z
      * app's `game.console` replaces it in `opscrew/plan.yaml` when it has `gameServer.agent`.
      */
     console: GameServerConsoleSchema.optional(),
-    /** RCON's port and password variable: required with `console: rcon`, refused otherwise. */
+    /** RCON's port and password variable: required with `console: rcon`; without it, only with a `dialect`. */
     rcon: GameServerRconSchema.optional(),
     /**
      * Relative path of the live world folder inside `/game-data` (for example `"world"`). Required
@@ -2441,8 +2440,7 @@ export const GameServerAgentSchema = z
     /**
      * The typed controls the agent may run (feature 091, spec FR-9140; ADR 0043, Amendment A): at
      * most 32, unique by id, each running a handler whose action `allowedActions` grants. The list
-     * is the grant; `control` is no action. Read by both agents through the bounds manifest once
-     * feature 091's agents land; until then the renderer refuses it.
+     * is the grant; `control` is no action. Read by both agents through the bounds manifest.
      */
     controls: z
       .array(GameControlSchema)
@@ -2868,10 +2866,16 @@ export const GameMigrationSchema = z.strictObject(
 );
 export type GameMigration = z.output<typeof GameMigrationSchema>;
 
+/** What each RCON protocol runs over. */
+const RCON_TRANSPORTS = { source: "tcp", bercon: "udp" } as const satisfies Record<
+  GameRconProtocol,
+  "tcp" | "udp"
+>;
+
 /**
  * RCON's port among a native game's ports (094 spec FR-9403, plan.md Q9): a port with
  * `set: agent` is the one `agent.rcon` is on, and `agent.rcon.port` is where a port of `ports`
- * moves. Paths start at `gameServer`.
+ * moves, listed with the protocol RCON runs over. Paths start at `gameServer`.
  */
 function checkRconPort(
   ports: readonly LinuxGsmPort[],
@@ -2891,12 +2895,27 @@ function checkRconPort(
           : `is "agent", but agent.rcon.port is ${rcon.port}, not ${moved}, where port ${entry.name} moves; set agent.rcon.port to ${moved}, or list the port's targets in set`,
     });
   }
-  const movedPorts = ports.map((entry) => entry.default + offset);
-  if (rcon !== undefined && !movedPorts.includes(rcon.port)) {
+  if (rcon === undefined) return;
+  const there = ports.filter((entry) => entry.default + offset === rcon.port);
+  if (there.length === 0) {
     ctx.addIssue({
       code: "custom",
       path: ["agent", "rcon", "port"],
       message: `is ${rcon.port}, where no port in linuxgsm.ports moves to; list the game's RCON port there with set: "agent", and set this to where it moves`,
+    });
+    return;
+  }
+  // The agent's own port, else any port of that number: another protocol leaves RCON's port free.
+  const protocol = rcon.protocol ?? "source";
+  const transport = RCON_TRANSPORTS[protocol];
+  const own = there.filter((entry) => entry.set === "agent");
+  const listed = own.length > 0 ? own : there;
+  const [first] = listed;
+  if (first !== undefined && !listed.some((entry) => entry.protocol === transport)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["linuxgsm", "ports", ports.indexOf(first), "protocol"],
+      message: `is ${first.protocol}, but agent.rcon on this port speaks ${protocol}, which runs over ${transport}; set protocol: ${transport}`,
     });
   }
 }

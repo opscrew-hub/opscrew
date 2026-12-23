@@ -105,8 +105,10 @@ export {
   deploySecretNames,
   deploySecrets,
   deploySecretsStoredFor,
+  nativeRconPasswordPlan,
   serviceEnvSecrets,
   setDeploySecrets,
+  storeNativeRconPassword,
 } from "./secrets";
 export { isRemovalLiftRequest, removalConfirmPhrase } from "./servers";
 export { describeStackPlan, ROUTE_CHANGE_NOTE } from "./stack-plan";

@@ -72,6 +72,15 @@ step, and its deploys can run on the user's own server there, without a GitHub a
 - **FR-10219 (versions):** before any change, a host that is too old for the pinned runner is
   refused with the version it needs: Forgejo 15, Gitea 1.26.2.
 
+### Two apps on one server
+
+- **FR-10220 (joining from another host):** a second app whose repository is on GitLab, Forgejo,
+  Gitea, Bitbucket or Azure DevOps can ask to join a first app's server (feature 095), and a first
+  app there can export the server's facts and let a second app join, all in the user's own
+  terminal. The join request names a GitHub repository as `owner/repo`, as today, and any other as
+  its `https://` address without credentials. Facts sealed to a repository's Actions key stay
+  GitHub only.
+
 ## Out of scope
 
 - **Repositories encrypted on the user's side, and trust grants for devices.** Both are asked for in

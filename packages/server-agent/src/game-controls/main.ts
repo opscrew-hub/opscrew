@@ -8,6 +8,7 @@
 import { createSocket } from "node:dgram";
 import { connect } from "node:net";
 import { RCON_LIMITS, type RconAdapter } from "../game-rcon/adapter";
+import { setArmaReforgerRcon } from "../game-rcon/arma-config";
 import { berconAdapter as makeBerconAdapter } from "../game-rcon/bercon";
 import {
   ARMA_REFORGER_DIALECT,
@@ -126,6 +127,7 @@ interface OpsCrewGameControls {
   readonly createRconAdapter: typeof createRconAdapter;
   readonly createArmaReforgerDialect: typeof createArmaReforgerDialect;
   readonly createRconDialect: typeof createRconDialect;
+  readonly setArmaReforgerRcon: typeof setArmaReforgerRcon;
   readonly createControlDispatcher: typeof createControlDispatcher;
   readonly checkControlArgs: typeof checkControlArgs;
   readonly controlParams: typeof controlParams;
@@ -142,6 +144,7 @@ const api: OpsCrewGameControls = Object.freeze({
   createRconAdapter,
   createArmaReforgerDialect,
   createRconDialect,
+  setArmaReforgerRcon,
   createControlDispatcher,
   checkControlArgs,
   controlParams,

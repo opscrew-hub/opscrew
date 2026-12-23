@@ -311,7 +311,7 @@ reuse them.
 
 ## Wave 3: the agents on the server
 
-- [ ] T9111 Docker: the new mode, the manifest, `console-command` receipts, the approval note
+- [x] T9111 Docker: the new mode, the manifest, `console-command` receipts, the approval note
   - **Owns:**
     - in `packages/iac-templates/src/`: `runtime/game-agent-script.ts` and `runtime/game-agent.ts`
       (the manifest for both runtimes, `checkGameServerAgent`, `gameAgentApprovalNote`), with their
@@ -353,7 +353,7 @@ reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
   - **Effort:** xhigh.
 
-- [ ] T9112 Native: controls, Arma Reforger's RCON on loopback, the sync, the credential
+- [x] T9112 Native: controls, Arma Reforger's RCON on loopback, the sync, the credential
   - **Owns:**
     - `packages/iac-templates/src/runtime/native-game-agent-script.ts` and `native-game-data.ts`,
       with their tests;
@@ -396,7 +396,7 @@ reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host`.
   - **Effort:** xhigh.
 
-- [ ] T9113 [P] Design: the password, the declared fields, the summary, the console default
+- [x] T9113 [P] Design: the password, the declared fields, the summary, the console default
   - **Owns:** `packages/agents/src/design/run.ts` and its tests (`rconPasswordVariable`,
     `withRconPassword`, the merge of `declared.game`, the design summary's line).
   - **Reads:** D3; spec FR-9104, FR-9110, FR-9180 to FR-9182.
@@ -420,7 +420,7 @@ reuse them.
 
 ## Wave 4: SecOps, the guide, the containers
 
-- [ ] T9114 [P] SecOps rules
+- [x] T9114 [P] SecOps rules
   - **Owns:** `packages/secops/src/policies/game-server.ts` and its test.
   - **Reads:** spec FR-9122, FR-9170.
   - **Depends:** T9103; the `bercon` and dialect rules after T9104.
@@ -432,7 +432,7 @@ reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/secops`.
   - **Effort:** medium.
 
-- [ ] T9115 [P] The guide, the compatibility matrix and the LinuxGSM check
+- [x] T9115 [P] The guide, the compatibility matrix and the LinuxGSM check
   - **Owns:** `docs/guide/game-server-agent.md`; `scripts/linuxgsm-rcon-audit.mjs`;
     `scripts/__fixtures__/linuxgsm-rcon-audit/` (two small synthetic `info_game.sh` files).
   - **Reads:** plan.md "Security model", D1 to D5; research.md R4, R5.
@@ -460,7 +460,7 @@ reuse them.
   - **Verify:** `pnpm lint && node scripts/linuxgsm-rcon-audit.mjs scripts/__fixtures__/linuxgsm-rcon-audit/complete.sh docs/guide/game-server-agent.md && ! node scripts/linuxgsm-rcon-audit.mjs scripts/__fixtures__/linuxgsm-rcon-audit/extra-parser.sh docs/guide/game-server-agent.md`.
   - **Effort:** medium.
 
-- [ ] T9116 Both runtimes in containers (Docker-gated)
+- [x] T9116 Both runtimes in containers (Docker-gated)
   - **Owns:** `packages/iac-templates/src/runtime/game-rcon.docker.test.ts`; its synthetic RCON
     server and runner scripts under `runtime/__fixtures__/`.
   - **Reads:** `runtime/agent.docker.test.ts` and `runtime/crypt.docker.test.ts` for the pattern;
