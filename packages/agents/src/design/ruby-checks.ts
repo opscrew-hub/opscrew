@@ -85,7 +85,7 @@ export async function checkRubyApp(
       ...(tokens.length === 0
         ? []
         : [
-            `${listText(tokens)} ${tokens.length === 1 ? "holds" : "hold"} a package registry's token, so OpsCrew's .dockerignore keeps ${tokens.length === 1 ? "it" : "them"} out of the image, and a private package of the front end won't install in its build. Revoke the token. When the front end needs private packages, write \${NPM_TOKEN} in its place and add NPM_TOKEN to app.env with secret: true and buildSecret: true: OpsCrew's Dockerfile gives it to the front end's install step only.`,
+            `${listText(tokens)} ${tokens.length === 1 ? "holds" : "hold"} a package registry's token, so OpsCrew's .dockerignore keeps ${tokens.length === 1 ? "it" : "them"} out of the image, and a private package of the front end won't install in its build. Revoke the token if someone else has had a copy. When the front end needs private packages, write \${NPM_TOKEN} in its place and add NPM_TOKEN to app.env with secret: true and buildSecret: true: OpsCrew's Dockerfile gives it to the front end's install step only.`,
           ]),
     ],
   };

@@ -65,6 +65,14 @@ export interface JsRuntimeSignals {
    * build output, else package.json's `module` or `main`, else the code that starts a server.
    */
   entry?: string;
+  /** The start command is `deno serve`, which serves the entry file's default export. */
+  serve?: true;
+  /** For Deno, what `deno task <name>` runs: package.json's scripts, `deno.json`'s tasks over them. */
+  tasks?: Record<string, string>;
+  /** For Deno, the tasks `deno.json` says run before one, by its name. */
+  taskDependencies?: Record<string, string[]>;
+  /** For Deno, the package the app's code imports that can load pino, a logger. */
+  logger?: "fastify" | "pino";
 }
 
 /** Packages that build a framework's app into a server for Bun. */
@@ -80,6 +88,9 @@ const DENO_FRAMEWORKS: readonly [JsRuntimeMarker, RegExp][] = [
   ["oak", /^(?:(?:jsr:)?@oak\/oak\b|npm:@oakserver\/oak\b|https:\/\/deno\.land\/x\/oak@)/],
   ["hono", /^(?:(?:jsr:)?@hono\/hono\b|npm:hono\b|https:\/\/deno\.land\/x\/hono@)/],
 ];
+
+/** Packages that log with pino: Fastify only when its logger is on, the others always. */
+const LOGGERS = /^(?:npm:)?(?:(fastify)|pino|pino-http|nestjs-pino|hono-pino)(?:[@/]|$)/;
 
 /** Edge functions a hosted platform runs on Deno, never the app's own server. */
 const EDGE_FUNCTIONS = /(?:^|\/)(?:supabase\/functions|netlify\/edge-functions)\//;
@@ -219,9 +230,10 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
   if (useTask && configFile !== undefined) found.start = { command: taskStart, file: configFile };
   else if (scriptStart !== undefined) found.start = { command: scriptStart, file: packageFile };
 
-  const written = [useTask ? task : script, dev].find(
+  const run = [useTask ? task : script, dev].find(
     (run) => run.runtime === runtime && run.file !== undefined,
-  )?.file;
+  );
+  const written = run?.file;
   const named = written === undefined ? undefined : entryFile(folder, written, files);
   // `node .` runs package.json's `main` when it has one, which may be build output; `bun .` runs
   // its `module` first.
@@ -234,6 +246,14 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
     (runtime === "node" ? undefined : code[runtime].find(startsServer)?.file) ??
     (runtime === "deno" ? code.deno[0]?.file : undefined);
   if (entry !== undefined) found.entry = entry;
+  if (runtime === "deno") {
+    if (run?.serve) found.serve = true;
+    const tasks = { ...commands.scripts, ...commands.tasks };
+    if (Object.keys(tasks).length > 0) found.tasks = tasks;
+    const before = taskDependencies(config);
+    if (Object.keys(before).length > 0) found.taskDependencies = before;
+    if (code.logger !== undefined) found.logger = code.logger;
+  }
   return found;
 }
 
@@ -272,6 +292,18 @@ function denoTasks(config: unknown): Record<string, string> {
   );
 }
 
+/** The tasks `deno.json` says run before one of its tasks. */
+function taskDependencies(config: unknown): Record<string, string[]> {
+  const tasks = isRecord(config) ? config.tasks : undefined;
+  if (!isRecord(tasks)) return {};
+  return Object.fromEntries(
+    Object.entries(tasks).flatMap(([name, task]) => {
+      const before = isRecord(task) && Array.isArray(task.dependencies) ? task.dependencies : [];
+      return before.length === 0 ? [] : [[name, before.map(String)]];
+    }),
+  );
+}
+
 /** The app's own JavaScript and TypeScript, shallowest first, without another app's in a subfolder. */
 function appCode(files: readonly string[], dir: string): string[] {
   const nested = files
@@ -294,14 +326,19 @@ function appCode(files: readonly string[], dir: string): string[] {
     .slice(0, MAX_SOURCE_FILES);
 }
 
-/** The markers of Bun and Deno in `code`, each with the first file that has it. */
+/** The markers of Bun and Deno in `code`, each with the first file that has it, and its logger. */
 async function codeSignals(
   code: readonly string[],
   read: ReadText,
   imports: Readonly<Record<string, string>>,
-): Promise<{ bun: JsRuntimeSignal[]; deno: JsRuntimeSignal[] }> {
+): Promise<{
+  bun: JsRuntimeSignal[];
+  deno: JsRuntimeSignal[];
+  logger: JsRuntimeSignals["logger"];
+}> {
   const bun = new Map<JsRuntimeMarker, string>();
   const deno = new Map<JsRuntimeMarker, string>();
+  let logger: JsRuntimeSignals["logger"];
   const add = (to: Map<JsRuntimeMarker, string>, marker: JsRuntimeMarker, file: string) => {
     if (!to.has(marker)) to.set(marker, file);
   };
@@ -327,11 +364,13 @@ async function codeSignals(
       for (const [framework, pattern] of DENO_FRAMEWORKS) {
         if (pattern.test(specifier)) add(deno, framework, file);
       }
+      const logs = names.length === 0 ? null : LOGGERS.exec(specifier);
+      if (logs !== null && logger !== "pino") logger = logs[1] === undefined ? "pino" : "fastify";
     }
   }
   const list = (from: Map<JsRuntimeMarker, string>) =>
     [...from].map(([marker, file]) => ({ marker, file }));
-  return { bun: list(bun), deno: list(deno) };
+  return { bun: list(bun), deno: list(deno), logger };
 }
 
 /**
@@ -366,6 +405,8 @@ interface Commands {
 interface Run {
   runtime?: DetectedJsRuntime;
   file?: string;
+  /** It is `deno serve`. */
+  serve?: true;
 }
 
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
@@ -443,9 +484,13 @@ function runsWords(all: readonly string[], commands: Commands, seen: ReadonlySet
       if (first === "task") {
         // package.json's script of that name runs only when `deno.json` has no such task.
         const kind = name !== undefined && commands.tasks[name] !== undefined ? "tasks" : "scripts";
-        return on("deno", follow(kind, name).file);
+        const { file, serve } = follow(kind, name);
+        return { ...on("deno", file), ...(serve ? { serve } : {}) };
       }
-      return on("deno", fileIn(positional(args)));
+      return {
+        ...on("deno", fileIn(positional(args))),
+        ...(first === "serve" ? { serve: true } : {}),
+      };
     }
     case "bun":
     case "bunx": {

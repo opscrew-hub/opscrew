@@ -37,8 +37,8 @@ import type { PhaseDeps } from "../context";
 import { backgroundJobsWarning } from "../design/background-jobs";
 import { type CodeChange, readScanReport } from "../design/code-changes";
 import { filesInBuildContext, patchDockerignore, patchEnvExample } from "../design/dockerignore";
+import { imageNpmTokens } from "../design/npm-tokens";
 import { releaseCommandNote } from "../design/release";
-import { rubyBuiltApp } from "../design/ruby-runtime";
 import { scanSecrets } from "../provision/checklist";
 import {
   githubClientFromToken,
@@ -363,12 +363,12 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     );
   }
 
-  // A Python or Ruby runtime's Dockerfile is OpsCrew's own to write (features 084 and 085): the
+  // A Python, Ruby or JavaScript runtime's Dockerfile is OpsCrew's own to write (084, 085, 086): the
   // server's command, its user and its workers' sizing are the renderer's, never the Code-change
   // agent's. So for such a plan the files OpsCrew writes itself are rendered here, before the branch is made,
   // whenever one of them is pending (the Dockerfile is rendered with each), and what the renderer
   // refuses stops adapt with nothing touched.
-  const runtimeField = (["pythonRuntime", "rubyRuntime"] as const).find(
+  const runtimeField = (["pythonRuntime", "rubyRuntime", "jsRuntime"] as const).find(
     (field) => builder === "generated-dockerfile" && plan.app.build?.[field] !== undefined,
   );
   let runtimeRendered: RenderedFile[] | undefined;
@@ -430,8 +430,8 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
       templated.push(change);
     }
   }
-  // A Python or Ruby runtime's files were rendered before the branch was made, so nothing here can
-  // leave its Dockerfile to the Code-change agent.
+  // A Python, Ruby or JavaScript runtime's files were rendered before the branch was made, so
+  // nothing here can leave its Dockerfile to the Code-change agent.
   let rendered: RenderedFile[] = runtimeRendered ?? [];
   if (templated.length > 0 && runtimeRendered === undefined) {
     try {
@@ -463,11 +463,9 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
         const existing = (await readTextIfExists(join(paths.root, change.path))) ?? "";
         projectFiles ??= listProjectFiles(paths.root).then((r) => r.files);
         const contextFiles = filesInBuildContext(await projectFiles, plan.app.buildContext);
-        // A registry's token stays out of OpsCrew's Ruby image (085), as in the file it would write.
-        const keepOut =
-          runtimeField === "rubyRuntime"
-            ? (await rubyBuiltApp(paths.root, facts)).npmTokenFiles
-            : undefined;
+        // A registry's token stays out of the image, as in the file OpsCrew would write.
+        const tokens = await imageNpmTokens(paths.root, facts, plan.app.build);
+        const keepOut = tokens?.use === "ignored" ? tokens.files : undefined;
         const patched = patchDockerignore(existing, contextFiles, keepOut);
         const conflictNote =
           patched.conflicts.length > 0

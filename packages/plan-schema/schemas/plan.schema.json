@@ -395,7 +395,7 @@
             },
             "probe": {
               "type": "string",
-              "enum": ["node", "python", "ruby", "php", "wget", "bash", "none"]
+              "enum": ["node", "bun", "deno", "python", "ruby", "php", "wget", "bash", "none"]
             },
             "automatic": {
               "type": "string",
@@ -560,7 +560,7 @@
             },
             "jsRuntime": {
               "type": "string",
-              "enum": []
+              "enum": ["node", "bun", "deno"]
             },
             "denoPermissions": {
               "type": "array",
@@ -7423,7 +7423,7 @@
                 },
                 "probe": {
                   "type": "string",
-                  "enum": ["node", "python", "ruby", "php", "wget", "bash", "none"]
+                  "enum": ["node", "bun", "deno", "python", "ruby", "php", "wget", "bash", "none"]
                 },
                 "automatic": {
                   "type": "string",
@@ -7595,7 +7595,7 @@
                 },
                 "jsRuntime": {
                   "type": "string",
-                  "enum": []
+                  "enum": ["node", "bun", "deno"]
                 },
                 "denoPermissions": {
                   "type": "array",

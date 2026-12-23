@@ -17,6 +17,8 @@ import type { DeployPlan, PythonRuntime } from "@opscrew/plan-schema";
 import { compiledRuntimeLanguageOf, compiledStopGraceSeconds } from "../compiled/server";
 import { elixirStopGraceSeconds } from "../elixir/dockerfile";
 import { isElixirPlan } from "../elixir/server";
+import { jsStopGraceSeconds } from "../js/entrypoint";
+import { jsRuntimeOf } from "../js/server";
 import { stopGraceSecondsOf } from "../php/server";
 import { rubyStopGraceSeconds } from "../ruby/entrypoint";
 import { rubyRuntimeOf } from "../ruby/server";
@@ -61,7 +63,7 @@ export function pythonTmpfs(plan: DeployPlan): { tmpfs?: string[] } {
 /**
  * How long Docker waits after SIGTERM before it kills the app: the drain plus
  * `PYTHON_STOP_BUFFER_SECONDS` on a Python runtime, or `RUBY_STOP_BUFFER_SECONDS` on a Ruby one
- * (feature 085), else feature 083's `stopGraceSecondsOf` (a PHP runtime's, or the drain plus 5
+ * (feature 085), or `JS_STOP_BUFFER_SECONDS` on a JavaScript one (feature 086), else feature 083's `stopGraceSecondsOf` (a PHP runtime's, or the drain plus 5
  * seconds for any other app).
  */
 export function appStopGraceSeconds(plan: DeployPlan): number {
@@ -69,6 +71,7 @@ export function appStopGraceSeconds(plan: DeployPlan): number {
     return pythonStopGraceSeconds(plan.deploy.drainSeconds);
   }
   if (rubyRuntimeOf(plan) !== undefined) return rubyStopGraceSeconds(plan.deploy.drainSeconds);
+  if (jsRuntimeOf(plan) !== undefined) return jsStopGraceSeconds(plan.deploy.drainSeconds);
   if (isElixirPlan(plan)) return elixirStopGraceSeconds(plan.deploy.drainSeconds);
   if (compiledRuntimeLanguageOf(plan) !== undefined) {
     return compiledStopGraceSeconds(plan.deploy.drainSeconds);

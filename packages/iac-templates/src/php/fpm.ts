@@ -227,7 +227,10 @@ const WORDPRESS_EXTENSIONS = ["exif", "gd", "mysqli"];
  * build-time warm-up) are its own.
  */
 export function phpFpmSymfonyStages(
-  options: Pick<PhpBuildStagesOptions, "facts" | "build" | "resolveImageDigest" | "assetMapper">,
+  options: Pick<
+    PhpBuildStagesOptions,
+    "facts" | "build" | "resolveImageDigest" | "assetMapper" | "npmTokenFiles"
+  >,
 ): PhpAppStages {
   return (base) => {
     const { stages, stage } = phpBuildStages({
