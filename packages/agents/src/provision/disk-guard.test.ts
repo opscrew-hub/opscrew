@@ -327,6 +327,7 @@ const hetznerApi: FetchLike = async (input, init) => {
       meta: { pagination: { page: 1, per_page: 50, next_page: null } },
     });
   }
+  if (url.pathname === "/v1/pricing") return json({ pricing: { currency: "EUR" } });
   return json({ error: { message: "not found" } }, 404);
 };
 
