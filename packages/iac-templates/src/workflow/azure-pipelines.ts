@@ -16,6 +16,7 @@ import {
   serverSteps,
 } from "./pipeline-shell";
 import {
+  cpuCheck,
   DEPLOY_SECRETS,
   deploySecretName,
   environmentName,
@@ -131,7 +132,7 @@ function scriptStep(
  * its variables are the OpsCrew-owned group `opscrew-<repository>-<environment>` and the read-only
  * `OPSCREW_IMAGE_BASE`, so a run queued with variables changes nothing. The mode picks the stages
  * when the run is compiled, and every job runs only from the deploy branch:
- * - `deploy`: builds on the agent with `docker`, pushes the commit's tag to the user's registry
+ * - `deploy`: checks that the agent has the server's CPU type, builds on it with `docker`, pushes the commit's tag to the user's registry
  *   and records the pushed image's digest (the only step that may set a variable, `APP_IMAGE`),
  *   printing it once as `OpsCrew image: <digest>` for the dashboard;
  *   then a deployment job in the environment (named as the group) deploys that digest over SSH as GitLab's pipeline
@@ -212,6 +213,11 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
         "Build and push the image",
         [
           "set -eu",
+          cpuCheck(
+            plan,
+            (cpu) =>
+              `Set cicd.pool in opscrew/plan.yaml to an agent pool whose agents are all ${cpu}, run \`opscrew provision\`, then run the pipeline again.`,
+          ),
           ...unexpanded([...registry, ...build]),
           dockerConfig,
           ...registrySetup,
