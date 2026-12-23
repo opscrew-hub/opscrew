@@ -4,6 +4,7 @@ import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fakeSecret } from "@opscrew/core/testing";
 import {
   IMAGES,
   PHP_RUNTIME_IMAGES,
@@ -78,6 +79,50 @@ const LARAVEL_COMPOSER = JSON.stringify({
 });
 
 describe("renderPhpImage", () => {
+  it("keeps a package registry's token out of the image, with a front end and without", async () => {
+    const token = fakeSecret("generic-password", "npm");
+    const files = {
+      "composer.json": LARAVEL_COMPOSER,
+      "public/index.php": "<?php\n",
+      ".npmrc": `//npm.example.com/:_authToken=${token}\n`,
+    };
+    const dir = await repo(files);
+    const under = (path: string) => ({
+      ...facts("laravel", { webRoot: "public", packageManager: "npm" }),
+      ...(path === "." ? {} : { appDir: path }),
+    });
+    const withFrontEnd = (path: string) => ({
+      ...under(path),
+      build: { buildCommand: "npm run build" },
+    });
+    for (const phpRuntime of ["php-fpm", "frankenphp-octane"] as const) {
+      const plan = phpPlan({ phpRuntime });
+      const image = async (f: ProjectFacts, root = dir) => {
+        const built = await renderPhpImage(root, f, plan);
+        return built?.files.map((file) => file.content) ?? [];
+      };
+      const [dockerfile = "", ignore = ""] = await image(under("."));
+      expect(dockerfile).not.toContain(".npmrc");
+      expect(ignore.split("\n")).toContain(".npmrc");
+      const [built = "", context = ""] = await image(withFrontEnd("."));
+      const step = built.indexOf("RUN node - '/app/.npmrc' <<'EOF'");
+      expect(step).toBeGreaterThan(built.indexOf("npm run build"));
+      expect(built.indexOf("COPY --from=assets /app /app")).toBeGreaterThan(step);
+      expect(context.split("\n")).not.toContain(".npmrc");
+      expect(built + context).not.toContain(token);
+      // An app without such a file has the same bytes as before.
+      await rm(join(dir, ".npmrc"));
+      const [plain = "", without = ""] = await image(withFrontEnd("."));
+      expect(plain).not.toContain("registry's token");
+      expect(plain).toBe(
+        built.slice(0, built.lastIndexOf("# A package registry's token", step)) +
+          built.slice(built.indexOf("\nEOF\n", step) + "\nEOF\n".length),
+      );
+      expect(without).toBe(context);
+      await writeFile(join(dir, ".npmrc"), files[".npmrc"]);
+    }
+  });
+
   it("renders PHP-FPM for a Laravel app: its stages, extensions, trusted networks and stop grace", async () => {
     const dir = await repo({ "composer.json": LARAVEL_COMPOSER, "public/index.php": "<?php\n" });
     const plan = phpPlan({ phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 90 });

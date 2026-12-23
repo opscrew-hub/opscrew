@@ -31,6 +31,8 @@ import { GENERATED_USERS } from "../docker/stacks";
 import { APP_COPY_PROXY_PORT, APP_KAMAL_PROXY_SERVICE } from "../edge";
 import { ELIXIR_RUNTIME_USER } from "../elixir/dockerfile";
 import { elixirReadOnly, elixirTmpfs, isElixirPlan } from "../elixir/server";
+import { JS_RUNTIME_USER } from "../js/entrypoint";
+import { jsRuntimeOf, jsRuntimeSecurity } from "../js/server";
 import { PHP_RUNTIME_USER, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
 import { RUBY_RUNTIME_USER } from "../ruby/entrypoint";
@@ -41,7 +43,7 @@ import type { RenderContext, RenderedFile } from "../types";
 import { BUILDPACKS_RUN_USER, RAILPACK_USER } from "../workflow/build";
 import { filesFolder, planFilePath, sqliteFolder, storageVolumeFolders } from "../workflow/shared";
 import { dataRoot, postgresDataFolder } from "./data-root";
-import { RUBY_WITHOUT_RUBYOPT } from "./healthcheck";
+import { DENO_SCRIPT, denoScript, RUBY_WITHOUT_RUBYOPT } from "./healthcheck";
 import { placedReplica, servicesRunningOn } from "./move";
 import {
   dashboardAddress,
@@ -645,7 +647,8 @@ export const FILES_VOLUME = "files";
 /**
  * The owner (`uid:gid`) Docker gives the SQLite volume when it creates it: the user the app's
  * image runs as, for the plan's builder ({@link PHP_RUNTIME_USER} for a PHP runtime's generated
- * image, {@link RUBY_RUNTIME_USER} for a Ruby runtime's). Undefined for the user's own Dockerfile,
+ * image, {@link RUBY_RUNTIME_USER} for a Ruby runtime's, {@link JS_RUNTIME_USER} for a JavaScript
+ * runtime's). Undefined for the user's own Dockerfile,
  * whose user OpsCrew does not read.
  */
 export function sqliteVolumeOwner(plan: DeployPlan): string | undefined {
@@ -658,6 +661,7 @@ export function sqliteVolumeOwner(plan: DeployPlan): string | undefined {
     case "generated-dockerfile":
       if (phpRuntimeOf(plan) !== undefined) return PHP_RUNTIME_USER;
       if (rubyRuntimeOf(plan) !== undefined) return RUBY_RUNTIME_USER;
+      if (jsRuntimeOf(plan) !== undefined) return JS_RUNTIME_USER;
       if (isElixirPlan(plan)) return ELIXIR_RUNTIME_USER;
       return GENERATED_USERS[build.runtime.language === "python" ? "python" : "node"].owner;
     default:
@@ -708,11 +712,15 @@ function doubleQuoted(text: string): string {
  * 2xx. The tools are the image's own (research "Spike results" 6).
  */
 const ROUTE_CALLS: Record<
-  "node" | "python" | "ruby" | "php" | "bash",
+  "node" | "bun" | "deno" | "python" | "ruby" | "php" | "bash",
   (port: number, route: string) => string
 > = {
   node: (port, route) =>
     `node -e ${doubleQuoted(`fetch(${scriptLiteral(`http://app:${port}${route}`)},{headers:{Authorization:'Bearer '+process.env.CRON_SECRET}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))`)}`,
+  bun: (port, route) =>
+    `bun -e ${doubleQuoted(`fetch(${scriptLiteral(`http://app:${port}${route}`)},{headers:{Authorization:'Bearer '+process.env.CRON_SECRET}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))`)}`,
+  deno: (port, route) =>
+    `${DENO_SCRIPT.join(" ")} --allow-net=app:${port} --allow-env=CRON_SECRET ${doubleQuoted(denoScript(`fetch(${scriptLiteral(`http://app:${port}${route}`)},{headers:{Authorization:'Bearer '+Deno.env.get('CRON_SECRET')}}).then(r=>Deno.exit(r.ok?0:1),()=>Deno.exit(1))`))}`,
   python: (port, route) =>
     `python -c ${doubleQuoted(`import os,urllib.request as u;u.urlopen(u.Request(${scriptLiteral(`http://app:${port}${route}`)},headers={'Authorization':'Bearer '+os.environ['CRON_SECRET']}))`)}`,
   ruby: (port, route) =>
@@ -889,16 +897,25 @@ function cronStart(plan: DeployPlan): object {
 export const CRON_ROUTE_MEMORY_MB = 64;
 
 /**
+ * The same for a Bun or Deno image, whose probes are not measured in it yet (feature 086): twice as
+ * much, since each starts a whole runtime.
+ */
+export const JS_CRON_ROUTE_MEMORY_MB = 128;
+
+/**
  * The `cron` container's memory limit: the app's when an enabled job runs a command (the app's code
- * runs there), else {@link CRON_ROUTE_MEMORY_MB}; undefined without an enabled job.
+ * runs there), else {@link CRON_ROUTE_MEMORY_MB}, or {@link JS_CRON_ROUTE_MEMORY_MB} where the
+ * probe is Bun's or Deno's; undefined without an enabled job.
  */
 export function cronMemoryMb(plan: {
-  app: Pick<DeployPlan["app"], "memoryMb">;
+  app: Pick<DeployPlan["app"], "memoryMb"> & Partial<Pick<DeployPlan["app"], "build">>;
   processes: Pick<DeployPlan["processes"], "cron">;
 }): number | undefined {
   const jobs = plan.processes.cron.filter((job) => job.enabled);
   if (jobs.length === 0) return undefined;
-  return jobs.some((job) => job.route === undefined) ? plan.app.memoryMb : CRON_ROUTE_MEMORY_MB;
+  if (jobs.some((job) => job.route === undefined)) return plan.app.memoryMb;
+  const probe = plan.app.build?.probe;
+  return probe === "bun" || probe === "deno" ? JS_CRON_ROUTE_MEMORY_MB : CRON_ROUTE_MEMORY_MB;
 }
 
 /** What the workers and cron share with the app's service. */
@@ -949,8 +966,10 @@ export function renderProcesses(
       worker.enabled &&
       (server === APP_SERVER ? true : (worker.servers?.includes(server) ?? false)),
   );
-  const elixirHardening =
-    base.allowTmpfs === false ? {} : { ...elixirReadOnly(plan), ...elixirTmpfs(plan) };
+  const readOnly =
+    base.allowTmpfs === false
+      ? {}
+      : { ...elixirReadOnly(plan), ...elixirTmpfs(plan), ...jsRuntimeSecurity(plan) };
   for (const worker of workers) {
     services[worker.name] = {
       image: base.image,
@@ -959,7 +978,7 @@ export function renderProcesses(
       ...base.environment("worker"),
       ...workerStart(plan, worker),
       ...appVolumes(plan, base.workerVolumes),
-      ...elixirHardening,
+      ...readOnly,
       stop_grace_period: `${worker.stopGraceSeconds}s`,
       deploy: { replicas: worker.count },
       ...end(worker.memoryMb),
@@ -976,7 +995,7 @@ export function renderProcesses(
       ...cronStart(plan),
       ...base.crontab,
       ...appVolumes(plan, "volumes" in base.crontab ? base.crontab.volumes : []),
-      ...elixirHardening,
+      ...readOnly,
       // supercronic reads its crontab once, when it starts.
       ...configLabel(crontab(plan)),
       stop_grace_period: "10s",

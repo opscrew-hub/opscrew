@@ -2,6 +2,7 @@ import { OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
   isClientExposedEnvName,
+  type JsRuntime,
   type ProjectFacts,
   type RubyRuntime,
 } from "@opscrew/plan-schema";
@@ -17,6 +18,10 @@ import {
   rustDockerfile,
 } from "../compiled";
 import { type ElixirBuiltApp, elixirDockerfile, elixirReleaseCommand } from "../elixir/dockerfile";
+import type { JsBuiltApp } from "../js/app";
+import { bunDockerfile } from "../js/bun";
+import { denoDockerfile } from "../js/deno";
+import { nodeHardening } from "../js/node";
 import type { PinArch } from "../pins";
 import { type PythonServedApp, pythonRuntimeDockerfile } from "../python/dockerfile";
 import { NPM_TOKEN, type RubyBuiltApp, rubyDockerfile } from "../ruby/dockerfile";
@@ -37,6 +42,7 @@ import {
 } from "./stacks";
 
 export type { ResolveImageDigest } from "./images";
+export { type BlankedNpmSettings, blankNpmTokens, takesNpmTokenOut } from "./npm-tokens";
 export {
   type DockerStack,
   detectStack,
@@ -57,7 +63,7 @@ export interface DockerAssetOptions {
    * migration tool a Node.js server image keeps, and a further app's `key` the plan the
    * Dockerfile's notes name, and the variables of `env` marked `buildArg: true` the Node.js images'
    * build reads as the client-exposed ones, and the `NPM_TOKEN` marked `buildSecret: true` a Ruby
-   * image's front end installs with. Absent: the version the app declares (else OpsCrew's
+   * image's front end or a JavaScript runtime's image installs with. Absent: the version the app declares (else OpsCrew's
    * default), the detected release command, the first app's plan and no marked variable.
    */
   app?: Pick<DeployPlan["app"], "build" | "releaseCommand" | "key"> &
@@ -104,6 +110,18 @@ export interface DockerAssetOptions {
    */
   rubyApp?: RubyBuiltApp;
   /**
+   * What detection found of an app on a JavaScript runtime (`detectJsRuntime`, feature 086): the
+   * file Bun or Deno runs, and the files with a registry's token `.dockerignore` keeps out.
+   * Required when the plan sets `app.build.jsRuntime` to `bun` or `deno`.
+   */
+  jsApp?: JsBuiltApp;
+  /**
+   * The settings files that have a package registry's token written in them, from the repository's
+   * root: a Node.js app's image without `app.build.jsRuntime` gets them without the token, and a
+   * Python app's `.dockerignore` keeps them out.
+   */
+  npmTokenFiles?: readonly string[];
+  /**
    * What detection found in an Elixir app's `mix.exs` / `mix.lock` (`detectElixirRuntime`,
    * feature 087): OTP app name, Phoenix/LiveView, HTTP adapter (`bandit` vs `plug_cowboy`),
    * Ecto release module, and asset deploy alias. Required when rendering an Elixir Mix Release
@@ -128,6 +146,60 @@ export interface DockerAssetOptions {
 export function containerPort(stack: DockerStack, appPort: number): number {
   return stack === "static-spa" ? 8080 : appPort;
 }
+
+/** Whether the plan marks the npm registry's token as a build secret. */
+function mountsNpmToken(options: DockerAssetOptions): boolean {
+  return (options.app?.env ?? []).some(
+    (variable) => variable.name === NPM_TOKEN && variable.buildSecret === true,
+  );
+}
+
+/** Refuses a JavaScript runtime for an app its image can't be built for. */
+function checkJsRuntime(runtime: JsRuntime, stack: DockerStack | undefined, facts: ProjectFacts) {
+  if (stack === "static-spa" || stack?.startsWith("python-")) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `jsRuntime "${runtime}" is only for an app that runs a JavaScript server, and OpsCrew reads this one as ${stack}.`,
+      { hint: "Remove jsRuntime from app.build." },
+    );
+  }
+  if (runtime === "node" && facts.packageManager === "bun") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      'jsRuntime "node" installs packages with npm, pnpm or Yarn, and this app uses Bun.',
+      { hint: 'Set app.build.jsRuntime to "bun", or remove it.' },
+    );
+  }
+}
+
+/** The Dockerfile of a plan that sets `app.build.jsRuntime` to `bun` or `deno` (feature 086). */
+function jsRuntimeImage(
+  facts: ProjectFacts,
+  jsRuntime: "bun" | "deno",
+  options: DockerAssetOptions,
+): string {
+  const release = options.app ? options.app.releaseCommand : facts.build.releaseCommand;
+  const common = {
+    app: options.jsApp,
+    port: options.appPort,
+    planFile: planFilePath({ app: { key: options.app?.key } }, "prod"),
+    kept: keptFolders(options),
+    npmToken: mountsNpmToken(options),
+    buildArgs: markedBuildArgs(options),
+    ...(release === undefined ? {} : { releaseCommand: release }),
+    ...(options.supercronic === undefined ? {} : { cron: options.supercronic }),
+  };
+  if (jsRuntime === "bun") return bunDockerfile(facts, common);
+  const denoPermissions = options.app?.build?.denoPermissions;
+  return denoDockerfile(facts, {
+    ...common,
+    ...(denoPermissions === undefined ? {} : { denoPermissions }),
+  });
+}
+
+/** The names of the plan's variables marked `buildArg: true`. */
+const markedBuildArgs = (options: DockerAssetOptions): string[] =>
+  (options.app?.env ?? []).filter((v) => v.buildArg === true).map((v) => v.name);
 
 /** The Dockerfile of a plan that sets `app.build.rubyRuntime` (feature 085). */
 function rubyRuntimeImage(
@@ -156,9 +228,7 @@ function rubyRuntimeImage(
     planFile: planFilePath({ app: { key: options.app?.key } }, "prod"),
     ...(options.supercronic === undefined ? {} : { cron: options.supercronic }),
     kept: keptFolders(options),
-    npmToken: (options.app?.env ?? []).some(
-      (variable) => variable.name === NPM_TOKEN && variable.buildSecret === true,
-    ),
+    npmToken: mountsNpmToken(options),
     ...(options.resolveImageDigest === undefined
       ? {}
       : { resolveImageDigest: options.resolveImageDigest }),
@@ -228,7 +298,7 @@ function dockerfile(
   const release = options.app ? options.app.releaseCommand : facts.build.releaseCommand;
   const cron = options.supercronic;
   const kept = keptFolders(options);
-  const args = (options.app?.env ?? []).filter((v) => v.buildArg === true).map((v) => v.name);
+  const args = markedBuildArgs(options);
   // The app's Dockerfile serves all its environments: its notes name the app's prod plan.
   const planFile = planFilePath({ app: { key: options.app?.key } }, "prod");
   const pythonRuntime = build?.pythonRuntime;
@@ -257,11 +327,39 @@ function dockerfile(
       kept,
     });
   }
+  const hardening =
+    build?.jsRuntime === "node"
+      ? nodeHardening({ port, planFile, kept, npmToken: mountsNpmToken(options) })
+      : undefined;
+  // A JavaScript runtime's build context has no such file (`ignoredTokenFiles`).
+  const npmTokenFiles = build?.jsRuntime === undefined ? options.npmTokenFiles : undefined;
   switch (stack) {
     case "next-standalone":
-      return nextStandaloneDockerfile(facts, planFile, port, node(), release, cron, kept, args);
+      return nextStandaloneDockerfile(
+        facts,
+        planFile,
+        port,
+        node(),
+        release,
+        cron,
+        kept,
+        args,
+        hardening,
+        npmTokenFiles,
+      );
     case "node-server":
-      return nodeServerDockerfile(facts, planFile, port, node(), release, cron, kept, args);
+      return nodeServerDockerfile(
+        facts,
+        planFile,
+        port,
+        node(),
+        release,
+        cron,
+        kept,
+        args,
+        hardening,
+        npmTokenFiles,
+      );
     case "static-spa":
       return staticSpaDockerfile(facts, planFile, node(), cron, args);
     case "python-fastapi":
@@ -379,20 +477,30 @@ export function ignorePattern(path: string): string {
   return path.replace(/[*?[\]\\]/g, "?");
 }
 
-/** {@link RUBY_DOCKERIGNORE} and the files with a registry's token, for an app in folder `dir` of the build context. */
-function rubyDockerignore(dir: string, npmTokenFiles: readonly string[]): string[] {
+/** {@link RUBY_DOCKERIGNORE} for an app in folder `dir` of the build context. */
+function rubyDockerignore(dir: string): string[] {
   const at = (path: string) => (dir === "." ? path : `${dir}/${path}`);
   return [
     "# Ruby: the image's build installs the gems and compiles the assets itself.",
     ...RUBY_DOCKERIGNORE.map((path) => (path.startsWith("!") ? `!${at(path.slice(1))}` : at(path))),
-    ...(npmTokenFiles.length === 0
-      ? []
-      : [
-          "# A package registry's token is written in it: read the token from a variable instead.",
-          ...npmTokenFiles.map(ignorePattern),
-        ]),
   ];
 }
+
+/** The lines that keep the files with a package registry's token out of the image. */
+const tokenFiles = (files: readonly string[]): string[] =>
+  files.length === 0
+    ? []
+    : [
+        "# A package registry's token is written in it: read the token from a variable instead.",
+        ...files.map(ignorePattern),
+      ];
+
+/** What OpsCrew's image for a JavaScript runtime builds itself (feature 086). */
+const JS_DOCKERIGNORE = [
+  "# JavaScript runtimes: the image's build caches the modules and builds the app itself.",
+  "**/.deno-cache",
+  "**/_fresh",
+];
 
 /** Local build outputs kept out of OpsCrew's hardened compiled/JVM Dockerfiles (feature 088). */
 const COMPILED_DOCKERIGNORE: Readonly<Record<CompiledRuntimeLanguage, readonly string[]>> = {
@@ -483,9 +591,12 @@ function compiledRuntimeImage(
 }
 
 /**
- * `.dockerignore` for an app with `facts`. The PHP, Ruby, Elixir and compiled-runtime blocks go
- * only into the build context of OpsCrew's own Dockerfile (`dockerfile` true): Railpack,
- * Buildpacks and the user's own Dockerfile keep the file they had.
+ * `.dockerignore` for an app with `facts`. The PHP, Ruby, Elixir, JavaScript-runtime (with
+ * `jsRuntime`, feature 086) and compiled-runtime blocks go only into the build context of
+ * OpsCrew's own Dockerfile (`dockerfile` true): Railpack, Buildpacks and the user's own Dockerfile
+ * keep the file they had. So do the lines for `npmTokenFiles`, the settings files with a package
+ * registry's token that the image is built without; a PHP app's front end is built with them, so
+ * its Dockerfile takes the token out instead (`withoutNpmTokens`).
  */
 export function dockerignore(
   facts: ProjectFacts,
@@ -494,16 +605,19 @@ export function dockerignore(
   elixir?: boolean,
   compiledLanguage?: CompiledRuntimeLanguage,
   npmTokenFiles: readonly string[] = [],
+  jsRuntime = false,
 ): string {
   const php = dockerfile && facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
-  const ruby =
-    dockerfile && rubyRuntime !== undefined
-      ? rubyDockerignore(appDirectory(facts), npmTokenFiles)
-      : [];
+  const ruby = dockerfile && rubyRuntime !== undefined ? rubyDockerignore(appDirectory(facts)) : [];
   const elixirBlock = dockerfile && elixir === true ? ELIXIR_DOCKERIGNORE : [];
   const compiled =
     dockerfile && compiledLanguage !== undefined ? COMPILED_DOCKERIGNORE[compiledLanguage] : [];
-  return [...DOCKERIGNORE, ...php, ...ruby, ...elixirBlock, ...compiled, ""].join("\n");
+  const js = dockerfile && jsRuntime ? JS_DOCKERIGNORE : [];
+  const frontEnd = php.length > 0 && facts.build.buildCommand !== undefined;
+  const tokens = dockerfile && !frontEnd ? tokenFiles(npmTokenFiles) : [];
+  return [...DOCKERIGNORE, ...php, ...ruby, ...js, ...tokens, ...elixirBlock, ...compiled, ""].join(
+    "\n",
+  );
 }
 
 /**
@@ -519,6 +633,22 @@ export const DOCKERIGNORE_PROTECTIVE_RULES: readonly string[] = [
   ".opscrew",
   ".terraform",
 ];
+
+/** The files with a package registry's token that `.dockerignore` keeps out of the image. */
+function ignoredTokenFiles(
+  facts: ProjectFacts,
+  { app, rubyApp, jsApp, npmTokenFiles }: DockerAssetOptions,
+): readonly string[] | undefined {
+  const build = app?.build;
+  if (build?.rubyRuntime !== undefined) return rubyApp?.npmTokenFiles;
+  if (build?.jsRuntime !== undefined) return jsApp?.npmTokenFiles;
+  // A Python image has no npm to install with.
+  const python =
+    build === undefined
+      ? detectStack(facts)?.startsWith("python-")
+      : build.runtime.language === "python";
+  return python === true ? npmTokenFiles : undefined;
+}
 
 function envExample(facts: ProjectFacts): string {
   const lines = [
@@ -564,6 +694,7 @@ export function renderDockerAssets(
       : options.elixirApp !== undefined && facts.languages.includes("elixir");
   const compiledLanguage =
     options.dockerfile === false || isElixir ? undefined : compiledLanguageFor(options);
+  const jsRuntime = options.app?.build?.jsRuntime;
   const context: RenderedFile[] = [
     {
       path: ".dockerignore",
@@ -573,7 +704,8 @@ export function renderDockerAssets(
         options.app?.build?.rubyRuntime,
         isElixir,
         compiledLanguage,
-        options.rubyApp?.npmTokenFiles,
+        ignoredTokenFiles(facts, options),
+        jsRuntime !== undefined,
       ),
       kind: "docker",
     },
@@ -603,6 +735,14 @@ export function renderDockerAssets(
     ];
   }
   const stack = detectStack(facts);
+  if (jsRuntime !== undefined) checkJsRuntime(jsRuntime, stack, facts);
+  // OpsCrew's stacks name no Elysia, Oak or Fresh app, and Deno needs no package.json.
+  if (jsRuntime === "bun" || jsRuntime === "deno") {
+    return [
+      { path, content: jsRuntimeImage(facts, jsRuntime, options), kind: "docker" },
+      ...context,
+    ];
+  }
   if (stack === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",

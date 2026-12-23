@@ -72,8 +72,8 @@ export function volumeOwnerWarning(previous: DeployPlan, plan: DeployPlan): stri
   if (!deployed || volumes.length === 0) return undefined;
   const oldOwner = sqliteVolumeOwner(previous);
   const owner = sqliteVolumeOwner(plan);
-  // The owners decide: the same builder runs another user when the PHP runtime changes (083), and
-  // the user's own Dockerfile's user is known neither time, so only a change of builder says so.
+  // The owners decide: the same builder runs another user when the PHP (083) or JavaScript (086)
+  // runtime changes, and the user's own Dockerfile's user is known neither time, so only a change of builder says so.
   if (owner === oldOwner && (owner !== undefined || before === after)) return undefined;
   const chownTo = owner ?? "<uid>:<gid>";
   const ownImage =
@@ -81,10 +81,9 @@ export function volumeOwnerWarning(previous: DeployPlan, plan: DeployPlan): stri
       ? ` Put in ${chownTo} the user your Dockerfile's image runs as (its USER), as numbers.`
       : "";
   const keep = volumes.length === 1 ? "keeps" : "keep";
-  const runtime = plan.app.build?.phpRuntime ?? "frankenphp";
   const why =
     before === after
-      ? `The app's image now runs as ${owner} instead of ${oldOwner} (its PHP runtime is now ${runtime}, app.build.phpRuntime in opscrew/plan.yaml)`
+      ? `The app's image now runs as ${owner} instead of ${oldOwner} (${changedRuntime(previous, plan)})`
       : `The app's image is now built with ${after} instead of ${before} (app.build.builder in opscrew/plan.yaml)`;
   const changed = `${why}, but ${listText(volumes.map((v) => v.title))} ${keep} the owner Docker gave ${volumes.length === 1 ? "it" : "them"} when ${volumes.length === 1 ? "it was" : "they were"} made${oldOwner === undefined ? "" : ` (${oldOwner})`}, so the new version may not be able to write its ${listText(volumes.map((v) => v.data))}.`;
   if (plan.target.provider === "portainer") {
@@ -100,6 +99,18 @@ export function volumeOwnerWarning(previous: DeployPlan, plan: DeployPlan): stri
       `\`docker run --rm --user 0 --entrypoint chown -v ${plan.app.name}_${v.name}:/d ${IMAGES.caddy.ref} -R ${chownTo} /d\``,
   );
   return `${changed} Before you deploy it, run on the server: ${commands.join(" and ")}.${ownImage}`;
+}
+
+/** The runtime whose change gave the image another user, in a sentence. */
+function changedRuntime(previous: DeployPlan, plan: DeployPlan): string {
+  const before = previous.app.build?.jsRuntime;
+  const after = plan.app.build?.jsRuntime;
+  if (before === after) {
+    return `its PHP runtime is now ${plan.app.build?.phpRuntime ?? "frankenphp"}, app.build.phpRuntime in opscrew/plan.yaml`;
+  }
+  return after === undefined
+    ? `app.build.jsRuntime, which was ${before}, is no longer in opscrew/plan.yaml`
+    : `its JavaScript runtime is now ${after}, app.build.jsRuntime in opscrew/plan.yaml`;
 }
 
 /** What the app is expected to store and serve by its users a month (data-model.md). */

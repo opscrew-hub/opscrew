@@ -6,6 +6,7 @@ import {
   type ElixirBuiltApp,
   filesFolder,
   imageDigest,
+  type JsBuiltApp,
   type PythonServedApp,
   type RenderedFile,
   type RubyBuiltApp,
@@ -28,6 +29,8 @@ import type { PhaseDeps } from "../context";
 import { BUILDER_NAMES } from "../design/builder";
 import { appDirOf, under } from "../design/code-changes";
 import { isCompiledLanguage } from "../design/compiled-runtime";
+import { readJsApp } from "../design/js-runtime";
+import { imageNpmTokens } from "../design/npm-tokens";
 import { type PythonSources, pythonServedApp } from "../design/python-runtime";
 import { rubyBuiltApp } from "../design/ruby-runtime";
 import { renderPhpImage, rendersPhpImage } from "./php-image";
@@ -112,7 +115,9 @@ export function compiledDockerAssetOptions(
  * `options.root`, the one of the plan's interface (`pythonServedApp`). Throws `INVALID_INPUT` when
  * the Dockerfile is wanted and OpsCrew has no template for the stack, or no entrypoint for the
  * plan's Python runtime. For a plan with a Ruby runtime (085), the image is built for what
- * detection finds in the app's Gemfile there (`rubyBuiltApp`).
+ * detection finds in the app's Gemfile there (`rubyBuiltApp`), and with a JavaScript runtime (086)
+ * for the entry file it finds (`readJsApp`). No image gets a package registry's token
+ * ({@link imageNpmTokens}).
  */
 export async function renderDockerFiles(
   deps: Pick<PhaseDeps, "fetch">,
@@ -153,6 +158,14 @@ export async function renderDockerFiles(
       dockerfile && root !== undefined && plan.app.build?.rubyRuntime !== undefined
         ? await rubyBuiltApp(root, facts)
         : undefined;
+    const jsApp =
+      dockerfile && root !== undefined && plan.app.build?.jsRuntime !== undefined
+        ? (await readJsApp(root, facts)).app
+        : undefined;
+    const tokens =
+      dockerfile && root !== undefined
+        ? await imageNpmTokens(root, facts, plan.app.build)
+        : undefined;
     const isElixir =
       plan.app.build !== undefined
         ? plan.app.build.runtime.language === "elixir"
@@ -167,6 +180,8 @@ export async function renderDockerFiles(
       ...(pythonApp === undefined ? {} : { pythonApp }),
       ...(elixirApp === undefined ? {} : { elixirApp }),
       ...(rubyApp === undefined ? {} : { rubyApp }),
+      ...(jsApp === undefined ? {} : { jsApp }),
+      ...(tokens === undefined ? {} : { npmTokenFiles: tokens.files }),
       // The cron service runs supercronic from the app's image.
       ...(supercronic === undefined ? {} : { supercronic }),
       // The SQLite and kept folders' volumes take the owner of these folders in the image OpsCrew's
@@ -297,6 +312,31 @@ export function rubyRuntimeDockerfileOf(
     dockerfile: true,
     resolveImageDigest: () => undefined,
     rubyApp,
+  });
+  const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
+  if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");
+  return dockerfile.content;
+}
+
+/**
+ * The Dockerfile OpsCrew writes for a build with a JavaScript runtime (`app.build.jsRuntime`),
+ * rendered offline as {@link pythonRuntimeDockerfileOf} is, for the same uses.
+ * @throws OpsCrewError `INVALID_INPUT` as the renderer does: a static site, a package manager the
+ * runtime's image lacks, or no entry file for Bun or Deno.
+ */
+export function jsRuntimeDockerfileOf(
+  facts: ProjectFacts,
+  app: NonNullable<DockerAssetOptions["app"]>,
+  port: number,
+  jsApp: JsBuiltApp,
+): string {
+  const rendered = renderDockerAssets(facts, {
+    appPort: port,
+    healthPath: "/",
+    app,
+    dockerfile: true,
+    resolveImageDigest: () => undefined,
+    jsApp,
   });
   const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
   if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");

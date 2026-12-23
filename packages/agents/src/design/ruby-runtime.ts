@@ -9,14 +9,8 @@
  * runtime by itself: a plan without `rubyRuntime` stays as it was. As feature 084's
  * `python-runtime.ts`, with the builder's switch of feature 083's `php-runtime.ts`.
  */
-import { join, posix } from "node:path";
-import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
-import {
-  detectRubyRuntime,
-  isInDir,
-  listProjectFiles,
-  type RubyRuntimeSignals,
-} from "@opscrew/detect";
+import { listText, OpsCrewError } from "@opscrew/core";
+import { detectRubyRuntime, type RubyRuntimeSignals } from "@opscrew/detect";
 import { quotedOr, type RubyBuiltApp, rubySizing } from "@opscrew/iac-templates";
 import {
   type AppBuild,
@@ -32,9 +26,9 @@ import {
   type RubyFramework,
   type RubyRuntime,
 } from "@opscrew/plan-schema";
-import { holdsNpmToken } from "@opscrew/secops";
 import { BUILDER_NAMES } from "./builder";
 import { appDirOf } from "./code-changes";
+import { npmTokenFiles } from "./npm-tokens";
 
 /** The Ruby fields of `app.build` ({@link RUBY_BUILD_FIELD_KINDS}), any of them set. */
 export type RubySettings = Partial<Pick<AppBuild, RubyBuildField>>;
@@ -580,24 +574,6 @@ export function rubyDockerfileWarning(
   return `${path} was written for other Ruby settings than the plan's: ${listText(differs)}. \`opscrew adapt\` leaves a Dockerfile that exists as it is, so the image would not run as the plan says. Delete ${path}, then run \`opscrew analyze\`, \`${command}\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan.`;
 }
 
-/** npm's and Yarn's settings files. */
-const NPM_SETTINGS = new Set([".npmrc", ".yarnrc.yml"]);
-
-/** The files among `files` in the app's folder that hold a package registry's token in their text. */
-async function npmTokenFiles(
-  root: string,
-  facts: ProjectFacts,
-  files: readonly string[],
-): Promise<string[]> {
-  const found: string[] = [];
-  for (const file of files) {
-    if (!NPM_SETTINGS.has(posix.basename(file)) || !isInDir(appDirOf(facts), file)) continue;
-    const text = await readTextIfExists(join(root, ...file.split("/"))).catch(() => undefined);
-    if (text !== undefined && holdsNpmToken(text)) found.push(file);
-  }
-  return found.sort();
-}
-
 /**
  * What the Dockerfile for a Ruby runtime is rendered of (`renderDockerAssets`' `rubyApp`), for the
  * repository at `root`: detection's signals (`known` when the caller has them) and the files its
@@ -609,8 +585,7 @@ export async function rubyBuiltApp(
   known?: RubyRuntimeSignals,
 ): Promise<RubyBuiltApp> {
   const signals = known ?? (await detectRubyRuntime(root, facts.appDir));
-  const { files } = await listProjectFiles(root);
-  const tokens = await npmTokenFiles(root, facts, files);
+  const tokens = await npmTokenFiles(root, appDirOf(facts));
   return {
     framework: rubyFrameworkOf(facts, signals),
     bootsnap: signals.bootsnap,

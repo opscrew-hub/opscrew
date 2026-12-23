@@ -56,6 +56,7 @@ import {
 } from "../edge/nginx";
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
 import { elixirKamalProxyFlags } from "../elixir/server";
+import { jsKamalProxyFlags } from "../js/server";
 import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balancer";
 import {
   drainSecondsOf,
@@ -963,14 +964,14 @@ function deployTimeoutSeconds(plan: DeployPlan): number {
 /**
  * `kamal-proxy deploy`'s flags after its target and hosts: the app's health route (`what` names
  * the step for a plan without one), the timeouts, and a PHP runtime's own flags
- * ({@link phpKamalProxyFlags}), a Python runtime's ({@link pythonKamalProxyFlags}) or a Ruby
- * runtime's ({@link rubyKamalProxyFlags}). The drain
- * is {@link drainSecondsOf}; a PHP runtime's request timeout raises {@link TARGET_TIMEOUT_SECONDS}
+ * ({@link phpKamalProxyFlags}), a Python runtime's ({@link pythonKamalProxyFlags}), a Ruby
+ * runtime's ({@link rubyKamalProxyFlags}) or a JavaScript runtime's ({@link jsKamalProxyFlags}). The
+ * drain is {@link drainSecondsOf}; a PHP runtime's request timeout raises {@link TARGET_TIMEOUT_SECONDS}
  * when it is longer.
  */
 function deployOptions(plan: DeployPlan, what?: string): string {
   const target = Math.max(TARGET_TIMEOUT_SECONDS, phpRequestTimeoutSeconds(plan) ?? 0);
-  return `--health-check-path ${shellQuote(healthPath(plan, what))} --deploy-timeout ${deployTimeoutSeconds(plan)}s --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${target}s${phpKamalProxyFlags(plan)}${pythonKamalProxyFlags(plan)}${rubyKamalProxyFlags(plan)}${elixirKamalProxyFlags(plan)}${compiledKamalProxyFlags(plan)}`;
+  return `--health-check-path ${shellQuote(healthPath(plan, what))} --deploy-timeout ${deployTimeoutSeconds(plan)}s --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${target}s${phpKamalProxyFlags(plan)}${pythonKamalProxyFlags(plan)}${rubyKamalProxyFlags(plan)}${elixirKamalProxyFlags(plan)}${compiledKamalProxyFlags(plan)}${jsKamalProxyFlags(plan)}`;
 }
 
 const BUILDER_LABEL: Record<ImageBuilder, string> = {

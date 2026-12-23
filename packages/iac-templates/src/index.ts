@@ -90,6 +90,8 @@ export * from "./headscale";
 export * from "./hosting";
 export * from "./infra";
 export { CAA_ISSUERS, caaIssuers, DNS_STATE_RENAMES } from "./infra/cloudflare";
+export type { JsBuiltApp } from "./js/app";
+export { bunCommand, missingJsProgram } from "./js/commands";
 export * from "./load-balancer";
 export * from "./markers";
 export * from "./mesh";

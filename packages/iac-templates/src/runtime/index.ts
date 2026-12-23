@@ -48,6 +48,7 @@ import {
   openlitespeedSite,
 } from "../edge/openlitespeed";
 import { elixirReadOnly, elixirTmpfs } from "../elixir/server";
+import { jsRuntimeEnvironment, jsRuntimeSecurity } from "../js/server";
 import { loadBalancerPrivateBind, managedLoadBalancerActive } from "../load-balancer";
 import { phpTmpfs } from "../php/server";
 import { trustsCompactEdgeRealIp, usesSharedOriginHeader } from "../predicates";
@@ -330,6 +331,7 @@ export function renderCompose(
     ...pythonRuntimeEnvironment(plan),
     ...rubyRuntimeEnvironment(plan),
     ...compiledRuntimeEnvironment(plan),
+    ...jsRuntimeEnvironment(plan),
     ...gameAgentAppEnvironment(plan),
   };
   const environment = (files: readonly string[] = []) => ({
@@ -358,6 +360,7 @@ export function renderCompose(
     ...elixirReadOnly(plan),
     ...elixirTmpfs(plan),
     ...compiledRuntimeSecurity(plan),
+    ...jsRuntimeSecurity(plan),
     // Docker waits this long after SIGTERM: the drain, plus time to finish shutting down.
     stop_grace_period: `${appStopGraceSeconds(plan)}s`,
     ...memoryLimit(plan.app.memoryMb),
@@ -394,6 +397,7 @@ export function renderCompose(
     ...appVolumes(plan),
     ...elixirReadOnly(plan),
     ...elixirTmpfs(plan),
+    ...jsRuntimeSecurity(plan),
     ...oneOffStart(plan, command),
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
@@ -527,6 +531,7 @@ export function renderServerCompose(
     ...pythonRuntimeEnvironment(plan),
     ...rubyRuntimeEnvironment(plan),
     ...compiledRuntimeEnvironment(plan),
+    ...jsRuntimeEnvironment(plan),
   };
   const envMap =
     web !== undefined
@@ -551,6 +556,7 @@ export function renderServerCompose(
       ...elixirReadOnly(plan),
       ...elixirTmpfs(plan),
       ...compiledRuntimeSecurity(plan),
+      ...jsRuntimeSecurity(plan),
       stop_grace_period: `${appStopGraceSeconds(plan)}s`,
       ...memoryLimit(plan.app.memoryMb),
       ...hardened({ noCapabilities: true, internal: true }),
