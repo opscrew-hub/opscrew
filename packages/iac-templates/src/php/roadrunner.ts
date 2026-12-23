@@ -138,6 +138,8 @@ export interface PhpRoadRunnerOptions {
   facts: PhpBuildStagesOptions["facts"];
   /** Finds the digest of a Node.js image OpsCrew has no pin for (the build stage's front end). */
   resolveImageDigest?: PhpBuildStagesOptions["resolveImageDigest"];
+  /** The settings files with a package registry's token, as `PhpBuildStagesOptions` has them. */
+  npmTokenFiles?: PhpBuildStagesOptions["npmTokenFiles"];
   /** The plan's CPU and memory limits, which the sizer reads when the cgroup sets none. */
   planLimits?: PhpLimits;
   /**
@@ -196,6 +198,7 @@ export function renderPhpRoadRunnerImage(options: PhpRoadRunnerOptions): PhpRoad
     ...(options.resolveImageDigest === undefined
       ? {}
       : { resolveImageDigest: options.resolveImageDigest }),
+    ...(options.npmTokenFiles === undefined ? {} : { npmTokenFiles: options.npmTokenFiles }),
   });
   const minor = build.phpVersion;
   const extensions = [...options.extensions, "sockets", ...(octane ? ["pcntl"] : [])];
