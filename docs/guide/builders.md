@@ -127,6 +127,10 @@ To let OpsCrew choose again, set `chosen: auto` and run `npx opscrew design`.
   Actions by commit, and the [pack](https://github.com/buildpacks/pack) and Railpack versions exactly. The Railpack download is checked against its SHA-256 checksum.
 - **No secret is in the image.** Secret build values reach the build only as secret mounts, never as
   build arguments, so they are not in any layer, the image configuration or the provenance record.
+  When a Node.js or Next.js app has a package registry's token written in `.npmrc`, `.yarnrc.yml` or
+  `bunfig.toml`, OpsCrew's Dockerfile installs with it and then takes it out, so the image has the
+  file without the token. A Dockerfile an earlier release wrote doesn't: `npx opscrew design` says so,
+  and how to replace it. Anyone with a copy of the repository still has the token.
 - **It is scanned.** After each build, Trivy lists the image's HIGH and CRITICAL vulnerabilities in
   the workflow run. The scan reports and does not stop the deploy. Turn it off with
   `security.imageScan: false` in `opscrew/plan.yaml`.

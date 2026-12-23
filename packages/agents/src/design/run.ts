@@ -90,6 +90,7 @@ import {
   compiledRuntimeDockerfileOf,
   elixirRuntimeDockerfileOf,
   jsRuntimeDockerfileOf,
+  nodeImageTokenFiles,
   plannedPythonDockerfile,
   pythonRuntimeDockerfileOf,
   rubyRuntimeDockerfileOf,
@@ -242,7 +243,7 @@ import {
 } from "./elixir-runtime";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
-import { checkJsPlan, jsDockerfileWarning } from "./js-checks";
+import { checkJsPlan, jsDockerfileWarning, nodeTokenWarning } from "./js-checks";
 import { designJsBuild, type JsAppSource, jsSetFlags, jsSettingsOf, readJsApp } from "./js-runtime";
 import { keptEdits } from "./kept-edits";
 import { buildDesignOptionSet, lowHeadroomText, minimumMonthlyCost } from "./options";
@@ -2688,6 +2689,16 @@ async function design(
             designCommand,
           );
     if (stale !== undefined) warn(stale);
+  }
+  if (plan.app.build !== undefined && plan.app.build.jsRuntime === undefined) {
+    const { build, dockerfile } = plan.app;
+    const tokens = nodeTokenWarning(
+      await nodeImageTokenFiles(paths.root, facts, build),
+      dockerfile,
+      await readTextIfExists(join(paths.root, ...dockerfile.split("/"))),
+      designCommand,
+    );
+    if (tokens !== undefined) warn(tokens);
   }
   if (elixirSignals !== undefined) {
     // Feature 087: static Elixir/BEAM SecOps checks (releases/COOKIE, Erlang distribution,

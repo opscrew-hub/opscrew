@@ -18,6 +18,7 @@ import {
 } from "../pins";
 import { planFilePath } from "../workflow/shared";
 import { type BaseImage, tagOnlyNote } from "./images";
+import { withoutNpmTokens } from "./npm-tokens";
 import {
   NODE_TOOL_BINS,
   npxBin,
@@ -623,6 +624,7 @@ function standaloneToOut(dir: string, serverDir: string): string[] {
  * available; the standalone server is found at `<dir>/server.js` (with `outputFileTracingRoot` at
  * the repository root) or at the standalone root. When `releaseCommand` runs a migration tool,
  * the image also gets that tool and the app folder's files (see {@link nextReleaseTool}).
+ * `npmTokenFiles` as in {@link nodeServerDockerfile}.
  */
 export function nextStandaloneDockerfile(
   facts: ProjectFacts,
@@ -634,6 +636,7 @@ export function nextStandaloneDockerfile(
   kept: KeptFolders = {},
   buildArgs: readonly string[] = [],
   hardening?: NodeHardening,
+  npmTokenFiles?: readonly string[],
 ): string {
   const dir = appDirectory(facts);
   const atRoot = dir === ".";
@@ -693,6 +696,7 @@ export function nextStandaloneDockerfile(
     "  fi",
     ...nextReleaseTool(dir, releaseCommand, hardening?.installMount),
     ...(hardening?.nextBuild(dir) ?? []),
+    ...withoutNpmTokens(npmTokenFiles, "/out"),
     "",
     `FROM ${base.ref} AS runtime`,
     "WORKDIR /app",
@@ -712,7 +716,7 @@ export function nextStandaloneDockerfile(
  * Node.js server image; an app in a subfolder is built from the root and started from there. The
  * image holds the built repository with the production dependencies, plus the packages of the
  * migration tool `releaseCommand` runs, and pnpm or Yarn only when a command the image runs calls
- * it (see {@link runtimePackageManager}).
+ * it (see {@link runtimePackageManager}). The registry tokens in `npmTokenFiles` stay out of it.
  */
 export function nodeServerDockerfile(
   facts: ProjectFacts,
@@ -724,6 +728,7 @@ export function nodeServerDockerfile(
   kept: KeptFolders = {},
   buildArgs: readonly string[] = [],
   hardening?: NodeHardening,
+  npmTokenFiles?: readonly string[],
 ): string {
   const dir = appDirectory(facts);
   const runtime = runtimePackageManager(
@@ -744,6 +749,7 @@ export function nodeServerDockerfile(
   if (facts.build.buildCommand) lines.push(`RUN ${values.mounts}${facts.build.buildCommand}`);
   lines.push(
     ...jsProdDependencies(facts, dir, releaseCommand, hardening?.installMount),
+    ...withoutNpmTokens(npmTokenFiles, "/app"),
     "",
     `FROM ${base.ref} AS runtime`,
     "WORKDIR /app",

@@ -1,8 +1,10 @@
 import { join, posix } from "node:path";
 import { exists } from "@opscrew/core";
+import { listProjectFiles } from "@opscrew/detect";
 import {
   type CompiledRuntimeLanguage,
   type DockerAssetOptions,
+  detectStack,
   type ElixirBuiltApp,
   filesFolder,
   imageDigest,
@@ -31,7 +33,7 @@ import { appDirOf, under } from "../design/code-changes";
 import { isCompiledLanguage } from "../design/compiled-runtime";
 import { readJsApp } from "../design/js-runtime";
 import { type PythonSources, pythonServedApp } from "../design/python-runtime";
-import { rubyBuiltApp } from "../design/ruby-runtime";
+import { npmTokenFiles, rubyBuiltApp } from "../design/ruby-runtime";
 import { renderPhpImage, rendersPhpImage } from "./php-image";
 
 /**
@@ -115,7 +117,8 @@ export function compiledDockerAssetOptions(
  * the Dockerfile is wanted and OpsCrew has no template for the stack, or no entrypoint for the
  * plan's Python runtime. For a plan with a Ruby runtime (085), the image is built for what
  * detection finds in the app's Gemfile there (`rubyBuiltApp`), and with a JavaScript runtime (086)
- * for the entry file it finds (`readJsApp`).
+ * for the entry file it finds (`readJsApp`). A Node.js image without one gets no registry's token
+ * ({@link nodeImageTokenFiles}).
  */
 export async function renderDockerFiles(
   deps: Pick<PhaseDeps, "fetch">,
@@ -160,6 +163,10 @@ export async function renderDockerFiles(
       dockerfile && root !== undefined && plan.app.build?.jsRuntime !== undefined
         ? (await readJsApp(root, facts)).app
         : undefined;
+    const tokenFiles =
+      dockerfile && root !== undefined
+        ? await nodeImageTokenFiles(root, facts, plan.app.build)
+        : [];
     const isElixir =
       plan.app.build !== undefined
         ? plan.app.build.runtime.language === "elixir"
@@ -175,6 +182,7 @@ export async function renderDockerFiles(
       ...(elixirApp === undefined ? {} : { elixirApp }),
       ...(rubyApp === undefined ? {} : { rubyApp }),
       ...(jsApp === undefined ? {} : { jsApp }),
+      ...(tokenFiles.length === 0 ? {} : { npmTokenFiles: tokenFiles }),
       // The cron service runs supercronic from the app's image.
       ...(supercronic === undefined ? {} : { supercronic }),
       // The SQLite and kept folders' volumes take the owner of these folders in the image OpsCrew's
@@ -199,6 +207,25 @@ export async function renderDockerFiles(
   });
   const digests = await lookUpDigests(deps, unpinned, warn);
   return renderDockerAssets(facts, { ...options, resolveImageDigest: (ref) => digests.get(ref) });
+}
+
+/**
+ * The settings files with a package registry's token in the repository at `root` that OpsCrew's
+ * Node.js or Next.js image would copy: none for another stack, and none with
+ * `app.build.jsRuntime`, whose `.dockerignore` keeps them out.
+ */
+export async function nodeImageTokenFiles(
+  root: string,
+  facts: ProjectFacts,
+  build: DeployPlan["app"]["build"],
+): Promise<string[]> {
+  if (build !== undefined) {
+    if (build.builder !== "generated-dockerfile" || build.runtime.language !== "node") return [];
+    if (build.jsRuntime !== undefined) return [];
+  }
+  const stack = detectStack(facts);
+  if (stack !== "node-server" && stack !== "next-standalone") return [];
+  return npmTokenFiles(root, (await listProjectFiles(root)).files);
 }
 
 /**

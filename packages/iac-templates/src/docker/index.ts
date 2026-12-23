@@ -115,6 +115,11 @@ export interface DockerAssetOptions {
    */
   jsApp?: JsBuiltApp;
   /**
+   * The settings files of a Node.js app without `app.build.jsRuntime` that have a package registry's
+   * token written in them, from the repository's root: its image gets them without the token.
+   */
+  npmTokenFiles?: readonly string[];
+  /**
    * What detection found in an Elixir app's `mix.exs` / `mix.lock` (`detectElixirRuntime`,
    * feature 087): OTP app name, Phoenix/LiveView, HTTP adapter (`bandit` vs `plug_cowboy`),
    * Ecto release module, and asset deploy alias. Required when rendering an Elixir Mix Release
@@ -324,6 +329,8 @@ function dockerfile(
     build?.jsRuntime === "node"
       ? nodeHardening({ port, planFile, kept, npmToken: mountsNpmToken(options) })
       : undefined;
+  // A JavaScript runtime's build context has no such file (`jsDockerignore`).
+  const npmTokenFiles = build?.jsRuntime === undefined ? options.npmTokenFiles : undefined;
   switch (stack) {
     case "next-standalone":
       return nextStandaloneDockerfile(
@@ -336,6 +343,7 @@ function dockerfile(
         kept,
         args,
         hardening,
+        npmTokenFiles,
       );
     case "node-server":
       return nodeServerDockerfile(
@@ -348,6 +356,7 @@ function dockerfile(
         kept,
         args,
         hardening,
+        npmTokenFiles,
       );
     case "static-spa":
       return staticSpaDockerfile(facts, planFile, node(), cron, args);

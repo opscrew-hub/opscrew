@@ -297,4 +297,29 @@ describe("design: JavaScript runtimes (086)", () => {
     );
     expect(ignore.filter((line) => line.includes("packages/db"))).toEqual([]);
   });
+
+  it("takes a registry's token out of the image of an app without a runtime, and says so", async () => {
+    const token = fakeSecret("generic-password", "npm");
+    const npmrc = { ".npmrc": `//npm.example.com/:_authToken=${token}\n` };
+    const deps = await setup(EXPRESS, npmrc);
+    const { plan } = await design(deps);
+    expect(plan.app.build?.jsRuntime).toBeUndefined();
+    expect(deps.reporter.text()).toContain("takes the token out before it makes the image");
+    const file = await rendered(deps, EXPRESS.facts, plan);
+    expect(file("Dockerfile")).toContain("RUN for file in '/app/.npmrc'; do");
+    // The build installs with it, so the build context keeps the file.
+    expect(file(".dockerignore").split("\n")).not.toContain(".npmrc");
+
+    // The Dockerfile an earlier release wrote, which copies the token.
+    const old = await setup(EXPRESS, { ...npmrc, Dockerfile: "FROM node:24-alpine\nCOPY . .\n" });
+    await design(old);
+    const output = old.reporter.text();
+    expect(output).toContain("Dockerfile doesn't keep it out of the image");
+    expect(output).toContain("Then delete Dockerfile and run `opscrew analyze`");
+    expect(output).not.toContain(token);
+
+    const clean = await setup(EXPRESS);
+    await design(clean);
+    expect(clean.reporter.text()).not.toContain("registry's token");
+  });
 });
