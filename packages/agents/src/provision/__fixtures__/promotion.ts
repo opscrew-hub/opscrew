@@ -60,7 +60,8 @@ export async function movingWorld(
     prepare?: (deps: PhaseDeps) => Promise<void>;
   } = {},
 ) {
-  const w = o.scaled === true ? await scaledWorld() : await switchWorld();
+  const scaled = o.scaled === true ? await scaledWorld() : undefined;
+  const w = scaled ?? (await switchWorld());
   const { step = "prepared" } = o;
   const current = await readArtifact("plan", w.deps.paths.files.plan);
   const databases = (services: readonly PlanService[]) =>
@@ -151,7 +152,11 @@ export async function movingWorld(
   if (o.pooled === true) {
     w.state.app.files.set("release.db.env", appEnvText(releaseVariables(plan, secret)));
     w.state.app.files.set("worker.db.env", appEnvText(workerVariables(plan, secret)));
-    for (const [server, copy] of "web2" in w ? [["web-2", w.web2] as const, ["w-2", w.w2] as const] : []) {
+    for (const [server, copy] of [
+      ["web-2", scaled?.web2],
+      ["w-2", scaled?.w2],
+    ] as const) {
+      if (copy === undefined) continue;
       const app = Object.fromEntries(parseDotenv(env));
       const values = { app, build: {}, services };
       copy.files.set("app.env", copyServerAppEnv(plan, { values }, server));

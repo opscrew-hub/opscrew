@@ -395,7 +395,7 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
       env: [
         { name: "CSRF_SECRET", secret: true, source: "generated" },
         { name: "MAIL_HOST", secret: false, source: "derived" },
-        { name: "PUBLIC_NAME", secret: false, source: "user" },
+        { name: "SITE_NAME", secret: false, source: "user" },
         { name: "OPTIONAL_NAME", secret: false, source: "user", optional: true },
         { name: "NEXT_PUBLIC_NAME", secret: false, source: "user" },
       ],
@@ -407,7 +407,7 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
     });
     await w.provision();
     expect(stored(w)).toHaveProperty("CSRF_SECRET", made);
-    for (const name of ["MAIL_HOST", "PUBLIC_NAME", "OPTIONAL_NAME", "NEXT_PUBLIC_NAME"]) {
+    for (const name of ["MAIL_HOST", "SITE_NAME", "OPTIONAL_NAME", "NEXT_PUBLIC_NAME"]) {
       expect(stored(w)).not.toHaveProperty(name);
     }
     const details = w.handler.requests.at(-1)?.details ?? "";
@@ -415,7 +415,7 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
       "The app's server doesn't have CSRF_SECRET yet, so this computer's value goes there.",
     );
     expect(details).toContain(
-      "MAIL_HOST and PUBLIC_NAME are in the plan, but the app's server doesn't have them yet",
+      "MAIL_HOST and SITE_NAME are in the plan, but the app's server doesn't have them yet",
     );
     expect(details).not.toContain("OPTIONAL_NAME");
     expect(details).not.toContain("NEXT_PUBLIC_NAME");
