@@ -109,7 +109,9 @@ describe("provision on Google Cloud with another project than the terminal's", (
   });
 
   it("writes to the plan's project when the outputs don't say", async () => {
-    const { deps, plan, engine, cloud } = await project({});
+    const { deps, plan, engine, cloud } = await project({
+      artifact_registry_repository: undefined,
+    });
     await provisionManagedCloud("gcp", deps, { plan, engine, secrets });
     expect(cloud.envs.at(-1)?.GOOGLE_CLOUD_PROJECT).toBe("project-given");
   });
