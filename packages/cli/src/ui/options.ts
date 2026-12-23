@@ -6,6 +6,9 @@ import { cancelled, clackPrompts, type UiPrompts } from "./prompts";
 /** Marker shown next to the recommended option. */
 export const RECOMMENDED_MARKER = "★ recommended";
 
+/** Marker shown next to the option the plan is on now. */
+export const CURRENT_MARKER = "current choice";
+
 export interface ChooseOptionOptions {
   /** Prompts to ask with (default clack). */
   prompts?: UiPrompts;
@@ -13,6 +16,8 @@ export interface ChooseOptionOptions {
   write: (text: string) => void;
   /** The user's monthly budget, shown above the table and converted when currencies differ. */
   budget?: Money;
+  /** The option the plan is on now, marked as the current choice. */
+  currentId?: string;
 }
 
 const gb = (value: number) => `${Number.isInteger(value) ? value : value.toFixed(1)} GB`;
@@ -27,12 +32,24 @@ function pad(cells: string[][]): string[] {
   );
 }
 
+/** The markers of an option: the plan's current choice, the recommendation, or both. */
+function markers(option: DesignOption, currentId: string | undefined): string[] {
+  return [
+    ...(option.id === currentId ? [CURRENT_MARKER] : []),
+    ...(option.recommended ? [RECOMMENDED_MARKER] : []),
+  ];
+}
+
 /**
  * Renders the design options as a plain-text table: id, server, size, location, monthly cost,
- * whether it fits the budget, and the recommended marker. Followed by each option's trade-offs and
+ * whether it fits the budget, and the current and recommended markers. Followed by each option's trade-offs and
  * where the prices come from. Deterministic, so it can be tested and printed anywhere.
  */
-export function renderOptionsTable(options: readonly DesignOption[], budget?: Money): string {
+export function renderOptionsTable(
+  options: readonly DesignOption[],
+  budget?: Money,
+  currentId?: string,
+): string {
   const priced = options.filter((option) => !isUnpriced(option));
   // A site's option runs on no server: the column names its hosting instead.
   const sites = options.every((option) => isServerlessProvider(option.target.provider));
@@ -59,7 +76,7 @@ export function renderOptionsTable(options: readonly DesignOption[], budget?: Mo
         target.location,
         monthly,
         unpriced ? "-" : option.fitsBudget ? "fits" : "over budget",
-        option.recommended ? RECOMMENDED_MARKER : "",
+        markers(option, currentId).join(", "),
       ];
     }),
   ];
@@ -95,7 +112,7 @@ export async function chooseOption(
   settings: ChooseOptionOptions,
 ): Promise<string> {
   const prompts = settings.prompts ?? clackPrompts;
-  settings.write(renderOptionsTable(options, settings.budget));
+  settings.write(renderOptionsTable(options, settings.budget, settings.currentId));
   const recommended = options.find((option) => option.recommended);
   const answer = await prompts.select({
     message: "Which option should OpsCrew plan?",
@@ -104,14 +121,14 @@ export async function chooseOption(
         ? {
             value: option.id,
             label: `${option.title}: no server price (${option.target.provider === "portainer" ? "you already run it" : "you already pay for it"})`,
-            hint: option.recommended ? RECOMMENDED_MARKER : "",
+            hint: markers(option, settings.currentId).join(", "),
           }
         : {
             value: option.id,
             label: `${option.title}: ${formatMoney(option.cost.monthly)}/month`,
             hint: [
               option.fitsBudget ? "fits the budget" : "over budget",
-              ...(option.recommended ? [RECOMMENDED_MARKER] : []),
+              ...markers(option, settings.currentId),
             ].join(", "),
           },
     ),
