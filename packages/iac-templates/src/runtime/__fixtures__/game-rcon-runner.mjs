@@ -4,7 +4,8 @@
 //
 //   node game-rcon-runner.mjs docker <module> <inspect.json>   handleAction of game-agent.mjs. A
 //                                     socket here stands in for the Docker proxy: it answers the
-//                                     one inspect the agent may ask for with the file's text.
+//                                     one inspect the agent may ask for with the file's text,
+//                                     read again each time.
 //   node game-rcon-runner.mjs native <module>   createAgent's message handler, behind a fake
 //                                     WebSocket, with the agent's real read, audit and execute (so
 //                                     sudo and the data helper) and its real UDP socket.
@@ -22,12 +23,11 @@ const out = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 
 let answer;
 if (mode === "docker") {
-  const inspect = readFileSync(inspectPath, "utf8");
   const proxy = createServer((request, response) => {
     const allowed =
       request.method === "GET" &&
       request.url === `/containers/${process.env.OPSCREW_PROJECT}-app-1/json`;
-    response.writeHead(allowed ? 200 : 403).end(allowed ? inspect : "");
+    response.writeHead(allowed ? 200 : 403).end(allowed ? readFileSync(inspectPath, "utf8") : "");
   });
   const socketPath = process.env.DOCKER_HOST.replace("unix://", "");
   await new Promise((resolve) => proxy.listen(socketPath, resolve));

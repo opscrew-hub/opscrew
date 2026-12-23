@@ -153,7 +153,8 @@ type Reply = Record<string, unknown>;
 class Runner {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly lines: string[] = [];
-  private waiting: ((line: string) => void) | undefined;
+  private waiting: { line(line: string): void; closed(): void } | undefined;
+  private closed = false;
   private readonly exited: Promise<number | null>;
   private output = "";
   private id = 0;
@@ -167,10 +168,14 @@ class Runner {
       this.output += `${line}\n`;
       const waiting = this.waiting;
       this.waiting = undefined;
-      if (waiting) waiting(line);
+      if (waiting) waiting.line(line);
       else this.lines.push(line);
     });
     this.exited = new Promise((resolve) => this.child.on("close", resolve));
+    this.exited.then(() => {
+      this.closed = true;
+      this.waiting?.closed();
+    });
     printed.push(() => this.output);
   }
 
@@ -179,14 +184,21 @@ class Runner {
     const queued = this.lines.shift();
     if (queued !== undefined) return Promise.resolve(JSON.parse(queued));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`The runner answered nothing in 60 s:\n${this.output}`)),
-        60_000,
-      );
-      this.waiting = (line) => {
+      const fail = (what: string) => {
+        this.waiting = undefined;
         clearTimeout(timer);
-        resolve(JSON.parse(line));
+        reject(new Error(`The runner ${what}:\n${this.output}`));
       };
+      // Below the tests' own limit, so a failure shows what the runner printed.
+      const timer = setTimeout(() => fail("answered nothing in 50 s"), 50_000);
+      this.waiting = {
+        line: (line) => {
+          clearTimeout(timer);
+          resolve(JSON.parse(line));
+        },
+        closed: () => fail("ended without an answer"),
+      };
+      if (this.closed) this.waiting.closed();
     });
   }
 
@@ -364,6 +376,8 @@ function expectControlsAudited(entries: Reply[]): void {
   expect(JSON.stringify(entries)).not.toMatch(/Player (?:Alpha|Bravo|Charlie)/);
 }
 
+type Inspect = "right" | "wrong";
+
 /** A Docker agent's container for `plan` on `network`, and the runners that start in it. */
 function dockerAgent(name: string, plan: DeployPlan, schemaVersion: number, network: string) {
   const bounds = boundsOf(plan, schemaVersion);
@@ -373,7 +387,6 @@ function dockerAgent(name: string, plan: DeployPlan, schemaVersion: number, netw
   if (script === undefined) throw new Error("The plan renders no game-agent.mjs.");
   const dir = tempFolder(name);
   mkdirSync(`${dir}/opt`);
-  mkdirSync(`${dir}/log`);
   const exported = [
     "handleAction",
     "loadBounds",
@@ -382,15 +395,17 @@ function dockerAgent(name: string, plan: DeployPlan, schemaVersion: number, netw
   writeFileSync(`${dir}/opt/agent.mjs`, moduleOf(script, "main().catch(", exported.join(", ")));
   writeFileSync(`${dir}/opt/runner.mjs`, fixture("game-rcon-runner.mjs"));
   writeFileSync(`${dir}/bounds.json`, bounds);
-  for (const [file, rcon] of Object.entries({ right: RCON, wrong: WRONG })) {
+  /** The game's container as its inspect shows it: its RCON password and its start. */
+  const game = (inspect: Inspect, rcon: string, startedAt: string) =>
     writeFileSync(
-      `${dir}/opt/${file}.json`,
+      `${dir}/opt/${inspect}.json`,
       JSON.stringify({
-        State: { Status: "running", Running: true, StartedAt: "2026-12-20T10:00:00.000000000Z" },
+        State: { Status: "running", Running: true, StartedAt: startedAt },
         Config: { Env: [`RCON_PASSWORD=${rcon}`, `ADMIN_PASSWORD=${OTHER}`] },
       }),
     );
-  }
+  game("right", RCON, "2026-12-20T10:00:00.000000000Z");
+  game("wrong", WRONG, "2026-12-20T10:00:00.000000000Z");
   const container = start(name, [
     "--network",
     network,
@@ -402,15 +417,14 @@ function dockerAgent(name: string, plan: DeployPlan, schemaVersion: number, netw
     "-e",
     `OPSCREW_PROJECT=${plan.app.name}`,
     "-e",
-    "DOCKER_HOST=unix:///run/opscrew-game-docker/docker.sock",
-    "-e",
     "OPSCREW_GAME_BOUNDS_FILE=/etc/opscrew/game-agent.bounds.json",
     "-e",
     `OPSCREW_GAME_BOUNDS_SHA256=${sha256(bounds)}`,
     "-e",
     "OPSCREW_GAME_AUDIT_LOG=/var/log/opscrew/game-agent.audit.jsonl",
-    "-v",
-    `${dir}/log:/var/log/opscrew`,
+    // In memory: files uid 1000 wrote to a host folder, the test's user couldn't delete.
+    "--tmpfs",
+    "/var/log/opscrew:uid=1000,gid=1000,mode=0750",
     "-v",
     `${dir}/bounds.json:/etc/opscrew/game-agent.bounds.json:ro`,
     "-v",
@@ -420,15 +434,18 @@ function dockerAgent(name: string, plan: DeployPlan, schemaVersion: number, netw
     "-f",
     "/dev/null",
   ]);
-  sh(container, "0", "chown 1000:1000 /var/log/opscrew");
   expect(sh(container, "1000", "id -u; touch /probe 2>/dev/null || echo read-only")).toBe(
     "1000\nread-only",
   );
   return {
     container,
+    game,
     /** A new agent whose inspect of the game has the right RCON password, or a wrong one. */
-    runner: (inspect: "right" | "wrong") =>
+    runner: (inspect: Inspect) =>
       new Runner([
+        // A socket of its own: another runner in this container still listens on the first.
+        "-e",
+        `DOCKER_HOST=unix:///run/opscrew-game-docker/${inspect}.sock`,
         container,
         "node",
         "/opt/t9116/runner.mjs",
@@ -489,21 +506,32 @@ describe.skipIf(reason !== undefined)("controls and RCON in Docker (091, T9116)"
     expectControlsAudited(agent.audit());
   }, 60_000);
 
-  it("logs in once with a refused password, then not again while the same game runs", async () => {
+  it("logs in once with a refused password, then not again until the game has started again", async () => {
     server.since();
     const wrong = agent.runner("wrong");
     await wrong.next();
+    const asked = Date.now();
     expect(await wrong.control("players.list", 1)).toMatchObject({
       ok: false,
       receipt: "none",
       code: "login-refused",
     });
+    // The game's refusal answers at once, well before the login's own 5 s limit.
+    expect(Date.now() - asked).toBeLessThan(5_000);
     expect(server.since()).toEqual({ logins: [false], commands: [] });
     expect(await wrong.control("players.list", 1)).toMatchObject({
       ok: false,
       code: "rcon-refused",
     });
     expect(server.since()).toEqual({ logins: [], commands: [] });
+
+    // The right password alone changes nothing: only the game's next start does.
+    agent.game("wrong", RCON, "2026-12-20T10:00:00.000000000Z");
+    expect(await wrong.control("players.list", 1)).toMatchObject({ code: "rcon-refused" });
+    expect(server.since()).toEqual({ logins: [], commands: [] });
+    agent.game("wrong", RCON, "2026-12-20T11:00:00.000000000Z");
+    expect(await wrong.control("players.list", 1)).toMatchObject({ ok: true, players: PLAYERS });
+    expect(server.since()).toEqual({ logins: [true], commands: ["#players"] });
     await wrong.close();
   }, 60_000);
 
