@@ -4,6 +4,8 @@ import { normalizeAppDir } from "./app-dir";
 import { listProjectFiles } from "./files";
 import { findDependency, parseJson, type ReadText, readUnits } from "./manifests";
 import { basenameRel, depthOf, dirnameRel, isWithin, joinRel, relativeTo } from "./paths";
+import { parseJsonc } from "./release/context";
+import { miseVersions, toolVersions } from "./runtime-evidence";
 import { firstLine } from "./runtime-versions";
 import { isNonAppEnvDir, isRuntimeCodeFile, isSourceFile } from "./sources";
 import { MAX_SOURCE_FILES, stripComments } from "./trusted-proxy";
@@ -12,7 +14,8 @@ import { MAX_SOURCE_FILES, stripComments } from "./trusted-proxy";
 export type DetectedJsRuntime = "bun" | "deno" | "node";
 
 /**
- * A fact that names a runtime. `start-script` and `dev-script` are package.json's scripts,
+ * A fact that names a runtime. `start-script` and `dev-script` are package.json's
+ * scripts (without a `start`, `start-script` is `start:prod` or `serve`),
  * `deno-task` is `deno.json`'s `start` task; `fresh`, `oak` and `hono` are the Deno builds of those
  * frameworks, imported by the app's code; `package.json` alone stands for Node.js, the default.
  */
@@ -50,7 +53,7 @@ export interface JsRuntimeSignals {
   signals: JsRuntimeSignal[];
   /** The version of `runtime` the app declares, as written (a range included), and where. */
   version?: { version: string; file: string };
-  /** The app's `start` script (package.json) or task (`deno.json`). */
+  /** The script (package.json) or task (`deno.json`) that starts the app. */
   start?: { command: string; file: string };
   /**
    * The file the runtime is given: the one the start command (else the dev one) names, which may be
@@ -59,6 +62,8 @@ export interface JsRuntimeSignals {
   entry?: string;
 }
 
+/** Scripts that start an app in production when it has no `start`, the likeliest first. */
+const PRODUCTION_SCRIPTS = ["start:prod", "serve"];
 const DENO_CONFIGS = ["deno.json", "deno.jsonc"];
 const BUN_LOCKFILES = ["bun.lock", "bun.lockb"];
 
@@ -73,7 +78,7 @@ const DENO_FRAMEWORKS: readonly [JsRuntimeMarker, RegExp][] = [
 const EDGE_FUNCTIONS = /(?:^|\/)(?:supabase\/functions|netlify\/edge-functions)\//;
 
 const IMPORT = /\b(?:from|import)\s*(?:\(\s*)?["']([^"']+)["']/g;
-const BUN_SERVE = /\bBun\.serve\s*[(<]|\bimport\s*\{[^{}]*\bserve\b[^{}]*\}\s*from\s*["']bun["']/;
+const BUN_SERVE = /\bBun\.serve\s*[(<]/;
 const DENO_SERVE = /\bDeno\.serve\s*[(<]/;
 
 /**
@@ -81,9 +86,10 @@ const DENO_SERVE = /\bDeno\.serve\s*[(<]/;
  * repository root), read from the app's folder when it has a package.json or `deno.json`, else from
  * the repository root. Lockfiles and version files may also be at the root.
  *
- * A `start` script decides: what it runs is what production runs, and a package's own command
- * (`next start`) runs on Node.js. Without one (or when it runs a shell script or a binary), the
- * markers of Deno and then Bun do. Next to a package.json, `deno.json` and `deno.lock` may only be
+ * A `start` script decides (without one, `start:prod` or `serve`) when what it runs is certain.
+ * Otherwise the markers of Deno and then Bun do, and an app with neither runs on Node.js. Elysia
+ * is a marker only when the app's code imports more than its types and the app doesn't run on
+ * Node.js, by its adapter or its dev script. Next to a package.json, `deno.json` and `deno.lock` may only be
  * tooling, so they need a `start` task that runs Deno, or code for Deno. A Bun lockfile only means
  * that Bun installs the packages.
  */
@@ -106,10 +112,15 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
   const config = parseJsonc(configFile === undefined ? undefined : await read(configFile));
   const commands: Commands = {
     scripts: unit?.packageJson?.scripts ?? {},
-    tasks: denoTasks(config.tasks),
+    tasks: denoTasks(config),
   };
 
-  const scriptStart = commands.scripts.start;
+  // Without a `start` script, another production one, when what it runs is certain.
+  const startName =
+    commands.scripts.start !== undefined
+      ? "start"
+      : PRODUCTION_SCRIPTS.find((name) => runs(commands.scripts[name], commands).runtime);
+  const scriptStart = startName === undefined ? undefined : commands.scripts[startName];
   const taskStart = commands.tasks.start;
   const script = runs(scriptStart, commands);
   const task = runs(taskStart, commands);
@@ -131,9 +142,12 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
   }
   const enginesBun = enginesOf(parseJson(await read(packageFile))).bun;
   if (enginesBun !== undefined) bun.push({ marker: "engines.bun", file: packageFile });
-  const elysia = unit === undefined ? undefined : findDependency(unit, "npm", "elysia");
-  if (elysia?.dev === false) bun.push({ marker: "elysia", file: packageFile });
-  bun.push(...code.bun);
+  // Elysia also runs on Node.js, with its adapter.
+  const onNode = dev.runtime === "node" && dev.file !== undefined;
+  const npm = (name: string) =>
+    unit !== undefined && findDependency(unit, "npm", name)?.dev === false;
+  const elysia = npm("elysia") && !npm("@elysiajs/node") && !onNode;
+  bun.push(...code.bun.filter(({ marker }) => marker !== "elysia" || elysia));
   deno.push(...code.deno);
   // A dev script counts only when it runs the app's own file: `bunx --bun vite` is a build tool.
   if (scriptStart === undefined && dev.file !== undefined) {
@@ -182,7 +196,7 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
     (run) => run.runtime === runtime && run.file !== undefined,
   )?.file;
   const entry =
-    (named === undefined ? undefined : inRepo(folder, named)) ??
+    (named === undefined ? undefined : entryFile(folder, named, files)) ??
     (await packageEntry(packageFile, read, files)) ??
     (runtime === "node" ? undefined : code[runtime].find(startsServer)?.file) ??
     (runtime === "deno" ? code.deno[0]?.file : undefined);
@@ -202,18 +216,6 @@ async function firstText(names: readonly string[], read: ReadText): Promise<stri
   return undefined;
 }
 
-/** JSON with comments and trailing commas, as `deno.json` may hold; `{}` when it isn't an object. */
-function parseJsonc(text: string | undefined): Record<string, unknown> {
-  if (text === undefined) return {};
-  const data = parseJson(
-    stripComments(text, "js").replace(
-      /("(?:\\.|[^"\\])*")|,(\s*[}\]])/g,
-      (_match, quoted?: string, close?: string) => quoted ?? close ?? "",
-    ),
-  );
-  return isRecord(data) ? data : {};
-}
-
 function strings(value: unknown): Record<string, string> {
   if (!isRecord(value)) return {};
   return Object.fromEntries(
@@ -223,11 +225,12 @@ function strings(value: unknown): Record<string, string> {
   );
 }
 
-const importsOf = (config: Record<string, unknown>) => strings(config.imports);
+const importsOf = (config: unknown) => strings(isRecord(config) ? config.imports : undefined);
 const enginesOf = (pkg: unknown) => strings(isRecord(pkg) ? pkg.engines : undefined);
 
 /** `deno.json`'s tasks: a command, or an object with one. */
-function denoTasks(tasks: unknown): Record<string, string> {
+function denoTasks(config: unknown): Record<string, string> {
+  const tasks = isRecord(config) ? config.tasks : undefined;
   if (!isRecord(tasks)) return {};
   return strings(
     Object.fromEntries(
@@ -273,7 +276,16 @@ async function codeSignals(
     const text = stripComments((await read(file)) ?? "", "js");
     if (BUN_SERVE.test(text)) add(bun, "Bun.serve", file);
     if (DENO_SERVE.test(text)) add(deno, "Deno.serve", file);
-    for (const [, written = ""] of text.matchAll(IMPORT)) {
+    let end = 0;
+    for (const match of text.matchAll(IMPORT)) {
+      const [statement, written = ""] = match;
+      // `import "x"` and `import("x")` have no names; `from "x"` has them before it.
+      const names = statement.startsWith("from")
+        ? importedValues(text.slice(end, match.index))
+        : ["*"];
+      end = match.index + statement.length;
+      if (written === "bun" && names.includes("serve")) add(bun, "Bun.serve", file);
+      if (written === "elysia" && names.length > 0) add(bun, "elysia", file);
       if (written === "bun:sqlite") add(bun, "bun:sqlite", file);
       const specifier = resolveImport(written, imports);
       for (const [framework, pattern] of DENO_FRAMEWORKS) {
@@ -284,6 +296,20 @@ async function codeSignals(
   const list = (from: Map<JsRuntimeMarker, string>) =>
     [...from].map(([marker, file]) => ({ marker, file }));
   return { bun: list(bun), deno: list(deno) };
+}
+
+/**
+ * The names an import or re-export takes as values, from the text between the import before it and
+ * its `from`: none for `import type { A }` or `import { type A }`.
+ */
+function importedValues(text: string): string[] {
+  const clause = text.split(/\b(?:import|export)\b/).at(-1) ?? "";
+  if (/^\s*type\s*[\w$*{]/.test(clause)) return [];
+  return clause
+    .split(/[{},]/)
+    .map((part) => part.trim())
+    .filter((part) => part !== "" && !/^type\s/.test(part))
+    .map((part) => part.split(/\s/)[0] ?? part);
 }
 
 /** What `specifier` stands for in an import map: its own entry, else the longest `prefix/` one. */
@@ -307,12 +333,16 @@ interface Run {
 }
 
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
+/** A path without an extension: `.`, `./src` or `src/index`. */
+const BARE_PATH = /^\.$|\/[^./]+\/?$/;
+const REMOTE = /^(?:https?|jsr|npm):/;
+/** Programs that always run the file they are given on Node.js. */
+const NODE_PROGRAMS = new Set(["node", "nodejs", "nodemon", "ts-node", "ts-node-dev", "tsx"]);
 /** Flags of the runtimes whose value is the next word. */
 const VALUE_FLAGS = new Set([
   "-c",
   "-r",
   "--config",
-  "--cwd",
   "--env-file",
   "--import",
   "--import-map",
@@ -320,73 +350,124 @@ const VALUE_FLAGS = new Set([
   "--preload",
   "--require",
 ]);
+/** Flags that run a command in another folder or workspace package. */
+const ELSEWHERE = /^(?:--(?:cwd|dir|filter|prefix|workspaces?)(?:=|$)|-[CFw]$)/;
 /** Subcommands of Bun and Deno that never run the app. */
 const TOOLING = new Set(
   "add bench build cache check compile fmt i install lint test upgrade".split(" "),
 );
 
 /**
- * What `command` runs, through the package scripts and Deno tasks it names (`seen`, those already
- * followed): its last part (`build && node server.js`), without variables set before it.
+ * What `command` runs, when that is certain: its last part (`build && node server.js`), through the
+ * package scripts and Deno tasks it names (`seen`, those already followed) and `--` or `npx` before
+ * Bun. Any other command, a package's own (`next start`) included, gives no runtime.
  */
 function runs(
   command: string | undefined,
   commands: Commands,
   seen: ReadonlySet<string> = new Set(),
 ): Run {
-  const words = (command?.split(/&&|;/).at(-1) ?? "")
+  const last = command?.split(/&&|;/).at(-1) ?? "";
+  // A quote left open: the split went through another program's argument (`concurrently "a && b"`).
+  if ((last.match(/"/g)?.length ?? 0) % 2 === 1 || (last.match(/'/g)?.length ?? 0) % 2 === 1) {
+    return {};
+  }
+  const words = last
     .split(/\s+/)
     .map((word) => word.replace(/^["']|["']$/g, ""))
     .filter((word) => word !== "");
-  while (words[0] !== undefined && /^(?:\w+=.*|cross-env|env|exec)$/.test(words[0])) words.shift();
-  const [program, ...args] = words;
+  if (words.includes("&") || words.includes("||")) return {};
+  const pipe = words.indexOf("|");
+  const run = runsWords(pipe === -1 ? words : words.slice(0, pipe), commands, seen);
+  // After `cd server &&` the file is relative to another folder.
+  return /(?:^|[;&\s])cd\s/.test(command ?? "") && run.runtime ? { runtime: run.runtime } : run;
+}
+
+function runsWords(all: readonly string[], commands: Commands, seen: ReadonlySet<string>): Run {
+  const start = all.findIndex((word) => !/^(?:\w+=.*|cross-env|env|exec)$/.test(word));
+  const [program, ...args] = start === -1 ? [] : all.slice(start);
   if (program === undefined) return {};
-  const [first, second] = positional(args);
-  const follow = (kind: keyof Commands, name: string | undefined): Run | undefined => {
+  const follow = (kind: keyof Commands, name: string | undefined): Run => {
     const next = name === undefined ? undefined : commands[kind][name];
     const key = `${kind}:${name}`;
-    return next === undefined || seen.has(key)
-      ? undefined
-      : runs(next, commands, new Set([...seen, key]));
+    return next === undefined || seen.has(key) ? {} : runs(next, commands, new Set([...seen, key]));
   };
-  const withFile = (runtime: DetectedJsRuntime, file: string | undefined): Run =>
-    file !== undefined && SCRIPT_FILE.test(file) && !/^(?:https?|jsr|npm):/.test(file)
-      ? { runtime, file }
-      : { runtime };
+  const on = (runtime: DetectedJsRuntime, file: string | undefined): Run =>
+    file === undefined ? { runtime } : { runtime, file };
 
+  if (NODE_PROGRAMS.has(program)) {
+    // nodemon can run another program (`--exec bun`).
+    if (args.includes("--exec") || args.includes("-x")) return {};
+    return on("node", fileIn(positional(args)));
+  }
   switch (program) {
     case "deno": {
-      if (first === undefined || TOOLING.has(first)) return {};
-      if (first === "task") {
-        return withFile("deno", (follow("tasks", second) ?? follow("scripts", second))?.file);
-      }
-      return withFile("deno", first === "run" || first === "serve" ? second : first);
+      const [first] = positional(args);
+      if (first !== undefined && TOOLING.has(first)) return {};
+      if (first === "task") return on("deno", taskFile(args, follow));
+      return on("deno", fileIn(positional(args)));
     }
     case "bun":
     case "bunx": {
-      // Bun runs a package's command on Node.js, as its first line asks, unless `--bun` is given.
-      const forced = args.includes("--bun");
-      const command: Run = { runtime: forced ? "bun" : "node" };
-      if (program === "bunx" || first === "x") return command;
-      if (first === undefined || TOOLING.has(first)) return {};
-      const target = first === "run" ? second : first;
-      if (target !== undefined && (SCRIPT_FILE.test(target) || target.startsWith("."))) {
-        return withFile("bun", target);
-      }
-      const script = follow("scripts", target);
-      if (script === undefined) return command;
-      return forced ? { ...script, runtime: "bun" } : script;
+      if (args.some((word) => ELSEWHERE.test(word))) return {};
+      // Bun runs a package's command as its first line asks, on Node.js, unless `--bun` is given.
+      const forced: Run = args.includes("--bun") ? { runtime: "bun" } : {};
+      const [first] = positional(args);
+      if (program === "bunx" || first === "x") return forced;
+      if (first !== undefined && TOOLING.has(first)) return {};
+      const target = targetOf(
+        first === "run" ? args.slice(args.indexOf("run") + 1) : args,
+        commands,
+      );
+      if (target !== undefined && isFile(target)) return on("bun", target);
+      return { ...follow("scripts", target), ...forced };
     }
     case "npm":
     case "pnpm":
-    case "yarn":
-      return follow("scripts", first === "run" ? second : first) ?? { runtime: "node" };
-    default:
-      // A shell script or a program of the app's own (one `bun build --compile` made).
-      if (/^(?:ba)?sh$|\.sh$/.test(program)) return {};
-      if (/^\.{0,2}\//.test(program) && !program.includes("node_modules/.bin/")) return {};
-      return withFile("node", first);
+    case "yarn": {
+      if (args.some((word) => ELSEWHERE.test(word))) return {};
+      const [first, second] = positional(args);
+      return follow("scripts", first === "run" ? second : first);
+    }
+    case "npx": {
+      const bun = args.findIndex((word) => !word.startsWith("-"));
+      return /^bun(?:@|$)/.test(args[bun] ?? "")
+        ? runsWords(["bun", ...args.slice(bun + 1)], commands, seen)
+        : {};
+    }
+    default: {
+      const inner = args.indexOf("--");
+      return inner === -1 ? {} : runsWords(args.slice(inner + 1), commands, seen);
+    }
   }
+}
+
+const isFile = (word: string) =>
+  !REMOTE.test(word) && (SCRIPT_FILE.test(word) || BARE_PATH.test(word));
+
+/** The file among `words`: the first script, else the first path without an extension. */
+const fileIn = (words: readonly string[]) =>
+  words.find((word) => SCRIPT_FILE.test(word) && !REMOTE.test(word)) ?? words.find(isFile);
+
+/** The file a `deno task <name>` runs, from `deno.json`'s task, else package.json's script. */
+function taskFile(
+  args: readonly string[],
+  follow: (kind: keyof Commands, name: string | undefined) => Run,
+): string | undefined {
+  const [, name] = positional(args);
+  return follow("tasks", name).file ?? follow("scripts", name).file;
+}
+
+/**
+ * The file or package script `bun` is given: the first word that isn't a flag. One after a flag may
+ * be the flag's value (`--port 3000`), so it counts only as a file or a script of the app.
+ */
+function targetOf(args: readonly string[], { scripts }: Commands): string | undefined {
+  return args.find((word, index) => {
+    const before = args[index - 1] ?? "";
+    if (word.startsWith("-") || VALUE_FLAGS.has(before)) return false;
+    return !before.startsWith("-") || isFile(word) || scripts[word] !== undefined;
+  });
 }
 
 /** The words of `args` that are neither flags nor the value of one. */
@@ -400,6 +481,15 @@ function positional(args: readonly string[]): string[] {
 function inRepo(folder: string, file: string): string | undefined {
   const path = posix.normalize(joinRel(folder, file));
   return path.startsWith("../") || path.startsWith("/") ? undefined : path;
+}
+
+/** The repo-relative file a command names, with its extension found when it is left out. */
+function entryFile(folder: string, file: string, files: ReadonlySet<string>): string | undefined {
+  const path = inRepo(folder, file)?.replace(/\/$/, "");
+  if (path === undefined || SCRIPT_FILE.test(path)) return path;
+  return ["", "/index"]
+    .flatMap((name) => ["ts", "tsx", "js", "mjs", "mts"].map((ext) => `${path}${name}.${ext}`))
+    .find((candidate) => files.has(candidate));
 }
 
 /** package.json's `module`, else its `main`, when the file is in the repository. */
@@ -423,7 +513,8 @@ const VERSION_FILES: Record<DetectedJsRuntime, readonly string[]> = {
 
 /**
  * The version of `runtime` declared in `folders`, nearest first: a version file, else package.json's
- * (`packageManager` then `engines.bun` for Bun, `volta` then `engines.node` for Node.js).
+ * (`packageManager` then `engines.bun` for Bun, `volta` then `engines.node` for Node.js), else
+ * `.tool-versions` or `mise.toml`.
  */
 async function declaredVersion(
   runtime: DetectedJsRuntime,
@@ -437,8 +528,7 @@ async function declaredVersion(
       if (version !== undefined) return { version, file };
     }
   }
-  if (runtime === "deno") return undefined;
-  for (const folder of folders) {
+  for (const folder of runtime === "deno" ? [] : folders) {
     const file = joinRel(folder, "package.json");
     const pkg = parseJson(await read(file));
     if (!isRecord(pkg)) continue;
@@ -448,6 +538,16 @@ async function declaredVersion(
         : strings(pkg.volta).node;
     const version = pinned ?? enginesOf(pkg)[runtime];
     if (version !== undefined) return { version, file };
+  }
+  for (const [name, versions] of [
+    [".tool-versions", toolVersions],
+    ["mise.toml", miseVersions],
+  ] as const) {
+    for (const folder of folders) {
+      const file = joinRel(folder, name);
+      const [version] = versions((await read(file)) ?? "", runtime);
+      if (version !== undefined) return { version, file };
+    }
   }
   return undefined;
 }

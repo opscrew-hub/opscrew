@@ -32,7 +32,7 @@ describe("Bun", () => {
     expect(found).toEqual({
       runtime: "bun",
       signals: [
-        { marker: "elysia", file: "package.json" },
+        { marker: "elysia", file: "src/index.ts" },
         { marker: "dev-script", file: "package.json" },
         { marker: "bun-lockfile", file: "bun.lock" },
       ],
@@ -40,9 +40,51 @@ describe("Bun", () => {
     });
   });
 
+  const SERVER = 'import { Elysia } from "elysia";\nnew Elysia().listen(3000);\n';
+
   it("ignores elysia as a development dependency", async () => {
-    const found = await runtimeOf({ "package.json": pkg({ devDependencies: { elysia: "1" } }) });
+    const found = await runtimeOf({
+      "package.json": pkg({ devDependencies: { elysia: "1" } }),
+      "index.ts": SERVER,
+    });
     expect(found.runtime).toBe("node");
+  });
+
+  it("ignores elysia when the code imports only its types, as a typed client does", async () => {
+    for (const text of [
+      'import { treaty } from "@elysiajs/eden";\nimport type { Elysia } from "elysia";\n',
+      'import { type Elysia, type Context } from "elysia";\n',
+      'import type * as E from "elysia";\n',
+      'export type { Elysia } from "elysia";\n',
+      "export {};\n",
+    ]) {
+      const found = await runtimeOf({
+        "package.json": pkg({
+          scripts: { dev: "vite" },
+          dependencies: { elysia: "1", "@elysiajs/eden": "1" },
+        }),
+        "src/main.ts": text,
+      });
+      expect(found.runtime, text).toBe("node");
+    }
+    for (const text of [
+      'import { type Context, Elysia } from "elysia";\n',
+      'import type { A } from "./a";\nimport Elysia from "elysia";\n',
+      'const { Elysia } = await import("elysia");\n',
+    ]) {
+      const files = { "package.json": pkg({ dependencies: { elysia: "1" } }), "src/main.ts": text };
+      expect((await runtimeOf(files)).runtime, text).toBe("bun");
+    }
+  });
+
+  it("leaves an Elysia app on Node by its adapter or a dev script that runs Node", async () => {
+    for (const fields of [
+      { dependencies: { elysia: "1", "@elysiajs/node": "1" } },
+      { dependencies: { elysia: "1" }, scripts: { dev: "tsx watch src/index.ts" } },
+    ]) {
+      const found = await runtimeOf({ "package.json": pkg(fields), "src/index.ts": SERVER });
+      expect(found.runtime, JSON.stringify(fields)).toBe("node");
+    }
   });
 
   it("reads Bun.serve in the app's code, called on Bun or imported from it", async () => {
@@ -108,9 +150,70 @@ describe("Bun", () => {
   it("lets the markers decide when the start script runs a compiled binary", async () => {
     const found = await runtimeOf({
       "package.json": pkg({ scripts: { start: "./server" }, dependencies: { elysia: "1" } }),
+      "index.ts": SERVER,
     });
     expect(found.runtime).toBe("bun");
     expect(found.start?.command).toBe("./server");
+  });
+
+  it("reads Bun behind its flags, a wrapper's --, npx and a path without an extension", async () => {
+    for (const start of [
+      "bun --port 3000 src/index.ts",
+      "bun run src/index",
+      "bun run ./src",
+      "bun ./src/",
+      "dotenvx run -- bun src/index.ts",
+      "dotenvx run -f .env -- bun run src/index.ts",
+      "npx bun src/index.ts",
+      "npx -y bun@1.3 run src/index.ts",
+      "bun src/index.ts | pino-pretty",
+    ]) {
+      const found = await runtimeOf({
+        "package.json": pkg({ scripts: { start } }),
+        "src/index.ts": "export default {};\n",
+      });
+      expect(markers(found), start).toEqual(["start-script"]);
+      expect(found.runtime, start).toBe("bun");
+      expect(found.entry, start).toBe("src/index.ts");
+    }
+  });
+
+  it("names no entry for a command that first changes folder", async () => {
+    const found = await runtimeOf({
+      "package.json": pkg({ scripts: { start: "cd server && bun index.ts" } }),
+    });
+    expect(found.runtime).toBe("bun");
+    expect(found.entry).toBeUndefined();
+  });
+
+  it("lets the code decide when what the start script runs isn't certain", async () => {
+    for (const start of [
+      "bun run --filter api start",
+      "turbo run start",
+      "npm --prefix server start",
+      "npx some-server",
+      "nodemon --exec bun src/index.ts",
+      'concurrently "tsc -w && node a.js" "bun b.ts"',
+      "node a.js & bun b.ts",
+      "bun run index",
+      "vite preview -- --port 3000",
+      "next start",
+    ]) {
+      const scripts = { start };
+      const files = { "package.json": pkg({ scripts }), "index.ts": "Bun.serve({ fetch });\n" };
+      const found = await runtimeOf(files);
+      expect(found.runtime, start).toBe("bun");
+      expect(markers(found), start).toEqual(["Bun.serve"]);
+      expect((await runtimeOf({ "package.json": pkg({ scripts }) })).runtime, start).toBe("node");
+    }
+  });
+
+  it("falls back to .tool-versions and mise.toml for the version", async () => {
+    const files = { "package.json": pkg({ scripts: { start: "bun index.ts" } }) };
+    const asdf = await runtimeOf({ ...files, ".tool-versions": "nodejs 24.1.0\nbun 1.3.4\n" });
+    expect(asdf.version).toEqual({ version: "1.3.4", file: ".tool-versions" });
+    const mise = await runtimeOf({ "deno.json": "{}", "mise.toml": '[tools]\ndeno = "2.6"\n' });
+    expect(mise.version).toEqual({ version: "2.6", file: "mise.toml" });
   });
 
   it("takes the version from .bun-version, then packageManager, then engines.bun", async () => {
@@ -196,6 +299,13 @@ describe("Deno", () => {
     expect(markers(found)).toEqual(["Deno.serve", "deno-config"]);
   });
 
+  it("finds the entry after a flag's value", async () => {
+    const found = await runtimeOf({
+      "deno.json": json({ tasks: { start: "deno serve --port 8000 main.ts" } }),
+    });
+    expect(found.entry).toBe("main.ts");
+  });
+
   it("reads a package.json start script that runs Deno", async () => {
     const found = await runtimeOf({
       "package.json": pkg({ scripts: { start: "deno run -A npm:srvx" } }),
@@ -245,11 +355,27 @@ describe("Node.js", () => {
     expect(found.runtime).toBe("node");
   });
 
+  it("takes a production script before the dev one when there is no start", async () => {
+    for (const name of ["start:prod", "serve"]) {
+      const found = await runtimeOf({
+        "package.json": pkg({
+          scripts: { dev: "bun --watch src/index.ts", [name]: "node dist/index.js" },
+        }),
+      });
+      expect(found, name).toEqual({
+        runtime: "node",
+        signals: [{ marker: "start-script", file: "package.json" }],
+        start: { command: "node dist/index.js", file: "package.json" },
+        entry: "dist/index.js",
+      });
+    }
+    const preview = { dev: "bun src/index.ts", serve: "vite preview" };
+    expect((await runtimeOf({ "package.json": pkg({ scripts: preview }) })).runtime).toBe("bun");
+  });
+
   it("stays Node when Bun only runs a package's command", async () => {
     for (const start of ["bun run next start", "bunx next start", "next start"]) {
-      const found = await runtimeOf({
-        "package.json": pkg({ scripts: { start }, engines: { bun: "1" } }),
-      });
+      const found = await runtimeOf({ "package.json": pkg({ scripts: { start } }) });
       expect(found.runtime, start).toBe("node");
     }
     const forced = await runtimeOf({
@@ -329,6 +455,23 @@ describe("the app's folder", () => {
     expect(found.runtime).toBe("bun");
   });
 });
+
+it("reads code with long runs of import names or blank lines quickly", async () => {
+  const PAD = 200_000;
+  for (const pad of [
+    `import {${" serve".repeat(PAD / 5)}\n`,
+    "import {".repeat(PAD / 5),
+    `import ${"\n".repeat(PAD)}`,
+    `Bun.serve${"\r\n".repeat(PAD)};`,
+    'from "x" '.repeat(PAD / 10),
+  ]) {
+    const text = `${pad}\nimport { serve } from "bun";\n`;
+    const started = performance.now();
+    const found = await runtimeOf({ "package.json": pkg(), "index.ts": text });
+    expect(performance.now() - started, pad.slice(0, 20)).toBeLessThan(5_000);
+    expect(markers(found), pad.slice(0, 20)).toEqual(["Bun.serve"]);
+  }
+}, 60_000);
 
 it("finds no runtime in a repository without JavaScript", async () => {
   expect(await runtimeOf({ "main.py": "print()\n" })).toEqual({ signals: [] });
