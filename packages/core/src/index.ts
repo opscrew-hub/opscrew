@@ -38,6 +38,7 @@ export * from "./holds";
 export * from "./http";
 export * from "./key-lines";
 export * from "./key-permissions";
+export * from "./line-redactor";
 export * from "./mesh";
 export * from "./oidc";
 export * from "./paths";

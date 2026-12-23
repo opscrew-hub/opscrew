@@ -20,7 +20,7 @@ export interface LoopOptions {
   policy: ToolPolicy;
   audit: AuditLog;
   redact: (text: string) => string;
-  /** {@link redact} that keeps a text's lines (normally `Redactor.redactLines`). */
+  /** {@link redact} that keeps a text's lines (normally `lineRedactor(redactor)`). */
   redactLines?: (text: string) => string;
   approvals?: { request(request: ApprovalRequest): Promise<{ approved: boolean }> };
   platform?: NodeJS.Platform;

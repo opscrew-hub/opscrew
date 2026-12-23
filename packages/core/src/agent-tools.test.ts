@@ -19,6 +19,7 @@ import {
   builtinToolSchemas,
   executeBuiltinTool,
   gateAndRunBuiltinTool,
+  lineRedactor,
   Redactor,
   resolveBashCommand,
   resolveGitBashWindows,
@@ -906,7 +907,7 @@ describe("gateAndRunBuiltinTool", () => {
     const enabledTools = new Set(["Read", "Grep", "Bash"]);
     const real = () => {
       const redactor = new Redactor();
-      return { redact: redactor.redact, redactLines: redactor.redactLines, enabledTools };
+      return { redact: redactor.redact, redactLines: lineRedactor(redactor), enabledTools };
     };
     const leaked = (output: string) => body.filter((line) => output.includes(line));
 
@@ -939,7 +940,7 @@ describe("gateAndRunBuiltinTool", () => {
       const h = harness(
         root,
         { decision: "allow" },
-        { redact: redactor.redact, redactLines: redactor.redactLines },
+        { redact: redactor.redact, redactLines: lineRedactor(redactor) },
       );
       const result = await gateAndRunBuiltinTool("Read", { file_path: "a.txt", offset: 3 }, h.gate);
       expect(result.output).toBe("3\t[REDACTED:MY_VALUE]\n4\tend");

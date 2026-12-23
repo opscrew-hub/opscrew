@@ -175,12 +175,7 @@ function compile(rule: RedactionRule): CompiledRule {
   return { rule, pattern: new RegExp(rule.pattern.source, [...flags].join("")) };
 }
 
-/** `replacement`, once for each line of `secret` that has text when `keepLines` is set. */
-function placeholderFor(secret: string, replacement: string, keepLines: boolean): string {
-  return keepLines ? secret.replace(/[^\r\n]+/g, () => replacement) : replacement;
-}
-
-function applyRule(text: string, { rule, pattern }: CompiledRule, keepLines: boolean): string {
+function applyRule(text: string, { rule, pattern }: CompiledRule): string {
   const group = rule.group ?? 0;
   pattern.lastIndex = 0;
   const spans: Array<[number, number]> = [];
@@ -203,8 +198,7 @@ function applyRule(text: string, { rule, pattern }: CompiledRule, keepLines: boo
   let out = "";
   let cursor = 0;
   for (const [start, end] of spans) {
-    out +=
-      text.slice(cursor, start) + placeholderFor(text.slice(start, end), replacement, keepLines);
+    out += text.slice(cursor, start) + replacement;
     cursor = end;
   }
   return out + text.slice(cursor);
@@ -253,11 +247,12 @@ export interface RedactorOptions {
 
 /**
  * Masks secrets in text: registered literal values first (longest first), then pattern rules,
- * then registered names (whole names only). `redact`, `redactLines`, `redactSecrets` and
- * `redactDeep` are bound and can be passed around as plain functions.
+ * then registered names (whole names only). `redact`, `redactSecrets` and `redactDeep` are bound
+ * and can be passed around as plain functions. `rules` and `literalsByLength` are for
+ * `lineRedactor`, which masks line by line.
  */
 export class Redactor {
-  private readonly rules: CompiledRule[];
+  readonly rules: readonly CompiledRule[];
   private readonly literals = new Map<string, string>();
   private sortedLiterals: Array<[string, string]> | undefined;
   /** Registered names, lower-cased, with their placeholder. */
@@ -311,45 +306,35 @@ export class Redactor {
   }
 
   /** Returns `text` with every registered literal, rule match and name replaced by a placeholder. */
-  readonly redact = (text: string): string => this.withoutNames(this.mask(text, false));
-
-  /**
-   * {@link redact} for a text whose lines are counted, such as a file a part of which is shown: each
-   * line of a secret that spans several becomes the placeholder, so the text keeps its lines.
-   */
-  readonly redactLines = (text: string): string => this.withoutNames(this.mask(text, true));
+  readonly redact = (text: string): string => {
+    const out = this.redactSecrets(text);
+    const names = this.namesPattern();
+    return names === undefined ? out : out.replace(names, (name) => this.nameReplacement(name));
+  };
 
   /**
    * {@link redact} without the registered names ({@link addName}): only literals and rule matches
    * are masked. For values OpsCrew saves and later runs or parses, such as a start command, where
    * hiding a name (a folder called like the server) would change the value.
    */
-  readonly redactSecrets = (text: string): string => this.mask(text, false);
+  readonly redactSecrets = (text: string): string => {
+    let out = text;
+    for (const [literal, replacement] of this.literalsByLength()) {
+      if (out.includes(literal)) out = out.split(literal).join(replacement);
+    }
+    for (const rule of this.rules) out = applyRule(out, rule);
+    return out;
+  };
 
   /** {@link redactDeep} with this redactor. */
   readonly redactDeep = <T>(value: T): T => redactDeep(value, this.redact);
-
-  private mask(text: string, keepLines: boolean): string {
-    let out = text;
-    for (const [literal, replacement] of this.literalsByLength()) {
-      if (!out.includes(literal)) continue;
-      out = out.split(literal).join(placeholderFor(literal, replacement, keepLines));
-    }
-    for (const rule of this.rules) out = applyRule(out, rule, keepLines);
-    return out;
-  }
-
-  private withoutNames(text: string): string {
-    const names = this.namesPattern();
-    return names === undefined ? text : text.replace(names, (name) => this.nameReplacement(name));
-  }
 
   private namesPattern(): RegExp | undefined {
     if (this.namePattern === undefined) this.namePattern = namesPattern(this.names.keys()) ?? null;
     return this.namePattern ?? undefined;
   }
 
-  private literalsByLength(): Array<[string, string]> {
+  literalsByLength(): Array<[string, string]> {
     this.sortedLiterals ??= [...this.literals].sort(([a], [b]) => b.length - a.length);
     return this.sortedLiterals;
   }

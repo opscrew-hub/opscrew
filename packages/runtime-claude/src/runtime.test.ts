@@ -16,7 +16,7 @@ import type {
   ToolDecision,
   ToolPolicy,
 } from "@opscrew/contracts";
-import { DefaultToolPolicy, MemoryAuditLog, Redactor } from "@opscrew/core";
+import { DefaultToolPolicy, lineRedactor, MemoryAuditLog, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -224,7 +224,7 @@ function setup(
     policy: new DefaultToolPolicy(),
     audit,
     redact: redactor.redact,
-    redactLines: redactor.redactLines,
+    redactLines: lineRedactor(redactor),
     costLedger: { append: async (entry) => void ledger.push(entry) },
     env: { ANTHROPIC_API_KEY: "test", PATH: "/usr/bin" },
     queryFn,

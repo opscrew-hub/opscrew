@@ -193,7 +193,7 @@ export interface ToolExecutionContext {
   /** Applied to an output before it is cut to its limit, so a cut can never split a secret. */
   readonly redact?: (text: string) => string;
   /**
-   * `redact` that keeps a text's lines (normally `Redactor.redactLines`), applied to a whole file
+   * `redact` that keeps a text's lines (normally `lineRedactor(redactor)`), applied to a whole file
    * before a part of it is shown. Without it `redact` is, and the lines after a secret of several
    * lines get other numbers.
    */
