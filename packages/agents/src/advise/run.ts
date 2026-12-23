@@ -10,13 +10,14 @@ import { moveInProgress } from "../provision/guard";
 import { hasDeployment, serverWords } from "../shared";
 import { targetOf } from "../shared/servers";
 import { type ReadingsOptions, readAdvice } from "./readings";
+import { autoscalingRules } from "./rules/autoscaling";
+import { capacityRules } from "./rules/capacity";
 import { componentRules } from "./rules/components";
 import { costRules } from "./rules/cost";
 import { databaseRules } from "./rules/database";
+import { onDemandRules } from "./rules/on-demand";
 import { reliabilityRules } from "./rules/reliability";
-import { scalingRules } from "./rules/scaling";
 import { PLAN } from "./rules/shared";
-import { sizeRules } from "./rules/size";
 import { upkeepRules } from "./rules/upkeep";
 import {
   type AdviceReport,
@@ -32,10 +33,10 @@ import {
 export type { ReadingsOptions as RunAdviseOptions };
 
 const RULES = [
-  sizeRules,
-  scalingRules,
+  capacityRules,
   costRules,
   reliabilityRules,
+  autoscalingRules,
   databaseRules,
   upkeepRules,
   componentRules,
@@ -207,7 +208,8 @@ export async function adviseWithFlags(
     );
   }
   const { readings, checked } = await readAdvice(deps, plan, flags, options);
-  const proposals = RULES.flatMap((rule) => rule(readings)).map((proposal) =>
+  const found = RULES.flatMap((rule) => rule(readings));
+  const proposals = [...found, ...onDemandRules(readings, found)].map((proposal) =>
     proposal.apply.kind === "plan" && planHolds(plan, proposal.apply.change)
       ? alreadyInPlan(proposal, flags)
       : proposal,
@@ -221,6 +223,7 @@ export async function adviseWithFlags(
           ...proposals.filter((p) => p.apply.kind !== "plan" && !SERVER_CATEGORIES.has(p.category)),
         ];
   const { provider } = plan.target;
+  const onDemand = readings.autoscaler?.controller?.onDemand;
   return {
     report: {
       proposals: ordered(kept),
@@ -228,6 +231,7 @@ export async function adviseWithFlags(
       checked,
       notRead: readings.notRead,
       suggestMonitoring: monitoringOf(plan) === undefined && isCloudProvider(provider),
+      ...(onDemand === undefined ? {} : { onDemand }),
     },
     flags,
   };

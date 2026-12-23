@@ -233,6 +233,8 @@ export async function runAwsDrift(
 ): Promise<{
   readonly driftedFiles: readonly string[];
   readonly driftedResources: number;
+  /** Each resource changed outside OpsCrew, with the settings that differ. Never their values. */
+  readonly changedSettings: readonly string[];
   readonly planSummary: PlanSummary;
 }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
@@ -288,6 +290,11 @@ export async function runAwsDrift(
   return {
     driftedFiles,
     driftedResources: (planSummary.drift ?? []).length + planSummary.changes.length,
+    changedSettings: (planSummary.drift ?? []).map((item) =>
+      item.action === "delete"
+        ? `${item.address} no longer exists`
+        : `${item.address}: ${item.attributes.join(", ") || "attributes"} changed`,
+    ),
     planSummary,
   };
 }

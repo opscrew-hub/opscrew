@@ -492,6 +492,7 @@ describe("status and drift", () => {
         draining: "w-2",
         backlog: 3,
         readAt: "2026-12-23T10:01:00.000Z",
+        lastScaleAt: "2026-12-23T10:01:00.000Z",
         cooldownLeftSeconds: 240,
       },
       { worker: "reports", activeCopies: [] },

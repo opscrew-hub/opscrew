@@ -147,11 +147,16 @@ export function priceSource(
   return { source: "static", ...(dates.length === 0 ? {} : { asOf: dates.sort()[0] }) };
 }
 
+/** What a price before or after a change holds: a server's cost, or several servers' together. */
+export type PricedCost = Pick<CostEstimate, "monthly" | "pricesIncludeVat" | "source"> & {
+  asOf?: string;
+};
+
 /**
  * `before` and `after` a change, in `before`'s currency (`after` converted at the fixed rate), with
  * which side includes VAT when one does.
  */
-export function priceChange(before: CostEstimate, after: CostEstimate): ProposalPrice {
+export function priceChange(before: PricedCost, after: PricedCost): ProposalPrice {
   const currency = before.monthly.currency;
   const vat = before.pricesIncludeVat || after.pricesIncludeVat;
   return {

@@ -8,9 +8,17 @@
  */
 import { join } from "node:path";
 import type { ServerPoolApi } from "@opscrew/contracts";
-import { errorText, isUserFacingError, type ProjectPaths, writeFileAtomic } from "@opscrew/core";
+import {
+  errorText,
+  formatMoney,
+  isUserFacingError,
+  listText,
+  type ProjectPaths,
+  plural,
+  writeFileAtomic,
+} from "@opscrew/core";
 import { appDir } from "@opscrew/iac-templates";
-import { type DeployPlan, onOneServer } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, onOneServer } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -108,12 +116,28 @@ const AutoscaleStateFileSchema = z.object({
     .optional(),
 });
 
-/** Minimal non-secret fields read from `.controllers/autoscale.json` for cooldown display. */
+/** What the recipe says of the servers the controller creates (`poolMode: "on-demand"`). */
+const RecipePricingSchema = z.object({
+  provider: z.string().regex(/^[a-z0-9-]{1,64}$/),
+  serverType: z.string().regex(/^[A-Za-z0-9._/-]{1,64}$/),
+  unitMonthlyCost: z.number().finite().positive(),
+  currency: z.enum(["EUR", "USD"]),
+});
+
+/** Minimal non-secret fields read from `.controllers/autoscale.json` for display. */
 const AutoscaleRecipeHintSchema = z.object({
   cooldownSeconds: z.number().int().nonnegative().optional(),
+  policy: z.object({ poolMode: z.string().optional() }).optional().catch(undefined),
+  pricing: RecipePricingSchema.optional().catch(undefined),
+  pricingAsOf: z
+    .string()
+    .regex(/^\d{4}-\d\d-\d\d/)
+    .optional()
+    .catch(undefined),
   workers: z
     .object({
       policy: z.object({
+        poolMode: z.string().optional(),
         workers: z.array(
           z.object({ worker: z.string(), cooldownSeconds: z.number().int().nonnegative() }),
         ),
@@ -135,6 +159,24 @@ export interface ScaledWorkerSummary {
   backlog?: number;
   readAt?: string;
   cooldownLeftSeconds?: number;
+  /** When the last copy of it started or stopped. */
+  lastScaleAt?: string;
+}
+
+/**
+ * The servers the controller created that run now (feature 100): the user pays for each while it
+ * runs. `opscrew secure` and the scheduled disk check don't look at them.
+ */
+export interface ServersOnDemand {
+  /** Their names, in the order they start. */
+  servers: string[];
+  /** Where they are and their type, as the approved recipe says. */
+  provider?: string;
+  serverType?: string;
+  /** What one costs when it runs a whole month; absent when the recipe has no price for it. */
+  monthlyEach?: { amount: number; currency: "EUR" | "USD" };
+  /** The date of that price. */
+  asOf?: string;
 }
 
 /** `/srv/apps/<app>/.controllers/paused`. */
@@ -180,6 +222,10 @@ export interface ControllerStateSummary {
   recipeHashMatches?: boolean;
   activeCopies?: string[];
   cooldownLeftSeconds?: number;
+  /** When the autoscaler last started or stopped a web copy. */
+  lastScaleAt?: string;
+  /** The servers it created that run now; absent when it only uses servers that are kept. */
+  onDemand?: ServersOnDemand;
   /** The autoscaler's workers (feature 100); absent without them. */
   workers?: ScaledWorkerSummary[];
   openAlert?: ControllerActionEntry;
@@ -313,6 +359,46 @@ function parseHashSection(lines: readonly string[] | undefined): string | undefi
   return value !== undefined && SHA256_HEX.test(value) ? value : undefined;
 }
 
+/** The created servers among `active`, `app`'s copy left out, with the recipe's price for one. */
+function serversOnDemand(
+  active: readonly string[],
+  recipe: z.output<typeof AutoscaleRecipeHintSchema>,
+): ServersOnDemand {
+  const { pricing, pricingAsOf } = recipe;
+  return {
+    servers: [...new Set(active)].filter((name) => name !== APP_SERVER),
+    ...(pricing === undefined
+      ? {}
+      : {
+          provider: pricing.provider,
+          serverType: pricing.serverType,
+          monthlyEach: { amount: pricing.unitMonthlyCost, currency: pricing.currency },
+          ...(pricingAsOf === undefined ? {} : { asOf: pricingAsOf }),
+        }),
+  };
+}
+
+/**
+ * How many servers the autoscaler created run now and what they cost, for `status` and `advise`,
+ * with what doesn't look at them.
+ */
+export function serversOnDemandText(o: ServersOnDemand): string {
+  const count = o.servers.length;
+  const what =
+    count === 0
+      ? "none run now, so they cost nothing now"
+      : `${plural(count, "server")} ${count === 1 ? "runs" : "run"} now (${listText(o.servers)})`;
+  const each = o.monthlyEach;
+  const dated = o.asOf === undefined ? "" : `, prices of ${o.asOf.slice(0, 10)}`;
+  const cost =
+    count === 0
+      ? ""
+      : each === undefined
+        ? "; what they cost is not known: the installed recipe has no price for them"
+        : `, each billed for the hours it runs: ${formatMoney(each)} for a whole month${count === 1 ? "" : `, ${formatMoney({ ...each, amount: each.amount * count })} for all of them`} (${o.serverType}${dated})`;
+  return `Servers on demand: ${what}${cost}. \`opscrew secure\` and the scheduled disk check don't look at them: autoscaling deletes each one and makes a new one instead`;
+}
+
 /** Parses the stdout of {@link controllersCommand} into structured per-controller summaries. */
 export function parseControllersOutput(
   stdout: string,
@@ -429,6 +515,9 @@ export function parseControllersOutput(
         ...(entry.readAtMs !== undefined && entry.readAtMs <= MAX_DATE_MS
           ? { readAt: new Date(entry.readAtMs).toISOString() }
           : {}),
+        ...(entry.scaledAtMs !== undefined && entry.scaledAtMs <= MAX_DATE_MS
+          ? { lastScaleAt: new Date(entry.scaledAtMs).toISOString() }
+          : {}),
         // A sleeping worker's first copy doesn't wait for the cooldown its stop left.
         ...(entry.scaledAtMs !== undefined &&
         cooldown !== undefined &&
@@ -443,6 +532,19 @@ export function parseControllersOutput(
       };
     });
     const openAlert = openControllerAlert(autoscaleEntries, "autoscale");
+    const lastScaleAtMs = autoscaleState?.lastScaleAtMs;
+    const pools = [autoscaleRecipe?.policy, autoscaleRecipe?.workers?.policy];
+    const onDemand =
+      autoscaleRecipe === undefined || !pools.some((pool) => pool?.poolMode === "on-demand")
+        ? undefined
+        : serversOnDemand(
+            [
+              ...(activeCopies ?? []),
+              ...(workers ?? []).flatMap((w) => w.activeCopies),
+              ...(workers ?? []).flatMap((w) => w.draining ?? []),
+            ],
+            autoscaleRecipe,
+          );
     controllers.push({
       controller: "autoscale",
       state,
@@ -458,6 +560,10 @@ export function parseControllersOutput(
         : {}),
       ...(activeCopies !== undefined ? { activeCopies } : {}),
       ...(cooldownLeftSeconds !== undefined ? { cooldownLeftSeconds } : {}),
+      ...(lastScaleAtMs !== undefined && lastScaleAtMs > 0 && lastScaleAtMs <= MAX_DATE_MS
+        ? { lastScaleAt: new Date(lastScaleAtMs).toISOString() }
+        : {}),
+      ...(onDemand !== undefined ? { onDemand } : {}),
       ...(workers !== undefined ? { workers } : {}),
       ...(openAlert !== undefined ? { openAlert } : {}),
       recentActions: autoscaleEntries.slice(-5).reverse(),
@@ -669,6 +775,8 @@ export function controllerStatusLines(status: ControllersStatus, flags: string):
       ];
       lines.push(`    Worker ${w.worker}: ${parts.join("; ")}`);
     }
+
+    if (ctrl.onDemand !== undefined) lines.push(`    ${serversOnDemandText(ctrl.onDemand)}.`);
 
     if (ctrl.openAlert !== undefined) {
       lines.push(

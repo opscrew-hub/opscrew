@@ -11,7 +11,12 @@ import { updateServerAddresses } from "../shared/server-record";
 import { APP_HOST, DATA_HOST, splitWorld } from "../status/__fixtures__/split";
 import { HOST_KEY, ScriptedRunner } from "../testing";
 import { type RunSecureOptions, runSecure } from "./run";
-import { type NetworkFilterReader, nativeLoopbackChecks, privateAddressChecks } from "./servers";
+import {
+  type NetworkFilterReader,
+  nativeLoopbackChecks,
+  onDemandServersNote,
+  privateAddressChecks,
+} from "./servers";
 
 const HARDENED_SSHD = [
   "PasswordAuthentication no",
@@ -54,6 +59,26 @@ function hardened(command: string): CommandResult | undefined {
       return undefined;
   }
 }
+
+describe("servers on demand (100)", () => {
+  it("says that secure doesn't look at them, only for a plan that has them", () => {
+    const scaling = (poolMode: string) =>
+      ({ scaling: { autoscale: { poolMode } } }) as unknown as Parameters<
+        typeof onDemandServersNote
+      >[0];
+    expect(onDemandServersNote({})).toEqual([]);
+    const workers = { scaling: { workerAutoscale: { poolMode: "on-demand" } } } as unknown;
+    expect(onDemandServersNote(workers as ReturnType<typeof scaling>)).toHaveLength(1);
+    expect(onDemandServersNote(scaling("kept"))).toEqual([]);
+    expect(onDemandServersNote(scaling("on-demand"))).toEqual([
+      expect.objectContaining({
+        id: "servers-on-demand",
+        status: "skip",
+        message: expect.stringContaining("doesn't look at the servers autoscaling creates"),
+      }),
+    ]);
+  });
+});
 
 /** Outside view: the app's server answers 22, 80 and 443; server data only 22. */
 const outside: TcpConnect = async (host, port) =>
