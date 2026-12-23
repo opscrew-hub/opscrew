@@ -64,7 +64,7 @@ describe("vultr provider definition", () => {
   it("declares volume pricing and builds volume module arguments", () => {
     expect(definition.offering.volume).toEqual({
       perGbMonth: 0.1,
-      pricesAsOf: "2026-12-12T00:00:00.000Z",
+      pricesAsOf: "2026-12-23T00:00:00.000Z",
       pricingSource: "https://www.vultr.com/products/block-storage/",
       billing: "hourly",
     });

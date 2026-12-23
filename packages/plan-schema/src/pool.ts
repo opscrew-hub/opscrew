@@ -26,10 +26,13 @@ export const POOL_HOURS_A_MONTH = 744;
 export const MAX_POOL_SLOTS = SERVER_ADDRESS_RANGE.last - SERVER_ADDRESS_RANGE.first + 1;
 
 /** A location or server type as providers write them: `nbg1`, `de/fra/1`, `STARTER-2xCPU-4GB`. */
-const providerId = (what: string, example: string) =>
-  z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/, {
-    message: `must be the provider's own name of a ${what}, such as ${example}`,
-  });
+const providerId = (what: string, example: string) => {
+  const message = `must be the provider's own name of a ${what}, such as ${example}`;
+  return z
+    .string()
+    .max(64, { message })
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/, { message });
+};
 
 /** What one hour of a created server costs, with its public address and its disk. */
 export const PoolHourlyPriceSchema = z.strictObject({
@@ -170,15 +173,26 @@ export interface PoolIssue {
   message: string;
 }
 
+/**
+ * What a plan with copies on demand and no pool is told. Only the install says it: `on-demand` is
+ * refused as not built yet, and asking for a pool as well would contradict that. T10008, which
+ * accepts `on-demand`, reports it in {@link poolIssues} too.
+ */
+export const MISSING_POOL: PoolIssue = {
+  path: ["scaling", "pool"],
+  message:
+    'is required with poolMode: "on-demand": name the provider and the location of the servers to create, then run opscrew design, which adds their sizes, prices and addresses',
+};
+
 /** `amount currency` for a refusal. */
 const moneyText = (money: { amount: number; currency: string }) =>
   `${money.amount.toFixed(2)} ${money.currency}`;
 
 /**
- * Checks `scaling.pool` against the plan it is in: present exactly when a policy creates servers,
+ * Checks `scaling.pool` against the plan it is in: present only when a policy creates servers,
  * at a provider that can hold a token to it, one size for each service, one slot for each server,
- * free names and addresses, and a cost within the cap and the shares it can be compared with.
- * Design and the install compare the rest: other currencies, and the environment's fixed cost.
+ * free names and addresses, and a cost within the cap and the shares, in the prices' currency.
+ * Design and the install add the environment's fixed cost, which may be in another one.
  */
 export function poolIssues(plan: PoolCheckFields): PoolIssue[] {
   const issues: PoolIssue[] = [];
@@ -198,13 +212,8 @@ export function poolIssues(plan: PoolCheckFields): PoolIssue[] {
   }
   const created = createdCopies(plan);
   checkCreatedCopies(plan, issue);
-  if (pool === undefined) {
-    issue(
-      at,
-      'is required with poolMode: "on-demand": name the provider and the location of the servers to create, then run opscrew design, which adds their sizes, prices and addresses',
-    );
-    return issues;
-  }
+  // T10008: report MISSING_POOL here.
+  if (pool === undefined) return issues;
   const refusal = poolProviderRefusal(pool.provider);
   if (refusal !== undefined) issue([...at, "provider"], refusal);
 
@@ -218,6 +227,16 @@ export function poolIssues(plan: PoolCheckFields): PoolIssue[] {
   const services = [...new Set(created.flatMap((copy) => copy.services))];
   checkSizes(pool, services, issue);
   checkSlots(pool, plan, issue);
+
+  const cap = webOnDemand ? autoscale.monthlyBudgetCap : workerAutoscale?.monthlyBudgetCap;
+  const currency = pool.sizes[0]?.hourlyPrice.currency;
+  if (cap !== undefined && currency !== undefined && cap.currency !== currency) {
+    // Converted at a fixed rate, the real cost could pass the cap. Both policies have the same cap.
+    issue(
+      ["scaling", webOnDemand ? "autoscale" : "workerAutoscale", "monthlyBudgetCap", "currency"],
+      `must be ${currency}, as the prices of the pool's servers, not ${cap.currency}: write monthlyBudgetCap and each worker's monthlyShare in ${currency}`,
+    );
+  }
 
   const over = (
     path: (string | number)[],
@@ -341,7 +360,7 @@ function checkSizes(pool: Pool, services: readonly string[], issue: AddIssue): v
   }
 }
 
-/** Exactly one slot for each created server, at a free address of the WireGuard network. */
+/** One slot for each created server, at a free address of the WireGuard network, its key its own. */
 function checkSlots(pool: Pool, plan: PoolCheckFields, issue: AddIssue): void {
   const created = createdCopies(plan).map((copy) => copy.server);
   const at = ["scaling", "pool", "slots"];
@@ -359,6 +378,9 @@ function checkSlots(pool: Pool, plan: PoolCheckFields, issue: AddIssue): void {
   const owners = new Map(
     [...(network?.members ?? []), ...(network?.devices ?? [])].map((m) => [m.address, m.name]),
   );
+  const keyOwners = new Map(
+    [...(network?.members ?? []), ...(network?.devices ?? [])].map((m) => [m.publicKey, m.name]),
+  );
   const seen = new Set<string>();
   for (const [i, slot] of pool.slots.entries()) {
     if (seen.has(slot.name)) {
@@ -370,6 +392,16 @@ function checkSlots(pool: Pool, plan: PoolCheckFields, issue: AddIssue): void {
       );
     }
     seen.add(slot.name);
+    if (slot.publicKey !== undefined) {
+      const owner = keyOwners.get(slot.publicKey);
+      if (owner !== undefined) {
+        issue(
+          [...at, i, "publicKey"],
+          `is already the key of ${owner}, and WireGuard takes two with one key for the same computer: remove this publicKey, then run opscrew provision, which makes a new key`,
+        );
+      }
+      keyOwners.set(slot.publicKey, slot.name);
+    }
     if (prefix === undefined) continue;
     const host = Number(slot.address.slice(slot.address.lastIndexOf(".") + 1));
     const { first, last } = SERVER_ADDRESS_RANGE;

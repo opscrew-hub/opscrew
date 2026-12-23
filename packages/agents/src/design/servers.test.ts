@@ -249,7 +249,7 @@ describe("totalCost and totalLine with Contabo's Auto Backup", () => {
     breakdown: [{ item: "Server V153 (EU)", monthly: { amount, currency: "EUR" } }],
     pricesIncludeVat: false,
     source: "static",
-    asOf: "2026-11-11T00:00:00.000Z",
+    asOf: "2026-12-23T00:00:00.000Z",
   });
   /** A designed server `name` on Contabo with `backups`. */
   const contabo = (name: string, backups: boolean): DesignedServer => ({
@@ -266,17 +266,17 @@ describe("totalCost and totalLine with Contabo's Auto Backup", () => {
     services: [],
     vcpus: 4,
     memoryGb: 8,
-    cost: cost(5.5),
+    cost: cost(6.4),
     warnings: [],
   });
   const ORDER_PAGE =
     "Contabo's automated backups are not in this total: they are priced on Contabo's order page.";
 
   it("never names backups in a line whose price leaves them out, and says so in the total", () => {
-    const total = totalCost(cost(5.5), [contabo("db", true)]);
+    const total = totalCost(cost(6.4), [contabo("db", true)]);
     expect(total.breakdown.at(-1)?.item).toBe("Server db (V153 in EU)");
     expect(totalLine(total, [contabo("db", true)], contabo("app", false))).toBe(
-      `Monthly total for the app's 2 servers: €11.00 (estimate as of 2026-11-11). ${ORDER_PAGE}`,
+      `Monthly total for the app's 2 servers: €12.80 (estimate as of 2026-12-23). ${ORDER_PAGE}`,
     );
     expect(totalLine(total, [contabo("db", false)], contabo("app", true))).toContain(ORDER_PAGE);
     expect(totalLine(total, [contabo("db", false)], contabo("app", false))).not.toContain(

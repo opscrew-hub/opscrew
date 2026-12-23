@@ -224,13 +224,16 @@ function inRange(range: string, address: string): boolean {
 /**
  * The places on `network` of the servers a pool creates (100): each of `names` keeps its slot of
  * `current`, with its public key, while no member has that address, and a new one gets the first
- * address for servers that is free. A slot of another name leaves.
+ * address for servers that is free. A slot of another name leaves, but no new name gets its
+ * address, nor one a member or device had in `before`, the network before this design: until
+ * `provision` ran, that server may still be there, and the controller would take one for the other.
  * @throws OpsCrewError `PHASE_PRECONDITION` when servers' addresses are all taken.
  */
 export function allocatePoolSlots(
   network: Pick<Network, "range" | "members">,
   names: readonly string[],
   current: readonly PoolSlot[],
+  before?: Pick<Network, "members" | "devices">,
 ): PoolSlot[] {
   const { range } = network;
   if (range === undefined) {
@@ -250,6 +253,24 @@ export function allocatePoolSlots(
     if (!inRange(range, slot.address) || host < FIRST_SERVER || host >= FIRST_DEVICE) continue;
     kept.set(slot.name, slot);
     taken.add(host);
+  }
+  const fresh = names.filter((name) => !kept.has(name)).length;
+  const fits = (used: ReadonlySet<number>) => {
+    const inUse = [...used].filter((host) => host >= FIRST_SERVER && host < FIRST_DEVICE).length;
+    return FIRST_DEVICE - FIRST_SERVER - inUse >= fresh;
+  };
+  const fitsLater = fits(taken);
+  for (const { address } of [...current, ...(before?.members ?? []), ...(before?.devices ?? [])]) {
+    if (inRange(range, address)) taken.add(hostOf(address));
+  }
+  if (fitsLater && !fits(taken)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The private network ${range} has too few free addresses for the new copies on demand: the others are still addresses of servers that leave, until those are gone. plan.yaml was not changed.`,
+      {
+        hint: "Take the new copies out of the plan, run `opscrew design` and `opscrew provision`, which removes those servers, then add the copies and run `opscrew design` again.",
+      },
+    );
   }
   return names.map((name) => {
     const slot = kept.get(name);

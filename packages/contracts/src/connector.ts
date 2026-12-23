@@ -63,6 +63,11 @@ export interface ComputeOffer {
   billing?: "hourly" | "monthly";
   /** The price of one hour, for an `hourly` offer. */
   hourly?: Money;
+  /**
+   * This offer's automated backups for a whole month, where the provider prices them per plan
+   * (Linode); it wins over {@link ProviderExtras.backupPercent}. They are billed as the server is.
+   */
+  backupsMonthly?: Money;
   pricesIncludeVat: boolean;
   deprecated: boolean;
   available: boolean;

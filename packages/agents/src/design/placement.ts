@@ -345,6 +345,7 @@ export async function designPlacement(
           plan: { ...base, cost },
           edited: editedPool,
           network: allocated.network,
+          before: edits.network,
           architecture: input.chosen.target.architecture,
           catalogFor: input.catalogFor,
         });

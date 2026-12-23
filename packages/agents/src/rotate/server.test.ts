@@ -1172,4 +1172,14 @@ describe("with copies on servers created on demand (100, T10017)", () => {
     expect(w.handler.requests).toEqual([]);
     expect(await pending(w)).toBeUndefined();
   });
+
+  it("rotates a device's own login, which no created copy has", async () => {
+    const w = await world(grantedPlan());
+    const old = randomBytes(16).toString("hex");
+    await recordGeneratedEntries(w.deps, "grants", { "laptop/cache": old });
+    const plan = withCreatedCopies(w.plan, { worker: false });
+    const result = await rotateGrant(w.deps, plan, "laptop", "cache", { servers: serversOf(w) });
+    expect(result.connection?.password).toMatch(/^[A-Za-z0-9]{32}$/);
+    expect(await pending(w)).toBeUndefined();
+  });
 });

@@ -38,22 +38,35 @@ export function roundCents(amount: number): number {
   return Math.round((amount + Number.EPSILON) * 100) / 100;
 }
 
+/** `money`'s amount in `to`, not rounded. */
+function amountIn(money: Money, to: Currency): number {
+  if (money.currency === to) return money.amount;
+  return to === "USD" ? money.amount * USD_PER_EUR : money.amount / USD_PER_EUR;
+}
+
+/** Rounds up to one of `parts` of a unit. A sum such as 14.880000000000001 is 14.88, not more. */
+function roundUp(amount: number, parts: number): number {
+  return Math.ceil(Number((amount * parts).toFixed(6))) / parts;
+}
+
 /** Converts money between EUR and USD at {@link USD_PER_EUR}, rounded to cents. */
 export function convertMoney(money: Money, to: Currency): Money {
-  if (money.currency === to) return { amount: roundCents(money.amount), currency: to };
-  const amount = to === "USD" ? money.amount * USD_PER_EUR : money.amount / USD_PER_EUR;
-  return { amount: roundCents(amount), currency: to };
+  return { amount: roundCents(amountIn(money, to)), currency: to };
+}
+
+/** {@link convertMoney}, rounded up: for the most something can cost. */
+export function convertMoneyUp(money: Money, to: Currency): Money {
+  return { amount: roundUp(amountIn(money, to), 100), currency: to };
 }
 
 /** An hourly price converted as {@link convertMoney} does, rounded to a millionth, not to cents. */
 export function convertRate(money: Money, to: Currency): Money {
-  const amount =
-    money.currency === to
-      ? money.amount
-      : to === "USD"
-        ? money.amount * USD_PER_EUR
-        : money.amount / USD_PER_EUR;
-  return { amount: Math.round(amount * 1e6) / 1e6, currency: to };
+  return { amount: Math.round(amountIn(money, to) * 1e6) / 1e6, currency: to };
+}
+
+/** {@link convertRate}, rounded up. */
+function convertRateUp(money: Money, to: Currency): Money {
+  return { amount: roundUp(amountIn(money, to), 1e6), currency: to };
 }
 
 /**
@@ -65,6 +78,7 @@ export function convertRate(money: Money, to: Currency): Money {
 function billingOf(
   offer: Pick<ComputeOffer, "provider" | "billing">,
   currency: Currency,
+  rate: typeof convertRate = convertRate,
 ): (hourly: Money | undefined) => Pick<CostItem, "billing" | "hourly"> {
   const billing =
     offer.billing ??
@@ -74,7 +88,7 @@ function billingOf(
   return (hourly) => {
     if (billing === "monthly") return { billing };
     if (billing === "hourly" && hourly !== undefined) {
-      return { billing, hourly: convertRate(hourly, currency) };
+      return { billing, hourly: rate(hourly, currency) };
     }
     return {};
   };
@@ -170,7 +184,7 @@ export interface NonLiveRates {
  * extras have none. Empty for a static offer: the whole estimate is then dated as one.
  */
 function nonLiveRates(
-  offer: Pick<ComputeOffer, "provider" | "source">,
+  offer: Pick<ComputeOffer, "provider" | "source" | "backupsMonthly">,
   extras: ProviderExtras,
   options: { backups: boolean },
 ): NonLiveRates {
@@ -187,7 +201,8 @@ function nonLiveRates(
   };
   const out: NonLiveRates = {};
   if (extras.ipv4Monthly !== undefined && extras.source !== "live") out.ipv4 = published;
-  if (options.backups) {
+  // An offer's own backup price was read with the offer.
+  if (options.backups && offer.backupsMonthly === undefined) {
     if (extras.backupPercent === undefined) {
       out.backups = {
         rate: "OpsCrew's default rate",
@@ -238,9 +253,10 @@ export function offerTerms(offer: ComputeOffer, extras: ProviderExtras): string[
  * separately) + automated backups (percentage of the server price) when `backups` is on, never at
  * a provider that offers none through OpsCrew (`offering.providerBackups` false), nor at one that
  * prices them only on its order page (`offering.backupsPrice` `order-page`, Contabo): design says
- * so beside the price instead of counting them at any figure. The
- * backup percentage comes from `extras`, else `options.backupPercent` (the provider profile's),
- * else 20. Each line is rounded to cents and the total is their sum, in the offer's currency.
+ * so beside the price instead of counting them at any figure. The backups cost the offer's own
+ * price (`backupsMonthly`, Linode), else a percentage: the one in `extras`, else
+ * `options.backupPercent` (the provider profile's), else 20. Each line is rounded to cents and the
+ * total is their sum, in the offer's currency.
  *
  * The estimate is `live` only when every number in it was read from the provider's API in this
  * run. With a live offer, a line whose rate was not (see {@link nonLiveRates}) names where it comes
@@ -255,11 +271,14 @@ export function costFor(
   return pricedOffer(offer, extras, options).cost;
 }
 
-/** {@link costFor}, with the rates in it that were not read from the provider's API. */
+/**
+ * {@link costFor}, with the rates in it that were not read from the provider's API. With
+ * `hourlyUp`, each line's hourly price is rounded up.
+ */
 export function pricedOffer(
   offer: ComputeOffer,
   extras: ProviderExtras,
-  priced: { backups: boolean; backupPercent?: number },
+  priced: { backups: boolean; backupPercent?: number; hourlyUp?: boolean },
 ): { cost: CostEstimate; rates: NonLiveRates } {
   const offered =
     !isCloudProvider(offer.provider) ||
@@ -267,7 +286,7 @@ export function pricedOffer(
   const options = { ...priced, backups: priced.backups && offered };
   const currency = offer.monthly.currency;
   const server = roundCents(offer.monthly.amount);
-  const billed = billingOf(offer, currency);
+  const billed = billingOf(offer, currency, priced.hourlyUp === true ? convertRateUp : convertRate);
   const percent = extras.backupPercent ?? options.backupPercent ?? DEFAULT_BACKUP_PERCENT;
   const breakdown: CostEstimate["breakdown"] = [
     {
@@ -287,7 +306,21 @@ export function pricedOffer(
       ...billed(extras.ipv4Hourly),
     });
   }
-  if (options.backups) {
+  const { backupsMonthly } = offer;
+  if (options.backups && backupsMonthly !== undefined) {
+    breakdown.push({
+      item: "Automated backups",
+      provider: offer.provider,
+      monthly: convertMoney(backupsMonthly, currency),
+      // Billed as the server is: the same share of its hourly price as of its monthly one.
+      ...billed(
+        offer.hourly && {
+          ...offer.hourly,
+          amount: (offer.hourly.amount * backupsMonthly.amount) / offer.monthly.amount,
+        },
+      ),
+    });
+  } else if (options.backups) {
     breakdown.push({
       item: `Automated backups (${percent}% of the server price)`,
       ...(rates.backups ? { priceSource: rates.backups.priceSource } : {}),

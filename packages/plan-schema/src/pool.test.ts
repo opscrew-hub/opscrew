@@ -121,12 +121,11 @@ describe("scaling.pool (feature 100)", () => {
     expect("scaling" in DeployPlanSchema.parse(rest)).toBe(false);
   });
 
-  it("is refused without copies on demand, and required with them", async () => {
+  it("is refused without copies on demand, and not asked for while they aren't built", async () => {
     const kept = await refusals({ scaling: { autoscale: undefined, workerAutoscale: undefined } });
     expect(kept).toEqual([expect.stringMatching(/^scaling\.pool is only for copies on servers/)]);
-    expect(await refusals({ pool: undefined })).toEqual([
-      expect.stringMatching(/^scaling\.pool is required with poolMode: "on-demand"/),
-    ]);
+    // T10008 reports it (MISSING_POOL).
+    expect(await refusals({ pool: undefined })).toEqual([]);
   });
 
   it("takes every provider that declares a token for the pool, and names them for another", async () => {
@@ -151,9 +150,22 @@ describe("scaling.pool (feature 100)", () => {
       const sizes = POOL.sizes.map((size) => ({ ...size, serverType }));
       expect(await refusals(pool({ location, sizes })), location).toEqual([]);
     }
-    expect((await refusals(pool({ location: "nbg1; reboot" }))).join()).toMatch(
-      /pool\.location must be the provider's own name of a location/,
-    );
+    for (const name of [
+      "nbg1; reboot",
+      "a/../../servers",
+      "a//b",
+      "/a",
+      "a/",
+      "a/.b",
+      "..",
+      "a".repeat(65),
+    ]) {
+      const sizes = POOL.sizes.map((size) => ({ ...size, serverType: name }));
+      const found = (await refusals(pool({ location: name, sizes }))).join("\n");
+      expect(found, name).toMatch(/pool\.location must be the provider's own name of a location/);
+      expect(found, name).toMatch(/serverType must be the provider's own name of a server type/);
+    }
+    expect(await refusals(pool({ location: "a".repeat(64) }))).toEqual([]);
   });
 
   it("needs one size for each service on created servers", async () => {
@@ -191,6 +203,32 @@ describe("scaling.pool (feature 100)", () => {
       expect(await at(outside), outside).toMatch(
         /must be one of the network's addresses for servers, from 10\.200\.4\.2 to 10\.200\.4\.99/,
       );
+    }
+  });
+
+  it("needs a key of its own for each created server", async () => {
+    const [web2, web3, job2] = POOL.slots as [Pool["slots"][0], Pool["slots"][0], Pool["slots"][0]];
+    const [app, laptop] = [key(), key()];
+    const network = {
+      range: "10.200.4.0/24",
+      members: [{ name: "app", address: "10.200.4.1", port: 51820, publicKey: app }],
+      devices: [{ name: "laptop", address: "10.200.4.100", publicKey: laptop, addedAt: asOf }],
+    };
+    const withKey = async (publicKey: string | undefined) =>
+      refusals({ ...pool({ slots: [web2, { ...web3, publicKey }, job2] }), plan: { network } });
+    expect(await withKey(key())).toEqual([]);
+    for (const [other, path, publicKey] of [
+      ["app", 1, app],
+      ["laptop", 1, laptop],
+      ["web-3", 2, job2.publicKey],
+    ] as const) {
+      expect(await withKey(publicKey), other).toEqual([
+        expect.stringMatching(
+          new RegExp(
+            `^scaling\\.pool\\.slots\\.${path}\\.publicKey is already the key of ${other}`,
+          ),
+        ),
+      ]);
     }
   });
 
@@ -289,6 +327,34 @@ describe("the most the pool can cost (point 7)", () => {
     const workers = [{ ...WORKERS.workers[0], monthlyShare: { amount: 14, currency: "EUR" } }];
     expect(await refusals({ scaling: { workerAutoscale: { ...WORKERS, workers } } })).toEqual([
       expect.stringMatching(/workers\.0\.monthlyShare is 14\.00 EUR, but worker "mailer"'s/),
+    ]);
+  });
+});
+
+describe("a cap in another currency than the pool's prices", () => {
+  const cap = { amount: 500, currency: "USD" };
+  const workers = [{ ...WORKERS.workers[0], monthlyShare: { amount: 100, currency: "USD" } }];
+  const usdWorkers = { ...WORKERS, monthlyBudgetCap: cap, workers };
+
+  it("is refused once, with the currency to write", async () => {
+    expect(
+      await refusals({
+        scaling: { autoscale: { ...WEB, monthlyBudgetCap: cap }, workerAutoscale: usdWorkers },
+      }),
+    ).toEqual([
+      expect.stringMatching(
+        /^scaling\.autoscale\.monthlyBudgetCap\.currency must be EUR, .*not USD: write monthlyBudgetCap and each worker's monthlyShare in EUR/,
+      ),
+    ]);
+  });
+
+  it("is refused for the workers alone", async () => {
+    const found = await refusals({
+      scaling: { autoscale: undefined, workerAutoscale: usdWorkers },
+      pool: { ...POOL, sizes: POOL.sizes.slice(1), slots: POOL.slots.slice(2) },
+    });
+    expect(found).toEqual([
+      expect.stringMatching(/^scaling\.workerAutoscale\.monthlyBudgetCap\.currency must be EUR/),
     ]);
   });
 });

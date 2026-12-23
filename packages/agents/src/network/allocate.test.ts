@@ -344,11 +344,40 @@ describe("the slots of the servers a pool creates (100, T10017)", () => {
       { name: "job-3", address: at(4) },
     ]);
     const installed = first.map((slot) => ({ ...slot, publicKey: key }));
-    // job-2 left, and job-4 takes its place.
+    // job-2 left, but its server may still finish a job: job-4 doesn't get its address.
     expect(allocatePoolSlots(network(), ["job-4", "job-3"], installed)).toEqual([
-      { name: "job-4", address: at(3) },
+      { name: "job-4", address: at(5) },
       { name: "job-3", address: at(4), publicKey: key },
     ]);
+  });
+
+  it("never get an address the network had before this design", () => {
+    const { members } = network();
+    const [data] = members.filter((m) => m.name === "data");
+    if (data === undefined) throw new Error("no data server");
+    const before = {
+      members: [...members, { ...data, name: "old", address: at(3) }],
+      devices: [
+        { name: "tv", address: at(5), publicKey: key, addedAt: "2026-12-23T10:00:00.000Z" },
+      ],
+    };
+    const slots = [{ name: "gone", address: at(4) }];
+    expect(allocatePoolSlots(network(), ["job-2"], slots, before)).toEqual([
+      { name: "job-2", address: at(6) },
+    ]);
+  });
+
+  it("say to provision first when only addresses of servers that leave are left", () => {
+    const names = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) => `${prefix}-${i}`);
+    const old = allocatePoolSlots(network(), names("old", 60), []);
+    expect(() => allocatePoolSlots(network(), names("job", 60), old)).toThrow(
+      expect.objectContaining({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(/addresses of servers that leave/),
+        hint: expect.stringMatching(/`opscrew provision`.*`opscrew design` again/),
+      }),
+    );
   });
 
   it("move away from a member's address, another range and the devices' addresses", () => {
