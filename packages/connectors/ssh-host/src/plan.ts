@@ -5364,7 +5364,7 @@ function refuseOtherApps(facts: HostFacts, app: string, shares?: string): void {
 
 /** Any kind's validated settings. */
 type AddonSettings =
-  | { publicKey: string; storageRoot?: string }
+  | { publicKey: string; storageRoot?: string; standby?: true }
   | {
       files: Record<string, string>;
       mode?: "hub" | "agent";
@@ -5548,8 +5548,9 @@ function addonStep(
         repository,
         runAs,
         ...(enable.storageRoot === undefined ? {} : { storageRoot: enable.storageRoot }),
+        ...(enable.standby === undefined ? {} : { standby: true }),
       },
-      `Its line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only OpsCrew's fixed command, which reads the disk usage (df -P -B1 / and, when present, ${storageRoot}) and, for each app with a scheduled snapshot's log, when it was last written, its last snapshot id, how many lines follow it and whether a snapshot is being taken, never the log's text. A line with its comment (${checkKeyComment(repository)}) is replaced; the other keys stay.`,
+      `Its line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only OpsCrew's fixed command, which reads the disk usage (df -P -B1 / and, when present, ${storageRoot}) and, for each app with a scheduled snapshot's log, when it was last written, its last snapshot id, how many lines follow it and whether a snapshot is being taken, never the log's text.${enable.standby === undefined ? "" : " It also asks each PostgreSQL primary with a standby, with fixed read-only statements in its container, whether the standby is connected and how its replication slot is; it reads none of the app's data."} A line with its comment (${checkKeyComment(repository)}) is replaced; the other keys stay.`,
     );
   }
   const addon = kind as AddonKind;

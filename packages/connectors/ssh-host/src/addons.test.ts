@@ -212,7 +212,9 @@ describe("check-key", () => {
     const fake = await ownServer();
     await applyApproved(fake, plain);
     expect((await inspectHost(fake)).deployUser).not.toHaveProperty("standbyCheckKeys");
-    await applyApproved(fake, checkKeyPlan("root", { publicKey: check, standby: true }));
+    const withStandby = checkKeyPlan("root", { publicKey: check, standby: true });
+    expect(withStandby.steps[0]?.reason).toContain("PostgreSQL primary with a standby");
+    await applyApproved(fake, withStandby);
     expect(fake.users.get("deploy")?.keys).toEqual([DEPLOY_KEY, line]);
     const facts = await inspectHost(fake);
     expect(facts.deployUser).toMatchObject({

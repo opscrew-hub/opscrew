@@ -70,7 +70,7 @@ describe("listsCheckKey", () => {
     const user = { exists: true, keyOnly: true, groups: [], keys: [] };
     const plain = { ...user, checkKeys: ["Acme/shop"] } as never;
     const standby = { ...user, checkKeys: ["acme/shop"], standbyCheckKeys: ["acme/shop"] } as never;
-    expect(listsCheckKey(undefined, "acme/shop", PLAIN)).toBe(false);
+    expect(listsCheckKey(null, "acme/shop", PLAIN)).toBe(false);
     expect(listsCheckKey(plain, "acme/shop", PLAIN)).toBe(true);
     expect(listsCheckKey(plain, "acme/shop", REPLICATED)).toBe(false);
     expect(listsCheckKey(standby, "acme/shop", REPLICATED)).toBe(true);
