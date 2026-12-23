@@ -316,7 +316,7 @@ describe("costRules: the other provider on the same basis (Contabo)", () => {
       // without its Auto Backup, both without VAT.
       price: {
         before: 19.99,
-        after: 5.5,
+        after: 6.4,
         currency: "EUR",
         source: "static",
         asOf: STATIC_PRICES_AS_OF,
@@ -325,7 +325,7 @@ describe("costRules: the other provider on the same basis (Contabo)", () => {
     });
     const why = texts(move);
     expect(why).toContain(
-      "A server with at least the vCPUs, memory and disk of cpx22 costs less at Contabo: V153 there against cpx22 at Hetzner [€5.50 (excl. VAT, estimate as of 2026-11-11) against €19.99 (excl. VAT, estimate as of 2026-10-14) a month]",
+      "A server with at least the vCPUs, memory and disk of cpx22 costs less at Contabo: V153 there against cpx22 at Hetzner [€6.40 (excl. VAT, estimate as of 2026-12-23) against €19.99 (excl. VAT, estimate as of 2026-10-14) a month]",
     );
     expect(move?.price).not.toHaveProperty("includesVat");
     expect(why).not.toContain("same server");
@@ -339,7 +339,7 @@ describe("costRules: the other provider on the same basis (Contabo)", () => {
     expect(why).toContain("Contabo can't change a server's size in place");
     expect(why).toContain("Whole-server snapshots are included in the price, up to 1");
     expect(why).toContain("`--finish` deletes the old server");
-    // Cloud VPS 4's €2.00 setup fee against a saving of €14.49 a month.
+    // Cloud VPS 4's €2.00 setup fee against a saving of €13.59 a month.
     expect(why).toContain("The saving covers the setup fee in 1 month");
   });
 
@@ -353,23 +353,23 @@ describe("costRules: the other provider on the same basis (Contabo)", () => {
       }),
     });
     const [budget] = costed(readings);
-    // €23.89 with backups less €18.39 is Contabo's €5.50; the cx33's €10.69 stays above €8.
+    // €23.89 with backups less €17.49 is Contabo's €6.40; the cx33's €10.69 stays above €8.
     expect(budget).toMatchObject({
       id: "cost.env.budget",
       price: {
         before: 23.89,
-        after: 5.5,
+        after: 6.4,
         currency: "EUR",
       },
       apply: { kind: "command", command: "opscrew advise --apply cost.app.other-provider" },
     });
     const why = texts(budget);
     expect(why).toContain("[€23.89 (excl. VAT) against €8.00 a month]");
-    expect(why).toContain("brings them under it: cost.app.other-provider (saves €18.39)");
+    expect(why).toContain("brings them under it: cost.app.other-provider (saves €17.49)");
   });
 
   it("proposes no move that saves less than 10% of the server's price", async () => {
-    // €5.50 against the cx23's €5.99 without backups: €0.49, about 8%.
+    // Contabo's cheapest, €6.40, is above the cx23's €5.99 without backups.
     expect(await moveOf(plan, [await hetznerTable(), await contaboTable()])).toBeUndefined();
     const at = (price: number) => vps({ id: "V-edge", vcpus: 2, memoryGb: 4, diskGb: 40, price });
     // €0.60 is 10% of €5.99 and more; €0.59 is less.

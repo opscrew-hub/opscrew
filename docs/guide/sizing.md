@@ -35,7 +35,7 @@ dated list; live API prices win where available):
 |---|---|---|---|
 | [OVHcloud VPS](ovhcloudvps.md) | 2027 VPS (`vps-2027-model1`–`model4`) | `vps-2027-model1` (2 vCPU, 4 GB, 40 GB) | €4.49 |
 | [Hetzner Cloud](hetzner.md) | Cost-optimized (`cx23`–`cx53`) | `cx23` (2 vCPU, 4 GB, 40 GB) | €5.49 (+ €0.50 IPv4) |
-| [Contabo](contabo.md) | Cloud VPS (`V153` / Cloud VPS 4) | `V153` (4 vCPU, 8 GB, 100 GB) | €5.50 (+ €2.00 setup) |
+| [Contabo](contabo.md) | Cloud VPS (`V153` / Cloud VPS 4) | `V153` (4 vCPU, 8 GB, 100 GB) | €6.40 (+ €2.00 setup) |
 | [netcup](netcup.md) | VPS x86 G12.5 (`vps-*-g12.5`, portal-ordered) | `vps-500-g12.5` (2 vCPU, 4 GB, 64 GB) | €7.29 in `NUE` (+ €4.20 setup) |
 | [UpCloud](upcloud.md) | Starter (`STARTER-*`) | `STARTER-2xCPU-2GB` (2 vCPU, 2 GB, 30 GB) | €8.00 (€6.00 without DB) |
 | [Kamatera](kamatera.md) | Type A (`A-*`) | `A-1-2` (1 vCPU, 2 GB, 40 GB) | $9.00 |
