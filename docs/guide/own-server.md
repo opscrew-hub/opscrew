@@ -16,7 +16,10 @@ change it would make, and changes nothing until you approve that exact list.
   (for example a Raspberry Pi with the 64-bit OS).
 - SSH access with a key, as `root` or as a user that can run `sudo` without a password. OpsCrew
   never asks for a password or a passphrase: give it the path to your key file, or let it use your
-  SSH agent (which also covers a key with a passphrase).
+  SSH agent (which also covers a key with a passphrase). A PuTTY key file (`.ppk`) works as it is
+  when it has no passphrase. For one with a passphrase, load the key into your SSH agent and answer
+  `agent`, or in PuTTYgen load it, clear the passphrase, choose **Conversions > Export OpenSSH key**
+  and give that file's path.
 - Room for the app: one server can hold several OpsCrew apps, each with its own components and
   folders (see [Several apps on one server](#several-apps-on-one-server)).
 - On your computer: [Node.js](https://nodejs.org/) 22.9 or newer, [git](https://git-scm.com/), [OpenTofu](https://opentofu.org/) or [Terraform](https://developer.hashicorp.com/terraform), and a GitHub repository with

@@ -144,6 +144,10 @@ password):
 npx opscrew runner host add home --ssh ana@192.168.1.30 --key ~/.ssh/id_ed25519
 ```
 
+`--key` also takes a PuTTY key file (`.ppk`) without a passphrase. For one with a passphrase, load
+the key into your SSH agent and leave `--key` out, or in PuTTYgen load it, clear the passphrase,
+choose **Conversions > Export OpenSSH key** and give that file's path.
+
 OpsCrew sets it up the way it sets up [a server you already have](own-server.md):
 
 1. It shows the machine's SSH host key fingerprint and asks you to confirm it at the first
