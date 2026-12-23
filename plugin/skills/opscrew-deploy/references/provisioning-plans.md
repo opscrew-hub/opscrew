@@ -52,6 +52,16 @@ version, then the workers and the cron jobs with the same image. When a new work
 the deploy puts the app back on the previous version and names the worker and
 `docker compose logs <worker>`.
 
+## The other plans (`otherPlanHashes`)
+
+Some plans have no input of their own: the host plans of the app's further servers, their private
+network, a storage server or monitoring, a mail server's mailcow and DNS records, the scheduled
+check's key, the Cloudflare uptime check and its report, a switch to separate PostgreSQL logins,
+OpsCrew Managed DNS records, the user's own Docker Swarm, and the like. `opscrew_plan` returns their
+hashes as `otherPlanHashes` and names each in `plans`. Show each plan to the user and pass the list
+to `opscrew_apply` as it is; each is approved in its own dialog. In a terminal script each hash is
+one more `--approve <hash>`.
+
 ## The storage key (`storagePlanHash`)
 
 When the plan keeps the app's files in a bucket on Cloudflare R2, DigitalOcean Spaces or Hetzner

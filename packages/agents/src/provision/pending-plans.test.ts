@@ -37,6 +37,7 @@ async function project() {
         counts: { create: 1, update: 0, delete: 0, replace: 0 },
         hasDestroy: false,
         policy: [],
+        planJson: {},
         ...plan,
       }),
     );

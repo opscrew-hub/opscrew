@@ -576,6 +576,7 @@ describe.skipIf(!findExecutable("git"))("provisioning previews (ADR 0026)", () =
     expect(app.github.probes).toEqual([]);
     expect(app.server.applies).toEqual([]);
     expect(result.previewsHostPlanHash).toBeUndefined();
+    expect(result.later).toContain("A --plan-only run doesn't look at the previews' host plan.");
     expect(existsSync(join(app.root, PREVIEW_WORKFLOW))).toBe(true);
     expect(existsSync(join(app.root, RECIPE, "bin/opscrew-preview"))).toBe(true);
   });

@@ -1517,6 +1517,40 @@ describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536
     expect(seen[1]?.approveHashes).toEqual([UPTIME, SERVER, NETWORK_APP]);
   });
 
+  it("takes the order of a provider's object storage, which has no infrastructure plan yet", async () => {
+    const ORDER = "9c".repeat(32);
+    const text = `Object storage plan: order it\n  + object storage\nPlan hash: ${ORDER}`;
+    const h = await connect({
+      elicit: approveAll,
+      plan: serversPlan(),
+      tools: {
+        runProvision: async (phase, options) => {
+          const { files } = phase.paths;
+          if (options?.planOnly === true) {
+            await mkdir(files.plansDir, { recursive: true });
+            await writeFile(path.join(files.plansDir, `object-storage-${ORDER}.json`), "{}");
+            phase.reporter.info(text);
+          } else {
+            await phase.approvals.request({
+              kind: "iac-apply",
+              title: "Order object storage",
+              details: text,
+              planHash: ORDER,
+            });
+          }
+          return { applied: false, outputs: {}, storagePlanHash: ORDER };
+        },
+      },
+    });
+    const planned = await h.call("opscrew_plan");
+    expect(planned.isError, textOf(planned)).toBeFalsy();
+    expect(textOf(planned)).toContain(text);
+    expect(textOf(planned)).toContain(`call opscrew_apply with storagePlanHash ${ORDER}`);
+    const applied = await h.call("opscrew_apply", { storagePlanHash: ORDER });
+    expect(applied.isError, textOf(applied)).toBeFalsy();
+    expect(h.elicited).toHaveLength(1);
+  });
+
   it("opscrew_apply refuses the uptime check's Cloudflare plan it was not given, before its dialog", async () => {
     const h = await connect({
       elicit: approveAll,
