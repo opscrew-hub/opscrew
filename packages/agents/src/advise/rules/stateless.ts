@@ -2,7 +2,12 @@
  * What keeps an app on one server: state on that server's disk, or a part that can't have a second
  * copy (feature 033). Advise names it before it proposes a copy anywhere else.
  */
-import type { DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  gameServerAgentOf,
+  gameServerRuntimeOf,
+  type ProjectFacts,
+} from "@opscrew/plan-schema";
 import { withoutStop } from "./shared";
 
 /** Concrete local-state blockers preventing safe multi-server web scaling (`app.servers`). */
@@ -41,4 +46,39 @@ export function statelessBlockers(
     );
   }
   return blockers;
+}
+
+/**
+ * What keeps the web process on one server: what a plan refuses beside `app.servers` whatever the
+ * app stores, then {@link statelessBlockers}.
+ */
+export function webCopyBlockers(
+  plan: Pick<DeployPlan, "app" | "gameServer" | "storage" | "companions">,
+  facts: Pick<ProjectFacts, "statelessIssues"> | undefined,
+): string[] {
+  const { app } = plan;
+  const larger = "a larger server is its way to more room";
+  return [
+    ...(app.healthCheck === undefined
+      ? []
+      : [
+          `The app has no web process (app.healthCheck), so there are no web requests for a second server to take: ${larger}`,
+        ]),
+    ...((app.publicPorts?.length ?? 0) === 0
+      ? []
+      : [
+          `The app publishes ports of its server (app.publicPorts), and those run on one server only: ${larger}`,
+        ]),
+    ...(gameServerRuntimeOf(plan) === "linuxgsm"
+      ? [
+          `The game server runs with LinuxGSM, as one server with one world, and can't have a second copy: ${larger}`,
+        ]
+      : []),
+    ...(gameServerAgentOf(plan) === undefined
+      ? []
+      : [
+          `The game server's action agent (gameServer.agent) works on one container and its world, so there can't be a second copy: ${larger}`,
+        ]),
+    ...statelessBlockers(plan, facts),
+  ];
 }

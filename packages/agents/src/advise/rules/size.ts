@@ -551,7 +551,8 @@ function holdsContainers(
  * disk (neither provider shrinks one), room for the p95 CPU and memory with `shrinkHeadroom` to
  * spare, and for the plan's containers ({@link holdsContainers}); of those, the closest to the
  * current type. Never for a server with a copy autoscaling starts and stops: its low use says
- * nothing about the size the copy needs while it runs.
+ * nothing about the size the copy needs while it runs. Nor on figures that hold another size of the
+ * server or other copies than today's (`unsettled`).
  */
 function smallerRule(
   readings: Readings,
@@ -561,7 +562,7 @@ function smallerRule(
   const { cpuP95, memoryP95, days } = history;
   // A server with a copy autoscaling may stop is idle on purpose for a part of the history.
   const idle = [...scaledCopies(readings.plan).values()].some((on) => on.includes(priced.name));
-  if (idle) return undefined;
+  if (idle || history.unsettled !== undefined) return undefined;
   if (days < THRESHOLDS.minHistoryDaysToShrink || cpuP95 === undefined || memoryP95 === undefined) {
     return undefined;
   }

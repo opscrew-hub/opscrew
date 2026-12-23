@@ -22,7 +22,6 @@ import {
   type ProposalPrice,
   type Readings,
   type Reason,
-  type ServerReadings,
   THRESHOLDS,
 } from "../types";
 import {
@@ -93,65 +92,79 @@ export function holdsOnly(plan: DeployPlan, server: string, process: string): bo
   );
 }
 
-/** The worker that fills a busy server: its share of the CPUs or of the memory, and why. */
-export interface Filling {
-  worker: CopyGroup;
-  reason: Reason;
-}
+/**
+ * What fills a busy server: the web process, the app's services (its database), or a worker, with
+ * its copies when it can have several (none for a `single` one) and why.
+ */
+export type Filler =
+  | { kind: "web" | "services" }
+  | { kind: "worker"; name: string; group?: CopyGroup; share: string; reason: Reason };
 
 /**
- * The one of `workers` that uses the most of a busy server when, over the history, they are what
- * fills it: together at least {@link THRESHOLDS.workerShare} of its CPUs while its load is above
- * them, or of its memory while that is short, and more than the web process. Undefined on too
- * little history or without the containers' figures.
+ * What takes at least {@link THRESHOLDS.workerShare} of a busy server over the history: of its CPUs
+ * while its load is above them, or else of its memory while that is short. The workers count
+ * together, `single` ones and those with several copies included, as the services do; the one that
+ * uses the most stands for them. Undefined when nothing does, or on too little history or without
+ * the containers' figures.
  */
-export function workerFilling(
-  server: string,
-  { now, history }: ServerReadings,
-  workers: readonly CopyGroup[],
-): Filling | undefined {
-  if (history === undefined || history.days < THRESHOLDS.minHistoryDaysToGrow) return undefined;
-  const cpus = now.server?.cpus;
-  const totalBytes = now.server?.memory.totalBytes;
-  const past = (process: string) => history.containers.find((c) => c.service === process);
+export function fillerOf(readings: Readings, server: string): Filler | undefined {
+  const { plan } = readings;
+  const { now, history } = readings.servers[server] ?? {};
+  if (now === undefined || history === undefined) return undefined;
+  if (history.days < THRESHOLDS.minHistoryDaysToGrow) return undefined;
+  const past = (service: string) => history.containers.find((c) => c.service === service);
   const kinds = [
     {
       busy: (history.loadOverCpus ?? 0) >= THRESHOLDS.loadHighShare,
       what: "CPU time",
-      whole: cpus,
-      use: (process: string, _containers: number) => past(process)?.cpuP95,
+      whole: now.server?.cpus,
+      use: (service: string, _containers: number) => past(service)?.cpuP95,
     },
     {
       busy: (history.memoryP95 ?? 0) > THRESHOLDS.memoryHigh,
       what: "memory",
-      whole: totalBytes,
+      whole: now.server?.memory.totalBytes,
       // The figure is one container's: a copy has `count` of them.
-      use: (process: string, containers: number) => {
-        const bytes = past(process)?.memoryP95;
+      use: (service: string, containers: number) => {
+        const bytes = past(service)?.memoryP95;
         return bytes === undefined ? undefined : bytes * containers;
       },
     },
   ];
+  const groups = copyGroups(plan);
+  const onServer = plan.processes.workers.filter(
+    (w) => w.enabled && workerServers(w).includes(server),
+  );
   for (const { busy, what, whole, use } of kinds) {
     if (!busy || whole === undefined || whole <= 0) continue;
-    const shares = workers
-      .flatMap((worker) => {
-        const used = use(worker.process, worker.containers);
-        return used === undefined ? [] : [{ worker, share: used / whole }];
+    const workers = onServer
+      .flatMap(({ name, count }) => {
+        const used = use(name, count);
+        return used === undefined ? [] : [{ name, share: used / whole }];
       })
       .sort((a, b) => b.share - a.share);
-    const first = shares[0];
-    const all = shares.reduce((sum, { share }) => sum + share, 0);
-    const web = (use(APP_SERVER, 1) ?? 0) / whole;
-    if (first === undefined || all < THRESHOLDS.workerShare || all <= web) continue;
+    const all = workers.reduce((sum, { share }) => sum + share, 0);
+    const web = webServers(plan).includes(server) ? (use(APP_SERVER, 1) ?? 0) / whole : 0;
+    const services = servicesOn(plan, server).reduce(
+      (sum, { name }) => sum + (use(name, 1) ?? 0) / whole,
+      0,
+    );
+    const [first] = workers;
+    if (Math.max(web, all, services) < THRESHOLDS.workerShare) continue;
+    if (web >= all && web >= services) return { kind: "web" };
+    if (services > all || first === undefined) return { kind: "services" };
     const half = `at least half of server ${server}'s ${what} at the 95th percentile`;
+    const group = groups.find(({ process }) => process === first.name && process !== APP_SERVER);
     return {
-      worker: first.worker,
+      kind: "worker",
+      name: first.name,
+      ...(group === undefined ? {} : { group }),
+      share: percent(first.share),
       reason: {
         text:
-          shares.length === 1
-            ? `Worker ${first.worker.process} uses ${half}`
-            : `The app's workers together use ${half}, worker ${first.worker.process} the most of them`,
+          workers.length === 1
+            ? `Worker ${first.name} uses ${half}`
+            : `The app's workers together use ${half}, worker ${first.name} the most of them`,
         figure: percent(first.share),
         basis: historyBasis(history),
       },

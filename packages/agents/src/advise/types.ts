@@ -146,7 +146,7 @@ export const THRESHOLDS = Object.freeze({
   databaseShare: 0.5,
   /** Never another copy with fewer days of history. */
   minHistoryDaysToGrow: 1,
-  /** The workers' share of a busy server's CPUs or memory: they are what fills it. */
+  /** The share of a busy server's CPUs or memory that what fills it uses. */
   workerShare: 0.5,
   /** The load above the CPUs for less than this share of the period: a copy that can go. */
   quietShare: 0.05,
@@ -299,8 +299,16 @@ export interface ServerHistory {
   extraCopyHours?: number;
   /** Of `app` only, as {@link extraCopyHours}: the days with such an hour. */
   extraCopyDays?: number;
+  /**
+   * Why these days can't show what is safe to take away, in words: they hold another size of this
+   * server, or other copies of what runs on it, than today's, or that isn't known. Absent when they
+   * do show it.
+   */
+  unsettled?: string;
   containers: {
     service: string;
+    /** How far back its figures go. */
+    days?: number;
     /** The CPUs its containers used together at the 95th percentile (1 is one CPU). */
     cpuP95?: number;
     memoryP95?: number;
@@ -338,8 +346,8 @@ export interface AutoscalerReading {
   controller?: ControllerStateSummary;
   /** When its recipe was installed (ISO 8601). */
   installedAt?: string;
-  /** Its log's last lines when they all refuse, up to now: since when, and the last one's reason. */
-  refusing?: { since: string; reason: string };
+  /** That it refuses to act up to now: since when, why, and for which worker (none: the web copies). */
+  refusing?: { since: string; reason: string; worker?: string };
 }
 
 /** A canary release that takes a share of the visitors on the app's server. */

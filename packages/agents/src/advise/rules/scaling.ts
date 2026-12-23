@@ -17,7 +17,7 @@ import {
   type ServerReadings,
   THRESHOLDS,
 } from "../types";
-import { copyGroups, oneMoreServer, workerFilling } from "./copies";
+import { copyGroups, fillerOf, oneMoreServer } from "./copies";
 import { anotherWorkerCopy, canHaveCopies } from "./growth";
 import {
   cloudServers,
@@ -30,7 +30,7 @@ import {
   percentAbove,
   readingBasis,
 } from "./shared";
-import { statelessBlockers } from "./stateless";
+import { statelessBlockers, webCopyBlockers } from "./stateless";
 
 const GIB = 1024 ** 3;
 
@@ -164,14 +164,14 @@ export function scalingRules(readings: Readings): Proposal[] {
     }
   }
 
-  // 4. The app's workers are what fills the server: a second web server would hardly relieve it.
-  const [web, ...workers] = copyGroups(plan);
-  const filling = workerFilling(
-    APP_SERVER,
-    figures,
-    workers.filter((worker) => worker.servers.length === 1),
-  );
-  if (filling !== undefined) {
+  // 4. What fills the server: a second web server would hardly relieve it of anything else.
+  const [web] = copyGroups(plan);
+  const filler = fillerOf(readings, APP_SERVER);
+  if (filler?.kind === "services") return [];
+  if (filler?.kind === "worker") {
+    const { group, reason } = filler;
+    // One that must run alone has no copy to add; one with several is `growthRules`'.
+    if (group === undefined || group.scaled || group.servers.length > 1) return [];
     const short: Reason[] =
       pressureReasons.length > 0 || history?.memoryP95 === undefined
         ? []
@@ -182,12 +182,13 @@ export function scalingRules(readings: Readings): Proposal[] {
               basis: historyBasis(history),
             },
           ];
-    return [anotherWorkerCopy(readings, filling, [...pressureReasons, ...short])];
+    return [anotherWorkerCopy(readings, group, [...pressureReasons, ...short, reason])];
   }
 
   if (pressureReasons.length === 0 || web === undefined) return [];
 
-  const blockers = statelessBlockers(plan, readings.facts);
+  const blockers = webCopyBlockers(plan, readings.facts);
+  const stateful = statelessBlockers(plan, readings.facts).length === blockers.length;
   if (blockers.length > 0) {
     return [
       {
@@ -195,11 +196,13 @@ export function scalingRules(readings: Readings): Proposal[] {
         category: "size",
         urgency: "when-convenient",
         server: APP_SERVER,
-        title: "Make the app stateless before adding another web server",
+        title: stateful
+          ? "Make the app stateless before adding another web server"
+          : "What keeps the app on one server comes before another web server",
         reasons: [...pressureReasons, ...blockers.map((text): Reason => ({ text, basis: PLAN }))],
         apply: {
           kind: "manual",
-          text: `Resolve the local-state blockers above, run \`opscrew analyze\`, then add a second server under \`servers\` and \`app.servers\` in opscrew/plan.yaml and run \`opscrew design${flags}\``,
+          text: `Resolve what is listed above, run \`opscrew analyze\`, then add a second server under \`servers\` and \`app.servers\` in opscrew/plan.yaml and run \`opscrew design${flags}\``,
         },
       },
     ];

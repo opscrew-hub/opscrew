@@ -6,6 +6,7 @@
  */
 import type { Money } from "@opscrew/contracts";
 import { formatMoney, listText, plural } from "@opscrew/core";
+import { createsServers } from "@opscrew/iac-templates";
 import { APP_SERVER, type CostEstimate } from "@opscrew/plan-schema";
 import { convertMoney, convertRate, roundCents } from "../../design/cost";
 import { designWording } from "../../design/wording";
@@ -21,7 +22,7 @@ import {
   sideText,
   vatReasons,
 } from "./cost";
-import { canHaveCopies } from "./growth";
+import { canHaveCopies, ONE_FEWER_WEB } from "./growth";
 import {
   cloudServers,
   historyBasis,
@@ -32,7 +33,7 @@ import {
   type PricedServer,
   priceChange,
 } from "./shared";
-import { statelessBlockers } from "./stateless";
+import { webCopyBlockers } from "./stateless";
 
 /** The hours of an average month, which a monthly price stands for. */
 const MONTH_HOURS = 730;
@@ -88,8 +89,10 @@ function poolOf(
 export function onDemandRules(readings: Readings, others: readonly Proposal[]): Proposal[] {
   const { plan, facts, flags } = readings;
   if (readings.onDemand !== true || !canHaveCopies(readings)) return [];
-  if (plan.scaling?.autoscale?.poolMode === "on-demand") return [];
-  if (statelessBlockers(plan, facts).length > 0) return [];
+  if (createsServers(plan)) return [];
+  if (webCopyBlockers(plan, facts).length > 0) return [];
+  // One change for a load: not beside the advice to take one of these servers away.
+  if (others.some((p) => p.id === ONE_FEWER_WEB)) return [];
   const [web] = copyGroups(plan);
   const app = cloudServers(readings).find((s) => s.name === APP_SERVER);
   if (web === undefined || app === undefined || !isPriced(app)) return [];

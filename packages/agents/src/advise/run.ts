@@ -11,15 +11,13 @@ import { hasDeployment, serverWords } from "../shared";
 import { targetOf } from "../shared/servers";
 import { type ReadingsOptions, readAdvice } from "./readings";
 import { autoscalingRules } from "./rules/autoscaling";
+import { capacityRules } from "./rules/capacity";
 import { componentRules } from "./rules/components";
 import { costRules } from "./rules/cost";
 import { databaseRules } from "./rules/database";
-import { growthRules, withGrowthChoice } from "./rules/growth";
 import { onDemandRules } from "./rules/on-demand";
 import { reliabilityRules } from "./rules/reliability";
-import { scalingRules } from "./rules/scaling";
 import { PLAN } from "./rules/shared";
-import { sizeRules } from "./rules/size";
 import { upkeepRules } from "./rules/upkeep";
 import {
   type AdviceReport,
@@ -35,9 +33,7 @@ import {
 export type { ReadingsOptions as RunAdviseOptions };
 
 const RULES = [
-  sizeRules,
-  scalingRules,
-  growthRules,
+  capacityRules,
   costRules,
   reliabilityRules,
   autoscalingRules,
@@ -213,11 +209,10 @@ export async function adviseWithFlags(
   }
   const { readings, checked } = await readAdvice(deps, plan, flags, options);
   const found = RULES.flatMap((rule) => rule(readings));
-  const proposals = [...withGrowthChoice(readings, found), ...onDemandRules(readings, found)].map(
-    (proposal) =>
-      proposal.apply.kind === "plan" && planHolds(plan, proposal.apply.change)
-        ? alreadyInPlan(proposal, flags)
-        : proposal,
+  const proposals = [...found, ...onDemandRules(readings, found)].map((proposal) =>
+    proposal.apply.kind === "plan" && planHolds(plan, proposal.apply.change)
+      ? alreadyInPlan(proposal, flags)
+      : proposal,
   );
   const move = moveProposal(plan, flags);
   const kept =
