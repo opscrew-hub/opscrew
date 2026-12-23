@@ -8,7 +8,7 @@
  * requires `ApprovalGate` `kind: "host-apply"` with `planHash` and `confirmPhrase: "<app>-<env>"`
  * (NO `allowDestroy` per ADR 0042 D10).
  */
-import { join, relative } from "node:path";
+import { relative } from "node:path";
 import {
   applyHostPlan,
   CRASH_LOOP_CREDENTIAL_DISCLOSURE,
@@ -37,7 +37,6 @@ import {
   type DeployPlan,
   isCloudTarget,
   onOneServer,
-  workflowPathFor,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
@@ -47,6 +46,7 @@ import {
   readApprovedControllerHashes,
   recordApprovedControllerHash,
 } from "../status/controllers";
+import { readDeployWorkflow } from "./deploy-workflow";
 import { follows } from "./plan-steps";
 import type { ProvisionServices } from "./types";
 
@@ -251,34 +251,14 @@ export async function hadCrashLoopController(
  */
 export async function requireDeployWorkflowSupportsCrashLoop(
   root: string,
-  plan: Pick<DeployPlan, "app" | "environment" | "cicd">,
+  plan: DeployPlan,
   runner?: Pick<PhaseDeps["runner"], "run">,
 ): Promise<void> {
-  const wfPath =
-    plan.cicd.workflowPath ||
-    workflowPathFor(plan.app.key, plan.environment?.name, plan.cicd.provider);
-  let workflowText: string | undefined;
-  let fromCommitted = false;
-  if (runner !== undefined) {
-    try {
-      const res = await runner.run("git", ["show", `HEAD:${wfPath}`], { cwd: root });
-      if (res.exitCode === 0 && res.stdout.trim().length > 0) {
-        workflowText = res.stdout;
-        fromCommitted = true;
-      }
-    } catch {
-      // Fall back to on-disk workflow when not inside a git checkout with HEAD.
-    }
-  }
-  if (workflowText === undefined) {
-    workflowText = await readTextIfExists(join(root, wfPath));
-  }
-  const hasRecords =
-    workflowText?.includes(RELEASE_RECORD) === true && workflowText.includes(KEPT_START_SCRIPT);
-  if (hasRecords) return;
-  const where = fromCommitted
-    ? `The committed deploy workflow (${wfPath})`
-    : `The deploy workflow (${wfPath})`;
+  const { path, committed, holds } = await readDeployWorkflow(root, plan, runner);
+  if (holds(RELEASE_RECORD) && holds(KEPT_START_SCRIPT)) return;
+  const where = committed
+    ? `The committed deploy workflow (${path})`
+    : `The deploy workflow (${path})`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `Cannot install the crash-loop rollback controller: ${where} does not write ${RELEASE_RECORD} records and ${KEPT_START_SCRIPT} yet. Nothing was changed.`,
