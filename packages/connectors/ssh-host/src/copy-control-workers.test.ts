@@ -239,7 +239,7 @@ describe.skipIf(!BASH_AVAILABLE)("a worker command while something else is at wo
         "docker",
         `case "$*" in
   *" up "*) if /usr/bin/flock -n '${lock}' true; then echo free; else echo held; fi > "$S/up" ;;
-  *" stop "*) sleep 1; if /usr/bin/flock -n '${lock}' true; then echo free; else echo held; fi > "$S/.stop"; mv "$S/.stop" "$S/stop" ;;
+  *" stop "*) if /usr/bin/flock -w 10 '${lock}' true; then echo free; else echo held; fi > "$S/.stop"; mv "$S/.stop" "$S/stop" ;;
 esac`,
       );
       expect(run("worker-start mailer").status).toBe(0);
