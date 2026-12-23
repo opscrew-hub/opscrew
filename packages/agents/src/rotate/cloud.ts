@@ -186,15 +186,6 @@ async function write(
     change: true,
     engine,
   });
-  if (url === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "OpsCrew doesn't know the address of the app's Key Vault. Nothing was changed.",
-      {
-        hint: "Run the command on the computer that ran `opscrew provision`, with OpenTofu or Terraform there, or set AZURE_KEY_VAULT_URL to the Vault URI the Azure portal shows.",
-      },
-    );
-  }
   const secrets = values.map((value) => ({ store: "key-vault" as const, ...value }));
   return runAzureRotateSecrets(
     { ...deps, env: { ...deps.env, AZURE_KEY_VAULT_URL: url } },

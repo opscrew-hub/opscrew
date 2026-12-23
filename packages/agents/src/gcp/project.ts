@@ -25,8 +25,8 @@ export function inProject(deps: PhaseDeps, project: string | undefined): PhaseDe
 
 /**
  * `deps` with the project the environment's resources are in as `GOOGLE_CLOUD_PROJECT`, read from
- * its infrastructure's outputs; the terminal's own project when there are none on this computer.
- * @throws OpsCrewError `PHASE_PRECONDITION` for a `change` whose outputs can't be read.
+ * its infrastructure's outputs; the plan's when they don't name one, else the terminal's own.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a `change` whose outputs don't name the project.
  */
 export async function withOwnProject(
   deps: PhaseDeps,
@@ -39,6 +39,7 @@ export async function withOwnProject(
     pick: projectOf,
     variable: deps.env.GOOGLE_CLOUD_PROJECT ? "GOOGLE_CLOUD_PROJECT" : "GCP_PROJECT_ID",
     what: "Google Cloud project",
+    planned: plan.target.provider === "gcp" ? plan.target.pins.projectId : undefined,
     change,
     engine,
   });

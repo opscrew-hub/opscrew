@@ -24,6 +24,7 @@ import {
 import { APP_WAITS_FNS, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import {
+  ALERT_LINE,
   WORKER_SERVERS_AWK,
   WORKERS_ACT,
   WORKERS_AFTER_LOCK,
@@ -409,6 +410,29 @@ append_action() {
   )
 }
 
+# This controller's newest line in actions.log says whether an alert is open (ADR 0042 D9).
+newest_action() { tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"autoscale"' | tail -n 1 || true; }
+
+# alert_open: whether an earlier run left an alert open${
+    w ? ", and in ALERT_WORKER the worker it names" : ""
+  }. This run's own stays.
+alert_open() {
+  _ao_last=$(newest_action)
+  case "$_ao_last" in ${ALERT_LINE}) ;; *) return 1 ;; esac
+  case "$_ao_last" in *'"holder":"'"$HOLDER"'"'* | *'"holder":"'"$HOLDER:"*) return 1 ;; esac
+${
+  w
+    ? `  ALERT_WORKER=$(printf '%s\\n' "$_ao_last" | sed -n 's/^.*"holder":"[^"]*:\\([a-z][a-z0-9-]*\\)".*$/\\1/p')
+}
+scaled_worker() {
+  case " $(printf '%s' "$WORKER_NAMES" | tr '\\n' ' ') " in *" \${1:-,} "*) return 0 ;; esac
+  return 1
+`
+    : ""
+}}
+# A fault that lasts is said again.
+close_alert() { append_action "resumed" "The autoscaler works again." "" false "$EXPECTED_RECIPE_SHA"; }
+
 sha_of() {
   sha256sum "$1" 2>/dev/null | cut -d ' ' -f 1
 }
@@ -556,6 +580,8 @@ PREV_MEM_HOT_MS=""
 PREV_MEM_COOL_MS=""
 PREV_UNREACHABLE_MS=""
 PREV_NO_FIGURES_MS=""
+# When a run without a scaling attempt last tried to update the front proxy, unless that worked.
+UPSTREAMS_TRIED_MS=""
 
 if [ -f "$STATE_FILE" ]; then
   _st_vals=$(awk '
@@ -573,11 +599,12 @@ if [ -f "$STATE_FILE" ]; then
       return ""
     }
     END {
-      printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n", \\
+      printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n", \\
         num("lastScaleAtMs"), str("holder"), num("expiresAtMs"), \\
         num("cpuHotSinceMs"), num("cpuCoolSinceMs"), \\
         num("memHotSinceMs"), num("memCoolSinceMs"), \\
-        num("unreachableSinceMs"), num("noFiguresSinceMs")
+        num("unreachableSinceMs"), num("noFiguresSinceMs"), \\
+        num("upstreamsTriedAtMs")
     }
   ' "$STATE_FILE")
   PREV_LAST_SCALE_MS=$(printf '%s\\n' "$_st_vals" | sed -n '1p')
@@ -589,6 +616,7 @@ if [ -f "$STATE_FILE" ]; then
   PREV_MEM_COOL_MS=$(printf '%s\\n' "$_st_vals" | sed -n '7p')
   PREV_UNREACHABLE_MS=$(printf '%s\\n' "$_st_vals" | sed -n '8p')
   PREV_NO_FIGURES_MS=$(printf '%s\\n' "$_st_vals" | sed -n '9p')
+  UPSTREAMS_TRIED_MS=$(printf '%s\\n' "$_st_vals" | sed -n '10p')
 fi
 NEW_NO_FIGURES_MS="$PREV_NO_FIGURES_MS"
 
@@ -628,6 +656,7 @@ write_state() {
   if [ -n "$_ws_mem_cool" ]; then _ws_extra="$_ws_extra,\\"memCoolSinceMs\\":$_ws_mem_cool"; fi
   if [ -n "$_ws_unreach" ]; then _ws_extra="$_ws_extra,\\"unreachableSinceMs\\":$_ws_unreach"; fi
   if [ -n "$NEW_NO_FIGURES_MS" ]; then _ws_extra="$_ws_extra,\\"noFiguresSinceMs\\":$NEW_NO_FIGURES_MS"; fi
+  if [ -n "$UPSTREAMS_TRIED_MS" ]; then _ws_extra="$_ws_extra,\\"upstreamsTriedAtMs\\":$UPSTREAMS_TRIED_MS"; fi
 ${w ? WORKERS_STATE_PART : ""}
   printf '{"armed":true,"cooldownSeconds":%s,"activeStatelessCopies":%s%s}\\n' \\
     "$COOLDOWN_SEC" "$_ws_active_json" "$_ws_extra" > "$_ws_tmp"
@@ -664,6 +693,8 @@ fi
 
 OBSERVED_ACTIVE=""
 UNREACHABLE_COPY=""
+# A copy that should be off: it runs, or its on-demand server is still there.
+LEFT_COPY=""
 POOL_MODE=$(awk '/"poolMode"[ \\t]*:[ \\t]*"on-demand"/ { print "on-demand"; exit }' "$RECIPE_FILE" 2>/dev/null || echo "")
 POOL_ACTION_SCRIPT="\${OPSCREW_POOL_ACTION_SCRIPT:-/usr/local/lib/opscrew/autoscale-pool-action.sh}"
 PROVISIONED_SET=" "
@@ -697,8 +728,11 @@ while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
     else
       case "$FILE_ACTIVE_SET" in
         *" $_c_name "*) OBSERVED_ACTIVE="\${OBSERVED_ACTIVE:+$OBSERVED_ACTIVE }$_c_name" ;;
+        *) LEFT_COPY=$_c_name ;;
       esac
     fi
+  elif [ "$POOL_MODE" = "on-demand" ]; then
+    LEFT_COPY=$_c_name
   fi
 done < "$_copies_tmp"
 
@@ -812,9 +846,11 @@ no_figures() { # metric, the servers without one, the other servers' figures; pr
 }
 NO_FIGURES=$({ no_figures cpu_percent "$_cpu_missing" "$_cpu_vals"; no_figures memory_percent "$_mem_missing" "$_mem_vals"; } | awk '!seen[$0]++ { printf "%s%s", (n++ ? ", " : ""), $0 }')
 NEW_NO_FIGURES_MS=""
+NO_FIGURES_SAID=no
 if [ -n "$NO_FIGURES" ] && [ "$OBSERVED_TOTAL_COPIES" -lt "$MAX_COPIES" ]; then
   NEW_NO_FIGURES_MS="\${PREV_NO_FIGURES_MS:-$NOW_MS}"
   if [ $(( (NOW_MS - NEW_NO_FIGURES_MS) / 1000 )) -ge "$COOLDOWN_SEC" ]; then
+    NO_FIGURES_SAID=yes
     append_action "refused-state" "No CPU or memory figures come from $NO_FIGURES, so the web copies can't scale out. Check that the app's container runs there, then its Docker." "" true "$EXPECTED_RECIPE_SHA"
   fi
 fi
@@ -879,9 +915,51 @@ is_observed_active() {
   esac
 }
 
+# The load asks for a copy more or less, so an attempt follows, and says how it ends.
+scaling_due() {
+  if [ -n "$NEW_CPU_HOT_MS$NEW_MEM_HOT_MS" ]; then
+    [ "$OBSERVED_TOTAL_COPIES" -lt "$MAX_COPIES" ]
+    return
+  fi
+  if [ "$ALLOW_SCALE_IN" != true ] || [ "$OBSERVED_TOTAL_COPIES" -le "$MIN_COPIES" ]; then return 1; fi
+  [ "$(printf '%s\\n' "$NEW_CPU_COOL_MS" "$NEW_MEM_COOL_MS" | grep -c .)" = "$(printf '%s\\n' "$TRIGGERS_TABLE" | grep -c .)" ]
+}
+
+update_upstreams() {
+  if [ ! -f "$START_SCRIPT" ] || ! OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1; then return 1; fi
+  UPSTREAMS_TRIED_MS=""
+}
+
+# An update may ask for a certificate too, and those are limited: one that failed waits for the cooldown.
+upstreams_due() {
+  if [ -z "$UPSTREAMS_TRIED_MS" ] || [ "$UPSTREAMS_TRIED_MS" -gt "$NOW_MS" ]; then return 0; fi
+  [ $(( (NOW_MS - UPSTREAMS_TRIED_MS) / 1000 )) -ge "$COOLDOWN_SEC" ]
+}
+
+# stop_unused <seconds>: stops the copy that was started and doesn't serve, <seconds> after the front
+# proxy surely sends nothing to it. Otherwise it runs on, and its alert stays open.
+stop_unused() {
+  if ! update_upstreams; then return 0; fi
+  if [ "$1" -gt 0 ]; then sleep "$1"; fi
+  copy_ssh "$_t_addr" "$_t_port" stop >/dev/null 2>&1 || true
+}
+
 case "$DEC_ACTION" in
   noop|cooldown)
+    _closing=no
+    # A cooldown only puts off an attempt, perhaps one that failed before. The front proxy may still
+    # have another list than this controller, which an update that works puts right.
+    if [ "$DEC_ACTION" = noop ] && [ "$NO_FIGURES_SAID$LEFT_COPY" = no ] && ! scaling_due && alert_open${
+      w ? ' && ! scaled_worker "$ALERT_WORKER"' : ""
+    } && upstreams_due; then
+      # Noted before the try, so that one cut off counts too.
+      _closing=yes UPSTREAMS_TRIED_MS=$NOW_MS
+    fi
     release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+    if [ "$_closing" = yes ] && update_upstreams; then
+      close_alert
+      release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+    fi
     exit 0
     ;;
   refused-budget)
@@ -951,6 +1029,7 @@ case "$DEC_ACTION" in
     if [ "$_healthy" -ne 1 ]; then
       release_lease "$OBSERVED_JSON" "$NOW_MS" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS"
       append_action "refused-state" "Copy $DEC_ENSURE did not pass health check after start." "" true "$EXPECTED_RECIPE_SHA"
+      stop_unused 0
       exit 1
     fi
     # Add copy to active-copies in declared order and reload front edge via start.sh upstreams.
@@ -966,10 +1045,11 @@ case "$DEC_ACTION" in
       fi
     done < "$_copies_tmp"
     write_active_copies "$NEXT_ACTIVE"
-    if [ ! -f "$START_SCRIPT" ] || ! OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1; then
+    if ! update_upstreams; then
       write_active_copies "$OBSERVED_ACTIVE"
       release_lease "$OBSERVED_JSON" "$NOW_MS" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS"
       append_action "refused-state" "Updating front upstreams for copy $DEC_ENSURE failed; reverted active-copies." "" true "$EXPECTED_RECIPE_SHA"
+      stop_unused $(( DRAIN_SEC + 2 * HEALTH_INTERVAL_SEC ))
       exit 1
     fi
     NEXT_JSON=$(names_to_json_array "$NEXT_ACTIVE")
@@ -1002,7 +1082,7 @@ case "$DEC_ACTION" in
       NEXT_ACTIVE="\${NEXT_ACTIVE:+$NEXT_ACTIVE }$_on"
     done
     write_active_copies "$NEXT_ACTIVE"
-    if [ ! -f "$START_SCRIPT" ] || ! OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1; then
+    if ! update_upstreams; then
       write_active_copies "$OBSERVED_ACTIVE"
       release_lease "$OBSERVED_JSON" "$NOW_MS" "$NEW_CPU_HOT_MS" "" "$NEW_MEM_HOT_MS" ""
       append_action "refused-state" "Removing copy $DEC_REMOVE from front upstreams failed; reverted active-copies." "" true "$EXPECTED_RECIPE_SHA"
@@ -1862,6 +1942,31 @@ restore_scaled() {
 }
 `;
 
+/**
+ * `close_removed_alert <web> [<recipe>]`, after `use_recipe`: writes the line that closes the
+ * autoscaler's open alert when it is about something the recipe no longer scales, as no later run
+ * would, and a changed recipe's, which the step has just put back. A worker's line names it after
+ * the holder; any other is the web copies' or the whole controller's, which says it again if it
+ * still holds.
+ */
+const CLOSE_REMOVED_ALERT_FN = `close_removed_alert() { # yes while the web copies are scaled, [recipe]
+  if [ ! -f "$ctrl/actions.log" ] || [ -L "$ctrl/actions.log" ]; then return 0; fi
+  _cr_last=$(tail -n 200 "$ctrl/actions.log" | grep '"controller":"autoscale"' | tail -n 1) || _cr_last=''
+  case "$_cr_last" in ${ALERT_LINE}) ;; *) return 0 ;; esac
+  _cr_why="The approved plan no longer scales this."
+  _cr_worker=$(printf '%s\\n' "$_cr_last" | sed -n 's/^.*"holder":"[^"]*:\\([a-z][a-z0-9-]*\\)".*$/\\1/p')
+  if [ -n "$_cr_worker" ]; then
+    if [ -n "\${2:-}" ] && scales_worker "$2" "$_cr_worker"; then return 0; fi
+  elif [ -n "\${2:-}" ] && printf '%s\\n' "$_cr_last" | grep -q '"action":"recipe-changed"'; then
+    _cr_why="The approved recipe and decision program are in place again."
+  elif [ "$1" = yes ]; then
+    return 0
+  fi
+  _cr_hash=$(printf '%s\\n' "$_cr_last" | sed -n 's/^.*"recipeHash":"\\([0-9a-f]*\\)".*$/\\1/p')
+  printf '{"time":"%s","controller":"autoscale","recipeHash":"%s","action":"resolved","reason":"%s","holder":"host-plan%s","alertOwner":false}\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_cr_hash" "$_cr_why" "\${_cr_worker:+:$_cr_worker}" >> "$ctrl/actions.log"
+}
+`;
+
 /** Renders check/apply/verify scripts for the `autoscale` host step (install, update, or removal). */
 export function autoscaleStepScripts(step: HostStep): StepScripts {
   // 1. Removal mode (ADR 0042 D10: keeps actions.log, starts stopped copies, restores upstreams).
@@ -1906,7 +2011,7 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
       apply: buildScript(
         "autoscale.remove.apply",
         scriptParams,
-        `${FAIL_FN}${RESTORE_SCALED_FN}for a in $APPS; do
+        `${FAIL_FN}${RESTORE_SCALED_FN}${CLOSE_REMOVED_ALERT_FN}for a in $APPS; do
   use_recipe "$a"
   if [ -d "$ctrl" ] && [ ! -L "$ctrl" ] && [ -n "$(left_copies)" ]; then
     # Before anything goes, so the next run finds the same recipe and tries again.
@@ -1927,6 +2032,7 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
     web=no
     if ! grep -q '^  "workers": {$' "$ctrl/autoscale.json" 2>/dev/null || grep -q '^  "policy": {$' "$ctrl/autoscale.json"; then web=yes; fi
     restore_scaled "$a" "$web" yes
+    close_removed_alert no
     rm -f "$ctrl/active-copies" "$ctrl/autoscale.json" "$ctrl/autoscale.state.json" "$ctrl/autoscale.alerted"
   fi
 done
@@ -2114,7 +2220,7 @@ echo state=change`,
     apply: buildScript(
       "autoscale.install.apply",
       scriptParams,
-      `${FAIL_FN}${RESTORE_SCALED_FN}IFS= read -r SCRIPT_B64
+      `${FAIL_FN}${RESTORE_SCALED_FN}${CLOSE_REMOVED_ALERT_FN}IFS= read -r SCRIPT_B64
 IFS= read -r BUNDLE_B64
 IFS= read -r SERVICE_B64
 IFS= read -r TIMER_B64
@@ -2195,6 +2301,8 @@ write_b64 "$RECIPE_FILE" 0644 "$RECIPE_SHA" "$RECIPE_B64"
 if [ "$HAS_KNOWN_HOSTS" = yes ]; then
   write_b64 "$KNOWN_HOSTS_FILE" 0644 "$KNOWN_HOSTS_SHA" "$KNOWN_HOSTS_B64"
 fi
+use_recipe "$APP"
+close_removed_alert "$SCALES_WEB" "$RECIPE_FILE"
 docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || docker pull "$NODE_IMAGE"
 systemctl daemon-reload
 systemctl enable --now --quiet "$TIMER_NAME"`,

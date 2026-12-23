@@ -265,6 +265,12 @@ const STATE_FILE_AWK = `
   END { exit (NR == 0 || bad || inside || last !~ /}$/) ? 1 : 0 }
 `;
 
+/**
+ * The shell pattern of an autoscale line that alerts the owner. The checks and the server report also
+ * take these actions for alerts without `alertOwner` (`CONTROLLER_READ`), so what closes an alert must.
+ */
+export const ALERT_LINE = `*'"alertOwner":true'* | *'"action":"refused-state"'* | *'"action":"refused-budget"'* | *'"action":"recipe-changed"'*`;
+
 /** Defines everything the workers' steps use, and sees each worker on each of its servers. */
 export function workersObserve(): string {
   return `# Workers: see every copy on every server, end finished stops, and time the readings (feature 100).
@@ -376,7 +382,7 @@ STATE_DAMAGED=no
 if [ -f "$STATE_FILE" ] && ! awk '${STATE_FILE_AWK}' "$STATE_FILE"; then
   # Nothing in it counts. Each worker waits its cooldown from now, as after a change.
   STATE_DAMAGED=yes
-  PREV_LAST_SCALE_MS="" PREV_LEASE_HOLDER="" PREV_LEASE_EXPIRES_MS="" PREV_UNREACHABLE_MS=""
+  PREV_LAST_SCALE_MS="" PREV_LEASE_HOLDER="" PREV_LEASE_EXPIRES_MS="" PREV_UNREACHABLE_MS="" UPSTREAMS_TRIED_MS=""
   PREV_CPU_HOT_MS="" PREV_CPU_COOL_MS="" PREV_MEM_HOT_MS="" PREV_MEM_COOL_MS=""
   if [ "$WEB" = yes ]; then PREV_LAST_SCALE_MS=$NOW_MS; fi
   WORKER_STATES=$(for _sd_w in $WORKER_NAMES; do printf '{"worker":"%s","activeCopies":[],"scaledAtMs":%s}\\n' "$_sd_w" "$NOW_MS"; done)
@@ -390,7 +396,6 @@ OBSERVED_ACTIVE=""
 NEW_CPU_HOT_MS="$PREV_CPU_HOT_MS" NEW_CPU_COOL_MS="$PREV_CPU_COOL_MS"
 NEW_MEM_HOT_MS="$PREV_MEM_HOT_MS" NEW_MEM_COOL_MS="$PREV_MEM_COOL_MS"
 WORKER_READINGS=""
-RECOVERED=""
 # Copies that run while their server still has them as stopped: " <worker>:<server>" each.
 UNTOLD=""
 # Of the servers in $1, those the list of worker $W may name: an untold one stays off it, so the
@@ -413,8 +418,8 @@ observe_worker() {
       if grep -qxF "$_ow_s" "$WORKERS_DIR/$W"; then _ow_listed="\${_ow_listed:+$_ow_listed,}$_ow_s"; fi
     done
   fi
-  # A new recipe no longer names the server a stop went to.
-  case " $W_SERVERS " in *" $S_DRAIN "*) ;; *) S_DRAIN="" S_DRAIN_SINCE="" ;; esac
+  # A new recipe no longer names the server a stop went to, and with the stop goes what was said of it.
+  case " $W_SERVERS " in *" \${S_DRAIN:-app} "*) ;; *) S_DRAIN="" S_DRAIN_SINCE="" S_REFUSED="" ;; esac
   for _ow_s in $W_SERVERS; do
     if ! worker_on "$W" "$_ow_s"; then _ow_silent=$_ow_s; break; fi
     if [ "$_ow_s" = "$S_DRAIN" ]; then
@@ -445,7 +450,7 @@ observe_worker() {
         else
           worker_log drained "Worker \\"$W\\" on $S_DRAIN finished its job and stopped." false
         fi
-        S_DRAIN="" S_DRAIN_SINCE=""
+        S_DRAIN="" S_DRAIN_SINCE="" S_REFUSED=""
       elif [ $(( (NOW_MS - \${S_DRAIN_SINCE:-0}) / 1000 )) -gt $(( W_GRACE + ${RESEND_AFTER_SECONDS} )) ]; then
         _ow_code=0
         send_stop "$W" "$S_DRAIN" || _ow_code=$?
@@ -478,7 +483,7 @@ observe_worker() {
   fi
   if [ -z "$_ow_trouble" ]; then
     S_BAD_SINCE=""
-    if [ -n "$S_ALERTED" ]; then S_ALERTED="" RECOVERED=$W; fi
+    S_ALERTED=""
     WORKER_READINGS="\${WORKER_READINGS:+$WORKER_READINGS,}\\"$W\\":{\\"value\\":$_ow_value,\\"sustainedSeconds\\":$(( (NOW_MS - S_SINCE) / 1000 ))}"
   else
     S_BAD_SINCE=\${S_BAD_SINCE:-$NOW_MS}
@@ -535,7 +540,7 @@ refuse_worker() {
 }
 
 # A server where a deploy, a restore or a rotation is at work changed nothing: the worker's record goes
-# back to what it was, and the next run asks again.
+# back to what it was, and the next run asks again. What was refused before is so still.
 keep_worker() { K_ACTIVE=$S_ACTIVE K_DRAIN=$S_DRAIN K_DRAIN_SINCE=$S_DRAIN_SINCE K_SCALED=$S_SCALED K_LAST=$S_LAST K_SIDE=$S_SIDE K_SINCE=$S_SINCE; }
 back_worker() { S_ACTIVE=$K_ACTIVE S_DRAIN=$K_DRAIN S_DRAIN_SINCE=$K_DRAIN_SINCE S_SCALED=$K_SCALED S_LAST=$K_LAST S_SIDE=$K_SIDE S_SINCE=$K_SINCE; }
 
@@ -554,7 +559,7 @@ start_worker() { # server, reason
   else
     _sw_code=0
     worker_ssh "$1" "worker-start $W" >/dev/null 2>&1 || _sw_code=$?
-    if [ "$_sw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then back_worker; return 0; fi
+    if [ "$_sw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then back_worker; S_REFUSED=$_d_was; return 0; fi
     if [ "$_sw_code" != 0 ]; then refuse_worker "Starting worker \\"$W\\" on $1 failed."; return 0; fi
   fi
   sleep 5
@@ -591,12 +596,24 @@ stop_worker() { # server, reason
     worker_log scale-in "\${2:-Stopping worker $W on $1.}" false
   elif [ "$_pw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
     back_worker
+    S_REFUSED=$_d_was
     write_active_workers "$W" "$(told "$S_ACTIVE")"
   else
     # Nothing says the server took it: the next run sends it again.
     S_DRAIN_SINCE=0
     refuse_worker "Worker \\"$W\\" on $1 didn't take its stop; it is sent again."
   fi
+}
+
+# What was refused may be so still: a stop is pending, no reading came, or the queue asks for a copy.
+still_due() {
+  _sd_count=$(count_csv "$S_ACTIVE")
+  if [ -n "$S_DRAIN" ] || [ -z "$S_SIDE" ] || [ "$_sd_count" -lt "$W_MIN" ]; then return 0; fi
+  if [ "$S_SIDE" = high ] && [ "$_sd_count" -lt "$W_MAX" ]; then return 0; fi
+  # Without a copy, any job starts one.
+  if [ "$_sd_count" -gt 0 ]; then return 1; fi
+  case "$S_BACKLOG" in *[1-9]*) return 0 ;; esac
+  return 1
 }
 
 for _d_worker in $WORKER_NAMES; do
@@ -606,7 +623,9 @@ for _d_worker in $WORKER_NAMES; do
   _d_was=$S_REFUSED
   S_REFUSED=""
   case "$(json_str "$_d_line" action)" in
-    noop|cooldown) ;;
+    noop) if still_due; then S_REFUSED=$_d_was; fi ;;
+    # It only puts off an attempt, perhaps one that failed before.
+    cooldown) S_REFUSED=$_d_was ;;
     scale-out) start_worker "$(json_str "$_d_line" ensureCopy)" "$_d_reason" ;;
     scale-in) stop_worker "$(json_str "$_d_line" removeCopy)" "$_d_reason" ;;
     # Said once, not in every run, while it lasts.
@@ -614,20 +633,14 @@ for _d_worker in $WORKER_NAMES; do
     refused-state) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "$_d_reason"; fi ;;
     *) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "Decision program gave no valid answer for worker \\"$W\\"."; fi ;;
   esac
-  if [ -n "$_d_was" ] && [ -z "$S_REFUSED" ]; then RECOVERED=$W; fi
   put_worker
 done
 
 # The newest line of actions.log says whether an alert is open (ADR 0042 D9), so a worker still held
-# back is said again after another line, and the last one to recover closes it.
+# back is said again after another line. The alert closes once no worker is held back and its own has no
+# stop pending, also when the run that saw it recover was cut off. The web copies' decision closes theirs.
 settle_alerts() {
-  _sa_last=$(tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"autoscale"' | tail -n 1) || _sa_last=""
-  # A worker's line names it after the holder; the web copies' own alert isn't this step's to close.
-  case "$_sa_last" in
-    *'"holder":"'*:*'","alertOwner":true'*) _sa_open=worker ;;
-    *'"alertOwner":true'*) _sa_open=web ;;
-    *) _sa_open=no ;;
-  esac
+  case "$(newest_action)" in ${ALERT_LINE}) _sa_open=yes ;; *) _sa_open=no ;; esac
   for _sa_worker in $WORKER_NAMES; do
     get_worker "$_sa_worker"
     if [ -n "$S_ALERTED$S_REFUSED" ]; then
@@ -637,9 +650,12 @@ settle_alerts() {
       return 0
     fi
   done
-  if [ -n "$RECOVERED" ] && [ "$_sa_open" = worker ]; then
-    get_worker "$RECOVERED"
-    worker_log resumed "Worker \\"$W\\" can be scaled again." false
+  if ! alert_open; then return 0; fi
+  if scaled_worker "$ALERT_WORKER"; then
+    get_worker "$ALERT_WORKER"
+    if [ -z "$S_DRAIN" ]; then worker_log resumed "Worker \\"$W\\" can be scaled again." false; fi
+  elif [ "$WEB" = no ] || [ -n "$ALERT_WORKER" ]; then
+    close_alert
   fi
 }
 

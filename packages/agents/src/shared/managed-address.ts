@@ -11,6 +11,7 @@ import { errorText, OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { chooseEngine } from "./engine";
+import { provisionCommand } from "./managed-cloud";
 
 type AddressDeps = Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor" | "clock">;
 
@@ -65,6 +66,8 @@ export interface OwnId {
   variable: string;
   /** What it names: `Key Vault`. */
   what: string;
+  /** The one the environment's plan names, for a command that only reads. */
+  planned?: string | undefined;
   /** True for a command that changes something with it. */
   change?: boolean;
   engine?: IacEngine | undefined;
@@ -72,17 +75,30 @@ export interface OwnId {
 
 /**
  * An id of the environment's own resources, from its infrastructure's outputs. A variable that
- * names another resource is said in one line, never used. Without the output the variable stands
- * in, which is said too, as it may be another environment's.
- * @throws OpsCrewError `PHASE_PRECONDITION` when a change needs outputs that can't be read.
+ * names another resource is said in one line, never used. Without the output a command that only
+ * reads uses the plan's, else the variable's, which is said too, as it may be another
+ * environment's.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a change when the outputs can't be read or don't
+ *   hold the id, as after a first provision that stopped partway.
  */
+export async function readOwnId(
+  deps: AddressDeps & Pick<PhaseDeps, "reporter">,
+  plan: Pick<DeployPlan, "infra">,
+  id: OwnId & { change: true },
+): Promise<string>;
+export async function readOwnId(
+  deps: AddressDeps & Pick<PhaseDeps, "reporter">,
+  plan: Pick<DeployPlan, "infra">,
+  id: OwnId,
+): Promise<string | undefined>;
 export async function readOwnId(
   deps: AddressDeps & Pick<PhaseDeps, "reporter">,
   plan: Pick<DeployPlan, "infra">,
   id: OwnId,
 ): Promise<string | undefined> {
-  const { variable, what, pick = (text: string) => text } = id;
+  const { variable, what, planned, pick = (text: string) => text } = id;
   const { environment } = deps.paths;
+  const notForChange = `OpsCrew doesn't use ${variable} from this terminal for a change, as it may name another environment's.`;
   let values: Record<string, unknown> | undefined;
   try {
     values = await readOutputs(deps, plan, id.engine);
@@ -94,25 +110,35 @@ export async function readOwnId(
           `OpsCrew could not read ${environment}'s own ${what} from its infrastructure: ${errorText(error).replace(/\.$/, "")}. Nothing was changed.`,
         ),
         {
-          hint: `Install OpenTofu or Terraform on this computer if it isn't here, then run the command again. OpsCrew doesn't use ${variable} from this terminal for a change, as it may name another environment's.`,
+          hint: `Install OpenTofu or Terraform on this computer if it isn't here, then run the command again. ${notForChange}`,
         },
       );
     }
   }
   const text = firstText(values, [id.output]);
   const own = text === undefined ? undefined : pick(text);
+  if (own === undefined && id.change === true) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${environment}'s infrastructure doesn't name its own ${what} yet, as after a provision that stopped partway. Nothing was changed.`,
+      { hint: `Finish \`${await provisionCommand(deps)}\` first. ${notForChange}` },
+    );
+  }
   const given = deps.env[variable]?.trim() || undefined;
   const plain = (value: string) => value.replace(/\/+$/, "").toLowerCase();
-  if (given !== undefined && own === undefined) {
+  const known = own ?? planned;
+  if (given !== undefined && known === undefined) {
     deps.reporter.info(
       `OpsCrew could not read ${environment}'s own ${what} from its infrastructure, so it uses ${variable} from this terminal: ${given}`,
     );
-  } else if (given !== undefined && own !== undefined && plain(given) !== plain(own)) {
+  } else if (given !== undefined && known !== undefined && plain(given) !== plain(known)) {
     deps.reporter.info(
-      `${variable} names ${given} in this terminal, but ${environment}'s own ${what} is ${own}: OpsCrew uses its own.`,
+      own === undefined
+        ? `${variable} names ${given} in this terminal, but ${environment}'s plan names ${known}: OpsCrew uses the plan's.`
+        : `${variable} names ${given} in this terminal, but ${environment}'s own ${what} is ${known}: OpsCrew uses its own.`,
     );
   }
-  return own ?? given;
+  return known ?? given;
 }
 
 /**
