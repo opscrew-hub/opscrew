@@ -409,6 +409,17 @@ NEW_CPU_HOT_MS="$PREV_CPU_HOT_MS" NEW_CPU_COOL_MS="$PREV_CPU_COOL_MS"
 NEW_MEM_HOT_MS="$PREV_MEM_HOT_MS" NEW_MEM_COOL_MS="$PREV_MEM_COOL_MS"
 WORKER_READINGS=""
 RECOVERED=""
+# Copies that run while their server still has them as stopped: " <worker>:<server>" each.
+UNTOLD=""
+# Of the servers in $1, those the list of worker $W may name: an untold one stays off it, so the
+# next run tells it again, and no deploy takes it for one that knows.
+told() {
+  _to_out=""
+  for _to_s in $(printf '%s' "$1" | tr ',' ' '); do
+    case "$UNTOLD " in *" $W:$_to_s "*) ;; *) _to_out="\${_to_out:+$_to_out,}$_to_s" ;; esac
+  done
+  printf '%s' "$_to_out"
+}
 
 observe_worker() {
   get_worker "$1"
@@ -436,16 +447,14 @@ observe_worker() {
     if [ "$_ow_file" = yes ]; then S_ACTIVE=$_ow_listed; elif [ -n "$_ow_up" ]; then S_ACTIVE=$_ow_up; fi
     S_SILENT=$_ow_silent
   else
-    S_SILENT="" _ow_adopt_later=""
-    # A copy someone started is one of the worker's again; its server must know too, for deploys.
-    if [ "$_ow_file" = yes ]; then
-      for _ow_s in $(printf '%s' "$_ow_up" | tr ',' ' '); do
-        if [ "$_ow_s" != app ] && ! in_csv "$_ow_s" "$_ow_listed"; then
-          # Until its server has it, it stays off the list, so the next run tells it again.
-          worker_ssh "$_ow_s" "worker-start $W" >/dev/null 2>&1 || _ow_adopt_later="$_ow_adopt_later,$_ow_s"
-        fi
-      done
-    fi
+    S_SILENT=""
+    # A copy that runs and isn't listed is one of the worker's; its server must know too, for deploys.
+    # Without a list yet that is each one: a server may still have it as stopped from an earlier recipe.
+    for _ow_s in $(printf '%s' "$_ow_up" | tr ',' ' '); do
+      if [ "$_ow_s" != app ] && ! in_csv "$_ow_s" "$_ow_listed"; then
+        worker_ssh "$_ow_s" "worker-start $W" >/dev/null 2>&1 || UNTOLD="$UNTOLD $W:$_ow_s"
+      fi
+    done
     S_ACTIVE=$_ow_up
     if [ -n "$S_DRAIN" ]; then
       if [ "$_ow_drain_up" -eq 0 ]; then
@@ -464,10 +473,7 @@ observe_worker() {
         fi
       fi
     fi
-    _ow_list=""
-    for _ow_s in $(printf '%s' "$S_ACTIVE" | tr ',' ' '); do
-      if ! in_csv "$_ow_s" "$_ow_adopt_later"; then _ow_list="\${_ow_list:+$_ow_list,}$_ow_s"; fi
-    done
+    _ow_list=$(told "$S_ACTIVE")
     if [ "$_ow_file" = no ] || [ "$_ow_list" != "$_ow_listed" ]; then write_active_workers "$W" "$_ow_list"; fi
   fi
 
@@ -579,7 +585,7 @@ start_worker() { # server, reason
     if [ "$_sw_s" = "$1" ] || in_csv "$_sw_s" "$S_ACTIVE"; then _sw_next="\${_sw_next:+$_sw_next,}$_sw_s"; fi
   done
   S_ACTIVE=$_sw_next
-  write_active_workers "$W" "$S_ACTIVE"
+  write_active_workers "$W" "$(told "$S_ACTIVE")"
   worker_log scale-out "\${2:-Started worker $W on $1.}" false
 }
 
@@ -596,14 +602,14 @@ stop_worker() { # server, reason
   S_ACTIVE=$_pw_next S_DRAIN=$1 S_DRAIN_SINCE=$NOW_MS S_SCALED=$NOW_MS S_LAST=stop S_SIDE="" S_SINCE=""
   put_worker
   save_state
-  write_active_workers "$W" "$S_ACTIVE"
+  write_active_workers "$W" "$(told "$S_ACTIVE")"
   _pw_code=0
   send_stop "$W" "$1" || _pw_code=$?
   if [ "$_pw_code" = 0 ]; then
     worker_log scale-in "\${2:-Stopping worker $W on $1.}" false
   elif [ "$_pw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
     back_worker
-    write_active_workers "$W" "$S_ACTIVE"
+    write_active_workers "$W" "$(told "$S_ACTIVE")"
   else
     # Nothing says the server took it: the next run sends it again.
     S_DRAIN_SINCE=0

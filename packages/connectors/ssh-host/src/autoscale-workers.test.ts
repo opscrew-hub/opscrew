@@ -509,7 +509,8 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       fleet.set("app", "mailer", 1);
       fleet.set("w-2", "mailer", 1);
       fleet.backlog("mailer", "echo 0");
-      expect(fleet.run(0)).toEqual(["stop w-2 mailer"]);
+      // No list yet: its server hears that the copy counts, then takes the stop.
+      expect(fleet.run(0)).toEqual(["start w-2 mailer", "stop w-2 mailer"]);
       expect(fleet.active()).toEqual(["app"]);
       expect(fleet.state.workers[0]).toMatchObject({ activeCopies: ["app"], draining: "w-2" });
       expect(fleet.actions).toMatchObject([{ action: "scale-in", copies: ["app"] }]);
@@ -773,6 +774,39 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       expect(fleet.run(120)).toEqual(["start w-2 mailer"]);
       expect(fleet.active()).toEqual(["app", "w-2"]);
       expect(fleet.run(180)).toEqual([]);
+    },
+    SLOW,
+  );
+
+  it(
+    "tells every running copy's server in the first run without a list, and lists only those that know",
+    async () => {
+      const fleet = await Fleet.create(
+        workersOnly([{ copies: ["w-2", "w-3"], cooldownSeconds: 60 }]),
+      );
+      for (const server of ["app", "w-2"]) fleet.set(server, "mailer", 1);
+      fleet.backlog("mailer", "echo 50");
+      // The same run starts another copy: that write leaves the untold server out too.
+      fleet.write("busy-w-2", "1\n");
+      expect(fleet.run(0)).toEqual(["busy w-2", "start w-3 mailer"]);
+      expect(fleet.state.workers[0]).toMatchObject({ activeCopies: ["app", "w-2", "w-3"] });
+      expect(fleet.active()).toEqual(["app", "w-3"]);
+      fleet.backlog("mailer", "echo 5");
+      expect(fleet.run(60)).toEqual(["start w-2 mailer"]);
+      expect(fleet.active()).toEqual(["app", "w-2", "w-3"]);
+
+      // And so do a stop that a server is too busy to take, and one that it takes.
+      const list = "apps/shop/.controllers/active-workers/mailer";
+      fleet.write(list, "app\nw-3\n");
+      fleet.write("busy-w-2", "2\n");
+      fleet.write("busy-w-3", "1\n");
+      fleet.backlog("mailer", "echo 0");
+      expect(fleet.run(200)).toEqual(["busy w-2", "busy w-3"]);
+      expect(fleet.state.workers[0]).toMatchObject({ activeCopies: ["app", "w-2", "w-3"] });
+      expect(fleet.active()).toEqual(["app", "w-3"]);
+      expect(fleet.run(260)).toEqual(["busy w-2", "stop w-3 mailer"]);
+      expect(fleet.state.workers[0]).toMatchObject({ activeCopies: ["app", "w-2"] });
+      expect(fleet.active()).toEqual(["app"]);
     },
     SLOW,
   );
