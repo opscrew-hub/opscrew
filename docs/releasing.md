@@ -44,6 +44,11 @@ which pin the same version. Follow these steps in order for every release.
   this build with the last release's (`npx -y opscrew@<last version> providers --json`). A new or
   removed `cloud-server` id, or a change in any provider's `capabilities`, ships only together
   with the hosted dashboard's matching change in the same release (ADR 0041 D11).
+- The dated price tables (`packages/providers/*/src/static-prices.ts`) match the providers' own
+  pages: read every table again, first those of providers without a price API (Contabo, netcup,
+  OVHcloud VPS, IONOS, UpCloud). Compare the same term and tax basis with the total the order page
+  shows, choose each region OpsCrew offers there (a location fee can be missing from the overview
+  page), and check the setup fee and what the IPv4 address costs. Then set the date read.
 - Every live test that covers what changed since the last release has passed, and
   [e2e-coverage.md](e2e-coverage.md) records the run.
 - You have npm 11.15 or later (`npx -y npm@11.21.1` works too) and are logged in to npm with 2FA:
