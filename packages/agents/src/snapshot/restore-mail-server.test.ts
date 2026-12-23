@@ -5,6 +5,7 @@ import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mailcowDifferences } from "../drift/mail-server";
 import {
+  type FakeMailcow,
   MAIL,
   type MailProject,
   mailPlan,
@@ -128,22 +129,20 @@ describe.skipIf(!findExecutable("git"))("opscrew restore of a mail server (FR-10
     untouched(s);
   });
 
-  it.each<[string, (s: MailProject) => void, string]>([
-    ["is not there", (s) => void (s.mailcow.abouts = []), "has no snapshot"],
-    [
-      "lacks a part",
-      (s) => void (s.mailcow.abouts = [record({ without: "mailcow-crypt" })]),
-      "mailcow-crypt",
-    ],
+  it.each<[string, Partial<FakeMailcow>, string]>([
+    ["is not there", { abouts: [] }, "has no snapshot"],
+    ["lacks a part", { abouts: [record({ without: "mailcow-crypt" })] }, "mailcow-crypt"],
     [
       "is of another mail server",
-      (s) => void (s.mailcow.abouts = [record({ settings: { hostname: "mail.example.net" } })]),
+      { abouts: [record({ settings: { hostname: "mail.example.net" } })] },
       "mail.example.net",
     ],
-    ["is of a newer mailcow", (s) => void (s.mailcow.release = "older"), "runs an older one"],
-    ["keeps mails elsewhere", (s) => void (s.mailcow.maildir = "Maildir"), "MAILDIR_SUB"],
+    ["is of a newer mailcow", { release: "older" }, "runs an older one"],
+    ["keeps mails elsewhere", { maildir: "Maildir" }, "MAILDIR_SUB"],
   ])("refuses a snapshot that %s before anything is asked", async (_what, change, said) => {
-    const s = await project(change);
+    const s = await project((p) => {
+      Object.assign(p.mailcow, change);
+    });
     await expect(restore(s)).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining(said),
