@@ -638,7 +638,7 @@ case "$1" in
   enable) touch "$S/enabled-$unit" "$S/active-$unit"; cp "${h.posix(VH_CFG)}" "$S/at-start" 2>/dev/null || true ;;
   disable) rm -f "$S/enabled-$unit" ;;
   stop) rm -f "$S/active-$unit"; cp "${h.posix(VH_CFG)}" "$S/at-stop" 2>/dev/null || true ;;
-  start) touch "$S/active-$unit" ;;
+  start) [ ! -f "$S/start-fails" ] || exit 1; touch "$S/active-$unit" ;;
   is-active) [ -f "$S/active-$unit" ] ;;
   is-enabled) [ -f "$S/enabled-$unit" ] ;;
   is-failed) exit 1 ;;
@@ -834,8 +834,20 @@ esac
       expect(h.read(`/state/active-${unit}`)).toBeDefined();
       expect(h.read(VH_CFG)).toContain('port="2466"');
 
+      expect(failed.stderr).not.toContain("The game is stopped now");
+
+      // It can't start again either: the message says so, and what starts it.
+      h.write("/state/start-fails", "");
+      const down = apply(step);
+      expect(down.status).toBe(3);
+      expect(down.stderr).toContain("Could not write ");
+      expect(down.stderr).toContain(
+        `The game is stopped now: ${unit} did not start again after this failure. Run the command again, which starts it.`,
+      );
+      expect(h.exists(`/state/active-${unit}`)).toBe(false);
+      rmSync(h.native("/state/start-fails"));
+
       // A game its owner stopped stays stopped.
-      rmSync(h.native(`/state/active-${unit}`));
       h.clearCalls();
       expect(apply(step).status).toBe(3);
       expect(h.calls().filter((call) => /^systemctl (stop|start|enable)/.test(call))).toEqual([]);
@@ -945,6 +957,38 @@ esac
       expect(installStep({ ...options, current: await inspect(options) }).step.state).toBe(
         "in-place",
       );
+    });
+
+    it.each([
+      ["a ufw that changes the rule's comment", false],
+      ["an older ufw that skips a rule it has", true],
+    ])("takes over a port open only under another game's comment, with %s", async (_ufw, skips) => {
+      installGame("valheim", "vhserver");
+      h.write(
+        RULES,
+        `${["ufw allow 22/tcp", "ufw allow 2466/udp comment 'opscrew-game-port armar'"].join("\n")}\n`,
+      );
+      if (skips) h.write("/state/ufw-skips", "");
+      const options = { ...valheim, ufwPublicPorts: ["2466/udp"] };
+      const before = await inspect(options);
+      // The other game's step would close it, so it doesn't count as open.
+      expect(before).toMatchObject({ ufwOpen: ["22/tcp"], ufwOwn: [] });
+      const { step } = installStep({ ...options, current: before });
+      expect(step.state).toBe("change");
+      const result = apply(step);
+      expect(result.status, result.stderr).toBe(0);
+      const scripts = linuxGsmStepScripts(step);
+      expect(run(scripts.verify).status).toBe(0);
+      const taken = ["ufw allow 22/tcp", "ufw allow 2466/udp comment 'opscrew-game-port valheim'"];
+      expect(rules()).toEqual(taken);
+      const after = await inspect(options);
+      expect(installStep({ ...options, current: after }).step.state).toBe("in-place");
+
+      // The other game's removal, which deletes every rule of its own, leaves it open.
+      const [removal] = planLinuxGsm({ app: "armar", enabled: false, purgeData: false }).steps;
+      if (!removal) throw new Error("Expected a removal step");
+      expect(run(linuxGsmStepScripts(removal).apply).status).toBe(0);
+      expect(rules()).toEqual(taken);
     });
 
     it("Q4: a first game alone on a server OpsCrew created now opens its public ports in ufw", async () => {

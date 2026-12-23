@@ -34,9 +34,12 @@ export const LINUXGSM_PORTS_BEGIN =
 /** The last line of OpsCrew's block. */
 export const LINUXGSM_PORTS_END = "# opscrew-ports end";
 
+/** What every game's ufw comment starts with, before the app's name. */
+const UFW_GAME_PORT = "opscrew-game-port ";
+
 /** The ufw comment of a game's public ports on a server OpsCrew created (spec FR-9416). */
 export function linuxGsmUfwComment(app: string): string {
-  return `opscrew-game-port ${app}`;
+  return `${UFW_GAME_PORT}${app}`;
 }
 
 /** A LinuxGSM port setting and the port it gets, such as `port` 2466. */
@@ -405,8 +408,9 @@ export function linuxGsmPortScriptParams(
 }
 
 /**
- * `ufw_rules open|own`: the ports ufw allows (`allow <port>/<proto>`, with any comment or none), or
- * those under the game's own comment (`$UFW_COMMENT`), separated by spaces. Runs as root.
+ * `ufw_rules open|own`: the ports ufw allows (`allow <port>/<proto>`, with any comment or none, but
+ * never one open only under another game's comment: that game's step deletes its rule), or those
+ * under the game's own comment (`$UFW_COMMENT`), separated by spaces. Runs as root.
  */
 export const UFW_RULES_FUNCTION = `ufw_rules() {
   command -v ufw >/dev/null 2>&1 || return 0
@@ -414,7 +418,9 @@ export const UFW_RULES_FUNCTION = `ufw_rules() {
     BEGIN { q = sprintf("%c", 39) }
     $1 == "ufw" && $2 == "allow" && $3 ~ /^[0-9]+\\/(tcp|udp)$/ {
       rest = substr($0, length($1 " " $2 " " $3) + 1)
-      if (kind == "own" ? (rest == (" comment " q own q)) : (rest == "" || index(rest, " comment ") == 1)) printf "%s ", $3
+      mine = (rest == (" comment " q own q))
+      other = (!mine && index(rest, " comment " q "${UFW_GAME_PORT}") == 1)
+      if (kind == "own" ? mine : (rest == "" || (index(rest, " comment ") == 1 && !other))) printf "%s ", $3
     }' || true
 }`;
 
@@ -596,8 +602,8 @@ esac`;
           ...(files ? [helperApply] : []),
           'if [ "$ports_differ" = 1 ]; then',
           '  if systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then',
-          "    # A failure from here to the start below never leaves a game that ran stopped.",
-          `    trap 'rc=$?; [ "$rc" = 0 ] || systemctl start "$UNIT_NAME" >/dev/null 2>&1 || true; exit "$rc"' EXIT`,
+          "    # A failure from here to the start below starts a game that ran again, or says it is stopped.",
+          `    trap 'rc=$?; [ "$rc" = 0 ] || systemctl start "$UNIT_NAME" >/dev/null 2>&1 || echo "opscrew: The game is stopped now: $UNIT_NAME did not start again after this failure. Run the command again, which starts it." >&2; exit "$rc"' EXIT`,
           "    trap 'exit 1' HUP INT TERM",
           '    systemctl stop "$UNIT_NAME" ||',
           '      fail "Could not stop $UNIT_NAME to change the game\'s ports. Check its journal, then run the command again."',
@@ -608,10 +614,16 @@ esac`;
         ].join("\n")
       : "";
   const applyUfw = ufw
-    ? `# The game's public ports in ufw, under its own comment: never another comment's rule.
+    ? `# The game's public ports in ufw, under its own comment. A port another game's rule still opens
+# becomes this game's: ufw keeps one rule per port and protocol and changes its comment, or, when
+# it skips that, the rule is made anew, so the other game's step no longer deletes it.
 open=" $(ufw_rules open)"
 for r in $UFW_PORTS; do
-  case "$open " in *" $r "*) ;; *) ufw allow "$r" comment "$UFW_COMMENT" >/dev/null ;; esac
+  case "$open " in *" $r "*) continue ;; esac
+  ufw allow "$r" comment "$UFW_COMMENT" >/dev/null
+  case " $(ufw_rules own)" in *" $r "*) continue ;; esac
+  ufw --force delete allow "$r" >/dev/null
+  ufw allow "$r" comment "$UFW_COMMENT" >/dev/null
 done
 for r in $(ufw_rules own); do
   case " $UFW_PORTS " in *" $r "*) ;; *) ufw --force delete allow "$r" >/dev/null ;; esac
@@ -689,7 +701,10 @@ export const LINUXGSM_PORT_FACTS = {
    */
   portsFiles: z.enum(["in-place", "change", "missing", "unknown"]).optional(),
   portsMissing: z.strictObject({ file: z.string(), pointer: z.string() }).optional(),
-  /** The ports ufw allows (`2456/udp`), and those under the game's own comment. */
+  /**
+   * The ports ufw allows (`2456/udp`), without those open only under another game's comment, and
+   * those under the game's own comment.
+   */
   ufwOpen: z.array(UfwRuleSchema).optional(),
   ufwOwn: z.array(UfwRuleSchema).optional(),
 };
