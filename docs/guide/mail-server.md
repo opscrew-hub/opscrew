@@ -251,7 +251,7 @@ A server OpsCrew created is deleted with all its mail and snapshots. On your own
 stays unless you add `--delete-data`. Either way you type the app's name to approve it, and copies
 off the server stay where they are.
 
-It lists the DNS records it removes and the ones it leaves. When mailcow's records took the place of
+It lists the DNS records it removes and the ones it leaves, such as an SPF record you extended. When mailcow's records took the place of
 others, or your SPF record was changed, it prints what they were and how to put them back; it
 doesn't put them back by itself. The old values are kept on the computer that ran provision, so run
 `destroy` there.

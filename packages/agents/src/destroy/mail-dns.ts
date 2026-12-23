@@ -20,16 +20,19 @@ import {
 import type { DeployPlan, MailServer } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
+  isNewSpf,
   mailDnsPlanFile,
   mailDnsRecords,
   type ReplacedRecord,
   readReplacedRecords,
   replacedText,
 } from "../domain/mail-dns";
+import { isSpf, type SpfServer, spfAnswer } from "../domain/mail-spf";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import type { ProvisionServices } from "../provision/types";
 import { requestApproval } from "../shared/approvals";
 import { comparable } from "../shared/managed-dns";
+import type { ServerAddress } from "../shared/server-record";
 import { SHOWS_PLAN_AGAIN } from "./common";
 
 /** The name mailcow gives the DKIM key OpsCrew has it make. */
@@ -70,11 +73,15 @@ function putBackText(record: ReplacedRecord): string {
 const line = (r: { type: string; name: string; content: string }) =>
   `${r.type} ${r.name} → ${r.content}`;
 
-/** The records at the mail server's names: OpsCrew's own, which go, and the ones that stay. */
+/**
+ * The records at the mail server's names: OpsCrew's own, which go, and the ones that stay. An SPF
+ * record the user has extended since stays too: other senders may be in it.
+ */
 async function readRecords(
   client: Pick<CloudflareClient, "listDnsRecords">,
   zoneId: string,
   mail: MailServer,
+  server: SpfServer,
   replaced: readonly ReplacedRecord[],
 ): Promise<{ ours: MailRemovalPlan["records"]; left: string[] }> {
   const ours: MailRemovalPlan["records"] = [];
@@ -87,16 +94,32 @@ async function readRecords(
       if (seen.has(there.id)) continue;
       const content = comparable(there.type, there.content);
       const item = { id: there.id, type: there.type, name: there.name, content };
+      const managed = there.comment === OPSCREW_MANAGED_COMMENT;
+      if (record.role === "SPF") {
+        if (!isSpf(content)) continue;
+        seen.add(there.id);
+        if (managed && isNewSpf(content)) ours.push(item);
+        // What it said before is told with how to put it back.
+        else if (replaced.some(({ role }) => role === "SPF")) continue;
+        else if (managed) {
+          left.push(
+            `The DNS record ${line(item)}, which was changed since OpsCrew wrote it: take this mail server out of it on Cloudflare, or delete it if nothing sends mail for the domain any more.`,
+          );
+        } else if (spfAnswer(content, server, true) === "yes") {
+          left.push(
+            `The DNS record ${line(item)}, which OpsCrew didn't make (it may have added the mail server's addresses to it): take the mail server out of it on Cloudflare if nothing else needs that.`,
+          );
+        }
+        continue;
+      }
       const names = record.type !== "TXT" && normalizeHostName(content) === mail.hostname;
-      if (there.comment === OPSCREW_MANAGED_COMMENT && (record.type === "TXT" || names)) {
+      if (managed && (record.type === "TXT" || names)) {
         seen.add(there.id);
         ours.push(item);
-      } else if (names || (record.role === "SPF" && /^v=spf1 mx\s/i.test(content))) {
-        // What the SPF record said before is told with how to put it back.
-        if (replaced.some(({ role }) => role === "SPF" && record.role === role)) continue;
+      } else if (names) {
         seen.add(there.id);
         left.push(
-          `The DNS record ${line(item)}, which OpsCrew didn't make${record.role === "SPF" ? " (it may have added `mx` to it for the mail server)" : ""}: change it on Cloudflare if nothing else needs it.`,
+          `The DNS record ${line(item)}, which OpsCrew didn't make: change it on Cloudflare if nothing else needs it.`,
         );
       }
     }
@@ -112,6 +135,7 @@ export async function planMailDnsRemoval(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: Pick<ProvisionServices, "sharedCloudflare">,
+  address: ServerAddress | undefined,
 ): Promise<MailDnsRemoval | undefined> {
   const mail = plan.mailServer;
   if (mail === undefined) return undefined;
@@ -129,7 +153,7 @@ export async function planMailDnsRemoval(
     const client = sharedCloudflareClient(deps, services);
     const zone = await client.findZone(mail.domain);
     if (!zone) return nothing;
-    const { ours, left } = await readRecords(client, zone.id, mail, replaced);
+    const { ours, left } = await readRecords(client, zone.id, mail, { ...mail, address }, replaced);
     const removal: MailRemovalPlan = {
       action: "mail-dns-removal",
       app: plan.app.name,

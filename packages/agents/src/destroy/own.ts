@@ -1148,7 +1148,14 @@ export async function destroyOwnServer(
   // This app's hostnames in OpsCrew's shared Cloudflare rules: removed after the rest.
   const shared = removeApp ? await planSharedRemoval(deps, plan, services) : undefined;
   const cloudflarePlan = removalDetails(shared);
-  const mailDns = removeApp ? await planMailDnsRemoval(deps, plan, services) : undefined;
+  const mailDns = removeApp
+    ? await planMailDnsRemoval(
+        deps,
+        plan,
+        services,
+        (await readServerAddresses(deps.paths)).deployment,
+      )
+    : undefined;
   const mailDnsText = mailDnsRemovalText(mailDns);
   // The environment's entry in the Cloudflare uptime Worker likewise, where the check's pause runs.
   const uptime = removeApp

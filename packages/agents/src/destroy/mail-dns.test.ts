@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import { HostFactsSchema, MAILCOW_DIR, MAILCOW_PROJECT } from "@opscrew/connector-ssh-host";
 import { findExecutable } from "@opscrew/core";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
@@ -78,6 +79,37 @@ describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", (
     const step = s.host.applies.at(-1)?.plan.steps.find(({ id }) => id === "mailcow-install");
     expect(step?.params).toMatchObject({ remove: true, purgeData: true });
     expect(await exists(mailcowSecretsFile(s.deps.paths))).toBe(false);
+  });
+
+  it("leaves an SPF record the user extended, and says so", async () => {
+    const s = await deployed();
+    const spf = s.zone.all.find((r) => r.content.includes("v=spf1"));
+    if (spf === undefined) throw new Error("no SPF record");
+    spf.content = '"v=spf1 mx include:example.net -all"';
+    const { remaining } = await destroy(s);
+    expect(s.zone.all.map((r) => r.content)).toEqual([
+      '"site=1"',
+      '"v=spf1 mx include:example.net -all"',
+    ]);
+    expect(s.handler.requests[0]?.details).not.toContain("v=spf1");
+    expect(remaining.join("\n")).toContain(
+      "v=spf1 mx include:example.net -all, which was changed since OpsCrew wrote it",
+    );
+  });
+
+  it("leaves another TXT record of the domain that OpsCrew wrote", async () => {
+    const s = await deployed({
+      records: [
+        {
+          type: "TXT",
+          name: "example.com",
+          content: '"site=1"',
+          comment: OPSCREW_MANAGED_COMMENT,
+        },
+      ],
+    });
+    await destroy(s);
+    expect(s.zone.all.map((r) => r.content)).toEqual(['"site=1"']);
   });
 
   it("shows the records it replaced, and how to put them back, without doing it", async () => {

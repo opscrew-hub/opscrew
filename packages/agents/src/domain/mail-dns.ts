@@ -81,7 +81,7 @@ const NEW_SPF: Record<NewDmarc, string> = {
 };
 
 /** True for an SPF text OpsCrew writes itself, so no sign of another sender. */
-const isNewSpf = (text: string) => Object.values(NEW_SPF).includes(text);
+export const isNewSpf = (text: string) => Object.values(NEW_SPF).includes(text);
 
 /**
  * The records mail for `mail.domain` needs; DKIM's only with the key mailcow made (`dkim`).

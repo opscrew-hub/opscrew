@@ -860,7 +860,7 @@ async function destroyDeployment(
   } else {
     deps.reporter.info("The infrastructure is already deleted; OpsCrew finishes the cleanup.");
   }
-  const mailDns = await planMailDnsRemoval(deps, plan, services);
+  const mailDns = await planMailDnsRemoval(deps, plan, services, address);
   const mailDnsText = mailDnsRemovalText(mailDns);
   if (mailDnsText !== undefined) deps.reporter.info(mailDnsText);
   const { recordedSizes, offsiteCopyDates } = await readStorageRemovalContext(deps, plan, services);
