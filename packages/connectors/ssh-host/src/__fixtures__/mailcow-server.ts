@@ -191,6 +191,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 S="$here/../../state"
 at=$MAILCOW_BACKUP_LOCATION
 [ -n "$at" ] || read -ep "Backup location (absolute path, starting with /): " at
+[ -d "$at" ] || read -p "Create it now? [y|N] " create
 run() { docker run --name mailcow-backup --rm -v "$folder:/backup:z" "$DEBIAN_DOCKER_IMAGE" /bin/tar "$1" "/backup/backup_$2.tar.zst" "/$2"; }
 if [ "$1" = backup ]; then
   folder="$at/mailcow-2026-12-23-10-00-00"
@@ -207,8 +208,9 @@ set=-1
 while [[ $set -lt 0 ]]; do read -p "Select a dataset to restore: " set; done
 [ "$point$set" = 10 ] || exit 0
 run -Pxvf crypt
-if [ -e "$S/extra-question" ]; then read -p "Which database is it? " which; fi
-read -p "mailcow will be stopped and the currently active mailcow.conf will be modified to use the DB parameters found in $folder/mailcow.conf - do you want to proceed? [Y|n] " answer
+if [ -e "$S/extra-question" ]; then . "$S/extra-question"; fi
+RESTORE_LOCATION=$folder
+read -p "mailcow will be stopped and the currently active mailcow.conf will be modified to use the DB parameters found in \${RESTORE_LOCATION}/mailcow.conf - do you want to proceed? [Y|n] " answer
 if [[ $answer =~ ^[nN] ]]; then echo skipped; else
   docker compose down
   run -Pxvf mariadb

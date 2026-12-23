@@ -490,10 +490,28 @@ export function planMailcowRestore(input: {
   };
 }
 
+/**
+ * `tool_known`: the questions in mailcow's own tool are exactly those {@link GUARD} answers, and
+ * the two that a given backup folder keeps it from asking. Read before a restore changes anything.
+ */
+const TOOL_KNOWN = `tool_known() {
+  [ "$(sed -n 's/.*read -e\\{0,1\\}p "\\([^"]*\\)".*/\\1/p' "$MAILCOW_DIR/helper-scripts/backup_and_restore.sh" | LC_ALL=C sort)" = "$(LC_ALL=C sort <<'KNOWN'
+Backup location (absolute path, starting with /): 
+Create it now? [y|N] 
+Force a resync now? [y|N] 
+Select a dataset to restore: 
+Select a restore point: 
+mailcow will be stopped and the currently active mailcow.conf will be modified to use the DB parameters found in \${RESTORE_LOCATION}/mailcow.conf - do you want to proceed? [Y|n] 
+KNOWN
+)" ]
+}`;
+
 const RESTORE = `${MAILCOW_SCRIPT_FUNCTIONS}
 ${DATA_FUNCTIONS}
+${TOOL_KNOWN}
 lock
 is_ours && marked installed || fail "mailcow is not set up on this server yet, so nothing was changed. Run opscrew provision first."
+tool_known || fail "mailcow's own restore on this server asks something else than OpsCrew knows, so nothing was changed. Update OpsCrew, then run opscrew restore again."
 from="$SNAPSHOTS/$ID"
 [ -f "$from/about.json" ] && [ "$(printf '%s' "$(cat "$from/about.json")" | sha256sum | cut -d ' ' -f 1)" = "$ABOUT" ] ||
   fail "The snapshot $ID on this server is not the one you approved, so nothing was changed. Run opscrew restore again."

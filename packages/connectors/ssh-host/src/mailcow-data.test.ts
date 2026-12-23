@@ -256,6 +256,16 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     planMailcowRestore({ ...NAMED, id, about: ABOUT, safety: SAFETY }).steps;
   const restore = (id = ID) =>
     h.run(short(mailcowDataStepScripts(restorePlan(id)[0] as HostStep).apply));
+  /** mailcow's own tool, as an update of mailcow may change it. */
+  const editTool = (from: string, to: string) => {
+    const file = `${MAILCOW}/helper-scripts/backup_and_restore.sh`;
+    const tool = h.read(file) ?? "";
+    expect(tool).toContain(from);
+    h.write(
+      file,
+      tool.replace(from, () => to),
+    );
+  };
   const access = (step: 1 | 2, input?: string) =>
     h.run(short(mailcowStepScripts(restorePlan()[step] as HostStep).apply), input);
   const wasMarked = (name: string) => h.exists(`/etc/opscrew/mailcow/${name}`);
@@ -373,6 +383,16 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
       "not the one you approved",
     ],
     ["lacks a file", () => remove(`${STORE}/${ID}/mailcow-crypt.tar.zst`), "has no mailcow-crypt"],
+    [
+      "would go through a tool that words a question another way",
+      () => editTool("Select a dataset to restore", "Which dataset"),
+      "asks something else",
+    ],
+    [
+      "would go through a tool with one more question",
+      () => editTool("exit 0", 'read -p "Which database is it? " which\nexit 0'),
+      "asks something else",
+    ],
   ])(
     "changes nothing when the snapshot %s",
     (_name, arrange, said) => {
@@ -395,7 +415,11 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     ["a copy can't be read", () => put("fail-set", "crypt"), () => remove("/state/fail-set")],
     ["the database fails", () => put("fail-set", "mariadb"), () => remove("/state/fail-set")],
     ["the mail fails", () => put("fail-set", "vmail"), () => remove("/state/fail-set")],
-    ["it asks something new", () => put("extra-question"), () => remove("/state/extra-question")],
+    [
+      "it asks something new",
+      () => put("extra-question", 'read -p "Which database is it? " which'),
+      () => remove("/state/extra-question"),
+    ],
     ["it leaves a question out", () => put("skip-question"), () => remove("/state/skip-question")],
     ["mailcow doesn't start", () => put("fail-up"), () => remove("/state/fail-up")],
     [
