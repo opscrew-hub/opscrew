@@ -1,0 +1,41 @@
+# Tasks: Restore, restore drills and moves on AWS, Azure and Google Cloud (104)
+
+Starts once #540 is merged. One pull request for T10401 to T10404 (`claude/541-cloud-restore`), one
+for T10405 and T10406 (`claude/541-cloud-moves`).
+
+- [x] T10400 (lead) `research.md`, `spec.md`, `plan.md` and this file
+- [ ] T10401 The data task
+  - **Owns:** `packages/iac-templates/src/data-task/**`, the clouds' HCL and connectors in
+    `packages/providers/{aws,azure,gcp}/src`, `packages/agents/src/shared/data-task.ts`, their tests
+  - **Accept:** decision 1; FR-10405, FR-10406; SC-10403. A connector starts a job, waits for it and
+    reads its counts. The scripts pass on real PostgreSQL and MySQL containers. An app without a
+    managed database renders the same bytes. The approval for the next provision of an existing app
+    names the task.
+  - **Effort:** xhigh.
+- [ ] T10402 Drills, `snapshot delete` and `snapshot schedule` (after T10401)
+  - **Owns:** `packages/agents/src/snapshot/cloud*.ts`,
+    `packages/agents/src/{aws,azure,gcp}/operations.ts`, the commands and MCP tools that reach them, their tests, `docs/guide/snapshots.md`
+  - **Accept:** decisions 7 and 8; US2, US3; FR-10408, FR-10411; SC-10402.
+  - **Effort:** high.
+- [ ] T10403 Restoring the database (after T10402)
+  - **Owns:** `packages/agents/src/snapshot/cloud-restore*.ts`, the command's tests,
+    `docs/guide/snapshots.md`
+  - **Accept:** decisions 2 to 6; US1; FR-10401 to FR-10404; SC-10401. A test stops the run at each
+    step and starts it again.
+  - **Effort:** xhigh.
+- [ ] T10404 Files (after T10401)
+  - **Owns:** the buckets' HCL, `packages/agents/src/snapshot/cloud-files*.ts`, their tests, the
+    guides of the three clouds
+  - **Accept:** decision 9; US1.3; FR-10407. An existing bucket gets versioning without being
+    replaced.
+  - **Effort:** high.
+- [ ] T10405 Moving to a cloud (after T10403 and T10404)
+  - **Owns:** `packages/agents/src/retarget/managed*.ts` and the places in `start.ts`, `run.ts`,
+    `finish.ts` and `abort.ts` that choose it, their tests, `docs/guide/retarget.md`
+  - **Accept:** decision 10; US4; FR-10409, FR-10410. Every refusal comes before anything is made.
+  - **Effort:** xhigh.
+- [ ] T10406 Moving from a cloud (after T10405)
+  - **Owns:** the same files
+  - **Accept:** decision 10; US4, to a server OpsCrew creates and to the user's own.
+  - **Effort:** high.
+- [ ] T10407 Live (founder, after the release): `docs/e2e-coverage.md` has the steps per cloud
