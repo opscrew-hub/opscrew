@@ -68,7 +68,7 @@ export interface JsRuntimeSignals {
 }
 
 /** Packages that build a framework's app into a server for Bun. */
-const BUN_ADAPTERS = ["@nurodev/astro-bun", "svelte-adapter-bun"];
+const BUN_ADAPTERS = ["@sveltejs/adapter-bun", "@nurodev/astro-bun", "svelte-adapter-bun"];
 /** Frameworks with their own Node.js server that `detectFrameworks` doesn't name. */
 const TANSTACK_START = ["@tanstack/react-start", "@tanstack/solid-start"];
 const DENO_CONFIGS = ["deno.json", "deno.jsonc"];
@@ -190,7 +190,9 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
   const isDeno =
     unit === undefined
       ? deno.length + denoFiles.length > 0
-      : deno.length > code.deno.length || (code.deno.length > 0 && denoFiles.length > 0);
+      : deno.length > code.deno.length ||
+        // Beside such a framework, Deno code can be a helper of its own.
+        (!nodeFramework && code.deno.length > 0 && denoFiles.length > 0);
   const runtime =
     script.runtime ??
     (isDeno ? "deno" : bun.length > 0 ? "bun" : unit === undefined ? undefined : "node");
@@ -221,8 +223,10 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
     (run) => run.runtime === runtime && run.file !== undefined,
   )?.file;
   const named = written === undefined ? undefined : entryFile(folder, written, files);
-  // `node .` runs package.json's `main` when it has one, which may be build output.
-  const { main } = strings(parseJson(await read(packageFile)));
+  // `node .` runs package.json's `main` when it has one, which may be build output; `bun .` runs
+  // its `module` first.
+  const fields = strings(parseJson(await read(packageFile)));
+  const main = (runtime === "bun" ? fields.module : undefined) ?? fields.main;
   const wholeFolder = written !== undefined && inRepo(folder, written) === inRepo(folder, ".");
   const entry =
     (wholeFolder && main !== undefined ? entryFile(folder, main, files) : named) ??
@@ -315,8 +319,10 @@ async function codeSignals(
       end = match.index + statement.length;
       if (written === "bun" && names.includes("serve")) add(bun, "Bun.serve", file);
       if (written === "elysia" && names.length > 0) add(bun, "elysia", file);
-      if (written === "bun:sqlite") add(bun, "bun:sqlite", file);
-      else if (written.startsWith("bun:")) add(bun, "bun-import", file);
+      // Bun's test runner often tests an app that runs on Node.js.
+      if (written.startsWith("bun:") && written !== "bun:test" && names.length > 0) {
+        add(bun, written === "bun:sqlite" ? "bun:sqlite" : "bun-import", file);
+      }
       const specifier = resolveImport(written, imports);
       for (const [framework, pattern] of DENO_FRAMEWORKS) {
         if (pattern.test(specifier)) add(deno, framework, file);

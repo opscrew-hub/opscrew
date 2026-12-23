@@ -463,6 +463,43 @@ describe("Node.js", () => {
     }
   });
 
+  it("knows SvelteKit's own Bun adapter", async () => {
+    const found = await runtimeOf({
+      "package.json": pkg({
+        scripts: { build: "vite build" },
+        devDependencies: { "@sveltejs/kit": "3", "@sveltejs/adapter-bun": "1" },
+      }),
+    });
+    expect(found.runtime).toBe("bun");
+    expect(markers(found)).toEqual(["bun-adapter"]);
+  });
+
+  it("ignores Bun's test runner and types, which the running app doesn't load", async () => {
+    const next = { dependencies: { next: "16" }, scripts: { start: "next start" } };
+    const nest = { dependencies: { "@nestjs/core": "11" }, scripts: { start: "nest start" } };
+    for (const [app, file, text] of [
+      [next, "testing-library.ts", 'import { afterEach } from "bun:test";\n'],
+      [next, "src/lib/a_test.ts", 'import { expect } from "bun:test";\n'],
+      [nest, "test-setup.ts", 'import { mock } from "bun:test";\n'],
+      [next, "lib/db.ts", 'import type { Database } from "bun:sqlite";\n'],
+      [next, "lib/ffi.ts", 'import { type Pointer } from "bun:ffi";\n'],
+    ] as const) {
+      const found = await runtimeOf({ "package.json": pkg(app), [file]: text });
+      expect(found.runtime, `${file}: ${text}`).toBe("node");
+    }
+  });
+
+  it("keeps such a framework on Node beside a Deno helper", async () => {
+    const files = {
+      "package.json": pkg({ dependencies: { next: "16" }, scripts: { start: "next start" } }),
+      "realtime/main.ts": "Deno.serve(() => new Response());\n",
+    };
+    expect((await runtimeOf({ ...files, "deno.json": "{}" })).runtime).toBe("node");
+    const tasks = { start: "deno run -A realtime/main.ts" };
+    const task = await runtimeOf({ ...files, "deno.json": JSON.stringify({ tasks }) });
+    expect(task.runtime).toBe("deno");
+  });
+
   it("takes a dev script on the app's own file over a framework, never its own command", async () => {
     const hono = pkg({
       scripts: { dev: "bun --hot src/index.ts" },
@@ -549,6 +586,22 @@ describe("Node.js", () => {
         "package.json": pkg({ scripts, main: "./dist/server.js" }),
       });
       expect(built.entry, runtime).toBe("dist/server.js");
+    }
+  });
+
+  it("gives `bun .` package.json's module before its main, and `node .` only the main", async () => {
+    const files = { "index.ts": "", "src/app.ts": "" };
+    for (const [start, fields, entry] of [
+      ["bun .", { module: "src/app.ts" }, "src/app.ts"],
+      ["bun .", { module: "src/app.ts", main: "dist/a.js" }, "src/app.ts"],
+      ["node .", { module: "src/app.ts", main: "dist/a.js" }, "dist/a.js"],
+      ["node .", { module: "src/app.ts" }, "index.ts"],
+    ] as const) {
+      const found = await runtimeOf({
+        ...files,
+        "package.json": pkg({ scripts: { start }, ...fields }),
+      });
+      expect(found.entry, `${start} ${JSON.stringify(fields)}`).toBe(entry);
     }
   });
 
