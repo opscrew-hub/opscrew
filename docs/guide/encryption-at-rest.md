@@ -51,14 +51,33 @@ data placement (extra data servers or read replicas).
 ### Turning it on for an already-deployed app
 
 Run `npx opscrew design --encrypt-data` and `npx opscrew provision`. After the `data-crypt` step
-creates and mounts `/srv/crypt/<app>`, OpsCrew shows a one-time move-in plan listing every data
-folder and named volume, their byte sizes, and an **estimated downtime** (total bytes ÷ 100 MB/s,
-at least 1 minute). You confirm by typing `<app>-encrypt`.
+creates and mounts `/srv/crypt/<app>`, OpsCrew shows a move-in plan listing every data folder and
+named volume, about how large each is, and an **estimated downtime** (total size ÷ 100 MB/s, at
+least 1 minute). You confirm by typing `<app>-encrypt`. The sizes aren't part of what you approve,
+because the app goes on writing until the move stops it.
 
 OpsCrew stops the app, copies and verifies file counts and byte totals into `/srv/crypt/<app>`,
 switches `compose.yaml` and `.snapshots`, starts the app and checks its health, and only then
 removes the old unencrypted folders and runs `fstrim`. Any failure before cleanup restores the old
-`compose.yaml` and restarts the app on the original data.
+`compose.yaml`, restarts the app on the original data and empties the half-made copy.
+
+Until you approve the move and it succeeds, your data stays unencrypted on the server's disk and the
+app runs on it as before. Every `npx opscrew provision` offers the move again, and opens no pull
+request before it is done. If the pull request that turns encryption on is already merged, the
+deploy checks the encrypted volume first and stops when the data isn't in it.
+
+OpsCrew never copies over data. When the server's disk and the encrypted volume both hold the app's
+data, `npx opscrew provision` stops before the move. It names both places with their sizes, and
+gives the commands to bring the unencrypted copy back into the app or to keep the encrypted one.
+
+#### If you turned encryption on with OpsCrew 0.2.17
+
+That version offered the move only once. If you didn't approve it, or it failed, your data may still
+be unencrypted on your server, and a later deploy may have started the app on an empty encrypted
+volume. Run `npx opscrew status`: its `Data:` line names any unencrypted data that is left and about
+how large it is. Then run `npx opscrew provision`, which moves that data in, or shows both copies
+and what to do when the encrypted volume holds data too. Delete nothing in `/srv/data/<app>` before
+that: it may be the only copy of what the app had before.
 
 > Older provider backups and whole-server snapshots taken before you enabled encryption still hold
 > the data unencrypted. Delete them in your provider's console once the encrypted deployment is
@@ -71,6 +90,13 @@ destroy-class change: OpsCrew requires `allowDestroy` and typing `<app>-encrypti
 verifies your data back to `/srv/data/<app>`, checks health, and then removes the LUKS2 container,
 scripts' app lines, unit, sudoers rule, config, unlock key line and immutable mount point (an
 attached cloud volume is removed through the infrastructure plan with its own typed confirmation).
+It changes nothing when the server's disk holds data in the same places already. A copy you set
+aside in `/srv/crypt/<app>/before-move` is not copied back and goes with the container.
+
+### Making it larger
+
+Raise `dataEncryption.sizeGb` in the environment's plan and run `npx opscrew provision`. The
+`data-crypt` plan shows the growth, and applying it grows the open volume while the app runs.
 
 OpsCrew deletes both `OPSCREW_DATA_KEY` and `OPSCREW_UNLOCK_SSH_KEY` from the GitHub environment,
 but **keeps `OPSCREW_DATA_KEY` in your local [SOPS recovery copy](secrets-recovery.md)** so older
@@ -119,7 +145,9 @@ again. If it finds a database that isn't running, start only that one first: on 
 - **`OPSCREW_DATA_KEY`** (32 random bytes, base64): stored in your local
   [SOPS/age recovery copy](secrets-recovery.md) and in the environment's GitHub environment
   secrets. It never sits on the server's disk and never enters plans, logs, audit entries or
-  rendered files.
+  rendered files. If the server has the encrypted container but this computer has no key for it,
+  `npx opscrew provision` stops: bring the key back with `npx opscrew secrets restore`. It never
+  makes a new key for a container that exists, because only the old one opens it.
 - **`OPSCREW_UNLOCK_SSH_KEY`** (a dedicated Ed25519 key per encrypted environment): installed in
   `authorized_keys` with a forced command
   `restrict,command="sudo -n /usr/local/sbin/opscrew-unlock <app> check"`. The sudoers rule allows
