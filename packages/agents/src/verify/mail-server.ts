@@ -110,6 +110,11 @@ async function recordChecks(input: {
     input.managed
       ? `Run \`opscrew provision${input.again}\`, which writes it: ${text(role)}. New records can take a few minutes to show.`
       : `Set it where the DNS of ${domain} is: ${text(role)}. New records can take a few minutes to show.`;
+  const dmarcFix = `${
+    input.managed
+      ? `Run \`opscrew provision${input.again}\`, which writes one: p=none when something else may send mail for the domain, otherwise p=quarantine.`
+      : `Set a TXT record \`v=DMARC1; p=none\` at _dmarc.${domain}, or p=quarantine if only this server sends mail for the domain.`
+  } New records can take a few minutes to show.`;
   const txt = async (name: string) =>
     (await mailResolver.resolveTxt(name)).map((chunks) => chunks.join(""));
   const clientNames = [`autodiscover.${domain}`, `autoconfig.${domain}`];
@@ -171,7 +176,7 @@ async function recordChecks(input: {
           : { wrong: `The SPF record of ${domain} doesn't name its MX host: ${found[0]}` };
       },
     ),
-    await dnsCheck("mail-dns-dmarc", "DMARC is set", "medium", fix("DMARC"), async () => {
+    await dnsCheck("mail-dns-dmarc", "DMARC is set", "medium", dmarcFix, async () => {
       const found = (await txt(`_dmarc.${domain}`)).filter((value) => /^v=DMARC1/i.test(value));
       return found.length === 0
         ? { wrong: `_dmarc.${domain} has no DMARC record.` }
@@ -452,6 +457,17 @@ export async function verifyMailServer(
     }
     facts = await readMailcow(deps, shell, plan, mail);
     onServer.push(...mailcowChecks(facts, flag));
+    if (await savedPasswordChanged(deps, shell, plan, mail, facts)) {
+      onServer.push(
+        checkResult(
+          "mailcow-saved-password",
+          "OpsCrew's copy of the admin password is current",
+          "low",
+          "warn",
+          savedPasswordText(deps.paths),
+        ),
+      );
+    }
     sending = await outgoingCheck(shell.remote, outgoing.port25.text);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;

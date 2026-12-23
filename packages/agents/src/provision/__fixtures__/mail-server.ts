@@ -81,6 +81,8 @@ export class FakeMailcow {
   ];
   /** The step whose next run fails. */
   failAt: MailcowStep | undefined;
+  /** What mailcow says to the admin password OpsCrew saved. */
+  saved: "accepted" | "refused" = "accepted";
   /** Other mail servers answer it on port 25. */
   port25 = true;
 
@@ -120,6 +122,9 @@ export class FakeMailcow {
     const script = `${command}\n${input}`;
     if (script.includes("mailcow.inspect")) {
       return { exitCode: 0, stdout: this.inspection(), stderr: "" };
+    }
+    if (script.includes("mailcow.password")) {
+      return { exitCode: 0, stdout: `password=${this.saved}\n`, stderr: "" };
     }
     if (script.includes("/dev/tcp/")) {
       return this.port25

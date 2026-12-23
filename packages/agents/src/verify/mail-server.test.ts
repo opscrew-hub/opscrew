@@ -109,6 +109,17 @@ describe.skipIf(!findExecutable("git"))("verify of a mail server (FR-10309, FR-1
     expect(result.passed).toBe(true);
   });
 
+  it("only warns when the saved admin password was changed in mailcow", async () => {
+    const { result, by } = await verify({
+      change: (s) => {
+        s.mailcow.saved = "refused";
+      },
+    });
+    expect(by("mailcow-published-password").status).toBe("pass");
+    expect(by("mailcow-saved-password")).toMatchObject({ status: "warn" });
+    expect(result.passed).toBe(true);
+  });
+
   it("fails on mailcow's own certificate", async () => {
     const { by } = await verify({
       options: {

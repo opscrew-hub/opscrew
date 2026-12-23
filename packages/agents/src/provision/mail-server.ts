@@ -56,6 +56,8 @@ import {
   deployMailShell,
   type MailServerShell,
   readMailcow,
+  savedPasswordChanged,
+  savedPasswordText,
 } from "../status/mailcow";
 import { adoptApproved, adoptedTarget, adoptionNotes, requireAdoptableServer } from "./adopted";
 import {
@@ -76,7 +78,7 @@ import {
 } from "./created";
 import { checkProvider, setupCloudflare, setupGitHub } from "./credentials";
 import { requireNoSmallerDisk } from "./disk-guard";
-import { mailcowApplySecrets, mailcowSecretsFile } from "./mailcow-secrets";
+import { mailcowApplySecrets, mailcowSecretsFile, readMailcowSecrets } from "./mailcow-secrets";
 import { rebuildOrdered, resolveEarlierOrder } from "./ordered";
 import {
   applyOwnHostPlan,
@@ -246,8 +248,11 @@ function sayRecords(
         ];
   deps.reporter.warn(
     [
-      `${input.why} Set these records where the DNS of ${mail.domain} is, without a proxy, and keep only one SPF record:`,
-      ...[...own, ...mailDnsRecords(mail, dkim).map(mailRecordText)].map((line) => `  ${line}`),
+      `${input.why} Set these records where the DNS of ${mail.domain} is, without a proxy, and keep only one SPF record and the DMARC record you may have:`,
+      ...[...own, ...mailDnsRecords(mail, dkim, "none").map(mailRecordText)].map(
+        (line) => `  ${line}`,
+      ),
+      `DMARC's p=none only watches, which is right while something else may send mail for ${mail.domain}. If only this server sends for it, set p=quarantine instead.`,
     ].join("\n"),
   );
 }
@@ -704,7 +709,8 @@ export async function provisionMailServer(
     ? await approveAndWriteRenderedFiles(deps, root, copy.repositoryFiles)
     : [];
 
-  const { dkim } = mailcow?.applied === true ? await readMailcow(deps, shell, plan, mail) : current;
+  const after = mailcow?.applied === true ? await readMailcow(deps, shell, plan, mail) : current;
+  const { dkim } = after;
   if (dkim === undefined) {
     deps.reporter.warn(
       `OpsCrew could not read mailcow's DKIM key for ${mail.domain}, so no DKIM record is set. It is on mailcow's web page under Configuration, ARC/DKIM keys; run \`${command}\` again to write the record.`,
@@ -727,23 +733,27 @@ export async function provisionMailServer(
   await writePlanIfChanged(deps, plan);
 
   // 6. What is left to the user.
-  const passwordKnown = mailcow?.steps.includes("mailcow-admin") === true || !current.secured;
+  const changed = await savedPasswordChanged(deps, shell, plan, mail, after);
+  const passwordKnown = !changed && (await readMailcowSecrets(deps)) !== undefined;
   deps.reporter.success(`The mail server is set up at https://${mail.hostname}.`);
   deps.reporter.info(
     [
       `Sign in at https://${mail.hostname}/admin as "admin". ${
         passwordKnown
           ? `Its password is in ${mailcowSecretsFile(deps.paths)} on this computer (adminPassword).`
-          : "Its password was set earlier: by OpsCrew (then it is in OpsCrew's folder on the computer that ran it, and in the recovery copy) or by you."
+          : changed
+            ? "Its password is the one set in mailcow since."
+            : "Its password was set earlier: by OpsCrew (then it is in OpsCrew's folder on the computer that ran it, and in the recovery copy) or by you."
       } Create the mailboxes there; none exists yet on a new server.`,
       "The certificate can take a few minutes after the address record is live; until then browsers warn about it.",
       outgoing.reverseDns,
     ].join("\n"),
   );
+  if (changed) deps.reporter.warn(savedPasswordText(deps.paths));
   if (outgoing.port25.warning) deps.reporter.warn(outgoing.port25.text);
-  const changed = [...new Set([...written, ...copied].map((file) => file.path))];
+  const repositoryFiles = [...new Set([...written, ...copied].map((file) => file.path))];
   deps.reporter.info(
-    `Commit ${listText(["opscrew/plan.yaml", ...changed])} and push them: a mail server has no deploy workflow, so OpsCrew opens no pull request for it.`,
+    `Commit ${listText(["opscrew/plan.yaml", ...repositoryFiles])} and push them: a mail server has no deploy workflow, so OpsCrew opens no pull request for it.`,
   );
   return {
     ...(applied.planHash !== undefined ? { planHash: applied.planHash } : {}),

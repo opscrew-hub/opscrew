@@ -180,6 +180,19 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     expect(phrases).toEqual(["MX example.com"]);
   });
 
+  it("says that a password changed in mailcow no longer matches its copy, and changes nothing", async () => {
+    const s = await mailProject();
+    await provision(s);
+    s.engine.changes = [];
+    s.mailcow.saved = "refused";
+    const applies = s.host.applies.length;
+    s.handler.requests.length = 0;
+    await provision(s);
+    expect(s.deps.reporter.text()).toContain("no longer accepts the admin password OpsCrew saved");
+    expect(s.handler.requests).toEqual([]);
+    expect(s.host.applies).toHaveLength(applies);
+  });
+
   it("prints the records when OpsCrew does not manage the domain's DNS", async () => {
     const s = await mailProject({ dns: "none" });
     s.engine.changes = [];

@@ -4,6 +4,7 @@
  */
 import {
   applyHostPlan,
+  askMailcowPassword,
   type HostPrivilege,
   inspectMailcow,
   MAILCOW_DIR,
@@ -14,6 +15,7 @@ import { errorText, listText, OpsCrewError } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import type { DeployPlan, MailServer } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { mailcowSecretsFile, readMailcowSecrets } from "../provision/mailcow-secrets";
 import type { ProvisionServices } from "../provision/types";
 import type { HostAdapterApi } from "../shared";
 import { deployShell } from "./certificates";
@@ -76,13 +78,50 @@ export async function readMailcow(
   return facts;
 }
 
+/**
+ * True when mailcow no longer accepts the admin password OpsCrew saved, because someone changed it
+ * in mailcow; asked only while mailcow refuses its published one, and false when nothing is saved
+ * or the answer isn't clear.
+ */
+export async function savedPasswordChanged(
+  deps: Pick<PhaseDeps, "audit" | "paths" | "redactor">,
+  shell: Pick<MailServerShell, "remote" | "privilege" | "rootImage">,
+  plan: DeployPlan,
+  mail: MailServer,
+  facts: Pick<MailcowFacts, "running" | "published">,
+): Promise<boolean> {
+  if (!facts.running || facts.published !== "refused") return false;
+  const secrets = await readMailcowSecrets(deps);
+  if (secrets === undefined) return false;
+  const answer = await askMailcowPassword(shell.remote, {
+    app: plan.app.name,
+    hostname: mail.hostname,
+    password: secrets.adminPassword,
+    privilege: shell.privilege,
+    ...(shell.rootImage === undefined ? {} : { rootImage: shell.rootImage }),
+  });
+  await deps.audit.append({
+    kind: "remote-exec",
+    actor: "opscrew",
+    action: "ask mailcow whether it still accepts the admin password OpsCrew saved (read-only)",
+    target: plan.target.provider === "own" ? "own server" : "server",
+    decision: "allow",
+  });
+  return answer === "refused";
+}
+
+/** What a changed admin password means for OpsCrew's copy of it. */
+export function savedPasswordText(paths: Pick<PhaseDeps["paths"], "projectHomeDir">): string {
+  return `mailcow no longer accepts the admin password OpsCrew saved in ${mailcowSecretsFile(paths)}: someone changed it in mailcow. The mail server is still set up, and OpsCrew doesn't set the password back. Keep the new one yourself, or put it in that file as adminPassword (20 to 128 letters and digits) so the recovery copy holds it too.`;
+}
+
 /** mailcow's facts over the deploy login, for the commands that only read. */
 export async function readDeployedMailcow(
   deps: PhaseDeps,
   plan: DeployPlan,
   mail: MailServer,
   services?: Pick<ProvisionServices, "remote" | "own">,
-): Promise<MailcowFacts> {
+): Promise<MailcowFacts & { savedPasswordChanged?: boolean }> {
   const shell = await deployMailShell(deps, plan, services);
   if (shell === undefined) {
     throw new OpsCrewError(
@@ -93,7 +132,13 @@ export async function readDeployedMailcow(
       },
     );
   }
-  return readMailcow(deps, shell, plan, mail);
+  const facts = await readMailcow(deps, shell, plan, mail);
+  return {
+    ...facts,
+    ...((await savedPasswordChanged(deps, shell, plan, mail, facts))
+      ? { savedPasswordChanged: true }
+      : {}),
+  };
 }
 
 /** The containers that don't run or aren't healthy, as `postfix-mailcow (exited)`. */
@@ -175,7 +220,7 @@ export async function mailServerStatusLines(
   if (plan.deployment.lastApplyAt === undefined || plan.deployment.destroyedAt !== undefined) {
     return [title];
   }
-  let facts: MailcowFacts;
+  let facts: Awaited<ReturnType<typeof readDeployedMailcow>>;
   try {
     await options.check?.();
     facts = await readDeployedMailcow(deps, plan, mail, options.services);
@@ -204,5 +249,6 @@ export async function mailServerStatusLines(
       ? `  Containers: ${total} of ${total} running${starting.length > 0 ? `; still starting: ${listText(starting)}` : ""}`
       : `  Containers: ${total - down.length} of ${total} running; not well: ${listText(down)}. Read their logs on the server: \`cd ${MAILCOW_DIR} && docker compose logs --tail 100 <name>\`.`,
     ...exposureLines(facts, again),
+    ...(facts.savedPasswordChanged === true ? [`  ${savedPasswordText(deps.paths)}`] : []),
   ].map((line) => deps.redactor.redact(line));
 }

@@ -106,6 +106,7 @@ export {
   credentialListLines,
   type ListedCredential,
   listedCredentials,
+  mailcowPasswordsText,
 } from "./rotate/inventory";
 export {
   rotateSshKey,

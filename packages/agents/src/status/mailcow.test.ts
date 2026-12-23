@@ -53,6 +53,14 @@ describe.skipIf(!findExecutable("git"))("a mail server's status (FR-10310, FR-10
     expect(text.split("\n")).toHaveLength(3);
   });
 
+  it("says when the saved admin password was changed in mailcow, never that it is unsafe", async () => {
+    const text = await lines((s) => {
+      s.mailcow.saved = "refused";
+    });
+    expect(text).toContain("no longer accepts the admin password OpsCrew saved");
+    expect(text).not.toContain("Anyone can sign in");
+  });
+
   it("says when a newer mailcow is out, and which container is down", async () => {
     const text = await lines((s) => {
       s.mailcow.containers = ["nginx-mailcow running Up", "dovecot-mailcow exited Exited (1)"];

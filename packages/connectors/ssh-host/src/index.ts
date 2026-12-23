@@ -664,6 +664,7 @@ export {
 } from "./linuxgsm";
 export { localExec } from "./local";
 export {
+  askMailcowPassword,
   type DesiredMailcow,
   inspectMailcow,
   type MailcowFacts,

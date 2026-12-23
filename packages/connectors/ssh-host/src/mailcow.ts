@@ -31,7 +31,7 @@ import {
 } from "./mailcow-constants";
 import { MAILCOW_FUNCTIONS, MAILCOW_PORT_LIST, MAILCOW_REQUIREMENTS } from "./mailcow-shell";
 import { linesOf } from "./parse";
-import { type HostPrivilege, readAsRoot, readFailure } from "./privilege";
+import { callOptions, type HostPrivilege, readAsRoot, readFailure, rootCall } from "./privilege";
 import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION, type ScriptParams } from "./shell";
 import type { StepScripts } from "./steps";
 import {
@@ -292,6 +292,40 @@ export async function inspectMailcow(
     );
   }
   return parseMailcowFacts(result.stdout);
+}
+
+/**
+ * Whether mailcow's admin can log in with `password`, which goes to the server on standard input:
+ * `refused` only when mailcow says so, `unknown` for any other answer. Changes nothing.
+ */
+export async function askMailcowPassword(
+  remote: RemoteExec,
+  options: {
+    app: string;
+    hostname: string;
+    password: string;
+    privilege: HostPrivilege;
+    rootImage?: string;
+  },
+): Promise<"accepted" | "refused" | "unknown"> {
+  const { app, hostname } = StepParamsSchema.pick({ app: true, hostname: true }).parse({
+    app: options.app,
+    hostname: options.hostname,
+  });
+  if (!/^[A-Za-z0-9]{20,128}$/.test(options.password)) return "unknown";
+  const script = buildScript(
+    "mailcow.password",
+    scriptParams(app, hostname, { ASK_SECONDS: 20 }),
+    `${FUNCTIONS}
+IFS= read -r password || password=''
+is_ours && [ -n "$password" ] && running || { echo password=unknown; exit 0; }
+echo "password=$(login "$password")"`,
+    { tolerant: true },
+  );
+  const call = rootCall(options.privilege, script, `${options.password}\n`, options.rootImage);
+  const result = await remote.run(call.command, callOptions(call, 60_000)).catch(() => undefined);
+  const answer = /^password=(accepted|refused)$/m.exec(result?.stdout ?? "")?.[1];
+  return answer === "accepted" || answer === "refused" ? answer : "unknown";
 }
 
 const gib = (mb: string) => String(Math.round((Number(mb) / 1024) * 10) / 10);
@@ -657,15 +691,22 @@ fi
 if ! marked secured; then
   close_ports
   wait_ready || fail "mailcow did not answer in time. Its ports are only on the server itself. See $LOG."
-  [ -n "$password" ] ||
-    fail "OpsCrew has no new admin password for mailcow. Its ports are only on the server itself."
-  if [ "$(login "$password")" != accepted ]; then
+  case "$(login "$PUBLISHED")" in
+    # Someone replaced it already: OpsCrew before it was stopped, or the user in mailcow, whose
+    # password is never set back.
+    refused) set_password=no ;;
+    accepted) set_password=yes ;;
+    *) fail "mailcow did not answer clearly whether its published admin password still works. Its ports are only on the server itself." ;;
+  esac
+  if [ "$set_password" = yes ]; then
+    [ -n "$password" ] ||
+      fail "OpsCrew has no new admin password for mailcow. Its ports are only on the server itself."
     answer=$(api POST edit/admin '{\\"items\\":[\\"admin\\"],\\"attr\\":{\\"active\\":\\"1\\",\\"password\\":\\"'"$password"'\\",\\"password2\\":\\"'"$password"'\\"}}') || answer=''
     answers admin_modified ||
       fail "mailcow did not accept a new admin password. Its ports are only on the server itself."
+    [ "$(login "$password")" = accepted ] ||
+      fail "OpsCrew could not log in to mailcow with the new admin password. Its ports are only on the server itself."
   fi
-  [ "$(login "$password")" = accepted ] ||
-    fail "OpsCrew could not log in to mailcow with the new admin password. Its ports are only on the server itself."
   [ "$(login "$PUBLISHED")" = refused ] ||
     fail "mailcow did not clearly refuse its published admin password. Its ports are only on the server itself."
   mark secured

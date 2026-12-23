@@ -7,6 +7,7 @@ import { applyHostPlan, type HostApplyError } from "./apply";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
 import {
+  askMailcowPassword,
   type DesiredMailcow,
   type MailcowFacts,
   mailcowBlockers,
@@ -522,6 +523,47 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's host scripts", () => {
     put("password", value("U"));
     ok(admin(""));
     expect(h.read("/state/password")?.trim()).toBe(value("U"));
+  }, 60_000);
+
+  it("counts a password the user set as set, even without its own mark, and never sets it back", () => {
+    ok(install());
+    ok(admin());
+    put("password", value("U"));
+    h.run(`rm -f '${h.posix("/etc/opscrew/mailcow/secured")}'`);
+    const edits = () => h.calls().filter((call) => call.includes("edit/admin")).length;
+    const before = edits();
+    ok(admin());
+    expect(h.read("/state/password")?.trim()).toBe(value("U"));
+    expect(edits()).toBe(before);
+    ok(h.run(scriptsOf("mailcow-admin").verify));
+    ok(open());
+  }, 60_000);
+
+  it("asks mailcow about the saved password with it on standard input only", async () => {
+    ok(install());
+    ok(admin());
+    const asked: string[] = [];
+    const remote: RemoteExec = {
+      host: "server",
+      run: async (command, options) => {
+        asked.push(command);
+        const script = /^sh -c '([\s\S]*)'$/.exec(command)?.[1]?.replaceAll("'\\''", "'") ?? "";
+        const result = h.run(script, String(options?.input ?? ""));
+        return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+      },
+    };
+    const ask = (password: string) =>
+      askMailcowPassword(remote, {
+        app: "post",
+        hostname: "mail.example.com",
+        password,
+        privilege: "root",
+      });
+    expect(await ask(ADMIN)).toBe("accepted");
+    expect(await ask(value("Z"))).toBe("refused");
+    put("answer-new", "\nopscrew 502 ");
+    expect(await ask(ADMIN)).toBe("unknown");
+    expect(asked.join("\n")).not.toContain(ADMIN);
   }, 60_000);
 
   it("an install run again closes the ports first, and keeps the server's own secrets", () => {

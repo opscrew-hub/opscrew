@@ -9,11 +9,13 @@ import {
   type SelfHostedServiceKind,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
 import { BESZEL_VERSION } from "../addons/settings";
 import type { PhaseDeps } from "../context";
 import { MONITORING_VERSIONS } from "../monitoring/settings";
 import { PORTAINER_VERSION } from "../portainer/settings";
+import { mailPlan } from "../provision/__fixtures__/mail-server";
 import { copyPath } from "../secrets/files";
 import { generatedValuesFile } from "../shared/app-secrets";
 import {
@@ -584,6 +586,26 @@ describe("credentialListLines", () => {
       "Your own tokens (make the new one at its provider, set it, then `npx opscrew rotate <name> --env staging`):",
       "- github (GITHUB_TOKEN): first seen on this computer 2026-10-01, 39 days ago; expires 2026-11-30, in 21 days.",
     ]);
+  });
+
+  it("lists a mail server's passwords as mailcow's own to change, with how", async () => {
+    const close = setMailServerEnabledForTests(true);
+    try {
+      const deps = await createTestPhaseDeps();
+      const base = mailPlan({ cloud: true });
+      const plan = {
+        ...base,
+        deployment: { ...base.deployment, lastApplyAt: FIRST_DEPLOY },
+      };
+      const list = await credentialInventory(deps, plan);
+      expect(byName(list, "mailcow")).toMatchObject({ rotation: { mode: "none" } });
+      const where = { app: "post", environment: "prod", flag: "", opscrew: "opscrew" };
+      const text = credentialListLines(list, where, new Date(FIRST_DEPLOY)).join("\n");
+      expect(text).toContain("- mailcow: OpsCrew doesn't rotate mailcow's passwords.");
+      expect(text).toContain("https://mail.example.com/admin");
+    } finally {
+      close();
+    }
   });
 
   it("lists storage-links and storage-sftp for sftp-links storage servers, and omits them for s3 (T7613)", async () => {
