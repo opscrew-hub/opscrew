@@ -28,6 +28,7 @@ import { applyHostPlan } from "./apply";
 import {
   CHECK_KEY_COMMAND,
   CHECK_KEY_LINE_RE,
+  CONTROLLER_CHECK_KEY_LINE_RE,
   CONTROLLERS_CHECK_KEY_COMMAND,
   checkKeyLine,
   DRILLS_CHECK_KEY_COMMAND,
@@ -221,6 +222,47 @@ describe("check-key", () => {
       keys: [DEPLOY_KEY],
       checkKeys: ["acme/shop"],
       standbyCheckKeys: ["acme/shop"],
+    });
+    const rotated = DEPLOY_KEY.replace("FAKEFAKEFAKE", "ROTATEDROTAT");
+    await provision(fake, desiredFor(fake, { deploy: { user: "deploy", publicKey: rotated } }));
+    expect(fake.users.get("deploy")?.keys).toEqual([rotated, line]);
+  });
+
+  it("reads the controllers' runs only when asked, alone or beside a standby", async () => {
+    const check = ed25519PublicKey();
+    const forms = [
+      [false, false],
+      [true, false],
+      [false, true],
+      [true, true],
+    ] as const;
+    for (const root of [undefined, "/mnt/files"]) {
+      for (const [standby, controllers] of forms) {
+        const line = checkKeyLine(check, REPOSITORY, root, standby, controllers);
+        expect(line.split('"')).toHaveLength(3);
+        expect(new RegExp(CHECK_KEY_LINE_RE).test(line)).toBe(true);
+        expect(new RegExp(STANDBY_CHECK_KEY_LINE_RE).test(line)).toBe(standby);
+        expect(new RegExp(CONTROLLER_CHECK_KEY_LINE_RE).test(line)).toBe(controllers);
+        expect(new RegExp(OLD_CHECK_KEY_LINE_RE).test(line)).toBe(false);
+      }
+    }
+    const line = checkKeyLine(check, REPOSITORY, undefined, false, true);
+    expect(new RegExp(CHECK_KEY_LINE_RE).test(line.replace("$c.run", "$c.json"))).toBe(false);
+
+    // The plan without a controller is the one it was, and with one the step writes that line.
+    const plain = checkKeyPlan("root", { publicKey: check });
+    expect(JSON.stringify(plain)).not.toContain("controllers");
+    const fake = await ownServer();
+    await applyApproved(fake, plain);
+    expect((await inspectHost(fake)).deployUser).not.toHaveProperty("controllerCheckKeys");
+    const withRuns = checkKeyPlan("root", { publicKey: check, controllers: true });
+    expect(withRuns.steps[0]?.reason).toContain("when each scaling controller last ran");
+    await applyApproved(fake, withRuns);
+    expect(fake.users.get("deploy")?.keys).toEqual([DEPLOY_KEY, line]);
+    const facts = await inspectHost(fake);
+    expect(facts.deployUser).toMatchObject({
+      checkKeys: ["acme/shop"],
+      controllerCheckKeys: ["acme/shop"],
     });
     const rotated = DEPLOY_KEY.replace("FAKEFAKEFAKE", "ROTATEDROTAT");
     await provision(fake, desiredFor(fake, { deploy: { user: "deploy", publicKey: rotated } }));

@@ -331,6 +331,97 @@ esac`,
   }
 }
 
+describe.skipIf(!SH_AVAILABLE)(
+  "the mark of a run with workers, and refusals that last (T10015)",
+  () => {
+    const mark = (fleet: Fleet) => fleet.read("apps/shop/.controllers/autoscale.run");
+
+    it(
+      "says ok, why it waited, or refused while a worker is held back",
+      async () => {
+        const fleet = await Fleet.create(workersOnly([{}, { worker: "reports", copies: ["r-2"] }]));
+        for (const worker of ["mailer", "reports"]) {
+          fleet.set("app", worker, 1);
+          fleet.backlog(worker, "echo 5");
+        }
+        fleet.run(0);
+        expect(mark(fleet)).toBe(`${T0} ok ${T0}\n`);
+        fleet.write("apps/shop/.controllers/paused", "{}");
+        fleet.run(60);
+        expect(mark(fleet)).toBe(`${T0 + 60} paused ${T0 + 60}\n`);
+        rmSync(join(fleet.root, "apps/shop/.controllers/paused"));
+        fleet.write("locked", "");
+        fleet.run(120);
+        expect(mark(fleet)).toBe(`${T0 + 120} busy ${T0 + 120}\n`);
+        rmSync(join(fleet.root, "locked"));
+        fleet.backlog("mailer", "exit 1");
+        fleet.run(180);
+        fleet.run(240);
+        expect(mark(fleet)).toBe(`${T0 + 240} refused ${T0 + 180}\n`);
+        fleet.backlog("mailer", "echo 5");
+        fleet.run(300);
+        expect(mark(fleet)).toBe(`${T0 + 300} ok ${T0 + 300}\n`);
+        // The worker's server is busy: nothing changed, and the next run asks again.
+        fleet.backlog("mailer", "echo 50");
+        fleet.write("busy-w-2", "1\n");
+        expect(fleet.run(360)).toEqual(["busy w-2"]);
+        expect(mark(fleet)).toBe(`${T0 + 360} busy ${T0 + 360}\n`);
+      },
+      SLOW,
+    );
+
+    it(
+      "keeps the web part's own answer: a copy whose server is busy, and a refusal",
+      async () => {
+        const fleet = await Fleet.create({ ...WEB, workers: workersOf() });
+        fleet.set("app", "mailer", 1);
+        fleet.backlog("mailer", "echo 5");
+        fleet.write("web-cpu", "95\n");
+        fleet.write("decision", `${JSON.stringify({ action: "refused-state", reason: "x" })}\n`);
+        fleet.run(0);
+        expect(mark(fleet)).toBe(`${T0} refused ${T0}\n`);
+        expect(fleet.actions.filter((a) => a.reason === "x")).toHaveLength(1);
+        fleet.run(60);
+        expect(fleet.actions.filter((a) => a.reason === "x")).toHaveLength(1);
+        fleet.run(3600);
+        expect(fleet.actions.filter((a) => a.reason === "x")).toHaveLength(2);
+      },
+      SLOW,
+    );
+
+    it(
+      "says a worker's lasting refusal once an hour",
+      async () => {
+        const dear = await Fleet.create(workersOnly([{}], 60));
+        dear.set("app", "mailer", 1);
+        dear.backlog("mailer", "echo 50");
+        dear.run(0);
+        dear.run(60);
+        expect(dear.actions).toHaveLength(1);
+        dear.run(3600);
+        expect(dear.actions.map((a) => a.action)).toEqual(["refused-budget", "refused-budget"]);
+        dear.run(3660);
+        expect(dear.actions).toHaveLength(2);
+
+        const deaf = await Fleet.create(workersOnly());
+        deaf.set("app", "mailer", 1);
+        deaf.backlog("mailer", "exit 1");
+        deaf.run(0);
+        deaf.run(300);
+        deaf.run(360);
+        expect(deaf.actions).toHaveLength(1);
+        deaf.run(3900);
+        deaf.run(3960);
+        expect(deaf.actions).toMatchObject([
+          { action: "refused-state", alertOwner: true },
+          { action: "refused-state", alertOwner: true },
+        ]);
+      },
+      SLOW,
+    );
+  },
+);
+
 describe("a plan without scaled workers", () => {
   it("renders a controller without any worker's part, and its recipe and drop-in as before, byte for byte", () => {
     const script = renderAutoscaleScript();

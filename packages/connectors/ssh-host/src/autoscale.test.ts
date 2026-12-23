@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONTROLLER_DECISION_SCRIPT, CONTROLLER_DECISION_SHA256 } from "@opscrew/controllers";
 import { sha256Hex } from "@opscrew/core";
@@ -273,12 +273,16 @@ exit ${startExit}
   );
   chmodSync(join(ctrlDir, "start.sh"), 0o700);
 
-  // Fake date
+  // Fake date, which a later run can move.
+  const clock = join(root, "clock");
+  writeFileSync(clock, `${nowIso} ${nowSec}\n`, "utf8");
   writeShim(
     binDir,
     "date",
-    `if [ "$*" = "-u +%Y-%m-%dT%H:%M:%SZ %s" ]; then echo '${nowIso} ${nowSec}'; exit 0; fi
-exec /usr/bin/date "$@"`,
+    `case "$*" in
+  "-u +%Y-%m-%dT%H:%M:%SZ %s") cat '${toPosixPath(clock)}' ;;
+  *) exec /usr/bin/date "$@" ;;
+esac`,
   );
 
   // Fake sleep (records seconds into events.log without waiting)
@@ -421,11 +425,28 @@ esac`,
       : {}),
   };
 
-  const res = spawnSync("sh", [toPosixPath(scriptPath)], {
-    env,
-    encoding: "utf8",
-    timeout: 60_000,
-  });
+  const run = () =>
+    spawnSync("sh", [toPosixPath(scriptPath)], { env, encoding: "utf8", timeout: 60_000 });
+  const res = run();
+  /** The mark a run left (ADR 0042, "one hold", point 3). */
+  const mark = () => {
+    const path = join(ctrlDir, "autoscale.run");
+    return existsSync(path) ? readFileSync(path, "utf8") : undefined;
+  };
+  /** Runs it again `later` seconds after the first run; the log's lines and its mark then. */
+  const again = (later: number) => {
+    const at = nowSec + later;
+    writeFileSync(clock, `${new Date(at * 1000).toISOString().slice(0, 19)}Z ${at}\n`, "utf8");
+    // The kernel frees the lock when a run ends.
+    if (!opts.lockHeld) rmSync(join(lockDir, "held"), { recursive: true, force: true });
+    const { status } = run();
+    const log = existsSync(actionsPath) ? readFileSync(actionsPath, "utf8").trim() : "";
+    return {
+      status,
+      mark: mark(),
+      actions: log === "" ? [] : log.split("\n").map((l) => JSON.parse(l) as { action: string }),
+    };
+  };
 
   const actionsPath = join(ctrlDir, "actions.log");
   const statePath = join(ctrlDir, "autoscale.state.json");
@@ -462,6 +483,9 @@ esac`,
     state,
     activeCopies,
     events,
+    mark: mark(),
+    again,
+    appDir,
     ctrlDir,
     root,
   };
@@ -1336,5 +1360,109 @@ printf 'ssh:%s:%s\\n' "$target" "$cmd" >> '${toPosixPath(logPath)}'`,
     expect(failedEnsure.events.some((e) => e.includes(":start") || e.startsWith("start.sh:"))).toBe(
       false,
     );
+  });
+});
+
+describe.runIf(SH_AVAILABLE)("the mark every autoscaler run leaves (T10015)", () => {
+  const NOW = 1_760_000_600;
+  const HOT = { primaryCpuPercent: 95, activeCopies: [], state: { cpuHotSinceMs: 1 } };
+
+  it("says ok when it changed nothing, and when it started a copy", async () => {
+    const calm = await runAutoscaleFixture({ activeCopies: [] });
+    expect(calm.exitCode).toBe(0);
+    expect(calm.mark).toBe(`${NOW} ok ${NOW}\n`);
+    const out = await runAutoscaleFixture(HOT);
+    expect(out.actions.map((a) => a.action)).toEqual(["scale-out"]);
+    expect(out.mark).toBe(`${NOW} ok ${NOW}\n`);
+    expect(out.again(60).mark).toBe(`${NOW + 60} ok ${NOW}\n`);
+  });
+
+  it.each([
+    ["busy", { lockHeld: true }],
+    ["held", { held: "" }],
+    ["held", { move: "m-1" }],
+    ["locked", { cryptLocked: true }],
+    ["canary", { canary: "container" }],
+    ["paused", { paused: true }],
+    ["stopped", { stopped: true, held: "" }],
+  ] satisfies [string, AutoscaleFixtureOptions][])(
+    "says %s when it waits for that",
+    async (why, opts) => {
+      const run = await runAutoscaleFixture(opts);
+      expect(run.exitCode).toBe(0);
+      expect(run.actions).toEqual([]);
+      expect(run.mark).toBe(`${NOW} ${why} ${NOW}\n`);
+      expect(run.again(1860).mark).toBe(`${NOW + 1860} ${why} ${NOW}\n`);
+    },
+  );
+
+  it("says busy when the copy's own server has a deploy at work", async () => {
+    const run = await runAutoscaleFixture({
+      ...HOT,
+      copies: {
+        "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, exitCode: 75 },
+      },
+    });
+    expect(run.exitCode).toBe(0);
+    expect(run.mark).toBe(`${NOW} busy ${NOW}\n`);
+  });
+
+  it("logs a refusal that lasts when it starts, then once an hour", async () => {
+    const dear = await runAutoscaleFixture({
+      ...HOT,
+      desired: { ...BASE_DESIRED, monthlyBudgetCap: { amount: 10, currency: "EUR" } },
+    });
+    expect(dear.actions.map((a) => a.action)).toEqual(["refused-budget"]);
+    expect(dear.mark).toBe(`${NOW} refused ${NOW}\n`);
+    expect(dear.again(60).actions).toHaveLength(1);
+    // A run that only waits says nothing of the refusal, so it still counts as the same one.
+    mkdirSync(join(dear.appDir, ".snapshots"), { recursive: true });
+    writeFileSync(join(dear.appDir, ".snapshots/.held"), "", "utf8");
+    expect(dear.again(120)).toMatchObject({ mark: `${NOW + 120} held ${NOW + 120}\n` });
+    rmSync(join(dear.appDir, ".snapshots/.held"));
+    expect(dear.again(3540).actions).toHaveLength(1);
+    expect(dear.again(3600).actions.map((a) => a.action)).toEqual([
+      "refused-budget",
+      "refused-budget",
+    ]);
+    expect(dear.again(3660).actions).toHaveLength(2);
+  });
+
+  it("logs a refusal again at once when it ended in between", async () => {
+    const run = await runAutoscaleFixture({ tamperRecipe: true });
+    expect(run.exitCode).toBe(1);
+    expect(run.mark).toBe(`${NOW} refused ${NOW}\n`);
+    const recipe = join(run.ctrlDir, "autoscale.json");
+    const tampered = readFileSync(recipe, "utf8");
+    expect(run.again(60).actions).toHaveLength(1);
+    writeFileSync(recipe, autoscaleRecipeText("shop", BASE_DESIRED), "utf8");
+    expect(run.again(120)).toMatchObject({ status: 0, mark: `${NOW + 120} ok ${NOW + 120}\n` });
+    writeFileSync(recipe, tampered, "utf8");
+    expect(run.again(180).actions.map((a) => a.action)).toEqual([
+      "recipe-changed",
+      "recipe-changed",
+    ]);
+  });
+
+  it("says a silent copy when it starts and again as an alert past the cooldown, then hourly", async () => {
+    const run = await runAutoscaleFixture({
+      activeCopies: [],
+      copies: {
+        "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, unreachable: true },
+      },
+    });
+    expect(run.actions).toMatchObject([{ action: "refused-state" }]);
+    expect(run.again(60).actions).toHaveLength(1);
+    expect(run.again(300).actions.at(-1)).toMatchObject({ alertOwner: true });
+    expect(run.again(360).actions).toHaveLength(2);
+    expect(run.again(3900).actions).toHaveLength(3);
+  });
+
+  it("starts with a mark at the install, and goes with the controller", () => {
+    const install = planAutoscale({ app: "shop", desired: BASE_DESIRED }).steps[0] as never;
+    expect(autoscaleStepScripts(install).apply).toContain("autoscale.run");
+    const remove = planAutoscale({ app: "shop", remove: true }).steps[0] as never;
+    expect(autoscaleStepScripts(remove).apply).toContain("autoscale.run");
+    expect(autoscaleStepScripts(remove).check).toContain("autoscale.run");
   });
 });

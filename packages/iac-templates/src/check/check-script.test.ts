@@ -10,6 +10,7 @@ import {
   type CheckConfig,
   type CheckEnvironment,
   type CheckIo,
+  checkCommand,
   parseCryptState,
   run,
   type ServerEntry,
@@ -115,6 +116,8 @@ class World {
   localDisk = "";
   /** For each read on the server's own runner, whether it asked for the standby too. */
   localStandby: boolean[] = [];
+  /** And whether it asked for the controllers' runs. */
+  localControllers: boolean[] = [];
   posts: { headers: Record<string, string>; body: string }[] = [];
   logs: string[] = [];
   summaries: string[] = [];
@@ -172,8 +175,9 @@ class World {
         if (disk instanceof Error) throw disk;
         return disk;
       },
-      local: async (standby) => {
+      local: async (standby, controllers) => {
         this.localStandby.push(standby === true);
+        this.localControllers.push(controllers === true);
         return this.localDisk;
       },
       repoFile: async (path) => this.files.get(path),
@@ -1435,6 +1439,169 @@ describe("scaling controller alerts", () => {
       "::warning::The server hetzner-example-app answered about example-app's controllers in a form the check cannot read.",
     );
     expect(w.texts().join("\n")).not.toContain(SECRETS.inBody);
+  });
+});
+
+/** The lines a key that reads the controllers' runs adds about example-app. */
+function runLines(now: number, ...runs: string[]): string {
+  return [`runs ${now}`, ...runs.map((run) => `run ${run}`)]
+    .map((line) => `scheduled example-app ${line}\n`)
+    .join("");
+}
+
+describe("a controller that doesn't run, or only waits (ADR 0042, one hold, point 3)", () => {
+  const KEY = "example-app/prod/controller-run/hetzner-example-app";
+  /** 2026-10-28 11:30 UTC on the server's clock. */
+  const NOW = Date.UTC(2026, 9, 28, 11, 30) / 1000;
+
+  function world(lines: string): World {
+    const w = new World();
+    w.config = config({
+      environments: [
+        { ...PROD, controller: { app: "example-app", server: "hetzner-example-app" } },
+      ],
+    });
+    w.disks.set(SERVER_HOST, `${df(40)}${controllerLine("example-app")}${lines}`);
+    return w;
+  }
+
+  it("passes controllers that ran in the last 10 minutes and don't wait for long", async () => {
+    const w = world(
+      runLines(
+        NOW,
+        `crash-loop ${NOW - 600} ok ${NOW - 90_000}`,
+        `autoscale ${NOW - 40} held ${NOW - 1800}`,
+      ),
+    );
+    expect(await run(env(), w.io())).toBe(0);
+    expect(w.open()).toEqual([]);
+    expect(w.summaries.at(-1)).toContain(KEY);
+  });
+
+  it("opens an issue for one that hasn't run for over 10 minutes, and closes it once it runs", async () => {
+    const w = world(runLines(NOW, `crash-loop ${NOW - 840} ok ${NOW - 9000}`));
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+    expect(w.open()[0]?.title).toBe(
+      "OpsCrew check: example-app (prod) crash-loop controller doesn't run on hetzner-example-app",
+    );
+    expect(w.open()[0]?.body).toContain(
+      "The crash-loop controller of example-app on the server hetzner-example-app last ran at 2026-10-28 11:16 UTC, 14 minutes before the check looked. It should run every minute.",
+    );
+    expect(w.open()[0]?.body).toContain("npx opscrew provision");
+    w.disks.set(
+      SERVER_HOST,
+      `${df(40)}${controllerLine("example-app")}${runLines(NOW, `crash-loop ${NOW} ok ${NOW}`)}`,
+    );
+    await run(env(), w.io());
+    expect(w.open()).toEqual([]);
+  });
+
+  it.each([
+    ["busy", "a deploy, a snapshot or another command has the app's lock"],
+    ["held", "a restore, a rotation, a move or a promotion holds the app"],
+    ["locked", "the app's encrypted data is locked"],
+    ["canary", "a canary release is running"],
+    ["paused", "deploys are paused"],
+    ["failed", "its runs end with an error"],
+  ])("opens an issue for one that has said %s for over 30 minutes", async (why, words) => {
+    const w = world(
+      runLines(NOW, `autoscale ${NOW - 20} ${why} ${NOW - 1801}`, `crash-loop ${NOW} ok ${NOW}`),
+    );
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+    expect(w.open()[0]?.title).toBe(
+      "OpsCrew check: example-app (prod) autoscale controller has done nothing for over 30 minutes on hetzner-example-app",
+    );
+    expect(w.open()[0]?.body).toContain(
+      `The autoscale controller of example-app on the server hetzner-example-app has done nothing since 2026-10-28 10:59 UTC: ${words}.`,
+    );
+  });
+
+  it("says both when two controllers are held up, in one issue", async () => {
+    const w = world(
+      runLines(NOW, `autoscale ${NOW - 700} ok ${NOW}`, `crash-loop ${NOW} held ${NOW - 7200}`),
+    );
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+    expect(w.open()[0]?.title).toContain("autoscale controller doesn't run");
+    expect(w.open()[0]?.body).toContain("has done nothing since 2026-10-28 09:30 UTC");
+  });
+
+  it("doesn't alert for an app stopped on purpose, or for a refusal, which has its own alert", async () => {
+    const stopped = world(
+      `${runLines(NOW, `crash-loop ${NOW - 9000} ok ${NOW}`)}scheduled example-app stopped 2026-10-28T09:00:00Z\n`,
+    );
+    await run(env(), stopped.io());
+    expect(stopped.open()).toEqual([]);
+    for (const why of ["stopped", "refused", "new"]) {
+      const w = world(runLines(NOW, `autoscale ${NOW} ${why} ${NOW - 90_000}`));
+      await run(env(), w.io());
+      expect(w.open()).toEqual([]);
+    }
+  });
+
+  it("leaves an open issue alone when the key or the controllers are an older OpsCrew's", async () => {
+    const w = world(runLines(NOW, `crash-loop ${NOW - 840} ok ${NOW}`));
+    await run(env(), w.io());
+    for (const lines of ["", runLines(NOW)]) {
+      w.disks.set(SERVER_HOST, `${df(40)}${controllerLine("example-app")}${lines}`);
+      expect(await run(env(), w.io())).toBe(0);
+      expect(w.open()).toHaveLength(1);
+      expect(w.logs.join("\n")).toContain("`npx opscrew provision`");
+    }
+  });
+
+  it("asks the server's own runner for the runs only where a controller is on", async () => {
+    const w = new World();
+    const server: CheckEnvironment["server"] = { id: "own-example-app", via: "own-runner" };
+    const only = ["--only", "disk:own-example-app"];
+    w.localDisk = `${df(40)}${runLines(NOW, `crash-loop ${NOW - 840} ok ${NOW}`)}`;
+    w.config = config({ environments: [{ ...PROD, server }] });
+    await run(env(), w.io(only));
+    expect(w.open()).toEqual([]);
+    const controller = { app: "example-app", server: "own-example-app" };
+    w.config = config({ environments: [{ ...PROD, server, controller }] });
+    await run(env(), w.io(only));
+    expect(w.localControllers).toEqual([false, true]);
+    expect(w.open()[0]?.title).toContain("crash-loop controller doesn't run on own-example-app");
+  });
+
+  it("reads only lines in the controllers' own form, with the server's own clock", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-check-runs-"));
+    try {
+      const write = async (path: string, text: string) => {
+        await mkdir(join(dir, path, ".."), { recursive: true });
+        await writeFile(join(dir, path), text);
+      };
+      await write("apps/shop/.controllers/crash-loop.run", "1761651000 ok 1761650000\nmore\n");
+      await write("apps/shop/.controllers/autoscale.run", `1761651000 ${SECRETS.inBody} 1\n`);
+      await write("apps/shop/.controllers/pool.run", "1761651000 held 1761650000");
+      await write("apps/blog/x", "");
+      const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
+        encoding: "utf8",
+      }).stdout.trim();
+      for (const standby of [false, true]) {
+        const command = checkCommand(standby, true);
+        expect(command).not.toContain('"');
+        const result = spawnSync("sh", ["-c", command.replaceAll("/srv/apps", `${root}/apps`)], {
+          encoding: "utf8",
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const said = result.stdout.split("\n").filter((line) => / runs? /.test(line));
+        expect(said.map((line) => line.replace(/ runs \d+$/, " runs <now>"))).toEqual([
+          "scheduled blog runs <now>",
+          "scheduled shop runs <now>",
+          "scheduled shop run crash-loop 1761651000 ok 1761650000",
+          "scheduled shop run pool 1761651000 held 1761650000",
+        ]);
+        expect(result.stdout).not.toContain(SECRETS.inBody);
+      }
+      expect(checkCommand(false, false)).toBe(CHECK_COMMAND);
+      expect(checkCommand(true, false)).toBe(STANDBY_CHECK_COMMAND);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

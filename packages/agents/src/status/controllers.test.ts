@@ -2,11 +2,11 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkKeyLine } from "@opscrew/connector-ssh-host";
+import { CONTROLLER_RUN_RESULTS, checkKeyLine } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { CHECK_COMMAND, CONTROLLER_ALERTS } from "@opscrew/iac-templates";
+import { CHECK_COMMAND, CONTROLLER_ALERTS, CONTROLLER_WAITS } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { evaluateCrashLoopRollback } from "../scaling";
@@ -68,6 +68,8 @@ function fakeControllersOutput(parts: {
   pausedRaw?: string;
   activeCopies?: string[];
   actions?: string[];
+  /** The server's clock, then each controller's mark: `crash-loop <time> <result> <since>`. */
+  runs?: (string | number)[];
 }): string {
   const pausedExists =
     parts.pausedPresent ?? (parts.paused !== undefined || parts.pausedRaw !== undefined);
@@ -93,6 +95,7 @@ function fakeControllersOutput(parts: {
         : JSON.stringify(parts.paused),
     `${CONTROLLERS_MARK}active-copies`,
     ...(parts.activeCopies ?? []),
+    ...(parts.runs === undefined ? [] : [`${CONTROLLERS_MARK}runs`, ...parts.runs]),
     `${CONTROLLERS_MARK}actions`,
     ...(parts.actions ?? []),
     "",
@@ -368,6 +371,75 @@ describe("parseControllersOutput and controllerStatusLines", () => {
   });
 });
 
+describe("each controller's last run (ADR 0042, one hold, point 3)", () => {
+  /** 2026-12-04 20:30 UTC on the server's clock, which may differ from this computer's. */
+  const SERVER_NOW = Date.UTC(2026, 11, 4, 20, 30) / 1000;
+  const shown = (...runs: string[]) => {
+    const parsed = parseControllersOutput(
+      fakeControllersOutput({
+        crashLoopHash: CRASH_HASH,
+        autoscaleHash: AUTOSCALE_HASH,
+        runs: [SERVER_NOW, ...runs],
+      }),
+      { nowMs: NOW.getTime() + 3_600_000 },
+    );
+    return {
+      controllers: parsed.controllers,
+      text: controllerStatusLines(
+        { controllers: parsed.controllers, syncedAuditCount: 0 },
+        " --env staging",
+      ).join("\n"),
+    };
+  };
+
+  it("shows when each ran, by the server's own clock, and why it waited", () => {
+    const { controllers, text } = shown(
+      `crash-loop ${SERVER_NOW - 20} ok ${SERVER_NOW - 90_000}`,
+      `autoscale ${SERVER_NOW - 60} paused ${SERVER_NOW - 600}`,
+    );
+    expect(controllers.map((each) => each.lastRun)).toEqual([
+      { at: "2026-12-04T20:29:40.000Z", result: "ok", since: "2026-12-03T19:30:00.000Z" },
+      { at: "2026-12-04T20:29:00.000Z", result: "paused", since: "2026-12-04T20:20:00.000Z" },
+    ]);
+    expect(text).toContain("    Last run: 2026-12-04 20:29 UTC, ok\n");
+    expect(text).toContain(
+      "    Last run: 2026-12-04 20:29 UTC. It did nothing: deploys are paused (since 2026-12-04 20:20 UTC)\n",
+    );
+    expect(text).not.toContain("doesn't run");
+  });
+
+  it("says that one doesn't run, or has waited for long, and what to do", () => {
+    const stale = shown(`crash-loop ${SERVER_NOW - 601} ok ${SERVER_NOW - 601}`);
+    expect(stale.controllers[0]?.lastRun?.alert).toBe("stale");
+    expect(stale.text).toContain(
+      "It last ran over 10 minutes ago, so it doesn't run now. `npx opscrew provision --env staging` starts its timer again; on the server, `systemctl status 'opscrew-crash-loop@*'` says why it stopped.",
+    );
+    const waits = shown(`autoscale ${SERVER_NOW} held ${SERVER_NOW - 1801}`);
+    expect(waits.controllers[1]?.lastRun?.alert).toBe("waits");
+    expect(waits.text).toContain("It has done nothing for over 30 minutes.");
+  });
+
+  it("doesn't call a stopped app or a refusal a wait, and knows a controller that hasn't run yet", () => {
+    for (const result of ["stopped", "refused"]) {
+      const { controllers } = shown(`autoscale ${SERVER_NOW} ${result} ${SERVER_NOW - 90_000}`);
+      expect(controllers[1]?.lastRun).not.toHaveProperty("alert");
+    }
+    const fresh = shown(`crash-loop ${SERVER_NOW - 5} new ${SERVER_NOW - 5}`);
+    expect(fresh.text).toContain("    Last run: none yet, installed 2026-12-04 20:29 UTC\n");
+    expect(fresh.controllers[0]?.lastRun).not.toHaveProperty("alert");
+    // An older controller leaves no mark, and a line in another form counts for nothing.
+    for (const { controllers, text } of [
+      shown(),
+      shown("autoscale soon ok 1", "crash-loop 1 ok"),
+    ]) {
+      expect(controllers.every((each) => each.lastRun === undefined)).toBe(true);
+      expect(text).toContain(
+        "    Last run: not known until `npx opscrew provision --env staging` updates it",
+      );
+    }
+  });
+});
+
 describe("controller alert action consistency across packages", () => {
   const extractAwkActions = (cmd: string): string[] => {
     const match = /act ~ \/\^\(([a-z0-9|-]+)\)\$\//.exec(cmd);
@@ -381,6 +453,11 @@ describe("controller alert action consistency across packages", () => {
     ]);
     expect(extractAwkActions(CHECK_COMMAND)).toEqual([...CONTROLLER_ALERT_ACTIONS]);
     expect(Object.keys(CONTROLLER_ALERTS)).toEqual([...CONTROLLER_ALERT_ACTIONS]);
+  });
+
+  it("reads every result a controller's script writes, and has words for each that waits", () => {
+    const waits = CONTROLLER_RUN_RESULTS.filter((result) => !["ok", "new"].includes(result));
+    expect(Object.keys(CONTROLLER_WAITS).sort()).toEqual([...waits].sort());
   });
 
   it("covers every evaluateCrashLoopRollback decision that sets alertOwner: true", () => {

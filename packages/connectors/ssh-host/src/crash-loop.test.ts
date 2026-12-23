@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONTROLLER_DECISION_SCRIPT, CONTROLLER_DECISION_SHA256 } from "@opscrew/controllers";
 import { sha256Hex } from "@opscrew/core";
@@ -231,11 +231,16 @@ exit ${startExit}
   );
   chmodSync(join(ctrlDir, "start.sh"), 0o700);
 
-  // Fake date
+  // Fake date, which a later run can move.
+  const clock = join(root, "clock");
+  writeFileSync(clock, `${nowIso} ${nowSec}\n`, "utf8");
   writeShim(
     binDir,
     "date",
-    `if [ "$*" = "-u +%Y-%m-%dT%H:%M:%SZ %s" ]; then echo '${nowIso} ${nowSec}'; exit 0; fi\nexec /usr/bin/date "$@"`,
+    `case "$*" in
+  "-u +%Y-%m-%dT%H:%M:%SZ %s") cat '${toPosixPath(clock)}' ;;
+  *) exec /usr/bin/date "$@" ;;
+esac`,
   );
 
   // Conflict-modeling flock fake: acquires an exclusive directory lock so re-acquiring on a
@@ -346,7 +351,15 @@ exit 0`,
       actionsRaw,
       state: stateRaw ? (JSON.parse(stateRaw) as Record<string, unknown>) : undefined,
       paused: pausedRaw ? (JSON.parse(pausedRaw) as Record<string, unknown>) : undefined,
-      runAgain: () => snapshot(runOnce()),
+      /** The mark this run left (ADR 0042, "one hold", point 3). */
+      mark: readOpt(join(ctrlDir, "crash-loop.run")),
+      /** Runs it again, `later` seconds after the first run. */
+      runAgain: (later = 0) => {
+        const at = nowSec + later;
+        const iso = later === 0 ? nowIso : `${new Date(at * 1000).toISOString().slice(0, 19)}Z`;
+        writeFileSync(clock, `${iso} ${at}\n`, "utf8");
+        return snapshot(runOnce());
+      },
     };
   };
 
@@ -981,3 +994,80 @@ describe.runIf(SH_AVAILABLE)(
     });
   },
 );
+
+describe.runIf(SH_AVAILABLE)("the mark every crash-loop run leaves (T10015)", () => {
+  const NOW = 1_760_000_120;
+
+  it("says ok when it had nothing to do, and when it rolled back", async () => {
+    const calm = await runCrashLoopFixture({ restartCount: 0 });
+    expect(calm.mark).toBe(`${NOW} ok ${NOW}\n`);
+    const outside = await runCrashLoopFixture({ release: null });
+    expect(outside.mark).toBe(`${NOW} ok ${NOW}\n`);
+    const rolledBack = await runCrashLoopFixture();
+    expect(rolledBack.actions.map((a) => a.action)).toEqual(["rollback-once"]);
+    expect(rolledBack.mark).toBe(`${NOW} ok ${NOW}\n`);
+  });
+
+  it.each([
+    ["busy", { lockHeld: true }],
+    ["held", { files: { ".snapshots/.held": "" } }],
+    ["held", { files: { ".move.waiting": "m-1" } }],
+    ["locked", { cryptLocked: true }],
+    ["canary", { canaryRunning: true }],
+    ["paused", { files: { ".controllers/paused": "{}" } }],
+    ["stopped", { stopped: true }],
+    // An app stopped on purpose is why it waits, whatever else holds it.
+    ["stopped", { stopped: true, files: { ".snapshots/.held": "" } }],
+  ] satisfies [string, FixtureRunOptions][])(
+    "says %s when it waits for that",
+    async (why, opts) => {
+      const run = await runCrashLoopFixture(opts);
+      expect(run.status).toBe(0);
+      expect(run.actions).toEqual([]);
+      expect(run.mark).toBe(`${NOW} ${why} ${NOW}\n`);
+    },
+  );
+
+  it("keeps since when it has said the same, and starts again when that changes", async () => {
+    const first = await runCrashLoopFixture({ files: { ".snapshots/.held": "" } });
+    expect(first.runAgain(30).mark).toBe(`${NOW + 30} held ${NOW}\n`);
+    expect(first.runAgain(1900).mark).toBe(`${NOW + 1900} held ${NOW}\n`);
+    rmSync(join(first.appDir, ".snapshots/.held"));
+    expect(first.runAgain(1930).mark).toBe(`${NOW + 1930} ok ${NOW + 1930}\n`);
+    // A clock that went back can't make "since" later than now, and a broken line counts for nothing.
+    expect(first.runAgain(10).mark).toBe(`${NOW + 10} ok ${NOW + 10}\n`);
+    writeFileSync(join(first.ctrlDir, "crash-loop.run"), "12 ok\n", "utf8");
+    expect(first.runAgain(40).mark).toBe(`${NOW + 40} ok ${NOW + 40}\n`);
+  });
+
+  it("says refused or failed with the run's own exit code", async () => {
+    const tampered = await runCrashLoopFixture({ tamperRecipe: true });
+    expect(tampered.status).toBe(2);
+    expect(tampered.mark).toBe(`${NOW} refused ${NOW}\n`);
+    const failed = await runCrashLoopFixture({ startExitCode: 1 });
+    expect(failed.status).toBe(1);
+    expect(failed.mark).toBe(`${NOW} failed ${NOW}\n`);
+  });
+
+  it("logs a refusal that lasts when it starts, then once an hour", async () => {
+    const first = await runCrashLoopFixture({ tamperRecipe: true });
+    expect(first.actions).toHaveLength(1);
+    expect(first.runAgain(30).actions).toHaveLength(1);
+    expect(first.runAgain(3570).actions).toHaveLength(1);
+    const later = first.runAgain(3600);
+    expect(later.actions.map((a) => a.action)).toEqual(["recipe-changed", "recipe-changed"]);
+    expect(first.runAgain(3630).actions).toHaveLength(2);
+  });
+
+  it("starts with a mark at the install, and goes with the controller", () => {
+    const install = crashLoopStepScripts(
+      planCrashLoop({ app: "shop", desired: BASE_DESIRED }).steps[0] as never,
+    );
+    expect(install.apply).toContain("crash-loop.run");
+    const remove = crashLoopStepScripts(
+      planCrashLoop({ app: "shop", remove: true, facts: installedFacts() }).steps[0] as never,
+    );
+    expect(remove.apply).toContain("crash-loop.run");
+    expect(remove.check).toContain("crash-loop.run");
+  });
+});
