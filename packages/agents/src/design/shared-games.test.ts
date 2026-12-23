@@ -246,7 +246,10 @@ describe("design of a native game beside other apps (094 T9411)", () => {
   });
 
   it("names every other app on the server in the summary", async () => {
-    const world = await sharedWorld({ records: [secondAppRecord()] });
+    // A web app served directly, as the games are: one behind Cloudflare's proxy can't share
+    // their firewall (FR-9424).
+    const inventory: AppRecord = { ...secondAppRecord(), access: "public" };
+    const world = await sharedWorld({ records: [inventory] });
     const result = await design(world);
     expect(result.lines).toContain('This game shares its server with "shop" and "inventory".');
   });

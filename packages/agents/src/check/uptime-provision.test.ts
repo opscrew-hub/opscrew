@@ -23,6 +23,7 @@ import {
   FakeGitHub,
   fakeCloudflare,
   fakeSharedCloudflare,
+  noOtherApps,
   planJsonFor,
   projectRunner,
   readyRemote,
@@ -100,6 +101,8 @@ async function setup(plan: DeployPlan) {
     tcpConnect: async () => true,
     remote: readyRemote,
     sleep: async () => undefined,
+    // The look at the deployed server for other apps' ports finds none.
+    otherApps: { inspect: noOtherApps },
     sharedCloudflare: withUptimeAccount(fakeSharedCloudflare(new FakeZone()), account.client),
     serverHost: server,
   };

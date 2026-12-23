@@ -30,6 +30,7 @@ import {
   FakeGitHub,
   FakeHostServer,
   fakeSharedCloudflare,
+  firstAppLook,
   OWN_IPV4,
   OwnEngine,
   ownCloudflare,
@@ -42,7 +43,6 @@ import {
   SERVER_IPV4,
   testKeyMaker,
 } from "../testing";
-import { noOtherApps } from "../testing/other-apps";
 import {
   cloudServerFacts,
   DATA_IPV4,
@@ -220,10 +220,17 @@ async function everything(s: Setup): Promise<string> {
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** The plan's LinuxGSM step as one host without the ordering would have it. */
+/**
+ * The plan's LinuxGSM step as one host without the ordering would have it: on a server OpsCrew
+ * created, the step opens the game's public ports in ufw too (094, Q4).
+ */
 function unordered(plan: DeployPlan): HostPlan {
   const lgsm = plan.gameServer?.linuxgsm;
   if (lgsm === undefined) throw new Error("not a native game");
+  const ufwPublicPorts =
+    plan.target.provider === "own"
+      ? []
+      : (plan.app.publicPorts ?? []).map((entry) => `${entry.port}/${entry.protocol}`);
   return planLinuxGsm({
     app: plan.app.name,
     enabled: true,
@@ -233,6 +240,7 @@ function unordered(plan: DeployPlan): HostPlan {
     cpuQuotaPercent: lgsm.cpuQuotaPercent,
     linuxgsmUrl: TOOLS.linuxgsm.url,
     linuxgsmSha256: TOOLS.linuxgsm.sha256,
+    ...(ufwPublicPorts.length > 0 ? { ufwPublicPorts } : {}),
   });
 }
 
@@ -447,7 +455,9 @@ describe.skipIf(!findExecutable("git"))(
       const s = await setup("hetzner", "armarserver", old);
       // No service ran on the game host.
       await committedCompose(s, "services: {}\n");
-      const result = await runProvision(s.deps, { services: s.services, planOnly: true });
+      // The look at the deployed game host for other apps' ports finds none.
+      const services = { ...s.services, otherApps: await firstAppLook(s.deps.paths) };
+      const result = await runProvision(s.deps, { services, planOnly: true });
       expect(result.applied).toBe(false);
       expect(s.hosts.applies).toEqual([]);
 
@@ -466,14 +476,15 @@ describe.skipIf(!findExecutable("git"))(
       // The game ran alone on its host; the owner adds db there and only plans it.
       const s = await setup("hetzner", "armarserver", unrecorded(oneHost(plan)));
       await committedCompose(s, "services: {}\n");
-      await runProvision(s.deps, { services: s.services, planOnly: true });
+      // The looks at the deployed game host for other apps find none.
+      const services = { ...s.services, otherApps: await firstAppLook(s.deps.paths) };
+      await runProvision(s.deps, { services, planOnly: true });
       const working = await readFile(join(s.root, "opscrew", "runtime", "compose.yaml"), "utf8");
       expect(working).toContain("  db:\n");
 
       // Then places it on data: it never ran, so it goes there. The new private network looks
       // for other apps on the game host first; none run there.
       await writeArtifact("plan", s.deps.paths.files.plan, old);
-      const services = { ...s.services, otherApps: { inspect: noOtherApps } };
       const result = await runProvision(s.deps, { services, planOnly: true });
       expect(result.applied).toBe(false);
       expect(s.hosts.applies).toEqual([]);

@@ -1,5 +1,5 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AppRecord } from "@opscrew/connector-ssh-host";
 import type { FetchLike, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
@@ -16,6 +16,7 @@ import {
   type FakeEngineScenario,
   FakeGitHub,
   firstAppLook,
+  HOST_KEY,
   planJsonFor,
   projectRunner,
   readyRemote,
@@ -551,15 +552,17 @@ describe.skipIf(!findExecutable("git"))(
       });
 
       it("looks only for the other apps' ports once the last run put the server on it, also over the network until the apply", async () => {
-        const t = await provisionWith(
-          plan(),
-          before,
-          { records: [secondAppRecord()], mainTf: NETWORKED_MAIN },
-          { privateSshUntilApply: true },
-        );
+        const t = await firstAppProject(plan(), before, {
+          records: [secondAppRecord()],
+          mainTf: NETWORKED_MAIN,
+        });
+        // The server's host key, pinned at its public address as the run that made it left it:
+        // over the network, the look checks the server by that key.
+        await writeFile(t.deps.paths.files.knownHosts, `${SERVER_IPV4} ${HOST_KEY}\n`);
+        const run = await t.provision({ privateSshUntilApply: true });
         expect(t.server.inspections).toHaveLength(1);
         // It goes on, to the private network's own steps (which this test doesn't set up).
-        expect(String((t.error as Error | undefined)?.message)).not.toContain("other apps");
+        expect(String((run.error as Error | undefined)?.message)).not.toContain("other apps");
       });
     });
 
@@ -696,14 +699,26 @@ describe.skipIf(!findExecutable("git"))(
         );
       });
 
-      it("keeps the plan's hash the same with --skip-other-apps-check", async () => {
+      it("keeps the plan and its hash the same with --skip-other-apps-check", async () => {
         const t = await firstAppProject(listing([2466, 2467]), rendered(), { records: [world2()] });
+        const dir = dirname(t.tfvarsFile);
+        const files = async () =>
+          Promise.all(
+            ["main.tf", "terraform.tfvars.json"].map((file) => readFile(join(dir, file), "utf8")),
+          );
         const plain = await t.provision();
-        const skipped = await t.provision({ skipOtherAppsCheck: true });
         expect(plain.error).toBeUndefined();
-        expect(skipped.error).toBeUndefined();
         expect(plain.result?.planHash).toMatch(/^[0-9a-f]{64}$/);
-        expect(skipped.result?.planHash).toBe(plain.result?.planHash);
+        const planned = await files();
+        const skipped = await t.provision({ skipOtherAppsCheck: true });
+        expect(skipped.error).toBeUndefined();
+        // The engine plans the same files with the same inputs, so the plan's hash is the same:
+        // the fake engine counts its plans into the plan file, which a real engine doesn't.
+        expect(await files()).toEqual(planned);
+        const { planOptions } = t.engine;
+        const half = planOptions.length / 2;
+        expect(half).toBeGreaterThan(0);
+        expect(planOptions.slice(half)).toEqual(planOptions.slice(0, half));
       });
 
       it("doesn't look at a server not created yet", async () => {

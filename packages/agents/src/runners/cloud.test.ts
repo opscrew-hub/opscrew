@@ -31,6 +31,7 @@ import {
   fakeSharedCloudflare,
   firstAppLook,
   listedRunner,
+  noOtherApps,
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
@@ -84,6 +85,8 @@ async function cloudProject(
     tcpConnect: async () => true,
     remote: readyRemote,
     sleep: async () => undefined,
+    // The look at the deployed server for other apps' ports finds none.
+    otherApps: { inspect: noOtherApps },
     sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
     runnerHost: host,
     runnerGitHub,

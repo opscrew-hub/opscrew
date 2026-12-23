@@ -47,6 +47,7 @@ import {
   HOST_IPV4,
   HOST_KEY,
   hostTestPlan,
+  noOtherApps,
   OwnEngine,
   PREVIEW_ZONE,
   PUBLIC_CHANGES,
@@ -169,6 +170,8 @@ async function sharedApp(own: boolean) {
     tcpConnect: async () => true,
     remote: (host) => ({ ...readyRemote(host), host }),
     sleep: async () => undefined,
+    // The look at dev's deployed server for other apps' ports finds none.
+    otherApps: { inspect: noOtherApps },
     sharedCloudflare: fakeSharedCloudflare(zone),
     cloudflare: fakeCloudflare(),
     serverHost: server,

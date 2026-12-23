@@ -22,10 +22,15 @@ function gamePlan(runtime: "linuxgsm" | "docker"): DeployPlan {
   });
 }
 
-/** What inspection reports of a game server installed as provision installs it. */
+/**
+ * What inspection reports of a game server installed as provision installs it: on a server OpsCrew
+ * created, the game's public ports open in ufw under its own comment (094, Q4).
+ */
 function healthy(plan: DeployPlan): LinuxGsmFacts {
   const params = cloudLinuxGsmPlan(plan, undefined)?.steps[0]?.params;
+  const ufw = params?.ufwPublicPorts;
   return {
+    ...(typeof ufw === "string" ? { ufwOpen: ufw.split(" "), ufwOwn: ufw.split(" ") } : {}),
     userPresent: true,
     userIds: "1001:1001",
     homePresent: true,

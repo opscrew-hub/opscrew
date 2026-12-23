@@ -97,10 +97,11 @@ describe("gameServerFit", () => {
   });
 
   it("says so when no size of the provider there holds every app", () => {
+    // Too small, as above, and the provider has no size there but the server's own.
     const refusal = gameServerFit({
       plan: game(),
       server: { memoryGb: 4, diskFreeGb: 30 },
-      others: [shop],
+      others: [shop, inventory],
       created: { ...created, offers: offers.slice(0, 1) },
     });
     expect(refusal?.hint).toBe(

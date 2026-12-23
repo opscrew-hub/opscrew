@@ -101,7 +101,7 @@ describe("pickGamePortOffset", () => {
     const high = LinuxGsmPortsSchema.parse([
       { name: "game", protocol: "udp", default: 65530, set: [{ lgsm: "port" }] },
     ]);
-    const result = pickGamePortOffset(high, taken({ "65530/udp": "java" }));
+    const result = pickGamePortOffset(high, taken({ "65530/udp": "the program java" }));
     if (!("refused" in result)) throw new Error("expected a refusal");
     expect(result.refused).toContain("the program java");
   });
