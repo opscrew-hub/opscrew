@@ -438,28 +438,143 @@ export function fakeCertificate(seed = "portainer certificate") {
   };
 }
 
-/** `show -json` of a Portainer root (Cloudflare Tunnels and Access only): no policy fails. */
-export function portainerPlanJson() {
-  return {
-    format_version: "1.2",
-    planned_values: {
-      root_module: {
-        child_modules: [
-          {
-            address: "module.tunnel",
-            resources: [
+/**
+ * `show -json` of the Portainer root `plan` renders (its Cloudflare Tunnels and Access), on a later
+ * plan with every id known, in the fake zone provision learns (`example.com`): the app's tunnel in
+ * web mode `tunnel` and, when Cloudflare redeploys, the webhook's tunnel with its record, the
+ * deploy's Access, and the root's `portainer_hostname` and sensitive `portainer_origin` (`origin`).
+ * No policy fails.
+ */
+export function portainerPlanJson(plan: DeployPlan, origin = PORTAINER_URL) {
+  const resource = (
+    module: string,
+    type: string,
+    name: string,
+    key: string,
+    values: Record<string, unknown>,
+    sensitive: Record<string, unknown> = {},
+  ) => ({
+    address: `module.${module}.${type}.${name}${key}`,
+    mode: "managed",
+    type,
+    name,
+    values,
+    sensitive_values: sensitive,
+  });
+  const route = (hostname: string | null, service: string) => ({
+    hostname,
+    path: null as string | null,
+    service,
+    origin_request: null as { no_tls_verify: true } | null,
+  });
+  /** OpsCrew's tunnel module at `module.<module>`: the tunnel, its routes and their records. */
+  const tunnel = (
+    module: string,
+    { id, name }: { id: string; name: string },
+    routes: ReturnType<typeof route>[],
+    hidden: Record<string, unknown> = {},
+  ) => ({
+    address: `module.${module}`,
+    resources: [
+      resource(module, "cloudflare_zero_trust_tunnel_cloudflared", "this", "", {
+        id,
+        name,
+        config_src: "cloudflare",
+      }),
+      resource(
+        module,
+        "cloudflare_zero_trust_tunnel_cloudflared_config",
+        "this",
+        "",
+        {
+          tunnel_id: id,
+          config: {
+            ingress: [...routes, route(null, "http_status:404")],
+            origin_request: null,
+          },
+        },
+        hidden,
+      ),
+      ...routes.map(({ hostname }) =>
+        resource(module, "cloudflare_dns_record", "route", `["${hostname}"]`, {
+          name: hostname,
+          type: "CNAME",
+          content: `${id}.cfargotunnel.com`,
+          proxied: true,
+        }),
+      ),
+    ],
+  });
+  const { target, dns } = plan;
+  const { domain } = dns;
+  const cloudflare =
+    target.provider === "portainer" && dns.provider === "cloudflare" && domain !== undefined;
+  const webhookTunnel = cloudflare && target.redeploy === "cloudflare";
+  const webhook = `portainer-${plan.app.name}.example.com`;
+  const app = `opscrew-${plan.app.name}`;
+  const modules = [
+    ...(cloudflare && target.web.mode === "tunnel"
+      ? [
+          tunnel(
+            "tunnel",
+            { id: "tunnel-app", name: app },
+            [domain, ...(dns.www ? [`www.${domain}`] : [])].map((name) =>
+              route(name, "http://caddy:80"),
+            ),
+          ),
+        ]
+      : []),
+    ...(webhookTunnel
+      ? [
+          tunnel(
+            "portainer_tunnel",
+            { id: "tunnel-webhook", name: `${app}-portainer` },
+            [
               {
-                address: "module.tunnel.cloudflare_zero_trust_tunnel_cloudflared.this",
-                mode: "managed",
-                type: "cloudflare_zero_trust_tunnel_cloudflared",
-                name: "this",
-                values: { name: "opscrew-shop" },
+                ...route(webhook, origin),
+                path: "^/api/stacks/webhooks/",
+                origin_request: { no_tls_verify: true },
               },
             ],
+            // The service comes from a sensitive variable, so the engine marks it.
+            { config: { ingress: [{ origin_request: {}, service: true }, {}] } },
+          ),
+          {
+            address: "module.access",
+            resources: [
+              resource("access", "cloudflare_zero_trust_access_service_token", "ssh", "[0]", {
+                id: "token-deploy",
+                name: "OpsCrew deploy (shop)",
+              }),
+              resource("access", "cloudflare_zero_trust_access_policy", "ssh", "[0]", {
+                id: "policy-deploy",
+                name: "OpsCrew deploy (shop)",
+                decision: "non_identity",
+                include: [{ service_token: { token_id: "token-deploy" } }],
+              }),
+              resource("access", "cloudflare_zero_trust_access_application", "ssh", "[0]", {
+                id: "application-deploy",
+                type: "self_hosted",
+                domain: webhook,
+                destinations: [{ type: "public", uri: webhook }],
+                policies: [{ id: "policy-deploy", precedence: 1 }],
+              }),
+            ],
           },
-        ],
+        ]
+      : []),
+  ];
+  return {
+    format_version: "1.2",
+    planned_values: { root_module: { child_modules: modules } },
+    resource_changes: [],
+    variables: webhookTunnel
+      ? { portainer_hostname: { value: webhook }, portainer_origin: { value: origin } }
+      : {},
+    configuration: {
+      root_module: {
+        variables: webhookTunnel ? { portainer_origin: { sensitive: true } } : {},
       },
     },
-    resource_changes: [],
   };
 }

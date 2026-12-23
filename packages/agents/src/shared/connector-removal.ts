@@ -21,6 +21,7 @@ import type {
 import { isRecord, listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import { type CloudProvider, isCloudProvider } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
+import { PORTAINER_ORIGIN_VALUE, SENSITIVE_VALUE } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { vpsConnector } from "../providers";
@@ -277,20 +278,29 @@ function differences(
 
 /**
  * The differences between what the two plans were made from: their configuration and each input
- * variable, compared with their sensitive values masked, as a saved plan keeps them. No value is
- * named.
+ * variable, compared with their sensitive values masked, as a saved plan (`approved`) keeps them;
+ * `again` was just made with the environment `env`. A plan saved before Portainer's address had a
+ * mask of its own holds the general one, which equals the new one and no other. No value is named.
  */
-function inputDifferences(approved: unknown, again: unknown): string[] {
-  const [before, after] = [approved, again].map((json) => {
-    const masked = maskSensitivePlanJson(json);
-    return isRecord(masked) ? masked : {};
-  });
+function inputDifferences(
+  approved: unknown,
+  again: unknown,
+  env: Record<string, string | undefined>,
+): string[] {
+  const [before, after] = [
+    maskSensitivePlanJson(approved),
+    maskSensitivePlanJson(again, { portainerOrigin: env.TF_VAR_portainer_origin }),
+  ].map((masked) => (isRecord(masked) ? masked : {}));
   const lines = isDeepStrictEqual(before?.configuration, after?.configuration)
     ? []
     : ["the infrastructure configuration: not the approved plan's"];
-  const variables = (json: Record<string, unknown> | undefined) =>
-    isRecord(json?.variables) ? json.variables : {};
+  const variables = (json: Record<string, unknown> | undefined): Record<string, unknown> =>
+    isRecord(json?.variables) ? { ...json.variables } : {};
   const [was, now] = [variables(before), variables(after)];
+  const origin = was.portainer_origin;
+  if (isRecord(origin) && origin.value === SENSITIVE_VALUE) {
+    was.portainer_origin = { ...origin, value: PORTAINER_ORIGIN_VALUE };
+  }
   for (const name of [...new Set([...Object.keys(was), ...Object.keys(now)])].sort()) {
     if (!isDeepStrictEqual(was[name], now[name])) {
       lines.push(`variable ${name}: not the approved plan's value`);
@@ -381,7 +391,7 @@ export async function applyWithConnectorRemoval(
     const removed = new Set(addresses);
     const found = [
       ...differences(approved.changes, again.changes, removed),
-      ...inputDifferences(approved.planJson, again.planJson),
+      ...inputDifferences(approved.planJson, again.planJson, env),
     ];
     if (found.length > 0) {
       await deps.audit.append({

@@ -212,7 +212,10 @@ See [Rolling back a release](rollback.md).
 - **`cloudflare`**: the workflow asks Portainer to redeploy at once, through a hostname
   (`portainer-<app>.<your zone>`) protected by [Cloudflare Access](https://www.cloudflare.com/zero-trust/products/access/) with a service token. Only Portainer's
   webhook path is reachable there, and only with that token. It needs your domain on Cloudflare and
-  Cloudflare Zero Trust.
+  Cloudflare Zero Trust. Before you approve the infrastructure plan, OpsCrew checks that the
+  tunnels route only what it renders for your plan, that Access on that hostname lets only the
+  token through, that its DNS record is a proxied CNAME to the tunnel, and that the plan hides
+  none of these until it is applied, and stops on a failure.
 
 ## How visitors reach your app
 

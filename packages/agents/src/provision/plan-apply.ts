@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   CLOUDFLARE_HOSTING_PERMISSIONS,
   CLOUDFLARE_TOKEN_PAGE,
@@ -30,7 +30,12 @@ import {
 } from "@opscrew/core";
 import { checkDialect, engineLabel, hashFile } from "@opscrew/iac-engine";
 import type { RenderedFile } from "@opscrew/iac-templates";
-import { usesTunnel } from "@opscrew/iac-templates";
+import {
+  backupsRootDir,
+  pagesVerificationRootDir,
+  storageRootDir,
+  usesTunnel,
+} from "@opscrew/iac-templates";
 import {
   type CloudProvider,
   type DeployPlan,
@@ -40,13 +45,19 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
-import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
+import {
+  blockingPolicyFailures,
+  type EvaluatePlanPoliciesOptions,
+  evaluatePlanPolicies,
+  type PlanKind,
+} from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { orderPageBackupsText, orderPageProviders } from "../design/backups";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { describeChanges, PlanRefusedError, writePlan } from "../shared";
 import { applyWithConnectorRemoval } from "../shared/connector-removal";
+import { readValidJson } from "../shared/files";
 import { type FirewallApis, removeFirewalls, syncFirewalls } from "../shared/firewalls";
 import type { HostPlanOutcome } from "../shared/host-plan";
 import {
@@ -509,7 +520,8 @@ export function changesNothing(saved: Pick<SavedPlan, "changes" | "moves" | "pla
  * policies, hash). A plan that only renames resources in the state says that nothing changes in
  * the cloud; with `costUnchanged` (a plan that only updates what is not billed, such as DNS
  * records) the cost line says the cost does not change instead of quoting the deployment's monthly
- * price, and with `price` (a bucket root's) it quotes that price alone.
+ * price, and with `price` (a bucket root's) it quotes that price alone. A plan no policy check
+ * covers says so instead of "0 passed, 0 failed", which would read as a clean result.
  */
 export function describePlan(
   saved: SavedPlan,
@@ -559,7 +571,9 @@ export function describePlan(
   }
   const failed = saved.policy.filter((p) => !p.passed);
   lines.push(
-    `Security policies: ${saved.policy.length - failed.length} passed, ${failed.length} failed.`,
+    saved.policy.length === 0
+      ? "Security policies: no automated policy check covers this plan's resources. Review each one above yourself before you approve."
+      : `Security policies: ${saved.policy.length - failed.length} passed, ${failed.length} failed.`,
   );
   for (const result of saved.policy) {
     lines.push(`  ${result.passed ? "✓" : "✗"} [${result.severity}] ${result.title}`);
@@ -668,14 +682,15 @@ function firstIssue(error: z.ZodError): string {
  * plans that cannot be read are ignored; the matching sidecar is validated in full (changes,
  * moves, counts, policies, engine, plan JSON, hash) and an incomplete or damaged one stops with a
  * plain `PLAN_HASH_MISMATCH` error (fail closed: it is never applied or shown as the plan) whose
- * hint is `options.hint` (default: plan again and approve the new hash). The returned `planFile`
+ * hint is `options.hint` (default: plan again and approve the new hash) and which says what stays
+ * as it was (`options.unchanged`, default: nothing was changed). The returned `planFile`
  * is the file beside the sidecar (`<plan file>.json`), not the path stored in it (the redactor may
  * have masked part of that); callers still check that file's hash before applying it.
  */
 export async function findSavedPlan(
   plansDir: string,
   planHash: string,
-  options: { hint?: string } = {},
+  options: { hint?: string; unchanged?: string } = {},
 ): Promise<SavedPlan | undefined> {
   let names: string[];
   try {
@@ -700,7 +715,7 @@ export async function findSavedPlan(
     if (!saved.success) {
       throw new OpsCrewError(
         "PLAN_HASH_MISMATCH",
-        `The saved plan with the hash ${planHash} is incomplete or damaged (${firstIssue(saved.error)}), so OpsCrew will not use it. Nothing was changed.`,
+        `The saved plan with the hash ${planHash} is incomplete or damaged (${firstIssue(saved.error)}), so OpsCrew will not use it. ${options.unchanged ?? "Nothing was changed."}`,
         {
           hint:
             options.hint ??
@@ -765,6 +780,58 @@ export function lastLines(text: string, count = 8): string {
   return text.trim().split(/\r?\n/).slice(-count).join("\n");
 }
 
+/**
+ * What the policies are told the plan is of: a removal, one of OpsCrew's own roots beside the app's
+ * (a bucket's or GitHub's verification record), by its folder, or, any other folder included, the
+ * app's main root, which every policy checks.
+ */
+function planKindOf(root: string, plan: DeployPlan, made: MadePlan): PlanKind {
+  if (made.destroy === true) return "removal";
+  const dir = resolve(made.dir);
+  // The app's own folder may be named as one of the others would be: it is checked all the same.
+  if (dir === resolve(root, plan.infra.dir)) return "app-root";
+  const separate = [storageRootDir, backupsRootDir, pagesVerificationRootDir].some(
+    (rootDir) => resolve(root, rootDir(plan)) === dir,
+  );
+  return separate ? "separate-root" : "app-root";
+}
+
+/** The part of a root's `terraform.tfvars.json` the policies compare the plan with. */
+const RenderedTfvarsSchema = z.looseObject({ ssh_port: z.number().int().optional() });
+
+/** How a plan was made: its root module, the engine's environment, and whether it is a removal. */
+export interface MadePlan {
+  dir: string;
+  env: Record<string, string | undefined>;
+  destroy?: boolean;
+}
+
+/**
+ * A plan the engine just made, as OpsCrew keeps it (its sensitive values masked), and what the
+ * policies need to know of how it was made (`root` is the project's): what it is of
+ * ({@link planKindOf}) and what OpsCrew gave the engine, so that a value another variables file put
+ * in its place is caught: Portainer's address from the environment, and sshd's port as OpsCrew
+ * wrote it into the root's `terraform.tfvars.json`.
+ */
+export async function policyInputs(
+  root: string,
+  plan: DeployPlan,
+  made: MadePlan,
+  planJson: unknown,
+): Promise<{ planJson: unknown; options: EvaluatePlanPoliciesOptions }> {
+  const tfvars = await readValidJson(join(made.dir, "terraform.tfvars.json"), RenderedTfvarsSchema);
+  const sshPort = tfvars?.ssh_port;
+  return {
+    planJson: maskSensitivePlanJson(planJson, {
+      portainerOrigin: made.env.TF_VAR_portainer_origin,
+    }),
+    options: {
+      planKind: planKindOf(root, plan, made),
+      ...(sshPort === undefined ? {} : { sshPort }),
+    },
+  };
+}
+
 async function freshPlan(
   deps: PhaseDeps,
   options: PlanAndApplyOptions,
@@ -818,7 +885,12 @@ async function freshPlan(
   );
   const summary = await engine.plan(dir, planFile, planRunOptions(options));
   // Policies, summaries and the saved sidecar only ever see non-sensitive values.
-  const planJson = maskSensitivePlanJson(summary.planJson);
+  const { planJson, options: made } = await policyInputs(
+    deps.paths.root,
+    options.deployPlan,
+    options,
+    summary.planJson,
+  );
   const serverFirewalls =
     options.serverFirewall !== undefined && options.move !== true && options.destroy !== true
       ? await readExistingServerFirewalls(
@@ -828,17 +900,16 @@ async function freshPlan(
           options.phase ?? "provision",
         )
       : undefined;
-  const policy = evaluatePlanPolicies(
-    planJson,
-    options.deployPlan,
-    serverFirewalls === undefined
-      ? undefined
+  const policy = evaluatePlanPolicies(planJson, options.deployPlan, {
+    ...made,
+    ...(serverFirewalls === undefined
+      ? {}
       : {
           serverFirewallNetworks: serverFirewalls.networks,
           serverFirewallReadErrors: serverFirewalls.errors,
           inPlaceServerFirewallAddresses: serverFirewalls.reachable,
-        },
-  );
+        }),
+  });
   return {
     saved: savedPlanOf({ ...summary, planJson }, policy),
     ...(serverFirewalls !== undefined ? { serverFirewalls } : {}),
