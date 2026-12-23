@@ -110,7 +110,7 @@ import { removeUnusedOutsideCheck } from "../home/outside-check";
 import { provisionHosting } from "../hosting/provision";
 import { localPlanFile } from "../localhost/plan";
 import { provisionLocalhost } from "../localhost/provision";
-import { finishMove, recordSwitchedMove, runMove } from "../move";
+import { finishMove, recordSwitchedMove, requireMovable, runMove } from "../move";
 import { moveShell } from "../move/shells";
 import { isOwnSwarmPlan } from "../own/swarm";
 import { cloudConnectorRemoval } from "../portainer/run";
@@ -717,6 +717,8 @@ async function provisionFlow(
     );
   }
   requireNoNativeMove(plan, plan, "Nothing was changed.");
+  // Nor does a move start while the app has copies on other servers (100, decision 11).
+  await requireMovable(deps, plan);
   /**
    * The plan a connection to a server before the infrastructure apply reaches it by: with
    * `privateSshUntilApply`, over the private network, as with public SSH closed.
@@ -3148,7 +3150,7 @@ async function provisionFlow(
   // A server at home: the router's settings, then the check from outside the home.
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
   // A second app: the first app's step that opens its ports in the firewall (FR-9428).
-  for (const line of secondAppPortsStep(plan, ownRun?.first)) deps.reporter.info(line);
+  for (const line of await secondAppPortsStep(deps, plan, ownRun?.first)) deps.reporter.info(line);
   const pausedNote = await pausedMergeNote(deps, plan, pinned);
   if (pausedNote !== undefined) deps.reporter.info(pausedNote);
   // A database's promotion paused the deploys until the branch holds its rewritten plan (057 plan

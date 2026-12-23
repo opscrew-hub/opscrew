@@ -20,6 +20,7 @@ import { type DeployPlan, type Move, postgresLogins, webProcessOf } from "@opscr
 import { type CheckPauseTarget, changeCheckPause } from "../check/pause";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
+import { commandFlags } from "../environments/choice";
 import { type GitHubSetup, setupGitHub } from "../provision/credentials";
 import type { ProvisionServices } from "../provision/types";
 import {
@@ -48,13 +49,23 @@ import {
   writeAppEnv,
   writeMask,
 } from "./app-env";
+import { type MoveWords, requireCopiesStopped, requireNoCopiesElsewhere } from "./copies";
 import { withDeploysPaused } from "./deploys";
-import { type MoveShell, runningServices } from "./shells";
+import { confirmedServices, type MoveShell, runningServices } from "./shells";
 
 /** The command that continues a move. */
 export const MOVE_COMMAND = "opscrew provision";
 /** The command that deletes a moved service's old copy once the app runs on the new one. */
 export const FINISH_COMMAND = "opscrew provision --finish-move";
+
+/** How a refusal names `move`, with the command for this app and environment. */
+export async function moveWords(deps: Pick<PhaseDeps, "paths">, move: Move): Promise<MoveWords> {
+  const { root, environment, app } = deps.paths;
+  return {
+    what: `moving ${move.service} to ${serverWords(move.to)}`,
+    again: `${MOVE_COMMAND}${await commandFlags(root, environment, app)}`,
+  };
+}
 
 /** What a run of a move works with. */
 export interface MoveRun {
@@ -128,13 +139,15 @@ async function windowSetup(run: MoveRun): Promise<WindowSetup> {
  * - before any change: the app's settings on its server read and their switch prepared (refused
  *   when they don't hold the database's address as OpsCrew writes it), the app started on the old
  *   copy when an earlier window stopped it before the switch, and for a copy the database's size
- *   (`move.sizeBytes`) and both servers' SSH port;
+ *   (`move.sizeBytes`) and both servers' SSH port; refused, once that app runs again, while the app
+ *   has copies on other servers or one still runs there;
  * - a `remote-exec` approval listing every step (its title starts with the maintenance window's,
  *   so scripts approve it as retarget's), which also covers the pauses of the check and deploys;
- * - the app's deploys paused, and the window waits until none runs ({@link withDeploysPaused});
+ * - the app's deploys paused, and the window waits until none runs ({@link withDeploysPaused}),
+ *   then looks at the other servers once more;
  *   the check paused; the app, its workers and cron stopped on the app's server;
  * - for `dump`: dumped on `from`, copied with `scp -3`, checked on both servers, the new database
- *   emptied and restored on `to`; for `empty`: nothing;
+ *   emptied and restored on `to`; for `empty`: nothing; then the other servers looked at again;
  * - once the app is seen still stopped: the app's settings with the new address on the app's
  *   server (with Grafana Alloy's masking file) and in `OPSCREW_APP_ENV`;
  * - the app, its workers and cron started, healthy, then `switched` (once the app's settings are
@@ -169,6 +182,13 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
     await startService(app.remote, "app", ops);
     await audited(deps, "start app", app.name, "the app runs again on the old copy");
   }
+  // The app runs on the old copy here, with nothing copied yet.
+  const words = await moveWords(deps, move);
+  await requireNoCopiesElsewhere(deps, plan, {
+    ...words,
+    ending: `The window did not start, and the app keeps using ${move.service} on ${serverWords(from.name)}.`,
+  });
+  await requireCopiesStopped(deps, plan, run.services, words);
   const copies = move.copy === "dump";
   let size = 0;
   if (copies) {
@@ -180,6 +200,8 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
   const sized = { ...run, plan };
   const approval = await approveWindow(sized, ops, env, copies ? size : undefined);
   return withDeploysPaused(deps, github, plan, run.services, "opscrew provision", async () => {
+    // Again with the deploys paused: one that ended since may have started a copy.
+    await requireCopiesStopped(deps, plan, run.services, words);
     // The scheduled check opens no issue while the app is offline for the window.
     await changeCheckPause(deps, target, plan, "retarget", "provision", approval);
     // Each flag is set before its change: a change that fails half way is undone too.
@@ -189,9 +211,11 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
       await stopService(app.remote, "app", ops);
       await audited(deps, "stop app", app.name);
       if (copies) await copyDatabase(sized, ops, size);
+      // A copy started elsewhere meanwhile wrote to the old copy after its dump.
+      await requireCopiesStopped(deps, plan, run.services, words, true);
       if (changes) {
         // Whatever started the app meanwhile wrote to the old copy after its dump.
-        if ((await runningServices(app, plan)).includes("app")) {
+        if ((await confirmedServices(app, plan, words.again)).includes("app")) {
           throw new OpsCrewError(
             "COMMAND_FAILED",
             `${plan.app.name} started again on the app's server during the window, so its writes since may be missing from the copy`,

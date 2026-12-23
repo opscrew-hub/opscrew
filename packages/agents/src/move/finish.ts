@@ -1,9 +1,11 @@
-import { OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  appCopyServers,
   type DeployPlan,
   DeployPlanSchema,
+  hasRemoteAppCopies,
   linuxGsmOf,
   type PlanService,
   poolerName,
@@ -131,6 +133,12 @@ export async function finishMove(
   const entry = plan.services.find((s) => s.name === service);
   if (entry === undefined) throw new Error(`The plan has no service ${service}.`);
   const command = deleteOldCopy(plan, entry);
+  // A move an older OpsCrew switched may have copied the data while copies elsewhere wrote.
+  if (move.copy === "dump" && hasRemoteAppCopies(plan)) {
+    deps.reporter.warn(
+      `${plan.app.name} also runs on ${listText(appCopyServers(plan).map(serverWords))}. If it did during this move, what ran there wrote to the old copy of ${service} until the next deploy, and those writes may be missing on ${to}. The old copy on ${from} still has them: check, and copy over what is missing, before you type ${service}.`,
+    );
+  }
   const approval = await deps.approvals.request({
     kind: "remote-exec",
     title: `Delete the old copy of ${service} and its data on ${from}`,

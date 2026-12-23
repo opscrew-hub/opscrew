@@ -4,7 +4,16 @@ import { join } from "node:path";
 import { orText } from "@opscrew/core";
 import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
-import { createTestPhaseDeps, ED25519_FINGERPRINT, LAN_IPV4, OWN_IPV4 } from "../testing";
+import type { SharedServerFacts } from "../shares/facts-schema";
+import {
+  createTestPhaseDeps,
+  ED25519,
+  ED25519_FINGERPRINT,
+  LAN_IPV4,
+  OWN_IPV4,
+  SERVER_IPV4,
+  testPlan,
+} from "../testing";
 import {
   type CreatedServerInput,
   type OwnServerConnectionInput,
@@ -312,6 +321,54 @@ describe("a second app on a server OpsCrew created for another app, in server.js
     await expect(
       recordOwnServer(p, { ...alone, hostKey: ED25519_FINGERPRINT, joined: true }),
     ).rejects.toThrow();
+    expect((await readServerAddresses(p)).own).toBeUndefined();
+  });
+
+  /** The server's facts the first app's project exported (`shop`, provisioned). */
+  const FACTS = (): SharedServerFacts => ({
+    schemaVersion: 1,
+    kind: "opscrew-shared-server",
+    environment: "prod",
+    plan: testPlan({ deployed: true, domain: "shop.example.com" }),
+    address: { ipv4: SERVER_IPV4 },
+    login: { host: SERVER_IPV4, port: 22 },
+    hostKey: { type: "ssh-ed25519", key: ED25519 },
+  });
+
+  /** A second app's login with the server's facts, as the interview records it: joined. */
+  const FACTS_OWN = (p: { files: { deployKey: string } }, facts: SharedServerFacts) => {
+    const { shares: _shares, ...login } = SHARED_OWN(p);
+    return {
+      ...login,
+      host: SERVER_IPV4,
+      hostKey: ED25519_FINGERPRINT,
+      shares: { facts },
+      joined: true,
+    } satisfies OwnServerConnectionInput;
+  };
+
+  it("keeps the server's facts in place of the folder, joined", async () => {
+    const p = await paths();
+    const facts = FACTS();
+    await recordOwnServer(p, FACTS_OWN(p, facts));
+    const own = (await readServerAddresses(p)).own;
+    expect(own?.shares).toEqual({ facts });
+    expect(own?.joined).toBe(true);
+    expect(own?.user).toBe("deploy");
+    expect(own?.keyPath).toBe(p.files.deployKey);
+  });
+
+  it("refuses the server's facts without joined, beside a folder, or with a login but deploy", async () => {
+    const p = await paths();
+    const own = FACTS_OWN(p, FACTS());
+    const { joined: _joined, ...notJoined } = own;
+    for (const refused of [
+      notJoined,
+      { ...own, user: "root" },
+      { ...own, shares: { root, facts: own.shares.facts } },
+    ]) {
+      await expect(recordOwnServer(p, refused)).rejects.toThrow();
+    }
     expect((await readServerAddresses(p)).own).toBeUndefined();
   });
 });

@@ -27,6 +27,7 @@ import {
   setsUpByHostPlan,
 } from "@opscrew/providers";
 import { z } from "zod";
+import { SharedServerFactsSchema } from "../shares/facts-schema";
 
 /** A server's public addresses. */
 export interface ServerAddress {
@@ -166,7 +167,7 @@ export type OwnHome = z.output<typeof OwnHomeSchema>;
  * A second app's reference to the first app, whose server OpsCrew created and this app shares
  * (`own.shares`): where that app's repository is on this computer. Local only, never committed.
  */
-const OwnSharesSchema = z.strictObject({
+const SharesFolderSchema = z.strictObject({
   /** The first app's repository folder on this computer (absolute). */
   root: z.string().min(1).refine(isAbsolute, { message: "must be an absolute folder" }),
   /** Its app key (absent: the repository's first app) and its environment. */
@@ -174,10 +175,27 @@ const OwnSharesSchema = z.strictObject({
   environment: EnvironmentNameSchema.default("prod"),
 });
 
-/** A second app's reference to the first app (`.opscrew/server.json` → `own.shares`). */
-export type SharesReference = z.output<typeof OwnSharesSchema>;
+/**
+ * A second app's reference to the first app by the server's facts the first app's project exported
+ * (feature 095), when the first app's folder is not on this computer. Local only, never committed:
+ * the facts hold the server's address.
+ */
+const SharesFactsSchema = z.strictObject({ facts: SharedServerFactsSchema });
+
+/**
+ * `own.shares`: the first app's folder on this computer, read first so a folder reference parses
+ * to the same value as before, or the server's facts.
+ */
+const OwnSharesSchema = z.union([SharesFolderSchema, SharesFactsSchema]);
+
+/** A second app's reference to the first app's folder (`.opscrew/server.json` → `own.shares`). */
+export type SharesReference = z.output<typeof SharesFolderSchema>;
 /** {@link SharesReference} as written by callers (`environment` defaults to prod). */
-export type SharesReferenceInput = z.input<typeof OwnSharesSchema>;
+export type SharesReferenceInput = z.input<typeof SharesFolderSchema>;
+/** A second app's reference to the first app by the server's facts (`own.shares.facts`). */
+export type FactsReference = z.output<typeof SharesFactsSchema>;
+/** `own.shares`: a {@link SharesReference} or a {@link FactsReference}. */
+export type OwnShares = z.output<typeof OwnSharesSchema>;
 
 /**
  * How OpsCrew reaches a server the user owns over SSH. Local only: the address and the login never
@@ -207,8 +225,9 @@ const OwnServerSchema = z
     home: OwnHomeSchema.optional(),
     /**
      * A second app on a server OpsCrew created for another app (the first app): where that app's
-     * repository is on this computer. `user` is then `deploy` and `keyPath` this app's own
-     * deploy key; the first app's addresses are `publicIpv4`/`publicIpv6`.
+     * repository is on this computer, or the server's facts that app's project exported (then
+     * always `joined`). `user` is then `deploy` and `keyPath` this app's own deploy key; the first
+     * app's addresses are `publicIpv4`/`publicIpv6`.
      */
     shares: OwnSharesSchema.optional(),
     /** True once a host plan installed this app's own deploy key on the shared server. */
@@ -246,6 +265,14 @@ const OwnServerSchema = z
         code: "custom",
         path: ["joined"],
         message: "needs shares and the pinned hostKey",
+      });
+    }
+    // With the facts the first app's deploy key is never on this computer: only this app's own.
+    if (own.shares !== undefined && "facts" in own.shares && own.joined !== true) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["joined"],
+        message: "is required with the server's facts",
       });
     }
     if (own.swarm === true) {

@@ -138,6 +138,8 @@ export interface FinishWorldOptions {
   step?: CloudflareMove["step"];
   /** The app's files and the snapshots' copies on R2 (a cloud server or Portainer only). */
   buckets?: boolean;
+  /** With `buckets` on a cloud server: a copy of the app on an extra server, running. */
+  copies?: "web" | "worker";
 }
 
 /** What a world starts from: the harness, its services and its leak check. */
@@ -147,16 +149,32 @@ interface Start {
   /** The leak check of the start (bucketWorld's checks the bucket keys too). */
   leaks: (...texts: string[]) => boolean;
   r2?: FakeR2;
+  /** What runs on the extra server. */
+  copies?: Set<string>;
+  /** Docker on the extra server answers with an error while `on`. */
+  dockerFailure?: { on: boolean };
 }
 
 /** The harness with buckets (bucketWorld's) and New's zone, made with New's token. */
 async function withBuckets(
   target: "cloud" | "portainer",
   step: CloudflareMove["step"],
+  copies: FinishWorldOptions["copies"],
 ): Promise<Start> {
-  const w = await bucketWorld(target, { command: FINISH_COMMAND, step });
+  const w = await bucketWorld(target, {
+    command: FINISH_COMMAND,
+    step,
+    ...(copies === undefined ? {} : { copies }),
+  });
   await w.session.accounts.b.client.createZone(w.fresh, ZONE);
-  return { h: w, services: w.session.services, leaks: w.leaks, r2: w.r2 };
+  return {
+    h: w,
+    services: w.session.services,
+    leaks: w.leaks,
+    r2: w.r2,
+    copies: w.copies,
+    dockerFailure: w.dockerFailure,
+  };
 }
 
 /** The harness without buckets, with New's zone pending. */
@@ -224,7 +242,7 @@ export async function finishWorld(target: FinishTarget, o: FinishWorldOptions = 
   }
   const start =
     o.buckets && (target === "cloud" || target === "portainer")
-      ? await withBuckets(target, step)
+      ? await withBuckets(target, step, o.copies)
       : await withoutBuckets(target, step);
   const { h } = start;
   // Every approval asked and recorded, as in a terminal; granted unless `answers.approve` says no.
@@ -319,6 +337,8 @@ export async function finishWorld(target: FinishTarget, o: FinishWorldOptions = 
     fresh,
     bZone,
     r2: start.r2,
+    copies: start.copies,
+    dockerFailure: start.dockerFailure,
     rootOf,
     seedRemoval,
     seedShadow,

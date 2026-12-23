@@ -48,6 +48,8 @@
  * (its deploy key's lines, every other line of authorized_keys kept as it is, its folders, drills
  * and runner), its record, which names the first app, as root through Docker; `planTeardown` with
  * `shares` never counts it as the last app. `inspectHost` with `rootImage` reads the records there.
+ * `planJoin` (feature 095) lets the first app authorize a second app's deploy key from its join
+ * request: a `join` plan of that one step, so the second app needs none of the first app's files.
  * See `specs/009-own-server/contracts/host-adapter.md`,
  * `specs/013-component-model/contracts/components.md`,
  * `specs/015-environments-runners/contracts/runners.md`,
@@ -629,6 +631,7 @@ export {
   probePrivilege,
   readGrant,
 } from "./inspect";
+export { type JoinFirstApp, planJoin } from "./join";
 export {
   inspectLinuxGsm,
   JOURNAL_HELPER_STAT,

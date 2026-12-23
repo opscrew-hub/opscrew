@@ -102,7 +102,7 @@
 
 ## Before 0.2.18: what the architecture review found
 
-- [ ] T10013 Moves refuse copies on other servers (its own pull request, first)
+- [x] T10013 Moves refuse copies on other servers (its own pull request, first)
   - **Owns:** `packages/agents/src/{retarget,move,cloudflare-move}/**`, their tests,
     `docs/guide/{retarget,split-placement,cloudflare-move}.md`
   - **Accept:** decision 11. Nothing changes before the refusal, which says how to scale back. After
@@ -123,6 +123,9 @@
   - **Accept also (#517's fixes):** `opscrew restore` refuses while a copy that was told to stop still
     finishes its job, also on a server where the plan no longer has that worker. Today its check
     sees only the copies the plan has, and provision only names the copy and says to wait.
+  - **Accept also (#520):** the window of `opscrew cloudflare move --finish` holds the controllers, so no
+    autoscaler starts a copy while a bucket is copied. Without it, a copy that starts and ends between
+    the window's looks isn't seen. The hold ends with the window, also when it rolls back.
   - **Effort:** high.
 - [ ] T10015 A controller that doesn't run is seen (after T10014)
   - **Owns:** the controllers' scripts for the run line, `packages/agents/src/status/controllers.ts`,

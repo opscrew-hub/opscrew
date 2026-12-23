@@ -16,6 +16,7 @@ import {
   type SharedServerProject,
   sharedServerProject,
 } from "../testing";
+import { exportFacts } from "./facts";
 import { secondAppLogin } from "./login";
 
 /** A shell that answers every command, keeping the logins it was opened with and the commands. */
@@ -50,6 +51,30 @@ async function seen(project: SharedServerProject, shell: ReturnType<typeof fakeL
     await readFile(serverAddressesFile(deps.paths), "utf8"),
     await readFile(deps.paths.files.knownHosts, "utf8").catch(() => ""),
   ].join("\n");
+}
+
+/** A shell on a server that refuses the key it logs in with, as ssh says so. */
+function refusingLogin(connection: OwnServerConnection): RemoteExec {
+  return {
+    host: connection.host,
+    run: async () => ({ exitCode: 255, stdout: "", stderr: "Permission denied (publickey)." }),
+  };
+}
+
+/**
+ * The second app recorded as the interview records it with the server's facts the first app's
+ * project exported: joined from the start, with its own key and the facts' host key pinned.
+ */
+async function withFacts(project: SharedServerProject) {
+  const facts = await exportFacts({ ...project.deps, paths: project.first });
+  const own = {
+    ...project.own,
+    hostKey: ED25519_FINGERPRINT,
+    shares: { facts },
+    joined: true as const,
+  };
+  await recordOwnServer(project.deps.paths, own);
+  return { ref: { facts }, own };
 }
 
 /** Another address the second app's login named before (RFC 5737). */
@@ -157,5 +182,83 @@ describe("secondAppLogin", () => {
       secondAppLogin(project.deps, project.ref, joined, { services: { remote: shell.remote } }),
     ).rejects.toMatchObject(CHANGED_KEY);
     expect(shell.logins).toEqual([]);
+  });
+
+  it("keeps a refused login's own words with the first app's folder once joined", async () => {
+    const project = await sharedServerProject();
+    const joined = { ...project.own, hostKey: ED25519_FINGERPRINT, joined: true as const };
+    await expect(
+      secondAppLogin(project.deps, project.ref, joined, { services: { remote: refusingLogin } }),
+    ).rejects.toMatchObject({ code: "CREDENTIALS_INVALID" });
+  });
+});
+
+describe("secondAppLogin with the server's facts", () => {
+  it("logs in with the app's own key, reading nothing of the first app's", async () => {
+    const project = await sharedServerProject();
+    const { ref, own } = await withFacts(project);
+    await rm(project.ref.root, { recursive: true, force: true });
+    await rm(project.first.projectHomeDir, { recursive: true, force: true });
+
+    const shell = fakeLogins();
+    const { session, first } = await secondAppLogin(project.deps, ref, own, {
+      services: { remote: shell.remote },
+    });
+    expect(first).toBeUndefined();
+    expect(shell.logins).toHaveLength(1);
+    expect(shell.logins[0]).toMatchObject({
+      host: SERVER_IPV4,
+      port: 22,
+      user: "deploy",
+      agent: false,
+      keyPath: project.deps.paths.files.deployKey,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    expect(session.connection).toEqual(own);
+    expect(await readFile(project.deps.paths.files.knownHosts, "utf8")).toBe(
+      `${knownHostsName(SERVER_IPV4)} ssh-ed25519 ${ED25519}\n`,
+    );
+    expect(await readOwnServer(project.deps.paths)).toEqual(own);
+    expect(await seen(project, shell)).not.toContain(project.firstKey);
+  });
+
+  it("stops on another host key, changing nothing, saying to export the facts again", async () => {
+    const project = await sharedServerProject({
+      keys: [{ type: "ssh-ed25519", key: hostKeyBlob("ssh-ed25519", "rebuilt") }],
+    });
+    const { ref, own } = await withFacts(project);
+    const shell = fakeLogins();
+    await expect(
+      secondAppLogin(project.deps, ref, own, { services: { remote: shell.remote } }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message:
+        "The server's SSH host key differs from the one in the server's facts this app took from the app it belongs to. OpsCrew stopped and changed nothing.",
+      hint: expect.stringContaining("export the facts again from the first app's project"),
+    });
+    expect(shell.logins).toEqual([]);
+    expect(await readOwnServer(project.deps.paths)).toEqual(own);
+    expect(await readFile(project.deps.paths.files.knownHosts, "utf8").catch(() => "")).toBe("");
+  });
+
+  it("stops when the server refuses the app's key, saying the first app's project hasn't joined it", async () => {
+    const project = await sharedServerProject();
+    const { ref, own } = await withFacts(project);
+    const error = await secondAppLogin(project.deps, ref, own, {
+      services: { remote: refusingLogin },
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown as { code: string; message: string; hint?: string },
+    );
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(
+        "the first app's project hasn't joined this app: run `opscrew shares join` there with this app's request (`opscrew shares request`).",
+      ),
+      hint: expect.stringContaining("`opscrew shares request`"),
+    });
+    expect(error?.message).toMatch(/Nothing was changed\.$/);
+    expect(await readOwnServer(project.deps.paths)).toEqual(own);
+    expect(await readFile(project.deps.paths.files.knownHosts, "utf8").catch(() => "")).toBe("");
   });
 });
