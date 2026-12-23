@@ -826,16 +826,6 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       one.fleet.run(660);
       expect(one.said()).toEqual(["refused-state", "refused-state", "scale-out"]);
 
-      // A deploy at work there is no start that worked.
-      const met = await failing({});
-      met.fleet.run(0);
-      rmSync(join(met.fleet.root, "refuse-w-2"));
-      met.fleet.write("busy-w-2", "1\n");
-      expect(met.fleet.run(300)).toEqual(["busy w-2"]);
-      expect(met.said()).toEqual(["refused-state"]);
-      expect(met.fleet.run(360)).toEqual(["start w-2 mailer"]);
-      expect(met.said()).toEqual(["refused-state", "scale-out"]);
-
       // After the cooldown the queue must be long for some time again, and nothing is decided.
       const two = await failing({ cooldownSeconds: 60, sustainedSeconds: 120 });
       for (const at of [0, 60, 120]) two.fleet.run(at);

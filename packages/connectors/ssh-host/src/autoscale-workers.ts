@@ -569,9 +569,9 @@ refuse_worker() {
 }
 
 # A server where a deploy, a restore or a rotation is at work changed nothing: the worker's record goes
-# back to what it was, an open alert with it, and the next run asks again.
+# back to what it was, and the next run asks again.
 keep_worker() { K_ACTIVE=$S_ACTIVE K_DRAIN=$S_DRAIN K_DRAIN_SINCE=$S_DRAIN_SINCE K_SCALED=$S_SCALED K_LAST=$S_LAST K_SIDE=$S_SIDE K_SINCE=$S_SINCE; }
-back_worker() { S_ACTIVE=$K_ACTIVE S_DRAIN=$K_DRAIN S_DRAIN_SINCE=$K_DRAIN_SINCE S_SCALED=$K_SCALED S_LAST=$K_LAST S_SIDE=$K_SIDE S_SINCE=$K_SINCE S_REFUSED=$_d_was; }
+back_worker() { S_ACTIVE=$K_ACTIVE S_DRAIN=$K_DRAIN S_DRAIN_SINCE=$K_DRAIN_SINCE S_SCALED=$K_SCALED S_LAST=$K_LAST S_SIDE=$K_SIDE S_SINCE=$K_SINCE; }
 
 start_worker() { # server, reason
   if ! in_csv "$1" "$(printf '%s' "$W_SERVERS" | tr ' ' ',')" || in_csv "$1" "$S_ACTIVE" || [ -n "$S_DRAIN" ] || [ $(( $(count_csv "$S_ACTIVE") + 1 )) -gt "$W_MAX" ]; then
