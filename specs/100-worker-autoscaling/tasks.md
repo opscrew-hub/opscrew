@@ -102,7 +102,7 @@
 
 ## Before 0.2.18: what the architecture review found
 
-- [ ] T10013 Moves refuse copies on other servers (its own pull request, first)
+- [x] T10013 Moves refuse copies on other servers (its own pull request, first)
   - **Owns:** `packages/agents/src/{retarget,move,cloudflare-move}/**`, their tests,
     `docs/guide/{retarget,split-placement,cloudflare-move}.md`
   - **Accept:** decision 11. Nothing changes before the refusal, which says how to scale back. After
