@@ -66,12 +66,13 @@ describe("cryptStatusLines and cryptStatusReport (T8116)", () => {
     const statusWith = async (inventory: string) => {
       const remote: RemoteExec = {
         host: SERVER_IPV4,
-        async run(command) {
-          const stdout = command.includes("crypt-move-inventory-in")
+        async run(command, options) {
+          const text = `${command}\n${options?.input ?? ""}`;
+          const stdout = text.includes("crypt-move-inventory-in")
             ? inventory
-            : command.includes("data-crypt.inspect")
+            : text.includes("data-crypt.inspect")
               ? "backing=file\nbackingPresent=yes\nunlocked=2026-12-13T05:00:00Z user\nmounted=yes\n"
-              : command.includes("sudo-password")
+              : text.includes("opscrew-host: privilege")
                 ? "docker\n"
                 : "";
           return { exitCode: 0, stdout, stderr: "" };
