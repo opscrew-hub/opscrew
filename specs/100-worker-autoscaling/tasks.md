@@ -56,6 +56,24 @@
     optional fields that older readers ignore. An app without scaling reports as before.
   - **Effort:** medium.
 
+- [ ] T10010 Verify, advise and the scheduled check know the scaling setups (after T10009, for
+  0.2.18; the founder, 2026-12-23: the released ones included)
+  - **Owns:** `packages/agents/src/{verify,advise,secure}/**`,
+    `packages/iac-templates/src/check/**`, `packages/iac-templates/check/**`, their tests, and
+    `docs/guide/{advise,scaling}.md`
+  - **Accept:**
+    - `verify` doesn't fail for a web or worker copy that autoscaling keeps stopped. It still fails
+      for one that should run.
+    - `advise` never bases a proposal on an idle copy's low use. It says when autoscaling stayed at
+      its most copies, never scaled or keeps refusing, and when a canary has been left running.
+    - The scheduled check alerts on a standby that stopped or fell far behind, in the same words as
+      `advise`, and still on every controller's open alerts.
+    - Servers a controller creates on demand: `status` and `advise` say how many run and what they
+      cost. `secure` and the disk check either cover them or say plainly that they don't.
+    - Load balancers and ECS autoscaling: a test shows that `drift` names a changed setting.
+    - A plan without scaling gives the same results and files as before.
+  - **Effort:** high.
+
 ## Wave 2: servers on demand (its own pull request)
 
 - [ ] T10008 Worker servers created and deleted by the controller (after Wave 1)
