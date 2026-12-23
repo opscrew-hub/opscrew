@@ -62,6 +62,7 @@ import {
   awsSecretNames,
   awsSecretsBundled,
   awsSecretWrites,
+  awsStoreReader,
   awsWorkers,
   OIDC_PROVIDER_ADDRESS,
   oidcProviderInState,
@@ -311,7 +312,12 @@ export async function runAwsDrift(
     healthPath: requireWebProcess(plan, "the AWS render").healthPath,
     secretNames: ec2Compose
       ? awsSecretNames(plan)
-      : await managedStoreNames(deps, plan, connector, target.region),
+      : await managedStoreNames(
+          deps,
+          plan,
+          awsStoreReader(deps, plan, target, connector),
+          target.region,
+        ),
     workers: awsWorkers(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
     ...(appImage === undefined ? {} : { appImage }),

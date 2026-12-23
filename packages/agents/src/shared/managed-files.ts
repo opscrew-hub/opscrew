@@ -13,6 +13,7 @@ import { listText } from "@opscrew/core";
  */
 export const AWS_RENDERED_FILES = [
   "acm.tf",
+  "cache.tf",
   "cloud-init.yaml",
   "cloudfront.tf",
   "compute.tf",

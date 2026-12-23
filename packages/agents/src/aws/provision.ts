@@ -600,6 +600,23 @@ export async function awsBundleValues(
   return parsed.data;
 }
 
+/** `connector`, which tells what the design's own store holds: the bundle's keys, or SSM's names. */
+export function awsStoreReader(
+  deps: Pick<PhaseDeps, "redactor" | "paths">,
+  plan: DeployPlan,
+  target: AwsTarget,
+  connector: ManagedCloudConnector,
+): Pick<ManagedCloudConnector, "storedSecrets" | "readCachePassword"> {
+  if (!awsSecretsBundled(target)) return connector;
+  return {
+    storedSecrets: async ({ region, names }) => {
+      const bundle = awsSecretBundleName(plan, deps.paths.environment);
+      const values = (await awsBundleValues(deps, connector, region, bundle)) ?? {};
+      return names.filter((name) => Object.hasOwn(values, name));
+    },
+  };
+}
+
 /** Where the app's values go: SSM's parameters, or the bundle with its other keys as they are. */
 export function awsValueStore(
   deps: Pick<PhaseDeps, "redactor" | "paths">,
@@ -956,7 +973,7 @@ export async function runAwsProvision(
   const values = await gatherManagedValues(deps, {
     plan,
     plugin,
-    connector,
+    connector: awsStoreReader(deps, plan, target, connector),
     region: target.region,
     appUrl: (outputs) => awsAppUrl(target, outputs),
     planOnly: options.planOnly === true,
