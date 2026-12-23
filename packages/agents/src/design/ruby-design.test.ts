@@ -1,11 +1,17 @@
 // Feature 085 (T8507): `opscrew design` for a Ruby app with a Ruby runtime, and what adapt renders
-// of it. Every runtime is let through the release gate; one test empties it, as the release has it.
+// of it, with the release gate as it is: every runtime passed its smoke tests on amd64 and arm64.
+// The tests that empty it keep what design does for a release that takes none.
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type ProjectFacts, RUBY_RUNTIMES, writeArtifact } from "@opscrew/plan-schema";
+import {
+  ENABLED_RUBY_RUNTIMES,
+  type ProjectFacts,
+  RUBY_RUNTIMES,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { setEnabledRubyRuntimesForTests } from "@opscrew/plan-schema/testing";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { renderDockerFiles } from "../adapt/build-files";
 import {
   createTestPhaseDeps,
@@ -16,11 +22,11 @@ import {
 } from "../testing";
 import { runDesign } from "./run";
 
-let restore: () => void;
-beforeEach(() => {
-  restore = setEnabledRubyRuntimesForTests(RUBY_RUNTIMES);
+let restore: (() => void) | undefined;
+afterEach(() => {
+  restore?.();
+  restore = undefined;
 });
-afterEach(() => restore());
 
 const rails = (o: Partial<ProjectFacts> = {}) =>
   makeFacts({
@@ -115,8 +121,19 @@ describe("design: Ruby runtimes (085)", () => {
     expect(deps.reporter.text()).toContain("+ app.build.rubyRuntime: puma");
   });
 
-  it("designs a Ruby app as before while the release gate is empty", async () => {
+  it("leaves an app planned before the gate opened as it was, and only proposes", async () => {
+    expect(ENABLED_RUBY_RUNTIMES).toEqual(RUBY_RUNTIMES);
+    restore = setEnabledRubyRuntimesForTests([]);
+    const deps = await setup();
+    const before = await design(deps);
     restore();
+    restore = undefined;
+    const after = await design(deps);
+    expect(after.plan).toEqual(before.plan);
+    expect(deps.reporter.text()).toContain("opscrew design --set build.rubyRuntime=puma");
+  });
+
+  it("designs a Ruby app as before while the release gate is empty", async () => {
     restore = setEnabledRubyRuntimesForTests([]);
     const deps = await setup();
     const { plan } = await design(deps);

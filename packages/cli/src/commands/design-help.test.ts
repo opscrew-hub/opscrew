@@ -45,10 +45,11 @@ describe("opscrew design --set's help", () => {
     expect(help).not.toContain("build.pythonRuntime=");
   });
 
-  it("names the Ruby build settings, and gives no example while a release takes no runtime (085)", () => {
+  it("names the Ruby build settings, with a runtime of this release, and no example without one (085)", () => {
     expect(RUBY_SET_FIELDS).toEqual(["rubyRuntime", "rubyWorkers", "rubyThreads"]);
     const fields =
       "a Ruby app's build (build.<setting>=<value>, for build.rubyRuntime, build.rubyWorkers, build.rubyThreads";
+    expect(setHelp()).toContain(`${fields}; e.g. build.rubyRuntime=puma)`);
     restore = setEnabledRubyRuntimesForTests([]);
     expect(setHelp()).toContain(
       `${fields}, once a Ruby runtime is available: this release takes none yet)`,

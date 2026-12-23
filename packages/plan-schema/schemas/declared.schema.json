@@ -358,7 +358,7 @@
             "rubyRuntime": {
               "description": "The server that runs the Ruby app; left out, the app builds as it did before.",
               "type": "string",
-              "enum": []
+              "enum": ["puma", "puma-thruster", "falcon"]
             },
             "rubyVersion": {
               "description": "The Ruby minor version of the image, 3.3, 3.4 or 4.0.",

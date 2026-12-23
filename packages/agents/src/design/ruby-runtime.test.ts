@@ -1,5 +1,5 @@
 // Feature 085 (T8507): the Ruby runtime in design. Every runtime is let through the release gate
-// here; the last tests empty it, as the release has it.
+// here, whatever the release's own gate holds; one test empties it.
 import type { OpsCrewError } from "@opscrew/core";
 import type { RubyRuntimeSignals } from "@opscrew/detect";
 import { type AppBuild, type DeployPlan, RUBY_RUNTIMES } from "@opscrew/plan-schema";

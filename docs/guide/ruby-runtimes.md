@@ -5,10 +5,9 @@ By default Buildpacks or Railpack builds a Ruby app's image and starts it their 
 server yourself: you name it in the plan, and OpsCrew writes a Dockerfile for it, sizes its workers
 to the container and lets its requests finish on a deploy.
 
-**No Ruby runtime is available in this release yet.** OpsCrew takes a runtime only once its tests
-have passed on amd64 and arm64, and none of these has on both. Until one does, `npx opscrew design`
-proposes none and refuses `--set build.rubyRuntime`, and Ruby apps build exactly as before. The
-rest of this page describes how it works once one is available.
+Every runtime on this page is available: OpsCrew takes a runtime only once its tests have passed
+on amd64 and arm64, and all three have. A plan without `rubyRuntime` is built and served exactly
+as before, until you choose a runtime yourself.
 
 ## The runtimes
 

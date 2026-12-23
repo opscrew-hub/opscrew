@@ -33,9 +33,9 @@ A Python app can also be served by a server you choose (Gunicorn, Uvicorn, Grani
 Daphne), in an image built from a Dockerfile OpsCrew writes for it. OpsCrew proposes that and
 never switches by itself: see [Python runtimes](python-runtimes.md).
 
-A Ruby app will also be able to run on a server you choose (Puma, Puma behind Thruster or Falcon),
-in an image built from a Dockerfile OpsCrew writes for it. None of these is available in this
-release yet: see [Ruby runtimes](ruby-runtimes.md).
+A Ruby app can also be served by a server you choose (Puma, Puma behind Thruster or Falcon), in an
+image built from a Dockerfile OpsCrew writes for it. OpsCrew proposes that and never switches by
+itself: see [Ruby runtimes](ruby-runtimes.md).
 
 ## The comparison behind the order
 
