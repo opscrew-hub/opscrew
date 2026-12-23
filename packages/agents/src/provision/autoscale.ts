@@ -20,6 +20,8 @@ import {
   COPY_CONTROL_PRIVATE_KEY_REL,
   copyControlPublicKeySha256,
   type DesiredAutoscale,
+  type DesiredWebAutoscale,
+  type DesiredWorkerScaling,
   type HostPlan,
   inspectAutoscale,
   normalizeCopyControlPublicKey,
@@ -31,9 +33,12 @@ import { type ControllerInstallFacts, controllerInstallIssues } from "@opscrew/c
 import { OpsCrewError, readTextIfExists, sha256Hex } from "@opscrew/core";
 import {
   ACTIVE_COPIES_NOTICE_PREFIX,
+  ACTIVE_WORKERS_NOTICE_PREFIX,
   IMAGES,
   KEPT_START_SCRIPT,
+  oneOffStart,
   shellQuote,
+  workflowStepPaths,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, onOneServer, workflowPathFor } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -111,7 +116,7 @@ export function autoscalePricingOf(
   plan: Pick<DeployPlan, "target" | "servers" | "cost" | "scaling">,
   nowIso?: string,
 ): {
-  pricing: DesiredAutoscale["pricing"];
+  pricing: DesiredWebAutoscale["pricing"];
   fullPoolMonthlyCost: { amount: number; currency: "EUR" | "USD" };
 } {
   const policy = plan.scaling?.autoscale;
@@ -176,6 +181,74 @@ export function autoscalePricingOf(
 }
 
 /**
+ * Each scaled worker's copy servers' monthly cost, in the cap's currency, from the plan's own
+ * per-server cost lines (100, plan decision 3): 0 for a server the user already pays for. A worker
+ * with a cloud server the plan has no price for is left out, which the install check refuses.
+ */
+export function workerMonthlyCostsOf(
+  plan: Pick<DeployPlan, "servers" | "cost" | "scaling">,
+): Record<string, number> {
+  const policy = plan.scaling?.workerAutoscale;
+  if (policy === undefined) return {};
+  const { currency } = policy.monthlyBudgetCap;
+  const costs: Record<string, number> = {};
+  for (const { worker, copies } of policy.workers) {
+    let total = 0;
+    for (const name of copies) {
+      if (plan.servers?.find((s) => s.name === name)?.target.provider === "own") continue;
+      // `totalCost`'s line of an extra server starts with these words.
+      const line = plan.cost?.breakdown.find((l) => l.item.startsWith(`Server ${name} (`));
+      total += line === undefined ? Number.NaN : convertMoney(line.monthly, currency).amount;
+    }
+    if (Number.isFinite(total)) costs[worker] = roundCents(total);
+  }
+  return costs;
+}
+
+/** The whole environment's monthly cost in `currency`, and the date of its prices. */
+function poolCostOf(
+  plan: Pick<DeployPlan, "cost">,
+  currency: "EUR" | "USD",
+  nowIso?: string,
+): { amount: number; asOf: string } {
+  const monthly = plan.cost?.monthly;
+  return {
+    amount: roundCents(
+      Math.max(0, monthly === undefined ? 0 : convertMoney(monthly, currency).amount),
+    ),
+    asOf: (plan.cost?.asOf ?? nowIso ?? new Date().toISOString()).slice(0, 10),
+  };
+}
+
+/** What the approval says about the workers the controller scales (feature 100). */
+function workerApprovalDetails(
+  plan: Pick<DeployPlan, "app" | "environment" | "servers" | "cost" | "scaling">,
+  interval: number,
+  nowIso?: string,
+): string[] {
+  const policy = plan.scaling?.workerAutoscale;
+  if (policy === undefined) return [];
+  const { amount, currency } = policy.monthlyBudgetCap;
+  const total = poolCostOf(plan, currency, nowIso);
+  const costs = workerMonthlyCostsOf(plan);
+  return [
+    ...policy.workers.map(({ worker, backlog, ...w }) => {
+      const cost = costs[worker];
+      return `Worker "${worker}" of ${plan.app.name}: minCopies=${w.minCopies}, maxCopies=${w.maxCopies}, copies on [${[APP_SERVER, ...w.copies].join(", ")}] in this order, backlog in ${backlog.unit} (more above ${backlog.scaleOutAbove}, fewer below ${backlog.scaleInBelow}, for ${backlog.sustainedSeconds}s), cooldownSeconds=${w.cooldownSeconds}s, monthlyShare=${w.monthlyShare.amount} ${w.monthlyShare.currency}/mo (its copy servers cost ${cost === undefined ? "an unknown amount" : `${cost.toFixed(2)} ${currency}`}), allowScaleInRemoval=${w.allowScaleInRemoval}. Backlog command, at most ${backlog.timeoutSeconds}s every ${interval}s: ${backlog.command}`;
+    }),
+    `Workers' monthlyBudgetCap=${amount} ${currency}/mo; the environment costs ${total.amount.toFixed(2)} ${currency}/mo as of ${total.asOf}, whether a worker's copy runs or not: every server stays yours, so scaling workers saves no money.`,
+    `A backlog command runs on server "${APP_SERVER}" in a container of its worker's own service, with that worker's image, values, network and memory limit. Whoever can change the app's image can change what the command does. OpsCrew keeps nothing it prints but one number.`,
+    "A worker that is stopped gets its own stop signal and grace period to finish its job, and nothing else changes for it until it has stopped.",
+    ...policy.workers
+      .filter((w) => w.minCopies === 0)
+      .map(
+        (w) =>
+          `Worker "${w.worker}" may stop on every server (minCopies=0): its jobs then wait until the next reading, up to ${interval} seconds and the reading's own time later, starts one again.`,
+      ),
+  ];
+}
+
+/**
  * Approval disclosure lines required by Constitution I & ADR 0042 D3/D4/D10: states where the
  * copy-control key lives, what it reaches, who can exceed recipe limits, that version 1 kept-pool
  * autoscaling saves no money, and every approved policy bound + dated pricing figure.
@@ -185,8 +258,19 @@ export function autoscaleApprovalDetails(
   options: { timerIntervalSec?: number; nowIso?: string } = {},
 ): string[] {
   const policy = plan.scaling?.autoscale;
-  if (policy === undefined) return [];
+  const workerPolicy = plan.scaling?.workerAutoscale;
+  if (policy === undefined && workerPolicy === undefined) return [];
   const interval = options.timerIntervalSec ?? AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC;
+  const workerLines = workerApprovalDetails(plan, interval, options.nowIso);
+  const destructive =
+    "Destructive scale-in enabled (`allowScaleInRemoval: true`): this approval requires destructive confirmation (`allowDestroy`) with the typed phrase.";
+  if (policy === undefined) {
+    return [
+      AUTOSCALE_CREDENTIAL_DISCLOSURE,
+      ...workerLines,
+      ...(allowsScaleIn(plan) ? [destructive] : []),
+    ];
+  }
   const { pricing } = autoscalePricingOf(plan, options.nowIso);
   const triggersSummary = policy.triggers
     .map(
@@ -202,12 +286,34 @@ export function autoscaleApprovalDetails(
     ...(policy.billing === "kept" ? [AUTOSCALE_V1_NO_SAVINGS_NOTICE] : []),
     `Autoscaler bounds for ${policy.app} (${policy.environment}) on server "${APP_SERVER}": minCopies=${policy.minCopies}, maxCopies=${policy.maxCopies}, statelessCopies=[${policy.statelessCopies.join(", ")}], triggers=[${triggersSummary}], cooldownSeconds=${policy.cooldownSeconds}s, monthlyBudgetCap=${policy.monthlyBudgetCap.amount} ${policy.monthlyBudgetCap.currency}/mo, allowScaleInRemoval=${policy.allowScaleInRemoval}, timerInterval=${interval}s, pricing=${priceSummary}.`,
   ];
-  if (policy.allowScaleInRemoval) {
-    lines.push(
-      "Destructive scale-in enabled (`allowScaleInRemoval: true`): this approval requires destructive confirmation (`allowDestroy`) with the typed phrase.",
-    );
-  }
+  lines.push(...workerLines);
+  if (allowsScaleIn(plan)) lines.push(destructive);
   return lines;
+}
+
+/** True when the recipe may stop a web copy or a worker's copy, which its approval must confirm. */
+function allowsScaleIn(plan: Pick<DeployPlan, "scaling">): boolean {
+  return (
+    plan.scaling?.autoscale?.allowScaleInRemoval === true ||
+    plan.scaling?.workerAutoscale?.workers.some((w) => w.allowScaleInRemoval) === true
+  );
+}
+
+/**
+ * The servers that need the copy command: the web copies (as before), then each server of a scaled
+ * worker's copies with the workers it may control there.
+ */
+export function controlledCopies(
+  plan: Pick<DeployPlan, "scaling">,
+): { name: string; workers?: string[] }[] {
+  const workersOn = new Map<string, string[]>();
+  for (const { worker, copies } of plan.scaling?.workerAutoscale?.workers ?? []) {
+    for (const name of copies) workersOn.set(name, [...(workersOn.get(name) ?? []), worker]);
+  }
+  return [
+    ...(plan.scaling?.autoscale?.statelessCopies ?? []).map((name) => ({ name })),
+    ...[...workersOn].map(([name, workers]) => ({ name, workers })),
+  ];
 }
 
 /**
@@ -215,10 +321,7 @@ export function autoscaleApprovalDetails(
  * {@link DesiredAutoscale} for `planAutoscale` / `planHost`.
  */
 export function desiredAutoscaleOf(
-  plan: Pick<
-    DeployPlan,
-    "app" | "environment" | "target" | "servers" | "network" | "cost" | "scaling" | "dns"
-  >,
+  plan: DeployPlan,
   options: {
     copyKeySha256: string;
     hostKeys?: Readonly<Record<string, readonly string[]>>;
@@ -229,12 +332,9 @@ export function desiredAutoscaleOf(
   },
 ): DesiredAutoscale | undefined {
   const policy = plan.scaling?.autoscale;
-  if (policy === undefined) return undefined;
-  const { pricing } = autoscalePricingOf(plan, options.nowIso);
+  const workerPolicy = plan.scaling?.workerAutoscale;
   const members = plan.network?.members ?? [];
-  const copies: DesiredAutoscale["copies"] = [];
-
-  for (const name of policy.statelessCopies) {
+  const copyOf = (name: string): DesiredWebAutoscale["copies"][number] => {
     const member = members.find((m) => m.name === name);
     if (member === undefined) {
       throw new OpsCrewError(
@@ -247,15 +347,35 @@ export function desiredAutoscaleOf(
     }
     const sshPort = options.sshPorts?.[name] ?? 22;
     const hostKey = knownHostLineForAddress(member.address, sshPort, options.hostKeys?.[name]);
-    copies.push({
+    return {
       name,
       address: member.address,
       sshPort,
       ...(hostKey !== undefined ? { hostKey } : {}),
-    });
+    };
+  };
+  const common = {
+    copyKeySha256: options.copyKeySha256,
+    timerIntervalSec: options.timerIntervalSec ?? AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
+    nodeImage: options.nodeImage ?? IMAGES.nodeAlpine.ref,
+  };
+  const workers =
+    workerPolicy === undefined
+      ? undefined
+      : desiredWorkersOf(plan, workerPolicy, copyOf, options.nowIso);
+  if (policy === undefined) {
+    if (workers === undefined) return undefined;
+    return {
+      environment: plan.environment?.name ?? "prod",
+      server: APP_SERVER,
+      ...common,
+      workers,
+    };
   }
+  const { pricing } = autoscalePricingOf(plan, options.nowIso);
+  const copies = policy.statelessCopies.map(copyOf);
 
-  const triggers: DesiredAutoscale["triggers"] = [];
+  const triggers: DesiredWebAutoscale["triggers"] = [];
   for (const t of policy.triggers) {
     if (t.metric === "request_latency_ms") {
       throw new OpsCrewError(
@@ -297,9 +417,39 @@ export function desiredAutoscaleOf(
     healthCheckPath,
     healthCheckIntervalSeconds,
     ...(primaryHost !== undefined && primaryHost !== "" ? { primaryHost } : {}),
-    copyKeySha256: options.copyKeySha256,
-    timerIntervalSec: options.timerIntervalSec ?? AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
-    nodeImage: options.nodeImage ?? IMAGES.nodeAlpine.ref,
+    ...common,
+    ...(workers !== undefined ? { workers } : {}),
+  };
+}
+
+/** The recipe's workers: the approved policy, its dated costs, and how each backlog command starts. */
+function desiredWorkersOf(
+  plan: DeployPlan,
+  policy: DesiredWorkerScaling["policy"],
+  copyOf: (name: string) => DesiredWorkerScaling["servers"][number],
+  nowIso?: string,
+): DesiredWorkerScaling {
+  const { currency } = policy.monthlyBudgetCap;
+  const total = poolCostOf(plan, currency, nowIso);
+  return {
+    policy,
+    costs: { monthlyTotal: total.amount, workers: workerMonthlyCostsOf(plan), currency },
+    costsAsOf: total.asOf,
+    servers: [...new Set(policy.workers.flatMap((w) => w.copies))].map(copyOf),
+    runs: policy.workers.map(({ worker, backlog }) => {
+      const spec = plan.processes.workers.find((w) => w.name === worker);
+      if (spec === undefined) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `Cannot configure autoscaling: worker "${worker}" is not in opscrew/plan.yaml. Nothing was changed.`,
+        );
+      }
+      return {
+        worker,
+        graceSeconds: spec.stopGraceSeconds,
+        ...oneOffStart(plan, backlog.command),
+      };
+    }),
   };
 }
 
@@ -320,7 +470,8 @@ export function requireValidAutoscaleInstall(
     | "environment"
     | "observability"
     | "scaling"
-  >,
+  > &
+    Partial<Pick<DeployPlan, "processes" | "gameServer" | "companions">>,
   facts: ControllerInstallFacts,
 ): void {
   const issues = controllerInstallIssues(plan, facts);
@@ -334,9 +485,12 @@ export function requireValidAutoscaleInstall(
   );
 }
 
+/** Either policy the one controller runs on. */
+const CONTROLLER_KEY = /\b(?:autoscale|workerAutoscale)\s*:/;
+
 /**
  * True when the committed plan file (`HEAD:<planRelPath>`, falling back to on-disk) declares
- * `autoscale:`. Mirrors {@link committedHasCrashLoop} so removing `scaling.autoscale` from
+ * `autoscale:` or `workerAutoscale:`. Mirrors {@link committedHasCrashLoop} so removing `scaling.autoscale` from
  * `opscrew/plan.yaml` still removes the controller and restores all stopped copies.
  */
 export async function committedHasAutoscale(
@@ -349,57 +503,64 @@ export async function committedHasAutoscale(
     try {
       const res = await runner.run("git", ["show", `HEAD:${relPath}`], { cwd: root });
       if (res.exitCode === 0 && res.stdout.trim().length > 0) {
-        return /\bautoscale\s*:/.test(res.stdout);
+        return CONTROLLER_KEY.test(res.stdout);
       }
     } catch {
       // Fall back to on-disk plan file when not inside a git checkout with HEAD.
     }
   }
   const onDisk = await readTextIfExists(planPath);
-  return onDisk !== undefined && /\bautoscale\s*:/.test(onDisk);
+  return onDisk !== undefined && CONTROLLER_KEY.test(onDisk);
 }
 
 /**
  * Verifies that the environment's deploy workflow keeps `.controllers/start.sh` and respects
  * `.controllers/active-copies` (`opscrew-active-copies:`) before installing the autoscaler
- * (ADR 0042 Consequences). Checks `HEAD:<workflowPath>` first when inside git.
+ * (ADR 0042 Consequences). With scaled workers it must also print their lists for the copy servers
+ * (feature 100). Checks `HEAD:<workflowPath>` first when inside git, and with it the scripts of
+ * its long steps, which GitHub's size limit moves out of the workflow.
  */
 export async function requireDeployWorkflowSupportsAutoscale(
   root: string,
-  plan: Pick<DeployPlan, "app" | "environment" | "cicd">,
+  plan: DeployPlan,
   runner?: Pick<PhaseDeps["runner"], "run">,
 ): Promise<void> {
   const wfPath =
     plan.cicd.workflowPath ||
     workflowPathFor(plan.app.key, plan.environment?.name, plan.cicd.provider);
-  let workflowText: string | undefined;
   let fromCommitted = false;
-  if (runner !== undefined) {
-    try {
-      const res = await runner.run("git", ["show", `HEAD:${wfPath}`], { cwd: root });
-      if (res.exitCode === 0 && res.stdout.trim().length > 0) {
-        workflowText = res.stdout;
-        fromCommitted = true;
+  const read = async (path: string): Promise<string | undefined> => {
+    if (runner !== undefined) {
+      try {
+        const res = await runner.run("git", ["show", `HEAD:${path}`], { cwd: root });
+        if (res.exitCode === 0 && res.stdout.trim().length > 0) {
+          fromCommitted = true;
+          return res.stdout;
+        }
+      } catch {
+        // Fall back to the file on disk when not inside a git checkout with HEAD.
       }
-    } catch {
-      // Fall back to on-disk workflow when not inside a git checkout with HEAD.
     }
-  }
-  if (workflowText === undefined) {
-    workflowText = await readTextIfExists(join(root, wfPath));
-  }
+    return await readTextIfExists(join(root, path));
+  };
+  const workflow = await read(wfPath);
+  const steps = workflow === undefined ? [] : workflowStepPaths(plan, workflow);
+  const texts = [workflow, ...(await Promise.all(steps.map(read)))];
+  const holds = (text: string) => texts.some((t) => t?.includes(text) === true);
+  const web = plan.scaling?.autoscale !== undefined;
+  const workers = plan.scaling?.workerAutoscale !== undefined;
   const supported =
-    workflowText?.includes(KEPT_START_SCRIPT) === true &&
-    workflowText.includes(ACTIVE_COPIES_NOTICE_PREFIX);
+    ((!web && workers) || (holds(KEPT_START_SCRIPT) && holds(ACTIVE_COPIES_NOTICE_PREFIX))) &&
+    (!workers || holds(ACTIVE_WORKERS_NOTICE_PREFIX));
   if (supported) return;
   const where = fromCommitted
     ? `The committed deploy workflow (${wfPath})`
     : `The deploy workflow (${wfPath})`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `Cannot install the bounded autoscaling controller: ${where} does not support ${KEPT_START_SCRIPT} and .controllers/active-copies yet. Nothing was changed.`,
+    `Cannot install the bounded autoscaling controller: ${where} does not support ${KEPT_START_SCRIPT} and ${!workers ? ".controllers/active-copies" : "the lists of copies and workers the controller stops"} yet. Nothing was changed.`,
     {
-      hint: "Run `opscrew provision` and merge its pull request so the deploy workflow respects `.controllers/active-copies`, then install the autoscaler.",
+      hint: "Run `opscrew provision` and merge its pull request so the deploy workflow respects `.controllers/active-copies` (and `.controllers/active-workers`), then install the autoscaler.",
     },
   );
 }
@@ -444,7 +605,7 @@ export async function ensureCopyControlKeyOnApp(
 }
 
 /** Read-only probe checking whether a copy-control key exists in `authorized_keys` without forced command. */
-function buildCopyKeyMisplacedProbeCommand(): string {
+export function buildCopyKeyMisplacedProbeCommand(): string {
   const body = [
     'ak="$(getent passwd deploy 2>/dev/null | cut -d: -f6)/.ssh/authorized_keys"',
     "misplaced=no",
@@ -453,7 +614,7 @@ function buildCopyKeyMisplacedProbeCommand(): string {
     '    case "$line" in',
     "      *opscrew-copy-control*)",
     '        case "$line" in',
-    '          command="/usr/local/sbin/opscrew-copy-control *"*) ;;',
+    "          'restrict,command=\"/usr/local/sbin/opscrew-copy-control '*) ;;",
     "          *) misplaced=yes ;;",
     "        esac",
     "        ;;",
@@ -516,7 +677,8 @@ export async function applyAutoscaleController(
   const { plan } = input;
   if (!onOneServer(plan.target.provider)) return [];
   const policy = plan.scaling?.autoscale;
-  const enabled = policy !== undefined;
+  const workerPolicy = plan.scaling?.workerAutoscale;
+  const enabled = policy !== undefined || workerPolicy !== undefined;
   const hadAutoscale =
     enabled ||
     input.host?.inspectApp !== undefined ||
@@ -600,14 +762,15 @@ export async function applyAutoscaleController(
     return outcomes;
   }
 
-  // Inspect every declared stateless copy server so isolation holds across the WHOLE pool (ADR 0042 D4).
+  const copies = controlledCopies(plan);
+  // Inspect every declared copy server so isolation holds across the WHOLE pool (ADR 0042 D4).
   const copyRemotes = new Map<string, RemoteExec>();
   const allOtherApps = new Set<string>(appCtx.otherApps);
   let sharedWithPreviews = appCtx.sharedWithPreviews;
   let otherAppRunner = appCtx.otherAppRunner;
   let copyKeyMisplaced = appCtx.copyKeyMisplaced;
 
-  for (const copyServer of policy.statelessCopies) {
+  for (const { name: copyServer } of copies) {
     const copyRemote =
       input.host?.copyRemote !== undefined
         ? await input.host.copyRemote(copyServer)
@@ -634,9 +797,16 @@ export async function applyAutoscaleController(
     if (copyCtx.copyKeyMisplaced) copyKeyMisplaced = true;
   }
 
-  const { fullPoolMonthlyCost } = autoscalePricingOf(plan);
+  const currency = (policy ?? workerPolicy)?.monthlyBudgetCap.currency ?? "EUR";
+  const fullPoolMonthlyCost =
+    policy !== undefined
+      ? autoscalePricingOf(plan).fullPoolMonthlyCost
+      : { amount: poolCostOf(plan, currency).amount, currency };
   requireValidAutoscaleInstall(plan, {
-    autoscale: policy,
+    ...(policy !== undefined ? { autoscale: policy } : {}),
+    ...(workerPolicy !== undefined
+      ? { workerAutoscale: workerPolicy, workerMonthlyCosts: workerMonthlyCostsOf(plan) }
+      : {}),
     otherApps: [...allOtherApps],
     sharedWithPreviews,
     otherAppRunner,
@@ -649,14 +819,16 @@ export async function applyAutoscaleController(
   const ensureKey = input.host?.ensureCopyKey ?? ensureCopyControlKeyOnApp;
   const copyKey = await ensureKey(appRemote, plan.app.name);
 
-  // Install `opscrew-copy-control` + forced-command key on every stateless copy server.
-  for (const copyServer of policy.statelessCopies) {
+  // Install `opscrew-copy-control` + forced-command key on every copy server; a worker's names
+  // the only workers the key can control there.
+  for (const { name: copyServer, workers } of copies) {
     const copyRemote = copyRemotes.get(copyServer);
     if (copyRemote === undefined) continue;
     const copyPlan: HostPlan = planCopyControl({
       app: plan.app.name,
       enabled: true,
       publicKey: copyKey.publicKey,
+      ...(workers !== undefined ? { workers } : {}),
     });
     const copyOutcome = await approveAndApplyHostPlan(deps, {
       plan: copyPlan,
@@ -711,7 +883,7 @@ export async function applyAutoscaleController(
     phase: input.phase,
     // ADR 0042 D10: typed `<app>-<env>` + destructive allowDestroy ONLY when allowScaleInRemoval is true.
     confirmPhrase: phrase,
-    ...(policy.allowScaleInRemoval ? { allowDestroy: true } : {}),
+    ...(allowsScaleIn(plan) ? { allowDestroy: true } : {}),
     ...(input.planOnly === true ? { planOnly: true } : {}),
     secrets: async () => ({}),
     applying: `Installing bounded autoscaling controller for "${plan.app.name}"`,

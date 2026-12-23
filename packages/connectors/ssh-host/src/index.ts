@@ -96,6 +96,7 @@ export {
   AUTOSCALE_TIMER_UNIT,
   AUTOSCALE_USER,
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
+  AUTOSCALE_WORKERS_SCRIPT_VERSION,
   AutoscaleInstallParamsSchema,
   AutoscaleRemoveParamsSchema,
   autoscaleControllersDir,
@@ -119,6 +120,7 @@ export {
   parseAutoscaleFacts,
   planAutoscale,
   renderAutoscaleScript,
+  scalesWeb,
 } from "./autoscale";
 export {
   AUTOSCALE_POOL_ACTION_SCRIPT,
@@ -139,6 +141,7 @@ export {
   planAutoscalePool,
   renderAutoscalePoolActionScript,
 } from "./autoscale-pool";
+export { AUTOSCALE_ACTIVE_WORKERS_REL } from "./autoscale-workers";
 export {
   CANARY_ACTIONS,
   type CanaryAction,
@@ -811,6 +814,9 @@ export {
   type DesiredRunner,
   type DesiredRunnerHost,
   type DesiredUptimeReport,
+  type DesiredWebAutoscale,
+  type DesiredWorkerScaling,
+  DesiredWorkerScalingSchema,
   type HostPlan,
   HostPlanSchema,
   type HostStep,

@@ -19,6 +19,8 @@ export {
   MetricTriggerSchema,
   type PinnedReleaseDigest,
   PinnedReleaseDigestSchema,
+  type WorkerAutoscalePolicy,
+  WorkerAutoscalePolicySchema,
 } from "@opscrew/plan-schema";
 export {
   type AutoscaleControllerState,

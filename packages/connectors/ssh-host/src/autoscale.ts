@@ -23,6 +23,18 @@ import {
 } from "@opscrew/controllers";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
+import {
+  WORKER_SERVERS_AWK,
+  WORKERS_ACT,
+  WORKERS_AFTER_LOCK,
+  WORKERS_END,
+  WORKERS_REQUEST,
+  WORKERS_STATE_PART,
+  WORKERS_TABLE_AWK,
+  workersBeforeLock,
+  workersObserve,
+  workersRecipe,
+} from "./autoscale-workers";
 import { APPS_DIR } from "./constants";
 import { COPY_CONTROL_KNOWN_HOSTS_REL, COPY_CONTROL_PRIVATE_KEY_REL } from "./copy-control";
 import { CONTROLLER_DECISION_BUNDLE, CRASH_LOOP_SCRIPT, CRASH_LOOP_USER } from "./crash-loop";
@@ -34,6 +46,8 @@ import {
   AppNameSchema,
   type DesiredAutoscale,
   DesiredAutoscaleSchema,
+  type DesiredWebAutoscale,
+  type DesiredWorkerScaling,
   HOST_PLAN_SCHEMA_VERSION,
   type HostPlan,
   type HostStep,
@@ -43,6 +57,9 @@ import {
 
 /** The autoscale script and units' version: a step never replaces a newer copy on the server. */
 export const AUTOSCALE_SCRIPT_VERSION = 3;
+
+/** The version installed for a recipe with workers (feature 100); the newest this CLI knows. */
+export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 4;
 
 /** Default timer interval in seconds (ADR 0042 D1). */
 export const AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC = 60;
@@ -111,8 +128,27 @@ export function autoscaleRecipePath(app: string): string {
   return `${autoscaleControllersDir(app)}/autoscale.json`;
 }
 
+/** True when the controller scales the web copies, not only workers. */
+export function scalesWeb(desired: DesiredAutoscale): desired is DesiredWebAutoscale {
+  return "statelessCopies" in desired;
+}
+
 /** Canonical, deterministic recipe JSON for the autoscaler (ADR 0042 D6, D8, D10). */
 export function autoscaleRecipeText(app: string, desired: DesiredAutoscale): string {
+  const workers =
+    desired.workers === undefined
+      ? {}
+      : { workers: workersRecipe(desired.workers, desired.timerIntervalSec) };
+  if (!scalesWeb(desired)) {
+    const only = {
+      schemaVersion: 1,
+      controller: "autoscale",
+      server: desired.server,
+      ...workers,
+      copyKeySha256: desired.copyKeySha256,
+    };
+    return `${JSON.stringify(only, null, 2)}\n`;
+  }
   const pricing =
     desired.pricing.billing === "kept"
       ? {
@@ -169,6 +205,7 @@ export function autoscaleRecipeText(app: string, desired: DesiredAutoscale): str
     ...(desired.primaryHost !== undefined ? { primaryHost: desired.primaryHost } : {}),
     copyProxyPort: AUTOSCALE_COPY_PROXY_PORT,
     copyKeySha256: desired.copyKeySha256,
+    ...workers,
   };
   return `${JSON.stringify(recipe, null, 2)}\n`;
 }
@@ -217,6 +254,8 @@ export function autoscaleServiceDropInText(options: {
   bundleSha256: string;
   copyKeySha256: string;
   nodeImage: string;
+  /** With workers: a stop sent on `app` goes on after the run that sent it has ended. */
+  workers?: boolean;
 }): string {
   return [
     `# ${autoscaleServiceDropInPath(options.app)}`,
@@ -226,6 +265,7 @@ export function autoscaleServiceDropInText(options: {
     `Environment=OPSCREW_BUNDLE_SHA256=${options.bundleSha256}`,
     `Environment=OPSCREW_COPY_KEY_SHA256=${options.copyKeySha256}`,
     `Environment=OPSCREW_NODE_IMAGE=${options.nodeImage}`,
+    ...(options.workers === true ? ["KillMode=process"] : []),
     "",
   ].join("\n");
 }
@@ -261,10 +301,19 @@ export function autoscaleTimerDropInText(app: string, timerIntervalSec: number):
  * - On `scale-in`: remove from `active-copies` -> `start.sh upstreams` -> wait `drainSeconds +
  *   2 * healthCheckIntervalSeconds` -> `stop` copy;
  * - Logs non-noop/non-cooldown actions and refusals to `.controllers/actions.log` (mode `0640`).
+ *
+ * With `workers` (feature 100, version {@link AUTOSCALE_WORKERS_SCRIPT_VERSION}) the same run also
+ * reads and scales the recipe's workers (`./autoscale-workers`), and skips every web and edge step
+ * when the recipe has only workers; without the option the text is version 3's, byte for byte.
  */
-export function renderAutoscaleScript(): string {
+export function renderAutoscaleScript(o: { workers?: boolean } = {}): string {
+  const w = o.workers === true;
+  const unreach = w ? '"$WEB_UNREACH_MS"' : '""';
+  const webRequest = `DECISION_REQ=$(printf '{"controller":"autoscale","policy":%s,"state":{"activeStatelessCopies":%s%s,"lease":{"holder":"%s","expiresAtMs":%s}},"metrics":%s,"pricing":%s,"nowMs":%s,"lease":{"holder":"%s","expiresAtMs":%s}}' \\
+  "$POLICY_JSON" "$OBSERVED_JSON" "$_last_scale_field" "$_esc_state_lh" "$STATE_LEASE_EXP" "$METRICS_JSON" "$PRICING_JSON" "$NOW_MS" "$_esc_caller_lh" "$_caller_exp")
+`;
   return `#!/bin/sh
-# opscrew-autoscale version ${AUTOSCALE_SCRIPT_VERSION}
+# opscrew-autoscale version ${w ? AUTOSCALE_WORKERS_SCRIPT_VERSION : AUTOSCALE_SCRIPT_VERSION}
 # Managed by OpsCrew: bounded autoscaling controller for one app (ADR 0042).
 # Runs every 60s as the deploy user via opscrew-autoscale@<app>.timer. Holds no cloud, GitHub or
 # registry credential. Enforces the approved recipe SHA-256 on every run, coordinates on .start.lock,
@@ -368,7 +417,7 @@ if [ ! -f "$BUNDLE_FILE" ] || [ "$(sha_of "$BUNDLE_FILE")" != "$EXPECTED_BUNDLE_
   exit 1
 fi
 
-# 2. Coordinate with deploys, snapshots, drills, and crash-loop on .start.lock (ADR 0042 D6).
+${w ? workersBeforeLock() : ""}# 2. Coordinate with deploys, snapshots, drills, and crash-loop on .start.lock (ADR 0042 D6).
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
   exit 0
@@ -380,7 +429,7 @@ if [ -f "$APP_DIR/.stopped" ] || [ -f "$APP_DIR/.canary.active" ] || [ -f "$CTRL
   exit 0
 fi
 
-# 3. Parse verified recipe fields (pure POSIX awk; zero eval).
+${w ? WORKERS_AFTER_LOCK : ""}# 3. Parse verified recipe fields (pure POSIX awk; zero eval).
 recipe_int() {
   KEY="$1" awk '
     $0 ~ "^  \\"" ENVIRON["KEY"] "\\":" {
@@ -409,9 +458,9 @@ case "$COOLDOWN_SEC" in ''|*[!0-9]*) COOLDOWN_SEC=300 ;; esac
 case "$DRAIN_SEC" in ''|*[!0-9]*) DRAIN_SEC=15 ;; esac
 case "$HEALTH_INTERVAL_SEC" in ''|*[!0-9]*) HEALTH_INTERVAL_SEC=10 ;; esac
 case "$COPY_PROXY_PORT" in ''|*[!0-9]*) COPY_PROXY_PORT=${AUTOSCALE_COPY_PROXY_PORT} ;; esac
-case "$MIN_COPIES" in ''|*[!0-9]*) append_action "refused-state" "Recipe is missing a valid minCopies bound." "" true "$EXPECTED_RECIPE_SHA"; exit 1 ;; esac
+${w ? 'if [ "$WEB" = yes ]; then\n' : ""}case "$MIN_COPIES" in ''|*[!0-9]*) append_action "refused-state" "Recipe is missing a valid minCopies bound." "" true "$EXPECTED_RECIPE_SHA"; exit 1 ;; esac
 case "$MAX_COPIES" in ''|*[!0-9]*) append_action "refused-state" "Recipe is missing a valid maxCopies bound." "" true "$EXPECTED_RECIPE_SHA"; exit 1 ;; esac
-[ -n "$HEALTH_PATH" ] || HEALTH_PATH="/"
+${w ? "fi\n" : ""}[ -n "$HEALTH_PATH" ] || HEALTH_PATH="/"
 
 # Extract copies list: lines of "name address sshPort"
 COPIES_TABLE=$(awk '
@@ -469,7 +518,7 @@ is_declared_copy() {
 # Helper to call opscrew-copy-control on a copy server over WireGuard SSH.
 copy_ssh() {
   _cs_addr=$1 _cs_port=$2 _cs_cmd=$3
-  ssh -i "$COPY_KEY" \\
+  ssh ${w ? "-n -o ServerAliveInterval=5 -o ServerAliveCountMax=6 " : ""}-i "$COPY_KEY" \\
     -o BatchMode=yes \\
     -o StrictHostKeyChecking=yes \\
     -o UserKnownHostsFile="$KNOWN_HOSTS" \\
@@ -556,7 +605,7 @@ write_state() {
   if [ -n "$_ws_mem_hot" ]; then _ws_extra="$_ws_extra,\\"memHotSinceMs\\":$_ws_mem_hot"; fi
   if [ -n "$_ws_mem_cool" ]; then _ws_extra="$_ws_extra,\\"memCoolSinceMs\\":$_ws_mem_cool"; fi
   if [ -n "$_ws_unreach" ]; then _ws_extra="$_ws_extra,\\"unreachableSinceMs\\":$_ws_unreach"; fi
-
+${w ? WORKERS_STATE_PART : ""}
   printf '{"armed":true,"cooldownSeconds":%s,"activeStatelessCopies":%s%s}\\n' \\
     "$COOLDOWN_SEC" "$_ws_active_json" "$_ws_extra" > "$_ws_tmp"
   chmod 0640 "$_ws_tmp" 2>/dev/null || true
@@ -579,7 +628,7 @@ if [ ! -f "$COPY_KEY" ] || [ ! -f "$KNOWN_HOSTS" ]; then
   exit 1
 fi
 
-# 4. Observe live status of every declared copy (ADR 0042 D6: observed, not remembered).
+${w ? `${workersObserve()}web_observe() {\n` : ""}# 4. Observe live status of every declared copy (ADR 0042 D6: observed, not remembered).
 ACTIVE_LIST_FILE_PRESENT=no
 FILE_ACTIVE_SET=" "
 if [ -f "$ACTIVE_FILE" ]; then
@@ -602,8 +651,7 @@ if [ "$POOL_MODE" = "on-demand" ] && [ -f "$CTRL_DIR/pool/.provisioned-copies" ]
   done < "$CTRL_DIR/pool/.provisioned-copies"
 fi
 _copies_tmp=$(mktemp "$CTRL_DIR/.copies.XXXXXX")
-trap 'rm -f "$_copies_tmp"' EXIT
-printf '%s\\n' "$COPIES_TABLE" > "$_copies_tmp"
+${w ? "" : `trap 'rm -f "$_copies_tmp"' EXIT\n`}printf '%s\\n' "$COPIES_TABLE" > "$_copies_tmp"
 
 while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
   [ -n "$_c_name" ] || continue
@@ -639,7 +687,7 @@ if [ -n "$UNREACHABLE_COPY" ]; then
   _obs_json=$(names_to_json_array "$OBSERVED_ACTIVE")
   write_state "$_obs_json" "$PREV_LAST_SCALE_MS" "$PREV_LEASE_HOLDER" "$PREV_LEASE_EXPIRES_MS" "$PREV_CPU_HOT_MS" "$PREV_CPU_COOL_MS" "$PREV_MEM_HOT_MS" "$PREV_MEM_COOL_MS" "$_unreach_since"
   append_action "refused-state" "Copy server $UNREACHABLE_COPY did not answer status check." "" "$_alert_now" "$EXPECTED_RECIPE_SHA"
-  exit 0
+  ${w ? 'WEB_UNREACH_MS="$_unreach_since"\n  return 0' : "exit 0"}
 fi
 
 # Seed active-copies on first run if absent.
@@ -724,7 +772,7 @@ calc_metric() {
 calc_metric cpu_percent "$CPU_AVG" "$PREV_CPU_HOT_MS" "$PREV_CPU_COOL_MS"
 calc_metric memory_percent "$MEM_AVG" "$PREV_MEM_HOT_MS" "$PREV_MEM_COOL_MS"
 METRICS_JSON="{$METRICS_PARTS}"
-
+${w ? 'WEB_ASKED=yes\n}\nif [ "$WEB" = yes ]; then web_observe; fi\n' : ""}
 # 6. Acquire/check concurrency lease in STATE_FILE BEFORE calling the decision container (ADR 0042 D6).
 STATE_LEASE_HOLDER="$HOLDER"
 STATE_LEASE_EXP=$(( NOW_MS + LEASE_TTL_MS ))
@@ -736,7 +784,7 @@ if [ -n "$PREV_LEASE_HOLDER" ] && [ -n "$PREV_LEASE_EXPIRES_MS" ] && [ "$PREV_LE
 fi
 
 OBSERVED_JSON=$(names_to_json_array "$OBSERVED_ACTIVE")
-write_state "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$STATE_LEASE_HOLDER" "$STATE_LEASE_EXP" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS" ""
+write_state "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$STATE_LEASE_HOLDER" "$STATE_LEASE_EXP" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS" ${unreach}
 
 # 7. Invoke isolated decision container (--network none --read-only, no Docker socket, ADR 0042 D2).
 _esc_state_lh=$(json_escape "$STATE_LEASE_HOLDER")
@@ -745,20 +793,18 @@ _caller_exp=$(( NOW_MS + LEASE_TTL_MS ))
 _last_scale_field=""
 if [ -n "$PREV_LAST_SCALE_MS" ]; then _last_scale_field=",\\"lastScaleAtMs\\":$PREV_LAST_SCALE_MS"; fi
 
-DECISION_REQ=$(printf '{"controller":"autoscale","policy":%s,"state":{"activeStatelessCopies":%s%s,"lease":{"holder":"%s","expiresAtMs":%s}},"metrics":%s,"pricing":%s,"nowMs":%s,"lease":{"holder":"%s","expiresAtMs":%s}}' \\
-  "$POLICY_JSON" "$OBSERVED_JSON" "$_last_scale_field" "$_esc_state_lh" "$STATE_LEASE_EXP" "$METRICS_JSON" "$PRICING_JSON" "$NOW_MS" "$_esc_caller_lh" "$_caller_exp")
-
+${w ? WORKERS_REQUEST : webRequest}
 DECISION_OUT=$(printf '%s' "$DECISION_REQ" | docker run --rm -i --network none --read-only \\
   --mount "type=bind,src=$BUNDLE_FILE,dst=/controller-decision.mjs,readonly" \\
   "$NODE_IMAGE" node /controller-decision.mjs 2>/dev/null) || {
   if [ "$OWNED_LEASE" = yes ]; then
-    write_state "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "" "" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS" ""
+    write_state "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "" "" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS" ${unreach}
   fi
   append_action "refused-state" "Decision container failed to evaluate autoscaling policy." "" true "$EXPECTED_RECIPE_SHA"
   exit 1
 }
 
-# 8. Parse and independently verify every decision field against the recipe (ADR 0042 D2).
+${w ? WORKERS_ACT : ""}# 8. Parse and independently verify every decision field against the recipe (ADR 0042 D2).
 DEC_ACTION=$(printf '%s' "$DECISION_OUT" | awk '{ if (match($0, /"action"[ \\t]*:[ \\t]*"[^"]*"/)) { m=substr($0, RSTART, RLENGTH); sub(/^[^:]*:[ \\t]*"/, "", m); sub(/"$/, "", m); print m } }')
 DEC_REASON=$(printf '%s' "$DECISION_OUT" | awk '{ if (match($0, /"reason"[ \\t]*:[ \\t]*"([^"\\\\]|\\\\.)*"/)) { m=substr($0, RSTART, RLENGTH); sub(/^[^:]*:[ \\t]*"/, "", m); sub(/"$/, "", m); gsub(/\\\\"/, "\\"", m); gsub(/\\\\\\\\/, "\\\\", m); print m } }')
 DEC_ENSURE=$(printf '%s' "$DECISION_OUT" | awk '{ if (match($0, /"ensureCopy"[ \\t]*:[ \\t]*"[^"]*"/)) { m=substr($0, RSTART, RLENGTH); sub(/^[^:]*:[ \\t]*"/, "", m); sub(/"$/, "", m); print m } }')
@@ -943,14 +989,13 @@ case "$DEC_ACTION" in
     append_action "refused-state" "Decision container returned an unexpected action." "" true "$EXPECTED_RECIPE_SHA"
     exit 1
     ;;
-esac
-`;
+esac${w ? WORKERS_END : "\n"}`;
 }
 
 /** SHA-256 hashes of the autoscale controller's shared files rendered by this OpsCrew version. */
-export function autoscaleFileHashes() {
+export function autoscaleFileHashes(o: { workers?: boolean } = {}) {
   return {
-    script: sha256Hex(renderAutoscaleScript()),
+    script: sha256Hex(renderAutoscaleScript(o)),
     bundle: CONTROLLER_DECISION_SHA256,
     service: sha256Hex(AUTOSCALE_SERVICE_TEXT),
     timer: sha256Hex(AUTOSCALE_TIMER_TEXT),
@@ -1100,8 +1145,8 @@ export async function inspectAutoscale(
   return parseAutoscaleFacts(res.stdout);
 }
 
-/** Validated `autoscale` install step params (every bound hashed into `hostPlanHash`, ADR 0042 D10). */
-export const AutoscaleInstallParamsSchema = z.strictObject({
+/** Validated install step params of a controller that scales the web copies. */
+const WebInstallParamsSchema = z.strictObject({
   app: AppNameSchema,
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,15}$/),
   server: ServerNameSchema,
@@ -1133,7 +1178,31 @@ export const AutoscaleInstallParamsSchema = z.strictObject({
   serviceSha256: Sha256Schema,
   timerSha256: Sha256Schema,
   recipeSha256: Sha256Schema,
+  /** The desired `workers` section as JSON (feature 100). */
+  workersJson: z.string().min(2).optional(),
 });
+
+/** Validated `autoscale` install step params (every bound hashed into `hostPlanHash`, ADR 0042 D10). */
+export const AutoscaleInstallParamsSchema = z.union([
+  WebInstallParamsSchema,
+  WebInstallParamsSchema.pick({
+    app: true,
+    environment: true,
+    server: true,
+    copyKeySha256: true,
+    knownHostsSha256: true,
+    knownHostsB64: true,
+    timerIntervalSec: true,
+    nodeImage: true,
+    scriptVersion: true,
+    scriptSha256: true,
+    bundleVersion: true,
+    bundleSha256: true,
+    serviceSha256: true,
+    timerSha256: true,
+    recipeSha256: true,
+  }).extend({ workersJson: z.string().min(2) }),
+]);
 
 export const AutoscaleRemoveParamsSchema = z.strictObject({
   remove: z.literal(true),
@@ -1168,11 +1237,63 @@ function hasInstalledAutoscale(facts: AutoscaleFacts | undefined, app: string): 
 }
 
 /** Builds the pinned `known_hosts` text for copy servers (when host keys are provided). */
-function knownHostsText(copies: DesiredAutoscale["copies"]): string | undefined {
-  const lines = copies
+function knownHostsText(desired: DesiredAutoscale): string | undefined {
+  const lines = [...(scalesWeb(desired) ? desired.copies : []), ...(desired.workers?.servers ?? [])]
     .map((c) => c.hostKey?.trim())
     .filter((line): line is string => line !== undefined && line.length > 0);
   return lines.length > 0 ? `${lines.join("\n")}\n` : undefined;
+}
+
+/** The install step's params that only a controller of the web copies has. */
+function webStepParams(parsed: DesiredWebAutoscale) {
+  const copiesStripped = parsed.copies.map(({ name, address, sshPort }) => ({
+    name,
+    address,
+    sshPort,
+  }));
+  const pricingStripped =
+    parsed.pricing.billing === "kept"
+      ? {
+          billing: "kept" as const,
+          provider: parsed.pricing.provider,
+          serverType: parsed.pricing.serverType,
+          monthlyTotal: parsed.pricing.monthlyTotal,
+          currency: parsed.pricing.currency,
+        }
+      : {
+          billing: "per-copy" as const,
+          provider: parsed.pricing.provider,
+          serverType: parsed.pricing.serverType,
+          unitMonthlyCost: parsed.pricing.unitMonthlyCost,
+          fixedMonthlyCost: parsed.pricing.fixedMonthlyCost,
+          currency: parsed.pricing.currency,
+        };
+  return {
+    billing: parsed.billing,
+    statelessCopies: parsed.statelessCopies.join(" "),
+    minCopies: parsed.minCopies,
+    maxCopies: parsed.maxCopies,
+    cooldownSeconds: parsed.cooldownSeconds,
+    triggersJson: JSON.stringify(parsed.triggers),
+    budgetAmount: parsed.monthlyBudgetCap.amount,
+    budgetCurrency: parsed.monthlyBudgetCap.currency,
+    allowScaleInRemoval: parsed.allowScaleInRemoval,
+    pricingJson: JSON.stringify(pricingStripped),
+    pricingAsOf: parsed.pricing.asOf,
+    copiesJson: JSON.stringify(copiesStripped),
+    drainSeconds: parsed.drainSeconds,
+    healthCheckPath: parsed.healthCheckPath,
+    healthCheckIntervalSeconds: parsed.healthCheckIntervalSeconds,
+    ...(parsed.primaryHost !== undefined ? { primaryHost: parsed.primaryHost } : {}),
+  };
+}
+
+/** The desired `workers` as the step carries them: without the host keys, which it holds apart. */
+function workersStepParam(workers: DesiredWorkerScaling): string {
+  return JSON.stringify({
+    ...workers,
+    servers: workers.servers.map(({ name, address, sshPort }) => ({ name, address, sshPort })),
+  });
 }
 
 /** Plans the `autoscale` step on `app` for `planHost` (`DesiredHost.autoscale`) or standalone `planAutoscale`. */
@@ -1200,7 +1321,8 @@ export function autoscaleStep(
   }
 
   const parsed = DesiredAutoscaleSchema.parse(desired);
-  const hashes = autoscaleFileHashes();
+  const workers = parsed.workers !== undefined;
+  const hashes = autoscaleFileHashes({ workers });
   const recipe = autoscaleRecipeText(app, parsed);
   const recipeSha256 = sha256Hex(recipe);
   const dropInSha = sha256Hex(
@@ -1210,56 +1332,31 @@ export function autoscaleStep(
       bundleSha256: hashes.bundle,
       copyKeySha256: parsed.copyKeySha256,
       nodeImage: parsed.nodeImage,
+      workers,
     }),
   );
   const timerDropInSha = sha256Hex(autoscaleTimerDropInText(app, parsed.timerIntervalSec));
-  const kh = knownHostsText(parsed.copies);
+  const kh = knownHostsText(parsed);
   const khSha = kh !== undefined ? sha256Hex(kh) : undefined;
 
   const inst = facts?.instances.find((item) => item.app === app);
-  const title = `Install bounded autoscaling controller for ${app} (${parsed.minCopies}..${parsed.maxCopies} copies, cap ${parsed.monthlyBudgetCap.amount} ${parsed.monthlyBudgetCap.currency}/mo)`;
-  const copiesStripped = parsed.copies.map(({ name, address, sshPort }) => ({
-    name,
-    address,
-    sshPort,
-  }));
-  const pricingStripped =
-    parsed.pricing.billing === "kept"
-      ? {
-          billing: "kept" as const,
-          provider: parsed.pricing.provider,
-          serverType: parsed.pricing.serverType,
-          monthlyTotal: parsed.pricing.monthlyTotal,
-          currency: parsed.pricing.currency,
-        }
-      : {
-          billing: "per-copy" as const,
-          provider: parsed.pricing.provider,
-          serverType: parsed.pricing.serverType,
-          unitMonthlyCost: parsed.pricing.unitMonthlyCost,
-          fixedMonthlyCost: parsed.pricing.fixedMonthlyCost,
-          currency: parsed.pricing.currency,
-        };
+  const web = scalesWeb(parsed) ? webStepParams(parsed) : undefined;
+  const bounds = [
+    ...(scalesWeb(parsed)
+      ? [
+          `${parsed.minCopies}..${parsed.maxCopies} copies, cap ${parsed.monthlyBudgetCap.amount} ${parsed.monthlyBudgetCap.currency}/mo`,
+        ]
+      : []),
+    ...(parsed.workers?.policy.workers ?? []).map(
+      (entry) => `worker ${entry.worker} ${entry.minCopies}..${entry.maxCopies}`,
+    ),
+  ];
+  const title = `Install bounded autoscaling controller for ${app} (${bounds.join("; ")})`;
   const params = {
     app,
     environment: parsed.environment,
     server: parsed.server,
-    billing: parsed.billing,
-    statelessCopies: parsed.statelessCopies.join(" "),
-    minCopies: parsed.minCopies,
-    maxCopies: parsed.maxCopies,
-    cooldownSeconds: parsed.cooldownSeconds,
-    triggersJson: JSON.stringify(parsed.triggers),
-    budgetAmount: parsed.monthlyBudgetCap.amount,
-    budgetCurrency: parsed.monthlyBudgetCap.currency,
-    allowScaleInRemoval: parsed.allowScaleInRemoval,
-    pricingJson: JSON.stringify(pricingStripped),
-    pricingAsOf: parsed.pricing.asOf,
-    copiesJson: JSON.stringify(copiesStripped),
-    drainSeconds: parsed.drainSeconds,
-    healthCheckPath: parsed.healthCheckPath,
-    healthCheckIntervalSeconds: parsed.healthCheckIntervalSeconds,
-    ...(parsed.primaryHost !== undefined ? { primaryHost: parsed.primaryHost } : {}),
+    ...web,
     copyKeySha256: parsed.copyKeySha256,
     ...(kh !== undefined && khSha !== undefined
       ? {
@@ -1269,22 +1366,27 @@ export function autoscaleStep(
       : {}),
     timerIntervalSec: parsed.timerIntervalSec,
     nodeImage: parsed.nodeImage,
-    scriptVersion: AUTOSCALE_SCRIPT_VERSION,
+    scriptVersion: workers ? AUTOSCALE_WORKERS_SCRIPT_VERSION : AUTOSCALE_SCRIPT_VERSION,
     scriptSha256: hashes.script,
     bundleVersion: CONTROLLER_DECISION_VERSION,
     bundleSha256: hashes.bundle,
     serviceSha256: hashes.service,
     timerSha256: hashes.timer,
     recipeSha256,
+    ...(parsed.workers !== undefined ? { workersJson: workersStepParam(parsed.workers) } : {}),
   };
 
-  if (facts !== undefined && facts.version !== null && facts.version > AUTOSCALE_SCRIPT_VERSION) {
+  if (
+    facts !== undefined &&
+    facts.version !== null &&
+    facts.version > AUTOSCALE_WORKERS_SCRIPT_VERSION
+  ) {
     return {
       id: "autoscale",
       title,
       scope: "app",
       state: "blocked",
-      reason: `The server already runs autoscaling controller v${facts.version}, which is newer than this OpsCrew CLI (v${AUTOSCALE_SCRIPT_VERSION}). Upgrade OpsCrew before updating the controller so the unit hashes match the installed bundle.`,
+      reason: `The server already runs autoscaling controller v${facts.version}, which is newer than this OpsCrew CLI (v${AUTOSCALE_WORKERS_SCRIPT_VERSION}). Upgrade OpsCrew before updating the controller so the unit hashes match the installed bundle.`,
       params,
     };
   }
@@ -1311,7 +1413,14 @@ export function autoscaleStep(
     reason:
       sharedOk && instOk
         ? "Autoscaling controller units, drop-ins, bundle, and hashed recipe are already in place."
-        : `Installs ${AUTOSCALE_SCRIPT}, ${CONTROLLER_DECISION_BUNDLE}, systemd timer (${parsed.timerIntervalSec}s), root-owned hash drop-in, and ${autoscaleRecipePath(app)} for stateless copies [${parsed.statelessCopies.join(", ")}].`,
+        : `Installs ${AUTOSCALE_SCRIPT}, ${CONTROLLER_DECISION_BUNDLE}, systemd timer (${parsed.timerIntervalSec}s), root-owned hash drop-in, and ${autoscaleRecipePath(app)} for ${[
+            ...(scalesWeb(parsed)
+              ? [`stateless copies [${parsed.statelessCopies.join(", ")}]`]
+              : []),
+            ...(parsed.workers !== undefined
+              ? [`workers [${parsed.workers.policy.workers.map((e) => e.worker).join(", ")}]`]
+              : []),
+          ].join(" and ")}.`,
     params,
   };
 }
@@ -1369,6 +1478,52 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
 
 const FAIL_FN = `fail() { echo "$1" >&2; exit "\${2:-1}"; }\n`;
 
+/**
+ * `restore_scaled <app> <web> <workers>`: what the installed recipe stopped runs again, the web
+ * copies behind the edge as before and each worker on every server of its own. Removing the
+ * controller runs it, and so does a new recipe that no longer scales one of the two.
+ */
+const RESTORE_SCALED_FN = `restore_scaled() {
+  ctrl="$APPS_DIR/$1/.controllers"
+  # ADR 0042 D10: start every stopped copy and put all copies back in front upstreams.
+  recipe="$ctrl/autoscale.json"
+  key="$APPS_DIR/$1/${COPY_CONTROL_PRIVATE_KEY_REL}"
+  kh="$APPS_DIR/$1/${COPY_CONTROL_KNOWN_HOSTS_REL}"
+  if [ "$2" = yes ] && [ -f "$recipe" ] && [ ! -L "$recipe" ] && [ -f "$key" ] && [ ! -L "$key" ] && [ -f "$kh" ] && [ ! -L "$kh" ]; then
+    awk '
+      /^  "copies": \\[/ { in_c = 1; next }
+      in_c && /^  \\]/ { in_c = 0; next }
+      in_c && /"address":/ { v=$0; sub(/^.*:[ \\t]*"/, "", v); sub(/",?[ \\t]*$/, "", v); addr=v }
+      in_c && /"sshPort":/ { v=$0; sub(/^.*:[ \\t]*/, "", v); sub(/,?[ \\t]*$/, "", v); port=v; if (addr != "") { print addr " " port; addr=""; port="" } }
+    ' "$recipe" | while IFS=' ' read -r c_addr c_port || [ -n "$c_addr" ]; do
+      [ -n "$c_addr" ] || continue
+      ssh -n -i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$kh" -o ConnectTimeout=10 -p "$c_port" "deploy@$c_addr" start >/dev/null 2>&1 || true
+    done
+  fi
+  # Every copy of every scaled worker runs again too (feature 100), unless the whole app is stopped.
+  if [ "$3" = yes ] && [ -f "$recipe" ] && [ ! -L "$recipe" ] && grep -q '^  "workers": {$' "$recipe" && [ ! -f "$APPS_DIR/$1/.stopped" ]; then
+    servers=$(awk '${WORKER_SERVERS_AWK}' "$recipe")
+    awk '${WORKERS_TABLE_AWK}' "$recipe" | while IFS=' ' read -r w_name w_min w_max w_cool w_allow w_hi w_lo w_time w_grace w_on; do
+      [ -n "$w_on" ] || continue
+      docker compose -p "$1" -f "$APPS_DIR/$1/compose.yaml" up -d --no-deps --pull never "$w_name" </dev/null >/dev/null 2>&1 || true
+      printf '%s\\n' "$servers" | while IFS=' ' read -r s_name s_addr s_port; do
+        case ",$w_on," in *",$s_name,"*) ;; *) continue ;; esac
+        ssh -n -i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$kh" -o ConnectTimeout=10 -p "$s_port" "deploy@$s_addr" "worker-start $w_name" >/dev/null 2>&1 || true
+      done
+    done
+  fi
+  if [ "$3" = yes ] && [ -d "$ctrl/active-workers" ] && [ ! -L "$ctrl/active-workers" ]; then rm -rf "$ctrl/active-workers"; fi
+  if [ "$2" = yes ]; then rm -f "$ctrl/active-copies"; fi
+  if [ "$2" = yes ] && [ -f "$ctrl/start.sh" ] && [ ! -L "$ctrl/start.sh" ]; then
+    if command -v runuser >/dev/null 2>&1 && id deploy >/dev/null 2>&1; then
+      runuser -u deploy -- sh "$ctrl/start.sh" upstreams >/dev/null 2>&1 || true
+    else
+      sh "$ctrl/start.sh" upstreams >/dev/null 2>&1 || true
+    fi
+  fi
+}
+`;
+
 /** Renders check/apply/verify scripts for the `autoscale` host step (install, update, or removal). */
 export function autoscaleStepScripts(step: HostStep): StepScripts {
   // 1. Removal mode (ADR 0042 D10: keeps actions.log, starts stopped copies, restores upstreams).
@@ -1391,8 +1546,6 @@ export function autoscaleStepScripts(step: HostStep): StepScripts {
       CRASH_LOOP_SCRIPT,
       SERVICE_UNIT: AUTOSCALE_SERVICE_UNIT,
       TIMER_UNIT: AUTOSCALE_TIMER_UNIT,
-      COPY_KEY_REL: COPY_CONTROL_PRIVATE_KEY_REL,
-      KNOWN_HOSTS_REL: COPY_CONTROL_KNOWN_HOSTS_REL,
     };
     return {
       check: buildScript(
@@ -1400,7 +1553,7 @@ export function autoscaleStepScripts(step: HostStep): StepScripts {
         scriptParams,
         `left=no
 for a in $APPS; do
-  if [ -d "/etc/systemd/system/opscrew-autoscale@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-autoscale@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.json" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.alerted" ] || [ -e "$APPS_DIR/$a/.controllers/active-copies" ]; then left=yes; fi
+  if [ -d "/etc/systemd/system/opscrew-autoscale@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-autoscale@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.json" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.alerted" ] || [ -e "$APPS_DIR/$a/.controllers/active-copies" ] || [ -e "$APPS_DIR/$a/.controllers/active-workers" ]; then left=yes; fi
   if systemctl is-enabled --quiet "opscrew-autoscale@$a.timer" 2>/dev/null || systemctl is-active --quiet "opscrew-autoscale@$a.timer" 2>/dev/null; then left=yes; fi
 done
 if [ "$SHARED" = yes ]; then
@@ -1414,35 +1567,16 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
       apply: buildScript(
         "autoscale.remove.apply",
         scriptParams,
-        `for a in $APPS; do
+        `${RESTORE_SCALED_FN}for a in $APPS; do
   systemctl disable --now --quiet "opscrew-autoscale@$a.timer" 2>/dev/null || true
   systemctl stop "opscrew-autoscale@$a.service" 2>/dev/null || true
   rm -rf "/etc/systemd/system/opscrew-autoscale@$a.service.d" "/etc/systemd/system/opscrew-autoscale@$a.timer.d"
   ctrl="$APPS_DIR/$a/.controllers"
   if [ -d "$ctrl" ] && [ ! -L "$ctrl" ]; then
-    # ADR 0042 D10: start every stopped copy and put all copies back in front upstreams.
-    recipe="$ctrl/autoscale.json"
-    key="$APPS_DIR/$a/$COPY_KEY_REL"
-    kh="$APPS_DIR/$a/$KNOWN_HOSTS_REL"
-    if [ -f "$recipe" ] && [ ! -L "$recipe" ] && [ -f "$key" ] && [ ! -L "$key" ] && [ -f "$kh" ] && [ ! -L "$kh" ]; then
-      awk '
-        /^  "copies": \\[/ { in_c = 1; next }
-        in_c && /^  \\]/ { in_c = 0; next }
-        in_c && /"address":/ { v=$0; sub(/^.*:[ \\t]*"/, "", v); sub(/",?[ \\t]*$/, "", v); addr=v }
-        in_c && /"sshPort":/ { v=$0; sub(/^.*:[ \\t]*/, "", v); sub(/,?[ \\t]*$/, "", v); port=v; if (addr != "") { print addr " " port; addr=""; port="" } }
-      ' "$recipe" | while IFS=' ' read -r c_addr c_port || [ -n "$c_addr" ]; do
-        [ -n "$c_addr" ] || continue
-        ssh -i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$kh" -o ConnectTimeout=10 -p "$c_port" "deploy@$c_addr" start >/dev/null 2>&1 || true
-      done
-    fi
+    web=no
+    if ! grep -q '^  "workers": {$' "$ctrl/autoscale.json" 2>/dev/null || grep -q '^  "policy": {$' "$ctrl/autoscale.json"; then web=yes; fi
+    restore_scaled "$a" "$web" yes
     rm -f "$ctrl/active-copies" "$ctrl/autoscale.json" "$ctrl/autoscale.state.json" "$ctrl/autoscale.alerted"
-    if [ -f "$ctrl/start.sh" ] && [ ! -L "$ctrl/start.sh" ]; then
-      if command -v runuser >/dev/null 2>&1 && id deploy >/dev/null 2>&1; then
-        runuser -u deploy -- sh "$ctrl/start.sh" upstreams >/dev/null 2>&1 || true
-      else
-        sh "$ctrl/start.sh" upstreams >/dev/null 2>&1 || true
-      fi
-    fi
   fi
 done
 if [ "$SHARED" = yes ]; then
@@ -1460,6 +1594,7 @@ systemctl daemon-reload 2>/dev/null || true`,
   [ ! -e "/etc/systemd/system/opscrew-autoscale@$a.service.d" ] || fail "Autoscale drop-in for $a still exists." 5
   [ ! -e "$APPS_DIR/$a/.controllers/autoscale.json" ] || fail "Autoscale recipe for $a still exists." 5
   [ ! -e "$APPS_DIR/$a/.controllers/active-copies" ] || fail "active-copies for $a still exists." 5
+  [ ! -e "$APPS_DIR/$a/.controllers/active-workers" ] || fail "active-workers for $a still exists." 5
   if systemctl is-active --quiet "opscrew-autoscale@$a.timer" 2>/dev/null; then
     fail "opscrew-autoscale@$a.timer is still active." 5
   fi
@@ -1488,8 +1623,9 @@ fi`,
     );
   }
   const p = parsed.data;
-  const scriptText = renderAutoscaleScript();
-  const hashes = autoscaleFileHashes();
+  const workers = p.workersJson !== undefined;
+  const scriptText = renderAutoscaleScript({ workers });
+  const hashes = autoscaleFileHashes({ workers });
   if (
     p.scriptSha256 !== hashes.script ||
     p.bundleSha256 !== hashes.bundle ||
@@ -1505,20 +1641,25 @@ fi`,
   const desiredObj = DesiredAutoscaleSchema.parse({
     environment: p.environment,
     server: p.server,
-    billing: p.billing,
-    statelessCopies: p.statelessCopies.split(" ").filter(Boolean),
-    minCopies: p.minCopies,
-    maxCopies: p.maxCopies,
-    cooldownSeconds: p.cooldownSeconds,
-    triggers: JSON.parse(p.triggersJson),
-    monthlyBudgetCap: { amount: p.budgetAmount, currency: p.budgetCurrency },
-    allowScaleInRemoval: p.allowScaleInRemoval,
-    pricing: { ...JSON.parse(p.pricingJson), asOf: p.pricingAsOf },
-    copies: JSON.parse(p.copiesJson),
-    drainSeconds: p.drainSeconds,
-    healthCheckPath: p.healthCheckPath,
-    healthCheckIntervalSeconds: p.healthCheckIntervalSeconds,
-    ...(p.primaryHost !== undefined ? { primaryHost: p.primaryHost } : {}),
+    ...("billing" in p
+      ? {
+          billing: p.billing,
+          statelessCopies: p.statelessCopies.split(" ").filter(Boolean),
+          minCopies: p.minCopies,
+          maxCopies: p.maxCopies,
+          cooldownSeconds: p.cooldownSeconds,
+          triggers: JSON.parse(p.triggersJson),
+          monthlyBudgetCap: { amount: p.budgetAmount, currency: p.budgetCurrency },
+          allowScaleInRemoval: p.allowScaleInRemoval,
+          pricing: { ...JSON.parse(p.pricingJson), asOf: p.pricingAsOf },
+          copies: JSON.parse(p.copiesJson),
+          drainSeconds: p.drainSeconds,
+          healthCheckPath: p.healthCheckPath,
+          healthCheckIntervalSeconds: p.healthCheckIntervalSeconds,
+          ...(p.primaryHost !== undefined ? { primaryHost: p.primaryHost } : {}),
+        }
+      : {}),
+    ...(p.workersJson !== undefined ? { workers: JSON.parse(p.workersJson) } : {}),
     copyKeySha256: p.copyKeySha256,
     timerIntervalSec: p.timerIntervalSec,
     nodeImage: p.nodeImage,
@@ -1536,6 +1677,7 @@ fi`,
     bundleSha256: p.bundleSha256,
     copyKeySha256: p.copyKeySha256,
     nodeImage: p.nodeImage,
+    workers,
   });
   const timerDropInText = autoscaleTimerDropInText(p.app, p.timerIntervalSec);
   const dropInSha = sha256Hex(dropInText);
@@ -1553,6 +1695,7 @@ fi`,
     DROPIN_FILE: autoscaleServiceDropInPath(p.app),
     TIMER_DROPIN_DIR: autoscaleTimerDropInDir(p.app),
     TIMER_DROPIN_FILE: autoscaleTimerDropInPath(p.app),
+    APPS_DIR,
     APP_DIR: `${APPS_DIR}/${p.app}`,
     CTRL_DIR: autoscaleControllersDir(p.app),
     RECIPE_FILE: autoscaleRecipePath(p.app),
@@ -1560,8 +1703,11 @@ fi`,
     HAS_KNOWN_HOSTS: hasKnownHosts ? "yes" : "no",
     KNOWN_HOSTS_SHA: p.knownHostsSha256 ?? "",
     TIMER_NAME: autoscaleTimer(p.app),
+    SCALES_WEB: scalesWeb(desiredObj) ? "yes" : "no",
+    SCALES_WORKERS: workers ? "yes" : "no",
     NODE_IMAGE: p.nodeImage,
-    VERSION: AUTOSCALE_SCRIPT_VERSION,
+    // The newest this CLI knows: it also puts version 3 back once the workers leave the plan.
+    VERSION: AUTOSCALE_WORKERS_SCRIPT_VERSION,
     SCRIPT_SHA: hashes.script,
     BUNDLE_SHA: hashes.bundle,
     SERVICE_SHA: hashes.service,
@@ -1615,7 +1761,7 @@ echo state=change`,
     apply: buildScript(
       "autoscale.install.apply",
       scriptParams,
-      `${FAIL_FN}IFS= read -r SCRIPT_B64
+      `${FAIL_FN}${RESTORE_SCALED_FN}IFS= read -r SCRIPT_B64
 IFS= read -r BUNDLE_B64
 IFS= read -r SERVICE_B64
 IFS= read -r TIMER_B64
@@ -1652,6 +1798,17 @@ if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$VERSION" ]; then
 fi
 install -d -m 0755 -o root -g root "$LIB_DIR" "$DROPIN_DIR" "$TIMER_DROPIN_DIR"
 install -d -m 0750 -o ${AUTOSCALE_USER} -g ${AUTOSCALE_USER} "$APP_DIR" "$CTRL_DIR"
+# What the installed recipe scaled and the new one doesn't runs everywhere again.
+if [ -f "$RECIPE_FILE" ] && [ ! -L "$RECIPE_FILE" ]; then
+  drop_web=no
+  drop_workers=no
+  if [ "$SCALES_WEB" = no ] && grep -q '^  "policy": {$' "$RECIPE_FILE"; then drop_web=yes; fi
+  if [ "$SCALES_WORKERS" = no ] && grep -q '^  "workers": {$' "$RECIPE_FILE"; then drop_workers=yes; fi
+  if [ "$drop_web$drop_workers" != nono ]; then
+    systemctl stop "$TIMER_NAME" 2>/dev/null || true
+    restore_scaled "$APP" "$drop_web" "$drop_workers"
+  fi
+fi
 write_b64 "$SCRIPT" 0755 "$SCRIPT_SHA" "$SCRIPT_B64"
 write_b64 "$BUNDLE" 0644 "$BUNDLE_SHA" "$BUNDLE_B64"
 write_b64 "$SERVICE_UNIT" 0644 "$SERVICE_SHA" "$SERVICE_B64"

@@ -1,0 +1,597 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell, not JavaScript templates.
+/**
+ * The workers' part of the bounded autoscaling controller (feature 100): the recipe's `workers`
+ * section and the shell that `renderAutoscaleScript({ workers: true })` puts between the web
+ * copies' steps. Without a worker recipe none of this is rendered.
+ *
+ * What it holds to:
+ * - a worker's bounds are its recipe's, checked again here after the decision program answered;
+ * - a backlog reading that fails, runs too long or prints anything but one number changes nothing,
+ *   and what it printed is never written anywhere;
+ * - a worker's stop is Docker's own with its grace period and takes two runs: this one sends it,
+ *   a later one sees the worker stopped. Nothing waits in between, and nothing else changes for
+ *   that worker until then.
+ */
+import type { DesiredWorkerScaling } from "./types";
+
+/** Per worker, in an app's folder on `app`: a file with the servers whose copy may run. */
+export const AUTOSCALE_ACTIVE_WORKERS_REL = ".controllers/active-workers";
+
+/** After a stop's grace period, how much longer the controller waits before it sends it again. */
+const RESEND_AFTER_SECONDS = 60;
+
+/** The name of the container that reads a worker's backlog; one at a time per worker. */
+export function backlogContainerName(app: string, worker: string): string {
+  return `opscrew-backlog-${app}-${worker}`;
+}
+
+/**
+ * The Compose file laid over the app's own for one reading: the backlog command in the worker's
+ * service, with no log kept of what it prints. JSON, which Compose reads as YAML.
+ */
+export function backlogOverride(run: DesiredWorkerScaling["runs"][number]): string {
+  return JSON.stringify({
+    services: {
+      [run.worker]: {
+        ...(run.entrypoint !== undefined ? { entrypoint: run.entrypoint } : {}),
+        command: run.command,
+        logging: { driver: "none" },
+      },
+    },
+  });
+}
+
+/** The recipe's `workers` section, its keys in the order the controller's `awk` reads them. */
+export function workersRecipe(desired: DesiredWorkerScaling, timerIntervalSec: number): object {
+  const { policy, costs } = desired;
+  return {
+    policy: {
+      poolMode: policy.poolMode,
+      monthlyBudgetCap: {
+        amount: policy.monthlyBudgetCap.amount,
+        currency: policy.monthlyBudgetCap.currency,
+      },
+      workers: policy.workers.map((entry) => ({
+        worker: entry.worker,
+        copies: [...entry.copies],
+        minCopies: entry.minCopies,
+        maxCopies: entry.maxCopies,
+        cooldownSeconds: entry.cooldownSeconds,
+        backlog: {
+          command: entry.backlog.command,
+          unit: entry.backlog.unit,
+          scaleOutAbove: entry.backlog.scaleOutAbove,
+          scaleInBelow: entry.backlog.scaleInBelow,
+          sustainedSeconds: entry.backlog.sustainedSeconds,
+          timeoutSeconds: entry.backlog.timeoutSeconds,
+        },
+        monthlyShare: { amount: entry.monthlyShare.amount, currency: entry.monthlyShare.currency },
+        allowScaleInRemoval: entry.allowScaleInRemoval,
+      })),
+    },
+    costs: {
+      monthlyTotal: costs.monthlyTotal,
+      workers: { ...costs.workers },
+      currency: costs.currency,
+    },
+    costsAsOf: desired.costsAsOf,
+    /** Readings further apart than this don't count as one sustained stretch. */
+    readingGapSeconds: 3 * timerIntervalSec + 360,
+    servers: desired.servers.map(({ name, address, sshPort }) => ({ name, address, sshPort })),
+    runs: desired.runs.map((run) => ({
+      worker: run.worker,
+      graceSeconds: run.graceSeconds,
+      override: Buffer.from(backlogOverride(run), "utf8").toString("base64"),
+    })),
+  };
+}
+
+/** `val(<line>)`: a pretty-printed JSON line's plain value. */
+const AWK_VAL = `function val(l) { sub(/^[^:]*: /, "", l); gsub(/[",]/, "", l); return l }`;
+
+/**
+ * Prints the recipe's workers, one per line: name, minCopies, maxCopies, cooldownSeconds,
+ * allowScaleInRemoval, scaleOutAbove, scaleInBelow, timeoutSeconds, graceSeconds, and the servers
+ * of its copies (`app,<server>,…`). A command holds no line break in JSON, so every pattern is
+ * anchored to a line's own indentation.
+ */
+export const WORKERS_TABLE_AWK = `
+  ${AWK_VAL}
+  /^    "policy": \\{$/ { p = 1; next }
+  /^    "runs": \\[$/ { r = 1; next }
+  /^    [}\\]]/ { p = 0; r = 0; next }
+  p && /^          "worker": / { w = val($0); order[++n] = w; servers[w] = "app"; c = 0; next }
+  p && /^          "copies": \\[$/ { c = 1; next }
+  p && /^          \\]/ { c = 0; next }
+  p && c { v = $0; gsub(/[ ",]/, "", v); servers[w] = servers[w] "," v; next }
+  p && /^          "minCopies": / { mn[w] = val($0); next }
+  p && /^          "maxCopies": / { mx[w] = val($0); next }
+  p && /^          "cooldownSeconds": / { cd[w] = val($0); next }
+  p && /^            "scaleOutAbove": / { hi[w] = val($0); next }
+  p && /^            "scaleInBelow": / { lo[w] = val($0); next }
+  p && /^            "timeoutSeconds": / { to[w] = val($0); next }
+  p && /^          "allowScaleInRemoval": / { al[w] = val($0); next }
+  r && /^        "worker": / { rw = val($0); next }
+  r && /^        "graceSeconds": / { gr[rw] = val($0); next }
+  END {
+    for (i = 1; i <= n; i++) {
+      w = order[i]
+      line = w " " mn[w] " " mx[w] " " cd[w] " " al[w] " " hi[w] " " lo[w] " " to[w] " " gr[w] " " servers[w]
+      num = "[0-9]+([.][0-9]+)?"
+      if (line !~ ("^[a-z][a-z0-9-]* [0-9]+ [0-9]+ [0-9]+ (true|false) " num " " num " [0-9]+ [0-9]+ app(,[a-z][a-z0-9-]*)+$")) line = "invalid"
+      print line
+    }
+  }
+`;
+
+/** Prints the recipe's worker copy servers, one per line: name, address, SSH port. */
+export const WORKER_SERVERS_AWK = `
+  ${AWK_VAL}
+  /^    "servers": \\[$/ { s = 1; next }
+  /^    \\]/ { s = 0; next }
+  s && /^        "name": / { name = val($0); next }
+  s && /^        "address": / { addr = val($0); next }
+  s && /^        "sshPort": / { print name " " addr " " val($0) }
+`;
+
+/** Before the lock: the recipe's workers, then one bounded reading each. */
+export function workersBeforeLock(): string {
+  return `# Workers that scale on their queue (feature 100). Their bounds, from the verified recipe.
+WORKERS_DIR="$CTRL_DIR/active-workers"
+if [ -L "$WORKERS_DIR" ] || [ -L "$APP_DIR/.env" ]; then
+  echo "autoscale: refusing symlink" >&2
+  exit 2
+fi
+WORKERS_TABLE=$(awk '${WORKERS_TABLE_AWK}' "$RECIPE_FILE")
+WORKER_SERVERS=$(awk '${WORKER_SERVERS_AWK}' "$RECIPE_FILE")
+READING_GAP_SEC=$(sed -n 's/^    "readingGapSeconds": \\([0-9][0-9]*\\),$/\\1/p' "$RECIPE_FILE")
+case "
+$WORKERS_TABLE" in
+  "
+" | *"
+invalid"*) append_action "refused-state" "Recipe's workers can't be read." "" true "$EXPECTED_RECIPE_SHA"; exit 1 ;;
+esac
+[ -n "$READING_GAP_SEC" ] || READING_GAP_SEC=540
+WORKER_NAMES=$(printf '%s\\n' "$WORKERS_TABLE" | cut -d ' ' -f 1)
+WEB=no
+if grep -q '^  "policy": {$' "$RECIPE_FILE"; then WEB=yes; fi
+
+read_clock() {
+  NOW_PAIR=$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')
+  NOW_ISO=\${NOW_PAIR% *}
+  NOW_SEC=\${NOW_PAIR#* }
+  case "$NOW_SEC" in ''|*[!0-9]*) echo "autoscale: date -u +%s failed" >&2; exit 2 ;; esac
+  NOW_MS="\${NOW_SEC}000"
+}
+
+# The recipe's bounds of worker $1.
+load_worker() {
+  set -- $(printf '%s\\n' "$WORKERS_TABLE" | TARGET="$1" awk '$1 == ENVIRON["TARGET"] { print; exit }')
+  W=$1 W_MIN=$2 W_MAX=$3 W_COOLDOWN=$4 W_ALLOW=$5 W_HIGH=$6 W_LOW=$7 W_TIMEOUT=$8 W_GRACE=$9
+  shift 9
+  W_SERVERS=$(printf '%s' "$1" | tr ',' ' ')
+}
+
+# Nothing to read for while the app is stopped on purpose, its data is locked, a canary runs or deploys are paused.
+if [ -f "$APP_DIR/.stopped" ] || [ -f "$APP_DIR/.canary.active" ] || [ -f "$CTRL_DIR/paused" ] || { [ -d "$APP_DIR/.crypt" ] && [ ! -f "\${OPSCREW_UNLOCKED_DIR:-/run/opscrew/unlocked}/$APP" ]; }; then
+  exit 0
+fi
+release_image() { sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" 2>/dev/null | head -n 1; }
+READ_IMAGE=$(release_image)
+[ -n "$READ_IMAGE" ] || exit 0
+
+# One reading per worker, before the lock, so a slow queue never holds a deploy. The command runs
+# in the worker's own service: its image, values, network and memory limit. At most 64 bytes of
+# what it prints are read, only one plain number counts, and nothing of it is written anywhere.
+_copies_tmp=""
+BACKLOG_FILE=$(mktemp "$CTRL_DIR/.backlog.XXXXXX")
+trap 'rm -f "$BACKLOG_FILE" "$BACKLOG_FILE.code" "$_copies_tmp"' EXIT
+READINGS=""
+for _r_worker in $WORKER_NAMES; do
+  load_worker "$_r_worker"
+  _r_name="opscrew-backlog-$APP-$W"
+  TARGET="$W" awk '
+    ${AWK_VAL}
+    /^    "runs": \\[$/ { r = 1; next }
+    r && /^        "worker": / { w = val($0); next }
+    r && /^        "override": / && w == ENVIRON["TARGET"] { print val($0); exit }
+  ' "$RECIPE_FILE" | base64 -d > "$BACKLOG_FILE"
+  docker rm -f "$_r_name" >/dev/null 2>&1 || true
+  _r_out=$(
+    {
+      _r_code=0
+      timeout -k 5 "$W_TIMEOUT" docker compose -p "$APP" -f "$APP_DIR/compose.yaml" -f "$BACKLOG_FILE" run --rm --no-deps -T --name "$_r_name" "$W" </dev/null 2>/dev/null || _r_code=$?
+      echo "$_r_code" > "$BACKLOG_FILE.code"
+    } | head -c 65 | tr '\\000\\n\\r\\t' '!   '
+  ) || _r_out=""
+  _r_code=$(cat "$BACKLOG_FILE.code" 2>/dev/null) || _r_code=""
+  rm -f "$BACKLOG_FILE.code"
+  docker rm -f "$_r_name" >/dev/null 2>&1 || true
+  if [ "$_r_code" = 0 ] && [ "\${#_r_out}" -le 64 ]; then
+    _r_value=$(printf '%s\\n' "$_r_out" | sed -nE 's/^ *((0|[1-9][0-9]{0,14})(\\.[0-9]{1,6})?) *$/\\1/p')
+    if [ -n "$_r_value" ]; then
+      READINGS="$READINGS$W $_r_value
+"
+    fi
+  fi
+  _r_out="" _r_value=""
+done
+
+`;
+}
+
+/** Right after the lock and its checks. */
+export const WORKERS_AFTER_LOCK = `# A new release or recipe came while the readings ran: this run ends, the next one reads again.
+[ "$(release_image)" = "$READ_IMAGE" ] || exit 0
+[ "$(sha_of "$RECIPE_FILE")" = "$EXPECTED_RECIPE_SHA" ] || exit 0
+read_clock
+
+`;
+
+/** The workers' lines of the state file, for `write_state`. */
+export const WORKERS_STATE_PART = `  if [ -n "$WORKER_STATES" ]; then
+    _ws_workers=$(for _ws_w in $WORKER_NAMES; do printf '%s\\n' "$WORKER_STATES" | grep "^{\\"worker\\":\\"$_ws_w\\"," || true; done | sed '$!s/$/,/')
+    _ws_extra="$_ws_extra,\\"workers\\":[
+$_ws_workers
+]"
+  fi
+  if [ "$WEB" = no ]; then
+    printf '{"armed":true%s}\\n' "$_ws_extra" > "$_ws_tmp"
+    chmod 0640 "$_ws_tmp" 2>/dev/null || true
+    mv -f "$_ws_tmp" "$STATE_FILE"
+    return 0
+  fi
+`;
+
+/** Defines everything the workers' steps use, and sees each worker on each of its servers. */
+export function workersObserve(): string {
+  return `# Workers: see every copy on every server, end finished stops, and time the readings (feature 100).
+worker_log() { # action, reason, alertOwner
+  ( HOLDER="$HOLDER:$W"; append_action "$1" "$2" "$(csv_json "$S_ACTIVE")" "$3" "$EXPECTED_RECIPE_SHA" )
+}
+csv_json() {
+  if [ -z "$1" ]; then printf '[]'; else printf '["%s"]' "$(printf '%s' "$1" | sed 's/,/","/g')"; fi
+}
+in_csv() { case ",$2," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+count_csv() { if [ -z "$1" ]; then echo 0; else printf '%s\\n' "$1" | awk -F , '{ print NF }'; fi; }
+json_num() { # line, key
+  printf '%s\\n' "$1" | KEY="$2" awk '{ if (match($0, "\\"" ENVIRON["KEY"] "\\":[0-9.]+")) { m = substr($0, RSTART, RLENGTH); sub(/^.*:/, "", m); print m; exit } }'
+}
+json_str() { # line, key
+  printf '%s\\n' "$1" | KEY="$2" awk '{ if (match($0, "\\"" ENVIRON["KEY"] "\\":\\"([^\\"\\\\\\\\]|\\\\\\\\.)*\\"")) { m = substr($0, RSTART, RLENGTH); sub(/^"[^"]*":"/, "", m); sub(/"$/, "", m); gsub(/\\\\"/, "\\"", m); gsub(/\\\\\\\\/, "\\\\", m); print m; exit } }'
+}
+
+# The bounds of worker $1 and what the state file recorded of it.
+get_worker() {
+  load_worker "$1"
+  _gw=$(printf '%s\\n' "$WORKER_STATES" | grep "^{\\"worker\\":\\"$W\\"," | head -n 1) || _gw=""
+  S_ACTIVE=$(printf '%s\\n' "$_gw" | sed -n 's/^.*"activeCopies":\\[\\([a-z0-9",-]*\\)\\].*$/\\1/p' | tr -d '"')
+  S_DRAIN=$(json_str "$_gw" draining)
+  S_DRAIN_SINCE=$(json_num "$_gw" drainingSinceMs)
+  S_SCALED=$(json_num "$_gw" scaledAtMs)
+  S_BACKLOG=$(json_num "$_gw" backlog)
+  S_READ_AT=$(json_num "$_gw" readAtMs)
+  S_SIDE=$(json_str "$_gw" side)
+  S_SINCE=$(json_num "$_gw" sideSinceMs)
+  S_BAD_SINCE=$(json_num "$_gw" troubleSinceMs)
+  S_ALERTED=$(json_num "$_gw" alertedAtMs)
+  S_REFUSED=$(json_num "$_gw" refusedAtMs)
+}
+put_worker() {
+  _pw="{\\"worker\\":\\"$W\\",\\"activeCopies\\":$(csv_json "$S_ACTIVE")"
+  if [ -n "$S_DRAIN" ]; then _pw="$_pw,\\"draining\\":\\"$S_DRAIN\\",\\"drainingSinceMs\\":\${S_DRAIN_SINCE:-0}"; fi
+  if [ -n "$S_SCALED" ]; then _pw="$_pw,\\"scaledAtMs\\":$S_SCALED"; fi
+  if [ -n "$S_BACKLOG" ]; then _pw="$_pw,\\"backlog\\":$S_BACKLOG"; fi
+  if [ -n "$S_READ_AT" ]; then _pw="$_pw,\\"readAtMs\\":$S_READ_AT"; fi
+  if [ -n "$S_SIDE" ] && [ -n "$S_SINCE" ]; then _pw="$_pw,\\"side\\":\\"$S_SIDE\\",\\"sideSinceMs\\":$S_SINCE"; fi
+  if [ -n "$S_BAD_SINCE" ]; then _pw="$_pw,\\"troubleSinceMs\\":$S_BAD_SINCE"; fi
+  if [ -n "$S_ALERTED" ]; then _pw="$_pw,\\"alertedAtMs\\":$S_ALERTED"; fi
+  if [ -n "$S_REFUSED" ]; then _pw="$_pw,\\"refusedAtMs\\":$S_REFUSED"; fi
+  _pw="$_pw}"
+  WORKER_STATES=$(printf '%s\\n' "$WORKER_STATES" | grep -v "^{\\"worker\\":\\"$W\\"," | grep . || true; printf '%s\\n' "$_pw")
+}
+# Writes the state file with the web copies' part as this run left it, and the run's lease.
+save_state() {
+  write_state "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$STATE_LEASE_HOLDER" "$STATE_LEASE_EXP" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS" "$WEB_UNREACH_MS"
+}
+write_active_workers() { # worker, servers
+  [ -d "$WORKERS_DIR" ] || mkdir "$WORKERS_DIR"
+  _wa_tmp=$(mktemp "$CTRL_DIR/.active-workers.XXXXXX")
+  if [ -n "$2" ]; then printf '%s\\n' "$2" | tr ',' '\\n' > "$_wa_tmp"; fi
+  chmod 0640 "$_wa_tmp" 2>/dev/null || true
+  mv -f "$_wa_tmp" "$WORKERS_DIR/$1"
+}
+worker_ssh() { # server, command
+  _wh=$(printf '%s\\n' "$WORKER_SERVERS" | TARGET="$1" awk '$1 == ENVIRON["TARGET"] { print $2 " " $3; exit }')
+  [ -n "$_wh" ] || return 1
+  copy_ssh "\${_wh% *}" "\${_wh#* }" "$2"
+}
+# How many containers of worker $1 run on server $2 (UP), and how the ended ones ended (CODE).
+# Fails when the server or Docker doesn't answer. A container of a backlog reading never counts.
+worker_on() {
+  UP="" CODE=""
+  if [ "$2" = app ]; then
+    _wo_ids=$(docker ps -aq --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False 2>/dev/null) || return 1
+    _wo_up=0
+    for _wo_id in $_wo_ids; do
+      _wo_info=$(docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' "$_wo_id" 2>/dev/null) || return 1
+      case "$_wo_info" in
+        "true "*) _wo_up=$((_wo_up + 1)) ;;
+        "false "*[!0-9]* | "false ") return 1 ;;
+        "false "*) if [ -z "$CODE" ] || [ "\${_wo_info#false }" -gt "$CODE" ]; then CODE=\${_wo_info#false }; fi ;;
+        *) return 1 ;;
+      esac
+    done
+    UP=$_wo_up
+  else
+    _wo_json=$(worker_ssh "$2" "worker-status $1" 2>/dev/null) || return 1
+    case "$_wo_json" in *"\\"worker\\":\\"$1\\""*) ;; *) return 1 ;; esac
+    UP=$(json_num "$_wo_json" running)
+    CODE=$(json_num "$_wo_json" exitCode)
+    case "$UP" in ''|*[!0-9]*) return 1 ;; esac
+  fi
+}
+# Sends worker $1's stop to server $2 and returns: Docker waits the worker's grace period by itself.
+send_stop() {
+  if [ "$2" = app ]; then
+    (
+      trap '' HUP
+      docker compose -p "$APP" -f "$APP_DIR/compose.yaml" stop "$1" </dev/null >/dev/null 2>&1 9>&- &
+    )
+  else
+    worker_ssh "$2" "worker-stop $1" >/dev/null 2>&1
+  fi
+}
+
+WORKER_STATES=""
+if [ -f "$STATE_FILE" ]; then
+  WORKER_STATES=$(sed -n 's/^\\({"worker":"[a-z][a-z0-9-]*",.*}\\),*$/\\1/p' "$STATE_FILE")
+fi
+WEB_UNREACH_MS=""
+WEB_ASKED=no
+OBSERVED_ACTIVE=""
+NEW_CPU_HOT_MS="$PREV_CPU_HOT_MS" NEW_CPU_COOL_MS="$PREV_CPU_COOL_MS"
+NEW_MEM_HOT_MS="$PREV_MEM_HOT_MS" NEW_MEM_COOL_MS="$PREV_MEM_COOL_MS"
+WORKER_READINGS=""
+RECOVERED=""
+
+observe_worker() {
+  get_worker "$1"
+  _ow_listed="" _ow_file=no _ow_silent="" _ow_up="" _ow_drain_up=0 _ow_drain_code=""
+  if [ -L "$WORKERS_DIR/$W" ]; then echo "autoscale: refusing symlink $WORKERS_DIR/$W" >&2; exit 2; fi
+  if [ -f "$WORKERS_DIR/$W" ]; then
+    _ow_file=yes
+    for _ow_s in $W_SERVERS; do
+      if grep -qxF "$_ow_s" "$WORKERS_DIR/$W"; then _ow_listed="\${_ow_listed:+$_ow_listed,}$_ow_s"; fi
+    done
+  fi
+  # A new recipe no longer names the server a stop went to.
+  case " $W_SERVERS " in *" $S_DRAIN "*) ;; *) S_DRAIN="" S_DRAIN_SINCE="" ;; esac
+  for _ow_s in $W_SERVERS; do
+    if ! worker_on "$W" "$_ow_s"; then _ow_silent=$_ow_s; break; fi
+    if [ "$_ow_s" = "$S_DRAIN" ]; then
+      _ow_drain_up=$UP _ow_drain_code=$CODE
+    elif [ "$UP" -gt 0 ]; then
+      _ow_up="\${_ow_up:+$_ow_up,}$_ow_s"
+    fi
+  done
+
+  if [ -n "$_ow_silent" ]; then
+    if [ "$_ow_file" = yes ]; then S_ACTIVE=$_ow_listed; fi
+  else
+    # A copy someone started is one of the worker's again; its server must know too, for deploys.
+    if [ "$_ow_file" = yes ]; then
+      for _ow_s in $(printf '%s' "$_ow_up" | tr ',' ' '); do
+        if [ "$_ow_s" != app ] && ! in_csv "$_ow_s" "$_ow_listed"; then
+          worker_ssh "$_ow_s" "worker-start $W" >/dev/null 2>&1 || true
+        fi
+      done
+    fi
+    S_ACTIVE=$_ow_up
+    if [ -n "$S_DRAIN" ]; then
+      if [ "$_ow_drain_up" -eq 0 ]; then
+        if [ "$_ow_drain_code" = 137 ]; then
+          worker_log drained "Worker \\"$W\\" on $S_DRAIN was still busy after its grace period (\${W_GRACE}s), so Docker stopped it, as a deploy would." false
+        else
+          worker_log drained "Worker \\"$W\\" on $S_DRAIN finished its job and stopped." false
+        fi
+        S_DRAIN="" S_DRAIN_SINCE=""
+      elif [ $(( (NOW_MS - \${S_DRAIN_SINCE:-0}) / 1000 )) -gt $(( W_GRACE + ${RESEND_AFTER_SECONDS} )) ]; then
+        S_DRAIN_SINCE=$NOW_MS
+        send_stop "$W" "$S_DRAIN" || true
+        worker_log refused-state "Worker \\"$W\\" on $S_DRAIN still runs after its stop; it was sent again." true
+      fi
+    fi
+    if [ "$_ow_file" = no ] || [ "$S_ACTIVE" != "$_ow_listed" ]; then write_active_workers "$W" "$S_ACTIVE"; fi
+  fi
+
+  _ow_value=$(printf '%s' "$READINGS" | TARGET="$W" awk '$1 == ENVIRON["TARGET"] { print $2; exit }')
+  if [ -z "$_ow_value" ]; then
+    S_BACKLOG="" S_SIDE="" S_SINCE=""
+  else
+    _ow_side=$(awk -v v="$_ow_value" -v hi="$W_HIGH" -v lo="$W_LOW" 'BEGIN { if (v > hi) print "high"; else if (v < lo) print "low"; else print "between" }')
+    if [ "$_ow_side" != "$S_SIDE" ] || [ -z "$S_SINCE" ] || [ "$S_SINCE" -gt "$NOW_MS" ] || [ $(( (NOW_MS - \${S_READ_AT:-0}) / 1000 )) -gt "$READING_GAP_SEC" ]; then
+      S_SIDE=$_ow_side S_SINCE=$NOW_MS
+    fi
+    S_BACKLOG=$_ow_value S_READ_AT=$NOW_MS
+  fi
+
+  _ow_trouble=""
+  if [ -n "$_ow_silent" ]; then
+    _ow_trouble="Worker \\"$W\\" on $_ow_silent doesn't answer, so none of its copies are changed."
+  elif [ -z "$_ow_value" ]; then
+    _ow_trouble="Worker \\"$W\\"'s backlog command failed, ran too long or didn't print one number, so its copies stay as they are."
+  fi
+  if [ -z "$_ow_trouble" ]; then
+    S_BAD_SINCE=""
+    if [ -n "$S_ALERTED" ]; then S_ALERTED="" RECOVERED=$W; fi
+    WORKER_READINGS="\${WORKER_READINGS:+$WORKER_READINGS,}\\"$W\\":{\\"value\\":$_ow_value,\\"sustainedSeconds\\":$(( (NOW_MS - S_SINCE) / 1000 ))}"
+  else
+    S_BAD_SINCE=\${S_BAD_SINCE:-$NOW_MS}
+    if [ -z "$S_ALERTED" ] && [ $(( (NOW_MS - S_BAD_SINCE) / 1000 )) -ge "$W_COOLDOWN" ]; then
+      S_ALERTED=$NOW_MS
+      worker_log refused-state "$_ow_trouble" true
+    fi
+  fi
+  put_worker
+}
+for _o_worker in $WORKER_NAMES; do observe_worker "$_o_worker"; done
+
+`;
+}
+
+/** The decision request: the web copies' part when they were seen, and every worker's. */
+export const WORKERS_REQUEST = `WORKERS_REQ_STATE=""
+for _q_worker in $WORKER_NAMES; do
+  get_worker "$_q_worker"
+  _q="{\\"worker\\":\\"$W\\",\\"activeCopies\\":$(csv_json "$S_ACTIVE")"
+  if [ -n "$S_DRAIN" ]; then _q="$_q,\\"draining\\":\\"$S_DRAIN\\""; fi
+  if [ -n "$S_SCALED" ]; then _q="$_q,\\"scaledAtMs\\":$S_SCALED"; fi
+  WORKERS_REQ_STATE="\${WORKERS_REQ_STATE:+$WORKERS_REQ_STATE,}$_q}"
+done
+workers_block() {
+  KEY="$1" awk '
+    $0 == "    \\"" ENVIRON["KEY"] "\\": {" { b = 1; print "{"; next }
+    b && /^    \\}/ { print "}"; exit }
+    b { print }
+  ' "$RECIPE_FILE"
+}
+_state_lease=$(printf '{"holder":"%s","expiresAtMs":%s}' "$_esc_state_lh" "$STATE_LEASE_EXP")
+WEB_REQ=""
+if [ "$WEB_ASKED" = yes ]; then
+  WEB_REQ=$(printf '"policy":%s,"state":{"activeStatelessCopies":%s%s,"lease":%s},"metrics":%s,"pricing":%s,' \\
+    "$POLICY_JSON" "$OBSERVED_JSON" "$_last_scale_field" "$_state_lease" "$METRICS_JSON" "$PRICING_JSON")
+fi
+DECISION_REQ=$(printf '{"controller":"autoscale",%s"workers":{"policy":%s,"state":{"lease":%s,"workers":[%s]},"readings":{%s},"costs":%s},"nowMs":%s,"lease":{"holder":"%s","expiresAtMs":%s}}' \\
+  "$WEB_REQ" "$(workers_block policy)" "$_state_lease" "$WORKERS_REQ_STATE" "$WORKER_READINGS" "$(workers_block costs)" "$NOW_MS" "$_esc_caller_lh" "$_caller_exp")
+`;
+
+/** Acts on the decisions for the workers: at most one change, each bound checked again here. */
+export const WORKERS_ACT = `# Workers' decisions: at most one change in a run, checked against the recipe again here.
+DECISIONS=$DECISION_OUT
+if [ "$(printf '%s\\n' "$DECISIONS" | grep -c '"action":"scale-')" -gt 1 ]; then
+  append_action "refused-state" "Decision program asked for more than one change." "" true "$EXPECTED_RECIPE_SHA"
+  exit 1
+fi
+
+refuse_worker() {
+  S_REFUSED=$NOW_MS
+  worker_log "\${2:-refused-state}" "$1" true
+}
+
+start_worker() { # server, reason
+  if ! in_csv "$1" "$(printf '%s' "$W_SERVERS" | tr ' ' ',')" || in_csv "$1" "$S_ACTIVE" || [ -n "$S_DRAIN" ] || [ $(( $(count_csv "$S_ACTIVE") + 1 )) -gt "$W_MAX" ]; then
+    refuse_worker "Decision asked for a copy of worker \\"$W\\" outside the approved recipe."
+    return 0
+  fi
+  # The attempt counts for the cooldown, however it ends.
+  S_SCALED=$NOW_MS S_SIDE="" S_SINCE=""
+  put_worker
+  save_state
+  if [ "$1" = app ]; then
+    docker compose -p "$APP" -f "$APP_DIR/compose.yaml" up -d --no-deps --pull never "$W" </dev/null >/dev/null 2>&1 9>&- || { refuse_worker "Starting worker \\"$W\\" on $1 failed."; return 0; }
+  else
+    worker_ssh "$1" "worker-start $W" >/dev/null 2>&1 || { refuse_worker "Starting worker \\"$W\\" on $1 failed."; return 0; }
+  fi
+  sleep 5
+  if ! worker_on "$W" "$1" || [ "$UP" -eq 0 ]; then
+    refuse_worker "Worker \\"$W\\" on $1 stopped right after its start."
+    return 0
+  fi
+  _sw_next=""
+  for _sw_s in $W_SERVERS; do
+    if [ "$_sw_s" = "$1" ] || in_csv "$_sw_s" "$S_ACTIVE"; then _sw_next="\${_sw_next:+$_sw_next,}$_sw_s"; fi
+  done
+  S_ACTIVE=$_sw_next
+  write_active_workers "$W" "$S_ACTIVE"
+  worker_log scale-out "\${2:-Started worker $W on $1.}" false
+}
+
+stop_worker() { # server, reason
+  if [ "$W_ALLOW" != true ] || ! in_csv "$1" "$S_ACTIVE" || [ -n "$S_DRAIN" ] || [ $(( $(count_csv "$S_ACTIVE") - 1 )) -lt "$W_MIN" ]; then
+    refuse_worker "Decision asked to stop a copy of worker \\"$W\\" outside the approved recipe."
+    return 0
+  fi
+  _pw_next=""
+  for _pw_s in $(printf '%s' "$S_ACTIVE" | tr ',' ' '); do
+    if [ "$_pw_s" != "$1" ]; then _pw_next="\${_pw_next:+$_pw_next,}$_pw_s"; fi
+  done
+  S_ACTIVE=$_pw_next S_DRAIN=$1 S_DRAIN_SINCE=$NOW_MS S_SCALED=$NOW_MS S_SIDE="" S_SINCE=""
+  put_worker
+  save_state
+  write_active_workers "$W" "$S_ACTIVE"
+  if send_stop "$W" "$1"; then
+    worker_log scale-in "\${2:-Stopping worker $W on $1.}" false
+  else
+    # Nothing says the server took it: the next run sends it again.
+    S_DRAIN_SINCE=0
+    refuse_worker "Worker \\"$W\\" on $1 didn't take its stop; it is sent again."
+  fi
+}
+
+for _d_worker in $WORKER_NAMES; do
+  get_worker "$_d_worker"
+  _d_line=$(printf '%s\\n' "$DECISIONS" | grep -F "\\"worker\\":\\"$W\\"" | head -n 1) || _d_line=""
+  _d_reason=$(json_str "$_d_line" reason)
+  _d_was=$S_REFUSED
+  S_REFUSED=""
+  case "$(json_str "$_d_line" action)" in
+    noop|cooldown) ;;
+    scale-out) start_worker "$(json_str "$_d_line" ensureCopy)" "$_d_reason" ;;
+    scale-in) stop_worker "$(json_str "$_d_line" removeCopy)" "$_d_reason" ;;
+    # Said once, not in every run, while it lasts.
+    refused-budget) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "$_d_reason" refused-budget; fi ;;
+    refused-state) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "$_d_reason"; fi ;;
+    *) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "Decision program gave no valid answer for worker \\"$W\\"."; fi ;;
+  esac
+  if [ -n "$_d_was" ] && [ -z "$S_REFUSED" ]; then RECOVERED=$W; fi
+  put_worker
+done
+
+# The newest line of actions.log says whether an alert is open (ADR 0042 D9), so a worker still held
+# back is said again after another line, and the last one to recover closes it.
+settle_alerts() {
+  _sa_last=$(tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"autoscale"' | tail -n 1) || _sa_last=""
+  # A worker's line names it after the holder; the web copies' own alert isn't this step's to close.
+  case "$_sa_last" in
+    *'"holder":"'*:*'","alertOwner":true'*) _sa_open=worker ;;
+    *'"alertOwner":true'*) _sa_open=web ;;
+    *) _sa_open=no ;;
+  esac
+  for _sa_worker in $WORKER_NAMES; do
+    get_worker "$_sa_worker"
+    if [ -n "$S_ALERTED$S_REFUSED" ]; then
+      if [ "$_sa_open" = no ]; then
+        worker_log refused-state "Worker \\"$W\\" is still held back, as said before." true
+      fi
+      return 0
+    fi
+  done
+  if [ -n "$RECOVERED" ] && [ "$_sa_open" = worker ]; then
+    get_worker "$RECOVERED"
+    worker_log resumed "Worker \\"$W\\" can be scaled again." false
+  fi
+}
+
+if [ "$WEB_ASKED" = no ]; then
+  if [ "$OWNED_LEASE" = yes ]; then STATE_LEASE_HOLDER="" STATE_LEASE_EXP=""; fi
+  save_state
+  settle_alerts
+  exit 0
+fi
+
+DECISION_OUT=$(printf '%s\\n' "$DECISIONS" | grep -vF '"worker":"' | head -n 1) || DECISION_OUT=""
+# The web copies' own decision, exactly as for an app without scaled workers.
+set +e
+(
+set -e
+`;
+
+/** Ends the web copies' part that {@link WORKERS_ACT} opened. */
+export const WORKERS_END = `
+)
+_web_code=$?
+set -e
+settle_alerts
+exit "$_web_code"
+`;

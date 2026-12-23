@@ -1,3 +1,4 @@
+import { WorkerAutoscalePolicySchema } from "@opscrew/controllers";
 import { z } from "zod";
 import {
   ECDSA_HOST_KEY_TYPES,
@@ -454,10 +455,47 @@ export type DesiredCrashLoop = z.infer<typeof DesiredCrashLoopSchema>;
 export type DesiredCrashLoopInput = z.input<typeof DesiredCrashLoopSchema>;
 
 /**
+ * The workers the controller scales on their queue (feature 100): the approved policy, the dated
+ * costs, the copy servers' addresses, and how each worker's backlog command starts in its image.
+ */
+export const DesiredWorkerScalingSchema = z.strictObject({
+  policy: WorkerAutoscalePolicySchema,
+  costs: z.strictObject({
+    monthlyTotal: z.number().finite().nonnegative(),
+    workers: z.record(z.string(), z.number().finite().nonnegative()),
+    currency: z.enum(["EUR", "USD"]),
+  }),
+  costsAsOf: z.string().min(1),
+  servers: z
+    .array(
+      z.strictObject({
+        name: ServerNameSchema,
+        address: z.string().regex(/^\d{1,3}(?:\.\d{1,3}){3}$/),
+        sshPort: z.number().int().min(1).max(65535).default(22),
+        hostKey: z.string().min(1).optional(),
+      }),
+    )
+    .min(1),
+  runs: z
+    .array(
+      z.strictObject({
+        worker: z.string().regex(/^[a-z][a-z0-9-]*$/),
+        /** The worker's `stopGraceSeconds`: how long Docker waits before it kills a stopped one. */
+        graceSeconds: z.number().int().min(0).max(86_400),
+        /** Compose's `entrypoint` and `command`, with `$` already written `$$`. */
+        entrypoint: z.array(z.string()).optional(),
+        command: z.array(z.string()).min(1),
+      }),
+    )
+    .min(1),
+});
+export type DesiredWorkerScaling = z.infer<typeof DesiredWorkerScalingSchema>;
+
+/**
  * Desired bounded autoscaling controller on the app's primary server (`DesiredHost.autoscale`,
  * ADR 0042 Follow-up PR 6). Every bound, price table and date is hashed into `hostPlanHash`.
  */
-export const DesiredAutoscaleSchema = z.strictObject({
+const WebAutoscaleSchema = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,15}$/, {
     message: "must be an environment name such as prod or staging",
   }),
@@ -522,8 +560,21 @@ export const DesiredAutoscaleSchema = z.strictObject({
   nodeImage: z.string().regex(/^[a-z0-9][a-z0-9._:/-]+@sha256:[0-9a-f]{64}$/, {
     message: "must be a pinned image digest (<repo>@sha256:<64 hex>)",
   }),
+  workers: DesiredWorkerScalingSchema.optional(),
 });
+
+/** The controller of an app that scales only its workers: no web copy, no edge (feature 100). */
+const WorkersOnlyAutoscaleSchema = WebAutoscaleSchema.pick({
+  environment: true,
+  server: true,
+  copyKeySha256: true,
+  timerIntervalSec: true,
+  nodeImage: true,
+}).extend({ workers: DesiredWorkerScalingSchema });
+
+export const DesiredAutoscaleSchema = z.union([WebAutoscaleSchema, WorkersOnlyAutoscaleSchema]);
 export type DesiredAutoscale = z.infer<typeof DesiredAutoscaleSchema>;
+export type DesiredWebAutoscale = z.infer<typeof WebAutoscaleSchema>;
 export type DesiredAutoscaleInput = z.input<typeof DesiredAutoscaleSchema>;
 
 /**

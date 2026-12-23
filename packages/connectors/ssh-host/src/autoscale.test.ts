@@ -11,6 +11,7 @@ import {
   AUTOSCALE_LEASE_TTL_MS,
   AUTOSCALE_SCRIPT_VERSION,
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
+  AUTOSCALE_WORKERS_SCRIPT_VERSION,
   autoscaleFileHashes,
   autoscaleRecipeText,
   autoscaleServiceDropInText,
@@ -27,7 +28,7 @@ import type { AutoscaleFacts } from "./facts";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
 import { planHost, planTeardown, planUndo } from "./plan";
-import type { DesiredAutoscale } from "./types";
+import type { DesiredWebAutoscale as DesiredAutoscale } from "./types";
 
 const NODE_IMAGE = `node:24-alpine@sha256:${"1".repeat(64)}`;
 const COPY_KEY_SHA = "e".repeat(64);
@@ -539,7 +540,7 @@ describe("autoscale controller recipe, plan, and hash binding", () => {
 
     const newerFacts: AutoscaleFacts = {
       ...installedFacts(),
-      version: AUTOSCALE_SCRIPT_VERSION + 1,
+      version: AUTOSCALE_WORKERS_SCRIPT_VERSION + 1,
     };
     const blocked = autoscaleStep(newerFacts, "shop", BASE_DESIRED);
     expect(blocked?.state).toBe("blocked");
