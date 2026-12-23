@@ -35,9 +35,11 @@ import {
   applyCryptMoveOut,
   CRYPT_MOVE_BACKUP_NOTICE,
   estimateCryptMoveMinutes,
+  parseCryptMoveInventory,
   planCryptMoveIn,
   planCryptMoveOut,
   renderCryptMoveInScript,
+  renderCryptMoveInventoryScript,
   renderCryptMoveOutScript,
 } from "./crypt-move";
 
@@ -229,7 +231,7 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
     expect(inPlan.downtimeEstimateMinutes).toBe(3);
     expect(inPlan.backupNotice).toBe(CRYPT_MOVE_BACKUP_NOTICE);
     expect(inPlan.summary).toContain("/srv/data/shop/db");
-    expect(inPlan.summary).toContain("12000000000 bytes");
+    expect(inPlan.summary).toContain("about 11.2 GB");
     expect(inPlan.summary).toContain("estimate");
     expect(inPlan.summary).toContain(CRYPT_MOVE_BACKUP_NOTICE);
 
@@ -251,6 +253,32 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
     expect(outPlan.confirmPhrase).toBe("shop-encryption");
     expect(outPlan.summary).toContain("allowDestroy");
     expect(outPlan.summary).toContain(CRYPT_MOVE_BACKUP_NOTICE);
+  });
+
+  it("binds the approval to what moves where, not to sizes that change while the app runs", () => {
+    const db = {
+      kind: "data" as const,
+      name: "db",
+      sourcePath: "/srv/data/shop/db",
+      destPath: "/srv/crypt/shop/data/db",
+      bytes: 12_000_000_000,
+    };
+    const hashOf = (over: Partial<Parameters<typeof planCryptMoveIn>[0]> = {}) =>
+      planCryptMoveIn({
+        app: "shop",
+        backing: "file",
+        items: [db],
+        snapshotsBytes: 1_000_000,
+        composeYaml: NEW_COMPOSE,
+        ...over,
+      }).planHash;
+    expect(hashOf({ items: [{ ...db, bytes: 99_000_000_000 }] })).toBe(hashOf());
+    expect(hashOf({ snapshotsBytes: 2_000_000 })).toBe(hashOf());
+
+    expect(hashOf({ snapshotsBytes: 0 })).not.toBe(hashOf());
+    expect(hashOf({ items: [{ ...db, destPath: "/srv/crypt/shop/data/db2" }] })).not.toBe(hashOf());
+    expect(hashOf({ items: [db, { ...db, name: "cache" }] })).not.toBe(hashOf());
+    expect(hashOf({ composeYaml: OLD_COMPOSE })).not.toBe(hashOf());
   });
 
   it("enforces hash, typed confirmation, allowDestroy and compose SHA-256 in apply helpers", async () => {
@@ -560,8 +588,8 @@ exit 0
     }
   });
 
-  it("empties stale destination files before copying so move retries succeed (Finding 23)", () => {
-    const { plan } = planCryptMoveIn({
+  const dbIn = () =>
+    planCryptMoveIn({
       app: "shop",
       backing: "file",
       items: [
@@ -574,8 +602,97 @@ exit 0
         },
       ],
       composeYaml: NEW_COMPOSE,
-    });
+    }).plan;
+  const dbOut = () =>
+    planCryptMoveOut({
+      app: "shop",
+      backing: "file",
+      items: [
+        {
+          kind: "data",
+          name: "db",
+          sourcePath: "/srv/crypt/shop/data/db",
+          destPath: "/srv/data/shop/db",
+          bytes: 15,
+        },
+      ],
+      composeYaml: OLD_COMPOSE,
+    }).plan;
+
+  it("never copies over a destination that holds data, in either direction (#536)", () => {
+    for (const [script, compose] of [
+      [renderCryptMoveInScript(dbIn()), NEW_COMPOSE],
+      [renderCryptMoveOutScript(dbOut()), OLD_COMPOSE],
+    ] as const) {
+      const h = createMoveHarness();
+      h.write("/srv/apps/shop/compose.yaml", "services: {}\n");
+      h.write("/srv/data/shop/db/rows.dat", "the older rows");
+      h.write("/srv/crypt/shop/data/db/rows.dat", "the newer rows");
+
+      const res = h.run(script, compose);
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toContain("already holds data");
+      expect(h.read("/srv/data/shop/db/rows.dat")).toBe("the older rows");
+      expect(h.read("/srv/crypt/shop/data/db/rows.dat")).toBe("the newer rows");
+      expect(h.read("/srv/apps/shop/compose.yaml")).toBe("services: {}\n");
+      // The app was never stopped.
+      expect(h.calls()).toEqual([]);
+    }
+  });
+
+  it("keeps the unencrypted data when an encrypted app that never held any is turned back (#536)", () => {
     const h = createMoveHarness();
+    h.write("/srv/apps/shop/compose.yaml", OLD_COMPOSE);
+    h.write("/srv/data/shop/db/rows.dat", "keep me");
+    mkdirSync(join(h.dir, "srv/crypt/shop/data/db"), { recursive: true });
+
+    const res = h.run(renderCryptMoveOutScript(dbOut()), OLD_COMPOSE);
+    expect(res.status, res.stderr).toBe(0);
+    expect(h.read("/srv/data/shop/db/rows.dat")).toBe("keep me");
+  });
+
+  it("takes back what a failed move copied, so the next one can run (#536)", () => {
+    const h = createMoveHarness({ failUpOnEncrypted: true });
+    h.write("/srv/apps/shop/compose.yaml", OLD_COMPOSE);
+    h.write("/srv/data/shop/db/rows.dat", "keep me");
+    h.write("/srv/apps/shop/.snapshots/20261213T000000Z/about.json", "{}");
+    expect(h.run(renderCryptMoveInScript(dbIn()), NEW_COMPOSE).status).not.toBe(0);
+    expect(h.read("/srv/data/shop/db/rows.dat")).toBe("keep me");
+    expect(h.exists("/srv/crypt/shop/data/db/rows.dat")).toBe(false);
+    expect(h.exists("/srv/crypt/shop/snapshots/20261213T000000Z")).toBe(false);
+    expect(h.exists("/srv/crypt/shop/.opscrew-move-in-unfinished")).toBe(false);
+
+    h.stub("docker", "exit 0");
+    const again = h.run(renderCryptMoveInScript(dbIn()), NEW_COMPOSE);
+    expect(again.status, again.stderr).toBe(0);
+    expect(h.read("/srv/crypt/shop/data/db/rows.dat")).toBe("keep me");
+    expect(h.exists("/srv/crypt/shop/.opscrew-move-in-unfinished")).toBe(false);
+  });
+
+  it("lists what holds data, and counts no half-finished copy in the volume (#536)", () => {
+    const h = createMoveHarness();
+    h.stub("docker", "exit 0", { log: false });
+    h.write("/srv/data/shop/db/rows.dat", "rows");
+    mkdirSync(join(h.dir, "srv/data/shop/cache"), { recursive: true });
+    h.write("/srv/apps/shop/.snapshots/20261213T000000Z/about.json", "{}");
+    h.write("/srv/crypt/shop/data/db/rows.dat", "rows");
+    mkdirSync(join(h.dir, "srv/crypt/shop/snapshots"), { recursive: true });
+    // The harness puts the server's paths under its own folder.
+    const filled = (direction: "in" | "out") => {
+      const res = h.run(renderCryptMoveInventoryScript("shop", direction), "");
+      expect(res.status, res.stderr).toBe(0);
+      return parseCryptMoveInventory(res.stdout).filled.map((path) => path.replace(h.root, ""));
+    };
+    expect(filled("in")).toEqual(["/srv/data/shop/db", "/srv/apps/shop/.snapshots"]);
+    expect(filled("out")).toEqual(["/srv/crypt/shop/data/db"]);
+    h.write("/srv/crypt/shop/.opscrew-move-in-unfinished", "");
+    expect(filled("out")).toEqual([]);
+  });
+
+  it("empties what an interrupted move left in the destination, so its retry succeeds (Finding 23)", () => {
+    const plan = dbIn();
+    const h = createMoveHarness();
+    h.write("/srv/crypt/shop/.opscrew-move-in-unfinished", "");
     h.write("/srv/apps/shop/compose.yaml", OLD_COMPOSE);
     h.write("/srv/data/shop/db/rows.dat", "fresh data");
     // Leftover stale files (including a dotfile) from a previous aborted attempt.

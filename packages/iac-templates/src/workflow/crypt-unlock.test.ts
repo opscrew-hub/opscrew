@@ -5,7 +5,7 @@
  * byte-for-byte parity for unencrypted plans (SC-8106).
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeCommandRunner } from "@opscrew/core";
@@ -111,6 +111,83 @@ describe("deploy workflow unlock step (081, T8109)", () => {
     expect(combined).toContain("/srv/crypt/shop/volumes/search_data");
   });
 
+  it("stops before the upload while the encrypted folders are empty and the old ones hold data (#536)", async () => {
+    const files = renderWorkflowFiles(encryptedPlan(), testContext());
+    const doc = parse(files[0].content) as { jobs: Record<string, WorkflowJob> };
+    const steps = doc.jobs.deploy?.steps ?? [];
+    const at = steps.findIndex((s) => s.name === "Check that the app's data is in the volume");
+    expect(at).toBe(steps.findIndex((s) => s.id === CRYPT_UNLOCK_STEP_ID) + 1);
+    expect(at).toBeLessThan(steps.findIndex((s) => s.name?.startsWith("Upload")));
+    const run = steps[at]?.run ?? "";
+    const script = run.slice(run.indexOf("\n", run.indexOf("<<'REMOTE'")) + 1);
+
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-crypt-unmoved-"));
+    try {
+      const root = dir.replaceAll("\\", "/");
+      const put = (path: string, text = "x") => {
+        mkdirSync(join(dir, path, ".."), { recursive: true });
+        writeFileSync(join(dir, path), text);
+      };
+      // `docker run` runs the check here, on the folders it would mount. A volume is a folder.
+      put(
+        "bin/docker",
+        [
+          "#!/bin/sh",
+          `if [ "$1" = volume ]; then [ -d "${root}/volumes/$3" ]; exit; fi`,
+          'plain="" inside="" found=""',
+          "for a do",
+          "  shift",
+          '  case "$a" in',
+          '    *:/plain:ro) plain="${a%:/plain:ro}" ;;',
+          '    *:/encrypted:ro) inside="${a%:/encrypted:ro}" ;;',
+          "    -c) found=1; break ;;",
+          "  esac",
+          "done",
+          '[ -n "$found" ] || exit 9',
+          `case "$plain" in /*|?:/*) ;; *) plain="${root}/volumes/$plain" ;; esac`,
+          'body="$(printf "%s" "$1" | sed -e "s#/plain#$plain#g" -e "s#/encrypted#$inside#g")"',
+          "shift",
+          'exec sh -c "$body" "$@"',
+          "",
+        ].join("\n"),
+      );
+      chmodSync(join(dir, "bin/docker"), 0o755);
+      put("check.sh", script.replace(/REMOTE\s*$/, "").replaceAll("/srv/", `${root}/srv/`));
+      const deploy = () =>
+        runner.run("sh", [join(dir, "check.sh")], {
+          env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH ?? ""}` },
+        });
+
+      // A new environment: nothing on the server's disk.
+      mkdirSync(join(dir, "srv/crypt/shop/data/db"), { recursive: true });
+      expect((await deploy()).exitCode).toBe(0);
+
+      // The database wasn't moved, then neither was a volume.
+      put("srv/data/shop/db/rows");
+      const database = await deploy();
+      expect(database.exitCode).not.toBe(0);
+      expect(database.stdout).toContain("::error::");
+      expect(database.stdout).toContain("/srv/data/shop/db");
+      expect(database.stdout).toContain("opscrew provision");
+      expect(database.stdout).not.toContain("shop_search_data");
+      put("volumes/shop_search_data/index");
+      expect((await deploy()).stdout).toContain("shop_search_data");
+
+      // Half a copy is no copy.
+      put("srv/crypt/shop/data/db/rows");
+      put("srv/crypt/shop/volumes/search_data/index");
+      put("srv/crypt/shop/.opscrew-move-in-unfinished", "");
+      expect((await deploy()).exitCode).not.toBe(0);
+
+      // Both places hold data: the app has run on the encrypted copy, so it goes on.
+      rmSync(join(dir, "srv/crypt/shop/.opscrew-move-in-unfinished"));
+      const both = await deploy();
+      expect(both.exitCode, both.stdout + both.stderr).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("leaves unencrypted plans byte for byte unchanged (SC-8106)", () => {
     const plain = testPlan({ provider: "hetzner", domain: "shop.example.com" });
     expect(deploySecretNamesFor(plain)).not.toContain(DATA_KEY_ENV_VAR);
@@ -119,13 +196,13 @@ describe("deploy workflow unlock step (081, T8109)", () => {
     expect(combined).not.toContain(DATA_KEY_ENV_VAR);
     expect(combined).not.toContain(UNLOCK_SCRIPT);
     expect(combined).not.toContain("/srv/crypt/");
+    expect(combined).not.toContain("Check that the app's data is in the volume");
   });
 
   it("executes under sh with a stub ssh for unlocked (0), already (0), wrong-key (2), and wrong-volume (3)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "opscrew-crypt-unlock-sh-"));
     try {
       const binDir = join(dir, "bin");
-      const { mkdirSync } = await import("node:fs");
       mkdirSync(binDir, { recursive: true });
       const stdinFile = join(dir, "stdin.txt");
       const argsFile = join(dir, "args.txt");

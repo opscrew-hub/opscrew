@@ -59,6 +59,43 @@ describe("cryptStatusLines and cryptStatusReport (T8116)", () => {
     ]);
   });
 
+  it("never says encrypted alone while unencrypted data is on the server's disk (#536)", async () => {
+    const deps = await createTestPhaseDeps({});
+    const plan = encryptedPlan();
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    const statusWith = async (inventory: string) => {
+      const remote: RemoteExec = {
+        host: SERVER_IPV4,
+        async run(command) {
+          const stdout = command.includes("crypt-move-inventory-in")
+            ? inventory
+            : command.includes("data-crypt.inspect")
+              ? "backing=file\nbackingPresent=yes\nunlocked=2026-12-13T05:00:00Z user\nmounted=yes\n"
+              : command.includes("sudo-password")
+                ? "docker\n"
+                : "";
+          return { exitCode: 0, stdout, stderr: "" };
+        },
+      };
+      return cryptStatusReport(deps, plan, { services: { remote: () => remote } });
+    };
+    const folder = "/srv/data/shop/db";
+    const item = `data\tdb\t${folder}\t/srv/crypt/shop/data/db\t50000000`;
+    const left = await statusWith(`${item}\nholds\t${folder}\n`);
+    expect(left.lines[0]).toContain("Data: encrypted (file, 20 GB)");
+    expect(left.lines[0]).toContain("unencrypted data is still on the server's disk");
+    expect(left.lines[0]).toContain(`${folder} (about 47.7 MB)`);
+    expect(left.lines[0]).toContain("`opscrew provision`");
+    expect(left.crypt?.unencrypted).toEqual([{ path: folder, bytes: 50_000_000 }]);
+
+    // An empty folder is no data.
+    const none = await statusWith(`${item}\n`);
+    expect(none.lines[0]).toBe(
+      "Data: encrypted (file, 20 GB), unlocked at 2026-12-13T05:00:00Z by opscrew unlock",
+    );
+    expect(none.crypt).not.toHaveProperty("unencrypted");
+  });
+
   it("returns empty lines for an environment without dataEncryption (zero SSH calls)", async () => {
     const deps = await createTestPhaseDeps({});
     const plain = testPlan({ deployed: true });

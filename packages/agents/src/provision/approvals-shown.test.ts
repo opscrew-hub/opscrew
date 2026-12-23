@@ -1,7 +1,7 @@
 /**
- * Every place that asks for an approval while `opscrew provision` applies, with what a
- * `--plan-only` run does about it, so that none is added without deciding that. A new approval,
- * or a file of them this table doesn't know, fails the test.
+ * Every place in this package that asks for an approval, with what a `--plan-only` run of
+ * `opscrew provision` does about it, so that none is added without deciding that. A new approval,
+ * or a file of them this table doesn't know, fails the test, whichever folder it is in.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -21,6 +21,10 @@ type Shown = "planned" | "named" | "stops" | "applying" | "shared" | "elsewhere"
 
 /** The approvals each file asks for, by how `--plan-only` shows them. */
 const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
+  "adapt/run.ts": { elsewhere: 3 },
+  "addons/run.ts": { elsewhere: 1 },
+  "app-control/portainer.ts": { elsewhere: 1 },
+  "app-control/run.ts": { elsewhere: 1 },
   "aws/operations.ts": { elsewhere: 4 },
   "aws/provision.ts": { planned: 1 },
   "azure/operations.ts": { elsewhere: 3 },
@@ -30,21 +34,57 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "check/reports.ts": { planned: 1 },
   "check/secrets.ts": { applying: 1 },
   "check/uptime.ts": { planned: 1 },
+  "cloudflare-move/abort.ts": { elsewhere: 2 },
+  "cloudflare-move/buckets.ts": { elsewhere: 3 },
+  "cloudflare-move/connector-stacks.ts": { elsewhere: 1 },
+  "cloudflare-move/connector.ts": { elsewhere: 1 },
+  "cloudflare-move/deploy-secrets.ts": { elsewhere: 1 },
+  "cloudflare-move/finish-point.ts": { elsewhere: 2 },
+  "cloudflare-move/switch.ts": { elsewhere: 1 },
+  "cloudflare-move/zone.ts": { elsewhere: 1 },
+  "crypt/unlock.ts": { elsewhere: 1 },
+  "destroy/common.ts": { elsewhere: 2 },
+  // A server that leaves the plan: its delete protection is lifted before the plan can be made.
+  "destroy/deletion.ts": { stops: 1 },
+  "destroy/mail-dns.ts": { elsewhere: 1 },
+  "destroy/own-swarm.ts": { elsewhere: 1 },
+  "destroy/own.ts": { elsewhere: 1 },
+  "destroy/portainer.ts": { elsewhere: 2 },
+  "destroy/previews.ts": { elsewhere: 2 },
+  "destroy/run.ts": { elsewhere: 2 },
+  "destroy/serverless.ts": { elsewhere: 1 },
+  "destroy/servers.ts": { elsewhere: 3 },
+  "destroy/storage.ts": { elsewhere: 1 },
   "dnssrv/records.ts": { planned: 2 },
+  "domain/buy.ts": { elsewhere: 3 },
+  "domain/connect.ts": { elsewhere: 3 },
+  "domain/mail-dns.ts": { planned: 1 },
+  "domain/manage.ts": { elsewhere: 2 },
+  "domain/project.ts": { elsewhere: 1 },
+  "game-migrate/end.ts": { elsewhere: 1 },
+  "game-migrate/run.ts": { elsewhere: 1 },
   "gcp/operations.ts": { elsewhere: 3 },
   "gcp/provision.ts": { planned: 1 },
+  "gitea/run.ts": { elsewhere: 2 },
+  "headscale/run.ts": { elsewhere: 2 },
   "home/records.ts": { planned: 1 },
   // The second one takes a hosting account's site down (`opscrew destroy`).
   "hosting/common.ts": { planned: 1, elsewhere: 1 },
   "hosting/provision.ts": { applying: 1 },
   "hosting/snapshot.ts": { elsewhere: 1 },
+  "init/gitignore.ts": { elsewhere: 1 },
+  "interview/hosting.ts": { elsewhere: 1 },
   "localhost/destroy.ts": { elsewhere: 1 },
   "localhost/provision.ts": { planned: 1 },
   "localhost/trust.ts": { elsewhere: 1 },
+  "move/finish.ts": { elsewhere: 1 },
+  "move/window.ts": { named: 1 },
   "network/apply.ts": { planned: 1 },
   "portainer/run.ts": { planned: 3 },
   "previews/destroy.ts": { elsewhere: 1 },
   "previews/setup.ts": { planned: 2 },
+  "promote/run.ts": { elsewhere: 1 },
+  "promote/site.ts": { elsewhere: 1 },
   "provision/autoscale-pool.ts": { elsewhere: 1 },
   "provision/autoscale.ts": { planned: 4 },
   "provision/crash-loop.ts": { planned: 1 },
@@ -77,10 +117,38 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/shared-cloudflare.ts": { planned: 1 },
   "provision/stale-root.ts": { applying: 1 },
   "provision/storage.ts": { planned: 1 },
+  "publish/run.ts": { elsewhere: 1 },
+  "reboot/run.ts": { elsewhere: 1 },
+  "replica/left-over.ts": { elsewhere: 1 },
+  "replica/promote.ts": { elsewhere: 2 },
+  "replica/rebuild.ts": { elsewhere: 1 },
+  "retarget/network.ts": { elsewhere: 1 },
+  "retarget/plans.ts": { elsewhere: 1 },
+  "retarget/sides/own.ts": { elsewhere: 1 },
+  "retarget/sides/portainer.ts": { elsewhere: 1 },
+  "retarget/switch.ts": { elsewhere: 1 },
+  "retarget/window.ts": { elsewhere: 1 },
+  "rollback/resume.ts": { elsewhere: 2 },
+  "rotate/addons-beszel.ts": { elsewhere: 1 },
+  "rotate/addons-portainer.ts": { elsewhere: 1 },
+  "rotate/app-site.ts": { elsewhere: 2 },
+  "rotate/data-key.ts": { elsewhere: 2 },
+  "rotate/edge-origin-token.ts": { elsewhere: 1 },
+  "rotate/infra-connectors.ts": { elsewhere: 1 },
+  "rotate/infra.ts": { elsewhere: 2 },
+  "rotate/keys.ts": { elsewhere: 1 },
+  "rotate/network.ts": { elsewhere: 1 },
+  "rotate/plan.ts": { elsewhere: 2 },
+  "rotate/portainer-localhost.ts": { elsewhere: 2 },
+  "rotate/storage.ts": { elsewhere: 2 },
+  "rotate/tokens.ts": { elsewhere: 1 },
   "runners/cloud.ts": { planned: 1 },
   "runners/github.ts": { applying: 1 },
   // Setting a machine up, taking it back and forgetting it are `opscrew runner host`'s.
   "runners/machine.ts": { planned: 2, elsewhere: 3 },
+  "scaling/canary.ts": { elsewhere: 2 },
+  "secrets/copy.ts": { applying: 1 },
+  "secure/public-ssh.ts": { elsewhere: 1 },
   "serverless/pages/step.ts": { planned: 1 },
   "shared/approvals.ts": { shared: 1 },
   "shared/files.ts": { applying: 2 },
@@ -90,46 +158,40 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "shared/own-server.ts": { applying: 1 },
   "shared/server-firewall.ts": { planned: 1 },
   "shared/wait.ts": { applying: 2 },
+  "shares/join.ts": { elsewhere: 1 },
+  "snapshot/cold-fence.ts": { elsewhere: 1 },
+  "snapshot/delete.ts": { elsewhere: 1 },
+  "snapshot/drill-hosting.ts": { elsewhere: 1 },
+  "snapshot/drill-portainer.ts": { elsewhere: 1 },
+  "snapshot/drill.ts": { elsewhere: 3 },
+  "snapshot/offsite.ts": { elsewhere: 1 },
+  "snapshot/restore-checks.ts": { elsewhere: 1 },
+  "snapshot/restore-mail-server.ts": { elsewhere: 1 },
+  "snapshot/server.ts": { elsewhere: 2 },
+  // Provision takes one before it changes a PostgreSQL's logins.
+  "snapshot/take.ts": { applying: 1 },
   "storage-server/provision.ts": { planned: 3 },
+  "values/index.ts": { elsewhere: 2 },
+  "vpn/grants.ts": { elsewhere: 1 },
+  "vpn/mesh.ts": { elsewhere: 3 },
+  "wordpress/install.ts": { elsewhere: 1 },
 };
-
-/** Where provision's approvals are; the other commands' folders ask for their own. */
-const FOLDERS = [
-  "aws",
-  "azure",
-  "check",
-  "dnssrv",
-  "gcp",
-  "home",
-  "hosting",
-  "localhost",
-  "network",
-  "portainer",
-  "previews",
-  "provision",
-  "runners",
-  "serverless",
-  "shared",
-  "storage-server",
-];
 
 const CALL =
   /(?<!function )\b(?:approvals\.request|requestApproval|approveAndApplyHostPlan|approveHostPlan)\(/g;
 
-/** How many approvals each source file of {@link FOLDERS} asks for, comments left out. */
+/** How many approvals each source file of this package asks for, comments left out. */
 function approvalsAsked(): Record<string, number> {
   const source = path.resolve(import.meta.dirname, "..");
   const asked: Record<string, number> = {};
-  for (const folder of FOLDERS) {
-    for (const entry of readdirSync(path.join(source, folder), { recursive: true })) {
-      const file = `${folder}/${String(entry).replaceAll("\\", "/")}`;
-      if (!/\.ts$/.test(file) || /\.(test|fakes)\.ts$|__fixtures__/.test(file)) continue;
-      const calls = readFileSync(path.join(source, file), "utf8")
-        .split("\n")
-        .filter((line) => !/^\s*(\/\/|\/?\*)/.test(line))
-        .flatMap((line) => line.match(CALL) ?? []).length;
-      if (calls > 0) asked[file] = calls;
-    }
+  for (const entry of readdirSync(source, { recursive: true })) {
+    const file = String(entry).replaceAll("\\", "/");
+    if (!/\.ts$/.test(file) || /\.(test|fakes)\.ts$|__fixtures__/.test(file)) continue;
+    const calls = readFileSync(path.join(source, file), "utf8")
+      .split("\n")
+      .filter((line) => !/^\s*(\/\/|\/?\*)/.test(line))
+      .flatMap((line) => line.match(CALL) ?? []).length;
+    if (calls > 0) asked[file] = calls;
   }
   return asked;
 }
