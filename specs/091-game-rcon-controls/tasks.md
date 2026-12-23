@@ -134,7 +134,7 @@ reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema --filter=@opscrew/iac-templates`.
   - **Effort:** high.
 
-- [ ] T9104 (lead, shared: plan-schema) `bercon`, the `arma-reforger` dialect, moderation handlers, native RCON
+- [x] T9104 (lead, shared: plan-schema) `bercon`, the `arma-reforger` dialect, moderation handlers, native RCON
   - **Owns:** in `packages/plan-schema`: `src/game-server.ts` (`bercon`, `rcon.dialect`,
     `GAME_RCON_DIALECTS`, the moderation handlers in `GAME_CONTROL_HANDLERS` with their fixed
     arguments and permissions, `checkGameRuntime` and `checkGameRcon` for D1's table),
