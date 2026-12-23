@@ -65,6 +65,10 @@ export interface JsRuntimeSignals {
    * build output, else package.json's `module` or `main`, else the code that starts a server.
    */
   entry?: string;
+  /** The start command is `deno serve`, which serves the entry file's default export. */
+  serve?: true;
+  /** For Deno, what `deno task <name>` runs: package.json's scripts, `deno.json`'s tasks over them. */
+  tasks?: Record<string, string>;
 }
 
 /** Packages that build a framework's app into a server for Bun. */
@@ -219,9 +223,10 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
   if (useTask && configFile !== undefined) found.start = { command: taskStart, file: configFile };
   else if (scriptStart !== undefined) found.start = { command: scriptStart, file: packageFile };
 
-  const written = [useTask ? task : script, dev].find(
+  const run = [useTask ? task : script, dev].find(
     (run) => run.runtime === runtime && run.file !== undefined,
-  )?.file;
+  );
+  const written = run?.file;
   const named = written === undefined ? undefined : entryFile(folder, written, files);
   // `node .` runs package.json's `main` when it has one, which may be build output; `bun .` runs
   // its `module` first.
@@ -234,6 +239,11 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
     (runtime === "node" ? undefined : code[runtime].find(startsServer)?.file) ??
     (runtime === "deno" ? code.deno[0]?.file : undefined);
   if (entry !== undefined) found.entry = entry;
+  if (runtime === "deno") {
+    if (run?.serve) found.serve = true;
+    const tasks = { ...commands.scripts, ...commands.tasks };
+    if (Object.keys(tasks).length > 0) found.tasks = tasks;
+  }
   return found;
 }
 
@@ -366,6 +376,8 @@ interface Commands {
 interface Run {
   runtime?: DetectedJsRuntime;
   file?: string;
+  /** It is `deno serve`. */
+  serve?: true;
 }
 
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
@@ -443,9 +455,13 @@ function runsWords(all: readonly string[], commands: Commands, seen: ReadonlySet
       if (first === "task") {
         // package.json's script of that name runs only when `deno.json` has no such task.
         const kind = name !== undefined && commands.tasks[name] !== undefined ? "tasks" : "scripts";
-        return on("deno", follow(kind, name).file);
+        const { file, serve } = follow(kind, name);
+        return { ...on("deno", file), ...(serve ? { serve } : {}) };
       }
-      return on("deno", fileIn(positional(args)));
+      return {
+        ...on("deno", fileIn(positional(args))),
+        ...(first === "serve" ? { serve: true } : {}),
+      };
     }
     case "bun":
     case "bunx": {

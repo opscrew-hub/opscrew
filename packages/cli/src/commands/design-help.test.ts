@@ -1,5 +1,6 @@
-import { PYTHON_SET_FIELDS, RUBY_SET_FIELDS } from "@opscrew/agents";
+import { JS_SET_FIELDS, PYTHON_SET_FIELDS, RUBY_SET_FIELDS } from "@opscrew/agents";
 import {
+  setEnabledJsRuntimesForTests,
   setEnabledPythonRuntimesForTests,
   setEnabledRubyRuntimesForTests,
 } from "@opscrew/plan-schema/testing";
@@ -57,6 +58,18 @@ describe("opscrew design --set's help", () => {
     restore();
     restore = setEnabledRubyRuntimesForTests(["falcon"]);
     expect(setHelp()).toContain(`${fields}; e.g. build.rubyRuntime=falcon)`);
+  });
+
+  it("names the JavaScript build setting, with no example while no runtime is available (086)", () => {
+    expect(JS_SET_FIELDS).toEqual(["jsRuntime"]);
+    const fields = "a JavaScript app's build (build.<setting>=<value>, for build.jsRuntime";
+    restore = setEnabledJsRuntimesForTests([]);
+    expect(setHelp()).toContain(
+      `${fields}, once a JavaScript runtime is available: this release takes none yet)`,
+    );
+    restore();
+    restore = setEnabledJsRuntimesForTests(["bun"]);
+    expect(setHelp()).toContain(`${fields}; e.g. build.jsRuntime=bun)`);
   });
 
   it("names the PHP build settings too, beside the Python ones (083 and 084)", () => {

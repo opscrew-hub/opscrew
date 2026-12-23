@@ -48,6 +48,10 @@ Read in the official documentation, and tried with the release binaries of Bun 1
   read-only image and is gone after a restart.
 - **Bun installs:** `--production` implies `--frozen-lockfile`, but packages of an earlier full
   install stay (<https://bun.sh/docs/pm/cli/install>), so the image removes `node_modules` first.
+- **Bun without a lockfile:** `bun install --frozen-lockfile` succeeds silently when there is none
+  (tried), so the build checks for `bun.lock` itself.
+- **Bun and `prepare`:** `bun install --production` runs the root package's `prepare` script (tried),
+  which mostly needs development tools, so the build removes that script before it.
 - **Bun auto-install:** without a `node_modules` folder Bun downloads imports while it runs
   (<https://bun.sh/docs/runtime/auto-install>); `bun --no-install` turns it off.
 - **Deno's frozen cache:** `deno cache --frozen` fails when `deno.lock` is out of date. An app with a
@@ -60,6 +64,11 @@ Read in the official documentation, and tried with the release binaries of Bun 1
   `deno serve` listens on its own address without it. `DENO_SERVE_ADDRESS` sets the address of a
   `Deno.serve` that names none, and `DENO_USE_CGROUPS` makes V8 read the container's memory
   (`deno help`).
+- **Draining on Deno:** `server.shutdown()` of `Deno.serve` finishes the requests in flight
+  (<https://docs.deno.com/api/deno/~/Deno.HttpServer>). An abort signal cuts them (tried with Oak's
+  `listen`), so the fixture and the guide use `shutdown`.
+- **Trusted proxies:** Fastify's `trustProxy` takes addresses and the names `loopback` and
+  `uniquelocal`, and has turned counting hops off (<https://fastify.dev/docs/latest/Reference/Server/>).
 - **Fresh 2** builds with `deno task build` and starts with `deno serve _fresh/server.js`
   (<https://usefresh.dev/docs/deployment/docker>); it answered with only `env` and `read`.
 - **Health probes:** `bun -e` for Bun. `deno eval` has every permission, so Deno's probe is a script

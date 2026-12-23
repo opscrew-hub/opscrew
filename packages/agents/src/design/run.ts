@@ -55,6 +55,7 @@ import {
   type DeployProvider,
   type DeployTarget,
   type DesignOption,
+  ENABLED_JS_RUNTIMES,
   ENABLED_PYTHON_RUNTIMES,
   EnvironmentSchema,
   environmentsOf,
@@ -88,6 +89,7 @@ import {
   compiledDockerAssetOptions,
   compiledRuntimeDockerfileOf,
   elixirRuntimeDockerfileOf,
+  jsRuntimeDockerfileOf,
   plannedPythonDockerfile,
   pythonRuntimeDockerfileOf,
   rubyRuntimeDockerfileOf,
@@ -189,6 +191,7 @@ import {
   appBuildOf,
   type BuilderChoice,
   chooseBuilder,
+  isBun,
   phpExtensionsLine,
   railpackPhpExtensions,
 } from "./builder";
@@ -238,6 +241,8 @@ import {
 } from "./elixir-runtime";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
+import { checkJsPlan, jsDockerfileWarning } from "./js-checks";
+import { designJsBuild, type JsAppSource, jsSetFlags, jsSettingsOf, readJsApp } from "./js-runtime";
 import { keptEdits } from "./kept-edits";
 import { buildDesignOptionSet, lowHeadroomText, minimumMonthlyCost } from "./options";
 import {
@@ -1674,11 +1679,13 @@ async function design(
   // `--set build.elixirVersion` / `build.otpVersion`: an Elixir app's pinned Mix Release versions (087).
   // `--set build.jvmMaxRamPercentage` / `javaNativeImage` / `goCgoEnabled` / `dotnetNativeAot`: feature 088.
   // `--set build.rubyRuntime` / `rubyWorkers` / `rubyThreads`: a Ruby app's runtime and tuning (085).
+  // `--set build.jsRuntime`: a JavaScript app's runtime (086).
   // The rest go on to the PHP step's reader (083), which refuses any other `build.*` flag.
   const { settings: pythonSet, rest: afterPython } = pythonSetFlags(options.setFlags);
   const { settings: elixirSet, rest: afterElixir } = elixirSetFlags(afterPython);
   const { settings: compiledSet, rest: afterCompiled } = compiledSetFlags(afterElixir);
   const { settings: rubySet, rest: afterRuby } = rubySetFlags(afterCompiled);
+  const { settings: jsSet, rest: afterJs } = jsSetFlags(afterRuby);
   const name = paths.environment;
   const prodPlan = name === "prod" ? undefined : await prodPlanOf(deps);
   // The plan without its placement, which design completes from the user's edits below.
@@ -1894,6 +1901,8 @@ async function design(
   let compiledBuiltApps: CompiledBuiltAppPayload | undefined;
   /** A Ruby app's detection signals and what OpsCrew's image for it is built of (feature 085). */
   let ruby: { signals: RubyRuntimeSignals; app: RubyBuiltApp } | undefined;
+  /** A JavaScript app's detection signals and what OpsCrew's image for it is built of (086). */
+  let js: JsAppSource | undefined;
   if (serverless === undefined && hosting === undefined) {
     const declaredBuilder =
       inputs.declared?.app?.build?.builder === undefined
@@ -1939,7 +1948,7 @@ async function design(
                 file: toPosixRelative(paths.root, paths.files.declared),
               },
             }),
-        set: phpSetFlags(afterRuby).settings,
+        set: phpSetFlags(afterJs).settings,
         command: `opscrew design${await appFlag(paths.root, paths.app)}`,
       });
       for (const warning of php.warnings) warn(warning);
@@ -2103,6 +2112,60 @@ async function design(
         ruby: designed.settings,
       };
     }
+    // While the release takes no JavaScript runtime, no plan can have one: nothing to do.
+    if (ENABLED_JS_RUNTIMES.length > 0 && choice.runtime.language === "node") {
+      // Feature 086: the JavaScript runtime and Deno's permissions, from --set, declared.yaml and
+      // plan.yaml, and the builder they need.
+      const source = await readJsApp(paths.root, facts);
+      js = source;
+      const declaredJs = jsSettingsOf(inputs.declared?.app?.build);
+      const recorded = (basis?.plan ?? previous)?.app.build;
+      const designed = designJsBuild({
+        facts,
+        signals: source.signals,
+        builder: choice.builder,
+        chosen: choice.chosen,
+        needsRuntime: isBun(facts, choice.runtime.language),
+        lockfile: source.lockfile,
+        // The renderer's own refusals, before anything is written: adapt runs the same renderer.
+        render: (settings) => {
+          const jsBuild = appBuildOf(
+            { ...choice, builder: "generated-dockerfile", js: settings },
+            facts,
+          );
+          jsRuntimeDockerfileOf(facts, { build: jsBuild }, facts.port ?? 3000, source.app);
+        },
+        ...(recorded === undefined ? {} : { recorded }),
+        ...(Object.keys(declaredJs).length === 0
+          ? {}
+          : {
+              declared: {
+                settings: declaredJs,
+                file: toPosixRelative(paths.root, paths.files.declared),
+              },
+            }),
+        set: jsSet,
+        buildSecrets: [
+          ...((basis?.plan ?? previous)?.app.env ?? []),
+          ...(inputs.declared?.app?.env ?? []),
+        ]
+          .filter((variable) => variable.buildSecret === true)
+          .map((variable) => variable.name),
+        command: designCommand,
+      });
+      for (const line of designed.lines) reporter.info(say(line));
+      for (const warning of designed.warnings) warn(warning);
+      const { jsRuntime } = designed.settings;
+      if (jsRuntime !== undefined) {
+        build = {
+          ...choice,
+          builder: designed.builder,
+          ...(designed.reason === undefined ? {} : { reason: designed.reason }),
+          probe: jsRuntime,
+          js: designed.settings,
+        };
+      }
+    }
     if (isCompiledLanguage(choice.runtime.language)) {
       // Feature 088: Java/Kotlin, Go, Rust, and .NET hardened Dockerfile proposals & build flags.
       // Pre-write Dockerfile render + SecOps validation runs below after `plan` is assembled so it
@@ -2180,6 +2243,14 @@ async function design(
     );
   }
 
+  if (Object.keys(jsSet).length > 0 && js === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `--set build.jsRuntime is only for a JavaScript or TypeScript app whose image OpsCrew builds, and ${build === undefined ? "this app has no image" : "OpsCrew doesn't read this app as one"}. Nothing was written.`,
+      { hint: `Run \`${designCommand}\` without it.` },
+    );
+  }
+
   const [signals, scan] = await Promise.all([
     collectCodeChangeSignals(paths.root, facts).catch((): CodeChangeSignals => ({})),
     readScanReport(paths.files.scanReportJson),
@@ -2187,6 +2258,7 @@ async function design(
   if (build?.ruby?.rubyRuntime !== undefined && build.builder === "generated-dockerfile") {
     signals.npmTokenFiles = ruby?.app.npmTokenFiles;
   }
+  if (build?.js?.jsRuntime !== undefined) signals.npmTokenFiles = js?.app.npmTokenFiles;
   const derivedChanges = withoutDeclaredChanges(
     deriveCodeChanges(
       facts,
@@ -2580,6 +2652,41 @@ async function design(
           : rubyDockerfileWarning(dockerfile, existing, planned, designCommand);
       if (stale !== undefined) warn(stale);
     }
+  }
+  if (js !== undefined && plan.app.build?.jsRuntime !== undefined) {
+    // Feature 086: the commands the plan runs beside the server, which may not open Deno's sandbox.
+    const checked = checkJsPlan(plan, js.app, js.signals.tasks);
+    if (checked.refused.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        say(
+          `OpsCrew can't plan jsRuntime "${plan.app.build.jsRuntime}" for this app: its check of the plan's commands found ${plural(checked.refused.length, "problem")} that would put production at risk. Nothing was written.\n${checked.refused.map((line) => `- ${line}`).join("\n")}`,
+        ),
+        {
+          hint: `Change the command where it is written (the Procfile, deno.json's task or opscrew/plan.yaml), run \`opscrew analyze\` when that is in the app, then run \`${designCommand}\` again.`,
+        },
+      );
+    }
+    for (const warning of checked.warnings) warn(warning);
+    // A Dockerfile in the repository written for other settings: adapt leaves it as it is, so
+    // design says what differs, on every run, until it is deleted.
+    const dockerfile = plan.app.dockerfile;
+    const existing = await readTextIfExists(join(paths.root, ...dockerfile.split("/")));
+    const stale =
+      existing === undefined
+        ? undefined
+        : jsDockerfileWarning(
+            dockerfile,
+            existing,
+            jsRuntimeDockerfileOf(
+              facts,
+              plan.app,
+              webProcessOf(plan)?.port ?? facts.port ?? 3000,
+              js.app,
+            ),
+            designCommand,
+          );
+    if (stale !== undefined) warn(stale);
   }
   if (elixirSignals !== undefined) {
     // Feature 087: static Elixir/BEAM SecOps checks (releases/COOKIE, Erlang distribution,

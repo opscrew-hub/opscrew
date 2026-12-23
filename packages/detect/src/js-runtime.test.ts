@@ -242,6 +242,7 @@ describe("Deno", () => {
       version: { version: "2.6.0", file: ".dvmrc" },
       start: { command: "deno run --allow-net main.ts", file: "deno.json" },
       entry: "main.ts",
+      tasks: { start: "deno run --allow-net main.ts" },
     });
   });
 
@@ -259,6 +260,32 @@ describe("Deno", () => {
     expect(found.runtime).toBe("deno");
     expect(found.start).toEqual({ command: "deno task serve", file: "deno.jsonc" });
     expect(found.entry).toBe("src/app.ts");
+  });
+
+  it("tells deno serve from deno run, also behind a task", async () => {
+    const serve = await runtimeOf({
+      "deno.json": json({ tasks: { start: "deno task go", go: "deno serve _fresh/server.js" } }),
+    });
+    expect(serve).toMatchObject({ entry: "_fresh/server.js", serve: true });
+    const run = await runtimeOf({
+      "deno.json": json({ tasks: { start: "deno run -A main.ts", dev: "deno serve main.ts" } }),
+    });
+    expect(run.entry).toBe("main.ts");
+    expect(run.serve).toBeUndefined();
+  });
+
+  it("lists what deno task runs, deno.json's tasks before package.json's scripts", async () => {
+    const start = "deno run main.ts";
+    const found = await runtimeOf({
+      "deno.json": json({ tasks: { start, build: "vite build" } }),
+      "package.json": pkg({ scripts: { build: "tsc", migrate: "deno run db.ts" } }),
+    });
+    expect(found.tasks).toEqual({ start, build: "vite build", migrate: "deno run db.ts" });
+    const bun = await runtimeOf({
+      "package.json": pkg({ scripts: { start: "bun run index.ts", build: "tsc" } }),
+    });
+    expect(bun.runtime).toBe("bun");
+    expect(bun.tasks).toBeUndefined();
   });
 
   it("reads deno.lock alone", async () => {

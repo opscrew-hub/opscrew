@@ -584,7 +584,7 @@ export function rubyDockerfileWarning(
 const NPM_SETTINGS = new Set([".npmrc", ".yarnrc.yml"]);
 
 /** The files among `files` in the app's folder that hold a package registry's token in their text. */
-async function npmTokenFiles(
+export async function npmTokenFiles(
   root: string,
   facts: ProjectFacts,
   files: readonly string[],

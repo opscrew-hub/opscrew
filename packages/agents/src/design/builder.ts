@@ -3,6 +3,7 @@ import { BUILDPACKS_OFFERS, type DockerStack, detectStack } from "@opscrew/iac-t
 import {
   type AppBuild,
   type DeployPlan,
+  ENABLED_JS_RUNTIMES,
   ENABLED_RUBY_RUNTIMES,
   type ImageBuilder,
   isClientExposedEnvName,
@@ -12,6 +13,7 @@ import {
 import { frameworkName } from "../analyze/names";
 import { type CompiledSettings, isCompiledLanguage } from "./compiled-runtime";
 import type { ElixirSettings } from "./elixir-runtime";
+import type { JsSettings } from "./js-runtime";
 import type { PhpSettings } from "./php-runtime";
 import type { PythonSettings } from "./python-runtime";
 import type { RubySettings } from "./ruby-runtime";
@@ -74,6 +76,12 @@ export interface BuilderChoice {
    * (`designRubyBuild`) resolved them; a move keeps the plan's.
    */
   ruby?: RubySettings;
+  /**
+   * For a JavaScript or TypeScript app: its runtime and Deno's permissions (`app.build.jsRuntime`,
+   * `app.build.denoPermissions`), as design's JavaScript step (`designJsBuild`) resolved them; a
+   * move keeps the plan's.
+   */
+  js?: JsSettings;
 }
 
 /**
@@ -176,6 +184,8 @@ export function appBuildOf(choice: BuilderChoice, facts: ProjectFacts): AppBuild
     ...(isCompiledLanguage(runtime.language) ? choice.compiled : {}),
     // The Ruby runtime and its tuning, which the plan's hash covers.
     ...(runtime.language === "ruby" ? choice.ruby : {}),
+    // The JavaScript runtime and Deno's permissions, which only OpsCrew's own Dockerfile applies.
+    ...(runtime.language === "node" && builder === "generated-dockerfile" ? choice.js : {}),
   };
 }
 
@@ -275,7 +285,7 @@ type Decision = Pick<BuilderChoice, "builder" | "reason">;
  * A Node project run with Bun: OpsCrew's Dockerfile would install it with npm and run it on
  * Node.js, which breaks apps that use Bun's runtime, and Buildpacks has no Bun.
  */
-const isBun = (facts: ProjectFacts, language: RuntimeLanguage) =>
+export const isBun = (facts: ProjectFacts, language: RuntimeLanguage) =>
   language === "node" && facts.packageManager === "bun";
 
 /** Why a Bun project goes to Railpack. */
@@ -406,6 +416,14 @@ function userChoiceCheck(
     builder === "generated-dockerfile" &&
     language === "ruby" &&
     ENABLED_RUBY_RUNTIMES.length > 0
+  ) {
+    return { warnings: [] };
+  }
+  // Bun's (086) needs a runtime, which design's JavaScript step checks, once a release takes it.
+  if (
+    builder === "generated-dockerfile" &&
+    isBun(facts, language) &&
+    ENABLED_JS_RUNTIMES.includes("bun")
   ) {
     return { warnings: [] };
   }

@@ -1,0 +1,164 @@
+/**
+ * Feature 086's checks of a plan that sets `app.build.jsRuntime` (T8607), once design has assembled
+ * it: the commands its containers run besides the server, the folders a Deno app must be allowed
+ * to write, the npm settings files kept out of the image, and a Dockerfile in the repository that
+ * was written for other settings.
+ */
+import { listText } from "@opscrew/core";
+import type { JsRuntimeSignals } from "@opscrew/detect";
+import {
+  bunCommand,
+  filesFolder,
+  type JsBuiltApp,
+  missingJsProgram,
+  sqliteFolder,
+  storageVolumeFolders,
+} from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { checkJsRuntimeConfig, SEVERITY_RANK } from "@opscrew/secops";
+import { JS_RUNTIME_TITLES, NPM_TOKEN } from "./js-runtime";
+import { lineOf, type PythonAppCheck } from "./python-checks";
+
+const PLAN_FILE = "opscrew/plan.yaml";
+
+/** What Deno's sandbox may never be opened with: `denoPermissions` can't grant it either. */
+const REFUSED_RULES = new Set(["js-runtime/deno-allow-all", "js-runtime/deno-sandbox-escape"]);
+
+/** The plan's commands that run in the app's image besides the server, and what to call each. */
+function planCommands(plan: DeployPlan): { name: string; command: string }[] {
+  const { workers, cron } = plan.processes;
+  return [
+    ...(plan.app.releaseCommand === undefined
+      ? []
+      : [{ name: "The release command (app.releaseCommand)", command: plan.app.releaseCommand }]),
+    ...workers
+      .filter((worker) => worker.enabled)
+      .map(({ name, command }) => ({ name: `The worker ${name}`, command })),
+    ...cron.flatMap(({ name, command, enabled }) =>
+      command === undefined || !enabled ? [] : [{ name: `The cron job ${name}`, command }],
+    ),
+  ];
+}
+
+/**
+ * Checks a plan that sets `app.build.jsRuntime` (module comment); a plan without one is not
+ * checked, so it designs as it did. A command that opens Deno's sandbox refuses the plan. A command
+ * whose program the image lacks is a warning, since the user changes it in the plan design writes.
+ * `tasks` are what `deno task <name>` runs.
+ */
+export function checkJsPlan(
+  plan: DeployPlan,
+  app: JsBuiltApp,
+  tasks: JsRuntimeSignals["tasks"],
+): PythonAppCheck {
+  const build = plan.app.build;
+  const runtime = build?.jsRuntime;
+  if (runtime === undefined) return { refused: [], warnings: [] };
+  const commands = planCommands(plan);
+  const findings = checkJsRuntimeConfig({
+    runtime,
+    commands,
+    ...(tasks === undefined ? {} : { tasks }),
+  });
+  const refuses = (finding: (typeof findings)[number]) =>
+    REFUSED_RULES.has(finding.ruleId) || SEVERITY_RANK[finding.severity] >= SEVERITY_RANK.high;
+  const warnings = findings
+    .filter((f) => !refuses(f) && f.severity === "medium")
+    .map((f) => lineOf(f));
+  for (const { name, command } of commands) {
+    const missing = missingJsProgram(runtime, command);
+    if (missing === undefined) continue;
+    const other = runtime === "bun" ? bunCommand(command) : command;
+    const change =
+      other !== command && missingJsProgram(runtime, other) === undefined
+        ? `Change it to \`${other}\` in ${PLAN_FILE}`
+        : `Change it in ${PLAN_FILE} to a command ${JS_RUNTIME_TITLES[runtime]} runs`;
+    warnings.push(
+      `${name} runs \`${missing}\`, which the app's ${JS_RUNTIME_TITLES[runtime]} image doesn't have, so it fails when it starts. ${change}.`,
+    );
+  }
+  if (runtime === "deno") warnings.push(...unwritableFolders(plan));
+  const tokens = app.npmTokenFiles ?? [];
+  if (tokens.length > 0) {
+    const [holds, them] = tokens.length === 1 ? ["holds", "it"] : ["hold", "them"];
+    warnings.push(
+      `${listText(tokens)} ${holds} a package registry's token, so OpsCrew's .dockerignore keeps ${them} out of the image, and a private package won't install in its build. Revoke the token. When the app needs private packages, write \${${NPM_TOKEN}} in its place and add ${NPM_TOKEN} to app.env with secret: true and buildSecret: true: OpsCrew's Dockerfile gives it to the install steps only.`,
+    );
+  }
+  return { refused: findings.filter(refuses).map((f) => lineOf(f)), warnings };
+}
+
+/** A warning when the plan keeps folders that `denoPermissions` doesn't let the app write. */
+function unwritableFolders(plan: DeployPlan): string[] {
+  const permissions = plan.app.build?.denoPermissions ?? [];
+  const write = permissions.find((entry) => /^write(?:=|$)/.test(entry));
+  if (write === "write") return [];
+  const allowed = write?.slice("write=".length).split(",") ?? [];
+  const covers = (folder: string) =>
+    allowed.some((path) => {
+      const own = path.replace(/\/+$/, "");
+      return folder === own || folder.startsWith(`${own}/`);
+    });
+  const folders = [
+    sqliteFolder(plan),
+    filesFolder(plan),
+    ...storageVolumeFolders(plan).map(({ folder }) => folder),
+  ].filter((folder): folder is string => folder !== undefined && !covers(folder));
+  if (folders.length === 0) return [];
+  const entry = `write=${[...allowed, ...folders].join(",")}`;
+  return [
+    `The plan keeps ${listText(folders)}, and app.build.denoPermissions doesn't let the app write there, so Deno refuses every write. ${write === undefined ? `Add "${entry}" to` : `Change "${write}" to "${entry}" in`} app.build.denoPermissions in ${PLAN_FILE}${folders.some((folder) => !folder.startsWith("/app/")) ? `, and let it read the same folders ("read=/app,${folders.filter((f) => !f.startsWith("/app/")).join(",")}")` : ""}.`,
+  ];
+}
+
+/** What a Dockerfile OpsCrew wrote for a JavaScript runtime holds of the plan. */
+function bakedJs(text: string) {
+  const starts = text.split(/\r?\n/).filter((line) => /^exec (?!"\$@")/.test(line));
+  return {
+    runtime: /\(jsRuntime "([\w-]+)" in /.exec(text)?.[1],
+    permissions: [...starts.join("\n").matchAll(/--allow-([\w-]+(?:=[^\s'"]+)?)/g)]
+      .map((match) => match[1] as string)
+      .sort(),
+    // Without the permissions, which are compared on their own.
+    start: starts.map((line) => line.replace(/ --allow-\S+/g, "")).join("\n"),
+    token: text.split(/\r?\n/).some((line) => /^RUN .*--mount=\S*\bid=NPM_TOKEN\b/.test(line)),
+  };
+}
+
+/**
+ * A warning when the Dockerfile in the repository at `path` (`existing`, its text) was not written
+ * for the plan's JavaScript settings, naming what differs from the one OpsCrew would write now
+ * (`planned`). Adapt leaves a Dockerfile that exists as it is, so the warning stays, on every
+ * design, until the user deletes the file. Undefined when they agree.
+ */
+export function jsDockerfileWarning(
+  path: string,
+  existing: string,
+  planned: string,
+  command: string,
+): string | undefined {
+  const has = bakedJs(existing);
+  const wants = bakedJs(planned);
+  const differs: string[] = [];
+  if (has.runtime !== wants.runtime) {
+    // Another runtime's Dockerfile, or none of OpsCrew's: the rest says nothing.
+    differs.push(
+      `app.build.jsRuntime (${has.runtime ?? "not set"} in the Dockerfile, ${wants.runtime ?? "not set"} in the plan)`,
+    );
+  } else {
+    if (has.permissions.join(" ") !== wants.permissions.join(" ")) {
+      const listed = (entries: readonly string[]) => entries.join(" ") || "none";
+      differs.push(
+        `app.build.denoPermissions (${listed(has.permissions)} in the Dockerfile, ${listed(wants.permissions)} in the plan)`,
+      );
+    }
+    if (has.start !== wants.start) differs.push("the command that starts the server");
+    if (has.token !== wants.token) {
+      differs.push(
+        `the build secret ${NPM_TOKEN} (${has.token ? "given to the install steps in the Dockerfile, not marked in the plan" : "not given to the install steps in the Dockerfile, marked in the plan"})`,
+      );
+    }
+  }
+  if (differs.length === 0) return undefined;
+  return `${path} was written for other JavaScript settings than the plan's: ${listText(differs)}. \`opscrew adapt\` leaves a Dockerfile that exists as it is, so the image would not run as the plan says. Delete ${path}, then run \`opscrew analyze\`, \`${command}\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan.`;
+}
