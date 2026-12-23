@@ -34,7 +34,9 @@ a complete example that never leaves the test suite is the fixture provider in
   - `controllerToken` (optional): only when the provider can hold a credential to one app's pool of
     servers, bills by the hour without a setup fee, and deletes a server at once. `isolation` says
     how it is held (`project`: the credential belongs to one project), and `envVars` lists every
-    variable the pool's credential needs, each starting with one of `credentials.envPrefixes`.
+    variable the pool's credential needs, such as `OPSCREW_CONTROLLER_HCLOUD_TOKEN`. The name of a
+    secret one ends in `_TOKEN`, `_SECRET`, `_PASSWORD` or `_SECRET_KEY`: that is how OpsCrew knows
+    to mask it and to keep it from its agent.
 - **`src/definition.ts`:** the provider's definition: its display name, credential variables and
   how they are checked, what it offers (sizes, locations, snapshots, resize, removal, firewall),
   its module, and the texts users see. It imports `declaration.json` and takes the shared fields
