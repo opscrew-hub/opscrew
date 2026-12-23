@@ -5,6 +5,7 @@
 import {
   applyHostPlan,
   askMailcowPassword,
+  type DesiredMailcowSnapshots,
   type HostPrivilege,
   inspectMailcow,
   MAILCOW_DIR,
@@ -12,8 +13,8 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError } from "@opscrew/core";
-import { IMAGES } from "@opscrew/iac-templates";
-import type { DeployPlan, MailServer } from "@opscrew/plan-schema";
+import { IMAGES, snapshotScript } from "@opscrew/iac-templates";
+import { type DeployPlan, type MailServer, snapshotScheduleOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { mailcowSecretsFile, readMailcowSecrets } from "../provision/mailcow-secrets";
 import type { ProvisionServices } from "../provision/types";
@@ -33,6 +34,29 @@ export interface MailServerShell {
 /** True when OpsCrew created the server, so its setup may add swap and turn ufw off. */
 export function createdByOpsCrew(plan: Pick<DeployPlan, "target">): boolean {
   return plan.target.provider !== "own" || plan.target.created !== undefined;
+}
+
+/** What the plan's snapshots need on the mail server, without the off-server copy's key. */
+export function mailSnapshotsOf(plan: DeployPlan, mail: MailServer): DesiredMailcowSnapshots {
+  return {
+    app: plan.app.name,
+    hostname: mail.hostname,
+    script: `${snapshotScript(plan).join("\n")}\n`,
+    schedule: snapshotScheduleOf(plan) !== undefined,
+  };
+}
+
+/** How a restore that stopped halfway goes on; `flags` for the commands it names. */
+export function unfinishedRestoreText(
+  restoring: NonNullable<MailcowFacts["restoring"]>,
+  flags: string,
+): string {
+  const { id, safety } = restoring;
+  const back =
+    safety === undefined || safety === id
+      ? ""
+      : `, or \`opscrew restore ${safety}${flags}\` to go back to what was there before`;
+  return `A restore of the snapshot ${id} stopped halfway, so mailcow's ports are only on the server itself and nobody reaches it. Run \`opscrew restore ${id}${flags}\` to start it over${back}.`;
 }
 
 /** The deploy login's shell, root through Docker; none while no server is recorded. */
@@ -233,6 +257,9 @@ export async function mailServerStatusLines(
   }
   const again = `opscrew provision${options.flag}`;
   if (!facts.installed) return [title, `  mailcow is not installed. Run \`${again}\`.`];
+  if (facts.restoring !== undefined) {
+    return [title, `  ${unfinishedRestoreText(facts.restoring, options.flag)}`];
+  }
   const { down, starting } = unwellContainers(facts);
   const total = facts.containers.length;
   const latest = await latestMailcow(deps);

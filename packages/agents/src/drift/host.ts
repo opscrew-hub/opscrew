@@ -168,6 +168,8 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "mailcow-install": "mailcow (its folder, release and containers)",
   "mailcow-admin": "mailcow's admin password and mail domain",
   "mailcow-open": "mailcow's ports",
+  "mailcow-snapshots": "mailcow's snapshots (their scripts, schedule and off-server copy)",
+  "mailcow-restore": "A restore of mailcow",
   "copy-control": "Copy-control command and forced SSH key (/usr/local/sbin/opscrew-copy-control)",
   "crash-loop": "Crash-loop auto-rollback controller (units, script, bundle and recipe)",
   autoscale: "Bounded autoscaling controller (units, script, bundle and recipe)",
@@ -951,6 +953,8 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "mailcow-install":
     case "mailcow-admin":
     case "mailcow-open":
+    case "mailcow-snapshots":
+    case "mailcow-restore":
       // Their own host plan, compared by `mailServerDrift` (./mail-server).
       return [];
     case "copy-control":

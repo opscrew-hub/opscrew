@@ -66,6 +66,15 @@ describe("drift of a mail server (FR-10313)", () => {
     expect(report.files).toEqual({ changed: [], created: [] });
   });
 
+  it.skipIf(!findExecutable("git"))("names snapshots that are not set up as planned", async () => {
+    const report = await drift((s) => {
+      s.mailcow.snapshots = "none none none 0";
+    });
+    expect(report.host?.differences.map((d) => [d.area, d.restoredByProvision])).toEqual([
+      ["mailcow-snapshots", true],
+    ]);
+  });
+
   it.skipIf(!findExecutable("git"))("names a mail record that is gone or changed", async () => {
     const report = await drift((s) => {
       s.zone.all.splice(

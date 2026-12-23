@@ -72,6 +72,14 @@ const ServiceEntrySchema = z.union([
     /** Storage-server Garage (`s3`) metadata (076 plan.md 12.): bucket object count and size. */
     objects: z.number().int().nonnegative().optional(),
     objectSize: z.string().min(1).optional(),
+    /** A mail server's settings (103): the mailcow they are of, and its name and mail folder. */
+    release: z.string().min(1).max(40).optional(),
+    commit: z
+      .string()
+      .regex(/^[0-9a-f]{40}$/)
+      .optional(),
+    hostname: z.string().min(1).max(253).optional(),
+    maildir: z.string().max(200).optional(),
   }),
   z.object({ name: z.string().min(1), kind: z.string().min(1), failed: z.literal(true) }),
   z.object({ name: z.string().min(1), kind: z.string().min(1), skipped: z.literal(true) }),

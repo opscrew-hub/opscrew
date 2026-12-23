@@ -2,14 +2,20 @@
  * How a mail server differs from what OpsCrew set up (feature 103, FR-10313), read-only. mailcow is
  * updated with its own updater, so a newer release than the pinned one is no difference.
  */
-import { MAILCOW_DIR, type MailcowFacts } from "@opscrew/connector-ssh-host";
+import { MAILCOW_DIR, type MailcowFacts, mailcowSnapshotsStep } from "@opscrew/connector-ssh-host";
 import { errorText, isUserFacingError, listText } from "@opscrew/core";
 import { MAILCOW } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, type MailServer, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { mailDnsRecords, planMailDns } from "../domain/mail-dns";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
-import { newerMailcow, readDeployedMailcow, unwellContainers } from "../status/mailcow";
+import {
+  mailSnapshotsOf,
+  newerMailcow,
+  readDeployedMailcow,
+  unfinishedRestoreText,
+  unwellContainers,
+} from "../status/mailcow";
 import type { ComponentStatusOptions } from "../status/run";
 import { AREA_TITLES, type HostDifference } from "./host";
 
@@ -23,6 +29,15 @@ export function mailcowDifferences(facts: MailcowFacts): HostDifference[] {
   ) => out.push({ area, title: AREA_TITLES[area], detail, restoredByProvision: restored });
   if (!facts.installed) {
     add("mailcow-install", "mailcow is not installed.");
+    return out;
+  }
+  if (facts.restoring !== undefined) {
+    out.push({
+      area: "mailcow-restore",
+      title: AREA_TITLES["mailcow-restore"],
+      detail: unfinishedRestoreText(facts.restoring, ""),
+      restoredByProvision: false,
+    });
     return out;
   }
   if (!facts.running) {
@@ -63,6 +78,31 @@ export function mailcowDifferences(facts: MailcowFacts): HostDifference[] {
   return out;
 }
 
+/** The snapshots' scripts, schedule and off-server copy on the server, against the plan's. */
+export function mailSnapshotDifferences(
+  plan: DeployPlan,
+  mail: MailServer,
+  facts: MailcowFacts,
+): HostDifference[] {
+  if (!facts.installed || facts.restoring !== undefined) return [];
+  const add = (detail: string): HostDifference => ({
+    area: "mailcow-snapshots",
+    title: AREA_TITLES["mailcow-snapshots"],
+    detail,
+    restoredByProvision: true,
+  });
+  const { snapshots } = facts;
+  const wanted = snapshotOffsiteOf(plan) !== undefined;
+  const copies = snapshots !== undefined && snapshots.offsite !== "none";
+  if (wanted && !copies) return [add("The server has no key for the off-server copy.")];
+  // Which key it is can't be told here: it is on the computer that ran provision.
+  const there = snapshots === undefined ? {} : { snapshots: { ...snapshots, offsite: "none" } };
+  const step = mailcowSnapshotsStep(mailSnapshotsOf(plan, mail), wanted ? there : facts);
+  return step.state === "change"
+    ? [add("The snapshots' scripts, schedule or off-server copy are not the plan's.")]
+    : [];
+}
+
 /** mailcow, and the mail domain's records on Cloudflare; what can't be read is a note. */
 export async function mailServerDrift(
   deps: PhaseDeps,
@@ -76,7 +116,7 @@ export async function mailServerDrift(
   let facts: MailcowFacts | undefined;
   try {
     facts = await readDeployedMailcow(deps, plan, mail, services);
-    out.push(...mailcowDifferences(facts));
+    out.push(...mailcowDifferences(facts), ...mailSnapshotDifferences(plan, mail, facts));
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     notes.push(`OpsCrew could not compare mailcow on the server. ${errorText(error)}`);

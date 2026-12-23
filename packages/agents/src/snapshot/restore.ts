@@ -12,6 +12,7 @@
  *   its copy gets its current values again once its machine's restore is done (025 plan.md 12.,
  *   {@link restoreRelogins}); when that fails, its data is put back like a failed restore's.
  * - **The user's Portainer:** through its Docker API ({@link restoreInPortainer}).
+ * - **A mail server:** through a host plan, mailcow's own restore ({@link restoreMailServer}).
  * - **`--from offsite`:** the copy is downloaded and decrypted on this computer and streamed into
  *   the snapshots' folder first ({@link copyToServer}); the servers never hold the key.
  * Nothing it prints, audits or asks holds a password, a key, an address or data.
@@ -60,6 +61,7 @@ import {
   type RestoreSnapshotOptions,
   snapshotVersion,
 } from "./restore-checks";
+import { restoreMailServer } from "./restore-mail-server";
 import {
   type BucketAbout,
   bucketAbout,
@@ -721,6 +723,9 @@ export async function restoreSnapshot(
   }
   if (options.from === "offsite") requireOffsite(run, id, options);
   await requireNoDeployOrMove(run, "restore a snapshot");
+  if (run.plan.mailServer !== undefined) {
+    return restoreMailServer(run, run.plan.mailServer, services, id, options);
+  }
   if (target === "portainer") return restoreInPortainer(run, services, id, options);
   return restoreOnHosts(run, services, id, options, target === "computer");
 }

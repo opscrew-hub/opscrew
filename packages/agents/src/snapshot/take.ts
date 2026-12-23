@@ -93,6 +93,13 @@ function placesOf(run: SnapshotRun, skip: ReadonlySet<string>): Place[] {
             parts: snapshotParts(plan),
           },
         ].filter((place) => place.parts.length > 0);
+  if (plan.mailServer !== undefined && skip.size > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `A snapshot of a mail server holds everything: a restore needs all of its parts, so --skip leaves none out. ${NOTHING_TAKEN}`,
+      { hint: `Run \`opscrew snapshot${flags}\` without --skip.` },
+    );
+  }
   const names = all.flatMap((place) => place.parts.map((part) => part.name));
   if (names.length === 0) {
     throw new OpsCrewError(
@@ -220,7 +227,7 @@ function warnNotCopied(run: SnapshotRun, place: PlaceListing, id: string, stderr
   const files = about?.services.some((service) => "file" in service) ?? false;
   if (!files || place.listing.offsite.has(id)) return;
   run.deps.reporter.warn(
-    `The snapshot ${id} ${place.where} was not copied off the server, and ${place.name} did not say why. Deploy the app again, so that its ${SNAPSHOT_SCRIPT} copies each snapshot off the server, then take another snapshot.`,
+    `The snapshot ${id} ${place.where} was not copied off the server, and ${place.name} did not say why. ${run.plan.mailServer === undefined ? "Deploy the app again" : `Run \`opscrew provision${run.flags}\``}, so that its ${SNAPSHOT_SCRIPT} copies each snapshot off the server, then take another snapshot.`,
   );
 }
 

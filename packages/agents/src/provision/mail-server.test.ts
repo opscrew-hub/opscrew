@@ -272,6 +272,7 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
       ["mailcow-install", "in-place"],
       ["mailcow-admin", "change"],
       ["mailcow-open", "change"],
+      ["mailcow-snapshots", "change"],
     ]);
     expect(mailcow).toMatchObject({ ports: "open", published: "refused" });
     expect(zone.all).toHaveLength(6);

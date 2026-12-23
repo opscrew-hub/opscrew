@@ -12,15 +12,18 @@ import {
   type MailcowFacts,
   mailcowBlockers,
   planMailcow,
+  withMailcowSnapshots,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, IacEngine } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
-import { MAILCOW, rootMainFile, withServerImports } from "@opscrew/iac-templates";
+import { MAILCOW, renderBackups, rootMainFile, withServerImports } from "@opscrew/iac-templates";
 import {
+  backupsBucketOf,
   type DeployPlan,
   isCloudTarget,
   type MailServer,
   type Requirements,
+  snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { setupFeeOf } from "../design/cost";
@@ -29,7 +32,7 @@ import { resolveCatalog } from "../design/run";
 import { type MailDkim, mailDnsRecords, mailRecordText, syncMailDns } from "../domain/mail-dns";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { refreshRecoveryCopy } from "../secrets";
-import { keyHandoverNote } from "../secrets/store";
+import { keyHandoverNote, knownRecipients } from "../secrets/store";
 import {
   addressFromOutputs,
   approvalEntry,
@@ -55,6 +58,7 @@ import {
   createdByOpsCrew,
   deployMailShell,
   type MailServerShell,
+  mailSnapshotsOf,
   readMailcow,
   savedPasswordChanged,
   savedPasswordText,
@@ -79,6 +83,7 @@ import {
 import { checkProvider, setupCloudflare, setupGitHub } from "./credentials";
 import { requireNoSmallerDisk } from "./disk-guard";
 import { mailcowApplySecrets, mailcowSecretsFile, readMailcowSecrets } from "./mailcow-secrets";
+import { checkOffsiteWriteOnServers } from "./offsite-check";
 import { rebuildOrdered, resolveEarlierOrder } from "./ordered";
 import {
   applyOwnHostPlan,
@@ -100,6 +105,13 @@ import {
   type SavedInfrastructureHashes,
   withLearnedZone,
 } from "./steps";
+import {
+  applyBackups,
+  bucketKeyOf,
+  offsiteEnvFile,
+  offsitePreflight,
+  offsiteSetup,
+} from "./storage";
 import {
   clearApplyMarker,
   lostServers,
@@ -166,8 +178,11 @@ const MAILCOW_INTRO = [
   "mailcow starts with a published admin password. Its ports answer only on the server itself until OpsCrew has replaced that password and mailcow refuses it.",
 ];
 
+/** Stands for the off-server copy's key in a plan made before it exists; never sent. */
+const KEY_TO_COME = "the key follows";
+
 /**
- * mailcow's host plan: shown, approved by its hash and applied; `undefined` with `planOnly` while
+ * mailcow's host plan, its snapshots' files included: shown, approved by its hash and applied; `undefined` with `planOnly` while
  * the server's own setup still has to install Docker.
  */
 async function mailcowHostPlan(
@@ -180,16 +195,18 @@ async function mailcowHostPlan(
     command: string;
     phase: ProvisionPhase;
     planOnly: boolean;
+    /** `offsite.env`'s text while the copy off the server is on. */
+    offsiteEnv: string | undefined;
   },
 ) {
-  const { plan, mail, current, command, phase, planOnly } = input;
+  const { plan, mail, current, command, phase, planOnly, offsiteEnv } = input;
   if (planOnly && current.problems.some(({ what }) => what === "docker") && !current.installed) {
     deps.reporter.info(
       "The host plan that installs mailcow follows once the server's own setup is applied, because that setup installs Docker.",
     );
     return undefined;
   }
-  const hostPlan = planMailcow(
+  const mailcow = planMailcow(
     {
       app: plan.app.name,
       hostname: mail.hostname,
@@ -203,6 +220,11 @@ async function mailcowHostPlan(
     current,
     command,
   );
+  const hostPlan = withMailcowSnapshots(
+    mailcow,
+    { ...mailSnapshotsOf(plan, mail), ...(offsiteEnv === undefined ? {} : { offsiteEnv }) },
+    current,
+  );
   const { rootImage } = shell;
   return approveAndApplyHostPlan(deps, {
     plan: hostPlan,
@@ -215,16 +237,20 @@ async function mailcowHostPlan(
     intro: MAILCOW_INTRO,
     server: shell.words,
     planOf: `mailcow on ${shell.words}`,
-    upToDate: `mailcow runs on ${shell.words}, its published admin password is refused and its ports are open.`,
+    upToDate: `mailcow runs on ${shell.words}, its published admin password is refused, its ports are open and its snapshots are set up.`,
     command,
     phase,
     ...(planOnly ? { planOnly: true } : {}),
-    secrets: async (steps) =>
-      mailcowApplySecrets(deps, steps, {
+    secrets: async (steps) => ({
+      ...(await mailcowApplySecrets(deps, steps, {
         there: current.folder === "ours",
         secured: current.secured,
-      }),
-    applying: `Setting up mailcow on ${shell.words} (downloading its containers can take 10 minutes or more)`,
+      })),
+      ...(offsiteEnv !== undefined && steps.some((step) => step.id === "mailcow-snapshots")
+        ? { mailcowOffsiteEnv: offsiteEnv }
+        : {}),
+    }),
+    applying: `Setting up mailcow on ${shell.words}${current.installed ? "" : " (downloading its containers can take 10 minutes or more)"}`,
   });
 }
 
@@ -296,6 +322,15 @@ export async function provisionMailServer(
     command,
   });
   for (const warning of diskWarnings) deps.reporter.warn(warning);
+  // The off-server copy's key, and the age key the copies are encrypted to, before any change.
+  const offsite = snapshotOffsiteOf(plan);
+  const rotate = options.rotateStorageKey === true ? { rotate: true } : {};
+  const { key: offsiteKey, recovery } = await offsitePreflight(deps, plan, services, {
+    command,
+    planOnly: options.planOnly,
+    recovery: options.recovery,
+    ...rotate,
+  });
   const state =
     createdTarget(plan) === undefined
       ? undefined
@@ -396,21 +431,19 @@ export async function provisionMailServer(
       ? await lostServers(deps, { plan, engine, env, services, command })
       : NOTHING_LOST;
   for (const note of lost.notes) deps.reporter.warn(note);
-  const rendered = deploymentFiles(
+  const context = await deploymentRenderContext(deps, {
     plan,
-    await deploymentRenderContext(deps, {
-      plan,
-      requirements: run.requirements,
-      // Only a deploy workflow names the repository, and a mail server has none.
-      github: { owner: "", repo: "" },
-      deployPublicKey: deployKey.publicKeyOpenSsh,
-      cloudflare,
-      server: ownServer
-        ? undefined
-        : await serverAddress(deps, plan, { engine: async () => engine, engineEnv: env }),
-      ...(ownServer ? { own: { sshPort: ownRun?.sshPort ?? 22 } } : {}),
-    }),
-  );
+    requirements: run.requirements,
+    // Only a deploy workflow names the repository, and a mail server has none.
+    github: { owner: "", repo: "" },
+    deployPublicKey: deployKey.publicKeyOpenSsh,
+    cloudflare,
+    server: ownServer
+      ? undefined
+      : await serverAddress(deps, plan, { engine: async () => engine, engineEnv: env }),
+    ...(ownServer ? { own: { sshPort: ownRun?.sshPort ?? 22 } } : {}),
+  });
+  const rendered = deploymentFiles(plan, context);
   const files = withServerImports(rendered, plan, lost.takeovers);
   const written = await approveAndWriteRenderedFiles(
     deps,
@@ -490,6 +523,40 @@ export async function provisionMailServer(
     if (outcome.approval) approvals.push(approvalEntry(outcome.approval));
   }
   const firewallHashes = (applied.serverFirewallPlans ?? []).map((outcome) => outcome.hash);
+  // The bucket of the off-server copies, when OpsCrew plans it: a plan of its own.
+  const bucket = backupsBucketOf(plan);
+  const backups =
+    bucket === undefined
+      ? undefined
+      : await applyBackups(deps, {
+          engine,
+          env,
+          plan,
+          files: renderBackups(plan, context),
+          key: bucketKeyOf(offsiteKey),
+          ...(saved.backups !== undefined ? { approvePlanHash: saved.backups } : {}),
+          ...planning,
+          command,
+          phase,
+          ...(services.sleep !== undefined ? { sleep: services.sleep } : {}),
+        });
+  if (backups?.approval) await record(backups.approval);
+  const backupsHash =
+    backups?.plan !== undefined && backups.plan.changes.length > 0 && backups.planHash !== undefined
+      ? { backupsPlanHash: backups.planHash }
+      : {};
+  const offsiteAlready = `${bucket === undefined ? "" : `The bucket ${bucket.bucket} exists. `}OpsCrew did not change the off-server copy's settings on the server.`;
+  const offsiteValues = async () =>
+    (
+      await offsiteSetup(deps, plan, services, {
+        ...(recovery !== undefined ? { recovery } : {}),
+        key: offsiteKey,
+        cloudflare,
+        command,
+        already: offsiteAlready,
+        ...rotate,
+      })
+    ).values;
 
   const cloudflareZone =
     cloudflare !== undefined && inZone(mail.domain, cloudflare.zoneName) ? cloudflare : undefined;
@@ -524,6 +591,14 @@ export async function provisionMailServer(
         })
       ).hash;
     }
+    // The key itself only once the server has one to compare it with: nothing is asked for a plan.
+    const keyThere = current?.snapshots !== undefined && current.snapshots.offsite !== "none";
+    const offsiteEnv =
+      offsite === undefined
+        ? undefined
+        : keyThere
+          ? await offsiteValues().then(offsiteEnvFile, () => KEY_TO_COME)
+          : KEY_TO_COME;
     const mailcow =
       shell === undefined || current === undefined
         ? undefined
@@ -534,6 +609,7 @@ export async function provisionMailServer(
             command,
             phase,
             planOnly: true,
+            offsiteEnv,
           });
     if (shell === undefined) {
       deps.reporter.info(
@@ -552,6 +628,7 @@ export async function provisionMailServer(
       ...(hostPlanHash !== undefined ? { hostPlanHash } : {}),
       ...(hashes.length > 0 ? { serverHostPlanHashes: hashes } : {}),
       ...(dns?.planHash !== undefined ? { mailDnsPlanHash: dns.planHash } : {}),
+      ...backupsHash,
       applied: false,
       outputs: {},
     };
@@ -673,6 +750,45 @@ export async function provisionMailServer(
     );
   }
   current = await readMailcow(deps, shell, plan, mail);
+
+  // The recovery copy, whose age key encrypts the off-server copies too.
+  const copied: string[] = [];
+  const refreshRecovery = async () => {
+    const copy = await refreshRecoveryCopy(deps, plan, {
+      // Asked only before the copy's first commit; without a GitHub token it counts as public.
+      repositoryPrivate: async () => {
+        try {
+          const github = await setupGitHub(deps, run.git, services);
+          return (await github.api.getRepo(github.owner, github.repo)).private;
+        } catch {
+          return false;
+        }
+      },
+      ...(recovery ?? options.recovery),
+    });
+    if (copy.changed && copy.firstKey !== undefined) {
+      deps.reporter.warn(keyHandoverNote(copy.firstKey));
+    }
+    if (copy.changed && copy.folderCopy !== undefined) {
+      deps.reporter.info(`Wrote the encrypted recovery copy to ${copy.folderCopy}.`);
+    }
+    if (copy.warning !== undefined) deps.reporter.warn(deps.redactor.redact(copy.warning));
+    if (copy.changed) {
+      const files = await approveAndWriteRenderedFiles(deps, root, copy.repositoryFiles);
+      copied.push(...files.map((file) => file.path));
+    }
+  };
+  let offsiteEnv: string | undefined;
+  if (offsite !== undefined) {
+    if ((await knownRecipients(deps.paths))?.[0] === undefined) await refreshRecovery();
+    const values = await offsiteValues();
+    // On the user's own bucket or machine, the server writes and deletes a test file first.
+    await checkOffsiteWriteOnServers(deps, plan, services, values, {
+      already: offsiteAlready,
+      command,
+    });
+    offsiteEnv = offsiteEnvFile(values);
+  }
   const mailcow = await mailcowHostPlan(deps, shell, {
     plan,
     mail,
@@ -680,34 +796,14 @@ export async function provisionMailServer(
     command,
     phase,
     planOnly: false,
+    offsiteEnv,
   });
   if (mailcow?.approval) approvals.push(approvalEntry(mailcow.approval));
   plan = setUp(unrecorded || hostApplied || mailcow?.applied === true);
   await writePlanIfChanged(deps, plan);
 
   // 5. The recovery copy as soon as the passwords exist, then the mail domain's records.
-  const copy = await refreshRecoveryCopy(deps, plan, {
-    // Asked only before the copy's first commit; without a GitHub token it counts as public.
-    repositoryPrivate: async () => {
-      try {
-        const github = await setupGitHub(deps, run.git, services);
-        return (await github.api.getRepo(github.owner, github.repo)).private;
-      } catch {
-        return false;
-      }
-    },
-    ...options.recovery,
-  });
-  if (copy.changed && copy.firstKey !== undefined) {
-    deps.reporter.warn(keyHandoverNote(copy.firstKey));
-  }
-  if (copy.changed && copy.folderCopy !== undefined) {
-    deps.reporter.info(`Wrote the encrypted recovery copy to ${copy.folderCopy}.`);
-  }
-  if (copy.warning !== undefined) deps.reporter.warn(deps.redactor.redact(copy.warning));
-  const copied = copy.changed
-    ? await approveAndWriteRenderedFiles(deps, root, copy.repositoryFiles)
-    : [];
+  await refreshRecovery();
 
   const after = mailcow?.applied === true ? await readMailcow(deps, shell, plan, mail) : current;
   const { dkim } = after;
@@ -751,7 +847,7 @@ export async function provisionMailServer(
   );
   if (changed) deps.reporter.warn(savedPasswordText(deps.paths));
   if (outgoing.port25.warning) deps.reporter.warn(outgoing.port25.text);
-  const repositoryFiles = [...new Set([...written, ...copied].map((file) => file.path))];
+  const repositoryFiles = [...new Set([...written.map((file) => file.path), ...copied])];
   deps.reporter.info(
     `Commit ${listText(["opscrew/plan.yaml", ...repositoryFiles])} and push them: a mail server has no deploy workflow, so OpsCrew opens no pull request for it.`,
   );
@@ -760,6 +856,7 @@ export async function provisionMailServer(
     ...(hostHash !== undefined ? { hostPlanHash: hostHash, hostApplied } : {}),
     serverHostPlanHashes: [...firewallHashes, ...(mailcow === undefined ? [] : [mailcow.hash])],
     ...(dns?.planHash !== undefined ? { mailDnsPlanHash: dns.planHash } : {}),
+    ...backupsHash,
     applied: applied.applied,
     outputs: applied.outputs,
   };

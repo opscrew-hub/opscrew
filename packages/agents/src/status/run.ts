@@ -341,8 +341,17 @@ export async function componentStatusReport(
     // mailcow's containers are its own, and no workflow deploys them.
     const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     const { services, check } = options;
+    const lines = await mailServerStatusLines(deps, plan, plan.mailServer, {
+      services,
+      check,
+      flag,
+    });
+    if (!hasDeployment(plan)) return { lines };
+    const remote = services?.remote;
+    const snapshots = await snapshotStatusReport(deps, plan, remote ? { remote } : {});
     return {
-      lines: await mailServerStatusLines(deps, plan, plan.mailServer, { services, check, flag }),
+      lines: joinBlocks(lines, snapshots.lines),
+      ...(snapshots.snapshot === undefined ? {} : { snapshot: snapshots.snapshot }),
     };
   }
   let report: Omit<ComponentStatusReport, "check" | "deploys">;

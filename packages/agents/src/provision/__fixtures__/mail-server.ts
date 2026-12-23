@@ -9,10 +9,13 @@ import {
   HostApplyError,
   type HostFacts,
   type HostPlan,
+  type HostStep,
   type HostStepId,
   hostPlanHash,
+  mailcowBackupScript,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, CommandOptions, RemoteExec } from "@opscrew/contracts";
+import { sha256Hex } from "@opscrew/core";
 import { MAILCOW } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { ownProject } from "../../drift/__fixtures__/own-project";
@@ -64,7 +67,12 @@ export function mailPlan(o: { cloud?: boolean; dns?: "cloudflare" | "none" } = {
 /** A server with what mailcow needs. */
 export const mailFacts = (): HostFacts => freshFacts({ memoryGb: 8 });
 
-type MailcowStep = "mailcow-install" | "mailcow-admin" | "mailcow-open";
+type MailcowStep =
+  | "mailcow-install"
+  | "mailcow-admin"
+  | "mailcow-open"
+  | "mailcow-snapshots"
+  | "mailcow-restore";
 
 /** The mailcow of a fake server: what its inspection answers, and what each step does to it. */
 export class FakeMailcow {
@@ -83,6 +91,19 @@ export class FakeMailcow {
   failAt: MailcowStep | undefined;
   /** What mailcow says to the admin password OpsCrew saved. */
   saved: "accepted" | "refused" = "accepted";
+  /** What is there of the snapshots: `<backup.sh> <snapshot.sh> <offsite.env> <scheduled>`. */
+  snapshots = "none none none 0";
+  /** The restore that stopped halfway: `<id> <safety>`. */
+  restoring: string | undefined;
+  /** Whether its release holds the snapshot's, and its MAILDIR_SUB. */
+  release: "ok" | "older" = "ok";
+  maildir = "";
+  /** Its DKIM key. */
+  dkim = DKIM_VALUE;
+  /** The `about.json` lines `snapshot.sh list` prints, and the `take`s it ran. */
+  abouts: string[] = [];
+  takes: string[] = [];
+  failTake = false;
   /** Other mail servers answer it on port 25. */
   port25 = true;
 
@@ -102,12 +123,31 @@ export class FakeMailcow {
       "running=true",
       `published=${this.published}`,
       `version=${this.version}`,
-      ...(this.secured ? ["domain=ready", `dkim=dkim ${DKIM_VALUE}`] : []),
+      ...(this.secured ? ["domain=ready", `dkim=dkim ${this.dkim}`] : []),
+      `snapshots=${this.snapshots}`,
+      ...(this.restoring === undefined ? [] : [`restoring=${this.restoring}`]),
       "",
     ].join("\n");
   }
 
-  run(step: MailcowStep): void {
+  run(step: MailcowStep, params: HostStep["params"], secrets: ApplyOptions["secrets"]): void {
+    if (step === "mailcow-snapshots") {
+      const offsite =
+        params.offsite === "off"
+          ? "none"
+          : params.offsite === "kept"
+            ? this.snapshots.split(" ")[2]
+            : sha256Hex(secrets?.mailcowOffsiteEnv ?? "");
+      const backup = sha256Hex(mailcowBackupScript(String(params.app), String(params.hostname)));
+      this.snapshots = [backup, sha256Hex(String(params.script)), offsite, params.schedule ? 1 : 0].join(" ");
+      return;
+    }
+    if (step === "mailcow-restore") {
+      this.secured = false;
+      this.ports = "closed";
+      this.restoring = undefined;
+      return;
+    }
     if (step === "mailcow-install") {
       this.installed = true;
       this.ports = "closed";
@@ -122,6 +162,22 @@ export class FakeMailcow {
     const script = `${command}\n${input}`;
     if (script.includes("mailcow.inspect")) {
       return { exitCode: 0, stdout: this.inspection(), stderr: "" };
+    }
+    if (script.includes("mailcow.restore.inspect")) {
+      return {
+        exitCode: 0,
+        stdout: `release=${this.release}\nmaildir=${this.maildir}\n`,
+        stderr: "",
+      };
+    }
+    if (script.includes("snapshot_cmd_take manual")) {
+      this.takes.push(/--id ([0-9A-Za-z]+)/.exec(script)?.[1] ?? "");
+      return this.failTake
+        ? { exitCode: 1, stdout: "", stderr: "mailcow's own backup failed.\n" }
+        : { exitCode: 0, stdout: `${this.takes.at(-1)}\n`, stderr: "" };
+    }
+    if (/snapshot\.sh\b[^\n]*\blist\b/.test(script)) {
+      return { exitCode: 0, stdout: this.abouts.map((line) => `${line}\n`).join(""), stderr: "" };
     }
     if (script.includes("mailcow.password")) {
       return { exitCode: 0, stdout: `password=${this.saved}\n`, stderr: "" };
@@ -159,13 +215,20 @@ export class FakeMailServer extends FakeHostServer {
     if (options.approvedHash !== hostPlanHash(plan)) throw new Error("host plan hash mismatch");
     this.applies.push({ plan, options });
     const applied: HostStepId[] = [];
-    for (const { id, state } of steps) {
+    for (const { id, state, params } of steps) {
       if (state !== "change") continue;
       if (this.mailcow.failAt === id) {
         this.mailcow.failAt = undefined;
+        if (id === "mailcow-restore") {
+          Object.assign(this.mailcow, {
+            secured: false,
+            ports: "closed",
+            restoring: `${params.id} ${params.safety ?? "none"}`,
+          });
+        }
         throw new HostApplyError("COMMAND_FAILED", `${id} stopped.`, applied);
       }
-      this.mailcow.run(id as MailcowStep);
+      this.mailcow.run(id as MailcowStep, params, options.secrets);
       applied.push(id);
     }
     return { applied, skipped: [] };
@@ -207,13 +270,17 @@ export async function mailProject(
   o: {
     dns?: "cloudflare" | "none";
     records?: Parameters<typeof mailZone>[0];
+    snapshots?: DeployPlan["snapshots"];
     answer?: (request: ApprovalRequest) => boolean | { approved: boolean; confirmation?: string };
   } = {},
 ) {
   const mailcow = new FakeMailcow();
   const host = new FakeMailServer(mailcow);
   const zone = mailZone(o.records);
-  const plan = mailPlan(o.dns === undefined ? {} : { dns: o.dns });
+  const plan = {
+    ...mailPlan(o.dns === undefined ? {} : { dns: o.dns }),
+    ...(o.snapshots === undefined ? {} : { snapshots: o.snapshots }),
+  };
   const project = await ownProject({
     plan,
     ...(o.answer === undefined ? {} : { answer: o.answer }),
