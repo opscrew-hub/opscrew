@@ -359,7 +359,7 @@ export async function heldByRotation(
  * check fails, the rollback script puts the version that ran back. Returns how it ended.
  */
 export async function switchTo(
-  deps: Pick<PhaseDeps, "paths">,
+  deps: Pick<PhaseDeps, "paths" | "redactor">,
   input: {
     exec: RemoteExec;
     local: ReturnType<typeof computer>;

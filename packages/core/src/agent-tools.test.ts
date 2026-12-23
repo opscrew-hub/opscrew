@@ -693,7 +693,7 @@ describe("gateAndRunBuiltinTool", () => {
       exitCode: 1,
       stdout: "",
       // One token across the audit's 300 characters, one across the output's 64,000.
-      stderr: `${"-".repeat(270)}${SECRET}${"-".repeat(63_675)}${SECRET} end`,
+      stderr: `${"-".repeat(270)}${SECRET}${"-".repeat(63_675)}${SECRET} ${"-".repeat(100)}`,
       timedOut: false,
     };
 
