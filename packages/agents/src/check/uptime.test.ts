@@ -711,7 +711,7 @@ describe("the uptime entry's teardown", () => {
     expect(namespaceOf(s.uptime).values.has(uptimeEntryKey("acme/blog/blog/prod"))).toBe(true);
   });
 
-  it("stops, never skipping, when neither a record nor a GitHub remote says which entry it is", async () => {
+  it("stops, never skipping, when neither a record nor a remote says which entry it is", async () => {
     const s = await setup();
     await expect(
       planUptimeTeardown(s.deps, uptimePlan("cloudflare"), {
@@ -721,10 +721,9 @@ describe("the uptime entry's teardown", () => {
       }),
     ).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: expect.stringContaining(
-        "OpsCrew can't tell which entry of the Cloudflare uptime Worker opscrew-uptime is this environment's",
-      ),
-      hint: expect.stringContaining("from the repository's clone"),
+      message:
+        "OpsCrew can't tell which entry of the Cloudflare uptime Worker opscrew-uptime is this environment's: this computer has no record of it (.opscrew/uptime.json), and the repository has no remote named origin. Nothing was changed.",
+      hint: "Run the command from the repository's clone that has its remote (origin), or from the computer that provisioned the app.",
     });
     expect(s.uptime.calls).toEqual([]);
   });

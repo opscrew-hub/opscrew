@@ -174,9 +174,9 @@ async function uptimeTarget(
   if (id === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `OpsCrew can't tell which entry of the Cloudflare uptime Worker ${WORKER} is this environment's: this computer has no record of it (.opscrew/uptime.json), and the repository has no GitHub remote named origin. Nothing was changed.`,
+      `OpsCrew can't tell which entry of the Cloudflare uptime Worker ${WORKER} is this environment's: this computer has no record of it (.opscrew/uptime.json), and the repository has no remote named origin. Nothing was changed.`,
       {
-        hint: "Run the command from the repository's clone that has its GitHub remote (origin), or from the computer that provisioned the app.",
+        hint: "Run the command from the repository's clone that has its remote (origin), or from the computer that provisioned the app.",
       },
     );
   }
