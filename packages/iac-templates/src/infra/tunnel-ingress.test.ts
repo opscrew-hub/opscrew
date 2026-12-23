@@ -101,7 +101,7 @@ const CASES: {
       const base = testPlan({
         provider: "own",
         access: "tunnel",
-        domain: "shop.example.com",
+        domain: "example.com",
         www: true,
       });
       return DeployPlanSchema.parse({
