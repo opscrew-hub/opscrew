@@ -937,9 +937,8 @@ if [ "$(sha256sum "$_stmp" | cut -d ' ' -f 1)" != "$SUDOERS_SHA" ]; then
 fi
 if is_sudo_rs; then
   # The same rules without sudo's I/O logging settings, which sudo-rs has no logging for and refuses.
-  _rstmp=$(mktemp "$_sdir/.opscrew-crypt-sudoers.XXXXXX")
-  grep -v '^Defaults!' "$_stmp" > "$_rstmp" || true
-  mv -f "$_rstmp" "$_stmp"
+  _rules=$(grep -v '^Defaults!' "$_stmp" || true)
+  printf '%s\\n' "$_rules" > "$_stmp" || { rm -f "$_stmp"; fail "Could not write $_stmp." 2; }
   if [ "$(sha256sum "$_stmp" | cut -d ' ' -f 1)" != "$SUDOERS_RS_SHA" ]; then
     rm -f "$_stmp"
     fail "SHA-256 mismatch while installing $SUDOERS_PATH." 2
