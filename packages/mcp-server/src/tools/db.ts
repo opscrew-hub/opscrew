@@ -1,5 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { approvalRequestLines, type ProvisionServices, promoteReplica } from "@opscrew/agents";
+import {
+  approvalRequestLines,
+  isPromotionEnding,
+  type ProvisionServices,
+  promoteReplica,
+} from "@opscrew/agents";
 import type { ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
 import { approvalDecision, isUserFacingError } from "@opscrew/core";
 import { z } from "zod";
@@ -118,15 +123,17 @@ export function registerDbTools(
         let ended = false;
         const approvals: ApprovalHandler = {
           request: async (request) => {
-            if (request.planHash === undefined || request.planHash.toLowerCase() === wanted) {
-              asked = true;
-              return dialogs.request(request);
-            }
-            if (asked) {
+            const reviewed =
+              request.planHash === undefined || request.planHash.toLowerCase() === wanted;
+            if (isPromotionEnding(request) && (reviewed || asked)) {
               // Not promoted: whether to end what an earlier run of it left instead.
               const decision = await dialogs.request(request);
               ended = decision.approved;
               return decision;
+            }
+            if (reviewed) {
+              asked = true;
+              return dialogs.request(request);
             }
             changed ??= request.planHash;
             return refuse(
@@ -150,7 +157,7 @@ export function registerDbTools(
         }
         if (ended) {
           return {
-            text: `Nothing was promoted. The user ended the promotion that an earlier run left part way: the database stays on its server, and nothing holds the app.`,
+            text: `Nothing was promoted. The user ended the promotion that an earlier run left part way: the database stays on its server, and that promotion no longer holds the app.`,
             data: { ended: true, approvals: dialogs.decisions },
           };
         }

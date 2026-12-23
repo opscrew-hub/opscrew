@@ -1,4 +1,5 @@
 import {
+  isPromotionEnding,
   promoteReplica,
   type ReplicaCommandOptions,
   type RetirePostgresSourceOptions,
@@ -102,8 +103,11 @@ function replicaApprovals(
       async request(request) {
         if (!typedRequest(request)) {
           const given = flags.approve === undefined ? [] : [flags.approve];
-          const ends = request.kind === "remote-exec" && request.confirmPhrase === undefined;
-          if (ctx.isInteractive || !ends || !hashListed(given, request.planHash)) {
+          if (
+            ctx.isInteractive ||
+            !isPromotionEnding(request) ||
+            !hashListed(given, request.planHash)
+          ) {
             return first.request(request);
           }
           ctx.stdout(`  ✓ ${request.title} (approved with --approve)\n`);
