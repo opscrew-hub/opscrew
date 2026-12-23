@@ -154,12 +154,13 @@ function portainerOriginOf(plan: Json, secretVariables: ReadonlySet<string>): st
 /**
  * The plan JSON without the prior state and with every sensitive value replaced by
  * {@link SENSITIVE_VALUE} (Portainer's address, in the planned resources and the variables, by
- * {@link PORTAINER_ORIGIN_VALUE}), for every provider: resource changes and drift (`before`/`after` by
- * `before_sensitive`/`after_sensitive`), planned resources (`values` by `sensitive_values`),
- * sensitive outputs, output changes, and the values and defaults of sensitive variables; and,
- * whatever the plan marks, the attributes of {@link ALWAYS_MASKED} (a Cloudflare Tunnel's
- * `connections`, which hold the public address of every host running its connector). Anything
- * else is kept as it is, so policies and summaries see every non-sensitive value. Idempotent.
+ * {@link PORTAINER_ORIGIN_VALUE}), for every provider: resource changes and drift
+ * (`before`/`after` by `before_sensitive`/`after_sensitive`), planned resources (`values` by
+ * `sensitive_values`), sensitive outputs, output changes, and the values and defaults of sensitive
+ * variables; and, whatever the plan marks, the attributes of {@link ALWAYS_MASKED} (a Cloudflare
+ * Tunnel's `connections`, which hold the public address of every host running its connector).
+ * Anything else is kept as it is, so policies and summaries see every non-sensitive value.
+ * Idempotent.
  */
 export function maskSensitivePlanJson(planJson: unknown): unknown {
   if (!isRecord(planJson)) return planJson;

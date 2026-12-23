@@ -834,8 +834,9 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
         "module.portainer_tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.this";
       /**
        * A plan saved before the mask told Portainer's address apart: the address (a sensitive
-       * variable) and the webhook route's service both read SENSITIVE_VALUE. The webhook tunnel's `config` references `inner`, and the root passes its
-       * module `routes` referencing `routes` (no expression when `undefined`).
+       * variable) and the webhook route's service both read SENSITIVE_VALUE. The webhook tunnel's
+       * `config` references `inner`, and the root passes its module `routes` referencing `routes`
+       * (no expression when `undefined`).
        */
       const masked = (routes: string[] | undefined, inner = ["var.routes"]) => {
         const resources = mutate(

@@ -95,9 +95,7 @@ describe("the tunnel policies on the engine's own plans", () => {
         "cloudflare_zero_trust_tunnel_cloudflared.this",
       ],
     });
-    expect(
-      expression(access, "cloudflare_zero_trust_access_application.ssh", "policies"),
-    ).toEqual({
+    expect(expression(access, "cloudflare_zero_trust_access_application.ssh", "policies")).toEqual({
       references: [
         "cloudflare_zero_trust_access_policy.ssh[0].id",
         "cloudflare_zero_trust_access_policy.ssh[0]",

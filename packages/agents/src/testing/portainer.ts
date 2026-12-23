@@ -439,11 +439,11 @@ export function fakeCertificate(seed = "portainer certificate") {
 }
 
 /**
- * `show -json` of the Portainer root `plan` renders (its Cloudflare Tunnels and
- * Access), on a later plan with every id known, in the fake zone provision learns
- * (`example.com`): the app's tunnel in web mode `tunnel` and, when Cloudflare redeploys, the
- * webhook's tunnel with its record, the deploy's Access, and the root's `portainer_hostname` and
- * sensitive `portainer_origin`. No policy fails.
+ * `show -json` of the Portainer root `plan` renders (its Cloudflare Tunnels and Access), on a later
+ * plan with every id known, in the fake zone provision learns (`example.com`): the app's tunnel in
+ * web mode `tunnel` and, when Cloudflare redeploys, the webhook's tunnel with its record, the
+ * deploy's Access, and the root's `portainer_hostname` and sensitive `portainer_origin`. No policy
+ * fails.
  */
 export function portainerPlanJson(plan: DeployPlan) {
   const resource = (
