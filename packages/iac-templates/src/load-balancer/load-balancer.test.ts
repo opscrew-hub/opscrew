@@ -478,7 +478,8 @@ describe("Feature 058 Wave A: managed cloud load balancers (Hetzner & DigitalOce
 });
 
 const tofuBin = process.env.OPSCREW_TOFU_BIN ?? findExecutable("tofu");
-const NETWORK_ERROR = /failed to query available provider packages|could not connect|no such host/i;
+const NETWORK_ERROR =
+  /failed to query available provider packages|dial tcp|no such host|i\/o timeout|connection (?:refused|reset)|network is unreachable|TLS handshake|context deadline exceeded|could not connect/i;
 
 describe.skipIf(!tofuBin)(
   "Feature 058 Wave A: tofu validate on rendered Hetzner and DigitalOcean load balancer roots",
