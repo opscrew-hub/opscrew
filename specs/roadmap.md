@@ -36,6 +36,11 @@ Docker Swarm in Portainer.
   own network, so the live database keeps its address and settings. Starts after
   [#540](https://github.com/opscrew-hub/opscrew/issues/540).
   [specs/104-cloud-data/](104-cloud-data/).
+- **`105` An app whose server is lost for good**
+  ([#544](https://github.com/opscrew-hub/opscrew/issues/544), 0.2.18). One command moves the app to a
+  new server without the old one: with its promoted database, from an off-server copy, or empty by
+  the user's word. It also takes out a lost extra server, which fails every deploy today.
+  [specs/105-lost-server/](105-lost-server/).
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
