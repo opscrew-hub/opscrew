@@ -1155,6 +1155,50 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
     expect(await calls({ log: closed })).toEqual([[], []]);
   }, 600_000);
 
+  it("tries a front proxy update that failed again only after the cooldown, but at once for a new attempt", async () => {
+    const nowSec = 1_760_000_600;
+    const run = async (at: number, options: AutoscaleFixtureOptions) => {
+      const res = await runAutoscaleFixture({
+        nowSec: nowSec + at,
+        activeCopies: [],
+        primaryCpuPercent: 50,
+        log: alertLine("run-x"),
+        ...options,
+      });
+      expect([res.exitCode, res.stderr]).toEqual([0, ""]);
+      const updates = res.events.filter((e) => e.startsWith("start.sh:")).length;
+      return { state: res.state, seen: [updates, res.actions.slice(1).map((a) => a.action)] };
+    };
+    const failed = await run(0, { startUpstreamsExitCode: 1 });
+    expect(failed.seen).toEqual([1, []]);
+    expect(failed.state).toMatchObject({ upstreamsTriedAtMs: nowSec * 1000 });
+    expect(failed.state).not.toHaveProperty("lease");
+
+    // The alert stays, and the time isn't put off by the runs between.
+    let state = failed.state;
+    for (const at of [60, 299]) {
+      const waits = await run(at, { state });
+      expect(waits.seen).toEqual([0, []]);
+      expect(waits.state).toMatchObject({ upstreamsTriedAtMs: nowSec * 1000 });
+      state = waits.state;
+    }
+    const still = await run(300, { state, startUpstreamsExitCode: 1 });
+    expect(still.seen).toEqual([1, []]);
+    expect(still.state).toMatchObject({ upstreamsTriedAtMs: (nowSec + 300) * 1000 });
+    const works = await run(300, { state });
+    expect(works.seen).toEqual([1, ["resumed"]]);
+    expect(works.state).not.toHaveProperty("upstreamsTriedAtMs");
+    // The server's clock was set back.
+    expect((await run(-60, { state })).seen).toEqual([1, ["resumed"]]);
+
+    const attempt = await run(60, {
+      primaryCpuPercent: 90,
+      state: { ...state, cpuHotSinceMs: (nowSec - 240) * 1000 },
+    });
+    expect(attempt.seen).toEqual([1, ["scale-out"]]);
+    expect(attempt.state).not.toHaveProperty("upstreamsTriedAtMs");
+  }, 600_000);
+
   it("honors live lease left by another run and proceeds once lease expires", async () => {
     const nowSec = 1_760_000_600;
     const liveLease = await runAutoscaleFixture({

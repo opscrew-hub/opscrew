@@ -629,6 +629,8 @@ PREV_MEM_HOT_MS=""
 PREV_MEM_COOL_MS=""
 PREV_UNREACHABLE_MS=""
 PREV_NO_FIGURES_MS=""
+# When a run without a scaling attempt last tried to update the front proxy, unless that worked.
+UPSTREAMS_TRIED_MS=""
 
 if [ -f "$STATE_FILE" ]; then
   _st_vals=$(awk '
@@ -646,11 +648,12 @@ if [ -f "$STATE_FILE" ]; then
       return ""
     }
     END {
-      printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n", \\
+      printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n", \\
         num("lastScaleAtMs"), str("holder"), num("expiresAtMs"), \\
         num("cpuHotSinceMs"), num("cpuCoolSinceMs"), \\
         num("memHotSinceMs"), num("memCoolSinceMs"), \\
-        num("unreachableSinceMs"), num("noFiguresSinceMs")
+        num("unreachableSinceMs"), num("noFiguresSinceMs"), \\
+        num("upstreamsTriedAtMs")
     }
   ' "$STATE_FILE")
   PREV_LAST_SCALE_MS=$(printf '%s\\n' "$_st_vals" | sed -n '1p')
@@ -662,6 +665,7 @@ if [ -f "$STATE_FILE" ]; then
   PREV_MEM_COOL_MS=$(printf '%s\\n' "$_st_vals" | sed -n '7p')
   PREV_UNREACHABLE_MS=$(printf '%s\\n' "$_st_vals" | sed -n '8p')
   PREV_NO_FIGURES_MS=$(printf '%s\\n' "$_st_vals" | sed -n '9p')
+  UPSTREAMS_TRIED_MS=$(printf '%s\\n' "$_st_vals" | sed -n '10p')
 fi
 NEW_NO_FIGURES_MS="$PREV_NO_FIGURES_MS"
 
@@ -701,6 +705,7 @@ write_state() {
   if [ -n "$_ws_mem_cool" ]; then _ws_extra="$_ws_extra,\\"memCoolSinceMs\\":$_ws_mem_cool"; fi
   if [ -n "$_ws_unreach" ]; then _ws_extra="$_ws_extra,\\"unreachableSinceMs\\":$_ws_unreach"; fi
   if [ -n "$NEW_NO_FIGURES_MS" ]; then _ws_extra="$_ws_extra,\\"noFiguresSinceMs\\":$NEW_NO_FIGURES_MS"; fi
+  if [ -n "$UPSTREAMS_TRIED_MS" ]; then _ws_extra="$_ws_extra,\\"upstreamsTriedAtMs\\":$UPSTREAMS_TRIED_MS"; fi
 ${w ? WORKERS_STATE_PART : ""}
   printf '{"armed":true,"cooldownSeconds":%s,"activeStatelessCopies":%s%s}\\n' \\
     "$COOLDOWN_SEC" "$_ws_active_json" "$_ws_extra" > "$_ws_tmp"
@@ -723,6 +728,17 @@ if [ ! -f "$COPY_KEY" ] || [ ! -f "$KNOWN_HOSTS" ]; then
   append_action "refused-state" "Copy-control SSH key or known_hosts is missing on app." "" true "$EXPECTED_RECIPE_SHA"
   exit 1
 fi
+
+update_upstreams() {
+  if [ ! -f "$START_SCRIPT" ] || ! OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1; then return 1; fi
+  UPSTREAMS_TRIED_MS=""
+}
+
+# An update may ask for a certificate too, and those are limited: one that failed waits for the cooldown.
+upstreams_due() {
+  if [ -z "$UPSTREAMS_TRIED_MS" ] || [ "$UPSTREAMS_TRIED_MS" -gt "$NOW_MS" ]; then return 0; fi
+  [ $(( (NOW_MS - UPSTREAMS_TRIED_MS) / 1000 )) -ge "$COOLDOWN_SEC" ]
+}
 
 ${p ? POOL_SETUP : ""}${w ? `${workersObserve(p)}web_observe() {\n` : ""}# 4. Observe live status of every declared copy (ADR 0042 D6: observed, not remembered).
 ACTIVE_LIST_FILE_PRESENT=no
@@ -955,8 +971,6 @@ scaling_due() {
   [ "$(printf '%s\\n' "$NEW_CPU_COOL_MS" "$NEW_MEM_COOL_MS" | grep -c .)" = "$(printf '%s\\n' "$TRIGGERS_TABLE" | grep -c .)" ]
 }
 
-update_upstreams() { [ -f "$START_SCRIPT" ] && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1; }
-
 # A long wait leaves its mark in between, so it isn't taken for a controller that stopped.
 wait_marked() {
   _wm_left=$1
@@ -978,13 +992,19 @@ stop_unused() {
 
 ${p ? POOL_WEB_ACT : ""}case "$DEC_ACTION" in
   noop|cooldown)
-    release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+    _closing=no
     # A cooldown only puts off an attempt, perhaps one that failed before. The front proxy may still
     # have another list than this controller, which an update that works puts right.
     if [ "$DEC_ACTION" = noop ] && [ "$NO_FIGURES_SAID$LEFT_COPY" = no ] && ! scaling_due && alert_open${
       w ? ' && ! scaled_worker "$ALERT_WORKER"' : ""
-    } && update_upstreams; then
+    } && upstreams_due; then
+      # Noted before the try, so that one cut off counts too.
+      _closing=yes UPSTREAMS_TRIED_MS=$NOW_MS
+    fi
+    release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+    if [ "$_closing" = yes ] && update_upstreams; then
       close_alert
+      release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
     fi
 ${p ? "    stop_left\n" : ""}    exit 0
     ;;
@@ -1065,7 +1085,7 @@ ${p ? POOL_WEB_CLAIM : ""}    # Write lastScaleAtMs BEFORE acting so cooldown co
       fi
     done < "$_copies_tmp"
     write_active_copies "$NEXT_ACTIVE"
-    if [ ! -f "$START_SCRIPT" ] || ! OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1; then
+    if ! update_upstreams; then
       write_active_copies "$OBSERVED_ACTIVE"
       release_lease "$OBSERVED_JSON" "$NOW_MS" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS"
       append_action "refused-state" "Updating front upstreams for copy $DEC_ENSURE failed; reverted active-copies." "" true "$EXPECTED_RECIPE_SHA"
@@ -1102,7 +1122,7 @@ ${p ? POOL_WEB_CLAIM : ""}    # Write lastScaleAtMs BEFORE acting so cooldown co
       NEXT_ACTIVE="\${NEXT_ACTIVE:+$NEXT_ACTIVE }$_on"
     done
     write_active_copies "$NEXT_ACTIVE"
-    if [ ! -f "$START_SCRIPT" ] || ! OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1; then
+    if ! update_upstreams; then
       write_active_copies "$OBSERVED_ACTIVE"
       release_lease "$OBSERVED_JSON" "$NOW_MS" "$NEW_CPU_HOT_MS" "" "$NEW_MEM_HOT_MS" ""
       append_action "refused-state" "Removing copy $DEC_REMOVE from front upstreams failed; reverted active-copies." "" true "$EXPECTED_RECIPE_SHA"

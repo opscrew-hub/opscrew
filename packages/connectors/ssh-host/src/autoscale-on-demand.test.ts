@@ -499,15 +499,27 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
   );
 
   it(
-    "keeps the front's list when it can't be told that a server is gone",
+    "keeps the front's list when it can't be told that a server is gone, and tries again after the cooldown",
     async () => {
       const pool = await Pool.create(web(), { "web-2": "waiting 12" });
       pool.says("web-2 used");
       pool.fleet.write("apps/shop/.controllers/active-copies", "web-2\n");
-      pool.fleet.write("apps/shop/.controllers/start.sh", "exit 1\n");
-      pool.fleet.run(0);
-      expect(pool.copies).toEqual(["web-2"]);
-      expect([pool.said, pool.mark]).toEqual([["refused-state!"], "refused"]);
+      const front = pool.fleet.read("apps/shop/.controllers/start.sh");
+      pool.fleet.write("apps/shop/.controllers/start.sh", `${front}exit 1\n`);
+      // An update may ask for a certificate, and those are limited.
+      for (const [at, events] of [
+        [0, ["edge upstreams"]],
+        [60, []],
+        [300, ["edge upstreams"]],
+      ] as const) {
+        expect(pool.fleet.run(at)).toEqual(events);
+        expect(pool.copies).toEqual(["web-2"]);
+        expect([pool.said, pool.mark]).toEqual([["refused-state!"], "refused"]);
+      }
+      pool.fleet.write("apps/shop/.controllers/start.sh", front);
+      expect(pool.fleet.run(600)).toEqual(["edge upstreams"]);
+      expect([pool.copies, pool.said]).toEqual([[], ["refused-state!", "scale-in"]]);
+      expect(pool.fleet.state).not.toHaveProperty("upstreamsTriedAtMs");
     },
     SLOW,
   );

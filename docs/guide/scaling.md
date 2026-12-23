@@ -507,8 +507,10 @@ until then the old one keeps running.
   that is when the next attempt works or the load (a worker's queue) has dropped. While a copy that
   should be off still runs, the alert stays open. A web copy that started but doesn't answer its
   health check, or that the reverse proxy couldn't be told about, is stopped again until the next
-  attempt. `npx opscrew provision` closes the alert
-  about a changed recipe, and the one about a worker or web copies that you stopped scaling.
+  attempt. Before it closes a web copy's alert, the controller updates the reverse proxy once more; if
+  that fails, the alert stays open and the update is tried again after `cooldownSeconds`.
+  `npx opscrew provision` closes the alert about a changed recipe, and the one about a worker or web
+  copies that you stopped scaling.
 
 ## Workers that scale on their queue
 

@@ -229,18 +229,27 @@ done < "$_copies_tmp"
 LEFT_COPY="$LEFT_SERVERS$WEB_LEFT"
 write_wanted
 
+keep_state() {
+  write_state "$(names_to_json_array "$OBSERVED_ACTIVE")" "$PREV_LAST_SCALE_MS" "$PREV_LEASE_HOLDER" "$PREV_LEASE_EXPIRES_MS" "$PREV_CPU_HOT_MS" "$PREV_CPU_COOL_MS" "$PREV_MEM_HOT_MS" "$PREV_MEM_COOL_MS" ""
+}
 # A copy whose server is gone gets no more requests, whatever comes back under its name.
 if [ -n "$WEB_GONE" ]; then
   _wg_rest=""
   for _wg_name in $FILE_ACTIVE_SET; do
     case ", $WEB_GONE," in *", $_wg_name,"*) ;; *) _wg_rest="\${_wg_rest:+$_wg_rest }$_wg_name" ;; esac
   done
-  write_active_copies "$_wg_rest"
-  if [ -f "$START_SCRIPT" ] && OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1; then
+  _wg_told=no
+  if upstreams_due; then
+    # Noted before the try, so that one cut off counts too.
+    UPSTREAMS_TRIED_MS=$NOW_MS
+    keep_state
+    write_active_copies "$_wg_rest"
+    if update_upstreams; then _wg_told=yes; else write_active_copies "$FILE_ACTIVE_SET"; fi
+  fi
+  if [ "$_wg_told" = yes ]; then
     append_action "scale-in" "No server is left for $WEB_GONE, so no more requests go there." "$(names_to_json_array "$_wg_rest")" false "$EXPECTED_RECIPE_SHA"
   else
-    write_active_copies "$FILE_ACTIVE_SET"
-    append_action "refused-state" "No server is left for $WEB_GONE, but the front still sends requests there: updating its upstreams failed. The next run tries again." "" true "$EXPECTED_RECIPE_SHA"
+    append_action "refused-state" "No server is left for $WEB_GONE, but the front still sends requests there: updating its upstreams failed. It is tried again every \${COOLDOWN_SEC}s." "" true "$EXPECTED_RECIPE_SHA"
     POOL_BUSY=yes
   fi
 fi
@@ -251,7 +260,7 @@ export function poolWebBusy(end: string): string {
   return `# A server is made or deleted: the web copies get no other change until then, and the load counts on
 # from where it began.
 if [ "$POOL_BUSY" = yes ]; then
-  write_state "$(names_to_json_array "$OBSERVED_ACTIVE")" "$PREV_LAST_SCALE_MS" "$PREV_LEASE_HOLDER" "$PREV_LEASE_EXPIRES_MS" "$PREV_CPU_HOT_MS" "$PREV_CPU_COOL_MS" "$PREV_MEM_HOT_MS" "$PREV_MEM_COOL_MS" ""
+  keep_state
   ${end}
 fi
 
