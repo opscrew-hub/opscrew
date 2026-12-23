@@ -526,13 +526,33 @@ task or a deployment starts.
 
 ## 8. Day-2 operations and teardown
 
-- **Status & CloudWatch logs:** `npx opscrew status` and `npx opscrew logs` read live AWS service
-  health, the app's address (`app_endpoint`), CloudWatch alarms, and redacted CloudWatch Logs.
-  `npx opscrew verify` checks the domain, or that address when there's no domain.
-- **Snapshots & restore drills:** `npx opscrew snapshot` manages RDS snapshots and supports
-  isolated throwaway restore drills (`PubliclyAccessible=false`, automatically cleaned up).
-- **Retargeting from a VPS:** `npx opscrew retarget --to aws` defaults to `ec2-compose` for a
-  zero-rewrite move before you opt into managed ECS/RDS services.
+- **Status:** `npx opscrew status` shows whether the ECS service runs, how many copies, and the app's
+  address (`app_endpoint`). On Lambda and Lightsail it shows the address but doesn't read whether the
+  app runs. On EC2 + Compose it also reads the server, as on OpsCrew's servers. `npx opscrew verify`
+  checks that the app answers at your domain, or at that address when there's no domain.
+- **Logs:** `npx opscrew logs` reads the app's lines from CloudWatch Logs (from Docker on EC2 +
+  Compose), secrets masked, oldest first; `--since` and `--tail` work. CloudWatch's lines can't be
+  followed (`--follow`) or read for one service (`--service`) or a failed release (`--failed`), and
+  OpsCrew says so. For Lightsail it names AWS's own command.
+- **Drift:** `npx opscrew drift` compares the infrastructure files with your plan and names what was
+  changed at AWS outside OpsCrew, setting by setting, the fewest and most copies of the service
+  included. It changes nothing.
+- **Advice:** `npx opscrew advise` gives advice on cost and safety. With ECS autoscaling on, once it
+  has run all its copies for 24 hours, it proposes to raise `compute.maxCopies`, or to turn on
+  `compute.allowScaleInRemoval` when it may never stop one. It changes nothing.
+- **Security check:** `npx opscrew secure` scans the repository and your domain's settings. AWS runs
+  the servers, so there is no server check, except on EC2 + Compose.
+- **Snapshots:** `npx opscrew snapshot list` lists the backups of the app's RDS database, and
+  `npx opscrew snapshot` takes one once you approve its hash. Restore, delete, schedule and test them
+  in the RDS console: OpsCrew doesn't do that on AWS yet, and refuses those commands.
+- **Secrets:** `npx opscrew rotate app:<NAME>` writes a secret's new value to the store of section 7
+  once you approve its hash. Set the variable to the new value in your terminal first, and start a
+  deploy afterwards. OpsCrew keeps no old value, so there is no undo. Provision also
+  writes the values set in its terminal, so don't leave an old one there. On EC2 + Compose, change the
+  value where provision reads it and run `npx opscrew provision`.
+- **Not on AWS:** `npx opscrew rollback` (revert the commit and push instead), `start`, `stop` and
+  `restart`, and `npx opscrew retarget`, to AWS or away from it. To move an app, copy its data out
+  yourself, run `npx opscrew destroy`, then `interview`, `design` and `provision` for the new place.
 - **Teardown:** `npx opscrew destroy` generates an OpenTofu destroy plan and requires your typed
   confirmation of the app name bound to the destroy plan's SHA-256 hash. Once the AWS resources are
   gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the ACM

@@ -2,7 +2,7 @@
  * Azure operational phases (Feature 038, T3806):
  * status, logs (Log Analytics), verify, drift, backups/restore drills (approval-gated),
  * Key Vault secret rotation (out-of-band), advise, destroy (typed confirmation + hash-bound apply),
- * and retarget --to azure (`vm-compose` bridge).
+ * and `planAzureRetarget`, which no command uses: `opscrew retarget` refuses Azure (issue #531).
  */
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";

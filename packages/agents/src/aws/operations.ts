@@ -1,7 +1,8 @@
 /**
  * AWS operational phases (Feature 034, T3409):
  * status, logs (CloudWatch), verify, drift, snapshot/restore drills, rotate (out-of-band),
- * advise, destroy (typed confirmation + hash-bound apply), and retarget --to aws (`ec2-compose`).
+ * advise, destroy (typed confirmation + hash-bound apply), and `planAwsRetarget`, which no command
+ * uses: `opscrew retarget` refuses AWS (issue #531).
  */
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -923,7 +924,7 @@ export async function runAwsDestroy(
 }
 
 /**
- * `opscrew retarget --to aws` planner: produces a zero-rewrite `ec2-compose` (or requested preset)
+ * A move's plan to AWS, which no command uses yet (issue #531): produces a zero-rewrite `ec2-compose` (or requested preset)
  * AWS target and zero-downtime migration checklist from an existing deployment plan.
  */
 export async function planAwsRetarget(

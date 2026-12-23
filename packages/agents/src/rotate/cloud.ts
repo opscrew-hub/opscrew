@@ -116,14 +116,14 @@ export async function rotateCloudAppSecrets(
   const values = variables.map((name) => ({ name, value: deps.env[name] ?? "" }));
   const rotated = await write(deps, plan, values, options.engine);
   const workflow = posix.basename(plan.cicd.workflowPath);
-  const vault =
+  const note =
     plan.target.provider === "azure"
       ? " On Azure the app reads its secrets from the Key Vault itself; OpsCrew doesn't pass them to it as environment variables."
-      : "";
+      : " `opscrew provision` also writes the values set in its terminal, so don't leave an old one there.";
   return {
     hash: rotated.planHash,
     names: variables,
-    next: `run the ${workflow} workflow in GitHub (or push to ${plan.cicd.branch}): the app reads the new ${variables.length === 1 ? "value" : "values"} when a deploy starts it again.${vault}`,
+    next: `run the ${workflow} workflow in GitHub (or push to ${plan.cicd.branch}): the app reads the new ${variables.length === 1 ? "value" : "values"} when a deploy starts it again.${note}`,
   };
 }
 
