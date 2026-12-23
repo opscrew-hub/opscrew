@@ -3,6 +3,7 @@ import {
   ensureStateDir,
   errorMessage,
   exists,
+  listText,
   type ProjectPaths,
   toPosixRelative,
 } from "@opscrew/core";
@@ -40,6 +41,7 @@ import {
   gitClient,
   hidePortainerAddress,
   type OwnServerConnection,
+  platformBesideGitHub,
   readAdoptedServer,
   readCreatedServer,
   readOwnServer,
@@ -496,7 +498,9 @@ export async function runInterview(
     const serverless = noWeb
       ? []
       : await serverlessTargetsFor(paths.root, facts, previous?.keepExternalServices ?? {}, noWeb);
+    const platform = await platformBesideGitHub(deps, previousPlan);
     const context: InterviewContext = {
+      ...(platform !== undefined ? { platform } : {}),
       ...(inferredProvider !== undefined ? { inferredProvider } : {}),
       ...(!noWeb && hostingReach(deps.env) !== undefined ? { hosting: true } : {}),
       ...(options.repositoryPrivate !== undefined
@@ -609,6 +613,20 @@ export async function runInterview(
       // unless a terminal asks it later.
       if (askBudget === undefined) parse({}, false);
       throw error;
+    }
+    if (platform !== undefined) {
+      // OpsCrew signs images and tags deploys only on GitHub: neither answer is kept here.
+      const { signImages, deployTags, ...rest } = requirements;
+      requirements = rest;
+      const asked = [
+        ...(signImages === true ? ["signing images"] : []),
+        ...(deployTags !== undefined && deployTags !== "off" ? ["tagging deploys"] : []),
+      ];
+      if (asked.length > 0) {
+        reporter.warn(
+          `Left out of your answers: ${listText(asked)}. OpsCrew does that only for a repository on GitHub so far, and this one is on ${platform}.`,
+        );
+      }
     }
     skipped = skippedQuestionIdsForProvider(requirements.provider);
     // Asked once the provider and region are known: a hosted service's question names the price

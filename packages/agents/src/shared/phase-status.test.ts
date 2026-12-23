@@ -51,6 +51,20 @@ describe("supplyChainLines", () => {
     expect(lines[1]).toBe("Deploy tags: off. They work only for a repository on GitHub.");
   });
 
+  it("says that a plan's signing and deploy tags do nothing on another platform", () => {
+    const { cicd } = testPlan();
+    const lines = supplyChainLines({
+      supplyChain: { sign: true },
+      cicd: { ...cicd, provider: "gitlab-ci", deployTags: { enabled: true, release: false } },
+    });
+    expect(lines[0]).toBe(
+      "Image signing: NOT done, although supplyChain.sign is true. It works only for a repository on GitHub.",
+    );
+    expect(lines[1]).toBe(
+      "Deploy tags: not made, although cicd.deployTags.enabled is true. They work only for a repository on GitHub.",
+    );
+  });
+
   it("shows signing, tags with a release, and retention turned off", () => {
     const plan = testPlan();
     expect(

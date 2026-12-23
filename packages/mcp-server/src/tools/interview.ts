@@ -19,6 +19,7 @@ import {
   inferredAnswers,
   NEW_CERTIFICATE_WARNING,
   type PhaseDeps,
+  platformBesideGitHub,
   type PortainerAccess,
   PortainerCertificateError,
   type PortainerInterviewOptions,
@@ -48,6 +49,7 @@ import {
   type QuestionId,
   type Requirements,
   readArtifact,
+  readOptionalArtifact,
 } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
@@ -328,7 +330,13 @@ async function loadInterviewContext(phase: PhaseDeps, appKey: string | undefined
   );
   // A hosting account is offered when the environment reaches one, as in `opscrew interview`.
   const hosting = hostingReach(env);
+  // Signing and deploy tags are asked only for a repository on GitHub, as in `opscrew interview`.
+  const platform = await platformBesideGitHub(
+    phase,
+    await readOptionalArtifact("plan", paths.files.plan).catch(() => undefined),
+  );
   const context = {
+    ...(platform !== undefined ? { platform } : {}),
     ...(inferredProvider !== undefined ? { inferredProvider } : {}),
     ...(hosting !== undefined ? { hosting: true } : {}),
     ...(isPrivate !== undefined ? { repositoryPrivate: isPrivate } : {}),

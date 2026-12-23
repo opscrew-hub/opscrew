@@ -100,6 +100,28 @@ function textOf(result: CallToolResult): string {
 }
 
 describe("opscrew_interview_questions signing and deploy-tags defaults", () => {
+  it("are asked only for a repository on GitHub", async () => {
+    const ids = async (origin: string) => {
+      const runner = new ScriptedRunner((_command, args) => ({
+        exitCode: 0,
+        stdout: args.includes("get-url") ? `${origin}\n` : "true\n",
+        stderr: "",
+      }));
+      const { call } = await connect({}, { runner });
+      const result = await call("opscrew_interview_questions", { advanced: true });
+      expect(result.isError, textOf(result)).toBeFalsy();
+      const data = result.structuredContent as { questions: { id: string }[] };
+      return data.questions.map((q) => q.id);
+    };
+    expect(await ids("https://github.com/acme/shop.git")).toEqual(
+      expect.arrayContaining(["signImages", "deployTags"]),
+    );
+    const codeberg = await ids("https://codeberg.org/acme/shop.git");
+    expect(codeberg).toContain("uptime");
+    expect(codeberg).not.toContain("signImages");
+    expect(codeberg).not.toContain("deployTags");
+  });
+
   it("come from plan.yaml when it exists, so a rerun keeps the user's settings there", async () => {
     const { call, root } = await connect({});
     const saved = await call("opscrew_save_requirements", {
