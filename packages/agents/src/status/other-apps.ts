@@ -70,6 +70,41 @@ export function sharedPortsStep(ports: readonly string[], first: string, root: s
 }
 
 /**
+ * What stays open once the second app `plan` is removed: its public ports the plan of its first
+ * app still lists in `target.sharedPorts`, so the server's cloud firewall lets them in, with the
+ * step that closes them. When this computer can't read the first app's plan, every public port of
+ * the app may be one. None for any other app, and once the first app's plan lists none of them.
+ */
+export async function removedAppPortsLines(
+  deps: { paths: ProjectPaths },
+  plan: DeployPlan,
+): Promise<string[]> {
+  if (plan.target.provider !== "own" || plan.target.shares === undefined) return [];
+  const own = allPublicPortsOf(plan).map((entry) => `${entry.port}/${entry.protocol}`);
+  if (own.length === 0) return [];
+  const name = plan.target.shares.app;
+  const ref = await readShares(deps.paths);
+  // The app is gone by now: a first app's folder that can't be read only makes the line less exact.
+  const readFirst = async () =>
+    ref === undefined
+      ? undefined
+      : readOptionalArtifact("plan", firstAppPaths(deps.paths, ref).files.plan);
+  const first = await readFirst().catch(() => undefined);
+  const closed = first === undefined ? [] : portsNotShared(plan, first);
+  const ports = own.filter((rule) => !closed.includes(rule));
+  if (ports.length === 0) return [];
+  const one = ports.length === 1;
+  const folder = first === undefined || ref === undefined ? "" : ` (${ref.root})`;
+  const state =
+    first === undefined
+      ? `The firewall of "${name}"'s server may still let ${listText(ports)} in`
+      : `${listText(ports)} ${one ? "is" : "are"} still open in the firewall of "${name}"'s server, though nothing of this app answers there`;
+  return [
+    `${state}. To close ${one ? "it" : "them"}, in the folder of "${name}"${folder}, run \`opscrew design\`, then \`opscrew provision\`.`,
+  ];
+}
+
+/**
  * The second app's status line while its first app's plan, read from the first app's folder on
  * this computer, doesn't list its public ports (spec FR-9428): `2466/udp and 2467/udp aren't open
  * in the firewall of "shop"'s server yet: …`. None for any other app, once every port is

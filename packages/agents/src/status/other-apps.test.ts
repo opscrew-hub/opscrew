@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import {
@@ -18,7 +19,7 @@ import {
   sharedServerProject,
   testPlan,
 } from "../testing";
-import { otherAppsLines, secondAppPortsLines } from "./other-apps";
+import { otherAppsLines, removedAppPortsLines, secondAppPortsLines } from "./other-apps";
 import { componentStatusReport } from "./run";
 
 /** The first app's deps and plan, with a server whose inspection reports `facts` (or throws). */
@@ -139,6 +140,38 @@ describe("a second app's ports in its first app's firewall (094 T9412, FR-9428)"
     // An app with no public ports, and the first app itself, have nothing to say.
     expect(await secondAppPortsLines(s.deps, inventoryPlan())).toEqual([]);
     expect(await secondAppPortsLines(s.deps, first)).toEqual([]);
+  });
+
+  it("says after the app's removal which of its ports the first app's plan still opens, and what closes them", async () => {
+    const s = await secondAppProject();
+    const plan = inventoryWithPorts();
+    // The first app's plan lists none of them: nothing is open.
+    expect(await removedAppPortsLines(s.deps, plan)).toEqual([]);
+    const first = await readArtifact("plan", s.shared.first.files.plan);
+    const listing = async (ports: number[]) =>
+      writeArtifact("plan", s.shared.first.files.plan, {
+        ...first,
+        target: {
+          ...first.target,
+          sharedPorts: ports.map((port) => ({ app: "inventory", port, protocol: "udp" })),
+        },
+      } as DeployPlan);
+    await listing([2466]);
+    expect(await removedAppPortsLines(s.deps, plan)).toEqual([
+      `2466/udp is still open in the firewall of "shop"'s server, though nothing of this app answers there. To close it, in the folder of "shop" (${s.shared.ref.root}), run \`opscrew design\`, then \`opscrew provision\`.`,
+    ]);
+    await listing([2466, 2467]);
+    expect(await removedAppPortsLines(s.deps, plan)).toEqual([
+      `2466/udp and 2467/udp are still open in the firewall of "shop"'s server, though nothing of this app answers there. To close them, in the folder of "shop" (${s.shared.ref.root}), run \`opscrew design\`, then \`opscrew provision\`.`,
+    ]);
+    // An app with no public ports, and the first app itself, leave nothing open.
+    expect(await removedAppPortsLines(s.deps, inventoryPlan())).toEqual([]);
+    expect(await removedAppPortsLines(s.deps, first)).toEqual([]);
+    // Without the first app's folder on this computer, the ports may be open.
+    await rm(s.shared.ref.root, { recursive: true, force: true });
+    expect(await removedAppPortsLines(s.deps, plan)).toEqual([
+      'The firewall of "shop"\'s server may still let 2466/udp and 2467/udp in. To close them, in the folder of "shop", run `opscrew design`, then `opscrew provision`.',
+    ]);
   });
 
   it("ends the second app's provision with the first app's next step, naming the ports", async () => {
