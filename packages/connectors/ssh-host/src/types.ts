@@ -330,8 +330,11 @@ export const DesiredPlatformRunnerSchema = z.strictObject({
       sha256: RunnerSha256Schema,
     })
     .optional(),
-  /** The Git host no longer lists the runner: one on the server is registered again. */
-  unlisted: z.literal(true).optional(),
+  /**
+   * The ids under which the Git host lists runners of this name; absent when nobody asked it. A
+   * runner on the server whose own id is not among them is registered again.
+   */
+  listedIds: z.array(z.number().int().positive()).optional(),
 });
 export type DesiredPlatformRunner = z.infer<typeof DesiredPlatformRunnerSchema>;
 

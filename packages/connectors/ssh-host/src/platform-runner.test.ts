@@ -125,11 +125,12 @@ describe.each(PLATFORMS)("the platform-runner step (%s)", (platform) => {
     expect(calls.map((call) => [call.name, call.asUser ?? "root"])).toEqual([
       ["platform-runner.check", "deploy"],
       ["platform-runner.root.apply", "root"],
+      ["platform-runner.download.apply", "deploy"],
       ["platform-runner.apply", "deploy"],
       ["platform-runner.verify", "deploy"],
     ]);
     // The secrets go on stdin to the step's own script alone, and nowhere else.
-    expect(calls[2]?.input).toBe(`${git.token}\n41\n11111111-2222-3333-4444-555555555555\n`);
+    expect(calls[3]?.input).toBe(`${git.token}\n41\n11111111-2222-3333-4444-555555555555\n`);
     expect(`${canonicalJson(plan)}${hostPlanHash(plan)}`).not.toContain(git.token);
     expect(JSON.stringify(result)).not.toContain(git.token);
     for (const call of fake.calls) {
@@ -152,7 +153,7 @@ describe.each(PLATFORMS)("the platform-runner step (%s)", (platform) => {
   it("registers it again when the Git host no longer lists it, although the server is as planned", async () => {
     const fake = new FakeHost();
     await installed(fake, platform);
-    const plan = await planFor(fake, wants(fake, desired(platform, { unlisted: true })));
+    const plan = await planFor(fake, wants(fake, desired(platform, { listedIds: [] })));
     expect(runnerStep(plan)).toMatchObject({
       state: "change",
       params: { id: 41, rewrite: true },
@@ -163,6 +164,34 @@ describe.each(PLATFORMS)("the platform-runner step (%s)", (platform) => {
     expect(git.calls).toEqual([
       'register {"app":"shop","name":"home-shop-prod","label":"opscrew-shop-prod","id":41}',
     ]);
+  });
+
+  it("asks the Git host for nothing until the runner's files are downloaded", async () => {
+    const fake = new FakeHost();
+    fake.failScripts.set("platform-runner.download.apply", "The runner could not be downloaded");
+    const git = platformApi(fake);
+    const plan = await planFor(fake, wants(fake, desired(platform)));
+    await expect(applyApproved(fake, plan, { platformRunner: git.api })).rejects.toThrow(
+      "could not be downloaded",
+    );
+    expect(git.calls).toEqual([]);
+    expect(fake.runners.size).toBe(0);
+  });
+
+  it("installs again after a run that registered it anew and then failed", async () => {
+    const fake = new FakeHost();
+    await installed(fake, platform);
+    // The Git host deleted 41 and lists 42 under the same name; the server still runs 41.
+    fake.failScripts.set("platform-runner.apply", "the connection dropped");
+    const first = await planFor(fake, wants(fake, desired(platform, { listedIds: [] })));
+    await expect(
+      applyApproved(fake, first, { platformRunner: platformApi(fake).api }),
+    ).rejects.toThrow();
+    fake.failScripts.clear();
+    const again = await planFor(fake, wants(fake, desired(platform, { listedIds: [42] })));
+    expect(runnerStep(again)).toMatchObject({ state: "change", params: { id: 41, rewrite: true } });
+    const same = await planFor(fake, wants(fake, desired(platform, { listedIds: [42, 41] })));
+    expect(runnerStep(same).state).toBe("in-place");
   });
 
   it("finishes an install that stopped before the runner registered, or removes it", async () => {
@@ -224,6 +253,7 @@ describe.each(PLATFORMS)("the platform-runner step (%s)", (platform) => {
       "runners.inspect",
       "platform-runner.check",
       "platform-runner.tools.apply",
+      "platform-runner.download.apply",
       "platform-runner.apply",
       "platform-runner.verify",
     ]);
@@ -347,6 +377,7 @@ describe("the runner's unit", () => {
 describe.skipIf(!BASH_AVAILABLE)("in a real shell", { timeout: 180_000 }, () => {
   const UNIT = "/home/deploy/.config/systemd/user/opscrew-runner-shop.service";
   const DIR = "/srv/runners/shop";
+  const FETCHED = "/home/deploy/.cache/opscrew-runner-shop";
 
   /** The deploy user on a prepared server; the "runner" records its arguments and environment. */
   function harness(): ShellHarness {
@@ -407,7 +438,7 @@ esac`,
   /** The apply with the downloaded binary swapped for the stand-in once its checksum passed. */
   const runnable = (h: ShellHarness, apply: string) =>
     apply.replace(
-      'install -m 0755 "$tmp/runner" "$DIR/runner"',
+      'install -m 0755 "$FETCHED/runner" "$DIR/runner"',
       `cp '${h.root}/state/fake-runner' "$DIR/runner"; chmod +x "$DIR/runner"`,
     );
 
@@ -422,14 +453,20 @@ esac`,
 
       // A download that is not the pinned one stops it before anything of it runs.
       h.write("/state/binary", "tampered\n");
-      const tampered = h.run(apply, stdin);
+      const tampered = h.run(setup.download ?? "");
       expect(tampered.status).not.toBe(0);
       expect(tampered.stderr).toContain("does not match its pinned SHA-256");
+      expect(h.exists(FETCHED)).toBe(false);
+      expect(h.run(apply, stdin).stderr).toContain("downloaded files are gone");
       expect(h.exists(DIR)).toBe(false);
       h.write("/state/binary", BINARY);
 
+      const downloaded = h.run(setup.download ?? "");
+      expect(downloaded.status, downloaded.stderr).toBe(0);
+      expect(h.exists(DIR)).toBe(false);
       const run = h.run(apply, stdin);
       expect(run.status, run.stderr).toBe(0);
+      expect(h.exists(FETCHED)).toBe(false);
       expect(`${run.stdout}${run.stderr}${h.calls().join("\n")}`).not.toContain(token);
       expect(h.read("/state/args") ?? "").not.toContain(token);
       const marker = h.read(`${DIR}/.opscrew-platform-runner`);
@@ -477,6 +514,7 @@ esac`,
 
       // A service that dies at once leaves the install unfinished, and the next run finishes it.
       h.write("/state/crashes", "");
+      expect(h.run(setup.download ?? "").status).toBe(0);
       const crashed = h.run(apply, stdin);
       expect(crashed.stderr).toContain("stopped right after it started");
       expect(h.read(`${DIR}/.opscrew-platform-runner`)).toBe(
@@ -499,7 +537,8 @@ esac`,
     async (platform) => {
       const { setup, remove } = await scriptsOf(platform);
       for (const [name, script] of [setup, remove].flatMap((set) => Object.entries(set))) {
-        if (!["check", "preApply", "apply", "verify", "postApply"].includes(name)) continue;
+        if (!["check", "preApply", "download", "apply", "verify", "postApply"].includes(name))
+          continue;
         const text = script as string;
         expect(shSyntax(text), name).toMatchObject({ ok: true });
         expect(shSyntax(asRoot("sudo", asDeployUser(text))), name).toMatchObject({ ok: true });
@@ -518,6 +557,7 @@ esac`,
     try {
       h.write("/state/refuse", "");
       const token = runnerToken("platform");
+      expect(h.run(setup.download ?? "").status).toBe(0);
       const run = h.run(runnable(h, setup.apply), `${token}\n\n\n`);
       expect(run.stderr).toContain("The runner could not register with Gitea (refused).");
       expect(run.stderr).not.toContain(token);

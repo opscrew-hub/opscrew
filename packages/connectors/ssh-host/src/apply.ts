@@ -800,7 +800,6 @@ async function fetchRunnerToken(ctx: Context, kind: "registration" | "remove"): 
   return token;
 }
 
-/** Runs one change step; false when the server shows it is already in place. */
 /**
  * What a `platform-runner` step's script reads from stdin: the platform registers the runner now,
  * and each secret goes to the redactor before anything else sees it.
@@ -825,6 +824,7 @@ async function registerPlatformRunner(
   return `${token}\n${id ?? ""}\n${uuid ?? ""}\n`;
 }
 
+/** Runs one change step; false when the server shows it is already in place. */
 async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Promise<boolean> {
   const own = (script: string, input?: string) =>
     wrap(ctx, step, script, input, scripts.asDeploy === true);
@@ -837,6 +837,9 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
 
   if (scripts.preApply !== undefined) {
     await runOk(ctx, wrap(ctx, step, scripts.preApply), scripts.timeoutMs, scripts.doing);
+  }
+  if (scripts.download !== undefined) {
+    await runOk(ctx, own(scripts.download), scripts.timeoutMs, scripts.doing);
   }
   if (scripts.platformRunner?.call === "remove") {
     const { call: _, ...runner } = scripts.platformRunner;

@@ -615,7 +615,7 @@ export class FakeHost implements RemoteExec {
       return this.runnerScript(name, params, input ?? "");
     }
     if (name === "platform-runner.tools.apply") return result();
-    if (/^platform-runner(\.remove)?\.(check|apply|verify)$/.test(name)) {
+    if (/^platform-runner(\.remove)?\.(check|apply|verify)$|^platform-runner\.download\.apply$/.test(name)) {
       if (!deploy) throw new Error(`fake host: ${name} must run as deploy`);
       return this.platformRunnerScript(name, params, input ?? "");
     }
@@ -3434,13 +3434,17 @@ export class FakeHost implements RemoteExec {
   private platformRunnerScript(name: string, p: Record<string, string>, input: string): CommandResult {
     const app = p.APP ?? "";
     const runner = this.runners.get(app);
-    if (name === "platform-runner.apply") {
-      const [token = "", id = ""] = input.split("\n");
-      if (!token) return fail("No runner token arrived on standard input, so OpsCrew did not change the runner.");
+    if (name === "platform-runner.download.apply") {
       if (!this.runnerPrepared) {
         return fail("/srv/runners is missing or not deploy's, so OpsCrew did not install the runner.");
       }
-      this.runnerLog.push(`install ${p.PLATFORM} ${p.URL} ${p.NAME} ${p.LABEL} ${p.VERSION} from ${p.BINARY_URL}`);
+      this.runnerLog.push(`download ${p.BINARY_URL}`);
+      return result();
+    }
+    if (name === "platform-runner.apply") {
+      const [token = "", id = ""] = input.split("\n");
+      if (!token) return fail("No runner token arrived on standard input, so OpsCrew did not change the runner.");
+      this.runnerLog.push(`install ${p.PLATFORM} ${p.URL} ${p.NAME} ${p.LABEL} ${p.VERSION}`);
       this.runners.set(app, {
         platform: p.PLATFORM as NonNullable<FakeRunner["platform"]>,
         registered: true,

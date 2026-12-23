@@ -304,6 +304,11 @@ export interface StepScripts {
   check: string;
   /** Changes that cannot cut access (package installs), run before the dead-man is armed. */
   preApply?: string;
+  /**
+   * Fetches what the apply installs, as the user the apply runs as, before the step asks the Git
+   * platform for anything: a failed download leaves the platform and the server as they were.
+   */
+  download?: string;
   apply: string;
   /** Exits 0 when the step's end state holds. */
   verify: string;
@@ -5937,7 +5942,7 @@ exec </dev/null
 
 const PlatformRunnerParams = DesiredPlatformRunnerSchema.omit({
   node: true,
-  unlisted: true,
+  listedIds: true,
 }).extend({
   app: AppNameSchema,
   user: z.literal("deploy"),
@@ -5952,9 +5957,10 @@ const PlatformRunnerParams = DesiredPlatformRunnerSchema.omit({
 
 /**
  * The runner of a Git platform other than GitHub (`params.platform`), in the folder, under the
- * user and in the systemd user service {@link runnerScripts} uses for GitHub's: the pinned files
- * checked by their SHA-256, the registration of {@link PLATFORM_RUNNER_KINDS} with what the platform returned while
- * this step runs, then the service. OpsCrew's file in the folder names the platform and repository
+ * user and in the systemd user service {@link runnerScripts} uses for GitHub's: the pinned files,
+ * downloaded and checked by their SHA-256 before the platform registers anything, the registration
+ * of {@link PLATFORM_RUNNER_KINDS} with what the platform returned while this step runs, then the
+ * service. OpsCrew's file in the folder names the platform and repository
  * from the start and the version and label only once it registered, so a stopped install is
  * finished, or removed, by the next run. A removal deletes the registration through the platform's
  * API first, so it never needs the server's copy of the token.
@@ -5969,6 +5975,9 @@ function platformRunnerScripts(plan: HostPlan, step: HostStep): StepScripts {
     USER_NAME: "deploy",
     UNIT: runnerUnit(app),
   };
+  // $FETCHED: where the download waits for the apply, in deploy's home, readable by deploy alone.
+  const helpers = `${RUNNER_HELPERS}
+FETCHED="$(getent passwd "$USER_NAME" | cut -d: -f6)/.cache/opscrew-runner-$APP"`;
   const asRoot = runAsOf(step) === "root";
   if (plan.purpose !== "setup" || step.params.remove === true) {
     const p = params(
@@ -5985,7 +5994,7 @@ function platformRunnerScripts(plan: HostPlan, step: HostStep): StepScripts {
     return scripts({
       name: "platform-runner.remove",
       params: base,
-      helpers: RUNNER_HELPERS,
+      helpers,
       verify: `  [ ! -e "$DIR" ] && [ ! -L "$DIR" ] && [ ! -e "$UNIT_FILE" ]`,
       apply: `exec </dev/null
 no_links "$RUNNERS_DIR" "$DIR"
@@ -5995,7 +6004,7 @@ if [ -e "$UNIT_FILE" ]; then
   rm -f "$UNIT_FILE"
   systemctl --user daemon-reload >/dev/null 2>&1 || true
 fi
-rm -rf "$DIR"`,
+rm -rf "$DIR" "$FETCHED"`,
       failed: "The runner's folder or its service's unit is still on the server.",
       platformRunner: { call: "remove", app, ...(p.id === undefined ? {} : { id: p.id }) },
       asDeploy: true,
@@ -6027,20 +6036,11 @@ rm -rf "$DIR"`,
       NAME: p.name,
       LABEL: p.label,
       VERSION: p.version,
-      BINARY_URL: p.url,
-      SHA256: p.sha256,
-      NODE_URL: p.nodeUrl ?? "",
-      NODE_SHA256: p.nodeSha256 ?? "",
       UNIT_B64: base64(unit),
       UNIT_SHA256: sha256Hex(unit),
     },
-    helpers: `${RUNNER_HELPERS}
-MARKER="$DIR/${PLATFORM_RUNNER_FILE}"
-fetch() {
-  curl -fsSL --retry 3 -o "$3" "$1" || fail "$4 could not be downloaded from $1."
-  printf '%s  %s\\n' "$2" "$3" | sha256sum -c - >/dev/null 2>&1 ||
-    fail "The downloaded $4 does not match its pinned SHA-256, so OpsCrew did not install it."
-}`,
+    helpers: `${helpers}
+MARKER="$DIR/${PLATFORM_RUNNER_FILE}"`,
     rewrite: p.rewrite === true,
     verify: `  [ "$(sed '/^id=/d' "$MARKER" 2>/dev/null)" = "$(printf 'platform=%s\\nurl=%s\\nversion=%s\\nlabel=%s' "$PLATFORM" "$URL" "$VERSION" "$LABEL")" ] || return 1
   [ -x "$DIR/runner" ] || return 1
@@ -6049,24 +6049,51 @@ fetch() {
   systemctl --user is-active --quiet "$UNIT"`,
     snapshot: `if grep -q '^version=' "$MARKER" 2>/dev/null; then echo prev.installed=true; else echo prev.installed=false; fi
 if [ -e "$RUNNERS_DIR" ] || [ -L "$RUNNERS_DIR" ]; then echo prev.runners=present; else echo prev.runners=absent; fi`,
-    apply: `${READ_REGISTRATION}
+    download: applyScript(
+      "platform-runner.download",
+      {
+        APP: app,
+        RUNNERS_DIR,
+        DIR: runnerDir(app),
+        USER_NAME: "deploy",
+        UNIT: runnerUnit(app),
+        BINARY_URL: p.url,
+        SHA256: p.sha256,
+        NODE_URL: p.nodeUrl ?? "",
+        NODE_SHA256: p.nodeSha256 ?? "",
+      },
+      `${helpers}
+fetch() {
+  curl -fsSL --retry 3 -o "$3" "$1" || fail "$4 could not be downloaded from $1."
+  printf '%s  %s\\n' "$2" "$3" | sha256sum -c - >/dev/null 2>&1 ||
+    fail "The downloaded $4 does not match its pinned SHA-256, so OpsCrew did not install it."
+}`,
+      `exec </dev/null
 umask 077
-no_links "$RUNNERS_DIR" "$DIR"
+no_links "$RUNNERS_DIR" "$DIR" "$FETCHED"
 [ -d "$RUNNERS_DIR" ] && [ -w "$RUNNERS_DIR" ] ||
   fail "$RUNNERS_DIR is missing or not deploy's, so OpsCrew did not install the runner."
 [ -e "/var/lib/systemd/linger/$USER_NAME" ] ||
   fail "deploy's services stop when it logs out (it does not linger), so OpsCrew did not install the runner."
 user_manager
 # 1. The pinned files, each checked against its SHA-256 before anything in it runs.
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-fetch "$BINARY_URL" "$SHA256" "$tmp/runner${kind.xz ? ".xz" : ""}" "The runner"
-${kind.xz ? `quiet xz -d "$tmp/runner.xz" || fail "The runner could not be unpacked ($last)."` : ":"}
+rm -rf "$FETCHED"
+mkdir -p "$FETCHED"
+trap 'rm -rf "$FETCHED"' EXIT
+fetch "$BINARY_URL" "$SHA256" "$FETCHED/runner${kind.xz ? ".xz" : ""}" "The runner"
+${kind.xz ? `quiet xz -d "$FETCHED/runner.xz" || fail "The runner could not be unpacked ($last)."` : ":"}
 if [ -n "$NODE_URL" ]; then
-  fetch "$NODE_URL" "$NODE_SHA256" "$tmp/node.tar.xz" "Node.js"
-  mkdir "$tmp/node"
-  quiet tar -xJf "$tmp/node.tar.xz" -C "$tmp/node" --strip-components=1 || fail "Node.js could not be unpacked ($last)."
+  fetch "$NODE_URL" "$NODE_SHA256" "$FETCHED/node.tar.xz" "Node.js"
+  mkdir "$FETCHED/node"
+  quiet tar -xJf "$FETCHED/node.tar.xz" -C "$FETCHED/node" --strip-components=1 || fail "Node.js could not be unpacked ($last)."
 fi
+trap - EXIT`,
+    ),
+    apply: `${READ_REGISTRATION}
+umask 077
+no_links "$RUNNERS_DIR" "$DIR" "$FETCHED"
+trap 'rm -rf "$FETCHED"' EXIT
+[ -f "$FETCHED/runner" ] || fail "The runner's downloaded files are gone from $FETCHED, so OpsCrew did not install it."
 # 2. A runner already here is not the planned one: its service stops and its registration goes.
 # A folder without OpsCrew's file of this kind of runner is an install of another kind.
 systemctl --user stop "$UNIT" >/dev/null 2>&1 || true
@@ -6076,8 +6103,8 @@ cd "$DIR"
 rm -rf "$MARKER" runner node ${kind.files.join(" ")}
 printf 'platform=%s\\nurl=%s\\n' "$PLATFORM" "$URL" | write_file "$MARKER" 0644
 install -d -m 0700 home work
-install -m 0755 "$tmp/runner" "$DIR/runner"
-if [ -n "$NODE_URL" ]; then mv "$tmp/node" "$DIR/node"; fi
+install -m 0755 "$FETCHED/runner" "$DIR/runner"
+if [ -d "$FETCHED/node" ]; then mv "$FETCHED/node" "$DIR/node"; fi
 # 3. Registered. The token is never on a command line, which every user could read.
 ${kind.register}
 unset RUNNER_TOKEN

@@ -235,7 +235,7 @@ describe("the checks before a runner is planned", () => {
           ? {}
           : { node: { version: pin.node.version, ...pin.node.assets["linux-arm64"] } }),
         // No runner of this name yet; it matters only when the server has one.
-        unlisted: true,
+        listedIds: [],
       });
       expect(settings).toBeUndefined();
     },
@@ -436,6 +436,16 @@ describe.skipIf(!findExecutable("git"))("the runner on a server OpsCrew creates"
       expect((await apply(w))?.applied).toBe(true);
       expect(w.git.runners.map((runner) => runner.name)).toEqual([NAME]);
       expect(applies.at(-1)?.plan.steps[0]?.reason).toContain("no longer lists it");
+
+      // Registered anew by a run that then failed: the platform lists the name, but the server
+      // still runs the runner with the old id. Gitea's id is known only on the server.
+      if (host !== "gitea") {
+        w.git.runners = [listedPlatformRunner(70, NAME)];
+        expect((await apply(w))?.applied).toBe(true);
+        expect(w.git.runners).toHaveLength(1);
+        expect(w.git.runners[0]?.id).toBe(w.machine.facts.runners[0]?.id);
+        expect((await apply(w))?.applied).toBe(false);
+      }
 
       // Back to the platform's own machines: the registration and the server's runner go.
       const other = listedPlatformRunner(90, "0123abcd-shop-prod");

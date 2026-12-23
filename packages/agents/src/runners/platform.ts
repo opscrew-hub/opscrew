@@ -188,14 +188,17 @@ export async function platformRegistration(
   return found.find((runner) => runner.online) ?? found[0];
 }
 
-/** `step`, marked when the platform lists no runner of its name: the installed one was deleted. */
+/**
+ * `step` with the ids the platform lists for its name. The name alone isn't enough: a runner
+ * registered again whose install then failed is listed, but the server still runs the old one.
+ */
 export async function withListing(
   repository: PlatformRepository,
   plan: DeployPlan,
   step: DesiredPlatformRunner,
 ): Promise<DesiredPlatformRunner> {
   const listed = await registrations(repository, plan, step.name);
-  return listed.length > 0 ? step : { ...step, unlisted: true };
+  return { ...step, listedIds: listed.map((runner) => runner.id) };
 }
 
 /**

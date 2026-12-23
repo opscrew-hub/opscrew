@@ -1930,14 +1930,21 @@ function runnerRemovalStep(
   );
 }
 
+/** The Git host was asked, and lists no runner of this name with the id kept on the server. */
+function delisted(found: RunnerFact, runner: AnyRunner): boolean {
+  if (runner.platform === undefined || runner.listedIds === undefined) return false;
+  return found.id === undefined
+    ? runner.listedIds.length === 0
+    : !runner.listedIds.includes(found.id);
+}
+
 /** Why the app's registered runner, as inspection found it, is not the planned one. */
 function runnerDifferences(found: RunnerFact, runner: AnyRunner): string[] {
   const why: string[] = [];
   if (runner.platform !== undefined && found.platform !== runner.platform) {
     why.push(`it is ${runnerKind(found)}'s, not ${runnerKind(runner)}'s`);
   }
-  if (runner.platform !== undefined && runner.unlisted === true)
-    why.push(`${runnerKind(runner)} no longer lists it`);
+  if (delisted(found, runner)) why.push(`${runnerKind(runner)} no longer lists it`);
   if (found.version === null || !atLeast(found.version, runner.version)) {
     why.push(`it is at ${found.version ?? "an unknown version"}, older than ${runner.version}`);
   }
@@ -2036,7 +2043,7 @@ function platformRunnerStep(
   runner: DesiredPlatformRunner,
   runAs: RunAs,
 ): HostStep {
-  const { node, unlisted, ...pinned } = runner;
+  const { node, listedIds: _, ...pinned } = runner;
   const params: HostStep["params"] = {
     app,
     user: "deploy",
@@ -2065,7 +2072,7 @@ function platformRunnerStep(
       ...params,
       // The registration it replaces, and an install although everything on the server is in place.
       ...(found?.id !== undefined && found.platform === runner.platform ? { id: found.id } : {}),
-      ...(found?.registered && unlisted === true ? { rewrite: true } : {}),
+      ...(found?.registered && delisted(found, runner) ? { rewrite: true } : {}),
     },
     `${again}${platformRunnerInstall(app, runner, runAs)}`,
   );
