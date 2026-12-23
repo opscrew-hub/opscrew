@@ -47,6 +47,15 @@
     common queue library and says who can exceed the bounds.
   - **Effort:** medium.
 
+- [ ] T10009 The server agent knows a planned stop (after T10006, its own pull request, for 0.2.18)
+  - **Owns:** `packages/server-agent/src/session/**`, the agent's protocol and generated script, and
+    their tests
+  - **Accept:** a death within the service's own stop grace period plus a margin of its stop signal
+    is no `container_event`, up to the longest grace period the plan allows. `status` gives, per
+    service, how many of its containers run and whether autoscaling stopped it on purpose, in
+    optional fields that older readers ignore. An app without scaling reports as before.
+  - **Effort:** medium.
+
 ## Wave 2: servers on demand (its own pull request)
 
 - [ ] T10008 Worker servers created and deleted by the controller (after Wave 1)
