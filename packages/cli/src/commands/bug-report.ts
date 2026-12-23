@@ -18,7 +18,7 @@ import {
   prepareBugReport,
 } from "@opscrew/core";
 import type { Command } from "commander";
-import type { CliContext } from "../context";
+import { type CliContext, tokenEnvOf } from "../context";
 import { promptsOf, servicesOf } from "../deps";
 import { CliExit } from "../exit";
 
@@ -66,7 +66,7 @@ function runnerDeps(ctx: CliContext) {
   const services = servicesOf(ctx);
   return {
     runner: services.runner ?? new NodeCommandRunner(),
-    env: ctx.env,
+    env: tokenEnvOf(ctx),
     homedir: services.homedir ?? homedir(),
     cwd: ctx.cwd,
   };

@@ -5,13 +5,21 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { recordServerAddress } from "@opscrew/agents";
 import { FakeAddonServer, firstAppLook, SERVER_IPV4, testPlan } from "@opscrew/agents/testing";
-import { PROJECT_ID_MARKER, resolveProjectPaths } from "@opscrew/core";
+import {
+  credentialsFile,
+  OpsCrewError,
+  PROJECT_ID_MARKER,
+  resolveProjectPaths,
+} from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withServices } from "../../deps";
+import { printError } from "../../exit";
 import { inEnvironment, withEnvironments } from "../__fixtures__/environments";
 import { projectContext, type TempProject, tempProject } from "../__fixtures__/harness";
 import { runEvents } from "./__fixtures__/client";
+import { resultLine } from "./result";
 
 let project: TempProject | undefined;
 afterEach(async () => {
@@ -137,6 +145,60 @@ describe("password questions in event mode", () => {
     expect(host.commands).toEqual([]);
     expect(host.applies).toEqual([]);
     expect(await files(project.dir)).toEqual(before);
+  });
+});
+
+describe("OpsCrew's stored tokens in event mode", () => {
+  it("credentials set asks the client for the token, never reading its answers as the value", async () => {
+    project = await tempProject();
+    const token = fakeSecret("hcloud-token");
+    const read = vi.fn(async () => "never read");
+    const ctx = withServices(projectContext(project), { valueInput: { isTTY: false, read } });
+    const { code, lines } = await runEvents(
+      ctx,
+      [{ id: 1, value: token }],
+      "credentials",
+      "set",
+      "HCLOUD_TOKEN",
+    );
+    expect(code).toBe(0);
+    expect(read).not.toHaveBeenCalled();
+    expect(lines.filter((line) => line.type === "ask")).toEqual([
+      expect.objectContaining({ kind: "password", id: 1 }),
+    ]);
+    expect(JSON.stringify(lines)).not.toContain(token);
+    const file = credentialsFile({ homeDir: project.env.OPSCREW_HOME as string });
+    expect(await readFile(file, "utf8")).toContain(token);
+  });
+
+  it("credentials set saves nothing when the client declines", async () => {
+    project = await tempProject();
+    const { code, lines } = await runEvents(
+      projectContext(project),
+      [],
+      "--ui-passwords",
+      "decline",
+      "credentials",
+      "set",
+      "HCLOUD_TOKEN",
+    );
+    expect(code).toBe(1);
+    expect(lines.at(-1)).toEqual(declined);
+    const file = credentialsFile({ homeDir: project.env.OPSCREW_HOME as string });
+    await expect(readFile(file, "utf8")).rejects.toThrow();
+  });
+
+  it("a missing token's result names the command that stores it, as the terminal does", async () => {
+    project = await tempProject();
+    const ctx = projectContext(project);
+    ctx.credentialsFile = credentialsFile({ homeDir: project.env.OPSCREW_HOME as string });
+    const error = new OpsCrewError("CREDENTIALS_MISSING", "HCLOUD_TOKEN is not set.", {
+      hint: "Set HCLOUD_TOKEN.",
+    });
+    ctx.ui = "events";
+    printError(ctx, error);
+    const line = resultLine(ctx, 1, { ended: error });
+    expect(line.hint).toMatch(/^Set HCLOUD_TOKEN\. .*npx opscrew credentials set HCLOUD_TOKEN/);
   });
 });
 

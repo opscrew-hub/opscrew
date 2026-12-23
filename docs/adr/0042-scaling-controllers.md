@@ -692,3 +692,28 @@ audit model (Follow-up PR 6).
      to the provider project's quota beyond the monthly cap, and recommend setting a provider
      project server limit or spending alert.
 
+
+## Amendment: workers that scale on their queue (2026-12-23, #502; approved by the founder, 2026-12-23)
+
+D3 said the autoscaler never scales a worker, since a worker has no request trigger. The app itself
+can say how long its queue is, so that reason no longer holds. Details are in
+[specs/100-worker-autoscaling/plan.md](../../specs/100-worker-autoscaling/plan.md).
+
+1. **The same controller.** The recipe gets a `workers` section. Web and workers share one unit,
+   lock, lease, cap and `actions.log`, and one run makes at most one change.
+2. **What scales:** a worker's service on a named server, between its fewest and most copies. A
+   `single` worker, cron, release commands and native games never do.
+3. **The trigger** is a command of the recipe, run in the app's image with the worker's environment
+   on `app`. It prints one number. Anything else is no reading: nothing changes, and it alerts once
+   this outlasts the cooldown. Its output is never logged.
+4. **The copy command** accepts `worker-status`, `worker-start` and `worker-stop` for the workers
+   named in that server's forced command, and no others.
+5. **Scale-in** sends the worker's stop signal and lets a later run see it stopped, so a long job
+   never holds the deploy's lock. A created server is deleted only after that.
+6. **The budget** has the environment's cap, unchanged, and a share for each worker. A scale-out
+   must fit both.
+7. **Created servers** follow version 2 above: the same pool root, token, isolation probe and
+   eligible providers. They run no web container and open no port.
+8. **Who can exceed the bounds** is as D4 and D5 say. In addition, whoever can change the app's
+   image can change what the backlog command prints, and so when it scales, but not past the
+   counts or the budget. The plan, design's summary and the guide say so.

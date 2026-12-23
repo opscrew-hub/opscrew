@@ -114,8 +114,10 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
             },
           );
         }
+        // gh reads GH_TOKEN, which the user may have stored with `opscrew credentials set`.
+        const env = await deps.callEnv(call.reporter);
         const redactor = new Redactor();
-        registerEnvSecrets(redactor, deps.env);
+        registerEnvSecrets(redactor, env);
         const result = await publishBugReport(
           {
             draft: { ...draft, title: cleanTitle },
@@ -131,7 +133,7 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
           },
           {
             runner: deps.runner,
-            env: deps.env,
+            env,
             cwd: call.projectDir,
           },
         );

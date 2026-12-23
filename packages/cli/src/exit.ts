@@ -1,5 +1,6 @@
-import { type ErrorCode, isUserFacingError } from "@opscrew/core";
+import { credentialsSetHint, type ErrorCode, isUserFacingError } from "@opscrew/core";
 import type { CliContext } from "./context";
+import { CREDENTIAL_TOKEN_NAMES } from "./credentials-names";
 import { recordFailure } from "./ui/events/result";
 
 /**
@@ -48,24 +49,32 @@ export function exitCodeFor(error: unknown): number {
 
 /**
  * Prints `error` for the user on standard error: a user-facing error's message, then its hint
- * (once); anything else as `<unexpected>: <message>` with how to see the details. The stack
- * follows only with `OPSCREW_DEBUG=1`, and `extraHint` (advice for this run) comes last. In event
- * mode nothing is printed: the error goes in the run's `result` line instead (`recordFailure`),
- * when it is the one the run ends with (a {@link CliExit} thrown after it names it).
+ * (once), and for a missing token with a credentials file to read, its
+ * `npx opscrew credentials set <NAME>` command; anything else as `<unexpected>: <message>` with how
+ * to see the details. The stack follows only with `OPSCREW_DEBUG=1`, and `extraHint` (advice for
+ * this run) comes last. In event mode nothing is printed: the error goes in the run's `result` line
+ * instead (`recordFailure`), when it is the one the run ends with (a {@link CliExit} thrown after
+ * it names it).
  */
 export function printError(
   ctx: CliContext,
   error: unknown,
   options: { unexpected?: string; extraHint?: string } = {},
 ): void {
+  const stored =
+    ctx.credentialsFile === undefined
+      ? undefined
+      : credentialsSetHint(error, CREDENTIAL_TOKEN_NAMES, "run the command again");
   if (ctx.ui === "events") {
-    recordFailure(ctx, error, options);
+    const extraHint = [stored, options.extraHint].filter(Boolean).join(" ");
+    recordFailure(ctx, error, { ...options, ...(extraHint === "" ? {} : { extraHint }) });
     return;
   }
   const debug = ctx.env.OPSCREW_DEBUG === "1";
   if (isUserFacingError(error)) {
     ctx.reporter.error(error.message);
     if (error.hint && !error.message.includes(error.hint)) ctx.stderr(`  ${error.hint}\n`);
+    if (stored !== undefined) ctx.stderr(`  ${stored}\n`);
   } else {
     const message = error instanceof Error ? error.message : String(error);
     ctx.reporter.error(`${options.unexpected ?? "Something went wrong"}: ${message}`);

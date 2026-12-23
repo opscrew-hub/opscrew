@@ -208,7 +208,7 @@ function renderOption(option: DesignOption): string {
  * label); or the dated price list when no token is set.
  */
 function priceSourceText(
-  deps: Pick<ResolvedMcpDeps, "env">,
+  phase: Pick<PhaseDeps, "env">,
   provider: Parameters<typeof providerProfile>[0],
   priceSource: DesignPreview["priceSource"],
 ): string {
@@ -219,7 +219,7 @@ function priceSourceText(
   const tokenSet =
     isCloudProvider(provider) &&
     cloudProvider(provider).texts.design.livePricesVar !== undefined &&
-    providerCredentials(profile, deps.env).set !== undefined;
+    providerCredentials(profile, phase.env).set !== undefined;
   return tokenSet
     ? `prices live from ${profile.displayName}'s API where it returns them; rates it does not return are labelled with their published date on each option`
     : "prices from a dated price list; estimates";
@@ -373,7 +373,7 @@ export function registerDesignTools(
         const providerName = providerProfile(provider).displayName;
         const first = result.options[0]?.cost;
         const tax = first ? `, ${taxLabel(first.monthly.currency, first.pricesIncludeVat)}` : "";
-        const prices = priceSourceText(deps, provider, result.priceSource);
+        const prices = priceSourceText(phase, provider, result.priceSource);
         const text = [
           `Deployment options on ${providerName} (budget ${formatMoney(requirements.budgetMonthly)}/month, ${prices}${tax}):`,
           "",

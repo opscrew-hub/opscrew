@@ -63,7 +63,7 @@ import { InvalidArgumentError } from "commander";
 import { createApprovalHandler, PlanOnlyApprovalHandler } from "./approval";
 import type { GameMigrateCliServices } from "./commands/game";
 import type { ValueInput } from "./commands/values";
-import type { CliContext } from "./context";
+import { type CliContext, tokenEnvOf } from "./context";
 import { checkActionsPlanFile } from "./report";
 import { recordPlans } from "./ui/events/result";
 import type { EventSessionOptions } from "./ui/events/session";
@@ -316,7 +316,8 @@ function planOnlyHandler(ctx: CliContext, clock: Clock): ApprovalHandler {
 
 /**
  * Builds the {@link PhaseDeps} for one command run from `ctx` (see `buildPhaseDeps`): project
- * paths (honouring `OPSCREW_HOME`), the file-backed stores, an approval gate with the interactive
+ * paths (honouring `OPSCREW_HOME`), the environment with the stored tokens it lacks
+ * ({@link tokenEnvOf}), the file-backed stores, an approval gate with the interactive
  * handler on a TTY or the `--approve <hash>` handler otherwise, a `NodeCommandRunner`, the global
  * `fetch`, and `ctx.redactor` with the environment's secrets registered. An AI runtime (Claude,
  * OpenAI, Gemini or an OpenAI-compatible server, see `selectRuntimeKind`) is added only when `ai`
@@ -346,7 +347,7 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
     ctx.report === undefined ? wrappedApprovals : ctx.report.wrapApprovalHandler(wrappedApprovals);
   const built = buildPhaseDeps({
     root: ctx.cwd,
-    env: ctx.env,
+    env: tokenEnvOf(ctx),
     ...(extra.homedir === undefined ? {} : { homedir: extra.homedir }),
     ...(options.app === undefined ? {} : { app: options.app }),
     ...(options.environment === undefined ? {} : { environment: options.environment }),

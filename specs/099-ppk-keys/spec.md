@@ -29,6 +29,12 @@ A PuTTY private key file (`.ppk`) works wherever OpsCrew takes the path of an SS
 - **FR-9906 (one parser):** servers, runner machines, a second app's first-app login and SFTP
   hosting all use the same function.
 - **FR-9907 (what is recorded):** the path the user gave, as today; never the converted file's.
+- **FR-9908 (the backup copies' SFTP key):** `OPSCREW_OFFSITE_SFTP_KEY` accepts an unencrypted
+  `.ppk` too. It is converted in memory, and what goes on the server is the OpenSSH text, handled
+  exactly as an OpenSSH key given there is today.
+- **FR-9909 (the public key of a created server's login):** when the user's key is a `.ppk` and has
+  no `.pub` beside it, OpsCrew takes the public key from the file, once its MAC is verified. An
+  encrypted file can't be verified, so it is refused with FR-9903's message.
 
 ## Out of scope
 
