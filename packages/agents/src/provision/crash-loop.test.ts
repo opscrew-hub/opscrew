@@ -5,6 +5,7 @@ import {
   CRASH_LOOP_CREDENTIAL_DISCLOSURE,
   type CrashLoopFacts,
   crashLoopRecipeText,
+  type HostPlan,
   hostPlanHash,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
@@ -23,6 +24,7 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "../testing";
+import { installedCrashLoopFacts } from "../testing/controllers";
 import {
   applyCloudCrashLoop,
   buildCloudIsolationProbeCommand,
@@ -461,6 +463,55 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
     expect(outcome?.applied).toBe(true);
     expect(appliedParams).toEqual([{ remove: true, apps: plain.app.name, shared: true }]);
     expect(await hadCrashLoopController(deps)).toBe(false);
+  });
+
+  it("records and clears nothing with planOnly (100, T10016)", async () => {
+    const plan = crashLoopCloudPlan();
+    const plain = testPlan();
+    const project = await createProject(plan);
+    const wfFile = join(project.root, plan.cicd.workflowPath);
+    mkdirSync(dirname(wfFile), { recursive: true });
+    writeFileSync(wfFile, `name: deploy\n# ${RELEASE_RECORD} and ${KEPT_START_SCRIPT}\n`, "utf8");
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ root: project.root, approvalHandler: handler });
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    const recorded = async () => (await readApprovedControllerHashes(deps.paths))["crash-loop"];
+    const run = (target: DeployPlan, crashLoopFacts: CrashLoopFacts, planOnly: boolean) =>
+      applyCloudCrashLoop(deps, {
+        plan: target,
+        planOnly,
+        services: {
+          remote: (host) => ({
+            host,
+            run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+          }),
+        },
+        phase: "provision",
+        command: "opscrew provision",
+        host: {
+          inspectContext: async () => cleanContext({ crashLoopFacts }),
+          apply: async () => {
+            throw new Error("nothing may be applied");
+          },
+        },
+      });
+    const inPlace = installedCrashLoopFacts(cloudCrashLoopPlan(plan, cleanContext()) as HostPlan);
+    const recipe = inPlace.instances[0]?.recipe?.sha256;
+
+    // Already up to date: only a real run records it.
+    await run(plan, inPlace, true);
+    expect(await recorded()).toBeUndefined();
+    await run(plan, inPlace, false);
+    expect(await recorded()).toBe(recipe);
+
+    // Neither a removal that is only shown nor one with nothing to remove clears it.
+    await run(plain, inPlace, true);
+    await run(plain, EMPTY_FACTS, true);
+    expect(await recorded()).toBe(recipe);
+    await run(plain, EMPTY_FACTS, false);
+    expect(await recorded()).toBeUndefined();
+    expect(handler.requests).toEqual([]);
   });
 
   it("connects only when a controller may be there, and asks nothing when it is not (100, T10016)", async () => {

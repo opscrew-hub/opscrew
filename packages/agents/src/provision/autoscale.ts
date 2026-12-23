@@ -939,7 +939,10 @@ export async function applyAutoscaleController(
     secrets: async () => ({}),
     applying: `Installing bounded autoscaling controller for "${plan.app.name}"`,
   }).catch(stillEarlier);
-  if (autoscaleOutcome.applied || hostPlan.steps.every((step) => step.state === "in-place")) {
+  if (
+    input.planOnly !== true &&
+    (autoscaleOutcome.applied || hostPlan.steps.every((step) => step.state === "in-place"))
+  ) {
     const recipeSha256 = sha256Hex(autoscaleRecipeText(plan.app.name, desired));
     await recordApprovedControllerHash(deps.paths, "autoscale", recipeSha256);
   }

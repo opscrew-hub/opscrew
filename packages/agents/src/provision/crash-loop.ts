@@ -18,6 +18,7 @@ import {
   type DesiredCrashLoop,
   type HostFacts,
   type HostPlan,
+  type HostStep,
   inspectCrashLoop,
   otherActiveApps,
   planCrashLoop,
@@ -404,6 +405,33 @@ export function cloudCrashLoopPlan(
 }
 
 /**
+ * After a host plan with `steps`, keeps this computer's record of the approved recipe, which
+ * `status` compares with the server's and a later removal goes by: recorded with the setting on,
+ * once the controller's step was applied (`outcome`) or found it in place; cleared with the
+ * setting off, once the step removed it or there was none. Nothing with `planOnly`.
+ */
+export async function keepCrashLoopRecord(
+  deps: Pick<PhaseDeps, "paths">,
+  input: {
+    plan: DeployPlan;
+    steps: readonly Pick<HostStep, "id" | "state">[];
+    outcome?: Pick<HostPlanOutcome, "steps">;
+    planOnly?: boolean | undefined;
+  },
+): Promise<void> {
+  if (input.planOnly === true) return;
+  const step = input.steps.find((item) => item.id === "crash-loop");
+  const done = step?.state === "in-place" || input.outcome?.steps.includes("crash-loop") === true;
+  const desired = desiredCrashLoopOf(input.plan);
+  if (desired === undefined) {
+    if (step === undefined || done) await clearApprovedControllerHash(deps.paths, "crash-loop");
+  } else if (done) {
+    const recipeSha256 = sha256Hex(crashLoopRecipeText(input.plan.app.name, desired));
+    await recordApprovedControllerHash(deps.paths, "crash-loop", recipeSha256);
+  }
+}
+
+/**
  * On a cloud VPS OpsCrew created, installs, updates, or removes the crash-loop rollback controller
  * via a SHA-256 hash-approved host plan with `confirmPhrase: "<app>-<env>"` and NO `allowDestroy`
  * (ADR 0042 D4, D7, D10).
@@ -464,7 +492,7 @@ export async function applyCloudCrashLoop(
   const hostPlan = cloudCrashLoopPlan(plan, context);
   if (hostPlan === undefined) {
     // Nothing to remove: forget the recorded recipe, so later runs don't look for it again.
-    if (input.planOnly !== true) await clearApprovedControllerHash(deps.paths, "crash-loop");
+    await keepCrashLoopRecord(deps, { plan, steps: [], planOnly: input.planOnly });
     return undefined;
   }
 
@@ -497,12 +525,11 @@ export async function applyCloudCrashLoop(
       ? `Installing crash-loop rollback controller for "${plan.app.name}"`
       : `Removing crash-loop rollback controller for "${plan.app.name}"`,
   });
-  const desired = desiredCrashLoopOf(plan);
-  if (desired === undefined) {
-    if (outcome.applied) await clearApprovedControllerHash(deps.paths, "crash-loop");
-  } else if (outcome.applied || hostPlan.steps.every((step) => step.state === "in-place")) {
-    const recipeSha256 = sha256Hex(crashLoopRecipeText(plan.app.name, desired));
-    await recordApprovedControllerHash(deps.paths, "crash-loop", recipeSha256);
-  }
+  await keepCrashLoopRecord(deps, {
+    plan,
+    steps: hostPlan.steps,
+    outcome,
+    planOnly: input.planOnly,
+  });
   return outcome;
 }

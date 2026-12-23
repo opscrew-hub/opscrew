@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import {
+  type CrashLoopFacts,
   HostApplyError,
   type HostFacts,
   HostFactsSchema,
@@ -13,7 +14,12 @@ import {
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { IMAGES, renderTunnelConnectorCompose } from "@opscrew/iac-templates";
+import {
+  IMAGES,
+  KEPT_START_SCRIPT,
+  RELEASE_RECORD,
+  renderTunnelConnectorCompose,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDns } from "../dns";
@@ -33,6 +39,7 @@ import {
 } from "../shared";
 import { ensureDeployKey } from "../shared/ssh-keys";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
+import { readApprovedControllerHashes } from "../status/controllers";
 import {
   ACCOUNT_ID,
   createProject,
@@ -61,6 +68,7 @@ import {
   withOtherApp,
   writeArchitecture,
 } from "../testing";
+import { installedCrashLoopFacts } from "../testing/controllers";
 import { applyOwnHostPlan, prepareExtraOwnServer, prepareOwnServer } from "./own";
 import { runProvision } from "./run";
 import { zeroTrustAuthDomain } from "./shared-cloudflare";
@@ -1521,6 +1529,91 @@ describe.skipIf(!findExecutable("git"))("the scheduled check on a server the use
     expect(s.host.applies).toHaveLength(2);
   });
 });
+
+describe.skipIf(!findExecutable("git"))(
+  "the crash-loop controller's record on a server the user owns (100, T10016)",
+  () => {
+    it("follows a changed bound and a removal, as status compares it; never with planOnly", async () => {
+      const base = ownPlan({ proxied: false, deployed: true });
+      const withThreshold = (restartThreshold: number) =>
+        DeployPlanSchema.parse({
+          ...base,
+          scaling: {
+            crashLoopRollback: {
+              app: base.app.name,
+              environment: "prod",
+              restartThreshold,
+              observationWindowSeconds: 420,
+              previousReleaseSource: "recorded-digest",
+            },
+          },
+        });
+      const s = await setup({ plan: base });
+      const workflow = join(s.root, base.cicd.workflowPath);
+      await mkdir(dirname(workflow), { recursive: true });
+      await writeFile(workflow, `name: Deploy\n# ${RELEASE_RECORD} and ${KEPT_START_SCRIPT}\n`);
+      const key = (await ensureDeployKey(s.deps.paths, s.deps.redactor)).publicKeyOpenSsh;
+      const recorded = async () => (await readApprovedControllerHashes(s.deps.paths))["crash-loop"];
+      /** The server's host plan for `plan`; the check key there is the controller's alert path. */
+      const hostPlan = async (
+        plan: DeployPlan,
+        o: { crashLoop?: CrashLoopFacts; planOnly?: boolean } = {},
+      ) => {
+        const { deployUser, crashLoop: _before, ...facts } = s.host.facts;
+        s.host.facts = {
+          ...facts,
+          deployUser: {
+            groups: ["deploy", "docker"],
+            keys: deployUser?.keys ?? [],
+            checkKeys: ["acme/shop"],
+          },
+          ...(o.crashLoop === undefined ? {} : { crashLoop: o.crashLoop }),
+        };
+        const run = await prepareOwnServer(s.deps, {
+          plan,
+          options: { hostKey: ED25519_FINGERPRINT },
+          services: s.services,
+          deployPublicKey: key,
+          deployKeyFile: s.deps.paths.files.deployKey,
+          phase: "provision",
+          command: "opscrew provision",
+        });
+        return applyOwnHostPlan(s.deps, run, {
+          plan,
+          outputs: publicOutputs(),
+          deployPublicKey: key,
+          phase: "provision",
+          command: "opscrew provision",
+          ...(o.planOnly === true ? { planOnly: true } : {}),
+        });
+      };
+      const recipe = (facts: CrashLoopFacts) => facts.instances[0]?.recipe?.sha256;
+
+      await hostPlan(withThreshold(4), { planOnly: true });
+      expect(await recorded()).toBeUndefined();
+      const four = installedCrashLoopFacts((await hostPlan(withThreshold(4))).plan);
+      expect(await recorded()).toBe(recipe(four));
+
+      // A changed bound: shown only, then applied, then already up to date.
+      await hostPlan(withThreshold(5), { crashLoop: four, planOnly: true });
+      expect(await recorded()).toBe(recipe(four));
+      const changed = await hostPlan(withThreshold(5), { crashLoop: four });
+      const five = installedCrashLoopFacts(changed.plan);
+      expect(recipe(five)).not.toBe(recipe(four));
+      expect(await recorded()).toBe(recipe(five));
+      const again = await hostPlan(withThreshold(5), { crashLoop: five });
+      expect(again.plan.steps.find((step) => step.id === "crash-loop")?.state).toBe("in-place");
+      expect(await recorded()).toBe(recipe(five));
+
+      // The setting removed: the host plan removes the controller, and the record goes with it.
+      await hostPlan(base, { crashLoop: five, planOnly: true });
+      expect(await recorded()).toBe(recipe(five));
+      const removal = await hostPlan(base, { crashLoop: five });
+      expect(removal.steps).toContain("crash-loop");
+      expect(await recorded()).toBeUndefined();
+    });
+  },
+);
 
 describe.skipIf(!findExecutable("git"))("a deploy key's rotation on a server the user owns", () => {
   /** GitHub's fake whose deploy run, which proves the new key, succeeds. */
