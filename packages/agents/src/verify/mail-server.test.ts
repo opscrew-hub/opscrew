@@ -1,9 +1,12 @@
 import type { CheckResult } from "@opscrew/contracts";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { findExecutable } from "@opscrew/core";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DKIM_VALUE, type MailProject, mailProject } from "../provision/__fixtures__/mail-server";
-import { recordServerAddress } from "../shared";
+import {
+  DKIM_VALUE,
+  type MailProject,
+  provisionedMailProject,
+} from "../provision/__fixtures__/mail-server";
 import { OWN_IPV4 } from "../testing";
 import type { MailDnsResolver } from "./mail-server";
 import { type RunVerifyOptions, runVerify } from "./run";
@@ -33,26 +36,12 @@ async function verify(
     change?: (s: MailProject) => void;
     dns?: Partial<MailDnsResolver>;
     options?: Partial<RunVerifyOptions>;
-    port25?: boolean;
   } = {},
 ) {
-  const s = await mailProject();
-  await writeArtifact("plan", s.deps.paths.files.plan, {
-    ...s.plan,
-    deployment: { ...s.plan.deployment, lastApplyAt: "2026-12-20T10:00:00.000Z" },
-  });
-  await recordServerAddress(s.deps.paths, { ipv4: OWN_IPV4 });
-  Object.assign(s.mailcow, { installed: true, secured: true, published: "refused", ports: "open" });
+  const s = await provisionedMailProject();
   o.change?.(s);
   const ports: number[] = [];
   const result = await runVerify(s.deps, {
-    remote: (host) => ({
-      host,
-      run: async (command, options) =>
-        (o.port25 === false && command.includes("/dev/tcp/")
-          ? { exitCode: 1, stdout: "", stderr: "" }
-          : s.mailcow.answer(command, options?.input)) ?? { exitCode: 0, stdout: "", stderr: "" },
-    }),
     resolver: { resolve4: async () => [OWN_IPV4], resolve6: async () => [] },
     mailResolver: { ...DNS, ...o.dns },
     tlsConnect: async (_host, { port }) => {
@@ -70,7 +59,7 @@ async function verify(
   return { s, result, by, ports };
 }
 
-describe("verify of a mail server (FR-10309, FR-10310)", () => {
+describe.skipIf(!findExecutable("git"))("verify of a mail server (FR-10309, FR-10310)", () => {
   it("passes when mailcow, its records, its certificates and reverse DNS are right", async () => {
     const { result, ports } = await verify();
     expect(result.checks.filter((c) => c.status !== "pass")).toEqual([]);
@@ -111,7 +100,11 @@ describe("verify of a mail server (FR-10309, FR-10310)", () => {
   });
 
   it("only warns when port 25 is blocked, since mail still arrives", async () => {
-    const { result, by } = await verify({ port25: false });
+    const { result, by } = await verify({
+      change: (s) => {
+        s.mailcow.port25 = false;
+      },
+    });
     expect(by("mail-outgoing-port-25").status).toBe("warn");
     expect(result.passed).toBe(true);
   });

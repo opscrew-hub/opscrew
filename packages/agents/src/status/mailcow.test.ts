@@ -1,8 +1,8 @@
+import { findExecutable } from "@opscrew/core";
 import { MAILCOW } from "@opscrew/iac-templates";
-import { writeArtifact } from "@opscrew/plan-schema";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type MailProject, mailProject } from "../provision/__fixtures__/mail-server";
+import { type MailProject, provisionedMailProject } from "../provision/__fixtures__/mail-server";
 import { latestMailcow, mailServerStatusLines, newerMailcow } from "./mailcow";
 
 let close: () => void;
@@ -19,38 +19,17 @@ async function lines(
   change: (s: MailProject) => void = () => undefined,
   tag: string = MAILCOW.tag,
 ) {
-  const s = await mailProject();
-  const plan = {
-    ...s.plan,
-    deployment: { ...s.plan.deployment, lastApplyAt: "2026-12-20T10:00:00.000Z" },
-  };
-  await writeArtifact("plan", s.deps.paths.files.plan, plan);
-  Object.assign(s.mailcow, {
-    installed: true,
-    secured: true,
-    published: "refused",
-    ports: "open",
-  });
+  const s = await provisionedMailProject();
   change(s);
   const deps = { ...s.deps, fetch: release(tag) as never };
-  const mail = plan.mailServer;
+  const mail = s.plan.mailServer;
   if (mail === undefined) throw new Error("no mail server");
-  return (
-    await mailServerStatusLines(deps, plan, mail, {
-      services: { ...s.services, remote: (host) => remoteOf(s, host) },
-      flag: "",
-    })
-  ).join("\n");
+  return (await mailServerStatusLines(deps, s.plan, mail, { services: s.services, flag: "" })).join(
+    "\n",
+  );
 }
 
-/** The deploy login's shell on the fake server. */
-const remoteOf = (s: MailProject, host: string) => ({
-  host,
-  run: async (command: string, options?: { input?: string }) =>
-    s.mailcow.answer(command, options?.input) ?? { exitCode: 0, stdout: "", stderr: "" },
-});
-
-describe("a mail server's status (FR-10310, FR-10313)", () => {
+describe.skipIf(!findExecutable("git"))("a mail server's status (FR-10310, FR-10313)", () => {
   it("orders mailcow's releases and gives up on other names", () => {
     expect(newerMailcow("2026-12a", "2026-12")).toBe(true);
     expect(newerMailcow("2027-01", "2026-12b")).toBe(true);

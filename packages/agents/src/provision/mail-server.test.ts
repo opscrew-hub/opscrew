@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { hostPlanHash } from "@opscrew/connector-ssh-host";
 import { findExecutable } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { readArtifact } from "@opscrew/plan-schema";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -201,7 +202,11 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     const base = projectRunner();
     const deps = await createTestPhaseDeps({
       root: project.root,
-      env: { ...process.env, OPSCREW_HOME: join(project.root, ".home-opscrew") },
+      env: {
+        ...process.env,
+        OPSCREW_HOME: join(project.root, ".home-opscrew"),
+        HCLOUD_TOKEN: fakeSecret("hcloud-token"),
+      },
       runner: new ScriptedRunner((command, args, options) => base.run(command, args, options)),
       approvalHandler: handler,
     });
@@ -215,7 +220,7 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
         tcpConnect: async () => true,
         sleep: async () => undefined,
         own: { host },
-        provider: { verifyToken: async () => ({ ok: true, message: "ok" }) } as never,
+        provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
         remote: (address) => ({
           host: address,
           run: async (command: string, options?: { input?: string }) =>

@@ -14,9 +14,10 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, CommandOptions, RemoteExec } from "@opscrew/contracts";
 import { MAILCOW } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { ownProject } from "../../drift/__fixtures__/own-project";
 import {
+  ED25519_FINGERPRINT,
   FakeHostServer,
   fakeSharedCloudflare,
   freshFacts,
@@ -25,6 +26,7 @@ import {
   ScriptedRunner,
   testPlan,
 } from "../../testing";
+import { runProvision } from "../run";
 import type { ProvisionServices } from "../types";
 
 export const MAIL = {
@@ -79,6 +81,8 @@ export class FakeMailcow {
   ];
   /** The step whose next run fails. */
   failAt: MailcowStep | undefined;
+  /** Other mail servers answer it on port 25. */
+  port25 = true;
 
   /** The lines the inspection script prints for this state. */
   inspection(): string {
@@ -117,7 +121,11 @@ export class FakeMailcow {
     if (script.includes("mailcow.inspect")) {
       return { exitCode: 0, stdout: this.inspection(), stderr: "" };
     }
-    if (script.includes("/dev/tcp/")) return { exitCode: 0, stdout: "220", stderr: "" };
+    if (script.includes("/dev/tcp/")) {
+      return this.port25
+        ? { exitCode: 0, stdout: "220", stderr: "" }
+        : { exitCode: 1, stdout: "", stderr: "" };
+    }
     return undefined;
   }
 }
@@ -174,7 +182,7 @@ export function mailZone(records: Omit<CloudflareDnsRecord, "id" | "ttl">[] = []
     createZoneRecords: async (_zone: string, posts: readonly CloudflareZoneRecordInput[]) =>
       posts.map((post) => {
         const id = `r${next++}`;
-        all.push({ content: "", ttl: 1, ...post, id } as CloudflareDnsRecord);
+        all.push({ content: "", ...post, id } as CloudflareDnsRecord);
         return id;
       }),
     updateRecord: async (_zone: string, id: string, fields: Partial<CloudflareDnsRecord>) =>
@@ -217,6 +225,15 @@ export async function mailProject(
     sharedCloudflare: zone.client,
   };
   return { ...project, plan, deps: { ...project.deps, runner }, runner, host, mailcow, zone, services };
+}
+
+/** A {@link mailProject} that was provisioned, so its plan has nothing more to change. */
+export async function provisionedMailProject(o: Parameters<typeof mailProject>[0] = {}) {
+  const s = await mailProject(o);
+  await runProvision(s.deps, { services: s.services, hostKey: ED25519_FINGERPRINT });
+  s.engine.changes = [];
+  s.handler.requests.length = 0;
+  return { ...s, plan: await readArtifact("plan", s.deps.paths.files.plan) };
 }
 
 export type MailProject = Awaited<ReturnType<typeof mailProject>>;
