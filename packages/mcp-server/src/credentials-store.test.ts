@@ -256,9 +256,11 @@ describe("a running MCP server and the credentials file", () => {
       for (const [name, schema] of Object.entries(properties)) {
         const label = `${tool.name}.${name}`;
         expect(ALLOWED, label).not.toContain(name);
-        // opscrew_promote's allowOldSecrets takes the names of Worker secrets the user confirmed, never
-        // their values.
-        const names = label === "opscrew_promote.allowOldSecrets";
+        // allowOldSecrets takes the names of Worker secrets the user confirmed, never their values.
+        const names = [
+          "opscrew_promote.allowOldSecrets",
+          "opscrew_rollback.allowOldSecrets",
+        ].includes(label);
         if (/token|credential|api_?key|password|secret/i.test(name) && !names) {
           expect(freeText(schema), label).toBe(false);
         }
