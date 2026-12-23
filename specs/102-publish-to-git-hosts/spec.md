@@ -29,8 +29,9 @@ step, and its deploys can run on the user's own server there, without a GitHub a
   the number of commits, and every file, grouped by folder. A folder that isn't a Git repository yet
   gets one, with a first commit of exactly the files shown.
 - **FR-10204 (never sent):** ignored files, `.opscrew/`, `.env` files other than examples, private
-  keys, age keys, recovery files and Terraform state. One of these that is already committed stops
-  the run and is named.
+  keys, age keys and Terraform state. One of these that is already committed stops the run and is
+  named. OpsCrew's recovery copy (`secrets.sops.json`) is committed by design, so it is sent, but
+  only while every value in it is encrypted; otherwise it stops the run too.
 - **FR-10205 (secrets in files and history):** OpsCrew's secret rules run over the files and over
   every commit to be pushed. A finding stops the run, naming the file, the commit and the kind,
   never the value. A history too large to check in full stops too, and says so.
