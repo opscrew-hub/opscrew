@@ -894,6 +894,13 @@ async function setEnvironmentRules(
       `The GitHub environment ${env} lets only ${listText(listed)} deploy, a branch rule OpsCrew leaves as it is: it moves one only when it set it itself, for the branch ${name} followed before. If that leaves out ${branch}, the branch ${name} deploys from now, add ${branch} under Deployment branches of ${env} in ${settings}.`,
     );
   }
+  // A move whose last step failed: the new branch is in the rule, the recorded one still beside it.
+  const left = input.ruleBranch;
+  if (left !== undefined && left !== branch && listed?.includes(left) && listed.includes(branch)) {
+    deps.reporter.warn(
+      `The GitHub environment ${env} still lets ${left} deploy beside ${branch}, the branch ${name} deploys from now. To stop that, remove ${left} under Deployment branches of ${env} in ${settings}.`,
+    );
+  }
   let reviewer: EnvironmentReviewer | undefined;
   if (
     capability.reviewers &&

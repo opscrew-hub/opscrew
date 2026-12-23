@@ -751,11 +751,12 @@ describe.skipIf(!findExecutable("git"))("the rules of GitHub environments (FR-15
    * Staging set up on the branch `wrong` (its deploy-setup pull request merged there), then
    * `opscrew env set staging --branch right` and its provision from `right`. `olderRecord`: the
    * record as an OpsCrew before #499 left it, without the branches; `workflowOnWrong`: GitHub has
-   * staging's deploy workflow on `wrong`.
+   * staging's deploy workflow on `wrong`; `rightAdded`: an earlier move added `right` to the
+   * rule and failed to remove `wrong`.
    */
   async function movedToRight(
     app: Awaited<ReturnType<typeof appInProd>>,
-    options: { olderRecord: boolean; workflowOnWrong: boolean },
+    options: { olderRecord: boolean; workflowOnWrong: boolean; rightAdded?: boolean },
   ) {
     const staging = stagingOf(app.prod);
     const following = (branch: string) =>
@@ -782,6 +783,7 @@ describe.skipIf(!findExecutable("git"))("the rules of GitHub environments (FR-15
     }
     await git(root, "checkout", "-q", "-b", "right");
     await git(root, "push", "-q", "origin", "right");
+    if (options.rightAdded) app.github.deploymentBranches.set("staging", ["wrong", "right"]);
     const moved = await provisionStaging(app, following("right"));
     await moved.run();
     return moved.staging;
@@ -799,6 +801,20 @@ describe.skipIf(!findExecutable("git"))("the rules of GitHub environments (FR-15
       branch: "right",
     });
     expect(count(moved.reporter.text(), LEFT_WORKFLOW)).toBe(1);
+  });
+
+  it("says the old branch may still deploy when an earlier move could not remove it (#499)", async () => {
+    const app = await appInProd();
+    const moved = await movedToRight(app, {
+      olderRecord: false,
+      workflowOnWrong: false,
+      rightAdded: true,
+    });
+
+    expect(rulesRequest(moved)).toBeUndefined();
+    expect(moved.reporter.text()).toContain(
+      `The GitHub environment staging still lets wrong deploy beside right, the branch staging deploys from now. To stop that, remove wrong under Deployment branches of staging in ${SETTINGS}.`,
+    );
   });
 
   it("moves the only branch rule of a record from before #499 when the environment's deploy workflow is on that branch", async () => {
