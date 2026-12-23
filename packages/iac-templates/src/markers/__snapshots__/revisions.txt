@@ -2,7 +2,7 @@ cloud-server:.github/workflows/opscrew-deploy.yml gha-deploy@12 sha256:598052a15
 cloud-server:opscrew/deploy-steps/deploy-upload.sh deploy-steps@16 sha256:7825f1de67415e3ee586338440afe41fb17b1c9e003064fb758124126f0cb260
 cloud-server:opscrew/deploy-steps/deploy-start.sh deploy-steps@16 sha256:64eac63ecea7e4bbb4af277d011509e4e6ffa18a4c3fda2a6df01cfdb0875863
 cloud-server:opscrew/deploy-steps/.gitattributes deploy-steps@16 sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e
-cloud-server-encrypted:.github/workflows/opscrew-deploy.yml gha-deploy@12 sha256:e6a9edcacf82bfb08a97f9ca6a423a9ba01318d116a357aae3bb5eb618a6c102
+cloud-server-encrypted:.github/workflows/opscrew-deploy.yml gha-deploy@11 sha256:e6a9edcacf82bfb08a97f9ca6a423a9ba01318d116a357aae3bb5eb618a6c102
 cloud-server-encrypted:opscrew/deploy-steps/deploy-upload.sh deploy-steps@16 sha256:9bede812fe8e1eff40d8defb7fd41b0c75512b14a90d06f38000d5ea741cfc5f
 cloud-server-encrypted:opscrew/deploy-steps/deploy-start.sh deploy-steps@16 sha256:4a4c9b409da4bc95a1dda31f6814dbad0e3b1f2ecfc1e010b97b32c46c2e7e8a
 cloud-server-encrypted:opscrew/deploy-steps/.gitattributes deploy-steps@16 sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e
