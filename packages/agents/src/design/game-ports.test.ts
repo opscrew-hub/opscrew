@@ -130,13 +130,35 @@ describe("installedPortOffset", () => {
     { ...secondAppRecord({ app: "world2" }), publicPorts },
   ];
 
-  it("takes the offset whose ports the game listens on, though not on all of them", () => {
+  it("takes the offset where the game listens on every port OpsCrew writes, derived ones or not", () => {
     const all = listens("world2", "2466/udp", "2467/udp", "40123/udp");
     expect(installedPortOffset(valheim, all, [], "world2")).toEqual({ offset: 10 });
-    const one = listens("world2", "2457/udp");
-    expect(installedPortOffset(valheim, one, [], "world2")).toEqual({ offset: 0 });
-    const rcon = listens("world2", "20009/udp");
-    expect(installedPortOffset(reforger, rcon, [], "world2")).toEqual({ offset: 10 });
+    const game = listens("world2", "2466/udp");
+    expect(installedPortOffset(valheim, game, [], "world2")).toEqual({ offset: 10 });
+    const written = listens("world2", "2011/udp", "17787/udp");
+    expect(installedPortOffset(reforger, written, [], "world2")).toEqual({ offset: 10 });
+  });
+
+  it("takes no offset from a part of the ports OpsCrew writes, but the record's (R5)", () => {
+    const query = listens("world2", "2457/udp");
+    expect(installedPortOffset(valheim, query, [], "world2")).toEqual({ unknown: ["2457/udp"] });
+    expect(installedPortOffset(valheim, query, record("2456/udp", "2457/udp"), "world2")).toEqual({
+      offset: 0,
+    });
+    const rcon = listens("world2", "2011/udp", "20009/udp");
+    expect(installedPortOffset(reforger, rcon, [], "world2")).toEqual({
+      unknown: ["2011/udp", "20009/udp"],
+    });
+  });
+
+  it("never takes a game its owner moved by one for one on its own ports (R5)", () => {
+    // Valheim set up by v0.2.17 on 2457 and 2458: 2457 is also the query port's default.
+    const moved = listens("world2", "2457/udp", "2458/udp");
+    for (const records of [[], record("2457/udp", "2458/udp")]) {
+      expect(installedPortOffset(valheim, moved, records, "world2")).toEqual({
+        unknown: ["2457/udp", "2458/udp"],
+      });
+    }
   });
 
   it("goes by what it listens on before its record, which may list the ports of a wrong plan", () => {

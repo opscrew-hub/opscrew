@@ -519,13 +519,21 @@ describe("design of a native game on the user's own server (094, FR-9432)", () =
     await writeDeclared(world.files.declared, declaredWorld({ ports: false }));
     const error = await failure(world.run());
     expect(error.message).toBe(
-      "opscrew/declared.yaml no longer lists game.linuxgsm.ports, but this game is installed with its ports moved 10 up: 2466/udp (game) and 2467/udp (query). Without the list, the firewall would open the game's own ports while the game keeps the moved ones, so its players couldn't connect. Nothing was changed.",
+      "This game's files on the server have its ports moved 10 up, 2466/udp (game) and 2467/udp (query), but opscrew/declared.yaml no longer lists game.linuxgsm.ports. Without the list, the firewall would open the game's own ports while the game keeps the moved ones, so its players couldn't connect. Nothing was changed.",
     );
     expect(error.hint).toBe(
       "Put game.linuxgsm.ports back in opscrew/declared.yaml as it was, then run `opscrew design` again.",
     );
     expect(await world.planText()).toBe(before);
     expect(world.server.applies).toEqual([]);
+
+    // Destroyed with its files kept, they still hold the moved ports.
+    world.server.facts = HostFactsSchema.parse({
+      ...world.free,
+      linuxGsm: [{ app: "world2", unit: false, home: true }],
+    });
+    expect((await failure(world.run())).message).toBe(error.message);
+    world.server.facts = installed(world.free);
 
     // Put back, the design goes on with the installed ports.
     await writeDeclared(world.files.declared, declaredWorld());

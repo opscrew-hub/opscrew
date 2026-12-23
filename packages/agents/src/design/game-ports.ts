@@ -178,8 +178,9 @@ export function takenPorts(
 
 /**
  * The `portOffset` an installed game `self` runs with when its plan doesn't say (its `ports` were
- * taken out of the plan and put back, or the game is from before they were listed): the offset
- * whose ports it listens on now, else the one whose public ports its record on the server lists.
+ * taken out of the plan and put back, or the game is from before they were listed): the one offset
+ * where it listens on every port OpsCrew writes (a `derived` one may be missing: the game may open
+ * it later), else the one whose public ports its record on the server lists.
  * `unknown` when neither fits an offset, with the ports the game does listen on (none while it is
  * stopped).
  */
@@ -194,22 +195,26 @@ export function installedPortOffset(
       .filter((listener) => listener.linuxGsmApp === self)
       .map((listener) => `${listener.port}/${listener.proto}`),
   );
-  const offsets: { offset: number; heard: number }[] = [];
+  const offsets: number[] = [];
   for (let offset = 0; offset <= LINUXGSM_PORT_LIMITS.offset; offset += OFFSET_STEP) {
-    const heard = movedPorts(entries, offset).filter((port) => listening.has(port)).length;
-    offsets.push({ offset, heard });
+    offsets.push(offset);
   }
-  // The game may not listen on all of its ports: the offset most of them fit, when it is the only one.
-  const most = Math.max(...offsets.map((item) => item.heard));
-  const best = offsets.filter((item) => item.heard === most);
-  if (most > 0 && best.length === 1 && best[0] !== undefined) return { offset: best[0].offset };
-  if (listening.size === 0 || most > 0) {
+  // Part of them is no proof: a game its owner moved by 1 listens on another entry's default.
+  const written = entries.filter((entry) => typeof entry.set !== "string");
+  const fits = offsets.filter((offset) =>
+    movedPorts(written, offset).every((port) => listening.has(port)),
+  );
+  if (fits.length === 1 && fits[0] !== undefined) return { offset: fits[0] };
+  const heard = offsets.some((offset) =>
+    movedPorts(entries, offset).some((port) => listening.has(port)),
+  );
+  if (listening.size === 0 || heard) {
     const listed = new Set(records.find((record) => record.app === self)?.publicPorts ?? []);
     const open = entries.filter((entry) => entry.public !== false);
     const recorded = offsets.find(
-      ({ offset }) => open.length > 0 && movedPorts(open, offset).every((port) => listed.has(port)),
+      (offset) => open.length > 0 && movedPorts(open, offset).every((port) => listed.has(port)),
     );
-    if (recorded !== undefined) return { offset: recorded.offset };
+    if (recorded !== undefined) return { offset: recorded };
   }
   return { unknown: [...listening].sort() };
 }

@@ -3721,7 +3721,7 @@ function requireInstalledPortsKept(
   );
   throw refusedBeforeChange(
     "PHASE_PRECONDITION",
-    `${file} no longer lists game.linuxgsm.ports, but this game is installed with its ports moved ${offset} up: ${ports}. Without the list, the firewall would open the game's own ports while the game keeps the moved ones, so its players couldn't connect.`,
+    `This game's files on the server have its ports moved ${offset} up, ${ports}, but ${file} no longer lists game.linuxgsm.ports. Without the list, the firewall would open the game's own ports while the game keeps the moved ones, so its players couldn't connect.`,
     `Put game.linuxgsm.ports back in ${file} as it was, then run \`${again}\` again.`,
   );
 }
