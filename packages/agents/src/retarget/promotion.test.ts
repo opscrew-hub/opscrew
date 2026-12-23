@@ -5,6 +5,7 @@
  * holds the promoted plan and the files the new side deploys; otherwise it stops before it creates
  * or stores anything.
  */
+import type { FakeFile } from "@opscrew/connector-docker/testing";
 import { findExecutable } from "@opscrew/core";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import {
@@ -15,6 +16,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { stringify } from "yaml";
+import { selfHostedServices } from "../design/sizing";
 import { networked } from "../network/__fixtures__/plans";
 import { updateServerAddresses } from "../shared";
 import { recordGeneratedEntries } from "../shared/app-secrets";
@@ -22,7 +24,7 @@ import { moveHarness, OLD_IPV4 } from "../testing";
 import { caught, crashAfter } from "./__fixtures__/assert";
 import { cloudFacts, cloudHosts } from "./network.fakes";
 import { runRetarget } from "./run";
-import type { RetargetServices } from "./types";
+import type { RetargetOptions, RetargetServices, RetargetSummary } from "./types";
 
 const DATA_IP = "203.0.113.20";
 const SINCE = "2026-10-13T11:00:00.000Z";
@@ -31,14 +33,41 @@ const PLAN = "opscrew/plan.yaml";
 
 type World = Awaited<ReturnType<typeof promotedWorld>>;
 
+/** What the app stored on its server besides the database: files of its own, or a cache's. */
+type OtherData = "uploads" | "cache";
+const UPLOADS = "/srv/data/shop/uploads";
+/** The old primary's folder, which only the app's old server has. */
+const OLD_PRIMARY = "/srv/data/shop/db";
+
+const file = (text: string): FakeFile => ({
+  type: "file",
+  mode: 0o600,
+  uid: 999,
+  gid: 999,
+  data: Buffer.from(text),
+});
+
 /**
  * The move's app on its Hetzner server whose `db` was promoted from there to `data`, as
  * `opscrew db promote` leaves it: the plan names the old primary as stopped, and the deploys are
- * paused. GitHub's `main` holds what the bare remote does; `main.plan` stands in for its plan.
+ * paused. GitHub's `main` holds what the bare remote does; `main.plan` stands in for its plan. The
+ * old primary's stopped container and its folder are only on the old server, whose compose file is
+ * still the one from before the promotion (its app depends on `db`); `other` is what else the app
+ * stores there.
  */
-async function promotedWorld() {
+async function promotedWorld(other?: OtherData) {
   const h = await moveHarness();
-  const { network: _none, ...base } = h.plan;
+  const { network: _none, ...live } = h.plan;
+  const base = {
+    ...live,
+    services: [
+      ...live.services,
+      ...(other === "cache"
+        ? selfHostedServices({ postgres: false, redis: true }).filter((s) => s.name === "cache")
+        : []),
+    ],
+    ...(other === "uploads" ? { storage: { ...live.storage, files: { dir: "uploads" } } } : {}),
+  };
   const on = (server?: string): Omit<DeployPlan, "network"> => ({
     ...base,
     servers: [
@@ -106,6 +135,27 @@ async function promotedWorld() {
     [DATA_IP]: cloudFacts({ publicKey: member("data")?.publicKey }),
   });
   const services: RetargetServices = { ...h.services, serverHost: net.adapter };
+  const { hosts } = h;
+  const old = hosts.docker(OLD_IPV4);
+  const primary = () => [...old.containers.values()].find((c) => c.name === "shop-db-1");
+  Object.assign(primary() ?? {}, { state: "exited" });
+  hosts.needs.set(OLD_IPV4, ["db"]);
+  hosts.services = other === "cache" ? ["cache"] : [];
+  if (other === "uploads") {
+    const seed = hosts.seed.bind(hosts);
+    hosts.seed = (ip, ...rest) => {
+      seed(ip, ...rest);
+      const docker = hosts.docker(ip);
+      if (!docker.folders.has(UPLOADS)) {
+        docker.addFolder(UPLOADS, ip === OLD_IPV4 ? { "one.png": file("an avatar") } : {});
+      }
+      for (const container of docker.containers.values()) {
+        if (container.name !== "shop-app-1" || container.mounts.length > 0) continue;
+        container.mounts.push({ type: "bind", source: UPLOADS, target: "/app/uploads" });
+      }
+    };
+  }
+  hosts.seed(OLD_IPV4, { "one.aof": file("cached pages") });
   /** Each secret stored and each deploy started: whether the deploys were paused then. */
   const order: string[] = [];
   const paused = () => (h.github.variables.has(DEPLOY_PAUSED_VARIABLE) ? "paused" : "resumed");
@@ -127,7 +177,8 @@ async function promotedWorld() {
     merge,
     order,
     dataAddress: member("data")?.address ?? "",
-    move: () => runRetarget(h.deps, { services }),
+    primary,
+    move: (options: RetargetOptions = {}) => runRetarget(h.deps, { services, ...options }),
   };
 }
 
@@ -267,4 +318,125 @@ describe.skipIf(!findExecutable("git"))("a move with the deploys paused for a pr
     expect(w.order.slice(stored, 2 * stored)).toEqual(w.order.slice(0, stored));
     expect(w.order[2 * stored]).toBe("deploy, resumed");
   });
+
+  it.each([
+    { other: "uploads", owner: "app", folder: UPLOADS, path: "one.png", holds: "an avatar" },
+    {
+      other: "cache",
+      owner: "cache",
+      folder: "/srv/data/shop/cache",
+      path: "one.aof",
+      holds: "cached pages",
+    },
+  ] as const)(
+    "moves the app's other data ($other) and leaves the old primary's folder behind, as it said",
+    async ({ other, owner, folder, path, holds }) => {
+      const w = await promotedWorld(other);
+      await w.merge();
+      let summary: RetargetSummary | undefined;
+      await w.move({
+        confirmStart: async (shown) => {
+          summary = shown;
+          return true;
+        },
+      });
+      // Said before the first change: what is copied, and that the old primary's folder is not.
+      expect(summary?.data.map((mount) => mount.owner)).toEqual([owner]);
+      const said = (summary?.warnings ?? []).join("\n");
+      expect(said).toContain(OLD_PRIMARY);
+      expect(said).toContain("is not copied");
+      expect(said).toContain("`opscrew retarget --finish` deletes");
+      expect(w.reporter.text()).toContain(said);
+
+      await w.merge();
+      expect(await w.move()).toMatchObject({ step: "switched", done: true });
+      const fresh = w.hosts.docker(w.newServer.ipv4);
+      expect(fresh.folders.get(folder)?.files.get(path)?.data?.toString("utf8")).toBe(holds);
+      expect(fresh.folders.has(OLD_PRIMARY)).toBe(false);
+      expect(w.primary()?.state).toBe("exited");
+      expect(w.hosts.docker(OLD_IPV4).folders.has(OLD_PRIMARY)).toBe(true);
+    },
+  );
+
+  it("never starts the old primary when the old side's app starts again", async () => {
+    const w = await promotedWorld("cache");
+    await w.merge();
+    await w.move();
+    await w.merge();
+    const failed = { exitCode: 1, stdout: "", stderr: "no space left on device" };
+    const inWindow = () => w.audit.entries.some((entry) => entry.action === "maintenance window");
+    let alsoOld = true;
+    w.hosts.fail = (ip, op) =>
+      op === "start app" && inWindow() && (ip === w.newServer.ipv4 || alsoOld) ? failed : undefined;
+    // By hand, a plain `docker compose up -d` would start it.
+    const offline = await caught(w.move());
+    expect(offline.message).toContain("could not start the app on the old server");
+    expect(offline.hint).toContain("docker compose up -d --no-deps cache app");
+    expect(offline.hint).toContain("the old primary of db");
+
+    alsoOld = false;
+    await caught(w.move());
+    expect(w.hosts.host(OLD_IPV4).app).toBe(true);
+    expect(w.primary()?.state).toBe("exited");
+    const cache = [...w.hosts.docker(OLD_IPV4).containers.values()].find(
+      (container) => container.name === "shop-cache-1",
+    );
+    expect(cache?.state).toBe("running");
+
+    w.hosts.fail = undefined;
+    expect(await w.move()).toMatchObject({ step: "switched", done: true });
+    expect(w.primary()?.state).toBe("exited");
+  });
+
+  it("takes --empty for the app's other data, and says that the old primary isn't moved", async () => {
+    const w = await promotedWorld("uploads");
+    await w.merge();
+    const refused = await caught(w.move({ empty: ["db"] }));
+    expect(refused.message).toContain("Nothing was changed.");
+    expect(refused.hint).toContain("db runs on the server data since its promotion");
+    expect(refused.hint).toContain("the move doesn't copy");
+    let summary: RetargetSummary | undefined;
+    await caught(
+      w.move({
+        empty: ["app"],
+        confirmStart: async (shown) => {
+          summary = shown;
+          return false;
+        },
+      }),
+    );
+    expect(summary?.data).toMatchObject([{ owner: "app", key: "/app/uploads", copy: false }]);
+    expect(summary?.warnings?.join(" ")).toContain(OLD_PRIMARY);
+    expectNothingStored(w);
+  });
+
+  it.each([
+    {
+      why: "a rollback",
+      entry: { reason: "rollback", image: `sha256:${"c".repeat(64)}`, commit: "1".repeat(40) },
+      ends: "`opscrew rollback --resume`",
+    },
+    {
+      why: "a credential rotation",
+      entry: { reason: "rotation", hash: "c".repeat(64) },
+      ends: "`opscrew rotate`",
+    },
+  ])(
+    "is refused before any change while the deploys are paused for $why",
+    async ({ why, entry, ends }) => {
+      const h = await moveHarness();
+      const pause = JSON.stringify({ "shop/prod": { ...entry, since: SINCE } });
+      h.github.variables.set(DEPLOY_PAUSED_VARIABLE, pause);
+      const error = await caught(runRetarget(h.deps, { services: h.services }));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain(`paused since ${SINCE} for ${why}`);
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toContain(ends);
+      expect(error.hint).toContain("Then run `opscrew retarget` again.");
+      expect(h.events.filter((e) => ["approval", "apply"].includes(e.type))).toEqual([]);
+      expect(h.github.secrets.size).toBe(0);
+      expect(h.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(pause);
+      expect((await readArtifact("plan", h.paths.files.plan)).retarget).toBeUndefined();
+    },
+  );
 });
