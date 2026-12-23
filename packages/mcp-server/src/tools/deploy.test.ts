@@ -10,6 +10,7 @@ import type {
 } from "@modelcontextprotocol/server";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import {
+  allocateNetwork,
   describeLocalPlan,
   hostPlanFile,
   type LocalPlan,
@@ -32,6 +33,7 @@ import {
   projectRunner,
   readyRemote,
   SERVER_IPV4,
+  testKeyMaker,
   testPlan,
 } from "@opscrew/agents/testing";
 import type { FetchLike, RemoteExec, ResourceChange } from "@opscrew/contracts";
@@ -1270,7 +1272,9 @@ describe.skipIf(!findExecutable("git"))("a mail server (103)", () => {
     expect(text).toContain(`Host plan for mailcow: ${MAILCOW}`);
     expect(text).toContain(`Mail DNS plan hash: ${RECORDS}`);
     expect(text).toContain(command);
-    expect(text).not.toContain("call opscrew_apply with");
+    expect(text).toContain(
+      `call opscrew_apply with otherPlanHashes ${JSON.stringify([MAILCOW, RECORDS])}`,
+    );
     expect(text).not.toContain("nothing to apply");
   });
 
@@ -1362,5 +1366,181 @@ describe.skipIf(!findExecutable("git"))("a mail server (103)", () => {
     expect(text).toContain("`opscrew provision` in a terminal");
     expect(text).not.toContain("Cloudflare changes are applied");
     expect(text).not.toContain("opscrew_apply with its hashes");
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("every plan a run leaves to approve (536)", () => {
+  const SERVER = "5e".repeat(32);
+  const NETWORK_APP = "6f".repeat(32);
+  const NETWORK_DATA = "7a".repeat(32);
+  const UPTIME = "8b".repeat(32);
+
+  /** An app whose database runs on a second server, with a private network between the two. */
+  function serversPlan() {
+    const base = testPlan({ deployed: true, userSecret: false });
+    const split = {
+      ...base,
+      servers: [
+        {
+          name: "data",
+          target: {
+            provider: "hetzner" as const,
+            mode: "vps-compose" as const,
+            location: "nbg1",
+            serverType: "cx23",
+            backups: true,
+          },
+        },
+      ],
+      services: base.services.map((s) => (s.name === "db" ? { ...s, server: "data" } : s)),
+    };
+    const { network } = allocateNetwork(split, {}, testKeyMaker());
+    return DeployPlanSchema.parse({ ...split, network });
+  }
+
+  const describeHost = (hash: string) =>
+    `Host plan for server ${hash === SERVER ? "data" : "the private network"}: 1 to change.\n  ~ step\nHost plan hash: ${hash}`;
+
+  /**
+   * Provision with the host plans `pending` of the app's servers (`done` change nothing), and the
+   * uptime Worker's Cloudflare plan with `uptime`; an apply asks for each. Records its options.
+   */
+  function serversProvision(
+    input: { pending?: string[]; done?: string[]; uptime?: string },
+    seen: Parameters<typeof runProvision>[1][] = [],
+  ): typeof runProvision {
+    const { pending = [], done = [], uptime } = input;
+    return async (phase, options) => {
+      seen.push(options);
+      const uptimeText = `Cloudflare uptime plan for shop\n  + Worker\nPlan hash: ${uptime}`;
+      if (options?.planOnly === true) {
+        for (const hash of [...pending, ...done]) {
+          const file = hostPlanFile(phase.paths, hash);
+          await mkdir(path.dirname(file), { recursive: true });
+          const state = pending.includes(hash) ? "change" : "ok";
+          await writeFile(file, JSON.stringify({ steps: [{ id: "step", state }] }));
+          phase.reporter.info(describeHost(hash));
+        }
+        if (uptime !== undefined) phase.reporter.info(uptimeText);
+      } else {
+        const ask = async (kind: "cloudflare-apply" | "host-apply", hash: string, text: string) => {
+          const { approved, reason } = await phase.approvals.request({
+            kind,
+            title: "Apply a plan",
+            details: text,
+            planHash: hash,
+          });
+          if (!approved) throw new OpsCrewError("APPROVAL_REFUSED", `Not approved: ${reason}`);
+        };
+        if (uptime !== undefined) await ask("cloudflare-apply", uptime, uptimeText);
+        for (const hash of pending) await ask("host-apply", hash, describeHost(hash));
+      }
+      const servers = [...pending, ...done];
+      return {
+        applied: false,
+        outputs: {},
+        ...(uptime === undefined ? {} : { uptimePlanHash: uptime }),
+        ...(servers.length > 0 ? { serverHostPlanHashes: servers } : {}),
+      };
+    };
+  }
+
+  it("opscrew_plan names the host plans of a second server and the private network when only they wait", async () => {
+    const h = await connect({
+      plan: serversPlan(),
+      tools: {
+        runProvision: serversProvision({ pending: [SERVER, NETWORK_APP, NETWORK_DATA] }),
+      },
+    });
+    const reply = await h.call("opscrew_plan");
+    const text = textOf(reply);
+    expect(reply.isError, text).toBeFalsy();
+    const data = dataOf(reply);
+    expect(data).not.toHaveProperty("upToDate");
+    expect(text).not.toContain("nothing to apply");
+    const hashes = [SERVER, NETWORK_APP, NETWORK_DATA];
+    for (const hash of hashes) expect(text).toContain(describeHost(hash));
+    expect(text).toContain("Show all three plans to the user");
+    expect(data.otherPlanHashes).toEqual(hashes);
+    expect(data.plans).toEqual(
+      hashes.map((hash) => ({ hash, label: "host plan for one of the app's servers" })),
+    );
+    expect(text).toContain(`call opscrew_apply with otherPlanHashes ${JSON.stringify(hashes)}`);
+    expect(data.applyCommand).toBe(
+      `opscrew provision ${hashes.map((hash) => `--approve ${hash}`).join(" ")}`,
+    );
+  });
+
+  it("opscrew_plan calls it up to date when no server's plan changes anything", async () => {
+    const h = await connect({
+      plan: serversPlan(),
+      tools: { runProvision: serversProvision({ done: [SERVER, NETWORK_APP, NETWORK_DATA] }) },
+    });
+    const reply = await h.call("opscrew_plan");
+    expect(dataOf(reply).upToDate, textOf(reply)).toBe(true);
+    expect(textOf(reply)).toContain("there is nothing to apply");
+    expect(dataOf(reply)).not.toHaveProperty("otherPlanHashes");
+  });
+
+  it("opscrew_plan doesn't call it up to date when a plan can't be made or checked yet", async () => {
+    const later = "The private network's host plans follow once every server exists.";
+    const h = await connect({
+      plan: serversPlan(),
+      tools: { runProvision: async () => ({ applied: false, outputs: {}, later: [later] }) },
+    });
+    const reply = await h.call("opscrew_plan");
+    expect(reply.isError, textOf(reply)).toBeFalsy();
+    expect(dataOf(reply)).not.toHaveProperty("upToDate");
+    expect(dataOf(reply).later).toEqual([later]);
+    expect(textOf(reply)).toContain(later);
+    expect(textOf(reply)).toContain("`npx opscrew provision`");
+  });
+
+  it("opscrew_apply takes those hashes, and the user approves each in a dialog of its own", async () => {
+    const seen: Parameters<typeof runProvision>[1][] = [];
+    const h = await connect({
+      elicit: approveAll,
+      plan: serversPlan(),
+      tools: {
+        runProvision: serversProvision({ pending: [SERVER, NETWORK_APP], uptime: UPTIME }, seen),
+      },
+    });
+    const planned = dataOf(await h.call("opscrew_plan"));
+    expect(planned.otherPlanHashes).toEqual([UPTIME, SERVER, NETWORK_APP]);
+    const applied = await h.call("opscrew_apply", { otherPlanHashes: planned.otherPlanHashes });
+    expect(applied.isError, textOf(applied)).toBeFalsy();
+    expect(h.elicited).toHaveLength(3);
+    for (const hash of [UPTIME, SERVER, NETWORK_APP]) {
+      expect(h.elicited.filter((e) => e.message.includes(hash))).toHaveLength(1);
+      expect(textOf(applied)).toContain(hash);
+    }
+    expect(seen[1]?.approveHashes).toEqual([UPTIME, SERVER, NETWORK_APP]);
+  });
+
+  it("opscrew_apply refuses the uptime check's Cloudflare plan it was not given, before its dialog", async () => {
+    const h = await connect({
+      elicit: approveAll,
+      plan: serversPlan(),
+      tools: { runProvision: serversProvision({ pending: [SERVER], uptime: UPTIME }) },
+    });
+    await h.call("opscrew_plan");
+    const refused = await h.call("opscrew_apply", { otherPlanHashes: [SERVER] });
+    expect(refused.isError).toBe(true);
+    expect(h.elicited).toEqual([]);
+  });
+
+  it("opscrew_apply refuses what is not a hash, and changes nothing the user declines", async () => {
+    const h = await connect({
+      elicit: () => ({ action: "decline" }),
+      plan: serversPlan(),
+      tools: { runProvision: serversProvision({ pending: [SERVER] }) },
+    });
+    const wrong = await h.call("opscrew_apply", { otherPlanHashes: ["the first one"] });
+    expect(textOf(wrong)).toContain("64-character SHA-256");
+    expect(h.elicited).toEqual([]);
+    const declined = await h.call("opscrew_apply", { otherPlanHashes: [SERVER] });
+    expect(declined.isError).toBe(true);
+    expect(h.elicited).toHaveLength(1);
+    expect(JSON.stringify(declined)).not.toContain("--approve");
   });
 });

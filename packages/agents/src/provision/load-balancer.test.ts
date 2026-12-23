@@ -823,6 +823,16 @@ describe.skipIf(!findExecutable("git"))(
         },
       );
 
+      // A plan-only run names the deletion's own hash, never as the infrastructure plan's.
+      const planned = await runProvision(ctx.deps, {
+        services: ctx.services,
+        planOnly: true,
+        push: false,
+        secrets: false,
+      });
+      expect(planned.loadBalancerCertificatePlanHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(planned.loadBalancerCertificatePlanHash).not.toBe(planned.planHash);
+
       // Refusing the cert-delete approval leaves the certificate untouched and keeps deployment.loadBalancer recorded.
       const refused = await runProvision(ctx.deps, {
         services: ctx.services,
@@ -841,6 +851,7 @@ describe.skipIf(!findExecutable("git"))(
       allowCertDelete = true;
       const approved = await runProvision(ctx.deps, {
         services: ctx.services,
+        approveHashes: [planned.loadBalancerCertificatePlanHash ?? ""],
         push: false,
         secrets: false,
       });

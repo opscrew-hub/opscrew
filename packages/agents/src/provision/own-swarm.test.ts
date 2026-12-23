@@ -244,11 +244,13 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       services: { own: { remote: () => remote } },
     });
     expect(preview.applied).toBe(false);
-    expect(preview.stackPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(preview.swarmPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(preview.planHash).toBeUndefined();
+    expect(preview.stackPlanHash).toBeUndefined();
     expect(await readOwnSwarmPin(deps.paths)).toBeUndefined();
 
     const applied = await provisionOwnSwarm(deps, plan, {
-      approveHashes: [preview.stackPlanHash ?? ""],
+      approveHashes: [preview.swarmPlanHash ?? ""],
       services: { own: { remote: () => remote } },
     });
     expect(applied.applied).toBe(true);
@@ -261,6 +263,20 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(deployCall).toBeDefined();
     expect(deployCall?.input).toBeDefined();
     expect(deployCall?.cmd).not.toContain("POSTGRES_PASSWORD=");
+  });
+
+  it("asks for the approval of a plan whose hash it was given too: the hash alone approves nothing", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-asks-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir, false);
+    const plan = await makeOwnSwarmPlan();
+    const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
+    const services = { own: { remote: () => remote } };
+    const preview = await provisionOwnSwarm(deps, plan, { planOnly: true, services });
+    await expect(
+      provisionOwnSwarm(deps, plan, { approveHashes: [preview.swarmPlanHash ?? ""], services }),
+    ).rejects.toThrow(/was not approved/);
+    expect(calls.some((c) => c.cmd.includes("swarm-deploy"))).toBe(false);
   });
 
   it("refuses provision when SSH reaches a different manager node than the recorded data-node pin (L1)", async () => {
@@ -439,7 +455,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     });
     const second = await provisionOwnSwarm(deps, publicPlan, {
       planOnly: true,
-      approveHashes: [first.stackPlanHash ?? ""],
+      approveHashes: [first.swarmPlanHash ?? ""],
       services: { own: { remote: () => remote } },
     });
     expect(second.applied).toBe(false);
