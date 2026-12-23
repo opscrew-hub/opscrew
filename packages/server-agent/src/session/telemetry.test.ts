@@ -82,7 +82,7 @@ async function harness(
         services: SERVICES,
         ...(options.scaled !== undefined && { scaled: options.scaled }),
       },
-      agentVersion: "1.0.1",
+      agentVersion: "1.0.2",
       docker: dockerApi({ transport: engine, project: "shop", services: SERVICES }),
       redaction,
       files,
