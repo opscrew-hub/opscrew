@@ -569,7 +569,10 @@ const USER_FILE_PATTERN = USER_FILES.flatMap((path) => [path, `${path}/*`]).join
 
 /**
  * `plain_files <archive>`: it holds plain files only, no folder, link or device. `user_files
- * <archive>`: only files a user adds to mailcow, none outside its folder.
+ * <archive>`: only files a user adds to mailcow, none outside its folder. `folders_inside`: each
+ * folder of the user's files (unpacked in `$work/new`) that is in mailcow's folder already is a
+ * folder inside it, also through links. mailcow's containers can write to some of them, and root
+ * unpacks there. Else the first that is not is in `$work/stray`, which `stray` prints.
  */
 const ARCHIVE_CHECKS = `plain_files() {
   listed=$(tar -tvf "$1" 2>>"$LOG" </dev/null) || return 1
@@ -584,7 +587,21 @@ user_files() {
   done <<EOF
 $names
 EOF
-}`;
+}
+folders_inside() {
+  root=$(readlink -f "$MAILCOW_DIR") || return 1
+  (cd "$work/new" && find . -mindepth 1 -type d -exec sh -c '
+    root=$1
+    shift
+    for each; do
+      each=\${each#./}
+      [ -e "$root/$each" ] || [ -L "$root/$each" ] || continue
+      real=""
+      [ ! -d "$root/$each" ] || real=$(readlink -f "$root/$each") || real=""
+      case "$real" in "$root"/*) ;; *) printf "%s\\n" "$each"; exit 0 ;; esac
+    done' _ "$root" {} +) > "$work/stray" && [ ! -s "$work/stray" ]
+}
+stray() { printf '%s/%s' "$MAILCOW_DIR" "$(head -n 1 "$work/stray" | tr -d '[:cntrl:]')"; }`;
 
 const RESTORE = `${MAILCOW_SCRIPT_FUNCTIONS}
 ${DATA_FUNCTIONS}
@@ -619,6 +636,11 @@ install -d -m 0700 "$saved"
   fail "OpsCrew could not read the settings in the snapshot $ID, so nothing was changed. See $LOG."
 plain_files "$saved/files.tar" && user_files "$saved/files.tar" ||
   fail "The snapshot $ID holds a file that is none of those a user adds to mailcow, so nothing was changed."
+install -d -m 0700 "$work/new"
+tar -C "$work/new" -xf "$saved/files.tar" 2>>"$LOG" ||
+  fail "OpsCrew could not unpack the files you added to mailcow from the snapshot $ID, so nothing was changed. Check the free disk space. See $LOG."
+folders_inside ||
+  fail "The snapshot $ID has files for $(stray), which is not a folder inside mailcow's own on this server but may lead somewhere else, so nothing was changed. Put a plain folder in its place, then run opscrew restore again."
 # Of a file with a NUL byte grep may print nothing, which would hide what it holds.
 [ "$(tr -d '\\000' < "$saved/mailcow.conf" | wc -c)" -eq "$(wc -c < "$saved/mailcow.conf")" ] ||
   fail "The settings in the snapshot $ID hold a NUL byte, which mailcow never writes, so nothing was changed."
@@ -684,12 +706,27 @@ done
   fail "The snapshot $ID does not say how to open its database, so nothing was changed."
 
 # From here on: every port on the server itself first, and mailcow stopped.
+cat "$MAILCOW_DIR/mailcow.conf" > "$work/mailcow.conf"
+secured=no
+! marked secured || secured=yes
 rm -f "$STATE_DIR/secured"
 set_conf closed
 compose down --remove-orphans ||
   fail "OpsCrew could not stop mailcow, so its mail was not changed. Its settings keep its ports on the server itself from its next start on. See $LOG."
 [ -z "$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT")" ] ||
   fail "Containers of mailcow still run, so its mail was not changed. See $LOG."
+# Asked again now that no container of mailcow can change its folders any more.
+if ! folders_inside; then
+  why="$(stray) became a link or a file while mailcow stopped, and may lead out of mailcow's folder"
+  ! marked restoring ||
+    fail "$why, so OpsCrew restored nothing. The restore that stopped halfway before is still not finished, and mailcow is stopped. Put a plain folder in its place, then run opscrew restore again."
+  next=$(mktemp "$MAILCOW_DIR/.mailcow.conf.XXXXXX") && cat "$work/mailcow.conf" > "$next" && chmod 600 "$next" && mv -f "$next" "$MAILCOW_DIR/mailcow.conf" ||
+    fail "$why, so its mail was not changed. OpsCrew could not write mailcow's settings back, so mailcow is stopped. Check the free disk space, then run opscrew provision."
+  [ "$secured" = no ] || mark secured
+  compose up -d --remove-orphans ||
+    fail "$why, so its mail was not changed, but mailcow did not start again. See $LOG, then run opscrew provision."
+  fail "$why, so nothing was changed, and mailcow runs again. Put a plain folder in its place, then run opscrew restore again."
+fi
 mark restoring "$ID \${SAFETY:-none}"
 halt() {
   set_conf closed
