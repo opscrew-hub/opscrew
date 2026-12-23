@@ -47,7 +47,11 @@ import { convertMoney, roundCents } from "../design/cost";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
-import { clearApprovedControllerHash, recordApprovedControllerHash } from "../status/controllers";
+import {
+  clearApprovedControllerHash,
+  readApprovedControllerHashes,
+  recordApprovedControllerHash,
+} from "../status/controllers";
 import { buildCloudIsolationProbeCommand, parseCloudIsolationProbe } from "./crash-loop";
 import type { ServerReach } from "./secrets";
 import type { ProvisionServices } from "./types";
@@ -530,6 +534,20 @@ export async function committedHasAutoscale(
 }
 
 /**
+ * True when the controller may be on the server though the plan no longer asks for it: this
+ * computer recorded its approved recipe, which a commit of the removal doesn't change, or the
+ * committed plan still has it ({@link committedHasAutoscale}).
+ */
+export async function hadAutoscaleController(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+): Promise<boolean> {
+  return (
+    (await readApprovedControllerHashes(deps.paths)).autoscale !== undefined ||
+    (await committedHasAutoscale(deps.paths.root, deps.paths.files.plan, deps.runner))
+  );
+}
+
+/**
  * Verifies that the environment's deploy workflow keeps `.controllers/start.sh` and respects
  * `.controllers/active-copies` (`opscrew-active-copies:`) before installing the autoscaler
  * (ADR 0042 Consequences). With scaled workers it must also print their lists for the copy servers
@@ -698,8 +716,7 @@ export async function applyAutoscaleController(
   const hadAutoscale =
     enabled ||
     input.host?.inspectApp !== undefined ||
-    (input.hadAutoscale ??
-      (await committedHasAutoscale(deps.paths.root, deps.paths.files.plan, deps.runner)));
+    (input.hadAutoscale ?? (await hadAutoscaleController(deps)));
   if (!enabled && !hadAutoscale) return [];
 
   if (enabled) {
@@ -748,7 +765,11 @@ export async function applyAutoscaleController(
         item.app === plan.app.name &&
         (item.dropIn !== null || item.recipe !== null || item.timer.enabled || item.timer.active),
     );
-    if (!installed) return [];
+    if (!installed) {
+      // Nothing to remove: forget the recorded recipe, so later runs don't look for it again.
+      if (input.planOnly !== true) await clearApprovedControllerHash(deps.paths, "autoscale");
+      return [];
+    }
     const removePlan = planAutoscale({
       app: plan.app.name,
       remove: true,

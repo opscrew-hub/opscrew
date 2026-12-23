@@ -243,7 +243,7 @@ import {
   reportServerAgent,
   serverAgentOf,
 } from "./agent";
-import { applyAutoscaleController, committedHasAutoscale } from "./autoscale";
+import { applyAutoscaleController, hadAutoscaleController } from "./autoscale";
 import {
   cancelApprovalNotes,
   cancelFailedNote,
@@ -254,7 +254,7 @@ import {
 } from "./cancel";
 import {
   applyCloudCrashLoop,
-  committedHasCrashLoop,
+  hadCrashLoopController,
   requireCrashLoopOnOneServer,
 } from "./crash-loop";
 import {
@@ -1597,11 +1597,9 @@ async function provisionFlow(
   // Capture once before step 4 so removing `scaling.crashLoopRollback` or `scaling.autoscale`
   // from `plan.yaml` still removes the controller on the next provision run.
   const hadCrashLoop =
-    plan.scaling?.crashLoopRollback === undefined &&
-    (await committedHasCrashLoop(deps.paths.root, deps.paths.files.plan, deps.runner));
+    plan.scaling?.crashLoopRollback === undefined && (await hadCrashLoopController(deps));
   const hadAutoscale =
-    plan.scaling?.autoscale === undefined &&
-    (await committedHasAutoscale(deps.paths.root, deps.paths.files.plan, deps.runner));
+    plan.scaling?.autoscale === undefined && (await hadAutoscaleController(deps));
   const ctx = {
     ...(await deploymentRenderContext(deps, {
       plan,

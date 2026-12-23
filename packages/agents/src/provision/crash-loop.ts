@@ -14,6 +14,7 @@ import {
   CRASH_LOOP_CREDENTIAL_DISCLOSURE,
   CRASH_LOOP_DEFAULT_TIMER_INTERVAL_SEC,
   type CrashLoopFacts,
+  crashLoopRecipeText,
   type DesiredCrashLoop,
   type HostFacts,
   type HostPlan,
@@ -27,7 +28,7 @@ import {
   type CrashLoopRollbackPolicy,
   controllerInstallIssues,
 } from "@opscrew/controllers";
-import { OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { OpsCrewError, readTextIfExists, sha256Hex } from "@opscrew/core";
 import { IMAGES, KEPT_START_SCRIPT, RELEASE_RECORD, shellQuote } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -41,6 +42,11 @@ import {
 import type { PhaseDeps } from "../context";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { deployShell } from "../status/certificates";
+import {
+  clearApprovedControllerHash,
+  readApprovedControllerHashes,
+  recordApprovedControllerHash,
+} from "../status/controllers";
 import type { ProvisionServices } from "./types";
 
 /** Inspected context needed on a cloud server before installing or removing the crash-loop controller. */
@@ -150,7 +156,9 @@ function refuseCrashLoop(issues: readonly string[]): void {
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `Cannot install the crash-loop rollback controller: ${issues.join(" ")} Nothing was changed.`,
-    { hint: "Fix what is named above, then run `opscrew provision` again." },
+    {
+      hint: "Fix what is named above, then run `opscrew provision` again. If you remove scaling.crashLoopRollback, run it before you commit the plan, so OpsCrew also removes a controller an earlier version installed.",
+    },
   );
 }
 
@@ -212,6 +220,20 @@ export async function committedHasCrashLoop(
   }
   const onDisk = await readTextIfExists(planPath);
   return onDisk !== undefined && /\bcrashLoopRollback\s*:/.test(onDisk);
+}
+
+/**
+ * True when the controller may be on the server though the plan no longer asks for it: this
+ * computer recorded its approved recipe, which a commit of the removal doesn't change, or the
+ * committed plan still has it ({@link committedHasCrashLoop}).
+ */
+export async function hadCrashLoopController(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+): Promise<boolean> {
+  return (
+    (await readApprovedControllerHashes(deps.paths))["crash-loop"] !== undefined ||
+    (await committedHasCrashLoop(deps.paths.root, deps.paths.files.plan, deps.runner))
+  );
 }
 
 /**
@@ -405,8 +427,7 @@ export async function applyCloudCrashLoop(
   const hadCrashLoop =
     enabled ||
     input.host?.inspectContext !== undefined ||
-    (input.hadCrashLoop ??
-      (await committedHasCrashLoop(deps.paths.root, deps.paths.files.plan, deps.runner)));
+    (input.hadCrashLoop ?? (await hadCrashLoopController(deps)));
   if (!enabled && !hadCrashLoop) return undefined;
   if (enabled) {
     await requireDeployWorkflowSupportsCrashLoop(deps.paths.root, plan, deps.runner);
@@ -441,7 +462,11 @@ export async function applyCloudCrashLoop(
   });
 
   const hostPlan = cloudCrashLoopPlan(plan, context);
-  if (hostPlan === undefined) return undefined;
+  if (hostPlan === undefined) {
+    // Nothing to remove: forget the recorded recipe, so later runs don't look for it again.
+    if (input.planOnly !== true) await clearApprovedControllerHash(deps.paths, "crash-loop");
+    return undefined;
+  }
 
   const baseApply = input.host?.apply ?? input.services.own?.host?.apply ?? applyHostPlan;
   const intro = enabled ? crashLoopApprovalDetails(plan) : [];
@@ -450,7 +475,7 @@ export async function applyCloudCrashLoop(
     ? `Install crash-loop auto-rollback controller for "${plan.app.name}"`
     : `Remove crash-loop auto-rollback controller for "${plan.app.name}"`;
 
-  return approveAndApplyHostPlan(deps, {
+  const outcome = await approveAndApplyHostPlan(deps, {
     plan: hostPlan,
     remote,
     apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
@@ -472,4 +497,12 @@ export async function applyCloudCrashLoop(
       ? `Installing crash-loop rollback controller for "${plan.app.name}"`
       : `Removing crash-loop rollback controller for "${plan.app.name}"`,
   });
+  const desired = desiredCrashLoopOf(plan);
+  if (desired === undefined) {
+    if (outcome.applied) await clearApprovedControllerHash(deps.paths, "crash-loop");
+  } else if (outcome.applied || hostPlan.steps.every((step) => step.state === "in-place")) {
+    const recipeSha256 = sha256Hex(crashLoopRecipeText(plan.app.name, desired));
+    await recordApprovedControllerHash(deps.paths, "crash-loop", recipeSha256);
+  }
+  return outcome;
 }

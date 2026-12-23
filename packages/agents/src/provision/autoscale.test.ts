@@ -14,7 +14,7 @@ import { ACTIVE_COPIES_NOTICE_PREFIX, KEPT_START_SCRIPT } from "@opscrew/iac-tem
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { autoscaleDesignLines } from "../design/scaling";
-import { readApprovedControllerHashes } from "../status/controllers";
+import { readApprovedControllerHashes, recordApprovedControllerHash } from "../status/controllers";
 import { createProject, createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
 import {
   type AutoscaleServerContext,
@@ -23,6 +23,7 @@ import {
   autoscaleConfirmPhrase,
   autoscalePricingOf,
   desiredAutoscaleOf,
+  hadAutoscaleController,
   knownHostLineForAddress,
   requireDeployWorkflowSupportsAutoscale,
   requireValidAutoscaleInstall,
@@ -351,12 +352,16 @@ describe("autoscale controller provision approval, isolation, and design disclos
     });
     const deps = await createTestPhaseDeps({ root: project.root, approvalHandler });
 
+    // The committed plan no longer has the setting either: the approved recipe says it was installed.
+    expect(await hadAutoscaleController(deps)).toBe(false);
+    await recordApprovedControllerHash(deps.paths, "autoscale", "c".repeat(64));
+    expect(await hadAutoscaleController(deps)).toBe(true);
+
     const outcomes = await applyAutoscaleController(deps, {
       plan: base,
       services: {},
       phase: "provision",
       command: "opscrew provision",
-      hadAutoscale: true,
       host: {
         appRemote: async () => NOOP_REMOTE,
         inspectApp: async () =>
@@ -386,5 +391,36 @@ describe("autoscale controller provision approval, isolation, and design disclos
     expect(requests[0]?.allowDestroy).toBeUndefined();
     const hashes = await readApprovedControllerHashes(deps.paths);
     expect(hashes.autoscale).toBeUndefined();
+  });
+
+  it("connects only when a controller may be there, and asks nothing when it is not (100, T10016)", async () => {
+    const project = await createProject();
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ root: project.root, approvalHandler: handler });
+    let connections = 0;
+    const run = (inspected: boolean) =>
+      applyAutoscaleController(deps, {
+        plan: testPlan(),
+        services: {},
+        phase: "provision",
+        command: "opscrew provision",
+        host: {
+          appRemote: async () => {
+            connections += 1;
+            return NOOP_REMOTE;
+          },
+          ...(inspected ? { inspectApp: async () => cleanCtx() } : {}),
+        },
+      });
+
+    expect(await run(false)).toEqual([]);
+    expect(connections).toBe(0);
+    // Recorded here, but no longer there: looked for once, then forgotten.
+    await recordApprovedControllerHash(deps.paths, "autoscale", "c".repeat(64));
+    expect(await run(true)).toEqual([]);
+    expect(connections).toBe(1);
+    expect(await run(false)).toEqual([]);
+    expect(connections).toBe(1);
+    expect(handler.requests).toEqual([]);
   });
 });
