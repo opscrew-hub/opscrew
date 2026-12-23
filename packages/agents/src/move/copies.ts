@@ -3,7 +3,7 @@
  * the app on its own server only, so a web copy or a worker on another server would keep writing
  * while the data is copied, and those writes would be lost. So a server's move (`retarget`), a
  * service's move and the bucket's window of a move to another Cloudflare account refuse while the
- * plan has such copies, kept or created on demand ({@link requireNoCopiesElsewhere}), and again at the window while one still
+ * plan has such copies ({@link requireNoCopiesElsewhere}), and again at the window while one still
  * runs ({@link requireCopiesStopped}): a plan already scaled back may not be deployed yet. A server
  * taken out of the plan that provision has not removed yet stops a move too
  * ({@link requireNoRemovedServers}), since OpsCrew can't look at it without its place in the plan.

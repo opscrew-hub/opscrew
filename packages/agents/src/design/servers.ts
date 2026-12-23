@@ -114,8 +114,8 @@ function cheapestFirst(a: ComputeOffer, b: ComputeOffer): number {
 
 /**
  * The cheapest of `offers` in `location` for a server that needs `need`: available types of
- * `architecture` that are not deprecated, whose memory and vCPUs hold it and whose disk has at least `minDiskGb`;
- * `undefined` when none does.
+ * `architecture` that are not deprecated, whose memory and vCPUs hold it and whose disk has at
+ * least `minDiskGb`; `undefined` when none does.
  */
 export function cheapestServerOffer(
   offers: readonly ComputeOffer[],

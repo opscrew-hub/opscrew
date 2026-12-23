@@ -87,7 +87,8 @@ export interface PgBouncerScalingResult {
  * Recommends and enables PgBouncer (`options.pooler: "pgbouncer"`, with `options.logins:
  * "separate"`) on enabled self-hosted PostgreSQL services when the app has copies on other servers,
  * kept or created (feature 033, 050, 100). When PostgreSQL is older than 15 or an already-deployed
- * database does not use `logins: "separate"`, leaves the service untouched and emits a plain-English warning instead.
+ * database does not use `logins: "separate"`, leaves the service untouched and emits a
+ * plain-English warning instead.
  */
 export function pgBouncerScaling(plan: DeployPlan, deployed = false): PgBouncerScalingResult {
   const copyCount = appCopies(plan).length;
