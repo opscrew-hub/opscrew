@@ -114,7 +114,8 @@ const RCON_STATE_REFUSALS: Readonly<
   },
   off: {
     code: "rcon-off",
-    error: "RCON is off on this server; apply a plan that turns it on.",
+    error:
+      "RCON isn't ready on this server; run the deploy, then check the game's config file and the agent's action log.",
   },
 };
 

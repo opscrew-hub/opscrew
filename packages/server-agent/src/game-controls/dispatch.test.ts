@@ -371,6 +371,22 @@ describe("running a control", () => {
     ]);
   });
 
+  it("says what to check when RCON isn't ready, not to turn on what the plan already has", async () => {
+    const f = fake({ state: "off" });
+    const reply = await createControlDispatcher(
+      BOUNDS,
+      f.ports,
+      HANDLERS,
+    )(request("players.list", 1));
+    expect(reply).toMatchObject({
+      ok: false,
+      code: "rcon-off",
+      error:
+        "RCON isn't ready on this server; run the deploy, then check the game's config file and the agent's action log.",
+    });
+    expect(f.sent).toEqual([]);
+  });
+
   it("checks no RCON state for an action handler", async () => {
     const f = fake({ state: "off", running: false });
     const reply = await createControlDispatcher(

@@ -1423,7 +1423,7 @@ thirteen, nothing was sent to the game.
 | `invalid-args` | An argument is missing, unknown or outside its limits | Correct it; the error names it |
 | `restart-needed` | RCON's settings changed after the game started | Restart the game |
 | `rcon-refused` | The game refused the password earlier | Restart the game |
-| `rcon-off` | RCON isn't set up on this server | Apply a plan with `rcon`, then run the deploy |
+| `rcon-off` | The plan has RCON, but it isn't ready on this server: the agent has no password yet, or couldn't write the game's config | Run the deploy. If it stays, check the game's config file and the agent's action log |
 | `game-stopped` | The game isn't running | Start it |
 | `audit-unavailable` | The agent can't write to its action log, most often because the disk is full | Free disk space on the server, then try again |
 | `player-gone` | That number is no longer on the roster | Refresh the roster |
