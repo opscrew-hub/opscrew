@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -215,10 +215,12 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
     github?: FakeGitHub,
     deploys: { server?: string; github?: PromoteGitHubApi } = {},
     snapshots?: string,
+    appended = "",
   ) {
     const dir = await mkdtemp(path.join(tmpdir(), "opscrew-mcp-status-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     await writeArtifact("plan", path.join(dir, "opscrew", "plan.yaml"), plan);
+    await appendFile(path.join(dir, "opscrew", "plan.yaml"), appended);
     const env = { OPSCREW_HOME: path.join(dir, "home") };
     const paths = resolveProjectPaths(dir, { env });
     await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
@@ -279,6 +281,20 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
     const text = (result.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
     return { text, data: result.structuredContent, hosts };
   }
+
+  it("still shows a plan with web copies on demand, and says what to use instead (100)", async () => {
+    const { text } = await call(
+      deployedPlan(),
+      "shop-app-1|running\n",
+      0,
+      undefined,
+      {},
+      undefined,
+      "scaling: { autoscale: { app: shop, environment: prod, poolMode: on-demand, statelessCopies: [pool-1], minCopies: 1, maxCopies: 2, triggers: [{ metric: cpu_percent, scaleOutAbove: 70, scaleInBelow: 25 }], monthlyBudgetCap: { amount: 40, currency: EUR } } }\n",
+    );
+    expect(text).toMatch(/can't be "on-demand" yet.*Use "kept".*goes on without it/);
+    expect(text).toContain("  The web process (app): running");
+  });
 
   it("lists each component and whether it runs, read over SSH, without the server's address", async () => {
     const { text, data, hosts } = await call(

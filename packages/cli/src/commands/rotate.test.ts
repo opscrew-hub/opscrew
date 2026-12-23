@@ -201,6 +201,8 @@ describe("opscrew rotate", () => {
     const p = await setup();
     const { ctx } = context(p, new FakeSops());
     expect(await run(ctx, "rotate", "--help")).toBe(0);
+    // Web copies on demand, whose token it rotates, are not built yet (100, T10008).
+    expect(ctx.output).not.toContain("controller-token");
     for (const text of [
       "[names...]",
       "--all",

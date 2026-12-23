@@ -8,7 +8,7 @@ import {
   giteaOf,
   headscaleOf,
   isCloudProvider,
-  readArtifact,
+  readDeployedPlan,
 } from "@opscrew/plan-schema";
 import { runAwsDestroy } from "../aws";
 import { runAzureDestroy } from "../azure";
@@ -632,7 +632,8 @@ export async function runDestroy(
   deps: PhaseDeps,
   options: DestroyOptions = {},
 ): Promise<DestroyResult> {
-  const plan = await readArtifact("plan", deps.paths.files.plan);
+  const { plan, notice } = await readDeployedPlan(deps.paths.files.plan);
+  if (notice !== undefined) deps.reporter.warn(notice);
   if (hasGameMigration(plan)) {
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     requireNoGameMigration(plan, `opscrew destroy${flags}`, { flags });

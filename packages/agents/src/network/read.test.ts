@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { updateServerAddresses } from "../shared/server-record";
 import { networkStatusLines } from "../status/network";
 import { createTestPhaseDeps, ScriptedRunner, testKeyMaker } from "../testing";
+import { addOnDemandCopies } from "../testing/on-demand";
 import { monitoredPlan, senderPlan, splitPlan, withNetwork } from "./__fixtures__/plans";
 import { allocateNetwork } from "./allocate";
 import { type ReadNetworkServices, readNetwork } from "./read";
@@ -306,6 +307,8 @@ describe("readNetwork", () => {
       prod.files.plan,
       withNetwork(owner, allocateNetwork(owner, {}, keys).network),
     );
+    // Web copies on demand there stop no read of this environment's (100, T10016).
+    await addOnDemandCopies(prod.files.plan);
     await updateServerAddresses(prod, () => ({
       schemaVersion: 1,
       deployment: { ipv4: "203.0.113.40" },

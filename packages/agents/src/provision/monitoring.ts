@@ -53,7 +53,7 @@ import {
   monitoringOf,
   monitoringServerName,
   type PlanService,
-  readOptionalArtifact,
+  readOptionalDeployedPlan,
 } from "@opscrew/plan-schema";
 import { readGrafanaToken } from "../addons/secrets";
 import { appPaths } from "../apps/list";
@@ -743,7 +743,7 @@ async function leave(run: Run, old: Owner): Promise<Change[]> {
   const forget: Change = {
     local: () => keepMonitoringValues(deps, ({ owner: _, ...rest }) => rest),
   };
-  const ownerPlan = await readOptionalArtifact("plan", join(deps.paths.root, old.plan));
+  const ownerPlan = await readOptionalDeployedPlan(join(deps.paths.root, old.plan));
   const where = ownerPlan === undefined ? undefined : monitoringOf(ownerPlan)?.where;
   if (
     ownerPlan === undefined ||
@@ -759,7 +759,7 @@ async function leave(run: Run, old: Owner): Promise<Change[]> {
   const paths = appPaths(deps.paths, ownerPlan.app.key, ownerPlan.environment?.name);
   const server = await reachServer({ ...deps, paths }, input, ownerPlan, old.server, false);
   const password = await ownerPassword(run, ownerPlan, paths);
-  const senders = (await senderPlans(deps, ownerPlan)).filter(
+  const senders = (await senderPlans(deps, ownerPlan, { deployed: true })).filter(
     (sender) => planFile(sender) !== planFile(plan) && joinedOn(sender, server.facts),
   );
   const words = otherServer(old);

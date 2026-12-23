@@ -468,17 +468,17 @@ describe("058 controller policy schemas (plan-schema)", () => {
         match: /edge load balancer \(not cloudflare\)/i,
       },
       {
-        name: "unmeasured request_latency_ms metric",
+        name: "a metric the autoscaler doesn't measure",
         plan: validPlan,
         facts: {
           ...CLEAN_ISOLATION,
           autoscale: {
             ...validAutoscale,
             triggers: [{ metric: "request_latency_ms", scaleOutAbove: 500, scaleInBelow: 200 }],
-          },
+          } as unknown as typeof validAutoscale,
           fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
         },
-        match: /request_latency_ms/i,
+        match: /must be "cpu_percent" or "memory_percent"/,
       },
       {
         name: "full kept pool over monthlyBudgetCap",

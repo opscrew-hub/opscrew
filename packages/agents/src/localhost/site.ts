@@ -6,7 +6,7 @@ import {
   type DeployPlan,
   environmentsOf,
   type LocalhostDeployTarget,
-  readOptionalArtifact,
+  readOptionalDeployedPlan,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { environmentPaths } from "../environments/paths";
@@ -21,7 +21,7 @@ export async function localSite(paths: ProjectPaths, plan: DeployPlan): Promise<
   let beside = false;
   for (const name of await environmentsOf(paths.root, paths.app)) {
     if (name === paths.environment) continue;
-    const other = await readOptionalArtifact("plan", environmentPaths(paths, name).files.plan);
+    const other = await readOptionalDeployedPlan(environmentPaths(paths, name).files.plan);
     if (other?.target.provider === "localhost") beside = true;
   }
   return { hostname: localhostHostname(plan, beside) };

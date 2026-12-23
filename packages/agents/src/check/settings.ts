@@ -6,7 +6,7 @@ import {
   type DeployPlan,
   isHostingTarget,
   type Observability,
-  readOptionalArtifact,
+  readOptionalDeployedPlan,
 } from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
 import { planFile } from "../runners/words";
@@ -156,7 +156,7 @@ export async function repositoryCheckSettings(
   plan: DeployPlan,
 ): Promise<CheckSettings | undefined> {
   if (holdsCheckSettings(plan)) return plan.observability?.check;
-  const first = await readOptionalArtifact("plan", appPaths(paths, undefined).files.plan);
+  const first = await readOptionalDeployedPlan(appPaths(paths, undefined).files.plan);
   return first?.observability?.check;
 }
 

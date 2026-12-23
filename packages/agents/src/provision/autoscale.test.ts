@@ -6,6 +6,7 @@ import {
   type AutoscaleFacts,
   autoscaleRecipeText,
   copyControlPublicKeySha256,
+  type HostPlan,
   hostPlanHash,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
@@ -14,8 +15,13 @@ import { ACTIVE_COPIES_NOTICE_PREFIX, KEPT_START_SCRIPT } from "@opscrew/iac-tem
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { autoscaleDesignLines } from "../design/scaling";
-import { readApprovedControllerHashes } from "../status/controllers";
+import {
+  clearApprovedControllerHash,
+  readApprovedControllerHashes,
+  recordApprovedControllerHash,
+} from "../status/controllers";
 import { createProject, createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
+import { installedAutoscaleFacts } from "../testing/controllers";
 import {
   type AutoscaleServerContext,
   applyAutoscaleController,
@@ -23,6 +29,7 @@ import {
   autoscaleConfirmPhrase,
   autoscalePricingOf,
   desiredAutoscaleOf,
+  hadAutoscaleController,
   knownHostLineForAddress,
   requireDeployWorkflowSupportsAutoscale,
   requireValidAutoscaleInstall,
@@ -351,12 +358,16 @@ describe("autoscale controller provision approval, isolation, and design disclos
     });
     const deps = await createTestPhaseDeps({ root: project.root, approvalHandler });
 
+    // The committed plan no longer has the setting either: the approved recipe says it was installed.
+    expect(await hadAutoscaleController(deps)).toBe(false);
+    await recordApprovedControllerHash(deps.paths, "autoscale", "c".repeat(64));
+    expect(await hadAutoscaleController(deps)).toBe(true);
+
     const outcomes = await applyAutoscaleController(deps, {
       plan: base,
       services: {},
       phase: "provision",
       command: "opscrew provision",
-      hadAutoscale: true,
       host: {
         appRemote: async () => NOOP_REMOTE,
         inspectApp: async () =>
@@ -386,5 +397,95 @@ describe("autoscale controller provision approval, isolation, and design disclos
     expect(requests[0]?.allowDestroy).toBeUndefined();
     const hashes = await readApprovedControllerHashes(deps.paths);
     expect(hashes.autoscale).toBeUndefined();
+  });
+
+  it("records and clears nothing with planOnly (100, T10016)", async () => {
+    const plan = autoscalePlan();
+    const project = await createProject();
+    const wfFile = join(project.root, plan.cicd.workflowPath);
+    mkdirSync(dirname(wfFile), { recursive: true });
+    writeFileSync(
+      wfFile,
+      `name: Deploy\n${KEPT_START_SCRIPT}\necho "${ACTIVE_COPIES_NOTICE_PREFIX}web-2"\n`,
+      "utf8",
+    );
+    const approvalHandler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ root: project.root, approvalHandler });
+    const recorded = async () => (await readApprovedControllerHashes(deps.paths)).autoscale;
+    const applied: HostPlan[] = [];
+    const run = (target: DeployPlan, autoscaleFacts: AutoscaleFacts, planOnly: boolean) =>
+      applyAutoscaleController(deps, {
+        plan: target,
+        planOnly,
+        services: {},
+        phase: "provision",
+        command: "opscrew provision",
+        serverReach: [{ name: "web-2", host: "10.200.4.2", knownHosts: HOST_KEY_LINE }],
+        host: {
+          appRemote: async () => NOOP_REMOTE,
+          copyRemote: async () => NOOP_REMOTE,
+          inspectApp: async () => cleanCtx({ autoscaleFacts }),
+          inspectCopy: async () => cleanCtx(),
+          ensureCopyKey: async () => ({ publicKey: PUB_KEY, sha256: PUB_KEY_SHA }),
+          apply: async (_r, p) => {
+            applied.push(p);
+            return { applied: p.steps.map((s) => s.id), skipped: [] };
+          },
+        },
+      });
+
+    await run(plan, EMPTY_AUTOSCALE_FACTS, true);
+    expect(await recorded()).toBeUndefined();
+    expect(applied).toEqual([]);
+    await run(plan, EMPTY_AUTOSCALE_FACTS, false);
+    const hash = await recorded();
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+
+    // Already up to date: only a real run records it.
+    const inPlace = installedAutoscaleFacts(applied.at(-1) as HostPlan);
+    await clearApprovedControllerHash(deps.paths, "autoscale");
+    const outcome = (await run(plan, inPlace, true)).at(-1);
+    expect(outcome?.plan.steps.map((step) => [step.id, step.state])).toEqual([
+      ["autoscale", "in-place"],
+    ]);
+    expect(await recorded()).toBeUndefined();
+    await run(plan, inPlace, false);
+    expect(await recorded()).toBe(hash);
+
+    // Neither a removal that is only shown nor one with nothing to remove clears it.
+    await run(testPlan(), inPlace, true);
+    await run(testPlan(), EMPTY_AUTOSCALE_FACTS, true);
+    expect(await recorded()).toBe(hash);
+  });
+
+  it("connects only when a controller may be there, and asks nothing when it is not (100, T10016)", async () => {
+    const project = await createProject();
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ root: project.root, approvalHandler: handler });
+    let connections = 0;
+    const run = (inspected: boolean) =>
+      applyAutoscaleController(deps, {
+        plan: testPlan(),
+        services: {},
+        phase: "provision",
+        command: "opscrew provision",
+        host: {
+          appRemote: async () => {
+            connections += 1;
+            return NOOP_REMOTE;
+          },
+          ...(inspected ? { inspectApp: async () => cleanCtx() } : {}),
+        },
+      });
+
+    expect(await run(false)).toEqual([]);
+    expect(connections).toBe(0);
+    // Recorded here, but no longer there: looked for once, then forgotten.
+    await recordApprovedControllerHash(deps.paths, "autoscale", "c".repeat(64));
+    expect(await run(true)).toEqual([]);
+    expect(connections).toBe(1);
+    expect(await run(false)).toEqual([]);
+    expect(connections).toBe(1);
+    expect(handler.requests).toEqual([]);
   });
 });

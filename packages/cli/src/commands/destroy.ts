@@ -13,7 +13,7 @@ import {
 } from "@opscrew/agents";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest, Clock } from "@opscrew/contracts";
 import { approvalDecision, OpsCrewError, systemClock } from "@opscrew/core";
-import { type DeployPlan, isServerlessProvider, readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, isServerlessProvider, readDeployedPlan } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import { askTypedName, checkConfirmName, hashListed } from "../approval";
 import type { CliContext } from "../context";
@@ -283,7 +283,7 @@ export async function runDestroyCommand(
       app: environment.app,
       environment: environment.name,
     });
-    const plan = await readArtifact("plan", deps0.paths.files.plan);
+    const { plan } = await readDeployedPlan(deps0.paths.files.plan);
     // A hosting account's removal is confirmed with the app's hostname.
     const name = confirmNameOf(plan);
     provider = plan.target.provider;
