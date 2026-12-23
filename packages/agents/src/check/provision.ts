@@ -33,18 +33,25 @@ const CHECK_FILE_PATHS = [
  * The scheduled check's part of the deploy-setup pull request: its files (`checkFiles`, with the
  * repository's visibility read from GitHub only when a plan has the check on), or, when no plan
  * has it on any more, the paths of its committed files, deleted here so the pull request removes
- * them.
+ * them. Without `github` (a repository on another platform) there is nothing to write, and the
+ * files stay only while another app's or environment's plan still has the check there.
  */
 export async function deploySetupCheck(
   deps: Pick<PhaseDeps, "paths" | "env" | "clock" | "runner" | "reporter">,
   plan: DeployPlan,
-  github: Pick<GitHubSetup, "api" | "owner" | "repo">,
+  github: Pick<GitHubSetup, "api" | "owner" | "repo"> | undefined,
 ): Promise<{ files: RenderedFile[]; removed: string[] }> {
-  const files = await checkFiles(deps, plan, {
-    owner: github.owner,
-    name: github.repo,
-    isPublic: async () => !(await github.api.getRepo(github.owner, github.repo)).private,
-  });
+  if (github === undefined && (await othersCheckInActions(deps.paths, plan))) {
+    return { files: [], removed: [] };
+  }
+  const files =
+    github === undefined
+      ? []
+      : await checkFiles(deps, plan, {
+          owner: github.owner,
+          name: github.repo,
+          isPublic: async () => !(await github.api.getRepo(github.owner, github.repo)).private,
+        });
   if (files.length > 0) return { files, removed: [] };
   const removed = await trackedFiles(deps, CHECK_FILE_PATHS);
   for (const path of removed) await rm(join(deps.paths.root, path), { force: true });
@@ -54,6 +61,16 @@ export async function deploySetupCheck(
     );
   }
   return { files, removed };
+}
+
+/** True when another app's or environment's plan than `plan` has the check on in GitHub Actions. */
+async function othersCheckInActions(
+  paths: Pick<ProjectPaths, "root" | "homeDir">,
+  plan: DeployPlan,
+): Promise<boolean> {
+  return (await otherPlans(paths, plan)).some(
+    (other) => checksInActions(other.plan) && other.plan.deployment.destroyedAt === undefined,
+  );
 }
 
 /**
@@ -218,10 +235,7 @@ export async function teardownCheckSecretNames(
 ): Promise<string[]> {
   if (!checksInActions(plan)) return [];
   const names = checkUsesKey(plan) ? [deploySecretName(plan, CHECK_SECRETS.server)] : [];
-  const checked = (await otherPlans(paths, plan)).some(
-    (other) => checksInActions(other.plan) && other.plan.deployment.destroyedAt === undefined,
-  );
-  return checked ? names : [...names, CHECK_SECRETS.sshKey];
+  return (await othersCheckInActions(paths, plan)) ? names : [...names, CHECK_SECRETS.sshKey];
 }
 
 /**

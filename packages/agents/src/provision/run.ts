@@ -1624,9 +1624,9 @@ async function provisionFlow(
     previews || github === undefined
       ? undefined
       : await deploySetupDependabot(deps, plan, { writes: approveHash === undefined });
-  // The scheduled check's files, rendered from every app's and environment's plan.
-  const check =
-    github !== undefined ? await deploySetupCheck(deps, plan, github) : { files: [], removed: [] };
+  // The scheduled check's files, rendered from every app's and environment's plan; off GitHub, those
+  // a repository that moved from there still has go.
+  const check = await deploySetupCheck(deps, plan, github);
   const rendered = [
     ...deploymentFiles(
       plan,

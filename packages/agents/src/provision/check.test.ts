@@ -15,6 +15,7 @@ import {
   createTestPhaseDeps,
   FakeEngine,
   FakeGitHub,
+  FakeGitPlatform,
   fakeCloudflare,
   fakeSharedCloudflare,
   HOST_KEY,
@@ -280,6 +281,34 @@ describe.skipIf(!findExecutable("git"))("provision with the scheduled check", ()
       "opscrew/check/check.json",
       "opscrew/check/check.mjs",
     ]) {
+      expect(existsSync(join(root, path))).toBe(false);
+      expect(changed).toContain(`D\t${path}`);
+    }
+    expect(deps.reporter.text()).toContain("the pull request removes its files");
+  });
+
+  it("removes the check's files once the repository moved off GitHub (102)", async () => {
+    const { deps, services, root, bare, git } = await setup();
+    await runProvision(deps, { services });
+    const paths = [
+      ".github/workflows/opscrew-check.yml",
+      "opscrew/check/check.json",
+      "opscrew/check/check.mjs",
+    ];
+    for (const path of paths) expect(existsSync(join(root, path))).toBe(true);
+    await git(root, "remote", "set-url", "origin", "https://codeberg.org/acme/shop.git");
+    await git(root, "remote", "set-url", "--push", "origin", bare);
+    const cicd = { provider: "forgejo-actions", registry: "forgejo-registry", branch: "main" };
+    await writeArtifact(
+      "plan",
+      deps.paths.files.plan,
+      DeployPlanSchema.parse({ ...(await readArtifact("plan", deps.paths.files.plan)), cicd }),
+    );
+    await runProvision(deps, {
+      services: { ...services, github: null, gitPlatform: new FakeGitPlatform().client },
+    });
+    const changed = await git(root, "log", "-1", "--name-status", "--format=");
+    for (const path of paths) {
       expect(existsSync(join(root, path))).toBe(false);
       expect(changed).toContain(`D\t${path}`);
     }
