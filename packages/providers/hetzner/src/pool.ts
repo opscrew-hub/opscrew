@@ -9,7 +9,7 @@ import type {
   ServerPoolApi,
   ServerPoolOptions,
 } from "@opscrew/contracts";
-import { OpsCrewError, Redactor } from "@opscrew/core";
+import { OpsCrewError, Redactor, realSleep } from "@opscrew/core";
 import { z } from "zod";
 import declaration from "../declaration.json";
 import { decimal, HETZNER_OTHER_API_URL, HetznerClient, HetznerRequestError } from "./client";
@@ -129,8 +129,7 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
   const { app, location } = options;
   const redactor = options.redactor ?? new Redactor();
   redactor.addLiteral(token, TOKEN_VAR);
-  const sleep =
-    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = options.sleep ?? realSleep;
 
   let answeredAt: string | undefined;
   /** Hetzner's clock at its last answer. */

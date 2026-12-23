@@ -751,7 +751,7 @@ export class HetznerClient {
     const answered = { status, ...(apiCode !== undefined && { apiCode }) };
     const detail = (apiMessage ?? (response.statusText || `HTTP ${status}`)).replaceAll(
       this.#token,
-      "[token]",
+      "[REDACTED]",
     );
     if (status === 401) {
       return new HetznerRequestError(
