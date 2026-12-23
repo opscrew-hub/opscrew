@@ -30,6 +30,12 @@ Docker Swarm in Portainer.
   ([#362](https://github.com/opscrew-hub/opscrew/issues/362), 0.2.18). mailcow's own pinned installer
   on a dedicated server, with DNS records, a safe first login and backups.
   [specs/103-mailcow-runtime/](103-mailcow-runtime/).
+- **`104` Restore, restore drills and moves on AWS, Azure and Google Cloud**
+  ([#541](https://github.com/opscrew-hub/opscrew/issues/541), 0.2.18). The commands that 034, 038
+  and 039 counted as built. They restore into a throwaway copy and move data from inside the app's
+  own network, so the live database keeps its address and settings. Starts after
+  [#540](https://github.com/opscrew-hub/opscrew/issues/540).
+  [specs/104-cloud-data/](104-cloud-data/).
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
