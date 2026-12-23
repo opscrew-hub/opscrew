@@ -210,10 +210,31 @@ function xmlBlocks(xml: string, tag: string): string[] {
 
 /** How far back the log lines are looked for without a start: the default retention. */
 const LOG_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
-/** The most pages one read of the log lines asks for. */
-const MAX_LOG_PAGES = 20;
-/** How long AWS keeps what Application Auto Scaling did: six weeks. */
-const SCALING_KEPT_MS = 42 * 24 * 60 * 60 * 1000;
+/** The most pages one read of the log lines, or of the backups, asks for. */
+const MAX_PAGES = 20;
+/** The most services one `DescribeServices` takes. */
+const SERVICES_AT_ONCE = 10;
+
+/** What AWS answered, for an error: redacted whole, then cut, so no part of a secret is left. */
+function answered(deps: Pick<ManagedCloudConnectorDeps, "redactor">, text: string): string {
+  return deps.redactor.redact(text).slice(0, 200);
+}
+
+/** The error of a write that stopped halfway, with what was written before it. */
+function stoppedAt(
+  deps: Pick<ManagedCloudConnectorDeps, "redactor">,
+  error: unknown,
+  written: readonly string[],
+): Error {
+  const own =
+    error instanceof AwsProviderError
+      ? error
+      : new AwsProviderError(
+          "PROVIDER_ERROR",
+          `AWS didn't answer: ${answered(deps, String(error))}`,
+        );
+  return Object.assign(own, { written });
+}
 
 /** Creates an injectable typed AWS connector implementing {@link ManagedCloudConnector}. */
 export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedCloudConnector & {
@@ -267,7 +288,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       }
       throw new AwsProviderError(
         "PROVIDER_ERROR",
-        `AWS ${input.service} (${input.target}) returned HTTP ${res.status}: ${deps.redactor.redact(text.slice(0, 200))}`,
+        `AWS ${input.service} (${input.target}) returned HTTP ${res.status}: ${answered(deps, text)}`,
       );
     }
     if (text.trim() === "") return {};
@@ -312,7 +333,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     if (!res.ok) {
       throw new AwsProviderError(
         "PROVIDER_ERROR",
-        `AWS ${input.service} (${input.params.Action ?? "query"}) returned HTTP ${res.status}: ${deps.redactor.redact(text.slice(0, 200))}`,
+        `AWS ${input.service} (${input.params.Action ?? "query"}) returned HTTP ${res.status}: ${answered(deps, text)}`,
       );
     }
     return text;
@@ -374,23 +395,42 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       const identity = await verifyCredentials();
       const serviceName = `opscrew-${input.appName}-${input.environment}`;
       if (input.computeKind === "ecs-fargate" || input.computeKind === "ecs-ec2") {
-        const data = await callJsonApi({
-          service: "ecs",
-          region: input.region,
-          target: "AmazonEC2ContainerServiceV20141113.DescribeServices",
-          payload: { cluster: serviceName, services: [serviceName] },
-        });
-        const services = Array.isArray(data.services) ? data.services : [];
-        const first = isPlainObject(services[0]) ? services[0] : undefined;
-        const status = typeof first?.status === "string" ? first.status : "MISSING";
-        const desiredCount = typeof first?.desiredCount === "number" ? first.desiredCount : 0;
-        const runningCount = typeof first?.runningCount === "number" ? first.runningCount : 0;
+        // The web process, then each worker: a service of its own in the app's cluster.
+        const workers = input.workers ?? [];
+        const names = [serviceName, ...workers.map((worker) => `${serviceName}-${worker}`)];
+        const found: Record<string, unknown>[] = [];
+        for (let at = 0; at < names.length; at += SERVICES_AT_ONCE) {
+          const data = await callJsonApi({
+            service: "ecs",
+            region: input.region,
+            target: "AmazonEC2ContainerServiceV20141113.DescribeServices",
+            payload: { cluster: serviceName, services: names.slice(at, at + SERVICES_AT_ONCE) },
+          });
+          found.push(...(Array.isArray(data.services) ? data.services : []).filter(isPlainObject));
+        }
+        const read = (name: string) => {
+          // A service asked for alone needs no name to be told apart.
+          const service =
+            names.length === 1 ? found[0] : found.find((one) => one.serviceName === name);
+          const status = typeof service?.status === "string" ? service.status : "MISSING";
+          const desiredCount = typeof service?.desiredCount === "number" ? service.desiredCount : 0;
+          const runningCount = typeof service?.runningCount === "number" ? service.runningCount : 0;
+          const runs = status === "ACTIVE" && runningCount >= desiredCount && desiredCount > 0;
+          return { runs, state: { status, desiredCount, runningCount } };
+        };
+        const web = read(serviceName);
+        const others = workers.map((name) => ({ name, ...read(`${serviceName}-${name}`) }));
         return {
-          healthy: status === "ACTIVE" && runningCount >= desiredCount && desiredCount > 0,
+          healthy: web.runs && others.every((worker) => worker.runs),
           region: input.region,
           ...(identity.accountId ? { accountId: identity.accountId } : {}),
-          compute: { kind: input.computeKind, status, desiredCount, runningCount },
-          services: [],
+          compute: { kind: input.computeKind, ...web.state },
+          services: others.map(({ name, state }) => ({
+            name,
+            service: "ecs-worker",
+            status: state.status,
+            detail: `${state.runningCount}/${state.desiredCount} running`,
+          })),
         };
       }
       return {
@@ -442,14 +482,9 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         .filter(isPlainObject)
         .filter((a) => a.StatusCode === "Successful" && typeof a.StartTime === "number")
         .sort((a, b) => count(b.StartTime) - count(a.StartTime))[0];
-      if (last === undefined) {
-        const installed = count(recipe.CreationTime) * 1000;
-        if (installed === 0) return {};
-        const kept = now().getTime() - SCALING_KEPT_MS;
-        return { atMostSince: new Date(Math.max(installed, kept)).toISOString() };
-      }
+      // Without a change of its own, or once something else raised the count, when is not known.
+      if (last === undefined) return {};
       const set = /desired count to (\d+)/i.exec(String(last.Description ?? ""))?.[1];
-      // Something else raised the count since: when is not known.
       if (set === undefined || Number(set) < input.most) return {};
       return { atMostSince: new Date(count(last.EndTime ?? last.StartTime) * 1000).toISOString() };
     },
@@ -460,7 +495,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       const events: Record<string, unknown>[] = [];
       let nextToken: string | undefined;
       // The newest first; a page may hold fewer than asked, or none, with more behind it.
-      for (let page = 0; page < MAX_LOG_PAGES && events.length < limit; page++) {
+      for (let page = 0; page < MAX_PAGES && events.length < limit; page++) {
         const data = await callJsonApi({
           service: "logs",
           region: input.region,
@@ -478,6 +513,11 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         nextToken = typeof data.nextToken === "string" ? data.nextToken : undefined;
         if (nextToken === undefined) break;
       }
+      if (nextToken !== undefined && events.length < limit) {
+        deps.warn?.(
+          `CloudWatch Logs had more lines after the first ${MAX_PAGES} pages, where OpsCrew stops, so older ones may be missing. Read a shorter time with --since, for example --since 1h.`,
+        );
+      }
       return events.map((item) => ({
         timestamp:
           typeof item.timestamp === "number"
@@ -493,30 +533,34 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       readonly secrets: readonly ManagedCloudSecretWrite[];
     }): Promise<{ readonly written: readonly string[] }> {
       const written: string[] = [];
-      for (const secret of input.secrets) {
-        deps.redactor.addLiteral(secret.value, secret.name);
-        if (secret.store === "secrets-manager") {
-          await callJsonApi({
-            service: "secretsmanager",
-            region: input.region,
-            target: "secretsmanager.PutSecretValue",
-            payload: { SecretId: secret.name, SecretString: secret.value },
-          });
-        } else {
-          await callJsonApi({
-            service: "ssm",
-            region: input.region,
-            target: "AmazonSSM.PutParameter",
-            payload: {
-              Name: secret.name,
-              Value: secret.value,
-              Type: "SecureString",
-              Overwrite: true,
-              ...(secret.description ? { Description: secret.description } : {}),
-            },
-          });
+      try {
+        for (const secret of input.secrets) {
+          deps.redactor.addLiteral(secret.value, secret.name);
+          if (secret.store === "secrets-manager") {
+            await callJsonApi({
+              service: "secretsmanager",
+              region: input.region,
+              target: "secretsmanager.PutSecretValue",
+              payload: { SecretId: secret.name, SecretString: secret.value },
+            });
+          } else {
+            await callJsonApi({
+              service: "ssm",
+              region: input.region,
+              target: "AmazonSSM.PutParameter",
+              payload: {
+                Name: secret.name,
+                Value: secret.value,
+                Type: "SecureString",
+                Overwrite: true,
+                ...(secret.description ? { Description: secret.description } : {}),
+              },
+            });
+          }
+          written.push(secret.name);
         }
-        written.push(secret.name);
+      } catch (error) {
+        throw stoppedAt(deps, error, written);
       }
       return { written };
     },
@@ -588,16 +632,28 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     },
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
-      const xml = await callQueryApi({
-        service: "rds",
-        region: input.region,
-        params: {
-          Action: "DescribeDBSnapshots",
-          Version: "2014-10-31",
-          DBInstanceIdentifier: input.identifierPrefix,
-        },
-      });
-      const blocks = xmlBlocks(xml, "DBSnapshot");
+      const blocks: string[] = [];
+      let marker: string | undefined;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const xml = await callQueryApi({
+          service: "rds",
+          region: input.region,
+          params: {
+            Action: "DescribeDBSnapshots",
+            Version: "2014-10-31",
+            DBInstanceIdentifier: input.identifierPrefix,
+            ...(marker === undefined ? {} : { Marker: marker }),
+          },
+        });
+        blocks.push(...xmlBlocks(xml, "DBSnapshot"));
+        marker = xmlTag(xml, "Marker");
+        if (marker === undefined) break;
+      }
+      if (marker !== undefined) {
+        deps.warn?.(
+          `AWS has more backups of ${input.identifierPrefix} than the first ${MAX_PAGES} pages, where OpsCrew stops, so some may be missing. The RDS console on AWS shows them all.`,
+        );
+      }
       const entries: ManagedCloudSnapshotEntry[] = [];
       for (const block of blocks) {
         const id = xmlTag(block, "DBSnapshotIdentifier");

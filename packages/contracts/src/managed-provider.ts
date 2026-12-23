@@ -156,6 +156,11 @@ export interface ManagedCloudConnectorDeps {
   readonly now?: () => Date;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly maxPollAttempts?: number;
+  /**
+   * Tells the user what a read left out, in one plain sentence (it stopped at its page limit).
+   * Optional.
+   */
+  readonly warn?: (message: string) => void;
 }
 
 /**
@@ -180,6 +185,8 @@ export interface ManagedCloudConnector {
     readonly environment: string;
     readonly region: string;
     readonly computeKind: string;
+    /** The app's enabled workers, by name, for a compute that runs each as a service of its own. */
+    readonly workers?: readonly string[];
   }): Promise<ManagedCloudStatusSummary>;
   /**
    * How long the cloud's autoscaling has kept the app at `most` copies. Read-only. `undefined`
@@ -200,6 +207,10 @@ export interface ManagedCloudConnector {
     readonly limit?: number;
     readonly filterPattern?: string;
   }): Promise<readonly ManagedCloudLogLine[]>;
+  /**
+   * Writes the secrets one after another, in their order. A failure's error carries `written`: the
+   * names written before it.
+   */
   writeSecrets(input: {
     readonly region: string;
     readonly secrets: readonly ManagedCloudSecretWrite[];
