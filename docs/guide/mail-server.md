@@ -188,13 +188,14 @@ since then is lost, with every mailbox, password and setting changed since. You 
 typing the app's name.
 
 1. OpsCrew checks the snapshot against the mail server: every part is there, it has the same host
-   name, it fits on the disk, and its mailcow is the same release or an older one. A snapshot of a newer mailcow is
+   name, and its mailcow is the same release or an older one. A snapshot of a newer mailcow is
    refused until you update the server.
 2. It copies what is there now into a snapshot of its own, named after the one you restore:
    `20261223T100000Zbefore1`. If that copy fails, nothing is changed. It makes no such copy when
    mailcow doesn't run, or after an earlier restore that stopped halfway: there is nothing whole to
    copy then. OpsCrew says so before you approve.
-3. It puts every port on the server itself, so nobody reaches the mail server.
+3. It checks that the snapshot is undamaged, holds only what it should and fits on the disk. If not,
+   nothing is changed. Then it puts every port on the server itself, so nobody reaches the mail server.
 4. It replaces the data and starts mailcow.
 5. It checks again that mailcow refuses its published admin password, and only then opens the ports.
 
