@@ -74,6 +74,12 @@
         workers are what fills the server.
       - With several copies already: one more when all are under load, one fewer when all are idle
         over the history, and autoscaling when the load rises and falls through the day.
+      - When autoscaling is the proposal, on-demand servers come first where OpsCrew can make them:
+        the provider's declaration has `controllerToken`, which needs hourly billing, no setup fee
+        and immediate deletion. It gives the expected monthly price from the history's hours under
+        load, the most it can cost, and the price of keeping the servers. Elsewhere it proposes
+        kept servers, says they save no money, and for a provider that bills by the hour says that
+        OpsCrew can't make servers on demand there yet. No code names a provider.
       - Each names what stands in the way first (SQLite, local files, companions), as today.
     - The scheduled check alerts on a standby that stopped or fell far behind, in the same words as
       `advise`, and still on every controller's open alerts.
