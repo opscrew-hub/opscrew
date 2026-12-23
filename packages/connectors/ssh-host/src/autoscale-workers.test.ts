@@ -1099,6 +1099,42 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
   );
 
   it(
+    "keeps a worker's alert while a deploy puts off the next start or stop",
+    async () => {
+      const refused = async (servers: string[]) => {
+        const fleet = await Fleet.create(workersOnly([{ copies: servers }]));
+        fleet.set("app", "mailer", 1);
+        for (const server of servers.slice(0, -1)) fleet.set(server, "mailer", 1);
+        const last = servers.at(-1);
+        fleet.backlog("mailer", "echo 50");
+        fleet.write(`refuse-${last}`, "opscrew-copy-control: refused release\n");
+        fleet.run(0);
+        rmSync(join(fleet.root, `refuse-${last}`));
+        fleet.write("busy-w-2", "2\n");
+        return { fleet, said: () => fleet.actions.map((a) => a.action) };
+      };
+      const start = await refused(["w-2"]);
+      for (const at of [300, 360]) {
+        expect(start.fleet.run(at)).toEqual(["busy w-2"]);
+        expect(start.said()).toEqual(["refused-state"]);
+      }
+      expect(start.fleet.run(420)).toEqual(["start w-2 mailer"]);
+      expect(start.said()).toEqual(["refused-state", "scale-out"]);
+
+      const stop = await refused(["w-2", "w-3"]);
+      stop.fleet.backlog("mailer", "echo 0");
+      stop.fleet.run(60);
+      for (const at of [300, 360]) {
+        expect(stop.fleet.run(at)).toEqual(["busy w-2"]);
+        expect(stop.said()).toEqual(["refused-state"]);
+      }
+      expect(stop.fleet.run(420)).toEqual(["stop w-2 mailer"]);
+      expect(stop.said()).toEqual(["refused-state", "scale-in"]);
+    },
+    SLOW,
+  );
+
+  it(
     "runs every copy again when the controller goes, and when a new recipe has no workers",
     async () => {
       const fleet = await Fleet.create({
