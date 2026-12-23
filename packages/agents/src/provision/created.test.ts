@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
@@ -73,6 +73,12 @@ import { planAndApply } from "./plan-apply";
 import { runProvision } from "./run";
 import { provisionEngine } from "./steps";
 import type { ProvisionServices } from "./types";
+
+// Kept as it is, but its calls are seen: which files OpsCrew reads.
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
 
 /** The first provider whose servers are set up by host plans, as the registry lists it. */
 const creator = (() => {
@@ -253,6 +259,20 @@ describe("the created server's root variables (074 design 5)", () => {
       message: expect.stringContaining(`${missing}.pub`),
       hint: expect.stringContaining(`ssh-keygen -y -f ${missing}`),
     });
+  });
+
+  it("never read an OpenSSH private key beyond its start (FR-9901)", async () => {
+    const w = await world();
+    const keyPath = join(w.home, ".ssh", "id_admin");
+    await writeFile(keyPath, fakeSecret("private-key-pem", "admin-key"));
+    vi.mocked(readFile).mockClear();
+    await expect(adminPublicKey(w.deps, { agent: false, keyPath })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(`${keyPath}.pub`),
+    });
+    const read = vi.mocked(readFile).mock.calls.map(([file]) => file);
+    expect(read).toContain(`${keyPath}.pub`);
+    expect(read).not.toContain(keyPath);
   });
 
   it("take the public key from a PuTTY key file without a .pub beside it (FR-9909)", async () => {

@@ -12,7 +12,13 @@
 import { readFile } from "node:fs/promises";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { PhaseName, ServerSnapshotApi, VpsConnector } from "@opscrew/contracts";
-import { durationText, isPpk, OpsCrewError, publicKeyFromPpk, sha256Hex } from "@opscrew/core";
+import {
+  durationText,
+  OpsCrewError,
+  publicKeyFromPpk,
+  readPpkFile,
+  sha256Hex,
+} from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider, ordersInLocation } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
@@ -195,10 +201,8 @@ export async function adminPublicKey(
   const file = `${ownServerKeyFile(created, deps.env, homeDir)}`;
   const [key] = publicKeys(await readFile(`${file}.pub`, "utf8").catch(() => ""));
   if (key !== undefined) return key;
-  const ppk = await readFile(file).catch(() => undefined);
-  if (ppk !== undefined && isPpk(ppk.toString("latin1"))) {
-    return publicKeyFromPpk(ppk, file, deps.redactor);
-  }
+  const ppk = await readPpkFile(file);
+  if (ppk !== undefined) return publicKeyFromPpk(ppk, file, deps.redactor);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `OpsCrew needs the public half of the SSH key it logs in to the server with, ${created.keyPath}.pub, which is not on this computer or holds no public key. Nothing was changed.`,
