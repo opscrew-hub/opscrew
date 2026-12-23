@@ -668,6 +668,27 @@ describe("the Forgejo or Gitea instance of a plan (102)", () => {
     }
   });
 
+  it("names the platform, not cicd.host, when origin is on another platform", async () => {
+    const plan = forge("forgejo-actions");
+    const deps = await depsAt("https://github.com/acme/shop.git");
+    const refusal = {
+      code: "PHASE_PRECONDITION",
+      message:
+        "The plan targets Forgejo (forgejo-actions), but origin points to GitHub (github.com/acme/shop).",
+      hint: gitPlatform("forgejo").texts.remoteFixHint,
+    };
+    await expect(setupGitPlatform(deps, plan)).rejects.toMatchObject(refusal);
+    await expect(
+      deploymentRenderContext(deps, {
+        plan,
+        requirements: undefined,
+        github: { owner: "acme", repo: "shop" },
+        deployPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey opscrew",
+        cloudflare: undefined,
+      }),
+    ).rejects.toMatchObject(refusal);
+  });
+
   it("goes on with the same instance, whose https port an SSH origin may leave out", async () => {
     const client = {
       getRepo: async () => ({ fullPath: "team/shop", defaultBranch: "main", private: true }),

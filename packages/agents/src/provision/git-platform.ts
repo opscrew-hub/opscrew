@@ -16,7 +16,7 @@ import {
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
-import { gitPlatformByCicdProvider, gitPlatformWording } from "@opscrew/git-platforms";
+import { gitPlatformWording } from "@opscrew/git-platforms";
 import {
   bitbucketEnvironmentName,
   DEPLOY_SECRETS,
@@ -45,11 +45,7 @@ import { workflowBranch } from "../environments/branches";
 import { type RefreshRecoveryOptions, refreshRecoveryCopy } from "../secrets/copy";
 import { keyHandoverNote } from "../secrets/store";
 import { consumeApprovedArtifacts, writePlanIfChanged } from "../shared";
-import {
-  gitPlatformConnectorFor,
-  requireGitPlatformRemote,
-  requireInstanceHost,
-} from "../shared/git-platform";
+import { gitPlatformConnectorFor, requirePlanRemote } from "../shared/git-platform";
 import { recordStoredValues } from "../values/record";
 import {
   DEPLOY_SETUP_BRANCH,
@@ -104,8 +100,8 @@ export interface GitPlatformSetup {
 }
 
 /**
- * Resolves the repository's git platform, checks that the plan's workflow is for the same Forgejo or
- * Gitea instance (`requireInstanceHost`) and its API token, reads repository metadata, and
+ * Resolves the repository's git platform, checks that it is the plan's, on the same Forgejo or Gitea
+ * instance (`requirePlanRemote`), and its API token, reads repository metadata, and
  * computes the container image name for `plan`. Before any change it also reads what the deploy
  * needs there: deployment environments (an Azure DevOps Server without their API is refused) and,
  * where OpsCrew registers the pipeline itself (`ensurePipeline`), the environment's resources,
@@ -116,16 +112,7 @@ export async function setupGitPlatform(
   plan: DeployPlan,
   options: { client?: GitPlatformClient | null } = {},
 ): Promise<GitPlatformSetup> {
-  const expected = gitPlatformByCicdProvider(plan.cicd.provider);
-  const { platform, remote } = await requireGitPlatformRemote(deps);
-  if (platform.id !== expected.id) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `The plan targets ${expected.displayName} (${plan.cicd.provider}), but origin points to ${platform.displayName} (${remote.host}/${remote.fullPath}).`,
-      { hint: expected.texts.remoteFixHint },
-    );
-  }
-  requireInstanceHost(plan, remote);
+  const { platform, remote } = await requirePlanRemote(deps, plan);
   // Azure DevOps Server has no Microsoft-hosted agents, so its pipeline runs on the user's pool (D14).
   if (
     plan.cicd.provider === "azure-pipelines" &&

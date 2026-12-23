@@ -78,7 +78,7 @@ const isOn = (remote: Pick<GitPlatformRemote, "host">, host: string) =>
  * another instance (`cicd.host`, or without it the platform's public one) than the one `remote` is
  * on, naming the value to set. The other platforms' pipelines take the host from their own run.
  */
-export function requireInstanceHost(
+function requireInstanceHost(
   plan: Pick<DeployPlan, "app" | "environment" | "cicd">,
   remote: Pick<GitPlatformRemote, "host">,
 ): void {
@@ -94,6 +94,28 @@ export function requireInstanceHost(
     `The repository's origin is on ${remote.host}, but ${names}. Nothing was changed.`,
     { hint: `Set cicd.host to ${remote.host} in ${planFile(plan)}, then run the command again.` },
   );
+}
+
+/**
+ * The platform and the `origin` remote of `plan`'s repository. Stops (`PHASE_PRECONDITION`, before
+ * any change) when origin is on another platform than the plan's, then when it is on another
+ * Forgejo or Gitea instance ({@link requireInstanceHost}).
+ */
+export async function requirePlanRemote(
+  deps: GitPlatformDeps,
+  plan: Pick<DeployPlan, "app" | "environment" | "cicd">,
+): Promise<{ platform: GitPlatformDefinition; remote: GitPlatformRemote }> {
+  const expected = gitPlatformByCicdProvider(plan.cicd.provider);
+  const { platform, remote } = await requireGitPlatformRemote(deps);
+  if (platform.id !== expected.id) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The plan targets ${expected.displayName} (${plan.cicd.provider}), but origin points to ${platform.displayName} (${remote.host}/${remote.fullPath}).`,
+      { hint: expected.texts.remoteFixHint },
+    );
+  }
+  requireInstanceHost(plan, remote);
+  return { platform, remote };
 }
 
 /**

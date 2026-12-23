@@ -50,7 +50,7 @@ import {
   type ServerAddress,
   serverlessName,
 } from "../shared";
-import { requireGitPlatformRemote, requireInstanceHost } from "../shared/git-platform";
+import { requireGitPlatformRemote, requirePlanRemote } from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord } from "../shared/own-server";
 import { isWordPressSite } from "../shared/wordpress-site";
@@ -158,10 +158,9 @@ export async function deploymentRenderContext(
   },
 ): Promise<RuntimeContext> {
   const { requirements, cloudflare, own, edge } = input;
-  // Every render of a Forgejo or Gitea workflow comes through here: never for another instance.
-  if (onForge(input.plan)) {
-    requireInstanceHost(input.plan, (await requireGitPlatformRemote(deps)).remote);
-  }
+  // Every render of a Forgejo or Gitea workflow comes through here: never for another platform or
+  // instance.
+  if (onForge(input.plan)) await requirePlanRemote(deps, input.plan);
   const ownServer = input.plan.target.provider === "own";
   const server = hidesServerAddress(input.plan) || ownServer ? undefined : input.server;
   const others = await otherAppDirs(deps.paths);
