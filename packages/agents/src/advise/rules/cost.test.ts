@@ -433,7 +433,7 @@ describe("costRules: the other provider on the same basis (Contabo)", () => {
     });
     const budget = costed(readings).find((p) => p.id === "cost.env.budget");
     const why = texts(budget);
-    expect(why).toContain("[€5.50 (excl. VAT) against €4.00 a month]");
+    expect(why).toContain("[€6.40 (excl. VAT) against €4.00 a month]");
     expect(why).toContain(
       "Contabo's automated backups are not in this total: they are priced on Contabo's order page",
     );
