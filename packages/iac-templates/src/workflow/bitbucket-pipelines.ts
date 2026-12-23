@@ -162,7 +162,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       ...registrySetup,
       ...guards('safe_word BITBUCKET_COMMIT "$BITBUCKET_COMMIT"'),
       ...agentLogin,
-      ...dockerBuildLines(plan, commitTag, "agent_logout"),
+      ...dockerBuildLines(plan, commitTag, "agent_logout", "$BITBUCKET_COMMIT"),
       `docker push "${commitTag}"`,
       `PUSHED="$(docker inspect --format='{{index .RepoDigests 0}}' "${commitTag}")"`,
       'APP_IMAGE="${APP_IMAGE_BASE}@${PUSHED##*@}"',
@@ -195,6 +195,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       ...agentLogin,
       ...labels.tags,
       ...healthCheckLines,
+      server.deployed('"$APP_IMAGE"'),
     ],
   };
 
@@ -219,6 +220,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       dockerConfig,
       ...agentLogin,
       ...labels.tags,
+      server.deployed('"$TARGET_IMAGE"'),
     ],
   };
 

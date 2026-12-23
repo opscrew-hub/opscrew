@@ -1,7 +1,8 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
-import { sha256Hex } from "@opscrew/core";
+import { NOT_DEPLOYED_REASONS, sha256Hex } from "@opscrew/core";
 import { type DeployPlan, postgresReplica } from "@opscrew/plan-schema";
 import { checkEnvironmentKey } from "../check";
+import { inSummary, sayNotDeployed, saysDeployed } from "./deployed-line";
 import {
   job,
   opscrew,
@@ -76,7 +77,8 @@ export function unpaused(plan: DeployPlan, exempt?: string): string {
  * workflow with the `changes` job) it runs after that job and not on its `skip`, a run that built
  * nothing; a failed or skipped `changes` job, whose run builds, still lets it say why. A
  * values-only rollout of the running image (`values_only`, FR-7713) says it built nothing and
- * rolled out no values.
+ * rolled out no values. For an app on a server it prints the `opscrew-deployed:` line, since the
+ * deploy job, which prints it otherwise, doesn't run.
  */
 export function pausedJob(plan: DeployPlan, exempt?: string, changes = false): string[] {
   exempt = exemption(plan, exempt);
@@ -117,6 +119,9 @@ export function pausedJob(plan: DeployPlan, exempt?: string, changes = false): s
         : []),
       ...run([
         "set -euo pipefail",
+        ...(saysDeployed(plan)
+          ? [inSummary(sayNotDeployed(plan, NOT_DEPLOYED_REASONS.paused))]
+          : []),
         'field() { jq -r --arg key "$KEY" --arg field "$1" \'.[$key][$field] // empty\' <<< "$PAUSED"; }',
         ...(postgresPause
           ? [

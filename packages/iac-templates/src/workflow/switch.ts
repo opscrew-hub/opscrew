@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 
-import { APP_MARKERS, HOLD_FILE, holdTest } from "@opscrew/core";
+import { APP_MARKERS, HOLD_FILE, holdTest, NOT_DEPLOYED_REASONS } from "@opscrew/core";
 import {
   APP_SERVER,
   appCopyServers,
@@ -91,6 +91,7 @@ import {
   rollbackProgress,
   WRITE_ENV_WITH_IDS,
 } from "./agent";
+import { sayHeld, sayNotDeployed, saysDeployed } from "./deployed-line";
 import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
@@ -447,10 +448,11 @@ function moveWaiting(
     keepIds: boolean;
     hasWeb: boolean;
     sentinel?: boolean;
+    deployedLine?: boolean;
   },
   beforeExit: readonly string[] = [],
 ): string[] {
-  const { agent, keepIds, hasWeb, sentinel = false } = options;
+  const { agent, keepIds, hasWeb, sentinel = false, deployedLine = false } = options;
   const writeEnv = writeEnvFor(plan, APP_SERVER, keepIds ? WRITE_ENV_WITH_IDS : WRITE_ENV);
   const copiedNotice = hasWeb ? MOVE_COPIED_NOTICE : MOVE_COPIED_NOTICE_NO_WEB;
   return [
@@ -461,6 +463,7 @@ function moveWaiting(
     `  ${writeEnv}`,
     `  echo "waiting $APP_IMAGE" > ${START_OUTCOME}`,
     `  echo ${shellQuote(MOVE_WAITING_NOTICE)}`,
+    ...(deployedLine ? [`  ${sayNotDeployed(plan, NOT_DEPLOYED_REASONS.move)}`] : []),
     ...(agent ? ['  progress "$progress_step" done'] : []),
     "  exit 0",
     "fi",
@@ -472,10 +475,11 @@ function moveWaiting(
  * A rollback (`$2`) while a move's marker holds the app stops before any change, even to
  * {@link START_OUTCOME}: the app never ran on this server, so there is no version to go back to.
  */
-function moveRollbackRefusal(): string[] {
+function moveRollbackRefusal(plan: DeployPlan, o: ScriptOptions): string[] {
   return [
     `if [ "\${2:-}" = rollback ] && ${MOVE_HELD_TEST}; then`,
     `  echo ${shellQuote("::error::A move to this server waits for the app's data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.")}`,
+    ...(o.deployedLine ? [`  ${sayNotDeployed(plan, NOT_DEPLOYED_REASONS.move)}`] : []),
     "  exit 1",
     "fi",
   ];
@@ -725,11 +729,12 @@ export function pausedProbe(dir: string): string {
  * - `source: { file }` reads directly from the marker file on disk (inside {@link switchCommands}).
  * - `source: { variable }` reads from a shell variable holding {@link pausedProbe}'s output (in
  *   early workflow and pipeline checks before any server mutation).
+ * `o.say` is a command that runs before the exit (the `opscrew-deployed:` line).
  */
 export function pausedRefusalLines(
   plan: DeployPlan,
   source: { file: string } | { variable: string },
-  o: { ciAnnotation?: boolean; stderr?: boolean } = {},
+  o: { ciAnnotation?: boolean; stderr?: boolean; say?: string | undefined } = {},
 ): string[] {
   const resumeCmd = `npx opscrew rollback${appFlag(plan)} --env ${environmentName(plan)} --resume`;
   const prefix = o.ciAnnotation === false ? "" : "::error::";
@@ -795,6 +800,7 @@ export function pausedRefusalLines(
     "fi",
     'if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi',
     `printf ${printfFormat(`${prefix}Deploys of ${plan.app.name} are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`${resumeCmd}\` to resume deploys.`)} "$_pause_detail"${redir}`,
+    ...(o.say === undefined ? [] : [o.say]),
     "exit 1",
   ];
 }
@@ -809,7 +815,11 @@ function controllerPauseRefusal(plan: DeployPlan, o: ScriptOptions): string[] {
   if (o.preview === true) return [];
   return [
     `if [ "\${2:-deploy}" != rollback ] && [ -f ${CONTROLLER_PAUSED_FILE} ]; then`,
-    ...pausedRefusalLines(plan, { file: CONTROLLER_PAUSED_FILE }).map((line) => `  ${line}`),
+    ...pausedRefusalLines(
+      plan,
+      { file: CONTROLLER_PAUSED_FILE },
+      { say: o.deployedLine ? sayNotDeployed(plan, NOT_DEPLOYED_REASONS.paused) : undefined },
+    ).map((line) => `  ${line}`),
     "fi",
   ];
 }
@@ -1446,13 +1456,20 @@ export function heldStop(plan: DeployPlan, prefix: string, end: string): string 
  * The one line that stops a script, before it changes anything, while the app is held
  * ({@link RESTORE_HELD}): with `outcome`, it prints that word and what the marker says and exits 0
  * (the rollback script, whose step then says why: {@link HELD_ROLLBACK}), else it fails, saying why
- * ({@link heldStop}, after {@link HELD_STOP}). None in a preview's scripts: nothing holds a preview.
+ * ({@link heldStop}, after {@link HELD_STOP}) and, in a deploy job's script, printing the
+ * `opscrew-deployed:` line. None in a preview's scripts: nothing holds a preview.
  */
-function heldRefusal(plan: DeployPlan, o: ScriptOptions, outcome?: string): string[] {
+function heldRefusal(
+  plan: DeployPlan,
+  o: ScriptOptions,
+  outcome?: string,
+  say = o.deployedLine ? sayHeld(plan, "held") : undefined,
+): string[] {
   if (o.preview === true) return [];
+  const end = say === undefined ? "exit 1" : `${say}; exit 1`;
   return [
     outcome === undefined
-      ? `if ${holdTest()}; then ${heldStop(plan, HELD_STOP, "exit 1")}; fi`
+      ? `if ${holdTest()}; then ${heldStop(plan, HELD_STOP, end)}; fi`
       : `if ${holdTest()}; then echo ${outcome} $(cat ${RESTORE_HELD}); exit 0; fi`,
   ];
 }
@@ -2497,6 +2514,8 @@ export interface ScriptOptions {
   serverAgent?: "on" | "removed" | undefined;
   /** Game-server action agent (`RenderContext.gameAgent`): `removed` when deleted from plan. */
   gameAgent?: "removed" | undefined;
+  /** A deploy job's script: it prints the `opscrew-deployed:` line when it puts nothing live. */
+  deployedLine?: boolean;
 }
 
 /**
@@ -3065,7 +3084,7 @@ export function switchCommands(
         ]
       : []),
     ...heldRefusal(plan, o),
-    ...(o.preview === true ? [] : moveRollbackRefusal()),
+    ...(o.preview === true ? [] : moveRollbackRefusal(plan, o)),
     ...controllerPauseRefusal(plan, o),
     `rm -f ${START_SWITCHED}`,
     `echo started > ${START_OUTCOME}`,
@@ -3093,7 +3112,7 @@ export function switchCommands(
     ...(o.preview !== true && (hasWeb || isDockerGame)
       ? moveWaiting(
           plan,
-          { agent, keepIds, hasWeb, sentinel: isDockerGame },
+          { agent, keepIds, hasWeb, sentinel: isDockerGame, deployedLine: o.deployedLine === true },
           hasWeb
             ? [
                 // A move to the server keeps the app off its empty services until its data is copied;
@@ -3547,17 +3566,22 @@ export function appHoldCommands(plan: DeployPlan): string[] {
   // standby: every other app's script stays as it is.
   const { autoscale, workerAutoscale } = plan.scaling ?? {};
   const again = autoscale !== undefined || workerAutoscale !== undefined || hasStandby(plan);
+  // Only `hold` begins the run's change, so only it prints the `opscrew-deployed:` line.
+  const refusal = heldRefusal(
+    plan,
+    {},
+    undefined,
+    saysDeployed(plan) ? `if [ "$1" = hold ]; then ${sayHeld(plan, "held")}; fi` : undefined,
+  );
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
     `cd ${appFolder(plan)}`,
     EDGE_FUNCTION,
-    ...heldRefusal(plan, {}).map(
-      (line) => `case "\${1:-}" in hold | stop | resume | requests) ${line} ;; esac`,
-    ),
+    ...refusal.map((line) => `case "\${1:-}" in hold | stop | resume | requests) ${line} ;; esac`),
     'case "${1:-}" in',
     "  hold | stop)",
-    ...[...lock, ...(again ? heldRefusal(plan, {}) : [])].map((line) => `    ${line}`),
+    ...[...lock, ...(again ? refusal : [])].map((line) => `    ${line}`),
     '    if [ "$1" = hold ]; then',
     '      case "${2:-}" in "" | *[!0-9.]*)',
     `        echo ${shellQuote("::error::The app's hold script needs the workflow run that holds the app, so nothing was changed.")} >&2`,
