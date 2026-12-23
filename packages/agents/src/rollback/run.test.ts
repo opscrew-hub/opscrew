@@ -47,7 +47,7 @@ import {
   YES_KINDS,
 } from "./__fixtures__/versions";
 import { hexOf } from "./database";
-import { type RollbackOptions, type RollbackServices, rollback } from "./index";
+import { isResumeRequest, type RollbackOptions, type RollbackServices, rollback } from "./index";
 import {
   type DatabaseBinding,
   imageRollbackHash,
@@ -1215,6 +1215,54 @@ describe("opscrew rollback --resume", () => {
         commit: expect.stringMatching(/^[0-9a-f]{40}$/),
       },
     });
+  });
+
+  it("binds the pause and what --deploy deploys to one hash, which --approve names", async () => {
+    let approved: string | undefined;
+    const { world, entry } = await pausedWorld({
+      approve: (request) => request.planHash === approved,
+    });
+    world.deploy("fix", 5);
+    expect((await failure(world.run({ resume: true, deploy: true }))).code).toBe(
+      "APPROVAL_REFUSED",
+    );
+    const [request] = world.handler.requests;
+    const old = request?.planHash as string;
+    expect(request && isResumeRequest(request)).toBe(true);
+    // Without --deploy it is another approval, and so is one more push.
+    expect((await failure(world.run({ resume: true, approveHash: old }))).code).toBe(
+      "PLAN_NOT_APPROVED",
+    );
+    world.deploy("more", 6);
+    const stale = await failure(world.run({ resume: true, deploy: true, approveHash: old }));
+    expect(stale.code).toBe("PLAN_NOT_APPROVED");
+    expect(stale.message).toMatch(/Nothing was changed\.$/);
+    expect(stale.hint).toMatch(
+      /`opscrew rollback --env prod --resume --deploy --approve [0-9a-f]{64}`/,
+    );
+    expect(paused(world)).toEqual({ "shop/prod": entry });
+    expect(world.events).toEqual([]);
+
+    approved = /[0-9a-f]{64}/.exec(stale.hint ?? "")?.[0] as string;
+    expect(
+      await world.run({ resume: true, deploy: true, approveHash: approved.toUpperCase() }),
+    ).toMatchObject({ kind: "resumed", wasPaused: true, deployed: { status: "deployed" } });
+    expect(world.events).toEqual(["pause", "dispatch"]);
+  });
+
+  it("starts a deploy GitHub refused with the same hash, and none that may have started", async () => {
+    let approved: string | undefined;
+    const { world } = await pausedWorld({ approve: (request) => request.planHash === approved });
+    await failure(world.run({ resume: true, deploy: true }));
+    approved = world.handler.requests[0]?.planHash as string;
+    const options = { resume: true, deploy: true, approveHash: approved };
+    world.github.dispatchError = new OpsCrewError("PHASE_PRECONDITION", "no such workflow");
+    await failure(world.run(options));
+    expect(world.github.dispatches).toEqual([]);
+    world.github.dispatchError = undefined;
+    expect(await world.run(options)).toMatchObject({ deployed: { status: "deployed" } });
+    expect(world.events.filter((event) => event === "pause")).toHaveLength(1);
+    expect((await failure(world.run(options))).code).toBe("PLAN_NOT_APPROVED");
   });
 
   it("with --deploy deploys the branch even when the deploys are on", async () => {
