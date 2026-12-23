@@ -377,7 +377,7 @@ describe("designPhpBuild", () => {
         ),
       ),
     ).toContain(
-      'OpsCrew has no verified pin of OpenSwoole for PHP 8.2 (only 8.3, 8.4, 8.5): set app.build.phpVersion to one of those, or set app.build.phpSwooleExtension to "swoole".',
+      'OpsCrew has no verified pin of OpenSwoole for PHP 8.2 (only 8.3, 8.4, 8.5): set app.build.phpVersion to one of those, or set app.build.phpSwooleExtension to "swoole" and remove ext-openswoole from composer.json.',
     );
   });
 

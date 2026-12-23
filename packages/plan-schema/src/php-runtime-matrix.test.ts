@@ -153,7 +153,7 @@ describe("phpRuntime × builder", () => {
     ]);
   });
 
-  it("checks the gated runtimes' rows too, so enabling one is only a gate change", () => {
+  it("checks every runtime's row, on every builder", () => {
     for (const runtime of PHP_RUNTIMES) {
       for (const builder of BUILDERS) {
         const issues = phpBuildIssues({ builder, runtime: php, phpRuntime: runtime }, runtime);
