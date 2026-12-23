@@ -1553,7 +1553,9 @@ class Reporter {
    * Whether the unlock job didn't fail in the run before this one, for an issue that says it did.
    * The check can't read earlier runs, and editing the issue in each would tell everyone who
    * follows it, so its own `eyes` reaction, which tells nobody, keeps count: each run that finds
-   * the data locked leaves it, and that run's unlock job takes it away when it fails.
+   * the data locked leaves it, and that run's unlock job takes it away when it fails. Every workflow
+   * that uses `GITHUB_TOKEN` has the same login, so another one's `eyes` on this issue counts as the
+   * check's own: that costs one wrong title, and the next failure puts it right.
    */
   async unlockStopsFailing(issue) {
     let stopped = false;

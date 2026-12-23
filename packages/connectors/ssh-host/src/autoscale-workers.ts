@@ -265,6 +265,12 @@ const STATE_FILE_AWK = `
   END { exit (NR == 0 || bad || inside || last !~ /}$/) ? 1 : 0 }
 `;
 
+/**
+ * The shell pattern of an autoscale line that alerts the owner. The checks and the server report also
+ * take these actions for alerts without `alertOwner` (`CONTROLLER_READ`), so what closes an alert must.
+ */
+export const ALERT_LINE = `*'"alertOwner":true'* | *'"action":"refused-state"'* | *'"action":"refused-budget"'* | *'"action":"recipe-changed"'*`;
+
 /** Defines everything the workers' steps use, and sees each worker on each of its servers. */
 export function workersObserve(): string {
   return `# Workers: see every copy on every server, end finished stops, and time the readings (feature 100).
@@ -621,11 +627,10 @@ done
 # The newest line of actions.log says whether an alert is open (ADR 0042 D9), so a worker still held
 # back is said again after another line, and the last one to recover closes it.
 settle_alerts() {
-  _sa_last=$(tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"autoscale"' | tail -n 1) || _sa_last=""
-  # A worker's line names it after the holder; the web copies' own alert isn't this step's to close.
-  case "$_sa_last" in
+  # A worker's line names it after the holder; the web copies' own decision closes their alert.
+  case "$(newest_action)" in
     *'"holder":"'*:*'","alertOwner":true'*) _sa_open=worker ;;
-    *'"alertOwner":true'*) _sa_open=web ;;
+    ${ALERT_LINE}) _sa_open=web ;;
     *) _sa_open=no ;;
   esac
   for _sa_worker in $WORKER_NAMES; do
@@ -640,6 +645,8 @@ settle_alerts() {
   if [ -n "$RECOVERED" ] && [ "$_sa_open" = worker ]; then
     get_worker "$RECOVERED"
     worker_log resumed "Worker \\"$W\\" can be scaled again." false
+  elif [ "$WEB" = no ] || [ "$_sa_open" = worker ]; then
+    close_alert
   fi
 }
 

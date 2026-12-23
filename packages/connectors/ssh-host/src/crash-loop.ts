@@ -480,8 +480,15 @@ exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
 
 # The approved recipe and program are back. After a rollback the alert waits for \`rollback --resume\`.
-if [ "$(json_str_of action "$(newest_action)")" = "recipe-changed" ] && [ "$(json_bool_of disarmed "$(cat "$STATE_FILE" 2>/dev/null || true)")" != "true" ]; then
-  resolve_alert "The recipe and the decision program match the approved hashes again."
+if [ "$(json_str_of action "$(newest_action)")" = "recipe-changed" ] && [ "$(json_bool_of disarmed "$(cat "$STATE_FILE" 2>/dev/null || true)")" != "true" ] && ! deploys_paused "$APP_DIR"; then
+  EARLIER=$(tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"crash-loop"' | grep -v '"action":"recipe-changed"' | tail -n 1 || true)
+  if [ "$(json_bool_of alertOwner "$EARLIER")" = "true" ]; then
+    # An alert from before is still open: its line comes last again, as it was.
+    printf '%s\\n' "$EARLIER" >> "$ACTIONS_LOG"
+    rm -f "$ALERTED_FILE"
+  else
+    resolve_alert "The recipe and the decision program match the approved hashes again."
+  fi
 fi
 
 # Skip silently while a restore, a rotation, a move or a promotion changes the app's data, the app
@@ -626,15 +633,13 @@ DEC_DISARM=$(json_bool_of disarmController "$DECISION_JSON")
 case "$DEC_ACTION" in
   noop)
     write_state "$DISARMED" "$DISARMED_REASON" "$ROLLED_BACK_JSON" '' '' "$LAST_ROLLBACK_AT"
-    # A release that finished after an alert that paused nothing passed its health checks.
+    # The controller is armed and no deploy is paused: a release that finished after the alert passed
+    # its health checks. That also closes a rollback's alert which an older version's --resume left.
     NEWEST=$(newest_action)
-    case "$DISARMED $(json_str_of action "$NEWEST")" in
-      "false stop-schema-unknown" | "false stop-invalid-target" | "false already-rolled-back" | "false refused-decision")
-        if awk -v alert="$(json_str_of time "$NEWEST")" -v release="$(json_str_of finishedAt "$REL_TEXT")" 'BEGIN { exit !(release "" > alert "") }'; then
-          resolve_alert "A later release passed its health checks."
-        fi
-        ;;
-    esac
+    if [ "$DISARMED" = "false" ] && [ "$(json_bool_of alertOwner "$NEWEST")" = "true" ] &&
+       awk -v alert="$(json_str_of time "$NEWEST")" -v release="$(json_str_of finishedAt "$REL_TEXT")" 'BEGIN { exit !(release "" > alert "") }'; then
+      resolve_alert "A later release passed its health checks."
+    fi
     exit 0
     ;;
   rollback-once)
@@ -1253,9 +1258,18 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
       apply: buildScript(
         "crash-loop.remove.apply",
         scriptParams,
-        `for a in $APPS; do
+        `# No later run closes the open alert. While deploys are paused, \`rollback --resume\` still does.
+close_alert() { # the app's .controllers
+  if [ -L "$1" ] || [ -e "$1/paused" ] || [ -L "$1/paused" ] || [ ! -f "$1/actions.log" ] || [ -L "$1/actions.log" ]; then return 0; fi
+  newest=$(tail -n 200 "$1/actions.log" | grep '"controller":"crash-loop"' | tail -n 1) || newest=''
+  case "$newest" in *'"alertOwner":true'*) ;; *) return 0 ;; esac
+  recipe=$(printf '%s\\n' "$newest" | sed -n 's/^.*"recipeHash":"\\([0-9a-f]*\\)".*$/\\1/p')
+  printf '{"time":"%s","controller":"crash-loop","recipeHash":"%s","action":"resolved","reason":"The approved plan removed the controller.","alertOwner":false,"holder":"host-plan"}\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$recipe" >> "$1/actions.log"
+}
+for a in $APPS; do
   systemctl disable --now --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null || true
   systemctl stop "opscrew-crash-loop@$a.service" 2>/dev/null || true
+  close_alert "$APPS_DIR/$a/.controllers"
   rm -rf "/etc/systemd/system/opscrew-crash-loop@$a.service.d" "/etc/systemd/system/opscrew-crash-loop@$a.timer.d"
   if [ -d "$APPS_DIR/$a/.controllers" ] && [ ! -L "$APPS_DIR/$a/.controllers" ]; then
     rm -f "$APPS_DIR/$a/.controllers/crash-loop.json" "$APPS_DIR/$a/.controllers/crash-loop.state.json" "$APPS_DIR/$a/.controllers/crash-loop.alerted"

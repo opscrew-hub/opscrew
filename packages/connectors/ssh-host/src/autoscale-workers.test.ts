@@ -29,7 +29,8 @@ import {
   planAutoscale,
   renderAutoscaleScript,
 } from "./autoscale";
-import { backlogOverride } from "./autoscale-workers";
+import { ALERT_LINE, backlogOverride } from "./autoscale-workers";
+import { CHECK_KEY_COMMAND } from "./constants";
 import { COPY_CONTROL_KNOWN_HOSTS_REL, COPY_CONTROL_PRIVATE_KEY_REL } from "./copy-control";
 import {
   type DesiredAutoscale,
@@ -366,6 +367,14 @@ describe("a plan without scaled workers", () => {
     ).toBe("0f605d437f07725e7fddf3a2f9bed44759a3ebcd681554340487230d256e26b7");
     expect(autoscaleStep(undefined, "shop", WEB)?.params).not.toHaveProperty("workersJson");
   });
+});
+
+it("takes the same autoscale actions for alerts as the check that reads the log", () => {
+  const read = /act ~ \/\^\(([a-z|-]+)\)\$\//.exec(CHECK_KEY_COMMAND)?.[1]?.split("|") ?? [];
+  const closed = [...ALERT_LINE.matchAll(/"action":"([a-z-]+)"/g)].map((match) => match[1]);
+  // The other actions are the crash-loop controller's.
+  expect(closed.sort()).toEqual(read.filter((a) => /^(refused-|recipe-)/.test(a)).sort());
+  expect(closed).toHaveLength(3);
 });
 
 describe("the install step with workers", () => {

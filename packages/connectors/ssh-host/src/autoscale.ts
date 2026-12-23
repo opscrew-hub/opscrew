@@ -24,6 +24,7 @@ import {
 import { APP_WAITS_FNS, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import {
+  ALERT_LINE,
   WORKER_SERVERS_AWK,
   WORKERS_ACT,
   WORKERS_AFTER_LOCK,
@@ -409,6 +410,23 @@ append_action() {
   )
 }
 
+# This controller's newest line in actions.log says whether an alert is open (ADR 0042 D9).
+newest_action() { tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"autoscale"' | tail -n 1 || true; }
+
+# close_alert: closes the alert an earlier run left open, once this run found nothing wrong${w ? " (not one of a\n# worker that is still scaled: settle_alerts)" : ""}. A fault that lasts is said again.
+close_alert() {
+  _ca_last=$(newest_action)
+  case "$_ca_last" in ${ALERT_LINE}) ;; *) return 0 ;; esac
+  case "$_ca_last" in *'"holder":"'"$HOLDER"'"'* | *'"holder":"'"$HOLDER:"*) return 0 ;; esac
+${
+  w
+    ? `  _ca_worker=$(printf '%s\\n' "$_ca_last" | sed -n 's/^.*"holder":"[^"]*:\\([a-z][a-z0-9-]*\\)".*$/\\1/p')
+  case " $(printf '%s' "$WORKER_NAMES" | tr '\\n' ' ') " in *" \${_ca_worker:-,} "*) return 0 ;; esac
+`
+    : ""
+}  append_action "resumed" "The autoscaler works again." "" false "$EXPECTED_RECIPE_SHA"
+}
+
 sha_of() {
   sha256sum "$1" 2>/dev/null | cut -d ' ' -f 1
 }
@@ -664,6 +682,8 @@ fi
 
 OBSERVED_ACTIVE=""
 UNREACHABLE_COPY=""
+# A copy that should be off: it runs, or its on-demand server is still there.
+LEFT_COPY=""
 POOL_MODE=$(awk '/"poolMode"[ \\t]*:[ \\t]*"on-demand"/ { print "on-demand"; exit }' "$RECIPE_FILE" 2>/dev/null || echo "")
 POOL_ACTION_SCRIPT="\${OPSCREW_POOL_ACTION_SCRIPT:-/usr/local/lib/opscrew/autoscale-pool-action.sh}"
 PROVISIONED_SET=" "
@@ -697,8 +717,11 @@ while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
     else
       case "$FILE_ACTIVE_SET" in
         *" $_c_name "*) OBSERVED_ACTIVE="\${OBSERVED_ACTIVE:+$OBSERVED_ACTIVE }$_c_name" ;;
+        *) LEFT_COPY=$_c_name ;;
       esac
     fi
+  elif [ "$POOL_MODE" = "on-demand" ]; then
+    LEFT_COPY=$_c_name
   fi
 done < "$_copies_tmp"
 
@@ -812,9 +835,11 @@ no_figures() { # metric, the servers without one, the other servers' figures; pr
 }
 NO_FIGURES=$({ no_figures cpu_percent "$_cpu_missing" "$_cpu_vals"; no_figures memory_percent "$_mem_missing" "$_mem_vals"; } | awk '!seen[$0]++ { printf "%s%s", (n++ ? ", " : ""), $0 }')
 NEW_NO_FIGURES_MS=""
+NO_FIGURES_SAID=no
 if [ -n "$NO_FIGURES" ] && [ "$OBSERVED_TOTAL_COPIES" -lt "$MAX_COPIES" ]; then
   NEW_NO_FIGURES_MS="\${PREV_NO_FIGURES_MS:-$NOW_MS}"
   if [ $(( (NOW_MS - NEW_NO_FIGURES_MS) / 1000 )) -ge "$COOLDOWN_SEC" ]; then
+    NO_FIGURES_SAID=yes
     append_action "refused-state" "No CPU or memory figures come from $NO_FIGURES, so the web copies can't scale out. Check that the app's container runs there, then its Docker." "" true "$EXPECTED_RECIPE_SHA"
   fi
 fi
@@ -879,9 +904,21 @@ is_observed_active() {
   esac
 }
 
+# The load asks for a copy more or less, so an attempt follows, and says how it ends.
+scaling_due() {
+  if [ -n "$NEW_CPU_HOT_MS$NEW_MEM_HOT_MS" ]; then
+    [ "$OBSERVED_TOTAL_COPIES" -lt "$MAX_COPIES" ]
+    return
+  fi
+  if [ "$ALLOW_SCALE_IN" != true ] || [ "$OBSERVED_TOTAL_COPIES" -le "$MIN_COPIES" ]; then return 1; fi
+  [ "$(printf '%s\\n' "$NEW_CPU_COOL_MS" "$NEW_MEM_COOL_MS" | grep -c .)" = "$(printf '%s\\n' "$TRIGGERS_TABLE" | grep -c .)" ]
+}
+
 case "$DEC_ACTION" in
   noop|cooldown)
     release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+    # A cooldown only puts off an attempt, perhaps one that failed before.
+    if [ "$DEC_ACTION" = noop ] && [ "$NO_FIGURES_SAID$LEFT_COPY" = no ] && ! scaling_due; then close_alert; fi
     exit 0
     ;;
   refused-budget)
@@ -1865,21 +1902,25 @@ restore_scaled() {
 /**
  * `close_removed_alert <web> [<recipe>]`, after `use_recipe`: writes the line that closes the
  * autoscaler's open alert when it is about something the recipe no longer scales, as no later run
- * would. A worker's line names it after the holder; any other is the web copies' or the whole
- * controller's, which says it again if it still holds.
+ * would, and a changed recipe's, which the step has just put back. A worker's line names it after
+ * the holder; any other is the web copies' or the whole controller's, which says it again if it
+ * still holds.
  */
 const CLOSE_REMOVED_ALERT_FN = `close_removed_alert() { # yes while the web copies are scaled, [recipe]
   if [ ! -f "$ctrl/actions.log" ] || [ -L "$ctrl/actions.log" ]; then return 0; fi
   _cr_last=$(tail -n 200 "$ctrl/actions.log" | grep '"controller":"autoscale"' | tail -n 1) || _cr_last=''
-  case "$_cr_last" in *'"alertOwner":true'*) ;; *) return 0 ;; esac
+  case "$_cr_last" in ${ALERT_LINE}) ;; *) return 0 ;; esac
+  _cr_why="The approved plan no longer scales this."
   _cr_worker=$(printf '%s\\n' "$_cr_last" | sed -n 's/^.*"holder":"[^"]*:\\([a-z][a-z0-9-]*\\)".*$/\\1/p')
   if [ -n "$_cr_worker" ]; then
     if [ -n "\${2:-}" ] && scales_worker "$2" "$_cr_worker"; then return 0; fi
+  elif [ -n "\${2:-}" ] && printf '%s\\n' "$_cr_last" | grep -q '"action":"recipe-changed"'; then
+    _cr_why="The approved recipe and decision program are in place again."
   elif [ "$1" = yes ]; then
     return 0
   fi
   _cr_hash=$(printf '%s\\n' "$_cr_last" | sed -n 's/^.*"recipeHash":"\\([0-9a-f]*\\)".*$/\\1/p')
-  printf '{"time":"%s","controller":"autoscale","recipeHash":"%s","action":"resolved","reason":"The approved plan no longer scales this.","holder":"host-plan%s","alertOwner":false}\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_cr_hash" "\${_cr_worker:+:$_cr_worker}" >> "$ctrl/actions.log"
+  printf '{"time":"%s","controller":"autoscale","recipeHash":"%s","action":"resolved","reason":"%s","holder":"host-plan%s","alertOwner":false}\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_cr_hash" "$_cr_why" "\${_cr_worker:+:$_cr_worker}" >> "$ctrl/actions.log"
 }
 `;
 
