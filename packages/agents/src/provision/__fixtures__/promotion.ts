@@ -12,8 +12,9 @@ import {
 import type { PhaseDeps } from "../../context";
 import { appEnvOf, scaledWorld, switchWorld } from "../../replica/__fixtures__/switch";
 import { promoteReplica } from "../../replica/promote";
-import { appEnvText, updateServerAddresses, writeRenderedFiles } from "../../shared";
+import { appEnvText, writeRenderedFiles } from "../../shared";
 import { generatedValuesFile } from "../../shared/app-secrets";
+import { updateServerAddresses } from "../../shared/server-record";
 import { deploymentFiles, recordedRenderContext } from "../render";
 import { type RunProvisionOptions, runProvision } from "../run";
 
