@@ -681,6 +681,36 @@ describe("a native game's ports in the linuxgsm step (094 T9412)", () => {
     expect(linuxGsmHostPorts(linuxGsmPlan({}))).toEqual([]);
   });
 
+  it("writes nothing for the port the agent's RCON writes, and still counts it (091, plan.md Q9)", () => {
+    const base = portedGame(10);
+    const linuxgsm = base.gameServer?.linuxgsm;
+    const rcon = { name: "rcon", protocol: "udp", default: 19999, public: false, set: "agent" };
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      gameServer: {
+        ...base.gameServer,
+        linuxgsm: {
+          ...linuxgsm,
+          serverScript: "armarserver",
+          ports: [...(linuxgsm?.ports ?? []), rcon],
+        },
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          allowedActions: ["status"],
+          rcon: {
+            port: 20009,
+            passwordVar: "RCON_PASSWORD",
+            protocol: "bercon",
+            dialect: "arma-reforger",
+          },
+        },
+      },
+    });
+    expect(linuxGsmPortsOf(plan)).toEqual(linuxGsmPortsOf(base));
+    expect(linuxGsmHostPorts(plan)).toEqual(["2466/udp", "2467/udp", "20009/udp"]);
+  });
+
   it("brings the ports helper with a field of the game's config file", () => {
     const file = { file: "server_config.json", format: "json" as const, pointer: "/port" };
     expect(linuxGsmPortsOf(portedGame(10, testPlan(), file))).toEqual({

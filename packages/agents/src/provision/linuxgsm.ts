@@ -136,7 +136,8 @@ export function linuxGsmHostPorts(plan: DeployPlan): string[] {
 
 /**
  * The `linuxgsm` step's ports (feature 094, plan.md D4): each port's targets get its default moved
- * by `portOffset`; a `derived` port gets nothing. The ports helper comes with config-file targets.
+ * by `portOffset`; a `derived` port gets nothing, nor does one the agent's RCON writes (`agent`,
+ * feature 091). The ports helper comes with config-file targets.
  * `undefined` when the game has no `ports`, so its step and hash stay as they were.
  */
 export function linuxGsmPortsOf(plan: DeployPlan): DesiredLinuxGsmPorts | undefined {
@@ -146,7 +147,7 @@ export function linuxGsmPortsOf(plan: DeployPlan): DesiredLinuxGsmPorts | undefi
   const variables: { name: string; value: number }[] = [];
   const files: DesiredLinuxGsmPorts["files"][number][] = [];
   for (const entry of lgsm.ports) {
-    if (entry.set === "derived") continue;
+    if (typeof entry.set === "string") continue;
     const value = entry.default + offset;
     for (const target of entry.set) {
       if ("lgsm" in target) variables.push({ name: target.lgsm, value });
