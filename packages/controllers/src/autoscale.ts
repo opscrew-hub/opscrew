@@ -51,7 +51,6 @@ export type MetricReading = z.infer<typeof MetricReadingSchema>;
 export const AutoscaleMetricsSchema = z.strictObject({
   cpu_percent: MetricReadingSchema.optional(),
   memory_percent: MetricReadingSchema.optional(),
-  request_latency_ms: MetricReadingSchema.optional(),
 });
 export type AutoscaleMetrics = z.infer<typeof AutoscaleMetricsSchema>;
 

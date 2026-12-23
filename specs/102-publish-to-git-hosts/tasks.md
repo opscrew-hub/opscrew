@@ -42,6 +42,22 @@
   - Owns: `docs/guide/**`
   - Effort: low
 
+## Wave 3: two apps on one server
+
+- [ ] **T10209 A join request from any host.** `shares request`, `export` and `join` work when either
+  app's repository isn't on GitHub.
+  - Depends on: T10206 (the shared reader of `origin` for every platform)
+  - Owns: `packages/agents/src/shares/**`, `packages/connectors/ssh-host/src/join.ts`,
+    `packages/contracts/src/run-report.ts`, `packages/core/src/report.ts`,
+    `packages/cli/src/commands/shares.ts`, `docs/guide/shared-server.md`
+  - Accept: FR-10220. The request's `repository` is read strictly: `owner/repo`, or an `https://`
+    address with a host and a path and no user, password, query or fragment. An origin with a token
+    in it never reaches the request, the plan, the audit entry or a message. The server's record of
+    the second app compares as the same repository after the join and after its own first provision,
+    also with a self-hosted instance on a port. A request file from 0.2.17 or `main` still joins.
+    Tests cover both directions (first on GitHub and second not, and the reverse) and a native game.
+  - Effort: medium
+
 ## Live checks (the founder)
 
 - [ ] **T10208** Publish a small app to a real Gitea and to GitLab, and deploy it with

@@ -16,6 +16,7 @@ import {
   monitoringServerName,
   previewEnvironmentOf,
   readOptionalArtifact,
+  readOptionalDeployedPlan,
 } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
@@ -72,7 +73,7 @@ export async function previewServer<D extends Pick<PhaseDeps, "paths">>(
   const host = plan.environment?.previews?.server?.environment;
   if (host === undefined) return { deps, plan };
   const paths = environmentPaths(deps.paths, host);
-  const hostPlan = await readOptionalArtifact("plan", paths.files.plan);
+  const hostPlan = await readOptionalDeployedPlan(paths.files.plan);
   if (hostPlan === undefined || !hasDeployment(hostPlan)) {
     const flags = await commandFlags(paths.root, host, paths.app);
     throw refusedBeforeChange(
@@ -203,7 +204,7 @@ export async function sharedPreviewsOn(
 async function appPreviews(paths: ProjectPaths): Promise<SharedPreviews | undefined> {
   const name = await previewEnvironmentOf(paths.root, paths.app);
   if (name === undefined) return undefined;
-  const plan = await readOptionalArtifact("plan", environmentPaths(paths, name).files.plan);
+  const plan = await readOptionalDeployedPlan(environmentPaths(paths, name).files.plan);
   return plan === undefined ? undefined : { name, plan };
 }
 

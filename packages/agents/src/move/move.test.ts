@@ -1,11 +1,18 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { agentReload, CHECK_PAUSED_VARIABLE, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
-import { ADDON_MEMORY_DEFAULTS, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
+import {
+  ADDON_MEMORY_DEFAULTS,
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { MONITORING_VERSIONS } from "../monitoring/settings";
 import { appEnvText } from "../shared/app-env";
 import { readAppValues, writeAppValues } from "../values/record";
 import { moveWorld } from "./__fixtures__/world";
-import { runMove } from "./index";
+import { requireMovable, runMove } from "./index";
 
 type World = Awaited<ReturnType<typeof moveWorld>>;
 
@@ -849,4 +856,190 @@ describe("runMove", () => {
       expect.stringContaining("docker inspect"),
     ]);
   });
+});
+
+/** `plan` with a copy of the web process, or of the worker `mailer`, on the server `data`. */
+function withCopy(plan: DeployPlan, kind: "web" | "worker"): DeployPlan {
+  return DeployPlanSchema.parse({
+    ...plan,
+    app: { ...plan.app, ...(kind === "web" ? { servers: ["data"] } : {}) },
+    processes: {
+      ...plan.processes,
+      workers:
+        kind === "worker"
+          ? [{ name: "mailer", command: "node mailer.js", source: "user", servers: ["data"] }]
+          : plan.processes.workers,
+    },
+  });
+}
+
+describe("a service's move while the app has copies on other servers (100, decision 11)", () => {
+  const refused = {
+    code: "PHASE_PRECONDITION",
+    message:
+      "shop also runs on server data, and moving db to server data stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. Nothing was changed.",
+    hint: "Scale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run `opscrew design`, then `opscrew provision`, merge its pull request and wait for the deploy to succeed. Then run `opscrew provision` again; add the copies back after the move.",
+  };
+
+  it.each(["web", "worker"] as const)("does not start with a %s copy", async (kind) => {
+    const w = await moveWorld({ step: "started" });
+    await expect(requireMovable(w.deps, withCopy(w.plan, kind))).rejects.toMatchObject(refused);
+    await requireMovable(w.deps, w.plan);
+    expect(w.servers.app.calls).toEqual([]);
+    // Further on, runMove decides: it may have to start the app, or finish the switch, first.
+    const later = await moveWorld({ step: "deployed" });
+    await requireMovable(later.deps, withCopy(later.plan, kind));
+  });
+
+  const atWindow = {
+    ...refused,
+    message: refused.message.replace(
+      "Nothing was changed.",
+      "The window did not start, and the app keeps using db on the app's server.",
+    ),
+  };
+
+  it.each(["web", "worker"] as const)("refuses the window with a %s copy", async (kind) => {
+    const w = await moveWorld({ step: "deployed" });
+    const plan = withCopy(w.plan, kind);
+    await expect(runMove(w.deps, { plan, services: w.services })).rejects.toMatchObject(atWindow);
+    expect(w.handler.requests).toEqual([]);
+    backOnOldCopy(w);
+  });
+
+  it("starts an app an earlier window left stopped before it refuses", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.app.running.delete("app");
+    const plan = withCopy(w.plan, "web");
+    await expect(runMove(w.deps, { plan, services: w.services })).rejects.toMatchObject(atWindow);
+    backOnOldCopy(w);
+  });
+
+  it("finishes a switch an earlier window began, copies or not", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.app.env = w.env.after;
+    w.servers.app.running.delete("app");
+    const plan = await runMove(w.deps, { plan: withCopy(w.plan, "web"), services: w.services });
+    expect(plan.move?.step).toBe("switched");
+    expect(w.servers.app.running.has("app")).toBe(true);
+  });
+
+  it("refuses while a copy the plan no longer has still runs, until the deploy removes it", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.data.running.add("app");
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message:
+        "shop still runs on other servers (app on server data). The copies there would keep writing while the data is copied, and those writes would be lost. OpsCrew did not start the maintenance window, and the app keeps running.",
+      hint: "If the deploy that removes them has not run yet, merge its pull request and wait for it to succeed. Otherwise stop them by hand, as deploy: on server data, run `cd /srv/apps/shop && docker compose stop app`. Then run `opscrew provision` again.",
+    });
+    expect(w.handler.requests).toEqual([]);
+    backOnOldCopy(w);
+
+    w.servers.data.running.delete("app");
+    expect((await runMove(w.deps, { plan: w.plan, services: w.services })).move?.step).toBe(
+      "switched",
+    );
+  });
+
+  it.each([
+    [1, "OpsCrew could not see what of shop runs on server data"],
+    [255, "OpsCrew could not reach server data over SSH"],
+  ])("does not start the window when server data answers with exit code %i", async (code, says) => {
+    const w = await moveWorld({ step: "deployed" });
+    const run = w.servers.data.run.bind(w.servers.data);
+    w.servers.data.run = async (command, options) =>
+      command.includes("docker ps --filter")
+        ? { exitCode: code, stdout: "", stderr: "" }
+        : run(command, options);
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining(says),
+    });
+    expect(w.handler.requests).toEqual([]);
+    backOnOldCopy(w);
+  });
+
+  it("goes back to the old copy when Docker can't say the app is still stopped in the window", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.app.fail = /docker ps --filter/;
+    const error = await runMove(w.deps, { plan: w.plan, services: w.services }).catch(
+      (e: unknown) => e,
+    );
+    expect(String(error)).toContain("could not see what of shop runs on");
+    expect((await planOnDisk(w)).move?.step).toBe("deployed");
+    backOnOldCopy(w);
+  });
+
+  it("names the environment in its commands when the app has several", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    const staging = join(w.deps.paths.artefactsDir, "environments", "staging");
+    await mkdir(staging, { recursive: true });
+    // JSON is YAML too.
+    const other = JSON.stringify({ ...w.plan, environment: { name: "staging" } });
+    await writeFile(join(staging, "plan.yaml"), other);
+    const plan = withCopy(w.plan, "web");
+    await expect(runMove(w.deps, { plan, services: w.services })).rejects.toMatchObject({
+      hint: expect.stringMatching(
+        /`opscrew design --env prod`, then `opscrew provision --env prod`, .* Then run `opscrew provision --env prod` again;/,
+      ),
+    });
+    w.servers.data.running.add("app");
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      hint: expect.stringContaining("Then run `opscrew provision --env prod` again."),
+    });
+  });
+
+  it("looks again once the deploys are paused: one that ended since may have started a copy", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    const run = w.servers.data.run.bind(w.servers.data);
+    let looks = 0;
+    w.servers.data.run = async (command, options) => {
+      if (command.includes("docker ps --filter") && ++looks === 2)
+        w.servers.data.running.add("app");
+      return run(command, options);
+    };
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("shop still runs on other servers (app on server data)."),
+    });
+    expect(looks).toBe(2);
+    expect(w.servers.app.calls.some((c) => c.endsWith("docker compose stop app"))).toBe(false);
+    expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBeUndefined();
+    expect(w.github.variables.get(CHECK_PAUSED_VARIABLE)).toBeUndefined();
+    backOnOldCopy(w);
+  });
+
+  it("finds a copy on a server of the user's own", async () => {
+    const w = await moveWorld({ step: "deployed", dataPort: 22 });
+    w.servers.data.running.add("app");
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      message: expect.stringContaining("shop still runs on other servers (app on server data)."),
+    });
+    backOnOldCopy(w);
+  });
+
+  it.each(["db", "cache"] as const)(
+    "goes back to the old copy of %s when a copy was started elsewhere during the window",
+    async (service) => {
+      const w = await moveWorld({ step: "deployed", service });
+      const run = w.servers.data.run.bind(w.servers.data);
+      let looks = 0;
+      w.servers.data.run = async (command, options) => {
+        if (command.includes("docker ps --filter") && ++looks === 3) {
+          w.servers.data.running.add("app");
+        }
+        return run(command, options);
+      };
+      await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+        message: expect.stringContaining(
+          "shop started again on other servers during the window (app on server data), so what it wrote there may be missing from the copy",
+        ),
+      });
+      expect(looks).toBe(3);
+      expect(w.servers.app.calls.some((c) => c.endsWith("docker compose stop app"))).toBe(true);
+      expect((await planOnDisk(w)).move?.step).toBe("deployed");
+      backOnOldCopy(w);
+    },
+  );
 });

@@ -169,3 +169,17 @@ their hash (constitution I); only reading needs to be fast.
   - a stop during a deploy, while the newest progress line ends nothing and is under an hour old;
   - a stop within two minutes of a `kill` event, which a deploy's, a rollback's or the user's own
     `docker stop`, `restart`, `down` or `rm -f` sends first.
+
+## Amendment: stops that scaling planned (2026-12-23, feature 100, T10009)
+
+- **A planned stop lasts as long as the service's own grace period.** A stop within that period plus
+  30 seconds of its stop signal is not sent, and never less than the two minutes above. The agent
+  reads the grace period and the signal from Docker. Other signals keep the two minutes.
+- **Two optional fields in each entry of `status`'s `services`,** only for an app that scales:
+  - `running`: how many of the service's containers run on this server;
+  - `stoppedByAutoscaling`: whether autoscaling keeps this worker stopped here. Absent means that the
+    agent can't tell, never `false`. It is not sent for the web process.
+- **Copies on other servers are unknown to the agent,** which runs on the app's server only.
+- **One more read-only mount,** only when a worker scales: `.controllers/active-workers`, which holds
+  server names and nothing else. The rest of `.controllers`, with the copies' SSH key, stays out.
+- The protocol's version stays 1. A reader that doesn't know the fields ignores them.

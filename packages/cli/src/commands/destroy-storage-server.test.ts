@@ -140,10 +140,10 @@ async function destroy(
   if (options.own === true) {
     await writeProjectPlan(project, plan);
   } else {
-    // Write a valid plan file so project discovery succeeds, and stub readArtifact to return the
+    // Write a valid plan file so project discovery succeeds, and stub readDeployedPlan to return the
     // cloud-volume plan shape until Wave 5 enables cloud volume declarations in plan-schema.
     await writeProjectPlan(project, storageSplitPlan(true));
-    vi.spyOn(planSchema, "readArtifact").mockResolvedValue(plan as never);
+    vi.spyOn(planSchema, "readDeployedPlan").mockResolvedValue({ plan } as never);
   }
   const prompts = new ScriptedPrompts(options.typed ?? []);
   const ctx = projectContext(project, { interactive: options.typed !== undefined });

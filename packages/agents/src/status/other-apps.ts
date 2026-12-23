@@ -9,7 +9,7 @@ import {
   allPublicPortsOf,
   type DeployPlan,
   isCloudTarget,
-  readOptionalArtifact,
+  readOptionalDeployedPlan,
 } from "@opscrew/plan-schema";
 import {
   type OtherAppsDeps,
@@ -63,17 +63,23 @@ export function portsNotShared(plan: DeployPlan, first: DeployPlan): string[] {
 
 /**
  * What opens the second app's `ports` in the firewall of the server of `first` (its name),
- * whose repository folder is `root` (spec FR-9428).
+ * whose repository folder is `root`, unknown to an app that has the server's facts (spec FR-9428).
  */
-export function sharedPortsStep(ports: readonly string[], first: string, root: string): string {
-  return `in the folder of "${first}" (${root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then lists ${listText(ports)} in target.sharedPorts, and the firewall opens ${ports.length === 1 ? "it" : "them"}`;
+export function sharedPortsStep(
+  ports: readonly string[],
+  first: string,
+  root: string | undefined,
+): string {
+  const where = root === undefined ? `project of "${first}"` : `folder of "${first}" (${root})`;
+  return `in the ${where}, run \`opscrew design\`, then \`opscrew provision\`: its plan then lists ${listText(ports)} in target.sharedPorts, and the firewall opens ${ports.length === 1 ? "it" : "them"}`;
 }
 
 /**
  * What stays open once the second app `plan` is removed: its public ports the plan of its first
  * app still lists in `target.sharedPorts`, so the server's cloud firewall lets them in, with the
- * step that closes them. When this computer can't read the first app's plan, every public port of
- * the app may be one. None for any other app, and once the first app's plan lists none of them.
+ * step that closes them. When this computer can't read the first app's plan, or has it only in the
+ * server's facts, as it was when they were exported (feature 095), every public port of the app may
+ * be one. None for any other app, and once the first app's plan lists none of them.
  */
 export async function removedAppPortsLines(
   deps: { paths: ProjectPaths },
@@ -86,15 +92,15 @@ export async function removedAppPortsLines(
   const ref = await readShares(deps.paths);
   // The app is gone by now: a first app's folder that can't be read only makes the line less exact.
   const readFirst = async () =>
-    ref === undefined
+    ref === undefined || "facts" in ref
       ? undefined
-      : readOptionalArtifact("plan", firstAppPaths(deps.paths, ref).files.plan);
+      : readOptionalDeployedPlan(firstAppPaths(deps.paths, ref).files.plan);
   const first = await readFirst().catch(() => undefined);
   const closed = first === undefined ? [] : portsNotShared(plan, first);
   const ports = own.filter((rule) => !closed.includes(rule));
   if (ports.length === 0) return [];
   const one = ports.length === 1;
-  const folder = first === undefined || ref === undefined ? "" : ` (${ref.root})`;
+  const folder = first === undefined || ref === undefined || "facts" in ref ? "" : ` (${ref.root})`;
   const state =
     first === undefined
       ? `The firewall of "${name}"'s server may still let ${listText(ports)} in`
@@ -107,8 +113,9 @@ export async function removedAppPortsLines(
 /**
  * The second app's status line while its first app's plan, read from the first app's folder on
  * this computer, doesn't list its public ports (spec FR-9428): `2466/udp and 2467/udp aren't open
- * in the firewall of "shop"'s server yet: …`. None for any other app, once every port is
- * listed, or when this computer has no reference to the first app or no plan in its folder.
+ * in the firewall of "shop"'s server yet: …`. The server's facts hold that plan as it was exported
+ * (feature 095), so with them the line says only that they don't list the ports. None for any other
+ * app, once every port is listed, or when this computer has no reference to the first app or no plan in its folder.
  */
 export async function secondAppPortsLines(
   deps: { paths: ProjectPaths },
@@ -118,7 +125,16 @@ export async function secondAppPortsLines(
   if (allPublicPortsOf(plan).length === 0) return [];
   const ref = await readShares(deps.paths);
   if (ref === undefined) return [];
-  const first = await readOptionalArtifact("plan", firstAppPaths(deps.paths, ref).files.plan);
+  if ("facts" in ref) {
+    const name = ref.facts.plan.app.name;
+    const ports = portsNotShared(plan, ref.facts.plan);
+    if (ports.length === 0) return [];
+    const them = ports.length === 1 ? "it" : "them";
+    return [
+      `The facts this app has of "${name}"'s server don't list ${listText(ports)} in target.sharedPorts. If its firewall doesn't let ${them} in yet: ${sharedPortsStep(ports, name, undefined)}.`,
+    ];
+  }
+  const first = await readOptionalDeployedPlan(firstAppPaths(deps.paths, ref).files.plan);
   if (first === undefined) return [];
   const ports = portsNotShared(plan, first);
   if (ports.length === 0) return [];

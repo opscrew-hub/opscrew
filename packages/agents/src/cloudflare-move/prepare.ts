@@ -15,7 +15,8 @@ import { readUptimeRecord } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { lookupPublishedDs } from "../domain/connect-dns";
 import { commandFlags } from "../environments/choice";
-import { firstCopies, measureBuckets } from "./buckets";
+import { requireNoCopiesElsewhere, requireNoRemovedServers } from "../move/copies";
+import { firstCopies, measureBuckets, moveBuckets } from "./buckets";
 import { checkMoveStart, otherAppHostnames } from "./checks";
 import { besideConnector, moveTunnels } from "./connector";
 import { addNewCredentials } from "./deploy-secrets";
@@ -36,7 +37,9 @@ import { confirmMoveStart, moveSummary } from "./summary";
 import {
   ABORT_COMMAND,
   accountWords,
+  appCommand,
   bug,
+  environmentDeps,
   FINISH_COMMAND,
   MOVE_COMMAND,
   refusal,
@@ -55,8 +58,9 @@ import { applyZone, planZone } from "./zone";
 /**
  * `opscrew cloudflare move [--to <account>]`: prepares the app in B, or continues a recorded
  * move's prepare (without `--to`; a different `--to` is refused). Refused before any change while
- * the move is being aborted or finished, and while an environment has the uptime check in the
- * Cloudflare Worker. Until every covered environment is `prepared`: the checks
+ * the move is being aborted or finished, while an environment has the uptime check in the
+ * Cloudflare Worker, and while one with its app's bucket on R2 runs the app on other servers too.
+ * Until every covered environment is `prepared`: the checks
  * of the move's start, then, on the first run only, the summary and `confirmStart` (refused:
  * nothing changed) and the record written with `dsAtStart` from the public DS lookup; then the zone
  * plan and each environment's steps (plan 4.4). The mark is written last. Stops on purpose
@@ -71,6 +75,7 @@ export async function prepareMove(
   requireNoSwarm(session);
   await requireNoUptimeEntry(session);
   requireRecordedZone(session);
+  await requireNoBucketCopies(session);
   await bSetup(session);
   const others = await otherAppHostnames(session);
   if (!session.environments.every(isPrepared)) {
@@ -158,6 +163,29 @@ async function requireNoUptimeEntry(session: MoveSession): Promise<void> {
       `The uptime check of ${environment.environment} runs in the Cloudflare Worker opscrew-uptime of the current account, and a move to another Cloudflare account doesn't take it along.`,
       `Set observability.check.runner to "actions" in ${toPosixRelative(root, paths.files.plan)}, run \`opscrew provision${flags}\` (it removes the Worker's entry), then run \`${MOVE_COMMAND}\` again.`,
     );
+  }
+}
+
+/**
+ * Stops before any change while an environment that is not prepared yet has its app's bucket on R2
+ * and copies of the app on other servers, which the finish's window would not stop (100, decision
+ * 11), or a server taken out of the plan and not removed yet. Without that bucket the finish has no window, so nothing is refused.
+ */
+async function requireNoBucketCopies(session: MoveSession): Promise<void> {
+  for (const environment of session.environments) {
+    if (isPrepared(environment)) continue;
+    if (!moveBuckets(environment.plan).some((bucket) => bucket.root === "storage")) continue;
+    const start = await appCommand(session, `${MOVE_COMMAND} --to ${session.accounts.b.accountId}`);
+    const words = {
+      what: "the window that moves its R2 bucket to another Cloudflare account",
+      again: start,
+      ...(environment.plan.cloudflareMove === undefined
+        ? {}
+        : { abort: { command: await appCommand(session, ABORT_COMMAND), restart: start } }),
+    };
+    const deps = environmentDeps(session, environment);
+    await requireNoCopiesElsewhere(deps, environment.plan, words);
+    await requireNoRemovedServers(deps, environment.plan, words);
   }
 }
 

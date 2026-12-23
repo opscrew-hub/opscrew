@@ -1335,6 +1335,61 @@ describe("the deploy secrets OpsCrew stored before", () => {
     );
   });
 
+  it("stores a native game's RCON password on its own while its agent has RCON, and deletes it after (feature 091)", async () => {
+    const handler = new ScriptedApprovalHandler();
+    const deps = await createTestPhaseDeps({ approvalHandler: handler });
+    const base = testPlan({ userSecret: false });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [...base.app.env, { name: "RCON_PASSWORD", secret: true, source: "generated" }],
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          allowedActions: ["status", "world-backup"],
+          worldDir: "world",
+          backupLimits: { dir: "copies", maxCount: 3, minFreeDiskMb: 1024 },
+          rcon: {
+            port: 19999,
+            passwordVar: "RCON_PASSWORD",
+            protocol: "bercon",
+            dialect: "arma-reforger",
+          },
+          controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+        },
+      },
+    });
+    const agent = plan.gameServer?.agent;
+    const without = DeployPlanSchema.parse({
+      ...plan,
+      gameServer: { ...plan.gameServer, agent: { ...agent, rcon: undefined, controls: undefined } },
+    });
+    const environment = await buildAppEnvironment(deps, plan, {});
+    const reach = { host: "203.0.113.10", privateKey: "key", knownHosts: "hosts", environment };
+    const github = new FakeGitHub();
+    const setup = { api: github, owner: "acme", repo: "shop", defaultBranch: "main" };
+    const store = (of: DeployPlan) =>
+      setDeploySecrets(deps, setup, of, deploySecrets({ ...reach, plan: of }), environment.names);
+
+    await store(plan);
+    const password = github.secrets.get("OPSCREW_GAME_RCON_PASSWORD");
+    expect(password).toBe(environment.generated.env?.RCON_PASSWORD);
+    // The shape the deploy and the agent take.
+    expect(password).toMatch(/^[A-Za-z0-9]{24,128}$/);
+    expect(deploySecretNames(plan)).toContain("OPSCREW_GAME_RCON_PASSWORD");
+    expect(handler.requests.map((r) => r.details).join("\n")).not.toContain(password);
+
+    await store(without);
+    expect(github.secrets.has("OPSCREW_GAME_RCON_PASSWORD")).toBe(false);
+    expect(deploySecretNames(without)).not.toContain("OPSCREW_GAME_RCON_PASSWORD");
+  });
+
   it("keeps a site variable an earlier run stored when this run does not give it", async () => {
     const handler = new ScriptedApprovalHandler();
     const deps = await createTestPhaseDeps({ approvalHandler: handler });

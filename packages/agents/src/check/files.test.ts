@@ -1,4 +1,5 @@
 import { resolveProjectPaths } from "@opscrew/core";
+import { CHECK_SECRETS } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { recordOwnServer } from "../shared/server-record";
@@ -10,7 +11,9 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "../testing";
+import { addOnDemandCopies } from "../testing/on-demand";
 import { checkFiles } from "./files";
+import { teardownCheckSecretNames } from "./provision";
 
 /** `base` in `environment` (its app name `<app>-<env>`) at `domain`, with the check on. */
 function checked(base: DeployPlan, environment?: string, domain?: string): DeployPlan {
@@ -98,6 +101,21 @@ describe("checkFiles", () => {
     for (const file of files) expect(file.content).not.toContain(SERVER_IPV4);
     // The same plans render the same files.
     expect(await checkFiles(deps, staging, REPO)).toEqual(files);
+  });
+
+  it("refuses another environment's plan with web copies on demand, whose alerts it would drop (100)", async () => {
+    const { deps, at } = await project();
+    const prod = checked(testPlan());
+    const staging = checked(testPlan(), "staging", "staging.example.com");
+    await writeArtifact("plan", at().files.plan, prod);
+    await writeArtifact("plan", at("staging").files.plan, staging);
+    await addOnDemandCopies(at("staging").files.plan);
+    await expect(checkFiles(deps, prod, REPO)).rejects.toMatchObject({
+      code: "ARTIFACT_INVALID",
+      message: expect.stringContaining('can\'t be "on-demand" yet'),
+    });
+    // A teardown of prod reads the same plan and goes on: staging still has the check.
+    expect(await teardownCheckSecretNames(deps.paths, prod)).not.toContain(CHECK_SECRETS.sshKey);
   });
 
   it("renders nothing when no plan has the check on", async () => {

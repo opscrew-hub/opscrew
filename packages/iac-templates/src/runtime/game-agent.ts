@@ -3,7 +3,13 @@ import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
   GAME_APP_TMUX_ROOT,
+  GAME_CONTROL_HANDLERS,
+  type GameControl,
+  type GameControlHandler,
+  type GameControlParam,
+  type GameRconPermission,
   type GameServerAction,
+  type GameServerAgent,
   GameServerAgentSchema,
   type GameServerBackupLimits,
   type GameServerConsole,
@@ -13,6 +19,7 @@ import {
   GameServerTypedConfigSchema,
   type GameServerUpdateLimits,
   type GameServerWritableConfig,
+  gameRconPermission,
   gameServerAgentOf,
   gameServerDataDirIssue,
   gameServerPathIssue,
@@ -35,7 +42,7 @@ import type { RenderedFile } from "../types";
 import { environmentName, planFilePath } from "../workflow/shared";
 import { memoryLimit } from "./components";
 import { GAME_RELAY_CONSOLE_DIR, renderConsoleRelayScript } from "./console-relay-script";
-import { renderGameAgentScript } from "./game-agent-script";
+import { renderGameAgentScript, usesControls } from "./game-agent-script";
 import { linuxGsmService } from "./linuxgsm";
 import { NATIVE_CONFIG_KEY } from "./native-game-data";
 import { hardened } from "./services";
@@ -168,10 +175,25 @@ export const GAME_AGENT_UPDATE_REQUEST_FILE = "update-request";
 /** Env file holding ONLY the game-server agent's per-environment bearer token and WebSocket URL. */
 export const GAME_AGENT_ENV_FILE = "game-agent.env";
 
+/**
+ * RCON's settings in the bounds: the plan's, and natively in the new mode (feature 091) the game's
+ * config file the data helper writes them into and the game permission OpsCrew sets there.
+ */
+export type GameAgentRconBounds = GameServerRcon & {
+  /** Natively: `<serverScript>_config.json` in `serverfiles`, derived from the plan. */
+  configFile?: string;
+  /** Natively: the permission {@link gameRconPermission} derives from the controls. */
+  permission?: GameRconPermission;
+};
+
 /** The target-enforced read-only JSON bounds manifest installed by a hash-approved host plan. */
 export interface GameAgentBoundsManifest {
-  /** 2 with a typed config grant, which only a typed-mode agent loads; 1 otherwise (feature 089). */
-  schemaVersion: 1 | 2;
+  /**
+   * 3 in feature 091's new mode (`rcon.protocol`, `rcon.dialect` or `controls`), with or without
+   * typed config grants; 2 with a typed config grant (feature 089); 1 otherwise. Each agent loads
+   * only the version it was rendered for.
+   */
+  schemaVersion: 1 | 2 | 3;
   app: string;
   environment: string;
   service: string;
@@ -186,10 +208,12 @@ export interface GameAgentBoundsManifest {
   backupLimits?: GameServerBackupLimits;
   /** How `console-command` reaches the game, when not the default `attach`. */
   console?: Exclude<GameServerConsole, "attach">;
-  /** RCON's port and password variable, with `console: rcon`. */
-  rcon?: GameServerRcon;
+  /** RCON's port and password variable, and in the new mode its protocol and dialect. */
+  rcon?: GameAgentRconBounds;
   /** The game's query protocol and port, with `gameServer.agent.query` (feature 090). */
   query?: GameServerQuery;
+  /** The granted controls, exactly as the plan lists them (feature 091, plan.md D4). */
+  controls?: readonly GameControl[];
   disclosure: string;
 }
 
@@ -218,12 +242,32 @@ function gameQueryOf(plan: Pick<DeployPlan, "gameServer">): GameServerQuery | un
   return gameServerAgentOf(plan)?.query;
 }
 
+/** The controls whose handler runs through RCON's dialect: the moderation handlers. */
+function rconControls(agent: GameServerAgent): GameControl[] {
+  return (agent.controls ?? []).filter((control) => {
+    const handler: GameControlHandler = GAME_CONTROL_HANDLERS[control.handler];
+    return handler.moderation === true;
+  });
+}
+
+/**
+ * Whether the agent reaches the game's RCON: `console-command` over it (`console: rcon`), or a
+ * control whose handler runs through RCON's dialect (feature 091). Natively always on loopback; in
+ * Docker on {@link GAME_RCON_NETWORK}.
+ */
+function gameRconReached(plan: Pick<DeployPlan, "gameServer">): boolean {
+  if (gameConsoleOf(plan) === "rcon") return true;
+  const agent = gameServerAgentOf(plan);
+  return agent?.rcon?.dialect !== undefined && rconControls(agent).length > 0;
+}
+
 /**
  * Plain-English Constitution I / ADR 0043 D7 disclosure stating who on the server can exceed the
  * game-server action agent's standing-approval bounds, with `console: linuxgsm` what the console
  * relay's tmux socket reaches (the 2026-12-10 amendment), with `console: rcon` what the private
- * network and the game's inspect reach (the 2026-12-11 amendment), and in Docker with a game query
- * what its private network reaches (the 2026-12-17 amendment).
+ * network and the game's inspect reach (the 2026-12-11 amendment), with RCON for controls alone
+ * the same reach (feature 091), and in Docker with a game query what its private network reaches
+ * (the 2026-12-17 amendment).
  */
 export function gameServerBoundsDisclosure(
   plan?: Pick<DeployPlan, "app" | "environment" | "gameServer">,
@@ -270,6 +314,13 @@ export function gameServerBoundsDisclosure(
         `port is also reachable from the app's other services on its internal network, as every ` +
         `port the game listens on is, behind the generated 32-character password.`
       : "") +
+    (plan !== undefined && gameConsoleOf(plan) !== "rcon" && gameRconReached(plan)
+      ? ` With RCON for controls, the agent and the game share a network that no other ` +
+        `container joins: a tampered agent can reach any port of the game's container on it, ` +
+        `not only RCON's (Docker can't limit a network to one port), and through the game ` +
+        `container's inspect it can read RCON's password and use the game's full RCON console, ` +
+        `at the permission the game's image sets, beyond the granted controls.`
+      : "") +
     (plan !== undefined && gameQueryOf(plan) !== undefined
       ? ` With a game query, the agent and the game share a network, \`${GAME_QUERY_NETWORK}\`, ` +
         `that no other container joins: a tampered agent can reach any port of the game's ` +
@@ -291,31 +342,20 @@ export function gameServerBoundsDisclosure(
 export function checkGameServerAgent(plan: DeployPlan): void {
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) return;
-  // Feature 091's fields fail closed until its agents run them (T9111, T9112).
-  if (agent.controls !== undefined) {
+  // The data helper writes RCON's settings into the game's config, and only these two actions
+  // install it with its sudo rule: RCON adds no sudo rule of its own (feature 091, FR-9163).
+  if (
+    linuxGsmOf(plan) !== undefined &&
+    agent.rcon !== undefined &&
+    !["config-edit", "world-backup"].some((action) =>
+      (agent.allowedActions as readonly string[]).includes(action),
+    )
+  ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "This version of OpsCrew's game agent can't run gameServer.agent.controls yet.",
+      "On a LinuxGSM server, gameServer.agent.rcon needs world-backup or config-edit in gameServer.agent.allowedActions: OpsCrew's helper for the game's files, which sets up RCON in the game's config, comes with those two.",
       {
-        hint: `Remove controls from gameServer.agent in ${planFilePath(plan)}, then run \`opscrew provision\` again.`,
-      },
-    );
-  }
-  if (agent.rcon?.dialect !== undefined) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      "This version of OpsCrew's game agent can't take gameServer.agent.rcon.dialect yet.",
-      {
-        hint: `Remove rcon from gameServer.agent in ${planFilePath(plan)} (or, with console: rcon, its dialect and protocol), then run \`opscrew provision\` again.`,
-      },
-    );
-  }
-  if (agent.rcon?.protocol !== undefined) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      "This version of OpsCrew's game agent can't take gameServer.agent.rcon.protocol yet.",
-      {
-        hint: `Remove protocol from gameServer.agent.rcon in ${planFilePath(plan)} (left out, it is source, what the agent speaks), then run \`opscrew provision\` again.`,
+        hint: `Add world-backup (with worldDir and backupLimits) or config-edit (with writableConfigs) to gameServer.agent in ${planFilePath(plan)}, or remove rcon and its controls, then run \`opscrew provision\` again.`,
       },
     );
   }
@@ -445,12 +485,12 @@ export function gameAgentAppVolumes(plan: DeployPlan): string[] {
 
 /**
  * The networks of the game's `app` service: its project's `internal`, with `console: rcon` (and
- * `console-command`) {@link GAME_RCON_NETWORK}, on which the agent reaches RCON, and with a game
- * query {@link GAME_QUERY_NETWORK}, on which it asks the game for its counts. `{}` with neither,
- * keeping `app` as it was.
+ * `console-command`) or a control run through RCON's dialect {@link GAME_RCON_NETWORK}, on which
+ * the agent reaches RCON over TCP or UDP, and with a game query {@link GAME_QUERY_NETWORK}, on
+ * which it asks the game for its counts. `{}` with neither, keeping `app` as it was.
  */
 export function gameAgentAppNetworks(plan: DeployPlan): { networks?: string[] } {
-  const rcon = gameConsoleOf(plan) === "rcon";
+  const rcon = gameRconReached(plan);
   const query = gameQueryOf(plan) !== undefined;
   if (!rcon && !query) return {};
   return {
@@ -493,12 +533,16 @@ function typedGameConfigs(plan: Pick<DeployPlan, "gameServer">): GameServerTyped
 }
 
 /**
- * The bounds manifest's schema version for `plan` (feature 089, plan.md D3): 2 with a typed
- * `writableConfigs` entry, which agents older than typed mode refuse to load, and 1 otherwise, so
- * the bounds of every earlier plan keep their bytes and their hash. The Docker agent renders in
- * typed mode exactly when this is 2, and then loads only version 2 bounds.
+ * The bounds manifest's schema version for `plan`: 3 in feature 091's new mode (`rcon.protocol`,
+ * `rcon.dialect` or `controls`, plan.md D7), with or without typed entries; otherwise 2 with a
+ * typed `writableConfigs` entry (feature 089, plan.md D3), and 1 without, so the bounds of every
+ * earlier plan keep their bytes and their hash. Agents older than a version refuse to load it, and
+ * the Docker agent loads only the version it was rendered for: controls mode for 3, typed mode for
+ * 2.
  */
-export function gameAgentManifestVersion(plan: Pick<DeployPlan, "gameServer">): 1 | 2 {
+export function gameAgentManifestVersion(plan: Pick<DeployPlan, "gameServer">): 1 | 2 | 3 {
+  const agent = gameServerAgentOf(plan);
+  if (agent !== undefined && usesControls(agent)) return 3;
   return typedGameConfigs(plan).length > 0 ? 2 : 1;
 }
 
@@ -534,6 +578,130 @@ export function gameAgentTypedConfigLine(plan: Pick<DeployPlan, "gameServer">): 
 }
 
 /**
+ * The parameters a control takes, as the agents check them: the handler's own with the plan's
+ * narrowed limits in their place, or with `test.ping` the control's own.
+ */
+function controlParamsOf(control: GameControl): Readonly<Record<string, GameControlParam>> {
+  const handler: GameControlHandler = GAME_CONTROL_HANDLERS[control.handler];
+  if (handler.params === "any") return control.params ?? {};
+  return { ...handler.params, ...control.params };
+}
+
+/** A control parameter and its limits in words. */
+function paramWords(name: string, param: GameControlParam): string {
+  switch (param.type) {
+    case "integer":
+      return `${name} from ${param.min} to ${param.max}`;
+    case "boolean":
+      return `${name} true or false`;
+    case "enum":
+      return `${name} one of ${param.values.join(", ")}`;
+    case "string":
+      return `${name} of at most ${param.maxLength} characters matching ${param.pattern}`;
+  }
+}
+
+/**
+ * The controls and RCON in words, for the approval note and the design summary (feature 091, spec
+ * FR-9180): each control with its id, version, handler and parameter limits; RCON's protocol,
+ * dialect and port and where it is reachable; the game permission OpsCrew sets natively, and what
+ * `admin` lets the password do; and what ADR 0043's 2026-12-17 amendments widen. `undefined`
+ * without `rcon.protocol`, `rcon.dialect` or `controls`.
+ */
+export function gameAgentControlsLine(plan: Pick<DeployPlan, "gameServer">): string | undefined {
+  const agent = gameServerAgentOf(plan);
+  if (agent === undefined || !usesControls(agent)) return undefined;
+  const native = linuxGsmOf(plan) !== undefined;
+  const lines: string[] = [];
+  if (agent.controls !== undefined) {
+    const listed = agent.controls.map((control) => {
+      const params = Object.entries(controlParamsOf(control)).map(([name, param]) =>
+        paramWords(name, param),
+      );
+      return `${control.id} version ${control.version} (${control.handler}${params.length === 0 ? "" : `: ${params.join(", ")}`})`;
+    });
+    lines.push(
+      listed.length === 0
+        ? "Game controls (ADR 0043, 2026-12-17 amendment, #391): none granted."
+        : `Game controls (ADR 0043, 2026-12-17 amendment, #391): the agent runs only these controls, each at its version, with its arguments within these limits, one at a time and within its 60-a-minute limit: ${listed.join("; ")}.`,
+    );
+  }
+  const rcon = agent.rcon;
+  if (rcon !== undefined) {
+    const protocol = rcon.protocol ?? "source";
+    const permission = gameRconPermission(agent);
+    const where = native
+      ? "only on the server's loopback address; the firewall never opens its port"
+      : `only on the private ${GAME_RCON_NETWORK} network that the game and the agent alone join, with no port published`;
+    const setting = !native
+      ? " OpsCrew doesn't set the game's RCON permission in Docker: the game's image does."
+      : permission === "admin"
+        ? " OpsCrew sets the game's RCON permission to admin: whoever holds RCON's password can run any RCON command, beyond the granted controls, including any kick, ban, restart or shutdown."
+        : permission === "monitor"
+          ? " OpsCrew sets the game's RCON permission to monitor: the game itself refuses RCON commands that change its state."
+          : "";
+    lines.push(
+      `RCON (ADR 0043, 2026-12-17 amendment, #383 and #391): ${protocol} over ${protocol === "bercon" ? "UDP" : "TCP"} on port ${rcon.port}` +
+        `${rcon.dialect === undefined ? "" : ` with the ${rcon.dialect} dialect`}, reached ${where}. ` +
+        `Each reply that uses it says whether the command reached the game, and the agent never sends a command twice.${setting}`,
+    );
+  }
+  const handlers = [...new Set(rconControls(agent).map((control) => control.handler))];
+  const reads = handlers.includes("players.list") || handlers.includes("bans.list");
+  const acting = handlers.filter(
+    (handler) => handler !== "players.list" && handler !== "bans.list",
+  );
+  const token = [
+    ...(acting.length > 0
+      ? [`run ${acting.join(", ")} within the granted controls and their limits`]
+      : []),
+    ...(reads ? ["read players' names and game ids"] : []),
+  ];
+  const widens = [
+    ...(token.length > 0 ? [`a leaked agent token can ${token.join(", and ")}`] : []),
+    ...(reads
+      ? [
+          "players' names and game ids leave the server in replies to the dashboard, and the agent keeps none of them",
+        ]
+      : []),
+    ...(rcon !== undefined && native
+      ? [
+          "RCON's password is in the game's config and in the deploy user's game-agent.env: whoever holds it on the server reaches RCON at its permission, beyond the grants, and any local process can reach the loopback port",
+          "before each login the agent checks that the game's own user holds that port, but a program that takes it between the check and the login gets the password",
+        ]
+      : []),
+    ...(rcon?.protocol === "bercon" && !native
+      ? [
+          "UDP adds no reach in Docker: the agent already reaches every port of the game's container on that network",
+        ]
+      : []),
+  ];
+  if (widens.length > 0) lines.push(`What this widens: ${widens.join("; ")}.`);
+  return lines.join(" ");
+}
+
+/**
+ * RCON's settings for the bounds: the plan's, and natively in the new mode (feature 091, spec
+ * FR-9113, FR-9156) the game's config file, `<serverScript>_config.json` in `serverfiles`, and the
+ * permission {@link gameRconPermission} derives, which the native agent's sync writes there. In
+ * Docker the game's image sets the permission, so the bounds carry none.
+ */
+function rconBounds(
+  plan: DeployPlan,
+  agent: GameServerAgent,
+  rcon: GameServerRcon,
+): GameAgentRconBounds {
+  const linuxGsm = linuxGsmOf(plan);
+  if (linuxGsm === undefined || !usesControls(agent)) return { ...rcon };
+  const permission = gameRconPermission(agent);
+  return {
+    ...rcon,
+    configFile: `${linuxGsm.serverScript}_config.json`,
+    ...(permission !== undefined ? { permission } : {}),
+  };
+}
+
+/**
  * Builds the target-enforced bounds manifest object from `plan.gameServer.agent` (ADR 0043 D2).
  * Returns `undefined` when `plan.gameServer.agent` is absent or disabled.
  */
@@ -565,9 +733,11 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
     ...(agent.console !== undefined && agent.console !== "attach"
       ? { console: agent.console }
       : {}),
-    ...(agent.rcon !== undefined ? { rcon: { ...agent.rcon } } : {}),
+    ...(agent.rcon !== undefined ? { rcon: rconBounds(plan, agent, agent.rcon) } : {}),
     // Only when set, so the bounds of plans without a query keep their bytes and their hash.
     ...(agent.query !== undefined ? { query: { ...agent.query } } : {}),
+    // Only when set (feature 091), exactly as the plan lists them.
+    ...(agent.controls !== undefined ? { controls: structuredClone(agent.controls) } : {}),
     disclosure: gameServerBoundsDisclosure(plan),
   };
 }
@@ -586,8 +756,9 @@ export function renderGameAgentBounds(plan: DeployPlan): RenderedFile | undefine
   if (bounds === undefined) return undefined;
   return {
     path: `${runtimeDir(plan)}/${GAME_AGENT_BOUNDS_FILE}`,
-    // Version 2 is one line: indented, typed grants under the schema's 40 KiB (an enum's values
-    // one per line) would pass the agents' 64 KiB limits. Version 1 keeps its bytes and its hash.
+    // Versions 2 and 3 are one line: indented, typed grants under the schema's 40 KiB (an enum's
+    // values one per line) would pass the agents' 64 KiB limits, and controls add to them. Version
+    // 1 keeps its bytes and its hash.
     content:
       bounds.schemaVersion === 1
         ? `${JSON.stringify(bounds, null, 2)}\n`
@@ -609,14 +780,17 @@ export function gameAgentBoundsHash(plan: DeployPlan): string | undefined {
 
 /**
  * Plain-English standing-approval summary for host/provision plan prompts (ADR 0043 D1 & D7),
- * naming the approved actions, the exact bounds manifest SHA-256 digest, and who on the server can
- * exceed those bounds. Returns `undefined` when `gameServer.agent` is absent or disabled.
+ * naming the approved actions, the exact bounds manifest SHA-256 digest, the typed config grants,
+ * the game query and the controls and RCON ({@link gameAgentControlsLine}) when the plan has them,
+ * and who on the server can exceed those bounds. Returns `undefined` when `gameServer.agent` is
+ * absent or disabled.
  */
 export function gameAgentApprovalNote(plan: DeployPlan): string | undefined {
   const agent = gameServerAgentOf(plan);
   const hash = gameAgentBoundsHash(plan);
   if (agent === undefined || hash === undefined) return undefined;
   const typed = gameAgentTypedConfigLine(plan);
+  const controls = gameAgentControlsLine(plan);
   const query = agent.query;
   const queryLine =
     query === undefined
@@ -629,7 +803,8 @@ export function gameAgentApprovalNote(plan: DeployPlan): string | undefined {
     `Game-server standing approval (ADR 0043): permits [${agent.allowedActions.join(", ")}] ` +
     `on ${plan.app.name} (${environmentName(plan)}); root-owned bounds at ` +
     `${gameAgentHostBoundsPath(plan)} with SHA-256 ${hash} (any change to these bounds requires ` +
-    `a new hash-approved host plan). ${typed === undefined ? "" : `${typed} `}${queryLine}${gameServerBoundsDisclosure(plan)}`
+    `a new hash-approved host plan). ${typed === undefined ? "" : `${typed} `}${queryLine}` +
+    `${controls === undefined ? "" : `${controls} `}${gameServerBoundsDisclosure(plan)}`
   );
 }
 
@@ -659,8 +834,9 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
   const scriptFile: RenderedFile = {
     path: `${runtimeDir(plan)}/game-agent/game-agent.mjs`,
     content: renderGameAgentScript({
-      typedConfigs: gameAgentManifestVersion(plan) === 2,
+      typedConfigs: typedGameConfigs(plan).length > 0,
       query: agent.query !== undefined,
+      controls: usesControls(agent),
     }),
     kind: "runtime",
   };
@@ -762,8 +938,10 @@ export function gameAgentAppEnvironment(plan: DeployPlan): Record<string, string
  *   in-memory volumes it shares: the game's tmux folder with `app`, its pipe and reply with the
  *   agent (mounted at `/game-console`). The agent, the relay and the game all run as the deploy
  *   user;
- * - with `console: rcon`, the agent also joins {@link GAME_RCON_NETWORK} (`internal: true`), which
- *   only `app` shares ({@link gameAgentAppNetworks});
+ * - with `console: rcon`, or a control run through RCON's dialect, the agent also joins
+ *   {@link GAME_RCON_NETWORK} (`internal: true`), which only `app` shares
+ *   ({@link gameAgentAppNetworks}), for `source` (TCP) and `bercon` (UDP) alike, with no port
+ *   published;
  * - with a game query, the agent also joins {@link GAME_QUERY_NETWORK} (`internal: true`), which
  *   only `app` shares: nothing is published, and the scoped proxy gains no route.
  * The agent takes the console's delivery and RCON's settings from the approved bounds.
@@ -818,7 +996,7 @@ export function gameAgentServices(
     const backupDir = safeRelativeMountPath(agent.backupLimits.dir, "backupLimits.dir");
     volumes.push(`./${GAME_AGENT_BACKUP_PREFIX}/${backupDir}:${GAME_AGENT_CONTAINER_BACKUP_DIR}`);
   }
-  if (gameAgentManifestVersion(plan) === 2) {
+  if (typedGameConfigs(plan).length > 0) {
     // Typed config grants: the recovery copies, in a folder of the agent's own, which no grant
     // can name and the game can't reach (feature 089, research.md R7).
     const dataDir = safeDataMountSubpath(agent.dataDir);
@@ -832,7 +1010,7 @@ export function gameAgentServices(
   }
   const relay = gameConsoleOf(plan) === "linuxgsm";
   if (relay) volumes.push(`${GAME_CONSOLE_VOLUME}:${GAME_AGENT_CONTAINER_CONSOLE_DIR}`);
-  const rcon = gameConsoleOf(plan) === "rcon";
+  const rcon = gameRconReached(plan);
   const query = agent.query !== undefined;
 
   const service = {

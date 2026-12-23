@@ -3,9 +3,10 @@ import { CHECK_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { type MoveHarness, moveHarness, OLD_IPV4 } from "../testing";
-import { caught, crashAfter, moveOnDisk, run, trail } from "./__fixtures__/assert";
+import { caught, crashAfter, crashOn, moveOnDisk, run, trail } from "./__fixtures__/assert";
 import { abortRetarget } from "./abort";
 import { finishRetarget } from "./finish";
+import { MAINTENANCE_WINDOW_TITLE } from "./texts";
 
 /** A move of `shop` with the scheduled check on. */
 async function checkedMove(): Promise<MoveHarness> {
@@ -71,5 +72,44 @@ describe.skipIf(!findExecutable("git"))("the scheduled check during a move", () 
     expect(h.hosts.host(OLD_IPV4).app).toBe(true);
     expect((await moveOnDisk(h))?.oldAppStoppedAt).toBeUndefined();
     expect(h.github.variables.size).toBe(0);
+  });
+
+  it("stays on when a deploy that doesn't end keeps the window from opening", async () => {
+    const h = await checkedMove();
+    const { answer } = h.handler;
+    h.handler.answer = (request) => {
+      // A deploy starts while the window waits for its approval.
+      if (request.title.startsWith(MAINTENANCE_WINDOW_TITLE)) {
+        h.github.workflowRuns = [
+          {
+            id: 7,
+            status: "in_progress",
+            htmlUrl: "https://github.com/acme/shop/actions/runs/7",
+          } as (typeof h.github.workflowRuns)[number],
+        ];
+      }
+      return answer(request);
+    };
+    expect((await caught(run(h))).message).toContain(
+      "still runs after 30 minutes, so the maintenance window did not start.",
+    );
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    expect((await moveOnDisk(h))?.oldAppStoppedAt).toBeUndefined();
+    expect(h.github.variables.size).toBe(0);
+  });
+
+  it("may be paused already, by a run that was interrupted", async () => {
+    const h = await checkedMove();
+    crashOn(h, "pause the scheduled check for shop/prod");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    const before = paused(h);
+    expect(before).toHaveProperty("shop/prod");
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    const mark = h.events.length;
+    expect(await run(h)).toMatchObject({ step: "switched" });
+    expect(paused(h)).toEqual(before);
+    expect(trail(h.events.slice(mark))).not.toContain("approve github-settings");
+    await finishRetarget(h.deps, { services: h.services, confirm: h.confirm });
+    expect(h.github.variables.has(CHECK_PAUSED_VARIABLE)).toBe(false);
   });
 });

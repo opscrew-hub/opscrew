@@ -588,6 +588,17 @@ describe("berconAdapter", () => {
       expect(results).toEqual([{ receipt: "answered", answer: "ok" }]);
     });
 
+    it("within a second even when the logout's send never calls back", async () => {
+      const { fake, results, elapsed } = await run({
+        login: accept,
+        command: () => reply(ackWith(0, "first")),
+        logoutHangs: true,
+      });
+      expect(fake.timeline).toEqual(["login", "command 0", "logout 1", "close"]);
+      expect(results).toEqual([{ receipt: "answered", answer: "first" }]);
+      expect(elapsed).toBe(1_000);
+    });
+
     it("only the socket closes after a refused login, with no logout", async () => {
       const { fake } = await run({ login: () => reply(loginRefused()) });
       expect(fake.timeline).toEqual(["login", "close"]);

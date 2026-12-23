@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { canonicalJson, findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { DEPLOY_PAUSED_VARIABLE, IMAGES } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
@@ -462,6 +464,95 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       expect(w.trail).toEqual(["rclone size"]);
       expect(await windowOf(w)).toBeUndefined();
       expect(w.paused()).toEqual({ deploys: false, check: false });
+    });
+
+    it.each([
+      ["web", "app"],
+      ["worker", "worker"],
+    ] as const)(
+      "refuses while a %s copy runs on another server, stopping and copying nothing",
+      async (copies, service) => {
+        const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies });
+        const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+        expect(error.code).toBe("PHASE_PRECONDITION");
+        expect(error.message).toContain(
+          `shop still runs on other servers (${service} on server web-2).`,
+        );
+        expect(w.trail).toEqual(["rclone size"]);
+        expect(await windowOf(w)).toBeUndefined();
+        expect(w.paused()).toEqual({ deploys: false, check: false });
+
+        // Stopped by hand: the window runs, though the plan still has the copy.
+        w.copies.clear();
+        expect(await bucketWindow(w.session, w.environment, stepOne(w))).toBeUndefined();
+        expect(w.trail).toContain("rclone sync");
+      },
+    );
+
+    it("goes back to A when a copy was started again while the bucket was copied", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "web" });
+      w.copies.clear();
+      const rclone = w.r2.run.bind(w.r2);
+      w.r2.run = (where, args, config) => {
+        if (args[0] === "sync") w.copies.add("app");
+        return rclone(where, args, config);
+      };
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.message).toContain(
+        "The maintenance window failed: shop started again on other servers during the window (app on server web-2), so what it wrote there may be missing from the copy.",
+      );
+      expect(w.trail).toContain("rclone sync");
+      expect(w.trail).toContain("back to A (deploys paused)");
+      expect(w.trail.some((step) => step.startsWith("secrets"))).toBe(false);
+      expect(w.trail.slice(-2)).toEqual(["start app", "start worker"]);
+      expect(await windowOf(w)).toBeUndefined();
+      expect(w.paused()).toEqual({ deploys: false, check: false });
+      expect(w.deps.reporter.text()).toContain(
+        "Copies you stopped by hand on other servers stay stopped until the finish deploys the app. To start them sooner, as deploy: on server web-2, run `cd /srv/apps/shop && docker compose start app`.",
+      );
+    });
+
+    it("says after a refused window that the copies stopped by hand stay stopped", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "worker" });
+      w.copies.clear();
+      w.answers.approve = () => false;
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.code).toBe("APPROVAL_REFUSED");
+      expect(w.deps.reporter.text()).toContain("docker compose start worker`.");
+    });
+
+    it("stops nothing when Docker on the other server answers with an error", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "web" });
+      w.copies.clear();
+      w.dockerFailure.on = true;
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.code).toBe("COMMAND_FAILED");
+      expect(error.message).toContain("could not see what of shop runs on server web-2");
+      expect(w.trail).toEqual(["rclone size"]);
+      expect(await windowOf(w)).toBeUndefined();
+      expect(w.paused()).toEqual({ deploys: false, check: false });
+    });
+
+    it("names the app in the command to run again when the repository has several", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "web" });
+      await mkdir(join(w.deps.paths.root, "opscrew", "apps", "blog"), { recursive: true });
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.hint).toContain("Then run `opscrew cloudflare move --finish --app .` again.");
+    });
+
+    it("with a copy elsewhere, a stopped window starts the app on A before it refuses, and a pointed one goes forward", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "web" });
+      await recordWindowStop(w.deps, "prod");
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.message).toContain("shop still runs on other servers");
+      expect(w.trail).toEqual(["back to A", "start app", "start worker", "rclone size"]);
+      expect(await windowOf(w)).toBeUndefined();
+
+      await recordWindowStop(w.deps, "prod");
+      await markWindow(w.deps, "pointingAt");
+      w.trail.length = 0;
+      expect(await bucketWindow(w.session, w.environment, stepOne(w))).toBeUndefined();
+      expect(w.trail).toEqual(["secrets", "deploy"]);
     });
 
     it("a run that finds the app stopped before pointing at B starts it on A first, then repeats the window", async () => {

@@ -10,8 +10,11 @@ import {
 import { describe, expect, it } from "vitest";
 import { inventoryPlan, secondAppProject } from "../provision/__fixtures__/second-app";
 import { secondAppPortsStep } from "../provision/own";
+import { readOwnServer, recordOwnServer } from "../shared";
+import { exportFacts } from "../shares/facts";
 import {
   createdServerFacts,
+  ED25519_FINGERPRINT,
   FakeGitHub,
   freshFacts,
   SERVER_IPV4,
@@ -19,6 +22,7 @@ import {
   sharedServerProject,
   testPlan,
 } from "../testing";
+import { addOnDemandCopies } from "../testing/on-demand";
 import { otherAppsLines, removedAppPortsLines, secondAppPortsLines } from "./other-apps";
 import { componentStatusReport } from "./run";
 
@@ -123,6 +127,9 @@ describe("a second app's ports in its first app's firewall (094 T9412, FR-9428)"
       `2466/udp and 2467/udp aren't open in the firewall of "shop"'s server yet: ${step}: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the firewall opens them.`,
     ]);
     const first = await readArtifact("plan", s.shared.first.files.plan);
+    // Web copies on demand in the first app's plan stop no status of the second (100, T10016).
+    await addOnDemandCopies(s.shared.first.files.plan);
+    expect(await secondAppPortsLines(s.deps, plan)).toHaveLength(1);
     const listing = async (ports: number[]) =>
       writeArtifact("plan", s.shared.first.files.plan, {
         ...first,
@@ -177,15 +184,47 @@ describe("a second app's ports in its first app's firewall (094 T9412, FR-9428)"
   it("ends the second app's provision with the first app's next step, naming the ports", async () => {
     const s = await secondAppProject();
     const plan = inventoryWithPorts();
-    const first = {
-      plan: await readArtifact("plan", s.shared.first.files.plan),
-      paths: s.shared.first,
-    };
-    expect(secondAppPortsStep(plan, first)).toEqual([
-      `Next: in the folder of "shop" (${s.shared.first.root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the firewall opens them. Until then, the cloud firewall keeps them closed.`,
+    const first = { plan: await readArtifact("plan", s.shared.first.files.plan) };
+    expect(await secondAppPortsStep(s.deps, plan, first)).toEqual([
+      `Next: in the folder of "shop" (${s.shared.ref.root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the firewall opens them. Until then, the cloud firewall keeps them closed.`,
     ]);
-    expect(secondAppPortsStep(plan, undefined)).toEqual([]);
-    expect(secondAppPortsStep(inventoryPlan(), first)).toEqual([]);
+    expect(await secondAppPortsStep(s.deps, plan, undefined)).toEqual([]);
+    expect(await secondAppPortsStep(s.deps, inventoryPlan(), first)).toEqual([]);
+  });
+
+  it("names the first app's project, never a folder, for an app that has the server's facts (095)", async () => {
+    const s = await secondAppProject();
+    const plan = inventoryWithPorts();
+    const facts = await exportFacts({ ...s.shared.deps, paths: s.shared.first });
+    const own = await readOwnServer(s.deps.paths);
+    if (own === undefined) throw new Error("the second app has no login");
+    const having = (sharedPorts: { app: string; port: number; protocol: "udp" }[]) =>
+      recordOwnServer(s.deps.paths, {
+        ...own,
+        hostKey: ED25519_FINGERPRINT,
+        shares: {
+          facts: {
+            ...facts,
+            plan: { ...facts.plan, target: { ...facts.plan.target, sharedPorts } } as DeployPlan,
+          },
+        },
+        joined: true,
+      });
+    await having([{ app: "inventory", port: 2466, protocol: "udp" }]);
+    const step =
+      'in the project of "shop", run `opscrew design`, then `opscrew provision`: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the firewall opens them';
+    expect(await secondAppPortsStep(s.deps, plan, { plan: facts.plan })).toEqual([
+      `Next: ${step}. Until then, the cloud firewall keeps them closed. Skip this when that plan already lists them.`,
+    ]);
+    // The facts hold the first app's plan as it was exported, so they only say what they list.
+    expect(await secondAppPortsLines(s.deps, plan)).toEqual([
+      `The facts this app has of "shop"'s server don't list 2467/udp in target.sharedPorts. If its firewall doesn't let it in yet: in the project of "shop", run \`opscrew design\`, then \`opscrew provision\`: its plan then lists 2467/udp in target.sharedPorts, and the firewall opens it.`,
+    ]);
+    expect(await removedAppPortsLines(s.deps, plan)).toEqual([
+      'The firewall of "shop"\'s server may still let 2466/udp and 2467/udp in. To close them, in the folder of "shop", run `opscrew design`, then `opscrew provision`.',
+    ]);
+    await having([2466, 2467].map((port) => ({ app: "inventory", port, protocol: "udp" })));
+    expect(await secondAppPortsLines(s.deps, plan)).toEqual([]);
   });
 });
 

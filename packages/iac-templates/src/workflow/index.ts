@@ -79,7 +79,13 @@ import {
   serviceEnvFiles,
 } from "./env-files";
 import { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
-import { gameAgentUploadEnv, gameAgentUploadLines, nativeGameAgentStep } from "./game-agent";
+import {
+  GAME_RCON_PASSWORD_SECRET,
+  gameAgentUploadEnv,
+  gameAgentUploadLines,
+  nativeGameAgentStep,
+  nativeRconVariable,
+} from "./game-agent";
 import { renderGithubPagesWorkflow } from "./github-pages";
 import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
@@ -2387,6 +2393,7 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
       ...connection,
       ...extra,
       ...(hasSupportingServices(plan) || hasRemoteServices(plan) ? [DEPLOY_SECRETS.appEnv] : []),
+      ...(nativeRconVariable(plan) === undefined ? [] : [GAME_RCON_PASSWORD_SECRET]),
       ...enabledServices(plan).map(({ name }) => serviceEnvSecret(name)),
       ...new Set(offsite),
       ...(plan.dataEncryption !== undefined ? [DATA_KEY_ENV_VAR] : []),

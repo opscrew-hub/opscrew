@@ -110,7 +110,7 @@ import { removeUnusedOutsideCheck } from "../home/outside-check";
 import { provisionHosting } from "../hosting/provision";
 import { localPlanFile } from "../localhost/plan";
 import { provisionLocalhost } from "../localhost/provision";
-import { finishMove, recordSwitchedMove, runMove } from "../move";
+import { finishMove, recordSwitchedMove, requireMovable, runMove } from "../move";
 import { moveShell } from "../move/shells";
 import { isOwnSwarmPlan } from "../own/swarm";
 import { cloudConnectorRemoval } from "../portainer/run";
@@ -243,7 +243,7 @@ import {
   reportServerAgent,
   serverAgentOf,
 } from "./agent";
-import { applyAutoscaleController, committedHasAutoscale } from "./autoscale";
+import { applyAutoscaleController, hadAutoscaleController } from "./autoscale";
 import {
   cancelApprovalNotes,
   cancelFailedNote,
@@ -252,7 +252,11 @@ import {
   showCancelDates,
   shutDownCancelled,
 } from "./cancel";
-import { applyCloudCrashLoop, committedHasCrashLoop } from "./crash-loop";
+import {
+  applyCloudCrashLoop,
+  hadCrashLoopController,
+  requireCrashLoopOnOneServer,
+} from "./crash-loop";
 import {
   createdHandOffPending,
   createdStop,
@@ -717,6 +721,10 @@ async function provisionFlow(
     );
   }
   requireNoNativeMove(plan, plan, "Nothing was changed.");
+  // Nor does a move start while the app has copies on other servers (100, decision 11).
+  await requireMovable(deps, plan);
+  // Nor is anything applied for a crash-loop rollback the plan's own copies rule out.
+  requireCrashLoopOnOneServer(plan);
   /**
    * The plan a connection to a server before the infrastructure apply reaches it by: with
    * `privateSshUntilApply`, over the private network, as with public SSH closed.
@@ -1589,11 +1597,9 @@ async function provisionFlow(
   // Capture once before step 4 so removing `scaling.crashLoopRollback` or `scaling.autoscale`
   // from `plan.yaml` still removes the controller on the next provision run.
   const hadCrashLoop =
-    plan.scaling?.crashLoopRollback === undefined &&
-    (await committedHasCrashLoop(deps.paths.root, deps.paths.files.plan, deps.runner));
+    plan.scaling?.crashLoopRollback === undefined && (await hadCrashLoopController(deps));
   const hadAutoscale =
-    plan.scaling?.autoscale === undefined &&
-    (await committedHasAutoscale(deps.paths.root, deps.paths.files.plan, deps.runner));
+    plan.scaling?.autoscale === undefined && (await hadAutoscaleController(deps));
   const ctx = {
     ...(await deploymentRenderContext(deps, {
       plan,
@@ -3148,7 +3154,7 @@ async function provisionFlow(
   // A server at home: the router's settings, then the check from outside the home.
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
   // A second app: the first app's step that opens its ports in the firewall (FR-9428).
-  for (const line of secondAppPortsStep(plan, ownRun?.first)) deps.reporter.info(line);
+  for (const line of await secondAppPortsStep(deps, plan, ownRun?.first)) deps.reporter.info(line);
   const pausedNote = await pausedMergeNote(deps, plan, pinned);
   if (pausedNote !== undefined) deps.reporter.info(pausedNote);
   // A database's promotion paused the deploys until the branch holds its rewritten plan (057 plan

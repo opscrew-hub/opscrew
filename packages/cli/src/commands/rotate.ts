@@ -43,6 +43,7 @@ import {
   rotateStatePassphrase,
   rotateStorageLinks,
   rotateStorageSftp,
+  rotatesNativeRcon,
   rotateTunnelToken,
   type SshKeyName,
   setupGitHub,
@@ -506,7 +507,7 @@ async function rotateServicesOf(
 ): Promise<RefreshRecoveryResult | undefined> {
   const { undo, github, provision, servers } = options;
   const provider = plan.target.provider;
-  if (onOneServer(provider)) {
+  if (onOneServer(provider) && !rotatesNativeRcon(plan, names)) {
     return (
       await rotateServices(deps, plan, names, {
         github: github(),
@@ -535,7 +536,8 @@ async function rotateServicesOf(
     );
   }
   // A site on Cloudflare's hosting or GitHub Pages: only the app's own secrets, which it refuses
-  // services for, through its GitHub secrets and a deploy followed to its end.
+  // services for, through its GitHub secrets and a deploy followed to its end. A native game's RCON
+  // password goes the same way.
   const api = servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
   return (
     await rotateSiteAppSecrets(deps, plan, names, {
@@ -914,7 +916,6 @@ export function register(program: Command, ctx: CliContext): void {
         "  opscrew rotate recovery-key --key-out <path>   a new age key for the recovery copy",
         "  opscrew rotate hetzner                  after you set a new HCLOUD_TOKEN",
         "  opscrew rotate dns-updater              a server at home: after you set a new OPSCREW_DNS_UPDATER_TOKEN",
-        "  opscrew rotate controller-token         on-demand cloud pool: probe & replace the scoped pool token",
       ].join("\n"),
     )
     .action(async (names: string[], flags: RotateFlags) => {

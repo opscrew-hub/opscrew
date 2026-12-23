@@ -31,6 +31,7 @@ import {
   serverAddressesFile,
   setAsideOldConnection,
 } from "../../shared";
+import { exportFacts } from "../../shares/facts";
 import {
   ED25519_FINGERPRINT,
   FakeHosts,
@@ -51,9 +52,10 @@ afterEach(() => {
 /**
  * The second app `inventory`, joined on the first app's server (its key line, folders, record and
  * container beside `shop`'s), moving to a server of the user's own: at `--finish`, its login set
- * aside in `retarget.fromOwn` and the new server's in `own`.
+ * aside in `retarget.fromOwn` and the new server's in `own`. With `facts`, it joined with the
+ * server's facts the first app's project exported instead of the first app's folder.
  */
-async function moving() {
+async function moving(o: { facts?: boolean } = {}) {
   const s = await secondAppProject();
   const { deps, key } = s;
   deps.interactive = true;
@@ -95,7 +97,16 @@ async function moving() {
   });
   const joined = await readOwnServer(deps.paths);
   if (joined === undefined) throw new Error("the second app's login was not recorded");
-  await recordOwnServer(deps.paths, { ...joined, hostKey: ED25519_FINGERPRINT, joined: true });
+  const reference =
+    o.facts === true
+      ? { shares: { facts: await exportFacts({ ...s.shared.deps, paths: s.shared.first }) } }
+      : {};
+  await recordOwnServer(deps.paths, {
+    ...joined,
+    hostKey: ED25519_FINGERPRINT,
+    joined: true,
+    ...reference,
+  });
   await setAsideOldConnection(deps.paths, "own");
   await recordOwnServer(deps.paths, {
     host: OWN_IPV4,
@@ -222,6 +233,31 @@ describe.skipIf(!findExecutable("git"))("a second app's old side", () => {
     expect(s.deps.reporter.text()).toContain(
       'Nothing of inventory is left on the server of "shop".',
     );
+  });
+
+  it("with the server's facts, drops its old login once removed at --finish", async () => {
+    const s = await moving({ facts: true });
+    Object.assign(s.session.services, s.services);
+    expect(await removeOldSide(s.session, { confirm: s.confirm })).toEqual({
+      snapshotId: undefined,
+    });
+
+    // Removed as with the folder: its key line and record are off the server, shop stays.
+    expect(s.host.applies).toHaveLength(1);
+    expect(s.host.facts.deployUser?.keys).toEqual(BEFORE);
+    expect(s.host.facts.apps.find((app) => app.name === "inventory")).toBeUndefined();
+    expect(s.host.facts.containers.map((c) => c.project)).toEqual(["shop"]);
+    // The old login is gone, never kept as facts without joined; the new side's stays.
+    const local = JSON.parse(await readFile(serverAddressesFile(s.deps.paths), "utf8"));
+    expect(local.retarget).toBeDefined();
+    expect(local.retarget.fromOwn).toBeUndefined();
+    expect(local.own.host).toBe(OWN_IPV4);
+
+    // Again (a --finish that stopped later): nothing of the app is left, and nothing connects.
+    const again = s.runner.calls.length;
+    expect(await ownSide("old", s.services).remove(s.session, s.confirm)).toBeUndefined();
+    expect(s.host.applies).toHaveLength(1);
+    expect(s.runner.calls.slice(again).filter((call) => call.command === "ssh")).toEqual([]);
   });
 
   it("stays joined when the teardown stopped, so --finish runs it again with its own key", async () => {

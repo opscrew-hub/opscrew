@@ -123,6 +123,10 @@ Kafka and Redpanda without their login have nothing to rotate; the list says so.
   `AUTH_SECRET`, NextAuth's `NEXTAUTH_SECRET`, `SESSION_SECRET`, `JWT_SECRET` and
   `COOKIE_SECRET`. The plan says so first, and you type the app's name to go ahead. In a script,
   give `--confirm <app>` with `--approve <hash>`. With `app`, you type it once for all of them.
+- **A LinuxGSM game's RCON password** on bare metal, such as `app:RCON_PASSWORD`, logs nobody out.
+  Its deploy secret is replaced and a deploy gives the game's agent the new one. Restart the game
+  afterwards (see [The RCON password](game-server-agent.md#the-rcon-password)). When the app has
+  other secrets too, rotate this one by its own name.
 - **`CRON_SECRET`** changes for the app and its cron jobs in one switch, with no confirmation.
 - **On a server, in your Portainer and on this computer**, the app switches to the new values as
   a services' rotation does. **A site on [Cloudflare's hosting](cloudflare-hosting.md) or
