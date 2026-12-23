@@ -10,7 +10,7 @@ import {
   readAppControl,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { errorText, listText, OpsCrewError } from "@opscrew/core";
+import { describeHold, errorText, listText, OpsCrewError, parseHold } from "@opscrew/core";
 import { APP_SERVER, webProcessOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlocked } from "../crypt";
@@ -162,11 +162,11 @@ export async function controlApp(
       );
     }
     if (facts.held !== undefined) {
-      const reason = facts.held.startsWith("rotation ") ? "A credential rotation" : "A restore";
+      const { who, end } = describeHold(parseHold(facts.held), flags);
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        `${reason} holds the app on server ${serverName}. ${NOTHING_CHANGED}`,
-        { hint: "Finish or undo it first, then try again." },
+        `${who} holds the app on server ${serverName}. ${NOTHING_CHANGED}`,
+        { hint: end },
       );
     }
     factsByServer.set(serverName, facts);
@@ -416,7 +416,18 @@ export async function controlApp(
   const stoppedAt = utcSecondNow(deps.clock);
   const isLocalhost = plan.target.provider === "localhost";
   const changedServers: string[] = [];
-  const stoppedDuringMultiRestart = new Set<string>();
+
+  /** The servers from action `from` on; a stop comes back to the app's server for its databases. */
+  const notYetChanged = (from: number): string =>
+    listText([
+      ...new Set(
+        stepsPlan.actions
+          .slice(from)
+          .map(({ server }) =>
+            verb === "stop" && changedServers.includes(server) ? `the rest of ${server}` : server,
+          ),
+      ),
+    ]);
 
   for (let i = 0; i < stepsPlan.actions.length; i++) {
     const action = stepsPlan.actions[i] as (typeof stepsPlan.actions)[number];
@@ -436,18 +447,18 @@ export async function controlApp(
       }
     }
 
-    // In a multi-server restart, the stop phase changed container state on this server, so re-read
-    // its fingerprint before the start phase (confirming the container ids and images still match).
+    // An earlier action of this run stopped containers on this server (a restart's stop phase, or a
+    // stop that leaves the databases for last), so read its fingerprint again, once the container ids
+    // and images are still the approved ones.
     let expected = containersFingerprint(initialFacts.containers);
-    if (action.phase === "start" && stoppedDuringMultiRestart.has(action.server)) {
+    if (changedServers.includes(action.server)) {
       const refreshed = await readAppControl(docker, plan.app.name, { serverName: action.server });
       const initialIds = initialFacts.containers.map((c) => `${c.id}|${c.image}`).sort();
       const refreshedIds = refreshed.containers.map((c) => `${c.id}|${c.image}`).sort();
       if (initialIds.join("\n") !== refreshedIds.join("\n")) {
-        const remaining = stepsPlan.actions.slice(i).map((a) => a.server);
         throw new OpsCrewError(
           "PLAN_HASH_MISMATCH",
-          `The containers on ${action.server} changed before starting them again. Already changed: ${listText(changedServers)}. Not yet changed: ${listText([...new Set(remaining)])}.`,
+          `The containers on ${action.server} changed before ${action.phase === "start" ? "starting them again" : "stopping the rest"}. Already changed: ${listText(changedServers)}. Not yet changed: ${notYetChanged(i)}.`,
           { hint: `Run \`opscrew ${verb}${flags}\` again: a new plan covers what is left.` },
         );
       }
@@ -473,10 +484,9 @@ export async function controlApp(
           ? error
           : new OpsCrewError("COMMAND_FAILED", deps.redactor.redact(errorText(error)));
       if (changedServers.length > 0) {
-        const remaining = [...new Set(stepsPlan.actions.slice(i).map((a) => a.server))];
         throw new OpsCrewError(
           baseErr.code,
-          `${baseErr.message} Already changed: ${listText(changedServers)}. Not yet changed: ${listText(remaining)}.`,
+          `${baseErr.message} Already changed: ${listText(changedServers)}. Not yet changed: ${notYetChanged(i)}.`,
           {
             hint: `Run \`opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags}\` again: a new plan covers what is left.`,
           },
@@ -485,9 +495,6 @@ export async function controlApp(
       throw baseErr;
     }
 
-    if (action.phase === "stop" && verb === "restart") {
-      stoppedDuringMultiRestart.add(action.server);
-    }
     if (!changedServers.includes(action.server)) changedServers.push(action.server);
 
     const touchedServices = [...new Set(actionSteps.flatMap((s) => s.services))];

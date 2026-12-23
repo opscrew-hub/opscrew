@@ -14,7 +14,12 @@
 import type { AppControlStep } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { canonicalJson, isPlanHash, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { GAME_AGENT_PROXY_SERVICE, GAME_AGENT_SERVICE, serviceSpec } from "@opscrew/iac-templates";
+import {
+  GAME_AGENT_PROXY_SERVICE,
+  GAME_AGENT_SERVICE,
+  processServices,
+  serviceSpec,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   appCopyServers,
@@ -282,12 +287,15 @@ function startStepsFor(plan: DeployPlan, services: readonly string[]): AppContro
 
 /**
  * Computes the ordered per-server `docker compose` steps for `verb` and `sel` (FR-7910, design 2):
- * - Stop: copy servers -> app server -> extra servers; stateless first, then data (`-t 120`).
+ * - Stop: the web process, workers and cron on the app server -> copy servers -> the app server's
+ *   other services -> extra servers; stateless first, then data (`-t 120`). The app server comes
+ *   first, so its marker stops the controllers before a copy stops, and its services last, so a
+ *   worker on a copy can still finish its job.
  * - Start: extra servers -> app server -> copy servers (respecting `activeCopies` for parked
  *   autoscaler copies on whole-app start/restart); data first (`--wait --wait-timeout 300`), then
  *   stateless.
- * - Whole-app restart: stop then start (combined into one action on a single-server app; ordered
- *   stop phase then start phase on multi-server apps).
+ * - Whole-app restart: stop then start (combined into one action on a single-server app; on
+ *   multi-server apps a stop phase, copy servers first, then the start phase).
  * - One-service restart: `restart --no-deps <service>` on each server running it.
  * - A worker that scales on its queue starts and restarts only where `activeWorkers` lets it run;
  *   without a list for it, everywhere.
@@ -368,12 +376,24 @@ export function steps(
   };
 
   if (verb === "stop") {
-    const actions: ServerControlAction[] = stopOrder.map((server) => ({
-      server,
-      phase: "stop",
-      steps: stopStepsFor(plan, sel.byServer[server] ?? []),
-    }));
-    return { actions, parkedCopies: [] };
+    const stop = (server: string, services = sel.byServer[server] ?? []): ServerControlAction[] =>
+      services.length === 0 ? [] : [{ server, phase: "stop", steps: stopStepsFor(plan, services) }];
+    const onCopies = copies.flatMap((server) => stop(server));
+    const onApp = sel.byServer[APP_SERVER] ?? [];
+    const processes = new Set(["app", ...processServices(plan)]);
+    const first = onCopies.length === 0 ? onApp : onApp.filter((name) => processes.has(name));
+    return {
+      actions: [
+        ...stop(APP_SERVER, first),
+        ...onCopies,
+        ...stop(
+          APP_SERVER,
+          onApp.filter((name) => !first.includes(name)),
+        ),
+        ...extras.flatMap((server) => stop(server)),
+      ],
+      parkedCopies: [],
+    };
   }
 
   if (verb === "start") {
