@@ -35,7 +35,7 @@ import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
-import { type NewEnvironment, planEnvironment } from "../shared/managed-environment";
+import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { type AzurePluginOptions, loadAzurePlugin } from "./loader";
 
 const PRESETS: readonly AzurePreset[] = ["lean", "balanced", "production-ha"];
@@ -296,8 +296,7 @@ export async function runAzureDesign(
 
   const finalCost = buildAzureCostEstimate(finalTarget, nowIso);
   const envName = deps.paths.environment;
-  const baseName = sanitizeAppName(options.appName ?? facts.name);
-  const appName = envName === "prod" ? baseName : sanitizeAppName(`${baseName}-${envName}`);
+  const planned = planApp(deps.paths, sanitizeAppName(options.appName ?? facts.name), previous);
   const domain = requirements.domain?.trim();
   const dnsProvider =
     domain !== undefined &&
@@ -312,7 +311,7 @@ export async function runAzureDesign(
     createdAt: nowIso,
     updatedAt: nowIso,
     app: {
-      name: appName,
+      ...planned,
       port: facts.port ?? 3000,
       healthPath: facts.healthEndpoint ?? "/health",
       env: managedSymfonyEnv({

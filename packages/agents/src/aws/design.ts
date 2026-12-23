@@ -37,7 +37,7 @@ import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../desi
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
-import { type NewEnvironment, planEnvironment } from "../shared/managed-environment";
+import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./loader";
 
 const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
@@ -411,8 +411,7 @@ export async function runAwsDesign(
   warnings.push(...designed.warnings);
 
   const envName = deps.paths.environment;
-  const baseName = sanitizeAppName(options.appName ?? facts.name);
-  const appName = envName === "prod" ? baseName : sanitizeAppName(`${baseName}-${envName}`);
+  const planned = planApp(deps.paths, sanitizeAppName(options.appName ?? facts.name), previous);
 
   for (const [componentName, component] of Object.entries(finalTarget.components)) {
     lines.push(
@@ -421,7 +420,7 @@ export async function runAwsDesign(
   }
   const finalAutoscale = plugin.describeAutoscale?.({
     target: finalTarget,
-    serviceName: `opscrew-${appName}-${envName}`,
+    serviceName: `opscrew-${planned.name}-${envName}`,
   });
   if (finalAutoscale !== undefined) {
     lines.push(finalAutoscale.summary);
@@ -451,7 +450,7 @@ export async function runAwsDesign(
     createdAt: nowIso,
     updatedAt: nowIso,
     app: {
-      name: appName,
+      ...planned,
       port: facts.port ?? 3000,
       healthPath: facts.healthEndpoint ?? "/health",
       env: managedSymfonyEnv({

@@ -3,8 +3,10 @@
  * with `--env staging` or `--app worker`, `rotate`, `snapshot` and `logs` reach that environment's
  * or app's own resources, also while the terminal's variables still name the other's.
  */
+import { join } from "node:path";
 import type { ManagedCloudProviderId } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
+import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDesign } from "./design/run";
 import { readLogs } from "./logs";
@@ -33,7 +35,7 @@ const CASES = [
     of: { environment: "staging" },
     name: "shop-api-staging",
   },
-  { words: "--app worker", own: "worker", of: { app: "worker" }, name: "shop-worker" },
+  { words: "--app worker", own: "worker", of: { app: "worker" }, name: "worker" },
 ] as const;
 
 /** The names of the resources of `name` in `environment` that each command must reach. */
@@ -67,7 +69,7 @@ describe.each(MANAGED_CLOUDS)("a second environment or app on %s", (id) => {
       root: prod.deps.paths.root,
       env,
       outputs: outputs(own),
-      edit: (plan) => withAppSecret({ ...plan, app: { ...plan.app, name } }),
+      edit: withAppSecret,
     });
     const { deps, plan, cloud, engine, services } = second;
     expect(plan.infra.dir).not.toBe(prod.plan.infra.dir);
@@ -111,5 +113,22 @@ describe.each(MANAGED_CLOUDS)("a second environment or app on %s", (id) => {
     expect(plan.environment).toMatchObject({ name: "staging", deploySource: { from: "main" } });
     expect(plan.cicd.branch).toBe("develop");
     expect(prod.plan.environment).toBeUndefined();
+  });
+
+  it("keeps the name of an app designed before its plan had a key", async () => {
+    const prod = await managedCloudProject(id);
+    expect(prod.plan.app.key).toBeUndefined();
+    const { deps } = await managedCloudProject(id, {
+      root: prod.deps.paths.root,
+      app: "worker",
+      edit: (plan) => {
+        const { key: _key, ...app } = plan.app;
+        return { ...plan, app: { ...app, name: "shop-worker" } };
+      },
+    });
+    const record = join(deps.paths.artefactsDir, "app.yaml");
+    await writeArtifact("app", record, { schemaVersion: 1, dir: "worker" });
+    const { plan } = await runDesign(deps, { optionId: `${id}-balanced` });
+    expect(plan.app).toMatchObject({ name: "shop-worker", key: "worker" });
   });
 });
