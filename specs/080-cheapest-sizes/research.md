@@ -301,6 +301,8 @@ and no regions; it says the monthly price applies for the first 24 months. It di
 
 **The lead's check (2026-12-12):** the page shows these figures "for the first 24 months", with an "Including VAT / Excluding VAT" switch and no monthly-term price. OpsCrew prices Contabo at the monthly term, excluding VAT (026 plan decision 5), so they are not comparable with the catalogue's and the catalogue stays as it is. The monthly-term prices and Cloud VPS 4's setup fee are re-read at checkout before the release (T8004).
 
+**Re-read for 0.2.18 (the lead, 2026-12-23):** each plan's order page (`contabo.com/en/vps/cloud-vps-core-4/`, `-6`, `-8`, `-12`) shows the monthly term: EUR 6.40, 8.30, 15.50 and 27.00. Cloud VPS 4's setup fee is still EUR 2.00, and the others have none. The page's region choice adds a **location fee** every month, which the overview page doesn't mention and the table never had (EUR, for Cloud VPS 4 / 6 / 8 / 12): US East 1.55 / 2.40 / 4.75 / 8.55, US West 1.30 / 2.00 / 4.00 / 7.15, Singapore 2.50 / 3.95 / 7.85 / 14.05. The amounts exclude VAT: the page stores the same number for EUR and GBP, and the setup fee equals the one read before VAT at a checkout on 2026-11-12.
+
 - **Creatable by API: yes** (`POST /v1/compute/instances`, `productId`). **Terraform: yes, `contabo_instance`**
   (`contabo/contabo` 0.1.44), but its destroy cannot cancel a server (026 research line 437), so OpsCrew's
   existing path cancels by API. **Billing:** monthly term, cancelling ends at the end of the term; setup fee on

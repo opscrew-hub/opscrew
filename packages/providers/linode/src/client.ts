@@ -45,6 +45,7 @@ export const LinodeTypeSchema = z.object({
       backups: z
         .object({
           price: NullablePricePairSchema.optional(),
+          region_prices: z.array(NullablePricePairSchema.extend({ id: z.string() })).optional(),
         })
         .optional(),
     })
