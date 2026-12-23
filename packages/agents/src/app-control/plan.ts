@@ -11,7 +11,7 @@
  * - {@link appControlHash}, {@link appControlRequest}, {@link isAppControlRequest}: single-use
  *   SHA-256 hash and `remote-exec` approval binding (FR-7902–FR-7904).
  */
-import type { AppControlStep } from "@opscrew/connector-ssh-host";
+import type { AppControlFacts, AppControlStep } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { canonicalJson, isPlanHash, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
@@ -254,6 +254,21 @@ export function selection(
 /** The workers the autoscaler starts and stops by their queue (feature 100). */
 export function scaledWorkerNames(plan: DeployPlan): Set<string> {
   return new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
+}
+
+/**
+ * Those of `names`, scaled processes of `server` (`app` or workers), that the autoscaler has
+ * stopped, by its lists on the app's server; without a list, none.
+ */
+export function idleServices(
+  facts: Pick<AppControlFacts, "activeCopies" | "activeWorkers"> | undefined,
+  server: string,
+  names: readonly string[],
+): string[] {
+  return names.filter((name) => {
+    const active = name === "app" ? facts?.activeCopies : facts?.activeWorkers?.[name];
+    return active !== undefined && !active.includes(server);
+  });
 }
 
 function splitStatelessAndData(

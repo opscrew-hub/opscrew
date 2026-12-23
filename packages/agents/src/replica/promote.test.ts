@@ -328,7 +328,11 @@ describe("opscrew db promote when the app's own server failed with the primary o
 
 describe("opscrew db promote's hold of the app (100)", () => {
   const HELD = "promotion db:2026-10-11T12:00:00.000Z";
-  const holds = (w: SwitchWorld) => [w.state.app.hold, w.state.standby.hold, w.state.data.hold];
+  const holds = (w: SwitchWorld) => [
+    w.state.app.held.line,
+    w.state.standby.held.line,
+    w.state.data.held.line,
+  ];
 
   it("keeps every hold when a step fails after the fence began, and the same command ends them", async () => {
     const w = await switchWorld();
@@ -357,7 +361,7 @@ describe("opscrew db promote's hold of the app (100)", () => {
       ["promotion other:2026-10-11T11:00:00.000Z", "A database promotion", "opscrew db promote"],
     ] as const) {
       const w = await switchWorld();
-      w.state.data.hold = line;
+      w.state.data.held.line = line;
       const error = await failure(promoteReplica(w.deps, { services: w.services }));
       expect(error.code).toBe("PHASE_PRECONDITION");
       expect(error.message).toContain(`${who} holds the app on server data`);
@@ -371,8 +375,8 @@ describe("opscrew db promote's hold of the app (100)", () => {
 
   it("leaves a hold of an earlier run when this one stops before the fence", async () => {
     const w = await switchWorld();
-    w.state.app.hold = "promotion db:2026-10-11T10:00:00.000Z";
-    w.state.data.hold = "";
+    w.state.app.held.line = "promotion db:2026-10-11T10:00:00.000Z";
+    w.state.data.held.line = "";
     const error = await failure(promoteReplica(w.deps, { services: w.services }));
     expect(holds(w)).toEqual(["promotion db:2026-10-11T10:00:00.000Z", undefined, ""]);
     expect(error.message).toContain("The app stays held until the promotion ends");
@@ -491,7 +495,7 @@ describe("opscrew db promote's hold of the app (100)", () => {
 
   it("creates the copies the autoscaler has stopped again without starting them", async () => {
     const w = await scaledWorld();
-    w.state.app.active = { copies: [], workers: { mailer: ["app"] } };
+    w.state.app.held.active = { copies: [], workers: { mailer: ["app"] } };
     await promoteReplica(w.deps, { services: w.services });
     expect(w.log).toContain("app: restart app mailer");
     expect(w.log).toContain("web-2: recreate app");
@@ -505,7 +509,7 @@ describe("opscrew db promote's hold of the app (100)", () => {
 
   it("starts the copies that run, and all of them without a list", async () => {
     const some = await scaledWorld();
-    some.state.app.active = { copies: ["web-2"], workers: { mailer: [] } };
+    some.state.app.held.active = { copies: ["web-2"], workers: { mailer: [] } };
     await promoteReplica(some.deps, { services: some.services });
     for (const step of [
       "app: restart app",
@@ -531,13 +535,13 @@ describe("opscrew db promote's hold of the app (100)", () => {
     expect(w.log).toContain("standby: promote");
     expect(w.log).toContain("web-2: restart app");
     expect(error.message).toContain("Could not hold the app on server w-2");
-    expect([...holds(w), w.web2.hold]).toEqual([HELD, HELD, HELD, HELD]);
+    expect([...holds(w), w.web2.held.line]).toEqual([HELD, HELD, HELD, HELD]);
 
     w.w2.unreachable = false;
     w.log.length = 0;
     await promoteReplica(w.deps, { services: w.services });
     expect(w.log.indexOf("w-2: hold")).toBeLessThan(w.log.indexOf("w-2: restart mailer"));
-    expect([...holds(w), w.web2.hold, w.w2.hold]).toEqual(Array(5).fill(undefined));
+    expect([...holds(w), w.web2.held.line, w.w2.held.line]).toEqual(Array(5).fill(undefined));
   });
 });
 

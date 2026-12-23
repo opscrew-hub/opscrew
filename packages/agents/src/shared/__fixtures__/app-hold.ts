@@ -1,0 +1,69 @@
+import type { CommandResult } from "@opscrew/contracts";
+
+const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "" });
+
+/**
+ * One fake server's hold of the app, as `shared/app-hold.ts`'s scripts take and release it, and the
+ * autoscaler's lists on it as `readAppControl` reads them. (`app-hold.test.ts` runs the scripts.)
+ */
+export class FakeHold {
+  /** The hold's line (`""` is a restore's), unless nothing holds the app. */
+  line: string | undefined;
+  /** The app counts as stopped (`.stopped`), by this marker's text. */
+  stopped: string | undefined;
+  /** The autoscaler's lists. */
+  active: { copies?: string[]; workers?: Record<string, string[]> } = {};
+
+  constructor(
+    private readonly on: (step: "hold" | "release") => void = () => undefined,
+    /** Each service a release starts. */
+    private readonly start: (service: string) => void = () => undefined,
+  ) {}
+
+  /** The answer to a command of the hold or of `readAppControl`; `undefined` to any other. */
+  answer(command: string, input = ""): CommandResult | undefined {
+    if (input.includes("take the app's hold")) return this.take(input);
+    if (input.includes("release the app's hold")) return this.release(input);
+    return `${input}${command}`.includes("app-control.read") ? ok(this.reading()) : undefined;
+  }
+
+  private take(script: string): CommandResult {
+    const line = /'((?:promotion|move) [^']+)' > "\$tmp"/.exec(script)?.[1];
+    if (line === undefined) throw new Error("no line in the hold's script");
+    const ours = this.line?.startsWith(line.slice(0, line.indexOf(":") + 1)) === true;
+    if (this.line !== undefined && !ours) {
+      return { exitCode: 76, stdout: `held ${this.line}\n`, stderr: "" };
+    }
+    this.stopped ??= /'(\{"stoppedAt"[^']+)'/.exec(script)?.[1];
+    if (ours) return ok("ours\n");
+    this.line = line;
+    this.on("hold");
+    return ok("new\n");
+  }
+
+  private release(script: string): CommandResult {
+    const marker = /grep -qsF '([^']+)'/.exec(script)?.[1];
+    if (marker !== undefined && this.stopped?.includes(marker) === true) this.stopped = undefined;
+    const mine = /in '([^']+)'/.exec(script)?.[1] ?? "?";
+    if (this.line?.startsWith(mine) === true) {
+      for (const [, service = ""] of script.matchAll(/docker compose start (\S+)/g)) {
+        this.start(service);
+      }
+      this.line = undefined;
+    }
+    this.on("release");
+    return ok();
+  }
+
+  private reading(): string {
+    const { copies, workers = {} } = this.active;
+    return [
+      ...["===CONTAINERS===", "===MARKER===", "absent", "===LOCK===", "free"],
+      ...["===HELD===", this.line === undefined ? "none" : `held ${this.line}`],
+      ...["===ACTIVE_COPIES===", ...(copies === undefined ? ["absent"] : ["present", ...copies])],
+      "===ACTIVE_WORKERS===",
+      ...Object.entries(workers).map(([worker, on]) => `${worker} ${on.join(" ")}`),
+      ...["===POOL_COPIES===", "===CONTROLLERS===", "===END===", ""],
+    ].join("\n");
+  }
+}

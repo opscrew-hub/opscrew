@@ -13,6 +13,7 @@ import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector
 import type { ApprovalRecord } from "@opscrew/contracts";
 import {
   canonicalJson,
+  HOLD_FILE,
   listText,
   OpsCrewError,
   plural,
@@ -26,12 +27,13 @@ import {
   portainerTarget,
   processServices,
   providerBucket,
+  STOPPED_MARKER,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, backupsBucketOf, type DeployPlan } from "@opscrew/plan-schema";
 import { changeCheckPause } from "../check/pause";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
-import { requireCopiesStopped, stoppedCopiesNote } from "../move/copies";
+import { requireCopiesStopped, scaledCopies, stoppedCopiesNote } from "../move/copies";
 import { resumeDeploys } from "../move/deploys";
 import { moveShell } from "../move/shells";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
@@ -78,6 +80,7 @@ import {
   refusal,
 } from "./texts";
 import type { MoveBucketSize, MoveEnvironment, MoveSession, MoveSide, StepStop } from "./types";
+import { windowHold } from "./window-hold";
 
 const MINUTE = 60_000;
 /** How long one copy of a bucket may run on the app's server: a first copy may take hours. */
@@ -534,10 +537,15 @@ async function resumeCheck(
   }
 }
 
+/** {@link windowHold} with the command that runs the finish again. */
+async function holdOf(session: MoveSession, environment: MoveEnvironment) {
+  return windowHold(session, environment, await appCommand(session, session.command));
+}
+
 /**
  * Starts the environment's app on A's settings: `backToA` while the deploys are still paused (so
  * none runs on B's values), then the window's deploy pause lifted, then the app, its workers and
- * cron started; the window's record forgotten. A failure keeps the record, so the next run goes on
+ * cron started, and the window's hold ended ({@link windowHold}); the window's record forgotten. A failure keeps the record, so the next run goes on
  * from it, and stops plainly: when `backToA` fails the deploys stay paused; the app is offline
  * until it runs again.
  */
@@ -572,6 +580,8 @@ async function restartOnA(
   try {
     await clearDeployPause(deps, session.github, environment.plan, "move");
     await host.startApp();
+    // Last: from here the controllers may start and stop copies again.
+    await (await holdOf(session, environment))?.back();
   } catch (error) {
     const reason = deps.redactor.redact(failureReason(error));
     await audit(session, environment, {
@@ -666,7 +676,7 @@ async function forwardStop(
   });
   return new OpsCrewError(
     codeOf(cause),
-    `Pointing ${appWords(environment)} at the new Cloudflare account ${failed}: ${reason}. Its bucket's last changes are in the new account and its settings point there, so OpsCrew does not go back: the app runs on the new account's settings, or is down until its deploy succeeds.`,
+    `Pointing ${appWords(environment)} at the new Cloudflare account ${failed}: ${reason}. Its bucket's last changes are in the new account and its settings point there, so OpsCrew does not go back: the app runs on the new account's settings, or is down until its deploy succeeds. Don't start it with \`opscrew start\` until then: it would run on the old settings.`,
     { hint: `${hintOf(cause)}Then run \`${session.command}\` again: it completes the switch.` },
   );
 }
@@ -690,6 +700,7 @@ async function goForward(
   );
   try {
     await pointAtB.secrets();
+    await (await holdOf(session, environment))?.forward();
     await clearDeployPause(deps, session.github, environment.plan, "move");
     await pointAtB.deploy();
   } catch (error) {
@@ -708,8 +719,9 @@ async function goForward(
  * - left with the app stopped before that: the app starts on A first ({@link recoverWindow}).
  *
  * Then the `remote-exec` approval with the window's length (scripts: `allowDowntime`; its title is a
- * maintenance window's), the deploys paused and a running one awaited, refused while the app runs
- * on another server too ({@link requireCopiesStopped}), the scheduled check paused
+ * maintenance window's), the deploys paused and a running one awaited, refused while a copy that
+ * doesn't scale by itself runs on another server ({@link requireCopiesStopped}), the app held and
+ * the autoscaler's copies stopped ({@link windowHold}), the scheduled check paused
  * under that approval, `stoppedAt`, the app, its workers and cron stopped, `rclone sync --checksum
  * --metadata` from A's bucket to B's (B's was made by the move and never used yet, so `sync` deletes
  * there only what A no longer has), the other servers looked at once more, B's secrets and values,
@@ -785,6 +797,8 @@ export async function bucketWindow(
     };
   }
   const words = { again: await appCommand(session, session.command), noWayBack: true };
+  const hold = await holdOf(session, environment);
+  const scaled = scaledCopies(plan);
   const check = plan.observability?.check?.enabled === true;
   const approval = await deps.approvals.request({
     kind: "remote-exec",
@@ -795,6 +809,15 @@ export async function bucketWindow(
       ...(check
         ? ["  pause the scheduled check, so it opens no issue while the app is offline"]
         : []),
+      ...(hold === undefined
+        ? []
+        : [
+            `  on ${host.words}: hold the app (${HOLD_FILE} and ${STOPPED_MARKER} in its folder), so no controller, restore or \`opscrew start\` runs it meanwhile`,
+          ]),
+      ...scaled.map(
+        ({ server, services }) =>
+          `  on server ${server}: stop ${listText(services)}, where the autoscaler runs ${services.length === 1 ? "it" : "them"} (a worker finishes its job first)`,
+      ),
       `  on ${host.words}: stop the app, its workers and its cron`,
       `  copy what changed in ${bucket.bucket} into the new account's bucket of the same name (rclone sync in a one-off container, both keys ${host.keys})`,
       "  write the app's settings for the new account, then resume the deploys",
@@ -827,7 +850,11 @@ export async function bucketWindow(
       hint: `Let it end (https://github.com/${github.owner}/${github.repo}/actions), then run \`${session.command}\` again.`,
     });
     // Looked at with the deploys paused: a deploy starts again what the user stopped there.
-    await requireCopiesStopped(deps, plan, session.services, words);
+    await requireCopiesStopped(deps, plan, session.services, { ...words, stopsScaled: true });
+    if (hold !== undefined) {
+      await hold.begin();
+      if (scaled.length > 0) await requireCopiesStopped(deps, plan, session.services, words);
+    }
     // The scheduled check opens no issue while the app is offline for the window.
     await changeCheckPause(deps, github, plan, "retarget", MOVE_PHASE, approval);
     await recordWindowStop(deps, environment.environment);
@@ -857,6 +884,11 @@ export async function bucketWindow(
     await markWindow(deps, "pointingAt");
   } catch (error) {
     if (!stopped) {
+      await hold?.back().catch((failed: unknown) => {
+        deps.reporter.warn(
+          `${failureReason(failed)}. The app may stay held until \`${words.again}\` has run to its end.`,
+        );
+      });
       await resumeDeploys(deps, github, plan);
       await resumeCheck(session, environment, approval);
       if (stoppedCopies !== undefined) deps.reporter.warn(stoppedCopies);
@@ -865,6 +897,8 @@ export async function bucketWindow(
     throw await rollBack(session, environment, { host, cause: error, approval }, options.backToA);
   }
   try {
+    // The deploy is refused under the hold; until it starts the app, no controller starts a copy.
+    await hold?.forward();
     await clearDeployPause(deps, github, plan, "move");
     deps.reporter.step(`Deploying ${app} on the new Cloudflare account's settings`);
     await pointAtB.deploy();

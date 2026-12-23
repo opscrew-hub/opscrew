@@ -8,7 +8,7 @@
  * checked, and `opscrew/plan.yaml` rewritten (plan 20.). A failed step stops the run, saying what
  * was done and the command that goes on from there; the plan file changes only at the end.
  */
-import { type AppControlFacts, readAppControl } from "@opscrew/connector-ssh-host";
+import { readAppControl } from "@opscrew/connector-ssh-host";
 import {
   canonicalJson,
   durationText,
@@ -43,7 +43,7 @@ import {
   readArtifact,
   webProcessOf,
 } from "@opscrew/plan-schema";
-import { scaledWorkerNames } from "../app-control/plan";
+import { idleServices, scaledWorkerNames } from "../app-control/plan";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
 import { commandFlags } from "../environments/choice";
@@ -260,18 +260,6 @@ function scalable(plan: DeployPlan, server: string, services: readonly string[])
   const web = plan.scaling?.autoscale?.statelessCopies ?? [];
   const workers = scaledWorkerNames(plan);
   return services.filter((name) => (name === "app" ? web.includes(server) : workers.has(name)));
-}
-
-/** Those of {@link scalable} that are stopped, by the autoscaler's lists; without one, none. */
-function idleOf(
-  facts: Pick<AppControlFacts, "activeCopies" | "activeWorkers"> | undefined,
-  server: string,
-  names: readonly string[],
-): string[] {
-  return names.filter((name) => {
-    const active = name === "app" ? facts?.activeCopies : facts?.activeWorkers?.[name];
-    return active !== undefined && !active.includes(server);
-  });
 }
 
 /** {@link runAudited} as each step of the promotion runs: its hint names `again`. */
@@ -636,7 +624,10 @@ export async function promoteReplica(
           })
         : undefined;
     const idle = new Map(
-      reached.map((s) => [s.server, idleOf(facts, s.server, scalable(plan, s.server, s.restart))]),
+      reached.map((s) => [
+        s.server,
+        idleServices(facts, s.server, scalable(plan, s.server, s.restart)),
+      ]),
     );
     // From here a stopped run leaves its holds: the app is between two databases.
     fenced = true;

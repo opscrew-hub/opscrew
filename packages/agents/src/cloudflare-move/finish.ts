@@ -157,7 +157,8 @@ async function recoverFirst(run: Run, environment: MoveEnvironment): Promise<voi
  * Refuses, before anything changes, while the environment's bucket window is still ahead and the
  * app's web process or a worker runs on another server, where it would keep writing to A's bucket
  * (100, decision 11). What runs counts, not the plan: provision waits for the move and the switch
- * can't be undone, so the user stops the copies by hand and the finish's deploy starts them again.
+ * can't be undone, so the user stops the copies by hand and the finish's deploy starts them again;
+ * those the autoscaler runs the window stops itself.
  * An app that reads B's bucket already has no window.
  */
 async function requireNoCopyWrites(run: Run, environment: MoveEnvironment): Promise<void> {
@@ -170,7 +171,11 @@ async function requireNoCopyWrites(run: Run, environment: MoveEnvironment): Prom
   if (!hasExtraServers(plan) && (await removedServers(deps, plan)).length === 0) return;
   if ((await steps.pointAtB(session, environment)).pointing) return;
   const again = await appCommand(session, session.command);
-  await requireCopiesStopped(deps, plan, session.services, { again, noWayBack: true });
+  await requireCopiesStopped(deps, plan, session.services, {
+    again,
+    noWayBack: true,
+    stopsScaled: true,
+  });
 }
 
 /**

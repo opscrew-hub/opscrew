@@ -6,6 +6,7 @@ import { NodeCommandRunner } from "@opscrew/core";
 import type { DeployPlan, PlanService } from "@opscrew/plan-schema";
 import { copyServerAppEnv } from "../../shared";
 import { generatedValuesFile } from "../../shared/app-secrets";
+import { FakeHold } from "../../shared/__fixtures__/app-hold";
 import { FakeGitHub } from "../../testing";
 import { type FakeDatabaseServer, type ReplicaWorldOptions, replicaWorld } from "./world";
 
@@ -19,10 +20,8 @@ export interface SwitchState {
   unreachable: boolean;
   /** The database's container has its restart off (fenced). */
   restartOff: boolean;
-  /** What holds the app there (`.snapshots/.held`), unless nothing does. */
-  hold?: string;
-  /** The autoscaler's lists on the app's server, as `app-control.read` prints them. */
-  active: { copies?: string[]; workers?: Record<string, string[]> };
+  /** What holds the app there, and the autoscaler's lists on the app's server. */
+  held: FakeHold;
   /** The app's folder's env files, by name. */
   files: Map<string, string>;
   /**
@@ -43,7 +42,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
     inRecovery: false,
     unreachable: false,
     restartOff: false,
-    active: {},
+    held: new FakeHold((step) => log.push(`${name}: ${step}`)),
     files: new Map(),
   };
   const base = server.run.bind(server);
@@ -58,9 +57,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       input?.includes("pg_last_xact_replay_timestamp") ||
       input?.includes("pg_promote") ||
       input?.includes("txid_current") ||
-      input?.includes("the app's hold") ||
-      input?.includes("app-control.read") ||
-      command.includes("app-control.read") ||
+      /the app's hold|app-control\.read/.test(`${input ?? ""}${command}`) ||
       /docker update --restart=no|-mindepth 1 -delete|^cat \/srv|cat > \/srv|--force-recreate (app|db-pooler|mailer)|service=app --format|opscrew-agent/.test(
         command,
       );
@@ -79,35 +76,8 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
     if (server.fail?.test(command) || (input !== undefined && server.fail?.test(input))) {
       return { exitCode: 1, stdout: "", stderr: "something broke" };
     }
-    if (input?.includes("the app's hold")) {
-      if (input.includes("release the app's hold")) {
-        const which = /in 'promotion ([^']+)'/.exec(input)?.[1] ?? "";
-        if (state.hold?.startsWith(`promotion ${which}`)) state.hold = undefined;
-        seen("release");
-        return ok();
-      }
-      const line = /printf '%s\\n' '(promotion [^']+)'/.exec(input)?.[1] ?? "";
-      if (state.hold?.startsWith(line.split(":")[0] ?? line)) return ok("ours\n");
-      if (state.hold !== undefined) {
-        return { exitCode: 76, stdout: `held ${state.hold}\n`, stderr: "" };
-      }
-      state.hold = line;
-      seen("hold");
-      return ok("new\n");
-    }
-    if (`${input ?? ""}${command}`.includes("app-control.read")) {
-      const { copies, workers = {} } = state.active;
-      return ok(
-        [
-          ...["===CONTAINERS===", "===MARKER===", "absent", "===LOCK===", "free"],
-          ...["===HELD===", state.hold === undefined ? "none" : `held ${state.hold}`],
-          ...["===ACTIVE_COPIES===", ...(copies === undefined ? ["absent"] : ["present", ...copies])],
-          "===ACTIVE_WORKERS===",
-          ...Object.entries(workers).map(([worker, on]) => `${worker} ${on.join(" ")}`),
-          ...["===POOL_COPIES===", "===CONTROLLERS===", "===END===", ""],
-        ].join("\n"),
-      );
-    }
+    const held = state.held.answer(command, input);
+    if (held !== undefined) return held;
     if (input?.includes("pg_last_xact_replay_timestamp")) {
       return ok(`${state.inRecovery ? "t" : "f"}\0${1_791_720_000}\n==opscrew-replica:recovery\n`);
     }
