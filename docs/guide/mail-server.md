@@ -199,7 +199,8 @@ it opens no port, not what else it does.
    name, and its mailcow is the same release or an older one. A snapshot of a newer mailcow is
    refused until you update the server.
 2. It checks on the server that the snapshot is undamaged, holds only what it should and fits on the
-   disk, and that its files go into mailcow's own folder. If not, nothing is changed or copied.
+   disk, and that every folder its files go into is a plain one, not a link. If not, nothing is
+   changed or copied.
 3. It copies what is there now into a snapshot of its own, named after the one you restore:
    `20261223T100000Zbefore1`. If that copy fails, nothing is changed. It makes no such copy when
    mailcow doesn't run, or after an earlier restore that stopped halfway: there is nothing whole to
