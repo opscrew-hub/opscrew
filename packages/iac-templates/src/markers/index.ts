@@ -18,7 +18,7 @@ export {
  * refresh); the deploy steps and the check script render with their workflow and share one id each.
  */
 export const TEMPLATE_REVISIONS = {
-  "gha-deploy": 11,
+  "gha-deploy": 12,
   "gha-preview": 1,
   "gha-check": 2,
   "gha-outside-check": 1,
