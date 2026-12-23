@@ -14,7 +14,12 @@ import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { inEnvironment, localhostPlan, serverPlan } from "./__fixtures__/plans";
 import { fakeBin, runSh, shWorks } from "./__fixtures__/sh";
 import { renderWorkflowFiles } from "./index";
-import { MOVE_WAITING_NOTICE, switchCommands } from "./switch";
+import {
+  MOVE_COPIED_NOTICE,
+  MOVE_COPIED_NOTICE_NO_WEB,
+  MOVE_WAITING_NOTICE,
+  switchCommands,
+} from "./switch";
 
 const COMMIT = "c0ffee".repeat(7).slice(0, 40);
 const DIGEST = `sha256:${"ab12".repeat(16)}`;
@@ -129,8 +134,29 @@ function bash(script: string, env: Record<string, string>, shell: "bash" | "sh" 
   return { status: run.status, lines: deployedLines(run.stdout), output: run.stdout + run.stderr };
 }
 
+/** The hosts whose workflow is GitHub's, by name. */
+const ACTIONS = [
+  ["GitHub", (plan: DeployPlan) => plan],
+  ["Forgejo", (plan: DeployPlan) => onCi(plan, FORGEJO)],
+  ["Gitea", (plan: DeployPlan) => onCi(plan, GITEA)],
+] as const;
+
 describe("where the line is", () => {
-  it("is a step of its own after the health check, which a waiting app skips", () => {
+  it.each(ACTIONS)("is not there for a canary's start on %s", (_name, on) => {
+    const plan = on(
+      DeployPlanSchema.parse({
+        ...testPlan({ domain: "shop.example.com" }),
+        scaling: { canary: { enabled: true } },
+      }),
+    );
+    const condition = (name: string) => deploy(plan).find((step) => step.name === name)?.if;
+    expect(condition(SAY)).toBe(
+      "steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true' && inputs.mode != 'canary'",
+    );
+    expect(condition(SAY)).toBe(condition("Check that the app is healthy"));
+  });
+
+  it("is a step of its own after the health check, which an app in a move skips", () => {
     for (const plan of [
       testPlan({ domain: "shop.example.com" }),
       onCi(serverPlan(), FORGEJO),
@@ -145,7 +171,9 @@ describe("where the line is", () => {
       expect(at).toBeGreaterThan(names.indexOf("Check that the app is healthy"));
       expect(at).toBeGreaterThan(names.indexOf("Deploy to copy server web-2"));
       expect(names.lastIndexOf(SAY)).toBe(at);
-      expect(deploy(plan)[at]?.if).toBe("steps.start.outputs.waiting != 'true'");
+      expect(deploy(plan)[at]?.if).toBe(
+        "steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'",
+      );
     }
   });
 
@@ -216,6 +244,24 @@ describe.skipIf(!shWorks())("GitHub's, Forgejo's and Gitea's line", () => {
     const run = say(serverPlan(), { IMAGE: "ghcr.io/acme/shop@sha256:short", TAG });
     expect(run.lines).toEqual(["opscrew-deployed: prod - -"]);
   });
+
+  it.each(["", "missing/summary"])(
+    "is in the log when the summary can't be written (%j)",
+    (file) => {
+      fakeBin(work, { none: "#!/bin/sh" });
+      const env = {
+        IMAGE,
+        TAG: `ghcr.io/acme/shop:${COMMIT}`,
+        GITHUB_STEP_SUMMARY: file === "" ? "" : `${work}/${file}`,
+      };
+      const run = bash(
+        deploy(serverPlan()).find((step) => step.name === SAY)?.run ?? "exit 9",
+        env,
+      );
+      expect(run.status, run.output).toBe(0);
+      expect(run.lines).toEqual([`opscrew-deployed: prod ${COMMIT} ${DIGEST}`]);
+    },
+  );
 
   it("says paused in the job that runs instead of the deploy", () => {
     fakeBin(work, { jq: "#!/bin/sh\necho x" });
@@ -290,6 +336,60 @@ esac`,
       expect(summary()).toEqual(lines);
     },
   );
+});
+
+describe.skipIf(!shWorks()).each(ACTIONS)("a deploy on a move's copied data on %s", (_name, on) => {
+  /** The start step's run when the server's script prints `notice` and exits with `code`. */
+  function start(plan: DeployPlan, notice: string, code = 0) {
+    fakeBin(work, {
+      ssh: `#!/bin/sh
+case "$*" in
+  *" sh -s -- "*) cat > /dev/null; printf '%s\\n' "$NOTICE"; exit "$CODE" ;;
+  *) cat > /dev/null ;;
+esac`,
+    });
+    const step = deploy(plan).find(({ id }) => id === "start");
+    const run = bash(step?.run ?? "exit 9", {
+      HOST: "h",
+      IMAGE,
+      TAG: "t",
+      MODE: "deploy",
+      REGISTRY_TOKEN: "t",
+      NOTICE: notice,
+      CODE: String(code),
+    });
+    const outputs = existsSync(`${work}/output`) ? readFileSync(`${work}/output`, "utf8") : "";
+    return { ...run, moved: outputs.includes("moved=true") };
+  }
+  const WAITING = "opscrew-deployed: prod none waiting";
+
+  it("says waiting for a web app, whose move can still go back", () => {
+    for (const [plan, lines] of [
+      [on(testPlan()), [WAITING]],
+      [on(copiesPlan()), [WAITING, WAITING]],
+    ] as const) {
+      rmSync(`${work}/summary`, { force: true });
+      const run = start(plan, MOVE_COPIED_NOTICE);
+      expect(run.status, run.output).toBe(0);
+      expect(run.moved).toBe(true);
+      expect(run.lines).toEqual(lines);
+      expect(summary()).toEqual(lines);
+    }
+  });
+
+  it("says nothing when the start failed", () => {
+    const run = start(on(testPlan()), MOVE_COPIED_NOTICE, 1);
+    expect(run.status, run.output).toBe(1);
+    expect(run.lines).toEqual([]);
+  });
+
+  it("leaves a Docker game its line, since the start step checked it there", () => {
+    const run = start(on(gamePlan()), MOVE_COPIED_NOTICE_NO_WEB);
+    expect(run.status, run.output).toBe(0);
+    expect(run.moved).toBe(false);
+    expect(run.lines).toEqual([]);
+    expect(deploy(on(gamePlan())).map((step) => step.name)).toContain(SAY);
+  });
 });
 
 describe.skipIf(!shWorks())("the start script's line", () => {
