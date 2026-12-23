@@ -177,6 +177,44 @@ export function takenPorts(
 }
 
 /**
+ * The `portOffset` an installed game `self` runs with when its plan doesn't say (its `ports` were
+ * taken out of the plan and put back, or the game is from before they were listed): the offset
+ * whose ports it listens on now, else the one whose public ports its record on the server lists.
+ * `unknown` when neither fits an offset, with the ports the game does listen on (none while it is
+ * stopped).
+ */
+export function installedPortOffset(
+  entries: readonly LinuxGsmPort[],
+  facts: Pick<GamePortFacts, "listeners">,
+  records: readonly AppRecord[],
+  self: string,
+): { offset: number } | { unknown: string[] } {
+  const listening = new Set(
+    facts.listeners
+      .filter((listener) => listener.linuxGsmApp === self)
+      .map((listener) => `${listener.port}/${listener.proto}`),
+  );
+  const offsets: { offset: number; heard: number }[] = [];
+  for (let offset = 0; offset <= LINUXGSM_PORT_LIMITS.offset; offset += OFFSET_STEP) {
+    const heard = movedPorts(entries, offset).filter((port) => listening.has(port)).length;
+    offsets.push({ offset, heard });
+  }
+  // The game may not listen on all of its ports: the offset most of them fit, when it is the only one.
+  const most = Math.max(...offsets.map((item) => item.heard));
+  const best = offsets.filter((item) => item.heard === most);
+  if (most > 0 && best.length === 1 && best[0] !== undefined) return { offset: best[0].offset };
+  if (listening.size === 0 || most > 0) {
+    const listed = new Set(records.find((record) => record.app === self)?.publicPorts ?? []);
+    const open = entries.filter((entry) => entry.public !== false);
+    const recorded = offsets.find(
+      ({ offset }) => open.length > 0 && movedPorts(open, offset).every((port) => listed.has(port)),
+    );
+    if (recorded !== undefined) return { offset: recorded.offset };
+  }
+  return { unknown: [...listening].sort() };
+}
+
+/**
  * The game's `portOffset` (spec FR-9411 and FR-9412) for its `entries`, given the `taken` ports
  * ({@link takenPorts}). Pure, and design's only: the offset goes into the plan as
  * `gameServer.linuxgsm.portOffset`, whose hash the approvals bind, and nothing picks it again at

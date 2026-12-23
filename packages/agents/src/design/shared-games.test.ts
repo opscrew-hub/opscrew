@@ -75,9 +75,10 @@ function valheim(name = "shop", offset = 0): DeployPlan {
 
 /**
  * The second Valheim world's `opscrew/declared.yaml`: its own ports (2456 and 2457/udp), 2,048 MB,
- * `diskGb` (8 by default; `null` leaves it out) and an agent that queries the game.
+ * `diskGb` (8 by default; `null` leaves it out), its `ports` unless false, and an agent that queries
+ * the game.
  */
-function declaredWorld(o: { diskGb?: number | null } = {}): string {
+function declaredWorld(o: { diskGb?: number | null; ports?: boolean } = {}): string {
   const diskGb = o.diskGb === undefined ? 8 : o.diskGb;
   return [
     "schemaVersion: 1",
@@ -92,9 +93,13 @@ function declaredWorld(o: { diskGb?: number | null } = {}): string {
     "    serverScript: vhserver",
     "    memoryMb: 2048",
     ...(diskGb === null ? [] : [`    diskGb: ${diskGb}`]),
-    "    ports:",
-    "      - { name: game, protocol: udp, default: 2456, set: [{ lgsm: port }] }",
-    "      - { name: query, protocol: udp, default: 2457, set: derived }",
+    ...(o.ports === false
+      ? []
+      : [
+          "    ports:",
+          "      - { name: game, protocol: udp, default: 2456, set: [{ lgsm: port }] }",
+          "      - { name: query, protocol: udp, default: 2457, set: derived }",
+        ]),
     "  agent:",
     "    enabled: true",
     "    allowedActions: [status]",
@@ -481,6 +486,135 @@ describe("design of a native game on the user's own server (094, FR-9432)", () =
     });
     const again = await world.run();
     expect(again.plan.gameServer?.linuxgsm?.portOffset).toBe(plan.gameServer?.linuxgsm?.portOffset);
+  });
+
+  /** A listener of `process` on `port`/udp, `app`'s game when given. */
+  const listener = (port: number, process: string, app?: string) => ({
+    proto: "udp" as const,
+    address: "0.0.0.0",
+    port,
+    process,
+    ...(app === undefined ? {} : { linuxGsmApp: app }),
+  });
+
+  /** {@link ownWorld} designed with its ports 10 up, since a program holds 2456/udp, not installed. */
+  async function movedWorld() {
+    const world = await ownWorld(40);
+    const free = world.server.facts;
+    world.server.facts = HostFactsSchema.parse({
+      ...free,
+      listeners: [...free.listeners, listener(2456, "foo")],
+    });
+    const { plan } = await world.run();
+    expect(plan.gameServer?.linuxgsm?.portOffset).toBe(10);
+    const { files } = world.deps.paths;
+    const planText = () => readFile(files.plan, "utf8");
+    return { ...world, free, plan, files, planText };
+  }
+
+  it("refuses to drop the ports of an installed game whose ports it moved, and keeps plan.yaml (R3)", async () => {
+    const world = await movedWorld();
+    const before = await world.planText();
+    world.server.facts = installed(world.free);
+    await writeDeclared(world.files.declared, declaredWorld({ ports: false }));
+    const error = await failure(world.run());
+    expect(error.message).toBe(
+      "opscrew/declared.yaml no longer lists game.linuxgsm.ports, but this game is installed with its ports moved 10 up: 2466/udp (game) and 2467/udp (query). Without the list, the firewall would open the game's own ports while the game keeps the moved ones, so its players couldn't connect. Nothing was changed.",
+    );
+    expect(error.hint).toBe(
+      "Put game.linuxgsm.ports back in opscrew/declared.yaml as it was, then run `opscrew design` again.",
+    );
+    expect(await world.planText()).toBe(before);
+    expect(world.server.applies).toEqual([]);
+
+    // Put back, the design goes on with the installed ports.
+    await writeDeclared(world.files.declared, declaredWorld());
+    const kept = (await world.run()).plan;
+    expect(kept.gameServer?.linuxgsm?.portOffset).toBe(10);
+  });
+
+  it("lets the ports go before the game is installed, or while they are the game's own (R3)", async () => {
+    const moved = await movedWorld();
+    moved.server.facts = moved.free;
+    await writeDeclared(moved.files.declared, declaredWorld({ ports: false }));
+    const { plan } = await moved.run();
+    expect(plan.gameServer?.linuxgsm).not.toHaveProperty("ports");
+    expect(plan.app.publicPorts?.map((entry) => entry.port)).toEqual([2456, 2457]);
+
+    const own = await ownWorld(40);
+    expect((await own.run()).plan.gameServer?.linuxgsm?.portOffset).toBe(0);
+    own.server.facts = installed(own.server.facts);
+    await writeDeclared(own.deps.paths.files.declared, declaredWorld({ ports: false }));
+    expect((await own.run()).plan.gameServer?.linuxgsm).not.toHaveProperty("ports");
+  });
+
+  /** {@link movedWorld}'s game installed, once an older OpsCrew let its ports go from the plan. */
+  async function droppedWorld() {
+    const world = await movedWorld();
+    const { plan } = world;
+    const { ports: _ports, portOffset: _offset, ...linuxgsm } = plan.gameServer?.linuxgsm ?? {};
+    await writeArtifact(
+      "plan",
+      world.files.plan,
+      DeployPlanSchema.parse({
+        ...plan,
+        app: {
+          ...plan.app,
+          publicPorts: [
+            { port: 2456, protocol: "udp" },
+            { port: 2457, protocol: "udp" },
+          ],
+        },
+        gameServer: {
+          ...plan.gameServer,
+          linuxgsm,
+          agent: {
+            ...plan.gameServer?.agent,
+            query: { ...plan.gameServer?.agent?.query, port: 2457 },
+          },
+        },
+      }),
+    );
+    return { ...world, dropped: await world.planText() };
+  }
+
+  it("keeps the installed offset when the ports come back to a plan that lost them (R3)", async () => {
+    const world = await droppedWorld();
+    // The game's own ports are free now, and the game runs on the moved ones.
+    world.server.facts = installed(world.free, [
+      listener(2466, "valheim_server", "world2"),
+      listener(2467, "valheim_server", "world2"),
+    ]);
+    const { plan } = await world.run();
+    expect(plan.gameServer?.linuxgsm?.portOffset).toBe(10);
+    expect(plan.app.publicPorts?.map((entry) => entry.port)).toEqual([2466, 2467]);
+    expect(plan.gameServer?.agent?.query?.port).toBe(2467);
+  });
+
+  it("says what to do when the ports come back and the server doesn't show the installed ones (R3)", async () => {
+    const world = await droppedWorld();
+    world.server.facts = installed(world.free);
+    const stopped = await failure(world.run());
+    expect(stopped.message).toContain(
+      "This game is installed on the server, and opscrew/plan.yaml doesn't say which ports it runs on. It has no open port now, as when it is stopped, and",
+    );
+    expect(stopped.hint).toContain(
+      "Start the game, so OpsCrew sees its ports, then run `opscrew design` again.",
+    );
+
+    world.server.facts = installed(world.free, [listener(3000, "valheim_server", "world2")]);
+    const other = await failure(world.run());
+    expect(other.message).toContain("It listens on 3000/udp, which doesn't fit the ports");
+    expect(other.hint).toContain("Set the ports the game uses now as `default`");
+    expect(await world.planText()).toBe(world.dropped);
+    expect(world.server.applies).toEqual([]);
+
+    // Destroyed with its files kept: no player knows its ports any more, so it gets free ones.
+    world.server.facts = HostFactsSchema.parse({
+      ...world.free,
+      linuxGsm: [{ app: "world2", unit: false, home: true }],
+    });
+    expect((await world.run()).plan.gameServer?.linuxgsm?.portOffset).toBe(0);
   });
 });
 

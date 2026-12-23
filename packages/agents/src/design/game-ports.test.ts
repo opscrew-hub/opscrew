@@ -8,7 +8,13 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createdServerFacts, secondAppRecord, testPlan } from "../testing";
-import { type OwnPlanPorts, pickGamePortOffset, type TakenPorts, takenPorts } from "./game-ports";
+import {
+  installedPortOffset,
+  type OwnPlanPorts,
+  pickGamePortOffset,
+  type TakenPorts,
+  takenPorts,
+} from "./game-ports";
 
 /** Valheim's ports (plan.md D2): the game port, and the query port the game derives from it. */
 const valheim = LinuxGsmPortsSchema.parse([
@@ -104,6 +110,57 @@ describe("pickGamePortOffset", () => {
     const result = pickGamePortOffset(high, taken({ "65530/udp": "the program java" }));
     if (!("refused" in result)) throw new Error("expected a refusal");
     expect(result.refused).toContain("the program java");
+  });
+});
+
+describe("installedPortOffset", () => {
+  const listens = (app: string, ...ports: string[]): Pick<HostFacts, "listeners"> => ({
+    listeners: ports.map((spec) => {
+      const [port, proto] = spec.split("/");
+      return {
+        proto: proto as "tcp" | "udp",
+        address: "0.0.0.0",
+        port: Number(port),
+        process: "game",
+        linuxGsmApp: app,
+      };
+    }),
+  });
+  const record = (...publicPorts: string[]) => [
+    { ...secondAppRecord({ app: "world2" }), publicPorts },
+  ];
+
+  it("takes the offset whose ports the game listens on, though not on all of them", () => {
+    const all = listens("world2", "2466/udp", "2467/udp", "40123/udp");
+    expect(installedPortOffset(valheim, all, [], "world2")).toEqual({ offset: 10 });
+    const one = listens("world2", "2457/udp");
+    expect(installedPortOffset(valheim, one, [], "world2")).toEqual({ offset: 0 });
+    const rcon = listens("world2", "20009/udp");
+    expect(installedPortOffset(reforger, rcon, [], "world2")).toEqual({ offset: 10 });
+  });
+
+  it("goes by what it listens on before its record, which may list the ports of a wrong plan", () => {
+    const now = listens("world2", "2466/udp", "2467/udp");
+    expect(installedPortOffset(valheim, now, record("2456/udp", "2457/udp"), "world2")).toEqual({
+      offset: 10,
+    });
+  });
+
+  it("takes the offset of its record while it is stopped, never another app's", () => {
+    const other = listens("shop", "2456/udp", "2457/udp");
+    expect(installedPortOffset(valheim, other, record("2476/udp", "2477/udp"), "world2")).toEqual({
+      offset: 20,
+    });
+    const shops = [{ ...secondAppRecord({ app: "shop" }), publicPorts: ["2456/udp", "2457/udp"] }];
+    expect(installedPortOffset(valheim, other, shops, "world2")).toEqual({ unknown: [] });
+  });
+
+  it("says which ports it listens on when none fits an offset", () => {
+    const own = listens("world2", "3001/udp", "3000/udp");
+    expect(installedPortOffset(valheim, own, record("2456/udp", "2457/udp"), "world2")).toEqual({
+      unknown: ["3000/udp", "3001/udp"],
+    });
+    expect(installedPortOffset(valheim, listens("world2"), [], "world2")).toEqual({ unknown: [] });
   });
 });
 

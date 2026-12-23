@@ -248,7 +248,12 @@ import {
   elixirSettingsOf,
 } from "./elixir-runtime";
 import { gameExtraDiskGb, gameServerFit } from "./game-capacity";
-import { type GamePortFacts, pickGamePortOffset, takenPorts } from "./game-ports";
+import {
+  type GamePortFacts,
+  installedPortOffset,
+  pickGamePortOffset,
+  takenPorts,
+} from "./game-ports";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
 import { keptEdits } from "./kept-edits";
@@ -2417,6 +2422,7 @@ async function design(
   // native game there, its ports moved apart from the other apps' (feature 094). The first app on
   // a server OpsCrew created: the other apps' public ports (`target.sharedPorts`).
   const shares = ownServer?.shares;
+  requireInstalledPortsKept(atHome, previous, ownServer, `opscrew design${flags}`);
   if (shares !== undefined) requireSharedGameSettings(atHome, shares.first.app.name);
   // A native game moves its ports apart from what holds them on a shared server, and on the
   // user's own server whose topology was read (094, US2).
@@ -3689,11 +3695,44 @@ function requireSharedGameSettings(plan: DeployPlan, first: string): void {
 }
 
 /**
+ * Stops the design of an installed native game whose ports OpsCrew moved (`previous`'s
+ * `portOffset` above 0) once its `linuxgsm.ports` are gone: without them the plan's public ports are
+ * the game's own again, so the firewall would open those while the game keeps the moved ones, and
+ * its players couldn't connect. Whether it is installed is read from the inspected server, else
+ * from `previous`'s deployment. Any other plan passes.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before anything is written.
+ */
+function requireInstalledPortsKept(
+  plan: DeployPlan,
+  previous: DeployPlan | undefined,
+  server: Pick<OwnServerDesignInput, "gameHost" | "shares"> | undefined,
+  again: string,
+): void {
+  const before = previous === undefined ? undefined : linuxGsmOf(previous);
+  const offset = before?.portOffset ?? 0;
+  const after = linuxGsmOf(plan);
+  if (previous === undefined || before?.ports === undefined || offset === 0) return;
+  if (after === undefined || after.ports !== undefined) return;
+  const inspected = server?.gameHost !== undefined || server?.shares !== undefined;
+  if (!(inspected ? gameInstalledOn(server, plan.app.name) : hasDeployment(previous))) return;
+  const file = declaredFile(plan.app.key);
+  const ports = listText(
+    before.ports.map((entry) => `${entry.default + offset}/${entry.protocol} (${entry.name})`),
+  );
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `${file} no longer lists game.linuxgsm.ports, but this game is installed with its ports moved ${offset} up: ${ports}. Without the list, the firewall would open the game's own ports while the game keeps the moved ones, so its players couldn't connect.`,
+    `Put game.linuxgsm.ports back in ${file} as it was, then run \`${again}\` again.`,
+  );
+}
+
+/**
  * The native game `plan`, a second app on the server `shares` describes, with its `portOffset` and
  * its ports moved there (spec FR-9411 and FR-9413, `pickGamePortOffset` over `takenPorts`): the
- * offset it is installed with while its LinuxGSM home is on the server, else the smallest that
- * frees every port of the game. Any other plan is `plan` itself. The offset is chosen here only:
- * it goes into the plan, under the approvals' hash.
+ * offset it is installed with while its LinuxGSM home is on the server (the plan's, else the one
+ * the server shows, `serverPortOffset`), else the smallest that frees every port of the game. Any
+ * other plan is `plan` itself. The offset is chosen here only: it goes into the plan, under the
+ * approvals' hash.
  * @throws OpsCrewError `PHASE_PRECONDITION` naming each holder when the game's ports aren't free,
  * before anything is written; its hint says to run `again` then.
  */
@@ -3706,12 +3745,15 @@ function withGamePortOffset(
   if (linuxgsm?.ports === undefined) return plan;
   const { facts, first } = host;
   const self = plan.app.name;
-  const installed = (facts.linuxGsm ?? []).some((game) => game.app === self && game.home);
-  const taken = takenPorts(facts, first, readableRecords(facts.apps), self, plan);
+  const game = (facts.linuxGsm ?? []).find((item) => item.app === self && item.home);
+  const records = readableRecords(facts.apps);
+  const taken = takenPorts(facts, first, records, self, plan);
   const picked = pickGamePortOffset(
     linuxgsm.ports,
     taken,
-    installed ? (linuxgsm.portOffset ?? 0) : undefined,
+    game === undefined
+      ? undefined
+      : (linuxgsm.portOffset ?? serverPortOffset(plan, linuxgsm.ports, facts, game.unit, again)),
   );
   if ("refused" in picked) {
     throw refusedBeforeChange(
@@ -3721,6 +3763,39 @@ function withGamePortOffset(
     );
   }
   return withPortOffset(plan, picked.offset);
+}
+
+/**
+ * The offset the installed game `plan` runs with on its server while its plan has none
+ * (`installedPortOffset`): 0 would move an installed game from the ports its players know. A game
+ * whose service is gone (`unit` false: destroyed, its files kept) has no players to keep, so it
+ * gets a new one (`undefined`).
+ * @throws OpsCrewError `PHASE_PRECONDITION` saying what to do when the server doesn't show it,
+ * before anything is written.
+ */
+function serverPortOffset(
+  plan: DeployPlan,
+  ports: readonly LinuxGsmPort[],
+  facts: GameHostFacts,
+  unit: boolean,
+  again: string,
+): number | undefined {
+  const found = installedPortOffset(ports, facts, readableRecords(facts.apps), plan.app.name);
+  if ("offset" in found) return found.offset;
+  if (!unit) return undefined;
+  const file = declaredFile(plan.app.key);
+  const { unknown } = found;
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `This game is installed on the server, and opscrew/plan.yaml doesn't say which ports it runs on. ${
+      unknown.length === 0
+        ? "It has no open port now, as when it is stopped, and the server's record of it doesn't fit the ports"
+        : `It listens on ${listText(unknown)}, which doesn't fit the ports`
+    } ${file} lists, so OpsCrew can't tell which ones its players use.`,
+    unknown.length === 0
+      ? `Start the game, so OpsCrew sees its ports, then run \`${again}\` again. If its settings hold other ports than the game's own, set those as \`default\` in game.linuxgsm.ports in ${file}, and in app.publicPorts.`
+      : `Set the ports the game uses now as \`default\` in game.linuxgsm.ports in ${file}, and in app.publicPorts, then run \`${again}\` again.`,
+  );
 }
 
 /** Whether the native game `app` is installed on the inspected server design is for. */
