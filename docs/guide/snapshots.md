@@ -37,6 +37,7 @@ one for its kept folder:
 | The [game-server agent's](game-server-agent.md) world backups (`game-backups/<backupLimits.dir>`, when the agent keeps them) | The folder as it is, in one archive (`game-backups.tar`), while the game runs |
 | Every other service with data: RabbitMQ, NATS, Kafka, Redpanda, OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse, Neo4j, Garage | That service alone stops, its files are copied, and it starts again |
 | A [storage server](object-storage.md) (`sftp-links` or `s3`) | For `sftp-links`, `<root>/<app>/files` is copied into `storage-files.tar` by a container as root (keeping owners and modes, never copying `links.keys`), while the server runs; for `s3`, Garage's object count and size are recorded, then Garage stops alone for its copy and starts again |
+| A [mail server](mail-server.md#snapshots) | mailcow's own backup of everything, while it runs, with its settings and the files you added; restored only as a whole, and never drilled |
 | Encrypted data LUKS2 header (`crypt-header`, when [encryption at rest](encryption-at-rest.md) is on) | Read-only header backup (`opscrew-crypt-header`), gzipped and carried off-site with the snapshot; never applied automatically by `opscrew restore` |
 
 A snapshot's id is the UTC time it was taken, for example `20261106T190000Z`. It records the
