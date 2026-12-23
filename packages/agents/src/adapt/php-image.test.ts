@@ -453,10 +453,18 @@ describe("phpSettingsProposals", () => {
     expect(lines).toEqual([
       "Proposed, not made: config/octane.php was published before Octane v2.18.0 and has no state_file, so OpsCrew's image doesn't start. Add this line to the array it returns (or publish it again with php artisan vendor:publish --tag=octane-config --force):",
       "  + 'state_file' => env('OCTANE_STATE_FILE', storage_path('logs/octane-server-state.json')),",
-      "Proposed, not made: config/octane.php sets Swoole's max_wait_time, which win over the 60-second drain OpsCrew sets, so a deploy may cut requests in flight short. Remove it from swoole.options, or set:",
+      "Proposed, not made: config/octane.php sets Swoole's max_wait_time, which wins over the 60-second drain OpsCrew sets, so a deploy may cut requests in flight short. Remove it from swoole.options, or set:",
       "  'max_wait_time' => 60,",
       "  'reload_async' => false,",
     ]);
+    // On a managed cloud it names the drain the image gets there.
+    const onAzure = phpPlan(
+      { phpRuntime: "swoole", phpRequestTimeoutSeconds: 28 },
+      { target: managedTarget("azure") },
+    );
+    expect(await phpSettingsProposals(dir, facts("laravel"), onAzure)).toContain(
+      "  'max_wait_time' => 28,",
+    );
     expect(
       await phpSettingsProposals(
         dir,

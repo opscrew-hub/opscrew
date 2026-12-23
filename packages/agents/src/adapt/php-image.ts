@@ -345,9 +345,9 @@ export async function phpSettingsProposals(
       new RegExp(`['"]${option}['"]\\s*=>`).test(octane),
     );
     if (own.length > 0) {
-      const drain = drainSecondsOf(plan);
+      const drain = drainOf(plan);
       proposals.push(
-        `Proposed, not made: ${octanePath} sets Swoole's ${own.join(" and ")}, which win over the ${drain}-second drain OpsCrew sets, so a deploy may cut requests in flight short. Remove ${own.length === 1 ? "it" : "them"} from swoole.options, or set:`,
+        `Proposed, not made: ${octanePath} sets Swoole's ${own.join(" and ")}, which ${own.length === 1 ? "wins" : "win"} over the ${drain}-second drain OpsCrew sets, so a deploy may cut requests in flight short. Remove ${own.length === 1 ? "it" : "them"} from swoole.options, or set:`,
         `  'max_wait_time' => ${drain},`,
         "  'reload_async' => false,",
       );
