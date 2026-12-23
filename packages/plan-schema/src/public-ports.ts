@@ -5,7 +5,13 @@
  */
 import { z } from "zod";
 import { APP_SERVER } from "./components";
-import { isManagedCloudProvider, onOneServer, PortSchema } from "./enums";
+import {
+  type CloudProvider,
+  isCloudProvider,
+  isManagedCloudProvider,
+  onOneServer,
+  PortSchema,
+} from "./enums";
 import { AppNameSchema } from "./names";
 import { targetName } from "./placement";
 
@@ -198,6 +204,17 @@ interface ServerPortsPlanFields {
 export function serverPublicPortsOf(plan: ServerPortsPlanFields): readonly PublicPort[] {
   const shared = (plan.target.sharedPorts ?? []).map(({ port, protocol }) => ({ port, protocol }));
   return [...allPublicPortsOf(plan), ...shared];
+}
+
+/**
+ * True for a server OpsCrew creates at a cloud provider, whose firewall it renders from
+ * {@link serverPublicPortsOf}: the provider's cloud firewall, or the server's own where the
+ * provider has none. A `target.sharedPorts` that misses another app's port closes it there.
+ */
+export function rendersServerFirewall<T extends { provider: string }>(
+  target: T,
+): target is Extract<T, { provider: CloudProvider }> {
+  return isCloudProvider(target.provider);
 }
 
 /**

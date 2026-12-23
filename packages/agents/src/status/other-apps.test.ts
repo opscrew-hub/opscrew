@@ -1,7 +1,15 @@
+import { rm } from "node:fs/promises";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { inventoryPlan, secondAppProject } from "../provision/__fixtures__/second-app";
+import { secondAppPortsStep } from "../provision/own";
 import {
   createdServerFacts,
   FakeGitHub,
@@ -11,7 +19,7 @@ import {
   sharedServerProject,
   testPlan,
 } from "../testing";
-import { otherAppsLines } from "./other-apps";
+import { otherAppsLines, removedAppPortsLines, secondAppPortsLines } from "./other-apps";
 import { componentStatusReport } from "./run";
 
 /** The first app's deps and plan, with a server whose inspection reports `facts` (or throws). */
@@ -87,5 +95,136 @@ describe("componentStatusReport of the first app", () => {
     const said = [...report.lines, deps.reporter.text(), JSON.stringify(deps.audit.entries)];
     expect(said.join("\n")).not.toContain(SERVER_IPV4);
     expect(said.join("\n")).not.toContain(project.firstKey);
+  });
+});
+
+/** The second app `inventory`, a native game's public ports 2466/udp and 2467/udp in its plan. */
+function inventoryWithPorts(): DeployPlan {
+  const base = inventoryPlan();
+  return DeployPlanSchema.parse({
+    ...base,
+    app: {
+      ...base.app,
+      publicPorts: [
+        { port: 2466, protocol: "udp" },
+        { port: 2467, protocol: "udp" },
+      ],
+    },
+    deploy: { ...base.deploy, strategy: "recreate" },
+  });
+}
+
+describe("a second app's ports in its first app's firewall (094 T9412, FR-9428)", () => {
+  it("says they aren't open there until the first app's plan lists them in target.sharedPorts", async () => {
+    const s = await secondAppProject();
+    const plan = inventoryWithPorts();
+    const step = `in the folder of "shop" (${s.shared.ref.root}), run \`opscrew design\`, then \`opscrew provision\``;
+    expect(await secondAppPortsLines(s.deps, plan)).toEqual([
+      `2466/udp and 2467/udp aren't open in the firewall of "shop"'s server yet: ${step}: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the firewall opens them.`,
+    ]);
+    const first = await readArtifact("plan", s.shared.first.files.plan);
+    const listing = async (ports: number[]) =>
+      writeArtifact("plan", s.shared.first.files.plan, {
+        ...first,
+        target: {
+          ...first.target,
+          sharedPorts: ports.map((port) => ({ app: "inventory", port, protocol: "udp" })),
+        },
+      } as DeployPlan);
+    await listing([2466]);
+    expect(await secondAppPortsLines(s.deps, plan)).toEqual([
+      `2467/udp isn't open in the firewall of "shop"'s server yet: ${step}: its plan then lists 2467/udp in target.sharedPorts, and the firewall opens it.`,
+    ]);
+    await listing([2466, 2467]);
+    expect(await secondAppPortsLines(s.deps, plan)).toEqual([]);
+    // An app with no public ports, and the first app itself, have nothing to say.
+    expect(await secondAppPortsLines(s.deps, inventoryPlan())).toEqual([]);
+    expect(await secondAppPortsLines(s.deps, first)).toEqual([]);
+  });
+
+  it("says after the app's removal which of its ports the first app's plan still opens, and what closes them", async () => {
+    const s = await secondAppProject();
+    const plan = inventoryWithPorts();
+    // The first app's plan lists none of them: nothing is open.
+    expect(await removedAppPortsLines(s.deps, plan)).toEqual([]);
+    const first = await readArtifact("plan", s.shared.first.files.plan);
+    const listing = async (ports: number[]) =>
+      writeArtifact("plan", s.shared.first.files.plan, {
+        ...first,
+        target: {
+          ...first.target,
+          sharedPorts: ports.map((port) => ({ app: "inventory", port, protocol: "udp" })),
+        },
+      } as DeployPlan);
+    await listing([2466]);
+    expect(await removedAppPortsLines(s.deps, plan)).toEqual([
+      `2466/udp is still open in the firewall of "shop"'s server, though nothing of this app answers there. To close it, in the folder of "shop" (${s.shared.ref.root}), run \`opscrew design\`, then \`opscrew provision\`.`,
+    ]);
+    await listing([2466, 2467]);
+    expect(await removedAppPortsLines(s.deps, plan)).toEqual([
+      `2466/udp and 2467/udp are still open in the firewall of "shop"'s server, though nothing of this app answers there. To close them, in the folder of "shop" (${s.shared.ref.root}), run \`opscrew design\`, then \`opscrew provision\`.`,
+    ]);
+    // An app with no public ports, and the first app itself, leave nothing open.
+    expect(await removedAppPortsLines(s.deps, inventoryPlan())).toEqual([]);
+    expect(await removedAppPortsLines(s.deps, first)).toEqual([]);
+    // Without the first app's folder on this computer, the ports may be open.
+    await rm(s.shared.ref.root, { recursive: true, force: true });
+    expect(await removedAppPortsLines(s.deps, plan)).toEqual([
+      'The firewall of "shop"\'s server may still let 2466/udp and 2467/udp in. To close them, in the folder of "shop", run `opscrew design`, then `opscrew provision`.',
+    ]);
+  });
+
+  it("ends the second app's provision with the first app's next step, naming the ports", async () => {
+    const s = await secondAppProject();
+    const plan = inventoryWithPorts();
+    const first = {
+      plan: await readArtifact("plan", s.shared.first.files.plan),
+      paths: s.shared.first,
+    };
+    expect(secondAppPortsStep(plan, first)).toEqual([
+      `Next: in the folder of "shop" (${s.shared.first.root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the firewall opens them. Until then, the cloud firewall keeps them closed.`,
+    ]);
+    expect(secondAppPortsStep(plan, undefined)).toEqual([]);
+    expect(secondAppPortsStep(inventoryPlan(), first)).toEqual([]);
+  });
+});
+
+/** Status options that read nothing from GitHub. */
+const offline = () => ({ services: { github: new FakeGitHub(), deploys: null } });
+
+describe("componentStatusReport of a second app (094 T9412, FR-9428)", () => {
+  it("says which ports aren't open in the firewall yet, in a block of its own after the other apps' line", async () => {
+    const s = await secondAppProject();
+    const plan = inventoryWithPorts();
+    const [line] = await secondAppPortsLines(s.deps, plan);
+    expect(line).toContain("2466/udp and 2467/udp aren't open in the firewall");
+    const report = await componentStatusReport(s.deps, plan, offline());
+    const at = report.lines.indexOf(line as string);
+    expect(at).toBeGreaterThan(0);
+    expect(report.lines[at - 1]).toBe("");
+    // Once the first app's plan lists the ports, the report is the same without that block.
+    const first = await readArtifact("plan", s.shared.first.files.plan);
+    await writeArtifact("plan", s.shared.first.files.plan, {
+      ...first,
+      target: {
+        ...first.target,
+        sharedPorts: [2466, 2467].map((port) => ({ app: "inventory", port, protocol: "udp" })),
+      },
+    } as DeployPlan);
+    const listed = await componentStatusReport(s.deps, plan, offline());
+    expect(listed.lines).toEqual([...report.lines.slice(0, at - 1), ...report.lines.slice(at + 1)]);
+  });
+
+  it("says nothing of it for an app that shares no server", async () => {
+    const s = await secondAppProject();
+    const plan = inventoryWithPorts();
+    const { shares: _shares, ...target } = plan.target as DeployPlan["target"] & {
+      shares?: unknown;
+    };
+    const alone = DeployPlanSchema.parse({ ...plan, target });
+    expect(await secondAppPortsLines(s.deps, alone)).toEqual([]);
+    const report = await componentStatusReport(s.deps, alone, offline());
+    expect(report.lines.join("\n")).not.toContain("open in the firewall of");
+    expect(report.lines.join("\n")).not.toContain("target.sharedPorts");
   });
 });

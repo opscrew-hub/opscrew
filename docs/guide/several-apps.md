@@ -137,4 +137,6 @@ the first app this way: `npx opscrew destroy --app .` removes its deployment.
 
 Each app gets its own server by default. A further app, or an app from another repository, can
 instead run on a server OpsCrew created for another app: see
-[A second app on another app's server](shared-server.md).
+[A second app on another app's server](shared-server.md). Native LinuxGSM games can share a server
+too, each as an app of its own: see
+[Several games on one server](game-server-agent.md#several-games-on-one-server).

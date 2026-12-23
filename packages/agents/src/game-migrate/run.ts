@@ -14,6 +14,7 @@ import {
   type ApplyResult,
   applyHostPlan,
   buildGameAgentStep,
+  type DesiredLinuxGsmPorts,
   GAME_MIGRATE_DIR_AND_LOCK_HELPERS,
   GAME_MIGRATE_ROOT_DIR,
   type GameMigrateInspectResult,
@@ -80,6 +81,7 @@ import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { deploymentRenderContext, type GitHubSetup, setupGitHub } from "../provision";
 import { requireValidGameServerPolicies } from "../provision/game-agent";
+import { gameUfwPorts, linuxGsmPortsOf } from "../provision/linuxgsm";
 import {
   type DeployFilesProposal,
   deploymentBranchSnapshot,
@@ -226,7 +228,13 @@ export interface GameMigrationHostApi {
   ): Promise<GameMigrateInspectResult>;
   readState(remote: RemoteExec, app: string, id: string): Promise<GameMigrateState | undefined>;
   writeState(remote: RemoteExec, app: string, id: string, state: GameMigrateState): Promise<void>;
-  readLinuxGsm?(remote: RemoteExec, app: string, serverScript?: string): Promise<LinuxGsmFacts>;
+  /** With `ports`, also reads the game's ports as the `linuxgsm` step would write them (094). */
+  readLinuxGsm?(
+    remote: RemoteExec,
+    app: string,
+    serverScript?: string,
+    ports?: DesiredLinuxGsmPorts,
+  ): Promise<LinuxGsmFacts>;
   readGameAgentBoundsSha256?(remote: RemoteExec, app: string): Promise<string | undefined>;
   readDeployedImageDigest?(remote: RemoteExec, app: string): Promise<string | undefined>;
   isLockHeld?(remote: RemoteExec, app: string, id: string): Promise<boolean>;
@@ -875,6 +883,10 @@ export function buildCutoverHostPlan(input: {
     }
     requireValidGameServerPolicies(destination);
     const bounds = renderGameAgentBounds(destination);
+    // The game's ports and, on a server OpsCrew created, their ufw rules, as provision writes them
+    // (feature 094): in place as the game starts, not after the next `opscrew provision`.
+    const ports = linuxGsmPortsOf(destination);
+    const ufwPublicPorts = gameUfwPorts(destination);
     const nativePlan = planLinuxGsm({
       app,
       enabled: true,
@@ -894,6 +906,8 @@ export function buildCutoverHostPlan(input: {
             },
           }),
       seedFrom: baseParams.id,
+      ...(ports === undefined ? {} : { ports }),
+      ...(ufwPublicPorts === undefined ? {} : { ufwPublicPorts }),
       current: input.linuxGsmFacts,
     });
     steps.push(...nativePlan.steps);
@@ -1014,6 +1028,8 @@ export function buildRollbackHostPlan(input: {
       enabled: false,
       purgeData: false,
       keepAgentBounds: sourceAgent !== undefined,
+      // The Docker source starts again on its ports: ufw keeps their rules (feature 094).
+      retainPorts: (source.app.publicPorts ?? []).map((port) => `${port.port}/${port.protocol}`),
       current: removalCurrent,
     });
     steps.push(...removalPlan.steps);
@@ -1160,8 +1176,8 @@ function defaultGameMigrationHost(
         );
       }
     },
-    readLinuxGsm: (remote, app, serverScript) =>
-      inspectLinuxGsm(remote, app, serverScript, privilege, effectiveImage),
+    readLinuxGsm: (remote, app, serverScript, ports) =>
+      inspectLinuxGsm(remote, app, serverScript, privilege, effectiveImage, ports),
     readGameAgentBoundsSha256: (remote, app) =>
       readGameAgentBoundsSha256(remote, app, privilege, effectiveImage),
     readDeployedImageDigest: async (remote, _app) => {
@@ -2313,8 +2329,11 @@ export async function runGameMigration(
     carried,
     publicPorts,
   };
+  // The same ports as the cutover's `linuxgsm` step, so the inspection reads what it would write.
   const linuxGsmFacts =
-    toRuntime === "linuxgsm" ? await host.readLinuxGsm?.(remote, app, serverScript) : undefined;
+    toRuntime === "linuxgsm"
+      ? await host.readLinuxGsm?.(remote, app, serverScript, linuxGsmPortsOf(destination))
+      : undefined;
   const currentBoundsSha256 = await host.readGameAgentBoundsSha256?.(remote, app);
 
   const cutoverEntry = buildCutoverHostPlan({

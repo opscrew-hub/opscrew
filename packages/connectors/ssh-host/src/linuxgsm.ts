@@ -15,6 +15,10 @@
  * Always runs as `root` (never in `LOGIN_STEPS`) so neither the game user nor the deploy user can
  * alter the systemd unit or the pinned `linuxgsm.sh` without a fresh SHA-256 hash-approved host
  * plan.
+ *
+ * With `ports` the step also writes the game's moved ports as the game user, and on a server
+ * OpsCrew created it opens the game's public ports in ufw under the game's own comment
+ * (feature 094, `linuxgsm-ports.ts`).
  */
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
@@ -34,6 +38,31 @@ import {
 } from "./game-migrate";
 import { GAME_MIGRATE_SEED_HELPERS } from "./game-migrate-copy";
 import { DOCKER_LINUXGSM_HOME } from "./game-migrate-layout";
+import {
+  checkLinuxGsmPortParams,
+  type DesiredLinuxGsmPorts,
+  LINUXGSM_PORT_FACTS,
+  LINUXGSM_PORT_PARAMS,
+  type LinuxGsmPortParams,
+  linuxGsmPortFindings,
+  linuxGsmPortInspection,
+  linuxGsmPortParams,
+  linuxGsmPortScriptParams,
+  linuxGsmPortScripts,
+  linuxGsmPortState,
+  linuxGsmPortTitle,
+  linuxGsmUfwComment,
+  linuxGsmUfwRemoval,
+  linuxGsmUfwVerify,
+  parseLinuxGsmPortFacts,
+  portFilesParam,
+  portVariablesParam,
+  retainPortsIssue,
+  retainPortsParam,
+  retainPortsScriptParams,
+  retainPortsTitle,
+  UFW_RULES_FUNCTION,
+} from "./linuxgsm-ports";
 import {
   type DesiredNativeAgent,
   nativeAgentInstallStep,
@@ -279,6 +308,28 @@ export function linuxGsmJournalHelperPath(app: string): string {
   return `${LINUXGSM_LIBEXEC_DIR}/opscrew-linuxgsm-journal-${app}`;
 }
 
+/** The root-owned ports helper (feature 094): `/usr/local/libexec/opscrew-linuxgsm-ports-<app>`. */
+export function linuxGsmPortsHelperPath(app: string): string {
+  AppNameSchema.parse(app);
+  return `${LINUXGSM_LIBEXEC_DIR}/opscrew-linuxgsm-ports-${app}`;
+}
+
+/** LinuxGSM's config folder of the game: `/srv/gamesrv/<app>/lgsm/config-lgsm/<script>`. */
+export function linuxGsmConfigDir(app: string, serverScript: string): string {
+  LinuxGsmServerScriptSchema.parse(serverScript);
+  return `${linuxGsmHomeDir(app)}/lgsm/config-lgsm/${serverScript}`;
+}
+
+/** Where the step reads and writes the game's ports. */
+function portPaths(app: string, serverScript: string) {
+  const dir = linuxGsmConfigDir(app, serverScript);
+  return {
+    config: `${dir}/${serverScript}.cfg`,
+    secrets: `${dir}/secrets-${serverScript}.cfg`,
+    helper: linuxGsmPortsHelperPath(app),
+  };
+}
+
 /** Owner, group and mode (`uid:gid:mode`) of the journal helper and of its sudoers rule. */
 export const JOURNAL_HELPER_STAT = "0:0:755";
 export const JOURNAL_SUDOERS_STAT = "0:0:440";
@@ -508,8 +559,10 @@ const LinuxGsmInstallParamsSchema = z
         message: "must be a migration id matching m-YYYYMMDD-<6 hex> such as m-20261217-1a2b3c",
       })
       .optional(),
+    ...LINUXGSM_PORT_PARAMS,
   })
   .superRefine((p, ctx) => {
+    checkLinuxGsmPortParams(p, ctx);
     if (p.baseAptPackages !== baseAptPackages(p.serverScript)) {
       ctx.addIssue({
         code: "custom",
@@ -564,6 +617,14 @@ const LinuxGsmRemoveParamsSchema = z.strictObject({
   app: AppNameSchema,
   remove: z.literal(true),
   purgeData: z.boolean().optional(),
+  /** Ports another runtime of the app still serves (`2456/udp 2457/udp`): ufw keeps them. */
+  retainPorts: z
+    .string()
+    .superRefine((text, ctx) => {
+      const issue = retainPortsIssue(text);
+      if (issue !== undefined) ctx.addIssue({ code: "custom", message: issue });
+    })
+    .optional(),
 });
 
 /** `<uid>:<gid>` of the game user, as `id` prints them. */
@@ -602,6 +663,7 @@ export const LinuxGsmFactsSchema = z.strictObject({
   sudoersSha256: Sha256Schema.optional(),
   updateHelperSha256: Sha256Schema.optional(),
   sendHelperSha256: Sha256Schema.optional(),
+  ...LINUXGSM_PORT_FACTS,
 });
 export type LinuxGsmFacts = z.infer<typeof LinuxGsmFactsSchema>;
 
@@ -647,6 +709,7 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     ...optional("sudoersSha256", sha("sudoers_sha256")),
     ...optional("updateHelperSha256", sha("update_helper_sha256")),
     ...optional("sendHelperSha256", sha("send_helper_sha256")),
+    ...parseLinuxGsmPortFacts(map),
   });
 }
 
@@ -660,16 +723,38 @@ const LGSM_SHA_FUNCTION = `lgsm_sha() {
   runuser -u "$GAME_USER" -- timeout -k 2s 15s /bin/sh -c '[ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %s "$1")" -le 1048576 ] || exit 1; exec sha256sum < "$1"' opscrew "$HOME_DIR/linuxgsm.sh" </dev/null 2>/dev/null | awk '{print $1}'
 }`;
 
-/** Read-only host inspection for a bare-metal LinuxGSM app. */
+/**
+ * Read-only host inspection for a bare-metal LinuxGSM app. With `ports` (and `serverScript`) it
+ * also reads, as the game user, whether the game's port block is in place, which managed settings
+ * `secrets-<script>.cfg` assigns, and the installed ports helper's check mode on the file targets:
+ * pass the same `ports` as to {@link planLinuxGsm}.
+ */
 export async function inspectLinuxGsm(
   remote: RemoteExec,
   app: string,
   serverScript?: string,
   privilege: HostPrivilege = "root",
   rootImage?: string,
+  ports?: DesiredLinuxGsmPorts,
 ): Promise<LinuxGsmFacts> {
   AppNameSchema.parse(app);
   if (serverScript !== undefined) LinuxGsmServerScriptSchema.parse(serverScript);
+  if (ports !== undefined && serverScript === undefined) {
+    throw new OpsCrewError("INVALID_INPUT", "Inspecting the game's ports needs its server script.");
+  }
+  const portParams: LinuxGsmPortParams =
+    ports === undefined
+      ? {}
+      : {
+          ...(ports.variables.length > 0
+            ? { portVariables: portVariablesParam(ports.variables) }
+            : {}),
+          ...(ports.files.length > 0 ? { portFiles: portFilesParam(ports.files) } : {}),
+        };
+  const portInspection = linuxGsmPortInspection(
+    portParams.portVariables !== undefined,
+    portParams.portFiles !== undefined,
+  );
   const script = buildScript(
     "linuxgsm.inspect",
     {
@@ -687,9 +772,16 @@ export async function inspectLinuxGsm(
       SUDOERS_PATH: linuxGsmSudoersPath(app),
       UPDATE_HELPER_PATH: linuxGsmUpdateHelperPath(app),
       SEND_HELPER_PATH: linuxGsmSendHelperPath(app),
+      ...(serverScript === undefined
+        ? {}
+        : linuxGsmPortScriptParams(portParams, portPaths(app, serverScript))),
+      PORTS_HELPER_PATH: linuxGsmPortsHelperPath(app),
+      UFW_COMMENT: linuxGsmUfwComment(app),
     },
     `${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}
+${UFW_RULES_FUNCTION}
+${portInspection}
 game_ready && echo "game_files=present" || echo "game_files=absent"
 if id -u "$GAME_USER" >/dev/null 2>&1; then
   echo "user=present"
@@ -744,6 +836,14 @@ fi
 if [ -f "$SEND_HELPER_PATH" ] && [ ! -L "$SEND_HELPER_PATH" ]; then
   echo "send_helper_sha256=$(sha256sum "$SEND_HELPER_PATH" | awk '{print $1}')"
 fi
+if [ -f "$PORTS_HELPER_PATH" ] && [ ! -L "$PORTS_HELPER_PATH" ]; then
+  echo "ports_helper_sha256=$(sha256sum "$PORTS_HELPER_PATH" | awk '{print $1}')"
+  echo "ports_helper_stat=$(stat -c '%u:%g:%a' "$PORTS_HELPER_PATH")"
+fi
+if command -v ufw >/dev/null 2>&1; then
+  echo "ufw_open=$(ufw_rules open)"
+  echo "ufw_own=$(ufw_rules own)"
+fi
 ${nativeAgentProbe}`,
   );
   const res = await readAsRoot(
@@ -764,7 +864,8 @@ ${nativeAgentProbe}`,
 
 /**
  * True when the server still has the app's LinuxGSM service or files an agent or older version
- * left beside it: what a removal stops and deletes, the game's own files aside.
+ * left beside it, its ports helper, or ufw rules under its own comment: what a removal stops and
+ * deletes, the game's own files aside.
  */
 export function linuxGsmInstalled(facts: LinuxGsmFacts): boolean {
   return (
@@ -777,7 +878,9 @@ export function linuxGsmInstalled(facts: LinuxGsmFacts): boolean {
     facts.sudoersSha256 !== undefined ||
     facts.updateHelperSha256 !== undefined ||
     facts.sendHelperSha256 !== undefined ||
-    facts.envPresent === true
+    facts.envPresent === true ||
+    facts.portsHelperSha256 !== undefined ||
+    (facts.ufwOwn?.length ?? 0) > 0
   );
 }
 
@@ -800,6 +903,14 @@ export type PlanLinuxGsmOptions =
        * (feature 092, FR-9224, plan.md D7).
        */
       seedFrom?: string | undefined;
+      /** The game's moved ports, written as the game user (feature 094, plan.md D4). */
+      ports?: DesiredLinuxGsmPorts | undefined;
+      /**
+       * On a server OpsCrew created only: the game's public ports (`2466/udp`), which the step
+       * allows in ufw under the game's own comment (plan.md D5, Q4). Pass an empty list there for
+       * a game without public ports, so the step deletes the rules an earlier plan left.
+       */
+      ufwPublicPorts?: readonly string[] | undefined;
       current?: LinuxGsmFacts | undefined;
     }
   | {
@@ -809,28 +920,42 @@ export type PlanLinuxGsmOptions =
       keepAgentBounds?: boolean | undefined;
       /** Ignored: a removal removes the unit whatever its ordering. */
       afterPrivateNetwork?: boolean | undefined;
+      /**
+       * The ports (`2456/udp`) another runtime of the app still serves, such as its Docker game
+       * server after a game migration: the removal keeps their ufw rules (feature 094).
+       */
+      retainPorts?: readonly string[] | undefined;
       current?: LinuxGsmFacts | undefined;
     };
 
 /**
- * The `linuxgsm` step that stops and removes the app's service, its unit and the files an agent
- * or older version left; with `purgeData` also the game user and its files.
+ * The `linuxgsm` step that closes the game's ports in ufw (the rules under its own comment, but
+ * those of `retainPorts`), stops and removes the app's service, its unit, its ports helper and the
+ * files an agent or older version left; with `purgeData` also the game user and its files.
  */
 function removalStep(
   app: string,
   purgeData: boolean,
   state: HostStep["state"],
   scope: HostStep["scope"] = "app",
+  retainPorts?: string,
 ): HostStep {
   const home = linuxGsmHomeDir(app);
   return {
     id: "linuxgsm",
-    title: purgeData
-      ? `Stop and remove the bare-metal LinuxGSM game server of "${app}" with its user ${linuxGsmUser(app)} and its files in ${home}`
-      : `Stop and remove the bare-metal LinuxGSM service of "${app}" (its files in ${home} stay)`,
+    title: `${
+      purgeData
+        ? `Stop and remove the bare-metal LinuxGSM game server of "${app}" with its user ${linuxGsmUser(app)} and its files in ${home}`
+        : `Stop and remove the bare-metal LinuxGSM service of "${app}" (its files in ${home} stay)`
+    }${retainPortsTitle(retainPorts)}`,
     state,
     scope,
-    params: { app, remove: true, ...(purgeData ? { purgeData: true } : {}) },
+    params: {
+      app,
+      remove: true,
+      ...(purgeData ? { purgeData: true } : {}),
+      ...(retainPorts === undefined ? {} : { retainPorts }),
+    },
   };
 }
 
@@ -840,9 +965,9 @@ function installsOf(facts: HostFacts): NonNullable<HostFacts["linuxGsm"]> {
 }
 
 /**
- * The teardown's removal of the app's bare-metal LinuxGSM game server: its service, its journal
- * helper and sudoers rule and an older version's environment file, and with `purgeData` its user
- * and files in `/srv/gamesrv/<app>`;
+ * The teardown's removal of the app's bare-metal LinuxGSM game server: its ufw rules under its own
+ * comment, its service, its journal helper and sudoers rule and an older version's environment
+ * file, and with `purgeData` its user and files in `/srv/gamesrv/<app>`;
  * undefined when nothing of it is left to remove.
  */
 export function linuxGsmTeardownStep(
@@ -851,7 +976,10 @@ export function linuxGsmTeardownStep(
   purgeData: boolean,
 ): HostStep | undefined {
   const found = installsOf(facts).find((item) => item.app === app);
-  const service = found?.unit === true || found?.env === true || found?.journal === true;
+  const comment = linuxGsmUfwComment(app);
+  // Test facts may leave the firewall out.
+  const rules = facts.firewall?.ufwRules.some((rule) => rule.comment === comment) === true;
+  const service = found?.unit === true || found?.env === true || found?.journal === true || rules;
   const data = found?.home === true || (facts.linuxGsmUsers ?? []).includes(linuxGsmUser(app));
   if (!service && !(purgeData && data)) return undefined;
   return removalStep(app, purgeData, "change");
@@ -887,6 +1015,8 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
       options.app,
       options.purgeData === true,
       alreadyGone ? "in-place" : "change",
+      "app",
+      retainPortsParam(options.retainPorts),
     );
     return {
       schemaVersion: HOST_PLAN_SCHEMA_VERSION,
@@ -927,6 +1057,15 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     journalHelperSha256,
     journalSudoersSha256,
     ...(options.seedFrom === undefined ? {} : { seedFrom: options.seedFrom }),
+    // Ports and created-server ufw rules (feature 094): none without them.
+    ...linuxGsmPortParams({
+      app: options.app,
+      ports: options.ports,
+      ufwPublicPorts: options.ufwPublicPorts,
+      ufwOwn: current?.ufwOwn,
+      // The agent's step installs Node.js after this one: only one already there brings it.
+      agentBringsNodejs: options.nativeAgent !== undefined && current?.nativeAgentPresent === true,
+    }),
   };
 
   const parsed = LinuxGsmInstallParamsSchema.safeParse(rawParams);
@@ -939,8 +1078,15 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
   }
 
   const cur = options.current;
+  const ports = linuxGsmPortState(parsed.data, cur);
+  const findings = linuxGsmPortFindings(parsed.data, cur, {
+    serverScript: options.serverScript,
+    configDir: linuxGsmConfigDir(options.app, options.serverScript),
+    serverfiles: `${linuxGsmHomeDir(options.app)}/serverfiles`,
+  });
   // The same checks as the step's check script: owners and modes included.
   const inPlace =
+    ports.inPlace &&
     cur?.userPresent === true &&
     cur.userIds !== undefined &&
     cur.homeStat === `${cur.userIds}:750` &&
@@ -961,23 +1107,34 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
         cur.updateHelperSha256 === undefined &&
         cur.sendHelperSha256 === undefined));
 
+  // An installed game stops for a changed port (Q10); a new one gets its ports before it starts.
+  const restart = ports.portsChange && cur?.gameFilesPresent === true;
+  const nodejs = parsed.data.installNodejs === true ? " and nodejs" : "";
+  const portWords = linuxGsmPortTitle(
+    parsed.data,
+    linuxGsmUser(options.app),
+    options.serverScript,
+    restart,
+  );
+  // A migration's verified backup seeds the game files instead of LinuxGSM's auto-install (092).
+  const gameFiles =
+    parsed.data.seedFrom === undefined
+      ? `run ${options.serverScript} auto-install if game files are missing or unfinished (accepts any applicable game EULA)`
+      : `seed its game files from migration ${parsed.data.seedFrom} (verified against its backup SHA-256 and manifest)`;
   const step: HostStep = {
     id: "linuxgsm",
     title: inPlace
       ? `Keep bare-metal LinuxGSM runtime (${options.serverScript}) for "${options.app}"`
-      : parsed.data.seedFrom !== undefined
-        ? `Install bare-metal LinuxGSM and dependencies (including sudo) for "${options.app}", seed its game files from migration ${parsed.data.seedFrom} (verified against its backup SHA-256 and manifest), install a read-only journal helper that deploy may run through sudo, then enable and start the service${
-            parsed.data.afterPrivateNetwork === true
-              ? ", which starts after the private network (a running game isn't restarted: systemd only reloads its unit)"
-              : ""
-          }`
-        : `Install bare-metal LinuxGSM and dependencies (including sudo) for "${options.app}", run ${options.serverScript} auto-install if game files are missing or unfinished (accepts any applicable game EULA), install a read-only journal helper that deploy may run through sudo, then enable and start the service${
-            parsed.data.afterPrivateNetwork === true
-              ? ", which starts after the private network (a running game isn't restarted: systemd only reloads its unit)"
-              : ""
-          }`,
-    state: inPlace ? "in-place" : "change",
+      : `Install bare-metal LinuxGSM and dependencies (including sudo${nodejs}) for "${options.app}", ${gameFiles}, install a read-only journal helper that deploy may run through sudo${portWords}, then enable and start the service${
+          parsed.data.afterPrivateNetwork === true
+            ? restart
+              ? ", which starts after the private network"
+              : ", which starts after the private network (a running game isn't restarted: systemd only reloads its unit)"
+            : ""
+        }`,
+    state: findings.length > 0 ? "blocked" : inPlace ? "in-place" : "change",
     scope: "app",
+    ...(findings[0] === undefined ? {} : { reason: findings[0].message }),
     params: parsed.data,
   };
 
@@ -985,7 +1142,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,
     purpose: "setup",
     app: options.app,
-    findings: [],
+    findings,
     steps: options.nativeAgent
       ? [
           step,
@@ -1031,13 +1188,16 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
       SUDOERS_PATH: linuxGsmSudoersPath(app),
       UPDATE_HELPER_PATH: linuxGsmUpdateHelperPath(app),
       SEND_HELPER_PATH: linuxGsmSendHelperPath(app),
+      PORTS_HELPER_PATH: linuxGsmPortsHelperPath(app),
+      UFW_COMMENT: linuxGsmUfwComment(app),
       PURGE_DATA: purge,
     };
     return {
       check: buildScript(
         "linuxgsm.remove.check",
         scriptParams,
-        `if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$ENV_PATH" ]; then
+        `${UFW_RULES_FUNCTION}
+if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$PORTS_HELPER_PATH" ] && [ ! -e "$ENV_PATH" ] && [ -z "$(ufw_rules own)" ]; then
   if [ "$PURGE_DATA" != "1" ] || { [ ! -e "$HOME_DIR" ] && ! id -u "$GAME_USER" >/dev/null 2>&1; }; then
     echo state=in-place
     exit 0
@@ -1047,16 +1207,21 @@ echo state=change`,
       ),
       apply: buildScript(
         "linuxgsm.remove.apply",
-        scriptParams,
+        // The ports to keep, only with them: a removal without them keeps its scripts.
+        { ...scriptParams, ...retainPortsScriptParams(parsed.data.retainPorts) },
         `${FAIL_FUNCTION}
+${UFW_RULES_FUNCTION}
+# The game's ports close first, so a removal that stops halfway is planned again: only the rules
+# under its own comment, never another game's or another comment's (feature 094, FR-9417).
+${linuxGsmUfwRemoval(parsed.data.retainPorts !== undefined)}
 if command -v systemctl >/dev/null 2>&1; then
   systemctl disable "$UNIT_NAME" >/dev/null 2>&1 || true
   systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || true
   ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null ||
     fail "The service $UNIT_NAME still runs. Stop it (systemctl stop $UNIT_NAME), then run the command again."
 fi
-# The agent files and the empty environment file of older versions go too.
-rm -f "$UNIT_PATH" "$JOURNAL_HELPER_PATH" "$JOURNAL_SUDOERS_PATH" "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH" "$ENV_PATH"
+# The ports helper, the agent files and the empty environment file of older versions go too.
+rm -f "$UNIT_PATH" "$JOURNAL_HELPER_PATH" "$JOURNAL_SUDOERS_PATH" "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH" "$PORTS_HELPER_PATH" "$ENV_PATH"
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload >/dev/null 2>&1 || true
 fi
@@ -1092,8 +1257,11 @@ fi`,
       ),
       verify: buildScript(
         "linuxgsm.remove.verify",
-        scriptParams,
+        { ...scriptParams, ...retainPortsScriptParams(parsed.data.retainPorts) },
         `${FAIL_FUNCTION}
+${UFW_RULES_FUNCTION}
+${linuxGsmUfwVerify(parsed.data.retainPorts !== undefined)}
+[ ! -e "$PORTS_HELPER_PATH" ] || fail "Ports helper $PORTS_HELPER_PATH still exists." 5
 ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null || fail "Service $UNIT_NAME still runs." 5
 [ ! -e "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH still exists." 5
 [ ! -e "$JOURNAL_HELPER_PATH" ] || fail "Journal helper $JOURNAL_HELPER_PATH still exists." 5
@@ -1123,7 +1291,13 @@ fi`,
 
   const data = parsed.data;
   const extraPkgs = data.aptPackages.trim() === "" ? [] : data.aptPackages.trim().split(/\s+/);
-  const allPkgs = Array.from(new Set([...data.baseAptPackages.split(" "), ...extraPkgs]));
+  const allPkgs = Array.from(
+    new Set([
+      ...data.baseAptPackages.split(" "),
+      ...extraPkgs,
+      ...(data.installNodejs === true ? ["nodejs"] : []),
+    ]),
+  );
   const needsI386 = allPkgs.some((pkg) => pkg.endsWith(":i386"));
 
   const unitText = renderLinuxGsmUnit({
@@ -1169,7 +1343,10 @@ fi`,
     SUDOERS_PATH: linuxGsmSudoersPath(data.app),
     UPDATE_HELPER_PATH: linuxGsmUpdateHelperPath(data.app),
     SEND_HELPER_PATH: linuxGsmSendHelperPath(data.app),
+    ...linuxGsmPortScriptParams(data, portPaths(data.app, data.serverScript)),
   };
+  // Empty for a plan without ports and public ports, whose scripts stay as they were.
+  const ports = linuxGsmPortScripts(data);
 
   const checkAndVerifyParams =
     seedFrom === undefined
@@ -1401,7 +1578,7 @@ done' opscrew "$HOME_DIR" "$SERVER_SCRIPT" 8<&- 9<&- </dev/null >/dev/null 2>&1 
       checkAndVerifyParams,
       `${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}
-ok=1
+${ports.functions}ok=1
 game_ready || ok=0${seedCheckLine}
 # A successful 'stop' is intentional. Only repair missing, disabled or failed units.
 systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null || ok=0
@@ -1458,7 +1635,7 @@ if [ "$SEPARATE_AGENT" != "1" ]; then
     [ ! -e "$file" ] && [ ! -L "$file" ] || ok=0
   done
 fi
-if [ "$ok" = "1" ]; then
+${ports.check}if [ "$ok" = "1" ]; then
   echo state=in-place
   exit 0
 fi
@@ -1470,7 +1647,7 @@ echo state=change`,
       `${APT_FUNCTIONS}
 ${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}${seedHelpersHeader}
-[ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
+${ports.functions}${ports.applyStart}[ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
 [ ! -L "$HOME_DIR" ] || fail "$HOME_DIR must not be a symlink."
 [ ! -L "$ETC_DIR" ] || fail "$ETC_DIR must not be a symlink."
 [ ! -L "$PENDING_INSTALL" ] || fail "$PENDING_INSTALL must not be a symlink."
@@ -1561,7 +1738,7 @@ fi
 
 ${installOrSeedBlock}
 
-tmp_unit="$UNIT_PATH.tmp.$$"
+${ports.applyPorts}tmp_unit="$UNIT_PATH.tmp.$$"
 rm -f "$tmp_unit"
 printf '%s' "$UNIT_B64" | base64 -d > "$tmp_unit"
 chown root:root "$tmp_unit"
@@ -1591,7 +1768,7 @@ if [ "$SEPARATE_AGENT" != "1" ]; then
   rm -f "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH"
 fi
 
-systemctl daemon-reload
+${ports.applyUfw}systemctl daemon-reload
 systemctl enable --now "$UNIT_NAME" || fail "Could not start $UNIT_NAME. Check its journal and retry."`,
     ),
     verify: buildScript(
@@ -1600,7 +1777,7 @@ systemctl enable --now "$UNIT_NAME" || fail "Could not start $UNIT_NAME. Check i
       `${FAIL_FUNCTION}
 ${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}
-id -u "$GAME_USER" >/dev/null 2>&1 || fail "Game user $GAME_USER was not created." 5
+${ports.functions}id -u "$GAME_USER" >/dev/null 2>&1 || fail "Game user $GAME_USER was not created." 5
 g_uid=$(id -u "$GAME_USER")
 g_gid=$(id -g "$GAME_USER")
 [ -d "$HOME_DIR" ] && [ ! -L "$HOME_DIR" ] || fail "Game home $HOME_DIR is missing." 5
@@ -1627,8 +1804,12 @@ if [ "$SEPARATE_AGENT" != "1" ]; then
   for file in "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH"; do
     [ ! -e "$file" ] && [ ! -L "$file" ] || fail "The old agent file $file still exists." 5
   done
-fi`,
+fi${ports.verify}`,
     ),
+    // The ports helper is too large for the script: it follows on standard input, as base64.
+    ...(data.portsHelper === undefined
+      ? {}
+      : { payload: `${Buffer.from(data.portsHelper, "utf8").toString("base64")}\n` }),
     doing: `installing bare-metal LinuxGSM runtime (${data.serverScript}) for ${data.app}`,
     // Allow time for apt, bootstrapping and service startup beyond the remote download limit.
     timeoutMs: (INSTALL_TIMEOUT_MINUTES + 30) * 60_000,

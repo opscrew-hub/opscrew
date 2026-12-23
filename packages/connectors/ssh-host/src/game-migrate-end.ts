@@ -787,6 +787,8 @@ export function planGameMigrateFinish(
       enabled: false,
       purgeData: true,
       keepAgentBounds: options.keepAgentBounds ?? true,
+      // The Docker destination publishes these ports: ufw keeps their rules (feature 094).
+      retainPorts: p.publicPorts.trim().split(/\s+/),
       current: options.currentLinuxGsm,
     }).steps;
     const hasNativeChanges = nativeSteps.some((s) => s.state === "change");
@@ -875,6 +877,8 @@ export function planGameMigrateDiscard(
       enabled: false,
       purgeData: true,
       keepAgentBounds: options.keepAgentBounds ?? true,
+      // The Docker source, running again, publishes these ports: ufw keeps their rules (094).
+      retainPorts: p.publicPorts.trim().split(/\s+/),
       current: options.currentLinuxGsm,
     }).steps;
     const hasNativeChanges = nativeSteps.some((s) => s.state === "change");

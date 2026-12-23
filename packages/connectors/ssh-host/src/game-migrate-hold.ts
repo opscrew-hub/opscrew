@@ -1147,6 +1147,8 @@ export function planGameMigrateRollback(
             enabled: false,
             purgeData: false,
             keepAgentBounds: options.keepAgentBounds,
+            // The Docker source starts again on these ports: ufw keeps their rules (feature 094).
+            retainPorts: p.publicPorts.trim().split(/\s+/),
           }).steps,
           releaseStep,
         ]

@@ -1,7 +1,12 @@
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { cloudHostChecks, ownServerHostChecks, runHostChecks } from "../hardening";
-import { blockingPolicyFailures, evaluatePlanPolicies, serverFirewallUpdates } from "./index";
+import {
+  blockingPolicyFailures,
+  closedPublicPorts,
+  evaluatePlanPolicies,
+  serverFirewallUpdates,
+} from "./index";
 
 function testPlan(publicPorts: { port: number; protocol: "tcp" | "udp"; purpose?: string }[] = []) {
   return DeployPlanSchema.parse({
@@ -228,5 +233,92 @@ describe("SecOps policies for app.publicPorts (feature 067)", () => {
     );
     expect(ownPass?.status).toBe("pass");
     expect(ownPass?.message).toContain("25565");
+  });
+});
+
+describe("closedPublicPorts (094, FR-9427)", () => {
+  const ALL = ["0.0.0.0/0", "::/0"];
+  const open = (protocol: string, port: string, source_ips = ALL) => ({
+    direction: "in",
+    protocol,
+    port,
+    source_ips,
+  });
+  const WEB = [open("tcp", "22"), open("tcp", "80"), open("tcp", "443"), open("udp", "443")];
+
+  /** A Hetzner plan whose server firewall goes from the rules `before` to `after`. */
+  function hetzner(before: ReturnType<typeof open>[], after: ReturnType<typeof open>[]) {
+    return {
+      ...hetznerPlanJson(after),
+      resource_changes: [
+        {
+          address: "module.server.hcloud_firewall.this",
+          type: "hcloud_firewall",
+          name: "this",
+          change: { actions: ["update"], before: { rule: before }, after: { rule: after } },
+        },
+      ],
+    };
+  }
+
+  it("names the public ports a plan takes out of the server's firewall, in order", () => {
+    const before = [...WEB, open("udp", "27016"), open("udp", "2466"), open("udp", "2456")];
+    expect(closedPublicPorts(hetzner(before, [...WEB, open("udp", "2456")]), "hetzner")).toEqual([
+      "2466/udp",
+      "27016/udp",
+    ]);
+  });
+
+  it("names none when every port stays, is new, was not public, or is SSH's or the web's", () => {
+    const game = open("udp", "2466");
+    expect(closedPublicPorts(hetzner([...WEB, game], [...WEB, game]), "hetzner")).toEqual([]);
+    expect(closedPublicPorts(hetzner(WEB, [...WEB, game]), "hetzner")).toEqual([]);
+    const limited = open("tcp", "9000", ["203.0.113.7/32"]);
+    expect(closedPublicPorts(hetzner([...WEB, limited], WEB), "hetzner")).toEqual([]);
+    expect(closedPublicPorts(hetzner(WEB, [open("tcp", "22")]), "hetzner")).toEqual([]);
+  });
+
+  it("names none for a new server or a plan whose rules it can't read", () => {
+    expect(closedPublicPorts(hetznerPlanJson(WEB), "hetzner")).toEqual([]);
+    expect(closedPublicPorts(hetzner([...WEB, open("udp", "2466")], []), "hetzner")).toEqual([]);
+    expect(closedPublicPorts(undefined, "hetzner")).toEqual([]);
+    expect(closedPublicPorts({}, "no-such-provider")).toEqual([]);
+  });
+
+  it("reads a provider that keeps each rule in a resource of its own", () => {
+    const address = (port: number) => `module.server.ionoscloud_firewall.this["udp-${port}"]`;
+    const values = (port: number) => ({
+      protocol: "UDP",
+      type: "INGRESS",
+      port_range_start: port,
+      port_range_end: port,
+    });
+    const change = (port: number, after: unknown) => ({
+      address: address(port),
+      type: "ionoscloud_firewall",
+      name: "this",
+      change: { actions: [after === null ? "delete" : "no-op"], before: values(port), after },
+    });
+    const planJson = {
+      planned_values: {
+        root_module: {
+          child_modules: [
+            {
+              address: "module.server",
+              resources: [
+                {
+                  address: address(2456),
+                  type: "ionoscloud_firewall",
+                  name: "this",
+                  values: values(2456),
+                },
+              ],
+            },
+          ],
+        },
+      },
+      resource_changes: [change(2456, values(2456)), change(2466, null)],
+    };
+    expect(closedPublicPorts(planJson, "ionos")).toEqual(["2466/udp"]);
   });
 });

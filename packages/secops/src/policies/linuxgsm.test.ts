@@ -23,7 +23,7 @@ describe("bare-metal LinuxGSM SecOps policies (Feature 082, #346)", () => {
       ["game-server-linuxgsm-apt-allowlist", true],
       ["game-server-linuxgsm-resources", true],
       ["game-server-linuxgsm-console", true],
-      ["game-server-linuxgsm-single-app", true],
+      ["game-server-linuxgsm-shared-limits", true],
       ["game-server-linuxgsm-single-copy", true],
     ]);
   });
@@ -53,7 +53,7 @@ describe("bare-metal LinuxGSM SecOps policies (Feature 082, #346)", () => {
       ["game-server-linuxgsm-apt-allowlist", false],
       ["game-server-linuxgsm-resources", false],
       ["game-server-linuxgsm-console", false],
-      ["game-server-linuxgsm-single-app", false],
+      ["game-server-linuxgsm-shared-limits", false],
       ["game-server-linuxgsm-single-copy", false],
     ]);
   });

@@ -1,11 +1,12 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AppRecord } from "@opscrew/connector-ssh-host";
 import type { FetchLike, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { edgeMemoryMb, edgeProxy, KAMAL_PROXY_MEMORY_MB } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { CLOUD_TARGET_PROVIDER_IDS, type DeployPlan } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { afterEach, describe, expect, it } from "vitest";
 import { appMemoryMb } from "../shared/memory";
 import {
@@ -15,6 +16,7 @@ import {
   type FakeEngineScenario,
   FakeGitHub,
   firstAppLook,
+  HOST_KEY,
   planJsonFor,
   projectRunner,
   readyRemote,
@@ -27,8 +29,15 @@ import {
 import { runProvision } from "./run";
 import type { ProvisionOptions } from "./types";
 
+/** The cloud providers without a cloud firewall, whose firewall is the server's own (registry). */
+const SERVER_FIREWALL_PROVIDERS = CLOUD_TARGET_PROVIDER_IDS.filter(
+  (id) => cloudProvider(id).texts.secops.firewallCheck === "server",
+);
+
 const HCLOUD = fakeSecret("hcloud-token");
 const APPLIED = { lastApplyAt: "2026-10-11T12:30:00.000Z", lastPlanHash: "a".repeat(64) };
+/** {@link APPLIED}, once the app's first deploy ran. */
+const DEPLOYED = { ...APPLIED, firstDeployAt: "2026-10-11T13:00:00.000Z" };
 const OPEN = ["0.0.0.0/0", "::/0"];
 /** Two of Cloudflare's ranges, as the last run rendered them for a proxied app. */
 const CLOUDFLARE = ["173.245.48.0/20", "2400:cb00::/32"];
@@ -377,11 +386,13 @@ describe.skipIf(!findExecutable("git"))(
         await refusedBeforeAnyChange(t);
       });
 
-      it("doesn't look while the web ports' sources stay the same", async () => {
+      it("looks only for the other apps' ports while the web ports' sources stay the same", async () => {
         const t = await provisionWith(proxiedPlan(), rendered({ web: CLOUDFLARE }), {
           records: [secondAppRecord()],
         });
-        expect(t.server.inspections).toEqual([]);
+        // The look for the other apps' public ports, which every deployed server behind a cloud
+        // firewall gets (094, FR-9427).
+        expect(t.server.inspections).toHaveLength(1);
       });
 
       it("goes on without one, and stops when the server can't be reached unless --skip-other-apps-check", async () => {
@@ -426,6 +437,39 @@ describe.skipIf(!findExecutable("git"))(
         const error = await refusedBeforeAnyChange(t);
         // Caddy 128, kamal-proxy 32 and the connector 32.
         expect(error.message).toContain("and 192 MB for OpsCrew's edge");
+      });
+
+      it("counts no edge and no proxies when no app on the server serves the web (FR-9431)", async () => {
+        // A game beside another game: neither Caddy nor a proxy runs there.
+        const base = deployedPlan("cx33");
+        const { name, memoryMb } = base.app;
+        const game = {
+          ...base,
+          app: { name, memoryMb, healthCheck: { kind: "process" }, env: [] },
+          deploy: { ...base.deploy, strategy: "recreate" },
+        } as unknown as DeployPlan;
+        const world: AppRecord = { ...secondAppRecord({ app: "world2" }), web: false };
+        const appMb = appMemoryMb(game);
+        const room = 8192 - 384 - appMb;
+        const fits = await provisionWith(game, before, {
+          records: [{ ...world, memoryMb: room }],
+        });
+        expect(String((fits.error as Error | undefined)?.message)).not.toContain("of memory");
+        const refused = await provisionWith(game, before, {
+          records: [{ ...world, memoryMb: room + 1 }],
+        });
+        expect((await refusedBeforeAnyChange(refused)).message).toBe(
+          `cx33 has 8192 MB of memory. After 384 MB for the system, it doesn't hold this app's ${appMb} MB of memory limits beside the ${room + 1} MB of the other app on the server ("world2" ${room + 1} MB). Nothing was changed.`,
+        );
+        // Beside an app with web, the edge and that app's proxy count.
+        const web = await provisionWith(game, before, {
+          records: [{ ...world, memoryMb: room - 200 }, secondAppRecord({ memoryMb: 150 })],
+        });
+        const both = (await refusedBeforeAnyChange(web)).message;
+        expect(both).toContain("for OpsCrew's edge");
+        expect(both).toContain(
+          `("world2" ${room - 200} MB and "inventory" 150 MB and 32 MB for its proxy)`,
+        );
       });
 
       it("says that the other apps restart with the server when it fits", async () => {
@@ -547,33 +591,336 @@ describe.skipIf(!findExecutable("git"))(
         expect(skipped.deps.reporter.text()).toContain("going on as you asked");
       });
 
-      it("doesn't look once the last run put the server on it, also over the network until the apply", async () => {
-        const t = await provisionWith(
-          plan(),
-          before,
-          { records: [secondAppRecord()], mainTf: NETWORKED_MAIN },
-          { privateSshUntilApply: true },
-        );
-        expect(t.server.inspections).toEqual([]);
+      it("looks only for the other apps' ports once the last run put the server on it, also over the network until the apply", async () => {
+        const t = await firstAppProject(plan(), before, {
+          records: [secondAppRecord()],
+          mainTf: NETWORKED_MAIN,
+        });
+        // The server's host key, pinned at its public address as the run that made it left it:
+        // over the network, the look checks the server by that key.
+        await writeFile(t.deps.paths.files.knownHosts, `${SERVER_IPV4} ${HOST_KEY}\n`);
+        const run = await t.provision({ privateSshUntilApply: true });
+        expect(t.server.inspections).toHaveLength(1);
         // It goes on, to the private network's own steps (which this test doesn't set up).
-        expect(String((t.error as Error | undefined)?.message)).not.toContain("other apps");
+        expect(String((run.error as Error | undefined)?.message)).not.toContain("other apps");
       });
     });
 
-    it("doesn't look for a deployed app whose last run's files aren't here, with nothing to compare", async () => {
+    it("looks only for the other apps' ports for a deployed app whose last run's files aren't here, with nothing to compare", async () => {
       // The committed terraform.tfvars.json is rarely missing; without it and without an approved
       // saved plan nothing says the run changes the server (a host plan alone, a --plan-only run).
       const t = await provisionWith(deployedPlan("cx23"), undefined, {
         records: [secondAppRecord()],
       });
-      expect(t.server.inspections).toEqual([]);
+      expect(t.server.inspections).toHaveLength(1);
       expect(String((t.error as Error | undefined)?.message)).not.toContain("other apps");
     });
 
-    it("doesn't look at the server when the plan changes nothing that holds other apps", async () => {
+    it("looks at the server only for the other apps' ports when the plan changes nothing that holds them", async () => {
       const t = await provisionWith(deployedPlan("cx23"), rendered());
       expect(t.error).toBeUndefined();
-      expect(t.server.inspections).toEqual([]);
+      expect(t.server.inspections).toHaveLength(1);
+    });
+
+    describe("the other apps' ports in target.sharedPorts (094 T9412, FR-9427)", () => {
+      /** A native game beside the first app, its ports moved 10 up, as its provision writes it. */
+      const world2 = (): AppRecord => ({
+        ...secondAppRecord({ app: "world2" }),
+        publicPorts: ["2466/udp", "2467/udp"],
+        web: false,
+      });
+      /** The deployed first app's plan listing `ports` of world2 in target.sharedPorts. */
+      const listing = (ports: number[]): DeployPlan => {
+        const plan = deployedPlan("cx23");
+        return {
+          ...plan,
+          target: {
+            ...plan.target,
+            sharedPorts: ports.map((port) => ({ app: "world2", port, protocol: "udp" as const })),
+          },
+        } as DeployPlan;
+      };
+
+      it("refuses before any change while an app's public port is missing, naming it and the command", async () => {
+        const t = await provisionWith(listing([2466]), rendered(), { records: [world2()] });
+        const error = await refusedBeforeAnyChange(t);
+        expect(error.message).toBe(
+          `"world2" (2467/udp) runs on this app's server, and target.sharedPorts in opscrew/plan.yaml doesn't list its public port, so the server's firewall would keep it closed. Nothing was changed.`,
+        );
+        expect(error.hint).toContain(
+          "Run `opscrew design`, which lists it, then `opscrew provision",
+        );
+        expect(t.server.inspections).toHaveLength(1);
+      });
+
+      it("goes on once the plan lists every port of the apps there", async () => {
+        wentOn(await provisionWith(listing([2466, 2467]), rendered(), { records: [world2()] }));
+      });
+
+      it("stops a deployed app that lists another app's ports when the server can't be reached, unless --skip-other-apps-check", async () => {
+        const deployed = { ...listing([2466]), deployment: DEPLOYED } as DeployPlan;
+        const error = await refusedBeforeAnyChange(
+          await provisionWith(deployed, rendered(), { fails: unreachable() }),
+        );
+        expect(error.message).toContain("OpsCrew couldn't look at the server for other apps");
+        expect(error.message).toContain("target.sharedPorts");
+        expect(error.hint).toContain("--skip-other-apps-check");
+        const skipped = await provisionWith(
+          deployed,
+          rendered(),
+          { fails: unreachable() },
+          { skipOtherAppsCheck: true },
+        );
+        expect(skipped.error).toBeUndefined();
+        const warnings = skipped.deps.reporter.lines.filter((line) => line.level === "warn");
+        expect(warnings.map((line) => line.message)).toContainEqual(
+          expect.stringMatching(
+            /^OpsCrew couldn't look at the server for other apps \(.+\), so it can't tell whether target\.sharedPorts in opscrew\/plan\.yaml lists every other app's public ports, and is going on as you asked \(--skip-other-apps-check\)\.$/,
+          ),
+        );
+      });
+
+      it("refuses a plan that lists no other app's ports while one with public ports runs there, as made before it joined", async () => {
+        const t = await provisionWith(deployedPlan("cx23"), rendered(), { records: [world2()] });
+        const error = await refusedBeforeAnyChange(t);
+        expect(error.message).toBe(
+          `"world2" (2466/udp and 2467/udp) runs on this app's server, and target.sharedPorts in opscrew/plan.yaml doesn't list those public ports, so the server's firewall would keep them closed. Nothing was changed.`,
+        );
+        expect(error.hint).toContain(
+          "Run `opscrew design`, which lists them, then `opscrew provision",
+        );
+        expect(t.server.inspections).toHaveLength(1);
+      });
+
+      /** The warning of a run that went on without looking at the server. */
+      const wentOnUnseen = (t: Outcome & Pick<Project, "deps">) => {
+        expect(t.error).toBeUndefined();
+        expect(t.result?.planHash).toMatch(/^[0-9a-f]{64}$/);
+        const warnings = t.deps.reporter.lines
+          .filter((line) => line.level === "warn")
+          .map((line) => line.message)
+          .filter((line) => line.includes("couldn't look at the server for other apps"));
+        expect(warnings).toHaveLength(1);
+        expect(t.printed()).not.toContain(SERVER_IPV4);
+        return warnings[0] as string;
+      };
+
+      it("warns and goes on with an ordinary app, which lists no other app's ports, when the server can't be reached", async () => {
+        const plan = deployedPlan("cx23", { deployment: DEPLOYED });
+        const t = await provisionWith(plan, rendered(), { fails: unreachable() });
+        const warning = wentOnUnseen(t);
+        expect(warning).toContain(
+          "It goes on: the ports listed there stay open, and the server's firewall closes another app's port that isn't listed.",
+        );
+        // This plan closes nothing, so no line names a port.
+        expect(t.printed()).not.toContain("This plan closes");
+        expect(warning).toContain("run `opscrew design` once the server can be reached");
+        expect(t.server.inspections).toHaveLength(1);
+      });
+
+      it("warns and goes on with a changed SSH allow-list, which can open SSH to this computer again", async () => {
+        const plan = deployedPlan("cx23", { deployment: DEPLOYED });
+        const moved = {
+          ...plan,
+          security: { ...plan.security, sshAllowedCidrs: ["198.51.100.7/32"] },
+        } as DeployPlan;
+        const open = '"port":"22","source_ips":["0.0.0.0/0","::/0"]';
+        const planned = JSON.stringify(planJsonFor());
+        expect(planned).toContain(open);
+        const t = await firstAppProject(
+          moved,
+          { ...rendered(), ssh_allowed_cidrs: ["203.0.113.9/32"] },
+          { fails: unreachable() },
+          {
+            planJson: JSON.parse(
+              planned.replaceAll(open, '"port":"22","source_ips":["198.51.100.7/32"]'),
+            ),
+          },
+        );
+        wentOnUnseen({ ...t, ...(await t.provision()) });
+        expect(await readFile(t.tfvarsFile, "utf8")).toContain("198.51.100.7/32");
+      });
+
+      it("warns and goes on again after a first provision whose wait for SSH failed", async () => {
+        // The server was created, so the plan has its apply and no checked deploy yet. Another app
+        // can have joined since: the ports the plan lists for it stay open, so going on is safe.
+        for (const plan of [deployedPlan("cx23"), listing([2466])]) {
+          expect(plan.deployment.firstDeployAt).toBeUndefined();
+          const t = await provisionWith(plan, rendered(), { fails: unreachable() });
+          expect(wentOnUnseen(t)).toContain("the ports listed there stay open");
+          expect(t.printed()).not.toContain("never deployed");
+          expect(t.printed()).not.toContain("This plan closes");
+        }
+      });
+
+      it("names a public port the plan closes when the server can't be reached, before the approval and in it (R1)", async () => {
+        const rule = (protocol: string, port: string) => ({
+          direction: "in",
+          protocol,
+          port,
+          source_ips: OPEN,
+        });
+        const web = [rule("tcp", "22"), rule("tcp", "80"), rule("tcp", "443"), rule("udp", "443")];
+        const firewall = "module.server.hcloud_firewall.this";
+        const planned = planJsonFor() as { resource_changes: { address: string }[] };
+        const t = await firstAppProject(
+          deployedPlan("cx23"),
+          rendered(),
+          { fails: unreachable() },
+          {
+            changes: [
+              {
+                address: firewall,
+                type: "hcloud_firewall",
+                name: "this",
+                provider: "registry.opentofu.org/hetznercloud/hcloud",
+                action: "update",
+              },
+            ],
+            planJson: {
+              ...planned,
+              resource_changes: [
+                ...planned.resource_changes.filter((change) => change.address !== firewall),
+                {
+                  address: firewall,
+                  type: "hcloud_firewall",
+                  name: "this",
+                  change: {
+                    actions: ["update"],
+                    before: { rule: [...web, rule("udp", "2466")] },
+                    after: { rule: web },
+                  },
+                },
+              ],
+            },
+          },
+        );
+        const closes =
+          "This plan closes 2466/udp in the server's firewall, which is open now, and OpsCrew couldn't check whether another app on the server uses it. If one does, don't approve this plan: run `opscrew design` once the server can be reached, which lists the other apps' ports.";
+        const warned = () =>
+          t.deps.reporter.lines.filter((line) => line.level === "warn" && line.message === closes);
+        const first = await t.provision();
+        wentOnUnseen({ ...t, ...first });
+        expect(warned()).toHaveLength(1);
+
+        await t.provision({
+          planOnly: false,
+          approveHashes: [first.result?.planHash as string],
+        });
+        expect(warned()).toHaveLength(2);
+        const approval = t.handler.requests.find((request) => request.kind === "iac-apply");
+        expect(approval?.details).toContain(closes);
+      });
+
+      it("warns and goes on without the app's deploy key on this computer when no port is listed", async () => {
+        const t = await firstAppProject(deployedPlan("cx23", { deployment: DEPLOYED }), rendered());
+        await rm(t.deps.paths.files.deployKey);
+        const run = await t.provision();
+        expect(wentOnUnseen({ ...t, ...run })).toContain("this computer has no deploy login to it");
+        expect(t.server.inspections).toEqual([]);
+      });
+
+      it("refuses an app's port that is one of this app's own, naming the app and the port (FR-9427)", async () => {
+        const base = deployedPlan("cx23");
+        const plan = {
+          ...base,
+          app: { ...base.app, publicPorts: [{ port: 2466, protocol: "udp" as const }] },
+          deploy: { ...base.deploy, strategy: "recreate" as const },
+        } as DeployPlan;
+        const t = await provisionWith(plan, rendered(), { records: [world2()] });
+        const error = await refusedBeforeAnyChange(t);
+        expect(error.message).toBe(
+          'This app uses a port that another app on its server has already: 2466/udp ("world2"). Only one app on a server can use a port. Nothing was changed.',
+        );
+        expect(error.hint).toContain("then run `opscrew provision");
+      });
+
+      it("refuses a plan with ports listed without the app's deploy key on this computer, naming it, the flag and design, unless --skip-other-apps-check", async () => {
+        const deployed = { ...listing([2466]), deployment: DEPLOYED } as DeployPlan;
+        const t = await firstAppProject(deployed, rendered(), { records: [world2()] });
+        await rm(t.deps.paths.files.deployKey);
+        const refused = { ...t, ...(await t.provision()) };
+        const error = await refusedBeforeAnyChange(refused);
+        expect(error.message).toContain("this computer has no deploy login to it");
+        expect(error.hint).toContain("deploy key and the server's address");
+        expect(error.hint).toContain("--skip-other-apps-check");
+        expect(error.hint).toContain("`opscrew design`");
+        expect(t.server.inspections).toEqual([]);
+        const skipped = await t.provision({ skipOtherAppsCheck: true });
+        expect(skipped.error).toBeUndefined();
+        expect(skipped.printed()).toContain("going on as you asked (--skip-other-apps-check)");
+        expect(t.server.inspections).toEqual([]);
+      });
+
+      it("refuses while an app's record can't be read, naming the app, unless --skip-other-apps-check warns naming it", async () => {
+        const t = await provisionWith(deployedPlan("cx23"), rendered(), { unreadable: ["ledger"] });
+        const error = await refusedBeforeAnyChange(t);
+        expect(error.message).toBe(
+          `The server also runs "ledger", whose record on the server OpsCrew can't read (written by a newer OpsCrew, or damaged), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists its public ports. Nothing was changed.`,
+        );
+        expect(error.hint).toContain("--skip-other-apps-check");
+        expect(error.hint).toContain("`opscrew design`");
+        const skipped = await provisionWith(
+          deployedPlan("cx23"),
+          rendered(),
+          { unreadable: ["ledger"] },
+          { skipOtherAppsCheck: true },
+        );
+        wentOn(skipped);
+        const warnings = skipped.deps.reporter.lines.filter((line) => line.level === "warn");
+        expect(warnings.map((line) => line.message)).toContain(
+          `The server also runs "ledger", whose record on the server OpsCrew can't read (written by a newer OpsCrew, or damaged), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists its public ports; going on as you asked (--skip-other-apps-check), the server's firewall may close them.`,
+        );
+      });
+
+      it("keeps the plan and its hash the same with --skip-other-apps-check", async () => {
+        const t = await firstAppProject(listing([2466, 2467]), rendered(), { records: [world2()] });
+        const dir = dirname(t.tfvarsFile);
+        const files = async () =>
+          Promise.all(
+            ["main.tf", "terraform.tfvars.json"].map((file) => readFile(join(dir, file), "utf8")),
+          );
+        const plain = await t.provision();
+        expect(plain.error).toBeUndefined();
+        expect(plain.result?.planHash).toMatch(/^[0-9a-f]{64}$/);
+        const planned = await files();
+        const skipped = await t.provision({ skipOtherAppsCheck: true });
+        expect(skipped.error).toBeUndefined();
+        // The engine plans the same files with the same inputs, so the plan's hash is the same:
+        // the fake engine counts its plans into the plan file, which a real engine doesn't.
+        expect(await files()).toEqual(planned);
+        const { planOptions } = t.engine;
+        const half = planOptions.length / 2;
+        expect(half).toBeGreaterThan(0);
+        expect(planOptions.slice(half)).toEqual(planOptions.slice(0, half));
+      });
+
+      it("doesn't look at a server not created yet", async () => {
+        const t = await provisionWith(testPlan(), undefined, { records: [world2()] });
+        expect(t.server.inspections).toEqual([]);
+        expect(String((t.error as Error | undefined)?.message)).not.toContain("other apps");
+      });
+
+      it("reads the server once when the look for room and the look for ports both run", async () => {
+        const t = await provisionWith(deployedPlan("cx33"), rendered(), {
+          records: [world2()],
+        });
+        await refusedBeforeAnyChange(t);
+        expect(t.server.inspections).toHaveLength(1);
+      });
+
+      it.each(SERVER_FIREWALL_PROVIDERS)(
+        "checks a server on %s, whose firewall is the server's own that OpsCrew renders",
+        async (provider) => {
+          const plan = { ...testPlan({ provider }), deployment: APPLIED } as DeployPlan;
+          const t = await provisionWith(plan, undefined, { records: [world2()] });
+          const error = await refusedBeforeAnyChange(t);
+          expect(error.message).toContain(
+            `"world2" (2466/udp and 2467/udp) runs on this app's server`,
+          );
+          expect(t.server.inspections).toHaveLength(1);
+        },
+      );
     });
   },
 );
