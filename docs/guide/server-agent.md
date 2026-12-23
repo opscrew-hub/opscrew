@@ -40,7 +40,9 @@ The agent only reads:
   restarted, its memory against its limit, and its image;
 - **the deploy's progress:** each step on the server (the upload, the release command, the start
   and the switch), and whether it succeeded or failed;
-- **the app's env files,** only to mask their values.
+- **the app's env files,** only to mask their values;
+- **for an app whose workers scale on their queue,** which of them autoscaling keeps stopped here
+  ([below](#with-autoscaling)).
 
 It never offers the reverse proxy the server's apps share, one-off containers such as the release
 command, other apps' containers, or itself.
@@ -48,6 +50,31 @@ command, other apps' containers, or itself.
 It can't change anything. It has no shell, and the dashboard has no message that runs a command,
 starts or stops a container, or writes a file. Someone who took over the dashboard could read your
 app's logs, and nothing more.
+
+A container that stops by itself is reported to the dashboard as a failure. One that was asked to
+stop isn't: the agent leaves alone a death within two minutes of the request, or within the
+container's own stop grace period and 30 seconds more when that is longer (a worker's
+`stopGraceSeconds`, up to 600).
+
+### With autoscaling
+
+When the app [scales](scaling.md), the agent also tells the dashboard, for each part, how many of
+its containers run on the app's server and, for a worker that scales, whether autoscaling keeps it
+stopped there. So a worker stopped because its queue is empty doesn't look like one that crashed.
+
+- **What it can read for that:** when a worker scales, the agent's container gets one more read-only
+  mount, the folder `.controllers/active-workers` in the app's folder. It holds one small file per
+  scaled worker, with the names of the servers whose copy may run, such as `app` and `w-2`. It holds
+  no address, key or command, and the agent sends only its conclusion, never the names. The rest of
+  `.controllers`, with the key for the copies' servers, isn't mounted.
+- **When it can't tell,** because a file is missing, half-written or not such a list, it says nothing
+  about that worker.
+- **Copies on other servers are unknown to it.** The agent runs only on the app's server, so its
+  counts never include them.
+- **A worker you stop by hand** also leaves the controller's list, so it shows as kept stopped by
+  autoscaling until the controller starts it again.
+
+An app without scaling has no such mount, and its agent reports as before.
 
 ## The read-only Docker proxy
 

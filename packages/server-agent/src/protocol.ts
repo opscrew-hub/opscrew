@@ -48,6 +48,7 @@ export type ErrorCode = (typeof ERROR_CODES)[number];
 const v = z.literal(PROTOCOL_VERSION);
 const id = z.string().check(z.minLength(1));
 const rfc3339 = z.iso.datetime({ offset: true });
+const count = z.number().check(z.int(), z.nonnegative());
 
 // --- From the agent ---
 
@@ -94,6 +95,17 @@ const ServiceStatusSchema = z.object({
   memoryMb: z.number().check(z.nonnegative()),
   memoryLimitMb: z.optional(z.number().check(z.nonnegative())),
   image: z.string(),
+  /**
+   * How many of the service's containers run on this server, only for an app that scales (feature
+   * 100). Its copies on other servers are unknown to the agent and never counted.
+   */
+  running: z.optional(count),
+  /**
+   * Whether autoscaling keeps this worker stopped on this server, so its stop is no failure. With
+   * `running` above 0 it is finishing its last job, or has just been started again. Only for a worker
+   * that scales, and absent while the agent can't tell. It says nothing of other servers.
+   */
+  stoppedByAutoscaling: z.optional(z.boolean()),
 });
 
 const StatusReplySchema = z.object({
@@ -113,8 +125,6 @@ const DeploySchema = z.object({
   state: z.enum(["running", "done", "failed"]),
   at: rfc3339,
 });
-
-const count = z.number().check(z.int(), z.nonnegative());
 
 const DeployTelemetrySchema = z.object({
   v,

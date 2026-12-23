@@ -65,6 +65,10 @@ export interface RequestDeps {
   docker: DockerApi;
   project: string;
   services: readonly string[];
+  /** Whether the app scales: only then does `status` count containers and name planned stops. */
+  scales: boolean;
+  /** Whether autoscaling keeps `service` stopped here; `undefined` when unknown or not scaled. */
+  stoppedByAutoscaling(service: string): Promise<boolean | undefined>;
   clock: Clock;
   outbox: Outbox;
   /**
@@ -286,10 +290,11 @@ export class Requests {
     const containers = await docker.containers(project);
     return Promise.all(
       services.map(async (name): Promise<ServiceStatus> => {
-        const newest = containers
+        const own = containers
           .filter((container) => container.service === name)
-          .sort((a, b) => b.created - a.created)[0];
-        if (newest === undefined) return missing(name);
+          .sort((a, b) => b.created - a.created);
+        const newest = own[0];
+        if (newest === undefined) return { ...missing(name), ...(await this.scaling(name, own)) };
         try {
           const [inspected, stats] = await Promise.all([
             docker.inspect(newest.name),
@@ -306,14 +311,30 @@ export class Requests {
               memoryLimitMb: inspected.memoryLimitMb,
             }),
             image: newest.image,
+            ...(await this.scaling(name, own)),
           };
         } catch (error) {
           // Removed between the listing and the inspect: it has no container now.
-          if (error instanceof ContainerGoneError) return missing(name);
+          if (error instanceof ContainerGoneError) {
+            return { ...missing(name), ...(await this.scaling(name, own.slice(1))) };
+          }
           throw error;
         }
       }),
     );
+  }
+
+  /** The fields only an app that scales has, for `name` and its containers here. */
+  private async scaling(
+    name: string,
+    own: readonly ContainerSummary[],
+  ): Promise<Pick<ServiceStatus, "running" | "stoppedByAutoscaling">> {
+    if (!this.deps.scales) return {};
+    const stopped = await this.deps.stoppedByAutoscaling(name);
+    return {
+      running: own.filter((container) => container.state === "running").length,
+      ...(stopped !== undefined && { stoppedByAutoscaling: stopped }),
+    };
   }
 }
 

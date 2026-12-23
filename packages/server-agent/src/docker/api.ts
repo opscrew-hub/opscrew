@@ -27,6 +27,10 @@ export interface ContainerInspect {
   health?: string;
   /** Absent without a memory limit. */
   memoryLimitMb?: number;
+  /** How long `docker stop` waits before it kills it. Absent when Docker's default counts. */
+  stopGraceSeconds?: number;
+  /** The signal `docker stop` sends, by name or number. Absent for `SIGTERM`. */
+  stopSignal?: string;
 }
 
 export interface ContainerStats {
@@ -58,6 +62,8 @@ export interface ContainerEvent {
   image: string;
   /** Its exit code, on `die`. */
   exitCode?: number;
+  /** The signal's number, on `kill`. */
+  signal?: number;
   /** When, in milliseconds since the epoch. */
   at: number;
 }
@@ -155,6 +161,9 @@ const InspectSchema = z.object({
     OOMKilled: z.optional(z.boolean()),
   }),
   HostConfig: z.object({ Memory: z.number().check(z.nonnegative()) }),
+  Config: z.optional(
+    z.object({ StopTimeout: z.nullish(z.number()), StopSignal: z.nullish(z.string()) }),
+  ),
 });
 
 const EventSchema = z.object({
@@ -284,6 +293,7 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
     if (actor.Attributes[PROJECT_LABEL] !== project || !name || !service) return undefined;
     if (!namePattern.test(name) || !name.startsWith(`${project}-${service}-`)) return undefined;
     const exitCode = Number(actor.Attributes.exitCode);
+    const signal = Number(actor.Attributes.signal);
     return {
       action,
       id: actor.ID,
@@ -291,6 +301,7 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
       service,
       image: image ?? "",
       ...(action === "die" && Number.isInteger(exitCode) && { exitCode }),
+      ...(action === "kill" && Number.isInteger(signal) && { signal }),
       at: timeNano === undefined ? time * 1000 : Math.floor(timeNano / 1_000_000),
     };
   }
@@ -316,12 +327,15 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
       const path = containerPath(name, "json");
       const inspected = await getJson(path, InspectSchema);
       const memory = inspected.HostConfig.Memory;
+      const { StopTimeout: grace, StopSignal: stopSignal } = inspected.Config ?? {};
       return {
         restarts: inspected.RestartCount,
         oomKilled: inspected.State.OOMKilled === true,
         ...(inspected.State.StartedAt !== ZERO_TIME && { startedAt: inspected.State.StartedAt }),
         ...(inspected.State.Health && { health: inspected.State.Health.Status }),
         ...(memory > 0 && { memoryLimitMb: toMb(memory) }),
+        ...(typeof grace === "number" && grace >= 0 && { stopGraceSeconds: grace }),
+        ...(stopSignal && { stopSignal }),
       };
     },
 

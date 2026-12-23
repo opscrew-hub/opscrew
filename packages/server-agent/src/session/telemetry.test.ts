@@ -39,7 +39,9 @@ interface Harness {
   close(): void;
 }
 
-async function harness(options: { limiter?: EventLimiter; output?: string } = {}) {
+async function harness(
+  options: { limiter?: EventLimiter; output?: string; scaled?: string[] } = {},
+) {
   const root = await tempDir("agent-telemetry-");
   await mkdir(join(root, "env"));
   await writeFile(join(root, "env", "app.env"), `SESSION_SIGNING=${appSecret}\n`);
@@ -78,6 +80,7 @@ async function harness(options: { limiter?: EventLimiter; output?: string } = {}
         opscrew: "0.2.13",
         project: "shop",
         services: SERVICES,
+        ...(options.scaled !== undefined && { scaled: options.scaled }),
       },
       agentVersion: "1.0.1",
       docker: dockerApi({ transport: engine, project: "shop", services: SERVICES }),
@@ -416,6 +419,80 @@ describe("container_event", () => {
     await settle();
 
     expect(h.of("container_event").map((m) => [m.service, m.exitCode])).toEqual([["app", 2]]);
+    h.close();
+  });
+
+  /** `shop-worker-1`'s inspect with its stop settings. */
+  function stopsWith(h: Harness, config: object): void {
+    h.engine.route("/containers/shop-worker-1/json", {
+      json: {
+        RestartCount: 0,
+        State: { StartedAt: "2026-11-26T09:00:00Z" },
+        HostConfig: { Memory: 0 },
+        Config: config,
+      },
+    });
+  }
+  /** A `kill` with `signal`, then the worker's death `after` seconds later; the events sent. */
+  async function killedThenDied(config: object, signal: string, after: number): Promise<number> {
+    const h = await harness();
+    stopsWith(h, config);
+    h.event("kill", "shop-worker-1", { signal });
+    h.clock.advance(after * 1000);
+    h.event("die", "shop-worker-1", { exitCode: "0" });
+    // The app's own crash, handled after the worker's death.
+    h.event("die", "shop-app-1", { exitCode: "2" });
+    await until(() => h.of("container_event").some((m) => m.service === "app"));
+    h.close();
+    return h.of("container_event").filter((m) => m.service === "worker").length;
+  }
+
+  it("leaves alone a stop within the container's own grace period and a margin (feature 100)", async () => {
+    // 600 seconds is the longest the plan allows a worker.
+    expect(await killedThenDied({ StopTimeout: 600 }, "15", 599)).toBe(0);
+    expect(await killedThenDied({ StopTimeout: 600 }, "15", 629)).toBe(0);
+    expect(await killedThenDied({ StopTimeout: 600 }, "15", 631)).toBe(1);
+    // A short or unset one keeps the two minutes.
+    expect(await killedThenDied({ StopTimeout: 30 }, "15", 119)).toBe(0);
+    expect(await killedThenDied({ StopTimeout: 30 }, "15", 121)).toBe(1);
+    expect(await killedThenDied({}, "15", 121)).toBe(1);
+  });
+
+  it("waits that long only after the container's own stop signal", async () => {
+    // A reload's SIGHUP asks for no stop: a crash minutes later is one.
+    expect(await killedThenDied({ StopTimeout: 600 }, "1", 300)).toBe(1);
+    expect(await killedThenDied({ StopTimeout: 600, StopSignal: "SIGINT" }, "2", 300)).toBe(0);
+    expect(await killedThenDied({ StopTimeout: 600, StopSignal: "2" }, "2", 300)).toBe(0);
+    expect(await killedThenDied({ StopTimeout: 600, StopSignal: "SIGINT" }, "15", 300)).toBe(1);
+  });
+
+  it("keeps the longer wait when another signal follows the stop", async () => {
+    const h = await harness();
+    stopsWith(h, { StopTimeout: 600 });
+    h.event("kill", "shop-worker-1", { signal: "15" });
+    h.clock.advance(10_000);
+    h.event("kill", "shop-worker-1", { signal: "1" });
+    h.clock.advance(400_000);
+    h.event("die", "shop-worker-1", { exitCode: "0" });
+    h.event("die", "shop-app-1", { exitCode: "2" });
+    await until(() => h.of("container_event").length === 1);
+    expect(h.of("container_event")[0]?.service).toBe("app");
+    h.close();
+  });
+
+  it("leaves alone a worker autoscaling keeps stopped, though its kill came before this connection", async () => {
+    const h = await harness({ scaled: ["worker"] });
+    await mkdir(join(h.root, "active-workers"));
+    await writeFile(join(h.root, "active-workers", "worker"), "w-2\n");
+    h.event("die", "shop-worker-1", { exitCode: "0" });
+    h.event("die", "shop-app-1", { exitCode: "2" });
+    await until(() => h.of("container_event").length === 1);
+    expect(h.of("container_event")[0]?.service).toBe("app");
+    // One that should run here is a crash.
+    await writeFile(join(h.root, "active-workers", "worker"), "app\n");
+    h.event("die", "shop-worker-1", { exitCode: "1" });
+    await until(() => h.of("container_event").length === 2);
+    expect(h.of("container_event")[1]?.service).toBe("worker");
     h.close();
   });
 
