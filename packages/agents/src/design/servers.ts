@@ -39,7 +39,7 @@ import {
   resizeWaysText,
   type ServerSize,
 } from "./server-changes";
-import { regionLocations, usableOffer } from "./sizing";
+import { regionLocations } from "./sizing";
 import { noProviderBackupsText } from "./snapshots";
 import { type StorageVolumeCost, storageVolumeCost, volumeOfferOf } from "./storage-server";
 import { designWording } from "./wording";
@@ -113,8 +113,8 @@ function cheapestFirst(a: ComputeOffer, b: ComputeOffer): number {
 }
 
 /**
- * The cheapest of `offers` in `location` for a server that needs `need`: available x86 types that
- * are not deprecated, whose memory and vCPUs hold it and whose disk has at least `minDiskGb`;
+ * The cheapest of `offers` in `location` for a server that needs `need`: available types of
+ * `architecture` that are not deprecated, whose memory and vCPUs hold it and whose disk has at least `minDiskGb`;
  * `undefined` when none does.
  */
 export function cheapestServerOffer(
@@ -122,12 +122,15 @@ export function cheapestServerOffer(
   location: string,
   need: { memoryMb: number; vcpus: number },
   minDiskGb = 0,
+  architecture: ComputeOffer["architecture"] = "x86",
 ): ComputeOffer | undefined {
   return offers
     .filter(
       (offer) =>
         offer.location === location &&
-        usableOffer(offer) &&
+        offer.architecture === architecture &&
+        offer.available &&
+        !offer.deprecated &&
         offer.memoryGb * 1024 >= need.memoryMb &&
         offer.vcpus >= need.vcpus &&
         offer.diskGb >= minDiskGb,

@@ -5,6 +5,7 @@ import {
   APP_SERVER,
   type CloudProvider,
   type CostEstimate,
+  createdCopies,
   type DeployPlan,
   DeployPlanSchema,
   type DeployTarget,
@@ -51,6 +52,7 @@ import {
 import { designOwnServer, type OwnServersOptions } from "./own-servers";
 import { hasPlacement, type PlacementEdits } from "./placement-edits";
 import { withServerThreads } from "./plan";
+import { designPool } from "./pool";
 import {
   autoscaleDesignLines,
   autoscaleThresholdWarnings,
@@ -179,6 +181,8 @@ export async function designPlacement(
     previous: await withRanPlacement(deps, placementInput.previous),
   };
   const { edits } = input;
+  // The pool of copies on demand is completed last, once the plan's services and network are (100).
+  const { pool: editedPool, ...scaling } = edits.scaling ?? {};
   // The monitoring and multi-server scaling edits were read with the placement; put them back.
   const baseWithEdits: DeployPlan = {
     ...input.plan,
@@ -201,7 +205,7 @@ export async function designPlacement(
             }),
           },
         }),
-    ...(edits.scaling === undefined ? {} : { scaling: edits.scaling }),
+    ...(edits.scaling === undefined ? {} : { scaling }),
   };
   await requireOwnerCopies(deps, baseWithEdits);
   if (!hasPlacement(edits)) {
@@ -314,9 +318,14 @@ export async function designPlacement(
     requireMoveServersKept(moved.move, replaced);
   }
   const allocated =
-    servers.length > 0 || edits.network !== undefined
+    servers.length > 0 || edits.network !== undefined || createdCopies(base).length > 0
       ? allocateNetwork(
-          { ...base, servers, ...(edits.network === undefined ? {} : { network: edits.network }) },
+          {
+            ...base,
+            servers,
+            ...(edits.network === undefined ? {} : { network: edits.network }),
+            ...(editedPool === undefined ? {} : { scaling: { pool: editedPool } }),
+          },
           facts,
           options.keys,
           options.psk,
@@ -327,13 +336,28 @@ export async function designPlacement(
     (all, { server, vcpus }) => withServerThreads(all, vcpus, (s) => s.server === server.name),
     services,
   );
+  const cost = withLoadBalancerCost(base, totalCost(base.cost, designed));
+  // A pool no policy uses is refused with the plan.
+  const pool =
+    editedPool === undefined || allocated === undefined || createdCopies(base).length === 0
+      ? undefined
+      : await designPool({
+          plan: { ...base, cost },
+          edited: editedPool,
+          network: allocated.network,
+          architecture: input.chosen.target.architecture,
+          catalogFor: input.catalogFor,
+        });
   const plan = placedPlan({
     ...base,
     services: threaded,
+    ...(editedPool === undefined
+      ? {}
+      : { scaling: { ...scaling, pool: pool?.pool ?? editedPool } }),
     ...(servers.length === 0 ? {} : { servers }),
     ...(allocated === undefined ? {} : { network: allocated.network }),
     ...(moved.move === undefined ? {} : { move: moved.move }),
-    cost: withLoadBalancerCost(base, totalCost(base.cost, designed)),
+    cost,
   });
   if (servers.length > 0) {
     const over = overBudget(plan.cost, input.requirements.budgetMonthly, servers.length + 1);
@@ -354,6 +378,7 @@ export async function designPlacement(
     ...pgbouncer.lines,
     ...loadBalancerDesignLines(plan),
     ...autoscaleDesignLines(plan),
+    ...(pool?.lines ?? []),
     ...hopLines(plan, designed, warnings),
     ...replicaLines(plan),
     ...(await moveLines(deps, plan, moved.move)),

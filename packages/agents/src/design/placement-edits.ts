@@ -12,12 +12,11 @@ import {
   parseArtifact,
   type Replica,
   ReplicaSchema,
-  type Scaling,
-  ScalingSchema,
   ServerNameSchema,
 } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { z } from "zod";
+import { type EditedScaling, EditedScalingSchema } from "./pool";
 import { EditedStorageServerSchema } from "./storage-server";
 
 /**
@@ -55,7 +54,7 @@ const EditsSchema = z.strictObject({
   servers: z.array(EditedServerSchema).optional(),
   network: NetworkSchema.optional(),
   move: MoveSchema.optional(),
-  scaling: ScalingSchema.optional(),
+  scaling: EditedScalingSchema.optional(),
 });
 
 /** What `opscrew/plan.yaml` says about where the services and app copies run, read before its rules across them. */
@@ -73,8 +72,8 @@ export interface PlacementEdits {
   appServers?: string[];
   /** Extra servers running copies of each worker (`processes.workers[].servers`, 033), by worker name. */
   workerServers?: Record<string, string[]>;
-  /** Multi-server scaling settings (`plan.scaling`, 033). */
-  scaling?: Scaling;
+  /** Multi-server scaling settings (`plan.scaling`, 033), the pool as the user wrote it (100). */
+  scaling?: EditedScaling;
   network?: Network;
   move?: Move;
   /**
