@@ -22,6 +22,7 @@ import { deployShell } from "../status/certificates";
 import type { GitHubSetup } from "./credentials";
 import { provisionDataEncryption, removeDataEncryption } from "./data-encryption";
 import type { OwnServerRun } from "./own";
+import { follows } from "./plan-steps";
 import type { ProvisionServices } from "./types";
 
 const ROOT_IMAGE = { rootImage: IMAGES.caddy.ref };
@@ -45,6 +46,8 @@ export interface DataEncryptionStepInput {
   phase: PhaseName;
   /** Show and save the plans only: the server is read, never changed. */
   planOnly?: boolean;
+  /** With `planOnly`: why a plan can't be shown yet is kept here for the run's result. */
+  later?: string[] | undefined;
 }
 
 /** What {@link dataEncryptionStep} showed or applied. */
@@ -74,7 +77,16 @@ export async function dataEncryptionStep(
   if (!enabled && !(input.hadDeployment && compose !== undefined)) return NOTHING;
   if (ownRun === undefined && !isCloudTarget(plan.target)) return NOTHING;
   const remote = ownRun?.session.remote ?? (await deployShell(deps, plan, input.services));
-  if (remote === undefined) return NOTHING;
+  if (remote === undefined) {
+    if (enabled && input.planOnly === true) {
+      follows(
+        deps,
+        input.later,
+        "The host plans for encryption at rest follow once the server exists: the run that creates it shows each and asks for its approval separately.",
+      );
+    }
+    return NOTHING;
+  }
   const app = plan.app.name;
   // On a server OpsCrew created the deploy user becomes root through Docker, in this image.
   const apply: HostAdapterApi["apply"] =

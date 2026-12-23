@@ -105,6 +105,7 @@ export async function planAfterInfrastructure(
         ...input.encryption,
         plan,
         planOnly: true,
+        later,
       });
       add(hostPlans);
       if (move !== undefined) {
