@@ -29,7 +29,8 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
-  appCopyServers,
+  appCopies,
+  createdCopies,
   hasRemoteAppCopies,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
@@ -39,6 +40,7 @@ import { requireNoGameMigration } from "../game-migrate";
 import { restoreHostingSnapshot } from "../hosting/snapshot";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
+import { ON_DEMAND_FIELDS } from "../shared/created-copies";
 import { ensureColdFence } from "./cold-fence";
 import { coldPostgresPlan, coldPostgresScript, coldReceipt } from "./cold-postgres";
 import { type Relogin, reloginCommand, restoreRelogins } from "./generations";
@@ -715,9 +717,9 @@ export async function restoreSnapshot(
   if (target === "servers" && hasRemoteAppCopies(run.plan)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `${run.environment} runs app copies on ${listText(appCopyServers(run.plan))}, which would keep serving and writing to the database while OpsCrew restores it. Restoring a snapshot in place with remote copies is not supported yet. ${NOTHING_CHANGED}`,
+      `${run.environment} runs app copies on ${listText(appCopies(run.plan).map((copy) => copy.server))}, which would keep serving and writing to the database while OpsCrew restores it. Restoring a snapshot in place with remote copies is not supported yet. ${NOTHING_CHANGED}`,
       {
-        hint: `Scale back to one server (remove app.servers and worker servers in opscrew/plan.yaml and run \`opscrew provision${run.flags}\`) before running \`opscrew restore ${id}${run.flags}\`.`,
+        hint: `Scale back to one server (remove app.servers${createdCopies(run.plan).length === 0 ? "" : `, ${ON_DEMAND_FIELDS}`} and worker servers in opscrew/plan.yaml and run \`opscrew provision${run.flags}\`) before running \`opscrew restore ${id}${run.flags}\`.`,
       },
     );
   }

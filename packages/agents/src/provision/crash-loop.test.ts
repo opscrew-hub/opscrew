@@ -25,6 +25,7 @@ import {
   testPlan,
 } from "../testing";
 import { installedCrashLoopFacts } from "../testing/controllers";
+import { withCreatedCopies } from "../testing/on-demand";
 import {
   applyCloudCrashLoop,
   buildCloudIsolationProbeCommand,
@@ -36,6 +37,7 @@ import {
   desiredCrashLoopOf,
   hadCrashLoopController,
   parseCloudIsolationProbe,
+  requireCrashLoopOnOneServer,
   requireDeployWorkflowSupportsCrashLoop,
   requireValidCrashLoopInstall,
 } from "./crash-loop";
@@ -546,5 +548,21 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
     expect(await run()).toBeUndefined();
     expect(connections).toHaveLength(1);
     expect(handler.requests).toEqual([]);
+  });
+});
+
+describe("with copies on servers created on demand (100, T10017)", () => {
+  it("refuses the web's and the workers'", () => {
+    const only = (options: { web?: boolean; worker?: boolean }) => () => {
+      const plan = withCreatedCopies(testPlan(), options);
+      requireCrashLoopOnOneServer({
+        ...plan,
+        scaling: { ...plan.scaling, crashLoopRollback: {} as never },
+      });
+    };
+    expect(only({ worker: false })).toThrow(/extra web copies \(web-9\)/);
+    expect(only({ web: false })).toThrow(
+      /workers run on other servers \(job-9\).*and from scaling\.workerAutoscale in the plan/,
+    );
   });
 });

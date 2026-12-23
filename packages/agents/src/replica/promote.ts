@@ -55,6 +55,7 @@ import {
   readDotenvLine,
   readValidJson,
   requireGitRepo,
+  requireNoCreatedCopies,
   serverWords,
   writePlanIfChanged,
 } from "../shared";
@@ -342,6 +343,10 @@ export async function promoteReplica(
   const from = primaryServer(service);
   const to = service.replica.server;
   const [oldWords, newWords] = [serverWords(from), serverWords(to)];
+  await requireNoCreatedCopies(deps, plan, {
+    why: `it does not promote ${db}: copies there would keep using the old primary`,
+    again,
+  });
   if (!hasDeployment(plan) || record === undefined || record.fencedAt !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

@@ -13,6 +13,7 @@ import {
   onOneServer,
   type ProjectFacts,
   postgresPooler,
+  serversRunning,
   serviceOf,
 } from "@opscrew/plan-schema";
 import { cheapestServerOffer } from "../../design/servers";
@@ -119,7 +120,7 @@ export function scalingRules(readings: Readings): Proposal[] {
     isServerlessProvider(plan.target.provider) ||
     !onOneServer(plan.target.provider) ||
     plan.environment?.previews !== undefined ||
-    (plan.app.servers?.length ?? 0) > 0
+    serversRunning(plan, APP_SERVER).length > 1
   ) {
     return [];
   }

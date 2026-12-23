@@ -34,9 +34,11 @@ import {
   parseControllersOutput,
 } from "../status/controllers";
 import { createProject, createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import {
   applyAutoscaleController,
   autoscaleApprovalDetails,
+  autoscalePricingOf,
   buildCopyKeyMisplacedProbeCommand,
   committedHasAutoscale,
   controlledCopies,
@@ -551,5 +553,59 @@ describe("status and drift", () => {
       containerDifferences(plan, [{ name: "shop-mailer-1", running: false }], true, "w-2");
     expect(stopped(workersPlan())).toEqual([]);
     expect(stopped({ ...workersPlan(), scaling: undefined })).toHaveLength(1);
+  });
+});
+
+describe("the most copies on demand can cost (100, T10017)", () => {
+  const base = { ...testPlan(), cost: workersPlan().cost };
+
+  it("is the environment's fixed cost and every slot's hourly price for 744 hours", () => {
+    const plan = withCreatedCopies(base);
+    // 12 + (0.01 + 0.02) x 744 = 34.32.
+    expect(autoscalePricingOf(plan)).toEqual({
+      pricing: {
+        billing: "per-copy",
+        provider: "hetzner",
+        serverType: "cx23",
+        unitMonthlyCost: 7.44,
+        // The controller counts app as a copy: 19.44 + 2 x 7.44 = 34.32.
+        fixedMonthlyCost: 19.44,
+        currency: "EUR",
+        asOf: "2026-10-12",
+      },
+      fullPoolMonthlyCost: { amount: 34.32, currency: "EUR" },
+    });
+    expect(workerMonthlyCostsOf(plan)).toEqual({ mailer: 14.88 });
+  });
+
+  it("is in the approval, which doesn't call created servers the user's to keep", () => {
+    const text = autoscaleApprovalDetails(withCreatedCopies(base, { web: false })).join("\n");
+    expect(text).toContain("the environment costs at most 26.88 EUR/mo");
+    expect(text).not.toContain("saves no money");
+  });
+
+  it("converts what always runs, rounded up, and both approvals name the rate", () => {
+    const usd = (plan: DeployPlan): DeployPlan => ({
+      ...plan,
+      cost: { ...plan.cost, monthly: { amount: 10, currency: "USD" } },
+    });
+    // 10 USD is 9.0909 EUR: 9.10 + 22.32 = 31.42.
+    expect(autoscalePricingOf(usd(withCreatedCopies(base))).fullPoolMonthlyCost).toEqual({
+      amount: 31.42,
+      currency: "EUR",
+    });
+    const rate = /what always runs is .*10\.00.* converted at 1 EUR = 1\.10 USD/;
+    for (const only of [{ web: false }, { worker: false }]) {
+      const plan = withCreatedCopies(base, only);
+      expect(autoscaleApprovalDetails(usd(plan)).join("\n")).toMatch(rate);
+      expect(autoscaleApprovalDetails(plan).join("\n")).not.toContain("converted");
+    }
+  });
+
+  it("stops without the pool's prices", () => {
+    const plan = withCreatedCopies(base);
+    const { pool: _none, ...scaling } = plan.scaling ?? {};
+    expect(() => autoscalePricingOf({ ...plan, scaling })).toThrow(/no prices for the servers/);
+    expect(workerMonthlyCostsOf({ ...plan, scaling })).toEqual({});
   });
 });

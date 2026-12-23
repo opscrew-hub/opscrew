@@ -27,6 +27,7 @@ import {
   ScriptedApprovalHandler,
   testPlan,
 } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import { postgresExtensionsStep } from "./postgres-extensions";
 import {
   factRefusals,
@@ -514,6 +515,10 @@ describe("the PostgreSQL rebuild's plan (T4508)", () => {
     const change = { service: onService, recorded: [], planned: ["vector"] };
     expect(rebuildRefusals(on, change, { ownerKept: true, others: 0 })).toEqual([]);
     expect(rebuildRefusals(on, change, { ownerKept: false, others: 0 })).toHaveLength(1);
+    // Copies on demand are in no list of servers (100, T10017).
+    expect(
+      rebuildRefusals(withCreatedCopies(on), change, { ownerKept: true, others: 0 }).join(),
+    ).toMatch(/created on demand \(web-9 and job-9\)/);
   });
 
   it("reads the look's output strictly and never quotes it", () => {

@@ -12,12 +12,12 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError } from "@opscrew/core";
-import { APP_SERVER, readArtifact, webProcessOf } from "@opscrew/plan-schema";
+import { APP_SERVER, createdCopies, readArtifact, webProcessOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlocked } from "../crypt";
 import { requireNoGameMigration } from "../game-migrate";
 import { NOTHING_CHANGED } from "../promote/shared";
-import { provisionedElsewhereHint } from "../shared";
+import { provisionedElsewhereHint, requireNoCreatedCopies } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
 import { otherAppsOnServer } from "../shares/guard";
 import { requireNoDeployOrMove, snapshotRun } from "../snapshot/run";
@@ -117,6 +117,17 @@ export async function controlApp(
   }
 
   const sel = selection(plan, verb, service);
+
+  // A start needs no other server: the controller on `app` starts the created copies again.
+  const beyondReach = createdCopies(plan).some(
+    (copy) => service === undefined || copy.services.includes(service),
+  );
+  if (verb !== "start" && beyondReach) {
+    await requireNoCreatedCopies(deps, plan, {
+      why: `it does not ${verb} ${service ?? "the app"}: copies there would go on ${verb === "stop" ? "running" : "as they are"}`,
+      again: `opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags}`,
+    });
+  }
 
   // Inspect every server in selection plus APP_SERVER where the controller's lists may matter.
   const serversToRead = [...Object.keys(sel.byServer)];
