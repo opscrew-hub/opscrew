@@ -49,6 +49,7 @@ import {
   type ServerAddress,
   serverlessName,
 } from "../shared";
+import { requireGitPlatformRemote } from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord } from "../shared/own-server";
 import { isWordPressSite } from "../shared/wordpress-site";
@@ -491,7 +492,10 @@ export async function deploymentPreviewContext(
   } = {},
 ) {
   const git = await requireGitRepo(deps);
-  const github = await githubCoordinates(git);
+  const onGitHub = plan.cicd.provider === "github-actions";
+  const github = onGitHub
+    ? await githubCoordinates(git)
+    : (await requireGitPlatformRemote(deps)).remote;
   const cloudflare = await setupCloudflare(deps, plan, options.services ?? {}, {
     foreignRecords: options.foreignRecords ?? "stop",
   });
@@ -502,7 +506,7 @@ export async function deploymentPreviewContext(
     ...(options.createDeployKey !== undefined ? { createDeployKey: options.createDeployKey } : {}),
     agentGitHub: async () => {
       const api = options.services?.github;
-      if (api === null) return undefined;
+      if (api === null || !onGitHub) return undefined;
       const client = api ?? (await githubClientFromToken(deps));
       return client === undefined ? undefined : { api: client, ...github };
     },

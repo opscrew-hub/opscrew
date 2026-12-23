@@ -5,6 +5,7 @@ import {
   githubEnvironmentFor,
   isCloudTarget,
   linuxGsmOf,
+  targetArch,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
@@ -16,6 +17,7 @@ import {
   dockerBuildLines,
   GUARD_FUNCTIONS,
   labelLines,
+  readVar,
   serverSteps,
   sshPreamble,
 } from "./pipeline-shell";
@@ -25,7 +27,9 @@ import {
   environmentName,
   environmentTag,
   healthPath,
+  homeDnsOnly,
   imageSubpath,
+  onRunnerMachine,
   runnerLabel,
 } from "./shared";
 import { templateOf } from "./template";
@@ -186,10 +190,34 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
   const onServer = plan.environment?.runner === "server";
   const tag = runnerLabel(plan);
   const previews = plan.environment?.previews;
+  const { runnerHost } = plan.environment ?? {};
+  if (
+    linuxGsmOf(plan) === undefined &&
+    runnerHost !== undefined &&
+    runnerHost.arch !== targetArch(plan.target)
+  ) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The runner machine ${runnerHost.name} is ${runnerHost.arch} and the server is ${targetArch(plan.target)}, and on GitLab the runner machine builds the app's image, so the image would not run on the server.`,
+      {
+        hint: `Use a runner machine that is ${targetArch(plan.target)}, or set environment.runner to github (GitLab's own runners).`,
+      },
+    );
+  }
+  // A runner machine keeps its files between jobs and runs other environments' jobs as the same
+  // user, so the deploy key is in a folder of the job's own, removed when the job ends.
+  const sshDirLines = onRunnerMachine(plan)
+    ? [
+        'OPSCREW_SSH_DIR="$(mktemp -d)"',
+        'remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }',
+        "trap remove_ssh_dir EXIT",
+      ]
+    : [];
   const server = serverSteps(plan, ctx, {
     onServer,
     registryUser: "CI_REGISTRY_USER",
     registryToken: "CI_JOB_TOKEN",
+    ...(onRunnerMachine(plan) ? { sshDir: "$OPSCREW_SSH_DIR", onExit: "remove_ssh_dir" } : {}),
   });
   const guards = [...registrySetup(plan), ...guardLines(plan, !onServer)];
 
@@ -212,6 +240,13 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
   const sshMachine = selfHosted ? { tags: [tag] } : { image: IMAGES.alpine.ref };
   const registryLogin =
     'printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin';
+  // On a runner of the user's own the job's `image` and `services` do nothing: its tools are the
+  // machine's.
+  const needsBuildx = selfHosted
+    ? [
+        `docker buildx version > /dev/null 2>&1 || { echo ${shellQuote("Docker on this runner's machine has no Buildx, which builds the image. Install the docker-buildx-plugin package there, then retry the job.")} >&2; exit 1; }`,
+      ]
+    : [];
   const commitTag = `\${APP_IMAGE_BASE}:${environmentTag("$CI_COMMIT_SHA", environmentName(plan))}`;
 
   const buildJob: Record<string, unknown> = {
@@ -220,6 +255,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     rules: deployRules,
     script: [
       "set -eu",
+      ...needsBuildx,
       ...registrySetup(plan),
       registryLogin,
       ...dockerBuildLines(plan, commitTag),
@@ -244,6 +280,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     rules: deployRules,
     ...(selfHosted ? {} : { before_script: ["apk add --no-cache openssh-client"] }),
     script: server.toServer({
+      before: sshDirLines,
       guards,
       checks: server.deployChecks("deploy.env"),
       pulled: [],
@@ -253,16 +290,27 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     artifacts: { reports: { dotenv: "deploy.env" } },
   };
 
+  // A DNS-only app on a server at home is checked on the server itself (or at its address on the
+  // home's network), since many routers do not lead a request from inside back in.
+  const homeCheck =
+    !selfHosted || !homeDnsOnly(plan)
+      ? { before: "", resolve: "" }
+      : onServer
+        ? { before: "", resolve: ` --resolve ${plan.dns.domain}:443:127.0.0.1` }
+        : {
+            before: `EDGE="$(${readVar(deploySecretName(plan, DEPLOY_SECRETS.host))} | tr -d '\\r\\n')"; case "$EDGE" in *:*) EDGE="[$EDGE]" ;; esac; `,
+            resolve: ` --resolve "${plan.dns.domain}:443:$EDGE"`,
+          };
   const verifyJob: Record<string, unknown> = {
     stage: "verify",
-    image: IMAGES.curl.ref,
+    ...(selfHosted ? { tags: [tag] } : { image: IMAGES.curl.ref }),
     needs: [jobId("deploy")],
     rules: deployRules,
     script: [
       webProcessOf(plan) === undefined
         ? 'echo "The app has no web process: the start step checked it on the server."'
         : plan.dns.domain
-          ? `curl -fsS --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`
+          ? `${homeCheck.before}curl -fsS${homeCheck.resolve} --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`
           : 'echo "No public domain configured; health check verified by kamal-proxy on the server."',
     ],
   };
@@ -278,6 +326,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     rules: [CLOUD_JOB_SKIP, { if: rollbackIf }],
     ...(selfHosted ? {} : { before_script: ["apk add --no-cache openssh-client"] }),
     script: server.toServer({
+      before: sshDirLines,
       guards,
       checks: server.rollbackChecks("input"),
       pulled: server.rollbackPulled("rollback.env"),
@@ -341,7 +390,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
             environment: deployJob.environment,
             rules: deployRules,
             ...(selfHosted ? {} : { before_script: ["apk add --no-cache openssh-client"] }),
-            script: server.checkLinuxGsm(),
+            script: server.checkLinuxGsm(sshDirLines),
           },
         }
       : {

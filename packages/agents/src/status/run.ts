@@ -92,6 +92,7 @@ export interface ComponentStatusOptions {
     | "own"
     | "portainer"
     | "runnerGitHub"
+    | "gitPlatform"
     | "cloudflare"
     | "sharedCloudflare"
     | "github"
@@ -374,7 +375,7 @@ export async function componentStatusReport(
       isCloudTarget(plan.target) && components.status !== undefined
         ? await otherAppsLines(deps, plan, options.services?.otherApps ?? {})
         : [];
-    const runner = await runnerStatusLines(deps, plan, options.services?.runnerGitHub);
+    const runner = await runnerStatusLines(deps, plan, options.services);
     const remote = options.services?.remote;
     // Self-hosted monitoring's line (feature 020): this environment's servers still sending.
     const monitoring = await monitoringStatusReport(deps, plan, remote ? { remote } : {});

@@ -18,8 +18,10 @@ import {
 } from "@opscrew/plan-schema";
 import { appRoot } from "../app-root";
 import { ACTIONS, type PinArch } from "../pins";
+import { usesCloudflare } from "../predicates";
 import { shellQuote } from "../runtime/services";
 import { type AppEnvironment, artefactsFolder, recoveryCopyPath } from "../runtime-dir";
+import { homeMode } from "../tunnel";
 import type { RenderContext } from "../types";
 
 /**
@@ -959,4 +961,9 @@ export function job(j: Job): string[] {
     "    steps:",
     ...block(j.steps, 6),
   ];
+}
+
+/** True for a DNS-only app on a server at home: its health check reaches the edge directly. */
+export function homeDnsOnly(plan: DeployPlan): boolean {
+  return homeMode(plan) && !(usesCloudflare(plan) && plan.dns.proxied);
 }

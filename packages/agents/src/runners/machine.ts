@@ -11,7 +11,6 @@
  */
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { parseGitHubRepo } from "@opscrew/connector-github";
 import {
   applyHostPlan,
   canonicalSshSource,
@@ -48,8 +47,6 @@ import { environmentPaths } from "../environments/paths";
 import type { OwnServerServices } from "../provision/types";
 import {
   approveAndApplyHostPlan,
-  gitClient,
-  githubCoordinates,
   type HostPlanOutcome,
   type HostPlanStep,
   readServerAddresses,
@@ -68,13 +65,18 @@ import {
 import {
   allowRunnerOn,
   deleteRegistrations,
+  knownPlace,
   lazyRepository,
-  type RunnerGitHubApi,
+  originWording,
+  plannedWording,
   type RunnerRepository,
+  type RunnerRepositoryServices,
   repositoryUrl,
+  runnerPlace,
   runnerRepository,
-} from "./github";
-import { removeKeptRegistrations, runnerTokens, serverRunner, serverRunnerName } from "./server";
+  runnerWording,
+} from "./repository";
+import { desiredRunner, removeKeptRegistrations, runnerCalls, serverRunnerName } from "./server";
 import { planWhere } from "./words";
 
 /**
@@ -86,12 +88,10 @@ export type RunnerHostServices = Pick<
   "remote" | "host" | "homeDir" | "verifyLogin"
 >;
 
-/** What the runner machine flows use: the machine's services and GitHub's runner API. */
-export interface MachineRunnerServices {
+/** What the runner machine flows use: the machine's services and the Git platform's runner API. */
+export interface MachineRunnerServices extends RunnerRepositoryServices {
   /** The runner machine of `runner: host` (default: SSH with its recorded login, ssh-host). */
   runnerMachine?: RunnerHostServices;
-  /** GitHub's runner API (default: the client of the user's token). */
-  runnerGitHub?: RunnerGitHubApi;
 }
 
 /**
@@ -341,9 +341,9 @@ async function connectRecorded(
   });
 }
 
-/** The project's repository on GitHub, `https://github.com/<owner>/<repo>` (the `origin` remote). */
+/** The project's repository, `https://github.com/<owner>/<repo>` or elsewhere (`origin`). */
 async function projectRepositoryUrl(deps: PhaseDeps): Promise<string> {
-  return repositoryUrl(await githubCoordinates(gitClient(deps)));
+  return repositoryUrl(await runnerPlace(deps));
 }
 
 /** A change of a runner machine's hardening (`--harden`, `--no-harden` and `--ssh-from`). */
@@ -659,7 +659,8 @@ export async function applyRunnerHost(
 ): Promise<void> {
   const record = await requireRunnerHost(deps.paths, input.name);
   const { name } = record;
-  const url = await projectRepositoryUrl(deps);
+  const place = await runnerPlace(deps);
+  const url = repositoryUrl(place);
   const { session, facts } = await connectRecorded(deps, record, {
     services: input.services,
     phase: "provision",
@@ -683,7 +684,7 @@ export async function applyRunnerHost(
     command,
     phase: "provision",
     intro: [
-      `This prepares ${machine} for the GitHub Actions runners of this project's environments. ${harden === undefined ? "OpsCrew hardens its SSH and firewall only when you ask: it may be your desktop." : `As you chose, OpsCrew sets up ${hardeningWords(harden)} there.`}`,
+      `This prepares ${machine} for the ${runnerWording(place).runner}s of this project's environments. ${harden === undefined ? "OpsCrew hardens its SSH and firewall only when you ask: it may be your desktop." : `As you chose, OpsCrew sets up ${hardeningWords(harden)} there.`}`,
       ...undoSentence(plan, record.login.user),
     ],
     applying: `Setting up ${machine} (installing Docker can take a few minutes)`,
@@ -741,8 +742,7 @@ export async function removeRunnerHost(
     name: string;
     approvedHash?: string;
     services?: RunnerHostServices;
-    runnerGitHub?: RunnerGitHubApi;
-  },
+  } & RunnerRepositoryServices,
 ): Promise<void> {
   const record = await requireRunnerHost(deps.paths, input.name);
   const { name } = record;
@@ -757,9 +757,9 @@ export async function removeRunnerHost(
       },
     );
   }
-  const remote = parseGitHubRepo((await gitClient(deps).remoteUrl("origin")) ?? "");
-  const url = remote === undefined ? undefined : repositoryUrl(remote);
-  const repo = lazyRepository(deps, input.runnerGitHub);
+  const place = await knownPlace(deps);
+  const url = place === undefined ? undefined : repositoryUrl(place);
+  const repo = lazyRepository(deps, input);
   let connected: Awaited<ReturnType<typeof connectRecorded>>;
   try {
     connected = await connectRecorded(deps, record, {
@@ -790,12 +790,12 @@ export async function removeRunnerHost(
     allowDestroy: true,
     confirmPhrase: name,
     intro: [
-      `This removes this project's GitHub Actions runners from ${machine}, and the deploy user OpsCrew created with its home folder and everything in it; this cannot be undone. Docker stays installed (other software may use it), and the machine itself stays.`,
+      `This removes this project's ${(await originWording(deps)).runner}s from ${machine}, and the deploy user OpsCrew created with its home folder and everything in it; this cannot be undone. Docker stays installed (other software may use it), and the machine itself stays.`,
       ...takenOff(plan),
       ...undoSentence(plan, record.login.user),
     ],
     auditAs: "host undo",
-    runnerToken: runnerTokens(deps, repo),
+    ...runnerCalls(deps, repo, { phase: "provision" }),
   });
   if (outcome.stillRegistered !== undefined && outcome.stillRegistered.length > 0) {
     deps.reporter.warn(
@@ -846,17 +846,18 @@ async function forgetMachine(
 ): Promise<void> {
   const { name } = record;
   const machine = `the runner machine ${name}`;
+  const { name: platform, settings } = await originWording(deps);
   const plans = (await environmentPlans(deps.paths)).filter((environment) =>
     record.environments.includes(environment.name),
   );
   const unknown = record.environments.filter((env) => !plans.some((p) => p.name === env));
   const approval = await deps.approvals.request({
     kind: "github-settings",
-    title: `Forget the runner machine ${name}, which OpsCrew cannot reach, and delete its runners at GitHub`,
+    title: `Forget the runner machine ${name}, which OpsCrew cannot reach, and delete its runners at ${platform}`,
     details: [
       `OpsCrew cannot reach ${machine} over SSH, so it changes nothing there.`,
       plans.length > 0
-        ? `It deletes the GitHub registrations of the runners it installed there (${listText(plans.map(({ plan }) => runnerLabel(plan)))}) and forgets the machine on this computer.`
+        ? `It deletes the ${platform} registrations of the runners it installed there (${listText(plans.map(({ plan }) => runnerLabel(plan)))}) and forgets the machine on this computer.`
         : "It forgets the machine on this computer.",
       `${LEFT_ON_MACHINE}.`,
     ].join("\n"),
@@ -879,7 +880,7 @@ async function forgetMachine(
   }
   await forgetRecord(deps.paths, name);
   deps.reporter.warn(
-    `Forgot ${machine}, which OpsCrew could not reach${plans.length > 0 ? ", and deleted its runners' registrations at GitHub" : ""}. ${LEFT_ON_MACHINE}.${unknown.length > 0 ? ` GitHub may still list the runners of ${listText(unknown)}, whose plans are gone: remove them under the repository's Settings → Actions → Runners.` : ""}`,
+    `Forgot ${machine}, which OpsCrew could not reach${plans.length > 0 ? `, and deleted its runners' registrations at ${platform}` : ""}. ${LEFT_ON_MACHINE}.${unknown.length > 0 ? ` ${platform} may still list the runners of ${listText(unknown)}, whose plans are gone: remove them ${settings}.` : ""}`,
   );
 }
 
@@ -978,11 +979,12 @@ async function forgetUnreachableRunner(
   const { plan } = input;
   const app = plan.app.name;
   const machine = `the runner machine ${record.name}`;
+  const platform = plannedWording(plan).name;
   const env = deps.paths.environment;
   const stays = `The runner's folder /srv/runners/${app} and its service stay on the machine: remove them there if you use it again, or run \`opscrew runner host remove ${record.name}\` once it is back.`;
   if (input.planOnly === true) {
     deps.reporter.warn(
-      `OpsCrew cannot reach ${machine} over SSH, so applying this run deletes the registration of the runner of ${app} at GitHub instead and no longer counts it there. ${stays}`,
+      `OpsCrew cannot reach ${machine} over SSH, so applying this run deletes the registration of the runner of ${app} at ${platform} instead and no longer counts it there. ${stays}`,
     );
     return;
   }
@@ -993,8 +995,8 @@ async function forgetUnreachableRunner(
   await recordRunner(deps.paths, record.name, env, false);
   const what =
     deleted > 0
-      ? `deleted the registration of the runner of ${app} at GitHub`
-      : `found no registration of the runner of ${app} at GitHub`;
+      ? `deleted the registration of the runner of ${app} at ${platform}`
+      : `found no registration of the runner of ${app} at ${platform}`;
   deps.reporter.warn(
     `OpsCrew could not reach ${machine} over SSH, so it ${what} and no longer counts that runner there. ${stays}`,
   );
@@ -1017,8 +1019,8 @@ export async function checkMachineRunner(
   const record = await requireRunnerHost(deps.paths, name);
   await requireOtherMachine(deps.paths, record, deps.paths.environment);
   await requirePlannedArch(deps.paths.root, plan, record.arch);
-  const repository = await runnerRepository(deps, services.runnerGitHub);
-  await allowRunnerOn(deps, repository, run);
+  const repository = await runnerRepository(deps, services);
+  await allowRunnerOn(deps, repository, plan, run);
   return repository;
 }
 
@@ -1046,7 +1048,7 @@ export async function applyMachineRunner(
   const name = plan.environment?.runner === "host" ? plan.environment.runnerHost?.name : undefined;
   if (name === undefined) return undefined;
   const record = await requireRunnerHost(deps.paths, name);
-  const repository = input.repository ?? (await runnerRepository(deps, services.runnerGitHub));
+  const repository = input.repository ?? (await runnerRepository(deps, services));
   const env = deps.paths.environment;
   let connected: Awaited<ReturnType<typeof connectRecorded>>;
   try {
@@ -1067,7 +1069,7 @@ export async function applyMachineRunner(
   const arch = machineArch(facts, name);
   if (arch !== record.arch) await updateRunnerHost(deps.paths, name, (r) => ({ ...r, arch }));
   await requirePlannedArch(deps.paths.root, plan, arch);
-  const runner = serverRunner(plan, { arch, host: record.login.host }, repository);
+  const runner = await desiredRunner(plan, { arch, host: record.login.host }, repository);
   const app = plan.app.name;
   const hostPlan = planRunnerHost(
     facts,
@@ -1082,13 +1084,16 @@ export async function applyMachineRunner(
   const outcome = await approveAndApplyHostPlan(deps, {
     ...onMachine(deps, session, services.runnerMachine, machine),
     plan: hostPlan,
-    title: `Install the GitHub Actions runner of ${app} on the runner machine ${name}, run as deploy`,
+    title: `Install the ${plannedWording(plan).runner} of ${app} on the runner machine ${name}, run as deploy`,
     upToDate: `The runner of ${app} on ${machine} is installed and running as planned; nothing on it changes.`,
     command,
     phase: input.phase,
     ...(input.planOnly === true ? { planOnly: true } : {}),
-    runnerToken: runnerTokens(deps, async () => repository),
-    applying: `Installing the GitHub Actions runner of ${app} on ${machine}`,
+    ...runnerCalls(deps, async () => repository, {
+      phase: input.phase,
+      own: { plan, host: record.login.host },
+    }),
+    applying: `Installing the ${plannedWording(plan).runner} of ${app} on ${machine}`,
   });
   if (input.planOnly === true) return outcome;
   await recordRunner(deps.paths, name, deps.paths.environment, true);
@@ -1123,7 +1128,7 @@ async function removeRunnerFrom(
   const { plan, services, command } = input;
   const { name } = record;
   const app = plan.app.name;
-  const repo = lazyRepository(deps, services.runnerGitHub);
+  const repo = lazyRepository(deps, services);
   const url = await projectRepositoryUrl(deps);
   let connected: Awaited<ReturnType<typeof connectRecorded>>;
   try {
@@ -1143,13 +1148,16 @@ async function removeRunnerFrom(
   const outcome = await approveAndApplyHostPlan(deps, {
     ...onMachine(deps, session, services.runnerMachine, machine),
     plan: hostPlan,
-    title: `Remove the GitHub Actions runner of ${app} from the runner machine ${name}`,
+    title: `Remove the ${plannedWording(plan).runner} of ${app} from the runner machine ${name}`,
     upToDate: `${upperFirst(machine)} has no runner of ${app}; nothing on it changes.`,
     command,
     phase: input.phase,
     ...(input.planOnly === true ? { planOnly: true } : {}),
-    runnerToken: runnerTokens(deps, repo),
-    applying: `Removing the GitHub Actions runner of ${app} from ${machine}`,
+    ...runnerCalls(deps, repo, {
+      phase: input.phase,
+      own: { plan, host: record.login.host },
+    }),
+    applying: `Removing the ${plannedWording(plan).runner} of ${app} from ${machine}`,
   });
   if (input.planOnly === true) return outcome;
   await recordRunner(deps.paths, name, deps.paths.environment, false);
@@ -1230,7 +1238,7 @@ export async function removeMachineRunners(
   if (name !== undefined && (await readRunnerHost(deps.paths, name)) === undefined) {
     const app = plan.app.name;
     deps.reporter.warn(
-      `This computer has no record of the runner machine ${name}, so OpsCrew cannot remove the runner of ${app} from it. Remove that runner under the repository's Settings → Actions → Runners, and delete /srv/runners/${app} on the machine.`,
+      `This computer has no record of the runner machine ${name}, so OpsCrew cannot remove the runner of ${app} from it. Remove that runner ${plannedWording(plan).settings}, and delete /srv/runners/${app} on the machine.`,
     );
   }
   const outcomes: HostPlanOutcome[] = [];

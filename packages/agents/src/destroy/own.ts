@@ -52,13 +52,15 @@ import { type CreatedTarget, createdTarget } from "../provision/created";
 import { destroyDataEncryptionLines } from "../provision/data-encryption";
 import { connectSecondApp, secondAppAdapter, sharesOf } from "../provision/own";
 import {
+  deleteRegistrations,
   lazyRepository,
   planWhere,
   type RunnerRepository,
   removeKeptRegistrations,
   removeMachineRunners,
   requireIdleRunners,
-  runnerTokens,
+  runnerCalls,
+  serverRunnerName,
 } from "../runners";
 import {
   adapterBlocked,
@@ -204,7 +206,7 @@ export interface OwnHost {
   session: OwnServerSession;
   apply: HostAdapterApi["apply"];
   verifyLogin: () => Promise<boolean>;
-  /** The project's GitHub repository, for a runner's remove token and registration (read when needed). */
+  /** The project's repository, for a runner's remove token and registration (read when needed). */
   repository: () => Promise<RunnerRepository>;
 }
 
@@ -481,7 +483,10 @@ export async function applyHostPlanApproved(
     refused: { message: request.refused, hint: SHOWS_PLAN_AGAIN },
     auditAs: `host ${plan.purpose}`,
     secrets: async () => ({}),
-    runnerToken: runnerTokens(deps, host.repository),
+    ...runnerCalls(deps, host.repository, {
+      phase: "provision",
+      own: { plan: request.deployPlan, host: host.session.connection.host },
+    }),
   });
   if (outcome.stillRegistered !== undefined) {
     await removeKeptRegistrations(deps, host.repository, request.deployPlan, {
@@ -893,7 +898,7 @@ export async function destroyOwnServer(
   // The host plans never touch a runner another repository registered on the server. Without a
   // GitHub remote named origin the repository is unknown: they leave every runner, and say so.
   const repository = await project(deps);
-  const runnerRepo = lazyRepository(deps, services.runnerGitHub);
+  const runnerRepo = lazyRepository(deps, services);
   // The server's runner, which GitHub does not delete while it runs a job: checked before anything
   // changes.
   if (
@@ -1235,6 +1240,31 @@ export async function destroyOwnServer(
         throw error;
       })
     : [];
+  // An earlier run deleted the server and its runner with it: only the registration can be left.
+  if (
+    removeApp &&
+    gone &&
+    plan.environment?.runner === "server" &&
+    repository.repositoryUrl !== undefined
+  ) {
+    const address = (await readServerAddresses(deps.paths)).own?.host;
+    if (address !== undefined) {
+      const name = serverRunnerName(plan, address);
+      try {
+        await deleteRegistrations(deps, await runnerRepo(), plan, {
+          phase: "provision",
+          name,
+          command,
+        });
+      } catch (error) {
+        // The runner itself is gone: its listing is no reason to stop the rest of the removal.
+        if (!(error instanceof OpsCrewError)) throw error;
+        deps.reporter.warn(
+          `${error.message} If the repository's runner settings still list ${name}, delete it there: its server is gone.`,
+        );
+      }
+    }
+  }
   // Another environment's monitoring server this one sends to: left over its owner's login,
   // while nothing is deleted yet.
   const monitoringApprovals = removeApp

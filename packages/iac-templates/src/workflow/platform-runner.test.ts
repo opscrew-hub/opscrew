@@ -1,0 +1,147 @@
+import { spawnSync } from "node:child_process";
+import { findExecutable } from "@opscrew/core";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { parse, parseAllDocuments } from "yaml";
+import { homePlan, testContext, testPlan } from "../__fixtures__/plans";
+import { nativePlan } from "./__fixtures__/native-servers";
+import { renderWorkflow } from "./index";
+
+/** The workflows of an environment whose jobs run on a runner OpsCrew installs (feature 102). */
+
+const HOSTS = {
+  "gitlab-ci": { registry: "gitlab-registry" },
+  "forgejo-actions": { registry: "forgejo-registry", host: "git.example.com" },
+  "gitea-actions": { registry: "gitea-registry", host: "git.example.com" },
+} as const;
+
+const RUNNERS = {
+  server: { runner: "server" },
+  host: { runner: "host", runnerHost: { name: "builder", arch: "amd64" } },
+} as const;
+
+function on(
+  plan: DeployPlan,
+  provider: keyof typeof HOSTS,
+  environment: Record<string, unknown>,
+): DeployPlan {
+  const { workflowPath: _, ...cicd } = plan.cicd;
+  return DeployPlanSchema.parse({
+    ...plan,
+    cicd: { ...cicd, provider, ...HOSTS[provider] },
+    environment,
+  });
+}
+
+const web = () => testPlan({ domain: "shop.example.com" });
+
+type Job = Record<string, unknown> & { script?: string[]; tags?: string[] };
+
+function gitlabJobs(plan: DeployPlan): [string, Job][] {
+  const docs = parseAllDocuments(renderWorkflow(plan, testContext()).content);
+  const last = docs.at(-1)?.toJS() as Record<string, Job>;
+  return Object.entries(last).filter(([, job]) => Array.isArray(job?.script));
+}
+
+const BASH = findExecutable("bash");
+
+describe("GitLab on a runner of the user's own", () => {
+  it.each(["server", "host"] as const)(
+    "gives the %s runner every job, none of which needs an image or a service",
+    (where) => {
+      for (const plan of [web(), nativePlan("hetzner")]) {
+        const jobs = gitlabJobs(on(plan, "gitlab-ci", RUNNERS[where]));
+        expect(jobs.map(([id]) => id)).toEqual(
+          plan.gameServer === undefined
+            ? ["build", "deploy", "verify", "rollback", "label"]
+            : ["deploy"],
+        );
+        for (const [id, job] of jobs) {
+          expect(job.tags, id).toEqual([`opscrew-${plan.app.name}-prod`]);
+          expect(Object.keys(job), id).not.toEqual(
+            expect.arrayContaining([expect.stringMatching(/^(image|services|before_script)$/)]),
+          );
+          const script = job.script?.join("\n") ?? "";
+          // The switch script's own logout names the registry of GitHub, on every platform; the
+          // job's `cleanup_logout` logs out of GitLab's. Nothing else names it.
+          expect(script.replaceAll("docker logout ghcr.io", ""), id).not.toMatch(
+            /\bapk\b|github|ghcr/i,
+          );
+          if (BASH === undefined) continue;
+          const syntax = spawnSync(BASH, ["-n"], { input: script, encoding: "utf8" });
+          expect(syntax.stderr, id).toBe("");
+        }
+      }
+    },
+  );
+
+  it("keeps the deploy key on a runner machine only while the job runs", () => {
+    for (const plan of [web(), nativePlan("hetzner")]) {
+      for (const [id, job] of gitlabJobs(on(plan, "gitlab-ci", RUNNERS.host))) {
+        if (id !== "deploy" && id !== "rollback") continue;
+        const script = job.script ?? [];
+        expect(script.join("\n"), id).not.toContain("~/.ssh");
+        expect(script.indexOf("trap remove_ssh_dir EXIT"), id).toBeGreaterThan(-1);
+        expect(script.indexOf("trap remove_ssh_dir EXIT"), id).toBeLessThan(
+          script.findIndex((line) => line.includes("id_deploy")),
+        );
+        // The exit has one trap: the registry's logout, which removes the folder as well.
+        const logout = script.find((line) => line.startsWith("cleanup_logout()"));
+        if (logout !== undefined) expect(logout, id).toContain("remove_ssh_dir");
+      }
+    }
+  });
+
+  it("checks a home server's app without the router leading the request back in", () => {
+    const verify = (environment: "server" | "host") =>
+      gitlabJobs(on(homePlan({ proxied: false }), "gitlab-ci", RUNNERS[environment])).find(
+        ([id]) => id === "verify",
+      )?.[1].script?.[0];
+    expect(verify("server")).toMatch(/^curl -fsS --resolve \S+:443:127\.0\.0\.1 /);
+    expect(verify("host")).toMatch(
+      /^EDGE="\$\(.*OPSCREW_HOST.*curl -fsS --resolve "\S+:443:\$EDGE" /,
+    );
+  });
+
+  it("refuses a runner machine whose CPU is not the server's, since it builds the image there", () => {
+    const plan = on(web(), "gitlab-ci", {
+      runner: "host",
+      runnerHost: { name: "pi", arch: "arm64" },
+    });
+    expect(() => renderWorkflow(plan, testContext())).toThrow(
+      "The runner machine pi is arm64 and the server is amd64",
+    );
+  });
+
+  it("leaves the jobs of GitLab's own runners as they were", () => {
+    for (const [id, job] of gitlabJobs(on(web(), "gitlab-ci", { runner: "github" }))) {
+      expect(job.tags, id).toBeUndefined();
+      expect(job.image, id).toBeDefined();
+      expect(job.script?.join("\n"), id).not.toMatch(/OPSCREW_SSH_DIR|buildx version/);
+    }
+  });
+});
+
+describe.each(["forgejo-actions", "gitea-actions"] as const)(
+  "%s on a runner of the user's own",
+  (provider) => {
+    it("gives it the deploy job, which takes only actions/checkout from elsewhere", () => {
+      for (const plan of [web(), nativePlan("hetzner")]) {
+        for (const environment of Object.values(RUNNERS)) {
+          const { content } = renderWorkflow(on(plan, provider, environment), testContext());
+          const { jobs } = parse(content) as {
+            jobs: Record<string, { "runs-on": string; steps: { uses?: string; run?: string }[] }>;
+          };
+          const label = `opscrew-${plan.app.name}-prod`;
+          const own = Object.entries(jobs).filter(([, job]) => job["runs-on"] === label);
+          expect(own.map(([id]) => id)).toEqual(["deploy"]);
+          const steps = own[0]?.[1].steps ?? [];
+          const uses = steps.flatMap((step) => (step.uses === undefined ? [] : [step.uses]));
+          expect(uses.every((action) => action.startsWith("actions/checkout@"))).toBe(true);
+          const shell = steps.map((step) => step.run ?? "").join("\n");
+          expect(shell).not.toMatch(/github\.com|ghcr\.io/);
+        }
+      }
+    });
+  },
+);

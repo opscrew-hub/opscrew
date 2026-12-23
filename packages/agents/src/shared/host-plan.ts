@@ -219,6 +219,8 @@ export interface HostPlanStep {
    * shown, planned or audited).
    */
   runnerToken?: ApplyOptions["runnerToken"];
+  /** Registers and deletes the runner of the `platform-runner` step, only when it runs. */
+  platformRunner?: ApplyOptions["platformRunner"];
   /** Said as a step right before the apply (for example how long installing Docker takes). */
   applying?: string;
   /** Told the plan's hash as soon as it is shown, so an error after it can name the hash. */
@@ -374,6 +376,7 @@ export async function applyApprovedHostPlan(
       command: step.command,
       secrets,
       ...(step.runnerToken !== undefined ? { runnerToken: step.runnerToken } : {}),
+      ...(step.platformRunner !== undefined ? { platformRunner: step.platformRunner } : {}),
       verifyLogin: step.verifyLogin,
       version: deps.version,
       now: () => deps.clock.now(),
