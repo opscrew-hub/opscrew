@@ -29,6 +29,7 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { checkReachesOverSsh, renderedCheckKeyLine } from "../check/provision";
+import { checkServerEntries } from "../check/servers";
 import type { PhaseDeps } from "../context";
 import { orderPageBackupsText, orderPageProviders } from "../design/backups";
 import { setupFeeOf } from "../design/cost";
@@ -514,18 +515,18 @@ export async function storeDeploySecrets(session: MoveSession, which: MoveServer
           keep: (plan.servers ?? []).flatMap((server) =>
             Object.values(serverDeploySecrets(server.name)),
           ),
-          // The scheduled check reads this server's disk over SSH with its key: its reach follows.
+          // The scheduled check reads each server's disk over SSH with its key: its list follows, as
+          // provision stores it.
           ...(plan.observability?.check?.enabled === true && checkReachesOverSsh(plan)
             ? {
-                checkServer: checkServerSecret([
-                  {
-                    id: APP_SERVER,
+                checkServer: checkServerSecret(
+                  await checkServerEntries(deps, plan, {
                     host: reach.host,
                     port: reach.port,
                     user: "deploy",
                     knownHosts: reach.knownHosts,
-                  },
-                ]),
+                  }),
+                ),
               }
             : {}),
         },

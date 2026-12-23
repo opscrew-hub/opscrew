@@ -4,6 +4,7 @@
  */
 import type { AuditInput, PhaseName } from "@opscrew/contracts";
 import { type ErrorCode, OpsCrewError } from "@opscrew/core";
+import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import type { MoveEnvironment, MoveSession } from "./types";
 
@@ -65,4 +66,13 @@ export function accountWords(account: { accountId: string; name?: string }): str
 /** The phase deps with the environment's paths (its records, kept keys and server's address). */
 export function environmentDeps(session: MoveSession, environment: MoveEnvironment): PhaseDeps {
   return { ...session.deps, paths: environment.paths };
+}
+
+/**
+ * `command` for the session's app (`--app`, where the repository has several). It takes no `--env`:
+ * the move covers every environment of the app in the zone.
+ */
+export async function appCommand(session: MoveSession, command: string): Promise<string> {
+  const { root, app } = session.deps.paths;
+  return `${command}${await appFlag(root, app)}`;
 }

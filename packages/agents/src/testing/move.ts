@@ -672,7 +672,7 @@ function opOf(command: string): string {
   if (command.endsWith(`copied > /srv/apps/${APP}/.move.waiting`)) return "mark copied";
   if (command === `rm -f /srv/apps/${APP}/.move.waiting`) return "remove marker";
   if (command.includes("printf 'image=%s")) return "deployed?";
-  if (command.endsWith("docker compose ps --status running --services")) return "services up?";
+  if (command.includes("docker compose ps --status running --services")) return "services up?";
   return command;
 }
 
@@ -1122,7 +1122,10 @@ export class FakeHosts {
         return ok(
           [...this.docker(ip).containers.values()]
             .filter((c) => c.labels[COMPOSE_PROJECT_LABEL] === APP && c.state === "running")
-            .map((c) => `${c.labels[COMPOSE_SERVICE_LABEL]}\n`)
+            .map(
+              (c) =>
+                `${c.labels[COMPOSE_SERVICE_LABEL]}${command.includes("{{.Image}}") ? `|${c.image}` : ""}\n`,
+            )
             .join(""),
         );
       default: {

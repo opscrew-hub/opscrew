@@ -25,8 +25,10 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { changeCheckPause } from "../check/pause";
+import { checksInActions } from "../check/settings";
 import { failureReason } from "../destroy/deletion";
 import { commandFlags } from "../environments/choice";
+import { requireCopiesStopped } from "../move/copies";
 import { withDeploysPaused } from "../move/deploys";
 import { shortImage } from "../rollback/versions";
 import { pollUntil, readServerAddresses, readValidJson, type ServerAddress } from "../shared";
@@ -77,8 +79,10 @@ import type { MoveSide, SideDocker, SideSource } from "./sides/types";
 import { markerWorkflowStop, runDeployWorkflow } from "./steps";
 import {
   ABORT_COMMAND,
+  abortWords,
   approveCommand,
   downtimeUntilDnsChange,
+  FINISH_COMMAND,
   MAINTENANCE_WINDOW_TITLE,
   type MoveSizes,
   manualSwitchDowntime,
@@ -689,7 +693,8 @@ async function preCopiedInThisMove(session: MoveBase): Promise<boolean> {
  * → the data copied while the old side serves ({@link preCopy}, once per move: a run stopped at
  * the window's approval doesn't copy again; the databases by their dumps; the app checked there,
  * then stopped again) → the window's minutes and one `remote-exec` approval
- * listing both sides' steps (scripts need `allowDowntime`) → the scheduled check paused →
+ * listing both sides' steps (scripts need `allowDowntime`) → the deploys paused, none running and
+ * no copy of the app on another server → the scheduled check paused (until the finish or abort) →
  * `oldAppStoppedAt` → the old app stops → Postgres is dumped into the dump volume while it still
  * runs → the old services stop → the new app and services stop → what changed in each mount since
  * the first copy is copied with the carrier ({@link copyMount}: the digests must match; a MySQL's
@@ -711,6 +716,7 @@ export async function maintenanceWindow(
   const { deps, plan } = session;
   // Before any command reaches a side: the window replaces the new side's data.
   assertDistinctServers(session.servers, session.command);
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const old = moveSide(session, "old");
   const fresh = moveSide(session, "new");
   const oldWords = sideWords(moveOf(session).from.target, "old");
@@ -734,7 +740,6 @@ export async function maintenanceWindow(
   // A credential rotation's pause holds the deploys until it ends; the move's would end it.
   const paused = await deployPauseOf(session.github, plan);
   if (paused?.reason === "rotation") {
-    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     throw await rotationPauseRefusal(deps, {
       environment: checkEnvironmentKey(plan),
       pause: paused,
@@ -747,6 +752,10 @@ export async function maintenanceWindow(
     await startWithoutCopy(session, fresh, waiting);
     return "done";
   }
+  // The plan has no copies on other servers here, but one it had may still run until its deploy,
+  // or until provision removes its server: found before any copy.
+  const words = { again: `${RUN_COMMAND}${flags}`, abort: abortWords(plan, flags) };
+  await requireCopiesStopped(deps, plan, session.services, words);
   // The database's logins and the buckets' keys, before anything is asked or changed.
   const db = window.postgres;
   const logins =
@@ -822,23 +831,28 @@ export async function maintenanceWindow(
     );
   }
 
-  // The scheduled check opens no issue while the app is offline for the window.
-  if ((await changeCheckPause(deps, session.github, plan, "retarget", "retarget")) === "refused") {
-    throw new OpsCrewError(
-      "APPROVAL_REFUSED",
-      `The scheduled check was not paused, so it would open an issue while the app is offline for the copy. Nothing was changed; the app on ${oldWords} keeps running.`,
-      {
-        hint: `Run \`${RUN_COMMAND}\` again and approve the pause, or \`${ABORT_COMMAND}\` to undo the move.`,
-      },
-    );
-  }
   const docker = { old: await old.docker(session), fresh: await fresh.docker(session) };
   const clean = await withoutAddresses(session);
   try {
     // No deploy runs during the window: each would restart the app on one side or the other.
-    await withDeploysPaused(deps, session.github, plan, session.services, RUN_COMMAND, () =>
-      runWindow(session, { old, fresh, docker, window, minutes, logins, sync, clean }),
-    );
+    await withDeploysPaused(deps, session.github, plan, session.services, RUN_COMMAND, async () => {
+      // Again with the deploys paused: one that ended since may have started a copy.
+      await requireCopiesStopped(deps, plan, session.services, words);
+      // The scheduled check opens no issue while the app is offline for the window. Paused last: a
+      // window that never opens leaves it on.
+      if (
+        (await changeCheckPause(deps, session.github, plan, "retarget", "retarget")) === "refused"
+      ) {
+        throw new OpsCrewError(
+          "APPROVAL_REFUSED",
+          `The scheduled check was not paused, so it would open an issue while the app is offline for the copy. Nothing was changed; the app on ${oldWords} keeps running.`,
+          {
+            hint: `Run \`${RUN_COMMAND}\` again and approve the pause, or \`${ABORT_COMMAND}\` to undo the move.`,
+          },
+        );
+      }
+      await runWindow(session, { old, fresh, docker, window, minutes, logins, sync, clean });
+    });
   } finally {
     await docker.old.close();
     await docker.fresh.close();
@@ -1115,6 +1129,10 @@ async function runWindow(
         changed.restoring = true;
       });
     }
+    // A copy started on another server meanwhile wrote to the old side after it was copied.
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    const words = { again: `${RUN_COMMAND}${flags}`, abort: abortWords(plan, flags) };
+    await requireCopiesStopped(deps, plan, session.services, words, true);
     // The release command on the final data: the version deployed there migrates it forward.
     if (plan.app.releaseCommand !== undefined) {
       deps.reporter.step(
@@ -1361,9 +1379,12 @@ async function rollBackWindow(
       ...(failed.hint !== undefined ? { hint: clean(failed.hint) } : {}),
     });
   }
+  const check = checksInActions(plan)
+    ? `. The scheduled check stays paused until \`${FINISH_COMMAND}\` or \`${ABORT_COMMAND}\`.`
+    : ", and nothing else changed.";
   return new OpsCrewError(
     codeOf(cause),
-    `The maintenance window failed: ${reason}. The app on ${oldWords} runs again with its data unchanged, and nothing else changed.`,
+    `The maintenance window failed: ${reason}. The app on ${oldWords} runs again with its data unchanged${check}`,
     {
       hint: clean(
         `${hintOf(cause)}Then run \`${RUN_COMMAND}\` again (it repeats the maintenance window), or \`${ABORT_COMMAND}\` to undo the move.`,

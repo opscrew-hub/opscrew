@@ -11,6 +11,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments/paths";
+import { updateServerAddresses } from "../shared";
 import {
   createTestPhaseDeps,
   makeRequirements,
@@ -104,6 +105,17 @@ describe("retarget for a site: the refusals, before any change", () => {
         "Run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new target.",
       );
     }
+  });
+
+  it("takes no notice of a server an earlier deployment left in this computer's record", async () => {
+    const plan = sitePlan({ deployed: true });
+    const deps = await project(plan);
+    await updateServerAddresses(deps.paths, () => ({
+      schemaVersion: 1,
+      servers: { "web-2": { ipv4: "203.0.113.40" } },
+    }));
+    // The site's own refusal, not the one for a server still to remove.
+    expect((await refusal(deps, { to: "hetzner" }, plan)).message).toMatch(SITE_TO_SERVER);
   });
 
   it("refuses a site whose interview now asks for a server", async () => {

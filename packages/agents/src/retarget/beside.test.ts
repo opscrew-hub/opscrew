@@ -22,6 +22,7 @@ import {
   serverAddressesFile,
   updateServerAddresses,
 } from "../shared";
+import { exportFacts } from "../shares/facts";
 import { OLD_IPV4, OLD_IPV6, secondAppRecord, testKeyPair } from "../testing";
 import {
   type BesideStart,
@@ -34,6 +35,7 @@ import {
   type OldSide,
   printed,
 } from "./__fixtures__/beside";
+import { besideFirstApp } from "./beside";
 import { runRetarget } from "./run";
 import { startMove } from "./start";
 import type { RetargetOptions, RetargetSummary } from "./types";
@@ -384,6 +386,37 @@ describe.skipIf(!findExecutable("git"))(
       expect((await readArtifact("plan", h.paths.files.plan)).retarget).toBeUndefined();
       const text = `${await printed(h)}\n${error.message}\n${error.hint ?? ""}`;
       for (const address of [FIRST_ADDRESS.ipv4, OLD_IPV4]) expect(text).not.toContain(address);
+      expect(await everythingSeen(h)).not.toContain(h.first.key);
+    });
+  },
+);
+
+describe.skipIf(!findExecutable("git"))(
+  "a move beside an app this computer knows only by the server's facts",
+  () => {
+    it("stops before any change, saying the move needs that app's folder on this computer", async () => {
+      const h = await besideStart("hetzner");
+      const facts = await exportFacts({ ...h.deps, paths: h.first.paths });
+      const before = await snapshot(h);
+      const error = await besideFirstApp(
+        h.deps,
+        { plan: h.plan, ref: { facts }, from: undefined },
+        h.services,
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(OpsCrewError);
+      expect(error).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(
+          new RegExp(
+            `^Moving \\S+ beside another app needs the repository folder of "${FIRST}" on this computer, .* Nothing was changed\\.$`,
+          ),
+        ),
+        hint: expect.stringContaining("server.shares naming that app's repository folder"),
+      });
+      expect(await snapshot(h)).toBe(before);
+      expect(h.server.applies).toEqual([]);
+      const { message, hint } = error as OpsCrewError;
+      expect(`${message}\n${hint ?? ""}`).not.toContain(FIRST_ADDRESS.ipv4);
       expect(await everythingSeen(h)).not.toContain(h.first.key);
     });
   },
