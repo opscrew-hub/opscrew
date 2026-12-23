@@ -267,9 +267,10 @@ describe("a cloud variable of the terminal that differs from the environment's o
     for (const id of ["azure", "gcp"] as const) {
       const { deps, plan, cloud, engine, services } = await managedCloudProject(id, {
         env,
-        outputs: {},
         edit: withAppSecret,
       });
+      engine.outputs = {};
+      const asked = asks(deps).length;
       const changes: (() => Promise<unknown>)[] = [
         () => rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine }),
       ];
@@ -282,24 +283,27 @@ describe("a cloud variable of the terminal that differs from the environment's o
         });
       }
       expect(cloud.calls).toHaveLength(0);
-      expect(asks(deps)).toHaveLength(0);
+      expect(asks(deps)).toHaveLength(asked);
     }
   });
 
   it("loses to the project the plan names when the outputs name none", async () => {
-    const { deps, plan, cloud, services } = await managedCloudProject("gcp", {
+    const { deps, plan, cloud, engine, services } = await managedCloudProject("gcp", {
       env: { GOOGLE_CLOUD_PROJECT: "another-project" },
-      outputs: {},
       edit: (made) =>
         made.target.provider === "gcp"
           ? {
               ...made,
-              target: { ...made.target, pins: { ...made.target.pins, projectId: "shop-project" } },
+              target: {
+                ...made.target,
+                pins: { ...made.target.pins, projectId: "planned-project" },
+              },
             }
           : made,
     });
+    engine.outputs = {};
     await readLogs(deps, plan, { services });
-    expect(cloud.envs.map((read) => read.GOOGLE_CLOUD_PROJECT)).toEqual(["shop-project"]);
+    expect(cloud.envs.map((read) => read.GOOGLE_CLOUD_PROJECT)).toEqual(["planned-project"]);
     expect(deps.reporter.text()).toContain("another-project");
   });
 
