@@ -172,6 +172,22 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
     ).toThrow(/extra web copies.*web-2/i);
   });
 
+  it("refuses worker copies on other servers, and only of workers that run (100, T10016)", () => {
+    const plan = crashLoopCloudPlan();
+    const withWorker = (worker: object) =>
+      ({
+        ...plan,
+        processes: { ...plan.processes, workers: [{ name: "mailer", enabled: true, ...worker }] },
+      }) as unknown as DeployPlan;
+    expect(() => cloudCrashLoopPlan(withWorker({ servers: ["w-2"] }), cleanContext())).toThrow(
+      /workers run on other servers \(w-2\).*Remove scaling\.crashLoopRollback/,
+    );
+    expect(() => cloudCrashLoopPlan(withWorker({}), cleanContext())).not.toThrow();
+    expect(() =>
+      cloudCrashLoopPlan(withWorker({ servers: ["w-2"], enabled: false }), cleanContext()),
+    ).not.toThrow();
+  });
+
   it("refuses install when the deploy workflow does not write .release and .controllers/start.sh yet", async () => {
     const plan = crashLoopCloudPlan();
     const project = await createProject(plan);

@@ -11,6 +11,7 @@ import { type AppRecord, AppRecordSchema } from "./apps";
 import { type Architecture, ArchitectureSchema } from "./architecture";
 import { type CredentialsRecord, CredentialsRecordSchema } from "./credentials";
 import { type DeclaredApp, DeclaredAppSchema } from "./declared";
+import { ON_DEMAND_NOT_BUILT } from "./placement";
 import { type DeployPlan, DeployPlanSchema } from "./plan";
 import { type Requirements, RequirementsSchema } from "./requirements";
 
@@ -236,6 +237,17 @@ function rawPlanGeneratedBy(data: unknown): string | undefined {
     : undefined;
 }
 
+/** The plan's `generatedBy` when a newer OpsCrew than the running one wrote it. */
+function newerPlanVersion(data: unknown, options?: ParseArtifactOptions): string | undefined {
+  const planVersion = rawPlanGeneratedBy(data);
+  const runningVersion = options?.currentVersion ?? currentOpscrewVersion;
+  return planVersion !== undefined &&
+    runningVersion !== undefined &&
+    isNewerOpscrewVersion(planVersion, runningVersion)
+    ? planVersion
+    : undefined;
+}
+
 /** Options for reading or parsing artefacts. */
 export interface ParseArtifactOptions {
   /** Override the running OpsCrew version used to detect plans written by a newer release. */
@@ -263,13 +275,9 @@ function validate<K extends ArtifactKind>(
   if (!result.success) {
     const issues = toIssues(result.error);
     if (kind === "plan") {
-      const planVersion = rawPlanGeneratedBy(data);
-      const runningVersion = options?.currentVersion ?? currentOpscrewVersion;
-      if (
-        planVersion !== undefined &&
-        runningVersion !== undefined &&
-        isNewerOpscrewVersion(planVersion, runningVersion)
-      ) {
+      const planVersion = newerPlanVersion(data, options);
+      if (planVersion !== undefined) {
+        const runningVersion = options?.currentVersion ?? currentOpscrewVersion;
         const hint = `Upgrade OpsCrew (\`npm i -g opscrew@latest\` or \`npx opscrew@latest\`) so it matches ${planVersion}, then run the command again.`;
         throw new ArtifactError({
           code: "ARTIFACT_INVALID",
@@ -387,6 +395,46 @@ export async function readOptionalArtifact<K extends ArtifactKind>(
 ): Promise<ArtifactOf<K> | undefined> {
   const text = await readTextIfExists(file);
   return text === undefined ? undefined : parseArtifact(kind, text, file, options);
+}
+
+/** A plan as {@link readDeployedPlan} reads it. */
+export interface DeployedPlan {
+  plan: DeployPlan;
+  /** What was left out of the plan and why, for the user; absent when nothing was. */
+  notice?: string;
+}
+
+/**
+ * The plan for `opscrew status` and `opscrew destroy`: they show and remove what runs, so web
+ * copies on demand, which earlier versions accepted and never installed, must not stop them. That
+ * `scaling.autoscale` is left out and `notice` says so. Every other problem is refused as
+ * {@link readArtifact} refuses it, and so is a plan a newer OpsCrew wrote, which may have such
+ * servers.
+ * @throws ArtifactError as {@link readArtifact} does.
+ */
+export async function readDeployedPlan(
+  file: string,
+  options?: ParseArtifactOptions,
+): Promise<DeployedPlan> {
+  try {
+    return { plan: await readArtifact("plan", file, options) };
+  } catch (error) {
+    const refusal =
+      error instanceof ArtifactError
+        ? error.issues.find((issue) => issue.message === ON_DEMAND_NOT_BUILT)
+        : undefined;
+    const text = refusal === undefined ? undefined : await readTextIfExists(file);
+    if (refusal === undefined || text === undefined) throw error;
+    const data = decode("plan", normalizeText(text), file) as Record<string, unknown>;
+    if (newerPlanVersion(data, options) !== undefined) throw error;
+    const { scaling, ...others } = data;
+    const { autoscale: _autoscale, ...kept } = scaling as Record<string, unknown>;
+    const rest = Object.keys(kept).length === 0 ? others : { ...others, scaling: kept };
+    return {
+      plan: validate("plan", rest, file, options),
+      notice: `In ${file}, ${refusal.path} ${refusal.message}. This command goes on without it.`,
+    };
+  }
 }
 
 /**

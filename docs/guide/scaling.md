@@ -428,6 +428,21 @@ scaling:
     allowScaleInRemoval: true
 ```
 
+**What the thresholds mean:**
+
+- `cpu_percent` counts per core, as `docker stats` does: 100 is one full core, so on a server with 4
+  cores the web container can reach 400, and `scaleOutAbove: 70` there is less than a fifth of the
+  server.
+- `memory_percent` is the share of the web container's own memory limit.
+- Both are the average of the web containers on `app` and on every active copy.
+- Keep `scaleInBelow` under half of `scaleOutAbove`. When one of two copies stops, the other takes its
+  load, and closer thresholds could start and stop copies in turn. `npx opscrew design` warns about
+  them.
+
+**After you update OpsCrew to 0.2.18,** run `npx opscrew provision` once if you installed autoscaling
+with an earlier version. It shows the controller's corrected script and asks for your approval again;
+until then the old one keeps running.
+
 **How it works and what it enforces:**
 
 - **Where the controller runs and what it can reach:** The autoscaler runs on `app` every 60 seconds
@@ -441,9 +456,8 @@ scaling:
   and every server in `statelessCopies` host only this app (no `target.shares`, no other apps, no
   PR previews, no other app's deploy runner, and no misplaced copy-control key), that an alert path
   (the scheduled check key or uptime reports) is installed, that the full kept pool's monthly cost
-  fits within `monthlyBudgetCap`, that `scaling.loadBalancer.kind` is `edge`, that triggers use
-  measured metrics (`cpu_percent` or `memory_percent`), and that your deploy workflow respects
-  `.controllers/active-copies` (so deploys keep stopped copies stopped).
+  fits within `monthlyBudgetCap`, that `scaling.loadBalancer.kind` is `edge`, and that your
+  deploy workflow respects `.controllers/active-copies` (so deploys keep stopped copies stopped).
 - **Tamper-evident recipe and isolated decision program:** Every bound, price figure, and date is
   hashed into the plan's SHA-256 approval hash and pinned into a root-owned systemd drop-in. Before
   acting, the controller verifies the recipe and decision bundle SHA-256 hashes, coordinates on
@@ -547,8 +561,13 @@ makes the reading invalid.
   start. See [How a deploy updates them](workers-and-cron.md#how-a-deploy-updates-them).
 - **Cost and memory:** a copy starts only while the environment's monthly cost fits
   `monthlyBudgetCap` and the worker's own servers fit its `monthlyShare`. Design counts one more
-  worker container on `app` for the backlog reading, and checks your database's connections with
-  every worker at its most copies.
+  worker container on `app` for the backlog reading.
+- **Database connections:** for PostgreSQL behind [PgBouncer](databases.md#changing-its-limits),
+  design counts the pool (your `poolSize`, or the default of 20) and one direct connection for each
+  worker container with every worker at its most copies, and refuses a plan that doesn't fit. It
+  checks no other database: make sure yourself that yours takes them all.
+- **Thresholds:** design warns when `scaleInBelow` is at least half of `scaleOutAbove`, since copies
+  could then start and stop in turn.
 
 **Who can go beyond the bounds:** anyone with root or `docker` group access on these servers, the
 deploy runner included, as for [web autoscaling](#bounded-autoscaling-version-1-kept-server-pool).
@@ -575,72 +594,11 @@ out of the plan altogether, where the command says when a copy may still run.
 
 ## On-demand cloud pool autoscaling (version 2)
 
-On cloud server providers whose registry declaration supports a project-isolated controller token
-(`controllerToken`, hourly billing with no setup fee and immediate server deletion), you can switch
-`scaling.autoscale` from `poolMode: kept` to `poolMode: on-demand` with `billing: per-copy` so
-stateless copies are created on demand when load rises and deleted immediately after draining when
-load cools:
+This isn't available yet: OpsCrew can't create a server when load rises and delete it when load
+falls. `poolMode: on-demand` is refused, for web copies and for workers.
 
-```yaml
-scaling:
-  loadBalancer:
-    kind: edge
-    policy: least_conn
-  autoscale:
-    app: shop
-    environment: prod
-    poolMode: on-demand
-    billing: per-copy
-    statelessCopies: [pool-1, pool-2]
-    minCopies: 1
-    maxCopies: 3
-    cooldownSeconds: 300
-    triggers:
-      - metric: cpu_percent
-        scaleOutAbove: 70
-        scaleInBelow: 25
-        sustainedSeconds: 180
-    monthlyBudgetCap:
-      amount: 40
-      currency: EUR
-    allowScaleInRemoval: true
-```
-
-**How version 2 keeps credentials and state isolated:**
-
-- **Read-only token isolation probe (`probeControllerToken`):** Before approving installation or
-  rotating the pool token — and again read-only during `opscrew status` and `opscrew drift` whenever
-  the pool token env var (such as `OPSCREW_CONTROLLER_HCLOUD_TOKEN`) is set — OpsCrew verifies that
-  the candidate token is **not** your main provisioning token and that every visible server, volume,
-  network, firewall, SSH key, snapshot, custom image, load balancer, primary IP, floating IP,
-  certificate, and placement group belongs exclusively to this app's pool (`managed-by=opscrew`,
-  `opscrew-pool=<app>`). If the token can see any other resource, installation/rotation is refused
-  and `status`/`drift` alert with every foreign resource named.
-- **Target-enforced count and budget cap before `tofu apply`:** Before modifying
-  `.provisioned-copies` or running `tofu apply`, `/usr/local/lib/opscrew/autoscale-pool-action.sh`
-  independently verifies `/srv/apps/<app>/.controllers/autoscale.json` against the root-owned
-  systemd drop-in SHA-256 and refuses any `ensure` whose copy is not in `statelessCopies`, would
-  exceed `maxCopies`, or whose projected monthly cost (`fixedMonthlyCost + targetCopies ×
-  unitMonthlyCost`) exceeds `monthlyBudgetCap` (ADR 0042 D2).
-- **Dedicated encrypted OpenTofu pool root on `app`:** Pool copies are managed by a vendored
-  OpenTofu root in `/srv/apps/<app>/.controllers/pool/` with OpenTofu native state encryption
-  (`pbkdf2` + `aes_gcm`, `enforced = true`) using a dedicated pool-only passphrase stored root-owned
-  `0600` in `/etc/opscrew/controllers/<app>/pool-state.passphrase` (never shared with your main
-  root's state passphrase). Pool copies are not declared in `plan.servers`, so subsequent
-  `opscrew provision` runs never undo the controller's scaling state.
-- **Static WireGuard peers and registry-free image transfer:** Every slot in `statelessCopies` gets
-  a pre-assigned static WireGuard address (`10.88.0.50+`) and keypair at install time so newly
-  booted copies join the private mesh without changing WireGuard on any other server. The running
-  image is copied directly from `app` over WireGuard (`docker save | ssh ... docker load`), keeping
-  container registry credentials completely off every server.
-- **Scoped credential storage, rotation, and blast-radius disclosure:** The pool controller token is
-  delivered strictly on stdin at apply time, verified against its SHA-256 in the approved host plan,
-  and stored root-owned `0600` in `/etc/opscrew/controllers/<app>/controller-token`. Rotate it at
-  any time with `opscrew rotate controller-token` (which re-runs `probeControllerToken` before
-  replacing the file). **Who can exceed the cap:** anyone with root on `app` or in its `docker`
-  group (including the deploy runner) can use the controller token to create servers up to the
-  provider project's quota, beyond `monthlyBudgetCap` — configure your cloud provider's project
-  server limit or spending alert for that dedicated pool project.
-- **Teardown order:** `opscrew destroy` runs `destroy-all` on the pool root first so every active
-  on-demand pool server is deleted before `app` is torn down.
-
+Use `poolMode: kept` (the default), with copies on servers that are already in your plan. If your
+plan has `scaling.autoscale.poolMode: on-demand`, which earlier versions accepted without ever
+creating a server, change it to `kept` and name servers from `app.servers` in `statelessCopies`, or
+remove `scaling.autoscale`. Until then most commands stop and say so. `npx opscrew status` and
+`npx opscrew destroy` still work: they leave that setting out and tell you.

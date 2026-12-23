@@ -31,6 +31,7 @@ import { OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { IMAGES, KEPT_START_SCRIPT, RELEASE_RECORD, shellQuote } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  appCopyServers,
   type DeployPlan,
   isCloudTarget,
   webServers,
@@ -139,7 +140,8 @@ export function requireValidCrashLoopInstall(
     | "environment"
     | "observability"
     | "scaling"
-  >,
+  > &
+    Partial<Pick<DeployPlan, "processes">>,
   facts: ControllerInstallFacts,
 ): void {
   const issues = controllerInstallIssues(plan, facts);
@@ -149,11 +151,17 @@ export function requireValidCrashLoopInstall(
       `Single-server crash-loop rollback cannot be installed while the app runs extra web copies (${extraWebCopies.join(", ")}): rolling back only the app server would leave those copies on the failing release.`,
     );
   }
+  const workerCopies = appCopyServers({ app: {}, processes: plan.processes });
+  if (workerCopies.length > 0) {
+    issues.push(
+      `Crash-loop rollback cannot be installed while workers run on other servers (${workerCopies.join(", ")}): it rolls back only server app, so those workers would stay on the failing release. Remove scaling.crashLoopRollback, or remove those servers from the workers' servers in the plan.`,
+    );
+  }
   if (issues.length === 0) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `Cannot install the crash-loop rollback controller: ${issues.join(" ")} Nothing was changed.`,
-    { hint: "Fix the isolation or alert-path precondition(s) above, then run provision again." },
+    { hint: "Fix what is named above, then run `opscrew provision` again." },
   );
 }
 

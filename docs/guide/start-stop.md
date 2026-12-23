@@ -29,8 +29,9 @@ chooses [another environment](environments.md).
   other apps sharing the server) keeps running.
 - **`opscrew start`** starts the existing stopped containers in the reverse order — data services
   first, waiting until each is healthy, then the web process, workers and other stateless services —
-  and removes `.stopped` on a whole-app start. If the autoscaler has parked extra copy servers,
-  `opscrew start` leaves those parked copies off instead of waking them unexpectedly.
+  and removes `.stopped` on a whole-app start. Web and worker copies that the
+  [autoscaler](scaling.md#bounded-autoscaling-version-1-kept-server-pool) had stopped stay off, for it
+  to start when they are needed.
 - **`opscrew restart`** stops and starts the currently deployed containers in place. On a whole-app
   restart it stops stateless services, stops data services cleanly, starts data services first and
   waits for them, then starts stateless services again.

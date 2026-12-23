@@ -399,12 +399,6 @@ export function desiredAutoscaleOf(
 
   const triggers: DesiredWebAutoscale["triggers"] = [];
   for (const t of policy.triggers) {
-    if (t.metric === "request_latency_ms") {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        'Version 1 autoscaling cannot measure "request_latency_ms"; use "cpu_percent" or "memory_percent". Nothing was changed.',
-      );
-    }
     triggers.push({
       metric: t.metric,
       scaleOutAbove: t.scaleOutAbove,

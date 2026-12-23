@@ -1,6 +1,6 @@
 import type { ProjectPaths } from "@opscrew/core";
 import { checkEnvironmentKey, type RenderedFile, renderCheck } from "@opscrew/iac-templates";
-import { appsOf, type DeployPlan, environmentsOf, readArtifact } from "@opscrew/plan-schema";
+import { appsOf, type DeployPlan, environmentsOf, readDeployedPlan } from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -36,7 +36,7 @@ export async function otherPlans(
   for (const app of await appsOf(paths.root)) {
     for (const name of await environmentsOf(paths.root, app.key)) {
       const own = appPaths(paths, app.key, name);
-      const other = await readArtifact("plan", own.files.plan);
+      const { plan: other } = await readDeployedPlan(own.files.plan);
       if (checkEnvironmentKey(other) !== key) others.push({ plan: other, paths: own });
     }
   }

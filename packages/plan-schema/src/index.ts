@@ -135,6 +135,7 @@ export {
   parseArtifact,
   readArtifact,
   readArtifactFields,
+  readDeployedPlan,
   readOptionalArtifact,
   serializeArtifact,
   setCurrentOpscrewVersion,
