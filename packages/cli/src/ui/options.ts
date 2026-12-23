@@ -42,8 +42,8 @@ function markers(option: DesignOption, currentId: string | undefined): string[] 
 
 /**
  * Renders the design options as a plain-text table: id, server, size, location, monthly cost,
- * whether it fits the budget, and the current and recommended markers. Followed by each option's trade-offs and
- * where the prices come from. Deterministic, so it can be tested and printed anywhere.
+ * whether it fits the budget, and the current and recommended markers. Followed by each option's
+ * trade-offs and where the prices come from. Deterministic, so it can be tested and printed anywhere.
  */
 export function renderOptionsTable(
   options: readonly DesignOption[],
