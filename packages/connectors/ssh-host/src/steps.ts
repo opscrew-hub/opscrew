@@ -4445,13 +4445,17 @@ fi`,
       timeoutMs: 2 * MINUTE,
     });
   }
-  const { publicKey, storageRoot } = params(
+  const { publicKey, storageRoot, standby } = params(
     step,
-    z.object({ publicKey: BareKeySchema, storageRoot: StorageRootSchema.optional() }),
+    z.object({
+      publicKey: BareKeySchema,
+      storageRoot: StorageRootSchema.optional(),
+      standby: z.literal(true).optional(),
+    }),
   );
   return scripts({
     name: "check-key",
-    params: { ...shared, LINE: checkKeyLine(publicKey, p.repository, storageRoot) },
+    params: { ...shared, LINE: checkKeyLine(publicKey, p.repository, storageRoot, standby) },
     helpers: KEY_HELPERS,
     verify: `  k=$(keys_file)
   [ -f "$k" ] && [ ! -L "$k" ] || return 1

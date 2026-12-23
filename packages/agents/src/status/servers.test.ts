@@ -356,3 +356,47 @@ describe("status of an app on two servers", () => {
     expect(report.lines).toContain("  Hostname: files.example.com");
   });
 });
+
+describe("componentStatusReport with copies on several servers (100)", () => {
+  const image = (letter: string) => `ghcr.io/example/shop@sha256:${letter.repeat(64)}`;
+
+  async function report(releases: { app: string; data: string }) {
+    const w = await splitWorld();
+    const answer = (release: string) => (command: string) =>
+      command.includes("APP_IMAGE=")
+        ? { exitCode: 0, stdout: `${release}\n`, stderr: "" }
+        : undefined;
+    for (const [host, release] of [
+      [APP_HOST, releases.app],
+      [DATA_HOST, releases.data],
+    ] as const) {
+      const server = w.servers[host];
+      if (server !== undefined) server.other = answer(release);
+    }
+    const plan = { ...w.plan, app: { ...w.plan.app, servers: ["data"] } };
+    return componentStatusReport(w.deps, plan, {
+      services: { remote: w.remote },
+      network: w.network,
+    });
+  }
+
+  it("names a copy on another release than app", async () => {
+    const other = await report({ app: image("a"), data: image("b") });
+    expect(other.lines.join("\n")).toContain(
+      "Server data has release sha256:bbbbbbbbbbbb of the app, and server app has sha256:aaaaaaaaaaaa.\nRun the latest run of the deploy workflow again (or push a commit): it puts every copy on the same release.",
+    );
+    expect(other.servers?.map((s) => s.release)).toEqual([
+      `sha256:${"a".repeat(64)}`,
+      `sha256:${"b".repeat(64)}`,
+    ]);
+  });
+
+  it("says nothing when they match, and what it could not read", async () => {
+    const same = await report({ app: image("a"), data: image("a") });
+    expect(same.lines.join("\n")).not.toContain("release");
+    const unread = await report({ app: image("a"), data: "" });
+    expect(unread.lines.join("\n")).toContain(
+      "OpsCrew could not read which release server data has, so it can't compare it with server app's.",
+    );
+  });
+});

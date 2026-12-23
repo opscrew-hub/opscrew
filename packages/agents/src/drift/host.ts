@@ -1030,8 +1030,9 @@ export function containerDifferences(
     });
   }
   const oneShot = oneShotServices(plan);
-  // The autoscaler stops and starts a scaled worker's copies itself (100); its status says which.
+  // The autoscaler stops and starts the copies it scales itself (100); its status says which.
   const scaled = new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
+  if (plan.scaling?.autoscale?.statelessCopies.includes(server)) scaled.add("app");
   const stopped = containers
     .filter((c) => {
       const svc = containerService(plan.app.name, c.name) ?? "";

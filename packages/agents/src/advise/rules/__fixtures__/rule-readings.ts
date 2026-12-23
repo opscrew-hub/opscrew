@@ -280,3 +280,45 @@ export function withDataServer(plan: DeployPlan, serverType = "cx23"): DeployPla
     ),
   };
 }
+
+/** `plan` with extra Hetzner servers in nbg1, and the web process on each of `web`. */
+export function withServers(plan: DeployPlan, names: string[], web: string[] = names): DeployPlan {
+  return {
+    ...plan,
+    app: { ...plan.app, ...(web.length === 0 ? {} : { servers: web }) },
+    servers: names.map((name) => ({
+      name,
+      target: {
+        provider: "hetzner",
+        mode: "vps-compose",
+        location: "nbg1",
+        serverType: "cx23",
+        backups: false,
+      },
+    })),
+  } as DeployPlan;
+}
+
+/** `plan`'s worker `jobs` on `servers` too. */
+export function onServers(plan: DeployPlan, servers: string[]): DeployPlan {
+  return {
+    ...plan,
+    processes: {
+      ...plan.processes,
+      workers: plan.processes.workers.map((w) => ({ ...w, servers })),
+    },
+  };
+}
+
+/** Each server of `byName` with `cpus` CPUs and its history. */
+export function figures(
+  byName: Record<string, Partial<ServerHistory>>,
+  cpus = 2,
+): Readings["servers"] {
+  return Object.fromEntries(
+    Object.entries(byName).map(([name, past]) => [
+      name,
+      server(reading({ cpus }), history(past)),
+    ]),
+  );
+}
