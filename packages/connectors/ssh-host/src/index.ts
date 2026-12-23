@@ -211,12 +211,14 @@ export {
 } from "./constants";
 export {
   buildCopyControlStep,
+  COPY_CONTROL_IDLE_WORKERS_REL,
   COPY_CONTROL_KEY_COMMENT,
   COPY_CONTROL_KEY_LINE_RE,
   COPY_CONTROL_KNOWN_HOSTS_REL,
   COPY_CONTROL_PRIVATE_KEY_REL,
   COPY_CONTROL_SCRIPT,
   COPY_CONTROL_VERSION,
+  COPY_CONTROL_WORKERS_VERSION,
   type CopyControlIsolationServer,
   type CopyControlStats,
   CopyControlStatsSchema,

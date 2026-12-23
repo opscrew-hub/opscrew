@@ -1,0 +1,284 @@
+// Feature 100 (T10005): the copy command's worker commands, and the key line that allows them.
+import { spawnSync } from "node:child_process";
+import { chmodSync } from "node:fs";
+import { join } from "node:path";
+import { sha256Hex } from "@opscrew/core";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { FakeHost } from "./__fixtures__/fake-host";
+import { applyApproved, desiredFor, ed25519PublicKey, provision } from "./__fixtures__/helpers";
+import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
+import {
+  COPY_CONTROL_IDLE_WORKERS_REL,
+  COPY_CONTROL_KEY_LINE_RE,
+  COPY_CONTROL_SCRIPT,
+  COPY_CONTROL_WORKERS_VERSION,
+  CopyControlWorkerStatusSchema,
+  copyControlKeyIsolationIssues,
+  copyControlKeyLine,
+  copyControlScriptSha256,
+  planCopyControl,
+  renderCopyControlScript,
+} from "./copy-control";
+import { hostPlanHash } from "./hash";
+import { inspectHost } from "./inspect";
+import { planHost } from "./plan";
+
+const IMAGE = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+const IDLE = `/srv/apps/shop/${COPY_CONTROL_IDLE_WORKERS_REL}/mailer`;
+
+describe("a plan without scaled workers", () => {
+  it("installs the same script and key line as before, byte for byte", () => {
+    // Version 1's hash before feature 100.
+    expect(sha256Hex(renderCopyControlScript())).toBe(
+      "5f57add1a3a376d8426809043d0a819c13f97281d2de889e8905ad64916f1e6c",
+    );
+    const key = ed25519PublicKey();
+    const bare = key.split(" ").slice(0, 2).join(" ");
+    expect(copyControlKeyLine(key, "shop")).toBe(
+      `restrict,command="/usr/local/sbin/opscrew-copy-control shop" ${bare} opscrew-copy-control:shop`,
+    );
+    const [step] = planCopyControl({ app: "shop", enabled: true, publicKey: key }).steps;
+    expect(Object.keys(step?.params ?? {})).toEqual([
+      "app",
+      "scriptVersion",
+      "scriptSha256",
+      "publicKey",
+      "publicKeySha256",
+    ]);
+  });
+});
+
+function harnessForTest(): ShellHarness {
+  const harness = new ShellHarness();
+  onTestFinished(() => harness.dispose());
+  return harness;
+}
+
+/** The copy server's app folder, the script, and a `docker` with `containers` of `mailer`. */
+function copyServer(harness: ShellHarness, containers: readonly string[] = ["true 0"]) {
+  harness.write(COPY_CONTROL_SCRIPT, harness.rooted(renderCopyControlScript({ workers: true })));
+  chmodSync(harness.native(COPY_CONTROL_SCRIPT), 0o755);
+  harness.write("/srv/apps/shop/compose.yaml", "services: {}\n");
+  harness.write("/srv/apps/shop/.env", `APP_IMAGE=${IMAGE}\n`);
+  containers.forEach((state, i) => {
+    harness.write(`/state/c${i}`, `${state}\n`);
+  });
+  harness.write("/state/ids", containers.map((_, i) => `c${i}\n`).join(""));
+  harness.stub(
+    "docker",
+    `if [ -f "$S/broken" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
+case "$1" in
+  ps)
+    printf '%s\\n' "$*" >> "$S/ps.log"
+    cat "$S/ids" ;;
+  inspect)
+    for a do id="$a"; done
+    cat "$S/$id" ;;
+  image) [ ! -f "$S/no-image" ] ;;
+  compose) printf '%s image=%s\\n' "$*" "\${APP_IMAGE:-}" >> "$S/compose.log" ;;
+  *) exit 9 ;;
+esac`,
+  );
+  return (command: string, args: readonly string[] = ["shop", "--workers", "mailer,reports"]) => {
+    const res = spawnSync(
+      "sh",
+      [
+        "-c",
+        'PATH="$1/bin:/usr/bin:/bin"; export PATH; shift; exec sh "$@"',
+        "_",
+        harness.root,
+        harness.posix(COPY_CONTROL_SCRIPT),
+        ...args,
+      ],
+      {
+        cwd: join(harness.dir, "work"),
+        encoding: "utf8",
+        env: { ...process.env, LC_ALL: "C", SSH_ORIGINAL_COMMAND: command },
+      },
+    );
+    return { status: res.status, stdout: res.stdout.trim(), stderr: res.stderr.trim() };
+  };
+}
+
+describe.skipIf(!BASH_AVAILABLE)("opscrew-copy-control <app> --workers <names>", () => {
+  it("accepts only the worker commands, for only the named workers", async () => {
+    const harness = harnessForTest();
+    const run = copyServer(harness);
+    for (const command of [
+      "status",
+      "stats",
+      "start",
+      "stop",
+      `rollback sha256:${"a".repeat(64)}`,
+      "worker-status app",
+      "worker-stop billing",
+      "worker-stop mail",
+      "worker-stop mailer,reports",
+      "worker-stop -mailer",
+      "worker-status",
+      "worker-start mailer reports",
+      "worker-stop mailer;id",
+      "worker-remove mailer",
+    ]) {
+      const res = run(command);
+      expect([command, res.status]).toEqual([command, 2]);
+      expect(res.stderr).toMatch(/^opscrew-copy-control: refused /);
+    }
+    expect(harness.exists("/state/compose.log")).toBe(false);
+  });
+
+  it("refuses worker commands without the names, and a malformed list", async () => {
+    const harness = harnessForTest();
+    const run = copyServer(harness);
+    expect(run("worker-stop mailer", ["shop"])).toMatchObject({ status: 2 });
+    for (const names of ["", ",", "mailer,", "mailer reports", "Mailer", "1st"]) {
+      expect([names, run("worker-stop mailer", ["shop", "--workers", names]).status]).toEqual([
+        names,
+        2,
+      ]);
+    }
+    expect(harness.exists("/state/compose.log")).toBe(false);
+  });
+
+  it("counts the worker's own containers, without a reading's, and says how they ended", async () => {
+    const harness = harnessForTest();
+    const run = copyServer(harness, ["true 0", "false 137", "false 0"]);
+    const res = run("worker-status mailer");
+    expect(CopyControlWorkerStatusSchema.parse(JSON.parse(res.stdout))).toEqual({
+      app: "shop",
+      worker: "mailer",
+      containers: 3,
+      running: 1,
+      exitCode: 137,
+    });
+    expect(harness.read("/state/ps.log")).toContain("label=com.docker.compose.oneoff=False");
+    expect(harness.read("/state/ps.log")).toContain("label=com.docker.compose.project=shop");
+  });
+
+  it("never reports a worker as stopped when Docker doesn't answer", async () => {
+    const harness = harnessForTest();
+    const run = copyServer(harness);
+    harness.write("/state/broken", "");
+    expect(run("worker-status mailer")).toEqual({
+      status: 3,
+      stdout: "",
+      stderr: "opscrew-copy-control: refused docker",
+    });
+  });
+
+  it("starts a worker on the version in .env and forgets it was stopped", async () => {
+    const harness = harnessForTest();
+    const run = copyServer(harness);
+    harness.write(IDLE, "");
+    expect(run("worker-start mailer").status).toBe(0);
+    expect(harness.read("/state/compose.log")).toMatch(
+      new RegExp(`up -d --no-deps --pull never mailer image=${IMAGE}`),
+    );
+    expect(harness.exists(IDLE)).toBe(false);
+
+    harness.write("/state/no-image", "");
+    expect(run("worker-start mailer").stderr).toContain("refused image-missing");
+    harness.write("/srv/apps/shop/.env", "APP_IMAGE=ghcr.io/acme/shop:latest\n");
+    expect(run("worker-start mailer").stderr).toContain("refused env-invalid");
+  });
+
+  it("marks a worker as stopped and sends Docker's own stop, without a shorter time", async () => {
+    const harness = harnessForTest();
+    const run = copyServer(harness);
+    expect(JSON.parse(run("worker-stop mailer").stdout)).toEqual({
+      app: "shop",
+      worker: "mailer",
+      action: "stop",
+    });
+    expect(harness.exists(IDLE)).toBe(true);
+    // The stop goes on after the answer.
+    for (let i = 0; i < 100 && !harness.exists("/state/compose.log"); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    expect(harness.read("/state/compose.log")).toMatch(/ stop mailer image=\n$/);
+  });
+});
+
+describe("the copy-control step with workers", () => {
+  const KEY = ed25519PublicKey();
+
+  it("binds the workers' names into the plan's hash and the key line", () => {
+    const plan = (workers?: string[]) =>
+      planCopyControl({ app: "shop", enabled: true, publicKey: KEY, workers });
+    const hashes = [plan(), plan(["mailer"]), plan(["mailer", "reports"])].map(hostPlanHash);
+    expect(new Set(hashes).size).toBe(3);
+    expect(plan(["mailer", "reports"]).steps[0]?.params).toMatchObject({
+      workers: "mailer,reports",
+      scriptVersion: COPY_CONTROL_WORKERS_VERSION,
+      scriptSha256: copyControlScriptSha256({ workers: true }),
+    });
+    const line = copyControlKeyLine(KEY, "shop", ["mailer", "reports"]);
+    expect(line).toMatch(/^restrict,command="[^"]+ shop --workers mailer,reports" ssh-ed25519 /);
+    expect(line).toMatch(new RegExp(COPY_CONTROL_KEY_LINE_RE));
+    for (const bad of [[], ["a b"], ['x" evil'], ["Mailer"], ["mailer", "mailer"]]) {
+      expect(() => copyControlKeyLine(KEY, "shop", bad)).toThrow();
+    }
+  });
+
+  it("installs, settles, and changes when the names change", async () => {
+    const fake = new FakeHost();
+    const desired = desiredFor(fake);
+    await provision(fake, desired);
+    const { app } = desired;
+    const install = async (workers?: string[]) =>
+      planCopyControl({
+        app,
+        enabled: true,
+        publicKey: KEY,
+        workers,
+        facts: await inspectHost(fake),
+      });
+    const first = await install(["mailer"]);
+    expect(first.steps[0]?.state).toBe("change");
+    await applyApproved(fake, first);
+    const facts = await inspectHost(fake);
+    expect(facts.copyControl?.version).toBe(COPY_CONTROL_WORKERS_VERSION);
+    expect(facts.deployUser?.copyControlKeys).toEqual([copyControlKeyLine(KEY, app, ["mailer"])]);
+    // The deploy key's step keeps the line.
+    expect(planHost(facts, desired, "x").steps.find((s) => s.id === "deploy-key")?.state).toBe(
+      "in-place",
+    );
+    expect((await install(["mailer"])).steps[0]?.state).toBe("in-place");
+
+    // Its own older line is replaced, not taken for a misplaced key.
+    const wider = await install(["mailer", "reports"]);
+    expect(wider.findings).toEqual([]);
+    expect(wider.steps[0]?.state).toBe("change");
+    await applyApproved(fake, wider);
+    expect((await inspectHost(fake)).deployUser?.copyControlKeys).toEqual([
+      copyControlKeyLine(KEY, app, ["mailer", "reports"]),
+    ]);
+    const web = await install();
+    expect(web.findings).toEqual([]);
+    await applyApproved(fake, web);
+    expect((await inspectHost(fake)).deployUser?.copyControlKeys).toEqual([
+      copyControlKeyLine(KEY, app),
+    ]);
+
+    const issues = (lines: string[], workers?: string[]) =>
+      copyControlKeyIsolationIssues({
+        app,
+        publicKey: KEY,
+        servers: [
+          {
+            name: "w-2",
+            role: "copy",
+            workers,
+            facts: {
+              apps: [],
+              previews: [],
+              runners: [],
+              deployUser: { ...facts.deployUser, copyControlKeys: lines },
+            } as never,
+          },
+        ],
+      });
+    expect(issues([copyControlKeyLine(KEY, app, ["mailer"])], ["mailer"])).toEqual([]);
+    expect(issues([copyControlKeyLine(KEY, app, ["mailer"])], ["reports"])).toHaveLength(1);
+  });
+});

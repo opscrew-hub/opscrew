@@ -506,6 +506,94 @@ export const ACTIVE_COPIES_FILE = `${CONTROLLERS_DIR}/active-copies`;
 export const ACTIVE_COPIES_NOTICE_PREFIX = "opscrew-active-copies:";
 
 /**
+ * Per scaled worker on `app` (feature 100), a file of its name with the servers whose copy may run,
+ * one per line, `app` included. Without the file every copy of the worker runs.
+ */
+export const ACTIVE_WORKERS_DIR = `${CONTROLLERS_DIR}/active-workers`;
+
+/**
+ * On a copy server, one empty file per worker the controller stopped there: the copy command
+ * writes it with the stop and removes it with the start, so a deploy there knows a worker that is
+ * finishing its job from one that was started a moment ago.
+ */
+export const IDLE_WORKERS_DIR = `${CONTROLLERS_DIR}/idle-workers`;
+
+/**
+ * The start script's notice with {@link ACTIVE_WORKERS_DIR}'s lists for the copy servers' steps:
+ * `<worker>:<server>,<server>/<worker>:<server>`, which needs no quoting in a remote shell.
+ */
+export const ACTIVE_WORKERS_NOTICE_PREFIX = "opscrew-active-workers:";
+
+/** The enabled workers of `server` whose copies the controller starts and stops (feature 100). */
+export function scaledWorkers(plan: DeployPlan, server: string = APP_SERVER): string[] {
+  const scaled = new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
+  return processServices(plan, server).filter((name) => scaled.has(name));
+}
+
+/**
+ * The shell functions a script on `server` needs to leave the controller's stopped workers alone:
+ * `idle_worker <service>`, true for one that must not run now, and `worker_ids <service>`, its
+ * containers without the one-off ones that read a backlog. On a copy server `$_active_workers`
+ * holds the app server's lists ({@link ACTIVE_WORKERS_NOTICE_PREFIX}), which count only for a
+ * worker with no running container. Nothing without scaled workers on `server`.
+ */
+export function idleWorkerFunctions(plan: DeployPlan, server: string = APP_SERVER): string[] {
+  const scaled = scaledWorkers(plan, server);
+  if (scaled.length === 0) return [];
+  return [
+    "idle_worker() {",
+    `  case "$1" in ${scaled.join(" | ")}) ;; *) return 1 ;; esac`,
+    ...(server === APP_SERVER
+      ? [
+          `  [ -f "${ACTIVE_WORKERS_DIR}/$1" ] || return 1`,
+          `  if grep -qxF ${APP_SERVER} "${ACTIVE_WORKERS_DIR}/$1"; then return 1; fi`,
+        ]
+      : [
+          `  if [ -f "${IDLE_WORKERS_DIR}/$1" ]; then return 0; fi`,
+          '  case "/${_active_workers:-}/" in',
+          `    *"/$1:"*) ;;`,
+          "    *) return 1 ;;",
+          "  esac",
+          '  _iw_list="/${_active_workers:-}/"',
+          '  _iw_list="${_iw_list#*"/$1:"}"',
+          `  case ",\${_iw_list%%/*}," in *,${server},*) return 1 ;; esac`,
+          '  [ -z "$(docker compose ps -q "$1")" ]',
+        ]),
+    "}",
+    "worker_ids() {",
+    `  docker ps -aq --filter label=com.docker.compose.project=${plan.app.name} --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False`,
+    "}",
+    // Creates the stopped worker's container on $APP_IMAGE; one still finishing its job keeps its own.
+    "park_worker() {",
+    '  if [ -n "$(docker compose ps -q "$1")" ]; then',
+    '    echo "The $1 worker is finishing its job here before it stops, so it keeps its version; it starts again on the current one."',
+    "  else",
+    '    docker compose up --no-start --no-deps "$1"',
+    "  fi",
+    "}",
+  ];
+}
+
+/** Prints {@link ACTIVE_WORKERS_NOTICE_PREFIX} on `app` when a worker has a list. */
+function activeWorkersNotice(plan: DeployPlan): string[] {
+  const scaled = scaledWorkers(plan);
+  if (scaled.length === 0) return [];
+  return [
+    '_aw_all=""',
+    `for _aw in ${scaled.join(" ")}; do`,
+    `  [ -f "${ACTIVE_WORKERS_DIR}/$_aw" ] || continue`,
+    '  _aw_csv=""',
+    '  while IFS= read -r _aw_name || [ -n "$_aw_name" ]; do',
+    '    case "$_aw_name" in "" | -* | *[!a-z0-9-]*) continue ;; esac',
+    '    _aw_csv="${_aw_csv:+$_aw_csv,}$_aw_name"',
+    `  done < "${ACTIVE_WORKERS_DIR}/$_aw"`,
+    '  _aw_all="${_aw_all:+$_aw_all/}$_aw:$_aw_csv"',
+    "done",
+    `if [ -n "$_aw_all" ]; then printf '%s%s\\n' ${shellQuote(ACTIVE_WORKERS_NOTICE_PREFIX)} "$_aw_all"; fi`,
+  ];
+}
+
+/**
  * True when `plan` balances remote web copies through the front server's reverse proxy (ADR 0039
  * & ADR 0042 D3/D8), so `start.sh` supports `upstreams` mode and `.controllers/active-copies`.
  */
@@ -1015,11 +1103,22 @@ function processFailed(plan: DeployPlan): string {
  */
 const PREVIOUS_PROCESSES = ".processes.previous";
 
-/** Writes {@link PREVIOUS_PROCESSES} for `services`; nothing without them. */
-export function recordProcesses(services: readonly string[]): string[] {
+/** Beside {@link PREVIOUS_PROCESSES}: the workers the controller had stopped then (feature 100). */
+const IDLE_PROCESSES = ".processes.idle";
+
+/**
+ * Writes {@link PREVIOUS_PROCESSES} for `services`; nothing without them. With `scaled`, one the
+ * controller stopped goes to {@link IDLE_PROCESSES} instead, though its container may still be
+ * finishing a job ({@link idleWorkerFunctions}).
+ */
+export function recordProcesses(services: readonly string[], scaled = false): string[] {
   if (services.length === 0) return [];
   return [
+    ...(scaled ? [`: > ${IDLE_PROCESSES}`] : []),
     `for service in ${services.join(" ")}; do`,
+    ...(scaled
+      ? [`  if idle_worker "$service"; then echo "$service" >> ${IDLE_PROCESSES}; continue; fi`]
+      : []),
     '  if [ -n "$(docker compose ps -q "$service")" ]; then echo "$service"; fi',
     `done > ${PREVIOUS_PROCESSES}`,
   ];
@@ -1027,14 +1126,25 @@ export function recordProcesses(services: readonly string[]): string[] {
 
 /**
  * The rollback's workers and cron: those in {@link PREVIOUS_PROCESSES} start again on
- * `$APP_IMAGE`, the others stop, so a service this deploy added never runs on the old image.
+ * `$APP_IMAGE`, the others stop, so a service this deploy added never runs on the old image. With
+ * `scaled` ({@link idleWorkerFunctions}), a worker the controller stopped gets its container
+ * created on `$APP_IMAGE` and not started, and one it started since the deploy goes back too.
  */
-function restoreProcesses(services: readonly string[]): string[] {
+function restoreProcesses(services: readonly string[], scaled = false): string[] {
   if (services.length === 0) return [];
   return [
     'up=""',
     'stop=""',
     `for service in ${services.join(" ")}; do`,
+    ...(scaled
+      ? [
+          '  if idle_worker "$service"; then park_worker "$service"; continue; fi',
+          `  if grep -qxF "$service" ${IDLE_PROCESSES} 2> /dev/null; then`,
+          '    if [ -n "$(docker compose ps -q "$service")" ]; then up="$up $service"; else park_worker "$service"; fi',
+          "    continue",
+          "  fi",
+        ]
+      : []),
     `  if grep -qxF "$service" ${PREVIOUS_PROCESSES} 2> /dev/null; then up="$up $service"; else stop="$stop $service"; fi`,
     "done",
     'if [ -n "$up" ]; then docker compose up -d --no-deps $up; fi',
@@ -1046,16 +1156,40 @@ function restoreProcesses(services: readonly string[]): string[] {
  * Starts `services` (the workers and cron) on `$APP_IMAGE`; Compose recreates only those whose
  * image or settings changed. Then each container must stay running, with the restart count it
  * started with, for {@link PROCESS_CHECK_SECONDS}; otherwise the `failed` lines run for the first
- * that did not (`$service`, its container `$id`: they say why) and the script exits 1.
+ * that did not (`$service`, its container `$id`: they say why) and the script exits 1. With
+ * `scaled` ({@link idleWorkerFunctions}), a worker the controller stopped gets its container
+ * created on `$APP_IMAGE` and not started.
  */
-export function startProcesses(services: readonly string[], failed: readonly string[]): string[] {
+export function startProcesses(
+  services: readonly string[],
+  failed: readonly string[],
+  scaled = false,
+): string[] {
   if (services.length === 0) return [];
+  if (scaled) {
+    const each = ["for service in $running; do", '  for id in $(worker_ids "$service"); do'];
+    return [
+      'running=""',
+      `for service in ${services.join(" ")}; do`,
+      '  if idle_worker "$service"; then park_worker "$service"; else running="$running $service"; fi',
+      "done",
+      'if [ -n "$running" ]; then',
+      ...["docker compose up -d --no-deps $running", ...watched(each, failed)].map(
+        (line) => `  ${line}`,
+      ),
+      "fi",
+    ];
+  }
   const each = [
     `for service in ${services.join(" ")}; do`,
     '  for id in $(docker compose ps -aq "$service"); do',
   ];
+  return [`docker compose up -d --no-deps ${services.join(" ")}`, ...watched(each, failed)];
+}
+
+/** {@link startProcesses}'s check of the containers the `each` loops go through. */
+function watched(each: readonly string[], failed: readonly string[]): string[] {
   return [
-    `docker compose up -d --no-deps ${services.join(" ")}`,
     'started=""',
     ...each,
     `    started="$started $id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"`,
@@ -2787,7 +2921,8 @@ export function switchCommands(
   const canary = o.preview !== true && canaryOnServer(plan);
   const data = databaseRollback(plan, o);
   const others = changesOthers(plan, o);
-  const record = recordProcesses(processServices(plan));
+  const scaled = scaledWorkers(plan).length > 0;
+  const record = recordProcesses(processServices(plan), scaled);
   const release =
     plan.app.releaseCommand === undefined
       ? []
@@ -2927,6 +3062,7 @@ export function switchCommands(
     ...(canary ? canaryPercentCheck() : []),
     ...(o.preview === true ? [] : wakeStoppedLines(plan, APP_SERVER, { canary })),
     ...keepFailed(plan),
+    ...idleWorkerFunctions(plan),
     ...(autoscaleCopies ? [] : [EDGE_FUNCTION]),
     ...pull,
     ...(canary && preReleaseServices.length > 0
@@ -2988,10 +3124,14 @@ export function switchCommands(
     ...(hasWeb ? [] : edgeCommands(plan, edgeFiles)),
     ...(agent ? agentRestart(appFolder(plan)) : []),
     ...(gameAgent ? gameAgentRestart(plan, appFolder(plan)) : []),
-    ...startProcesses(processServices(plan), [
-      `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
-      'keep_failed "$service" "$id" "process $service"',
-    ]),
+    ...startProcesses(
+      processServices(plan),
+      [
+        `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
+        'keep_failed "$service" "$id" "process $service"',
+      ],
+      scaled,
+    ),
     ...writeReleaseRecord(o),
     ...(o.preview === true
       ? []
@@ -3014,6 +3154,7 @@ export function switchCommands(
           "fi",
         ]
       : []),
+    ...activeWorkersNotice(plan),
     `echo finished > ${START_OUTCOME}`,
     ...(agent ? ["progress switch done"] : []),
   ];
@@ -3485,7 +3626,7 @@ export function rollbackCommands(
         ? { writeEnv: writeEnvFor(plan, APP_SERVER, WRITE_ENV_WITH_IDS) }
         : {},
     ),
-    ...restoreProcesses(processServices(plan)),
+    ...restoreProcesses(processServices(plan), scaledWorkers(plan).length > 0),
     // The game-server agent a database rollback stopped with the app (stopApp).
     ...(game === undefined ? [] : [game]),
   ];
@@ -3502,6 +3643,7 @@ export function rollbackCommands(
     ...(agent ? [rollbackProgress(START_OUTCOME)] : []),
     'RUN_IMAGE="$1"',
     ...keepFailed(plan),
+    ...idleWorkerFunctions(plan),
     EDGE_FUNCTION,
     ...valuesChanged(plan, APP_SERVER),
     ...(data
@@ -3712,12 +3854,14 @@ export function copyServerPrepullCommands(plan: DeployPlan, server: string): str
  * saves `.env` to `.env.previous`, switches the web copy through its WireGuard-bound `app-proxy`
  * and verifies HTTP health on `<wg_ip>:18090` (for web copies), starts and checks any workers
  * placed on `server`, and writes `finished` to `.start.outcome`. Never runs `release` or `cron`.
+ * With scaled workers there (feature 100), the word after the mode holds the app server's lists.
  */
 export function copyServerSwitchCommands(plan: DeployPlan, server: string): string[] {
   const isWebCopy = plan.app.servers?.includes(server) ?? false;
   const edgeCopy = isWebCopy && !usesManagedLoadBalancer(plan);
   const canary = isWebCopy && canaryOnServer(plan);
   const workers = processServices(plan, server);
+  const scaled = scaledWorkers(plan, server).length > 0;
   const hosts = proxyHosts(plan, undefined);
   const writeEnv = markSwitched(writeEnvFor(plan, server));
   const [primaryHost] = siteHosts(plan);
@@ -3751,10 +3895,15 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
         'if [ "$MODE" = inactive ]; then',
         `  ${markSwitched(writeEnvFor(plan, server), `echo ${INACTIVE_SWITCH} > ${START_SWITCHED}`)}`,
         "  docker compose up --no-start --no-deps app",
-        ...startProcesses(workers, [
-          `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
-          'keep_failed "$service" "$id" "process $service"',
-        ]).map((line) => `  ${line}`),
+        ...(scaled ? recordProcesses(workers, scaled).map((line) => `  ${line}`) : []),
+        ...startProcesses(
+          workers,
+          [
+            `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
+            'keep_failed "$service" "$id" "process $service"',
+          ],
+          scaled,
+        ).map((line) => `  ${line}`),
         ...pruneAppImagesCommands().map((line) => `  ${line}`),
         `  echo finished > ${START_OUTCOME}`,
         "  exit 0",
@@ -3771,10 +3920,15 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     ...(isWebCopy ? activeRolloutRefusal(plan) : []),
     'target="${1:-}"',
     ...(canary
-      ? ['MODE="${2:-deploy}"', 'CANARY_PERCENT="${3:-}"']
-      : edgeCopy
-        ? ['MODE="${2:-deploy}"']
-        : []),
+      ? [
+          'MODE="${2:-deploy}"',
+          ...(scaled ? ['_active_workers="${3:-}"'] : []),
+          `CANARY_PERCENT="\${${scaled ? 4 : 3}:-}"`,
+        ]
+      : [
+          ...(edgeCopy ? ['MODE="${2:-deploy}"'] : []),
+          ...(scaled ? [`_active_workers="\${${edgeCopy ? 3 : 2}:-}"`] : []),
+        ]),
     ...IMAGE_REF,
     'if [ -z "$target" ] || ! image_ref "$target"; then',
     `  echo ${shellQuote(`::error::The deploy step of the copy server ${server} was given no image digest it can use, so nothing changed there. Run the workflow again.`)}`,
@@ -3789,10 +3943,11 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     'export APP_IMAGE="$target"',
     'RUN_IMAGE="$target"',
     ...keepFailed(plan),
+    ...idleWorkerFunctions(plan, server),
     ...wakeStoppedLines(plan, server),
     ...inactiveBranch,
     ...(canary ? canaryStartLines(plan, false) : []),
-    ...recordProcesses(workers),
+    ...recordProcesses(workers, scaled),
     ...(isWebCopy
       ? switchCopyApp(
           plan,
@@ -3807,10 +3962,14 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
         )
       : [writeEnv]),
     ...copyHealthCheck,
-    ...startProcesses(workers, [
-      `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
-      'keep_failed "$service" "$id" "process $service"',
-    ]),
+    ...startProcesses(
+      workers,
+      [
+        `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
+        'keep_failed "$service" "$id" "process $service"',
+      ],
+      scaled,
+    ),
     ...(canary
       ? [
           'if [ "$MODE" != canary ]; then',
@@ -3860,7 +4019,7 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
             ...switchBack().map((line) => `  ${line}`),
             "fi",
           ]),
-    ...restoreProcesses(workers),
+    ...restoreProcesses(workers, scaledWorkers(plan, server).length > 0),
   ];
   return [
     ...SCRIPT_ROOTS,
@@ -3873,6 +4032,7 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
     ...heldRefusal(plan, {}, "held"),
     'RUN_IMAGE="$1"',
     ...keepFailed(plan),
+    ...idleWorkerFunctions(plan, server),
     ...valuesChanged(plan, server),
     ...BEFORE_SWITCH_BACK,
     ...keepLines,
