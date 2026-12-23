@@ -165,6 +165,17 @@ describe("retarget for a site: the refusals, before any change", () => {
     expect(error.message).toContain("has no live deployment on this computer");
   });
 
+  it("refuses a site that takes only promotions, before any change", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...sitePlan({ provider: "github-pages", deployed: true }),
+      environment: { deploySource: { from: "promote", source: "staging" } },
+    });
+    const error = await refusal(await project(plan), { to: "cloudflare-workers" }, plan);
+    expect(error.message).toContain("takes only promotions");
+    expect(error.message).toContain("Nothing was changed.");
+    expect(error.hint).toContain("opscrew env set prod --from <branch>");
+  });
+
   it("moves only prod to GitHub Pages, and only while the app has no other environment", async () => {
     const staging = sitePlan({ environment: "staging", deployed: true });
     const deps = await project(staging, { environment: "staging" });

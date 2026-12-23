@@ -9,6 +9,7 @@ import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templa
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
+import { followsBranch } from "../environments/branches";
 import type { GitHubSetup } from "../provision/credentials";
 import type { ProvisionServices } from "../provision/types";
 import {
@@ -50,6 +51,32 @@ export async function withDeploysPaused<T>(
   } finally {
     await resumeDeploys(deps, github, plan);
   }
+}
+
+/**
+ * Runs `deploy`, a run of the deploy workflow with an image, inside a window's
+ * {@link withDeploysPaused}. The workflow of an environment that follows a branch deploys a named
+ * image while its deploys are paused; one that takes only promotions skips it, so there the
+ * window's own pause ends for the run. Then it is set again, with a wait for a deploy that came
+ * meanwhile. When `deploy` fails the pause stays ended, as the window ends then.
+ */
+export async function withDeployInWindow<T>(
+  deps: Deps,
+  github: GitHub,
+  plan: DeployPlan,
+  services: Pick<ProvisionServices, "sleep" | "now">,
+  command: string,
+  deploy: () => Promise<T>,
+): Promise<T> {
+  if (followsBranch(plan)) return deploy();
+  await clearDeployPause(deps, github, plan, "move");
+  const result = await deploy();
+  await pauseForWindow(deps, github, plan, deps.clock.now().toISOString());
+  await waitForDeploys(deps, github, plan, services, {
+    outcome: "OpsCrew did not go on.",
+    hint: `Let it end (https://github.com/${github.owner}/${github.repo}/actions), then run \`${command}\` again.`,
+  });
+  return result;
 }
 
 /**

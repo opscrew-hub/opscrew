@@ -546,7 +546,7 @@ describe.skipIf(!findExecutable("git"))("the deploy's credentials for the new ac
 
     m.h.github.registry.artifacts.set(501, [artifact]);
     expect(await add()).toBeUndefined();
-    expect(new Set(asked)).toEqual(new Set([a.id]));
+    expect(new Set(asked)).toEqual(new Set([a.accountId]));
     expect(m.h.github.inputs).toEqual([{ run: "501", sha256 }]);
     expect(m.h.github.dispatches.map((run) => run.ref)).toEqual(["main"]);
     // Done already: nothing is asked of the Worker or GitHub again.

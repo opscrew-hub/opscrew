@@ -101,6 +101,9 @@ expected length. Nothing changes until you continue.
      web server files when the app comes from your Portainer, or Portainer's stack template when
      it goes there), OpsCrew opens one pull request with them and stops; merge it and run
      `npx opscrew retarget` again.
+   - An environment that takes only promotions gets the image its old side runs. OpsCrew checks it
+     as `opscrew promote` does, for the new server's processor too, before it creates or stores
+     anything.
    - When the move copies data to a server, its deploys there bring up only the app's image and
      its services until the copy: the release command and the app start on the copied data, so an
      app whose migrations need its existing tables never runs on an empty database. OpsCrew checks that the image is there and the services run. A deploy workflow on

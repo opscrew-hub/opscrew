@@ -40,6 +40,7 @@ import { rubySettingsOf } from "../design/ruby-runtime";
 import { withoutServerCost } from "../design/servers";
 import { ownServerFreeDiskGb } from "../design/sizing";
 import { deployStrategyFor, ROLLING_NOTE, snapshotSettings } from "../design/strategy";
+import { followsBranch } from "../environments/branches";
 import { recordOwnServerAnswers } from "../interview/own-server";
 import { recordPortainerAnswers } from "../interview/portainer";
 import type { NetworkHostFacts } from "../network";
@@ -80,6 +81,7 @@ import { endMoveServers, startMoveServers } from "./servers";
 import { auditStep, type MoveSession, openSession, saveMove, userRecords } from "./session";
 import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import type { SideVolume } from "./sides/types";
+import { firstDeployInputs } from "./steps";
 import {
   ABORT_COMMAND,
   downtimeUntilDnsChange,
@@ -765,12 +767,15 @@ export function moveSummary(
       : to.provider === "own"
         ? `Set up ${fresh} for the app with a host plan you approve by its hash, beside any other apps there.`
         : "Check your Portainer environment for the app's stacks.";
+  const run = followsBranch(plan)
+    ? `run the deploy workflow on ${plan.cicd.branch}`
+    : `run the deploy workflow with the version ${old} runs`;
   const deploy =
     to.provider === "portainer"
       ? `Point the GitHub deploy secrets at ${fresh}, set up the app's stacks there with the version ${old} runs (a stack plan you approve by its hash) and check the app; the stack's Caddy stays stopped until the switch.`
       : to.provider === "own" && to.shares !== undefined
-        ? `Point the GitHub deploy secrets at the server of "${to.shares.app}", run the deploy workflow on ${plan.cicd.branch} and check the app there${services}; the proxy there keeps serving "${to.shares.app}", and is reloaded for the app once DNS switches.`
-        : `Point the GitHub deploy secrets at ${fresh}, run the deploy workflow on ${plan.cicd.branch} and check the app there${services}; its web server stays stopped until the switch.`;
+        ? `Point the GitHub deploy secrets at the server of "${to.shares.app}", ${run} and check the app there${services}; the proxy there keeps serving "${to.shares.app}", and is reloaded for the app once DNS switches.`
+        : `Point the GitHub deploy secrets at ${fresh}, ${run} and check the app there${services}; its web server stays stopped until the switch.`;
   return {
     from,
     to,
@@ -1179,6 +1184,8 @@ export async function startMove(
     const fresh = moveSide(session, "new");
     // The new Portainer's record and token, before any change.
     if (fresh.kind === "portainer") await (await fresh.docker(session)).close();
+    // The version the new side starts with, when it is the one that runs now.
+    await firstDeployInputs(session, "Nothing was changed.");
     deps.reporter.step(`Measuring the app's data on ${sideWords(plan.target, "old")}`);
     const volumes = await old.volumes(session);
     const empty = await emptyChoices(deps, plan, volumes, options);

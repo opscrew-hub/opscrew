@@ -29,7 +29,8 @@ import { checksInActions } from "../check/settings";
 import { failureReason } from "../destroy/deletion";
 import { commandFlags } from "../environments/choice";
 import { requireCopiesStopped } from "../move/copies";
-import { withDeploysPaused } from "../move/deploys";
+import { withDeployInWindow, withDeploysPaused } from "../move/deploys";
+import { imageInputs } from "../promote/redeploy";
 import { shortImage } from "../rollback/versions";
 import { pollUntil, readServerAddresses, readValidJson, type ServerAddress } from "../shared";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
@@ -964,7 +965,9 @@ async function preCopy(
         }
         if (image === undefined) return;
         started = true;
-        await startOnData(session, { fresh, image, detail: SERVING });
+        await withDeployInWindow(deps, session.github, plan, session.services, RUN_COMMAND, () =>
+          startOnData(session, { fresh, image, detail: SERVING }),
+        );
         // Its workers and cron would write to the copy while the old app's write to the data.
         await audited(session, "stop app", freshWords, () => fresh.stopApp(session), SERVING);
         await audited(
@@ -1170,7 +1173,19 @@ async function startOnData(
   ctx: { fresh: MoveSide; image: string; detail?: string },
 ): Promise<void> {
   const { fresh, image, detail } = ctx;
-  const words = sideWords(session.plan.target, "new");
+  const { deps, plan, github } = session;
+  const words = sideWords(plan.target, "new");
+  const inputs = await imageInputs(
+    deps,
+    { api: session.githubApi, owner: github.owner, repo: github.repo },
+    plan,
+    image,
+    {
+      where: words,
+      unchanged: "Nothing was deployed.",
+      hint: `Put a version of the app built for it there (\`opscrew promote --to ${deps.paths.environment}\`).`,
+    },
+  );
   await audited(
     session,
     "let the deploys start the app on its data",
@@ -1180,7 +1195,7 @@ async function startOnData(
   );
   await runDeployWorkflow(session, {
     inputs: {
-      [ROLLBACK_INPUTS.digest]: image.slice(image.indexOf("@") + 1),
+      ...inputs,
       [ROLLBACK_INPUTS.rollback]: "false",
     },
     purpose: `with the image deployed on ${words} (${shortImage(image)}), on its data`,

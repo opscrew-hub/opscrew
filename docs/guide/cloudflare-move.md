@@ -197,6 +197,7 @@ Then, each from a plan you approve:
 4. **GitHub's extra deploy secrets:** the new account's Access credentials, and a site's account id
    and deploy token, next to the old ones (see [Deploys during the move](#deploys-during-the-move)).
    For a site, its deploy workflow then runs, so the new account's Worker runs the current code.
+   A site or an app that takes only promotions gets the build it runs now, here and at the finish.
 5. **The first copy of each R2 bucket** (see [R2 buckets](#r2-buckets)).
 6. **The mark:** a TXT record whose name starts with `_opscrew-move.`, in the new zone, which tells any
    repository's switch that the app is ready. It holds the app's name, its environments, its

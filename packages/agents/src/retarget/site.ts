@@ -23,6 +23,7 @@ import {
   requireServerlessFit,
   serverlessTargetFor,
 } from "../design/serverless";
+import { followsBranch } from "../environments/branches";
 import { readRequirements } from "../provision";
 import { carryRecords, hasDeployment } from "../shared";
 import { auditStep, moveOf, saveMove, warnUnusedApproval } from "./session";
@@ -148,6 +149,23 @@ async function requirePagesMove(deps: PhaseDeps, plan: DeployPlan): Promise<void
 }
 
 /**
+ * Refuses a site's move for an environment that takes only promotions: each host gets its first
+ * deploy from a build of the branch, and what GitHub Pages serves is no build `opscrew promote`
+ * could put on the other host.
+ */
+function requireBuildsItself(deps: PhaseDeps, plan: DeployPlan): void {
+  if (followsBranch(plan)) return;
+  const name = deps.paths.environment;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The ${name} environment takes only promotions, and a site moves to another host with a build of its own branch. Nothing was changed.`,
+    {
+      hint: `Let it follow a branch for the move (\`opscrew env set ${name} --from <branch>\`, then \`opscrew provision\`), then run \`${RUN_COMMAND}\` again.`,
+    },
+  );
+}
+
+/**
  * Refuses a move to GitHub Pages while the repository has a GitHub Pages site already: the move
  * turns on a site of its own, which an abort removes, so it never takes over one it did not make.
  */
@@ -240,6 +258,7 @@ async function startSiteMove(
   }
   if (plan.deployment.destroyedAt !== undefined || !hasDeployment(plan)) throw nothingLive(plan);
   if (to === "github-pages") await requirePagesMove(deps, plan);
+  requireBuildsItself(deps, plan);
   const next = await siteOn(deps, plan, to);
   const retarget: Retarget = {
     from: { target: from, deploy: plan.deploy },

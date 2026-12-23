@@ -33,7 +33,9 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { followsBranch, onWorkflowBranch } from "../environments/branches";
 import { moveShell } from "../move/shells";
+import { imageInputs } from "../promote/redeploy";
 import { originTlsSecret } from "../provision/origin-tls";
 import {
   type PlannedStacks,
@@ -44,6 +46,7 @@ import { recordedEdge } from "../provision/render";
 import { deploySecretPlace, placeText } from "../provision/secrets";
 import { offsiteEnvFile, offsiteValues } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
+import { readDeployed } from "../retarget/server-ops";
 import { runDeployWorkflow } from "../retarget/site-steps";
 import { type AppValues, withAppEnv } from "../rotate/app-values";
 import { knownRecipients } from "../secrets/store";
@@ -364,14 +367,18 @@ function changeHash(
  * deploy secrets on the server and starts the app on them.
  * @throws OpsCrewError when it could not run or did not succeed.
  */
-async function runDeploy(session: MoveSession, environment: MoveEnvironment): Promise<void> {
+async function runDeploy(
+  session: MoveSession,
+  environment: MoveEnvironment,
+  inputs: Record<string, string>,
+): Promise<void> {
   const { command } = session;
   await requireNoPromotion(session, environment, true);
   const github = { ...session.github, api: session.githubApi };
   await runDeployWorkflow(
     environmentDeps(session, environment),
     github,
-    environment.plan,
+    onWorkflowBranch(environment.plan, session.github.defaultBranch),
     MOVE_PHASE,
     {
       purpose: `so ${appWords(environment)} runs on its settings for ${accountWords(session.accounts.b)}`,
@@ -379,7 +386,54 @@ async function runDeploy(session: MoveSession, environment: MoveEnvironment): Pr
       unsuccessfulHint: `Open the run to see what failed and push a fix, then run \`${command}\` again.`,
       environment: environment.environment,
     },
+    inputs,
   );
+}
+
+/**
+ * The inputs of step 1's deploy: none for an environment that follows a branch, which builds it;
+ * the image its server runs for one that takes only promotions, read before anything is asked or
+ * stored.
+ */
+async function deployInputs(
+  session: MoveSession,
+  environment: MoveEnvironment,
+): Promise<Record<string, string>> {
+  const { plan, environment: name } = environment;
+  if (followsBranch(plan)) return {};
+  const deps = environmentDeps(session, environment);
+  const where = serverWords(plan);
+  const words = {
+    where,
+    unchanged: "Nothing was changed.",
+    hint: `Deploy a version of the app there first (\`opscrew promote --to ${name}\`), then run \`${session.command}\` again.`,
+  };
+  const { remote } = await moveShell(deps, plan, session.services, APP_SERVER);
+  const { image } = await readDeployed(remote, {
+    folder: appDir(plan),
+    redact: (text) => deps.redactor.redact(text),
+  }).catch((error: unknown) => {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      replaceNames(
+        `OpsCrew could not read which version of the app runs on ${where}: ${reasonOf(error)}. ${words.unchanged}`,
+        [remote.host],
+        where,
+      ),
+      {
+        hint: `Check that ${where} is on and reachable (\`opscrew status\`), then run \`${session.command}\` again.`,
+      },
+    );
+  });
+  if (image === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew cannot tell which version of the app runs on ${where} (its last deploy left no image there by digest), and ${name} takes only the images \`opscrew promote\` deploys. ${words.unchanged}`,
+      { hint: words.hint },
+    );
+  }
+  const { owner, repo } = session.github;
+  return imageInputs(deps, { api: session.githubApi, owner, repo }, plan, image, words);
 }
 
 /** Step 1 on a server: B's deploy secrets in one approval, then one deploy. */
@@ -393,6 +447,8 @@ async function serverPointAtB(
   const hash = changeHash(session, environment, set);
   const applied = await readApplied(environment);
   const done = applied?.sha256 === hash && applied.deployed === true;
+  // No deploy runs when none ever ran on the server.
+  const inputs = done || serverMissingAppEnv ? {} : await deployInputs(session, environment);
   const name = environment.environment;
   const title = `Give the deploy secrets of ${name} their values for ${accountWords(session.accounts.b)}`;
   const details = [
@@ -458,7 +514,7 @@ async function serverPointAtB(
         await writeApplied(environment, { sha256: hash, deployed: true });
         return;
       }
-      await runDeploy(session, environment);
+      await runDeploy(session, environment, inputs);
       await writeApplied(environment, { sha256: hash, deployed: true });
     },
   };
