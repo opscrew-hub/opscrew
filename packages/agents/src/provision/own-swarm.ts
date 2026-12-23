@@ -120,6 +120,12 @@ function formatSwarmPlanDetails(plan: SwarmHostPlan, multiManagerNote?: string):
       ? [`Environment keys (streamed on stdin only): ${plan.envKeys.join(", ")}`]
       : []),
     ...(multiManagerNote !== undefined ? ["", multiManagerNote] : []),
+    ...(plan.replacingExisting
+      ? [
+          "",
+          "The stack already runs. Applying this plan deploys it again, also when nothing changed since the last deploy.",
+        ]
+      : []),
   ];
   return lines.join("\n");
 }
