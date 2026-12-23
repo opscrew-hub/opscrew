@@ -3,7 +3,8 @@
  *
  * Runs inside the pinned Node image with `--network none --read-only` and no Docker socket or
  * mounts: reads one JSON document from stdin (capped at 256 KiB), runs the pure policy evaluator,
- * and writes one compact JSON decision line to stdout. Zero side effects.
+ * and writes one compact JSON decision line to stdout; with workers, one more per other party, none
+ * of them a change. Zero side effects.
  */
 import { exit, stderr, stdin, stdout } from "node:process";
 import { evaluateControllerDecision } from "./decision";
@@ -51,7 +52,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  stdout.write(`${JSON.stringify(result.decision)}\n`);
+  for (const decision of [result.decision, ...(result.others ?? [])]) {
+    stdout.write(`${JSON.stringify(decision)}\n`);
+  }
 }
 
 await main();

@@ -40,7 +40,10 @@ export type AppMemoryInput = {
   app: Pick<DeployPlan["app"], "memoryMb">;
 } & Pick<DeployPlan, "processes" | "services"> &
   Partial<
-    Pick<DeployPlan, "observability" | "servers" | "companions" | "headscale" | "gameServer">
+    Pick<
+      DeployPlan,
+      "observability" | "servers" | "companions" | "headscale" | "scaling" | "gameServer"
+    >
   >;
 
 /**
@@ -106,7 +109,9 @@ function ownMemoryLimits(plan: AppMemoryInput): MemoryLimit[] {
  * `cronMemoryMb`), each enabled service with its pooler ({@link serviceMemoryLimits}), then each enabled add-on with all its containers (Beszel:
  * its hub in hub mode, its agent and its Docker proxy; Grafana Alloy: Alloy and its Docker proxy,
  * once, at monitoring's limits when monitoring is on), and with monitoring on the app's server the
- * stack ({@link monitoringLimits}).
+ * stack ({@link monitoringLimits}). Workers that scale on their queue (100) count one container
+ * more, the largest of them: their backlog commands run in it one at a time, each at its worker's
+ * own limit.
  */
 export function appMemoryLimits(plan: AppMemoryInput): MemoryLimit[] {
   const cron = cronMemoryMb(plan);
@@ -114,11 +119,18 @@ export function appMemoryLimits(plan: AppMemoryInput): MemoryLimit[] {
   const grafana = plan.observability?.grafanaCloud;
   const headscale = plan.headscale?.enabled === true ? plan.headscale : undefined;
   const monitoring = monitoringLimits(plan, APP_SERVER);
+  const scaled = new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
+  const readings = plan.processes.workers
+    .filter((worker) => worker.enabled && scaled.has(worker.name))
+    .map((worker) => worker.memoryMb);
   return [
     ...ownMemoryLimits(plan),
     ...plan.processes.workers
       .filter((worker) => worker.enabled)
       .map((worker) => ({ name: worker.name, memoryMb: worker.memoryMb * worker.count })),
+    ...(readings.length === 0
+      ? []
+      : [{ name: "the backlog reading", memoryMb: Math.max(...readings) }]),
     ...(cron === undefined ? [] : [{ name: "cron", memoryMb: cron }]),
     ...serviceMemoryLimits(plan.services),
     ...companionsOf(plan).map((companion) => ({

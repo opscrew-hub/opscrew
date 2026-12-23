@@ -61,7 +61,7 @@ export class FakeDatabaseServer implements RemoteExec {
     if (this.fail?.test(command) || (input !== undefined && this.fail?.test(input))) {
       return { exitCode: 1, stdout: "", stderr: "something broke" };
     }
-    if (command.endsWith("docker compose ps --status running --services")) {
+    if (command.includes("docker compose ps --status running --services")) {
       return ok([...this.running].map((name) => `${name}\n`).join(""));
     }
     if (command.startsWith("df ")) {

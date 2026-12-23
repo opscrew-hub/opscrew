@@ -11,9 +11,16 @@ import { errorMessage, OpsCrewError } from "@opscrew/core";
 import type { CloudflareMove, DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { resolveAccount } from "../domain/common";
+import { commandFlags } from "../environments/choice";
 import { environmentDeployed } from "../environments/list";
 import { type CloudflareSetup, setupCloudflare, setupGitHub } from "../provision";
-import { existingStateEngine, githubClientFromToken, requireGitRepo } from "../shared";
+import {
+  existingStateEngine,
+  githubClientFromToken,
+  readOwnServer,
+  requireGitRepo,
+} from "../shared";
+import { firstAppFolderNeeded } from "../shares/reference";
 import { requireNoGameMigrationInEnvs, requireNoPreviews, requireNoRetarget } from "./checks";
 import { readMoveRecords, recordedMove } from "./record";
 import { A_TOKEN_VAR, B_TOKEN_VAR, bug, MOVE_COMMAND, refusal } from "./texts";
@@ -298,14 +305,37 @@ async function targetAccount(
 }
 
 /**
- * Opens the move's session, checking before any change: the app's environments read (previews and
- * a retarget refused), both tokens set and working (registered with the redactor before any call),
- * the zone (the recorded move's, else `dns.zone` or the zone A's token finds for `dns.domain` of
- * the first deployed environment), A's account from A's zone, the covered environments (every
- * deployed one in the zone; one in another zone stays, one not deployed is skipped), B's account
- * (`--to`, or the record's) not A, B's zone and its `CloudflareSetup` when B has it (a moved one
- * counts as none), the other apps' hostnames in A's zone while it is active, GitHub, and the
- * engine with the state passphrase as `existingStateEngine` reads them.
+ * Stops, before any change, when an environment of the app runs beside another app on the server
+ * OpsCrew created for that app and knows that app only by the server's facts (feature 095): the
+ * move needs that app's repository folder on this computer.
+ */
+async function requireFirstAppFolder(
+  environments: readonly MoveEnvironment[],
+  command: string,
+): Promise<void> {
+  for (const { paths, plan } of environments) {
+    if (plan.target.provider !== "own" || plan.target.shares === undefined) continue;
+    const shares = (await readOwnServer(paths))?.shares;
+    if (shares === undefined || !("facts" in shares)) continue;
+    const flags = await commandFlags(paths.root, paths.environment, paths.app);
+    throw firstAppFolderNeeded(
+      shares,
+      "A move to another Cloudflare account",
+      `Run \`opscrew interview${flags}\` and answer server.shares with that app's repository folder on this computer, then run \`${command}\` again.`,
+    );
+  }
+}
+
+/**
+ * Opens the move's session, checking before any change: the app's environments read (previews, a
+ * retarget and a shared server known only by the server's facts refused), both tokens set and
+ * working (registered with the redactor before any call), the zone (the recorded move's, else
+ * `dns.zone` or the zone A's token finds for `dns.domain` of the first deployed environment), A's
+ * account from A's zone, the covered environments (every deployed one in the zone; one in another
+ * zone stays, one not deployed is skipped), B's account (`--to`, or the record's) not A, B's zone
+ * and its `CloudflareSetup` when B has it (a moved one counts as none), the other apps' hostnames
+ * in A's zone while it is active, GitHub, and the engine with the state passphrase as
+ * `existingStateEngine` reads them.
  */
 export async function openMoveSession(
   deps: PhaseDeps,
@@ -317,6 +347,7 @@ export async function openMoveSession(
   const all = await readMoveRecords(paths);
   await requireNoPreviews(paths);
   await requireNoRetarget(paths, all);
+  await requireFirstAppFolder(all, command);
   await requireNoGameMigrationInEnvs(paths, all);
   const again = `then run \`${command}\` again`;
   const aToken = requireToken(

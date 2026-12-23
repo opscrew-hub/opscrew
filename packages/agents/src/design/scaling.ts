@@ -1,5 +1,6 @@
 import {
   AUTOSCALE_CREDENTIAL_DISCLOSURE,
+  AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
 } from "@opscrew/connector-ssh-host";
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
@@ -143,7 +144,8 @@ const POSTGRES_CONNECTIONS = { max: 100, reserved: 3 } as const;
 /**
  * Refuses a `poolSize` the plan sets that doesn't fit PostgreSQL's connections beside the direct
  * ones the plan knows (100, FR-10022): one for the release command and one for each copy of each
- * enabled worker on each of its servers. A plan without `poolSize` is never refused.
+ * enabled worker on each of its servers, at the most copies a scaled worker may have. A plan
+ * without `poolSize` is never refused.
  * `source`: the environment the plan takes its services and workers from, where `poolSize` and a
  * worker's `count` are changed; a worker's servers are the plan's own.
  * @throws OpsCrewError `INVALID_INPUT` with each number counted, what to change and where.
@@ -368,12 +370,24 @@ export function loadBalancerDesignLines(plan: Pick<DeployPlan, "target" | "scali
  *   recipe's limits (`AUTOSCALE_CREDENTIAL_DISCLOSURE`).
  * - In version 1 kept-pool mode (`billing: "kept"`), states plainly that stopping idle copy
  *   containers saves no money because the servers stay provisioned (`AUTOSCALE_V1_NO_SAVINGS_NOTICE`).
+ * - For workers that scale on their queue (100), who can change what a backlog command does, that
+ *   it saves no money, and, with `minCopies: 0`, how long a first job waits.
  */
 export function autoscaleDesignLines(plan: Pick<DeployPlan, "scaling">): string[] {
   const policy = plan.scaling?.autoscale;
-  if (policy === undefined) return [];
+  const workers = plan.scaling?.workerAutoscale?.workers ?? [];
+  if (policy === undefined && workers.length === 0) return [];
   return [
-    ...(policy.billing === "kept" ? [AUTOSCALE_V1_NO_SAVINGS_NOTICE] : []),
+    ...(policy?.billing === "kept" ? [AUTOSCALE_V1_NO_SAVINGS_NOTICE] : []),
     AUTOSCALE_CREDENTIAL_DISCLOSURE,
+    ...workers.map(
+      ({ worker, minCopies, maxCopies, backlog }) =>
+        `Worker ${worker} runs ${minCopies} to ${maxCopies} copies by its backlog in ${backlog.unit}: one more above ${backlog.scaleOutAbove}, one fewer below ${backlog.scaleInBelow}.${minCopies === 0 ? ` With none running, its jobs wait until the next reading, about every ${AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC} seconds, starts one.` : ""}`,
+    ),
+    ...(workers.length === 0
+      ? []
+      : [
+          "Scaling workers saves no money: every server stays yours and billed whether a worker's copy runs there or not. Each backlog command runs in a container of its worker's own image on server app, so whoever can change the image can change what it does.",
+        ]),
   ];
 }

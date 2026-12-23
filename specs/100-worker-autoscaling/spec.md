@@ -90,4 +90,6 @@ own autoscalers apply, ADR 0042 D11), and reading a queue without the app's comm
 - **SC-10002:** an empty queue removes it, and a job running at that moment completes.
 - **SC-10003:** a failing command, a changed recipe file and a full budget each change nothing and
   raise the alert.
-- **SC-10004:** existing plans, with and without the web autoscaler, render exactly as before.
+- **SC-10004:** existing plans, with and without the web autoscaler, render the same deploy files as
+  before. An installed web autoscaler gets one update, with a new approval: its `ssh` calls no longer
+  read the controller's standard input (`ssh -n`).

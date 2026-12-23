@@ -162,7 +162,7 @@ export {
   filterCompanionEnv,
   writeCompanionEnvFilesScript,
 } from "./runtime/companions";
-export { STORAGE_MOUNT, storageFolder } from "./runtime/components";
+export { oneOffStart, STORAGE_MOUNT, storageFolder } from "./runtime/components";
 export {
   buildGameAgentBounds,
   checkGameServerAgent,
@@ -298,9 +298,12 @@ export {
 export {
   ACTIVE_COPIES_FILE,
   ACTIVE_COPIES_NOTICE_PREFIX,
+  ACTIVE_WORKERS_DIR,
+  ACTIVE_WORKERS_NOTICE_PREFIX,
   CONTROLLER_PAUSED_FILE,
   CONTROLLERS_DIR,
   FAILED_DEPLOY_DIR,
+  IDLE_WORKERS_DIR,
   KEPT_START_SCRIPT,
   MOVE_COPIED,
   MOVE_COPIED_NOTICE_NO_WEB,

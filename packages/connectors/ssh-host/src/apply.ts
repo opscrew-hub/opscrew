@@ -419,6 +419,10 @@ interface Context {
   recorder: Recorder | null;
   /** The apps whose runner was removed without GitHub unregistering it. */
   stillRegistered: string[];
+  /** What the steps said they did not do (`ApplyResult.notes`). */
+  notes: string[];
+  /** See `ApplyResult.droppedWorkers`. */
+  droppedWorkers: string[];
   /** Base64 LUKS2 header backup captured from a `data-crypt` step, when applied. */
   cryptHeaderBackup: string | undefined;
   /** The add-on removals whose check found a history (`data/`) that stays on the server. */
@@ -478,8 +482,10 @@ async function runOk(
   call: Call,
   timeoutMs: number,
   doing: string,
+  answered?: (result: CommandResult) => void,
 ): Promise<CommandResult> {
   const result = await run(ctx, call, timeoutMs, doing);
+  answered?.(result);
   if (result.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -639,6 +645,8 @@ class Recorder {
    */
   async before(step: HostStepId, previous: Record<string, string | boolean>): Promise<void> {
     const purpose = this.ctx.plan.purpose;
+    // A join's one step runs as the login (`applyHostPlan` checks), so it never loads the record.
+    if (purpose === "join") throw new Error("A join plan writes no host record.");
     if (purpose === "setup") {
       const known = this.record.changes.some(
         (entry) => entry.step === step && entry.purpose === "setup",
@@ -822,7 +830,22 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
   if (scripts.deadMan !== undefined) {
     await guardedApply(ctx, step, scripts, scripts.deadMan, input);
   } else {
-    const result = await runOk(ctx, own(scripts.apply, input), scripts.timeoutMs, scripts.doing);
+    const result = await runOk(
+      ctx,
+      own(scripts.apply, input),
+      scripts.timeoutMs,
+      scripts.doing,
+      // Also when it fails: what it did before that stays done.
+      ({ stdout }) => {
+        if (step.id !== "autoscale" && step.id !== "copy-control") return;
+        for (const [, note = ""] of stdout.matchAll(/^opscrew\.note=(.+)\n/gm)) {
+          ctx.notes.push(ctx.redactor.redact(note));
+        }
+        for (const [, worker = ""] of stdout.matchAll(/^copy-control\.dropped=([a-z0-9-]+)\n/gm)) {
+          ctx.droppedWorkers.push(worker);
+        }
+      },
+    );
     // A runner's removal says whether GitHub unregistered it.
     if (scripts.runnerToken === "remove" && /^runner\.unregistered=false$/m.test(result.stdout)) {
       ctx.stillRegistered.push(String(step.params.app));
@@ -903,16 +926,19 @@ const ClaimSchema = z
  */
 export class HostApplyError extends OpsCrewError {
   readonly applied: HostStepId[];
+  /** What the steps, the failed one included, said they left undone (`ApplyResult.notes`). */
+  readonly notes: readonly string[];
 
   constructor(
     code: OpsCrewError["code"],
     message: string,
     applied: HostStepId[],
-    options?: { hint?: string; cause?: unknown },
+    options?: { hint?: string; cause?: unknown; notes?: readonly string[] },
   ) {
     super(code, message, options);
     this.name = "HostApplyError";
     this.applied = applied;
+    this.notes = options?.notes ?? [];
   }
 }
 
@@ -920,11 +946,16 @@ export class HostApplyError extends OpsCrewError {
  * The error of a failed step as a {@link HostApplyError} with the steps applied before it. Its
  * cause is the failed command's (never set for a command that carried a secret on stdin).
  */
-function failure(error: unknown, applied: readonly HostStepId[]): HostApplyError {
+function failure(
+  error: unknown,
+  applied: readonly HostStepId[],
+  notes: readonly string[],
+): HostApplyError {
   if (error instanceof OpsCrewError) {
     return new HostApplyError(error.code, error.message, [...applied], {
       ...(error.hint !== undefined && { hint: error.hint }),
       cause: error.cause,
+      notes,
     });
   }
   return new HostApplyError(
@@ -1010,6 +1041,17 @@ export async function applyHostPlan(
       "Resolve what blocks them, then make and approve a fresh host plan.",
     );
   }
+  // A join (095) only adds a second app's key line, as the login: it holds that step alone.
+  const [joinStep] = valid.steps;
+  if (
+    valid.purpose === "join" &&
+    (valid.steps.length !== 1 || joinStep?.id !== "deploy-key" || runAsOf(joinStep) !== "login")
+  ) {
+    throw refuse(
+      "This join plan holds more than the second app's key line, so OpsCrew changes nothing.",
+      `Make a fresh join plan with ${opts.command} and approve that one.`,
+    );
+  }
   const deadManSeconds = opts.deadManSeconds ?? DEFAULT_DEAD_MAN_SECONDS;
   if (!Number.isInteger(deadManSeconds) || deadManSeconds < 30 || deadManSeconds > 3600) {
     throw new OpsCrewError(
@@ -1058,6 +1100,8 @@ export async function applyHostPlan(
     deadManSeconds,
     recorder: null,
     stillRegistered: [],
+    notes: [],
+    droppedWorkers: [],
     cryptHeaderBackup: undefined,
     historyKept: new Set(),
     version: opts.version ?? HOST_ADAPTER_VERSION,
@@ -1190,14 +1234,16 @@ export async function applyHostPlan(
       }
       if (network !== undefined && removal) await ctx.recorder?.setNetwork(network, null);
     } catch (error) {
-      throw failure(error, applied);
+      throw failure(error, applied, ctx.notes);
     }
   }
-  const { stillRegistered, cryptHeaderBackup } = ctx;
+  const { stillRegistered, notes, droppedWorkers, cryptHeaderBackup } = ctx;
   return {
     applied,
     skipped,
     ...(stillRegistered.length > 0 ? { stillRegistered } : {}),
+    ...(notes.length > 0 ? { notes } : {}),
+    ...(droppedWorkers.length > 0 ? { droppedWorkers } : {}),
     ...(cryptHeaderBackup !== undefined ? { cryptHeaderBackup } : {}),
   };
 }

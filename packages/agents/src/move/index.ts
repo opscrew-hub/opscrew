@@ -8,11 +8,33 @@ import type { ProvisionServices } from "../provision/types";
 import { isAppReady } from "../retarget/server-ops";
 import { requireGitRepo, serverWords } from "../shared";
 import { switchedEnv } from "./app-env";
+import { requireNoCopiesElsewhere } from "./copies";
 import { resumeDeploys } from "./deploys";
 import { moveShell, runningServices } from "./shells";
-import { FINISH_COMMAND, finishSwitch, MOVE_COMMAND, moveWindow, saveMove } from "./window";
+import {
+  FINISH_COMMAND,
+  finishSwitch,
+  MOVE_COMMAND,
+  moveWindow,
+  moveWords,
+  saveMove,
+} from "./window";
 
 export { finishMove } from "./finish";
+
+/**
+ * Before provision changes anything for a move that has only been designed (`started`): refused
+ * while the app has copies on other servers ({@link requireNoCopiesElsewhere}). A move further on
+ * goes to {@link runMove}, whose window first starts an app an earlier run left stopped, or
+ * finishes a switch, and then refuses the same way.
+ */
+export async function requireMovable(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<void> {
+  if (plan.move?.step !== "started") return;
+  await requireNoCopiesElsewhere(deps, plan, await moveWords(deps, plan.move));
+}
 
 /**
  * Moves a live service between the app's servers (`plan.move`, FR-1809), resumable at each step;

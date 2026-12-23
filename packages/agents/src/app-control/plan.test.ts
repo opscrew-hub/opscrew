@@ -259,6 +259,86 @@ describe("selection (T7902)", () => {
   });
 });
 
+describe("workers that scale on their queue (100)", () => {
+  const plan: DeployPlan = {
+    ...multiServerPlan(),
+    scaling: {
+      workerAutoscale: {
+        poolMode: "kept",
+        monthlyBudgetCap: { amount: 20, currency: "EUR" },
+        workers: [
+          {
+            worker: "mailer",
+            copies: ["web-2"],
+            minCopies: 0,
+            maxCopies: 2,
+            cooldownSeconds: 300,
+            backlog: {
+              command: "node queue.js",
+              unit: "jobs",
+              scaleOutAbove: 100,
+              scaleInBelow: 5,
+              sustainedSeconds: 180,
+              timeoutSeconds: 10,
+            },
+            monthlyShare: { amount: 10, currency: "EUR" },
+            allowScaleInRemoval: true,
+          },
+        ],
+      },
+    },
+  };
+  const all = (verb: "stop" | "start" | "restart", activeWorkers?: Record<string, string[]>) =>
+    steps(plan, verb, selection(plan, verb), activeWorkers ? { activeWorkers } : {});
+  const startsMailer = (result: ReturnType<typeof steps>) =>
+    result.actions
+      .filter((a) => a.steps.some((s) => s.verb !== "stop" && s.services.includes("mailer")))
+      .map((a) => a.server);
+
+  it("refuses to stop only the worker, as the autoscaler starts it again", () => {
+    expect(() => selection(plan, "stop", "mailer")).toThrow(/scaling\.workerAutoscale/);
+    expect(selection(plan, "stop").byServer["web-2"]).toContain("mailer");
+    expect(selection(multiServerPlan(), "stop", "mailer").services).toEqual(["mailer"]);
+  });
+
+  it("starts and restarts the whole app without the copies the autoscaler stopped", () => {
+    for (const verb of ["start", "restart"] as const) {
+      const result = all(verb, { mailer: ["app"] });
+      expect(startsMailer(result)).toEqual(["app"]);
+      expect(result.parkedWorkers).toEqual(["mailer on web-2"]);
+      // No list yet: every copy, as a deploy does.
+      expect(startsMailer(all(verb)).sort()).toEqual(["app", "web-2"]);
+      expect(all(verb)).not.toHaveProperty("parkedWorkers");
+    }
+    // Everything still stops, also what the autoscaler starts meanwhile.
+    expect(all("stop", { mailer: [] }).actions[0]?.steps[0]?.services).toContain("mailer");
+  });
+
+  it("takes the stopped marker away on a server with nothing else to start", () => {
+    const [mailer, ...rest] = plan.processes.workers;
+    if (mailer === undefined) throw new Error("no worker");
+    const apart: DeployPlan = {
+      ...plan,
+      app: { ...plan.app, servers: ["web-3"] },
+      processes: { ...plan.processes, workers: [mailer, ...rest] },
+    };
+    const result = steps(apart, "start", selection(apart, "start"), {
+      activeWorkers: { mailer: [] },
+    });
+    expect(result.actions).toContainEqual({ server: "web-2", phase: "start", steps: [] });
+  });
+
+  it("restarts and starts one worker only where it runs, and says when it runs nowhere", () => {
+    const one = (verb: "start" | "restart", mailer: string[]) =>
+      steps(plan, verb, selection(plan, verb, "mailer"), { activeWorkers: { mailer } });
+    for (const verb of ["start", "restart"] as const) {
+      expect(one(verb, ["web-2"]).actions.map((a) => a.server)).toEqual(["web-2"]);
+      expect(one(verb, ["web-2"]).parkedWorkers).toEqual(["mailer on app"]);
+      expect(() => one(verb, [])).toThrow(/stopped every copy of mailer/);
+    }
+  });
+});
+
 describe("steps ordering and autoscaler parked copies (T7902)", () => {
   it("orders stop (copies -> app -> extras; stateless then data -t 120), start (extras -> app -> copies; data --wait then stateless) and restart", () => {
     const plan = multiServerPlan();

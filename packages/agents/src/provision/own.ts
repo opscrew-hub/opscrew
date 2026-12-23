@@ -112,18 +112,24 @@ import {
   SECOND_APP_ROOT_IMAGE,
 } from "../shared/own-server";
 import { networkSshPort } from "../shared/server-address";
-import type { AdoptedServer, CreatedServer, SharesReference } from "../shared/server-record";
+import type { AdoptedServer, CreatedServer, OwnShares } from "../shared/server-record";
 import {
   type ConnectorFirst,
   connectorFirst,
   type HostChangeResult,
   tunnelChange,
 } from "../shared/tunnel-connections";
-import { type FirstApp, firstApp, hostDescription } from "../shares/first-app";
+import {
+  type FirstApp,
+  type FirstAppView,
+  firstAppView,
+  hostDescription,
+} from "../shares/first-app";
 import { secondAppLogin } from "../shares/login";
 import { readShares } from "../shares/reference";
 import { portsNotShared, sharedPortsStep } from "../status/other-apps";
 import { hasAppInterface } from "../vpn/dashboards";
+import { planCopiesOf } from "./autoscale";
 import {
   crashLoopApprovalDetails,
   crashLoopConfirmPhrase,
@@ -198,10 +204,11 @@ export interface OwnServerRun {
   /** The project's GitHub repository, for the runner's tokens and registrations (read when needed). */
   repository: () => Promise<RunnerRepository>;
   /**
-   * A second app (`target.shares`): the first app whose server OpsCrew created, as this computer
-   * knows it. Its address is the one DNS points to and GitHub's machines reach.
+   * A second app (`target.shares`): the first app whose server OpsCrew created, as its folder on
+   * this computer or the server's facts describe it. Its address is the one DNS points to and
+   * GitHub's machines reach.
    */
-  first?: FirstApp;
+  first?: FirstAppView;
 }
 
 /** An extra server the user owns (`plan.servers[]`), once provision connected and inspected it. */
@@ -383,7 +390,7 @@ export async function ownWebSources(
 export async function desiredHost(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "clock">,
   run: Pick<OwnServerRun, "session" | "facts" | "target" | "webSources" | "runner"> & {
-    first?: Pick<FirstApp, "plan">;
+    first?: Pick<FirstAppView, "plan">;
     home?: Pick<OwnHomeRun, "sshFrom" | "updater">;
   },
   input: {
@@ -472,38 +479,49 @@ export async function desiredHost(
         }
       : {}),
     ...(crashLoop !== undefined ? { crashLoop } : {}),
+    ...(plan.scaling?.autoscale !== undefined || plan.scaling?.workerAutoscale !== undefined
+      ? { autoscaleApart: true }
+      : { planCopies: planCopiesOf(plan) }),
     ...(first !== undefined ? { shares: { host: hostDescription(first.plan) } } : {}),
   };
 }
 
 /**
  * The first app of the second app `plan` (of `deps.paths`), read through its reference
- * (`own.shares`) as {@link firstApp} reads it, which compares the two apps' web and games.
- * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no reference, or from `firstApp`.
+ * (`own.shares`, its folder or the server's facts) as {@link firstAppView} reads it, which compares
+ * the two apps' web and games.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no reference, or from
+ * `firstAppView`.
  */
 async function readFirst(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "clock">,
   plan: DeployPlan,
-): Promise<FirstApp> {
+): Promise<FirstAppView> {
   const ref = await readShares(deps.paths);
   if (ref === undefined) throw sharesUnknown();
-  return firstApp(deps, ref, plan);
+  return firstAppView(deps, ref, plan);
 }
 
 /**
  * The second app's last line once provisioned, while the plan of its first app (`first`) doesn't
  * list its public ports in `target.sharedPorts` (spec FR-9428): the first app's next step, naming
- * the ports. None for any other app, or once every port is listed.
+ * the ports. The server's facts hold that plan as it was exported (feature 095), so then the line
+ * also says when to skip the step. None for any other app, or once every port is listed.
  */
-export function secondAppPortsStep(
+export async function secondAppPortsStep(
+  deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
-  first: Pick<FirstApp, "plan" | "paths"> | undefined,
-): string[] {
+  first: Pick<FirstAppView, "plan"> | undefined,
+): Promise<string[]> {
   if (first === undefined) return [];
   const ports = portsNotShared(plan, first.plan);
   if (ports.length === 0) return [];
+  const ref = await readShares(deps.paths);
+  const root = ref !== undefined && "root" in ref ? ref.root : undefined;
+  const them = ports.length === 1 ? "it" : "them";
+  const skip = root === undefined ? ` Skip this when that plan already lists ${them}.` : "";
   return [
-    `Next: ${sharedPortsStep(ports, first.plan.app.name, first.paths.root)}. Until then, the cloud firewall keeps ${ports.length === 1 ? "it" : "them"} closed.`,
+    `Next: ${sharedPortsStep(ports, first.plan.app.name, root)}. Until then, the cloud firewall keeps ${them} closed.${skip}`,
   ];
 }
 
@@ -688,7 +706,7 @@ type OwnHostPhase = Extract<
  * A second app on a server OpsCrew created (`target.shares`) is connected as `secondAppLogin`
  * logs in (the first app's deploy login until its own key is installed) and inspected as root
  * through Docker ({@link secondAppAdapter}); its host plan is checked against the first app as
- * its plan describes it ({@link firstApp}), whose address DNS points to.
+ * its plan describes it ({@link firstAppView}), whose address DNS points to.
  */
 export async function prepareOwnServer(
   deps: PhaseDeps,
@@ -845,14 +863,15 @@ export async function prepareOwnServer(
 export interface OwnServerInspection {
   session: OwnServerSession;
   facts: HostFacts;
-  /** A second app's first app (`target.shares`), as its folder on this computer describes it. */
-  first?: FirstApp;
+  /** A second app's first app (`target.shares`), from its folder or the server's facts. */
+  first?: FirstAppView;
 }
 
 /**
  * Connects to the app's own server and inspects it read-only, audited as `phase`: a second app
- * (`target.shares`) as {@link connectSecondApp} does, with its first app read from its folder
- * (`firstApp`); any other as `connectAndInspectOwnServer` does (`hostKey` confirmed or pinned).
+ * (`target.shares`) as {@link connectSecondApp} does, with its first app read from its folder or
+ * the server's facts (`firstAppView`); any other as `connectAndInspectOwnServer` does (`hostKey`
+ * confirmed or pinned).
  * @throws OpsCrewError `PHASE_PRECONDITION` from the login or `firstApp`, before any change.
  */
 export async function connectForProvision(
@@ -877,8 +896,8 @@ export async function connectForProvision(
     services: { ...own, host: secondAppAdapter(own.host) },
     phase: input.phase,
   });
-  // Provision compares a second app with the first app's plan, read from its folder.
-  const first = second.first ?? (await firstApp(deps, second.ref, plan));
+  // Provision compares a second app with the first app's plan, from its folder or the facts.
+  const first = second.first ?? (await firstAppView(deps, second.ref, plan));
   return { session: second.session, facts: second.facts, first };
 }
 
@@ -902,7 +921,7 @@ export async function connectSecondApp(
 ): Promise<{
   session: OwnServerSession;
   facts: HostFacts;
-  ref: SharesReference;
+  ref: OwnShares;
   first?: FirstApp;
 }> {
   const own = await readOwnServerRecord(deps.paths);
