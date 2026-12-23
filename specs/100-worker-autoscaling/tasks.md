@@ -133,7 +133,7 @@
   - **Accept:** point 3. `status` shows the last run, why it waited and a pause. A lasting refusal is
     logged when it starts and then once an hour.
   - **Effort:** medium.
-- [ ] T10016 The plan and the guides say what is built
+- [x] T10016 The plan and the guides say what is built
   - **Owns:** `packages/plan-schema/src/{controller-policies,placement}.ts`,
     `packages/agents/src/provision/crash-loop.ts`, `packages/agents/src/design/scaling.ts`, their
     tests, `docs/guide/{scaling,rollback,start-stop}.md`
