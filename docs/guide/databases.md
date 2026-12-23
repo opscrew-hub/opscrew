@@ -913,10 +913,16 @@ your server's provider:
    provision after the move.
 2. It gives the GitHub deploy secrets that held the old primary's address the new one, for every
    server that runs the app. That needs its own approval, bound to a hash. The app's other settings in
-   them come from its own server, so that server must answer. There are two exceptions, and the
+   them come from its own server, so that server must answer. There are three exceptions, and the
    approval names each value: a value of yours that this computer has recorded differently replaces
-   the server's, since OpsCrew can't tell which is newer, and one that is neither in the plan nor in
-   this computer's record, as after `npx opscrew values unset`, is left out.
+   the server's, since OpsCrew can't tell which is newer; a planned value the server doesn't have yet
+   comes from this computer, if it is yours or one OpsCrew generated; and one that is neither in the
+   plan nor in this computer's record, as after `npx opscrew values unset`, is left out.
+
+   Run it on a computer with the current passwords. If another computer has rotated one since, it
+   stops before it changes anything: pull the latest files and run `npx opscrew secrets restore`.
+   GitHub's secrets can't be read back, so a value set on another computer that no deploy has brought
+   to the server yet is replaced by the server's: in that case, run it on that computer.
 3. Once the pull request is merged, run it again: it resumes the deploys and starts one.
 
 `npx opscrew provision --plan-only` shows all of it and changes nothing. A run that stopped part way

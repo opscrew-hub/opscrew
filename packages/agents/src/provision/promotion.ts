@@ -24,6 +24,7 @@ import {
   copyServerEnvSecrets,
   DEPLOY_PAUSED_VARIABLE,
   DEPLOY_SECRETS,
+  isBuildValue,
   previousValueVariables,
   providerBucket,
   RELEASE_DB_ENV,
@@ -45,11 +46,13 @@ import { PROMOTE_COMMAND } from "../replica/commands";
 import { keptServiceSecrets, serverSwitches, withEnvChanges } from "../replica/env-switches";
 import { type PromotePause, pauseByHand } from "../replica/left-over";
 import { promotionOnBranch, promotionRecorded } from "../replica/stay-paused";
+import { assertValuesCurrent } from "../rotate/record";
 import { planFile } from "../runners/words";
 import {
   approveAndWriteRenderedFiles,
   diffRenderedFiles,
   prepareRenderedFile,
+  readValidJson,
   requestApproval,
   requireGitRepo,
   sameRenderedCopy,
@@ -63,6 +66,7 @@ import {
   serviceFilledNames,
   storageVariableKind,
 } from "../shared/app-env";
+import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { deployPauseOf, readableDeployPause } from "../shared/deploy-pause";
 import { reasonOf } from "../shared/errors";
 import { linksServer, STORAGE_SERVER_NAMES } from "../storage-server/values";
@@ -129,6 +133,8 @@ interface Run {
   databases: string[];
   /** The command that goes on. */
   rerun: string;
+  /** The flags of the environment's commands. */
+  flags: string;
 }
 
 /**
@@ -234,6 +240,12 @@ interface SecretChange {
   appEnv?: string;
   /** The user's own values this computer recorded with another value than the server has. */
   recorded: string[];
+  /** Planned values the server doesn't have yet, given from this computer: the user's, generated. */
+  added: string[];
+  /** Planned values neither the server nor this computer has. */
+  missing: string[];
+  /** Values on the server this computer recorded, which the plan doesn't have: they stay. */
+  kept: string[];
   /** Values on the server that neither the plan nor this computer's record has: left out. */
   removed: string[];
   hash: string;
@@ -300,23 +312,43 @@ function ownValues(plan: DeployPlan): { mine: string[]; filled: (name: string) =
   return { mine, filled };
 }
 
+/** The refusal of a change whose settings `names` on the server aren't those this computer knows. */
+function unknownSettings(run: Run, names: readonly string[]): OpsCrewError {
+  const { plan, rerun, flags } = run;
+  const one = names.length === 1;
+  const server = serverWords(APP_SERVER);
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${listText(names)} on ${server} ${one ? "is" : "are"} neither what this computer has for the new primary of ${listText(run.databases)} nor for the old one, so OpsCrew can't tell which ${one ? "it names" : "they name"}. Nothing was changed.`,
+    {
+      hint: `Another computer may have changed a password since: pull the latest ${planFile(plan)} and the files beside it, run \`opscrew secrets restore${flags}\`, then \`${rerun}\` again. If someone changed ${one ? "it" : "them"} by hand in ${appDir(plan)}/app.env there, put back what OpsCrew wrote first.`,
+    },
+  );
+}
+
 /**
  * The deploy secrets the promotion changes, for every server that runs the app: the ones whose env
  * file `opscrew db promote` rewrites there (no service's own env file names another service). The
  * app's other settings are those its server runs with; the user's own ({@link ownValues}) are this
  * computer's record's where it has another value, since `opscrew values set` changes them there, and
  * go once neither the plan nor the record has them, as after `opscrew values unset`. What OpsCrew
- * fills in or generated is always the server's: another computer may have changed it since.
+ * fills in or generated is the server's, where another computer may have changed it since; a
+ * generated value the server never got is this computer's.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when a setting on the server isn't one this computer
+ * knows, with the old primary or the new one: storing it would leave the app where it is.
  */
 async function changedSecrets(run: Run): Promise<SecretChange> {
   const { deps, plan, before, github } = run;
   const switches = await serverSwitches(deps, before, plan);
-  const kept = await keptServiceSecrets(deps, plan);
+  const passwords = await keptServiceSecrets(deps, plan);
   const files = switches.flatMap(({ server, files }) =>
     files.map(({ file, changes }) => ({ server, file, changes })),
   );
   const own = switches.find(({ server }) => server === APP_SERVER)?.files ?? [];
   const recorded: string[] = [];
+  const added: string[] = [];
+  const missing: string[] = [];
+  const kept: string[] = [];
   const removed: string[] = [];
   let appEnv: string | undefined;
   const values = new Map<string, string>();
@@ -326,23 +358,41 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
     for (const [name, value] of envValues(appEnv)) values.set(name, value);
     // Before any is left out: none may be shown.
     registerAppValues(deps, plan, values);
+    const unknown = [...changes].flatMap(([name, [, now]]) =>
+      values.has(name) && values.get(name) !== now ? [name] : [],
+    );
+    if (unknown.length > 0) throw unknownSettings(run, unknown);
     const record = (await readAppValues(deps))?.app ?? {};
     const { mine, filled } = ownValues(plan);
     for (const name of mine) {
       const value = record[name];
       if (value === undefined || changes.has(name) || values.get(name) === value) continue;
+      (values.has(name) ? recorded : added).push(name);
       values.set(name, value);
-      recorded.push(name);
+    }
+    const generated =
+      (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.env ?? {};
+    for (const variable of plan.app.env) {
+      const { name } = variable;
+      if (values.has(name) || isBuildValue(variable) || name === "PORT") continue;
+      const value = variable.source === "generated" ? generated[name] : undefined;
+      if (value !== undefined) {
+        values.set(name, value);
+        added.push(name);
+      } else if (variable.optional !== true) missing.push(name);
     }
     const planned = new Set(plan.app.env.map((variable) => variable.name));
     for (const name of [...values.keys()]) {
-      if (planned.has(name) || filled(name) || changes.has(name) || Object.hasOwn(record, name)) {
+      if (planned.has(name) || filled(name) || changes.has(name)) continue;
+      if (Object.hasOwn(record, name)) {
+        kept.push(name);
         continue;
       }
       values.delete(name);
       removed.push(name);
     }
-    if (recorded.length + removed.length > 0) appEnv = appEnvText(Object.fromEntries(values));
+    if (recorded.length + added.length + removed.length > 0)
+      appEnv = appEnvText(Object.fromEntries(values));
     registerAppValues(deps, plan, values);
   }
   const app = Object.fromEntries(values);
@@ -350,18 +400,22 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
     const own = server === APP_SERVER;
     const copy = copyServerEnvSecrets(server);
     if (file === RELEASE_DB_ENV.file) {
-      return { name: RELEASE_DB_ENV.secret, value: releaseDbEnvFile(plan, kept) };
+      return { name: RELEASE_DB_ENV.secret, value: releaseDbEnvFile(plan, passwords) };
     }
     if (file === WORKER_DB_ENV.file) {
       return own
-        ? { name: WORKER_DB_ENV.secret, value: workerDbEnvFile(plan, kept) }
-        : { name: copy.workerDbEnv, value: workerDbEnvFile(plan, kept, server) };
+        ? { name: WORKER_DB_ENV.secret, value: workerDbEnvFile(plan, passwords) }
+        : { name: copy.workerDbEnv, value: workerDbEnvFile(plan, passwords, server) };
     }
     return own
       ? { name: DEPLOY_SECRETS.appEnv, value: appEnv }
       : {
           name: copy.appEnv,
-          value: copyServerAppEnv(plan, { values: { app, build: {}, services: kept } }, server),
+          value: copyServerAppEnv(
+            plan,
+            { values: { app, build: {}, services: passwords } },
+            server,
+          ),
         };
   };
   const set = files.flatMap(({ server, file, changes }): ChangedSecret[] => {
@@ -374,6 +428,9 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
     set,
     ...(own.some(({ file }) => file === "app.env") && appEnv !== undefined ? { appEnv } : {}),
     recorded,
+    added,
+    missing,
+    kept,
     removed,
     hash: sha256Hex(
       canonicalJson({
@@ -401,10 +458,30 @@ function secretsText(run: Run, change: SecretChange): { title: string; details: 
         : [
             `This computer's value replaces the server's for ${listText(change.recorded)}: they differ, and OpsCrew can't tell which is newer. If the server's is, run this on the computer that set it.`,
           ]),
+      ...(change.added.length === 0
+        ? []
+        : [
+            `The app's server doesn't have ${listText(change.added)} yet, so this computer's ${change.added.length === 1 ? "value goes" : "values go"} there.`,
+          ]),
+      ...(change.missing.length === 0
+        ? []
+        : [
+            `${listText(change.missing)} ${change.missing.length === 1 ? "is" : "are"} in the plan, but the app's server doesn't have ${change.missing.length === 1 ? "it" : "them"} yet and OpsCrew has no value to give here: \`opscrew provision\` adds ${change.missing.length === 1 ? "it" : "them"} after the move.`,
+          ]),
+      ...(change.kept.length === 0
+        ? []
+        : [
+            `${listText(change.kept)} ${change.kept.length === 1 ? "stays: it is" : "stay: they are"} on the server and in this computer's record of the app's values, but not in the plan. If another computer removed ${change.kept.length === 1 ? "it" : "them"}, run \`opscrew values unset ${change.kept.join(" ")}${run.flags}\` here after the move.`,
+          ]),
       ...(change.removed.length === 0
         ? []
         : [
             `${listText(change.removed)} ${change.removed.length === 1 ? "is" : "are"} on the server, but neither in the plan nor in this computer's record of the app's values, so OpsCrew leaves ${change.removed.length === 1 ? "it" : "them"} out: the app no longer has ${change.removed.length === 1 ? "it" : "them"} from the next deploy on. If the app needs ${change.removed.length === 1 ? "it" : "them"}, refuse this and run it on the computer that set ${change.removed.length === 1 ? "it" : "them"}, or pull the latest plan first.`,
+          ]),
+      ...(change.appEnv === undefined
+        ? []
+        : [
+            "GitHub's secrets can't be read back. If another computer changed one of the app's values and no deploy has brought it to the server yet, this puts the older one in its place: run this on that computer instead.",
           ]),
       `Hash: ${change.hash}`,
     ].join("\n"),
@@ -577,6 +654,7 @@ export async function publishPromotionDuringMove(
     pause,
     databases: names,
     rerun,
+    flags,
   };
   const branch = workflowBranch(plan, github.defaultBranch);
   const key = checkEnvironmentKey(plan);
@@ -585,6 +663,9 @@ export async function publishPromotionDuringMove(
     `${move.zone} is moving to another Cloudflare account: publishing only the promotion of ${listText(names)}`,
   );
 
+  // Every one of these secrets holds passwords this computer keeps: never older ones than the
+  // servers', which the release command, the workers and the copies could no longer log in with.
+  await assertValuesCurrent(deps);
   // Everything read first: a run that can't store the secrets publishes nothing either.
   const change = await changedSecrets(run);
   const files = await promotedFiles(run);
