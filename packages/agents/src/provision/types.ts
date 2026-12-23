@@ -502,6 +502,11 @@ export interface ProvisionResult {
    */
   serverHostPlanHashes?: string[];
   /**
+   * A mail server (feature 103): the hash of the plan for its domain's new DNS records. With
+   * `--plan-only` it is the hash to approve; a record it would replace has a plan of its own.
+   */
+  mailDnsPlanHash?: string;
+  /**
    * A preview environment: the hash of the host plan that installs the previews' recipe (its file
    * is `.opscrew/plans/host-<hash>.json`), and whether this run applied it.
    */

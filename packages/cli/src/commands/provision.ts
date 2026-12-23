@@ -674,6 +674,10 @@ export async function runInfraCommand(
             planned.push({ label: "host plan for one of the app's servers", hash });
           }
         }
+        // A mail server: its domain's new DNS records.
+        if (result.mailDnsPlanHash !== undefined) {
+          planned.push({ label: "mail DNS records", hash: result.mailDnsPlanHash });
+        }
         if (portainer) stackFollows = stackFollowsReason(result, saved !== undefined);
         // This computer: the local plan, approved by its hash like a host plan.
         if (

@@ -16,6 +16,7 @@ import { commandFlags } from "../environments/choice";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
+import { refuseMailServer } from "../shared/mail-server";
 import { runPhase } from "../shared/phase-status";
 import { serverAddress } from "../shared/server-address";
 import { hasExtraServers } from "../shared/servers";
@@ -175,6 +176,12 @@ export async function runRetarget(
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     requireNoGameMigration(plan, `opscrew retarget${flags}`, { flags });
   }
+  refuseMailServer(
+    plan,
+    "opscrew retarget",
+    "OpsCrew can't move the mailboxes to another server yet",
+    "Keep the mail server where it is. To move by hand, follow mailcow's guide for a migration to another server.",
+  );
   // Before any phase, connection or file (093, D7).
   if (linuxGsmOf(plan) !== undefined && hasExtraServers(plan)) throw nativeServersNoMove(plan);
   if (gameServerAgentOf(plan) !== undefined && linuxGsmOf(plan) === undefined) {

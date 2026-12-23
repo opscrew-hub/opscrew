@@ -3,6 +3,7 @@ import {
   allPublicPortsOf,
   DeclaredAppSchema,
   DeployPlanSchema,
+  firewallPortsOf,
   MAIL_SERVER_PORTS,
   MailServerSchema,
   mailServerEnabled,
@@ -100,6 +101,10 @@ describe("mailServer with the gate open (103)", () => {
     expect(MAIL_SERVER_PORTS.map(({ port }) => port)).toEqual(ports);
     expect(allPublicPortsOf(plan)).toEqual(MAIL_SERVER_PORTS);
     expect(serverPublicPortsOf(plan)).toEqual(MAIL_SERVER_PORTS);
+    // The web rules every server has already open 80 and 443.
+    expect(firewallPortsOf(plan).map(({ port }) => port)).toEqual(
+      ports.filter((port) => port !== 80 && port !== 443),
+    );
   });
 
   it.each([

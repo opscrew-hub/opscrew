@@ -1,0 +1,181 @@
+/**
+ * `opscrew destroy` and a mail server's DNS records (feature 103, FR-10314): the ones OpsCrew
+ * wrote are listed with the teardown and go through a plan of their own, approved by its hash with
+ * the app's name typed. A record of the user's that OpsCrew changed is left, and said.
+ */
+import {
+  type CloudflareClient,
+  type CloudflareDnsRecord,
+  OPSCREW_MANAGED_COMMENT,
+} from "@opscrew/connector-cloudflare";
+import type { ApprovalRecord } from "@opscrew/contracts";
+import {
+  canonicalJson,
+  isUserFacingError,
+  normalizeHostName,
+  OpsCrewError,
+  sha256Hex,
+  writeFileAtomic,
+} from "@opscrew/core";
+import type { DeployPlan, MailServer } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
+import { mailDnsPlanFile, mailDnsRecords } from "../domain/mail-dns";
+import { sharedCloudflareClient } from "../provision/shared-cloudflare";
+import type { ProvisionServices } from "../provision/types";
+import { requestApproval } from "../shared/approvals";
+import { comparable } from "../shared/managed-dns";
+import { SHOWS_PLAN_AGAIN } from "./common";
+
+/** The name mailcow gives the DKIM key OpsCrew has it make. */
+const DKIM_SELECTOR = "dkim";
+
+interface MailRemovalPlan {
+  action: "mail-dns-removal";
+  app: string;
+  zoneId: string;
+  records: { id: string; type: string; name: string; content: string }[];
+}
+
+/** A mail server's records as the teardown treats them. */
+export interface MailDnsRemoval {
+  plan: MailRemovalPlan;
+  hash: string;
+  client: Pick<CloudflareClient, "listDnsRecords" | "deleteRecord">;
+  /** Said under "What remains". */
+  left: string[];
+}
+
+const line = (r: { type: string; name: string; content: string }) =>
+  `${r.type} ${r.name} → ${r.content}`;
+
+/** The records at the mail server's names: OpsCrew's own, which go, and the ones that stay. */
+async function readRecords(
+  client: MailDnsRemoval["client"],
+  zoneId: string,
+  mail: MailServer,
+): Promise<{ ours: MailRemovalPlan["records"]; left: string[] }> {
+  const ours: MailRemovalPlan["records"] = [];
+  const left: string[] = [];
+  const wanted = mailDnsRecords(mail, { selector: DKIM_SELECTOR, value: "" });
+  const seen = new Set<string>();
+  for (const record of wanted) {
+    const found = await client.listDnsRecords(zoneId, { name: record.name, type: record.type });
+    for (const there of found as CloudflareDnsRecord[]) {
+      if (seen.has(there.id)) continue;
+      const content = comparable(there.type, there.content);
+      const item = { id: there.id, type: there.type, name: there.name, content };
+      const names = record.type !== "TXT" && normalizeHostName(content) === mail.hostname;
+      if (there.comment === OPSCREW_MANAGED_COMMENT && (record.type === "TXT" || names)) {
+        seen.add(there.id);
+        ours.push(item);
+      } else if (names || (record.role === "SPF" && /^v=spf1 mx\s/i.test(content))) {
+        seen.add(there.id);
+        left.push(
+          `The DNS record ${line(item)}, which OpsCrew didn't make${record.role === "SPF" ? " (it may have added `mx` to it for the mail server)" : ""}: change it on Cloudflare if nothing else needs it.`,
+        );
+      }
+    }
+  }
+  return { ours, left };
+}
+
+/**
+ * The mail server's records the teardown removes, read-only; none for any other app or with the
+ * DNS elsewhere. What can't be read is a warning: the rest of the teardown goes on.
+ */
+export async function planMailDnsRemoval(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: Pick<ProvisionServices, "sharedCloudflare">,
+): Promise<MailDnsRemoval | undefined> {
+  const mail = plan.mailServer;
+  if (mail === undefined || plan.dns.provider !== "cloudflare") return undefined;
+  try {
+    const client = sharedCloudflareClient(deps, services);
+    const zone = await client.findZone(mail.domain);
+    if (!zone) return undefined;
+    const { ours, left } = await readRecords(client, zone.id, mail);
+    const removal: MailRemovalPlan = {
+      action: "mail-dns-removal",
+      app: plan.app.name,
+      zoneId: zone.id,
+      records: ours,
+    };
+    return { plan: removal, hash: sha256Hex(canonicalJson(removal)), client, left };
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    deps.reporter.warn(
+      `OpsCrew could not read the mail domain's DNS records, so it leaves them: ${error.message}`,
+    );
+    return undefined;
+  }
+}
+
+/** The records it removes, in words; `undefined` when there is none. */
+export function mailDnsRemovalText(removal: MailDnsRemoval | undefined): string | undefined {
+  if (removal === undefined || removal.plan.records.length === 0) return undefined;
+  return [
+    "The mail domain's DNS records OpsCrew wrote go too:",
+    ...removal.plan.records.map((record) => `  - ${line(record)}`),
+  ].join("\n");
+}
+
+/**
+ * Removes them after their own approval with the app's name typed, before the server goes, so no
+ * mail is sent to a server that is gone.
+ */
+export async function removeMailDns(
+  deps: PhaseDeps,
+  removal: MailDnsRemoval | undefined,
+  command: string,
+): Promise<ApprovalRecord | undefined> {
+  if (removal === undefined || removal.plan.records.length === 0) return undefined;
+  const { plan, hash, client } = removal;
+  await writeFileAtomic(mailDnsPlanFile(deps.paths, hash), `${JSON.stringify(plan, null, 2)}\n`);
+  const approval = await requestApproval(deps, {
+    kind: "iac-apply",
+    title: `Delete the mail DNS records of ${plan.app} (${plan.records.length})`,
+    details: [
+      mailDnsRemovalText(removal) ?? "",
+      "Other mail servers stop finding the domain's mail server, and mail to it comes back to its sender.",
+      `Mail DNS removal plan hash: ${hash}`,
+    ].join("\n"),
+    hash,
+    guard: { allowDestroy: true, confirmPhrase: plan.app },
+    refused: {
+      plan: "removal of the mail DNS records",
+      unchanged: "Nothing was deleted.",
+      again: command,
+    },
+  });
+  await deps.approvals.assertApprovedPlan(hash, { allowDestroy: true });
+  const deleted: string[] = [];
+  try {
+    for (const record of plan.records) {
+      const now = await client.listDnsRecords(plan.zoneId, { name: record.name });
+      const same = now.find((r) => r.id === record.id);
+      if (same === undefined) continue;
+      if (comparable(same.type, same.content) !== record.content) {
+        throw new OpsCrewError(
+          "PLAN_HASH_MISMATCH",
+          `The DNS record ${record.type} ${record.name} changed since the plan was shown, so OpsCrew didn't delete it.`,
+          { hint: SHOWS_PLAN_AGAIN },
+        );
+      }
+      await client.deleteRecord(plan.zoneId, record.id);
+      deleted.push(`${record.type} ${record.name}`);
+    }
+  } finally {
+    await deps.audit.append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action: "mail dns records deleted",
+      phase: "provision",
+      target: hash,
+      decision: "approved",
+      detail: deleted.length > 0 ? deleted.join(", ") : "none",
+    });
+  }
+  deps.reporter.success(`Deleted ${deleted.length} mail DNS records.`);
+  return approval;
+}

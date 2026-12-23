@@ -7,16 +7,18 @@ import {
   type AppControlMarkerAction,
   applyAppControl,
   containersFingerprint,
+  MAILCOW_DIR,
   readAppControl,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError } from "@opscrew/core";
-import { APP_SERVER, webProcessOf } from "@opscrew/plan-schema";
+import { APP_SERVER, readArtifact, webProcessOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlocked } from "../crypt";
 import { requireNoGameMigration } from "../game-migrate";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { provisionedElsewhereHint } from "../shared";
+import { refuseMailServer } from "../shared/mail-server";
 import { otherAppsOnServer } from "../shares/guard";
 import { requireNoDeployOrMove, snapshotRun } from "../snapshot/run";
 import { appHealth } from "../snapshot/server";
@@ -89,6 +91,12 @@ export async function controlApp(
   options: ControlAppOptions,
 ): Promise<ControlAppResult> {
   const { verb, service } = options;
+  refuseMailServer(
+    await readArtifact("plan", deps.paths.files.plan),
+    `opscrew ${verb}`,
+    "OpsCrew doesn't start or stop mailcow's containers",
+    `On the server, run \`cd ${MAILCOW_DIR} && docker compose ${verb}\`.`,
+  );
   const services = options.services ?? {};
   const run = await snapshotRun(deps, {
     ...(services.github !== undefined ? { github: services.github } : {}),

@@ -415,7 +415,11 @@ export function serverSnapshots(
       const data = {
         serverData:
           isDropped ||
-          serverData({ services: servicesOn(plan, server.server), storage }).length > 0,
+          serverData({
+            services: servicesOn(plan, server.server),
+            storage,
+            mailServer: server.server === APP_SERVER ? plan.mailServer : undefined,
+          }).length > 0,
         backups,
       };
       return {

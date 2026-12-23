@@ -8,6 +8,7 @@
  * after any interruption (or a script's run with `--approve <hash>`) goes on from where the last
  * one stopped and does nothing twice. A's account is only read.
  */
+
 import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import type { CloudflareMove } from "@opscrew/plan-schema";
 import { usesUptimeWorker } from "../check/settings";
@@ -15,6 +16,7 @@ import { readUptimeRecord } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { lookupPublishedDs } from "../domain/connect-dns";
 import { commandFlags } from "../environments/choice";
+import { refuseMailServer } from "../shared/mail-server";
 import { firstCopies, measureBuckets } from "./buckets";
 import { checkMoveStart, otherAppHostnames } from "./checks";
 import { besideConnector, moveTunnels } from "./connector";
@@ -68,6 +70,14 @@ export async function prepareMove(
 ): Promise<MoveResult> {
   const session = await openMoveSession(deps, { ...options, command: MOVE_COMMAND });
   requirePreparing(session);
+  for (const { plan } of session.environments) {
+    refuseMailServer(
+      plan,
+      MOVE_COMMAND,
+      "OpsCrew can't move its mail DNS records to another Cloudflare account yet",
+      "Move the zone in the Cloudflare dashboard, records included, or keep it in this account.",
+    );
+  }
   requireNoSwarm(session);
   await requireNoUptimeEntry(session);
   requireRecordedZone(session);

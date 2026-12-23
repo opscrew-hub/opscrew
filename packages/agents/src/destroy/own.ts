@@ -9,6 +9,8 @@ import {
   hostPlanHash,
   linuxGsmHomeDir,
   linuxGsmUser,
+  MAILCOW_DIR,
+  MAILCOW_PROJECT,
   otherActiveApps,
   PORTAINER_PROJECT,
   planAddon,
@@ -50,6 +52,7 @@ import {
 } from "../provision";
 import { type CreatedTarget, createdTarget } from "../provision/created";
 import { destroyDataEncryptionLines } from "../provision/data-encryption";
+import { removeMailcowSecrets } from "../provision/mailcow-secrets";
 import { connectSecondApp, secondAppAdapter, sharesOf } from "../provision/own";
 import {
   lazyRepository,
@@ -134,6 +137,7 @@ import {
 } from "./deletion";
 import { removeDeploymentRecords } from "./dnssrv";
 import { deleteHomeRecords, proposeOutsideCheckRemoval, updaterTokenLeft } from "./home";
+import { mailDnsRemovalText, planMailDnsRemoval, removeMailDns } from "./mail-dns";
 import { leaveSharedMonitoring } from "./monitoring";
 import {
   confirmExtraServers,
@@ -568,6 +572,11 @@ function hasAppData(facts: HostFacts, app: string): boolean {
   );
 }
 
+/** The mail server's data is on the server: mailcow's volumes, its folder with them. */
+function hasMail(plan: DeployPlan, facts: HostFacts): boolean {
+  return plan.mailServer !== undefined && facts.volumeProjects.includes(MAILCOW_PROJECT);
+}
+
 /** What is deleted with `deleteData`, for the warning shown before the typed confirmation. */
 function dataLoss(plan: DeployPlan, facts: HostFacts): string {
   // Every component's data: the named volumes (Kafka's, Redpanda's, SQLite's, the kept folder's)
@@ -626,9 +635,15 @@ function volumeRm(project: string): string {
  * recovery copies and action log, and with the last app Portainer's volumes) and the commands that
  * remove it, or `undefined` when there is none.
  */
-function keptData(facts: HostFacts, app: string, last: boolean): string | undefined {
+function keptData(facts: HostFacts, app: string, last: boolean, mail: boolean): string | undefined {
   const parts: string[] = [];
   const commands: string[] = [];
+  if (mail) {
+    parts.push(
+      `all the mail with mailcow's settings (the folder ${MAILCOW_DIR} and the Docker volumes of the Compose project "${MAILCOW_PROJECT}")`,
+    );
+    commands.push(volumeRm(MAILCOW_PROJECT), `\`rm -rf ${MAILCOW_DIR}\``);
+  }
   const data = appDirs(app).data;
   if ((facts.dirs.find((dir) => dir.path === data)?.entries ?? 0) > 0) {
     parts.push(`the directory ${data}`);
@@ -714,9 +729,15 @@ function remainingOnOwnServer(input: {
       ...(input.removedApp
         ? [
             ...deploySecretsLeft(github, { plan, removed: input.secretsRemoved }),
-            containerImagesLeft(github, plan),
-            ...zeroTrustLeft(plan),
-            `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${vm.noun} from these files.`,
+            ...(plan.mailServer !== undefined
+              ? [
+                  `The deployment files in the repository (${files.folder}/): \`${files.provision}\` creates a new ${vm.noun} from them.`,
+                ]
+              : [
+                  containerImagesLeft(github, plan),
+                  ...zeroTrustLeft(plan),
+                  `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${vm.noun} from these files.`,
+                ]),
             `The ${vm.noun}'s address and login in .opscrew/server.json are cleared with it, and the project's SSH deploy key on this computer stays: \`opscrew interview\` asks about a new ${vm.noun} again.`,
           ]
         : []),
@@ -749,9 +770,15 @@ function remainingOnOwnServer(input: {
   if (!input.removedApp) return items;
   items.push(
     ...deploySecretsLeft(github, { plan, removed: input.secretsRemoved }),
-    containerImagesLeft(github, plan),
-    ...zeroTrustLeft(plan),
-    `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` prepares your server again from these files.`,
+    ...(plan.mailServer !== undefined
+      ? [
+          `The deployment files in the repository (${files.folder}/): \`${files.provision}\` sets the mail server up again from them.`,
+        ]
+      : [
+          containerImagesLeft(github, plan),
+          ...zeroTrustLeft(plan),
+          `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` prepares your server again from these files.`,
+        ]),
     "How OpsCrew reaches your server (.opscrew/server.json) with its confirmed host key, and the project's SSH deploy key on this computer, kept so a new deployment can reuse them.",
   );
   return items;
@@ -884,12 +911,14 @@ export async function destroyOwnServer(
   deps.reporter.step(
     gone
       ? `Checking ${listText([...clouds.map((cloud) => `your ${providerProfile(cloud).displayName} access`), ...(cloudflare ? ["your Cloudflare access"] : []), "GitHub access"])}`
-      : `Checking the login to your server${clouds.map((cloud) => `, your ${providerProfile(cloud).displayName} access`).join("")}${cloudflare ? ", your Cloudflare access" : ""}${removeApp ? " and GitHub access" : ""}`,
+      : `Checking the login to your server${clouds.map((cloud) => `, your ${providerProfile(cloud).displayName} access`).join("")}${cloudflare ? ", your Cloudflare access" : ""}${removeApp && plan.mailServer === undefined ? " and GitHub access" : ""}`,
   );
   if (!gone) await checkProvider(deps, "own", services);
   for (const cloud of clouds) await checkProvider(deps, cloud, services);
   if (cloudflare) await checkCloudflare(deps, plan, services);
-  const github: GitHubTarget = removeApp ? await resolveGitHub(deps, services) : {};
+  const github: GitHubTarget =
+    // A mail server has no deploy workflow, so GitHub holds nothing of it.
+    removeApp && plan.mailServer === undefined ? await resolveGitHub(deps, services) : {};
   // The host plans never touch a runner another repository registered on the server. Without a
   // GitHub remote named origin the repository is unknown: they leave every runner, and say so.
   const repository = await project(deps);
@@ -1026,6 +1055,7 @@ export async function destroyOwnServer(
             app: name,
             projectId: deps.paths.projectId,
             ...repository,
+            ...(plan.mailServer === undefined ? {} : { mailServer: true as const }),
             // A second app is never the last one, and removes only its own key lines.
             ...(shares === undefined
               ? {}
@@ -1069,14 +1099,16 @@ export async function destroyOwnServer(
     (teardown?.steps ?? []).some(
       (step) =>
         step.state === "change" &&
-        (step.id === "app-dirs" || (step.id === "linuxgsm" && step.params.purgeData === true)),
+        (step.id === "app-dirs" ||
+          ((step.id === "linuxgsm" || step.id === "mailcow-install") &&
+            step.params.purgeData === true)),
     );
   const others = facts === undefined ? [] : otherApps(plan, facts);
   const kept =
     facts === undefined
       ? undefined
-      : keptData(facts, name, others.length === 0 && shares === undefined);
-  const hasData = facts !== undefined && hasAppData(facts, name);
+      : keptData(facts, name, others.length === 0 && shares === undefined, hasMail(plan, facts));
+  const hasData = facts !== undefined && (hasAppData(facts, name) || hasMail(plan, facts));
   if (vm === undefined && deleteData && kept !== undefined) {
     // Never a `--delete-data` that silently keeps the data (Constitution IX).
     if (!removeApp) throw dataNotDeletable(name, kept, true);
@@ -1092,7 +1124,7 @@ export async function destroyOwnServer(
       ? gone
         ? undefined
         : createdDataLoss(plan, vm)
-      : deleteData && facts !== undefined && hasAppData(facts, name)
+      : deleteData && facts !== undefined && hasData
         ? dataLoss(plan, facts)
         : undefined;
   /** The created server's resources the teardown deletes (none for any other server). */
@@ -1105,6 +1137,9 @@ export async function destroyOwnServer(
     ...(snapshotsHere === undefined ? [] : [`its snapshots in ${snapshotsHere}`]),
     ...(facts === undefined ? [] : gameDataOf(facts, name)),
     ...(gameHere === undefined ? [] : [`its game server's files in ${gameHere}`]),
+    ...(facts !== undefined && hasMail(plan, facts)
+      ? [`all the mail with mailcow's settings in ${MAILCOW_DIR}`]
+      : []),
   ];
   const keptSnapshots = keptParts
     .map((part, i) => `, ${i === keptParts.length - 1 ? "and " : ""}${part}`)
@@ -1112,6 +1147,8 @@ export async function destroyOwnServer(
   // This app's hostnames in OpsCrew's shared Cloudflare rules: removed after the rest.
   const shared = removeApp ? await planSharedRemoval(deps, plan, services) : undefined;
   const cloudflarePlan = removalDetails(shared);
+  const mailDns = removeApp ? await planMailDnsRemoval(deps, plan, services) : undefined;
+  const mailDnsText = mailDnsRemovalText(mailDns);
   // The environment's entry in the Cloudflare uptime Worker likewise, where the check's pause runs.
   const uptime = removeApp
     ? await planUptimeTeardown(deps, plan, { services, github, command: COMMAND })
@@ -1132,6 +1169,7 @@ export async function destroyOwnServer(
       }),
     );
     if (cloudflarePlan !== undefined) deps.reporter.info(cloudflarePlan);
+    if (mailDnsText !== undefined) deps.reporter.info(mailDnsText);
     if (dataWarning !== undefined) deps.reporter.warn(dataWarning);
     else if (vm === undefined && hasData) {
       // `--delete-data` works only while the teardown still removes the app; after that OpsCrew
@@ -1285,7 +1323,10 @@ export async function destroyOwnServer(
   /** The servers whose delete protection this run lifted, said in every stop before they go. */
   let lifted: string[] = [];
   let snapshotIds: Record<string, string | undefined> = {};
+  let mailDnsApproval: ApprovalRecord | undefined;
   try {
+    // A mail server's own records first: they lead to the server.
+    mailDnsApproval = await removeMailDns(deps, mailDns, command);
     if (previews !== undefined && previewSteps.length > 0 && host !== undefined) {
       const result = await applyHostPlanApproved(deps, host, previews, {
         deployPlan: plan,
@@ -1461,6 +1502,7 @@ export async function destroyOwnServer(
     const approvals = [
       ...machines.map((outcome) => outcome.approval),
       ...monitoringApprovals,
+      mailDnsApproval,
       bucketDeleted?.approval,
       protectionApproval,
       removal?.approval,
@@ -1478,6 +1520,10 @@ export async function destroyOwnServer(
             : `app and its ${vm.noun} removed`,
       forgetAddress: true,
     });
+    // With its mail deleted, the mail server's passwords open nothing any more.
+    if (plan.mailServer !== undefined && (vm !== undefined || deletesData)) {
+      await removeMailcowSecrets(deps.paths);
+    }
     if (vm !== undefined) {
       // The server is gone: its login and the interview's answers about it go too.
       await recordOwnServer(deps.paths, undefined);
@@ -1609,7 +1655,12 @@ export async function destroyOwnServer(
     ]);
     for (const resource of snapshotNames) await removeSnapshotRecord(deps, "destroy", resource);
   }
-  remaining.push(...bucketStillListed(bucketDeleted), ...homeLeft, ...dnsLeft);
+  remaining.push(
+    ...bucketStillListed(bucketDeleted),
+    ...homeLeft,
+    ...dnsLeft,
+    ...(mailDns?.left ?? []),
+  );
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));
   failIfBucketListed(bucketDeleted);
   return {

@@ -1,0 +1,88 @@
+import { stat } from "node:fs/promises";
+import { findExecutable } from "@opscrew/core";
+import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type MailProject, mailProject } from "../provision/__fixtures__/mail-server";
+import { mailcowSecretsFile } from "../provision/mailcow-secrets";
+import { runProvision } from "../provision/run";
+import { ED25519_FINGERPRINT } from "../testing";
+import { runDestroy } from "./run";
+import type { DestroyOptions } from "./types";
+
+let close: () => void;
+beforeAll(() => {
+  close = setMailServerEnabledForTests(true);
+});
+afterAll(() => close());
+
+/** A mail server set up on the user's own server, with a record of theirs in the zone. */
+async function deployed(answer?: Parameters<typeof mailProject>[0]) {
+  const s = await mailProject({
+    records: [{ type: "TXT", name: "example.com", content: '"site=1"' }],
+    ...answer,
+  });
+  await runProvision(s.deps, { services: s.services, hostKey: ED25519_FINGERPRINT });
+  s.engine.changes = [];
+  s.handler.requests.length = 0;
+  return s;
+}
+
+const destroy = (s: MailProject, options: DestroyOptions = {}) =>
+  runDestroy(s.deps, {
+    services: {
+      engine: s.services.engine,
+      // A mail server has nothing on GitHub: asking for it would fail here.
+      github: null,
+      cloudflare: { verifyToken: async () => ({ ok: true, message: "ok" }) },
+      ...(s.services.sharedCloudflare === undefined
+        ? {}
+        : { sharedCloudflare: s.services.sharedCloudflare }),
+      ...(s.services.own === undefined ? {} : { own: s.services.own }),
+    },
+    confirm: async () => true,
+    ...options,
+  });
+
+const exists = (file: string) =>
+  stat(file).then(
+    () => true,
+    () => false,
+  );
+
+describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", () => {
+  it("lists and removes its DNS records first, and keeps the mail and its passwords", async () => {
+    const s = await deployed();
+    await destroy(s);
+    expect(s.zone.all.map((r) => r.content)).toEqual(['"site=1"']);
+    const [dns] = s.handler.requests;
+    expect(dns).toMatchObject({ allowDestroy: true, confirmPhrase: "post" });
+    expect(dns?.details).toContain("MX example.com → mail.example.com");
+    const teardown = s.host.applies.at(-1)?.plan;
+    expect(teardown?.steps.find((step) => step.id === "mailcow-install")?.params).toMatchObject({
+      remove: true,
+    });
+    expect(
+      teardown?.steps.find((step) => step.id === "mailcow-install")?.params.purgeData,
+    ).not.toBe(true);
+    expect(await exists(mailcowSecretsFile(s.deps.paths))).toBe(true);
+  });
+
+  it("deletes the mail only when asked, and then its passwords too", async () => {
+    const s = await deployed();
+    await destroy(s, { deleteData: true });
+    const step = s.host.applies.at(-1)?.plan.steps.find(({ id }) => id === "mailcow-install");
+    expect(step?.params).toMatchObject({ remove: true, purgeData: true });
+    expect(await exists(mailcowSecretsFile(s.deps.paths))).toBe(false);
+  });
+
+  it("deletes nothing when the DNS removal is refused", async () => {
+    let refuse = false;
+    const s = await deployed({ answer: () => !refuse });
+    refuse = true;
+    const before = s.zone.all.length;
+    const applies = s.host.applies.length;
+    await expect(destroy(s)).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(s.zone.all).toHaveLength(before);
+    expect(s.host.applies).toHaveLength(applies);
+  });
+});

@@ -207,6 +207,7 @@ export {
 export * from "./plan";
 export {
   allPublicPortsOf,
+  firewallPortsOf,
   formatPublicPort,
   hasMailPublicPorts,
   MAIL_PUBLIC_PORTS,

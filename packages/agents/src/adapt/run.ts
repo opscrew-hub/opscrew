@@ -48,6 +48,7 @@ import {
   writeRenderedFiles,
 } from "../shared";
 import { appBranchNames, numberedBranches } from "../shared/app-branches";
+import { refuseMailServer } from "../shared/mail-server";
 import { runPhase } from "../shared/phase-status";
 import {
   BASELINE_MET,
@@ -226,6 +227,12 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
 
   reporter.step("Preparing the code for deployment");
   let plan = await readArtifact("plan", paths.files.plan);
+  refuseMailServer(
+    plan,
+    "opscrew adapt",
+    "mailcow's containers are ready made, so the repository needs no code change",
+    "Go on with `opscrew provision`.",
+  );
   const { facts } = await readArtifact("architecture", paths.files.architecture);
 
   // 1. Preconditions: a git repository with at least one commit and a clean working tree.

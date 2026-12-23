@@ -20,6 +20,7 @@ import { builderBranch, followsBranch } from "../environments/branches";
 import { hasDeployment, PlanRefusedError } from "../shared";
 import { shellWord } from "../shared/apply-command";
 import { auditFinishedRun, dispatchAndFollow, NOT_RECORDED } from "../shared/deploy-run";
+import { refuseMailServer } from "../shared/mail-server";
 import {
   auditCheckGateOverride,
   type CheckGateResult,
@@ -273,6 +274,12 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     app: deps.paths.app,
   });
   const plan = await readArtifact("plan", targetPaths.files.plan);
+  refuseMailServer(
+    plan,
+    "opscrew promote",
+    "it runs mailcow's own images, not an image of the repository",
+    "Update mailcow on its server as mailcow's guide says; `opscrew status` tells you when a newer release is out.",
+  );
   if (plan.environment?.previews !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

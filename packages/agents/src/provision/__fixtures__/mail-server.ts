@@ -1,0 +1,221 @@
+import type {
+  CloudflareClient,
+  CloudflareDnsRecord,
+  CloudflareZoneRecordInput,
+} from "@opscrew/connector-cloudflare";
+import {
+  type ApplyOptions,
+  type ApplyResult,
+  HostApplyError,
+  type HostFacts,
+  type HostPlan,
+  type HostStepId,
+  hostPlanHash,
+} from "@opscrew/connector-ssh-host";
+import type { ApprovalRequest, CommandOptions, RemoteExec } from "@opscrew/contracts";
+import { MAILCOW } from "@opscrew/iac-templates";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { ownProject } from "../../drift/__fixtures__/own-project";
+import {
+  FakeHostServer,
+  fakeSharedCloudflare,
+  freshFacts,
+  ownPlan,
+  ownRunner,
+  ScriptedRunner,
+  testPlan,
+} from "../../testing";
+import type { ProvisionServices } from "../types";
+
+export const MAIL = {
+  runtime: "mailcow",
+  hostname: "mail.example.com",
+  domain: "example.com",
+  timezone: "Europe/Berlin",
+} as const;
+
+/** mailcow's public DKIM key as the fake server names it (a public key, not a secret). */
+export const DKIM_VALUE = "v=DKIM1;k=rsa;t=s;s=email;p=MIIBpublicKey";
+
+/** A mail server's plan: on the user's own server, or on one OpsCrew creates at Hetzner. */
+export function mailPlan(o: { cloud?: boolean; dns?: "cloudflare" | "none" } = {}): DeployPlan {
+  const base =
+    o.cloud === true ? testPlan({ domain: "shop.example.com" }) : ownPlan({ postgres: false });
+  const { healthPath: _path, port: _port, ...app } = base.app;
+  const { url: _url, ...deployment } = base.deployment;
+  return DeployPlanSchema.parse({
+    ...base,
+    app: { ...app, name: "post", env: [], healthCheck: { kind: "process" } },
+    services: [],
+    codeChanges: [],
+    deploy: { strategy: "recreate" },
+    deployment,
+    dns:
+      o.dns === "none"
+        ? { provider: "none", domain: MAIL.hostname, proxied: false }
+        : { provider: "cloudflare", domain: MAIL.hostname, zone: MAIL.domain, proxied: false },
+    mailServer: MAIL,
+  });
+}
+
+/** A server with what mailcow needs. */
+export const mailFacts = (): HostFacts => freshFacts({ memoryGb: 8 });
+
+type MailcowStep = "mailcow-install" | "mailcow-admin" | "mailcow-open";
+
+/** The mailcow of a fake server: what its inspection answers, and what each step does to it. */
+export class FakeMailcow {
+  installed = false;
+  secured = false;
+  published: "refused" | "accepted" | "unknown" = "accepted";
+  ports: "none" | "closed" | "open" | "mixed" = "none";
+  version: string = MAILCOW.tag;
+  /** What keeps mailcow off the server (`port|25 master`). */
+  problems: string[] = [];
+  containers = [
+    "nginx-mailcow running Up 5 minutes",
+    "postfix-mailcow running Up 5 minutes (healthy)",
+  ];
+  /** The step whose next run fails. */
+  failAt: MailcowStep | undefined;
+
+  /** The lines the inspection script prints for this state. */
+  inspection(): string {
+    const problems = this.problems.map((line) => `problem=${line}`);
+    if (!this.installed) return [...problems, "folder=absent", ""].join("\n");
+    return [
+      ...problems,
+      "folder=ours",
+      `hostname=${MAIL.hostname}`,
+      `commit=${MAILCOW.commit}`,
+      "installed=true",
+      ...(this.secured ? ["secured=true"] : []),
+      ...this.containers.map((line) => `container=${line}`),
+      `ports=${this.ports}`,
+      "running=true",
+      `published=${this.published}`,
+      `version=${this.version}`,
+      ...(this.secured ? ["domain=ready", `dkim=dkim ${DKIM_VALUE}`] : []),
+      "",
+    ].join("\n");
+  }
+
+  run(step: MailcowStep): void {
+    if (step === "mailcow-install") {
+      this.installed = true;
+      this.ports = "closed";
+    } else if (step === "mailcow-admin") {
+      this.secured = true;
+      this.published = "refused";
+    } else this.ports = "open";
+  }
+
+  /** The answer to a script OpsCrew runs on the server, or none for another command. */
+  answer(command: string, input = "") {
+    const script = `${command}\n${input}`;
+    if (script.includes("mailcow.inspect")) {
+      return { exitCode: 0, stdout: this.inspection(), stderr: "" };
+    }
+    if (script.includes("/dev/tcp/")) return { exitCode: 0, stdout: "220", stderr: "" };
+    return undefined;
+  }
+}
+
+/** The host adapter's fake, with mailcow's steps on a {@link FakeMailcow}. */
+export class FakeMailServer extends FakeHostServer {
+  constructor(
+    readonly mailcow: FakeMailcow,
+    facts: HostFacts = mailFacts(),
+  ) {
+    super(facts);
+  }
+
+  override async apply(
+    remote: RemoteExec,
+    plan: HostPlan,
+    options: ApplyOptions,
+  ): Promise<ApplyResult> {
+    const steps = plan.steps.filter((step) => step.id.startsWith("mailcow-"));
+    if (plan.purpose === "teardown") {
+      const result = await super.apply(remote, plan, options);
+      if (steps.length > 0) this.mailcow.installed = false;
+      return result;
+    }
+    if (steps.length === 0) return super.apply(remote, plan, options);
+    if (options.approvedHash !== hostPlanHash(plan)) throw new Error("host plan hash mismatch");
+    this.applies.push({ plan, options });
+    const applied: HostStepId[] = [];
+    for (const { id, state } of steps) {
+      if (state !== "change") continue;
+      if (this.mailcow.failAt === id) {
+        this.mailcow.failAt = undefined;
+        throw new HostApplyError("COMMAND_FAILED", `${id} stopped.`, applied);
+      }
+      this.mailcow.run(id as MailcowStep);
+      applied.push(id);
+    }
+    return { applied, skipped: [] };
+  }
+}
+
+/** A Cloudflare zone's DNS records in memory, over the shared client's fake. */
+export function mailZone(records: Omit<CloudflareDnsRecord, "id" | "ttl">[] = []) {
+  let next = 1;
+  const all: CloudflareDnsRecord[] = records.map((r) => ({ ttl: 1, ...r, id: `r${next++}` }) as CloudflareDnsRecord);
+  const client: CloudflareClient = Object.assign(fakeSharedCloudflare(), {
+    findZone: async () => ({ id: "z1", name: MAIL.domain, status: "active", nameServers: [] }),
+    listDnsRecords: async (_zone: string, filter: { name?: string; type?: string } = {}) =>
+      all.filter(
+        (r) =>
+          (filter.name === undefined || r.name === filter.name) &&
+          (filter.type === undefined || r.type === filter.type),
+      ),
+    createZoneRecords: async (_zone: string, posts: readonly CloudflareZoneRecordInput[]) =>
+      posts.map((post) => {
+        const id = `r${next++}`;
+        all.push({ content: "", ttl: 1, ...post, id } as CloudflareDnsRecord);
+        return id;
+      }),
+    updateRecord: async (_zone: string, id: string, fields: Partial<CloudflareDnsRecord>) =>
+      Object.assign(all.find((r) => r.id === id) ?? {}, fields),
+    deleteRecord: async (_zone: string, id: string) => {
+      all.splice(
+        all.findIndex((r) => r.id === id),
+        1,
+      );
+    },
+  } as never);
+  return { all, client };
+}
+
+/** A git project whose plan is a mail server on the user's own server, with every fake it needs. */
+export async function mailProject(
+  o: {
+    dns?: "cloudflare" | "none";
+    records?: Parameters<typeof mailZone>[0];
+    answer?: (request: ApprovalRequest) => boolean | { approved: boolean; confirmation?: string };
+  } = {},
+) {
+  const mailcow = new FakeMailcow();
+  const host = new FakeMailServer(mailcow);
+  const zone = mailZone(o.records);
+  const plan = mailPlan(o.dns === undefined ? {} : { dns: o.dns });
+  const project = await ownProject({
+    plan,
+    ...(o.answer === undefined ? {} : { answer: o.answer }),
+  });
+  const base = ownRunner();
+  const runner = new ScriptedRunner(async (command, args, options?: CommandOptions) => {
+    const answer =
+      command === "ssh" ? mailcow.answer(args.join(" "), String(options?.input ?? "")) : undefined;
+    return answer ?? base.run(command, args, options);
+  });
+  const services: ProvisionServices = {
+    ...project.services,
+    own: { host, homeDir: project.home },
+    sharedCloudflare: zone.client,
+  };
+  return { ...project, plan, deps: { ...project.deps, runner }, runner, host, mailcow, zone, services };
+}
+
+export type MailProject = Awaited<ReturnType<typeof mailProject>>;

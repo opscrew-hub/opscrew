@@ -129,6 +129,19 @@ export function allPublicPortsOf(plan: {
   return [...appPorts, ...companionPorts];
 }
 
+/**
+ * The ports of {@link allPublicPortsOf} that a server's firewall needs a rule of its own for: a mail
+ * server's web ports (80 and 443) are open as every app's are, by the web rules.
+ */
+export function firewallPortsOf(
+  plan: Parameters<typeof allPublicPortsOf>[0],
+): readonly PublicPort[] {
+  const ports = allPublicPortsOf(plan);
+  return plan.mailServer === undefined
+    ? ports
+    : ports.filter(({ port }) => port !== 80 && port !== 443);
+}
+
 /** The most ports `target.sharedPorts` may list (spec FR-9406). */
 export const MAX_SHARED_PORTS = 128;
 

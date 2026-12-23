@@ -1,0 +1,756 @@
+/**
+ * `opscrew provision` for a mail server (feature 103): the server and its address record through
+ * the infrastructure plan, mailcow through host steps that keep every port on the server itself
+ * until its published admin password is refused, then the mail domain's DNS records. Nothing is
+ * built or deployed, so there is no workflow, deploy secret or pull request. Each change is a plan
+ * approved by its hash, and a run that stopped goes on from what the server says is there.
+ */
+import { join } from "node:path";
+import type { GitClient } from "@opscrew/connector-github";
+import {
+  type HostFinding,
+  type MailcowFacts,
+  mailcowBlockers,
+  planMailcow,
+} from "@opscrew/connector-ssh-host";
+import type { ApprovalRecord, IacEngine } from "@opscrew/contracts";
+import { listText, OpsCrewError } from "@opscrew/core";
+import { MAILCOW, rootMainFile, withServerImports } from "@opscrew/iac-templates";
+import {
+  type DeployPlan,
+  isCloudTarget,
+  type MailServer,
+  type Requirements,
+} from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
+import { setupFeeOf } from "../design/cost";
+import { outgoingMailText } from "../design/mail-server";
+import { resolveCatalog } from "../design/run";
+import { type MailDkim, mailDnsRecords, mailRecordText, syncMailDns } from "../domain/mail-dns";
+import { planProvider, providerProfile, vpsConnector } from "../providers";
+import { refreshRecoveryCopy } from "../secrets";
+import { keyHandoverNote } from "../secrets/store";
+import {
+  addressFromOutputs,
+  approvalEntry,
+  approveAndApplyHostPlan,
+  approveAndWriteRenderedFiles,
+  continuesHint,
+  createsServer,
+  ensureDeployKey,
+  infrastructureOutputs,
+  type NewServerRepair,
+  type PlanApproval,
+  readyNewServer,
+  recordOwnServer,
+  recordServerAddress,
+  requireNoBlockers,
+  type ServerAddress,
+  serverAddress,
+  writePlanIfChanged,
+  writeRenderedFiles,
+} from "../shared";
+import { readOwnServerRecord } from "../shared/own-server";
+import {
+  createdByOpsCrew,
+  deployMailShell,
+  type MailServerShell,
+  readMailcow,
+} from "../status/mailcow";
+import { adoptApproved, adoptedTarget, adoptionNotes, requireAdoptableServer } from "./adopted";
+import {
+  cancelApprovalNotes,
+  cancelFailedNote,
+  cancelledByPlan,
+  givenServers,
+  showCancelDates,
+  shutDownCancelled,
+} from "./cancel";
+import {
+  createdHandOffPending,
+  createdStop,
+  createdTarget,
+  handOffCreated,
+  requireNoUnknownServer,
+  withCurrentAddress,
+} from "./created";
+import { checkProvider, setupCloudflare, setupGitHub } from "./credentials";
+import { requireNoSmallerDisk } from "./disk-guard";
+import { mailcowApplySecrets, mailcowSecretsFile } from "./mailcow-secrets";
+import { rebuildOrdered, resolveEarlierOrder } from "./ordered";
+import {
+  applyOwnHostPlan,
+  connectForProvision,
+  type OwnServerRun,
+  ownEngineEnv,
+  ownTarget,
+  prepareOwnServer,
+} from "./own";
+import { planAndApply } from "./plan-apply";
+import { plannedImports } from "./plan-json";
+import { deploymentFiles, deploymentRenderContext } from "./render";
+import { sharedCloudflareClient } from "./shared-cloudflare";
+import {
+  currentOutputs,
+  deploymentRecord,
+  type ProvisionPhase,
+  provisionEngine,
+  type SavedInfrastructureHashes,
+  withLearnedZone,
+} from "./steps";
+import {
+  clearApplyMarker,
+  lostServers,
+  markApplyStarted,
+  NOTHING_LOST,
+  takeoverNotes,
+} from "./takeover";
+import type { ProvisionOptions, ProvisionResult } from "./types";
+
+/** What provision's own flow hands over once its first checks passed. */
+export interface MailServerRun {
+  plan: DeployPlan;
+  mail: MailServer;
+  requirements: Requirements | undefined;
+  git: GitClient;
+  phase: ProvisionPhase;
+  /** The command again for this environment. */
+  command: string;
+  /** The saved infrastructure plan the `--approve` hashes name. */
+  saved: SavedInfrastructureHashes;
+  /** Reads the server's address again after a failed apply. */
+  refreshAddress: (
+    engine: IacEngine,
+    dir: string,
+    env: Record<string, string | undefined>,
+  ) => Promise<void>;
+  /** The repair of a new cloud server whose first boot failed. */
+  repair: (outputs: Record<string, unknown>, sshPublicKey: string) => NewServerRepair | undefined;
+}
+
+/** The mail server's shell on a server of the user's own, over its connected admin login. */
+function ownMailShell(run: Pick<OwnServerRun, "session" | "facts" | "host">): MailServerShell {
+  const { privilege } = run.facts;
+  if (privilege !== "root" && privilege !== "sudo") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The login to your server can't become root without a password, which mailcow's installer needs. Nothing was changed.",
+      { hint: "Give the login passwordless sudo, or use root's, then run the command again." },
+    );
+  }
+  return {
+    remote: run.session.remote,
+    privilege,
+    apply: run.host.apply,
+    words: "your server",
+  };
+}
+
+/** Stops on `findings` before anything changes. */
+function requireNone(
+  app: string,
+  findings: readonly HostFinding[],
+  where: { server: string; command: string },
+): void {
+  requireNoBlockers(
+    { schemaVersion: 1, purpose: "setup", app, findings: [...findings], steps: [] },
+    where,
+  );
+}
+
+/** What the approval of mailcow's host plan says first. */
+const MAILCOW_INTRO = [
+  "OpsCrew runs mailcow's own installer, as root, from the release and commit below. Three of mailcow's containers can control the whole server.",
+  "mailcow starts with a published admin password. Its ports answer only on the server itself until OpsCrew has replaced that password and mailcow refuses it.",
+];
+
+/**
+ * mailcow's host plan: shown, approved by its hash and applied; `undefined` with `planOnly` while
+ * the server's own setup still has to install Docker.
+ */
+async function mailcowHostPlan(
+  deps: PhaseDeps,
+  shell: MailServerShell,
+  input: {
+    plan: DeployPlan;
+    mail: MailServer;
+    current: MailcowFacts;
+    command: string;
+    phase: ProvisionPhase;
+    planOnly: boolean;
+  },
+) {
+  const { plan, mail, current, command, phase, planOnly } = input;
+  if (planOnly && current.problems.some(({ what }) => what === "docker") && !current.installed) {
+    deps.reporter.info(
+      "The host plan that installs mailcow follows once the server's own setup is applied, because that setup installs Docker.",
+    );
+    return undefined;
+  }
+  const hostPlan = planMailcow(
+    {
+      app: plan.app.name,
+      hostname: mail.hostname,
+      domain: mail.domain,
+      timezone: mail.timezone,
+      url: MAILCOW.url,
+      tag: MAILCOW.tag,
+      commit: MAILCOW.commit,
+      created: createdByOpsCrew(plan),
+    },
+    current,
+    command,
+  );
+  const { rootImage } = shell;
+  return approveAndApplyHostPlan(deps, {
+    plan: hostPlan,
+    remote: shell.remote,
+    apply: (remote, approved, options) =>
+      shell.apply(remote, approved, rootImage === undefined ? options : { ...options, rootImage }),
+    // mailcow's steps change neither SSH nor its logins.
+    verifyLogin: async () => true,
+    title: `Set up mailcow for ${mail.hostname} on ${shell.words}`,
+    intro: MAILCOW_INTRO,
+    server: shell.words,
+    planOf: `mailcow on ${shell.words}`,
+    upToDate: `mailcow runs on ${shell.words}, its published admin password is refused and its ports are open.`,
+    command,
+    phase,
+    ...(planOnly ? { planOnly: true } : {}),
+    secrets: async (steps) =>
+      mailcowApplySecrets(deps, steps, {
+        there: current.folder === "ours",
+        secured: current.secured,
+      }),
+    applying: `Setting up mailcow on ${shell.words} (downloading its containers can take 10 minutes or more)`,
+  });
+}
+
+/** The records OpsCrew can't write, for the user to set where the domain's DNS is. */
+function sayRecords(
+  deps: Pick<PhaseDeps, "reporter">,
+  input: {
+    mail: MailServer;
+    dkim: MailDkim | undefined;
+    why: string;
+    address: ServerAddress | undefined;
+  },
+): void {
+  const { mail, dkim, address } = input;
+  const own =
+    address === undefined
+      ? []
+      : [
+          `A ${mail.hostname} → ${address.ipv4}`,
+          ...(address.ipv6 === undefined ? [] : [`AAAA ${mail.hostname} → ${address.ipv6}`]),
+        ];
+  deps.reporter.warn(
+    [
+      `${input.why} Set these records where the DNS of ${mail.domain} is, without a proxy, and keep only one SPF record:`,
+      ...[...own, ...mailDnsRecords(mail, dkim).map(mailRecordText)].map((line) => `  ${line}`),
+    ].join("\n"),
+  );
+}
+
+/** Whether `domain` is in the Cloudflare zone `zone`. */
+const inZone = (domain: string, zone: string) => domain === zone || domain.endsWith(`.${zone}`);
+
+export async function provisionMailServer(
+  deps: PhaseDeps,
+  options: ProvisionOptions,
+  run: MailServerRun,
+): Promise<ProvisionResult> {
+  const { mail, phase, command, saved } = run;
+  let { plan } = run;
+  if (phase !== "provision") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `\`opscrew ${phase}\` does not change a mail server's records: \`opscrew provision\` manages them with the server. Nothing was changed.`,
+    );
+  }
+  const services = options.services ?? {};
+  const { root } = deps.paths;
+  const ownServer = plan.target.provider === "own";
+  const profile = providerProfile(planProvider(plan));
+  const approveHash = saved.apply;
+  const planOnly = options.planOnly === true && approveHash === undefined;
+  const planning = options.planOnly === true ? { planOnly: true as const } : {};
+
+  // 1. Logins and the server, read-only: every stop here comes before any change.
+  deps.reporter.step(
+    `Checking the login to ${ownServer ? "your server" : `your ${profile.displayName} account`}${plan.dns.provider === "cloudflare" ? " and Cloudflare" : ""}`,
+  );
+  await checkProvider(deps, profile.id, services, plan);
+  const diskWarnings = await requireNoSmallerDisk({
+    root,
+    plan,
+    catalogFor: async (provider, location) =>
+      location === undefined
+        ? vpsConnector(provider, deps).catalog()
+        : (await resolveCatalog(deps, provider, location)).catalog,
+    command,
+  });
+  for (const warning of diskWarnings) deps.reporter.warn(warning);
+  const state =
+    createdTarget(plan) === undefined
+      ? undefined
+      : await infrastructureOutputs(deps, plan, {
+          ...(services.engine !== undefined ? { engine: services.engine } : {}),
+          ...(options.engine !== undefined ? { preference: options.engine } : {}),
+        });
+  const stateNow =
+    state === undefined
+      ? undefined
+      : await withCurrentAddress(deps, {
+          plan,
+          outputs: state,
+          ...(services.provider?.servers !== undefined
+            ? { servers: services.provider.servers }
+            : {}),
+        });
+  const creating =
+    createdTarget(plan) !== undefined &&
+    createdHandOffPending(plan, stateNow, await readOwnServerRecord(deps.paths));
+  const early =
+    ownServer && !creating
+      ? await connectForProvision(deps, { plan, hostKey: options.hostKey, services, phase })
+      : undefined;
+  const cloudflare = await setupCloudflare(deps, plan, services);
+  plan = withLearnedZone(deps, plan, cloudflare, command).plan;
+  const deployKey = await ensureDeployKey(deps.paths, deps.redactor);
+  if (deployKey.created) deps.reporter.info("Created a dedicated SSH deploy key for this project.");
+  const prepareOwn = (inspected: Parameters<typeof prepareOwnServer>[1]["inspected"]) =>
+    prepareOwnServer(deps, {
+      plan,
+      options,
+      services,
+      deployPublicKey: deployKey.publicKeyOpenSsh,
+      deployKeyFile: deployKey.privateKeyFile,
+      phase,
+      command,
+      ...(inspected !== undefined ? { inspected } : {}),
+      ...(cloudflare !== undefined ? { cloudflare } : {}),
+    });
+  let ownRun = early === undefined ? undefined : await prepareOwn(early);
+  let shell = ownRun === undefined ? undefined : ownMailShell(ownRun);
+  // What mailcow needs of a server that is there already (FR-10303), before anything changes. A
+  // cloud server is OpsCrew's own: it is read once it answers, right before mailcow's own plan.
+  let current: MailcowFacts | undefined;
+  if (shell !== undefined) {
+    current = await readMailcow(deps, shell, plan, mail);
+    requireNone(plan.app.name, mailcowBlockers(current, command, { beforeSetup: true }), {
+      server: shell.words,
+      command,
+    });
+  } else if (planOnly && !ownServer) {
+    shell = await deployMailShell(deps, plan, services);
+    try {
+      current = shell === undefined ? undefined : await readMailcow(deps, shell, plan, mail);
+    } catch (error) {
+      if (!(error instanceof OpsCrewError)) throw error;
+      shell = undefined;
+      deps.reporter.warn(`OpsCrew could not read mailcow on the server. ${error.message}`);
+    }
+  }
+
+  // 2. The infrastructure: the server (when OpsCrew creates it), its firewall and its address
+  // record.
+  const { engine, env } = await provisionEngine(deps, plan, options);
+  const dir = join(root, plan.infra.dir);
+  const cancel = { deps, plan, services, command, phase };
+  if (creating) {
+    if (adoptedTarget(plan) !== undefined) {
+      await requireAdoptableServer(deps, {
+        plan,
+        outputs: state,
+        adoption: services.provider?.adoption,
+        approving: approveHash !== undefined,
+        command,
+      });
+    }
+    await resolveEarlierOrder(deps, { plan, outputs: state, services });
+    await ownEngineEnv(
+      deps,
+      { target: ownTarget(plan) },
+      env,
+      state === undefined ? undefined : async () => state,
+    );
+    await requireNoUnknownServer(deps, {
+      plan,
+      outputs: state,
+      ...(services.provider?.servers !== undefined ? { servers: services.provider.servers } : {}),
+      command,
+    });
+  } else if (ownRun !== undefined) {
+    await ownEngineEnv(deps, ownRun, env, () =>
+      infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv: env }),
+    );
+  }
+  const lost =
+    approveHash === undefined
+      ? await lostServers(deps, { plan, engine, env, services, command })
+      : NOTHING_LOST;
+  for (const note of lost.notes) deps.reporter.warn(note);
+  const rendered = deploymentFiles(
+    plan,
+    await deploymentRenderContext(deps, {
+      plan,
+      requirements: run.requirements,
+      // Only a deploy workflow names the repository, and a mail server has none.
+      github: { owner: "", repo: "" },
+      deployPublicKey: deployKey.publicKeyOpenSsh,
+      cloudflare,
+      server: ownServer
+        ? undefined
+        : await serverAddress(deps, plan, { engine: async () => engine, engineEnv: env }),
+      ...(ownServer ? { own: { sshPort: ownRun?.sshPort ?? 22 } } : {}),
+    }),
+  );
+  const files = withServerImports(rendered, plan, lost.takeovers);
+  const written = await approveAndWriteRenderedFiles(
+    deps,
+    root,
+    approveHash === undefined ? files : files.filter((file) => file.kind !== "infra"),
+  );
+  const outgoing = outgoingMailText(plan.target, mail.hostname);
+  const approvals: PlanApproval[] = [];
+  const record = async (approval: ApprovalRecord) => {
+    approvals.push(approvalEntry(approval));
+    await writePlanIfChanged(deps, { ...plan, approvals: [...plan.approvals, ...approvals] });
+  };
+  const main = {
+    engine,
+    dir,
+    env,
+    deployPlan: plan,
+    files,
+    command,
+    phase,
+    firewalls: services.firewalls,
+    providerBackups: services.providerBackups,
+    servers: (provider: Parameters<typeof givenServers>[1]) => givenServers(cancel, provider),
+  };
+  let applied: Awaited<ReturnType<typeof planAndApply>>;
+  try {
+    applied = await planAndApply(deps, {
+      ...main,
+      serverFirewall: {
+        plan,
+        ...(services.remote !== undefined ? { remote: services.remote } : {}),
+        ...(services.serverHost !== undefined ? { host: services.serverHost } : {}),
+      },
+      approvalNotes: (planned) => [
+        outgoing.port25.text,
+        outgoing.reverseDns,
+        ...cancelApprovalNotes(plan, planned),
+        ...adoptionNotes(plan, planned, command),
+        ...(approveHash === undefined ? lost.notes : takeoverNotes(plan, planned)),
+      ],
+      beforeApply: async (planned) => {
+        await shutDownCancelled(cancel, planned);
+        await adoptApproved(deps, {
+          plan,
+          saved: planned,
+          adoption: services.provider?.adoption,
+          deployPublicKey: deployKey.publicKeyOpenSsh,
+          phase,
+          command,
+        });
+        await markApplyStarted(deps, plan, planned);
+      },
+      afterApply: async (planned, approval) => {
+        await showCancelDates(cancel, planned);
+        if (approval !== undefined) await record(approval);
+      },
+      withoutCostDelta: (planned) => cancelledByPlan(plan, planned).length > 0,
+      failedNote: (planned) => cancelFailedNote(plan, planned),
+      ...(approveHash !== undefined ? { approvePlanHash: approveHash } : {}),
+      ...planning,
+    });
+  } catch (error) {
+    if (!ownServer && error instanceof OpsCrewError && error.code === "ENGINE_FAILED") {
+      await run.refreshAddress(engine, dir, env);
+    }
+    throw error;
+  }
+  if (options.planOnly !== true) await clearApplyMarker(deps);
+  if (applied.applied && plannedImports(applied.plan?.planJson).length > 0) {
+    await writeRenderedFiles(
+      root,
+      rendered.filter((file) => file.path === rootMainFile(plan)),
+      { version: deps.version },
+    );
+  }
+  for (const outcome of applied.serverFirewallPlans ?? []) {
+    if (outcome.approval) approvals.push(approvalEntry(outcome.approval));
+  }
+  const firewallHashes = (applied.serverFirewallPlans ?? []).map((outcome) => outcome.hash);
+
+  const cloudflareZone =
+    cloudflare !== undefined && inZone(mail.domain, cloudflare.zoneName) ? cloudflare : undefined;
+  const mailDns = async (dkim: MailDkim | undefined, only: boolean) =>
+    cloudflareZone === undefined
+      ? undefined
+      : syncMailDns(deps, {
+          client: sharedCloudflareClient(deps, services),
+          app: plan.app.name,
+          mail,
+          zoneId: cloudflareZone.zoneId,
+          dkim,
+          command,
+          phase,
+          planOnly: only,
+        });
+
+  if (planOnly) {
+    let hostPlanHash: string | undefined;
+    if (ownRun !== undefined) {
+      hostPlanHash = (
+        await applyOwnHostPlan(deps, ownRun, {
+          plan,
+          outputs: {},
+          deployPublicKey: deployKey.publicKeyOpenSsh,
+          ...(options.passwordLogins !== undefined
+            ? { passwordLogins: options.passwordLogins }
+            : {}),
+          planOnly: true,
+          phase,
+          command,
+        })
+      ).hash;
+    }
+    const mailcow =
+      shell === undefined || current === undefined
+        ? undefined
+        : await mailcowHostPlan(deps, shell, {
+            plan,
+            mail,
+            current,
+            command,
+            phase,
+            planOnly: true,
+          });
+    if (shell === undefined) {
+      deps.reporter.info(
+        "The host plan that installs mailcow follows once this infrastructure plan is applied and the server answers SSH: `opscrew provision` then shows it and asks for its approval separately.",
+      );
+    }
+    const dns = current?.dkim === undefined ? undefined : await mailDns(current.dkim, true);
+    if (cloudflareZone !== undefined && dns === undefined) {
+      deps.reporter.info(
+        "The plan for the mail domain's DNS records follows once mailcow is set up, because mailcow makes the DKIM key one of them holds.",
+      );
+    }
+    const hashes = [...firewallHashes, ...(mailcow === undefined ? [] : [mailcow.hash])];
+    return {
+      ...(applied.planHash !== undefined ? { planHash: applied.planHash } : {}),
+      ...(hostPlanHash !== undefined ? { hostPlanHash } : {}),
+      ...(hashes.length > 0 ? { serverHostPlanHashes: hashes } : {}),
+      ...(dns?.planHash !== undefined ? { mailDnsPlanHash: dns.planHash } : {}),
+      applied: false,
+      outputs: {},
+    };
+  }
+
+  // 3. A server OpsCrew created is handed to its setup, and the address recorded on this computer.
+  if (creating) {
+    applied = await rebuildOrdered(deps, {
+      applied,
+      main,
+      services,
+      saved: approveHash !== undefined,
+      record,
+    });
+    const handed = await handOffCreated(deps, {
+      plan,
+      outputs: await currentOutputs(applied, engine, dir, env),
+      known: state,
+      hostKey: options.hostKey,
+      services,
+      phase,
+      command,
+    });
+    try {
+      ownRun = await prepareOwn(handed);
+    } catch (error) {
+      throw createdStop(plan, error);
+    }
+  }
+  const address =
+    ownRun !== undefined
+      ? ownRun.address
+      : (addressFromOutputs(applied.outputs) ??
+        (await serverAddress(deps, plan, { engine: async () => engine, engineEnv: env })));
+  if (address === undefined && ownRun === undefined) {
+    throw new OpsCrewError("ENGINE_FAILED", "The server's address is unknown after the apply.", {
+      hint: `Run \`${command}\` again; it reads the address from the infrastructure state.`,
+    });
+  }
+  await recordServerAddress(deps.paths, address);
+  if (ownRun !== undefined && address !== undefined) {
+    const { publicIpv4, publicIpv6, ...rest } = ownRun.session.connection;
+    if (publicIpv4 !== address.ipv4 || publicIpv6 !== address.ipv6) {
+      await recordOwnServer(deps.paths, {
+        ...rest,
+        publicIpv4: address.ipv4,
+        ...(address.ipv6 !== undefined ? { publicIpv6: address.ipv6 } : {}),
+      });
+    }
+  }
+  const unrecorded =
+    !applied.applied &&
+    plan.deployment.lastApplyAt === undefined &&
+    Object.keys(applied.outputs).length > 0;
+  const firstRecord = plan.deployment.lastApplyAt === undefined && (applied.applied || unrecorded);
+  const setupFee =
+    isCloudTarget(plan.target) &&
+    ((applied.applied && createsServer(applied.plan?.changes ?? [], profile)) || firstRecord)
+      ? await setupFeeOf(
+          deps,
+          plan.target,
+          deps.clock.now().toISOString(),
+          plan.cost.monthly.currency,
+        )
+      : undefined;
+  const recorded = deploymentRecord(deps, {
+    plan,
+    url: `https://${mail.hostname}`,
+    iac: applied,
+    approvals,
+    setupFee,
+  });
+  // From here on the server answers, and may hold mail: a first deploy is recorded, so OpsCrew
+  // never offers to install the server's system again.
+  const setUp = (otherApplied: boolean): DeployPlan => {
+    const next = recorded(otherApplied);
+    const firstDeployAt = next.deployment.firstDeployAt ?? deps.clock.now().toISOString();
+    return { ...next, deployment: { ...next.deployment, firstDeployAt } };
+  };
+  plan = recorded(unrecorded);
+  await writePlanIfChanged(deps, plan);
+
+  // 4. The server's own setup (Docker, SSH), then mailcow.
+  let hostHash: string | undefined;
+  let hostApplied = false;
+  if (ownRun !== undefined) {
+    const host = await applyOwnHostPlan(deps, ownRun, {
+      plan,
+      outputs: {},
+      deployPublicKey: deployKey.publicKeyOpenSsh,
+      ...(options.passwordLogins !== undefined ? { passwordLogins: options.passwordLogins } : {}),
+      phase,
+      command,
+    });
+    hostHash = host.hash;
+    hostApplied = host.applied;
+    if (host.approval) approvals.push(approvalEntry(host.approval));
+    shell = ownMailShell(ownRun);
+  } else {
+    const repair = run.repair(applied.outputs, deployKey.publicKeyOpenSsh.trim());
+    await readyNewServer(deps, {
+      host: (address as ServerAddress).ipv4,
+      server: "server",
+      profile,
+      keyFile: deployKey.privateKeyFile,
+      again: continuesHint(command),
+      services,
+      ...(repair !== undefined ? { repair } : {}),
+    });
+    shell = await deployMailShell(deps, plan, services);
+  }
+  plan = setUp(unrecorded || hostApplied);
+  await writePlanIfChanged(deps, plan);
+  if (shell === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew could not connect to the server to set mailcow up. mailcow was not installed.",
+      { hint: `Run \`${command}\` again once the server answers over SSH.` },
+    );
+  }
+  current = await readMailcow(deps, shell, plan, mail);
+  const mailcow = await mailcowHostPlan(deps, shell, {
+    plan,
+    mail,
+    current,
+    command,
+    phase,
+    planOnly: false,
+  });
+  if (mailcow?.approval) approvals.push(approvalEntry(mailcow.approval));
+  plan = setUp(unrecorded || hostApplied || mailcow?.applied === true);
+  await writePlanIfChanged(deps, plan);
+
+  // 5. The recovery copy as soon as the passwords exist, then the mail domain's records.
+  const copy = await refreshRecoveryCopy(deps, plan, {
+    // Asked only before the copy's first commit; without a GitHub token it counts as public.
+    repositoryPrivate: async () => {
+      try {
+        const github = await setupGitHub(deps, run.git, services);
+        return (await github.api.getRepo(github.owner, github.repo)).private;
+      } catch {
+        return false;
+      }
+    },
+    ...options.recovery,
+  });
+  if (copy.changed && copy.firstKey !== undefined) {
+    deps.reporter.warn(keyHandoverNote(copy.firstKey));
+  }
+  if (copy.changed && copy.folderCopy !== undefined) {
+    deps.reporter.info(`Wrote the encrypted recovery copy to ${copy.folderCopy}.`);
+  }
+  if (copy.warning !== undefined) deps.reporter.warn(deps.redactor.redact(copy.warning));
+  const copied = copy.changed
+    ? await approveAndWriteRenderedFiles(deps, root, copy.repositoryFiles)
+    : [];
+
+  const { dkim } = mailcow?.applied === true ? await readMailcow(deps, shell, plan, mail) : current;
+  if (dkim === undefined) {
+    deps.reporter.warn(
+      `OpsCrew could not read mailcow's DKIM key for ${mail.domain}, so no DKIM record is set. It is on mailcow's web page under Configuration, ARC/DKIM keys; run \`${command}\` again to write the record.`,
+    );
+  }
+  const dns = await mailDns(dkim, false);
+  for (const approval of dns?.approvals ?? []) approvals.push(approvalEntry(approval));
+  if (dns === undefined) {
+    sayRecords(deps, {
+      mail,
+      dkim,
+      why:
+        cloudflare === undefined
+          ? "OpsCrew doesn't manage this domain's DNS."
+          : `The mail domain is not in the Cloudflare zone ${cloudflare.zoneName}.`,
+      address: cloudflare === undefined ? address : undefined,
+    });
+  }
+  plan = setUp(unrecorded || hostApplied || mailcow?.applied === true || dns?.applied === true);
+  await writePlanIfChanged(deps, plan);
+
+  // 6. What is left to the user.
+  const passwordKnown = mailcow?.steps.includes("mailcow-admin") === true || !current.secured;
+  deps.reporter.success(`The mail server is set up at https://${mail.hostname}.`);
+  deps.reporter.info(
+    [
+      `Sign in at https://${mail.hostname}/admin as "admin". ${
+        passwordKnown
+          ? `Its password is in ${mailcowSecretsFile(deps.paths)} on this computer (adminPassword).`
+          : "Its password was set earlier: by OpsCrew (then it is in OpsCrew's folder on the computer that ran it, and in the recovery copy) or by you."
+      } Create the mailboxes there; none exists yet on a new server.`,
+      "The certificate can take a few minutes after the address record is live; until then browsers warn about it.",
+      outgoing.reverseDns,
+    ].join("\n"),
+  );
+  if (outgoing.port25.warning) deps.reporter.warn(outgoing.port25.text);
+  const changed = [...new Set([...written, ...copied].map((file) => file.path))];
+  deps.reporter.info(
+    `Commit ${listText(["opscrew/plan.yaml", ...changed])} and push them: a mail server has no deploy workflow, so OpsCrew opens no pull request for it.`,
+  );
+  return {
+    ...(applied.planHash !== undefined ? { planHash: applied.planHash } : {}),
+    ...(hostHash !== undefined ? { hostPlanHash: hostHash, hostApplied } : {}),
+    serverHostPlanHashes: [...firewallHashes, ...(mailcow === undefined ? [] : [mailcow.hash])],
+    ...(dns?.planHash !== undefined ? { mailDnsPlanHash: dns.planHash } : {}),
+    applied: applied.applied,
+    outputs: applied.outputs,
+  };
+}

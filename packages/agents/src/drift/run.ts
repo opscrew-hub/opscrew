@@ -46,6 +46,7 @@ import {
   storageDrift,
 } from "./infra";
 import { linuxGsmDrift } from "./linuxgsm";
+import { mailServerDrift } from "./mail-server";
 import { monitoringDrift } from "./monitoring";
 import { ownSwarmDrift } from "./own-swarm";
 import { portainerDrift } from "./portainer";
@@ -244,9 +245,11 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
       ...(services.cloudflare !== undefined ? { cloudflare: services.cloudflare } : {}),
     });
   } else {
-    const components = appDeployed(plan)
-      ? await serverComponentDrift(deps, plan, services, notes)
-      : undefined;
+    // A mail server's containers are mailcow's own (compared below).
+    const components =
+      appDeployed(plan) && plan.mailServer === undefined
+        ? await serverComponentDrift(deps, plan, services, notes)
+        : undefined;
     const runner = await cloudRunnerDrift(deps, plan, services, notes);
     host =
       runner === undefined
@@ -318,6 +321,12 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
     host = { ...host, differences: [...(host?.differences ?? []), ...gameDiffs] };
   }
 
+  // 5d1c. A mail server (feature 103): mailcow, and its domain's DNS records.
+  const mailDiffs = await mailServerDrift(deps, plan, services, notes);
+  if (mailDiffs.length > 0) {
+    host = { ...host, differences: [...(host?.differences ?? []), ...mailDiffs] };
+  }
+
   // 5e. Marked workflows on GitHub's deploy branch against their approved markers (FR-6105).
 
   // 5d2. On-demand autoscaling cloud pool (ADR 0042 D5): re-probe controller token isolation read-only
@@ -346,7 +355,8 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
     notes.push(poolReprobe.detail);
   }
 
-  const workflows = await workflowDrift(deps, plan, services, flag);
+  const workflows =
+    plan.mailServer === undefined ? await workflowDrift(deps, plan, services, flag) : undefined;
 
   return finishDriftReport(deps, plan, {
     drift,
