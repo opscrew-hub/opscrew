@@ -362,6 +362,9 @@ describe.skipIf(!SH_AVAILABLE)("real sh execution with stub docker (T7901)", () 
       "utf8",
     );
     writeFileSync(join(env.appDir, ".controllers", "active-copies"), "web-2\nweb-3\n", "utf8");
+    mkdirSync(join(env.appDir, ".controllers", "active-workers"));
+    writeFileSync(join(env.appDir, ".controllers/active-workers/mailer"), "app\nw-2\n", "utf8");
+    writeFileSync(join(env.appDir, ".controllers/active-workers/reports"), "", "utf8");
     writeFileSync(
       join(env.appDir, ".controllers", "pool", ".provisioned-copies"),
       "pool-1\n",
@@ -375,6 +378,7 @@ describe.skipIf(!SH_AVAILABLE)("real sh execution with stub docker (T7901)", () 
     expect(facts.locked).toBe(false);
     expect(facts.held).toBeUndefined();
     expect(facts.activeCopies).toEqual(["web-2", "web-3"]);
+    expect(facts.activeWorkers).toEqual({ mailer: ["app", "w-2"], reports: [] });
     expect(facts.provisionedPoolCopies).toEqual(["pool-1"]);
   });
 

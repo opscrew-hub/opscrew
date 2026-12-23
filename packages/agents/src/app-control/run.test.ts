@@ -26,6 +26,7 @@ interface FakeServerState {
   locked?: boolean;
   held?: string;
   activeCopies?: string[];
+  activeWorkers?: Record<string, string[]>;
   provisionedPoolCopies?: string[];
   controllers?: { autoscale?: number; crashLoop?: number };
   unreachable?: boolean;
@@ -55,6 +56,10 @@ function readOutput(state: FakeServerState): string {
   } else {
     lines.push("present", ...state.activeCopies);
   }
+  lines.push(
+    "===ACTIVE_WORKERS===",
+    ...Object.entries(state.activeWorkers ?? {}).map(([name, on]) => `${name} ${on.join(" ")}`),
+  );
   lines.push("===POOL_COPIES===", ...(state.provisionedPoolCopies ?? []));
   lines.push("===CONTROLLERS===");
   if (state.controllers?.autoscale !== undefined) {
@@ -635,10 +640,42 @@ describe("controlApp on servers and localhost (T7903)", () => {
           },
         ],
       },
-      scaling: { loadBalancer: { kind: "edge", policy: "round_robin" } },
+      processes: {
+        cron: [],
+        workers: [
+          { name: "mailer", command: "node mailer.js", source: "user", servers: ["copy1"] },
+        ],
+      },
+      scaling: {
+        loadBalancer: { kind: "edge", policy: "round_robin" },
+        // Its copy on copy1 is stopped as its queue is empty (feature 100).
+        workerAutoscale: {
+          monthlyBudgetCap: { amount: 60, currency: "EUR" },
+          workers: [
+            {
+              worker: "mailer",
+              copies: ["copy1"],
+              maxCopies: 2,
+              backlog: {
+                command: "node queue.js",
+                unit: "jobs",
+                scaleOutAbove: 100,
+                scaleInBelow: 5,
+              },
+              monthlyShare: { amount: 20, currency: "EUR" },
+            },
+          ],
+        },
+      },
     });
     const COPY1_IPV4 = "203.0.113.40";
-    const world = await snapshotWorld(scaled, { answer: () => true });
+    const asked: ApprovalRequest[] = [];
+    const world = await snapshotWorld(scaled, {
+      answer: (request) => {
+        asked.push(request);
+        return true;
+      },
+    });
     world.deps.fetch = (async () => new Response("ok", { status: 200 })) as FetchLike;
     await updateServerAddresses(world.deps.paths, (cur) => ({
       ...cur,
@@ -666,9 +703,17 @@ describe("controlApp on servers and localhost (T7903)", () => {
             startedAt: "2026-12-11T08:00:00Z",
             image: "sha256:555555555555",
           },
+          {
+            id: "dddddddddddd444444444444",
+            service: "mailer",
+            state: "exited",
+            startedAt: "2026-12-11T08:00:00Z",
+            image: "sha256:111111111111",
+          },
         ],
         marker,
         activeCopies: [],
+        activeWorkers: { mailer: ["app"] },
       },
       [DATA_IPV4]: {
         containers: [
@@ -706,6 +751,9 @@ describe("controlApp on servers and localhost (T7903)", () => {
       },
     });
     expect(res.changed).toBe(true);
+    const appApply = fake.executed.filter((e) => e.host === SERVER_IPV4 && e.kind === "apply");
+    expect(appApply.map((e) => e.command).join("\n")).toMatch(/docker compose start .*mailer/);
+    expect(JSON.stringify(asked)).toContain("stay stopped: mailer on copy1.");
     const copy1Apply = fake.executed.find((e) => e.host === COPY1_IPV4 && e.kind === "apply");
     expect(copy1Apply).toBeDefined();
     expect(copy1Apply?.command).toContain("rm -f .stopped");
