@@ -83,6 +83,7 @@ export {
   uptimeEntryKey,
   uptimeLabel,
   uptimeReportKey,
+  uptimeRepository,
   uptimeSecretName,
   uptimeStateKey,
 } from "./uptime";

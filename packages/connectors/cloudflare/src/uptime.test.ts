@@ -15,7 +15,9 @@ import {
   type UptimeEntry,
   type UptimeFacts,
   uptimeEntryKey,
+  uptimeLabel,
   uptimeReportKey,
+  uptimeRepository,
   uptimeSecretName,
   uptimeStateKey,
 } from "./uptime";
@@ -96,6 +98,36 @@ function facts(ids: string[], more: Partial<UptimeFacts> = {}): UptimeFacts {
     ...more,
   };
 }
+
+describe("a repository in an entry and its id (102)", () => {
+  it("keeps every GitHub repository and its label as they are", () => {
+    for (const repository of ["acme/shop", "Acme-Inc/My.Shop_2", "acme/.github", "jo_ACME/web"]) {
+      expect(uptimeRepository(repository)).toBe(repository);
+      expect(uptimeLabel(`${repository}/api/prod`)).toBe(`${repository} (api, prod)`);
+    }
+    expect(uptimeLabel(uptimeEntryKey(SHOP))).toBe("acme/shop (prod)");
+  });
+
+  it.each([
+    ["acme/My Project/web", "acme.2FMy.20Project/web"],
+    ["group/sub/web", "group.2Fsub/web"],
+    ["group/sub/deeper/web", "group.2Fsub.2Fdeeper/web"],
+    ["acme/Übung (1)/My repo", "acme.2F.C3.9Cbung.20.281.29/My.20repo"],
+    ["my_group/web", "my_group/web"],
+    ["my.group/web", "my.group/web"],
+    // An owner that reads as an encoded one is encoded itself, so no two share an entry.
+    ["group.2Fsub/web", "group.2E2Fsub/web"],
+  ])("writes %s with one slash, and names it in words again", (repository, written) => {
+    expect(uptimeRepository(repository)).toBe(written);
+    const repo = repository.slice(repository.lastIndexOf("/") + 1);
+    expect(uptimeLabel(`${written}/${repo}/prod`)).toBe(`${repository} (prod)`);
+    expect(uptimeLabel(`${written}/shop/prod`)).toBe(`${repository} (shop, prod)`);
+  });
+
+  it("shows an id it can't read back as it is", () => {
+    expect(uptimeLabel("acme.FF/web/shop/prod")).toBe("acme.FF/web (shop, prod)");
+  });
+});
 
 describe("inspectUptime", () => {
   it("reads nothing but the namespace, the Worker's record, the entries and the secrets' names", async () => {

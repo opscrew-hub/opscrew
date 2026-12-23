@@ -435,9 +435,13 @@ export type DesiredDnsUpdater = z.infer<typeof DesiredDnsUpdaterSchema>;
 export const UPTIME_REPORT_URL_RE =
   /^https:\/\/opscrew-uptime\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev\/report$/;
 
-/** An uptime entry's id, `<owner>/<repo>/<app>/<env>` (`acme/shop/shop/prod`). */
+/**
+ * An uptime entry's id, `<owner>/<repo>/<app>/<env>` (`acme/shop/shop/prod`), with an owner that
+ * has slashes or spaces encoded (`acme.2FMy.20Project/web/shop/prod`, the Cloudflare connector's
+ * `uptimeRepository`).
+ */
 export const UPTIME_ENTRY_RE =
-  /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}\/[a-z0-9][a-z0-9-]{0,40}\/[a-z0-9][a-z0-9-]{0,40}$/;
+  /^[A-Za-z0-9_][A-Za-z0-9._-]{0,399}\/[A-Za-z0-9._-]{1,400}\/[a-z0-9][a-z0-9-]{0,40}\/[a-z0-9][a-z0-9-]{0,40}$/;
 
 /**
  * The longest credential name the uptime report dates, so the largest report fits the Worker's

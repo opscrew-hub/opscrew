@@ -26,6 +26,7 @@ import {
   uptimeEntryKey,
   uptimeLabel,
   uptimeReportKey,
+  uptimeRepository,
   uptimeSecretName,
   uptimeStateKey,
 } from "@opscrew/connector-cloudflare";
@@ -71,9 +72,17 @@ const { worker: WORKER, namespace: NAMESPACE } = UPTIME_RESOURCES;
 /** The Worker's script as this OpsCrew version ships it. */
 const SCRIPT = { content: UPTIME_WORKER_SCRIPT, sha256: UPTIME_WORKER_SHA256 };
 
-/** `<owner>/<repo>/<app key or name>/<env>`: the environment's id in the Worker. */
+/**
+ * The longest entry id: a Workers KV key takes 512 bytes, and `report:<id>/<server>` is the longest.
+ */
+const MAX_ID = 420;
+
+/**
+ * `<owner>/<repo>/<app key or name>/<env>`: the environment's id in the Worker, with the repository
+ * as `uptimeRepository` writes it.
+ */
 export function uptimeId(plan: DeployPlan, repository: string): string {
-  return `${repository}/${checkEnvironmentKey(plan)}`;
+  return `${uptimeRepository(repository)}/${checkEnvironmentKey(plan)}`;
 }
 
 /**
@@ -87,14 +96,24 @@ export function uptimeEntry(
 ): UptimeEntry {
   const key = checkEnvironmentKey(plan);
   const at = key.lastIndexOf("/");
+  const id = uptimeId(plan, repository);
+  if (id.length > MAX_ID) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The repository's name ${repository} is too long for the Cloudflare uptime Worker ${WORKER} (each letter outside a-z takes several characters there). Nothing was changed.`,
+      {
+        hint: "Give the project or the repository a shorter name, or turn the scheduled check off (`observability.check.enabled: false` in the plan), then run the command again.",
+      },
+    );
+  }
   return {
     version: 1,
-    repository,
+    repository: uptimeRepository(repository),
     app: key.slice(0, at),
     environment: key.slice(at + 1),
     hosts: checkHosts(plan),
     webhook,
-    secret: uptimeSecretName(uptimeId(plan, repository)),
+    secret: uptimeSecretName(id),
   };
 }
 

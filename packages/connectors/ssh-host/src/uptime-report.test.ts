@@ -269,11 +269,25 @@ describe("planning the uptime-report step", () => {
     ).toBe("change");
   });
 
+  it("takes the entry of an Azure DevOps project, a GitLab subgroup and a group with _ (102)", () => {
+    for (const entry of [
+      "acme.2FMy.20Project/web/shop/prod",
+      "group.2Fsub/web/shop/prod",
+      "my_group/web/shop/prod",
+    ]) {
+      const enable = { ...REPORT, entry };
+      const plan = planUptimeReport({ app: "shop", facts: NO_FACTS, enable });
+      expect(plan.steps.map((step) => step.id)).toEqual(["uptime-report"]);
+      expect(uptimeReportConfigText("shop", enable)).toContain(entry);
+    }
+  });
+
   it("refuses settings that are not valid before anything is planned", () => {
     for (const enable of [
       { ...REPORT, url: "https://example.com/report" },
       { ...REPORT, url: "http://opscrew-uptime.acme.workers.dev/report" },
       { ...REPORT, entry: "acme/shop" },
+      { ...REPORT, entry: "acme/My Project/web/shop/prod" },
       { ...REPORT, server: "a b" },
       { ...REPORT, hosts: ["Shop.Example.com"] },
       { ...REPORT, keySha256: KEY_SHA256.toUpperCase() },

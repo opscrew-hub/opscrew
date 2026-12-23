@@ -52,7 +52,7 @@ const SERVER_ID = /^[A-Za-z0-9_-]+$/;
 
 const UptimeEntrySchema = z.looseObject({
   version: z.literal(1),
-  /** `owner/repo`. */
+  /** `owner/repo`, as {@link uptimeRepository} writes it. */
   repository: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
   app: z.string().min(1),
   environment: z.string().min(1),
@@ -154,14 +154,49 @@ export function uptimeSecretName(id: string): string {
   return `HOOK_${sha256Hex(id).slice(0, 16)}`;
 }
 
+/** An owner and a repository the Worker, its reports and the servers' script take as they are. */
+const PLAIN_REPOSITORY = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+/** A byte as {@link uptimeRepository} writes it: no GitHub owner has a dot. */
+const ENCODED_BYTE = /\.([0-9A-F]{2})/g;
+
+/**
+ * A repository (`<owner>/<repo>`) as entries and their ids hold it: always one slash, with letters,
+ * digits, `.`, `_` and `-` only, which is all that the Worker and the servers' script take. Every
+ * GitHub repository stays as it is. An owner with slashes or spaces (Azure DevOps'
+ * `<organization>/<project>`, a GitLab subgroup) is percent-encoded with `.` for `%`:
+ * `acme/My Project/web` is `acme.2FMy.20Project/web`. {@link uptimeLabel} reads it back.
+ */
+export function uptimeRepository(repository: string): string {
+  const slash = repository.lastIndexOf("/");
+  const owner = repository.slice(0, slash);
+  if (PLAIN_REPOSITORY.test(repository) && owner.search(ENCODED_BYTE) === -1) return repository;
+  return `${encodeSegment(owner)}/${encodeSegment(repository.slice(slash + 1))}`;
+}
+
+function encodeSegment(text: string): string {
+  return encodeURIComponent(text)
+    .replace(/[.!~*'()]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+    .replaceAll("%", ".");
+}
+
+function decodeSegment(text: string): string {
+  try {
+    return decodeURIComponent(text.replace(ENCODED_BYTE, "%$1"));
+  } catch {
+    return text; // Not one OpsCrew encoded.
+  }
+}
+
 /**
  * An entry's id (`<owner>/<repo>/<app>/<env>`, or its key) in words: `owner/repo (env)`, with the
- * app when it is not the repository's name.
+ * app when it is not the repository's name, and the repository under its own name
+ * ({@link uptimeRepository}).
  */
 export function uptimeLabel(idOrKey: string): string {
   const id = idOrKey.startsWith(ENTRY_PREFIX) ? idOrKey.slice(ENTRY_PREFIX.length) : idOrKey;
   const parts = id.split("/");
-  const [owner, repo] = parts;
+  const encoded = (parts[0] ?? "").search(ENCODED_BYTE) !== -1;
+  const [owner, repo] = encoded ? parts.slice(0, 2).map(decodeSegment) : parts;
   const environment = parts.at(-1);
   const app = parts.slice(2, -1).join("/");
   return app === repo

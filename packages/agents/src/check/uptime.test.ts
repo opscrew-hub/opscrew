@@ -168,6 +168,24 @@ describe("uptimeEntry", () => {
     const staging = uptimePlan("cloudflare", { environment: "staging" });
     expect(uptimeId(staging, "acme/shop")).toBe("acme/shop/shop/staging");
   });
+
+  it("holds an Azure DevOps project's or a GitLab subgroup's repository with one slash (102)", () => {
+    const plan = uptimePlan("cloudflare");
+    const id = "acme.2FMy.20Project/web/shop/prod";
+    expect(uptimeId(plan, "acme/My Project/web")).toBe(id);
+    expect(uptimeEntry(plan, "acme/My Project/web", "slack")).toMatchObject({
+      repository: "acme.2FMy.20Project/web",
+      secret: uptimeSecretName(id),
+    });
+    expect(uptimeId(plan, "group/sub/web")).toBe("group.2Fsub/web/shop/prod");
+  });
+
+  it("stops before any change on a repository whose name is too long for a KV key (102)", () => {
+    const repository = `acme/${"\u00fc".repeat(80)}/web`;
+    expect(() => uptimeEntry(uptimePlan("cloudflare"), repository, "slack")).toThrow(
+      /too long for the Cloudflare uptime Worker/,
+    );
+  });
 });
 
 describe("provisionCheck with the Cloudflare uptime Worker", () => {

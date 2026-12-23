@@ -403,6 +403,48 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
     expect(seen).not.toContain(WEBHOOK_URL);
   });
 
+  it.each([
+    {
+      where: "an Azure DevOps project",
+      url: "https://acme@dev.azure.com/acme/My%20Project/_git/web",
+      cicd: {
+        provider: "azure-pipelines",
+        registry: "acr",
+        registryHost: "acmeshop.azurecr.io",
+        branch: "main",
+      },
+      owner: "acme/My Project",
+    },
+    {
+      where: "a GitLab subgroup",
+      url: "git@gitlab.com:group/sub/web.git",
+      cicd: { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" },
+      owner: "group/sub",
+    },
+  ])("removes the uptime Worker's entry of a repository in $where", async ({ url, cicd, owner }) => {
+    const plan = DeployPlanSchema.parse({
+      ...deployedPlan({ domain: "shop.example.com" }),
+      cicd,
+      observability: { check: { enabled: true, runner: "cloudflare", webhook: "slack" } },
+    });
+    const { uptime, client } = fakeUptimeAccount();
+    const s = await setup({
+      plan,
+      answer: scriptedConfirm("shop"),
+      services: { sharedCloudflare: client },
+    });
+    await s.git(s.root, "remote", "set-url", "origin", url);
+    await provisionedUptime(s.deps, plan, client, { owner, repo: "web" });
+    expect(uptime.scripts.has("opscrew-uptime")).toBe(true);
+    await runDestroy(s.deps, { services: s.services, confirm: async () => true });
+    const destroy = s.handler.requests.find((r) => r.title.startsWith("Delete shop"));
+    expect(destroy?.details).toContain(
+      `This also removes the uptime check's entry for ${owner}/web (shop, prod) from the Cloudflare Worker opscrew-uptime`,
+    );
+    expect(uptime.scripts.has("opscrew-uptime")).toBe(false);
+    expect(uptime.namespace("opscrew-uptime")).toBeUndefined();
+  });
+
   it("keeps the check key while another environment still has the check", async () => {
     const plan = { ...deployedPlan(), observability: { check: { enabled: true } } };
     const s = await setup({ plan });
