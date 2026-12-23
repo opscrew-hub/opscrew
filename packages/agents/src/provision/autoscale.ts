@@ -50,7 +50,7 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { convertedNote, convertMoney, roundCents } from "../design/cost";
+import { convertedNote, convertMoney, convertMoneyUp, roundCents } from "../design/cost";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
@@ -216,7 +216,8 @@ function onDemandPricingOf(
     );
   }
   // Every web server has the same type.
-  const unitMonthlyCost = roundCents(convertMoney(most, currency).amount / web.length);
+  const each = { amount: most.amount / web.length, currency: most.currency };
+  const unitMonthlyCost = convertMoneyUp(each, currency).amount;
   const { amount, asOf } = poolCostOf(plan, currency, nowIso);
   return {
     pricing: {
@@ -248,7 +249,7 @@ export function workerMonthlyCostsOf(
   for (const { worker, copies } of policy.workers) {
     if (policy.poolMode === "on-demand") {
       const most = poolMonthlyMost(plan, worker);
-      if (most !== undefined) costs[worker] = roundCents(convertMoney(most, currency).amount);
+      if (most !== undefined) costs[worker] = convertMoneyUp(most, currency).amount;
       continue;
     }
     let total = 0;
@@ -274,10 +275,12 @@ function poolCostOf(
 ): { amount: number; asOf: string } {
   const monthly = plan.cost?.monthly;
   const most = poolMonthlyMost(plan);
-  const onDemand = most === undefined ? 0 : convertMoney(most, currency).amount;
+  const onDemand = most === undefined ? 0 : convertMoneyUp(most, currency).amount;
+  // The most copies on demand can cost is rounded up; a kept pool's cost to the nearest cent.
+  const convert = most === undefined ? convertMoney : convertMoneyUp;
   return {
     amount: roundCents(
-      Math.max(0, monthly === undefined ? 0 : convertMoney(monthly, currency).amount) + onDemand,
+      Math.max(0, monthly === undefined ? 0 : convert(monthly, currency).amount) + onDemand,
     ),
     asOf: (plan.cost?.asOf ?? nowIso ?? new Date().toISOString()).slice(0, 10),
   };

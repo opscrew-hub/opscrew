@@ -38,22 +38,35 @@ export function roundCents(amount: number): number {
   return Math.round((amount + Number.EPSILON) * 100) / 100;
 }
 
+/** `money`'s amount in `to`, not rounded. */
+function amountIn(money: Money, to: Currency): number {
+  if (money.currency === to) return money.amount;
+  return to === "USD" ? money.amount * USD_PER_EUR : money.amount / USD_PER_EUR;
+}
+
+/** Rounds up to one of `parts` of a unit. A sum such as 14.880000000000001 is 14.88, not more. */
+function roundUp(amount: number, parts: number): number {
+  return Math.ceil(Number((amount * parts).toFixed(6))) / parts;
+}
+
 /** Converts money between EUR and USD at {@link USD_PER_EUR}, rounded to cents. */
 export function convertMoney(money: Money, to: Currency): Money {
-  if (money.currency === to) return { amount: roundCents(money.amount), currency: to };
-  const amount = to === "USD" ? money.amount * USD_PER_EUR : money.amount / USD_PER_EUR;
-  return { amount: roundCents(amount), currency: to };
+  return { amount: roundCents(amountIn(money, to)), currency: to };
+}
+
+/** {@link convertMoney}, rounded up: for the most something can cost. */
+export function convertMoneyUp(money: Money, to: Currency): Money {
+  return { amount: roundUp(amountIn(money, to), 100), currency: to };
 }
 
 /** An hourly price converted as {@link convertMoney} does, rounded to a millionth, not to cents. */
 export function convertRate(money: Money, to: Currency): Money {
-  const amount =
-    money.currency === to
-      ? money.amount
-      : to === "USD"
-        ? money.amount * USD_PER_EUR
-        : money.amount / USD_PER_EUR;
-  return { amount: Math.round(amount * 1e6) / 1e6, currency: to };
+  return { amount: Math.round(amountIn(money, to) * 1e6) / 1e6, currency: to };
+}
+
+/** {@link convertRate}, rounded up. */
+function convertRateUp(money: Money, to: Currency): Money {
+  return { amount: roundUp(amountIn(money, to), 1e6), currency: to };
 }
 
 /**
@@ -65,6 +78,7 @@ export function convertRate(money: Money, to: Currency): Money {
 function billingOf(
   offer: Pick<ComputeOffer, "provider" | "billing">,
   currency: Currency,
+  rate: typeof convertRate = convertRate,
 ): (hourly: Money | undefined) => Pick<CostItem, "billing" | "hourly"> {
   const billing =
     offer.billing ??
@@ -74,7 +88,7 @@ function billingOf(
   return (hourly) => {
     if (billing === "monthly") return { billing };
     if (billing === "hourly" && hourly !== undefined) {
-      return { billing, hourly: convertRate(hourly, currency) };
+      return { billing, hourly: rate(hourly, currency) };
     }
     return {};
   };
@@ -255,11 +269,14 @@ export function costFor(
   return pricedOffer(offer, extras, options).cost;
 }
 
-/** {@link costFor}, with the rates in it that were not read from the provider's API. */
+/**
+ * {@link costFor}, with the rates in it that were not read from the provider's API. With
+ * `hourlyUp`, each line's hourly price is rounded up.
+ */
 export function pricedOffer(
   offer: ComputeOffer,
   extras: ProviderExtras,
-  priced: { backups: boolean; backupPercent?: number },
+  priced: { backups: boolean; backupPercent?: number; hourlyUp?: boolean },
 ): { cost: CostEstimate; rates: NonLiveRates } {
   const offered =
     !isCloudProvider(offer.provider) ||
@@ -267,7 +284,7 @@ export function pricedOffer(
   const options = { ...priced, backups: priced.backups && offered };
   const currency = offer.monthly.currency;
   const server = roundCents(offer.monthly.amount);
-  const billed = billingOf(offer, currency);
+  const billed = billingOf(offer, currency, priced.hourlyUp === true ? convertRateUp : convertRate);
   const percent = extras.backupPercent ?? options.backupPercent ?? DEFAULT_BACKUP_PERCENT;
   const breakdown: CostEstimate["breakdown"] = [
     {

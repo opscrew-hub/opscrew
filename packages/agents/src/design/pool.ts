@@ -14,7 +14,7 @@ import {
   poolProviderRefusal,
 } from "@opscrew/plan-schema";
 import { allocatePoolSlots } from "../network";
-import { convertedNote, convertMoney, pricedOffer, priceLabel, roundCents } from "./cost";
+import { convertedNote, convertMoneyUp, pricedOffer, priceLabel, roundCents } from "./cost";
 import type { EditedPool } from "./placement-edits";
 import { copyServerLimits } from "./scaling";
 import { cheapestServerOffer, extraServerNeed } from "./servers";
@@ -94,7 +94,7 @@ export async function designPool(input: PoolInput): Promise<{ pool: Pool; lines:
         `Choose a bigger type${such}, or remove that entry so OpsCrew picks one`,
       );
     }
-    const { cost } = pricedOffer(offer, extras, { backups: false });
+    const { cost } = pricedOffer(offer, extras, { backups: false, hourlyUp: true });
     const hourly = hourlyOf(cost);
     if (hourly === undefined) {
       throw refuse(
@@ -123,13 +123,14 @@ export async function designPool(input: PoolInput): Promise<{ pool: Pool; lines:
   return { pool, lines };
 }
 
-/** What an hour of all of `cost` costs, in its currency; undefined when a line has no such price. */
+/** The sum of `cost`'s hourly prices, in its currency; undefined when a line has none. */
 function hourlyOf(cost: CostEstimate): number | undefined {
   let total = 0;
   for (const { hourly } of cost.breakdown) {
     if (hourly === undefined) return undefined;
     total += hourly.amount;
   }
+  // Each line is a whole number of millionths: this only takes the sum's float error away.
   return total > 0 ? Math.round(total * 1e6) / 1e6 : undefined;
 }
 
@@ -152,7 +153,7 @@ function checkPoolCost(plan: PoolInput["plan"]): string | undefined {
       `Write monthlyBudgetCap and each worker's monthlyShare in ${currency} in opscrew/plan.yaml`,
     );
   }
-  const fixed = convertMoney(plan.cost.monthly, currency);
+  const fixed = convertMoneyUp(plan.cost.monthly, currency);
   const total = { amount: roundCents(most.amount + fixed.amount), currency };
   const hours = `every server on demand running for all ${POOL_HOURS_A_MONTH} hours of a month`;
   const converted =
