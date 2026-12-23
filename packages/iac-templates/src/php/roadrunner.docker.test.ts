@@ -10,7 +10,8 @@
  *
  * The Octane case holds a request in flight past RoadRunner's 60 s pool default when the container
  * stops, with a longer drain, and checks it completes with 200 and the container exits 0 before
- * Docker's stop grace runs out. The standalone case's front end is built with a registry's token in
+ * Docker's stop grace runs out. Built again with the app's Composer scripts skipped, it starts too:
+ * the image has the package and provider lists Laravel would write to `/app`. The standalone case's front end is built with a registry's token in
  * `.npmrc`, which the image doesn't have.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build: the build downloads the
@@ -264,19 +265,16 @@ describe.skipIf(SKIP !== undefined)("the roadrunner image on Docker", () => {
       const tag = build(ctx, options);
       expect(await scan(tag)).toEqual([]);
 
-      const name = await start(
-        tag,
-        {
-          ...image.env,
-          APP_KEY: `base64:${randomBytes(32).toString("base64")}`,
-          APP_ENV: "production",
-          APP_DEBUG: "false",
-          LOG_CHANNEL: "stderr",
-          SESSION_DRIVER: "array",
-          CACHE_STORE: "array",
-        },
-        "/spike/fast",
-      );
+      const env = {
+        ...image.env,
+        APP_KEY: `base64:${randomBytes(32).toString("base64")}`,
+        APP_ENV: "production",
+        APP_DEBUG: "false",
+        LOG_CHANNEL: "stderr",
+        SESSION_DRIVER: "array",
+        CACHE_STORE: "array",
+      };
+      const name = await start(tag, env, "/spike/fast");
       expect(JSON.parse(curl(name, "/spike/info"))).toEqual({
         uid: 10001,
         memory_limit: "256M",
@@ -314,6 +312,20 @@ describe.skipIf(SKIP !== undefined)("the roadrunner image on Docker", () => {
       expect(stopped.exitCode).toBe(0);
       expect(stopped.seconds).toBeLessThan(STOP_GRACE_SECONDS);
       expect(stopped.seconds).toBeGreaterThan(SLOW_SECONDS - 10);
+
+      // With the app's Composer scripts skipped, the image still has the lists Laravel would
+      // otherwise write to the read-only /app when it boots.
+      const skipped = build(ctx, {
+        ...options,
+        build: { ...options.build, phpSkipPostAutoloadScripts: true },
+      });
+      const ls = ["run", "--rm", "--network=none", "--entrypoint=/bin/ls", skipped];
+      expect(docker([...ls, "/app/bootstrap/cache"]).split("\n")).toEqual(
+        expect.arrayContaining(["packages.php", "services.php"]),
+      );
+      const again = await start(skipped, env, "/spike/fast");
+      expect(JSON.parse(curl(again, "/spike/info"))).toMatchObject({ uid: 10001 });
+      expect(stop(again).exitCode).toBe(0);
     },
     THIRTY_MINUTES,
   );
