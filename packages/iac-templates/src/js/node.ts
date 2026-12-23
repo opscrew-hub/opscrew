@@ -5,6 +5,7 @@
  * install private packages with the npm token as a build secret.
  */
 import type { KeptFolders, NodeHardening } from "../docker/stacks";
+import { runtimeNote } from "./app";
 import { jsEntrypointSh, NEXT_CACHE, shWord } from "./entrypoint";
 import { jsImageEnd, npmTokenMount, tiniStages } from "./image";
 
@@ -36,7 +37,7 @@ function webCommand(command: string): { folder: string; web: string[] | string }
 export function nodeHardening(options: NodeHardeningOptions): NodeHardening {
   const { port, planFile, kept } = options;
   return {
-    stages: tiniStages(),
+    stages: [...runtimeNote("node", planFile), ...tiniStages()],
     installMount: npmTokenMount(options.npmToken),
     nextBuild: (dir) => {
       const folders = dir === "." ? ["/out/.next"] : ["/out/.next", `/out/${dir}/.next`];

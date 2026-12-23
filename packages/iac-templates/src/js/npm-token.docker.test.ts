@@ -1,0 +1,117 @@
+/**
+ * A private npm registry's token in a real build of a JavaScript runtime's image (feature 086,
+ * SC-8603): with `NPM_TOKEN` as a BuildKit secret, the install step reads it, and the build's log,
+ * the image and the build stage's own files, history and environment don't hold it.
+ *
+ * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build. The app has no packages, so
+ * no registry is asked: its install script writes down whether it saw the token.
+ */
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fakeSecret } from "@opscrew/core/testing";
+import type { AppBuild } from "@opscrew/plan-schema";
+import { afterAll, describe, expect, it } from "vitest";
+import { docker, hasImage } from "../__fixtures__/docker";
+import { renderDockerAssets } from "../docker";
+import { IMAGES } from "../pins";
+import { facts } from "./__fixtures__/facts";
+
+const SKIP =
+  process.env.OPSCREW_DOCKER_TESTS === "1" ? undefined : "set OPSCREW_DOCKER_TESTS=1 to run it";
+if (SKIP !== undefined) console.warn(`Skipping the npm token's smoke test: ${SKIP}.`);
+
+const THIRTY_MINUTES = 1_800_000;
+const images: string[] = [];
+const dirs: string[] = [];
+/** The pinned images go with the rest when this run pulled them. */
+const bases = [IMAGES.bunSlim.ref, IMAGES.nodeAlpine.ref];
+const hadBases = new Set(SKIP === undefined ? bases.filter((ref) => hasImage(ref)) : bases);
+
+afterAll(() => {
+  for (const tag of images) {
+    if (hasImage(tag)) docker(["image", "rm", "-f", tag], { timeoutMs: 120_000 });
+  }
+  for (const ref of bases) {
+    if (!hadBases.has(ref) && hasImage(ref)) docker(["image", "rm", ref], { timeoutMs: 120_000 });
+  }
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+}, 600_000);
+
+/** The files of the image `tag` that hold `text`, read as root without the network. */
+function filesWith(tag: string, text: string): string {
+  const search = 'grep -rlF --exclude-dir=proc --exclude-dir=sys -e "$0" / 2>/dev/null; true';
+  const run = ["run", "--rm", "--network=none", "--user=0", "--entrypoint=/bin/sh"];
+  return docker([...run, tag, "-c", search, text]);
+}
+
+describe.skipIf(SKIP !== undefined)("a private npm registry's token in the image", () => {
+  it.each(["bun", "node"] as const)(
+    "reaches the install on %s and stays out of the log and every layer",
+    (jsRuntime) => {
+      const ctx = mkdtempSync(join(tmpdir(), "opscrew-js-token-image-"));
+      dirs.push(ctx);
+      const saw = 'test -n "$NPM_TOKEN" && echo yes > saw-token.txt';
+      const manifest = { name: "app", private: true, scripts: { postinstall: saw } };
+      writeFileSync(join(ctx, "package.json"), JSON.stringify(manifest));
+      writeFileSync(join(ctx, "server.js"), 'console.log("never started")\n');
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: npm's own syntax, not a template.
+      writeFileSync(join(ctx, ".npmrc"), "//npm.example.com/:_authToken=${NPM_TOKEN}\n");
+      const build = {
+        builder: "generated-dockerfile",
+        chosen: "auto",
+        reason: "smoke test",
+        runtime: { language: "node", version: "24" },
+        probe: jsRuntime,
+        jsRuntime,
+      } as AppBuild;
+      const files = renderDockerAssets(
+        facts({
+          packageManager: jsRuntime === "bun" ? "bun" : "npm",
+          build: { startCommand: "node server.js" },
+        }),
+        {
+          appPort: 3000,
+          healthPath: "/",
+          app: {
+            build,
+            env: [{ name: "NPM_TOKEN", secret: true, source: "user", buildSecret: true }],
+          },
+          jsApp: { entry: "server.js" },
+        },
+      );
+      for (const file of files) writeFileSync(join(ctx, file.path), file.content);
+
+      const token = fakeSecret("generic-password", "npm-build");
+      const built = (...options: string[]) => {
+        const tag = `opscrew-js-token-smoke-${randomBytes(4).toString("hex")}:test`;
+        images.push(tag);
+        const secret = "--secret=id=NPM_TOKEN,env=NPM_TOKEN";
+        const args = ["build", "--progress=plain", secret, ...options, "-t", tag, ctx];
+        const result = spawnSync("docker", args, {
+          encoding: "utf8",
+          env: { ...process.env, MSYS_NO_PATHCONV: "1", NPM_TOKEN: token },
+          timeout: THIRTY_MINUTES,
+          maxBuffer: 64 * 1024 * 1024,
+        });
+        const log = `${result.stdout}${result.stderr}`;
+        expect(log.includes(token), "the token in the build's log").toBe(false);
+        expect(result.status, log.slice(-6000)).toBe(0);
+        return tag;
+      };
+      const image = built();
+      const cat = ["run", "--rm", "--network=none", "--entrypoint=/bin/cat"];
+      expect(docker([...cat, image, "/app/saw-token.txt"])).toBe("yes");
+      // The build stage's own layers too: a registry cache or a builder may keep them.
+      for (const tag of [image, built("--target=build")]) {
+        expect(filesWith(tag, token)).toBe("");
+        const history = docker(["history", "--no-trunc", "--format", "{{.CreatedBy}}", tag]);
+        const config = docker(["image", "inspect", "-f", "{{json .Config}}", tag]);
+        expect(`${history}\n${config}`.includes(token)).toBe(false);
+      }
+    },
+    THIRTY_MINUTES,
+  );
+});

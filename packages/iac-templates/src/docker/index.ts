@@ -18,6 +18,8 @@ import {
   rustDockerfile,
 } from "../compiled";
 import { type ElixirBuiltApp, elixirDockerfile, elixirReleaseCommand } from "../elixir/dockerfile";
+import type { JsBuiltApp } from "../js/app";
+import { bunDockerfile } from "../js/bun";
 import { nodeHardening } from "../js/node";
 import type { PinArch } from "../pins";
 import { type PythonServedApp, pythonRuntimeDockerfile } from "../python/dockerfile";
@@ -106,6 +108,12 @@ export interface DockerAssetOptions {
    */
   rubyApp?: RubyBuiltApp;
   /**
+   * What detection found of an app on a JavaScript runtime (`detectJsRuntime`, feature 086): the
+   * file Bun or Deno runs, and the files with a registry's token `.dockerignore` keeps out.
+   * Required when the plan sets `app.build.jsRuntime` to `bun` or `deno`.
+   */
+  jsApp?: JsBuiltApp;
+  /**
    * What detection found in an Elixir app's `mix.exs` / `mix.lock` (`detectElixirRuntime`,
    * feature 087): OTP app name, Phoenix/LiveView, HTTP adapter (`bandit` vs `plug_cowboy`),
    * Ecto release module, and asset deploy alias. Required when rendering an Elixir Mix Release
@@ -155,6 +163,31 @@ function checkJsRuntime(runtime: JsRuntime, stack: DockerStack | undefined, fact
     );
   }
 }
+
+/** The Dockerfile of a plan that sets `app.build.jsRuntime` to `bun` or `deno` (feature 086). */
+function jsRuntimeImage(
+  facts: ProjectFacts,
+  jsRuntime: "bun" | "deno",
+  options: DockerAssetOptions,
+): string {
+  const release = options.app ? options.app.releaseCommand : facts.build.releaseCommand;
+  const common = {
+    app: options.jsApp,
+    port: options.appPort,
+    planFile: planFilePath({ app: { key: options.app?.key } }, "prod"),
+    kept: keptFolders(options),
+    npmToken: mountsNpmToken(options),
+    buildArgs: markedBuildArgs(options),
+    ...(release === undefined ? {} : { releaseCommand: release }),
+    ...(options.supercronic === undefined ? {} : { cron: options.supercronic }),
+  };
+  if (jsRuntime === "bun") return bunDockerfile(facts, common);
+  throw new Error("OpsCrew writes no Deno image yet (T8605).");
+}
+
+/** The names of the plan's variables marked `buildArg: true`. */
+const markedBuildArgs = (options: DockerAssetOptions): string[] =>
+  (options.app?.env ?? []).filter((v) => v.buildArg === true).map((v) => v.name);
 
 /** The Dockerfile of a plan that sets `app.build.rubyRuntime` (feature 085). */
 function rubyRuntimeImage(
@@ -253,7 +286,7 @@ function dockerfile(
   const release = options.app ? options.app.releaseCommand : facts.build.releaseCommand;
   const cron = options.supercronic;
   const kept = keptFolders(options);
-  const args = (options.app?.env ?? []).filter((v) => v.buildArg === true).map((v) => v.name);
+  const args = markedBuildArgs(options);
   // The app's Dockerfile serves all its environments: its notes name the app's prod plan.
   const planFile = planFilePath({ app: { key: options.app?.key } }, "prod");
   const pythonRuntime = build?.pythonRuntime;
@@ -434,14 +467,26 @@ function rubyDockerignore(dir: string, npmTokenFiles: readonly string[]): string
   return [
     "# Ruby: the image's build installs the gems and compiles the assets itself.",
     ...RUBY_DOCKERIGNORE.map((path) => (path.startsWith("!") ? `!${at(path.slice(1))}` : at(path))),
-    ...(npmTokenFiles.length === 0
-      ? []
-      : [
-          "# A package registry's token is written in it: read the token from a variable instead.",
-          ...npmTokenFiles.map(ignorePattern),
-        ]),
+    ...tokenFiles(npmTokenFiles),
   ];
 }
+
+/** The lines that keep the files with a package registry's token out of the image. */
+const tokenFiles = (files: readonly string[]): string[] =>
+  files.length === 0
+    ? []
+    : [
+        "# A package registry's token is written in it: read the token from a variable instead.",
+        ...files.map(ignorePattern),
+      ];
+
+/** What OpsCrew's image for a JavaScript runtime builds itself (feature 086), and the token files. */
+const jsDockerignore = (npmTokenFiles: readonly string[]): string[] => [
+  "# JavaScript runtimes: the image's build caches the modules and builds the app itself.",
+  "**/.deno-cache",
+  "**/_fresh",
+  ...tokenFiles(npmTokenFiles),
+];
 
 /** Local build outputs kept out of OpsCrew's hardened compiled/JVM Dockerfiles (feature 088). */
 const COMPILED_DOCKERIGNORE: Readonly<Record<CompiledRuntimeLanguage, readonly string[]>> = {
@@ -532,8 +577,8 @@ function compiledRuntimeImage(
 }
 
 /**
- * `.dockerignore` for an app with `facts`. The PHP, Ruby, Elixir and compiled-runtime blocks go
- * only into the build context of OpsCrew's own Dockerfile (`dockerfile` true): Railpack,
+ * `.dockerignore` for an app with `facts`. The PHP, Ruby, Elixir, JavaScript-runtime (with
+ * `jsTokenFiles`, feature 086) and compiled-runtime blocks go only into the build context of OpsCrew's own Dockerfile (`dockerfile` true): Railpack,
  * Buildpacks and the user's own Dockerfile keep the file they had.
  */
 export function dockerignore(
@@ -543,6 +588,7 @@ export function dockerignore(
   elixir?: boolean,
   compiledLanguage?: CompiledRuntimeLanguage,
   npmTokenFiles: readonly string[] = [],
+  jsTokenFiles?: readonly string[],
 ): string {
   const php = dockerfile && facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
   const ruby =
@@ -552,7 +598,8 @@ export function dockerignore(
   const elixirBlock = dockerfile && elixir === true ? ELIXIR_DOCKERIGNORE : [];
   const compiled =
     dockerfile && compiledLanguage !== undefined ? COMPILED_DOCKERIGNORE[compiledLanguage] : [];
-  return [...DOCKERIGNORE, ...php, ...ruby, ...elixirBlock, ...compiled, ""].join("\n");
+  const js = dockerfile && jsTokenFiles !== undefined ? jsDockerignore(jsTokenFiles) : [];
+  return [...DOCKERIGNORE, ...php, ...ruby, ...js, ...elixirBlock, ...compiled, ""].join("\n");
 }
 
 /**
@@ -613,6 +660,7 @@ export function renderDockerAssets(
       : options.elixirApp !== undefined && facts.languages.includes("elixir");
   const compiledLanguage =
     options.dockerfile === false || isElixir ? undefined : compiledLanguageFor(options);
+  const jsRuntime = options.app?.build?.jsRuntime;
   const context: RenderedFile[] = [
     {
       path: ".dockerignore",
@@ -623,6 +671,7 @@ export function renderDockerAssets(
         isElixir,
         compiledLanguage,
         options.rubyApp?.npmTokenFiles,
+        jsRuntime === undefined ? undefined : (options.jsApp?.npmTokenFiles ?? []),
       ),
       kind: "docker",
     },
@@ -652,8 +701,14 @@ export function renderDockerAssets(
     ];
   }
   const stack = detectStack(facts);
-  const jsRuntime = options.app?.build?.jsRuntime;
   if (jsRuntime !== undefined) checkJsRuntime(jsRuntime, stack, facts);
+  // OpsCrew's stacks name no Elysia, Oak or Fresh app, and Deno needs no package.json.
+  if (jsRuntime === "bun" || jsRuntime === "deno") {
+    return [
+      { path, content: jsRuntimeImage(facts, jsRuntime, options), kind: "docker" },
+      ...context,
+    ];
+  }
   if (stack === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",

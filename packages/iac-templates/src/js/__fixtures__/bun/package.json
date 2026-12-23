@@ -1,0 +1,16 @@
+{
+  "name": "opscrew-bun-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/elysia.ts",
+    "prepare": "semver 1.0.0"
+  },
+  "dependencies": {
+    "elysia": "1.4.34",
+    "hono": "5.0.5"
+  },
+  "devDependencies": {
+    "semver": "7.7.3"
+  }
+}
