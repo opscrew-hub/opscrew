@@ -825,7 +825,7 @@ esac
       );
       h.clearCalls();
       const failed = apply(step);
-      expect(failed.status).toBe(1);
+      expect(failed.status).toBe(3);
       expect(failed.stderr).toContain("Could not write ");
       expect(h.calls().filter((call) => /^systemctl (stop|start|enable)/.test(call))).toEqual([
         `systemctl stop ${unit}`,
@@ -837,7 +837,7 @@ esac
       // A game its owner stopped stays stopped.
       rmSync(h.native(`/state/active-${unit}`));
       h.clearCalls();
-      expect(apply(step).status).toBe(1);
+      expect(apply(step).status).toBe(3);
       expect(h.calls().filter((call) => /^systemctl (stop|start|enable)/.test(call))).toEqual([]);
     });
 

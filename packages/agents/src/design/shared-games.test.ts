@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { type AppRecord, type HostFacts, HostFactsSchema } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { gameServerBoundsDisclosure } from "@opscrew/iac-templates";
@@ -13,15 +13,20 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
+import { recordOwnServerAnswers } from "../interview";
 import { recordServerAddress } from "../shared";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
 import {
   createdServerFacts,
   createTestPhaseDeps,
+  ED25519_FINGERPRINT,
   euCatalog,
   FakeHostServer,
+  freshFacts,
   makeFacts,
   makeRequirements,
+  OWN_IPV4,
+  ownRunner,
   ScriptedRunner,
   SERVER_IPV4,
   type SharedServerProject,
@@ -94,6 +99,30 @@ function declaredWorld(o: { diskGb?: number | null } = {}): string {
     "    enabled: true",
     "    allowedActions: [status]",
     "    query: { protocol: a2s, port: 2457 }",
+    "",
+  ].join("\n");
+}
+
+/** An Arma Reforger server's `opscrew/declared.yaml`: 2001/udp for players and RCON on 19999/udp. */
+function declaredReforger(): string {
+  return [
+    "schemaVersion: 1",
+    "app:",
+    "  healthCheck: { kind: process }",
+    "  publicPorts:",
+    "    - { port: 2001, protocol: udp }",
+    "game:",
+    "  runtime: linuxgsm",
+    "  linuxgsm:",
+    "    serverScript: armarserver",
+    "    memoryMb: 2048",
+    "    diskGb: 8",
+    "    ports:",
+    "      - name: game",
+    "        protocol: udp",
+    "        default: 2001",
+    "        set: [{ file: armarserver_config.json, format: json, pointer: /bindPort }]",
+    "      - { name: rcon, protocol: udp, default: 19999, public: false, set: derived }",
     "",
   ].join("\n");
 }
@@ -318,6 +347,57 @@ describe("design of a native game beside other apps (094 T9411)", () => {
     );
   });
 
+  it("designs an installed game again though its files took the free disk (FR-9432)", async () => {
+    const world = await sharedWorld();
+    await design(world);
+    world.server.facts = HostFactsSchema.parse({
+      ...installed(world.server.facts),
+      diskFreeBytes: 3 * 1024 ** 3,
+    });
+    const again = await design(world);
+    expect(again.plan.gameServer?.linuxgsm?.portOffset).toBe(10);
+    expect(again.warnings.join("\n")).not.toContain("free disk");
+  });
+
+  it("moves agent.rcon.port with the game's ports (FR-9413)", async () => {
+    const world = await sharedWorld({ declared: declaredReforger() });
+    const { plan } = await design(world);
+    // Nothing on the server holds Arma Reforger's own ports.
+    expect(plan.gameServer?.linuxgsm?.portOffset).toBe(0);
+    const rcon = {
+      port: 19999,
+      passwordVar: "RCON_PASSWORD",
+      protocol: "bercon",
+      dialect: "arma-reforger",
+    } as const;
+    await writeArtifact(
+      "plan",
+      world.deps.paths.files.plan,
+      DeployPlanSchema.parse({
+        ...plan,
+        gameServer: {
+          ...plan.gameServer,
+          agent: { enabled: true, console: "linuxgsm", allowedActions: ["status"], rcon },
+        },
+      }),
+    );
+    const other: AppRecord = {
+      ...secondAppRecord({ app: "reforger1" }),
+      access: "public",
+      hostnames: [],
+      publicPorts: ["2001/udp"],
+      web: false,
+    };
+    world.server.facts = HostFactsSchema.parse({
+      ...world.server.facts,
+      apps: [{ name: other.app, record: other }],
+    });
+    const moved = (await design(world)).plan;
+    expect(moved.gameServer?.linuxgsm?.portOffset).toBe(10);
+    expect(moved.app.publicPorts).toEqual([{ port: 2011, protocol: "udp" }]);
+    expect(moved.gameServer?.agent?.rcon).toEqual({ ...rcon, port: 20009 });
+  });
+
   it("stops a game that shares a server without its disk, naming the setting (FR-9405)", async () => {
     const world = await sharedWorld({ declared: declaredWorld({ diskGb: null }) });
     const error = await refusal(world, design(world));
@@ -337,6 +417,67 @@ describe("design of a native game beside other apps (094 T9411)", () => {
     expect(disclosure).toMatchInlineSnapshot(
       `"The native game action agent connects outbound for world2 (prod). The hash-approved host plan installs its systemd unit, fixed commands and root-owned bounds at /etc/opscrew/game-agent/world2/bounds.json. The agent checks the approved SHA-256 digest before each request. Root, users who can edit units, sudoers or bounds, and anyone with equivalent privileges (including deploy in the docker group) can exceed those limits. Anyone able to change the deploy workflow or dashboard URL can redirect the bearer token."`,
     );
+  });
+});
+
+/**
+ * The Valheim world `world2` (`diskGb` 8) on the user's own server, which has 8 GB of memory and
+ * `freeGb` of free disk; the game is installed there when `isInstalled`.
+ */
+async function ownWorld(freeGb: number, isInstalled = false) {
+  const deps = await createTestPhaseDeps({ runner: withGitHub(ownRunner()) });
+  deps.env.HOME = join(deps.paths.root, "home");
+  await writeFacts(deps, makeFacts({ name: "world2", port: 3000 }));
+  const { region: _region, ...base } = makeRequirements();
+  await writeArtifact("requirements", deps.paths.files.requirements, { ...base, provider: "own" });
+  await writeDeclared(deps.paths.files.declared, declaredWorld());
+  await recordOwnServerAnswers(deps.paths, {
+    host: OWN_IPV4,
+    port: 22,
+    user: "root",
+    agent: true,
+    reachable: true,
+    serve: "dns-only",
+  });
+  const facts = HostFactsSchema.parse({
+    ...freshFacts({ memoryGb: 8 }),
+    diskFreeBytes: freeGb * 1024 ** 3,
+  });
+  const server = new FakeHostServer(isInstalled ? installed(facts) : facts);
+  const run = async () => {
+    const ownServer = await inspectOwnServerForDesign(deps, {
+      hostKey: ED25519_FINGERPRINT,
+      services: { host: server },
+    });
+    return runDesign(deps, { ownServer });
+  };
+  return { deps, server, run };
+}
+
+describe("design of a native game on the user's own server (094, FR-9432)", () => {
+  it("stops before plan.yaml is written when the free disk can't hold the game's diskGb", async () => {
+    const world = await ownWorld(17);
+    const error = await failure(world.run());
+    expect(error.message).toBe(
+      "Your server is too small for this game. It has 17 GB of free disk, and this game needs 18 GB: its diskGb, 8 GB, and 10 GB for its updates and logs. Nothing was changed.",
+    );
+    expect(error.hint).toMatch(
+      /^Give your server at least \d+ MB of memory and 18 GB of free disk/,
+    );
+    await expect(readFile(world.deps.paths.files.plan, "utf8")).rejects.toThrow();
+    expect(world.server.applies).toEqual([]);
+  });
+
+  it("goes on with room for it, and once the game is installed there", async () => {
+    const world = await ownWorld(18);
+    const { plan } = await world.run();
+    expect(plan.target).toMatchObject({ provider: "own", access: "public" });
+    world.server.facts = HostFactsSchema.parse({
+      ...installed(world.server.facts),
+      diskFreeBytes: 3 * 1024 ** 3,
+    });
+    const again = await world.run();
+    expect(again.plan.gameServer?.linuxgsm?.portOffset).toBe(plan.gameServer?.linuxgsm?.portOffset);
   });
 });
 
@@ -437,5 +578,30 @@ describe("the first app's design on the server OpsCrew created for it (094 T9411
     records = [];
     const after = await runDesign(deps, { catalog: euCatalog(), otherApps });
     expect(after.plan.target).not.toHaveProperty("sharedPorts");
+  });
+
+  it("refuses when another app's record holds one of its own ports, naming both, and keeps plan.yaml (FR-9427)", async () => {
+    const deps = await hetznerProject(makeFacts({ name: "shop", port: 3000 }), declaredWorld());
+    await runDesign(deps, { catalog: euCatalog() });
+    const designed = await readArtifact("plan", deps.paths.files.plan);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...designed,
+      deployment: { lastApplyAt: "2026-12-18T12:30:00.000Z" },
+    });
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
+    await writeFile(deps.paths.files.deployKey, "placeholder for the deploy key\n");
+    const before = await readFile(deps.paths.files.plan, "utf8");
+    const otherApps = {
+      remote: (host: string) => shell({ host }),
+      inspect: async () =>
+        createdServerFacts([{ ...WORLD2, publicPorts: ["2457/udp", "2467/udp"] }]),
+    };
+    const error = await failure(runDesign(deps, { catalog: euCatalog(), otherApps }));
+    expect(error.message).toBe(
+      'This app uses a port that another app on its server has already: 2457/udp ("world2"). Only one app on a server can use a port. Nothing was changed.',
+    );
+    expect(error.hint).toContain("then run `opscrew design` again.");
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
   });
 });

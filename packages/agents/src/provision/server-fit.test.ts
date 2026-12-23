@@ -8,7 +8,7 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
-import type { HostFacts } from "@opscrew/connector-ssh-host";
+import { type HostFacts, HostFactsSchema } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
@@ -23,6 +23,7 @@ import { replicaWorld } from "../replica/__fixtures__/world";
 import { appMemoryMb } from "../shared/memory";
 import type { FirstApp } from "../shares/first-app";
 import {
+  createdServerFacts,
   createProject,
   createTestPhaseDeps,
   FakeEngine,
@@ -31,10 +32,12 @@ import {
   freshFacts,
   MemoryReporter,
   noOtherApps,
+  ownPlan,
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
   SERVER_IPV4,
+  secondAppRecord,
   testPlan,
 } from "../testing";
 import {
@@ -442,6 +445,75 @@ describe("provision's memory check and a PostgreSQL standby on the app's server 
     expect(refusal(onApp({ logins: "separate", pooler: "pgbouncer" }))).toContain(
       `this app's containers have ${without + db.memoryMb + 32} MB of memory limits`,
     );
+  });
+});
+
+describe("provision's memory check of native games that share a server (094, FR-9431)", () => {
+  /** A native game `name` of 1,024 MB, beside the first app "shop" when `shared`. */
+  const game = (name: string, shared: boolean) => {
+    const base = shared ? ownPlan({ domain: null, postgres: false }) : testPlan();
+    return DeployPlanSchema.parse({
+      ...base,
+      app: { name, healthCheck: { kind: "process" }, env: [] },
+      services: [],
+      processes: { workers: [], cron: [] },
+      target: shared
+        ? { ...base.target, shares: { app: "shop", provider: "hetzner" } }
+        : base.target,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: {
+          serverScript: "vhserver",
+          memoryMb: 1024,
+          diskGb: 1,
+          ports: [
+            {
+              name: "game",
+              protocol: "udp",
+              default: 2456,
+              public: false,
+              set: [{ lgsm: "port" }],
+            },
+          ],
+        },
+      },
+    });
+  };
+  /** The server with `memoryGb` and the record of a third app of 1,024 MB: a game with `web: false`. */
+  const facts = (memoryGb: number, web?: false): HostFacts => {
+    const record = { ...secondAppRecord({ app: "world3", memoryMb: 1024 }), hostnames: [] };
+    return HostFactsSchema.parse({
+      ...createdServerFacts([{ ...record, ...(web === undefined ? {} : { web }) }]),
+      memoryBytes: Math.ceil(memoryGb * 1024 ** 3),
+    });
+  };
+  const check = (host: HostFacts, first: DeployPlan) =>
+    requireServerFit(
+      { reporter: new MemoryReporter() },
+      game("world2", true),
+      { facts: host, first: { plan: first } as FirstApp },
+      "opscrew provision",
+    );
+
+  it("counts no edge and no proxy when none of the apps serves the web", () => {
+    // Three games of 1,024 MB and the system's 384 MB: 3,456 MB, of 3,481.
+    expect(() => check(facts(3.4, false), game("shop", false))).not.toThrow();
+    const refusal = (() => {
+      try {
+        check(facts(3.3, false), game("shop", false));
+      } catch (error) {
+        return (error as OpsCrewError).message;
+      }
+      throw new Error("the memory check let the game through");
+    })();
+    expect(refusal).not.toContain("edge");
+    expect(refusal).toContain("384 MB for the system");
+  });
+
+  it("counts the edge once another app there serves the web", () => {
+    expect(() => check(facts(3.4), game("shop", false))).toThrow(/OpsCrew's edge/);
+    expect(() => check(facts(3.4, false), testPlan())).toThrow(/OpsCrew's edge/);
   });
 });
 

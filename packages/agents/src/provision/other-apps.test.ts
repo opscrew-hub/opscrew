@@ -722,12 +722,20 @@ describe.skipIf(!findExecutable("git"))(
           ...plan,
           security: { ...plan.security, sshAllowedCidrs: ["198.51.100.7/32"] },
         } as DeployPlan;
-        const t = await provisionWith(
+        const open = '"port":"22","source_ips":["0.0.0.0/0","::/0"]';
+        const planned = JSON.stringify(planJsonFor());
+        expect(planned).toContain(open);
+        const t = await firstAppProject(
           moved,
           { ...rendered(), ssh_allowed_cidrs: ["203.0.113.9/32"] },
           { fails: unreachable() },
+          {
+            planJson: JSON.parse(
+              planned.replaceAll(open, '"port":"22","source_ips":["198.51.100.7/32"]'),
+            ),
+          },
         );
-        wentOnUnseen(t);
+        wentOnUnseen({ ...t, ...(await t.provision()) });
         expect(await readFile(t.tfvarsFile, "utf8")).toContain("198.51.100.7/32");
       });
 

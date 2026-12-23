@@ -453,6 +453,7 @@ describe("a native game as a second app, or as the first (feature 094)", () => {
         found,
         game(fake, {
           app: "world3",
+          hostnames: [],
           projectId: "proj-world3",
           deploy: { user: "deploy", publicKey: `${ed25519PublicKey()} opscrew-deploy@world3` },
           ...ports,
