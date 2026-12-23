@@ -1655,3 +1655,59 @@ class RemovalEngine extends FakeEngine {
     return this.outputs;
   }
 }
+
+describe.skipIf(!findExecutable("git"))(
+  "runProvision with a designed move and copies (100)",
+  () => {
+    it.each([
+      ["web", {}],
+      ["web", { planOnly: true }],
+      ["worker", {}],
+    ] as const)(
+      "refuses with a %s copy on another server before any change (%o)",
+      async (kind, options) => {
+        const { plan: split, privateKeys } = networkedPlan();
+        const plan = DeployPlanSchema.parse({
+          ...split,
+          app: { ...split.app, ...(kind === "web" ? { servers: ["data"] } : {}) },
+          processes: {
+            ...split.processes,
+            ...(kind === "worker"
+              ? {
+                  workers: [
+                    {
+                      name: "mailer",
+                      command: "node mailer.js",
+                      source: "user",
+                      servers: ["data"],
+                    },
+                  ],
+                }
+              : {}),
+          },
+          deployment: {
+            lastApplyAt: DEPLOYED_AT,
+            firstDeployAt: DEPLOYED_AT,
+            placement: { db: "app" },
+          },
+          move: { service: "db", from: "app", to: "data", step: "started", copy: "dump" },
+        });
+        const s = await setup({ plan, privateKeys });
+        const before = await readFile(s.deps.paths.files.plan, "utf8");
+
+        await expect(
+          runProvision(s.deps, { services: s.services, ...options }),
+        ).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringContaining(
+            "shop also runs on server data, and moving db to server data stops the app on its own server only",
+          ),
+        });
+        expect(s.handler.requests).toEqual([]);
+        expect(s.engine.calls).toEqual([]);
+        expect(s.hosts.inspected).toEqual([]);
+        expect(await readFile(s.deps.paths.files.plan, "utf8")).toBe(before);
+      },
+    );
+  },
+);

@@ -53,6 +53,22 @@ describe("opscrew provision --finish-move", () => {
     );
   });
 
+  it("warns before the typed name when copies on other servers may have written to the old copy", async () => {
+    const w = await switched();
+    const said: string[] = [];
+    const plan = DeployPlanSchema.parse({ ...w.plan, app: { ...w.plan.app, servers: ["data"] } });
+    await writeArtifact("plan", w.deps.paths.files.plan, plan);
+    const request = w.handler.request.bind(w.handler);
+    w.handler.request = (asked) => {
+      said.push(w.deps.reporter.text());
+      return request(asked);
+    };
+    await runProvision(w.deps, { finishMove: true, services: w.services });
+    expect(said[0]).toContain(
+      "shop also runs on server data. If it did during this move, what ran there wrote to the old copy of db until the next deploy, and those writes may be missing on server data. The old copy on the app's server still has them: check, and copy over what is missing, before you type db.",
+    );
+  });
+
   it("050: deletes the old copy's pooler with its database, in the same fixed command", async () => {
     const w = await moveWorld({ step: "switched", pooler: true });
     w.servers.app.running.delete("db");

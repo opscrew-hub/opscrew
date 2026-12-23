@@ -88,6 +88,14 @@ reason, such as a server you already have elsewhere.
 When the app already runs and you change a service's `server` (to another server, or back to the
 app's server by removing `server`), its data moves with it.
 
+The app must run on one server for this. While it has [copies on other servers](scaling.md),
+`npx opscrew provision` stops before any change: the copies would keep writing to the old copy of the
+data, and those writes would be lost. Scale back first: in `opscrew/plan.yaml`, remove
+`app.servers`, each worker's `servers`, `scaling.autoscale` and `scaling.workerAutoscale`, and take
+each server that then runs nothing out of `servers`. Run `npx opscrew design` and
+`npx opscrew provision`, merge the pull request and wait for the deploy. Run `npx opscrew provision` again for the window, which
+doesn't start while a copy still runs, and add the copies back after the move.
+
 1. **Design shows the maintenance window first.** It reads the database's size and estimates the
    app's downtime: about 2 minutes, plus a minute for every 100 MB of data.
 2. **`npx opscrew provision` starts the new copy, empty,** on the new server, through the usual

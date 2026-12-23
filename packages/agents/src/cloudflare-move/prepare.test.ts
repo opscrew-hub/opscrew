@@ -9,7 +9,9 @@ import {
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime } from "../check/uptime.fakes";
 import { environmentPaths } from "../environments/paths";
-import { APP_BUCKET, BACKUPS_BUCKET } from "./buckets.fakes";
+import { updateServerAddresses } from "../shared";
+import { withBucket } from "../testing/storage";
+import { APP_BUCKET, BACKUPS_BUCKET, withCopies } from "./buckets.fakes";
 import { readMarks } from "./marks";
 import {
   PREPARE_TARGETS,
@@ -217,6 +219,92 @@ describe.skipIf(!findExecutable("git"))("prepareMove", () => {
     expect(w.done()).toEqual([]);
     expect(w.wroteToA()).toBe(false);
     expect((await w.planNow()).cloudflareMove).toBeUndefined();
+  });
+
+  it.each(["web", "worker"] as const)(
+    "refuses an app with its bucket on R2 and a %s copy on another server before anything changes",
+    async (copies) => {
+      const w = await prepareWorld("cloud");
+      await writeArtifact("plan", w.deps.paths.files.plan, withCopies(await w.planNow(), copies));
+      await expect(w.run()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message:
+          "shop also runs on server web-2, and the window that moves its R2 bucket to another Cloudflare account stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. Nothing was changed.",
+        hint: `Scale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run \`opscrew design\`, then \`opscrew provision\`, merge its pull request and wait for the deploy to succeed. Then run \`opscrew cloudflare move --to ${w.fresh.id}\` again; add the copies back after the move.`,
+      });
+      expect(w.requests).toEqual([]);
+      expect(w.done()).toEqual([]);
+      expect((await w.planNow()).cloudflareMove).toBeUndefined();
+    },
+  );
+
+  it("with a move recorded, names the abort first, and each command for the app", async () => {
+    const w = await prepareWorld("cloud", { secondApp: true });
+    expect(await w.run({ interactive: false })).toMatchObject({ step: "started", done: false });
+    await writeArtifact("plan", w.deps.paths.files.plan, withCopies(await w.planNow(), "web"));
+    const refused = await w.run({ to: null }).catch((error) => error);
+    expect(refused).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(refused.message).toContain("shop also runs on server web-2");
+    expect(refused.hint).toContain(
+      "Run `opscrew cloudflare move --abort --app .` first (`opscrew provision --app .` waits for the move in progress), then scale back",
+    );
+    expect(refused.hint).toContain(
+      `Then run \`opscrew cloudflare move --to ${w.fresh.id} --app .\` again;`,
+    );
+    expect(w.done()).toEqual([]);
+  });
+
+  it("refuses before any environment changes when only one of them has copies", async () => {
+    const w = await prepareWorld("proxied", { staging: true });
+    const { plan } = environmentPaths(w.deps.paths, "staging").files;
+    const staging = withBucket(await w.planNow("staging"), "r2");
+    await writeArtifact("plan", plan, withCopies(staging, "web"));
+    const refused = await w.run().catch((error) => error);
+    expect(refused).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(refused.hint).toContain("in opscrew/environments/staging/plan.yaml, remove app.servers");
+    expect(refused.hint).toContain(
+      "Run `opscrew design --env staging`, then `opscrew provision --env staging`",
+    );
+    expect(refused.hint).toContain(
+      `Then run \`opscrew cloudflare move --to ${w.fresh.id}\` again;`,
+    );
+    expect(w.requests).toEqual([]);
+    expect(w.done()).toEqual([]);
+    expect((await w.planNow()).cloudflareMove).toBeUndefined();
+  });
+
+  it("refuses while a server taken out of the plan is not removed yet, but not without a bucket", async () => {
+    const servers = { "web-2": { ipv4: "203.0.113.40" } };
+    const w = await prepareWorld("cloud");
+    await updateServerAddresses(w.deps.paths, (current) => ({ ...current, servers }));
+    await expect(w.run()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(
+        "opscrew/plan.yaml no longer lists server web-2, but OpsCrew has not taken shop off there yet",
+      ),
+      hint: `Run \`opscrew provision\`: it takes the app off server web-2. Then run \`opscrew cloudflare move --to ${w.fresh.id}\` again.`,
+    });
+    expect(w.requests).toEqual([]);
+    expect(w.done()).toEqual([]);
+
+    const proxied = await prepareWorld("proxied");
+    await updateServerAddresses(proxied.deps.paths, (current) => ({ ...current, servers }));
+    expect(await proxied.run()).toMatchObject({ step: "prepared", done: true });
+  });
+
+  it("does not refuse an environment prepared already: the finish looks at what runs", async () => {
+    const w = await prepareWorld("cloud");
+    await w.run();
+    const before = w.done();
+    await writeArtifact("plan", w.deps.paths.files.plan, withCopies(await w.planNow(), "web"));
+    expect(await w.run()).toMatchObject({ step: "prepared", done: true });
+    expect(w.done()).toEqual(before);
+  });
+
+  it("prepares an app with copies on other servers and no bucket on R2", async () => {
+    const w = await prepareWorld("proxied");
+    await writeArtifact("plan", w.deps.paths.files.plan, withCopies(await w.planNow(), "web"));
+    expect(await w.run()).toMatchObject({ step: "prepared", done: true });
   });
 
   it("fails a site's shadow apply that lost -var custom_domains=false, as OpenTofu does", async () => {

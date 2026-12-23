@@ -111,7 +111,7 @@ import { removeUnusedOutsideCheck } from "../home/outside-check";
 import { provisionHosting } from "../hosting/provision";
 import { localPlanFile } from "../localhost/plan";
 import { provisionLocalhost } from "../localhost/provision";
-import { finishMove, recordSwitchedMove, runMove } from "../move";
+import { finishMove, recordSwitchedMove, requireMovable, runMove } from "../move";
 import { moveShell } from "../move/shells";
 import { isOwnSwarmPlan } from "../own/swarm";
 import { cloudConnectorRemoval } from "../portainer/run";
@@ -718,6 +718,8 @@ async function provisionFlow(
     );
   }
   requireNoNativeMove(plan, plan, "Nothing was changed.");
+  // Nor does a move start while the app has copies on other servers (100, decision 11).
+  await requireMovable(deps, plan);
   /**
    * The plan a connection to a server before the infrastructure apply reaches it by: with
    * `privateSshUntilApply`, over the private network, as with public SSH closed.
