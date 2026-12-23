@@ -32,7 +32,7 @@ import { providerProfile, VPS_PROVIDERS } from "../providers";
 import { renderedServers } from "../provision/disk-guard";
 import type { ProvisionServices } from "../provision/types";
 import { credentialInventory } from "../rotate/inventory";
-import { planScalesCopies, readAutoscalerLog } from "../scaling/copies";
+import { planScalesCopies, readAutoscalerLog, workerOf } from "../scaling/copies";
 import { type EmailDnsReading, inspectEmailDns, type TxtResolver } from "../secure/email-dns";
 import { ownServerHardening } from "../secure/own";
 import { plannedWebSources } from "../secure/server-firewall";
@@ -354,20 +354,35 @@ const REFUSAL_GAP_MS = 15 * 60_000;
 /** A last refusal older than this is over: the autoscaler, which runs each minute, went on. */
 const REFUSAL_NOW_MS = 30 * 60_000;
 
+/** How a worker's refusal is said again after another line, without its reason. */
+const SAID_BEFORE = /is still held back, as said before\.$/;
+
 /**
  * Since when the autoscaler has refused every time up to now, from its log's `entries` (oldest
- * first): the refusals at its end, each close to the next one. `undefined` when it isn't refusing.
+ * first). `undefined` when it isn't refusing.
+ * - The web copies' refusal is written on every run: the refusals at the log's end, each close to
+ *   the next one.
+ * - A `worker`'s is written once and stands until another line of that worker, so it counts from
+ *   the first of its refusals in a row, while the log's last line, its open alert, is one.
  */
 export function refusingSince(
   entries: readonly ControllerActionEntry[],
   now: Date,
-): { since: string; reason: string } | undefined {
+): { since: string; reason: string; worker?: string } | undefined {
+  const refused = (entry: ControllerActionEntry) => entry.action.startsWith("refused");
   const last = entries.at(-1);
-  if (last === undefined || !last.action.startsWith("refused")) return undefined;
+  if (last === undefined || !refused(last)) return undefined;
+  const worker = workerOf(last);
+  if (worker !== undefined) {
+    const own = entries.filter((entry) => workerOf(entry) === worker);
+    const row = own.slice(own.findLastIndex((entry) => !refused(entry)) + 1);
+    const said = row.findLast((entry) => !SAID_BEFORE.test(entry.reason)) ?? last;
+    return { since: (row[0] ?? last).time, reason: said.reason, worker };
+  }
   if (now.getTime() - Date.parse(last.time) > REFUSAL_NOW_MS) return undefined;
   let since = last.time;
   for (const entry of [...entries].reverse()) {
-    if (!entry.action.startsWith("refused")) break;
+    if (!refused(entry)) break;
     if (Date.parse(since) - Date.parse(entry.time) > REFUSAL_GAP_MS) break;
     since = entry.time;
   }
@@ -401,7 +416,9 @@ async function readScaling(
         decision: "allow",
       });
       const now = deps.clock.now();
-      const refusing = refusingSince(entries, now);
+      // An alert of a recipe that is gone stands for nothing.
+      const installed = controller?.installedRecipeHash ?? installedAt;
+      const refusing = installed === undefined ? undefined : refusingSince(entries, now);
       return {
         at: now.toISOString(),
         ...(controller === undefined ? {} : { controller }),

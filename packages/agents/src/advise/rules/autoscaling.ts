@@ -4,6 +4,7 @@
  * nobody promoted or aborted. Read-only.
  */
 import { plural } from "@opscrew/core";
+import { createsServers } from "@opscrew/iac-templates";
 import { APP_SERVER, canaryEnabled } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import {
@@ -75,20 +76,26 @@ function scaledProcesses({ plan }: Readings, { controller }: AutoscalerReading):
 }
 
 /** `<category>.app.autoscale-<what>`, or `<category>.app.worker-<name>-autoscale-<what>`. */
-function idOf(category: "size" | "reliability", { process }: CopyGroup, what: string): string {
+function idOf(
+  category: "size" | "reliability",
+  { process }: Pick<CopyGroup, "process">,
+  what: string,
+): string {
   const of = process === APP_SERVER ? "" : `worker-${process}-`;
   return `${category}.${APP_SERVER}.${of}autoscale-${what}`;
 }
 
 /** Autoscaling has run every copy it may for `autoscaleAtMostHours`: it can't give more room. */
 function atMost(readings: Readings, reading: AutoscalerReading, scaled: Scaled): Proposal[] {
-  const { group, running, most, lastScaleAt, stops, where, triggers } = scaled;
-  if (running === undefined || running < most || lastScaleAt === undefined) return [];
-  const hours = (Date.parse(reading.at) - Date.parse(lastScaleAt)) / HOUR_MS;
+  const { group, running, most, stops, where, triggers } = scaled;
+  // Without a first change, every copy has run since it was installed.
+  const since = scaled.lastScaleAt ?? reading.installedAt;
+  if (running === undefined || running < most || since === undefined) return [];
+  const hours = (Date.parse(reading.at) - Date.parse(since)) / HOUR_MS;
   if (hours < THRESHOLDS.autoscaleAtMostHours) return [];
   const { flags, plan } = readings;
   const basis: Basis = { kind: "one-reading", at: reading.at };
-  const kept = plan.scaling?.autoscale?.poolMode !== "on-demand";
+  const kept = !createsServers(plan);
   const more = kept && stops ? oneMoreServer(readings, group) : { reasons: [] };
   return [
     {
@@ -101,7 +108,7 @@ function atMost(readings: Readings, reading: AutoscalerReading, scaled: Scaled):
         : `Let autoscaling stop copies of ${group.words} again`,
       reasons: [
         {
-          text: `Autoscaling runs every copy of ${group.words} it may (${most}), and hasn't stopped one since ${formatUtc(lastScaleAt)}`,
+          text: `Autoscaling runs every copy of ${group.words} it may (${most}), and hasn't stopped one since ${formatUtc(since)}`,
           figure: `for ${plural(Math.floor(hours), "hour")}`,
           basis,
         },
@@ -127,16 +134,20 @@ function atMost(readings: Readings, reading: AutoscalerReading, scaled: Scaled):
   ];
 }
 
-/** Autoscaling on for `autoscaleUnusedDays` with the same recipe, and it never changed a copy. */
+/**
+ * Autoscaling on for `autoscaleUnusedDays` with the same recipe, and it never changed a copy; not
+ * while every copy runs, which is {@link atMost}'s.
+ */
 function neverScaled(readings: Readings, reading: AutoscalerReading, scaled: Scaled): Proposal[] {
   const { group, running, most, lastScaleAt, where, triggers } = scaled;
   const { installedAt } = reading;
-  if (running === undefined || lastScaleAt !== undefined || installedAt === undefined) return [];
+  if (running === undefined || running >= most) return [];
+  if (lastScaleAt !== undefined || installedAt === undefined) return [];
   const days = (Date.parse(reading.at) - Date.parse(installedAt)) / DAY_MS;
   if (days < THRESHOLDS.autoscaleUnusedDays) return [];
   const { flags, plan } = readings;
   const idle = most - running;
-  const kept = plan.scaling?.autoscale?.poolMode !== "on-demand";
+  const kept = !createsServers(plan);
   return [
     {
       id: idOf("size", group, "never-scaled"),
@@ -171,23 +182,24 @@ function neverScaled(readings: Readings, reading: AutoscalerReading, scaled: Sca
   ];
 }
 
-/** Autoscaling whose every run has refused to act for `autoscaleRefusingMinutes`. */
+/** Autoscaling that has refused to act for `autoscaleRefusingMinutes`, for the web copies or a worker. */
 function refusing(readings: Readings, reading: AutoscalerReading): Proposal[] {
   const { refusing: since } = reading;
   if (since === undefined) return [];
   const minutes = (Date.parse(reading.at) - Date.parse(since.since)) / 60_000;
   if (minutes < THRESHOLDS.autoscaleRefusingMinutes) return [];
   const basis: Basis = { kind: "one-reading", at: reading.at };
+  const { worker } = since;
   return [
     {
-      id: `reliability.${APP_SERVER}.autoscale-refusing`,
+      id: idOf("reliability", { process: worker ?? APP_SERVER }, "refusing"),
       category: "reliability",
       urgency: "soon",
       server: APP_SERVER,
-      title: "Fix what stops autoscaling: it keeps refusing to act",
+      title: `Fix what stops ${worker === undefined ? "autoscaling" : `the autoscaling of worker ${worker}`}: it keeps refusing to act`,
       reasons: [
         {
-          text: `The autoscaler has refused to start or stop a copy, time after time, since at least ${formatUtc(since.since)}, so the app's copies stay as they are whatever the load`,
+          text: `The autoscaler has refused to start or stop a copy, time after time, since at least ${formatUtc(since.since)}, so ${worker === undefined ? "the app's" : "its"} copies stay as they are whatever the load`,
           figure:
             minutes < 120
               ? `for ${plural(Math.floor(minutes), "minute")} or more`
