@@ -12,6 +12,7 @@
  *   a later one sees the worker stopped. Nothing waits in between, and nothing else changes for
  *   that worker until then.
  */
+import { COPY_CONTROL_BUSY_EXIT } from "./copy-control";
 import type { DesiredWorkerScaling } from "./types";
 
 /** Per worker, in an app's folder on `app`: a file with the servers whose copy may run. */
@@ -85,6 +86,19 @@ export function workersRecipe(desired: DesiredWorkerScaling, timerIntervalSec: n
     })),
   };
 }
+
+/**
+ * Shell functions on `$1`, an app's folder: `app_held` is true while a restore, a rotation or a
+ * move holds the app (as the start script's `RESTORE_HELD` and `MOVE_HELD_TEST` in iac-templates),
+ * and `data_locked` (with the app's name in `$2`) while its encrypted data is locked.
+ */
+export const APP_HELD_FNS = `app_held() {
+  [ -e "$1/.snapshots/.held" ] || { [ -e "$1/.move.waiting" ] && [ "$(head -c 64 "$1/.move.waiting" 2>/dev/null)" != copied ]; }
+}
+data_locked() {
+  [ -d "$1/.crypt" ] && [ ! -f "\${OPSCREW_UNLOCKED_DIR:-/run/opscrew/unlocked}/$2" ]
+}
+`;
 
 /** `val(<line>)`: a pretty-printed JSON line's plain value. */
 const AWK_VAL = `function val(l) { sub(/^[^:]*: /, "", l); gsub(/[",]/, "", l); return l }`;
@@ -172,10 +186,12 @@ load_worker() {
   W_SERVERS=$(printf '%s' "$1" | tr ',' ' ')
 }
 
-# Nothing to read for while the app is stopped on purpose, its data is locked, a canary runs or deploys are paused.
-if [ -f "$APP_DIR/.stopped" ] || [ -f "$APP_DIR/.canary.active" ] || [ -f "$CTRL_DIR/paused" ] || { [ -d "$APP_DIR/.crypt" ] && [ ! -f "\${OPSCREW_UNLOCKED_DIR:-/run/opscrew/unlocked}/$APP" ]; }; then
-  exit 0
-fi
+# Nothing to read for while the app is stopped on purpose, its data is locked, a canary runs, deploys
+# are paused, or a restore, a rotation or a move holds the app.
+${APP_HELD_FNS}workers_wait() {
+  [ -f "$APP_DIR/.stopped" ] || [ -f "$APP_DIR/.canary.active" ] || [ -f "$CTRL_DIR/paused" ] || data_locked "$APP_DIR" "$APP" || app_held "$APP_DIR"
+}
+if workers_wait; then exit 0; fi
 release_image() { sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" 2>/dev/null | head -n 1; }
 READ_IMAGE=$(release_image)
 [ -n "$READ_IMAGE" ] || exit 0
@@ -188,6 +204,7 @@ BACKLOG_FILE=$(mktemp "$CTRL_DIR/.backlog.XXXXXX")
 trap 'rm -f "$BACKLOG_FILE" "$BACKLOG_FILE.code" "$_copies_tmp"' EXIT
 READINGS=""
 for _r_worker in $WORKER_NAMES; do
+  if workers_wait; then exit 0; fi
   load_worker "$_r_worker"
   _r_name="opscrew-backlog-$APP-$W"
   TARGET="$W" awk '
@@ -208,7 +225,7 @@ for _r_worker in $WORKER_NAMES; do
   rm -f "$BACKLOG_FILE.code"
   docker rm -f "$_r_name" >/dev/null 2>&1 || true
   if [ "$_r_code" = 0 ] && [ "\${#_r_out}" -le 64 ]; then
-    _r_value=$(printf '%s\\n' "$_r_out" | sed -nE 's/^ *((0|[1-9][0-9]{0,14})(\\.[0-9]{1,6})?) *$/\\1/p')
+    _r_value=$(printf '%s\\n' "$_r_out" | sed -nE 's/^ *((0|[1-9][0-9]{0,9})(\\.[0-9]{1,6})?) *$/\\1/p')
     if [ -n "$_r_value" ]; then
       READINGS="$READINGS$W $_r_value
 "
@@ -221,7 +238,8 @@ done
 }
 
 /** Right after the lock and its checks. */
-export const WORKERS_AFTER_LOCK = `# A new release or recipe came while the readings ran: this run ends, the next one reads again.
+export const WORKERS_AFTER_LOCK = `if app_held "$APP_DIR"; then exit 0; fi
+# A new release or recipe came while the readings ran: this run ends, the next one reads again.
 [ "$(release_image)" = "$READ_IMAGE" ] || exit 0
 [ "$(sha_of "$RECIPE_FILE")" = "$EXPECTED_RECIPE_SHA" ] || exit 0
 read_clock
@@ -243,6 +261,28 @@ $_ws_workers
   fi
 `;
 
+/**
+ * Exits 0 only for a state file this script wrote whole: its first and last lines, and each
+ * worker's line field by field. A file cut short or edited by hand is damaged.
+ */
+const STATE_FILE_AWK = `
+  BEGIN {
+    n = "[0-9]+"; s = "\\"[a-z][a-z0-9-]*\\""
+    w = "^[{]\\"worker\\":" s ",\\"activeCopies\\":\\\\[(" s "(," s ")*)?\\\\]"
+    w = w "(,\\"draining\\":" s ",\\"drainingSinceMs\\":" n ")?(,\\"scaledAtMs\\":" n ")?"
+    w = w "(,\\"backlog\\":" n "([.]" n ")?)?(,\\"readAtMs\\":" n ")?"
+    w = w "(,\\"side\\":\\"(high|low|between)\\",\\"sideSinceMs\\":" n ")?"
+    w = w "(,\\"troubleSinceMs\\":" n ")?(,\\"alertedAtMs\\":" n ")?(,\\"refusedAtMs\\":" n ")?"
+    w = w "(,\\"silent\\":" s ")?[}],?$"
+  }
+  NR == 1 && $0 !~ /^[{]"armed":true/ { bad = 1 }
+  inside && $0 == "]}" { inside = 0; last = $0; next }
+  inside { if ($0 !~ w) bad = 1; last = $0; next }
+  /"workers":\\[$/ { inside = 1 }
+  { last = $0 }
+  END { exit (NR == 0 || bad || inside || last !~ /}$/) ? 1 : 0 }
+`;
+
 /** Defines everything the workers' steps use, and sees each worker on each of its servers. */
 export function workersObserve(): string {
   return `# Workers: see every copy on every server, end finished stops, and time the readings (feature 100).
@@ -254,8 +294,8 @@ csv_json() {
 }
 in_csv() { case ",$2," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 count_csv() { if [ -z "$1" ]; then echo 0; else printf '%s\\n' "$1" | awk -F , '{ print NF }'; fi; }
-json_num() { # line, key
-  printf '%s\\n' "$1" | KEY="$2" awk '{ if (match($0, "\\"" ENVIRON["KEY"] "\\":[0-9.]+")) { m = substr($0, RSTART, RLENGTH); sub(/^.*:/, "", m); print m; exit } }'
+json_num() { # line, key; a whole number, or with "decimal" one with a fraction too
+  printf '%s\\n' "$1" | KEY="$2" NUM="[0-9]+\${3:+([.][0-9]+)?}" awk '{ if (match($0, "\\"" ENVIRON["KEY"] "\\":" ENVIRON["NUM"] "[,}]")) { m = substr($0, RSTART, RLENGTH - 1); sub(/^.*:/, "", m); print m; exit } }'
 }
 json_str() { # line, key
   printf '%s\\n' "$1" | KEY="$2" awk '{ if (match($0, "\\"" ENVIRON["KEY"] "\\":\\"([^\\"\\\\\\\\]|\\\\\\\\.)*\\"")) { m = substr($0, RSTART, RLENGTH); sub(/^"[^"]*":"/, "", m); sub(/"$/, "", m); gsub(/\\\\"/, "\\"", m); gsub(/\\\\\\\\/, "\\\\", m); print m; exit } }'
@@ -269,13 +309,14 @@ get_worker() {
   S_DRAIN=$(json_str "$_gw" draining)
   S_DRAIN_SINCE=$(json_num "$_gw" drainingSinceMs)
   S_SCALED=$(json_num "$_gw" scaledAtMs)
-  S_BACKLOG=$(json_num "$_gw" backlog)
+  S_BACKLOG=$(json_num "$_gw" backlog decimal)
   S_READ_AT=$(json_num "$_gw" readAtMs)
   S_SIDE=$(json_str "$_gw" side)
   S_SINCE=$(json_num "$_gw" sideSinceMs)
   S_BAD_SINCE=$(json_num "$_gw" troubleSinceMs)
   S_ALERTED=$(json_num "$_gw" alertedAtMs)
   S_REFUSED=$(json_num "$_gw" refusedAtMs)
+  S_SILENT=$(json_str "$_gw" silent)
 }
 put_worker() {
   _pw="{\\"worker\\":\\"$W\\",\\"activeCopies\\":$(csv_json "$S_ACTIVE")"
@@ -287,6 +328,7 @@ put_worker() {
   if [ -n "$S_BAD_SINCE" ]; then _pw="$_pw,\\"troubleSinceMs\\":$S_BAD_SINCE"; fi
   if [ -n "$S_ALERTED" ]; then _pw="$_pw,\\"alertedAtMs\\":$S_ALERTED"; fi
   if [ -n "$S_REFUSED" ]; then _pw="$_pw,\\"refusedAtMs\\":$S_REFUSED"; fi
+  if [ -n "$S_SILENT" ]; then _pw="$_pw,\\"silent\\":\\"$S_SILENT\\""; fi
   _pw="$_pw}"
   WORKER_STATES=$(printf '%s\\n' "$WORKER_STATES" | grep -v "^{\\"worker\\":\\"$W\\"," | grep . || true; printf '%s\\n' "$_pw")
 }
@@ -332,11 +374,13 @@ worker_on() {
   fi
 }
 # Sends worker $1's stop to server $2 and returns: Docker waits the worker's grace period by itself.
+# ${COPY_CONTROL_BUSY_EXIT}: a deploy, a restore or a rotation is at work on that server, which changed nothing.
 send_stop() {
   if [ "$2" = app ]; then
     (
       trap '' HUP
-      docker compose -p "$APP" -f "$APP_DIR/compose.yaml" stop "$1" </dev/null >/dev/null 2>&1 9>&- &
+      exec 9>&-
+      docker compose -p "$APP" -f "$APP_DIR/compose.yaml" stop "$1" </dev/null >/dev/null 2>&1 &
     )
   else
     worker_ssh "$2" "worker-stop $1" >/dev/null 2>&1
@@ -344,7 +388,16 @@ send_stop() {
 }
 
 WORKER_STATES=""
-if [ -f "$STATE_FILE" ]; then
+STATE_DAMAGED=no
+if [ -f "$STATE_FILE" ] && ! awk '${STATE_FILE_AWK}' "$STATE_FILE"; then
+  # Nothing in it counts. Each worker waits its cooldown from now, as after a change.
+  STATE_DAMAGED=yes
+  PREV_LAST_SCALE_MS="" PREV_LEASE_HOLDER="" PREV_LEASE_EXPIRES_MS="" PREV_UNREACHABLE_MS=""
+  PREV_CPU_HOT_MS="" PREV_CPU_COOL_MS="" PREV_MEM_HOT_MS="" PREV_MEM_COOL_MS=""
+  if [ "$WEB" = yes ]; then PREV_LAST_SCALE_MS=$NOW_MS; fi
+  WORKER_STATES=$(for _sd_w in $WORKER_NAMES; do printf '{"worker":"%s","activeCopies":[],"scaledAtMs":%s}\\n' "$_sd_w" "$NOW_MS"; done)
+  append_action "refused-state" "The controller's own state file (.controllers/autoscale.state.json) was damaged, so OpsCrew started a new one from what runs now, and nothing scales for one cooldown. If this comes back, check the server's disk." "" true "$EXPECTED_RECIPE_SHA"
+elif [ -f "$STATE_FILE" ]; then
   WORKER_STATES=$(sed -n 's/^\\({"worker":"[a-z][a-z0-9-]*",.*}\\),*$/\\1/p' "$STATE_FILE")
 fi
 WEB_UNREACH_MS=""
@@ -377,13 +430,17 @@ observe_worker() {
   done
 
   if [ -n "$_ow_silent" ]; then
-    if [ "$_ow_file" = yes ]; then S_ACTIVE=$_ow_listed; fi
+    # Without a list yet, only what this run saw: servers after the silent one weren't asked.
+    if [ "$_ow_file" = yes ]; then S_ACTIVE=$_ow_listed; elif [ -n "$_ow_up" ]; then S_ACTIVE=$_ow_up; fi
+    S_SILENT=$_ow_silent
   else
+    S_SILENT="" _ow_adopt_later=""
     # A copy someone started is one of the worker's again; its server must know too, for deploys.
     if [ "$_ow_file" = yes ]; then
       for _ow_s in $(printf '%s' "$_ow_up" | tr ',' ' '); do
         if [ "$_ow_s" != app ] && ! in_csv "$_ow_s" "$_ow_listed"; then
-          worker_ssh "$_ow_s" "worker-start $W" >/dev/null 2>&1 || true
+          # Until its server has it, it stays off the list, so the next run tells it again.
+          worker_ssh "$_ow_s" "worker-start $W" >/dev/null 2>&1 || _ow_adopt_later="$_ow_adopt_later,$_ow_s"
         fi
       done
     fi
@@ -397,12 +454,19 @@ observe_worker() {
         fi
         S_DRAIN="" S_DRAIN_SINCE=""
       elif [ $(( (NOW_MS - \${S_DRAIN_SINCE:-0}) / 1000 )) -gt $(( W_GRACE + ${RESEND_AFTER_SECONDS} )) ]; then
-        S_DRAIN_SINCE=$NOW_MS
-        send_stop "$W" "$S_DRAIN" || true
-        worker_log refused-state "Worker \\"$W\\" on $S_DRAIN still runs after its stop; it was sent again." true
+        _ow_code=0
+        send_stop "$W" "$S_DRAIN" || _ow_code=$?
+        if [ "$_ow_code" != ${COPY_CONTROL_BUSY_EXIT} ]; then
+          S_DRAIN_SINCE=$NOW_MS
+          worker_log refused-state "Worker \\"$W\\" on $S_DRAIN still runs after its stop; it was sent again." true
+        fi
       fi
     fi
-    if [ "$_ow_file" = no ] || [ "$S_ACTIVE" != "$_ow_listed" ]; then write_active_workers "$W" "$S_ACTIVE"; fi
+    _ow_list=""
+    for _ow_s in $(printf '%s' "$S_ACTIVE" | tr ',' ' '); do
+      if ! in_csv "$_ow_s" "$_ow_adopt_later"; then _ow_list="\${_ow_list:+$_ow_list,}$_ow_s"; fi
+    done
+    if [ "$_ow_file" = no ] || [ "$_ow_list" != "$_ow_listed" ]; then write_active_workers "$W" "$_ow_list"; fi
   fi
 
   _ow_value=$(printf '%s' "$READINGS" | TARGET="$W" awk '$1 == ENVIRON["TARGET"] { print $2; exit }')
@@ -479,19 +543,28 @@ refuse_worker() {
   worker_log "\${2:-refused-state}" "$1" true
 }
 
+# A server where a deploy, a restore or a rotation is at work changed nothing: the worker's record goes
+# back to what it was, and the next run asks again.
+keep_worker() { K_ACTIVE=$S_ACTIVE K_DRAIN=$S_DRAIN K_DRAIN_SINCE=$S_DRAIN_SINCE K_SCALED=$S_SCALED K_SIDE=$S_SIDE K_SINCE=$S_SINCE; }
+back_worker() { S_ACTIVE=$K_ACTIVE S_DRAIN=$K_DRAIN S_DRAIN_SINCE=$K_DRAIN_SINCE S_SCALED=$K_SCALED S_SIDE=$K_SIDE S_SINCE=$K_SINCE; }
+
 start_worker() { # server, reason
   if ! in_csv "$1" "$(printf '%s' "$W_SERVERS" | tr ' ' ',')" || in_csv "$1" "$S_ACTIVE" || [ -n "$S_DRAIN" ] || [ $(( $(count_csv "$S_ACTIVE") + 1 )) -gt "$W_MAX" ]; then
     refuse_worker "Decision asked for a copy of worker \\"$W\\" outside the approved recipe."
     return 0
   fi
-  # The attempt counts for the cooldown, however it ends.
+  # The attempt counts for the cooldown, however it ends; only a busy server's doesn't.
+  keep_worker
   S_SCALED=$NOW_MS S_SIDE="" S_SINCE=""
   put_worker
   save_state
   if [ "$1" = app ]; then
     docker compose -p "$APP" -f "$APP_DIR/compose.yaml" up -d --no-deps --pull never "$W" </dev/null >/dev/null 2>&1 9>&- || { refuse_worker "Starting worker \\"$W\\" on $1 failed."; return 0; }
   else
-    worker_ssh "$1" "worker-start $W" >/dev/null 2>&1 || { refuse_worker "Starting worker \\"$W\\" on $1 failed."; return 0; }
+    _sw_code=0
+    worker_ssh "$1" "worker-start $W" >/dev/null 2>&1 || _sw_code=$?
+    if [ "$_sw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then back_worker; return 0; fi
+    if [ "$_sw_code" != 0 ]; then refuse_worker "Starting worker \\"$W\\" on $1 failed."; return 0; fi
   fi
   sleep 5
   if ! worker_on "$W" "$1" || [ "$UP" -eq 0 ]; then
@@ -512,6 +585,7 @@ stop_worker() { # server, reason
     refuse_worker "Decision asked to stop a copy of worker \\"$W\\" outside the approved recipe."
     return 0
   fi
+  keep_worker
   _pw_next=""
   for _pw_s in $(printf '%s' "$S_ACTIVE" | tr ',' ' '); do
     if [ "$_pw_s" != "$1" ]; then _pw_next="\${_pw_next:+$_pw_next,}$_pw_s"; fi
@@ -520,8 +594,13 @@ stop_worker() { # server, reason
   put_worker
   save_state
   write_active_workers "$W" "$S_ACTIVE"
-  if send_stop "$W" "$1"; then
+  _pw_code=0
+  send_stop "$W" "$1" || _pw_code=$?
+  if [ "$_pw_code" = 0 ]; then
     worker_log scale-in "\${2:-Stopping worker $W on $1.}" false
+  elif [ "$_pw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+    back_worker
+    write_active_workers "$W" "$S_ACTIVE"
   else
     # Nothing says the server took it: the next run sends it again.
     S_DRAIN_SINCE=0

@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { COPY_CONTROL_BUSY_EXIT, renderCopyControlScript } from "@opscrew/connector-ssh-host";
 import { APP_SERVER, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { renderEdgeSite } from "../runtime";
@@ -249,6 +250,29 @@ exit 0`,
     writeFileSync(join(this.containers, name), `${c.state} ${c.image}\n`);
   }
 
+  /** Has every check that a started worker keeps running send `commands` to the copy command. */
+  controlDuringWatch(commands: readonly string[]): void {
+    const at = (path: string) => join(this.root, path).replaceAll("\\", "/");
+    writeFileSync(
+      at("copy-control.sh"),
+      renderCopyControlScript({ workers: true }).replaceAll("/srv/apps", at("apps")),
+    );
+    // The deploy takes the lock first and keeps it.
+    writeFileSync(at("bin/flock"), `#!/bin/sh\n[ ! -f "${at("lock")}" ] && : > "${at("lock")}"\n`);
+    const asked = commands.map(
+      (command) =>
+        `SSH_ORIGINAL_COMMAND="${command}" sh "${at("copy-control.sh")}" shop --workers mailer; echo "exit $?"`,
+    );
+    writeFileSync(
+      at("bin/sleep"),
+      `#!/bin/sh\n[ "$1" = 30 ] || exit 0\n{ ${asked.join("\n")}\n} > "${at("asked.log")}" 2>&1\n`,
+    );
+  }
+
+  asked(): string[] {
+    return readFileSync(join(this.root, "asked.log"), "utf8").trim().split("\n");
+  }
+
   run(lines: readonly string[], args: readonly string[]) {
     const posix = (path: string) => path.replaceAll("\\", "/");
     const res = spawnSync("sh", ["-s", "--", ...args], {
@@ -418,6 +442,20 @@ describe.skipIf(!SH_OK)("deploys and the workers the controller stopped", () => 
         expect(back.stdout.trim()).toBe("restored");
         expect(host.container("mailer")).toBe(after);
       }
+    });
+
+    it("isn't disturbed by the controller while it watches the workers it started", () => {
+      const host = new Host({ mailer: running() });
+      host.controlDuringWatch(["worker-stop mailer", "worker-start mailer"]);
+      const res = deploy(host, "mailer:app,w-2");
+      expect({ status: res.status, stderr: res.stderr }).toEqual({ status: 0, stderr: "" });
+      const busy = [
+        '{"app":"shop","worker":"mailer","action":"busy"}',
+        `exit ${COPY_CONTROL_BUSY_EXIT}`,
+      ];
+      expect(host.asked()).toEqual([...busy, ...busy]);
+      expect(host.container("mailer")).toBe("running new");
+      expect(existsSync(join(host.app, IDLE_WORKERS_DIR, "mailer"))).toBe(false);
     });
 
     it("reads the list beside the web copy's mode, also with a canary's percent", () => {

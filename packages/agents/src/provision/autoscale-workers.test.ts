@@ -419,6 +419,23 @@ describe("status and drift", () => {
     expect(lines).toContain("Worker reports: running on: none; no valid backlog reading");
   });
 
+  it("says which server doesn't answer, not that no copy runs", () => {
+    const line = (activeCopies: string[]) => {
+      const { controllers } = parseControllersOutput(
+        output({
+          "autoscale-state": JSON.stringify({
+            armed: true,
+            workers: [{ worker: "mailer", activeCopies, silent: "w-2" }],
+          }),
+        }),
+        { nowMs },
+      );
+      return controllerStatusLines({ controllers, syncedAuditCount: 0 }, "").join("\n");
+    };
+    expect(line([])).toContain("Worker mailer: running on: not known; w-2 doesn't answer");
+    expect(line(["app"])).toContain("Worker mailer: running on: app; w-2 doesn't answer");
+  });
+
   it("doesn't call a worker the controller stopped a difference", () => {
     const stopped = (plan: DeployPlan) =>
       containerDifferences(plan, [{ name: "shop-mailer-1", running: false }], true, "w-2");

@@ -261,6 +261,16 @@ case "$cmd" in
   stop) echo "stop web-2" >> "$R/events"; exit ;;
 esac
 w=\${cmd#* }
+# A deploy at work there: "busy-<server>" holds how often it still says so.
+case "$cmd" in worker-start* | worker-stop*)
+  if [ -f "$R/busy-$s" ]; then
+    echo "busy $s" >> "$R/events"
+    left=$(cat "$R/busy-$s")
+    if [ "$left" -gt 1 ]; then echo $((left - 1)) > "$R/busy-$s"; else rm "$R/busy-$s"; fi
+    printf '{"app":"shop","worker":"%s","action":"busy"}\\n' "$w"
+    exit 75
+  fi ;;
+esac
 case "$cmd" in
   worker-status*)
     if [ -f "$R/on/$s/$w" ]; then read -r up code < "$R/on/$s/$w"; else up=0 code=null; fi
@@ -466,6 +476,7 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
         "echo 007",
         ":",
         "printf '25%0100d' 0",
+        "echo 12345678901",
         "/usr/bin/sleep 20; echo 25",
       ];
       bad.forEach((script, i) => {
@@ -557,6 +568,9 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       fleet.write("silent-w-2", "");
       expect(fleet.run(0)).toEqual(["start r-2 reports"]);
       expect(fleet.active("mailer")).toBeUndefined();
+      // It says what it saw, and which server it couldn't see.
+      expect(fleet.state.workers[0]).toMatchObject({ activeCopies: ["app"], silent: "w-2" });
+      expect(fleet.state.workers[1]).not.toHaveProperty("silent");
       expect(fleet.run(300)).toEqual([]);
       expect(fleet.actions.at(-1)).toMatchObject({ action: "refused-state", alertOwner: true });
       expect(String(fleet.actions.at(-1)?.reason)).toContain("w-2 doesn't answer");
@@ -569,6 +583,7 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       ]);
       rmSync(join(fleet.root, "silent-w-2"));
       expect(fleet.run(420)).toEqual(["start w-2 mailer"]);
+      expect(fleet.state.workers[0]).not.toHaveProperty("silent");
     },
     SLOW,
   );
@@ -666,13 +681,148 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
   );
 
   it(
+    "neither reads nor changes anything while a restore, a rotation or a move holds the app, or its data is locked",
+    async () => {
+      const holds = [
+        { file: "apps/shop/.snapshots/.held", text: "restore\n" },
+        { file: "apps/shop/.move.waiting", text: "switching\n" },
+        { file: "apps/shop/.crypt/header", text: "x\n" },
+      ];
+      for (const { file, text } of holds) {
+        const fleet = await Fleet.create(workersOnly());
+        fleet.set("app", "mailer", 1);
+        fleet.backlog("mailer", "echo 50");
+        fleet.write(file, text);
+        expect([file, fleet.run(0), fleet.events]).toEqual([file, [], []]);
+        rmSync(join(fleet.root, file.replace("/header", "")), { recursive: true });
+
+        // It comes while the reading runs, so only the check under the lock sees it.
+        const path = posix(join(fleet.root, file));
+        fleet.backlog(
+          "mailer",
+          `mkdir -p "$(dirname '${path}')"; printf '%s' '${text.trim()}' > '${path}'; echo 50`,
+        );
+        expect([file, fleet.run(60)]).toEqual([file, []]);
+        expect(fleet.events).toContain("backlog mailer");
+        expect(fleet.read("apps/shop/.controllers/autoscale.state.json")).toBe("");
+        expect(fleet.actions).toEqual([]);
+
+        // Over: a finished move's file stays behind, and unlocked data is marked so.
+        fleet.backlog("mailer", "echo 50");
+        if (file.endsWith("waiting")) fleet.write(file, "copied\n");
+        else if (file.includes(".crypt")) fleet.write("unlocked/shop", "");
+        else rmSync(join(fleet.root, file));
+        expect([file, fleet.run(120)]).toEqual([file, ["start w-2 mailer"]]);
+      }
+    },
+    SLOW,
+  );
+
+  it(
+    "asks a server where a deploy is at work again in the next run, without an alert or a cooldown",
+    async () => {
+      const fleet = await Fleet.create(workersOnly([{ sustainedSeconds: 60 }]));
+      fleet.set("app", "mailer", 1);
+      fleet.backlog("mailer", "echo 50");
+      expect(fleet.run(0)).toEqual([]);
+      fleet.write("busy-w-2", "1\n");
+      expect(fleet.run(60)).toEqual(["busy w-2"]);
+      expect(fleet.state.workers[0]).toMatchObject({ activeCopies: ["app"], side: "high" });
+      expect(fleet.state.workers[0]).not.toHaveProperty("scaledAtMs");
+      expect(fleet.run(120)).toEqual(["start w-2 mailer"]);
+
+      fleet.backlog("mailer", "echo 0");
+      expect(fleet.run(500)).toEqual([]);
+      fleet.write("busy-w-2", "1\n");
+      expect(fleet.run(560)).toEqual(["busy w-2"]);
+      expect(fleet.active()).toEqual(["app", "w-2"]);
+      expect(fleet.state.workers[0]).toMatchObject({ activeCopies: ["app", "w-2"], side: "low" });
+      expect(fleet.state.workers[0]).not.toHaveProperty("draining");
+      expect(fleet.run(620)).toEqual(["stop w-2 mailer"]);
+      expect(fleet.actions.map((a) => a.action)).toEqual(["scale-out", "scale-in"]);
+
+      // A stop that is due to be sent again waits for the deploy too.
+      fleet.write("busy-w-2", "1\n");
+      expect(fleet.run(800)).toEqual(["busy w-2"]);
+      expect(fleet.actions).toHaveLength(2);
+      expect(fleet.run(860)).toEqual(["stop w-2 mailer"]);
+      expect(fleet.actions).toHaveLength(3);
+    },
+    SLOW,
+  );
+
+  it(
+    "tells a copy's server again until it knows that someone started the copy",
+    async () => {
+      const fleet = await Fleet.create(workersOnly());
+      fleet.set("app", "mailer", 1);
+      fleet.backlog("mailer", "echo 5");
+      expect(fleet.run(0)).toEqual([]);
+      fleet.set("w-2", "mailer", 1);
+      fleet.write("busy-w-2", "1\n");
+      expect(fleet.run(60)).toEqual(["busy w-2"]);
+      // It runs, so it counts; the list a deploy reads waits for its server.
+      expect(fleet.state.workers[0]).toMatchObject({ activeCopies: ["app", "w-2"] });
+      expect(fleet.active()).toEqual(["app"]);
+      expect(fleet.run(120)).toEqual(["start w-2 mailer"]);
+      expect(fleet.active()).toEqual(["app", "w-2"]);
+      expect(fleet.run(180)).toEqual([]);
+    },
+    SLOW,
+  );
+
+  it(
+    "alerts on a damaged state file, starts a new one and waits a cooldown",
+    async () => {
+      const fleet = await Fleet.create(workersOnly());
+      fleet.set("app", "mailer", 1);
+      // A reading with a fraction is no damage.
+      fleet.backlog("mailer", "echo 5.25");
+      fleet.run(0);
+      fleet.run(60);
+      expect(fleet.state.workers[0]).toMatchObject({ backlog: 5.25 });
+      expect(fleet.actions).toEqual([]);
+
+      const good = fleet.read("apps/shop/.controllers/autoscale.state.json");
+      fleet.backlog("mailer", "echo 50");
+      const damaged = [
+        "",
+        "{}\n",
+        good.slice(0, good.indexOf('"readAtMs"')),
+        good.replace(/"readAtMs":[0-9]+/, '"readAtMs":-1'),
+        good.replace(/"readAtMs":[0-9]+/, '"readAtMs":1e400'),
+        good.replace(/"readAtMs":[0-9]+/, "$&,$&"),
+        good.replace('"mailer"', '"mailer$(id)"'),
+      ];
+      damaged.forEach((text, i) => {
+        expect(text).not.toBe(good);
+        fleet.write("apps/shop/.controllers/autoscale.state.json", text);
+        expect([text, fleet.run(1000 * (i + 1))]).toEqual([text, []]);
+        expect(fleet.actions).toHaveLength(i + 1);
+        expect(fleet.actions.at(-1)).toMatchObject({ action: "refused-state", alertOwner: true });
+        expect(String(fleet.actions.at(-1)?.reason)).toContain("state file");
+        expect(fleet.state).toMatchObject({ armed: true, workers: [{ activeCopies: ["app"] }] });
+      });
+      const last = 1000 * damaged.length;
+      expect(fleet.run(last + 60)).toEqual([]);
+      expect(fleet.actions).toHaveLength(damaged.length);
+      expect(fleet.run(last + 300)).toEqual(["start w-2 mailer"]);
+    },
+    SLOW,
+  );
+
+  it(
     "runs every copy again when the controller goes, and when a new recipe has no workers",
     async () => {
-      const fleet = await Fleet.create({ ...WEB, workers: workersOf() });
+      const fleet = await Fleet.create({
+        ...WEB,
+        workers: workersOf([{}, { worker: "reports", copies: ["r-2"] }]),
+      });
       fleet.set("app", "mailer", 0);
       fleet.shim("systemctl", 'case "$1" in is-*) exit 1 ;; *) exit 0 ;; esac');
       const stopped = () => {
         fleet.write("apps/shop/.controllers/active-workers/mailer", "");
+        fleet.write("apps/shop/.controllers/active-workers/reports", "");
         fleet.write("apps/shop/.controllers/active-copies", "");
         fleet.write(
           "apps/shop/.controllers/autoscale.json",
@@ -685,7 +835,7 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
           desired,
           remove: desired === undefined,
           facts: parseAutoscaleFacts(
-            `version 4\napp shop\napp shop recipe 644 root ${"9".repeat(64)}`,
+            `version ${AUTOSCALE_WORKERS_SCRIPT_VERSION}\napp shop\napp shop recipe 644 root ${"9".repeat(64)}`,
           ),
         }).steps;
         if (step === undefined) throw new Error("no step");
@@ -698,14 +848,18 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
         const path = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
         expect(script).toContain(path);
         const before = fleet.events.length;
+        const recipe =
+          desired && Buffer.from(autoscaleRecipeText("shop", desired)).toString("base64");
         // Only the part that restores: the rest writes root-owned files.
         const res = spawnSync("sh", ["-s"], {
           input: script
             .slice(0, end)
             .replace(path, `PATH='${posix(join(fleet.root, "bin"))}':/usr/bin:/bin`)
+            .replace(/^IFS= read -r RECIPE_B64$/m, `RECIPE_B64='${recipe}'`)
             .replace(/^IFS= read -r .*$/gm, "")
             .replace(/^install -d .*$/gm, ""),
           encoding: "utf8",
+          env: { ...process.env, OPSCREW_UNLOCKED_DIR: posix(join(fleet.root, "unlocked")) },
         });
         expect({ status: res.status, stderr: res.stderr }).toEqual({ status: 0, stderr: "" });
         return fleet.events.slice(before);
@@ -715,20 +869,66 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
         "start web-2",
         "start app mailer",
         "start w-2 mailer",
+        "start app reports",
+        "start r-2 reports",
         "edge upstreams",
       ]);
       expect(fleet.active()).toBeUndefined();
 
       const install = 'write_b64 "$SCRIPT" 0755';
       stopped();
-      expect(apply(WEB, install)).toEqual(["start app mailer", "start w-2 mailer"]);
+      const all = [
+        "start app mailer",
+        "start w-2 mailer",
+        "start app reports",
+        "start r-2 reports",
+      ];
+      expect(apply(WEB, install)).toEqual(all);
       expect(fleet.active()).toBeUndefined();
+      expect(fleet.active("reports")).toBeUndefined();
       expect(existsSync(join(fleet.ctrl, "active-copies"))).toBe(true);
 
+      // Only the worker that left the recipe; the other stays as its queue has it.
       stopped();
-      expect(apply(workersOnly(), install)).toEqual(["start web-2", "edge upstreams"]);
+      expect(apply({ ...WEB, workers: workersOf() }, install)).toEqual(all.slice(2));
+      expect(fleet.active()).toEqual([]);
+      expect(fleet.active("reports")).toBeUndefined();
+      stopped();
+      expect(apply(fleet.desired, install)).toEqual([]);
+      expect(fleet.active("reports")).toEqual([]);
+
+      stopped();
+      const { workers } = fleet.desired;
+      expect(apply(DesiredAutoscaleSchema.parse({ ...workersOnly(), workers }), install)).toEqual([
+        "start web-2",
+        "edge upstreams",
+      ]);
       expect(fleet.active()).toEqual([]);
       expect(existsSync(join(fleet.ctrl, "active-copies"))).toBe(false);
+
+      // A deploy at work on a server: asked again for a while, then left to that deploy.
+      const busy = ["busy w-2", "sleep 5"];
+      stopped();
+      fleet.write("busy-w-2", "2\n");
+      expect(apply(WEB, install)).toEqual([all[0], ...busy, ...busy, ...all.slice(1)]);
+      stopped();
+      fleet.write("busy-w-2", "99\n");
+      expect(apply(WEB, install)).toEqual([
+        all[0],
+        ...Array.from({ length: 6 }, () => busy).flat(),
+        ...all.slice(2),
+      ]);
+      rmSync(join(fleet.root, "busy-w-2"));
+
+      // Held, stopped or locked: no worker starts, and without their lists they start with the app.
+      for (const file of [".snapshots/.held", ".move.waiting", ".stopped", ".crypt/header"]) {
+        stopped();
+        fleet.write(`apps/shop/${file}`, "x\n");
+        expect([file, apply(WEB, install)]).toEqual([file, []]);
+        expect(fleet.active()).toBeUndefined();
+        rmSync(join(fleet.root, "apps/shop", file));
+        rmSync(join(fleet.root, "apps/shop/.crypt"), { recursive: true, force: true });
+      }
     },
     SLOW,
   );

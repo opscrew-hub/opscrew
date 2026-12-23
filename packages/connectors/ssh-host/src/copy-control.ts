@@ -230,15 +230,31 @@ if [ -n "$WORKERS" ]; then
 fi
 `;
 
+/** `worker-start` and `worker-stop` end with this code when something else is at work there. */
+export const COPY_CONTROL_BUSY_EXIT = 75;
+
 /**
- * Runs a worker command and ends. The stop is Docker's own with the worker's grace period, and
- * goes on after the answer: a long job never holds the controller, or a deploy that waits for it.
+ * Runs a worker command and ends. A start and a stop hold the server's deploy lock while they
+ * work, and change nothing when a deploy, a restore or a rotation has it: a deploy watches the
+ * workers it started, and one stopped under it would read as a crash. The stop is Docker's own
+ * with the worker's grace period, and goes on after the answer without the lock: a long job never
+ * holds the controller, or a deploy that waits for it.
  */
 const WORKERS_RUN = `if [ -n "$worker" ]; then
   IDLE_DIR="$APP_DIR/${COPY_CONTROL_IDLE_WORKERS_REL}"
   if [ -L "$APP_DIR/.controllers" ] || [ -L "$IDLE_DIR" ] || [ -L "$IDLE_DIR/$worker" ]; then
     refuse symlink 2
   fi
+  case "$SSH_ORIGINAL_COMMAND" in
+    "worker-start "* | "worker-stop "*)
+      if [ -L "$APP_DIR/.start.lock" ] || [ -L "$APP_DIR/.snapshots" ]; then refuse symlink 2; fi
+      exec 9>"$APP_DIR/.start.lock"
+      if ! flock -n 9 || [ -e "$APP_DIR/.snapshots/.held" ]; then
+        printf '{"app":"%s","worker":"%s","action":"busy"}\\n' "$APP" "$worker"
+        exit ${COPY_CONTROL_BUSY_EXIT}
+      fi
+      ;;
+  esac
   case "$SSH_ORIGINAL_COMMAND" in
     "worker-status "*)
       # One-off containers (a backlog reading) belong to the service too, and never count.
@@ -274,7 +290,7 @@ const WORKERS_RUN = `if [ -n "$worker" ]; then
         refuse image-missing 3
       fi
       rm -f "$IDLE_DIR/$worker"
-      APP_IMAGE="$env_image" compose up -d --no-deps --pull never "$worker" >/dev/null
+      APP_IMAGE="$env_image" compose up -d --no-deps --pull never "$worker" >/dev/null 9>&-
       printf '{"app":"%s","worker":"%s","action":"start","image":"%s"}\\n' "$APP" "$worker" "$env_image"
       ;;
     "worker-stop "*)
@@ -282,6 +298,7 @@ const WORKERS_RUN = `if [ -n "$worker" ]; then
       : > "$IDLE_DIR/$worker"
       (
         trap "" HUP
+        exec 9>&-
         compose stop "$worker" </dev/null >/dev/null 2>&1 &
       )
       printf '{"app":"%s","worker":"%s","action":"stop"}\\n' "$APP" "$worker"

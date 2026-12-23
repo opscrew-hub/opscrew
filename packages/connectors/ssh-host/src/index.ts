@@ -214,6 +214,7 @@ export {
 } from "./constants";
 export {
   buildCopyControlStep,
+  COPY_CONTROL_BUSY_EXIT,
   COPY_CONTROL_IDLE_WORKERS_REL,
   COPY_CONTROL_KEY_COMMENT,
   COPY_CONTROL_KEY_LINE_RE,

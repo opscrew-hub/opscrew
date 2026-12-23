@@ -97,6 +97,10 @@ const AutoscaleStateFileSchema = z.object({
         scaledAtMs: z.number().finite().nonnegative().optional(),
         backlog: z.number().finite().nonnegative().optional(),
         readAtMs: z.number().finite().nonnegative().optional(),
+        silent: z
+          .string()
+          .regex(/^[a-z][a-z0-9-]{0,63}$/)
+          .optional(),
       }),
     )
     .max(10)
@@ -124,6 +128,8 @@ export interface ScaledWorkerSummary {
   activeCopies: string[];
   /** The server whose copy got its stop and is finishing its job. */
   draining?: string;
+  /** The server that didn't answer the last run, so more copies may run than `activeCopies` says. */
+  silent?: string;
   /** The last backlog reading; absent when the last one failed. */
   backlog?: number;
   readAt?: string;
@@ -417,6 +423,7 @@ export function parseControllersOutput(
         worker: entry.worker,
         activeCopies: entry.activeCopies,
         ...(entry.draining !== undefined ? { draining: entry.draining } : {}),
+        ...(entry.silent !== undefined ? { silent: entry.silent } : {}),
         ...(entry.backlog !== undefined ? { backlog: entry.backlog } : {}),
         ...(entry.readAtMs !== undefined && entry.readAtMs <= MAX_DATE_MS
           ? { readAt: new Date(entry.readAtMs).toISOString() }
@@ -646,7 +653,8 @@ export function controllerStatusLines(status: ControllersStatus, flags: string):
 
     for (const w of ctrl.workers ?? []) {
       const parts = [
-        `running on: ${w.activeCopies.length === 0 ? "none" : w.activeCopies.join(", ")}`,
+        `running on: ${w.activeCopies.length > 0 ? w.activeCopies.join(", ") : w.silent === undefined ? "none" : "not known"}`,
+        ...(w.silent === undefined ? [] : [`${w.silent} doesn't answer`]),
         ...(w.draining === undefined ? [] : [`finishing its job on ${w.draining}`]),
         w.backlog === undefined
           ? "no valid backlog reading"

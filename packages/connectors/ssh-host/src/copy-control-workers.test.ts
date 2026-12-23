@@ -1,6 +1,6 @@
 // Feature 100 (T10005): the copy command's worker commands, and the key line that allows them.
 import { spawnSync } from "node:child_process";
-import { chmodSync } from "node:fs";
+import { chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { sha256Hex } from "@opscrew/core";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -8,6 +8,7 @@ import { FakeHost } from "./__fixtures__/fake-host";
 import { applyApproved, desiredFor, ed25519PublicKey, provision } from "./__fixtures__/helpers";
 import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
 import {
+  COPY_CONTROL_BUSY_EXIT,
   COPY_CONTROL_IDLE_WORKERS_REL,
   COPY_CONTROL_KEY_LINE_RE,
   COPY_CONTROL_SCRIPT,
@@ -197,6 +198,59 @@ describe.skipIf(!BASH_AVAILABLE)("opscrew-copy-control <app> --workers <names>",
     }
     expect(harness.read("/state/compose.log")).toMatch(/ stop mailer image=\n$/);
   });
+});
+
+/** Waits for what a command left running in the background. */
+async function until(harness: ShellHarness, path: string): Promise<string> {
+  for (let i = 0; i < 100 && !harness.exists(path); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return harness.read(path);
+}
+
+describe.skipIf(!BASH_AVAILABLE)("a worker command while something else is at work there", () => {
+  it.each(["worker-start", "worker-stop"])("%s says so and changes nothing", (command) => {
+    const harness = harnessForTest();
+    const run = copyServer(harness);
+    const busy = {
+      status: COPY_CONTROL_BUSY_EXIT,
+      stdout: '{"app":"shop","worker":"mailer","action":"busy"}',
+      stderr: "",
+    };
+    if (command === "worker-start") harness.write(IDLE, "");
+    const idle = harness.exists(IDLE);
+    harness.stub("flock", '[ ! -f "$S/deploying" ]', { log: false });
+    harness.write("/state/deploying", "");
+    expect(run(`${command} mailer`)).toEqual(busy);
+    // Reading never waits for a deploy.
+    expect(run("worker-status mailer").status).toBe(0);
+    harness.stub("flock", "exit 0", { log: false });
+    harness.write("/srv/apps/shop/.snapshots/.held", "restore\n");
+    expect(run(`${command} mailer`)).toEqual(busy);
+    expect(harness.exists("/state/compose.log")).toBe(false);
+    expect(harness.exists(IDLE)).toBe(idle);
+  });
+
+  it.skipIf(!existsSync("/usr/bin/flock"))(
+    "holds the deploy's lock while it starts one, and leaves none to a stop that goes on",
+    async () => {
+      const harness = harnessForTest();
+      const run = copyServer(harness);
+      harness.stub("flock", 'exec /usr/bin/flock "$@"', { log: false });
+      const lock = harness.posix("/srv/apps/shop/.start.lock");
+      harness.stub(
+        "docker",
+        `case "$*" in
+  *" up "*) if /usr/bin/flock -n '${lock}' true; then echo free; else echo held; fi > "$S/up" ;;
+  *" stop "*) sleep 1; if /usr/bin/flock -n '${lock}' true; then echo free; else echo held; fi > "$S/.stop"; mv "$S/.stop" "$S/stop" ;;
+esac`,
+      );
+      expect(run("worker-start mailer").status).toBe(0);
+      expect(harness.read("/state/up")).toBe("held\n");
+      expect(run("worker-stop mailer").status).toBe(0);
+      expect(await until(harness, "/state/stop")).toBe("free\n");
+    },
+  );
 });
 
 describe("the copy-control step with workers", () => {

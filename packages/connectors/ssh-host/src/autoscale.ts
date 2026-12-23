@@ -24,6 +24,7 @@ import {
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import {
+  APP_HELD_FNS,
   WORKER_SERVERS_AWK,
   WORKERS_ACT,
   WORKERS_AFTER_LOCK,
@@ -36,7 +37,11 @@ import {
   workersRecipe,
 } from "./autoscale-workers";
 import { APPS_DIR } from "./constants";
-import { COPY_CONTROL_KNOWN_HOSTS_REL, COPY_CONTROL_PRIVATE_KEY_REL } from "./copy-control";
+import {
+  COPY_CONTROL_BUSY_EXIT,
+  COPY_CONTROL_KNOWN_HOSTS_REL,
+  COPY_CONTROL_PRIVATE_KEY_REL,
+} from "./copy-control";
 import { CONTROLLER_DECISION_BUNDLE, CRASH_LOOP_SCRIPT, CRASH_LOOP_USER } from "./crash-loop";
 import { type AutoscaleFacts, AutoscaleFactsSchema, type HostFacts } from "./facts";
 import { type HostPrivilege, PINNED_IMAGE_RE, readAsRoot } from "./privilege";
@@ -1480,11 +1485,25 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
 const FAIL_FN = `fail() { echo "$1" >&2; exit "\${2:-1}"; }\n`;
 
 /**
- * `restore_scaled <app> <web> <workers>`: what the installed recipe stopped runs again, the web
- * copies behind the edge as before and each worker on every server of its own. Removing the
- * controller runs it, and so does a new recipe that no longer scales one of the two.
+ * `restore_scaled <app> <web> <workers> [<new recipe>]`: what the installed recipe stopped runs
+ * again, the web copies behind the edge as before and each worker on every server of its own. With
+ * a new recipe, only the workers it no longer names. Removing the controller runs it, and so does a
+ * new recipe that no longer scales the web or a worker. The workers stay as they are while the app
+ * is stopped, its data is locked, or a restore, a rotation or a move holds it: without their lists
+ * they start with the app.
  */
-const RESTORE_SCALED_FN = `restore_scaled() {
+const RESTORE_SCALED_FN = `${APP_HELD_FNS}worker_names() { awk '${WORKERS_TABLE_AWK}' "$1" | cut -d ' ' -f 1; }
+scales_worker() { worker_names "$1" | grep -qxF "$2"; }
+worker_there() { # ssh port, address, worker
+  # A deploy there answers "busy" (${COPY_CONTROL_BUSY_EXIT}) for as long as it takes; it starts the worker itself after that.
+  for _wt_try in 1 2 3 4 5 6; do
+    _wt_code=0
+    ssh -n -i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$kh" -o ConnectTimeout=10 -p "$1" "deploy@$2" "worker-start $3" >/dev/null 2>&1 || _wt_code=$?
+    [ "$_wt_code" = ${COPY_CONTROL_BUSY_EXIT} ] || return 0
+    sleep 5
+  done
+}
+restore_scaled() {
   ctrl="$APPS_DIR/$1/.controllers"
   # ADR 0042 D10: start every stopped copy and put all copies back in front upstreams.
   recipe="$ctrl/autoscale.json"
@@ -1501,19 +1520,26 @@ const RESTORE_SCALED_FN = `restore_scaled() {
       ssh -n -i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$kh" -o ConnectTimeout=10 -p "$c_port" "deploy@$c_addr" start >/dev/null 2>&1 || true
     done
   fi
-  # Every copy of every scaled worker runs again too (feature 100), unless the whole app is stopped.
-  if [ "$3" = yes ] && [ -f "$recipe" ] && [ ! -L "$recipe" ] && grep -q '^  "workers": {$' "$recipe" && [ ! -f "$APPS_DIR/$1/.stopped" ]; then
+  # Every copy of every worker that is no longer scaled runs again too (feature 100).
+  if [ "$3" = yes ] && [ -f "$recipe" ] && [ ! -L "$recipe" ] && grep -q '^  "workers": {$' "$recipe" && [ ! -f "$APPS_DIR/$1/.stopped" ] && ! app_held "$APPS_DIR/$1" && ! data_locked "$APPS_DIR/$1" "$1"; then
     servers=$(awk '${WORKER_SERVERS_AWK}' "$recipe")
     awk '${WORKERS_TABLE_AWK}' "$recipe" | while IFS=' ' read -r w_name w_min w_max w_cool w_allow w_hi w_lo w_time w_grace w_on; do
       [ -n "$w_on" ] || continue
+      if [ -n "\${4:-}" ] && scales_worker "$4" "$w_name"; then continue; fi
       docker compose -p "$1" -f "$APPS_DIR/$1/compose.yaml" up -d --no-deps --pull never "$w_name" </dev/null >/dev/null 2>&1 || true
       printf '%s\\n' "$servers" | while IFS=' ' read -r s_name s_addr s_port; do
         case ",$w_on," in *",$s_name,"*) ;; *) continue ;; esac
-        ssh -n -i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$kh" -o ConnectTimeout=10 -p "$s_port" "deploy@$s_addr" "worker-start $w_name" >/dev/null 2>&1 || true
+        worker_there "$s_port" "$s_addr" "$w_name"
       done
     done
   fi
-  if [ "$3" = yes ] && [ -d "$ctrl/active-workers" ] && [ ! -L "$ctrl/active-workers" ]; then rm -rf "$ctrl/active-workers"; fi
+  if [ "$3" = yes ] && [ -d "$ctrl/active-workers" ] && [ ! -L "$ctrl/active-workers" ]; then
+    for w_list in "$ctrl/active-workers"/*; do
+      if [ -n "\${4:-}" ] && scales_worker "$4" "\${w_list##*/}"; then continue; fi
+      rm -f "$w_list"
+    done
+    if [ -z "\${4:-}" ]; then rm -rf "$ctrl/active-workers"; fi
+  fi
   if [ "$2" = yes ]; then rm -f "$ctrl/active-copies"; fi
   if [ "$2" = yes ] && [ -f "$ctrl/start.sh" ] && [ ! -L "$ctrl/start.sh" ]; then
     if command -v runuser >/dev/null 2>&1 && id deploy >/dev/null 2>&1; then
@@ -1804,11 +1830,23 @@ if [ -f "$RECIPE_FILE" ] && [ ! -L "$RECIPE_FILE" ]; then
   drop_web=no
   drop_workers=no
   if [ "$SCALES_WEB" = no ] && grep -q '^  "policy": {$' "$RECIPE_FILE"; then drop_web=yes; fi
-  if [ "$SCALES_WORKERS" = no ] && grep -q '^  "workers": {$' "$RECIPE_FILE"; then drop_workers=yes; fi
+  new_recipe=''
+  if grep -q '^  "workers": {$' "$RECIPE_FILE"; then
+    if [ "$SCALES_WORKERS" = no ]; then
+      drop_workers=yes
+    else
+      new_recipe=$(mktemp)
+      printf '%s' "$RECIPE_B64" | base64 -d > "$new_recipe"
+      for old_worker in $(worker_names "$RECIPE_FILE"); do
+        if ! scales_worker "$new_recipe" "$old_worker"; then drop_workers=yes; fi
+      done
+    fi
+  fi
   if [ "$drop_web$drop_workers" != nono ]; then
     systemctl stop "$TIMER_NAME" 2>/dev/null || true
-    restore_scaled "$APP" "$drop_web" "$drop_workers"
+    restore_scaled "$APP" "$drop_web" "$drop_workers" "$new_recipe"
   fi
+  if [ -n "$new_recipe" ]; then rm -f "$new_recipe"; fi
 fi
 write_b64 "$SCRIPT" 0755 "$SCRIPT_SHA" "$SCRIPT_B64"
 write_b64 "$BUNDLE" 0644 "$BUNDLE_SHA" "$BUNDLE_B64"
