@@ -368,6 +368,10 @@ describe("a mail server's DNS records (FR-10308)", () => {
     ]);
     const { deps, asked } = await sync(client, ["SPF example.com"]);
     expect(asked[1]?.details).toContain("keeps the old value on this computer");
+    for (const { confirmPhrase, details } of asked) {
+      // Of an SPF record destroy names what OpsCrew added, never its earlier text.
+      if (confirmPhrase?.startsWith("SPF")) expect(details).not.toContain("shows it again");
+    }
     // Only what was replaced: the refused SPF record is as it was.
     expect(await readReplacedRecords(deps.paths)).toMatchObject([
       {

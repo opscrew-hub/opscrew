@@ -614,7 +614,7 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     expect(h.exists("/state/exposed")).toBe(false);
   }, 120_000);
 
-  it("unpacks through a link that stays in mailcow's folder", () => {
+  it("unpacks nothing through a link that stays in mailcow's folder either", () => {
     if (!links()) return;
     withSnapshot();
     ok(
@@ -622,9 +622,35 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
         `mv '${MAILCOW}/data/conf/postfix' '${MAILCOW}/data/own' && ln -s ../own '${MAILCOW}/data/conf/postfix'`,
       ),
     );
-    ok(restore());
-    expect(h.read(`${MAILCOW}/data/own/extra.cf`)).toContain("= 1");
+    const before = downs();
+    const result = restore();
+    expect(result.status).toBe(3);
+    expect(result.stderr).toContain("data/conf/postfix");
+    expect(result.stderr).toContain("nothing was changed");
+    expect(downs()).toBe(before);
+    expect(h.read(`${MAILCOW}/data/own/extra.cf`)).toContain("= 2");
+    expect(mails()).toBe("of later");
   }, 120_000);
+
+  it("makes no snapshot when a folder becomes a link after its files were listed", () => {
+    if (!links()) return;
+    setUp();
+    h.write(`${MAILCOW}/data/conf/postfix/extra.cf`, "message_size_limit = 1\n");
+    h.write("/state/outside/extra.cf", "a file of the host\n");
+    const folder = h.posix(`${MAILCOW}/data/conf/postfix`);
+    h.stub(
+      "tar",
+      `case "$*" in *--hard-dereference*) mv '${folder}' "$S/was" && ln -s "$S/outside" '${folder}' ;; esac
+exec /usr/bin/tar "$@"`,
+      { log: false },
+    );
+    const result = take();
+    expect(result.status).toBe(3);
+    expect(result.stderr).toContain("data/conf/postfix");
+    expect(h.exists(`${STORE}/${ID}/mailcow-settings.tar`)).toBe(false);
+    expect(h.exists(`${STORE}/${ID}.taking/mailcow-settings.tar`)).toBe(false);
+    expect(h.exists("/srv/apps/post/.mailcow-backup")).toBe(false);
+  }, 60_000);
 
   it("checks all of it without a change, before the copy of what is there", async () => {
     withSnapshot();
