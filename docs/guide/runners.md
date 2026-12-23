@@ -347,10 +347,7 @@ and removal tokens, the runner list and the fork pull request policy. See
 
 ## GitLab, Forgejo, and Gitea runners
 
-- **GitLab:** OpsCrew's GitLab connector creates locked, tagged project runners (`POST /user/runners`)
-  and renders `.gitlab-ci.yml` pipelines; automated `gitlab-runner` host-plan installation on servers
-  is planned in a follow-up.
-- **Forgejo & Gitea:** OpsCrew's Forgejo/Gitea connector reads repository runner registration tokens
-  (`GET .../actions/runners/registration-token` on Forgejo; `POST` on Gitea) and renders workflows
-  that target `runs-on: opscrew-<app>-<env>` for `environment.runner: server`; automated
-  `forgejo-runner` / `act_runner` host-plan installation on servers is planned in a follow-up.
+OpsCrew installs a runner only for repositories on GitHub so far. Installing one for GitLab, Forgejo
+and Gitea is being built ([#384](https://github.com/opscrew-hub/opscrew/issues/384)). Until then,
+leave `environment.runner` at its default there: the jobs run on GitLab's own runners, or on the
+runner your Forgejo or Gitea already has.

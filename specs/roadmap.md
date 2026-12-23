@@ -20,9 +20,12 @@ the founder (they cost money or need his accounts), 032's website mention and 04
 Docker Swarm in Portainer.
 **Next:**
 
-- [#384](https://github.com/opscrew-hub/opscrew/issues/384) Publish a local project or template to
-  a connected Git host in one step and register a user-owned runner. Include Gitea and trusted
-  same-server jobs. Coordinate with [templates #43](https://github.com/opscrew-hub/templates/issues/43).
+- **`102` Publish to a Git host, with your own runner**
+  ([#384](https://github.com/opscrew-hub/opscrew/issues/384), 0.2.18). One approved step creates a
+  private repository on GitHub, GitLab, Forgejo or Gitea and pushes to it, and OpsCrew installs the
+  runners of the last three. [specs/102-publish-to-git-hosts/](102-publish-to-git-hosts/).
+  Coordinate with [templates #43](https://github.com/opscrew-hub/templates/issues/43). Left for a
+  later feature: repositories encrypted on the user's side, and trust grants for devices.
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
