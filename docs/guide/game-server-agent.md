@@ -1430,6 +1430,9 @@ thirteen, nothing was sent to the game.
 | `ambiguous` | The game's answer wasn't one the agent knows | See `receipt`. With `none`, nothing changed. With `answered`, the command was sent: check before you try again |
 | `login-refused` | The game refused the password just now | Restart the game |
 | `login-timeout` | The game didn't answer the login | Check that the game has finished starting and that its RCON is on |
+| `rcon-not-listening` | On bare metal: the game doesn't listen for RCON yet, so nothing was sent | Wait until the game has finished starting |
+| `rcon-port-taken` | On bare metal: a program of another user holds RCON's port, so the password wasn't sent | Stop that program, then restart the game |
+| `rcon-port-unknown` | On bare metal: the agent couldn't tell who holds RCON's port, so the password wasn't sent | Restart the agent's service (`opscrew-game-agent-<app>.service`) on the server |
 | `unreachable` | Nothing listens on RCON's port | Check that the game is running and uses the plan's port |
 | `timeout-after-send`, `closed-after-send` | The command left, and no answer came back | It may have run: check before you try again |
 | `malformed`, `oversized` | The game's answer was broken or too long | See `receipt`, as for `ambiguous` |
@@ -1489,6 +1492,10 @@ From [ADR 0043's 2026-12-17 amendments](../adr/0043-game-server-standing-approva
   `game-agent.env`. Whoever holds it on the server reaches RCON with its full permission, beyond the
   controls you granted: with `admin`, any kick, ban, restart or shutdown. Any program on the server
   can reach the loopback port. The firewall never opens it.
+- **Another program on a bare-metal server could pose as the game's RCON** to collect the password.
+  So before each login the agent checks that the game's own user holds the port, and sends nothing
+  otherwise. What remains is the moment between that check and the login, and whatever runs as root
+  or as the game's user.
 - **In Docker,** a tampered agent can reach any port of the game's container on their shared
   network, not only RCON's, and can read the game container's environment, the password included.
   UDP adds nothing to that. The app's other containers can reach RCON's port on the app's internal

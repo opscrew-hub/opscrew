@@ -667,6 +667,7 @@ export function gameAgentControlsLine(plan: Pick<DeployPlan, "gameServer">): str
     ...(rcon !== undefined && native
       ? [
           "RCON's password is in the game's config and in the deploy user's game-agent.env: whoever holds it on the server reaches RCON at its permission, beyond the grants, and any local process can reach the loopback port",
+          "before each login the agent checks that the game's own user holds that port, but a program that takes it between the check and the login gets the password",
         ]
       : []),
     ...(rcon?.protocol === "bercon" && !native

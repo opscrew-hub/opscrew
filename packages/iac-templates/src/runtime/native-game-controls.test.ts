@@ -211,6 +211,15 @@ const STARTED = String(MONOTONIC - 1_000_000_000);
 /** A start after anything the test has done until then. */
 const RESTARTED = String(MONOTONIC + 60_000_000);
 
+/** The game user's id on the server, and another app's. */
+const GAME_UID = 998;
+const OTHER_UID = 997;
+/** One UDP socket as `/proc/net/udp` shows it: its local address in the kernel's hex, and its user. */
+const udpRow = (port: number, uid: number, address = "0100007F") =>
+  ` 1234: ${address}:${port.toString(16).toUpperCase().padStart(4, "0")} ${"0".repeat(address.length)}:0000 07 00000000:00000000 00:00000000 00000000 ${String(uid).padStart(5)}        0 28911 2 0000000000000000 0`;
+const udpTable = (...rows: string[]) =>
+  `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n${rows.map((row) => `${row}\n`).join("")}`;
+
 /** An agent over a real config, whose data helper runs in process. */
 function agent(
   o: {
@@ -231,6 +240,13 @@ function agent(
     `OPSCREW_GAME_AGENT_URL=wss://dashboard.example.com/game-agent\nOPSCREW_GAME_AGENT_TOKEN=${token}\n${rcon === undefined ? "" : `OPSCREW_GAME_RCON_PASSWORD=${rcon}\n`}`;
   const inputs = { bounds, credentials: credentialsFor(password) };
   const audit = vi.fn();
+  const rconPort = plan.gameServer?.agent?.rcon?.port ?? 19999;
+  /** The kernel's files, and the users: at first, the game's user holds RCON's port. */
+  const kernel: Record<string, string | undefined> = {
+    "/etc/passwd": `root:x:0:0:root:/root:/bin/bash\ngamesrv-bot2:x:${OTHER_UID}:997::/srv/gamesrv/bot2:/bin/bash\ngamesrv-bot:x:${GAME_UID}:998::/srv/gamesrv/bot:/bin/bash\n`,
+    "/proc/net/udp": udpTable(udpRow(53, 101, "3500007F"), udpRow(rconPort, GAME_UID)),
+    "/proc/net/udp6": udpTable(),
+  };
   /** The data helper's standard input, by request. */
   const stdin: string[] = [];
   const execute = vi.fn<Execute>(async (file, args, _timeout, input) => {
@@ -290,8 +306,10 @@ function agent(
     execute,
     WebSocket: Socket,
     monotonic: () => MONOTONIC,
-    readKernel: () => {
-      throw new Error("no such file");
+    readKernel: (file: string) => {
+      const text = kernel[file];
+      if (text === undefined) throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+      return text;
     },
   });
   /** Ticks until the first sync is over and the agent has connected, then opens the connection. */
@@ -309,7 +327,7 @@ function agent(
   const setPassword = (next?: string) => {
     inputs.credentials = credentialsFor(next);
   };
-  return { ...files, tick, open, execute, audit, entries, stdin, game, setPassword, token };
+  return { ...files, tick, open, execute, audit, entries, stdin, game, kernel, setPassword, token };
 }
 
 let ids = 0;
@@ -786,6 +804,69 @@ describe("native controls (spec FR-9143 to FR-9146, FR-9162)", () => {
     a.game.start = String(Number(RESTARTED) + 1);
     current = PASSWORD;
     expect(await a.socket.ask(ROSTER())).toMatchObject({ ok: true, receipt: "answered" });
+  });
+
+  it("logs in only to a port the game's own user holds, checked before each login", async () => {
+    const { port, received } = await berconGame(PASSWORD);
+    const a = await readyAgent(port);
+    const ALL = "0".repeat(8);
+    const ALL6 = "0".repeat(32);
+    const MAPPED = `${"0".repeat(16)}FFFF00000100007F`;
+    const taken = "rcon-port-taken";
+    const cases: [string, Record<string, string | undefined>, string][] = [
+      ["nothing listens", { "/proc/net/udp": udpTable() }, "rcon-not-listening"],
+      [
+        "the game listens elsewhere only",
+        {
+          "/proc/net/udp": udpTable(udpRow(port, GAME_UID, "0A00000A"), udpRow(port + 1, GAME_UID)),
+        },
+        "rcon-not-listening",
+      ],
+      ["another user", { "/proc/net/udp": udpTable(udpRow(port, OTHER_UID)) }, taken],
+      ["root", { "/proc/net/udp": udpTable(udpRow(port, 0)) }, taken],
+      [
+        "another user on every address",
+        { "/proc/net/udp": udpTable(udpRow(port, OTHER_UID, ALL)) },
+        taken,
+      ],
+      [
+        "another user beside the game",
+        { "/proc/net/udp": udpTable(udpRow(port, GAME_UID, ALL), udpRow(port, OTHER_UID)) },
+        taken,
+      ],
+      [
+        "another user over IPv6",
+        { "/proc/net/udp6": udpTable(udpRow(port, OTHER_UID, ALL6)) },
+        taken,
+      ],
+      ["the same, mapped", { "/proc/net/udp6": udpTable(udpRow(port, OTHER_UID, MAPPED)) }, taken],
+      ["no such table", { "/proc/net/udp": undefined }, "rcon-port-unknown"],
+      ["no such user", { "/etc/passwd": "root:x:0:0:root:/root:/bin/bash\n" }, "rcon-port-unknown"],
+    ];
+    const before = { ...a.kernel };
+    for (const [name, change, code] of cases) {
+      Object.assign(a.kernel, before, change);
+      for (const request of [ROSTER(), KICK()]) {
+        const reply = await a.socket.ask(request);
+        expect(reply, name).toMatchObject({ ok: false, receipt: "none", code });
+        expect(reply.error, name).toMatch(/nothing was sent|didn't send the password/);
+      }
+    }
+    expect(received).toEqual([]);
+
+    for (const [name, change] of [
+      ["on the loopback address", {}],
+      ["on every address", { "/proc/net/udp": udpTable(udpRow(port, GAME_UID, ALL)) }],
+      [
+        "over IPv6",
+        { "/proc/net/udp": udpTable(), "/proc/net/udp6": udpTable(udpRow(port, GAME_UID, ALL6)) },
+      ],
+      ["on a server without IPv6", { "/proc/net/udp6": undefined }],
+    ] as const) {
+      Object.assign(a.kernel, before, change);
+      expect(await a.socket.ask(ROSTER()), name).toMatchObject({ ok: true, receipt: "answered" });
+    }
+    expect(received.filter((line) => line === "login")).toHaveLength(4);
   });
 
   it("runs no control its audit log can't record, and keeps a receipt when the log fills up later", async () => {

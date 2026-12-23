@@ -298,8 +298,50 @@ const CONTROLS_AGENT = String.raw`  // RCON's settings reach the game's config t
     if (bounds.rcon === undefined) return { state: "off" };
     return { protocol: bounds.rcon.protocol, dialect: bounds.rcon.dialect, state: rconState() };
   }
+  // While the game doesn't listen, any user of the server can take its RCON port and collect the
+  // password. So before each login every UDP socket that gets what is sent to the port on the
+  // loopback address must be the game user's: 127.0.0.1, any address, and both as IPv6 has them.
+  const RCON_LISTENS = /^(?:0100007F|0{8}|0{32}|0{16}FFFF0000(?:0100007F|0{8}))$/;
+  function rconPortRefusal() {
+    try {
+      const uid = readKernel("/etc/passwd").split("\n").map((line) => line.split(":")).find(([name]) => name === user)?.[2];
+      if (!/^\d+$/.test(uid)) return "rcon-port-unknown";
+      const port = bounds.rcon.port.toString(16).toUpperCase().padStart(4, "0");
+      const owners = [];
+      for (const file of ["/proc/net/udp", "/proc/net/udp6"]) {
+        let table;
+        try {
+          table = readKernel(file);
+        } catch (err) {
+          // A server without IPv6 has no second table.
+          if (file === "/proc/net/udp6" && err?.code === "ENOENT") continue;
+          throw err;
+        }
+        for (const line of table.split("\n").slice(1)) {
+          // The second field is the local address and port; the eighth is the socket's user.
+          const fields = line.trim().split(/\s+/);
+          const [address, at] = (fields[1] ?? "").split(":");
+          if (at === port && RCON_LISTENS.test(address)) owners.push(fields[7]);
+        }
+      }
+      if (owners.length === 0) return "rcon-not-listening";
+      return owners.every((owner) => owner === uid) ? undefined : "rcon-port-taken";
+    } catch {
+      return "rcon-port-unknown";
+    }
+  }
+  function guardedRconAdapter() {
+    const adapter = GAME_CONTROLS.createRconAdapter({ protocol: bounds.rcon.protocol, host: RCON_ADDRESS, port: bounds.rcon.port });
+    return {
+      ...adapter,
+      runSession: async (steps, options) => {
+        const code = rconPortRefusal();
+        return code === undefined ? adapter.runSession(steps, options) : steps.map(() => ({ receipt: "none", code }));
+      },
+    };
+  }
   const rconDialect = bounds.rcon === undefined ? undefined : GAME_CONTROLS.createRconDialect(bounds.rcon.dialect, {
-    adapter: GAME_CONTROLS.createRconAdapter({ protocol: bounds.rcon.protocol, host: RCON_ADDRESS, port: bounds.rcon.port }),
+    adapter: guardedRconAdapter(),
     redact: (text) => redact(text, current?.token),
   });
   // A read changes nothing, so it runs beside another action; every other one holds the agent.

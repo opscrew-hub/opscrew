@@ -298,6 +298,12 @@ function refusalMessage(code: string | undefined, readKind: ReadKind): string {
       return "The game refused the RCON password; restart the game before trying again.";
     case "login-timeout":
       return "The game did not answer the RCON login in time; check that RCON is enabled and running.";
+    case "rcon-not-listening":
+      return "The game isn't listening for RCON yet, so nothing was sent; wait until it has finished starting, then try again.";
+    case "rcon-port-taken":
+      return "Another program on the server uses the game's RCON port, so the agent didn't send the password; stop that program, restart the game, then try again.";
+    case "rcon-port-unknown":
+      return "The agent couldn't check which program uses the game's RCON port, so it didn't send the password; restart the agent's service on the server, then try again.";
     case "unreachable":
       return "The agent could not reach the game's RCON port; check that the game is running.";
     default:

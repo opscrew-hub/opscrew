@@ -9,7 +9,8 @@
  * - **Native:** a Debian bookworm container gets `nodejs` and `sudo` from apt, then loses its
  *   network. The agent runs as `deploy`, and only through sudo and the root-owned data helper
  *   writes RCON's settings into the game's config. The BERCon server, in the same network
- *   namespace, starts with the settings read from that config, as the game would. The controls then
+ *   namespace, starts with the settings read from that config and as the game's user, as the game
+ *   would; one that another user runs on the port gets no login. The controls then
  *   run over loopback.
  *
  * `__fixtures__/game-rcon-server.mjs` prints every packet it gets, which shows that each request
@@ -20,7 +21,7 @@
  */
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -255,6 +256,8 @@ const fixture = (name: string) => readFileSync(new URL(`./__fixtures__/${name}`,
 /** A synthetic RCON server, once it listens. */
 async function rconServer(name: string, settings: object, network: string[]): Promise<Server> {
   const dir = tempFolder(name);
+  // The server may run as another user than the test's.
+  chmodSync(dir, 0o755);
   writeFileSync(`${dir}/server.mjs`, fixture("game-rcon-server.mjs"));
   writeFileSync(`${dir}/settings.json`, JSON.stringify(settings));
   const server = new Server(
@@ -736,14 +739,35 @@ install -m 0600 -o deploy -g deploy /t/credentials ${appFolder}/game-agent.env`,
     });
   }, 60_000);
 
-  it("then runs the same controls over loopback, each command sent once", async () => {
+  /** The game's RCON server with the config's settings, as the user `uid`. */
+  const gameRcon = (name: string, uid: string) => {
     const { rcon } = JSON.parse(bytes());
-    server = await rconServer(
-      "loopback",
+    return rconServer(
+      name,
       { protocol: "bercon", address: rcon.address, port: rcon.port, password: rcon.password },
-      ["--network", `container:${container}`],
+      ["--network", `container:${container}`, "--user", uid],
     );
+  };
+
+  it("sends no login to a port that nobody or another user of the server listens on", async () => {
     gameStarts();
+    expect(await runner.control("players.list", 1)).toMatchObject({
+      ok: false,
+      receipt: "none",
+      code: "rcon-not-listening",
+    });
+    const other = await gameRcon("other-user", sh(container, "0", "id -u deploy"));
+    expect(await runner.control("players.list", 1)).toMatchObject({
+      ok: false,
+      receipt: "none",
+      code: "rcon-port-taken",
+    });
+    expect(other.since()).toEqual({ logins: [], commands: [] });
+    docker(["stop", "-t", "1", other.container]);
+  }, 60_000);
+
+  it("then runs the same controls over loopback, each command sent once", async () => {
+    server = await gameRcon("loopback", sh(container, "0", `id -u ${user}`));
     const [first, ...entries] = await (async () => {
       const already = auditOf(container, `${appFolder}/game-agent.audit.jsonl`).length;
       await runControls(runner, server);

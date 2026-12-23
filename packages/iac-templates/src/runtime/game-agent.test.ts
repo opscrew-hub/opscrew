@@ -1155,6 +1155,9 @@ describe("controls and RCON protocols (feature 091)", () => {
       "OpsCrew sets the game's RCON permission to admin: whoever holds RCON's password can run any RCON command, beyond the granted controls, including any kick, ban, restart or shutdown.",
     );
     expect(nativeLine).toContain("RCON's password is in the game's config");
+    expect(nativeLine).toContain(
+      "before each login the agent checks that the game's own user holds that port, but a program that takes it between the check and the login gets the password",
+    );
     expect(gameAgentControlsLine(native({ rcon: BERCON, controls: [ROSTER] }))).toContain(
       "OpsCrew sets the game's RCON permission to monitor: the game itself refuses RCON commands that change its state.",
     );
