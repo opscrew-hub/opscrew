@@ -196,7 +196,7 @@ export interface RconResult {
   messages acknowledged as the protocol requires, then `@logout` and close. Packets with a bad
   header, a bad CRC or another sequence number are dropped, never read as the answer.
 - **Bounds** (spec FR-9132): a new socket per request; at most four commands in a session, only
-  the last of which acts; 5 seconds per command; at most 8 KiB of answer per command; at most 2
+  the last of which acts; 5 seconds per command; at most 8 KiB of answer per command (16 KiB for `bercon`); at most 2
   seconds of server messages after an acknowledgement.
 - **A session** (`runSession(steps)`) lets a dialect read, check, then act, over one login. A read
   that fails ends the session with `receipt: "none"` for the acting command.

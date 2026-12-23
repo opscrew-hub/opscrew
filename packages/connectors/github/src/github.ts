@@ -388,7 +388,7 @@ const FILE_TEXT_LIMIT = 1024 * 1024;
 const UserSchema = z.looseObject({ login: z.string(), id: z.number() });
 const AccountSchema = z.looseObject({ id: z.number(), type: z.string() });
 const BranchPoliciesSchema = z.looseObject({
-  branch_policies: z.array(z.looseObject({ name: z.string() })),
+  branch_policies: z.array(z.looseObject({ id: z.number(), name: z.string() })),
 });
 const BranchPolicySchema = z.looseObject({
   protected_branches: z.boolean(),
@@ -1627,6 +1627,34 @@ export class GitHubClient {
       { permission: ADMINISTRATION_READ },
     );
     return this.#parse(BranchPoliciesSchema, json, what).branch_policies.map((p) => p.name);
+  }
+
+  /**
+   * Stops jobs on `branch` deploying to the GitHub environment `env`: deletes its custom branch
+   * policy of that name, found by {@link listDeploymentBranches}' list. One GitHub no longer has
+   * counts as deleted. Needs Administration: Read and write.
+   */
+  async deleteDeploymentBranch(
+    owner: string,
+    repo: string,
+    env: string,
+    branch: string,
+  ): Promise<void> {
+    const policies = `${environmentPath(owner, repo, env)}/deployment-branch-policies`;
+    const what = `read which branches may deploy to the environment ${env}`;
+    const { json } = await this.#request("GET", `${policies}?per_page=100`, what, {
+      permission: ADMINISTRATION_READ,
+    });
+    const policy = this.#parse(BranchPoliciesSchema, json, what).branch_policies.find(
+      (p) => p.name === branch,
+    );
+    if (policy === undefined) return;
+    await this.#request(
+      "DELETE",
+      `${policies}/${policy.id}`,
+      `stop ${branch} deploying to the environment ${env}`,
+      { ok: [404], permission: ADMINISTRATION },
+    );
   }
 
   /** Deletes the GitHub environment `name` with its secrets; a missing one (404) counts as deleted. */
