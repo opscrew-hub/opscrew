@@ -297,7 +297,7 @@ internals.
 
 ## Wave 4: the guide and the gate
 
-- [ ] T9008 The guide
+- [x] T9008 The guide
   - **Owns:** `docs/guide/game-server-agent.md`.
   - **Reads:** plan.md "Security model", D2 to D6; research.md R4, R6.
   - **Depends:** T9006, T9007.

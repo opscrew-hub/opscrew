@@ -1,5 +1,6 @@
-import { type ErrorCode, isUserFacingError } from "@opscrew/core";
+import { credentialsSetHint, type ErrorCode, isUserFacingError } from "@opscrew/core";
 import type { CliContext } from "./context";
+import { CREDENTIAL_TOKEN_NAMES } from "./credentials-names";
 
 /** Thrown by a command to end the process with `exitCode` after it has printed its own output. */
 export class CliExit extends Error {
@@ -42,8 +43,10 @@ export function exitCodeFor(error: unknown): number {
 
 /**
  * Prints `error` for the user on standard error: a user-facing error's message, then its hint
- * (once); anything else as `<unexpected>: <message>` with how to see the details. The stack
- * follows only with `OPSCREW_DEBUG=1`, and `extraHint` (advice for this run) comes last.
+ * (once), and for a missing token with a credentials file to read, its
+ * `npx opscrew credentials set <NAME>` command; anything else as `<unexpected>: <message>` with how
+ * to see the details. The stack follows only with `OPSCREW_DEBUG=1`, and `extraHint` (advice for
+ * this run) comes last.
  */
 export function printError(
   ctx: CliContext,
@@ -54,6 +57,11 @@ export function printError(
   if (isUserFacingError(error)) {
     ctx.reporter.error(error.message);
     if (error.hint && !error.message.includes(error.hint)) ctx.stderr(`  ${error.hint}\n`);
+    const stored =
+      ctx.credentialsFile === undefined
+        ? undefined
+        : credentialsSetHint(error, CREDENTIAL_TOKEN_NAMES, "run the command again");
+    if (stored !== undefined) ctx.stderr(`  ${stored}\n`);
   } else {
     const message = error instanceof Error ? error.message : String(error);
     ctx.reporter.error(`${options.unexpected ?? "Something went wrong"}: ${message}`);
