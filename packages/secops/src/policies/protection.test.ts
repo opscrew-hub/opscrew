@@ -174,10 +174,11 @@ describe("environment protection SecOps policies (055)", () => {
     expect(ok.find((r) => r.policyId === "cloudflare-access-applied")?.passed).toBe(true);
     expect(blockingPolicyFailures(ok)).toEqual([]);
 
-    // During a Cloudflare account move while B's zone is pending, shadow-plans sets
-    // `access_applications = false` so only the Access policy is planned.
+    // During a Cloudflare account move while B's zone is pending, shadow-plans passes
+    // `-var access_applications=false` so only the Access policy is planned. The engines write a
+    // -var into the plan JSON as text.
     const heldBackPlanJson = {
-      variables: { access_applications: { value: false } },
+      variables: { access_applications: { value: "false" } },
       planned_values: {
         root_module: {
           child_modules: [
@@ -200,5 +201,45 @@ describe("environment protection SecOps policies (055)", () => {
     const heldBack = evaluatePlanPolicies(heldBackPlanJson, plan);
     expect(heldBack.find((r) => r.policyId === "cloudflare-access-applied")?.passed).toBe(true);
     expect(blockingPolicyFailures(heldBack)).toEqual([]);
+  });
+
+  describe("where cloudflare-access-applied runs (issue #492)", () => {
+    const EMPTY = { planned_values: { root_module: {} } };
+    const APPLICATION = "module.access.cloudflare_zero_trust_access_application.app[0]";
+    const access = (
+      options?: Parameters<typeof evaluatePlanPolicies>[2],
+      planJson: unknown = EMPTY,
+    ) =>
+      evaluatePlanPolicies(planJson, serverPlan({ access: true }), options).filter(
+        (r) => r.policyId === "cloudflare-access-applied",
+      );
+    /** The plan deletes the app's Access application. */
+    const deleting = {
+      ...EMPTY,
+      resource_changes: [
+        {
+          address: APPLICATION,
+          mode: "managed",
+          type: "cloudflare_zero_trust_access_application",
+          name: "app",
+          change: { actions: ["delete"], after: null },
+        },
+      ],
+    };
+
+    it("skips a removal and a separate root, which hold no Access of the app's", () => {
+      expect(access({ planKind: "removal" }, deleting)).toEqual([]);
+      expect(access({ planKind: "separate-root" })).toEqual([]);
+    });
+
+    it("fails the app's root without Access, also when the caller names no kind", () => {
+      for (const options of [undefined, {}, { planKind: "app-root" as const }]) {
+        expect(access(options).map((r) => r.passed)).toEqual([false]);
+      }
+    });
+
+    it("fails the app's root when the plan deletes Access while the app stays", () => {
+      expect(access({ planKind: "app-root" }, deleting).map((r) => r.passed)).toEqual([false]);
+    });
   });
 });

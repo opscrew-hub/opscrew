@@ -147,7 +147,7 @@ describe("installedPortOffset", () => {
     });
     const rcon = listens("world2", "2011/udp", "20009/udp");
     expect(installedPortOffset(reforger, rcon, [], "world2")).toEqual({
-      unknown: ["2011/udp", "20009/udp"],
+      unknown: ["20009/udp", "2011/udp"],
     });
   });
 
