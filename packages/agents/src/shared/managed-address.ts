@@ -7,58 +7,112 @@ import { stat } from "node:fs/promises";
 import { isIP } from "node:net";
 import path from "node:path";
 import type { IacEngine } from "@opscrew/contracts";
+import { errorText, OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { chooseEngine } from "./engine";
 
+type AddressDeps = Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor" | "clock">;
+
 /**
- * The first of `outputs` that the managed root's state holds as text (the root keeps its state
- * beside its files); `undefined` before the first apply, or when no OpenTofu or Terraform is
- * there to read it: status and verify then go on without the address.
+ * The outputs of the managed root's state, which it keeps beside its files; `undefined` before the
+ * first apply.
+ * @throws what the engine says when no OpenTofu or Terraform is there or it can't read them.
  */
-export async function readManagedAddress(
-  deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor" | "clock">,
+async function readOutputs(
+  deps: AddressDeps,
   plan: Pick<DeployPlan, "infra">,
-  outputs: readonly string[],
-  engine?: IacEngine,
-): Promise<string | undefined> {
+  engine: IacEngine | undefined,
+): Promise<Record<string, unknown> | undefined> {
   const dir = path.resolve(deps.paths.root, plan.infra.dir);
   const state = await stat(path.join(dir, "terraform.tfstate")).catch(() => undefined);
   if (state === undefined || state.size === 0) return undefined;
-  let values: Record<string, unknown>;
-  try {
-    const reader = engine ?? (await chooseEngine(deps, plan.infra.engine));
-    values = await reader.output(dir, { env: deps.env });
-  } catch {
-    return undefined;
-  }
+  const reader = engine ?? (await chooseEngine(deps, plan.infra.engine));
+  return reader.output(dir, { env: deps.env });
+}
+
+/** The first of `outputs` that `values` holds as text. */
+function firstText(
+  values: Record<string, unknown> | undefined,
+  outputs: readonly string[],
+): string | undefined {
   for (const name of outputs) {
-    const value = values[name];
+    const value = values?.[name];
     if (typeof value === "string" && value !== "") return value;
   }
   return undefined;
 }
 
 /**
- * An id of the environment's own resources: `own`, from its infrastructure's outputs, and the
- * terminal's `variable` only without one. A variable that names another resource (`what`, such as
- * `Key Vault`) is said in one line, never used.
+ * The first of `outputs` that the managed root's state holds as text; `undefined` before the first
+ * apply, or when it can't be read: status and verify then go on without the address.
  */
-export function ownFirst(
-  deps: Pick<PhaseDeps, "env" | "reporter" | "paths">,
-  own: string | undefined,
-  variable: string,
-  what: string,
-): string | undefined {
+export async function readManagedAddress(
+  deps: AddressDeps,
+  plan: Pick<DeployPlan, "infra">,
+  outputs: readonly string[],
+  engine?: IacEngine,
+): Promise<string | undefined> {
+  return firstText(await readOutputs(deps, plan, engine).catch(() => undefined), outputs);
+}
+
+/** An id of the environment's own resources, for {@link readOwnId}. */
+export interface OwnId {
+  output: string;
+  /** What the output's text holds of it (default: all of it). */
+  pick?: (text: string) => string | undefined;
+  /** The terminal's variable that names one too. */
+  variable: string;
+  /** What it names: `Key Vault`. */
+  what: string;
+  /** True for a command that changes something with it. */
+  change?: boolean;
+  engine?: IacEngine | undefined;
+}
+
+/**
+ * An id of the environment's own resources, from its infrastructure's outputs. A variable that
+ * names another resource is said in one line, never used. Without the output the variable stands
+ * in, which is said too, as it may be another environment's.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when a change needs outputs that can't be read.
+ */
+export async function readOwnId(
+  deps: AddressDeps & Pick<PhaseDeps, "reporter">,
+  plan: Pick<DeployPlan, "infra">,
+  id: OwnId,
+): Promise<string | undefined> {
+  const { variable, what, pick = (text: string) => text } = id;
+  const { environment } = deps.paths;
+  let values: Record<string, unknown> | undefined;
+  try {
+    values = await readOutputs(deps, plan, id.engine);
+  } catch (error) {
+    if (id.change === true) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        deps.redactor.redact(
+          `OpsCrew could not read ${environment}'s own ${what} from its infrastructure: ${errorText(error).replace(/\.$/, "")}. Nothing was changed.`,
+        ),
+        {
+          hint: `Install OpenTofu or Terraform on this computer if it isn't here, then run the command again. OpsCrew doesn't use ${variable} from this terminal for a change, as it may name another environment's.`,
+        },
+      );
+    }
+  }
+  const text = firstText(values, [id.output]);
+  const own = text === undefined ? undefined : pick(text);
   const given = deps.env[variable]?.trim() || undefined;
-  if (own === undefined) return given;
   const plain = (value: string) => value.replace(/\/+$/, "").toLowerCase();
-  if (given !== undefined && plain(given) !== plain(own)) {
+  if (given !== undefined && own === undefined) {
     deps.reporter.info(
-      `${variable} names ${given} in this terminal, but ${deps.paths.environment}'s own ${what} is ${own}: OpsCrew uses its own.`,
+      `OpsCrew could not read ${environment}'s own ${what} from its infrastructure, so it uses ${variable} from this terminal: ${given}`,
+    );
+  } else if (given !== undefined && own !== undefined && plain(given) !== plain(own)) {
+    deps.reporter.info(
+      `${variable} names ${given} in this terminal, but ${environment}'s own ${what} is ${own}: OpsCrew uses its own.`,
     );
   }
-  return own;
+  return own ?? given;
 }
 
 /**

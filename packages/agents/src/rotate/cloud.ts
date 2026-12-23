@@ -14,7 +14,7 @@ import { runAzureRotateSecrets } from "../azure/operations";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { runGcpRotateSecrets } from "../gcp/operations";
-import { ownFirst, readManagedAddress } from "../shared/managed-address";
+import { readOwnId } from "../shared/managed-address";
 import {
   isCloudHost,
   managedCloudName,
@@ -142,12 +142,13 @@ async function write(
       ...(engine === undefined ? {} : { engine }),
     });
   }
-  const url = ownFirst(
-    deps,
-    await readManagedAddress(deps, plan, ["key_vault_uri"], engine),
-    "AZURE_KEY_VAULT_URL",
-    "Key Vault",
-  );
+  const url = await readOwnId(deps, plan, {
+    output: "key_vault_uri",
+    variable: "AZURE_KEY_VAULT_URL",
+    what: "Key Vault",
+    change: true,
+    engine,
+  });
   if (url === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

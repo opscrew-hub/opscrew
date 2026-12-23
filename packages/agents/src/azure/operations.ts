@@ -30,7 +30,7 @@ import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
-import { addressUrl, ownFirst, readManagedAddress } from "../shared/managed-address";
+import { addressUrl, readManagedAddress, readOwnId } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
@@ -116,12 +116,12 @@ export async function runAzureLogs(
   const connector = resolveAzureConnector(plugin, deps, options);
   const workspaceId =
     options.workspaceId ??
-    ownFirst(
-      deps,
-      await readManagedAddress(deps, plan, ["log_analytics_workspace_id"], options.engine),
-      "AZURE_LOG_ANALYTICS_WORKSPACE_ID",
-      "Log Analytics workspace",
-    );
+    (await readOwnId(deps, plan, {
+      output: "log_analytics_workspace_id",
+      variable: "AZURE_LOG_ANALYTICS_WORKSPACE_ID",
+      what: "Log Analytics workspace",
+      engine: options.engine,
+    }));
   if (workspaceId === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

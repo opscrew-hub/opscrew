@@ -10,7 +10,8 @@ const MAX_NAME = 41;
 /**
  * The plan's `app.name` and, for a further app, its `app.key`. The first app is named `named`, a
  * further one after its key, which no other app of the repository has; every environment but prod
- * adds its own name. A further app keeps the name its earlier plan gave its resources.
+ * adds its own name. All but the first app's prod keep the name their earlier plan gave the
+ * resources, as a new one would replace them.
  */
 export function planApp(
   paths: Pick<ProjectPaths, "app" | "environment">,
@@ -24,7 +25,9 @@ export function planApp(
     environment === "prod"
       ? base
       : `${base.slice(0, MAX_NAME - suffix.length).replace(/-+$/, "")}${suffix}`;
-  return key === undefined ? { name } : { name: previous?.app.name ?? name, key };
+  // The first app's prod follows the app's own name.
+  if (key === undefined && environment === "prod") return { name };
+  return { name: previous?.app.name ?? name, ...(key === undefined ? {} : { key }) };
 }
 
 /** What `opscrew env add` chose for a new environment. */

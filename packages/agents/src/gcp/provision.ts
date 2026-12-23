@@ -41,6 +41,7 @@ import {
   requireGcpTarget,
   resolveGcpConnector,
 } from "./loader";
+import { appliedProject, inProject, plannedProject } from "./project";
 
 export interface RunGcpProvisionOptions extends GcpPluginOptions {
   readonly engine: IacEngine;
@@ -147,7 +148,8 @@ export async function runGcpProvision(
   const target = requireGcpTarget(plan);
   requireManagedZone(plan, options.cloudflare, "Google Cloud");
   const plugin = await loadGcpPlugin(deps, options);
-  const connector = resolveGcpConnector(plugin, deps, options);
+  // The design's own project, whatever the terminal names.
+  const connector = resolveGcpConnector(plugin, inProject(deps, target.pins.projectId), options);
 
   deps.reporter.step("Verifying Google Cloud credentials");
   const identity = await connector.verifyCredentials();
@@ -301,10 +303,11 @@ export async function runGcpProvision(
     };
   }
 
+  const project = plannedProject(plan, planSummary.planJson);
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: `Apply GCP ${target.preset} plan for ${plan.app.name} (${target.region})`,
-    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).`,
+    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}`,
     planHash: planSummary.planHash,
     policy: policyResults,
     ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
@@ -344,9 +347,10 @@ export async function runGcpProvision(
     deps.reporter.step(
       `Writing ${options.secrets.length} secret(s) out-of-band to Google Secret Manager (never stored in Terraform state)`,
     );
+    const applied = appliedProject(applyResult.outputs) ?? project;
     writtenSecretNames = await writeManagedSecrets(deps, {
       provider: "gcp",
-      connector,
+      connector: resolveGcpConnector(plugin, inProject(deps, applied), options),
       region: target.region,
       store: "Google Cloud's Secret Manager",
       writes: options.secrets,

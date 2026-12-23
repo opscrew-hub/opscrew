@@ -100,6 +100,14 @@ describe("provision on Google Cloud with another project than the terminal's", (
     expect(cloud.envs.at(-1)?.GOOGLE_CLOUD_PROJECT).toBe("project-applied");
   });
 
+  it("keeps the project of the design when it is designed again", async () => {
+    const { deps } = await managedCloudProject("gcp", {
+      edit: (plan) => inProject(plan, "project-own"),
+    });
+    const { plan } = await runDesign(deps, { optionId: "gcp-balanced" });
+    expect(plan.target).toMatchObject({ pins: { projectId: "project-own" } });
+  });
+
   it("writes to the plan's project when the outputs don't say", async () => {
     const { deps, plan, engine, cloud } = await project({});
     await provisionManagedCloud("gcp", deps, { plan, engine, secrets });

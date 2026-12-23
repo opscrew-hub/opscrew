@@ -241,6 +241,11 @@ export async function runGcpDesign(
       `Applied ${overridden.applied.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
   }
+  // The project its resources are in stays, as another one would replace them all.
+  const own = previous?.target.provider === "gcp" ? previous.target.pins.projectId : undefined;
+  if (own !== undefined && finalTarget.pins.projectId === undefined) {
+    finalTarget = { ...finalTarget, pins: { ...finalTarget.pins, projectId: own } };
+  }
   const php = managedPhpNotes({
     cloud: "gcp",
     compute: finalTarget.compute,

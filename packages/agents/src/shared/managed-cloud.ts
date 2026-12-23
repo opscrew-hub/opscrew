@@ -388,9 +388,9 @@ function writtenBefore(error: unknown): readonly unknown[] | undefined {
  * Writes the app's approved secrets to its cloud's store, and records it. One that stops halfway is
  * recorded as partial, with what was written.
  * @returns the names in the store.
- * @throws OpsCrewError `COMMAND_FAILED` when it stops halfway: which are written, which are not
- * confirmed, and that the command can run again. It can: each store takes the same value once more
- * as its newest version.
+ * @throws OpsCrewError `COMMAND_FAILED` when it stops halfway: which are written (not known when the
+ * connector doesn't tell), which are not confirmed, and that the command can run again. It can: each
+ * store takes the same value once more as its newest version.
  */
 export async function writeManagedSecrets(
   deps: Pick<PhaseDeps, "audit" | "clock" | "redactor">,
@@ -413,10 +413,11 @@ export async function writeManagedSecrets(
     await record(input.detail(written));
     return written;
   } catch (error) {
-    const count = writtenBefore(error)?.length ?? 0;
+    const before = writtenBefore(error);
+    const count = before?.length ?? 0;
     const done = writes.length === names.length ? names.slice(0, count) : count > 0 ? names : [];
     const left = names.filter((name) => !done.includes(name));
-    const is = `Written: ${done.length === 0 ? "none" : listText(done)}. Not confirmed as written: ${left.length === 0 ? "none" : listText(left)}.`;
+    const is = `Written: ${before === undefined ? "not known" : done.length === 0 ? "none" : listText(done)}. Not confirmed as written: ${left.length === 0 ? "none" : listText(left)}.`;
     await record(`Partial: the write to ${input.store} stopped. ${is}`);
     throw new OpsCrewError(
       "COMMAND_FAILED",

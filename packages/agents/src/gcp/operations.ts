@@ -50,7 +50,7 @@ import {
   requireGcpTarget,
   resolveGcpConnector,
 } from "./loader";
-import { withOwnProject } from "./project";
+import { requireOwnSecrets, withOwnProject } from "./project";
 
 export interface GcpPlanInput extends GcpPluginOptions {
   readonly plan?: DeployPlan;
@@ -272,7 +272,7 @@ export async function runGcpSnapshotTake(
 ): Promise<ManagedCloudSnapshotEntry> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
-  const own = await withOwnProject(deps, plan, options.engine);
+  const own = await withOwnProject(deps, plan, options.engine, true);
   const connector = resolveGcpConnector(plugin, own, options);
   return takeManagedSnapshot(deps, {
     plan,
@@ -416,11 +416,17 @@ export async function runGcpRotateSecrets(
   }
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
-  const own = await withOwnProject(deps, plan, options.engine);
+  const own = await withOwnProject(deps, plan, options.engine, true);
   const connector = resolveGcpConnector(plugin, own, options);
 
   const store = "Google Cloud's Secret Manager";
   const { secrets } = options;
+  await requireOwnSecrets(
+    deps,
+    plan,
+    secrets.map((secret) => secret.name),
+    options.engine,
+  );
   const { hash: planHash, account } = await approveManagedRotation(deps, {
     plan,
     plugin,
