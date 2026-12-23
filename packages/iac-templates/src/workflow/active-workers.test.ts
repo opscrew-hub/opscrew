@@ -33,7 +33,8 @@ const NEW = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
 const key = () => randomBytes(32).toString("base64");
 
 /** Worker `mailer` runs on app, w-2 and the web copy web-2 and scales; `reports` runs on app. */
-function plan(o: { scaled?: boolean; canary?: boolean } = {}): DeployPlan {
+function plan(o: { scaled?: boolean; canary?: boolean; web?: string[] } = {}): DeployPlan {
+  const web = o.web ?? ["web-2"];
   const extra = (name: string) => ({
     name,
     target: {
@@ -56,7 +57,7 @@ function plan(o: { scaled?: boolean; canary?: boolean } = {}): DeployPlan {
       dockerfile: "Dockerfile",
       memoryMb: 512,
       maxBodyMb: 100,
-      servers: ["web-2"],
+      servers: web,
       env: [],
     },
     target: {
@@ -68,10 +69,10 @@ function plan(o: { scaled?: boolean; canary?: boolean } = {}): DeployPlan {
       backups: true,
       edge: "caddy",
     },
-    servers: [extra("web-2"), extra("w-2")],
+    servers: [...web, "w-2"].map(extra),
     network: {
       range: "10.200.4.0/24",
-      members: [APP_SERVER, "web-2", "w-2"].map((name, i) => ({
+      members: [APP_SERVER, ...web, "w-2"].map((name, i) => ({
         name,
         address: `10.200.4.${i + 1}`,
         port: 51820,
@@ -467,10 +468,32 @@ describe("the workflow", () => {
   });
 
   it("keeps a canary's long rollback script free of GitHub expressions", () => {
-    const all = text(plan({ canary: true }));
+    const all = text(plan({ canary: true, web: ["web-2", "web-3"] }));
     // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, not a template
     expect(all).toContain("COPY_OUTCOME_WEB_2: ${{ steps.copy_web_2.outcome }}");
     expect(all).toContain('if [[ "$COPY_OUTCOME_WEB_2" != skipped ]]; then');
+  });
+
+  it("renders a canary with more copies than its rollback script has room for inline", () => {
+    for (const web of [
+      ["web-2", "web-3"],
+      ["web-2", "web-3", "web-4"],
+    ]) {
+      const all = text(plan({ scaled: false, canary: true, web }));
+      for (const server of web) {
+        const id = server.replace("-", "_");
+        const name = `COPY_OUTCOME_${id.toUpperCase()}`;
+        expect(all).toContain(`${name}: \${{ steps.copy_${id}.outcome }}`);
+        expect(all).toContain(`if [[ "$${name}" != skipped ]]; then`);
+      }
+    }
+  });
+
+  it("keeps the outcome in a canary's rollback script while that has room", () => {
+    const all = text(plan({ scaled: false, canary: true }));
+    expect(all).not.toContain("COPY_OUTCOME_");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, not a template
+    expect(all).toContain('if [[ "${{ steps.copy_web_2.outcome }}" != skipped ]]; then');
   });
 
   it("has none of it without scaled workers", () => {
