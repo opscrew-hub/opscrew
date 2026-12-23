@@ -1826,7 +1826,7 @@ describe("connectDomain: a mail server (103)", () => {
     const cp = await connectProject({ plan: mailPlan() });
     const { deps, handler, services } = await cp.run();
     const error = await caught(connectDomain(deps, { domain: DOMAIN, services }));
-    expect(error.message).toContain("`opscrew domain connect` does not work with one");
+    expect(error.message).toContain(`\`opscrew domain connect ${DOMAIN}\` does not work with one`);
     expect(error.message).toContain("Nothing was changed.");
     expect(error.hint).toContain("example.com");
     expect(cp.project.cf.events).toEqual([]);

@@ -1339,7 +1339,12 @@ describe.skipIf(!findExecutable("git"))("a mail server (103)", () => {
         runProvision: async (phase, options) => {
           const result = await provision(phase, options);
           if (options?.planOnly === true) return result;
-          await phase.approvals.request({ kind: "iac-apply", title: "The server", details: "…" });
+          await phase.approvals.request({
+            kind: "iac-apply",
+            title: "The server",
+            details: "…",
+            planHash: SETUP,
+          });
           const { approved } = await phase.approvals.request({
             kind: "host-apply",
             title: "Set up mailcow",
