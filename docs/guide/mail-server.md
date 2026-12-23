@@ -277,5 +277,11 @@ that ran provision, so run `destroy` there.
 ## What doesn't work with a mail server
 
 These commands refuse a mail server and say what to do instead: `rollback`, `promote`, `retarget`,
-`cloudflare move`, `adapt`, `advise`, `logs`, `start`, `stop` and `restart`. OpsCrew can't rename a
-mail server or bring in the mail of an existing one either.
+`cloudflare move`, `adapt`, `advise`, `logs`, `start`, `stop`, `restart`, `workflows update`,
+`values set`, `values unset`, `env add`, `env set`, `dns`, `vpn`, `secure --close-public-ssh`,
+`secure --open-public-ssh`, `db promote`, `db replica rebuild`, `addon enable`, `portainer enable`,
+`portainer disable` and `runner host add`.
+
+`domain buy` and `domain connect` take only the domain that holds the mail server's own mail domain;
+`opscrew provision` then writes its DNS records. OpsCrew can't rename a mail server or bring in the
+mail of an existing one either.

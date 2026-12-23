@@ -60,6 +60,7 @@ import {
   sameIp,
   serverlessName,
 } from "../shared";
+import { refuseMailServer } from "../shared/mail-server";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
 import { type FirstApp, firstApp } from "../shares/first-app";
 import { firstAppFolderNeeded } from "../shares/reference";
@@ -602,6 +603,12 @@ async function addContext(deps: PhaseDeps): Promise<AddContext> {
       },
     );
   }
+  refuseMailServer(
+    referencePlan,
+    "opscrew env add",
+    "opscrew/declared.yaml names one mail server, which every environment would be",
+    "Set another mail server up from a repository of its own.",
+  );
   const hasProd = referenceEnv === "prod";
   const baseAppName = baseAppNameFrom(referencePlan, referenceEnv);
   const appName = name === "prod" ? baseAppName : `${baseAppName}-${name}`;

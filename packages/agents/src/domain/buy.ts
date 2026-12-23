@@ -23,6 +23,7 @@ import {
   projectLines,
   readProjectFiles,
   recordDomain,
+  requireMailDomain,
 } from "./project";
 import {
   applyAutoRenew,
@@ -96,6 +97,8 @@ export async function buyDomain(
     throw localhostNotSupported("`opscrew domain buy`");
   }
   if (files.plan !== undefined) requireNoMoveInProgress(files.plan);
+  if (options.forgetPendingPurchase !== true)
+    requireMailDomain(files, domain, "opscrew domain buy");
 
   const recordFile = purchaseRecordPath(deps.paths);
   const record = await readPurchaseRecord(recordFile);
