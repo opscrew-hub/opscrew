@@ -26,8 +26,9 @@ const HOST_ENV: Record<ForgeFlavor, string> = {
 
 /**
  * Matches SSH (`git@host:owner/repo.git`, `ssh://git@host[:port]/owner/repo.git`) and
- * HTTPS (`https://host/owner/repo[.git]`) git remote URLs. An SSH address has the https port of
- * `setting` (`FORGEJO_HOST` or `GITEA_HOST`) for the same host.
+ * HTTPS (`https://host/owner/repo[.git]`) git remote URLs. The host has the port of the instance's
+ * https address: the origin's own when that is https, otherwise the one in `setting`
+ * (`FORGEJO_HOST` or `GITEA_HOST`) for the same host.
  */
 function extractHostAndPath(
   url: string,
@@ -44,11 +45,16 @@ function extractHostAndPath(
     return { host: webHostOf(sshUrl[1].toLowerCase(), setting), fullPath: sshUrl[2] };
   }
   const http =
-    /^https?:\/\/(?:[^@/\s]+@)?([^:/\s]+(?::\d+)?)\/([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(
+    /^(https?):\/\/(?:[^@/\s]+@)?([^:/\s]+)(:\d+)?\/([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(
       trimmed,
     );
-  if (http?.[1] && http[2]) {
-    return { host: http[1].toLowerCase(), fullPath: http[2] };
+  if (http?.[2] && http[4]) {
+    const [, scheme = "", hostname = "", port = "", fullPath = ""] = http;
+    const https = scheme.toLowerCase() === "https";
+    return {
+      host: https ? `${hostname}${port}`.toLowerCase() : webHostOf(hostname.toLowerCase(), setting),
+      fullPath,
+    };
   }
   return undefined;
 }

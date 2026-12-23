@@ -89,6 +89,26 @@ describe("parseForgejoRemote & parseGiteaRemote", () => {
     );
   });
 
+  it("gives an http:// origin the https port of the user's setting, never its own port", () => {
+    for (const [parse, variable] of [
+      [parseForgejoRemote, "FORGEJO_HOST"],
+      [parseGiteaRemote, "GITEA_HOST"],
+    ] as const) {
+      const url = "http://git.example.com:8080/team/app.git";
+      expect(parse(url, { [variable]: "https://git.example.com:3000/" })?.host).toBe(
+        "git.example.com:3000",
+      );
+      expect(parse(url, { [variable]: "git.example.com" })).toMatchObject({
+        host: "git.example.com",
+        fullPath: "team/app",
+      });
+      // An https origin keeps the port it has.
+      expect(
+        parse("https://Git.Example.com:3443/team/app.git", { [variable]: "git.example.com" })?.host,
+      ).toBe("git.example.com:3443");
+    }
+  });
+
   it("gives an SSH remote the https port of the user's setting for the same host", () => {
     for (const [parse, variable] of [
       [parseForgejoRemote, "FORGEJO_HOST"],
