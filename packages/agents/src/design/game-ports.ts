@@ -68,7 +68,8 @@ function movedPorts(entries: readonly LinuxGsmPort[], offset: number): string[] 
  * The ports taken on a game's server (spec FR-9410), each with its holder: SSH, OpsCrew's web edge,
  * WireGuard (the network of the first app's plan and of the game's own, `own`, on this server, and
  * OpsCrew's interfaces there or in the host record, up or not), the add-ons (Beszel's agent and
- * Alloy whenever a plan turns them on, running or not), the other active records' public ports,
+ * Alloy whenever a plan turns them on, running or not), the other active records' ports (public,
+ * and a game's own, which it keeps while it is stopped),
  * the first app's public and LinuxGSM ports from its plan (`first`), Docker's publications, and
  * the listeners on every address, the loopback one included. The game `self`'s own record and
  * listeners are left out.
@@ -125,7 +126,9 @@ export function takenPorts(
 
   for (const record of records) {
     if (record.app === self || record.state !== "active") continue;
-    for (const port of record.publicPorts ?? []) add(port, `the app "${record.app}"`);
+    for (const port of [...(record.publicPorts ?? []), ...(record.loopbackPorts ?? [])]) {
+      add(port, `the app "${record.app}"`);
+    }
   }
 
   if (first !== undefined) {

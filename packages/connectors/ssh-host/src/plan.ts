@@ -1243,6 +1243,11 @@ function publicPortHostFindings(
       out.push(findings.publicPortTaken(otherApp.app, [spec]));
       continue;
     }
+    const otherGame = otherApps.find((record) => record.loopbackPorts?.includes(spec));
+    if (otherGame !== undefined) {
+      out.push(findings.gamePortTaken(otherGame.app, [spec]));
+      continue;
+    }
     const otherContainer = facts.containers.find(
       (container) =>
         (ctx.linuxGsmPorts !== undefined || container.project !== ctx.app) &&
@@ -1725,6 +1730,7 @@ function appRecordStep(
     home: desired.home,
     second,
     publicPorts: desired.publicPorts,
+    loopbackPorts: desired.linuxGsmPorts?.filter((port) => !desired.publicPorts?.includes(port)),
     web: webOf(desired),
   });
   // A Compose project named like the app may only exist when it is this project's (for example
@@ -1744,6 +1750,9 @@ function appRecordStep(
       ? {}
       : { previousDeployKey: second.previousDeployKey }),
     ...(record.publicPorts === undefined ? {} : { publicPorts: record.publicPorts.join(" ") }),
+    ...(record.loopbackPorts === undefined
+      ? {}
+      : { loopbackPorts: record.loopbackPorts.join(" ") }),
     ...(record.web === false ? { web: false } : {}),
   };
   const title = `Record the OpsCrew app "${desired.app}" on this server`;

@@ -3337,10 +3337,13 @@ export function appRecord(input: {
   home?: HomeMode | undefined;
   second?: SecondAppRecord | undefined;
   publicPorts?: readonly string[] | undefined;
+  /** A native game's LinuxGSM ports that aren't public; absent when none. */
+  loopbackPorts?: readonly string[] | undefined;
   /** `false` for an app that serves no web; absent for one that does (its record is unchanged). */
   web?: false | undefined;
 }): AppRecord {
   const publicPorts = [...new Set(input.publicPorts ?? [])].sort();
+  const loopbackPorts = [...new Set(input.loopbackPorts ?? [])].sort();
   return {
     schemaVersion: 1,
     app: input.app,
@@ -3356,6 +3359,7 @@ export function appRecord(input: {
     ...(input.home === undefined ? {} : { home: { ipv4: input.home.ipv4 } }),
     ...secondAppFields(input.second),
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
+    ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
     ...(input.web === false ? { web: false as const } : {}),
   };
 }
@@ -3422,6 +3426,8 @@ const AppRecordParams = z
     homeIpv4: z.boolean().optional(),
     /** Plan-declared extra public ports (`<port>/<tcp|udp>`, feature 067); absent when none. */
     publicPorts: words(ServerFirewallPublicPortSchema).optional(),
+    /** A native game's LinuxGSM ports that aren't public (feature 094); absent when none. */
+    loopbackPorts: words(ServerFirewallPublicPortSchema).optional(),
     /** `false`: the app serves no web (feature 094); absent: it does. */
     web: z.literal(false).optional(),
   })

@@ -167,6 +167,17 @@ describe("takenPorts", () => {
     expect(ports.has("2476/udp")).toBe(false);
   });
 
+  it("counts the ports another game keeps for itself, also while it is stopped (L6)", () => {
+    const record = {
+      ...secondAppRecord({ app: "world2" }),
+      publicPorts: ["2456/udp"],
+      loopbackPorts: ["25575/tcp"],
+    };
+    const ports = takenPorts(facts(), undefined, [record], "game");
+    expect(ports.get("25575/tcp")).toBe('the app "world2"');
+    expect(takenPorts(facts(), undefined, [record], "world2").has("25575/tcp")).toBe(false);
+  });
+
   it("counts the first app's public ports and every LinuxGSM port, from its plan", () => {
     const plan = testPlan();
     const first: DeployPlan = {

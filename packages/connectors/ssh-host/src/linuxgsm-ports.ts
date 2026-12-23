@@ -72,6 +72,9 @@ const UFW_RULE_RE = /^[1-9]\d{0,4}\/(?:tcp|udp)$/;
 const MAX_PORT_TARGETS = 64;
 const MAX_UFW_RULES = 32;
 
+/** The most OpsCrew reads of a game's own config file, which its user can write. */
+const MAX_CONFIG_BYTES = 1_048_576;
+
 const PortValueSchema = z.number().int().min(1024).max(65535);
 
 const PortFileSchema = z.strictObject({
@@ -123,7 +126,10 @@ export const LINUXGSM_PORT_PARAMS = {
   portsHelperSha256: Sha256Schema.optional(),
   /** File targets and no agent already bringing Node.js: the step installs `nodejs`. */
   installNodejs: z.literal(true).optional(),
-  /** On a server OpsCrew created: the public ports (`2466/udp 2467/udp`) and their ufw comment. */
+  /**
+   * On a server OpsCrew created: the public ports (`2466/udp 2467/udp`) and their ufw comment. An
+   * empty list deletes the comment's rules, for a game whose last public port was removed.
+   */
   ufwPublicPorts: z.string().optional(),
   ufwComment: z.string().optional(),
 };
@@ -177,6 +183,7 @@ function formatFiles(files: readonly LinuxGsmPortFile[]): string {
 
 /** The rules of a `ufwPublicPorts` parameter, or why it is invalid. */
 function parseUfwRules(text: string): string[] | string {
+  if (text === "") return "no port";
   const rules = text.split(" ");
   if (rules.length > MAX_UFW_RULES) return `at most ${MAX_UFW_RULES} ports`;
   if (!rules.every((rule) => UfwRuleSchema.safeParse(rule).success)) {
@@ -213,7 +220,8 @@ export function checkLinuxGsmPortParams(
   if ((p.ufwPublicPorts === undefined) !== (p.ufwComment === undefined)) {
     issue("ufwComment", "the public ports and their ufw comment come together");
   }
-  if (p.ufwPublicPorts !== undefined) {
+  // Empty: only the rules under the game's comment are deleted, which it no longer needs.
+  if (p.ufwPublicPorts !== undefined && p.ufwPublicPorts !== "") {
     const parsed = parseUfwRules(p.ufwPublicPorts);
     if (typeof parsed === "string") issue("ufwPublicPorts", parsed);
   }
@@ -314,13 +322,16 @@ export function portFilesParam(files: readonly LinuxGsmPortFile[]): string {
 
 /**
  * The step's port parameters for `ports` and, on a server OpsCrew created, `ufwPublicPorts`; none
- * for a plan without either, so its parameters and hash stay as they were. `agentBringsNodejs`:
+ * for a plan without either, so its parameters and hash stay as they were. A game there without
+ * public ports (`ufwPublicPorts: []`) gets an empty list while ufw still has rules under its own
+ * comment (`ufwOwn`, as inspected), so the step deletes them. `agentBringsNodejs`:
  * the game's agent, already on the server, brings Node.js, so the step installs no `nodejs`.
  */
 export function linuxGsmPortParams(input: {
   app: string;
   ports?: DesiredLinuxGsmPorts | undefined;
   ufwPublicPorts?: readonly string[] | undefined;
+  ufwOwn?: readonly string[] | undefined;
   agentBringsNodejs: boolean;
 }): LinuxGsmPortParams {
   const variables = input.ports?.variables ?? [];
@@ -333,6 +344,7 @@ export function linuxGsmPortParams(input: {
     );
   }
   const ufw = input.ufwPublicPorts ?? [];
+  const stale = input.ufwPublicPorts !== undefined && (input.ufwOwn ?? []).length > 0;
   return {
     ...(variables.length > 0 ? { portVariables: portVariablesParam(variables) } : {}),
     ...(files.length > 0 && helper !== undefined
@@ -343,7 +355,7 @@ export function linuxGsmPortParams(input: {
           ...(input.agentBringsNodejs ? {} : { installNodejs: true as const }),
         }
       : {}),
-    ...(ufw.length > 0
+    ...(ufw.length > 0 || stale
       ? { ufwPublicPorts: ufw.join(" "), ufwComment: linuxGsmUfwComment(input.app) }
       : {}),
   };
@@ -410,16 +422,21 @@ export const UFW_RULES_FUNCTION = `ufw_rules() {
  * `ports_config` prints the instance config as the step leaves it: the owner's lines without an
  * earlier block, then OpsCrew's (the block alone for a missing file); fails on a block without its
  * end line. `ports_block_ok` says whether the file is that already. `ports_secrets` prints the
- * managed settings `secrets-<script>.cfg` assigns, names only. The game user reads every file.
+ * managed settings `secrets-<script>.cfg` assigns, names only. The game user owns these files, so
+ * `ports_read` reads each as the game user, in time and up to 1 MiB: a larger one counts as unreadable.
  */
-const BLOCK_FUNCTIONS = `ports_config() {
+const BLOCK_FUNCTIONS = `ports_read() {
+  runuser -u "$GAME_USER" -- timeout -k 2s 10s /bin/sh -c '[ -f "$1" ] && [ "$(stat -c %s "$1")" -le ${MAX_CONFIG_BYTES} ] || exit 1; exec head -c ${MAX_CONFIG_BYTES} "$1"' opscrew "$1" </dev/null
+}
+ports_config() {
   if [ -e "$PORTS_CONFIG" ] || [ -L "$PORTS_CONFIG" ]; then
     [ -f "$PORTS_CONFIG" ] || return 1
-    runuser -u "$GAME_USER" -- timeout -k 2s 10s awk -v b="$PORTS_BEGIN" -v e="$PORTS_END" '
+    text=$(ports_read "$PORTS_CONFIG" && echo x) || return 1
+    printf '%s' "\${text%x}" | awk -v b="$PORTS_BEGIN" -v e="$PORTS_END" '
       $0 == b { skip = 1; next }
       skip { if ($0 == e) skip = 0; next }
       { print }
-      END { exit skip ? 3 : 0 }' "$PORTS_CONFIG" </dev/null || return 1
+      END { exit skip ? 3 : 0 }' || return 1
   fi
   printf '%s\\n' "$PORTS_BEGIN"
   for v in $PORT_VARS; do printf '%s="%s"\\n' "\${v%%=*}" "\${v#*=}"; done
@@ -428,18 +445,19 @@ const BLOCK_FUNCTIONS = `ports_config() {
 ports_block_ok() {
   [ -f "$PORTS_CONFIG" ] && [ ! -L "$PORTS_CONFIG" ] || return 1
   want=$(ports_config && echo x) || return 1
-  have=$(runuser -u "$GAME_USER" -- timeout -k 2s 10s cat "$PORTS_CONFIG" </dev/null && echo x) || return 1
+  have=$(ports_read "$PORTS_CONFIG" && echo x) || return 1
   [ "$want" = "$have" ]
 }
 ports_secrets() {
   [ -e "$PORTS_SECRETS" ] || [ -L "$PORTS_SECRETS" ] || return 0
   [ -f "$PORTS_SECRETS" ] || return 1
-  runuser -u "$GAME_USER" -- timeout -k 2s 10s awk -v names=" $PORT_NAMES " '
+  text=$(ports_read "$PORTS_SECRETS" && echo x) || return 1
+  printf '%s' "\${text%x}" | awk -v names=" $PORT_NAMES " '
     { line = $0; sub(/^[ \\t]+/, "", line); sub(/^export[ \\t]+/, "", line)
       i = index(line, "="); if (i < 2) next
       name = substr(line, 1, i - 1)
       if (index(names, " " name " ") && !(name in seen)) { seen[name] = 1; out = out sep name; sep = "," } }
-    END { print out }' "$PORTS_SECRETS" </dev/null
+    END { print out }'
 }`;
 
 /** The helper's check-mode answer when every field already holds its port. */
@@ -472,9 +490,15 @@ export interface LinuxGsmPortScripts {
   readonly functions: string;
   /** Check lines, which clear `ok` when anything differs. */
   readonly check: string;
-  /** Apply lines first of all: the helper from standard input, before anything else reads it. */
+  /**
+   * Apply lines first of all: the helper from standard input, before anything else reads it, then
+   * a check that ufw is there, before anything stops.
+   */
   readonly applyStart: string;
-  /** Apply lines after the install: check; stop a running game when a port changes; write. */
+  /**
+   * Apply lines after the install: check; stop a running game when a port changes (from then on, a
+   * failure starts it again); write.
+   */
   readonly applyPorts: string;
   /** Apply lines before the game starts: its ufw rules. */
   readonly applyUfw: string;
@@ -509,12 +533,22 @@ for r in $(ufw_rules own); do case " $UFW_PORTS " in *" $r "*) ;; *) ok=0 ;; esa
     ...(ufw ? [ufwCheck] : []),
   ].join("\n");
 
-  const applyStart = files
-    ? `ports_helper_b64=''
-IFS= read -r ports_helper_b64 || fail "The ports helper did not reach the server. Run the command again."`
-    : "";
+  const applyStart = [
+    ...(files
+      ? [
+          `ports_helper_b64=''
+IFS= read -r ports_helper_b64 || fail "The ports helper did not reach the server. Run the command again."`,
+        ]
+      : []),
+    ...(ufw
+      ? [
+          `command -v ufw >/dev/null 2>&1 ||
+  fail "ufw is not installed on this server, so OpsCrew cannot open the game's ports in it. Install ufw, then run the command again."`,
+        ]
+      : []),
+  ].join("\n");
   const secretsApply = `found=$(ports_secrets) ||
-  fail "OpsCrew could not read $PORTS_SECRETS as $GAME_USER. Check that it is a readable file, then run the command again."
+  fail "OpsCrew could not read $PORTS_SECRETS as $GAME_USER. Check that it is a readable file of at most 1 MiB, then run the command again."
 [ -z "$found" ] ||
   fail "$PORTS_SECRETS sets $found, which OpsCrew writes in $PORTS_CONFIG for this game's ports. LinuxGSM reads $PORTS_SECRETS last, so its value would win: remove those lines from it (keep the others), then run the command again."
 ports_block_ok || ports_differ=1`;
@@ -542,7 +576,7 @@ case "$checked" in
     ;;
 esac`;
   const blockWrite = `want=$(ports_config && echo x) ||
-  fail "OpsCrew could not read $PORTS_CONFIG as $GAME_USER, or its OpsCrew block has no end line. Fix the file, then run the command again."
+  fail "OpsCrew could not read $PORTS_CONFIG as $GAME_USER, it is larger than 1 MiB, or its OpsCrew block has no end line. Fix the file, then run the command again."
 printf '%s' "\${want%x}" | runuser -u "$GAME_USER" -- /bin/sh -c 'umask 027 && mkdir -p "$(dirname "$1")" && tmp="$1.opscrew.$$" && rm -f "$tmp" && cat > "$tmp" && { [ ! -f "$1" ] || chmod "$(stat -c %a "$1")" "$tmp"; } && mv -f "$tmp" "$1"' opscrew "$PORTS_CONFIG" ||
   fail "Could not write $PORTS_CONFIG as $GAME_USER. Check its folder, then run the command again."`;
   const filesWrite = `written=$(ports_helper write)
@@ -562,6 +596,9 @@ esac`;
           ...(files ? [helperApply] : []),
           'if [ "$ports_differ" = 1 ]; then',
           '  if systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then',
+          "    # A failure from here to the start below never leaves a game that ran stopped.",
+          `    trap 'rc=$?; [ "$rc" = 0 ] || systemctl start "$UNIT_NAME" >/dev/null 2>&1 || true; exit "$rc"' EXIT`,
+          "    trap 'exit 1' HUP INT TERM",
           '    systemctl stop "$UNIT_NAME" ||',
           '      fail "Could not stop $UNIT_NAME to change the game\'s ports. Check its journal, then run the command again."',
           "  fi",
@@ -572,8 +609,6 @@ esac`;
       : "";
   const applyUfw = ufw
     ? `# The game's public ports in ufw, under its own comment: never another comment's rule.
-command -v ufw >/dev/null 2>&1 ||
-  fail "ufw is not installed on this server, so OpsCrew cannot open the game's ports in it. Install ufw, then run the command again."
 open=" $(ufw_rules open)"
 for r in $UFW_PORTS; do
   case "$open " in *" $r "*) ;; *) ufw allow "$r" comment "$UFW_COMMENT" >/dev/null ;; esac
@@ -740,7 +775,7 @@ export function linuxGsmPortState(
     p.portFiles === undefined ||
     (current?.portsHelperSha256 === p.portsHelperSha256 && current?.portsHelperStat === "0:0:755");
   const secretsClear = (current?.portsSecrets ?? []).length === 0;
-  const wanted = p.ufwPublicPorts?.split(" ") ?? [];
+  const wanted = p.ufwPublicPorts?.split(" ").filter((rule) => rule !== "") ?? [];
   const ufwInPlace =
     p.ufwPublicPorts === undefined ||
     (wanted.every((rule) => current?.ufwOpen?.includes(rule) === true) &&
@@ -814,6 +849,8 @@ export function linuxGsmPortTitle(
   const ufw =
     p.ufwPublicPorts === undefined
       ? ""
-      : `, allow ${listText(p.ufwPublicPorts.split(" "))} in ufw with the comment "${p.ufwComment}" and delete that comment's rules for other ports`;
+      : p.ufwPublicPorts === ""
+        ? `, delete the ufw rules with the comment "${p.ufwComment}": the game has no public port any more`
+        : `, allow ${listText(p.ufwPublicPorts.split(" "))} in ufw with the comment "${p.ufwComment}" and delete that comment's rules for other ports`;
   return `${ports}${restarts}${ufw}`;
 }

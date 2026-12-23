@@ -62,8 +62,8 @@ export function damagedRecords(
 /**
  * Why the app `claim` cannot be recorded among `apps` (the records on the server, `listed` in the
  * host record), each finding naming the other app: a record OpsCrew cannot rely on, the app's name
- * used by another project, a hostname or a port (its public or LinuxGSM ports against the others'
- * public ports) an app set up there holds, an app with web and without a domain next to another,
+ * used by another project, a hostname or a port (its public or LinuxGSM ports against the others')
+ * an app set up there holds, an app with web and without a domain next to another,
  * or next to it an app with web and without a domain (it answers every name on port 80, so it
  * must be alone; an app with no web, `web: false`, holds no port 80 and is skipped on both sides,
  * feature 094), or an access mode other than theirs (the apps share the firewall, and each mode
@@ -100,6 +100,8 @@ export function claimFindings(
     if (taken.length > 0) found.push(findings.hostnameTaken(other.app, taken));
     const takenPorts = (other.publicPorts ?? []).filter((port) => wantedPorts.has(port));
     if (takenPorts.length > 0) found.push(findings.publicPortTaken(other.app, takenPorts));
+    const gamePorts = (other.loopbackPorts ?? []).filter((port) => wantedPorts.has(port));
+    if (gamePorts.length > 0) found.push(findings.gamePortTaken(other.app, gamePorts));
   }
   if (claim.web !== false) {
     const catchAll = others.find((record) => record.web !== false && record.hostnames.length === 0);
@@ -323,6 +325,11 @@ export function hostFindings(command: string) {
       code: "public-port-conflict",
       message: `The OpsCrew app "${app}" on this server already uses public ${ports.length === 1 ? "port" : "ports"} ${listText(ports)}, and a public host port belongs to one app.`,
       hint: `Choose different ports in app.publicPorts in opscrew/plan.yaml, remove "${app}" first, or run this app on its own server, ${rerun}.`,
+    }),
+    gamePortTaken: (app: string, ports: readonly string[]): HostFinding => ({
+      code: "public-port-conflict",
+      message: `The game "${app}" on this server keeps ${ports.length === 1 ? "port" : "ports"} ${listText(ports)} for itself, not open to the public, and a port belongs to one app, also while the game is stopped.`,
+      hint: `Choose different ports for this app (\`opscrew design\` moves the ports of a native game that isn't installed yet), remove "${app}" first, or run this app on its own server, ${rerun}.`,
     }),
     publicPortConflict: (port: string, reason: string): HostFinding => ({
       code: "public-port-conflict",

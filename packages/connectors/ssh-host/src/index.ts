@@ -645,6 +645,7 @@ export {
   linuxGsmInstalled,
   linuxGsmJournalHelperPath,
   linuxGsmJournalSudoersPath,
+  linuxGsmPortsHelperPath,
   linuxGsmSendHelperPath,
   linuxGsmStepScripts,
   linuxGsmSudoersPath,

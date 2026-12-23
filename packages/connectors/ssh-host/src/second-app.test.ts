@@ -435,6 +435,56 @@ describe("a native game as a second app, or as the first (feature 094)", () => {
     expect(hostPlan.findings[0]?.message).toContain("2467/udp");
   });
 
+  it("keeps the game's ports that aren't public in its record, and blocks another app that wants one (L6)", async () => {
+    const fake = createdServer();
+    const own = plan(await facts(fake), game(fake));
+    expect(stepOf(own, "app-record").params).toMatchObject({
+      publicPorts: "2466/udp 2467/udp",
+      loopbackPorts: "19999/udp",
+    });
+    await applyApproved(fake, own, { rootImage: IMAGE });
+    const found = await facts(fake);
+    const record = found.apps.find((app) => app.name === "shop")?.record;
+    expect(record?.loopbackPorts).toEqual(["19999/udp"]);
+    // Nothing listens on it: the game is stopped. The record alone holds it.
+    expect(found.listeners.map((item) => item.port)).not.toContain(19999);
+    const other = (ports: Partial<DesiredHost>) =>
+      plan(
+        found,
+        game(fake, {
+          app: "world3",
+          projectId: "proj-world3",
+          deploy: { user: "deploy", publicKey: `${ed25519PublicKey()} opscrew-deploy@world3` },
+          ...ports,
+        }),
+      );
+    for (const wants of [
+      { publicPorts: ["2476/udp"], linuxGsmPorts: ["2476/udp", "19999/udp"] },
+      { publicPorts: ["19999/udp"], linuxGsmPorts: undefined },
+    ]) {
+      const blocked = other(wants);
+      expect(codes(blocked)).toEqual(["public-port-conflict"]);
+      expect(blocked.findings[0]?.message).toContain('The game "shop" on this server keeps');
+      expect(blocked.findings[0]?.message).toContain("19999/udp");
+      expect(stepOf(blocked, "app-record").state).toBe("blocked");
+    }
+    expect(
+      codes(other({ publicPorts: ["2476/udp"], linuxGsmPorts: ["2476/udp", "20009/udp"] })),
+    ).toEqual([]);
+  });
+
+  it("leaves the record of a game whose ports are all public, and of an app without LinuxGSM ports, as they were", async () => {
+    const fake = createdServer();
+    const found = await facts(fake);
+    for (const desired of [
+      second(fake),
+      game(fake, { linuxGsmPorts: undefined }),
+      game(fake, { linuxGsmPorts: ["2466/udp", "2467/udp"] }),
+    ]) {
+      expect(stepOf(plan(found, desired), "app-record").params).not.toHaveProperty("loopbackPorts");
+    }
+  });
+
   it("blocks a second app with web on a first app without web, naming it", async () => {
     const fake = createdServer();
     const hostPlan = plan(await facts(fake), second(fake, { shares: { host: NATIVE_FIRST } }));

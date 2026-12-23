@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync } from "node:fs";
+import { chmodSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -638,6 +638,7 @@ case "$1" in
   enable) touch "$S/enabled-$unit" "$S/active-$unit"; cp "${h.posix(VH_CFG)}" "$S/at-start" 2>/dev/null || true ;;
   disable) rm -f "$S/enabled-$unit" ;;
   stop) rm -f "$S/active-$unit"; cp "${h.posix(VH_CFG)}" "$S/at-stop" 2>/dev/null || true ;;
+  start) touch "$S/active-$unit" ;;
   is-active) [ -f "$S/active-$unit" ] ;;
   is-enabled) [ -f "$S/enabled-$unit" ] ;;
   is-failed) exit 1 ;;
@@ -806,6 +807,74 @@ esac
       expect(lifecycle()).toEqual([`systemctl enable --now ${unit}`]);
     });
 
+    it("starts a running game again when the change of its ports fails halfway, and says why", async () => {
+      installGame("valheim", "vhserver");
+      h.write(VH_CFG, await fixture("vhserver.cfg"));
+      expect(apply(installStep({ ...valheim, ports: VALHEIM_PORTS }).step).status).toBe(0);
+      const unit = linuxGsmUnitName("valheim");
+      const moved = {
+        ...valheim,
+        ports: { variables: [{ name: "port", value: 2476 }], files: [] },
+      };
+      const { step } = installStep({ ...moved, current: await inspect(moved) });
+      // The disk is full: the new config can't be written.
+      h.stub(
+        "mkdir",
+        'case "$*" in *config-lgsm*) exit 1 ;; esac\nPATH=/usr/bin:/bin\nexec mkdir "$@"',
+        { log: false },
+      );
+      h.clearCalls();
+      const failed = apply(step);
+      expect(failed.status).toBe(1);
+      expect(failed.stderr).toContain("Could not write ");
+      expect(h.calls().filter((call) => /^systemctl (stop|start|enable)/.test(call))).toEqual([
+        `systemctl stop ${unit}`,
+        `systemctl start ${unit}`,
+      ]);
+      expect(h.read(`/state/active-${unit}`)).toBeDefined();
+      expect(h.read(VH_CFG)).toContain('port="2466"');
+
+      // A game its owner stopped stays stopped.
+      rmSync(h.native(`/state/active-${unit}`));
+      h.clearCalls();
+      expect(apply(step).status).toBe(1);
+      expect(h.calls().filter((call) => /^systemctl (stop|start|enable)/.test(call))).toEqual([]);
+    });
+
+    it("checks that ufw is there before it stops the game", async () => {
+      installGame("valheim", "vhserver");
+      const { step } = installStep({
+        ...valheim,
+        ports: VALHEIM_PORTS,
+        ufwPublicPorts: ["2466/udp"],
+      });
+      const { apply: script } = linuxGsmStepScripts(step);
+      const check = script.indexOf("ufw is not installed on this server");
+      expect(check).toBeGreaterThan(0);
+      expect(check).toBeLessThan(script.indexOf("apt_get update"));
+      expect(check).toBeLessThan(script.indexOf('systemctl stop "$UNIT_NAME"'));
+    });
+
+    it("reads no more than 1 MiB of the files the game's user can write", async () => {
+      installGame("valheim", "vhserver");
+      const large = `${"# filler\n".repeat(120_000)}`;
+      expect(large.length).toBeGreaterThan(1_048_576);
+      const options = { ...valheim, ports: VALHEIM_PORTS };
+      h.write(VH_CFG, large);
+      expect((await inspect(options)).portsBlock).toBe("change");
+      const { step } = installStep({ ...options, current: await inspect(options) });
+      const config = apply(step);
+      expect(config.status).not.toBe(0);
+      expect(config.stderr).toContain("it is larger than 1 MiB");
+      expect(h.read(VH_CFG)).toBe(large);
+
+      h.write(VH_CFG, "");
+      h.write(VH_SECRETS, large);
+      const secrets = apply(step);
+      expect(secrets.status).not.toBe(0);
+      expect(secrets.stderr).toContain("Check that it is a readable file of at most 1 MiB");
+    });
+
     it("refuses a missing file or field before it stops the game, and the plan is blocked", async () => {
       installGame("armar", "armarserver");
       const options = { ...armar, ports: ARMAR_PORTS };
@@ -897,6 +966,41 @@ esac
       expect(installStep({ ...options, current: await inspect(options) }).step.state).toBe(
         "in-place",
       );
+    });
+
+    it("deletes its rules once the game's last public port is removed, and nobody else's (FR-9416)", async () => {
+      installGame("valheim", "vhserver");
+      const others = [
+        "ufw allow 22/tcp",
+        "ufw allow 2011/udp comment 'opscrew-game-port armar'",
+        "ufw allow 2470/udp comment 'opscrew-game-port valheim-2'",
+      ];
+      h.write(RULES, `${others.join("\n")}\n`);
+      const open = { ...valheim, ufwPublicPorts: ["2456/udp", "2457/udp"] };
+      expect(apply(installStep({ ...open, current: await inspect(open) }).step).status).toBe(0);
+      expect(rules()).toHaveLength(5);
+
+      const closed = { ...valheim, ufwPublicPorts: [] };
+      const { step, scripts } = installStep({ ...closed, current: await inspect(closed) });
+      expect(step.state).toBe("change");
+      expect(step.params).toMatchObject({
+        ufwPublicPorts: "",
+        ufwComment: "opscrew-game-port valheim",
+      });
+      expect(step.title).toContain(
+        ', delete the ufw rules with the comment "opscrew-game-port valheim": the game has no public port any more',
+      );
+      expect(run(scripts.check).stdout).toContain("state=change");
+      const result = apply(step);
+      expect(result.status, result.stderr).toBe(0);
+      expect(rules()).toEqual(others);
+      expect(run(scripts.verify).status).toBe(0);
+      // Then the step is as for a game that never had one: the same parameters and hash.
+      const after = await inspect(closed);
+      expect(after.ufwOwn).toEqual([]);
+      const next = installStep({ ...closed, current: after });
+      expect(next.step.state).toBe("in-place");
+      expect(next.step.params).toEqual(installStep(valheim).step.params);
     });
 
     it("removes only its own comment's rules and its own helper from a server with a second game (FR-9417)", async () => {

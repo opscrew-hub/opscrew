@@ -907,7 +907,8 @@ export type PlanLinuxGsmOptions =
       ports?: DesiredLinuxGsmPorts | undefined;
       /**
        * On a server OpsCrew created only: the game's public ports (`2466/udp`), which the step
-       * allows in ufw under the game's own comment (plan.md D5, Q4).
+       * allows in ufw under the game's own comment (plan.md D5, Q4). Pass an empty list there for
+       * a game without public ports, so the step deletes the rules an earlier plan left.
        */
       ufwPublicPorts?: readonly string[] | undefined;
       current?: LinuxGsmFacts | undefined;
@@ -1061,6 +1062,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
       app: options.app,
       ports: options.ports,
       ufwPublicPorts: options.ufwPublicPorts,
+      ufwOwn: current?.ufwOwn,
       // The agent's step installs Node.js after this one: only one already there brings it.
       agentBringsNodejs: options.nativeAgent !== undefined && current?.nativeAgentPresent === true,
     }),

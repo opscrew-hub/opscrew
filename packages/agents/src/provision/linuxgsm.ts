@@ -161,16 +161,17 @@ export function linuxGsmPortsOf(plan: DeployPlan): DesiredLinuxGsmPorts | undefi
 }
 
 /**
- * The public ports the `linuxgsm` step opens in ufw under the game's own comment: on a server
- * OpsCrew created (a cloud target, or a second app's) only (plan.md D5, Q4); none elsewhere, where
- * the host plan's ufw step opens `app.publicPorts`. A game migration to native (092) passes the
- * same.
+ * The public ports the `linuxgsm` step opens in ufw under the game's own comment, on a server
+ * OpsCrew created (a cloud target, or a second app's; plan.md D5, Q4): an empty list for a game
+ * without any, whose rules an earlier plan left the step then deletes (FR-9416). `undefined`
+ * elsewhere, where the host plan's ufw step opens `app.publicPorts`. A game migration to native
+ * (092) passes the same.
  */
-export function gameUfwPorts(plan: DeployPlan): string[] {
+export function gameUfwPorts(plan: DeployPlan): string[] | undefined {
   const created =
     isCloudTarget(plan.target) ||
     (plan.target.provider === "own" && plan.target.shares !== undefined);
-  if (!created) return [];
+  if (!created) return undefined;
   return (plan.app.publicPorts ?? []).map((entry) => `${entry.port}/${entry.protocol}`);
 }
 
@@ -209,7 +210,7 @@ export function cloudLinuxGsmPlan(
             nativeAgent: { boundsJson: bounds.content, script: renderNativeGameAgentScript(plan) },
           }),
       ...(ports === undefined ? {} : { ports }),
-      ...(ufwPublicPorts.length > 0 ? { ufwPublicPorts } : {}),
+      ...(ufwPublicPorts === undefined ? {} : { ufwPublicPorts }),
       current,
     });
   }
@@ -295,7 +296,7 @@ async function applyLinuxGsmOnRemote(
     remote,
     apply: (r, p, opts) =>
       input.apply(r, p, rootImage === undefined ? opts : { ...opts, rootImage }),
-    // Installing or removing the bare-metal LinuxGSM runtime never changes SSH or firewall.
+    // The step changes ufw only for the game's own ports, never SSH or its rule: no login check.
     verifyLogin: async () => true,
     title,
     ...(note === undefined ? {} : { intro: [note] }),

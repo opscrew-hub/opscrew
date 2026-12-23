@@ -907,7 +907,7 @@ export function buildCutoverHostPlan(input: {
           }),
       seedFrom: baseParams.id,
       ...(ports === undefined ? {} : { ports }),
-      ...(ufwPublicPorts.length > 0 ? { ufwPublicPorts } : {}),
+      ...(ufwPublicPorts === undefined ? {} : { ufwPublicPorts }),
       current: input.linuxGsmFacts,
     });
     steps.push(...nativePlan.steps);
