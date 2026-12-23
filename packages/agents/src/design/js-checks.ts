@@ -15,7 +15,7 @@ import {
   storageVolumeFolders,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { checkJsRuntimeConfig, SEVERITY_RANK } from "@opscrew/secops";
+import { checkJsRuntimeConfig, npmTokenVariable, SEVERITY_RANK } from "@opscrew/secops";
 import { JS_RUNTIME_TITLES, NPM_TOKEN } from "./js-runtime";
 import { lineOf, type PythonAppCheck } from "./python-checks";
 
@@ -85,8 +85,9 @@ export function checkJsPlan(
   const tokens = app.npmTokenFiles ?? [];
   if (tokens.length > 0) {
     const [holds, them] = tokens.length === 1 ? ["holds", "it"] : ["hold", "them"];
+    const variables = [...new Set(tokens.map(npmTokenVariable))].join(" or ");
     warnings.push(
-      `${listText(tokens)} ${holds} a package registry's token, so OpsCrew's .dockerignore keeps ${them} out of the image, and a private package won't install in its build. Revoke the token. When the app needs private packages, write \${${NPM_TOKEN}} in its place and add ${NPM_TOKEN} to app.env with secret: true and buildSecret: true: OpsCrew's Dockerfile gives it to the install steps only.`,
+      `${listText(tokens)} ${holds} a package registry's token, so OpsCrew's .dockerignore keeps ${them} out of the image, and a private package won't install in its build. Revoke the token. When the app needs private packages, write ${variables} in its place and add ${NPM_TOKEN} to app.env with secret: true and buildSecret: true: OpsCrew's Dockerfile gives it to the install steps only.`,
     );
   }
   return { refused: findings.filter(refuses).map((f) => lineOf(f)), warnings };

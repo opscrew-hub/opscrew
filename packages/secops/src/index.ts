@@ -126,9 +126,14 @@ export {
   scanRubyImage,
 } from "./ruby-runtime";
 export { scanDockerfile } from "./rules/config";
-export { createSecretsScanner, holdsNpmToken } from "./rules/secrets";
+export {
+  createSecretsScanner,
+  holdsNpmToken,
+  isNpmSettingsFile,
+  npmTokenVariable,
+} from "./rules/secrets";
 export { isNotApplicableReason, notApplicableDetail } from "./scan/candidates";
 export { SEVERITY_RANK } from "./scan/finding";
 export { runScan } from "./scan/run";
-export { defaultScanners } from "./scanners";
 export { startedCommands } from "./scan/shell-commands";
+export { defaultScanners } from "./scanners";

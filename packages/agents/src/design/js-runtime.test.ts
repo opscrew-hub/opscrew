@@ -395,11 +395,35 @@ describe("checkJsPlan", () => {
         },
       ),
       {},
-      { mail: "deno run --allow-all --cached-only mail.ts" },
+      { tasks: { mail: "deno run --allow-all --cached-only mail.ts" } },
     );
     expect(refused).toHaveLength(3);
     expect(refused.join("\n")).toContain("The worker mail");
     expect(refused.join("\n")).toContain("The cron job clean");
+  });
+
+  it("refuses a command that names Deno in a form it doesn't read, with the form to write", () => {
+    const refused = (command: string, tasks = {}) =>
+      checkJsPlan(
+        plan({ jsRuntime: "deno" }, { workers: [["mail", command]] }),
+        {},
+        { tasks },
+        "api",
+      ).refused;
+    for (const command of [
+      "deno x npm:prisma migrate deploy",
+      "timeout 300 deno run --cached-only w.ts",
+      "true;deno run --cached-only w.ts",
+      "cd api && deno task gone",
+      // Its tasks were read in api/, and the image's commands start above it.
+      "deno task mail",
+    ]) {
+      const found = refused(command, { mail: DENO_RUN });
+      expect(found, command).toHaveLength(1);
+      expect(found[0], command).toMatch(/The worker mail[\s\S]*deno run/);
+    }
+    expect(refused("cd api && deno task mail", { mail: DENO_RUN })).toEqual([]);
+    expect(refused("MODE=mail deno run --cached-only --allow-net w.ts")).toEqual([]);
   });
 
   it("warns about a command that may download code or whose program the image lacks", () => {
@@ -412,20 +436,19 @@ describe("checkJsPlan", () => {
         ],
       },
     );
-    const { refused, warnings } = checkJsPlan(denoPlan, {}, undefined);
+    const { refused, warnings } = checkJsPlan(denoPlan, {}, {});
     expect(refused).toEqual([]);
     expect(warnings).toHaveLength(2);
     expect(warnings[1]).toContain("The worker old runs `node`, which the app's Deno image");
     const bun = plan({ jsRuntime: "bun" }, { workers: [["mail", "npm run mail"]] });
-    expect(checkJsPlan(bun, {}, undefined).warnings).toEqual([
+    expect(checkJsPlan(bun, {}, {}).warnings).toEqual([
       expect.stringContaining("Change it to `bun run mail` in opscrew/plan.yaml"),
     ]);
   });
 
   it("warns when Deno may not write a folder the plan keeps, with the entry that lets it", () => {
     const warnings = (denoPermissions: string[]) =>
-      checkJsPlan(plan({ jsRuntime: "deno", denoPermissions }, { keep: "data" }), {}, undefined)
-        .warnings;
+      checkJsPlan(plan({ jsRuntime: "deno", denoPermissions }, { keep: "data" }), {}, {}).warnings;
     expect(warnings(["net", "read=/app"])).toEqual([
       expect.stringContaining('Add "write=/app/data" to app.build.denoPermissions'),
     ]);
@@ -438,9 +461,15 @@ describe("checkJsPlan", () => {
     const { warnings } = checkJsPlan(
       plan({ jsRuntime: "node" }),
       { npmTokenFiles: [".npmrc"] },
-      undefined,
+      {},
     );
     expect(warnings).toEqual([expect.stringMatching(/^\.npmrc holds .*\$\{NPM_TOKEN\} in its/)]);
+    const bun = { npmTokenFiles: ["bunfig.toml", "api/.npmrc"] };
+    expect(checkJsPlan(plan({ jsRuntime: "bun" }), bun, {}).warnings).toEqual([
+      expect.stringMatching(
+        /^bunfig\.toml and api\/\.npmrc hold .* write \$NPM_TOKEN or \$\{NPM_TOKEN\} in its/,
+      ),
+    ]);
   });
 
   it("checks nothing of a plan without a runtime", () => {
@@ -448,7 +477,7 @@ describe("checkJsPlan", () => {
       checkJsPlan(
         plan({}, { workers: [["mail", DENO_RUN.replace("--cached-only", "-A")]] }),
         {},
-        undefined,
+        {},
       ),
     ).toEqual({ refused: [], warnings: [] });
   });

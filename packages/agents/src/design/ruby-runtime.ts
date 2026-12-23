@@ -9,7 +9,7 @@
  * runtime by itself: a plan without `rubyRuntime` stays as it was. As feature 084's
  * `python-runtime.ts`, with the builder's switch of feature 083's `php-runtime.ts`.
  */
-import { join, posix } from "node:path";
+import { join } from "node:path";
 import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import {
   detectRubyRuntime,
@@ -32,7 +32,7 @@ import {
   type RubyFramework,
   type RubyRuntime,
 } from "@opscrew/plan-schema";
-import { holdsNpmToken } from "@opscrew/secops";
+import { holdsNpmToken, isNpmSettingsFile } from "@opscrew/secops";
 import { BUILDER_NAMES } from "./builder";
 import { appDirOf } from "./code-changes";
 
@@ -580,20 +580,20 @@ export function rubyDockerfileWarning(
   return `${path} was written for other Ruby settings than the plan's: ${listText(differs)}. \`opscrew adapt\` leaves a Dockerfile that exists as it is, so the image would not run as the plan says. Delete ${path}, then run \`opscrew analyze\`, \`${command}\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan.`;
 }
 
-/** npm's and Yarn's settings files. */
-const NPM_SETTINGS = new Set([".npmrc", ".yarnrc.yml"]);
-
-/** The files among `files` in the app's folder that hold a package registry's token in their text. */
+/**
+ * The npm, Yarn and Bun settings files among `files` that hold a package registry's token in their
+ * text, in `folder` (default the repository's root) or below it: the part an image copies.
+ */
 export async function npmTokenFiles(
   root: string,
-  facts: ProjectFacts,
   files: readonly string[],
+  folder = ".",
 ): Promise<string[]> {
   const found: string[] = [];
   for (const file of files) {
-    if (!NPM_SETTINGS.has(posix.basename(file)) || !isInDir(appDirOf(facts), file)) continue;
+    if (!isNpmSettingsFile(file) || !isInDir(folder, file)) continue;
     const text = await readTextIfExists(join(root, ...file.split("/"))).catch(() => undefined);
-    if (text !== undefined && holdsNpmToken(text)) found.push(file);
+    if (text !== undefined && holdsNpmToken(file, text)) found.push(file);
   }
   return found.sort();
 }
@@ -610,7 +610,7 @@ export async function rubyBuiltApp(
 ): Promise<RubyBuiltApp> {
   const signals = known ?? (await detectRubyRuntime(root, facts.appDir));
   const { files } = await listProjectFiles(root);
-  const tokens = await npmTokenFiles(root, facts, files);
+  const tokens = await npmTokenFiles(root, files, appDirOf(facts));
   return {
     framework: rubyFrameworkOf(facts, signals),
     bootsnap: signals.bootsnap,

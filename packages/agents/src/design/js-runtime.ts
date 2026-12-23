@@ -583,7 +583,8 @@ export interface JsAppSource {
 export async function readJsApp(root: string, facts: ProjectFacts): Promise<JsAppSource> {
   const signals = await detectJsRuntime(root, facts.appDir);
   const { files } = await listProjectFiles(root);
-  const tokens = await npmTokenFiles(root, facts, files);
+  // The image copies the whole repository, not only the app's folder.
+  const tokens = await npmTokenFiles(root, files);
   const locks = { bun: ["bun.lock", "bun.lockb"], deno: ["deno.lock"] };
   const folders = [appDirOf(facts), "."];
   return {

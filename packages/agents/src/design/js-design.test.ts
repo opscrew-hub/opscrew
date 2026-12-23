@@ -266,4 +266,35 @@ describe("design: JavaScript runtimes (086)", () => {
     const ignore = (await rendered(deps, EXPRESS.facts, plan))(".dockerignore").split("\n");
     expect(ignore).toContain(".npmrc");
   });
+
+  it("keeps every settings file with a token out, also outside the app's folder", async () => {
+    open();
+    const token = fakeSecret("generic-password", "npm");
+    const facts = { ...ELYSIA.facts, appDir: "apps/api" };
+    const files = Object.fromEntries(
+      Object.entries(ELYSIA.files).map(([path, text]) => [`apps/api/${path}`, text]),
+    );
+    const deps = await setup(
+      { facts, files },
+      {
+        ".npmrc": `//npm.example.com/:_authToken=${token}\n`,
+        "apps/api/bunfig.toml": `[install.scopes]\nacme = { url = "https://npm.example.com", token = "${token}" }\n`,
+        "packages/ui/.yarnrc.yml": `npmAuthToken: ${token}\n`,
+        // Names the variable, so it stays in the image.
+        "packages/db/bunfig.toml":
+          '[install]\nregistry = { url = "https://npm.example.com", token = "$NPM_TOKEN" }\n',
+      },
+    );
+    const { plan } = await design(deps, "build.jsRuntime=bun");
+    const output = deps.reporter.text();
+    for (const path of [".npmrc", "apps/api/bunfig.toml", "packages/ui/.yarnrc.yml"]) {
+      expect(output).toMatch(new RegExp(`${path.replaceAll(".", "\\.")}[^\n]* hold a package`));
+    }
+    expect(output).not.toContain(token);
+    const ignore = (await rendered(deps, facts, plan))(".dockerignore").split("\n");
+    expect(ignore).toEqual(
+      expect.arrayContaining([".npmrc", "apps/api/bunfig.toml", "packages/ui/.yarnrc.yml"]),
+    );
+    expect(ignore.filter((line) => line.includes("packages/db"))).toEqual([]);
+  });
 });

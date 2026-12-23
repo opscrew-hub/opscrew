@@ -17,7 +17,7 @@ const SOURCE = "opscrew-js-image";
  */
 const LISTING = `
 find /app /root /usr/local/etc /etc -xdev -type d \\( -name node_modules -o -name .deno-cache -o -name proc \\) -prune -o -type f \\( -name .npmrc -o -name npmrc -o -name .yarnrc.yml -o -name bunfig.toml -o -name .bunfig.toml \\) -print 2>/dev/null | while read -r file; do
-  grep -qE '(_authToken|_password|_auth|npmAuthToken|token)"?[[:space:]]*[=:][[:space:]]*"?[^"$[:space:]]' "$file" && echo "token-file $file"
+  grep -qE '(_authToken|_auth|npmAuthToken|npmAuthIdent|token|password)"?[[:space:]]*[=:][[:space:]]*"?[^"$[:space:]]|://[^/@"[:space:]]*:[^$/@"[:space:]][^/@"[:space:]]*@' "$file" && echo "token-file $file"
 done
 find /app -xdev -type d \\( -name node_modules -o -name .deno-cache \\) -prune -o -type f \\( -name .env -o -name '.env.*' \\) ! -name '*example*' ! -name '*sample*' ! -name '*template*' -print 2>/dev/null | sed 's/^/env-file /'
 `;

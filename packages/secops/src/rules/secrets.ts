@@ -313,35 +313,64 @@ function scanLines(file: string, text: string): Finding[] {
   return findings;
 }
 
-/** npm's and Yarn's settings files, which may hold a package registry's token. */
-const NPM_SETTINGS = new Set([".npmrc", ".yarnrc.yml"]);
+/** npm's, Yarn's and Bun's settings files, which may hold a package registry's token. */
+const NPM_SETTINGS = new Set([".npmrc", ".yarnrc.yml", "bunfig.toml", ".bunfig.toml"]);
 /**
  * A registry's credential: `//registry.example/:_authToken=…`, `_auth=…` or `_password=…` in
  * `.npmrc`, `npmAuthToken: "…"` or `npmAuthIdent: "…"` in `.yarnrc.yml`.
  */
 const NPM_TOKEN =
   /^[^#;]*(?:\b|:)(?:_(?:authToken|auth|password)\s*=|npmAuth(?:Token|Ident)["']?\s*:)\s*["']?([^\s"'#]+)/;
+/**
+ * Bun's: `token = "…"` or `password = "…"`, on a line of its own or in a registry's `{ … }`, and the
+ * password in a registry's address (`https://name:password@registry.example`).
+ */
+const BUN_TOKEN =
+  /(?:^|[\s,{."'])(?:token|password)["']?\s*=\s*(?:"([^"]*)"|'([^']*)')|:\/\/[^\s:@/"']*:([^\s@/"']+)@/g;
+/** The part of a line of TOML before its comment. */
+const TOML_CODE = /^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^"'#])*/;
+/** A value Bun reads from the environment: `$NPM_TOKEN`. */
+const BUN_VARIABLE = /^\$\{?\w+\}?$/;
 /** `${NAME:-…}` or `${NAME-…}`: a variable with the value to use when it is not set. */
 const NPM_FALLBACK = /^\$\{\w+:?-(.*)\}$/;
 /** Below this length a fallback is a word such as `none`, not a token. */
 const NPM_FALLBACK_MIN_LENGTH = 8;
 
-/** The registry credentials written in the text of an npm or Yarn settings file, not read from `${…}`. */
-function npmTokens(text: string): { line: number; secret: string }[] {
+const isBunSettings = (file: string) => basename(file).endsWith("bunfig.toml");
+
+/** Whether `file` is npm's, Yarn's or Bun's settings file, by its name. */
+export function isNpmSettingsFile(file: string): boolean {
+  return NPM_SETTINGS.has(basename(file));
+}
+
+/** How `file`, a settings file ({@link isNpmSettingsFile}), names the variable NPM_TOKEN. */
+export function npmTokenVariable(file: string): string {
+  return isBunSettings(file) ? "$NPM_TOKEN" : "\${NPM_TOKEN}";
+}
+
+/** The registry credentials written in the text of a settings file, not read from a variable. */
+function npmTokens(file: string, text: string): { line: number; secret: string }[] {
+  const bun = isBunSettings(file);
   return splitLines(text).flatMap((lineText, index) => {
-    const value = NPM_TOKEN.exec(lineText)?.[1];
-    if (value === undefined) return [];
-    const fallback = NPM_FALLBACK.exec(value)?.[1];
-    const secret = fallback ?? value;
-    const minLength = fallback === undefined ? 1 : NPM_FALLBACK_MIN_LENGTH;
-    if (secret.includes("${") || isPlaceholderValue(secret, minLength)) return [];
-    return [{ line: index + 1, secret }];
+    const values = bun
+      ? [...(TOML_CODE.exec(lineText)?.[0] ?? "").matchAll(BUN_TOKEN)].map(
+          ([, double, single, inAddress]) => double ?? single ?? inAddress ?? "",
+        )
+      : [NPM_TOKEN.exec(lineText)?.[1] ?? ""];
+    return values.flatMap((value) => {
+      if (value === "" || (bun && BUN_VARIABLE.test(value))) return [];
+      const fallback = NPM_FALLBACK.exec(value)?.[1];
+      const secret = fallback ?? value;
+      const minLength = fallback === undefined ? 1 : NPM_FALLBACK_MIN_LENGTH;
+      if (secret.includes("${") || isPlaceholderValue(secret, minLength)) return [];
+      return [{ line: index + 1, secret }];
+    });
   });
 }
 
-/** True when an npm or Yarn settings file (`.npmrc`, `.yarnrc.yml`) has a registry token in its text. */
-export function holdsNpmToken(text: string): boolean {
-  return npmTokens(text).length > 0;
+/** True when `text`, an npm, Yarn or Bun settings file's, has a registry's token written in it. */
+export function holdsNpmToken(file: string, text: string): boolean {
+  return npmTokens(file, text).length > 0;
 }
 
 function npmTokenFinding(file: string, line: number, secret: string): Finding {
@@ -354,7 +383,7 @@ function npmTokenFinding(file: string, line: number, secret: string): Finding {
     line,
     evidence: maskSecret(secret),
     description: `${file} holds a package registry's token. Anyone with a copy of the repository, or of an image built with the file in it, can use it to read your private packages, and to publish when the token may.`,
-    remediation: `Revoke the token at the registry and make a new one. In ${file} read it from a variable (\${NPM_TOKEN}), and give the build its value as a secret: NPM_TOKEN with secret: true and buildSecret: true in opscrew/plan.yaml, mounted in the install step of your own Dockerfile (RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN npm ci); OpsCrew's own Dockerfile for a Ruby or JavaScript runtime already mounts it there.`,
+    remediation: `Revoke the token at the registry and make a new one. In ${file} read it from a variable (${npmTokenVariable(file)}), and give the build its value as a secret: NPM_TOKEN with secret: true and buildSecret: true in opscrew/plan.yaml, mounted in the install step of your own Dockerfile (RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN npm ci); OpsCrew's own Dockerfile for a Ruby or JavaScript runtime already mounts it there.`,
     source: SOURCE,
     rawMatch: secret,
   });
@@ -483,7 +512,7 @@ async function scanFile(
   const text = await readText(context, file);
   if (text === undefined) return [];
   const tracked = context.gitTracked?.has(file) === true;
-  const tokens = NPM_SETTINGS.has(name) ? npmTokens(text) : [];
+  const tokens = isNpmSettingsFile(file) ? npmTokens(file, text) : [];
   const lineFindings = scanLines(file, text);
   const guess = (finding: Finding) => finding.ruleId === "secrets/generic-high-entropy";
   const tokenLines = new Set(tokens.map((token) => token.line));
