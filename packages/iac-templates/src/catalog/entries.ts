@@ -809,20 +809,20 @@ function sqlClient(client: string, user: string, login: string): string {
  * `change` (logged in as root) unless the new password logs in as `user` already: run twice,
  * MySQL's `RETAIN CURRENT PASSWORD` would keep the new password and drop the old.
  */
-function unlessNewLogsIn(client: string, user: string, change: string): RotationCommand {
-  return bash(unlessDone(`${sqlClient(client, user, NEW)} -e 'SELECT 1'`, change));
+function unlessNewLogsIn(client: string, user: string, change: string): string {
+  return unlessDone(`${sqlClient(client, user, NEW)} -e 'SELECT 1'`, change);
 }
 
 /**
- * MySQL's and MariaDB's start: root's password from the env's `variable` into
- * {@link ROOT_PASSWORD_FILE} at the container's first start only (the app's commands log in as root
- * with it, and root's rotation rewrites it), then the image's own start of `server`.
+ * MariaDB's start: root's password from the env into {@link ROOT_PASSWORD_FILE} at the container's
+ * first start only (the app's commands log in as root with it, and root's rotation rewrites it),
+ * then the image's own start.
  */
-function keepRootCommand(variable: string, server: string): string[] {
+function mariadbCommand(): string[] {
   return [
     "sh",
     "-c",
-    `${keepFile(variable, ROOT_PASSWORD_FILE)} && exec docker-entrypoint.sh ${server}`,
+    `${keepFile("MARIADB_ROOT_PASSWORD", ROOT_PASSWORD_FILE)} && exec docker-entrypoint.sh mariadbd`,
   ];
 }
 
@@ -837,7 +837,7 @@ function rootAccounts(change: string): string {
  */
 function rootBegin(client: string, change: string): SecretRotation["begin"] {
   return () => [
-    unlessNewLogsIn(client, "root", asRoot(client, OLD, rootAccounts(change), NEW, NEW)),
+    bash(unlessNewLogsIn(client, "root", asRoot(client, OLD, rootAccounts(change), NEW, NEW))),
     sh(newFile(ROOT_PASSWORD_FILE)),
   ];
 }
@@ -845,6 +845,34 @@ function rootBegin(client: string, change: string): SecretRotation["begin"] {
 /** MySQL's `statement` logged in as root with the container's current root password. */
 function mysqlRoot(statement: string, ...values: string[]): string {
   return asRoot("mysql", current(ROOT_PASSWORD_FILE), statement, ...values);
+}
+
+/**
+ * MySQL's ping that logs in as the app with `password` (a shell word), which also puts that login
+ * in the server's cache (#547). MySQL keeps a password that logged in once in memory
+ * (`caching_sha2_password`), for each account whatever address or driver it logs in from; a login
+ * it does not have there needs TLS or the server's RSA key. mysql2 3.26 and newer, MariaDB's
+ * Node.js driver and PyMySQL without `cryptography` have neither, so they log in only once
+ * another client has. A restart and `FLUSH PRIVILEGES` empty the cache, and a password change
+ * drops the account from it.
+ *
+ * It exits 0 once the server answers, also when it refuses the login. Over TCP, since the image's
+ * first-start server listens on the socket only, and over TLS, which the client asks for by itself.
+ */
+function mysqlAppPing(password: string): string {
+  return `${sqlClient("mysqladmin", "app", password)} -h 127.0.0.1 ping`;
+}
+
+/**
+ * MySQL's start: root's and the app's passwords from the env into {@link ROOT_PASSWORD_FILE} and
+ * {@link PASSWORD_FILE} at the container's first start only, then the image's own start, with one
+ * {@link mysqlAppPing} in the background as soon as the server answers, for an app that connects
+ * again after a restart before the next health check.
+ */
+function mysqlCommand(): string[] {
+  const keep = `${keepFile("MYSQL_ROOT_PASSWORD", ROOT_PASSWORD_FILE)} && ${keepFile("MYSQL_PASSWORD")}`;
+  const login = `(until ${mysqlAppPing(current())}; do sleep 0.5; done) > /dev/null 2>&1`;
+  return ["bash", "-c", `${keep} && { ${login} & exec docker-entrypoint.sh mysqld; }`];
 }
 
 const MYSQL: ServiceSpec = {
@@ -869,18 +897,18 @@ const MYSQL: ServiceSpec = {
       content: myCnf(ctx.plan, ctx.service.memoryMb),
     },
   ],
-  command: () => keepRootCommand("MYSQL_ROOT_PASSWORD", "mysqld"),
+  command: mysqlCommand,
   environment: (ctx) => ({
     MYSQL_DATABASE: "app",
     MYSQL_USER: "app",
     MYSQL_PASSWORD: ctx.secretRef(PASSWORD.name),
     MYSQL_ROOT_PASSWORD: ctx.secretRef(ROOT_PASSWORD.name),
   }),
-  // Liveness only: it exits 0 even when the login is refused, so it needs no password. Over TCP,
-  // since the image's first-start server listens on the socket only. Longer on this computer, where
+  // Liveness only: a refused login passes too. A login that works stays in the server's cache, so
+  // every driver of the app logs in (#547). The start time is longer on this computer, where
   // Docker's virtual machine is slower (#379); a changed value recreates a server's container.
   healthcheck: ({ plan }) => ({
-    test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"],
+    test: ["CMD", ...bash(mysqlAppPing(current()))],
     startSeconds: plan.target.provider === "localhost" ? 180 : 60,
   }),
   secrets: [PASSWORD, ROOT_PASSWORD],
@@ -893,27 +921,43 @@ const MYSQL: ServiceSpec = {
   // container's current root password ({@link ROOT_PASSWORD_FILE}), which works wherever a
   // rotation stopped: root's `begin` writes the file only once the new password works. Each undo
   // is its own: `begin` with the values swapped would skip (the old password logs in, retained)
-  // and `finish` would then discard it.
+  // and `finish` would then discard it. Each change drops the app from the server's cache, so the
+  // same command logs in again at once with every password the app may use ({@link mysqlAppPing}).
   rotation: {
     secrets: [
       dual(PASSWORD.name, {
         begin: () => [
-          unlessNewLogsIn(
-            "mysql",
-            "app",
-            mysqlRoot("ALTER USER 'app'@'%%' IDENTIFIED BY '%s' RETAIN CURRENT PASSWORD;", NEW),
+          bash(
+            [
+              unlessNewLogsIn(
+                "mysql",
+                "app",
+                mysqlRoot("ALTER USER 'app'@'%%' IDENTIFIED BY '%s' RETAIN CURRENT PASSWORD;", NEW),
+              ),
+              mysqlAppPing(OLD),
+              mysqlAppPing(NEW),
+              newFile(),
+            ].join(" && "),
           ),
         ],
         // A discard with no old password left changes nothing.
-        finish: () => [bash(mysqlRoot("ALTER USER 'app'@'%%' DISCARD OLD PASSWORD;"))],
+        finish: () => [
+          bash(
+            `${mysqlRoot("ALTER USER 'app'@'%%' DISCARD OLD PASSWORD;")} && ${mysqlAppPing(NEW)}`,
+          ),
+        ],
         // The old password the only one again (a new primary keeps the retained one until the
         // discard); run again, it changes nothing.
         undo: () => [
           bash(
-            mysqlRoot(
-              "ALTER USER 'app'@'%%' IDENTIFIED BY '%s'; ALTER USER 'app'@'%%' DISCARD OLD PASSWORD;",
-              OLD,
-            ),
+            [
+              mysqlRoot(
+                "ALTER USER 'app'@'%%' IDENTIFIED BY '%s'; ALTER USER 'app'@'%%' DISCARD OLD PASSWORD;",
+                OLD,
+              ),
+              mysqlAppPing(OLD),
+              newFile(PASSWORD_FILE, "OPSCREW_OLD"),
+            ].join(" && "),
           ),
         ],
       }),
@@ -955,7 +999,7 @@ const MARIADB: ServiceSpec = {
   memory: { defaultMb: 384, minimumMb: 256, smallestServerMb: 1024 },
   port: 3306,
   dataDir: "/var/lib/mysql",
-  command: () => keepRootCommand("MARIADB_ROOT_PASSWORD", "mariadbd"),
+  command: mariadbCommand,
   environment: (ctx) => ({
     MARIADB_DATABASE: "app",
     MARIADB_USER: "app",

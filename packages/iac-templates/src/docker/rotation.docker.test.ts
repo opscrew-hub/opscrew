@@ -15,6 +15,8 @@
  * (its users file rewritten, no restart, a fresh first start), NATS (the included token file and
  * its reload) and Garage (the second key, the old one deleted, then the RPC secret by a restart; and
  * a restore's re-login of a copy from before its key's rotation, the old key deleted by its ID).
+ * On MySQL also the app's Node.js drivers (#547), which log in without TLS only while the server has
+ * the login in its cache: after the first start, a restart, FLUSH PRIVILEGES and a rotation.
  *
  * It pulls the pinned images, so it runs only with OPSCREW_DOCKER_TESTS=1. Each case removes its
  * project with its volumes and network, and the run removes the images it pulled.
@@ -441,6 +443,87 @@ async function heldSqlSession(project: Project): Promise<void> {
   expect(held).toContain("exit 0");
 }
 
+/**
+ * Node.js drivers by the name the client below installs them under: mysql2 from before and after
+ * 3.26, which stopped fetching the server's key without TLS, and MariaDB's own (Prisma's adapter
+ * uses it), which never does by default.
+ */
+const NODE_DRIVERS = {
+  "mysql2-before": "mysql2@3.25.0",
+  "mysql2-now": "mysql2@3.27.0",
+  mariadb: "mariadb@3.5.6",
+} as const;
+type NodeDriver = keyof typeof NODE_DRIVERS;
+
+/** What a driver's login came to, as {@link LOGIN_SCRIPT} prints it. */
+interface NodeLogin {
+  ok: boolean;
+  /** The driver's error code, when it failed. */
+  code?: string;
+  /** With `wait`: how long the server answered before the login worked, in milliseconds. */
+  lateMs: number;
+}
+
+/**
+ * Logs in with `<driver> <scheme>://<user>:$P@<host>/app` and runs a query; with `wait`, again and
+ * again until it works, for a server that starts.
+ */
+const LOGIN_SCRIPT = `
+  const [driver, user, host, wait] = process.argv.slice(1);
+  const loaded = await import(driver === "mariadb" ? driver : driver + "/promise.js");
+  const api = loaded.default ?? loaded;
+  const scheme = driver === "mariadb" ? "mariadb" : "mysql";
+  const url = scheme + "://" + user + ":" + process.env.P + "@" + host + ":3306/app";
+  const down = new Set(["ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN",
+    "ETIMEDOUT", "PROTOCOL_CONNECTION_LOST"]);
+  const end = Date.now() + 180000;
+  let answered;
+  for (;;) {
+    try {
+      const connection = await api.createConnection(url);
+      await connection.query("SELECT 1");
+      await connection.end();
+      console.log(JSON.stringify({ ok: true, lateMs: Date.now() - (answered ?? Date.now()) }));
+      break;
+    } catch (error) {
+      if (!down.has(error.code)) answered ??= Date.now();
+      if (wait !== "wait" || Date.now() > end) {
+        console.log(JSON.stringify({ ok: false, code: error.code, lateMs: 0 }));
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+`;
+
+/**
+ * Runs `body` with a login through each of {@link NODE_DRIVERS} from a container of its own on the
+ * project's network, as the app's.
+ */
+async function withNodeDrivers(
+  project: Project,
+  body: (
+    login: (driver: NodeDriver, user: string, password: string, wait?: "wait") => NodeLogin,
+  ) => Promise<void>,
+): Promise<void> {
+  const image = IMAGES.nodeDebian.ref;
+  const name = `${project.name}-node`;
+  remember(image);
+  try {
+    docker(["run", "-d", "--name", name, "--network", project.network, image, "sleep", "3600"]);
+    const packages = Object.entries(NODE_DRIVERS).map(([alias, spec]) => `${alias}@npm:${spec}`);
+    docker(["exec", "-w", "/home/node", name, "npm", "install", "--no-audit", ...packages]);
+    await body((driver, user, password, wait) => {
+      const node = ["node", "--input-type=module", "-e", LOGIN_SCRIPT];
+      const args = [driver, user, project.service.name, ...(wait === undefined ? [] : [wait])];
+      const env = ["-e", `P=${password}`];
+      return JSON.parse(docker(["exec", "-w", "/home/node", ...env, name, ...node, ...args]));
+    });
+  } finally {
+    spawnSync("docker", ["rm", "-f", "-v", name]);
+  }
+}
+
 describe.skipIf(reason !== undefined)(
   "the rotation recipes on Docker (OPSCREW_DOCKER_TESTS=1)",
   { timeout: 1_800_000 },
@@ -542,6 +625,102 @@ describe.skipIf(reason !== undefined)(
         project.run(password.finish(project.ctx), next.password, third);
         expect(app(next.password)).not.toBe(0);
         expect(app(third)).toBe(0);
+      });
+    });
+
+    it("MySQL lets every Node.js driver in after a start, a restart and a rotation (#547)", async () => {
+      const old = newValue("mysql", "password");
+      const rootPassword = newValue("mysql", "root-password");
+      const project = new Project("mysql-login", planOf({ kind: "mysql" }), {
+        password: old,
+        "root-password": rootPassword,
+      });
+      await withProject(project, async () => {
+        await withNodeDrivers(project, async (login) => {
+          // No driver logged in before: the health check's own login is the only one.
+          expect(login("mysql2-now", "app", old)).toMatchObject({ ok: true });
+          expect(login("mariadb", "app", old)).toMatchObject({ ok: true });
+
+          // A login nobody used yet shows what the app's would meet: refused by the drivers that
+          // don't fetch the key, until one that does has logged in with it.
+          const other = newValue("mysql", "password");
+          project.ok(
+            `mysql -u root -e "CREATE USER 'other'@'%' IDENTIFIED BY '$P'; GRANT SELECT ON app.* TO 'other'@'%'"`,
+            { MYSQL_PWD: rootPassword, P: other },
+          );
+          expect(login("mysql2-now", "other", other)).toMatchObject({
+            ok: false,
+            code: "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED",
+          });
+          expect(login("mariadb", "other", other)).toMatchObject({ ok: false });
+          expect(login("mysql2-before", "other", other)).toMatchObject({ ok: true });
+          expect(login("mysql2-now", "other", other)).toMatchObject({ ok: true });
+
+          // A restart empties the cache. The app may connect again before the first health check:
+          // the start's own login is there within about a second of the server's first answer.
+          const restarted = (password: string) => {
+            docker(["restart", project.container()]);
+            const first = login("mysql2-now", "app", password, "wait");
+            console.log(`[iac-templates] after a restart, mysql2 logs in ${first.lateMs} ms late`);
+            expect(first.ok).toBe(true);
+            expect(first.lateMs).toBeLessThan(3_000);
+            for (const driver of ["mariadb", "mysql2-before"] as const) {
+              expect(login(driver, "app", password), driver).toMatchObject({ ok: true });
+            }
+            // Nobody logged in as the other user since.
+            expect(login("mysql2-now", "other", other)).toMatchObject({ ok: false });
+          };
+          restarted(old);
+
+          project.ok(`mysql -u root -e "FLUSH PRIVILEGES"`, { MYSQL_PWD: rootPassword });
+          expect(project.checkHealth()).toBe(0);
+          expect(login("mysql2-now", "app", old)).toMatchObject({ ok: true });
+
+          // A rotation undone, then one finished: each password the app may still use logs in.
+          const next = newValue("mysql", "password");
+          const rotation = rotationOf(project, "password");
+          project.run(rotation.begin(project.ctx), old, next);
+          expect(login("mysql2-now", "app", old)).toMatchObject({ ok: true });
+          expect(login("mysql2-now", "app", next)).toMatchObject({ ok: true });
+          project.run(rotation.undo?.(project.ctx) ?? [], old, next);
+          expect(login("mysql2-now", "app", old)).toMatchObject({ ok: true });
+          expect(login("mysql2-before", "app", next)).toMatchObject({ ok: false });
+          restarted(old);
+          project.run(rotation.begin(project.ctx), old, next);
+          expect(login("mysql2-now", "app", old)).toMatchObject({ ok: true });
+          expect(login("mysql2-now", "app", next)).toMatchObject({ ok: true });
+          project.run(rotation.finish(project.ctx), old, next);
+          expect(login("mysql2-now", "app", next)).toMatchObject({ ok: true });
+          expect(login("mysql2-before", "app", old)).toMatchObject({ ok: false });
+          restarted(next);
+
+          // Neither password is in the container's log, its command or its health check's output.
+          const seen = [
+            docker(["logs", project.container()]),
+            docker([
+              "inspect",
+              "-f",
+              "{{json .State.Health}} {{json .Config.Cmd}}",
+              project.container(),
+            ]),
+          ].join("\n");
+          for (const value of [old, next, rootPassword]) expect(seen).not.toContain(value);
+        });
+      });
+    });
+
+    it("MariaDB lets every Node.js driver in with no login before them (#547)", async () => {
+      const password = newValue("mariadb", "password");
+      const project = new Project("mariadb-login", planOf({ kind: "mariadb" }), {
+        password,
+        "root-password": newValue("mariadb", "root-password"),
+      });
+      await withProject(project, async () => {
+        await withNodeDrivers(project, async (login) => {
+          for (const driver of ["mysql2-now", "mariadb", "mysql2-before"] as const) {
+            expect(login(driver, "app", password), driver).toMatchObject({ ok: true });
+          }
+        });
       });
     });
 
