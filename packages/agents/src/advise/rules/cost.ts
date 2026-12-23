@@ -186,7 +186,7 @@ function worthMoving(before: CostEstimate, offer: ComputeOffer, saving: number):
   return cents(saving) * MOVE_SAVING_PARTS >= cents(before.monthly.amount) && covered;
 }
 
-/** `€5.50 (incl. VAT, estimate as of 2026-11-11)`: a side's price, its VAT and where it is from. */
+/** `€6.40 (excl. VAT, estimate as of 2026-12-23)`: a side's price, its VAT and where it is from. */
 export function sideText(cost: CostEstimate): string {
   const vat = taxLabel(cost.monthly.currency, cost.pricesIncludeVat);
   return `${formatMoney(cost.monthly)} (${vat}, ${priceLabel(cost)})`;

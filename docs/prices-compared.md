@@ -40,10 +40,10 @@ app answering on its own HTTPS hostname, with no human time in it (see
 ### Contabo
 
 Contabo was not part of the comparison above, and design was not run against it. From Contabo's
-price list of 2026-11-11, its smallest plan, Cloud VPS 4 (4 vCPU, 8 GB, 100 GB disk), holds what
+order page of 2026-12-23, its smallest plan, Cloud VPS 4 (4 vCPU, 8 GB, 100 GB disk), holds what
 design asks for this app (2 vCPU, 4 GB, 60 GB):
-- **€5.50 a month,** including VAT, unlike the other prices on this page, on a monthly contract.
-- **A one-time setup fee** on top, whose amount Contabo's page doesn't give.
+- **€6.40 a month in the EU,** before VAT, on a monthly contract. Other regions add a location fee.
+- **A one-time setup fee of €2.00** on top, before VAT.
 - **No provider backups:** OpsCrew's own snapshots cover the data
   (see [Snapshots and restores](guide/snapshots.md)).
 - **At least a month:** a removal ends the contract at the end of its term

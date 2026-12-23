@@ -3,6 +3,7 @@ import type { LinodeClient, LinodeType } from "./client";
 import {
   SNAPSHOT_PER_GB_HOUR,
   SNAPSHOT_PER_GB_MONTH,
+  SNAPSHOT_PRICE_AS_OF,
   STATIC_BACKUP_PERCENT,
   STATIC_LOCATIONS,
   STATIC_PRICES_AS_OF,
@@ -21,6 +22,8 @@ function toOffers(
 ): ComputeOffer[] {
   if (!INCLUDED_CLASSES.has(type.class) || type.memory < 1024) return [];
   const overrides = new Map((type.region_prices ?? []).map((r) => [r.id, r]));
+  const backups = type.addons?.backups;
+  const backupOverrides = new Map((backups?.region_prices ?? []).map((r) => [r.id, r]));
   const cpuType = type.class === "dedicated" ? "dedicated" : "shared";
   const memoryGb = Math.round((type.memory / 1024) * 10) / 10;
   const diskGb = Math.round(type.disk / 1024);
@@ -60,6 +63,11 @@ function toOffers(
       asOf,
     };
     if (hourly !== undefined) offer.hourly = { amount: hourly, currency: "USD" };
+    // The region's own backup price, never the base one where the region has an entry.
+    const backupsMonthly = (backupOverrides.get(location) ?? backups?.price)?.monthly ?? undefined;
+    if (backupsMonthly !== undefined) {
+      offer.backupsMonthly = { amount: backupsMonthly, currency: "USD" };
+    }
     out.push(offer);
   }
   return out;
@@ -125,7 +133,7 @@ export class LinodeCatalog implements ComputeCatalog {
       backupPercent: STATIC_BACKUP_PERCENT,
       snapshotPerGbMonth: SNAPSHOT_PER_GB_MONTH,
       snapshotPerGbHour: SNAPSHOT_PER_GB_HOUR,
-      snapshotRateAsOf: STATIC_PRICES_AS_OF,
+      snapshotRateAsOf: SNAPSHOT_PRICE_AS_OF,
       pricesIncludeVat: false,
       source: "live",
       asOf,
@@ -146,7 +154,7 @@ export class StaticLinodeCatalog implements ComputeCatalog {
       backupPercent: STATIC_BACKUP_PERCENT,
       snapshotPerGbMonth: SNAPSHOT_PER_GB_MONTH,
       snapshotPerGbHour: SNAPSHOT_PER_GB_HOUR,
-      snapshotRateAsOf: STATIC_PRICES_AS_OF,
+      snapshotRateAsOf: SNAPSHOT_PRICE_AS_OF,
       pricesIncludeVat: false,
       source: "static",
       asOf: STATIC_PRICES_AS_OF,

@@ -20,9 +20,8 @@ dated list, since netcup has no public price API.
   servers or cancel billing contracts. You order the server once in netcup's Customer Control Panel
   (CCP). OpsCrew adopts that exact server id through the Server Control Panel (SCP) REST API, never
   wiping or reinstalling it, and then sets it up over SSH as a server you own.
-- **Monthly contracts:** 1-month flexible contracts carry a one-time setup fee (€4.20 net / €5.00
-  incl. 19% German VAT); 12-month and 24-month contracts have €0 setup fee. Prices are shown in EUR
-  before VAT.
+- **Monthly contracts:** OpsCrew shows the prices of netcup's 1-month contract, in EUR before VAT.
+  It has no setup fee. The 12-month and 24-month contracts cost less a month.
 
 Choose one of [the hourly cloud providers](index.md#where-your-app-runs) instead when you want
 OpsCrew to create and delete servers automatically by the hour via API without a portal order step.
@@ -83,10 +82,10 @@ export NETCUP_SCP_REFRESH_TOKEN=…
    ```
 
 3. **`npx opscrew design`:** recommends the smallest x86 G12.5 plan that fits your app, at the
-   location for your users' region (below), with its net EUR monthly price from the dated list
-   (`2026-12-06`) and the one-time setup fee of a 1-month contract beside it, and records the plan
-   and the location in `opscrew/plan.yaml`. It only prices
-   the server: if it recommends a larger plan than the one you ordered, upgrade it in CCP.
+   location for your users' region (below), with its monthly price in EUR before VAT from the dated
+   list (`2026-12-23`), the public IPv4 address counted in, and records the plan and the location in
+   `opscrew/plan.yaml`. It only prices the server: if it recommends a larger plan than the one you
+   ordered, upgrade it in CCP.
 4. **`npx opscrew adapt`:** prepares the app for container deployment, as on any other provider.
 5. **`npx opscrew provision`:** in this order, and nothing changes before your first approval:
    1. **Reads, only:** checks the netcup credentials, then lists your account's servers. The id
@@ -123,27 +122,32 @@ export NETCUP_SCP_REFRESH_TOKEN=…
 
 ## Plans, locations and prices
 
-Prices come from `netcup.com` read on **2026-12-06**, converted from 19% German VAT gross to net
-EUR (excl. VAT) for 1-month flexible contracts (€4.20 net setup fee):
+Prices are in EUR a month before VAT on a 1-month contract, read on `netcup.com` on **2026-12-23**.
+The public IPv4 address is €0.50 a month on top of each:
 
-| Plan | Line | vCPU | RAM | Disk | `EU` (EUR/mo) | `NUE`/`VIE`/`AMS`/`MNZ` | `SIN` |
-|---|---|---|---|---|---|---|---|
-| `vps-500-g12.5` | VPS x86 | 2 shared | 4 GB | 64 GB | 6.29 | 7.29 | 13.61 |
-| `vps-1000-g12.5` | VPS x86 | 4 shared | 8 GB | 128 GB | 11.35 | 13.12 | 25.51 |
-| `vps-2000-g12.5` | VPS x86 | 8 shared | 16 GB | 256 GB | 21.44 | 24.71 | 43.94 |
-| `vps-4000-g12.5` | VPS x86 | 12 shared | 32 GB | 512 GB | 36.41 | 41.94 | 72.40 |
-| `vps-8000-g12.5` | VPS x86 | 16 shared | 64 GB | 1 TB | 54.07 | 62.25 | 102.45 |
-| `vps-arm-1000-g12.5` | VPS ARM64 | 4 shared | 8 GB | 128 GB | 11.35 | 13.12 | — |
-| `vps-arm-2000-g12.5` | VPS ARM64 | 8 shared | 16 GB | 256 GB | 21.44 | 24.71 | — |
-| `rs-1000-g12.5` | Root Server | 4 dedicated | 8 GB | 256 GB | 15.10 | 16.79 | 27.95 |
-| `rs-2000-g12.5` | Root Server | 8 dedicated | 16 GB | 512 GB | 27.64 | 31.83 | 52.81 |
-| `rs-4000-g12.5` | Root Server | 12 dedicated | 32 GB | 1 TB | 49.55 | 57.10 | 94.75 |
+| Plan | Line | vCPU | RAM | Disk | `EU` | `NUE`/`VIE`/`MNZ` | `AMS` | `SIN` |
+|---|---|---|---|---|---|---|---|---|
+| `vps-500-g12.5` | VPS x86 | 2 shared | 4 GB | 64 GB | 7.48 | 8.68 | 8.68 | 16.20 |
+| `vps-1000-g12.5` | VPS x86 | 4 shared | 8 GB | 128 GB | 13.51 | 15.61 | 15.61 | 30.36 |
+| `vps-2000-g12.5` | VPS x86 | 8 shared | 16 GB | 256 GB | 25.51 | 29.41 | 29.41 | 52.29 |
+| `vps-4000-g12.5` | VPS x86 | 12 shared | 32 GB | 512 GB | 43.33 | 49.91 | 49.91 | 86.16 |
+| `vps-8000-g12.5` | VPS x86 | 16 shared | 64 GB | 1 TB | 64.34 | 74.08 | 74.08 | 121.91 |
+| `vps-500-arm-g12.5` | VPS ARM64 | 2 shared | 4 GB | 64 GB | 7.48 | 8.68 | 8.68 | — |
+| `vps-1000-arm-g12.5` | VPS ARM64 | 4 shared | 8 GB | 128 GB | 13.51 | 15.61 | 15.61 | — |
+| `vps-2000-arm-g12.5` | VPS ARM64 | 8 shared | 16 GB | 256 GB | 25.51 | 29.41 | 29.41 | — |
+| `rs-500-g12.5` | Root Server | 2 dedicated | 4 GB | 64 GB | 11.99 | 13.86 | — | 18.30 |
+| `rs-1000-g12.5` | Root Server | 4 dedicated | 8 GB | 128 GB | 20.50 | 23.65 | — | 33.15 |
+| `rs-2000-g12.5` | Root Server | 8 dedicated | 16 GB | 256 GB | 38.83 | 44.73 | — | 57.81 |
+| `rs-4000-g12.5` | Root Server | 12 dedicated | 32 GB | 512 GB | 74.70 | 85.99 | — | 100.01 |
+| `rs-8000-g12.5` | Root Server | 16 dedicated | 64 GB | 1 TB | 142.93 | 164.44 | — | 174.55 |
 
 - **Locations:** `NUE` (Nuremberg), `VIE` (Vienna), `AMS` (Amsterdam), `MNZ` (Manassas, US East),
   `SIN` (Singapore) and `EU` (netcup-chosen EU datacenter).
 - **Which location design prices:** the first for your users' region: `NUE` for Central Europe,
   `AMS` for Northern Europe, `MNZ` for the United States, and `SIN` for Southeast Asia.
-- **IPv4 and IPv6:** every plan includes one public IPv4 address and a `/64` IPv6 prefix.
+- **IPv4 and IPv6:** every plan includes a `/64` IPv6 prefix. The public IPv4 address is an option
+  that costs €0.50 a month before VAT. OpsCrew needs it, so choose it when you order; design counts
+  it in the server's price.
 
 ## Hypervisor firewall
 

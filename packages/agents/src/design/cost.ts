@@ -170,7 +170,7 @@ export interface NonLiveRates {
  * extras have none. Empty for a static offer: the whole estimate is then dated as one.
  */
 function nonLiveRates(
-  offer: Pick<ComputeOffer, "provider" | "source">,
+  offer: Pick<ComputeOffer, "provider" | "source" | "backupsMonthly">,
   extras: ProviderExtras,
   options: { backups: boolean },
 ): NonLiveRates {
@@ -187,7 +187,8 @@ function nonLiveRates(
   };
   const out: NonLiveRates = {};
   if (extras.ipv4Monthly !== undefined && extras.source !== "live") out.ipv4 = published;
-  if (options.backups) {
+  // An offer's own backup price was read with the offer.
+  if (options.backups && offer.backupsMonthly === undefined) {
     if (extras.backupPercent === undefined) {
       out.backups = {
         rate: "OpsCrew's default rate",
@@ -238,9 +239,10 @@ export function offerTerms(offer: ComputeOffer, extras: ProviderExtras): string[
  * separately) + automated backups (percentage of the server price) when `backups` is on, never at
  * a provider that offers none through OpsCrew (`offering.providerBackups` false), nor at one that
  * prices them only on its order page (`offering.backupsPrice` `order-page`, Contabo): design says
- * so beside the price instead of counting them at any figure. The
- * backup percentage comes from `extras`, else `options.backupPercent` (the provider profile's),
- * else 20. Each line is rounded to cents and the total is their sum, in the offer's currency.
+ * so beside the price instead of counting them at any figure. The backups cost the offer's own
+ * price (`backupsMonthly`, Linode), else a percentage: the one in `extras`, else
+ * `options.backupPercent` (the provider profile's), else 20. Each line is rounded to cents and the
+ * total is their sum, in the offer's currency.
  *
  * The estimate is `live` only when every number in it was read from the provider's API in this
  * run. With a live offer, a line whose rate was not (see {@link nonLiveRates}) names where it comes
@@ -287,7 +289,21 @@ export function pricedOffer(
       ...billed(extras.ipv4Hourly),
     });
   }
-  if (options.backups) {
+  const { backupsMonthly } = offer;
+  if (options.backups && backupsMonthly !== undefined) {
+    breakdown.push({
+      item: "Automated backups",
+      provider: offer.provider,
+      monthly: convertMoney(backupsMonthly, currency),
+      // Billed as the server is: the same share of its hourly price as of its monthly one.
+      ...billed(
+        offer.hourly && {
+          ...offer.hourly,
+          amount: (offer.hourly.amount * backupsMonthly.amount) / offer.monthly.amount,
+        },
+      ),
+    });
+  } else if (options.backups) {
     breakdown.push({
       item: `Automated backups (${percent}% of the server price)`,
       ...(rates.backups ? { priceSource: rates.backups.priceSource } : {}),

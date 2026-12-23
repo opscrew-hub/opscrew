@@ -80,20 +80,23 @@ export CNTB_OAUTH2_CLIENT_ID=… CNTB_OAUTH2_CLIENT_SECRET=… CNTB_OAUTH2_USER=
 ## Plans and prices
 
 **Cloud VPS (`V153` / Cloud VPS 4 and up) is Contabo's cheapest line OpsCrew creates**, starting at
-Cloud VPS 4 (4 vCPU, 8 GB, 100 GB SSD) for €5.50 a month before VAT plus a €2.00 one-time setup
-fee.
+Cloud VPS 4 (4 vCPU, 8 GB, 100 GB SSD) for €6.40 a month before VAT in the EU, plus a €2.00
+one-time setup fee.
 
-| Plan | vCPU | Memory | Disk (SSD) | Snapshots included | EUR a month, before VAT |
-|---|---|---|---|---|---|
-| Cloud VPS 4 | 4 | 8 GB | 100 GB | 1 | 5.50 |
-| Cloud VPS 6 | 6 | 12 GB | 200 GB | 2 | 7.50 |
-| Cloud VPS 8 | 8 | 24 GB | 300 GB | 3 | 14.00 |
-| Cloud VPS 12 | 12 | 48 GB | 400 GB | 3 | 25.00 |
+Prices are in EUR a month, before VAT:
+
+| Plan | vCPU | Memory | Disk (SSD) | Snapshots included | EU | US East | US West | Singapore |
+|---|---|---|---|---|---|---|---|---|
+| Cloud VPS 4 | 4 | 8 GB | 100 GB | 1 | 6.40 | 7.95 | 7.70 | 8.90 |
+| Cloud VPS 6 | 6 | 12 GB | 200 GB | 2 | 8.30 | 10.70 | 10.30 | 12.25 |
+| Cloud VPS 8 | 8 | 24 GB | 300 GB | 3 | 15.50 | 20.25 | 19.50 | 23.35 |
+| Cloud VPS 12 | 12 | 48 GB | 400 GB | 3 | 27.00 | 35.55 | 34.15 | 41.05 |
 
 - **From a dated list.** Contabo has no price API, so OpsCrew's prices come from
-  [Contabo's VPS page](https://contabo.com/en/vps/), read on 2026-11-11. Design and advise show
-  that date next to every Contabo price. The page names no extra charge for other regions, so
-  OpsCrew uses the same prices everywhere.
+  the order pages behind [Contabo's VPS page](https://contabo.com/en/vps/), read on 2026-12-23.
+  Design and advise show that date next to every Contabo price.
+- **A location fee outside the EU.** Contabo adds it every month, and only its order page shows it.
+  OpsCrew's prices for the other regions include it.
 - **Before VAT.** Contabo adds your country's VAT when you order. OpsCrew shows every provider's
   prices before VAT.
 - **A setup fee on Cloud VPS 4.** Contabo charges €2.00 once, before VAT, for a Cloud VPS 4 on a
