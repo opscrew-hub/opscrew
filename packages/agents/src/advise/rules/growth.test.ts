@@ -188,7 +188,7 @@ describe("an app with several copies", () => {
   });
 
   it("proposes one fewer when all were idle and the rest hold the load", () => {
-    const idle = { cpuP95: 0.12, loadOverCpus: 0, memoryP95: 0.3 };
+    const idle = { cpuP95: 0.12, loadOverCpus: 0, memoryP95: 0.25 };
     const proposals = growth(readingsOf(two, { servers: figures({ app: idle, web2: idle }) }));
     expect(ids(proposals)).toEqual(["cost.app.one-fewer-copy"]);
     const [fewer] = proposals;
@@ -199,12 +199,12 @@ describe("an app with several copies", () => {
     });
     expect((fewer?.price?.before ?? 0) - (fewer?.price?.after ?? 0)).toBeCloseTo(5.99, 2);
     expect(texts(fewer)).toContain(
-      "The CPUs and memory of server app hold all of it, and stay at or under 70% in use [about 24% of the CPUs and 60% of the memory]",
+      "The CPUs and memory of server app hold all of it, and stay at or under 60% in use [about 24% of the CPUs and 50% of the memory]",
     );
   });
 
   it("proposes none fewer for a busy hour, a week not read yet, or a server that does more", () => {
-    const idle = { cpuP95: 0.12, loadOverCpus: 0, memoryP95: 0.3 };
+    const idle = { cpuP95: 0.12, loadOverCpus: 0, memoryP95: 0.25 };
     for (const past of [
       { ...idle, days: 6 },
       { ...idle, loadOverCpus: 0.1 },
@@ -233,9 +233,9 @@ describe("an app with several copies", () => {
           }),
         ),
       );
-    // web3's 20% goes to app and web2, half each.
-    expect(of(0.55)).toEqual(["cost.app.one-fewer-copy"]);
-    expect(of(0.65)).toEqual([]);
+    // web3's 20% goes to app and web2, half each: 60% of app at the most.
+    expect(of(0.45)).toEqual(["cost.app.one-fewer-copy"]);
+    expect(of(0.55)).toEqual([]);
   });
 
   it("never judges copies autoscaling keeps idle", () => {
@@ -267,7 +267,7 @@ describe("an app with several copies", () => {
       }),
     );
     expect(ids(more)).toEqual(["size.app.worker-jobs-copy"]);
-    const idle = { cpuP95: 0.1, loadOverCpus: 0, memoryP95: 0.3 };
+    const idle = { cpuP95: 0.1, loadOverCpus: 0, memoryP95: 0.25 };
     const fewer = growth(readingsOf(plan, { servers: figures({ app: idle, jobs2: idle }) }));
     expect(ids(fewer)).toEqual(["cost.app.worker-jobs-one-fewer-copy"]);
     expect(fewer[0]?.server).toBe("jobs2");

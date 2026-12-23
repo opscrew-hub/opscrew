@@ -22,10 +22,12 @@ import {
   type ProposalPrice,
   type Readings,
   type Reason,
+  type ServerReadings,
   THRESHOLDS,
 } from "../types";
 import {
   cloudServers,
+  diskFilling,
   historyBasis,
   isPriced,
   offerText,
@@ -39,6 +41,7 @@ import {
   sizeOf,
   withoutStop,
 } from "./shared";
+import { atLimit } from "./size";
 
 /** One of the app's processes that can have several copies, one on each of its servers. */
 export interface CopyGroup {
@@ -75,6 +78,39 @@ export function copyGroups(plan: DeployPlan): CopyGroup[] {
         scaled: scaled.has(worker.name),
       })),
   ];
+}
+
+/**
+ * True when `service` has too little memory or doesn't stay up on a server: it was killed for lack
+ * of memory, reached its memory limit or restarted `restarts` times or more.
+ */
+export function inTrouble(service: string, figures: ServerReadings): boolean {
+  const { now, history } = figures;
+  const past = history?.containers.find((c) => c.service === service);
+  const restarts =
+    history === undefined
+      ? now.containers.filter((c) => c.service === service).map((c) => c.restarts)
+      : [past?.restarts ?? 0];
+  return (
+    (past?.oomKills ?? 0) > 0 ||
+    restarts.some((count) => count >= THRESHOLDS.restarts) ||
+    atLimit({ service, container: { kind: "web" }, words: service, copies: 1 }, figures) !==
+      undefined
+  );
+}
+
+/**
+ * True when a removal among `group`'s servers would move work to where it already goes wrong: its
+ * process is {@link inTrouble} on one of them, or the disk of one is filling.
+ */
+export function cantTakeMore(readings: Readings, group: CopyGroup): boolean {
+  return group.servers.some((name) => {
+    const figures = readings.servers[name];
+    return (
+      figures !== undefined &&
+      (diskFilling(name, figures) !== undefined || inTrouble(group.process, figures))
+    );
+  });
 }
 
 /** True when `server` holds the copy of `process` and nothing else of the plan. */
