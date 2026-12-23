@@ -53,6 +53,27 @@ describe("@opscrew/git-gitlab remote & image parsing", () => {
     expect(parseGitLabRemote("https://github.com/acme/shop.git")).toBeUndefined();
   });
 
+  it("keeps the port of a web address and drops SSH's", () => {
+    const env = { GITLAB_HOST: "code.example.com:8443" };
+    expect(parseGitLabRemote("https://code.example.com:8443/team/api.git", env)?.host).toBe(
+      "code.example.com:8443",
+    );
+    expect(parseGitLabRemote("https://gitlab.example.com:8443/team/api.git")?.host).toBe(
+      "gitlab.example.com:8443",
+    );
+    expect(parseGitLabRemote("ssh://git@gitlab.example.com:2222/team/api.git")?.host).toBe(
+      "gitlab.example.com",
+    );
+    expect(
+      parseGitLabRemote("https://code.example.com:8443/team/api.git", {
+        GITLAB_HOST: "code.example.com",
+      })?.fullPath,
+    ).toBe("team/api");
+    expect(gitlabContainerImage({ host: "gitlab.example.com:8443", fullPath: "team/api" })).toBe(
+      "registry.gitlab.example.com/team/api",
+    );
+  });
+
   it("computes lower-case GitLab Container Registry image names", () => {
     expect(gitlabContainerImage({ host: "gitlab.com", fullPath: "Acme/Team/Shop" })).toBe(
       "registry.gitlab.com/acme/team/shop",
@@ -446,6 +467,29 @@ describe("GitLabClient REST API v4", () => {
       const text = error instanceof Error ? error.message : String(error);
       return !text.includes(leakedSecret);
     });
+  });
+
+  it("doesn't count a project without a visibility as private", async () => {
+    const { fetch } = fakeFetch(
+      {
+        "GET /projects/acme%2Fshop": {
+          body: {
+            id: 1,
+            path_with_namespace: "acme/shop",
+            web_url: "https://gitlab.com/acme/shop",
+          },
+        },
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    const info = await new GitLabClient({ token, fetch }).getRepo({
+      host: "gitlab.com",
+      owner: "acme",
+      repo: "shop",
+      fullPath: "acme/shop",
+    });
+    expect(info.private).toBe(false);
+    expect(info.visibility).toBeUndefined();
   });
 
   it("creates merge requests, triggers pipelines, and creates glrt- project runners", async () => {

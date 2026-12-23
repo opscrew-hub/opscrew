@@ -11,14 +11,16 @@ export function normalizeGitLabHost(raw: string | undefined): string | undefined
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/** An address's host and path; the port only of a web address, since SSH has one of its own. */
 function splitGenericGitUrl(url: string): { host: string; fullPath: string } | undefined {
   const trimmed = url.trim();
   const schemeMatch =
-    /^(?:https?|ssh):\/\/(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?\/(.+?)(?:\.git)?\/?$/i.exec(trimmed);
+    /^(https?|ssh):\/\/(?:[^@/\s]+@)?([^:/\s]+)(:\d+)?\/(.+?)(?:\.git)?\/?$/i.exec(trimmed);
   if (schemeMatch) {
+    const [, scheme = "", hostname = "", port = "", path = ""] = schemeMatch;
     return {
-      host: (schemeMatch[1] as string).toLowerCase(),
-      fullPath: (schemeMatch[2] as string).replace(/^\/+/, "").replace(/\/+$/, ""),
+      host: `${hostname}${/^http/i.test(scheme) ? port : ""}`.toLowerCase(),
+      fullPath: path.replace(/^\/+/, "").replace(/\/+$/, ""),
     };
   }
   const scpMatch = /^(?:[^@:\s]+@)?([a-z0-9.-]+):([^/\s].*?)(?:\.git)?\/?$/i.exec(trimmed);
@@ -32,11 +34,12 @@ function splitGenericGitUrl(url: string): { host: string; fullPath: string } | u
 }
 
 function isGitLabHost(host: string, env?: Record<string, string | undefined>): boolean {
-  if (host === "gitlab.com") return true;
+  const hostname = host.replace(/:\d+$/, "");
+  if (hostname === "gitlab.com") return true;
   if (env?.OPSCREW_GIT_PLATFORM?.trim().toLowerCase() === "gitlab") return true;
   const configured = normalizeGitLabHost(env?.GITLAB_HOST);
-  if (configured !== undefined && host === configured) return true;
-  return /(?:^|\.)gitlab(?:\.|$)/i.test(host);
+  if (configured !== undefined && (host === configured || hostname === configured)) return true;
+  return /(?:^|\.)gitlab(?:\.|$)/i.test(hostname);
 }
 
 /**
@@ -75,7 +78,9 @@ export function gitlabContainerImage(
 ): string {
   const host =
     registryHost?.trim() ||
-    (remote.host === "gitlab.com" ? "registry.gitlab.com" : `registry.${remote.host}`);
+    (remote.host === "gitlab.com"
+      ? "registry.gitlab.com"
+      : `registry.${remote.host.replace(/:\d+$/, "")}`);
   const suffix = appKey === undefined ? "" : `/${appKey}`;
   return `${host}/${remote.fullPath}${suffix}`.toLowerCase();
 }

@@ -110,13 +110,14 @@ function toPipelineRun(p: z.infer<typeof PipelineSchema>): GitPlatformPipelineRu
 }
 
 function toRepoInfo(project: z.infer<typeof ProjectSchema>): GitPlatformRepoInfo {
-  const visibility = project.visibility ?? "private";
+  // Without one nothing says the project is private, so it doesn't count as such.
+  const { visibility } = project;
   return {
     id: project.id,
     fullPath: project.path_with_namespace,
     defaultBranch: project.default_branch ?? "main",
-    private: visibility !== "public",
-    visibility,
+    private: visibility !== undefined && visibility !== "public",
+    ...(visibility === undefined ? {} : { visibility }),
     webUrl: project.web_url,
   };
 }
