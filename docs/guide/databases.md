@@ -440,6 +440,28 @@ pooler, which resets it (`DISCARD ALL`) and hands it to the next request, alread
   that waits until one is free, which for PHP's short requests is a matter of milliseconds.
 - **At most 100 waiting or open:** past 100 connections to the pooler at once, it refuses new ones.
 
+### Changing its limits
+
+Set `poolSize` (the 20) and `maxClients` (the 100) next to `pooler` in `opscrew/plan.yaml`, then run
+`npx opscrew design`, `npx opscrew provision` and deploy:
+
+```yaml
+    options:
+      logins: separate
+      pooler: pgbouncer
+      poolSize: 40
+      maxClients: 400
+```
+
+- **Both need the pooler,** and `maxClients` can't be below `poolSize`. One you leave out keeps its
+  default, so a `maxClients` below 20 needs a smaller `poolSize` too.
+- **The pool must fit PostgreSQL.** PostgreSQL takes 100 connections and keeps 3 for its superuser,
+  which leaves 97 for the pool and everything that connects directly. Design counts one connection
+  for the release command and one for each copy of each worker on each of its servers, and refuses a
+  `poolSize` that doesn't fit beside them, with the numbers and the largest that does.
+- **What it can't count:** a worker that opens several connections of its own, or anything else you
+  connect to the database, such as a dashboard or a script. Leave room for those yourself.
+
 ### Apps in other languages
 
 Apps in Node.js, Python, Ruby, Go and most other languages keep their own pool of connections

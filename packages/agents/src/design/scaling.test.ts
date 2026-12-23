@@ -28,6 +28,7 @@ import {
 import { placementEstimate } from "./placement";
 import { runDesign } from "./run";
 import {
+  checkPoolSize,
   copyLatencyWarnings,
   copyServerLimits,
   loadBalancerDesignLines,
@@ -241,6 +242,83 @@ describe("pgBouncerScaling", () => {
   });
 });
 
+describe("checkPoolSize (100, FR-10022)", () => {
+  /** A plan whose PostgreSQL has the pooler with `poolSize`, a release command and `workers`. */
+  const pooledPlan = (
+    poolSize: number | undefined,
+    o: { release?: boolean; workers?: object[] } = {},
+  ): DeployPlan => {
+    const base = multiCopyPlan();
+    return DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, ...(o.release ? { releaseCommand: "node migrate.js" } : {}) },
+      processes: { workers: o.workers ?? [], cron: [] },
+      services: base.services.map((service) =>
+        service.kind === "postgres"
+          ? {
+              ...service,
+              options: {
+                logins: "separate",
+                pooler: "pgbouncer",
+                ...(poolSize === undefined ? {} : { poolSize, maxClients: 400 }),
+              },
+            }
+          : service,
+      ),
+    });
+  };
+  const worker = (name: string, count: number, more: object = {}) => ({
+    name,
+    command: `node ${name}.js`,
+    source: "user",
+    count,
+    ...more,
+  });
+  const refusal = (plan: DeployPlan): OpsCrewError | undefined => {
+    try {
+      checkPoolSize(plan, "opscrew/plan.yaml");
+      return undefined;
+    } catch (error) {
+      if (error instanceof OpsCrewError) return error;
+      throw error;
+    }
+  };
+
+  it("takes a pool that fits beside the release and every worker copy, and refuses one more", () => {
+    const o = {
+      release: true,
+      workers: [
+        worker("jobs", 3, { servers: ["web2"] }),
+        worker("mail", 1),
+        worker("off", 10, { enabled: false }),
+      ],
+    };
+    // 100 - 3 reserved - 1 release - 3 on each of 2 servers - 1.
+    expect(refusal(pooledPlan(89, o))).toBeUndefined();
+    const refused = refusal(pooledPlan(90, o));
+    expect(refused?.code).toBe("INVALID_INPUT");
+    expect(refused?.message).toBe(
+      "The pool of PostgreSQL db is too large: PostgreSQL takes 100 connections (max_connections) and keeps 3 for its superuser, which leaves 97, but the plan needs at least 98: 90 for PgBouncer (poolSize), 1 for the release command, 6 for worker jobs (3 on each of 2 servers) and 1 for worker mail. opscrew/plan.yaml was not changed.",
+    );
+    expect(refused?.hint).toBe(
+      "Set poolSize under the options of db in opscrew/plan.yaml to 89 or less, or run fewer worker copies (count or servers under processes.workers), then run `opscrew design` again.",
+    );
+  });
+
+  it("counts the pool alone without a release command or workers", () => {
+    expect(refusal(pooledPlan(97))).toBeUndefined();
+    expect(refusal(pooledPlan(98))?.hint).toBe(
+      "Set poolSize under the options of db in opscrew/plan.yaml to 97 or less, then run `opscrew design` again.",
+    );
+  });
+
+  it("asks for fewer worker copies when they leave no connection, and only of a plan with poolSize", () => {
+    const workers = Array.from({ length: 10 }, (_, i) => worker(`w${i}`, 10));
+    expect(refusal(pooledPlan(1, { workers }))?.hint).toContain("Run fewer worker copies");
+    expect(refusal(pooledPlan(undefined, { workers }))).toBeUndefined();
+  });
+});
+
 describe("copyLatencyWarnings", () => {
   it("stays silent when copy server and database share the same provider and region", () => {
     expect(copyLatencyWarnings(multiCopyPlan())).toEqual([]);
@@ -295,6 +373,35 @@ describe("copyLatencyWarnings", () => {
 });
 
 describe("runDesign scaling integration", () => {
+  it("keeps the pooler's limits across re-designs and refuses a pool too large, plan.yaml unchanged (100)", async () => {
+    const deps = await setup();
+    const design = () => runDesign(deps, { catalog: euCatalog(), keys: testKeyMaker() });
+    const setLimits = (limits: object) =>
+      editPlan(deps, (raw) => {
+        for (const service of raw.services as Record<string, unknown>[]) {
+          if (service.kind !== "postgres") continue;
+          service.options = { logins: "separate", pooler: "pgbouncer", ...limits };
+        }
+      });
+    await design();
+    await setLimits({ poolSize: 40, maxClients: 400 });
+    const { plan } = await design();
+    expect(plan.services.find((s) => s.kind === "postgres")?.options).toEqual({
+      logins: "separate",
+      pooler: "pgbouncer",
+      poolSize: 40,
+      maxClients: 400,
+    });
+
+    await setLimits({ poolSize: 98, maxClients: 400 });
+    const before = await readFile(deps.paths.files.plan, "utf8");
+    await expect(design()).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("98 for PgBouncer (poolSize)"),
+    });
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+  });
+
   it("preserves app.servers, worker servers, and scaling across re-designs, sizes copy servers, enables PgBouncer, and warns on statelessIssues", async () => {
     const facts: ProjectFacts = {
       ...nextPostgresFacts(),

@@ -307,7 +307,7 @@ import {
 } from "./python-runtime";
 import { releaseCommandNote } from "./release";
 import { resolveRuntime } from "./runtime-version";
-import { withLoadBalancerCost } from "./scaling";
+import { checkPoolSize, withLoadBalancerCost } from "./scaling";
 import { applied, appServerChange, deployedAppServer } from "./server-changes";
 import {
   buildServerlessOption,
@@ -2250,6 +2250,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     whole !== undefined && !answeredLater && samePlan(designed, whole) ? whole : designed;
   // Reject grants the native backend cannot enforce before replacing a working plan.
   if (inputs.declared?.game?.agent?.enabled) checkGameServerAgent(plan);
+  checkPoolSize(plan, toPosixRelative(paths.root, paths.files.plan));
   if (shares !== undefined) {
     requireSharedEdge(plan, shares.first, {
       planFile: toPosixRelative(paths.root, paths.files.plan),
