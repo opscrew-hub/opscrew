@@ -12,6 +12,7 @@ import {
 } from "../testing";
 import {
   caught,
+  crashAfter,
   drive,
   everythingPrinted,
   expectGated,
@@ -20,6 +21,7 @@ import {
   trail,
 } from "./__fixtures__/assert";
 import { abortRetarget } from "./abort";
+import { finishRetarget } from "./finish";
 
 /** The digest of the image the deploy before the copy left on the new server, shortened. */
 const DEPLOYED = `sha256:${"e".repeat(12)}`;
@@ -178,6 +180,116 @@ describe.skipIf(!findExecutable("git"))(
       expect(h.hosts.host(OLD_IPV4)).toMatchObject({ app: true, db: "orders before the move" });
       expectGated(h.events, true);
       await expectNoLeak(h);
+    });
+  },
+);
+
+/**
+ * What the deploy runs of `h` say (#509): `live` for the line that names the version, which a run
+ * prints only when no move's marker is there, `waiting` for one a marker holds or leaves to the move.
+ */
+function deployLines(h: MoveHarness): string[] {
+  const said: string[] = [];
+  const deploy = h.hosts.deploy.bind(h.hosts);
+  h.hosts.deploy = (ip, image) => {
+    const outcome = deploy(ip, image);
+    said.push(outcome === "deployed" ? "live" : outcome === "failed" ? "failed" : "waiting");
+    return outcome;
+  };
+  return said;
+}
+
+/** A push to the branch: the workflow deploys where the secrets point. */
+const push = (h: MoveHarness) => h.hosts.deploy(h.github.secrets.get("OPSCREW_HOST") ?? "none");
+
+describe.skipIf(!findExecutable("git")).each([
+  ["an app without data", { postgres: false }, {}],
+  ["an app whose data all starts empty", {}, { empty: ["db"] }],
+] as const)(
+  "#509: no deploy of a move is live before the switch: %s",
+  (_name, harness, options) => {
+    const start = async () => {
+      const h = await moveHarness({ dns: "other", interactive: false, ...harness });
+      const said = deployLines(h);
+      // The check from outside would reach the old side, which answers.
+      const outside: string[] = [];
+      h.github.checkFromOutside = (host) => {
+        outside.push(host);
+        return true;
+      };
+      const stop = await drive(h, options);
+      expect(stop).toMatchObject({ step: "deployed", done: false });
+      return { h, said, outside, n: h.newServer.ipv4 };
+    };
+
+    it("says waiting until the switch, and is live after it", async () => {
+      const { h, said, outside, n } = await start();
+      expect(said).toEqual(["waiting"]);
+      expect(outside).toEqual([]);
+      // The marker was there before the deploy secrets pointed to the new server.
+      expect(h.events.findIndex((e) => e.type === "remote" && e.op === "mark copied")).toBeLessThan(
+        h.events.findIndex((e) => e.type === "secret"),
+      );
+      // The move checked the app there itself, and nothing waits for data.
+      expect(ops(h, n, "health")).toBeGreaterThan(0);
+      expect(ops(h, n, "services up?")).toBe(0);
+      expect(h.hosts.host(n)).toMatchObject({ app: true, caddy: false, marker: "copied" });
+      expect(everythingPrinted(h)).not.toMatch(/data (was|is) copied|copied data/);
+
+      // A push during the move deploys the app there, and still isn't live.
+      push(h);
+      expect(h.hosts.host(n).app).toBe(true);
+      // Run again before the switch: no second deploy, no window.
+      const mark = h.events.length;
+      expect(await run(h)).toMatchObject({ step: "deployed", done: false });
+      expect(trail(h.events.slice(mark))).toEqual([]);
+      expect(said).toEqual(["waiting", "waiting"]);
+
+      expect(await run(h, { dnsSwitched: true })).toMatchObject({ step: "switched", done: true });
+      expect(h.hosts.host(n)).toMatchObject({ app: true, caddy: true, marker: undefined });
+      push(h);
+      expect(said).toEqual(["waiting", "waiting", "live"]);
+    });
+
+    it("removes the marker on the next run, or at --finish, after a run that stopped at the switch", async () => {
+      for (const end of ["run", "finish"] as const) {
+        const { h, n } = await start();
+        crashAfter(h, "switched");
+        await expect(run(h, { dnsSwitched: true })).rejects.toThrow("interrupted");
+        expect(h.hosts.host(n).marker).toBe("copied");
+        h.deps.interactive = true;
+        h.handler.answer = () => true;
+        if (end === "run") await run(h);
+        else await finishRetarget(h.deps, { services: h.services, confirm: h.confirm });
+        expect(h.hosts.host(n)).toMatchObject({ app: true, caddy: true, marker: undefined });
+      }
+    });
+
+    it("keeps the old side and says so when the marker can't be removed, and the next run removes it", async () => {
+      const { h, n } = await start();
+      h.hosts.fail = (_ip, op) =>
+        op === "remove marker" ? { exitCode: 1, stdout: "", stderr: "disk error" } : undefined;
+      const error = await caught(run(h, { dnsSwitched: true }));
+      expect(error.message).toContain("Could not remove the move's marker");
+      expect(error.message).not.toContain(n);
+      expect((await move(h))?.step).toBe("switched");
+      h.hosts.fail = undefined;
+      expect(await run(h)).toMatchObject({ step: "switched", done: true });
+      expect(h.hosts.host(n).marker).toBeUndefined();
+    });
+
+    it("--abort leaves no marker, and the old side's next deploy is live", async () => {
+      const { h, said } = await start();
+      h.deps.interactive = true;
+      h.handler.answer = () => true;
+      const aborted = await abortRetarget(h.deps, { services: h.services, confirm: h.confirm });
+      expect(aborted).toMatchObject({ step: "aborted", done: true });
+      // The new server is deleted with the app's folder; the old one never had a marker.
+      expect(h.engine.state.servers.server?.ipv4).toBe(OLD_IPV4);
+      expect(h.hosts.host(OLD_IPV4).marker).toBeUndefined();
+      expect(h.github.secrets.get("OPSCREW_HOST")).toBe(OLD_IPV4);
+      push(h);
+      expect(said).toEqual(["waiting", "live"]);
     });
   },
 );

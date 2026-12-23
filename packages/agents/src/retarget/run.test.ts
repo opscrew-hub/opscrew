@@ -1085,9 +1085,12 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     expect(stopAt).toBeGreaterThan(switchAt);
     expect((await move(h))?.oldAppStoppedAt).toBeDefined();
     expect(h.github.secrets.has("OPSCREW_SERVICE_DB_ENV")).toBe(false);
-    // FR-3027: nothing to copy keeps today's flow: no marker, one deploy, the app checked there.
+    // FR-3027: nothing to copy: nothing waits, one deploy, the app checked there. The marker only
+    // says that a move is under way, until the switch is settled (#509).
     const n = h.newServer.ipv4;
     expect(lines.some((line) => line.endsWith("waiting"))).toBe(false);
+    expect(lines.indexOf(`${n} mark copied`)).toBeLessThan(lines.indexOf("dispatch main"));
+    expect(lines.indexOf(`${n} remove marker`)).toBeGreaterThan(switchAt);
     expect(h.github.runs).toEqual([{ workflowFile: "opscrew-deploy.yml", ref: "main" }]);
     expect(ops(h, n, "health")).toBeGreaterThan(0);
     expect(ops(h, n, "services up?")).toBe(0);
