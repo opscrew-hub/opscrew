@@ -15,9 +15,9 @@ import {
   plainGitEnv,
 } from "@opscrew/connector-github";
 import type { Finding } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
-import { isEnvExampleFile } from "@opscrew/detect";
-import { applyIgnores, findSecrets, readScanIgnores } from "@opscrew/secops";
+import { isAgeRecipient, OpsCrewError } from "@opscrew/core";
+import { applyIgnores, findSecrets, isUncheckedBinary, readScanIgnores } from "@opscrew/secops";
+import { z } from "zod";
 import type { PhaseDeps } from "../context";
 
 type SourceDeps = Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor">;
@@ -58,6 +58,10 @@ export interface CheckedContents {
   guessesLeftOut: number;
   /** Some files are kept in Git LFS, whose contents a push without hooks doesn't send. */
   usesLfs: boolean;
+  /** Committed files the ignore rules leave out now, each with the first commit that has it. */
+  ignored: { path: string; commit?: string | undefined }[];
+  /** Binary files, which the secret rules can't read. */
+  binaries: number;
 }
 
 const MAX_FILES = 20_000;
@@ -77,6 +81,10 @@ const NEVER_SENT: readonly { pattern: RegExp; kind: string }[] = [
     pattern: /\.tfstate(?:\.[^/]*)?(?:\/|$)|(?:^|\/)\.terraform(?:\/|$)/i,
     kind: "Terraform state",
   },
+  { pattern: /(?:^|\/)tfplan$|\.tfplan$/i, kind: "a saved Terraform plan" },
+  { pattern: /(?:^|\/)\.git-credentials$/i, kind: "saved Git passwords" },
+  { pattern: /\.kdbx$/i, kind: "a password database" },
+  { pattern: /\.der$/i, kind: "a key or certificate file" },
   { pattern: /(?:^|\/)age\/keys\.txt$|\.agekey$/i, kind: "an age key" },
   {
     pattern: /(?:^|\/)id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$|\.(?:key|ppk|p12|pfx|jks|keystore)$/i,
@@ -85,18 +93,21 @@ const NEVER_SENT: readonly { pattern: RegExp; kind: string }[] = [
 ];
 /** Android's debug key is the same on every computer and meant to be shared. */
 const PUBLIC_KEY_STORE = /(?:^|\/)debug\.keystore$/i;
-const ENV_FILE = /(?:^|\/)(?:\.env(?:\.[^/]*)?|[^/]*\.env)$/i;
-/** `example.env`, and `.env.vault`, which is encrypted to be committed (as `opscrew scan` treats it). */
-const PUBLIC_ENV_FILE = /(?:example|sample|template)[^/]*\.env$|(?:^|\/)\.env\.vault$/i;
+const ENV_FILE = /(?:^|\/)(?:\.env(?:[.-][^/]*)?|\.envrc|[^/]+\.env(?:\.[^/]*)?)$/i;
+/**
+ * Examples (`example.env`, `.env-sample`, `prod.env.template`), `.env.vault`, which is encrypted to
+ * be committed (as `opscrew scan` treats it), and source code such as `config.env.ts`, which the
+ * secret rules read like any other.
+ */
+const PUBLIC_ENV_FILE =
+  /(?:example|sample|template)[^/]*\.env$|\.env[.-](?:[^/]*[.-])?(?:example|sample|template)$|(?:^|\/)\.env\.vault$|[^/]\.env\.(?:[cm]?[jt]sx?|d\.ts|py|rb|php|go|rs|java|kt|cs)$/i;
 /** OpsCrew's recovery copy of the secrets: committed by design, once every value is encrypted. */
 const SOPS_COPY = /(?:^|\/)secrets\.sops\.json$/i;
 const AGE_KEY = /(?<![A-Za-z0-9_])AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}/;
 
 /** What `path` is when it is one of the files that never leave this computer (FR-10204). */
 export function neverSent(path: string): string | undefined {
-  if (ENV_FILE.test(path) && !isEnvExampleFile(path) && !PUBLIC_ENV_FILE.test(path)) {
-    return "a .env file";
-  }
+  if (ENV_FILE.test(path) && !PUBLIC_ENV_FILE.test(path)) return "a .env file";
   if (PUBLIC_KEY_STORE.test(path)) return undefined;
   return NEVER_SENT.find(({ pattern }) => pattern.test(path))?.kind;
 }
@@ -280,7 +291,8 @@ const REWRITE =
  * empty one): every file of `contents`, every version in every commit the destination doesn't
  * have, and those commits' messages. Stops, naming the file, the commit and the kind but never a
  * value, on a file that never leaves this computer or a secret, and when there is too much to
- * check in full.
+ * check in full. Files the ignore rules leave out now are sent with the rest of the history, so it
+ * returns them for the approval to name.
  */
 export async function checkContents(
   source: PublishSource,
@@ -310,17 +322,13 @@ export async function checkContents(
       { hint: `${REWRITE} Add them to .gitignore too.` },
     );
   }
-  const ignored =
-    commit === undefined ? [] : await source.git.ignoredAmong(files.map((file) => file.path));
-  if (ignored.length > 0) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `These files are committed although your ignore rules say to leave them out:\n${problemLines(ignored.map((file) => ({ file, commit, kind: "an ignored file" })))}\n${NOTHING_SENT}`,
-      {
-        hint: "If a file may be published, add a rule for it to .gitignore, such as !path/to/file. Otherwise run `git rm --cached <file>` and commit, and if it holds anything private, remove it from the history too.",
-      },
-    );
+  const firstCommitOf = new Map<string, string | undefined>();
+  for (const { path, commit: at } of versions) {
+    if (!firstCommitOf.has(path)) firstCommitOf.set(path, at);
   }
+  const ignored = (
+    commit === undefined ? [] : await source.git.ignoredAmong([...firstCommitOf.keys()])
+  ).map((path) => ({ path, commit: firstCommitOf.get(path) }));
 
   /** Each object, with the names it has and the first commit that has it under that name. */
   const objects = new Map<string, Map<string, string | undefined>>();
@@ -338,20 +346,28 @@ export async function checkContents(
   const current = new Set(files.map((file) => file.sha));
   const found: { finding: Finding; commit: string | undefined }[] = [];
   let usesLfs = false;
+  const binaries = new Set<string>();
   for (const batch of batches(sizes)) {
     for (const [sha, text] of await isolated.objectTexts(batch)) {
       const names = objects.get(sha);
       if (names === undefined) {
-        // A commit: its message starts after the first empty line.
+        // A commit: its message starts after the first empty line. Its header can hold the message
+        // of a merged tag, each line after a space.
         const at = text.indexOf("\n\n");
-        const message = at < 0 ? "" : text.slice(at + 2);
-        for (const finding of secretsIn("commit-message.txt", message)) {
-          found.push({ finding: { ...finding, file: "the commit's message" }, commit: sha });
+        const header = (at < 0 ? text : text.slice(0, at)).replace(/\n /g, "\n");
+        for (const [file, part] of [
+          ["the commit's message", at < 0 ? "" : text.slice(at + 2)],
+          ["the commit's header, such as a merged tag's message", header],
+        ] as const) {
+          for (const finding of secretsIn("commit-message.txt", part)) {
+            found.push({ finding: { ...finding, file }, commit: sha });
+          }
         }
         continue;
       }
       for (const [path, at] of names) {
         for (const finding of secretsIn(path, text)) found.push({ finding, commit: at });
+        if (isUncheckedBinary(path, text)) binaries.add(path);
         if (current.has(sha) && basename(path) === ".gitattributes" && /filter=lfs/.test(text)) {
           usesLfs = true;
         }
@@ -383,15 +399,26 @@ export async function checkContents(
       },
     );
   }
-  return { commits, guessesLeftOut: found.length - problems.length, usesLfs };
+  return {
+    commits,
+    guessesLeftOut: found.length - problems.length,
+    usesLfs,
+    ignored,
+    binaries: binaries.size,
+  };
 }
 
 function secretsIn(path: string, text: string): Finding[] {
   const copy = SOPS_COPY.test(path);
-  const encrypted = copy && isEncryptedCopy(text);
+  const lines = copy ? text.split("\n") : [];
   // Encrypted values look random, so the guess by name would stop every such copy.
   const findings = findSecrets(path, text).filter(
-    ({ ruleId }) => !(encrypted && ruleId === "secrets/generic-high-entropy"),
+    ({ ruleId, line }) =>
+      !(
+        copy &&
+        ruleId === "secrets/generic-high-entropy" &&
+        ENCRYPTED_LINE.test(lines[(line ?? 0) - 1] ?? "")
+      ),
   );
   const own = (id: string, title: string, description: string, remediation: string): Finding => ({
     id: `publish-${id}`,
@@ -414,7 +441,7 @@ function secretsIn(path: string, text: string): Finding[] {
       ),
     );
   }
-  if (copy && !encrypted) {
+  if (copy && !isEncryptedCopy(text)) {
     findings.push(
       own(
         "recovery-copy",
@@ -427,7 +454,45 @@ function secretsIn(path: string, text: string): Finding[] {
   return findings;
 }
 
-/** Whether `text` is a SOPS file whose every value is encrypted (SOPS leaves empty ones empty). */
+const BASE64 = "(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)";
+/** A value as SOPS encrypts it. */
+const ENCRYPTED = `ENC\\[AES256_GCM,data:${BASE64},iv:${BASE64},tag:${BASE64},type:(?:str|int|float|bool|bytes|comment)\\]`;
+const ENCRYPTED_VALUE = new RegExp(`^${ENCRYPTED}$`);
+const ENCRYPTED_LINE = new RegExp(`^\\s*"[^"]*":\\s*"${ENCRYPTED}",?\\s*$`);
+
+/** What SOPS writes about a file encrypted to age keys, and nothing else. */
+const SopsSectionSchema = z.strictObject({
+  mac: z.string().regex(ENCRYPTED_VALUE),
+  version: z.string().regex(/^\d+\.\d+\.\d+$/),
+  lastmodified: z.iso.datetime({ offset: true }),
+  age: z
+    .array(
+      z.strictObject({
+        recipient: z.string().refine(isAgeRecipient),
+        enc: z
+          .string()
+          .regex(
+            /^-----BEGIN AGE ENCRYPTED FILE-----\n[A-Za-z0-9+/=\n]+\n-----END AGE ENCRYPTED FILE-----\n?$/,
+          ),
+      }),
+    )
+    .min(1),
+  unencrypted_suffix: z.literal("_unencrypted").optional(),
+  ...Object.fromEntries(
+    ["kms", "gcp_kms", "azure_kv", "hc_vault", "hckms", "pgp"].map((name) => [
+      name,
+      z.union([z.null(), z.array(z.never())]).optional(),
+    ]),
+  ),
+});
+
+/** A name with a long part of letters and digits, as keys and tokens have and names don't. */
+const SECRET_SHAPED_NAME = /(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{16,}/;
+
+/**
+ * Whether `text` is a file SOPS encrypted to age keys, with nothing readable in it but the names
+ * (SOPS leaves empty values empty).
+ */
 function isEncryptedCopy(text: string): boolean {
   let parsed: unknown;
   try {
@@ -435,14 +500,26 @@ function isEncryptedCopy(text: string): boolean {
   } catch {
     return false;
   }
-  if (typeof parsed !== "object" || parsed === null || !("sops" in parsed)) return false;
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
   const { sops, ...values } = parsed as Record<string, unknown>;
-  if (typeof sops !== "object" || sops === null || !("mac" in sops)) return false;
-  const encrypted = (value: unknown): boolean =>
-    typeof value === "object" && value !== null
-      ? Object.values(value).every(encrypted)
-      : value === "" || (typeof value === "string" && /^ENC\[AES256_GCM,[^\]]+\]$/.test(value));
-  return Object.values(values).every(encrypted);
+  if (!SopsSectionSchema.safeParse(sops).success) return false;
+  // Of two equal names only the last is parsed, so the first could hold anything.
+  const written = [...text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(([, colon]) => colon);
+  let names = 0;
+  const encrypted = (value: unknown): boolean => {
+    if (typeof value === "string") return value === "" || ENCRYPTED_VALUE.test(value);
+    if (typeof value !== "object" || value === null) return false;
+    return Object.entries(value).every(
+      ([name, inner]) => !SECRET_SHAPED_NAME.test(name) && encrypted(inner),
+    );
+  };
+  const count = (value: unknown): void => {
+    if (typeof value !== "object" || value === null) return;
+    if (!Array.isArray(value)) names += Object.keys(value).length;
+    Object.values(value).forEach(count);
+  };
+  count(parsed);
+  return names === written.length && encrypted(values);
 }
 
 /** `sizes` in parts small enough to hold in memory; a larger object is a part of its own. */

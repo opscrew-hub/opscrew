@@ -261,17 +261,20 @@ async function readOrigin(deps: PhaseDeps, source: PublishSource, target: Target
   if (origin === undefined) return false;
   const { platform, remote } = target;
   const parsed = platform.parseRemote(origin, envOf(deps, platform));
-  // An address over SSH has a port of its own, so only an http one is compared with it.
+  // An address over SSH has a port of its own, so only an https one is compared with it.
   const web = /^https?:\/\/(?:[^@/]*@)?([^/]+)/i.exec(origin)?.[1];
+  const plain = /^http:/i.test(origin);
   const hostName = (host: string) => host.replace(/:\d+$/, "").toLowerCase();
   const found = web ?? parseGitRemote(origin).host ?? "";
   const sameHost =
     web === undefined
       ? hostName(found) === hostName(remote.host)
       : web.toLowerCase() === remote.host;
-  if (sameHost && parsed?.fullPath.toLowerCase() === remote.fullPath.toLowerCase()) return true;
+  if (!plain && sameHost && parsed?.fullPath.toLowerCase() === remote.fullPath.toLowerCase()) {
+    return true;
+  }
   throw refused(
-    `This repository's origin is ${shownPath(parseGitRemote(origin).remoteUrl)}, not ${remote.host}/${remote.fullPath}, and OpsCrew never changes an existing remote.`,
+    `This repository's origin is ${shownPath(parseGitRemote(origin).remoteUrl)}, not ${target.url}, and OpsCrew never changes an existing remote.${plain ? " It also never publishes over http, which would send your login unencrypted." : ""}`,
     "To publish here instead, rename it with `git remote rename origin old-origin`, then run the command again. To publish to where origin points, pass its --to, --host, --owner and --name.",
   );
 }
@@ -370,6 +373,35 @@ function fileLines(files: readonly { path: string }[]): string[] {
     );
 }
 
+/** Ignored files named one by one in the approval; above it they are counted per folder. */
+const MAX_IGNORED_NAMED = 20;
+
+/**
+ * The committed files the ignore rules leave out now. Many are counted in as few folders as fit,
+ * each as deep as possible, with the commit that first had one of them.
+ */
+function ignoredLines(ignored: CheckedContents["ignored"]): string[] {
+  const at = (commit: string | undefined) => `commit ${(commit ?? "").slice(0, 12)}`;
+  if (ignored.length <= MAX_IGNORED_NAMED) {
+    return ignored.map(({ path, commit }) => `  ${shownPath(path)}: ${at(commit)}`);
+  }
+  const grouped = (depth: number) => {
+    const folders = new Map<string, CheckedContents["ignored"]>();
+    for (const file of ignored) {
+      const folder = file.path.split("/").slice(0, -1).slice(0, depth).join("/");
+      folders.set(folder, [...(folders.get(folder) ?? []), file]);
+    }
+    return folders;
+  };
+  let depth = Math.max(...ignored.map(({ path }) => path.split("/").length - 1), 1);
+  let folders = grouped(depth);
+  while (folders.size > MAX_IGNORED_NAMED && depth > 1) folders = grouped(--depth);
+  return [...folders].map(
+    ([folder, files]) =>
+      `  ${folder === "" ? "(top folder)" : `${shownPath(folder)}/`}: ${plural(files.length, "file")}, the first in ${at(files[0]?.commit)}`,
+  );
+}
+
 /** The files left out, with a folder that is left out whole named once. */
 function leftOutLines(leftOut: PublishContents["leftOut"]): string[] {
   const lines = leftOut.map(
@@ -424,6 +456,11 @@ function detailsOf(
       : [
           `- ${plural(checked.guessesLeftOut, "possible secret")} in test code or in files opscrew/scan.yaml ignores: \`opscrew scan\` counts them the same way.`,
         ]),
+    ...(checked.binaries === 0
+      ? []
+      : [
+          `- ${plural(checked.binaries, "binary file")}, such as images and archives: OpsCrew can't check them for secrets.`,
+        ]),
   ];
   return [
     `Publish this project to ${platform.displayName}:`,
@@ -441,6 +478,13 @@ function detailsOf(
           "",
           `${plural(files.length, "file")}${commit === undefined ? "" : " in the newest commit; earlier versions in the commits are sent too, and were checked"}:`,
           ...fileLines(files),
+        ]),
+    ...(checked.ignored.length === 0
+      ? []
+      : [
+          "",
+          "Sent too, although your ignore rules leave them out now, because these commits hold them (if one is private, don't approve, and take it out of the history first):",
+          ...ignoredLines(checked.ignored),
         ]),
     ...(leftOut.length === 0
       ? []
@@ -495,7 +539,10 @@ async function carryOut(
   let { commit } = contents;
   if (commit === undefined) {
     deps.reporter.step("Making the first commit");
-    if (!contents.isRepo) await source.git.init(branch);
+    if (!contents.isRepo) {
+      await source.git.init(branch);
+      done.push("this folder became a Git repository, with a .git folder");
+    }
     // Built again with the project's own settings, and used only if it is what was approved.
     const tree = await source.git.treeOf(contents.files.map((file) => file.path));
     if (tree !== contents.tree) {
@@ -611,7 +658,13 @@ export async function publishProject(
       return result(false, false);
     }
 
-    let checked: CheckedContents = { commits: [], guessesLeftOut: 0, usesLfs: false };
+    let checked: CheckedContents = {
+      commits: [],
+      guessesLeftOut: 0,
+      usesLfs: false,
+      ignored: [],
+      binaries: 0,
+    };
     if (!pushed) {
       deps.reporter.step("Checking the files and the commits for secrets");
       checked = await checkContents(source, contents, destination.base);

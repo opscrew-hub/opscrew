@@ -209,6 +209,38 @@ describe("publishProject", () => {
     expect(error?.hint).toMatch(/workflow scope.*run the same command again/);
   });
 
+  it("says that the folder became a repository when the first commit fails", async () => {
+    const { host } = await start();
+    host.failAfter = "commit-tree";
+    const { error } = await publish("github", { host });
+    expect(error?.message).toContain("this folder became a Git repository, with a .git folder");
+    expect(existsSync(join(folder.root, ".git"))).toBe(true);
+    host.failAfter = undefined;
+    expect((await publish("github", { host })).error).toBeUndefined();
+    expect(await state(host)).toEqual(expected(host));
+  });
+
+  it("names the committed files the ignore rules leave out now, many of them by folder", async () => {
+    const { host } = await start({});
+    await folder.git(["init", "-q"]);
+    const old = await folder.commit("one", { ...FILES, "notes/private.txt": "x\n" });
+    await folder.git(["rm", "-q", "notes/private.txt"]);
+    await folder.commit("two", { ".gitignore": "notes/\ndist/\n" });
+    const one = await publish("github", { host, approvals: new ScriptedApprovalHandler([false]) });
+    expect(details(one.requests)).toMatch(/although your ignore rules leave them out now/);
+    expect(details(one.requests)).toContain(`  notes/private.txt: commit ${old.slice(0, 12)}`);
+
+    const built = await folder.commit(
+      "three",
+      Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`dist/${i}/x.js`, `${i}\n`])),
+    );
+    const { requests, error } = await publish("github", { host });
+    expect(error).toBeUndefined();
+    const text = details(requests);
+    expect(text).toContain(`  dist/: 30 files, the first in commit ${built.slice(0, 12)}`);
+    expect(text).toContain(`  notes/: 1 file, the first in commit ${old.slice(0, 12)}`);
+  });
+
   it("stops before any change on a key in an old commit (SC-10203)", async () => {
     const { host } = await start({});
     await folder.git(["init", "-q"]);
@@ -279,6 +311,12 @@ describe("publishProject", () => {
     expect(other.error?.message).not.toContain("pw@");
     expect(other.error?.hint).toContain("git remote rename origin old-origin");
     expect(other.requests).toEqual([]);
+
+    await folder.git(["remote", "set-url", "origin", `http://github.com/ana/${NAME}.git`]);
+    const http = await publish("github", { host });
+    expect(http.error?.message).toMatch(/not https:\/\/github\.com\/.*never publishes over http/);
+    expect(http.error?.hint).toContain("git remote rename origin old-origin");
+    expect(http.requests).toEqual([]);
 
     const ssh = `git@github.com:Ana/${NAME}.git`;
     await folder.git(["remote", "set-url", "origin", ssh]);

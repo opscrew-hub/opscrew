@@ -36,18 +36,25 @@ There is no `--yes` for it. An assistant can tell you the command, but you run i
 
 ## What never leaves your computer
 
-- files your `.gitignore` leaves out;
+- files your `.gitignore` leaves out, unless a commit already holds them (see below);
 - `.opscrew/`, OpsCrew's own folder;
-- `.env` files (examples such as `.env.example` are sent);
-- private keys, key stores and age keys;
-- Terraform state.
+- `.env` files, `.envrc` and `.env-*` (examples such as `.env.example` are sent, and so is source
+  code such as `config.env.ts`);
+- private keys, key stores, `.der` files, age keys and KeePass databases (`.kdbx`);
+- `.git-credentials`, where Git can save passwords;
+- Terraform state and saved plans (`tfplan`, `*.tfplan`).
 
 OpsCrew's [recovery copy](secrets-recovery.md) of your secrets, `secrets.sops.json`, belongs in the
 repository and is sent, but only while every value in it is encrypted. Otherwise publishing stops.
 
 In a folder with no commits yet, these are left out and listed. Add them to `.gitignore`, so your
-next commit leaves them out too. When one of them is **already committed**, publishing stops and
-names it.
+next commit leaves them out too. When one of them is **already committed**, in any commit that would
+be sent, publishing stops and names it.
+
+**An ignored file that is already committed is sent,** also when a later commit deleted it, because
+the old commit still holds it. The plan names each of these files with the first commit that has it,
+or counts them per folder when there are many. If one is private, don't approve: take it out of the
+history first.
 
 OpsCrew's secret rules also run over every file and over **every commit** that would be sent, since a
 key you deleted later is still in the old commit. A finding stops the run and names the file, the
@@ -57,15 +64,16 @@ folder without its `.git` folder and publish the copy.
 
 The check covers up to 20,000 versions of files and 500 MB. More than that stops too. The rules
 recognise known kinds of keys and guess at others by their names; they can't find every secret, so
-look through the list of files before you approve.
+look through the list of files before you approve. They can't read binary files, such as images and
+archives; the plan says how many there are.
 
 ## What it never does
 
 - **It never makes a repository public,** and it doesn't publish to one that is public or internal.
 - **It never overwrites anything.** An existing repository is used only when it is empty, or when its
   branch holds commits your folder has too. Nothing is force-pushed.
-- **It never changes an `origin` you have.** One that leads elsewhere stops the run. To publish here
-  instead, run `git remote rename origin old-origin` first.
+- **It never changes an `origin` you have.** One that leads elsewhere, or uses `http://`, stops the
+  run. To publish here instead, run `git remote rename origin old-origin` first.
 
 ## The token
 

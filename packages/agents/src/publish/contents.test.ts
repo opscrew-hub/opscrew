@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { NodeCommandRunner } from "@opscrew/core";
+import { generateAgeIdentity, NodeCommandRunner } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTestPhaseDeps } from "../testing/deps";
@@ -51,6 +51,15 @@ describe("neverSent", () => {
     "prod.env",
     ".ENV",
     ".env.keys",
+    ".env-prod",
+    ".env-cmdrc",
+    ".envrc",
+    "deploy/prod.env.local",
+    ".git-credentials",
+    "tfplan",
+    "infra/prod.tfplan",
+    "certs/server.der",
+    "team.kdbx",
     ".opscrew/state/terraform.tfstate",
     "infra/terraform.tfstate",
     "infra/terraform.tfstate.backup",
@@ -67,6 +76,12 @@ describe("neverSent", () => {
   it.each([
     ".env.example",
     ".env.local.sample",
+    ".env-sample",
+    "prod.env.template",
+    ".envrc.example",
+    "src/config.env.ts",
+    "types/vite.env.d.ts",
+    "docs/tfplan.md",
     "example.env",
     ".env.vault",
     "opscrew/secrets.sops.json",
@@ -114,16 +129,34 @@ describe("a folder without a repository", () => {
       { path: ".opscrew/state/a.json", kind: "OpsCrew's own folder" },
     ]);
     expect(existsSync(join(folder.root, ".git"))).toBe(false);
-    expect(await check(folder)).toEqual({ commits: [], guessesLeftOut: 0, usesLfs: false });
+    expect(await check(folder)).toEqual({
+      commits: [],
+      guessesLeftOut: 0,
+      usesLfs: false,
+      ignored: [],
+      binaries: 0,
+    });
   });
 
   it("sends OpsCrew's recovery copy only when every value in it is encrypted", async () => {
     const enc = "ENC[AES256_GCM,data:q83vEjRW,iv:EjRWeJCrze8=,tag:mrvM3e7/ABE=,type:str]";
-    const copy = (values: object) =>
-      JSON.stringify({ ...values, sops: { mac: enc, version: "3.10.2" } }, null, 2);
+    const sops = {
+      age: [
+        {
+          recipient: generateAgeIdentity(undefined, { postQuantum: false }).recipient,
+          enc: "-----BEGIN AGE ENCRYPTED FILE-----\nq83vEjRW\n-----END AGE ENCRYPTED FILE-----\n",
+        },
+      ],
+      lastmodified: "2026-10-21T10:00:00Z",
+      mac: enc,
+      unencrypted_suffix: "_unencrypted",
+      version: "3.10.2",
+    };
+    const copy = (values: object, more: object = {}) =>
+      JSON.stringify({ ...values, sops: { ...sops, ...more } }, null, 2);
     const path = "opscrew/secrets.sops.json";
     folder = await testFolder({
-      [path]: copy({ DB_PASSWORD: enc, NESTED: { A: enc }, EMPTY: "" }),
+      [path]: copy({ files: { "home/deploy_key": enc, DB_PASSWORD: enc }, EMPTY: "" }),
     });
     expect(await check(folder)).toMatchObject({ commits: [] });
 
@@ -132,6 +165,14 @@ describe("a folder without a repository", () => {
       copy({ DB_PASSWORD: enc, NOTE: plain }),
       copy({ NESTED: { A: [plain] } }),
       copy({ PORT: 5432 }),
+      copy({ DB_PASSWORD: `ENC[AES256_GCM,${plain}]` }),
+      copy({ DB_PASSWORD: enc.replace("q83vEjRW", plain) }),
+      copy({ DB_PASSWORD: enc.replace(/,tag:[^,]+/, "") }),
+      copy({ [fakeSecret("generic-password")]: enc }),
+      copy({ DB_PASSWORD: enc }, { note: plain }),
+      copy({ DB_PASSWORD: enc }, { version: plain }),
+      copy({ DB_PASSWORD: enc }).replace("{", `{ "DB_PASSWORD": "${plain}",`),
+      copy({ DB_PASSWORD: enc }).replace('"mac"', `"mac": "${plain}", "mac"`),
       JSON.stringify({ DB_PASSWORD: enc }),
       "not json",
     ]) {
@@ -243,11 +284,47 @@ describe("a repository's history", () => {
     expect(message).not.toContain(".env.example");
   });
 
-  it("names a committed file the ignore rules match, until a rule lets it in", async () => {
-    await repo({ ".gitignore": "*.dat\n", "public.dat": "x\n" });
-    expect((await refusal(check(folder))).message).toContain("- public.dat");
-    await folder.commit("allow", { ".gitignore": "*.dat\n!public.dat\n" });
-    expect((await check(folder)).commits).toHaveLength(2);
+  it("names every committed file the ignore rules match now, with its first commit", async () => {
+    const first = await repo({ "old.dat": "x\n", "a.txt": "a\n" });
+    await folder.git(["rm", "-q", "old.dat"]);
+    const second = await folder.commit("second", { ".gitignore": "*.dat\n", "new.dat": "y\n" });
+    await folder.commit("third", { "new.dat": "z\n" });
+    expect((await check(folder)).ignored).toEqual([
+      { path: "old.dat", commit: first },
+      { path: "new.dat", commit: second },
+    ]);
+    expect((await check(folder, first)).ignored.map(({ path }) => path)).toEqual(["new.dat"]);
+    await folder.commit("allow", { ".gitignore": "" });
+    expect((await check(folder)).ignored).toEqual([]);
+  });
+
+  it("finds a secret in the message of a tag that was merged", async () => {
+    await repo();
+    const token = fakeSecret("github-token");
+    await folder.git(["checkout", "-q", "-b", "side"]);
+    await folder.commit("side", { "s.txt": "s\n" });
+    await folder.git(["tag", "-a", "v1", "-m", `release\n\nwith ${token}`]);
+    await folder.git(["checkout", "-q", "main"]);
+    await folder.git(["merge", "-q", "--no-ff", "-m", "merge", "v1"]);
+    const merge = await folder.git(["rev-parse", "HEAD"]);
+    await folder.git(["tag", "-d", "v1"]);
+    const { message } = await refusal(check(folder));
+    expect(message).toContain(
+      `- the commit's header, such as a merged tag's message, commit ${merge.slice(0, 12)}: GitHub token`,
+    );
+    expect(message).not.toContain(token);
+  });
+
+  it("reads UTF-16 text, and counts the binary files it can't read", async () => {
+    folder = await testFolder();
+    await folder.git(["init", "-q"]);
+    await writeFile(join(folder.root, "data"), Buffer.from([1, 0, 0, 0, 2, 0, 0, 0]));
+    await folder.commit("first", { "logo.png": "x", "a.txt": "a\n" });
+    expect((await check(folder)).binaries).toBe(2);
+    const text = `\ufeff$t = "${fakeSecret("github-token")}"\r\n`;
+    await writeFile(join(folder.root, "set.ps1"), Buffer.from(text, "utf16le"));
+    await folder.commit("second");
+    expect((await refusal(check(folder))).message).toContain("- set.ps1");
   });
 
   it("finds an age key, leaves guesses in test code out, and notices Git LFS", async () => {
