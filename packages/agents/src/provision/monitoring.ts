@@ -81,13 +81,14 @@ import {
 import { generatedValuesFile } from "../shared/app-secrets";
 import { appServers, extraCloudServers, targetOf } from "../shared/servers";
 import { applyNetworkPlans, type NetworkServer } from "./network";
+import { follows } from "./plan-steps";
 import {
   keepMonitoringValues,
   type MonitoringValues,
   monitoringPassword,
   monitoringValues,
 } from "./secrets";
-import { follows, type ServerHostPlansInput, serverForNetwork } from "./servers";
+import { type ServerHostPlansInput, serverForNetwork } from "./servers";
 
 /** What {@link monitoringHostPlans} needs: the servers as provision prepared them. */
 export type MonitoringHostPlansInput = Pick<

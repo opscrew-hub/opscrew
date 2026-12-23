@@ -3,7 +3,8 @@
  * the MCP server. {@link RESULT_FIELDS} names every field of the result, so a new one that no
  * list knows fails the typecheck instead of being missed by one of them.
  */
-import type { ProjectPaths } from "@opscrew/core";
+import { join } from "node:path";
+import { type ProjectPaths, writeFileAtomic } from "@opscrew/core";
 import { type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
 import { savedLocalPlanChanges } from "../localhost/plan";
 import { readSavedPlanChanges, type SavedPlanKind } from "../shared/saved-plan";
@@ -39,6 +40,8 @@ export const RESULT_FIELDS = {
   planHash: "infrastructure",
   loadBalancerCertificatePlanHash: "listed",
   dnsRecordsPlanHash: "listed",
+  originHeaderPlanHash: "listed",
+  originMtlsPlanHash: "listed",
   hostPlanHash: "host",
   swarmPlanHash: "listed",
   checkKeyPlanHash: "listed",
@@ -48,6 +51,7 @@ export const RESULT_FIELDS = {
   hostingPlanHashes: "listed",
   runnerHostPlanHashes: "host",
   serverHostPlanHashes: "host",
+  dataMovePlanHash: "listed",
   mailDnsPlanHash: "listed",
   previewsHostPlanHash: "host",
   localPlanHash: "local",
@@ -67,7 +71,9 @@ export const RESULT_FIELDS = {
   stackFollowsRecoveryKey: null,
   stackApplied: null,
   localApplied: null,
+  typedNames: null,
   later: null,
+  notChecked: null,
   outputs: null,
   prUrl: null,
   branch: null,
@@ -100,6 +106,8 @@ const LABELS: Record<PlanField, string> = {
   planHash: "infrastructure",
   loadBalancerCertificatePlanHash: "deletion of the load balancer's certificate",
   dnsRecordsPlanHash: "OpsCrew Managed DNS records",
+  originHeaderPlanHash: "secret header the edge provider sends your server",
+  originMtlsPlanHash: "client certificate the edge provider shows your server",
   hostPlanHash: "host plan for your server",
   swarmPlanHash: "plan for your Docker Swarm",
   checkKeyPlanHash: "host plan for the scheduled check's key",
@@ -109,6 +117,7 @@ const LABELS: Record<PlanField, string> = {
   hostingPlanHashes: "hosting plan for your hosting account",
   runnerHostPlanHashes: "host plan for a runner machine",
   serverHostPlanHashes: "host plan for one of the app's servers",
+  dataMovePlanHash: "move of the app's data into or out of the encrypted container",
   mailDnsPlanHash: "mail DNS records",
   previewsHostPlanHash: "host plan for the previews",
   localPlanHash: "local plan for this computer",
@@ -123,8 +132,10 @@ export interface PendingPlan {
   hash: string;
   /** The infrastructure plan saved under that hash, when it is one. */
   saved?: SavedPlan;
-  /** The names typed to approve it, because it deletes something; empty for any other. */
+  /** The names typed to approve it; empty when its hash is enough. */
   confirm: string[];
+  /** The names are typed because it deletes or replaces something. */
+  deletes?: true;
 }
 
 function labelOf(
@@ -160,23 +171,28 @@ function labelOf(
   }
 }
 
-/** The names typed to approve `field`'s plan. */
+/** The names typed to approve `field`'s plan, and whether that is because it deletes something. */
 function confirmOf(
   field: PlanField,
+  hash: string,
   saved: SavedPlan | undefined,
   plan: DeployPlan | undefined,
   result: ProvisionResult,
-): string[] {
-  if (plan === undefined) return [];
+): Pick<PendingPlan, "confirm" | "deletes"> {
+  const typed = result.typedNames?.[hash];
+  if (typed !== undefined) {
+    return { confirm: typed.phrase.split(" "), ...(typed.deletes ? { deletes: true } : {}) };
+  }
+  if (plan === undefined) return { confirm: [] };
   // The extra servers it deletes by their names at the provider (`<app>-<server>`).
   if (field === "planHash" && saved?.hasDestroy)
-    return removalConfirmPhrase(plan, saved).split(" ");
+    return { confirm: removalConfirmPhrase(plan, saved).split(" "), deletes: true };
   const deletes =
     saved?.hasDestroy === true ||
     field === "homeRecordsPlanHash" ||
     (field === "cloudflarePlanHash" && result.cloudflarePlanDeletes === true) ||
     (field === "postgresRebuildPlanHash" && result.postgresCutover === true);
-  return deletes ? [plan.app.name] : [];
+  return deletes ? { confirm: [plan.app.name], deletes } : { confirm: [] };
 }
 
 /**
@@ -213,14 +229,69 @@ export async function pendingPlans(
         label: labelOf(field, hash, plan, result),
         hash,
         ...(saved === undefined ? {} : { saved }),
-        confirm: confirmOf(field, saved, plan, result),
+        ...confirmOf(field, hash, saved, plan, result),
       });
     }
   }
   return pending;
 }
 
-/** What a `--plan-only` run says when nothing waits, but a plan can't be made or checked yet. */
-export function laterText(later: readonly string[], provision: string): string {
-  return `No plan waits for approval now, but something is left. ${later.join(" ")} \`${provision}\` goes on from what is there, and asks before each change.`;
+/**
+ * What a `--plan-only` run says when nothing waits but it isn't the whole story; `undefined` when
+ * there is no more to say. What is left (`later`) needs `provision`, a run that applies. What
+ * OpsCrew could not look at (`notChecked`) may have nothing to change, so it doesn't stop a
+ * finished app from going on with `next`.
+ */
+export function restText(
+  result: Pick<ProvisionResult, "later" | "notChecked">,
+  provision: string,
+  next: string,
+): string | undefined {
+  const { later = [] } = result;
+  const unchecked = notCheckedText(result);
+  if (later.length > 0) {
+    return `No plan waits for approval now, but something is left. ${later.join(" ")} \`${provision}\` goes on from what is there, and asks before each change.${unchecked === undefined ? "" : ` ${unchecked}`}`;
+  }
+  return unchecked === undefined
+    ? undefined
+    : `No plan waits for approval. ${unchecked} If opscrew/plan.yaml changed since \`${provision}\` last ran, run it again; otherwise go on with ${next}.`;
+}
+
+/** What a `--plan-only` run could not look at, as one sentence. */
+export function notCheckedText(result: Pick<ProvisionResult, "notChecked">): string | undefined {
+  const { notChecked = [] } = result;
+  return notChecked.length === 0 ? undefined : `Not checked here: ${notChecked.join("; ")}.`;
+}
+
+/**
+ * `.opscrew/plans/shown-<hash>.json`: OpsCrew showed a plan with this hash that has no saved plan
+ * file of its own, so an `--approve` that names it again, once it was applied, is known for what it
+ * is instead of stopping the run as a mistyped infrastructure plan's hash.
+ */
+export function shownHashFile(paths: Pick<ProjectPaths, "files">, hash: string): string {
+  return join(paths.files.plansDir, `shown-${hash.toLowerCase()}.json`);
+}
+
+/** Writes {@link shownHashFile} for `hash`. */
+export async function keepShownHash(
+  paths: Pick<ProjectPaths, "files">,
+  hash: string,
+): Promise<void> {
+  await writeFileAtomic(shownHashFile(paths, hash), `${JSON.stringify({ hash })}\n`);
+}
+
+/** {@link keepShownHash} for each plan of a `--plan-only` run's `result` that has no other file. */
+export async function keepShownHashes(
+  paths: Pick<ProjectPaths, "files">,
+  result: ProvisionResult,
+): Promise<void> {
+  for (const field of PLAN_FIELDS) {
+    if (RESULT_FIELDS[field] !== "listed") continue;
+    const value = result[field];
+    for (const hash of value === undefined ? [] : [value].flat()) {
+      if ((await findSavedPlan(paths.files.plansDir, hash)) === undefined) {
+        await keepShownHash(paths, hash);
+      }
+    }
+  }
 }

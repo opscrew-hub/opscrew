@@ -47,6 +47,7 @@ import {
   readApprovedControllerHashes,
   recordApprovedControllerHash,
 } from "../status/controllers";
+import { follows } from "./plan-steps";
 import type { ProvisionServices } from "./types";
 
 /** Inspected context needed on a cloud server before installing or removing the crash-loop controller. */
@@ -449,6 +450,8 @@ export async function applyCloudCrashLoop(
     phase: PhaseName;
     command: string;
     planOnly?: boolean;
+    /** With `planOnly`: why its plan can't be shown yet is kept here for the run's result. */
+    later?: string[];
     /** Optional pre-checked flag indicating the previous plan had crash-loop enabled (for removal). */
     hadCrashLoop?: boolean;
     host?: CloudCrashLoopHost;
@@ -469,7 +472,9 @@ export async function applyCloudCrashLoop(
   const remote = await deployShell(deps, plan, input.services);
   if (remote === undefined) {
     if (input.planOnly === true) {
-      deps.reporter.info(
+      follows(
+        deps,
+        input.later,
         "The server does not exist yet, so the crash-loop rollback controller host plan will be shown and approved once the server is created.",
       );
       return undefined;

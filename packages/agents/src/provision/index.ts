@@ -59,10 +59,11 @@ export {
   removeOldAccessMode,
 } from "./own";
 export {
-  laterText,
+  notCheckedText,
   type PendingPlan,
   type PlanField,
   pendingPlans,
+  restText,
 } from "./pending-plans";
 export {
   approveLaterHint,
@@ -78,6 +79,7 @@ export {
 export { maskBySensitivity, maskSensitivePlanJson } from "./plan-json";
 export { REGISTRY_TOKEN_VAR, REPOSITORY_TOKEN_VAR, stackPlanFile } from "./portainer";
 export { isPostgresExtensionEnableRequest } from "./postgres-enable-extension";
+export { loginsNeedSecrets } from "./postgres-logins";
 export { PostgresRecoveryError } from "./postgres-rebuild-activate";
 export { isPostgresRehearsalRequest } from "./postgres-rebuild-execute";
 export {

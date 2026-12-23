@@ -29,6 +29,7 @@ import {
   type PlanCopies,
   planAutoscale,
   planCopyControl,
+  settleHostPlan,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { type ControllerInstallFacts, controllerInstallIssues } from "@opscrew/controllers";
@@ -61,6 +62,7 @@ import {
   recordApprovedControllerHash,
 } from "../status/controllers";
 import { buildCloudIsolationProbeCommand, parseCloudIsolationProbe } from "./crash-loop";
+import { follows } from "./plan-steps";
 import type { ServerReach } from "./secrets";
 import type { ProvisionServices } from "./types";
 
@@ -709,6 +711,24 @@ export async function ensureCopyControlKeyOnApp(
   return { publicKey, sha256: copyControlPublicKeySha256(publicKey) };
 }
 
+/**
+ * Read-only: the public half of the key {@link ensureCopyControlKeyOnApp} made on the app's server;
+ * `undefined` before a run that applies made it.
+ */
+export async function readCopyControlKeyOnApp(
+  remote: RemoteExec,
+  app: string,
+): Promise<{ publicKey: string; sha256: string } | undefined> {
+  const pub = shellQuote(`/srv/apps/${app}/${COPY_CONTROL_PRIVATE_KEY_REL}.pub`);
+  const res = await remote.run(
+    `sh -c ${shellQuote(`if [ -f ${pub} ] && [ ! -L ${pub} ]; then cat ${pub}; fi`)}`,
+    { timeoutMs: 15_000 },
+  );
+  if (res.exitCode !== 0 || res.stdout.trim() === "") return undefined;
+  const publicKey = normalizeCopyControlPublicKey(res.stdout.trim());
+  return { publicKey, sha256: copyControlPublicKeySha256(publicKey) };
+}
+
 /** Read-only probe checking whether a copy-control key exists in `authorized_keys` without forced command. */
 export function buildCopyKeyMisplacedProbeCommand(): string {
   const body = [
@@ -854,6 +874,8 @@ export async function applyAutoscaleController(
     phase: PhaseName;
     command: string;
     planOnly?: boolean;
+    /** With `planOnly`: why its plan can't be shown yet is kept here for the run's result. */
+    later?: string[];
     hadAutoscale?: boolean;
     serverReach?: readonly ServerReach[];
     host?: AutoscaleHostOverrides;
@@ -888,7 +910,9 @@ export async function applyAutoscaleController(
   }
   if (appRemote === undefined) {
     if (input.planOnly === true) {
-      deps.reporter.info(
+      follows(
+        deps,
+        input.later,
         "The server does not exist yet, so the bounded autoscaling controller host plan will be shown and approved once the server is created.",
       );
       return [];
@@ -1018,8 +1042,22 @@ export async function applyAutoscaleController(
   });
 
   // Ensure copy-control SSH keypair on `app` (private key never leaves `app`).
-  const ensureKey = input.host?.ensureCopyKey ?? ensureCopyControlKeyOnApp;
+  // A `--plan-only` run only reads it: the key is made on the server, by a run that applies.
+  const ensureKey: (
+    remote: RemoteExec,
+    app: string,
+  ) => Promise<{ publicKey: string; sha256: string } | undefined> =
+    input.host?.ensureCopyKey ??
+    (input.planOnly === true ? readCopyControlKeyOnApp : ensureCopyControlKeyOnApp);
   const copyKey = await ensureKey(appRemote, plan.app.name);
+  if (copyKey === undefined) {
+    follows(
+      deps,
+      input.later,
+      `The autoscaling controller's host plans follow once its SSH key is on the app's server: \`${input.command}\` makes the key there, then shows each plan and asks for its approval separately.`,
+    );
+    return outcomes;
+  }
 
   // Install `opscrew-copy-control` + forced-command key on every copy server; a worker's names
   // the only workers the key can control there. A worker that the key line named until now and the
@@ -1038,13 +1076,19 @@ export async function applyAutoscaleController(
   for (const { name: copyServer, workers } of copies) {
     const copyRemote = copyRemotes.get(copyServer);
     if (copyRemote === undefined) continue;
-    const copyPlan: HostPlan = planCopyControl({
-      app: plan.app.name,
-      enabled: true,
-      publicKey: copyKey.publicKey,
-      ...(workers !== undefined ? { workers } : {}),
-      planWorkers: planned.filter(([, on]) => on.includes(copyServer)).map(([name]) => name),
-    });
+    // The planner doesn't know what is on the server: the step's own check does, so nobody
+    // approves again what changes nothing.
+    const copyPlan: HostPlan = await settleHostPlan(
+      copyRemote,
+      planCopyControl({
+        app: plan.app.name,
+        enabled: true,
+        publicKey: copyKey.publicKey,
+        ...(workers !== undefined ? { workers } : {}),
+        planWorkers: planned.filter(([, on]) => on.includes(copyServer)).map(([name]) => name),
+      }),
+      { rootImage },
+    );
     const copyOutcome = await approveAndApplyHostPlan(deps, {
       plan: copyPlan,
       remote: copyRemote,

@@ -45,6 +45,7 @@ import type {
   StorageLogin,
 } from "../shared";
 import type { FirewallApis } from "../shared/firewalls";
+import type { TypedApproval } from "../shared/host-plan";
 import type { ProviderBackupsApis } from "../shared/provider-backups";
 import type { OtherAppsServices } from "../shares/guard";
 import type { LoadBalancerHttpsProbeInput } from "./load-balancer";
@@ -522,6 +523,17 @@ export interface ProvisionResult {
   loadBalancerCertificatePlanHash?: string;
   /** With `--plan-only`: the hash of the OpsCrew Managed DNS records' plan, to approve too. */
   dnsRecordsPlanHash?: string;
+  /**
+   * With `--plan-only`: the plan for the secret header or the client certificate the edge provider
+   * in front of the app proves itself with, to approve too; absent when it changes nothing.
+   */
+  originHeaderPlanHash?: string;
+  originMtlsPlanHash?: string;
+  /**
+   * With `--plan-only`, encryption at rest: the hash of the plan that moves the app's data into the
+   * encrypted container, or out of it, to approve too with the name `typedNames` has for it.
+   */
+  dataMovePlanHash?: string;
   /** The user's own Docker Swarm: the hash of its plan (`.opscrew/plans/swarm-<hash>.json`). */
   swarmPlanHash?: string;
   /**
@@ -591,10 +603,21 @@ export interface ProvisionResult {
    */
   hostingPlanHashes?: string[];
   /**
-   * With `--plan-only`: why something may be left although no plan waits, a sentence each: a plan
-   * that can't be made yet, or a step only a run that applies looks at. Absent when nothing is.
+   * With `--plan-only`: what approving a plan needs typed, by the plan's hash, for the plans whose
+   * own field doesn't say it.
+   */
+  typedNames?: Record<string, TypedApproval>;
+  /**
+   * With `--plan-only`: what is left although no plan waits for it, a sentence each: a plan that can
+   * only be made after something else is done. Absent when nothing is. After an apply: what that
+   * run left for another one.
    */
   later?: string[];
+  /**
+   * With `--plan-only`: what OpsCrew could not look at, each with the reason, as the items of a
+   * list. It may have nothing to change. Absent when it looked at everything.
+   */
+  notChecked?: string[];
   /** Root-module outputs after the run (server IPs, id, name, url). */
   outputs: Record<string, unknown>;
   /** Pull request with the generated files, when one was opened or already open. */

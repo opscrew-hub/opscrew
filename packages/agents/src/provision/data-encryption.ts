@@ -29,6 +29,7 @@ import {
   cryptKeyId,
   dataCryptStepScripts,
   type HostFacts,
+  type HostPlan,
   inspectDataCrypt,
   planAddon,
   planCryptMoveIn,
@@ -36,6 +37,7 @@ import {
   planDataCrypt,
   renderHeaderScript,
   renderUnlockScript,
+  settleHostPlan,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import {
@@ -420,6 +422,10 @@ export async function writeEncryptedHeaderBackup(
   return { path: dest, sha256: sha256Hex(encrypted) };
 }
 
+/** Said when a `--plan-only` run shows the move: its hash holds how much data there is. */
+const MOVE_SIZE_NOTE =
+  "This plan names the size of the data. When the app writes more before you apply it, OpsCrew shows the plan again and asks for its new hash.";
+
 /** Input to {@link provisionDataEncryption}. */
 export interface ProvisionDataEncryptionInput {
   plan: DeployPlan;
@@ -529,15 +535,21 @@ export async function provisionDataEncryption(
           ...(crypt.unencryptedSwap === "accepted" ? { unencryptedSwap: "accepted" as const } : {}),
         };
 
-  const dataCryptPlan = planDataCrypt(facts, dataCryptInput);
+  // Its planners don't know what is in place: the steps' own checks do, so nobody approves again
+  // what changes nothing.
+  const settle = (hostPlan: HostPlan) =>
+    settleHostPlan(input.remote, hostPlan, { rootImage: IMAGES.caddy.ref });
+  const dataCryptPlan = await settle(planDataCrypt(facts, dataCryptInput));
   const runAs = input.runAs ?? (input.serverKind === "own" ? "root" : "login");
-  const unlockPlan = planAddon("unlock-key", {
-    app,
-    runAs,
-    repository: input.repository,
-    ...(input.hostFacts === undefined ? {} : { facts: input.hostFacts }),
-    enable: { publicKey: unlock.publicKeyOpenSsh },
-  });
+  const unlockPlan = await settle(
+    planAddon("unlock-key", {
+      app,
+      runAs,
+      repository: input.repository,
+      ...(input.hostFacts === undefined ? {} : { facts: input.hostFacts }),
+      enable: { publicKey: unlock.publicKeyOpenSsh },
+    }),
+  );
 
   // Finding 9: evaluate SecOps policies with the in-memory data key before any remote mutation.
   const dataCryptScripts = dataCryptPlan.steps[0]
@@ -655,7 +667,9 @@ export async function provisionDataEncryption(
       composeYaml: input.moveIn.composeYaml,
     });
     if (input.planOnly === true) {
-      deps.reporter.info(planned.plan.summary);
+      deps.reporter.info(
+        [planned.plan.summary, `Plan hash: ${planned.planHash}`, MOVE_SIZE_NOTE].join("\n"),
+      );
       moveInResult = { plan: planned.plan, planHash: planned.planHash, applied: false };
     } else {
       const approval = await deps.approvals.request({
@@ -757,10 +771,41 @@ export async function removeDataEncryption(
     `Plan hash: ${planned.planHash}`,
   ].join("\n");
 
+  const removeUnlockKey = async () => {
+    const runAs = input.runAs ?? (input.serverKind === "own" ? "root" : "login");
+    const unlockPlan = await settleHostPlan(
+      input.remote,
+      planAddon("unlock-key", {
+        app,
+        runAs,
+        repository: input.repository,
+        ...(input.hostFacts === undefined ? {} : { facts: input.hostFacts }),
+        disable: {},
+      }),
+      { rootImage: IMAGES.caddy.ref },
+    );
+    return approveAndApplyHostPlan(deps, {
+      plan: unlockPlan,
+      remote: input.remote,
+      apply: input.apply,
+      verifyLogin: async () => true,
+      title: `Remove scheduled unlock key for ${app} (${input.repository})`,
+      server: input.serverKind === "own" ? "your server" : "the server",
+      planOf: input.serverKind === "own" ? "your server" : "the server",
+      upToDate: `No unlock key for ${app} was installed; nothing on the server changes.`,
+      command: input.command,
+      phase: input.phase,
+      ...(input.planOnly === true ? { planOnly: true } : {}),
+      secrets: async () => ({}),
+      applying: `Removing the unlock key for ${app}`,
+    });
+  };
+
   if (input.planOnly === true) {
-    deps.reporter.info(details);
+    deps.reporter.info(`${details}\n${MOVE_SIZE_NOTE}`);
     return {
       moveOut: { plan: planned.plan, planHash: planned.planHash, applied: false },
+      unlockKeyRemoved: await removeUnlockKey(),
       secretsDeleted: [],
       sopsKeyKept: true,
     };
@@ -802,28 +847,7 @@ export async function removeDataEncryption(
     detail: `${app}: moved data out of /srv/crypt/${app} and closed encrypted container`,
   });
 
-  const runAs = input.runAs ?? (input.serverKind === "own" ? "root" : "login");
-  const unlockPlan = planAddon("unlock-key", {
-    app,
-    runAs,
-    repository: input.repository,
-    ...(input.hostFacts === undefined ? {} : { facts: input.hostFacts }),
-    disable: {},
-  });
-  const unlockKeyRemoved = await approveAndApplyHostPlan(deps, {
-    plan: unlockPlan,
-    remote: input.remote,
-    apply: input.apply,
-    verifyLogin: async () => true,
-    title: `Remove scheduled unlock key for ${app} (${input.repository})`,
-    server: input.serverKind === "own" ? "your server" : "the server",
-    planOf: input.serverKind === "own" ? "your server" : "the server",
-    upToDate: `No unlock key for ${app} was installed; nothing on the server changes.`,
-    command: input.command,
-    phase: input.phase,
-    secrets: async () => ({}),
-    applying: `Removing the unlock key for ${app}`,
-  });
+  const unlockKeyRemoved = await removeUnlockKey();
 
   const secretsDeleted =
     input.github === undefined ? [] : await deleteDataEncryptionSecrets(input.github, input.plan);

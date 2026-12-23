@@ -35,8 +35,9 @@ import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { recordStorageServer, storageManualDnsLine } from "../design/storage-server";
 import type { ExtraOwnServerRun, OwnServerRun } from "../provision/own";
+import { follows } from "../provision/plan-steps";
 import type { ServerReach } from "../provision/secrets";
-import { follows, serverForNetwork } from "../provision/servers";
+import { serverForNetwork } from "../provision/servers";
 import type { ProvisionServices, SavedPlan } from "../provision/types";
 import {
   approveAndApplyHostPlan,

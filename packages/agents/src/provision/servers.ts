@@ -556,16 +556,6 @@ export async function serverHostPlans(
   return [...outcomes, ...network.values()];
 }
 
-/** Says why a plan follows only later, and keeps it for the run's result (`later`). */
-export function follows(
-  deps: Pick<PhaseDeps, "reporter">,
-  later: string[] | undefined,
-  why: string,
-): void {
-  deps.reporter.info(why);
-  later?.push(why);
-}
-
 /** True when this computer knows the address of every server OpsCrew creates for the plan. */
 async function serversExist(deps: PhaseDeps, plan: DeployPlan): Promise<boolean> {
   const record = await readServerAddresses(deps.paths);
