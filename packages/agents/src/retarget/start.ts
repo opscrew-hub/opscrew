@@ -728,8 +728,8 @@ export function moveSummary(
   data: MoveData[],
   changes: string[],
   portainer: boolean,
-  left: readonly OldPrimary[],
   bucket?: { moves: MovingBucket; count: number },
+  left: readonly OldPrimary[] = [],
 ): RetargetSummary {
   const from = plan.target;
   const to = next.target;
@@ -1237,8 +1237,8 @@ export async function startMove(
       data,
       buildChanges(plan, next),
       old.kind === "portainer" || fresh.kind === "portainer",
-      left,
       measured && { moves: measured.moves, count: measured.size.count },
+      left,
     );
     deps.reporter.info(summaryText(summary, plan, bucketLines, next.notes ?? []));
     if (options.confirmStart !== undefined && !(await options.confirmStart(summary))) {
