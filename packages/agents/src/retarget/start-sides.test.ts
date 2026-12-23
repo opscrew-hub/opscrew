@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { OwnServerAnswers } from "../interview/own-server";
@@ -501,4 +502,32 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
     expect(recorded.retarget).toMatchObject({ next: { ipv4: NEW_IPV4 } });
     expect(h.reporter.text()).not.toContain(new URL(PORTAINER_URL).hostname);
   });
+
+  it.each([
+    { reason: "rollback", image: `sha256:${"c".repeat(64)}`, commit: "1".repeat(40) },
+    { reason: "rotation", hash: "c".repeat(64) },
+  ])(
+    "to a Portainer, whose stacks OpsCrew sets up itself, with a $reason's pause",
+    async (entry) => {
+      const h = await moveHarness();
+      h.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
+      const pause = JSON.stringify({
+        "shop/prod": { ...entry, since: "2026-10-13T11:00:00.000Z" },
+      });
+      h.github.variables.set(DEPLOY_PAUSED_VARIABLE, pause);
+      const started = startMove(h.deps, h.plan, {
+        services: { ...h.services, portainer: portainerServices(h.hosts.docker(PORTAINER)) },
+        to: "portainer",
+        portainer: PORTAINER_ANSWERS,
+        portainerAddress: { ipv4: NEW_IPV4 },
+      });
+      if (entry.reason === "rollback") {
+        expect((await started).plan.retarget).toMatchObject({ step: "started" });
+      } else {
+        // The window needs the deploys to itself, so a rotation still ends first.
+        await expect(started).rejects.toThrow("for a credential rotation");
+      }
+      expect(h.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(pause);
+    },
+  );
 });

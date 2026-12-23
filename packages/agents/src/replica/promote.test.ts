@@ -21,9 +21,7 @@ import { describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { appEnvText } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
-import { updateServerAddresses } from "../shared/server-record";
-import { appEnvOf, dbOf, type SwitchWorld, switchWorld, teach } from "./__fixtures__/switch";
-import { FakeDatabaseServer } from "./__fixtures__/world";
+import { appEnvOf, dbOf, type SwitchWorld, scaledWorld, switchWorld } from "./__fixtures__/switch";
 import { promoteReplica } from "./promote";
 import { chooseReplica } from "./rebuild";
 
@@ -324,6 +322,12 @@ describe("opscrew db promote when the app's own server failed with the primary o
       "db runs on server standby now. The app has no server: its own server, where db's old primary ran, is off. Move the app to a new server with `npx opscrew retarget` (https://docs.opscrew.dev/retarget/); it gets db's address on server standby there.",
     );
     expect(text).not.toContain("the app answers there");
+    // Provision needs the server that is gone: the plan goes to the branch by hand, then the move.
+    expect(text).toContain("First commit the rewritten opscrew/plan.yaml and merge it");
+    for (const said of [text, details]) {
+      expect(said).toContain("before its first deploy");
+      expect(said).not.toContain("opscrew provision");
+    }
   });
 });
 
@@ -859,92 +863,6 @@ describe("opscrew db promote's hold of the app (100)", () => {
     expect(w.log.filter((step) => /restart app/.test(step))).toEqual([]);
   });
 
-  /** With a copy of the web process on `web-2` and one of `mailer` on `w-2`, both scaled. */
-  async function scaledWorld() {
-    const w = await switchWorld();
-    const { network, servers = [] } = w.plan;
-    const target = servers[0]?.target;
-    if (network === undefined || target === undefined) throw new Error("no network");
-    const names = ["web-2", "w-2"];
-    const hosts = ["192.0.2.71", "192.0.2.72"];
-    const member = (name: string, at: number) => ({
-      name,
-      address: (network.range ?? "").replace(/\.0\/\d+$/, `.${200 + at}`),
-      port: 51820,
-      publicKey: `${"XY"[at]?.repeat(42)}A=`,
-    });
-    const share = { amount: 10, currency: "EUR" };
-    const plan = DeployPlanSchema.parse({
-      ...w.plan,
-      app: { ...w.plan.app, servers: ["web-2"] },
-      servers: [...servers, ...names.map((name) => ({ name, target }))],
-      network: { ...network, members: [...network.members, ...names.map(member)] },
-      processes: {
-        ...w.plan.processes,
-        workers: [
-          {
-            name: "mailer",
-            command: "node worker.js",
-            enabled: true,
-            source: "user",
-            servers: ["w-2"],
-          },
-        ],
-      },
-      scaling: {
-        loadBalancer: { kind: "edge" },
-        autoscale: {
-          app: w.plan.app.name,
-          environment: "prod",
-          statelessCopies: ["web-2"],
-          minCopies: 1,
-          maxCopies: 2,
-          triggers: [{ metric: "cpu_percent", scaleOutAbove: 70, scaleInBelow: 25 }],
-          monthlyBudgetCap: share,
-        },
-        workerAutoscale: {
-          monthlyBudgetCap: share,
-          workers: [
-            {
-              worker: "mailer",
-              copies: ["w-2"],
-              minCopies: 0,
-              maxCopies: 2,
-              backlog: {
-                command: "node queue.js",
-                unit: "jobs",
-                scaleOutAbove: 100,
-                scaleInBelow: 5,
-              },
-              monthlyShare: share,
-              allowScaleInRemoval: true,
-            },
-          ],
-        },
-      },
-    });
-    await writeArtifact("plan", w.deps.paths.files.plan, plan);
-    await updateServerAddresses(w.deps.paths, (current) => ({
-      ...current,
-      servers: {
-        ...current.servers,
-        ...Object.fromEntries(names.map((name, i) => [name, { ipv4: hosts[i] ?? "" }])),
-      },
-    }));
-    const copies = hosts.map((host) => new FakeDatabaseServer(host));
-    const [web2, w2] = copies.map((server, i) => {
-      const state = teach(server, names[i] ?? "", w.log);
-      state.files.set("app.env", w.state.app.files.get("app.env") ?? "");
-      return state;
-    });
-    if (web2 === undefined || w2 === undefined) throw new Error("no copies");
-    const known = w.services.remote;
-    if (known === undefined) throw new Error("no servers");
-    const remote: typeof known = (host, ...rest) =>
-      copies.find((server) => server.host === host) ?? known(host, ...rest);
-    return { ...w, services: { ...w.services, remote }, web2, w2 };
-  }
-
   it("creates the copies the autoscaler has stopped again without starting them", async () => {
     const w = await scaledWorld();
     w.state.app.held.active = { copies: [], workers: { mailer: ["app"] } };
@@ -1155,7 +1073,7 @@ describe("opscrew db promote with two databases (100)", () => {
 describe("opscrew db promote during a move to another Cloudflare account", () => {
   it("says in its approval and at its end what publishes the files then", async () => {
     const said =
-      "example.com is moving to another Cloudflare account, and `opscrew provision` waits for that move. Before its switch, run `opscrew cloudflare move --abort` after this promotion, then `opscrew provision`, then start the move again.";
+      "example.com is moving to another Cloudflare account. Until that move ends, `opscrew provision` publishes only this promotion: its files, the deploy secrets it changes, then the deploys go on.";
     const w = await switchWorld();
     await promoteReplica(w.deps, { services: w.services });
     expect(w.handler.requests[0]?.details).not.toContain("Cloudflare account");
@@ -1179,9 +1097,6 @@ describe("opscrew db promote during a move to another Cloudflare account", () =>
     );
     await promoteReplica(moving.deps, { services: moving.services });
     expect(moving.handler.requests[0]?.details).toContain(said);
-    expect(moving.handler.requests[0]?.details).toContain(
-      "While db still runs on server data, finish the move first.",
-    );
     expect(moving.deps.reporter.text()).toContain(said);
   });
 });

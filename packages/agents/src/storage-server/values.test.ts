@@ -179,8 +179,8 @@ describe("the storage server's values through provision", () => {
     const later = await createTestPhaseDeps({ root: deps.paths.root, env: deps.env });
     await registerAppSecrets(later, plan);
     for (const redactor of [deps.redactor, later.redactor]) {
-      for (const name of ["STORAGE_SIGNING_SECRET", "STORAGE_SFTP_PRIVATE_KEY"]) {
-        const value = storageServer[name] as string;
+      for (const name of ["STORAGE_SIGNING_SECRET", "STORAGE_SFTP_PRIVATE_KEY"] as const) {
+        const value = storageServer[name];
         expect(redactor.redact(`value: ${value}`)).not.toContain(value);
       }
       for (const name of [
@@ -190,8 +190,8 @@ describe("the storage server's values through provision", () => {
         "STORAGE_SFTP_PORT",
         "STORAGE_SFTP_USER",
         "STORAGE_SFTP_HOST_KEY",
-      ]) {
-        const value = storageServer[name] as string;
+      ] as const) {
+        const value = storageServer[name];
         expect(redactor.redact(`value: ${value}`)).toBe(`value: ${value}`);
       }
     }
