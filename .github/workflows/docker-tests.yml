@@ -71,6 +71,14 @@ jobs:
           docker compose version
           free -m
           df -h /
+      # The runner has a MySQL of its own. The kernel applies that one's AppArmor profile by path, so
+      # also to the mysqld of a Docker that a test runs inside a container, where Docker's own profile
+      # is missing: that mysqld could then not read its image's /etc/my.cnf. On a server, Docker's own
+      # profile covers the container instead.
+      - name: Unload the AppArmor profile of the runner's own MySQL
+        run: |
+          profile=/etc/apparmor.d/usr.sbin.mysqld
+          if [ -f "$profile" ]; then sudo apparmor_parser -R "$profile"; fi
       - name: The chosen tests
         env:
           OPSCREW_DOCKER_TESTS: "1"
