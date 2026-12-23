@@ -137,6 +137,7 @@ import {
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { PROMOTE_COMMAND } from "../replica/commands";
 import { pauseByHand } from "../replica/left-over";
+import { promotionRecorded } from "../replica/stay-paused";
 import { readPendingStorageRotation } from "../rotate/storage";
 import { readStrict } from "../rotate/values-pending";
 import {
@@ -423,7 +424,6 @@ import {
   type ProvisionPhase,
   pausedMergeNote,
   previewsMergeNote,
-  promotionRecorded,
   provisionEngine,
   publicOutputs,
   publishDeployment,

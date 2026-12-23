@@ -12,7 +12,6 @@ import { readAppControl, STOPPED_MARKER } from "@opscrew/connector-ssh-host";
 import {
   canonicalJson,
   durationText,
-  errorMessage,
   HOLD_FILE,
   listText,
   OpsCrewError,
@@ -24,19 +23,11 @@ import {
   checkEnvironmentKey,
   DEPLOY_PAUSED_VARIABLE,
   edgeProxy,
-  hasWorkerDbEnv,
-  processServices,
-  RELEASE_DB_ENV,
-  releaseVariables,
-  WORKER_DB_ENV,
-  workerVariables,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
-  appCopyServers,
   type DeployPlan,
   DeployPlanSchema,
-  type PlanService,
   poolerName,
   postgresPooler,
   type ReplicaRecord,
@@ -53,12 +44,9 @@ import { setupGitHub } from "../provision/credentials";
 import { appReadyTimeoutMs, serverOps, waitAppReady } from "../retarget/server-ops";
 import { sizeText } from "../retarget/texts";
 import {
-  copyServerAppEnv,
   dotenvLine,
   hasDeployment,
-  parseDotenv,
   readDotenvLine,
-  readValidJson,
   requireGitRepo,
   requireNoCreatedCopies,
   serverWords,
@@ -72,7 +60,6 @@ import {
   stoppedBy,
   takeHold,
 } from "../shared/app-hold";
-import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import {
   type DeployPause,
   deployPauseOf,
@@ -98,6 +85,7 @@ import {
   type ServerCommand,
   shownCommand,
 } from "./commands";
+import { serverSwitches } from "./env-switches";
 import {
   endLeftPromotion,
   endPause,
@@ -123,20 +111,6 @@ import {
 /** The command that moves the app to another server, and its guide. */
 const RETARGET_COMMAND = "npx opscrew retarget";
 const RETARGET_GUIDE = "https://docs.opscrew.dev/retarget/";
-
-/** One env file on a server, with each variable whose value the promotion changes. */
-interface EnvFileChange {
-  file: string;
-  /** By name: the value with the old primary, and with the new one. */
-  changes: Map<string, [string, string]>;
-}
-
-/** A server that runs the app: its env files that change, and the processes restarted there. */
-interface ServerSwitch {
-  server: string;
-  files: EnvFileChange[];
-  restart: string[];
-}
 
 /** `plan` once `service`'s standby is its primary and the old primary is fenced (plan 20.). */
 function promotedPlan(
@@ -179,90 +153,6 @@ function cloudflareMoveNote(plan: DeployPlan, db: string, oldWords: string): str
   return [
     `${move.zone} is moving to another Cloudflare account, and \`opscrew provision\` waits for that move. Before its switch, run \`${run} --abort\` after this promotion, then \`opscrew provision\`, then start the move again. Once the switch has begun, OpsCrew can't publish the promotion's files yet: the app runs on ${db}'s new primary, its deploys stay paused, and \`${run} --finish\` stops where it needs a deploy. While ${db} still runs on ${oldWords}, finish the move first.`,
   ];
-}
-
-/** Each variable `before` and `after` both have, with its two values, where they differ. */
-function differing(
-  before: Record<string, string>,
-  after: Record<string, string>,
-): Map<string, [string, string]> {
-  const changes = new Map<string, [string, string]>();
-  for (const [name, old] of Object.entries(before)) {
-    const now = after[name];
-    if (now !== undefined && now !== old) changes.set(name, [old, now]);
-  }
-  return changes;
-}
-
-/**
- * The servers that run the app (its own, then the copies' of 033), each with its env files as the
- * deploy renders them before and after the promotion (`app.env`, and the release's and workers'
- * database env files), the variables that change in them, and its processes.
- * @throws OpsCrewError `PHASE_PRECONDITION` when this computer does not keep a service's
- * generated password.
- */
-async function serverSwitches(
-  deps: Pick<PhaseDeps, "paths">,
-  before: DeployPlan,
-  after: DeployPlan,
-): Promise<ServerSwitch[]> {
-  const values = (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema)) ?? {};
-  const services: Record<string, Record<string, string>> = { ...values.services };
-  for (const service of before.services) {
-    if (service.kind === "postgres" && values.dbPassword !== undefined) {
-      services[service.name] = { ...services[service.name], password: values.dbPassword };
-    }
-  }
-  const notKept = (what: string) =>
-    new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `This computer does not keep the generated passwords of the app's services (${what}), so OpsCrew cannot give the app the new primary's address. Nothing was changed.`,
-      {
-        hint: "Run the command on the computer that set up the app with `npx opscrew provision`: it keeps the generated values.",
-      },
-    );
-  const secret = (service: PlanService, name: string): string => {
-    const value = services[service.name]?.[name];
-    if (value === undefined) throw notKept(`${service.name} has no ${name}`);
-    return value;
-  };
-  const appEnv = (plan: DeployPlan, server: string): Record<string, string> => {
-    try {
-      const text = copyServerAppEnv(plan, { values: { app: {}, build: {}, services } }, server);
-      return Object.fromEntries(parseDotenv(text));
-    } catch (error) {
-      throw notKept(errorMessage(error).replace(/\.$/, ""));
-    }
-  };
-  return [APP_SERVER, ...appCopyServers(after)].map((server) => {
-    const processes = processServices(after, server);
-    const workers = hasWorkerDbEnv(after) && (server === APP_SERVER || processes.length > 0);
-    const files: EnvFileChange[] = [
-      { file: "app.env", changes: differing(appEnv(before, server), appEnv(after, server)) },
-      {
-        file: RELEASE_DB_ENV.file,
-        changes:
-          server === APP_SERVER
-            ? differing(releaseVariables(before, secret), releaseVariables(after, secret))
-            : new Map(),
-      },
-      {
-        file: WORKER_DB_ENV.file,
-        changes: workers
-          ? differing(
-              workerVariables(before, secret, server),
-              workerVariables(after, secret, server),
-            )
-          : new Map(),
-      },
-    ];
-    const web = server === APP_SERVER || (after.app.servers ?? []).includes(server);
-    return {
-      server,
-      files: files.filter((file) => file.changes.size > 0),
-      restart: [...(web ? ["app"] : []), ...processes],
-    };
-  });
 }
 
 /** `text`, an env file, with each variable `changes` names holding its new value where it held the old one. */
