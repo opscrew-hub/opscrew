@@ -1934,6 +1934,9 @@ export const GAME_CONTROL_PARAM_NAME_RE = /^[a-z][a-zA-Z0-9]{0,31}$/;
 /** One atom of a valid `u`-flag pattern, other than a group: an escape, a class or a character. */
 const PATTERN_ATOM_RE = /\\[pPu]\{[^}]*\}|\\.|\[(?:\\.|[^\\\]])*\]|./suy;
 const PATTERN_GROUP_RE = /\((?:\?(?:<?[=!]|<[^>]*>|[a-z-]*:))?/uy;
+/** A group that switches flags, such as `(?i:`, once escapes and classes are taken out. */
+const PATTERN_FLAG_GROUP_RE = /\(\?[a-z-]+:/;
+const PATTERN_ESCAPE_OR_CLASS_RE = /\\.|\[(?:\\.|[^\\\]])*\]/gsu;
 const PATTERN_QUANTIFIER_RE = /(?:[*+?]|\{(\d+)(,?)(\d*)\})\??/uy;
 
 /**
@@ -2003,11 +2006,16 @@ function repeatsAmbiguously(pattern: string): boolean {
  * The agents test a value against `new RegExp("^(?:" + pattern + ")$", "u")`, so a top-level
  * alternation such as `^a|b$` still bounds the whole value; that wrapped form must compile too.
  * One that can backtrack exponentially is refused, since the agents test values on their only thread.
+ * A group that switches flags (`(?i:a)`) is refused too: older Node.js versions can't compile it, and
+ * it makes different letters match the same text.
  */
 function controlPatternIssue(pattern: string): string | undefined {
   const escapes = /(\\*)\$$/.exec(pattern)?.[1];
   if (!pattern.startsWith("^") || escapes === undefined || escapes.length % 2 === 1) {
     return "must start with ^ and end with $, so it bounds the whole value, such as ^[A-Za-z0-9 ]+$";
+  }
+  if (PATTERN_FLAG_GROUP_RE.test(pattern.replace(PATTERN_ESCAPE_OR_CLASS_RE, ""))) {
+    return "switches flags inside a group, such as (?i:a), which not every server's Node.js can read; write both cases instead, such as ^[A-Za-z]+$";
   }
   try {
     new RegExp(pattern, "u");

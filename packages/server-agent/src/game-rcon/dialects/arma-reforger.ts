@@ -154,8 +154,9 @@ export interface ArmaReforgerDialectOptions {
 }
 
 const PLAYERS_HEADER_RE = /^Players on server:(?:\s*0)?$/;
+/** The name may be empty, so one odd row never hides the others. */
 const PLAYER_LINE_RE =
-  /^(\d+) ; ([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}) ; ([^\n]+)$/;
+  /^(\d+) ; ([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}) ; ([^\n]*)$/;
 
 const BANS_HEADER_RE = /^Ban list \(page (\d+)\):$/;
 const BAN_LINE_RE =
