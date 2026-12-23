@@ -218,7 +218,7 @@ async function world(
     redeploy: "updater",
     web: { mode: "proxy", port: 8080 },
   });
-  const engine = new FakeEngine({ changes: [], planJson: portainerPlanJson(), outputs: {} });
+  const engine = new FakeEngine({ changes: [], planJson: portainerPlanJson(p), outputs: {} });
   const services: ProvisionServices = {
     engine: async () => engine,
     github,

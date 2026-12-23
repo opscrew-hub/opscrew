@@ -303,7 +303,9 @@ export function renderSecurityReport(input: SecurityReportInput): string {
     `| Infrastructure policies | ${
       input.policies === undefined
         ? "not evaluated (no infrastructure plan available)"
-        : `${input.policies.filter((p) => p.passed).length} passed, ${input.policies.filter((p) => !p.passed).length} failed`
+        : input.policies.length === 0
+          ? "none apply to this plan's resources"
+          : `${input.policies.filter((p) => p.passed).length} passed, ${input.policies.filter((p) => !p.passed).length} failed`
     } |`,
     `| ${input.portainer !== undefined ? "Stacks in your Portainer" : input.localhost !== undefined ? "The stack on this computer" : input.site !== undefined ? `The site on ${input.site.host}` : "Server hardening"} | ${input.hostChecksSkipped !== undefined ? "skipped" : summarizeChecks(input.hostChecks)} |`,
     `| Outside probes | ${input.probes.length === 0 ? "skipped" : summarizeChecks(input.probes)} |`,

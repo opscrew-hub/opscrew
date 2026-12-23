@@ -67,7 +67,7 @@ export {
   planAndApply,
   REMOVAL_PLAN_SUFFIX,
 } from "./plan-apply";
-export { maskBySensitivity, maskSensitivePlanJson, SENSITIVE_VALUE } from "./plan-json";
+export { maskBySensitivity, maskSensitivePlanJson } from "./plan-json";
 export { REGISTRY_TOKEN_VAR, REPOSITORY_TOKEN_VAR, stackPlanFile } from "./portainer";
 export { isPostgresExtensionEnableRequest } from "./postgres-enable-extension";
 export { PostgresRecoveryError } from "./postgres-rebuild-activate";

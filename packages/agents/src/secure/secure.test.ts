@@ -812,6 +812,12 @@ describe("renderSecurityReport", () => {
     );
   });
 
+  it("says no policy applies instead of 0 passed, 0 failed when a plan has nothing to check (#492)", () => {
+    const report = renderSecurityReport({ ...fixedInput(), policies: [] });
+    expect(report).toContain("| Infrastructure policies | none apply to this plan's resources |");
+    expect(report).not.toContain("0 passed, 0 failed");
+  });
+
   it("is deterministic and orders the remediation list by severity", () => {
     const input = fixedInput();
     const a = renderSecurityReport(input);
