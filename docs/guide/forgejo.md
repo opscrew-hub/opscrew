@@ -66,7 +66,8 @@ With `environment.runner: server` or `host`, OpsCrew installs a pinned Forgejo R
 - **Your token's account must administer the repository,** on top of `write:repository`.
 
 See [GitLab, Forgejo, and Gitea runners](runners.md#gitlab-forgejo-and-gitea-runners) for the rest,
-including what the jobs still fetch from GitHub.
+including what the jobs still fetch from GitHub and how to
+[remove old images](runners.md#old-images-stay-in-the-registry), which OpsCrew doesn't do here.
 
 ## Live verification checklist
 

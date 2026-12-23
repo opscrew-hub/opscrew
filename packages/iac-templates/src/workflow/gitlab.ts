@@ -144,7 +144,8 @@ function registrySetup(plan: DeployPlan): string[] {
 
 /**
  * Renders `plan.cicd.workflowPath` for a GitLab CI VPS deployment plan
- * (`plan.cicd.provider === "gitlab-ci"`). GitLab runs one pipeline file per project, so the first
+ * (`plan.cicd.provider === "gitlab-ci"`). With `runner: server` only the jobs that act on the server
+ * run on its runner; a runner machine runs them all but the previews. GitLab runs one pipeline file per project, so the first
  * app's prod has `.gitlab-ci.yml`, which declares the pipeline's inputs ({@link PIPELINE_INPUTS}),
  * the stages, and includes every other app's and environment's file (`.gitlab/opscrew-deploy-*.yml`,
  * whose jobs carry its key and environment's name) and the dashboard's `.gitlab/opscrew-cloud.yml`
@@ -204,9 +205,12 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       },
     );
   }
+  // Only a runner machine builds: with `runner: server` the jobs that need not act on the server run
+  // on GitLab's own runners, so the app's build steps never run where the app is served from.
+  const onMachine = onRunnerMachine(plan);
   // A runner machine keeps its files between jobs and runs other environments' jobs as the same
   // user, so the deploy key is in a folder of the job's own, removed when the job ends.
-  const sshDirLines = onRunnerMachine(plan)
+  const sshDirLines = onMachine
     ? [
         'OPSCREW_SSH_DIR="$(mktemp -d)"',
         'remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }',
@@ -217,7 +221,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     onServer,
     registryUser: "CI_REGISTRY_USER",
     registryToken: "CI_JOB_TOKEN",
-    ...(onRunnerMachine(plan) ? { sshDir: "$OPSCREW_SSH_DIR", onExit: "remove_ssh_dir" } : {}),
+    ...(onMachine ? { sshDir: "$OPSCREW_SSH_DIR", onExit: "remove_ssh_dir" } : {}),
   });
   const guards = [...registrySetup(plan), ...guardLines(plan, !onServer)];
 
@@ -229,24 +233,29 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     { if: `$CI_COMMIT_BRANCH == "${branch}"` },
   ];
   const rollbackIf = `$OPSCREW_MODE == "rollback" && $OPSCREW_TARGET == "${envName}" && $CI_COMMIT_BRANCH == "${branch}"`;
-  /** A job's machine: the environment's runner, or Docker in Docker on GitLab's. */
-  const dockerMachine = selfHosted
+  /** The machine of a job that builds or tags: the runner machine, or Docker in Docker on GitLab's. */
+  const dockerMachine = onMachine
     ? { tags: [tag] }
     : {
         image: IMAGES.dockerCli.ref,
         services: [IMAGES.dockerDind.ref],
         variables: { DOCKER_TLS_CERTDIR: "/certs" },
       };
+  /** The machine of a job that acts on the server: the environment's runner, or GitLab's over SSH. */
   const sshMachine = selfHosted ? { tags: [tag] } : { image: IMAGES.alpine.ref };
   const registryLogin =
     'printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin';
   // On a runner of the user's own the job's `image` and `services` do nothing: its tools are the
-  // machine's.
-  const needsBuildx = selfHosted
+  // machine's. GitLab's own runner builds for its own CPU, x86-64 unless the instance has others.
+  const needsBuilder = onMachine
     ? [
         `docker buildx version > /dev/null 2>&1 || { echo ${shellQuote("Docker on this runner's machine has no Buildx, which builds the image. Install the docker-buildx-plugin package there, then retry the job.")} >&2; exit 1; }`,
       ]
-    : [];
+    : onServer && targetArch(plan.target) === "arm64"
+      ? [
+          `case "$(uname -m)" in aarch64 | arm64) ;; *) echo ${shellQuote("The server is ARM64 and this GitLab runner is not, so the image it builds would not run there. Deploy from an ARM64 runner machine instead (environment.runner host), which also builds the image.")} >&2; exit 1 ;; esac`,
+        ]
+      : [];
   const commitTag = `\${APP_IMAGE_BASE}:${environmentTag("$CI_COMMIT_SHA", environmentName(plan))}`;
 
   const buildJob: Record<string, unknown> = {
@@ -255,7 +264,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     rules: deployRules,
     script: [
       "set -eu",
-      ...needsBuildx,
+      ...needsBuilder,
       ...registrySetup(plan),
       registryLogin,
       ...dockerBuildLines(plan, commitTag),
@@ -292,6 +301,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
 
   // A DNS-only app on a server at home is checked on the server itself (or at its address on the
   // home's network), since many routers do not lead a request from inside back in.
+  const verifyOnRunner = onMachine || (onServer && homeDnsOnly(plan));
   const homeCheck =
     !selfHosted || !homeDnsOnly(plan)
       ? { before: "", resolve: "" }
@@ -303,7 +313,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
           };
   const verifyJob: Record<string, unknown> = {
     stage: "verify",
-    ...(selfHosted ? { tags: [tag] } : { image: IMAGES.curl.ref }),
+    ...(verifyOnRunner ? { tags: [tag] } : { image: IMAGES.curl.ref }),
     needs: [jobId("deploy")],
     rules: deployRules,
     script: [

@@ -46,9 +46,12 @@ function gitlabJobs(plan: DeployPlan): [string, Job][] {
 const BASH = findExecutable("bash");
 
 describe("GitLab on a runner of the user's own", () => {
-  it.each(["server", "host"] as const)(
-    "gives the %s runner every job, none of which needs an image or a service",
-    (where) => {
+  it.each([
+    ["server", ["deploy", "rollback"]],
+    ["host", ["build", "deploy", "verify", "rollback", "label"]],
+  ] as const)(
+    "gives the %s runner the jobs %j, none of which needs an image or a service",
+    (where, own) => {
       for (const plan of [web(), nativePlan("hetzner")]) {
         const jobs = gitlabJobs(on(plan, "gitlab-ci", RUNNERS[where]));
         expect(jobs.map(([id]) => id)).toEqual(
@@ -56,7 +59,7 @@ describe("GitLab on a runner of the user's own", () => {
             ? ["build", "deploy", "verify", "rollback", "label"]
             : ["deploy"],
         );
-        for (const [id, job] of jobs) {
+        for (const [id, job] of jobs.filter(([id]) => (own as readonly string[]).includes(id))) {
           expect(job.tags, id).toEqual([`opscrew-${plan.app.name}-prod`]);
           expect(Object.keys(job), id).not.toEqual(
             expect.arrayContaining([expect.stringMatching(/^(image|services|before_script)$/)]),
@@ -74,6 +77,36 @@ describe("GitLab on a runner of the user's own", () => {
       }
     },
   );
+
+  it("never builds on the server: its other jobs are those of GitLab's own runners, untagged", () => {
+    const of = (runner: "server" | "github") =>
+      Object.fromEntries(gitlabJobs(on(web(), "gitlab-ci", { runner })));
+    const [server, hosted] = [of("server"), of("github")];
+    for (const id of ["build", "verify", "label"]) {
+      expect(server[id]?.tags, id).toBeUndefined();
+      expect(server[id], id).toEqual(hosted[id]);
+    }
+    // The server logs in to the registry with the job's token, in the app's own Docker settings.
+    expect(server.deploy?.script?.join("\n")).toMatch(
+      /"\$CI_JOB_TOKEN" \| DOCKER_CONFIG=\/srv\/apps\/shop\/\.docker docker login/,
+    );
+  });
+
+  it.skipIf(BASH === undefined)("builds for an ARM64 server only on an ARM64 runner", () => {
+    const plan = on(testPlan({ provider: "own", arch: "arm64" }), "gitlab-ci", {
+      runner: "server",
+    });
+    const script = gitlabJobs(plan).find(([id]) => id === "build")?.[1].script ?? [];
+    const check = script.find((line) => line.includes("uname -m")) ?? "missing";
+    const run = (machine: string) =>
+      spawnSync(BASH as string, ["-c", `uname() { echo ${machine}; }\n${check}`], {
+        encoding: "utf8",
+      });
+    expect(run("aarch64").status).toBe(0);
+    expect(run("x86_64").status).toBe(1);
+    expect(run("x86_64").stderr).toContain("environment.runner host");
+    expect(script.indexOf(check)).toBeLessThan(script.findIndex((l) => l.includes("docker login")));
+  });
 
   it("keeps the deploy key on a runner machine only while the job runs", () => {
     for (const plan of [web(), nativePlan("hetzner")]) {
@@ -93,10 +126,12 @@ describe("GitLab on a runner of the user's own", () => {
   });
 
   it("checks a home server's app without the router leading the request back in", () => {
-    const verify = (environment: "server" | "host") =>
-      gitlabJobs(on(homePlan({ proxied: false }), "gitlab-ci", RUNNERS[environment])).find(
-        ([id]) => id === "verify",
-      )?.[1].script?.[0];
+    const verify = (environment: "server" | "host") => {
+      const plan = on(homePlan({ proxied: false }), "gitlab-ci", RUNNERS[environment]);
+      const job = gitlabJobs(plan).find(([id]) => id === "verify")?.[1];
+      expect(job?.tags).toEqual([`opscrew-${plan.app.name}-prod`]);
+      return job?.script?.[0];
+    };
     expect(verify("server")).toMatch(/^curl -fsS --resolve \S+:443:127\.0\.0\.1 /);
     expect(verify("host")).toMatch(
       /^EDGE="\$\(.*OPSCREW_HOST.*curl -fsS --resolve "\S+:443:\$EDGE" /,
@@ -133,6 +168,9 @@ describe.each(["forgejo-actions", "gitea-actions"] as const)(
             jobs: Record<string, { "runs-on": string; steps: { uses?: string; run?: string }[] }>;
           };
           const label = `opscrew-${plan.app.name}-prod`;
+          // Image retention knows only GitHub's packages API.
+          expect(jobs).not.toHaveProperty("prune");
+          expect(content).not.toContain("api.github.com");
           const own = Object.entries(jobs).filter(([, job]) => job["runs-on"] === label);
           expect(own.map(([id]) => id)).toEqual(["deploy"]);
           const steps = own[0]?.[1].steps ?? [];

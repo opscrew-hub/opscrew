@@ -314,8 +314,7 @@ the builder's scripts. A dependency that turned malicious would then run on the 
 your live site and holds its data, with the `deploy` user's Docker access, which is close to root
 there. A build also takes the server's CPU and memory away from the site while it runs. So
 `build: runner` is refused with `runner: server`: build on GitHub's machines, or on a runner machine
-that is not the server. On GitLab the server's runner does build
-([GitLab, Forgejo, and Gitea runners](#gitlab-forgejo-and-gitea-runners)).
+that is not the server.
 
 ### Builds on Windows and macOS
 
@@ -363,12 +362,13 @@ only, and `build: runner` is untested on these platforms.
 |---|---|---|---|
 | Runner installed | GitLab Runner, with its shell executor | Forgejo Runner, in host mode | Gitea Runner, in host mode |
 | Oldest server it works with | no fixed limit; GitLab advises a runner of its own version, and a much older self-managed GitLab is untested | Forgejo 15 | Gitea 1.26.2 |
-| Jobs it runs | build, deploy, health check, rollback and label | deploy only | deploy only |
-| Needs another runner | no; merge request previews use GitLab's own | yes, one with the label `ubuntu-latest`, for the build and the other jobs | yes, the same |
+| Jobs it runs with `runner: server` | deploy and rollback, and the health check of a [server at home](home-hosting.md) without Cloudflare's proxy | deploy | deploy |
+| Jobs it runs with `runner: host` | all but merge request previews | deploy | deploy |
+| Needs another runner | with `runner: server`, one that takes untagged jobs and can run Docker in Docker, such as GitLab's own; with `runner: host`, only for previews | one with the label `ubuntu-latest`, for the build and the other jobs | the same |
 | Token rights on top of the usual | `create_runner`, and a role that may manage the project's runners | administration of the repository | administration of the repository |
 
-A native game server has no image to build, so its Forgejo or Gitea workflow is the deploy job
-alone, and needs no other runner.
+A native game server has no image to build, so its workflow is the deploy job alone, and needs no
+other runner.
 
 OpsCrew checks these before it changes anything, and stops with what to do when one fails:
 
@@ -394,11 +394,11 @@ server, and they can read the runner's own credentials in its folder. Anyone who
 deploy branch can use that. People with only read access can still propose a change from a fork; on
 Forgejo and Gitea its jobs run after someone approves them, so read the change first.
 
-**On GitLab, `runner: server` builds the image on your server.** GitLab's jobs all run on the
-environment's runner, so the build uses the server's CPU and memory and runs the app's build steps
-there, which OpsCrew avoids on GitHub ([why](#why-the-production-server-never-builds)). To keep
-builds off it, use a runner machine or leave the runner at its default. A runner machine must have
-the server's CPU type, since it builds for its own.
+**The production server never builds the image** ([why](#why-the-production-server-never-builds)).
+With `runner: server`, the build runs on another runner: GitLab's own, or one your GitLab, Forgejo
+or Gitea already has. When it has none, the build job waits. On GitLab the answer is
+`runner: host`: the [runner machine](#runner-machines) then runs the build too, and must have the
+server's CPU type, since it builds for its own.
 
 ### What the jobs still fetch from GitHub
 
@@ -416,6 +416,22 @@ The jobs use no GitHub account or token. These public downloads can still come f
 GitLab's jobs use no actions. The runners themselves come from GitLab's, Forgejo's and Gitea's own
 download sites, and Forgejo's Node.js from `nodejs.org`.
 
-The workflow's job that removes old images works with GitHub's registry only. On Forgejo and Gitea it
-deletes nothing and ends in an error, after the deploy has succeeded; delete old images in the
-repository's package settings.
+### Old images stay in the registry
+
+OpsCrew removes old images only from GitHub's registry. On Forgejo and Gitea every deploy's image
+stays until you remove it. Both have cleanup rules for the packages of a user or an organization, in
+that owner's package settings ([Forgejo](https://forgejo.org/docs/latest/user/packages/),
+[Gitea](https://docs.gitea.com/usage/packages/storage)). A rule that keeps what OpsCrew needs:
+
+| Setting | Value |
+|---|---|
+| Type | Container |
+| Keep the most recent | `10` |
+| Keep versions matching | `opscrew-.+` |
+| Remove versions older than | the number of days you choose |
+| Remove versions matching | `[0-9a-f]{40}(-.+)?` |
+
+`opscrew-<env>` and `opscrew-<env>-previous` mark the image each environment runs and the one before
+it, so never remove those. The last pattern matches only the images OpsCrew's builds tag with their
+commit. The rule applies to every container image of that owner, so look at its preview before you
+turn it on. `opscrew rollback` can't go back to an image you removed.

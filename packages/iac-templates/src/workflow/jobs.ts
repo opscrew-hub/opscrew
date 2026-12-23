@@ -427,15 +427,15 @@ function retentionJob(plan: DeployPlan): string[] {
  * retention off it still deletes intermediate images and pull requests' old ones) and the
  * environment's image labels ({@link labelJob}). A promoted environment builds nothing, so it only
  * labels: the workflow of the environment that builds signs, tags and prunes. A rollback dispatch
- * builds nothing either, so it too only labels.
+ * builds nothing either, so it too only labels. Retention reads GitHub's packages API, so Forgejo's
+ * and Gitea's workflows have none.
  */
 export function afterDeployJobs(plan: DeployPlan): string[] {
   if (promoted(plan)) return ["", ...labelJob(plan)];
   return [
     ...(plan.supplyChain.sign ? ["", ...signJob()] : []),
     ...(plan.cicd.deployTags.enabled ? ["", ...deployTagsJob(plan)] : []),
-    "",
-    ...retentionJob(plan),
+    ...(plan.cicd.provider === "github-actions" ? ["", ...retentionJob(plan)] : []),
     "",
     ...labelJob(plan),
   ];

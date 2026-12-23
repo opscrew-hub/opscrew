@@ -118,6 +118,9 @@ the deploy start no other workflow, so do not build anything that waits for them
 
 ## Old images are cleaned up
 
+This is for GitHub Container Registry; for Forgejo and Gitea see
+[Old images stay in the registry](runners.md#old-images-stay-in-the-registry).
+
 Each deploy adds an image to GitHub Container Registry. After each healthy deploy, OpsCrew keeps the
 newest 10 deployed images, with their SBOM, provenance and signature, and deletes older ones. It
 never deletes the image that is running or the one before it, so the previous version stays

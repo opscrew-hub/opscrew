@@ -42,6 +42,8 @@ function normalizeHost(raw: string | undefined, fallback: string): string {
  * 4. `runs-on:` targets `<runnerLabel>` directly for self-hosted `forgejo-runner` / `act_runner`
  *    daemons (rather than `[self-hosted, <runnerLabel>]`) and `ubuntu-latest` for docker-mode
  *    runners (never GitHub-only `ubuntu-24.04-arm`).
+ * 5. No image retention job, which knows only GitHub's packages API: the hosts' own cleanup rules
+ *    remove old images.
  */
 export function renderForgejoOrGiteaWorkflow(
   plan: DeployPlan,

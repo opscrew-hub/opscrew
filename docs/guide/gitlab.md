@@ -126,15 +126,26 @@ and the label job tags the image `opscrew-<env>`.
 ## Self-hosted GitLab Runner
 
 With `environment.runner: server` or `host`, OpsCrew installs a pinned GitLab Runner on your server
-or [runner machine](runners.md#runner-machines) and tags the environment's build, deploy, health
-check, rollback and label jobs `opscrew-<app>-<env>`. Merge request previews stay on GitLab's own
-runners.
+or [runner machine](runners.md#runner-machines) and tags the jobs it runs `opscrew-<app>-<env>`:
+
+- **`runner: server`:** the jobs that act on the server, deploy and rollback. The build, the health
+  check and the image labels stay on GitLab's own runners, because the production server never
+  builds. (A [server at home](home-hosting.md) without Cloudflare's proxy also checks itself.)
+- **`runner: host`:** all of them, the build included.
+
+Merge request previews stay on GitLab's own runners.
+
+**On a self-managed GitLab with no other runner,** the build job of `runner: server` waits for one.
+Use `runner: host` there, or give the instance a runner that takes untagged jobs and can run Docker
+in Docker.
 
 - **The project must be private** and the deploy branch protected. OpsCrew refuses the runner
   before any change otherwise.
 - **The jobs run in the machine's shell,** not in containers: they use the Docker and the tools the
-  host plan installs there. With `runner: server` the image is built on the server itself.
-- **A runner machine needs the server's CPU type,** since it builds the image for its own.
+  host plan installs there.
+- **The image needs the server's CPU type.** A runner machine builds for its own CPU, so it must
+  match the server's. An ARM64 server with `runner: server` needs an ARM64 GitLab runner for the
+  build, which stops with that message on any other.
 - **GitLab advises a runner of the same version as the server.** OpsCrew pins one version; a much
   older self-managed GitLab is untested.
 
