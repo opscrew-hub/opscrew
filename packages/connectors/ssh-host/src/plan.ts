@@ -2430,7 +2430,7 @@ export function planHost(
       : buildGameAgentStep(d.app, d.gameAgent, ctx.facts.gameAgentBounds?.[d.app]),
     copyControl.step,
     crashLoopStep(ctx.facts.crashLoop, d.app, d.crashLoop),
-    autoscaleStep(ctx.facts.autoscale, d.app, d.autoscale),
+    d.autoscaleApart === true ? undefined : autoscaleStep(ctx.facts.autoscale, d.app, d.autoscale),
     ownRunnerStep(ctx, d.app, d.runner, d.repositoryUrl),
     tunnelStep(ctx),
     portainerStep(ctx),

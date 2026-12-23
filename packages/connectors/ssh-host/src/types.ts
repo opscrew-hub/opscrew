@@ -806,6 +806,11 @@ export const DesiredHostSchema = z
      * and starting every stopped copy).
      */
     autoscale: DesiredAutoscaleSchema.optional(),
+    /**
+     * The plan scales the app, and its autoscaling controller has a host plan of its own: this one
+     * neither installs, changes nor removes it.
+     */
+    autoscaleApart: z.boolean().optional(),
     /** A server at home (see {@link HomeModeSchema}), kept in the app's record. */
     home: HomeModeSchema.optional(),
     /**

@@ -557,6 +557,12 @@ describe("autoscale controller recipe, plan, and hash binding", () => {
     const setupPlan = planHost(facts, { ...desired, autoscale: BASE_DESIRED }, "opscrew provision");
     expect(setupPlan.steps.find((s) => s.id === "autoscale")?.state).toBe("in-place");
 
+    // A plan that scales installs the controller by a host plan of its own: this one leaves it.
+    const removed = planHost(facts, desired, "opscrew provision");
+    expect(removed.steps.find((s) => s.id === "autoscale")?.params.remove).toBe(true);
+    const apart = planHost(facts, { ...desired, autoscaleApart: true }, "opscrew provision");
+    expect(apart.steps.some((s) => s.id === "autoscale")).toBe(false);
+
     const teardownPlan = planTeardown(
       facts,
       { app: desired.app, projectId: desired.projectId, deleteData: false },

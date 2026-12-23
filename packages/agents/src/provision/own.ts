@@ -468,6 +468,9 @@ export async function desiredHost(
         }
       : {}),
     ...(crashLoop !== undefined ? { crashLoop } : {}),
+    ...(plan.scaling?.autoscale !== undefined || plan.scaling?.workerAutoscale !== undefined
+      ? { autoscaleApart: true }
+      : {}),
     ...(first !== undefined ? { shares: { host: hostDescription(first.plan) } } : {}),
   };
 }
