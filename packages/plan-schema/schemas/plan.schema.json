@@ -4961,7 +4961,7 @@
                     "anyOf": [
                       {
                         "type": "string",
-                        "const": "derived"
+                        "enum": ["derived", "agent"]
                       },
                       {
                         "minItems": 1,
@@ -5619,7 +5619,7 @@
                             "anyOf": [
                               {
                                 "type": "string",
-                                "const": "derived"
+                                "enum": ["derived", "agent"]
                               },
                               {
                                 "minItems": 1,

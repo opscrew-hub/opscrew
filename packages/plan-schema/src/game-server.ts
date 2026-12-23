@@ -1539,12 +1539,12 @@ function portTargetError(issue: z.core.$ZodRawIssue): string | undefined {
   return joinIssues(issues);
 }
 
-/** A plain answer when a port's `set` is neither `derived` nor a list of targets. */
+/** A plain answer when a port's `set` is neither `derived`, `agent` nor a list of targets. */
 function portSetError(issue: z.core.$ZodRawIssue): string | undefined {
   if (issue.code !== "invalid_union") return undefined;
   const targets = Array.isArray(issue.input) ? issue.errors[1] : undefined;
   if (targets !== undefined) return joinIssues(targets);
-  return 'must be "derived" (the game derives the port from another one, so OpsCrew writes nothing) or a list of 1 to 4 targets, such as [{ lgsm: port }]';
+  return 'must be "derived" (the game derives the port from another one, so OpsCrew writes nothing), "agent" (the agent\'s RCON writes it, with agent.rcon on this port) or a list of 1 to 4 targets, such as [{ lgsm: port }]';
 }
 
 /**
@@ -1577,11 +1577,13 @@ export const LinuxGsmPortSchema = z.strictObject({
   public: z.boolean().default(true),
   /**
    * How the port moves: `derived` when the game derives it from another port (OpsCrew writes
-   * nothing, checks it is free and opens it), or the 1 to 4 targets OpsCrew writes it to.
+   * nothing, checks it is free and opens it), `agent` when the native agent's RCON writes it (only
+   * with `agent.rcon` on this moved port, feature 091, 094 plan.md Q9), or the 1 to 4 targets
+   * OpsCrew writes it to.
    */
   set: z.union(
     [
-      z.literal("derived"),
+      z.literal(["derived", "agent"]),
       z
         .array(LinuxGsmPortTargetSchema)
         .min(1, 'must list at least one target, or be "derived"')
@@ -1601,7 +1603,7 @@ type NamedFileTarget = Extract<LinuxGsmPortTarget, { file: string }> & { readonl
 /** The file targets of `ports`, each with its port's name. */
 function fileTargetsOf(ports: readonly LinuxGsmPort[]): NamedFileTarget[] {
   return ports.flatMap((entry) =>
-    entry.set === "derived"
+    typeof entry.set === "string"
       ? []
       : entry.set.flatMap((target) => ("file" in target ? [{ ...target, port: entry.name }] : [])),
   );
@@ -1649,7 +1651,7 @@ function checkPortEntries(ports: readonly LinuxGsmPort[], ctx: z.core.$Refinemen
     } else {
       byPort.set(port, entry.name);
     }
-    if (entry.set === "derived") continue;
+    if (typeof entry.set === "string") continue;
     for (const [at, target] of entry.set.entries()) {
       const { field, key, text } = targetWrites(target);
       const writer = writers.get(key);
@@ -2788,6 +2790,39 @@ export const GameMigrationSchema = z.strictObject(
 );
 export type GameMigration = z.output<typeof GameMigrationSchema>;
 
+/**
+ * RCON's port among a native game's ports (094 spec FR-9403, plan.md Q9): a port with
+ * `set: agent` is the one `agent.rcon` is on, and `agent.rcon.port` is where a port of `ports`
+ * moves. Paths start at `gameServer`.
+ */
+function checkRconPort(
+  ports: readonly LinuxGsmPort[],
+  offset: number,
+  rcon: GameServerRcon | undefined,
+  ctx: z.core.$RefinementCtx,
+): void {
+  for (const [index, entry] of ports.entries()) {
+    const moved = entry.default + offset;
+    if (entry.set !== "agent" || rcon?.port === moved) continue;
+    ctx.addIssue({
+      code: "custom",
+      path: ["linuxgsm", "ports", index, "set"],
+      message:
+        rcon === undefined
+          ? `is "agent", but the agent has no rcon to write port ${entry.name}; add agent.rcon on port ${moved}, or list the port's targets in set`
+          : `is "agent", but agent.rcon.port is ${rcon.port}, not ${moved}, where port ${entry.name} moves; set agent.rcon.port to ${moved}, or list the port's targets in set`,
+    });
+  }
+  const movedPorts = ports.map((entry) => entry.default + offset);
+  if (rcon !== undefined && !movedPorts.includes(rcon.port)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["agent", "rcon", "port"],
+      message: `is ${rcon.port}, where no port in linuxgsm.ports moves to; list the game's RCON port there with set: "agent", and set this to where it moves`,
+    });
+  }
+}
+
 /** Optional game-server settings on `opscrew/plan.yaml` (`plan.gameServer`, ADR 0043, Feature 082). */
 export const GameServerSchema = z
   .strictObject({
@@ -2863,6 +2898,9 @@ export const GameServerSchema = z
               : `is ${query.port}, where no udp port in linuxgsm.ports moves to; set it to the moved query port, ${orText(moved.map(String))}`,
         });
       }
+    }
+    if (ports !== undefined) {
+      checkRconPort(ports, gameServer.linuxgsm?.portOffset ?? 0, gameServer.agent?.rcon, ctx);
     }
     if (gameServer.migration !== undefined && gameServer.migration.from.runtime === runtime) {
       ctx.addIssue({

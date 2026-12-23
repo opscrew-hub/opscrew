@@ -1392,7 +1392,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             public: { type: "boolean", default: true },
             set: {
               anyOf: [
-                { type: "string", const: "derived" },
+                { type: "string", enum: ["derived", "agent"] },
                 {
                   type: "array",
                   minItems: 1,
@@ -2851,6 +2851,15 @@ describe("bercon, the arma-reforger dialect, moderation handlers and native RCON
       });
       expect(declared.game?.agent).toMatchObject({ rcon: RCON, controls: CONTROLS });
     });
+
+    it("keeps a control's requires.dialect in gameServer.migration.from (feature 092)", () => {
+      const control = { ...MODERATION[0], requires: { dialect: "arma-reforger" } };
+      const from = {
+        ...NATIVE,
+        agent: agent({ console: "linuxgsm", rcon: RCON, controls: [control] }),
+      };
+      expect(GameMigrationFromSchema.safeParse(from).error?.issues ?? []).toEqual([]);
+    });
   });
 
   describe("refusals, each saying what to change", () => {
@@ -3193,6 +3202,33 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
     },
   ];
 
+  /** Arma Reforger's ports and RCON's, which the native agent's RCON writes (Q9), moved by 10. */
+  const ARMA_RCON = {
+    serverScript: "armarserver",
+    ports: [
+      ...ARMA,
+      { name: "rcon", protocol: "udp", default: 19999, public: false, set: "agent" },
+    ],
+    portOffset: 10,
+  };
+
+  /** A native agent with feature 091's RCON on `rconPort`, or without RCON. */
+  const rconAgent = (rconPort?: number) => ({
+    enabled: true,
+    console: "linuxgsm",
+    allowedActions: ["status"],
+    ...(rconPort === undefined
+      ? {}
+      : {
+          rcon: {
+            port: rconPort,
+            passwordVar: "RCON_PASSWORD",
+            protocol: "bercon",
+            dialect: "arma-reforger",
+          },
+        }),
+  });
+
   const udp = (...ports: number[]) => ports.map((port) => ({ port, protocol: "udp" }));
 
   /** A native game's plan without web: `linuxgsm` beside its script, and its public ports. */
@@ -3319,10 +3355,11 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
       ]);
     });
 
-    it("refuses set: agent until feature 091's agent.rcon is in the schema (plan.md Q9)", () => {
-      expect(gameIssues({ ports: [VALHEIM[0], { ...VALHEIM[1], set: "agent" }] })).toEqual([
+    it("takes set: agent with feature 091's agent.rcon on that moved port (plan.md Q9)", () => {
+      expect(gameIssues(ARMA_RCON, rconAgent(20009))).toEqual([]);
+      expect(gameIssues({ ports: [VALHEIM[0], { ...VALHEIM[1], set: "auto" }] })).toEqual([
         expect.stringMatching(
-          /^linuxgsm\.ports\.1\.set: must be "derived" .* or a list of 1 to 4 targets/,
+          /^linuxgsm\.ports\.1\.set: must be "derived" .*, "agent" .* or a list of 1 to 4 targets/,
         ),
       ]);
     });
@@ -3497,6 +3534,27 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
       expect(gameIssues(valheim, agent(2467))).toEqual([]);
       expect(gameIssues(valheim, agent(2457))).toEqual([
         "agent.query.port: is 2457, where no udp port in linuxgsm.ports moves to; set it to the moved query port, 2466 or 2467",
+      ]);
+    });
+
+    it("refuses set: agent without agent.rcon, naming ports[].set", () => {
+      const issue =
+        'linuxgsm.ports.2.set: is "agent", but the agent has no rcon to write port rcon; add agent.rcon on port 20009, or list the port\'s targets in set';
+      expect(gameIssues(ARMA_RCON, rconAgent())).toEqual([issue]);
+      expect(gameIssues(ARMA_RCON)).toEqual([issue]);
+    });
+
+    it("refuses set: agent when agent.rcon is on another moved port, naming ports[].set", () => {
+      // 17787 is where the query port moves: a port of linuxgsm.ports, but not this one.
+      expect(gameIssues(ARMA_RCON, rconAgent(17787))).toEqual([
+        'linuxgsm.ports.2.set: is "agent", but agent.rcon.port is 17787, not 20009, where port rcon moves; set agent.rcon.port to 20009, or list the port\'s targets in set',
+      ]);
+    });
+
+    it("refuses agent.rcon.port that no port in linuxgsm.ports moves to", () => {
+      // RCON's own port before portOffset moves it, with no port of linuxgsm.ports on it.
+      expect(gameIssues({ ...ARMA_RCON, ports: ARMA }, rconAgent(19999))).toEqual([
+        'agent.rcon.port: is 19999, where no port in linuxgsm.ports moves to; list the game\'s RCON port there with set: "agent", and set this to where it moves',
       ]);
     });
 
