@@ -1,10 +1,13 @@
 import type { IsoDateTime, Money } from "@opscrew/contracts";
 
 /** Date the official netcup.com G12.5 product pages were read (specs/063-netcup/research.md). */
-export const NETCUP_PRICES_AS_OF: IsoDateTime = "2026-12-06T00:00:00Z";
+export const NETCUP_PRICES_AS_OF: IsoDateTime = "2026-12-23T00:00:00Z";
 
-/** One-time setup fee on 1-month flexible netcup contracts (EUR net excl. VAT; €5.00 incl. 19% VAT). */
-export const NETCUP_1M_SETUP_FEE_EUR = 4.2;
+/**
+ * A server's public IPv4 address, EUR a month excl. VAT. netcup sells it as an option beside the
+ * plan, whose price has only the IPv6 prefix, and OpsCrew needs it.
+ */
+export const NETCUP_IPV4_MONTHLY_EUR = 0.5;
 
 export type NetcupLocation = "NUE" | "VIE" | "AMS" | "MNZ" | "SIN" | "EU";
 
@@ -16,17 +19,18 @@ export interface NetcupStaticOffer {
   diskGb: number;
   cpuType: "shared" | "dedicated";
   architecture: "x86" | "arm";
-  /** Net EUR/month (excl. VAT) on a 1-month flexible contract, per supported location. */
+  /** EUR a month excl. VAT on a 1-month contract, without the IPv4 address, per location. */
   monthlyNetByLocation: Readonly<Partial<Record<NetcupLocation, number>>>;
-  setupFeeNetEur: number;
   /** Copy-on-write snapshots are included in every plan (exact slot cap verified per plan in SCP). */
   snapshotsIncluded: true;
 }
 
 /**
- * Verified G12.5 1-month flexible prices read from `netcup.com` SSR catalog on 2026-12-06,
- * converted from 19% German VAT gross to net EUR (`Math.round((gross / 1.19) * 100) / 100`).
- * 12M (~13% off) and 24M (~26% off) contracts have €0 setup fee.
+ * G12.5 prices on a 1-month contract, read from the product pages' own data on netcup.com on
+ * 2026-12-23: each variant's `netPrice`, already excl. VAT, as it is. The total a page shows is
+ * (`netPrice` + the IPv4 address) with 19% German VAT: (7.48 + 0.50) x 1.19 = EUR 9.50 for a VPS
+ * 500 in `EU`. The same data gives no setup fee on a 1-month contract (`netSetup_costs: 0`). The
+ * cheaper 12- and 24-month contracts are not offered.
  */
 export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
   // ---- VPS x86 G12.5 (shared vCores, SSD) ----
@@ -38,8 +42,7 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     diskGb: 64,
     cpuType: "shared",
     architecture: "x86",
-    monthlyNetByLocation: { EU: 6.29, NUE: 7.29, VIE: 7.29, AMS: 7.29, MNZ: 7.29, SIN: 13.61 },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
+    monthlyNetByLocation: { EU: 7.48, NUE: 8.68, VIE: 8.68, AMS: 8.68, MNZ: 8.68, SIN: 16.2 },
     snapshotsIncluded: true,
   },
   {
@@ -50,8 +53,7 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     diskGb: 128,
     cpuType: "shared",
     architecture: "x86",
-    monthlyNetByLocation: { EU: 11.35, NUE: 13.12, VIE: 13.12, AMS: 13.12, MNZ: 13.12, SIN: 25.51 },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
+    monthlyNetByLocation: { EU: 13.51, NUE: 15.61, VIE: 15.61, AMS: 15.61, MNZ: 15.61, SIN: 30.36 },
     snapshotsIncluded: true,
   },
   {
@@ -62,8 +64,7 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     diskGb: 256,
     cpuType: "shared",
     architecture: "x86",
-    monthlyNetByLocation: { EU: 21.44, NUE: 24.71, VIE: 24.71, AMS: 24.71, MNZ: 24.71, SIN: 43.94 },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
+    monthlyNetByLocation: { EU: 25.51, NUE: 29.41, VIE: 29.41, AMS: 29.41, MNZ: 29.41, SIN: 52.29 },
     snapshotsIncluded: true,
   },
   {
@@ -74,8 +75,7 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     diskGb: 512,
     cpuType: "shared",
     architecture: "x86",
-    monthlyNetByLocation: { EU: 36.41, NUE: 41.94, VIE: 41.94, AMS: 41.94, MNZ: 41.94, SIN: 72.4 },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
+    monthlyNetByLocation: { EU: 43.33, NUE: 49.91, VIE: 49.91, AMS: 49.91, MNZ: 49.91, SIN: 86.16 },
     snapshotsIncluded: true,
   },
   {
@@ -87,14 +87,13 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     cpuType: "shared",
     architecture: "x86",
     monthlyNetByLocation: {
-      EU: 54.07,
-      NUE: 62.25,
-      VIE: 62.25,
-      AMS: 62.25,
-      MNZ: 62.25,
-      SIN: 102.45,
+      EU: 64.34,
+      NUE: 74.08,
+      VIE: 74.08,
+      AMS: 74.08,
+      MNZ: 74.08,
+      SIN: 121.91,
     },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
     snapshotsIncluded: true,
   },
 
@@ -107,8 +106,7 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     diskGb: 64,
     cpuType: "shared",
     architecture: "arm",
-    monthlyNetByLocation: { EU: 6.29, NUE: 7.29, VIE: 7.29, AMS: 7.29, MNZ: 7.29 },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
+    monthlyNetByLocation: { EU: 7.48, NUE: 8.68, VIE: 8.68, AMS: 8.68, MNZ: 8.68 },
     snapshotsIncluded: true,
   },
   {
@@ -119,8 +117,7 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     diskGb: 128,
     cpuType: "shared",
     architecture: "arm",
-    monthlyNetByLocation: { EU: 11.35, NUE: 13.12, VIE: 13.12, AMS: 13.12, MNZ: 13.12 },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
+    monthlyNetByLocation: { EU: 13.51, NUE: 15.61, VIE: 15.61, AMS: 15.61, MNZ: 15.61 },
     snapshotsIncluded: true,
   },
   {
@@ -131,8 +128,7 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     diskGb: 256,
     cpuType: "shared",
     architecture: "arm",
-    monthlyNetByLocation: { EU: 21.44, NUE: 24.71, VIE: 24.71, AMS: 24.71, MNZ: 24.71 },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
+    monthlyNetByLocation: { EU: 25.51, NUE: 29.41, VIE: 29.41, AMS: 29.41, MNZ: 29.41 },
     snapshotsIncluded: true,
   },
 
@@ -145,8 +141,7 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     diskGb: 64,
     cpuType: "dedicated",
     architecture: "x86",
-    monthlyNetByLocation: { EU: 10.08, NUE: 11.65, VIE: 11.65, MNZ: 11.65, SIN: 15.38 },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
+    monthlyNetByLocation: { EU: 11.99, NUE: 13.86, VIE: 13.86, MNZ: 13.86, SIN: 18.3 },
     snapshotsIncluded: true,
   },
   {
@@ -157,8 +152,7 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     diskGb: 128,
     cpuType: "dedicated",
     architecture: "x86",
-    monthlyNetByLocation: { EU: 17.23, NUE: 19.87, VIE: 19.87, MNZ: 19.87, SIN: 27.86 },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
+    monthlyNetByLocation: { EU: 20.5, NUE: 23.65, VIE: 23.65, MNZ: 23.65, SIN: 33.15 },
     snapshotsIncluded: true,
   },
   {
@@ -169,8 +163,7 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     diskGb: 256,
     cpuType: "dedicated",
     architecture: "x86",
-    monthlyNetByLocation: { EU: 32.63, NUE: 37.59, VIE: 37.59, MNZ: 37.59, SIN: 48.58 },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
+    monthlyNetByLocation: { EU: 38.83, NUE: 44.73, VIE: 44.73, MNZ: 44.73, SIN: 57.81 },
     snapshotsIncluded: true,
   },
   {
@@ -181,8 +174,7 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     diskGb: 512,
     cpuType: "dedicated",
     architecture: "x86",
-    monthlyNetByLocation: { EU: 62.77, NUE: 72.26, VIE: 72.26, MNZ: 72.26, SIN: 84.04 },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
+    monthlyNetByLocation: { EU: 74.7, NUE: 85.99, VIE: 85.99, MNZ: 85.99, SIN: 100.01 },
     snapshotsIncluded: true,
   },
   {
@@ -193,8 +185,7 @@ export const NETCUP_STATIC_CATALOG: readonly NetcupStaticOffer[] = [
     diskGb: 1024,
     cpuType: "dedicated",
     architecture: "x86",
-    monthlyNetByLocation: { EU: 120.11, NUE: 138.18, VIE: 138.18, MNZ: 138.18, SIN: 146.68 },
-    setupFeeNetEur: NETCUP_1M_SETUP_FEE_EUR,
+    monthlyNetByLocation: { EU: 142.93, NUE: 164.44, VIE: 164.44, MNZ: 164.44, SIN: 174.55 },
     snapshotsIncluded: true,
   },
 ];
@@ -210,7 +201,6 @@ export interface NetcupCatalogOffer {
   location: NetcupLocation;
   monthly: Money;
   billing: "monthly";
-  setupFee: Money;
   pricesIncludeVat: false;
   deprecated: false;
   available: true;
@@ -236,7 +226,6 @@ export function listNetcupStaticOffers(location?: string): NetcupCatalogOffer[] 
         location: loc,
         monthly: { amount, currency: "EUR" },
         billing: "monthly",
-        setupFee: { amount: plan.setupFeeNetEur, currency: "EUR" },
         pricesIncludeVat: false,
         deprecated: false,
         available: true,

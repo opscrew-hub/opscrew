@@ -27,6 +27,7 @@ import {
 } from "../types";
 import {
   type CopyGroup,
+  cantTakeMore,
   copyGroups,
   costsOf,
   fillerOf,
@@ -47,9 +48,9 @@ export function canHaveCopies({ plan }: Pick<Readings, "plan">): boolean {
 }
 
 /** One server's readings with a history. */
-type Known = { name: string; history: ServerHistory; cpus: number };
+type Known = { name: string; history: ServerHistory; cpus: number; memoryBytes: number };
 
-/** Each of `servers` with at least `days` of history and its CPUs; undefined when one lacks them. */
+/** Each of `servers` with at least `days` of history and its size; undefined when one lacks them. */
 function known(
   servers: Readings["servers"],
   names: readonly string[],
@@ -58,10 +59,10 @@ function known(
   const found = names.flatMap((name): Known[] => {
     const figures: ServerReadings | undefined = servers[name];
     const { history } = figures ?? {};
-    const cpus = figures?.now.server?.cpus;
-    return history === undefined || history.days < days || cpus === undefined
+    const size = figures?.now.server;
+    return history === undefined || history.days < days || size === undefined
       ? []
-      : [{ name, history, cpus }];
+      : [{ name, history, cpus: size.cpus, memoryBytes: size.memory.totalBytes }];
   });
   return found.length === names.length ? found : undefined;
 }
@@ -192,15 +193,17 @@ function oneMoreCopy(readings: Readings, group: CopyGroup): Proposal[] {
 
 /**
  * One copy fewer of a process with several, when all of its servers were idle over the history and
- * the others hold its load with `shrinkHeadroom` to spare: the last server that holds only that copy
- * and that OpsCrew created, so its price goes with it. Never on figures that hold other copies than
- * today's (`unsettled`): the load of a copy that went is not in what the others used.
+ * the others hold its load and its memory with `shrinkHeadroom` to spare: the last server that
+ * holds only that copy and that OpsCrew created, so its price goes with it. Never on figures that
+ * hold other copies than today's (`unsettled`): the load of a copy that went is not in what the
+ * others used. Nor while the process or a disk of its servers is in trouble (`cantTakeMore`).
  */
 function oneFewerCopy(readings: Readings, group: CopyGroup): Proposal[] {
   const { plan, flags } = readings;
   if (group.servers.length < 2 || group.scaled) return [];
   const servers = known(readings.servers, group.servers, THRESHOLDS.minHistoryDaysToShrink);
   if (servers === undefined || servers.some((s) => s.history.unsettled !== undefined)) return [];
+  if (cantTakeMore(readings, group)) return [];
   const quiet = servers.every(
     ({ history }) =>
       history.cpuP95 !== undefined &&
@@ -215,10 +218,16 @@ function oneFewerCopy(readings: Readings, group: CopyGroup): Proposal[] {
     (name) => holdsOnly(plan, name, group.process) && cloud.some((s) => s.name === name),
   );
   if (gone === undefined) return [];
+  const stay = servers.filter((s) => s.name !== gone);
   const used = servers.reduce((sum, s) => sum + (s.history.cpuP95 ?? 0) * s.cpus, 0);
-  const left = servers.filter((s) => s.name !== gone).reduce((sum, s) => sum + s.cpus, 0);
+  const left = stay.reduce((sum, s) => sum + s.cpus, 0);
   const usable = 1 - THRESHOLDS.shrinkHeadroom;
   if (used / left > usable) return [];
+  // Each server that stays needs room of its own for its part of the memory that goes there.
+  const bytes = (s: Known) => (s.history.memoryP95 ?? 0) * s.memoryBytes;
+  const part = servers.filter((s) => s.name === gone).reduce((sum, s) => sum + bytes(s), 0);
+  const memory = Math.max(...stay.map((s) => (bytes(s) + part / stay.length) / s.memoryBytes));
+  if (memory > usable) return [];
   const rest = group.servers.filter((name) => name !== gone);
   const before = sumOf(costsOf(readings, group.servers));
   const after = sumOf(costsOf(readings, rest));
@@ -241,8 +250,8 @@ function oneFewerCopy(readings: Readings, group: CopyGroup): Proposal[] {
           basis,
         },
         {
-          text: `The CPUs of ${listText(rest.map((name) => `server ${name}`))} hold all of it, and stay at or under ${percent(usable)} in use`,
-          figure: `about ${percent(used / left)}`,
+          text: `The CPUs and memory of ${listText(rest.map((name) => `server ${name}`))} hold all of it, and stay at or under ${percent(usable)} in use`,
+          figure: `about ${percent(used / left)} of the CPUs and ${percent(memory)} of the memory`,
           basis,
         },
         {

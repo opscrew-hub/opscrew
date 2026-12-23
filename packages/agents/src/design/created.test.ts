@@ -648,15 +648,48 @@ describe("a server the user orders, which OpsCrew adopts (ADR 0029, D14)", () =>
       `A ${definition.serverNoun} you order${definition.texts.design.titleSuffix}`,
     );
     expect(design.option.cost).toMatchObject({
-      monthly: fitting?.monthly,
+      monthly: { amount: 9.18, currency: "EUR" },
       source: fitting?.source,
-      breakdown: [{ provider: adopter, monthly: fitting?.monthly, billing: "monthly" }],
+      breakdown: [
+        { provider: adopter, monthly: fitting?.monthly, billing: "monthly" },
+        // The address is billed beside the plan, once for the server.
+        {
+          item: "Primary IPv4 address",
+          provider: adopter,
+          monthly: { amount: 0.5, currency: "EUR" },
+          billing: "monthly",
+        },
+      ],
     });
+    expect(design.option.cost.breakdown).toHaveLength(2);
+    expect(design.priceNote).toContain(
+      "€9.18 a month with its public IPv4 address (€8.68 + €0.50), excl. VAT.",
+    );
     expect(design.priceNote).toContain(`You order the ${definition.serverNoun} in`);
     expect(design.option.summary).toContain(design.priceNote);
     expect(design.option.summary).not.toContain(CREATED_SERVER_PRICE_NOTE);
-    // The provider's one-time setup fee is said beside the monthly price, never counted in it.
-    expect(fitting?.setupFee).toBeDefined();
+    expect(design.priceNote).not.toContain("setup fee");
+  });
+
+  it("says an offer's one-time setup fee beside the monthly price, never counted in it", async () => {
+    const base = catalog();
+    const withFee: ComputeCatalog = {
+      provider: adopter,
+      listOffers: async (at) =>
+        (await base.listOffers(at)).map((offer) => ({
+          ...offer,
+          setupFee: { amount: 4.2, currency: "EUR" },
+        })),
+      extras: (at) => base.extras(at),
+    };
+    const design = await buildCreatedServerOption({
+      provider: adopter,
+      facts: makeFacts(),
+      requirements: adoptedRequirements(),
+      catalog: withFee,
+      access: "public",
+    });
+    expect(design.option.cost.monthly).toEqual({ amount: 9.18, currency: "EUR" });
     expect(design.priceNote).toMatch(
       /\. Plus a one-time setup fee of .+ when the server is created, not part of the monthly price\.$/,
     );

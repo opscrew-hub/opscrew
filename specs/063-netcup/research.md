@@ -92,6 +92,19 @@ via `GET /api/v1/tasks/{uuid}`.
 
 ### 3. Billing, contract terms, setup fees and locations
 
+> **Correction (2026-12-23, for release 0.2.18).** The prices, the setup fee and the IPv4 address
+> below are wrong or out of date; the catalogue (`packages/providers/netcup/src/static-prices.ts`)
+> has the right ones.
+>
+> - **The "gross" prices are net.** The product pages' own data names them `netPrice` (7.48 for a
+>   VPS 500 G12.5 in `EU`, with `price` 8.90 beside it). The total a page shows is EUR 9.50 incl. 19%
+>   VAT, which is (7.48 + 0.50) x 1.19. Dividing by 1.19 again made every price about 16% too low:
+>   take the "1M Gross" column as the price before VAT, and ignore "1M Net".
+> - **The public IPv4 address is not in the plan's price.** It is an option at EUR 0.50 a month
+>   before VAT, and OpsCrew needs it.
+> - **The 1-month contract has no setup fee any more** (`netSetup_costs: 0` for VPS 500 and RS 1000,
+>   in every location), so `offering.billing.setupFee` is `false`.
+
 Verified directly from `netcup.com` SSR product catalog on 2026-12-06 (displayed prices default to
 19% German VAT; net prices are `gross / 1.19`, and EU reverse-charge / non-EU customers pay 0% VAT):
 

@@ -188,7 +188,7 @@ describe("an app with several copies", () => {
   });
 
   it("proposes one fewer when all were idle and the rest hold the load", () => {
-    const idle = { cpuP95: 0.12, loadOverCpus: 0, memoryP95: 0.4 };
+    const idle = { cpuP95: 0.12, loadOverCpus: 0, memoryP95: 0.25 };
     const proposals = growth(readingsOf(two, { servers: figures({ app: idle, web2: idle }) }));
     expect(ids(proposals)).toEqual(["cost.app.one-fewer-copy"]);
     const [fewer] = proposals;
@@ -198,16 +198,20 @@ describe("an app with several copies", () => {
       title: "Run the web process on 1 server instead of 2: take away server web2",
     });
     expect((fewer?.price?.before ?? 0) - (fewer?.price?.after ?? 0)).toBeCloseTo(5.99, 2);
-    expect(texts(fewer)).toContain("[about 24%]");
+    expect(texts(fewer)).toContain(
+      "The CPUs and memory of server app hold all of it, and stay at or under 60% in use [about 24% of the CPUs and 50% of the memory]",
+    );
   });
 
   it("proposes none fewer for a busy hour, a week not read yet, or a server that does more", () => {
-    const idle = { cpuP95: 0.12, loadOverCpus: 0, memoryP95: 0.4 };
+    const idle = { cpuP95: 0.12, loadOverCpus: 0, memoryP95: 0.25 };
     for (const past of [
       { ...idle, days: 6 },
       { ...idle, loadOverCpus: 0.1 },
       { ...idle, cpuP95: 0.45 },
       { ...idle, memoryP95: 0.9 },
+      // Each server has room for its own memory, but none for the other's as well.
+      { ...idle, memoryP95: 0.4 },
     ]) {
       expect(growth(readingsOf(two, { servers: figures({ app: past, web2: past }) }))).toEqual([]);
     }
@@ -216,6 +220,22 @@ describe("an app with several copies", () => {
       services: two.services.map((s) => (s.name === "db" ? { ...s, server: "web2" } : s)),
     };
     expect(growth(readingsOf(data, { servers: figures({ app: idle, web2: idle }) }))).toEqual([]);
+  });
+
+  it("counts the memory of each server that stays, which another one's room doesn't help", () => {
+    const three = withServers(withServerType(one, "cx23"), ["web2", "web3"]);
+    const idle = { cpuP95: 0.05, loadOverCpus: 0, memoryP95: 0.2 };
+    const of = (app: number) =>
+      ids(
+        growth(
+          readingsOf(three, {
+            servers: figures({ app: { ...idle, memoryP95: app }, web2: idle, web3: idle }),
+          }),
+        ),
+      );
+    // web3's 20% goes to app and web2, half each: 60% of app at the most.
+    expect(of(0.45)).toEqual(["cost.app.one-fewer-copy"]);
+    expect(of(0.55)).toEqual([]);
   });
 
   it("never judges copies autoscaling keeps idle", () => {
@@ -247,7 +267,7 @@ describe("an app with several copies", () => {
       }),
     );
     expect(ids(more)).toEqual(["size.app.worker-jobs-copy"]);
-    const idle = { cpuP95: 0.1, loadOverCpus: 0 };
+    const idle = { cpuP95: 0.1, loadOverCpus: 0, memoryP95: 0.25 };
     const fewer = growth(readingsOf(plan, { servers: figures({ app: idle, jobs2: idle }) }));
     expect(ids(fewer)).toEqual(["cost.app.worker-jobs-one-fewer-copy"]);
     expect(fewer[0]?.server).toBe("jobs2");

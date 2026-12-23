@@ -169,7 +169,10 @@ interface AtLimit extends PlannedContainer {
  * in the period; on one reading, its use now), with the limit `limitRaise` times higher, rounded up
  * to {@link LIMIT_STEP_MB}.
  */
-function atLimit(planned: PlannedContainer, { now, history }: ServerReadings): AtLimit | undefined {
+export function atLimit(
+  planned: PlannedContainer,
+  { now, history }: ServerReadings,
+): AtLimit | undefined {
   const { service, words } = planned;
   const running = now.containers.filter((c) => c.service === service);
   const past = history?.containers.find((c) => c.service === service);

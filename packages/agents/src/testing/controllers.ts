@@ -99,6 +99,8 @@ export interface FakeAutoscaler {
   lastScaleAt?: string;
   /** When its recipe was installed; absent: the server doesn't say. */
   installedAt?: string;
+  /** The app is stopped on purpose, or held for a snapshot or a move. */
+  held?: true;
   /** Parts of its recipe. */
   recipe?: Record<string, unknown>;
 }
@@ -143,6 +145,7 @@ export function autoscalerOutput(o: FakeAutoscaler = {}): string {
     ...(o.installedAt === undefined
       ? []
       : [mark("installed"), String(Date.parse(o.installedAt) / 1000)]),
+    ...(o.held === true ? [mark("held"), "held"] : []),
     "",
   ].join("\n");
 }

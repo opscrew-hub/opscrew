@@ -1510,12 +1510,17 @@ describe("a PostgreSQL standby (feature 100)", () => {
     expect(w.open()[0]?.body).toContain(`${STANDBY_ALERTS[status].what}.`);
   });
 
-  it("takes a slot that is gone as lost, as `status` does, and one not in use yet as neither", async () => {
+  it("takes a slot that is gone in every try as lost, and one not in use yet as neither", async () => {
     for (const lines of [["read"], ["connected standby", "read"]]) {
-      const w = world(standbyLines(...lines));
-      await run(env(), w.io());
-      expect(w.sshCalls).toHaveLength(1);
-      expect(w.open()[0]?.title).toContain(STANDBY_ALERTS.lost.title);
+      const gone = world(standbyLines(...lines));
+      await run(env(), gone.io());
+      expect(gone.sshCalls).toHaveLength(3);
+      expect(gone.open()[0]?.title).toContain(STANDBY_ALERTS.lost.title);
+      // `db replica rebuild` makes it again within a moment.
+      const made = world(standbyLines(...lines), WELL);
+      await run(env(), made.io());
+      expect(made.sshCalls).toHaveLength(2);
+      expect(made.open()).toEqual([]);
     }
     const w = world(standbyLines("connected standby", "slot opscrew_standby ", "read"));
     await run(env(), w.io());

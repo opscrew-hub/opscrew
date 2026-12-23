@@ -153,19 +153,36 @@
   - **Effort:** high.
 - [ ] T10018 Hetzner's calls and probe (after T10017)
   - **Accept:** list, create, delete, price and probe as one contract in `packages/contracts`. Points 5
-    and 13, DNS zones and Storage Boxes included. The OpenTofu pool root, its script and its
-    passphrase are removed.
+    and 13, DNS zones and Storage Boxes included. The OpenTofu pool root, its script, its
+    passphrase and its own addresses (`infra/pool.ts`) are removed.
   - **Effort:** high.
 - [ ] T10019 The pool program (after T10018)
   - **Accept:** points 4 to 7 against a fake provider: a lost answer, a failed create, a failed
     delete, an outage, a wrong clock, every file on `app` lost, and a price that rose.
+    Where started hours are billed whole, a slot gets no new server before the hour paid for its
+    last one has ended; without that record it waits a full hour. Otherwise a slot that is replaced
+    every 56 minutes pays about 797 hours a month, not the approved 744.
   - **Effort:** xhigh.
 - [ ] T10020 A created copy (after T10019)
   - **Accept:** points 10 and 11. A deploy during a create, and a rotation, end with every copy on
-    the right release and settings.
+    the right release and settings. From #533's review, each of these reaches created copies, or
+    says why it needn't: `desiredAutoscaleOf`, `controlledCopies`, the edge's upstreams, a canary,
+    `rollback`, `values set` and deploy secrets.
+    - `opscrew db promote` works with created copies, also while the old primary's server is down:
+      that is when it is needed. T10017 refuses it and names `provision`, which must reach that
+      server.
+    - After `opscrew rotate deploy-key`, no created copy accepts the old key: it is replaced, or
+      the rotation refuses until it can be.
   - **Effort:** xhigh.
 - [ ] T10021 Removal, `destroy`, `status` and `drift` (after T10019)
   - **Accept:** points 15 and 16. A deletion that fails keeps the token and names what remains.
+    `verify`, `secure`, `logs` and the resource figures count created copies, or say that they
+    don't. From #533's review: the plan alone can't say that a created server is gone.
+    - A slot leaves the plan, and the pool's provider or location changes, only after the old list
+      is empty. Else the old provider's server bills on where no list is read, and two servers can
+      share a key and an address.
+    - Until then a record on this computer makes restore, promotion, rotation, `stop` and moves
+      refuse, also when the pool is already out of the plan and `provision` didn't run or failed.
   - **Effort:** high.
 - [ ] T10008 Web and worker servers on demand (after T10017 to T10021)
   - **Accept:** decision 9, FR-10010 and point 14. `on-demand` is accepted. The live test at

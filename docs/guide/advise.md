@@ -99,7 +99,9 @@ because of this advice.
 Do one change at a time, then look at the figures again:
 
 - **While something needs more room, nothing is taken away.** Advise proposes no smaller server and
-  no copy fewer in the same report.
+  no copy fewer in the same report. Nor does it while a process that has copies was killed for lack
+  of memory, is at its memory limit or keeps restarting on one of its servers, or while a disk
+  there is filling.
 - **Room to spare on several servers is counted once.** Advise proposes one copy fewer and names the
   smaller types as the other way to spend less, with what each saves, or else one smaller server.
 - **It looks at what fills the server first.** When that's the database, or a worker that must run
@@ -111,7 +113,7 @@ Do one change at a time, then look at the figures again:
 | **A second web server** (`size.app.scale-out`) | The app runs on one server and its load was above the CPUs for 25% of the time or more, or the web process keeps running out of memory on a full server, or no larger type is left |
 | **Another copy of a worker, on a server of its own** (`size.app.worker-<name>-copy`) | As above, but your [workers](workers-and-cron.md) are what fills the server: with at least 1 day of history, together they use half of its CPU time or memory or more, and more than the web process or the database does. The first copy stays on the app's server |
 | **One more web server** (`size.app.one-more-copy`) | You have several, and the load was above the CPUs of every one of them for 25% of the time or more, over at least 1 day of history, and no worker or database is what fills one. For a worker that fills all of its servers it is `size.app.worker-<name>-copy` |
-| **One copy fewer** (`cost.app.one-fewer-copy`, `cost.app.worker-<name>-one-fewer-copy`) | With at least 7 days of history, every server with a copy was idle, and the others hold all of the work at or under 60% of their CPUs. It names the last server that holds nothing else |
+| **One copy fewer** (`cost.app.one-fewer-copy`, `cost.app.worker-<name>-one-fewer-copy`) | With at least 7 days of history, every server with a copy was idle, and the others hold all of the work at or under 60% of their CPUs, and each of them at or under 60% of its memory. It names the last server that holds nothing else |
 
 If something keeps your app on one server, the proposal lists that first, with what to do about it,
 and its id ends with `-blocked`. That can be a SQLite database, files on the server's disk, ports

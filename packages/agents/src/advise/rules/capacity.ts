@@ -8,7 +8,7 @@ import { formatMoney } from "@opscrew/core";
 import { convertMoney, roundCents } from "../../design/cost";
 import type { Proposal, Readings, Reason } from "../types";
 import { autoscalingRules } from "./autoscaling";
-import { copyGroups, fillerOf } from "./copies";
+import { cantTakeMore, copyGroups, fillerOf, inTrouble } from "./copies";
 import { growthRules, withGrowthChoice } from "./growth";
 import { scalingRules } from "./scaling";
 import { PLAN } from "./shared";
@@ -29,12 +29,32 @@ export function capacityRules(readings: Readings): Proposal[] {
     sizes.some((p) => isLarger(p) || (p.price !== undefined && !isSmaller(p))) ||
     // Autoscaling at its most copies is short of a server; with `soon`, for its load.
     autoscalingRules(readings).some((p) => p.category === "size" && p.urgency === "soon");
-  const smaller = adds ? [] : keptSmaller(readings, sizes.filter(isSmaller), fewer);
+  const fitting = sizes.filter((p) => isSmaller(p) && !holdsTrouble(readings, p.server ?? ""));
+  const smaller = adds ? [] : keptSmaller(readings, fitting, fewer);
   const kept = sizes
     .filter((p) => !isSmaller(p) || smaller.includes(p))
     .map((p) => (isLarger(p) ? withFiller(readings, p) : p));
   if (fewer === undefined || adds) return withGrowthChoice(readings, [...kept, ...more]);
-  return [...kept, withSmallerChoice(readings, fewer, sizes.filter(isSmaller))];
+  return [...kept, withSmallerChoice(readings, fewer, fitting)];
+}
+
+/**
+ * True when `server` must not get smaller, whatever its low use says: something on it, or a copy on
+ * another server of what it shares, lacks memory or doesn't stay up, or a disk there is filling.
+ */
+function holdsTrouble(readings: Readings, server: string): boolean {
+  const figures = readings.servers[server];
+  const services = new Set(
+    [...(figures?.history?.containers ?? []), ...(figures?.now.containers ?? [])].map(
+      (c) => c.service,
+    ),
+  );
+  return (
+    (figures !== undefined && [...services].some((service) => inTrouble(service, figures))) ||
+    copyGroups(readings.plan).some(
+      (group) => group.servers.includes(server) && cantTakeMore(readings, group),
+    )
+  );
 }
 
 /** The servers that share the app's processes, when one of these has several copies. */

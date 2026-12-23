@@ -20,6 +20,7 @@ import {
   readRelease,
   releaseServers,
   SAME_RELEASE_STEP,
+  scaledCopies,
 } from "../scaling/copies";
 import { checkResult } from "../shared";
 import { appServers } from "../shared/servers";
@@ -81,19 +82,23 @@ export async function serverChecks(
     const intent = copyIntent(plan, autoscaler, service, server);
     const alert = autoscaler?.controller?.openAlert;
     const scaled = intent !== "not-scaled" && intent !== "not-installed";
-    if (scaled && (alert !== undefined || intent === "gone")) {
+    const few = tooFew(service);
+    // The copies of an app that is stopped on purpose or held wait with it.
+    const short = few && autoscaler?.held !== true;
+    if (scaled && (alert !== undefined || intent === "gone" || short)) {
       const why =
-        alert === undefined
-          ? "autoscaling started it and never stopped it, so it stopped by itself."
-          : `autoscaling has an open alert since ${formatUtc(alert.time)}: "${deps.redactor.redact(alert.reason)}"`;
+        alert !== undefined
+          ? `, and autoscaling has an open alert since ${formatUtc(alert.time)}: "${deps.redactor.redact(alert.reason)}"`
+          : intent === "gone"
+            ? ", and autoscaling started it and never stopped it, so it stopped by itself."
+            : ".";
       const least = leastCopies(plan, service);
-      const few = tooFew(service);
       return checkResult(
         id,
         title,
         "high",
         few ? "fail" : "warn",
-        `${subject} is not running on server ${server}, and ${why}${few ? ` Fewer copies run than the ${least} the recipe keeps at least.` : ""}`,
+        `${subject} is not running on server ${server}${why}${few ? ` Fewer copies run than the ${least} the recipe keeps at least.` : ""}`,
         {
           remediation: `Look at \`opscrew status${flag}\` and \`opscrew logs${flag}\` for why the copy doesn't run, then run \`opscrew verify${flag}\` again.`,
         },
@@ -131,6 +136,7 @@ export async function serverChecks(
       },
     );
   };
+  const scaledWorkers = scaledCopies(plan);
   const withRelease = releaseServers(plan);
   const releases = new Map<string, string | undefined>();
   const unreachable = new Set<string>();
@@ -214,9 +220,13 @@ export async function serverChecks(
         ),
       );
     }
-    if (server !== APP_SERVER) {
-      for (const worker of plan.processes.workers) {
-        if (!worker.enabled || !(worker.servers?.includes(server) ?? false)) continue;
+    for (const worker of plan.processes.workers) {
+      // On `app` only a scaled worker's copy, which counts toward the least that must run.
+      const here =
+        server === APP_SERVER
+          ? scaledWorkers.has(worker.name) && autoscaler?.held !== true
+          : (worker.servers?.includes(server) ?? false);
+      if (worker.enabled && here) {
         checks.push(
           copyCheck(
             {
