@@ -963,7 +963,7 @@ services:
     command:
       - bash
       - -c
-      - '{ [ -f /tmp/opscrew-root-password ] || (umask 077 && printf %s "$$MYSQL_ROOT_PASSWORD" > /tmp/opscrew-root-password); } && { [ -f /tmp/opscrew-password ] || (umask 077 && printf %s "$$MYSQL_PASSWORD" > /tmp/opscrew-password); } && { (until mysqladmin --defaults-extra-file=<(printf ''[client]\\npassword=%s\\n'' "$$(cat /tmp/opscrew-password)") -uapp -h 127.0.0.1 ping; do sleep 0.5; done) > /dev/null 2>&1 & exec docker-entrypoint.sh mysqld; }'
+      - "{ [ -f /tmp/opscrew-root-password ] || (umask 077 && printf %s \\"$$MYSQL_ROOT_PASSWORD\\" > /tmp/opscrew-root-password); } && { [ -f /tmp/opscrew-password ] || (umask 077 && printf %s \\"$$MYSQL_PASSWORD\\" > /tmp/opscrew-password); } && { (until mysqladmin --defaults-extra-file=<(printf '[client]\\\\npassword=%s\\\\n' \\"$$(cat /tmp/opscrew-password)\\") -uapp -h 127.0.0.1 ping; do sleep 0.5; done) > /dev/null 2>&1 & exec docker-entrypoint.sh mysqld; }"
     environment:
       MYSQL_DATABASE: app
       MYSQL_USER: app
@@ -1631,7 +1631,7 @@ services:
     command:
       - bash
       - -c
-      - '{ [ -f /tmp/opscrew-root-password ] || (umask 077 && printf %s "$$MYSQL_ROOT_PASSWORD" > /tmp/opscrew-root-password); } && { [ -f /tmp/opscrew-password ] || (umask 077 && printf %s "$$MYSQL_PASSWORD" > /tmp/opscrew-password); } && { (until mysqladmin --defaults-extra-file=<(printf ''[client]\\npassword=%s\\n'' "$$(cat /tmp/opscrew-password)") -uapp -h 127.0.0.1 ping; do sleep 0.5; done) > /dev/null 2>&1 & exec docker-entrypoint.sh mysqld; }'
+      - "{ [ -f /tmp/opscrew-root-password ] || (umask 077 && printf %s \\"$$MYSQL_ROOT_PASSWORD\\" > /tmp/opscrew-root-password); } && { [ -f /tmp/opscrew-password ] || (umask 077 && printf %s \\"$$MYSQL_PASSWORD\\" > /tmp/opscrew-password); } && { (until mysqladmin --defaults-extra-file=<(printf '[client]\\\\npassword=%s\\\\n' \\"$$(cat /tmp/opscrew-password)\\") -uapp -h 127.0.0.1 ping; do sleep 0.5; done) > /dev/null 2>&1 & exec docker-entrypoint.sh mysqld; }"
     environment:
       MYSQL_DATABASE: app
       MYSQL_USER: app

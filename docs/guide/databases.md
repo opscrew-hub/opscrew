@@ -76,6 +76,34 @@ Dragonfly it uses. A value of its `.env.example` that chose a service, such as
 service OpsCrew runs. The PHP driver of each service is in the image (see
 [A plain PHP app](builders.md#a-plain-php-app)).
 
+### MySQL and Node.js drivers
+
+Your app needs no extra option to log in to OpsCrew's MySQL, whether it reads `DATABASE_URL` or
+builds its connection from `DB_HOST` and the other settings.
+
+MySQL 8.4 checks passwords with `caching_sha2_password`. Over the app's private network, which has
+no TLS, a driver has to fetch the server's public key for that, unless the server remembers the
+login. [mysql2](https://github.com/sidorares/node-mysql2) 3.26 and newer refuses to fetch it
+(`PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`), directly or through Sequelize, TypeORM, Drizzle or Knex, and
+so does MariaDB's Node.js driver, which Prisma's MariaDB adapter uses. PyMySQL fetches it, but only
+with the `cryptography` package installed.
+
+So OpsCrew's MySQL logs in as your app itself, over TLS inside its own container: when it starts,
+at every health check (each 10 seconds) and with each password during a
+[rotation](credential-rotation.md#services). The server then remembers the login for every driver.
+
+- **Right after MySQL restarts**, a login can still be refused for about a second after the server
+  answers again. An app that connects again gets through.
+- **An app deployed with OpsCrew before 0.2.18** gets this from its next `npx opscrew provision`:
+  merge its pull request, or approve the plan in your Portainer or on this computer. The deploy
+  creates the MySQL container again once, with its data kept, and the database is away while it
+  restarts. Until then, `npx opscrew rotate` refuses to change this MySQL's passwords and names that
+  command.
+- **A login you made yourself, or [a device's](private-network.md)**, isn't remembered for you. With
+  one of these Node.js drivers, set `allowPublicKeyRetrieval: true` in its connection's options, or
+  add `?allowPublicKeyRetrieval=true` to its address. Do that only on a network you trust: the app's
+  own, or your private network, which is encrypted.
+
 ## Two logins
 
 Your app never logs in to PostgreSQL as its superuser. A bug or an injection in the app can then
