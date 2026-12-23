@@ -80,5 +80,7 @@ deployment variable (`secured: true`), masked in logs and unreadable via the UI 
 - **Hosted runners only:** v1 runs on Bitbucket-hosted Pipelines runners (`runner: github`);
   self-hosted runners (`runner: server` / `runner: host`) and pull-request previews are refused
   until built.
+- **x86-64 servers for an app OpsCrew builds:** the image is built on Bitbucket's runners, so it has
+  their CPU type. The build checks it first and stops when the server's is another.
 - **Bitbucket Data Center:** Bitbucket Data Center does not include native Bitbucket Pipelines.
   OpsCrew's v1 Bitbucket adapter targets **Bitbucket Cloud (`bitbucket.org`)** only.

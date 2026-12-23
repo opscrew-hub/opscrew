@@ -39,9 +39,9 @@ addresses. Build values that are not secret can appear in it (see
 
 ## Signing images
 
-Signing is off by default. When it is on, the deploy workflow signs each image with
-[cosign](https://docs.sigstore.dev/)'s keyless signing: there is no key to keep, and the signature
-is stored next to the image. Turn it on in the interview, or with `supplyChain.sign: true` in
+Signing is off by default, and it works only for a repository on GitHub. When it is on, the deploy
+workflow signs each image with [cosign](https://docs.sigstore.dev/)'s keyless signing: there is no
+key to keep, and the signature is stored next to the image. Turn it on in the interview, or with `supplyChain.sign: true` in
 `opscrew/plan.yaml`, then run `npx opscrew provision`.
 
 **For a private repository, signing makes its name public.** Keyless signatures are recorded in

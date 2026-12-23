@@ -16,6 +16,8 @@ app. That server is their whole cost. OpsCrew shows its monthly price, against y
 designs the previews, before anything is created. If you'd rather run them on your dev or staging
 server, or below your app's own domain, see [Fewer servers or one domain](#fewer-servers-or-one-domain).
 
+Previews work for a repository on GitHub or [GitLab](gitlab.md).
+
 Previews are an [environment](environments.md), named `preview` by default, so they have their own
 files, secrets, plans and approvals, and prod's plan, state, site and secrets stay exactly as they
 are.

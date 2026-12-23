@@ -8,8 +8,8 @@ secret is written to your repository, logs, or audit trail.
 ## Prerequisites
 
 - **Forgejo version:** Forgejo **1.21+** for Actions secrets and variables, and **7.0+** for
-  triggering workflows through the API (`workflow_dispatch`, required by `opscrew rollback`,
-  `opscrew promote`, and OpsCrew cloud runs).
+  triggering workflows through the API (`workflow_dispatch`, which OpsCrew cloud runs need).
+  Rolling back and promoting need **12.0+** ([below](#roll-back-or-promote)).
 - **Forgejo Actions enabled** on the instance and repository, with at least one `forgejo-runner`
   attached (instance, organization, or repository level).
 - **Personal Access Token (`FORGEJO_TOKEN`):** create one at
@@ -72,6 +72,34 @@ With `environment.runner: server` or `host`, OpsCrew installs a pinned Forgejo R
 See [GitLab, Forgejo, and Gitea runners](runners.md#gitlab-forgejo-and-gitea-runners) for the rest,
 including what the jobs still fetch from GitHub and how to
 [remove old images](runners.md#old-images-stay-in-the-registry), which OpsCrew doesn't do here.
+
+## Roll back or promote
+
+`opscrew rollback` and `opscrew promote` work only for a repository on GitHub so far. On Forgejo,
+start the deploy workflow yourself: in the repository's **Actions**, choose the environment's
+workflow (`.forgejo/workflows/opscrew-deploy.yml` for prod), then **Run workflow** on
+its branch, with:
+
+- **`digest`:** the version's image, `sha256:` and 64 hexadecimal digits. The run that built it
+  names it in its summary.
+- **`tag`:** that image's commit tag, `<commit>`, or `<commit>-<env>` outside prod.
+- **`rollback`:** ticked for a rollback, so the release command doesn't run. Leave it off to promote.
+
+Before it deploys, the workflow asks your Forgejo about the run that built the image: a push or a
+run started by hand must have built it, in this repository, on the branch that builds the
+environment's images, from the commit in `tag`. For this:
+
+- **Forgejo 12.0 or later** is needed. An older one can't answer, so the run stops and says so,
+  with nothing deployed.
+- **Forgejo must be reachable from its runner at `https://<your-host>`,** the address of your
+  repository, and the runner must be registered with that same `https://` address: the image
+  records it.
+
+## What works only on GitHub
+
+- **Signed images:** `supplyChain.sign` is refused. The signature needs GitHub's own identity.
+- **Previews:** `environment.previews` is refused. They work on GitHub and GitLab.
+- **Deploys by version tag:** `cicd.deployTags` is refused.
 
 ## Live verification checklist
 
