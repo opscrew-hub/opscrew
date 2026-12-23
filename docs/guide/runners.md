@@ -394,9 +394,17 @@ token can be used again until someone resets it, so a leak of it would matter lo
 GitHub's; reset it in the repository's runner settings when in doubt.
 
 **What the runner's jobs can do.** They run as `deploy`, whose Docker access is close to root on the
-server, and they can read the runner's own credentials in its folder. Anyone who can push to the
-deploy branch can use that. People with only read access can still propose a change from a fork; on
-Forgejo and Gitea its jobs run after someone approves them, so read the change first.
+server, and they can read the runner's own credentials in its folder. Who can use that depends on
+the platform:
+
+- **GitLab:** anyone who can push to a protected branch, since the runner takes only those branches'
+  jobs.
+- **Forgejo and Gitea:** anyone who can push to **any** branch of the repository, because a workflow
+  on any branch can name the runner's label. Protecting the deploy branch doesn't change that, so
+  give write access only to people you would trust with the server.
+- **Pull requests from forks, on Forgejo and Gitea:** the jobs of someone with only read access wait
+  for an approval, so read the change first. Gitea stops asking once that person has a merged pull
+  request in the repository, and Forgejo after you choose "Approve always" for them.
 
 **The production server never builds the image** ([why](#why-the-production-server-never-builds)).
 With `runner: server`, the build runs on another runner: GitLab's own, or one your GitLab, Forgejo
