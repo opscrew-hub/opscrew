@@ -116,12 +116,13 @@ Today only Hetzner declares `controllerToken`. DigitalOcean, IONOS, Kamatera, Li
     deletion is confirmed. A provider without such a boundary is named with what it offers instead.
   - **Effort:** medium.
 - [ ] T10012 Add on-demand servers for each provider T10011 clears (after T10008 and T10011)
-  - **Owns:** those packages under `packages/providers/`, their tests, and `docs/guide/scaling.md`
+  - **Owns:** those packages under `packages/providers/`, their tests, `docs/guide/scaling.md` and
+    `docs/e2e-coverage.md`
   - **Accept:** ADR 0042 D3 and D5 hold unchanged: `controllerToken`, the token's probe and the
     pool's resources, as Hetzner has them. A token that reaches anything outside its pool is
     refused. The live tests come
     after the release (the founder, 2026-12-23): their steps and cost are in the pull request, and
-    the guide says which providers haven't been checked live yet. The probe is what protects the
+    each provider gets its "Not tested live" row in `docs/e2e-coverage.md`, as usual. The probe is what protects the
     user until then, so any answer it doesn't expect stops the install.
   - **Order (research.md):** Scaleway, OVHcloud and UpCloud, which have a boundary inside the user's
     account; then DigitalOcean with a team of its own for the pool, and IONOS with a data centre of
