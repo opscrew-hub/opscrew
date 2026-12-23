@@ -199,7 +199,9 @@ const DeclarationSchema = z.strictObject({
   controllerToken: z
     .strictObject({
       isolation: z.enum(["project"]),
-      envVar: z.string().regex(PREFIX, "must be an upper-case environment variable name"),
+      envVars: z
+        .array(z.string().regex(PREFIX, "must be an upper-case environment variable name"))
+        .min(1, "must name at least one variable"),
     })
     .optional(),
   volume: z
