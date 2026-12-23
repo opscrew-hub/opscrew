@@ -69,9 +69,26 @@ export async function confirmedServices(
   plan: DeployPlan,
   again: string,
 ): Promise<string[]> {
+  const running = await confirmedContainers(shell, plan, again);
+  return [...new Set(running.map((one) => one.service))];
+}
+
+/** A running container of the app's Compose project. */
+export interface RunningContainer {
+  service: string;
+  /** The image it was started from, where Docker named it. */
+  image?: string;
+}
+
+/** {@link confirmedServices}' containers with their images; a service may be there twice. */
+export async function confirmedContainers(
+  shell: MoveShell,
+  plan: DeployPlan,
+  again: string,
+): Promise<RunningContainer[]> {
   const dir = appDir(plan);
   const result = await shell.remote.run(
-    `if [ -f ${dir}/compose.yaml ]; then cd ${dir} && docker compose ps --status running --services || exit 1; fi; docker ps --filter label=com.docker.compose.project=${plan.app.name} --format '{{.Label "com.docker.compose.service"}}'`,
+    `if [ -f ${dir}/compose.yaml ]; then cd ${dir} && docker compose ps --status running --services || exit 1; fi; docker ps --filter label=com.docker.compose.project=${plan.app.name} --format '{{.Label "com.docker.compose.service"}}|{{.Image}}'`,
     { timeoutMs: 60_000 },
   );
   requireAnswer(shell, result, again);
@@ -85,7 +102,10 @@ export async function confirmedServices(
       },
     );
   }
-  return [...new Set(linesOf(result.stdout))];
+  return linesOf(result.stdout).map((line) => {
+    const [service = "", image] = line.split("|");
+    return { service, ...(image === undefined || image === "" ? {} : { image }) };
+  });
 }
 
 /** @throws OpsCrewError `COMMAND_FAILED` when `shell`'s server did not answer over SSH. */

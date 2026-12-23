@@ -489,6 +489,38 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       },
     );
 
+    it("goes back to A when a copy was started again while the bucket was copied", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "web" });
+      w.copies.clear();
+      const rclone = w.r2.run.bind(w.r2);
+      w.r2.run = (where, args, config) => {
+        if (args[0] === "sync") w.copies.add("app");
+        return rclone(where, args, config);
+      };
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.message).toContain(
+        "The maintenance window failed: shop started again on other servers during the window (app on server web-2), so what it wrote there may be missing from the copy.",
+      );
+      expect(w.trail).toContain("rclone sync");
+      expect(w.trail).toContain("back to A");
+      expect(w.trail).not.toContain("secrets");
+      expect(w.trail.slice(-2)).toEqual(["start app", "start worker"]);
+      expect(await windowOf(w)).toBeUndefined();
+      expect(w.paused()).toEqual({ deploys: false, check: false });
+      expect(w.deps.reporter.text()).toContain(
+        "Copies you stopped by hand on other servers stay stopped until the finish deploys the app. To start them sooner, as deploy: on server web-2, run `cd /srv/apps/shop && docker compose start app`.",
+      );
+    });
+
+    it("says after a refused window that the copies stopped by hand stay stopped", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "worker" });
+      w.copies.clear();
+      w.answers.approve = () => false;
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.code).toBe("APPROVAL_REFUSED");
+      expect(w.deps.reporter.text()).toContain("docker compose start worker`.");
+    });
+
     it("stops nothing when Docker on the other server answers with an error", async () => {
       const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "web" });
       w.copies.clear();

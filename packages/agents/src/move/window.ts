@@ -143,7 +143,8 @@ async function windowSetup(run: MoveRun): Promise<WindowSetup> {
  *   has copies on other servers or one still runs there;
  * - a `remote-exec` approval listing every step (its title starts with the maintenance window's,
  *   so scripts approve it as retarget's), which also covers the pauses of the check and deploys;
- * - the app's deploys paused, and the window waits until none runs ({@link withDeploysPaused});
+ * - the app's deploys paused, and the window waits until none runs ({@link withDeploysPaused}),
+ *   then looks at the other servers once more;
  *   the check paused; the app, its workers and cron stopped on the app's server;
  * - for `dump`: dumped on `from`, copied with `scp -3`, checked on both servers, the new database
  *   emptied and restored on `to`; for `empty`: nothing;
@@ -183,8 +184,11 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
   }
   // The app runs on the old copy here, with nothing copied yet.
   const words = await moveWords(deps, move);
-  await requireNoCopiesElsewhere(deps, plan, words);
-  await requireCopiesStopped(deps, plan, run.services, words.again);
+  await requireNoCopiesElsewhere(deps, plan, {
+    ...words,
+    ending: `The window did not start, and the app keeps using ${move.service} on ${serverWords(from.name)}.`,
+  });
+  await requireCopiesStopped(deps, plan, run.services, words);
   const copies = move.copy === "dump";
   let size = 0;
   if (copies) {
@@ -196,6 +200,8 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
   const sized = { ...run, plan };
   const approval = await approveWindow(sized, ops, env, copies ? size : undefined);
   return withDeploysPaused(deps, github, plan, run.services, "opscrew provision", async () => {
+    // Again with the deploys paused: one that ended since may have started a copy.
+    await requireCopiesStopped(deps, plan, run.services, words);
     // The scheduled check opens no issue while the app is offline for the window.
     await changeCheckPause(deps, target, plan, "retarget", "provision", approval);
     // Each flag is set before its change: a change that fails half way is undone too.

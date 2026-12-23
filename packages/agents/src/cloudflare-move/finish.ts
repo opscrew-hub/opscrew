@@ -14,12 +14,13 @@ import { dirname } from "node:path";
 import { exists, listText, renameWithRetry, toPosixRelative, upperFirst } from "@opscrew/core";
 import type { CloudflareMove } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { copiesStillRun, runningCopies } from "../move/copies";
+import { removedServers, requireCopiesStopped } from "../move/copies";
 import { promoteNextOriginTls } from "../provision/origin-tls";
 import { readCloudflareRecord } from "../provision/shared-cloudflare";
 import { appliesNow } from "../retarget/steps";
 import { tunnelModules } from "../rotate/infra";
 import { readableDeployPause } from "../shared/deploy-pause";
+import { hasExtraServers } from "../shared/servers";
 import { bucketWindow, forgetBucketKeys, moveBuckets, recoverWindow } from "./buckets";
 import { type MoveTunnel, moveTunnels, takeOverConnector } from "./connector";
 import { backToA, lastCopyOnce, pointAtB } from "./finish-point";
@@ -166,10 +167,10 @@ async function requireNoCopyWrites(run: Run, environment: MoveEnvironment): Prom
   const deps = environmentDeps(session, environment);
   const { window } = await readAppProgress(deps.paths);
   if (window?.environment === environment.environment && window.pointingAt !== undefined) return;
+  if (!hasExtraServers(plan) && (await removedServers(deps, plan)).length === 0) return;
+  if ((await steps.pointAtB(session, environment)).pointing) return;
   const again = await appCommand(session, session.command);
-  const copies = await runningCopies(deps, plan, session.services, again);
-  if (copies.length === 0 || (await steps.pointAtB(session, environment)).pointing) return;
-  throw copiesStillRun(plan, copies, again);
+  await requireCopiesStopped(deps, plan, session.services, { again, noWayBack: true });
 }
 
 /**

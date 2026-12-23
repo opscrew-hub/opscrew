@@ -72,7 +72,8 @@ meanwhile would be lost. Scale back first: in `opscrew/plan.yaml`, remove `app.s
 worker's `servers` and `scaling.autoscale`, and take each server that then runs nothing out of
 `servers`. Run `npx opscrew design` and `npx opscrew provision`, merge the pull request and wait
 for the deploy. Add the copies back after the move. Without a bucket of the app's own on R2,
-copies are no obstacle.
+copies are no obstacle. A server you took out of `servers` stops the move too until
+`npx opscrew provision` has removed it.
 
 The move stops before any change, and says why, when the old account's zone isn't active or has a
 zone hold (release it in the zone's Overview), when an environment of the app is moving with
@@ -430,6 +431,17 @@ in the new account. The files are copied with rclone in a one-off container on t
   window fails, OpsCrew starts the app on its own server only; start the copies yourself with
   `docker compose start` in `/srv/apps/<app>` on their servers if you don't run the finish again
   soon.
+  With [automatic scaling](scaling.md), the controller on the app's server would start a stopped
+  copy again within a minute. As an administrator there, stop its timer before the copies, and
+  start it again once the move is finished:
+
+  ```bash
+  sudo systemctl stop opscrew-autoscale@<app>.timer
+  sudo systemctl start opscrew-autoscale@<app>.timer   # after the finish
+  ```
+
+  OpsCrew looks once more after the copy, and goes back to the old bucket if a copy started
+  meanwhile.
 - **The snapshots' copies** need no window: the app uploads new copies to the new bucket from the
   finish's deploy, and the copies made since the first copy follow right after. A restore from the
   copy then works from the new account. The new bucket's lifecycle rule counts each copy's age from

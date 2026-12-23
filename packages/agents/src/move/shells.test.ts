@@ -9,7 +9,7 @@ import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import { hostPlanFile, keepServerSetup, updateServerAddresses, writeKnownHost } from "../shared";
 import { createTestPhaseDeps, HOST_KEY, ScriptedRunner, testKeyMaker, testPlan } from "../testing";
-import { confirmedServices, moveShell, runningServices } from "./shells";
+import { confirmedContainers, confirmedServices, moveShell, runningServices } from "./shells";
 
 const DATA_IPV4 = "203.0.113.20";
 
@@ -103,6 +103,14 @@ describe("confirmedServices", () => {
     const both = answering({ stdout: "app\ncache\napp\r\ncache\n" });
     expect(await confirmedServices(both, plan, "opscrew retarget")).toEqual(["app", "cache"]);
     expect(await confirmedServices(answering({}), plan, "opscrew retarget")).toEqual([]);
+  });
+
+  it("reads each container's image where Docker names it", async () => {
+    const both = answering({ stdout: "app\napp|ghcr.io/acme/shop@sha256:1\n" });
+    expect(await confirmedContainers(both, plan, "opscrew retarget")).toEqual([
+      { service: "app" },
+      { service: "app", image: "ghcr.io/acme/shop@sha256:1" },
+    ]);
   });
 
   it.each([{ exitCode: 255 }, { exitCode: 0, timedOut: true }])(

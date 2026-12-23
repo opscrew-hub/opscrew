@@ -20,6 +20,7 @@ import { recordGeneratedEntries } from "../shared/app-secrets";
 import { HOST_KEY, type MoveHarness, moveHarness, OLD_IPV4 } from "../testing";
 import { caught, crashAfter, moveOnDisk, run } from "./__fixtures__/assert";
 import { abortRetarget } from "./abort";
+import { finishRetarget } from "./finish";
 import { cloudFacts, cloudHosts } from "./network.fakes";
 
 const DATA_IP = "203.0.113.20";
@@ -106,8 +107,13 @@ function runCopy(h: MoveHarness): string {
 
 const WHY =
   "shop also runs on server data, and a move to another server stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. Nothing was changed.";
+/** The same once the move is in progress. */
+const STOPPED = WHY.replace(
+  "Nothing was changed.",
+  "OpsCrew takes the move no further, and the app keeps running on the old server on Hetzner Cloud.",
+);
 const SCALE_BACK =
-  "cale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers and scaling.autoscale, and take each server that then runs nothing out of servers. Run `opscrew design`, then `opscrew provision`, merge its pull request and wait for the deploy to succeed. Then run `opscrew retarget` again; add the copies back after the move.";
+  "cale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers and scaling.autoscale, and take each server that then runs nothing out of servers. Run `opscrew design`, then `opscrew provision`, merge its pull request and wait for the deploy to succeed. Then run `opscrew retarget --to <target>` again; add the copies back after the move.";
 
 describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other servers", () => {
   it.each(["web", "worker"] as const)(
@@ -135,8 +141,8 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other s
     const error = await caught(run(h));
     expect(error).toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: WHY,
-      hint: `Run \`opscrew retarget --abort\` first (\`opscrew provision\` waits for the move in progress), then s${SCALE_BACK}`,
+      message: STOPPED,
+      hint: `Run \`opscrew retarget --abort\` first (\`opscrew provision\` waits for the move in progress), then s${SCALE_BACK.replace("<target>", "digitalocean")}`,
     });
     expect(h.hosts.host(OLD_IPV4).app).toBe(true);
     expect((await moveOnDisk(h))?.step).toBe("deployed");
@@ -157,7 +163,7 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other s
       retarget: { ...plan.retarget, oldAppStoppedAt: "2026-10-11T12:00:00.000Z" },
     });
     h.hosts.host(OLD_IPV4).app = false;
-    expect((await caught(run(h))).message).toBe(WHY);
+    expect((await caught(run(h))).message).toBe(STOPPED);
     expect(h.hosts.host(OLD_IPV4).app).toBe(true);
     expect((await moveOnDisk(h))?.oldAppStoppedAt).toBeUndefined();
   });
@@ -247,6 +253,87 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other s
     expect(hint).toContain(
       "Run `opscrew retarget --abort --env prod` first (`opscrew provision --env prod` waits for the move in progress)",
     );
-    expect(hint).toContain("Then run `opscrew retarget --env prod` again;");
+    expect(hint).toContain("Then run `opscrew retarget --to digitalocean --env prod` again;");
+  });
+
+  it("names the target the user gave in the command to run again", async () => {
+    const h = await splitHarness((plan) => withCopy(plan, "web"));
+    const { hint } = await caught(run(h, { to: "digitalocean" }));
+    expect(hint).toContain("Then run `opscrew retarget --to digitalocean` again;");
+  });
+
+  it.each(["cloud", "own"] as const)(
+    "refuses before any connection while a removed %s server is not taken down yet",
+    async (kind) => {
+      const h = await splitHarness();
+      await updateServerAddresses(h.paths, (current) => ({
+        ...current,
+        ...(kind === "cloud"
+          ? { servers: { ...current.servers, "web-2": { ipv4: "203.0.113.40" } } }
+          : {
+              ownServers: {
+                "web-2": { host: "203.0.113.40", port: 22, user: "admin", agent: true },
+              },
+            }),
+      }));
+      const mark = h.events.length;
+      expect(await caught(run(h, { to: "digitalocean" }))).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message:
+          "opscrew/plan.yaml no longer lists server web-2, but OpsCrew has not taken shop off there yet: what still runs there would keep writing while the data is copied, and those writes would be lost. Nothing was changed.",
+        hint: "Run `opscrew provision`: it takes the app off server web-2. Then run `opscrew retarget --to digitalocean` again.",
+      });
+      expect(h.events.slice(mark)).toEqual([]);
+      expect(await moveOnDisk(h)).toBeUndefined();
+    },
+  );
+
+  it("a server taken out during the move stops the window, with the abort first", async () => {
+    const h = await splitHarness();
+    crashAfter(h, "deployed");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    await updateServerAddresses(h.paths, (current) => ({
+      ...current,
+      servers: { ...current.servers, "web-2": { ipv4: "203.0.113.40" } },
+    }));
+    const { hint } = await caught(run(h));
+    expect(hint).toBe(
+      "Run `opscrew retarget --abort` first, then `opscrew provision`: it takes the app off server web-2. Then run `opscrew retarget --to digitalocean` again.",
+    );
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+  });
+
+  it("looks again once the deploys are paused: one that ended since may have started a copy", async () => {
+    const h = await splitHarness();
+    let looks = 0;
+    h.hosts.fail = (ip, op) =>
+      ip === DATA_IP && op === "services up?" && ++looks === 2
+        ? { exitCode: 0, stdout: "app|\n", stderr: "" }
+        : undefined;
+    expect((await caught(run(h))).message).toContain(
+      "shop still runs on other servers (app on server data).",
+    );
+    expect(looks).toBe(2);
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    expect((await moveOnDisk(h))?.oldAppStoppedAt).toBeUndefined();
+    expect(h.github.variables.get("OPSCREW_DEPLOY_PAUSED")).toBeUndefined();
+    expect(await run(h)).toMatchObject({ step: "switched" });
+  });
+
+  it("warns at --finish, before the old side goes, that the copies' writes may be missing", async () => {
+    const h = await splitHarness();
+    await run(h);
+    await addCopies(h);
+    let said = "";
+    const result = await finishRetarget(h.deps, {
+      services: h.services,
+      confirm: async (preview) => {
+        said = h.reporter.text();
+        return h.confirm(preview);
+      },
+    });
+    expect(result).toMatchObject({ step: "finished" });
+    expect(said).toContain("The app's data was copied while shop also ran on server data");
+    expect(said).toContain("still has it until this finish removes it");
   });
 });

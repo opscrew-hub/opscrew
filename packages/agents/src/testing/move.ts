@@ -1122,7 +1122,10 @@ export class FakeHosts {
         return ok(
           [...this.docker(ip).containers.values()]
             .filter((c) => c.labels[COMPOSE_PROJECT_LABEL] === APP && c.state === "running")
-            .map((c) => `${c.labels[COMPOSE_SERVICE_LABEL]}\n`)
+            .map(
+              (c) =>
+                `${c.labels[COMPOSE_SERVICE_LABEL]}${command.includes("{{.Image}}") ? `|${c.image}` : ""}\n`,
+            )
             .join(""),
         );
       default: {

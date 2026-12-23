@@ -15,7 +15,7 @@ import { readUptimeRecord } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { lookupPublishedDs } from "../domain/connect-dns";
 import { commandFlags } from "../environments/choice";
-import { requireNoCopiesElsewhere } from "../move/copies";
+import { requireNoCopiesElsewhere, requireNoRemovedServers } from "../move/copies";
 import { firstCopies, measureBuckets, moveBuckets } from "./buckets";
 import { checkMoveStart, otherAppHostnames } from "./checks";
 import { besideConnector, moveTunnels } from "./connector";
@@ -169,19 +169,23 @@ async function requireNoUptimeEntry(session: MoveSession): Promise<void> {
 /**
  * Stops before any change while an environment that is not prepared yet has its app's bucket on R2
  * and copies of the app on other servers, which the finish's window would not stop (100, decision
- * 11). Without that bucket the finish has no window, so nothing is refused.
+ * 11), or a server taken out of the plan and not removed yet. Without that bucket the finish has no window, so nothing is refused.
  */
 async function requireNoBucketCopies(session: MoveSession): Promise<void> {
   for (const environment of session.environments) {
     if (isPrepared(environment)) continue;
     if (!moveBuckets(environment.plan).some((bucket) => bucket.root === "storage")) continue;
-    await requireNoCopiesElsewhere(environmentDeps(session, environment), environment.plan, {
+    const start = await appCommand(session, `${MOVE_COMMAND} --to ${session.accounts.b.accountId}`);
+    const words = {
       what: "the window that moves its R2 bucket to another Cloudflare account",
-      again: await appCommand(session, MOVE_COMMAND),
+      again: start,
       ...(environment.plan.cloudflareMove === undefined
         ? {}
-        : { abort: await appCommand(session, ABORT_COMMAND) }),
-    });
+        : { abort: { command: await appCommand(session, ABORT_COMMAND), restart: start } }),
+    };
+    const deps = environmentDeps(session, environment);
+    await requireNoCopiesElsewhere(deps, environment.plan, words);
+    await requireNoRemovedServers(deps, environment.plan, words);
   }
 }
 

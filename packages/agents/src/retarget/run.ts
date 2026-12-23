@@ -1,10 +1,8 @@
 import { appDirs } from "@opscrew/connector-ssh-host";
 import { exists, listText, OpsCrewError } from "@opscrew/core";
 import {
-  appCopyServers,
   type DeployPlan,
   gameServerAgentOf,
-  hasRemoteAppCopies,
   isCloudTarget,
   isServerlessProvider,
   isServerlessTarget,
@@ -16,11 +14,11 @@ import type { PhaseDeps } from "../context";
 import { refuseEncryptedMove } from "../crypt";
 import { commandFlags } from "../environments/choice";
 import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
-import { requireNoCopiesElsewhere } from "../move/copies";
+import { lostWritesNote, requireNoCopiesElsewhere, requireNoRemovedServers } from "../move/copies";
 import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { runPhase } from "../shared/phase-status";
-import { serverAddress, serverWords } from "../shared/server-address";
+import { serverAddress } from "../shared/server-address";
 import { hasExtraServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
 import { type MoveSession, moveBase, moveOf, openSession, warnUnusedApproval } from "./session";
@@ -29,7 +27,7 @@ import { runSiteMove } from "./site";
 import { nativeServersNoMove, siteServerNoMove, startMove } from "./start";
 import { deployStep, prepareStep, renameStep } from "./steps";
 import { completeSwitch, switchStep } from "./switch";
-import { ABORT_COMMAND, FINISH_ABORT_HINT, MOVE_WHAT, RUN_COMMAND } from "./texts";
+import { ABORT_COMMAND, abortWords, FINISH_ABORT_HINT, MOVE_WHAT, RUN_COMMAND } from "./texts";
 import type { RetargetOptions, RetargetResult } from "./types";
 import { recoverInterruptedWindow, stepBefore } from "./window";
 
@@ -104,14 +102,18 @@ async function continueMove(
     await requireNoCopiesElsewhere(deps, current, {
       what: MOVE_WHAT,
       again: `${RUN_COMMAND}${flags}`,
-      abort: `${ABORT_COMMAND}${flags}`,
+      abort: abortWords(plan, flags),
+      ending: `OpsCrew takes the move no further, and the app keeps running on ${sideWords(move.from.target, "old")}.`,
     });
-  } else if (move.step === "migrated" && hasRemoteAppCopies(current)) {
+  } else if (move.step === "migrated") {
     // Copied by a version without that refusal, with the app stopped: refusing would only keep it
     // offline. The switch still asks, and an abort goes back to the old side's data.
-    deps.reporter.warn(
-      `The app's data was copied while ${plan.app.name} also ran on ${listText(appCopyServers(current).map(serverWords))}, so what those copies wrote during the maintenance window may be missing on ${sideWords(current.target, "new")}. The old side still has it: run \`${ABORT_COMMAND}${flags}\` to go back there, before the switch. After the switch the move can't be aborted.`,
-    );
+    const lost = lostWritesNote(current, sideWords(current.target, "new"));
+    if (lost !== undefined) {
+      deps.reporter.warn(
+        `${lost} The old side still has it: run \`${ABORT_COMMAND}${flags}\` to go back there, before the switch. After the switch the move can't be aborted.`,
+      );
+    }
   }
   return openSession(deps, current, {
     command: RUN_COMMAND,
@@ -234,7 +236,12 @@ export async function runRetarget(
   const again = `opscrew retarget${flags}`;
   // Before any connection or change; a move in progress refuses once its old side serves again.
   if (plan.retarget === undefined) {
-    await requireNoCopiesElsewhere(deps, plan, { what: MOVE_WHAT, again });
+    const words = {
+      what: MOVE_WHAT,
+      again: `${RUN_COMMAND} --to ${options.to ?? "<target>"}${flags}`,
+    };
+    await requireNoCopiesElsewhere(deps, plan, words);
+    await requireNoRemovedServers(deps, plan, words);
   }
   await requireNoSharedPreviews(
     deps.paths,

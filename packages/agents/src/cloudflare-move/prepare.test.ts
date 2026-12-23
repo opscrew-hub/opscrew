@@ -9,6 +9,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime } from "../check/uptime.fakes";
 import { environmentPaths } from "../environments/paths";
+import { updateServerAddresses } from "../shared";
 import { APP_BUCKET, BACKUPS_BUCKET, withCopies } from "./buckets.fakes";
 import { readMarks } from "./marks";
 import {
@@ -228,7 +229,7 @@ describe.skipIf(!findExecutable("git"))("prepareMove", () => {
         code: "PHASE_PRECONDITION",
         message:
           "shop also runs on server web-2, and the window that moves its R2 bucket to another Cloudflare account stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. Nothing was changed.",
-        hint: "Scale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers and scaling.autoscale, and take each server that then runs nothing out of servers. Run `opscrew design`, then `opscrew provision`, merge its pull request and wait for the deploy to succeed. Then run `opscrew cloudflare move` again; add the copies back after the move.",
+        hint: `Scale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers and scaling.autoscale, and take each server that then runs nothing out of servers. Run \`opscrew design\`, then \`opscrew provision\`, merge its pull request and wait for the deploy to succeed. Then run \`opscrew cloudflare move --to ${w.fresh.id}\` again; add the copies back after the move.`,
       });
       expect(w.requests).toEqual([]);
       expect(w.done()).toEqual([]);
@@ -246,8 +247,47 @@ describe.skipIf(!findExecutable("git"))("prepareMove", () => {
     expect(refused.hint).toContain(
       "Run `opscrew cloudflare move --abort --app .` first (`opscrew provision --app .` waits for the move in progress), then scale back",
     );
-    expect(refused.hint).toContain("Then run `opscrew cloudflare move --app .` again;");
+    expect(refused.hint).toContain(
+      `Then run \`opscrew cloudflare move --to ${w.fresh.id} --app .\` again;`,
+    );
     expect(w.done()).toEqual([]);
+  });
+
+  it("refuses before any environment changes when only one of them has copies", async () => {
+    const w = await prepareWorld("cloud", { staging: true });
+    const { plan } = environmentPaths(w.deps.paths, "staging").files;
+    await writeArtifact("plan", plan, withCopies(await w.planNow("staging"), "web"));
+    const refused = await w.run().catch((error) => error);
+    expect(refused).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(refused.hint).toContain("in opscrew/environments/staging/plan.yaml, remove app.servers");
+    expect(refused.hint).toContain(
+      "Run `opscrew design --env staging`, then `opscrew provision --env staging`",
+    );
+    expect(refused.hint).toContain(
+      `Then run \`opscrew cloudflare move --to ${w.fresh.id}\` again;`,
+    );
+    expect(w.requests).toEqual([]);
+    expect(w.done()).toEqual([]);
+    expect((await w.planNow()).cloudflareMove).toBeUndefined();
+  });
+
+  it("refuses while a server taken out of the plan is not removed yet, but not without a bucket", async () => {
+    const servers = { "web-2": { ipv4: "203.0.113.40" } };
+    const w = await prepareWorld("cloud");
+    await updateServerAddresses(w.deps.paths, (current) => ({ ...current, servers }));
+    await expect(w.run()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(
+        "opscrew/plan.yaml no longer lists server web-2, but OpsCrew has not taken shop off there yet",
+      ),
+      hint: `Run \`opscrew provision\`: it takes the app off server web-2. Then run \`opscrew cloudflare move --to ${w.fresh.id}\` again.`,
+    });
+    expect(w.requests).toEqual([]);
+    expect(w.done()).toEqual([]);
+
+    const proxied = await prepareWorld("proxied");
+    await updateServerAddresses(proxied.deps.paths, (current) => ({ ...current, servers }));
+    expect(await proxied.run()).toMatchObject({ step: "prepared", done: true });
   });
 
   it("does not refuse an environment prepared already: the finish looks at what runs", async () => {

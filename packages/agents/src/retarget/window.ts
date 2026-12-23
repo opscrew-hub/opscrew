@@ -27,7 +27,7 @@ import { z } from "zod";
 import { changeCheckPause } from "../check/pause";
 import { failureReason } from "../destroy/deletion";
 import { commandFlags } from "../environments/choice";
-import { requireCopiesStopped, requireNoCopiesElsewhere } from "../move/copies";
+import { requireCopiesStopped } from "../move/copies";
 import { withDeploysPaused } from "../move/deploys";
 import { shortImage } from "../rollback/versions";
 import { pollUntil, readServerAddresses, readValidJson, type ServerAddress } from "../shared";
@@ -78,10 +78,10 @@ import type { MoveSide, SideDocker, SideSource } from "./sides/types";
 import { markerWorkflowStop, runDeployWorkflow } from "./steps";
 import {
   ABORT_COMMAND,
+  abortWords,
   approveCommand,
   downtimeUntilDnsChange,
   MAINTENANCE_WINDOW_TITLE,
-  MOVE_WHAT,
   type MoveSizes,
   manualSwitchDowntime,
   moveMinutes,
@@ -714,11 +714,6 @@ export async function maintenanceWindow(
   // Before any command reaches a side: the window replaces the new side's data.
   assertDistinctServers(session.servers, session.command);
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-  await requireNoCopiesElsewhere(deps, plan, {
-    what: MOVE_WHAT,
-    again: `${RUN_COMMAND}${flags}`,
-    abort: `${ABORT_COMMAND}${flags}`,
-  });
   const old = moveSide(session, "old");
   const fresh = moveSide(session, "new");
   const oldWords = sideWords(moveOf(session).from.target, "old");
@@ -754,8 +749,10 @@ export async function maintenanceWindow(
     await startWithoutCopy(session, fresh, waiting);
     return "done";
   }
-  // A plan scaled back without a deploy leaves its copies running: found before any copy.
-  await requireCopiesStopped(deps, plan, session.services, `${RUN_COMMAND}${flags}`);
+  // The plan has no copies on other servers here, but one it had may still run until its deploy,
+  // or until provision removes its server: found before any copy.
+  const words = { again: `${RUN_COMMAND}${flags}`, abort: abortWords(plan, flags) };
+  await requireCopiesStopped(deps, plan, session.services, words);
   // The database's logins and the buckets' keys, before anything is asked or changed.
   const db = window.postgres;
   const logins =
@@ -845,9 +842,11 @@ export async function maintenanceWindow(
   const clean = await withoutAddresses(session);
   try {
     // No deploy runs during the window: each would restart the app on one side or the other.
-    await withDeploysPaused(deps, session.github, plan, session.services, RUN_COMMAND, () =>
-      runWindow(session, { old, fresh, docker, window, minutes, logins, sync, clean }),
-    );
+    await withDeploysPaused(deps, session.github, plan, session.services, RUN_COMMAND, async () => {
+      // Again with the deploys paused: one that ended since may have started a copy.
+      await requireCopiesStopped(deps, plan, session.services, words);
+      await runWindow(session, { old, fresh, docker, window, minutes, logins, sync, clean });
+    });
   } finally {
     await docker.old.close();
     await docker.fresh.close();

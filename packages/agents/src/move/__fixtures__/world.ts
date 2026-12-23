@@ -37,6 +37,8 @@ export class FakeServer implements RemoteExec {
   readonly calls: string[] = [];
   /** The project's running services. */
   readonly running = new Set<string>();
+  /** The image of a running service, where a test needs it. */
+  readonly images = new Map<string, string>();
   /** `app.env` (the app's server). */
   env: string | undefined;
   /** `release.db.env`, the release command's settings with two PostgreSQL logins (047). */
@@ -65,7 +67,10 @@ export class FakeServer implements RemoteExec {
     if (this.fail?.test(command)) return broken("something broke");
     const match = (re: RegExp) => re.exec(command)?.[1] ?? undefined;
     if (command.includes("docker compose ps --status running --services")) {
-      return ok([...this.running].map((name) => `${name}\n`).join(""));
+      // The look that also asks Docker by the project's label gets each image too.
+      const image = (name: string) =>
+        command.includes("{{.Image}}") ? `|${this.images.get(name) ?? ""}` : "";
+      return ok([...this.running].map((name) => `${name}${image(name)}\n`).join(""));
     }
     if (command === "cat /srv/apps/shop/app.env") {
       return this.env === undefined ? broken("No such file or directory") : ok(this.env);

@@ -9,6 +9,7 @@ import { hostingTestPlan } from "../hosting/__fixtures__/account";
 import { setupCloudflare } from "../provision";
 import { storageKeyFile } from "../provision/storage";
 import { MAINTENANCE_WINDOW_TITLE } from "../retarget/texts";
+import { updateServerAddresses } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { setDeployPause } from "../shared/deploy-pause";
 import { DEPLOYED_AT, pagesTestPlan } from "../testing";
@@ -505,7 +506,7 @@ describe.skipIf(!findExecutable("git"))("finishMove", () => {
       const error = await caught(finish(w));
       expect(error).toMatchObject({
         code: "PHASE_PRECONDITION",
-        message: `shop still runs on other servers (${service} on server web-2). The copies there would keep writing while the data is copied, and those writes would be lost, so OpsCrew did not start the maintenance window: it stopped and copied nothing.`,
+        message: `shop still runs on other servers (${service} on server web-2). The copies there would keep writing while the data is copied, and those writes would be lost. OpsCrew did not start the maintenance window, and the app keeps running.`,
         hint: `As deploy, stop them for the move: on server web-2, run \`cd /srv/apps/shop && docker compose stop ${service}\`. Then run \`opscrew cloudflare move --finish\` again. The deploy it runs starts them again.`,
       });
       // Nothing after the recovery: no certificate, secret, approval or window.
@@ -533,6 +534,28 @@ describe.skipIf(!findExecutable("git"))("finishMove", () => {
     expect(error.message).toContain("could not see what of shop runs on server web-2");
     expect(trail).toEqual(["recover prod"]);
     expect(w.handler.requests).toEqual([]);
+  });
+
+  it("refuses while a server taken out of the plan is not removed: provision waits, so it goes back", async () => {
+    const w = await world("cloud", { buckets: true, copies: "web" });
+    w.copies?.clear();
+    await updateServerAddresses(w.deps.paths, (current) => ({
+      ...current,
+      servers: { ...current.servers, "web-3": { ipv4: "203.0.113.41" } },
+    }));
+    const error = await caught(finish(w));
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message:
+        "opscrew/plan.yaml no longer lists server web-3, but OpsCrew has not taken shop off there yet: what still runs there would keep writing while the data is copied, and those writes would be lost. OpsCrew did not start the maintenance window, and the app keeps running.",
+      hint: "`opscrew provision` waits for this move, so put server web-3 back in opscrew/plan.yaml as before, with what ran there and its network member. Then run `opscrew cloudflare move --finish` again: OpsCrew looks at what runs there. Take it out again after the move.",
+    });
+    expect(trail).toEqual(["recover prod"]);
+    expect(w.handler.requests).toEqual([]);
+
+    // Not once the app reads B's bucket: no window is left.
+    point = { done: false, pointing: true };
+    expect(await finish(w)).toMatchObject({ done: true });
   });
 
   it("goes on with copies running once the app reads B's bucket: no window is left", async () => {

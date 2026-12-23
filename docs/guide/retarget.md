@@ -546,8 +546,9 @@ offers a snapshot first), so back up your data first and restore it on the new t
   take each server that then runs nothing out of `servers`. Run `npx opscrew design` and
   `npx opscrew provision`, merge the pull request and wait for the deploy. Then move, and add the
   copies back afterwards. A move already in progress stops the same way: run
-  `npx opscrew retarget --abort` first. The window also looks at the other servers, and doesn't start while a copy still
-  runs there.
+  `npx opscrew retarget --abort` first. The move doesn't start either while a server you took out
+  of `servers` has not been removed by `npx opscrew provision` yet. The window also looks at the
+  other servers, twice, and doesn't start while a copy still runs there.
 - **A move within one cloud provider:** for another size, see
   [Advice on size, cost and upkeep](advise.md#applying-a-proposal). For another location, back up
   the data, run `destroy`, then `interview` with the new location, `design` and `provision`, and

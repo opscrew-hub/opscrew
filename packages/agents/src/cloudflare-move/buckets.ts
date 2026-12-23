@@ -31,7 +31,7 @@ import { APP_SERVER, backupsBucketOf, type DeployPlan } from "@opscrew/plan-sche
 import { changeCheckPause } from "../check/pause";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
-import { requireCopiesStopped } from "../move/copies";
+import { requireCopiesStopped, stoppedCopiesNote } from "../move/copies";
 import { resumeDeploys } from "../move/deploys";
 import { moveShell } from "../move/shells";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
@@ -712,8 +712,8 @@ async function goForward(
  * on another server too ({@link requireCopiesStopped}), the scheduled check paused
  * under that approval, `stoppedAt`, the app, its workers and cron stopped, `rclone sync --checksum
  * --metadata` from A's bucket to B's (B's was made by the move and never used yet, so `sync` deletes
- * there only what A no longer has), B's secrets and values, `pointingAt`, the deploys resumed, the
- * deploy that starts the app, `endedAt`, the check resumed. On a failure once the app stopped and
+ * there only what A no longer has), the other servers looked at once more, B's secrets and values,
+ * `pointingAt`, the deploys resumed, the deploy that starts the app, `endedAt`, the check resumed. On a failure once the app stopped and
  * before `pointingAt`, `backToA` while the deploys are still paused, then the app started on A
  * ({@link restartOnA}); after it, never back ({@link forwardStop}), and `endedAt` waits until the
  * deploys run again. Without an app bucket on R2, step 1 runs as it is. Refused once the finish
@@ -774,14 +774,17 @@ export async function bucketWindow(
   const sync = syncMinutes(count);
   const minutes = windowMinutes(0, plan.target.provider === "portainer") + sync;
   const downtime = `about ${minutes} minutes`;
+  const stoppedCopies = stoppedCopiesNote(plan);
   if (!deps.interactive && options.allowDowntime !== true) {
     return {
       next: [
         `The finish stops ${app} on ${host.words} for ${downtime} while the last changes of its bucket ${bucket.bucket} are copied to the new Cloudflare account.`,
         `Run \`${session.command} --allow-downtime\` when that is acceptable.`,
+        ...(stoppedCopies === undefined ? [] : [stoppedCopies]),
       ],
     };
   }
+  const words = { again: await appCommand(session, session.command), noWayBack: true };
   const check = plan.observability?.check?.enabled === true;
   const approval = await deps.approvals.request({
     kind: "remote-exec",
@@ -801,6 +804,7 @@ export async function bucketWindow(
     ].join("\n"),
   });
   if (!approval.approved) {
+    if (stoppedCopies !== undefined) deps.reporter.warn(stoppedCopies);
     throw new OpsCrewError(
       "APPROVAL_REFUSED",
       `The maintenance window was not approved. Nothing was changed; ${app} keeps using its bucket in the current Cloudflare account.`,
@@ -823,12 +827,7 @@ export async function bucketWindow(
       hint: `Let it end (https://github.com/${github.owner}/${github.repo}/actions), then run \`${session.command}\` again.`,
     });
     // Looked at with the deploys paused: a deploy starts again what the user stopped there.
-    await requireCopiesStopped(
-      deps,
-      plan,
-      session.services,
-      await appCommand(session, session.command),
-    );
+    await requireCopiesStopped(deps, plan, session.services, words);
     // The scheduled check opens no issue while the app is offline for the window.
     await changeCheckPause(deps, github, plan, "retarget", MOVE_PHASE, approval);
     await recordWindowStop(deps, environment.environment);
@@ -850,6 +849,8 @@ export async function bucketWindow(
       what: `Copying what changed in the bucket ${bucket.bucket} to the new Cloudflare account`,
       hint: `Check both accounts' keys of the bucket ${bucket.bucket}.`,
     });
+    // What started a copy meanwhile (its controller, someone there) let it write to A's bucket.
+    await requireCopiesStopped(deps, plan, session.services, words, true);
     deps.reporter.step(`Writing the new Cloudflare account's settings of ${app}`);
     await pointAtB.secrets();
     // From here the app's settings point at B: a failure goes forward, never back.
@@ -858,6 +859,7 @@ export async function bucketWindow(
     if (!stopped) {
       await resumeDeploys(deps, github, plan);
       await resumeCheck(session, environment, approval);
+      if (stoppedCopies !== undefined) deps.reporter.warn(stoppedCopies);
       throw error;
     }
     throw await rollBack(session, environment, { host, cause: error, approval }, options.backToA);
@@ -895,6 +897,8 @@ async function rollBack(
   deps.reporter.warn(
     `The maintenance window failed: ${reason}. OpsCrew puts the current Cloudflare account's settings back and starts the app again.`,
   );
+  const stoppedCopies = stoppedCopiesNote(environment.plan);
+  if (stoppedCopies !== undefined) deps.reporter.warn(stoppedCopies);
   await restartOnA(session, environment, failed.host, backToA);
   await resumeCheck(session, environment, failed.approval);
   return new OpsCrewError(

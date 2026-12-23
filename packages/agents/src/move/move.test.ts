@@ -891,10 +891,18 @@ describe("a service's move while the app has copies on other servers (100, decis
     await requireMovable(later.deps, withCopy(later.plan, kind));
   });
 
+  const atWindow = {
+    ...refused,
+    message: refused.message.replace(
+      "Nothing was changed.",
+      "The window did not start, and the app keeps using db on the app's server.",
+    ),
+  };
+
   it.each(["web", "worker"] as const)("refuses the window with a %s copy", async (kind) => {
     const w = await moveWorld({ step: "deployed" });
     const plan = withCopy(w.plan, kind);
-    await expect(runMove(w.deps, { plan, services: w.services })).rejects.toMatchObject(refused);
+    await expect(runMove(w.deps, { plan, services: w.services })).rejects.toMatchObject(atWindow);
     expect(w.handler.requests).toEqual([]);
     backOnOldCopy(w);
   });
@@ -903,7 +911,7 @@ describe("a service's move while the app has copies on other servers (100, decis
     const w = await moveWorld({ step: "deployed" });
     w.servers.app.running.delete("app");
     const plan = withCopy(w.plan, "web");
-    await expect(runMove(w.deps, { plan, services: w.services })).rejects.toMatchObject(refused);
+    await expect(runMove(w.deps, { plan, services: w.services })).rejects.toMatchObject(atWindow);
     backOnOldCopy(w);
   });
 
@@ -922,7 +930,7 @@ describe("a service's move while the app has copies on other servers (100, decis
     await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message:
-        "shop still runs on other servers (app on server data). The copies there would keep writing while the data is copied, and those writes would be lost, so OpsCrew did not start the maintenance window: it stopped and copied nothing.",
+        "shop still runs on other servers (app on server data). The copies there would keep writing while the data is copied, and those writes would be lost. OpsCrew did not start the maintenance window, and the app keeps running.",
       hint: "If the deploy that removes them has not run yet, merge its pull request and wait for it to succeed. Otherwise stop them by hand, as deploy: on server data, run `cd /srv/apps/shop && docker compose stop app`. Then run `opscrew provision` again.",
     });
     expect(w.handler.requests).toEqual([]);
@@ -980,5 +988,34 @@ describe("a service's move while the app has copies on other servers (100, decis
     await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
       hint: expect.stringContaining("Then run `opscrew provision --env prod` again."),
     });
+  });
+
+  it("looks again once the deploys are paused: one that ended since may have started a copy", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    const run = w.servers.data.run.bind(w.servers.data);
+    let looks = 0;
+    w.servers.data.run = async (command, options) => {
+      if (command.includes("docker ps --filter") && ++looks === 2)
+        w.servers.data.running.add("app");
+      return run(command, options);
+    };
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("shop still runs on other servers (app on server data)."),
+    });
+    expect(looks).toBe(2);
+    expect(w.servers.app.calls.some((c) => c.endsWith("docker compose stop app"))).toBe(false);
+    expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBeUndefined();
+    expect(w.github.variables.get(CHECK_PAUSED_VARIABLE)).toBeUndefined();
+    backOnOldCopy(w);
+  });
+
+  it("finds a copy on a server of the user's own", async () => {
+    const w = await moveWorld({ step: "deployed", dataPort: 22 });
+    w.servers.data.running.add("app");
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      message: expect.stringContaining("shop still runs on other servers (app on server data)."),
+    });
+    backOnOldCopy(w);
   });
 });

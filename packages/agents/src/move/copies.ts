@@ -4,25 +4,58 @@
  * while the data is copied, and those writes would be lost. So a server's move (`retarget`), a
  * service's move and the bucket's window of a move to another Cloudflare account refuse while the
  * plan has such copies ({@link requireNoCopiesElsewhere}), and again at the window while one still
- * runs ({@link requireCopiesStopped}): a plan already scaled back may not be deployed yet.
+ * runs ({@link requireCopiesStopped}): a plan already scaled back may not be deployed yet. A server
+ * taken out of the plan that provision has not removed yet stops a move too
+ * ({@link requireNoRemovedServers}), since OpsCrew can't look at it without its place in the plan.
  */
+import { autoscaleTimer } from "@opscrew/connector-ssh-host";
 import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { appDir } from "@opscrew/iac-templates";
-import { appCopyServers, type DeployPlan, hasRemoteAppCopies } from "@opscrew/plan-schema";
+import {
+  appCopyServers,
+  type DeployPlan,
+  ghcrImageFor,
+  hasRemoteAppCopies,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { removedOwnServers } from "../provision/servers";
 import type { ProvisionServices } from "../provision/types";
-import { serverWords } from "../shared";
-import { confirmedServices, moveShell } from "./shells";
+import { githubCoordinates, readServerAddresses, requireGitRepo, serverWords } from "../shared";
+import { extraServers } from "../shared/servers";
+import { confirmedContainers, moveShell, type RunningContainer } from "./shells";
 
 /** How a refusal names the move. */
 export interface MoveWords {
-  /** The move as the subject of a sentence: `a move to another server or host`. */
+  /** The move as the subject of a sentence: `a move to another server`. */
   what: string;
   /** The command to run again once the app runs on one server only. */
   again: string;
-  /** The command that undoes the move in progress, which provision waits for. */
-  abort?: string;
+  /** What is true after the refusal, as a sentence (default: `Nothing was changed.`). */
+  ending?: string;
+  /**
+   * For a move in progress that provision waits for: the command that undoes it, and the one that
+   * starts it again after that.
+   */
+  abort?: { command: string; restart: string };
+}
+
+/** How the look at a move's window names the move ({@link runningCopies}). */
+export interface WindowWords extends Pick<MoveWords, "again" | "abort"> {
+  /** Provision waits for this move, and it can't be undone any more. */
+  noWayBack?: boolean;
+}
+
+/** What is true when a window is refused before it stops anything. */
+const NO_WINDOW = "OpsCrew did not start the maintenance window, and the app keeps running.";
+
+/** The flags and the plan's file, as hints name them. */
+async function placeOf(deps: Pick<PhaseDeps, "paths">): Promise<{ flags: string; file: string }> {
+  const { root, environment, app, files } = deps.paths;
+  return {
+    flags: await commandFlags(root, environment, app),
+    file: toPosixRelative(root, files.plan),
+  };
 }
 
 /**
@@ -36,23 +69,66 @@ export async function requireNoCopiesElsewhere(
   words: MoveWords,
 ): Promise<void> {
   if (!hasRemoteAppCopies(plan)) return;
-  const { paths } = deps;
-  const flags = await commandFlags(paths.root, paths.environment, paths.app);
-  const file = toPosixRelative(paths.root, paths.files.plan);
-  const scaleBack = `cale back to one server: in ${file}, remove app.servers, each worker's servers and scaling.autoscale, and take each server that then runs nothing out of servers. Run \`opscrew design${flags}\`, then \`opscrew provision${flags}\`, merge its pull request and wait for the deploy to succeed. Then run \`${words.again}\` again; add the copies back after the move.`;
+  const { flags, file } = await placeOf(deps);
+  const { abort } = words;
+  const scaleBack = `cale back to one server: in ${file}, remove app.servers, each worker's servers and scaling.autoscale, and take each server that then runs nothing out of servers. Run \`opscrew design${flags}\`, then \`opscrew provision${flags}\`, merge its pull request and wait for the deploy to succeed. Then run \`${abort?.restart ?? words.again}\` again; add the copies back after the move.`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${plan.app.name} also runs on ${listText(appCopyServers(plan).map(serverWords))}, and ${words.what} stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. Nothing was changed.`,
+    `${plan.app.name} also runs on ${listText(appCopyServers(plan).map(serverWords))}, and ${words.what} stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. ${words.ending ?? "Nothing was changed."}`,
     {
       hint:
-        words.abort === undefined
+        abort === undefined
           ? `S${scaleBack}`
-          : `Run \`${words.abort}\` first (\`opscrew provision${flags}\` waits for the move in progress), then s${scaleBack}`,
+          : `Run \`${abort.command}\` first (\`opscrew provision${flags}\` waits for the move in progress), then s${scaleBack}`,
     },
   );
 }
 
-/** The app's web process and workers that run on one of its other servers. */
+/**
+ * The extra servers this computer still records that `plan` no longer lists, of a cloud provider or
+ * the user's own: provision forgets each once it has removed it (or taken the app off it).
+ */
+export async function removedServers(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "servers">,
+): Promise<string[]> {
+  const record = await readServerAddresses(deps.paths);
+  const listed = new Set(extraServers(plan));
+  const created = Object.keys(record.servers ?? {}).filter((name) => !listed.has(name));
+  return [...new Set([...created, ...removedOwnServers(plan, record)])];
+}
+
+/**
+ * Stops while a server taken out of `plan` has not been removed by provision yet: a copy may still
+ * run there, and nothing in the plan says so. Reads only local files.
+ * @throws OpsCrewError `PHASE_PRECONDITION`.
+ */
+export async function requireNoRemovedServers(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  words: WindowWords & Pick<MoveWords, "ending">,
+): Promise<void> {
+  const removed = await removedServers(deps, plan);
+  if (removed.length === 0) return;
+  const { flags, file } = await placeOf(deps);
+  const servers = listText(removed.map(serverWords));
+  const { abort } = words;
+  const provision = `\`opscrew provision${flags}\`: it takes the app off ${servers}. Then run \`${abort?.restart ?? words.again}\` again.`;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${file} no longer lists ${servers}, but OpsCrew has not taken ${plan.app.name} off there yet: what still runs there would keep writing while the data is copied, and those writes would be lost. ${words.ending ?? "Nothing was changed."}`,
+    {
+      hint:
+        words.noWayBack === true
+          ? `\`opscrew provision${flags}\` waits for this move, so put ${servers} back in ${file} as before, with what ran there and its network member. Then run \`${words.again}\` again: OpsCrew looks at what runs there. Take it out again after the move.`
+          : abort !== undefined
+            ? `Run \`${abort.command}\` first, then ${provision}`
+            : `Run ${provision}`,
+    },
+  );
+}
+
+/** The app's containers that run on one of its other servers, by service. */
 export interface RunningCopy {
   server: string;
   services: string[];
@@ -60,55 +136,140 @@ export interface RunningCopy {
 
 /**
  * The app's web process and workers that run on its other servers now, whatever the plan says
- * (read-only, over SSH as deploy); none, without a connection, for an app on one server.
- * @throws OpsCrewError when a server can't be reached or its Docker answers with an error: what
- * runs there is not known then.
+ * (read-only, over SSH as deploy): by their names in the plan, or by the app's image, which finds a
+ * worker the plan no longer has. None, without a connection, for an app on one server.
+ * @throws OpsCrewError when a server can't be reached or its Docker answers with an error, or is
+ * no longer in the plan and not removed yet: what runs there is not known then.
  */
 export async function runningCopies(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: Pick<ProvisionServices, "remote">,
-  again: string,
+  words: WindowWords,
 ): Promise<RunningCopy[]> {
+  await requireNoRemovedServers(deps, plan, { ...words, ending: NO_WINDOW });
   const names = new Set(["app", ...plan.processes.workers.map((worker) => worker.name)]);
   const copies: RunningCopy[] = [];
-  for (const { name: server } of plan.servers ?? []) {
+  let image: string | undefined;
+  for (const server of extraServers(plan)) {
     const shell = await moveShell(deps, plan, services, server);
-    const running = (await confirmedServices(shell, plan, again)).filter((name) => names.has(name));
-    if (running.length > 0) copies.push({ server, services: running });
+    const running = await confirmedContainers(shell, plan, words.again);
+    if (image === undefined && running.some((one) => !names.has(one.service))) {
+      const { owner, repo } = await githubCoordinates(await requireGitRepo(deps));
+      image = ghcrImageFor(`${owner}/${repo}`, plan.app.key);
+    }
+    const found = running.filter((one) => names.has(one.service) || runsImage(one, image));
+    if (found.length > 0) {
+      copies.push({ server, services: [...new Set(found.map((one) => one.service))] });
+    }
   }
   return copies;
 }
 
+/** True when `container` runs a version of `image` (by digest or tag). */
+function runsImage(container: RunningContainer, image: string | undefined): boolean {
+  if (image === undefined || container.image === undefined) return false;
+  const running = container.image.toLowerCase();
+  return running === image || running.startsWith(`${image}@`) || running.startsWith(`${image}:`);
+}
+
+/** `docker compose <verb>` for `copies` as deploy, each on its server. */
+function byHand(plan: DeployPlan, copies: readonly RunningCopy[], verb: "stop" | "start"): string {
+  return copies
+    .map(
+      (copy) =>
+        `on ${serverWords(copy.server)}, run \`cd ${appDir(plan)} && docker compose ${verb} ${copy.services.join(" ")}\``,
+    )
+    .join("; ");
+}
+
+/**
+ * The command that stops or starts the timer of the controller that starts copies by itself, when
+ * the plan has one; it would start a copy the user stopped again within a minute.
+ */
+function controllerCommand(plan: DeployPlan, verb: "stop" | "start"): string | undefined {
+  if (plan.scaling?.autoscale === undefined) return undefined;
+  return `\`sudo systemctl ${verb} ${autoscaleTimer(plan.app.name)}\``;
+}
+
+/** Copies by server, as a message lists them. */
+function whereText(copies: readonly RunningCopy[]): string {
+  return listText(
+    copies.map((copy) => `${listText(copy.services)} on ${serverWords(copy.server)}`),
+  );
+}
+
+/** How to stop `copies` that still run at a move's window. */
+function stopHint(plan: DeployPlan, copies: readonly RunningCopy[], again: string): string {
+  const stop = byHand(plan, copies, "stop");
+  if (!hasRemoteAppCopies(plan)) {
+    return `If the deploy that removes them has not run yet, merge its pull request and wait for it to succeed. Otherwise stop them by hand, as deploy: ${stop}. Then run \`${again}\` again.`;
+  }
+  // A plan that still has the copies starts them again with its next deploy.
+  const timer = controllerCommand(plan, "stop");
+  return timer === undefined
+    ? `As deploy, stop them for the move: ${stop}. Then run \`${again}\` again. The deploy it runs starts them again.`
+    : `First stop the controller that starts copies by itself, as an administrator on the app's server: ${timer}. Then, as deploy, stop the copies for the move: ${stop}. Then run \`${again}\` again. The deploy it runs starts the copies again; once the move is finished, start the controller again: ${controllerCommand(plan, "start")}.`;
+}
+
 /** The stop for `copies` that still run at a move's window, with how to stop them. */
-export function copiesStillRun(
+function copiesStillRun(
   plan: DeployPlan,
   copies: readonly RunningCopy[],
   again: string,
 ): OpsCrewError {
-  const where = copies.map((copy) => `${listText(copy.services)} on ${serverWords(copy.server)}`);
-  const byHand = copies.map(
-    (copy) =>
-      `on ${serverWords(copy.server)}, run \`cd ${appDir(plan)} && docker compose stop ${copy.services.join(" ")}\``,
-  );
-  // A plan that still has the copies starts them again with its next deploy.
-  const next = hasRemoteAppCopies(plan)
-    ? `As deploy, stop them for the move: ${byHand.join("; ")}. Then run \`${again}\` again. The deploy it runs starts them again.`
-    : `If the deploy that removes them has not run yet, merge its pull request and wait for it to succeed. Otherwise stop them by hand, as deploy: ${byHand.join("; ")}. Then run \`${again}\` again.`;
   return new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${plan.app.name} still runs on other servers (${listText(where)}). The copies there would keep writing while the data is copied, and those writes would be lost, so OpsCrew did not start the maintenance window: it stopped and copied nothing.`,
-    { hint: next },
+    `${plan.app.name} still runs on other servers (${whereText(copies)}). The copies there would keep writing while the data is copied, and those writes would be lost. ${NO_WINDOW}`,
+    { hint: stopHint(plan, copies, again) },
   );
 }
 
-/** Stops while the app's web process or a worker runs on another server ({@link runningCopies}). */
+/**
+ * Stops while the app's web process or a worker runs on another server ({@link runningCopies}).
+ * With `copied`, the look comes after the window's copy: one started again since.
+ */
 export async function requireCopiesStopped(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: Pick<ProvisionServices, "remote">,
-  again: string,
+  words: WindowWords,
+  copied = false,
 ): Promise<void> {
-  const copies = await runningCopies(deps, plan, services, again);
-  if (copies.length > 0) throw copiesStillRun(plan, copies, again);
+  const copies = await runningCopies(deps, plan, services, words);
+  if (copies.length === 0) return;
+  if (!copied) throw copiesStillRun(plan, copies, words.again);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${plan.app.name} started again on other servers during the window (${whereText(copies)}), so what it wrote there may be missing from the copy`,
+    { hint: stopHint(plan, copies, words.again) },
+  );
+}
+
+/**
+ * After a window that did not finish: that copies the user stopped by hand stay stopped until the
+ * next deploy, with the commands that start them now. `undefined` for a plan without copies.
+ */
+export function stoppedCopiesNote(plan: DeployPlan): string | undefined {
+  if (!hasRemoteAppCopies(plan)) return undefined;
+  const copies = appCopyServers(plan).map((server) => ({
+    server,
+    services: [
+      ...(plan.app.servers?.includes(server) === true ? ["app"] : []),
+      ...plan.processes.workers
+        .filter((worker) => worker.enabled !== false && worker.servers?.includes(server) === true)
+        .map((worker) => worker.name),
+    ],
+  }));
+  const timer = controllerCommand(plan, "start");
+  return `Copies you stopped by hand on other servers stay stopped until the finish deploys the app. To start them sooner, as deploy: ${byHand(plan, copies, "start")}.${timer === undefined ? "" : ` Start the controller again too, as an administrator on the app's server: ${timer}.`}`;
+}
+
+/**
+ * For a move whose data an older OpsCrew copied while `plan`'s copies ran: that their writes may be
+ * missing on `fresh`. `undefined` for a plan without copies.
+ */
+export function lostWritesNote(plan: DeployPlan, fresh: string): string | undefined {
+  if (!hasRemoteAppCopies(plan)) return undefined;
+  return `The app's data was copied while ${plan.app.name} also ran on ${listText(appCopyServers(plan).map(serverWords))}, so what those copies wrote during the maintenance window may be missing on ${fresh}.`;
 }
