@@ -1,6 +1,8 @@
 import type { PolicyResult, Severity } from "@opscrew/contracts";
+import { listText } from "@opscrew/core";
 import {
   ALLOWED_LINUXGSM_APT_PACKAGES,
+  checkLinuxGsmPortGrants,
   type DeployPlan,
   GAME_CONFIG_FORMATS,
   GAME_CONFIG_LIMITS,
@@ -17,6 +19,7 @@ import {
   type GameControlHandlerId,
   GameControlParamSchema,
   type GameRconDialect,
+  GameServerWritableConfigSchema,
   gameConfigPointerIssue,
   gameControlDialectIssue,
   gamePathsOverlap,
@@ -26,13 +29,23 @@ import {
   gameServerWritableConfigPathIssue,
   isSecretGameConfigKey,
   LINUXGSM_SERVER_SCRIPT_RE,
+  LinuxGsmPortSchema,
   normalizeGameRelativePath,
   onOneServer,
   parseGameConfigPointer,
 } from "@opscrew/plan-schema";
+import { z } from "zod";
 
 const KNOWN_ACTIONS = new Set<string>(GAME_SERVER_ACTIONS);
 const ALLOWED_APT = new Set<string>(ALLOWED_LINUXGSM_APT_PACKAGES);
+
+/** A native game's ports and the agent's grants, held to spec FR-9409 by plan-schema's check. */
+const PortGrantsSchema = z
+  .object({
+    ports: z.array(LinuxGsmPortSchema),
+    writableConfigs: z.array(GameServerWritableConfigSchema),
+  })
+  .superRefine((value, ctx) => checkLinuxGsmPortGrants(value, value.writableConfigs, ctx));
 
 function policy(
   policyId: string,
@@ -587,16 +600,27 @@ export function evaluateGameServerPolicies(
       resource: "gameServer.linuxgsm",
     });
     const target = deployPlan.target as { provider?: string; shares?: unknown } | undefined;
-    const dedicatedServerOk =
-      target?.provider !== undefined && onOneServer(target.provider) && target.shares === undefined;
+    const linuxServer = target?.provider !== undefined && onOneServer(target.provider);
+    // Spec FR-9443: a shared native game names what design counts and moves.
+    const missing =
+      target?.shares === undefined
+        ? []
+        : (["memoryMb", "diskGb", "ports"] as const).flatMap((field) =>
+            lgsm[field] === undefined ? [`linuxgsm.${field}`] : [],
+          );
     results.push({
-      policyId: "game-server-linuxgsm-single-app",
-      title: "Bare-metal LinuxGSM runs on a dedicated Linux server",
+      policyId: "game-server-linuxgsm-shared-limits",
+      title:
+        "Bare-metal LinuxGSM runs on a Linux server, and names its memory, disk and ports when it shares one",
       severity: "high",
-      passed: dedicatedServerOk,
-      message: dedicatedServerOk
-        ? "Bare-metal LinuxGSM targets a dedicated Linux server."
-        : "Bare-metal LinuxGSM requires a dedicated cloud VPS or own Linux server (never shared via target.shares).",
+      passed: linuxServer && missing.length === 0,
+      message: !linuxServer
+        ? "Bare-metal LinuxGSM requires a cloud VPS or own Linux server."
+        : missing.length > 0
+          ? `A native game on a shared server (target.shares) needs ${listText(missing)}: OpsCrew counts every game's memory and disk on the server and moves its ports apart from the other apps'. Set ${missing.length === 1 ? "it" : "them"} in gameServer, or give the game a server of its own.`
+          : target?.shares === undefined
+            ? "Bare-metal LinuxGSM targets a dedicated Linux server."
+            : "Bare-metal LinuxGSM shares the server with its memoryMb, diskGb and ports set, so OpsCrew counts it and moves its ports apart from the other apps'.",
       resource: "gameServer.linuxgsm",
     });
     const isPreviewLgsm = deployPlan.environment?.previews !== undefined;
@@ -851,6 +875,30 @@ export function evaluateGameServerPolicies(
 
   // 4b. Typed grants (spec FR-8941), only when a typed entry is there.
   if (hasTyped) results.push(...typedConfigPolicies(writableConfigs));
+
+  // 4c. Spec FR-9409: no grant names a field or key a linuxgsm.ports target writes, so the agent
+  //     never changes a port.
+  const rawLinuxGsm = rawGameServer?.linuxgsm as Record<string, unknown> | undefined;
+  if (rawLinuxGsm?.ports !== undefined) {
+    const checked = PortGrantsSchema.safeParse({
+      ports: rawLinuxGsm.ports,
+      writableConfigs: rawWritableConfigs ?? [],
+    });
+    const issues = (checked.error?.issues ?? []).map(
+      (issue) => `${issue.path.join(".")}: ${issue.message}`,
+    );
+    results.push(
+      policy(
+        "game-server-agent-grants-skip-ports",
+        "Game-server writable configs never name a field or key a linuxgsm.ports target writes",
+        "critical",
+        issues.length === 0,
+        issues.length === 0
+          ? "No writable config grant names a port's field or key; ports change only through a hash-approved host plan."
+          : `Blocked writable config grant(s) on the game's ports (${issues.join("; ")}); the agent never changes a port.`,
+      ),
+    );
+  }
 
   // 5. game-update requires updateLimits.requireBackupFirst === true, valid backupLimits.dir, and worldDir
   const gameUpdateEnabled = actionSet.has("game-update");

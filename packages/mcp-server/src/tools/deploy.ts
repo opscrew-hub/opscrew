@@ -182,7 +182,9 @@ function bucketPlanText(saved: SavedPlan, plan: DeployPlan, root: "storage" | "b
       : [
           `Cost: about ${formatMoney({ amount: storage.price.monthly, currency: storage.price.currency })} a month (from ${storage.price.source}, checked on ${storage.price.checkedOn}).`,
         ]),
-    `Security policies: ${saved.policy.length - failed.length} passed, ${failed.length} failed.`,
+    saved.policy.length === 0
+      ? "Security policies: no automated policy check covers this plan's resources. Show the user each one above before they approve."
+      : `Security policies: ${saved.policy.length - failed.length} passed, ${failed.length} failed.`,
     ...failed.map((result) => `  ✗ [${result.severity}] ${result.title}: ${result.message}`),
     `${root === "storage" ? "The app's key" : "The key"} for it is the user's own: \`opscrew provision\` in a terminal asks for it, or it comes from ${vars.accessKeyId} and ${vars.secretAccessKey}. Never ask for it in the chat.`,
   ].join("\n");

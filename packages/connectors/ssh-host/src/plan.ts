@@ -21,12 +21,14 @@ import {
   type AddonKind,
   ALLOY_COMPOSE_TEMPLATE_FILE,
   ALLOY_DESTINATIONS,
+  ALLOY_HTTP_PORT,
   ALLOY_NEEDS_FILE,
   ALLOY_SERVER_CONFIG,
   type AlloyDestination,
   APPS_DIR,
   addonDir,
   appDirs,
+  BESZEL_AGENT_PORT,
   checkKeyComment,
   DATA_DIR,
   DRILL_DIR,
@@ -1168,10 +1170,8 @@ function serverSshPorts(facts: HostFacts): number[] {
   return [...ports].sort((a, b) => a - b);
 }
 
-/** Well-known TCP ports used by OpsCrew's monitoring add-ons on a server. */
-const BESZEL_AGENT_PORT = 45876;
+/** Beszel's hub's TCP port on a server (its agent's and Alloy's are in `constants`). */
 const BESZEL_HUB_PORT = 8090;
-const ALLOY_HTTP_PORT = 12345;
 
 /**
  * Checks declared extra public ports (`app.publicPorts`, feature 067) against facts only the
@@ -1243,6 +1243,11 @@ function publicPortHostFindings(
       out.push(findings.publicPortTaken(otherApp.app, [spec]));
       continue;
     }
+    const otherGame = otherApps.find((record) => record.loopbackPorts?.includes(spec));
+    if (otherGame !== undefined) {
+      out.push(findings.gamePortTaken(otherGame.app, [spec]));
+      continue;
+    }
     const otherContainer = facts.containers.find(
       (container) =>
         (ctx.linuxGsmPorts !== undefined || container.project !== ctx.app) &&
@@ -1282,6 +1287,14 @@ function publicPortHostFindings(
     }
   }
   return out;
+}
+
+/** The `opscrew-public-port` rules on the server, as `<port>/<protocol>`, in their order. */
+function ownPublicPortRules(facts: HostFacts): string[] {
+  return facts.firewall.ufwRules
+    .filter((rule) => rule.comment === UFW_PUBLIC_PORT_COMMENT)
+    .map((rule) => /^allow (\d{1,5}\/(?:tcp|udp))$/.exec(rule.rule)?.[1])
+    .filter((spec): spec is string => spec !== undefined);
 }
 
 function ufwStep({ facts, desired, own, others, found, findings }: SetupContext): HostStep {
@@ -1333,14 +1346,12 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
     const [port, proto] = rule.split("/") as [string, "tcp" | "udp"];
     return !covering(Number(port), proto).some((coverage) => !coverage.limitedSource);
   });
-  // Only remove stale `opscrew-public-port` rules when no other OpsCrew app shares this server.
-  const stalePublicPorts =
-    others.length > 0
-      ? []
-      : facts.firewall.ufwRules
-          .filter((rule) => rule.comment === UFW_PUBLIC_PORT_COMMENT)
-          .map((rule) => /^allow (\d{1,5}\/(?:tcp|udp))$/.exec(rule.rule)?.[1])
-          .filter((spec): spec is string => spec !== undefined && !wantedPublicSet.has(spec));
+  // A stale `opscrew-public-port` rule goes unless another active app's record lists its port
+  // (feature 094: also while other apps share the server; with none, as before).
+  const othersPorts = new Set(others.flatMap((other) => other.publicPorts ?? []));
+  const stalePublicPorts = ownPublicPortRules(facts).filter(
+    (spec) => !wantedPublicSet.has(spec) && !othersPorts.has(spec),
+  );
   const enable = facts.firewall.ufw !== "active";
   // ufw is on but lets everything in: OpsCrew makes it deny incoming traffic by default. The key
   // is in the plan only then, so plans for servers whose ufw already denies keep their hash.
@@ -1719,6 +1730,8 @@ function appRecordStep(
     home: desired.home,
     second,
     publicPorts: desired.publicPorts,
+    loopbackPorts: desired.linuxGsmPorts?.filter((port) => !desired.publicPorts?.includes(port)),
+    web: webOf(desired),
   });
   // A Compose project named like the app may only exist when it is this project's (for example
   // data kept by a teardown); the apply checks again.
@@ -1737,6 +1750,10 @@ function appRecordStep(
       ? {}
       : { previousDeployKey: second.previousDeployKey }),
     ...(record.publicPorts === undefined ? {} : { publicPorts: record.publicPorts.join(" ") }),
+    ...(record.loopbackPorts === undefined
+      ? {}
+      : { loopbackPorts: record.loopbackPorts.join(" ") }),
+    ...(record.web === false ? { web: false } : {}),
   };
   const title = `Record the OpsCrew app "${desired.app}" on this server`;
   if (conflict !== undefined) return step("app-record", title, "blocked", params, conflict);
@@ -2280,6 +2297,19 @@ function accessMode(desired: DesiredHost): AccessMode {
 }
 
 /**
+ * `false` when the desired app serves no web: a server with no web (`web: false`) or a native
+ * LinuxGSM game. Its record and claim say so (feature 094); undefined otherwise.
+ */
+function webOf(desired: DesiredHost): false | undefined {
+  return desired.web === false || desired.linuxGsm === true ? false : undefined;
+}
+
+/** The apps with a native LinuxGSM game on the server, from the host inspection. */
+function nativeGames(facts: HostFacts): string[] {
+  return (facts.linuxGsm ?? []).map((item) => item.app);
+}
+
+/**
  * Refusals before any change, each naming the other app: the reserved name, then what
  * {@link claimFindings} finds. Returns why the app cannot be recorded, or undefined.
  */
@@ -2301,8 +2331,10 @@ function conflicts(
       }
     }
   }
-  const claim = { ...desired, access: accessMode(desired) };
-  found.push(...claimFindings(facts.apps, facts.record?.apps ?? [], claim, findings));
+  const claim = { ...desired, access: accessMode(desired), web: webOf(desired) };
+  found.push(
+    ...claimFindings(facts.apps, facts.record?.apps ?? [], claim, findings, nativeGames(facts)),
+  );
   return found.length > before ? "See the findings." : undefined;
 }
 
@@ -2579,8 +2611,10 @@ function secondAppBlocked(desired: DesiredHost): HostStep[] {
 /**
  * A second app's refusals before any change, each naming the other app: the reserved name, the
  * first app's name, a name OpsCrew reads as a preview (`<other>-pr-<n>`) of the first app or of a
- * recorded app, then what {@link claimFindings} finds over the records and the first app's
- * description as if it were one (its hostnames, how it is served, and an app without a domain).
+ * recorded app, an app with web on a first app with none, then what {@link claimFindings} finds
+ * over the records and the first app's description as if it were one (its hostnames, its public
+ * and LinuxGSM ports, how it is served, whether it serves the web, and an app without a domain),
+ * for the app's hostnames and its public and LinuxGSM ports (feature 094).
  * Returns why the app cannot be recorded, or undefined.
  */
 function secondAppConflicts(
@@ -2598,7 +2632,7 @@ function secondAppConflicts(
     new RegExp(`^${other}-pr-[1-9][0-9]{0,5}$`).test(desired.app),
   );
   if (previewOf !== undefined) found.push(findings.previewName(desired.app, previewOf));
-  // The first app has no record: its plan describes it.
+  // The first app has no record: its plan describes it, its LinuxGSM ports among its ports.
   const firstRecord = appRecord({
     app: first.app,
     projectId: "",
@@ -2607,18 +2641,26 @@ function secondAppConflicts(
     services: [],
     memoryMb: first.memoryMb,
     deployKey: "",
+    publicPorts: [...(first.publicPorts ?? []), ...(first.linuxGsmPorts ?? [])],
+    web: first.web,
   });
   const apps =
     desired.app === first.app
       ? facts.apps
       : [...facts.apps, { name: first.app, record: firstRecord }];
+  const web = webOf(desired);
+  // Neither the first app's cloud firewall nor its server's ufw opens the web ports (Later).
+  if (first.web === false && web !== false) found.push(findings.firstAppWithoutWeb(first.app));
   const claim = {
     app: desired.app,
     projectId: desired.projectId,
     access: accessMode(desired),
     hostnames: desired.hostnames,
+    publicPorts: desired.publicPorts,
+    linuxGsmPorts: desired.linuxGsmPorts,
+    web,
   };
-  found.push(...claimFindings(apps, [], claim, findings));
+  found.push(...claimFindings(apps, [], claim, findings, nativeGames(facts)));
   return found.length > before ? "See the findings." : undefined;
 }
 
@@ -2740,7 +2782,9 @@ function secondAppPlan(
  *
  * A bare-metal LinuxGSM game server's service goes with the app; its user and its files in
  * `/srv/gamesrv/<app>` only with `deleteData`, unless `opts.keepGameFiles` keeps them (a move,
- * which copies only the app's data folders).
+ * which copies only the app's data folders). A second app's game and its agent go as root through
+ * the login's Docker access (feature 094). On a server the user owns, the app's own
+ * `opscrew-public-port` rules that no other active app's record lists go too (094, Q7).
  */
 export function planTeardown(
   facts: HostFacts,
@@ -2840,15 +2884,14 @@ export function planTeardown(
     );
   }
 
-  if (own !== null && image === undefined && f.nativeGameAgents?.includes(app)) {
+  // A second app's native game goes as root through the login's Docker access, as its install
+  // does (feature 094, FR-9418).
+  if (own !== null && f.nativeGameAgents?.includes(app)) {
     steps.push(nativeAgentRemovalStep(app));
   }
   // The app's bare-metal LinuxGSM game server, after its agent: its service always, its user and
   // files with its data (a move that copies only the app's data folders keeps them).
-  const linuxGsm =
-    image === undefined
-      ? linuxGsmTeardownStep(f, app, deleteData && opts.keepGameFiles !== true)
-      : undefined;
+  const linuxGsm = linuxGsmTeardownStep(f, app, deleteData && opts.keepGameFiles !== true);
   if (linuxGsm !== undefined) steps.push(linuxGsm);
   // The scheduled drills go before the app, so none starts while it goes, and so does whatever a
   // drill left: its copy is never the app's data.
@@ -2917,6 +2960,27 @@ export function planTeardown(
           : `Only ${listText(kept)} ${single ? "is" : "are"} left, which ${stay}.`,
     ),
   );
+  // On a server the user owns, the app's public ports no other active app's record lists close
+  // with it (feature 094, Q7); a second app's are its own game's ufw rules (the linuxgsm step).
+  const othersPorts = new Set(others.flatMap((other) => other.publicPorts ?? []));
+  const closing =
+    image === undefined && own?.state === "active"
+      ? ownPublicPortRules(f).filter(
+          (spec) => own.publicPorts?.includes(spec) === true && !othersPorts.has(spec),
+        )
+      : [];
+  if (closing.length > 0) {
+    steps.push(
+      step(
+        "ufw",
+        `Close the public ${closing.length === 1 ? "port" : "ports"} ${closing.join(", ")} of "${app}" in ufw`,
+        "change",
+        { publicPortRemove: closing.join(" ") },
+        `Only the "${UFW_PUBLIC_PORT_COMMENT}" rules for the app's own ports go; a port another app on this server lists stays open.`,
+        "app",
+      ),
+    );
+  }
   // The app's private network goes once its containers, which listen on it, are gone.
   const networks = Object.entries(f.record?.networks ?? {})
     .filter(([, owner]) => owner === app)

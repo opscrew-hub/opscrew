@@ -62,10 +62,14 @@ export function damagedRecords(
 /**
  * Why the app `claim` cannot be recorded among `apps` (the records on the server, `listed` in the
  * host record), each finding naming the other app: a record OpsCrew cannot rely on, the app's name
- * used by another project, a hostname an app set up there holds, an app without a domain next to
- * another (it answers every name on port 80, so it must be alone), or an access mode other than
- * theirs (the apps share the firewall, and each mode needs its own stance: open, Cloudflare only,
- * or closed), or a `home` other than theirs (at home or not, and over which address families).
+ * used by another project, a hostname or a port (its public or LinuxGSM ports against the others')
+ * an app set up there holds, an app with web and without a domain next to another,
+ * or next to it an app with web and without a domain (it answers every name on port 80, so it
+ * must be alone; an app with no web, `web: false`, holds no port 80 and is skipped on both sides,
+ * feature 094), or an access mode other than theirs (the apps share the firewall, and each mode
+ * needs its own stance: open, Cloudflare only, or closed), or a `home` other than theirs (at home
+ * or not, and over which address families). `games`: the apps with a native LinuxGSM game on the
+ * server, whose record without `web` predates 094, so its finding says to provision it again.
  */
 export function claimFindings(
   apps: HostFacts["apps"],
@@ -77,8 +81,11 @@ export function claimFindings(
     hostnames: readonly string[];
     home?: HomeMode | undefined;
     publicPorts?: readonly string[] | undefined;
+    linuxGsmPorts?: readonly string[] | undefined;
+    web?: false | undefined;
   },
   findings: HostFindings,
+  games: readonly string[] = [],
 ): HostFinding[] {
   const found = damagedRecords(apps, listed, claim.app, findings);
   const named = readableRecords(apps).find((record) => record.app === claim.app);
@@ -87,18 +94,26 @@ export function claimFindings(
   }
   const others = otherActiveApps(apps, claim.app);
   const wanted = new Set(claim.hostnames);
-  const wantedPorts = new Set(claim.publicPorts ?? []);
+  const wantedPorts = new Set([...(claim.publicPorts ?? []), ...(claim.linuxGsmPorts ?? [])]);
   for (const other of others) {
     const taken = other.hostnames.filter((hostname) => wanted.has(hostname));
     if (taken.length > 0) found.push(findings.hostnameTaken(other.app, taken));
     const takenPorts = (other.publicPorts ?? []).filter((port) => wantedPorts.has(port));
     if (takenPorts.length > 0) found.push(findings.publicPortTaken(other.app, takenPorts));
+    const gamePorts = (other.loopbackPorts ?? []).filter((port) => wantedPorts.has(port));
+    if (gamePorts.length > 0) found.push(findings.gamePortTaken(other.app, gamePorts));
   }
-  const catchAll = others.find((record) => record.hostnames.length === 0);
-  if (claim.hostnames.length === 0 && others[0] !== undefined) {
-    found.push(findings.noDomainNextToApps(others.map((record) => record.app)));
-  } else if (catchAll !== undefined) {
-    found.push(findings.appWithoutDomain(catchAll.app));
+  if (claim.web !== false) {
+    const catchAll = others.find((record) => record.web !== false && record.hostnames.length === 0);
+    if (claim.hostnames.length === 0 && others[0] !== undefined) {
+      found.push(findings.noDomainNextToApps(others.map((record) => record.app)));
+    } else if (catchAll !== undefined) {
+      found.push(
+        games.includes(catchAll.app)
+          ? findings.gameRecordWithoutWeb(catchAll.app)
+          : findings.appWithoutDomain(catchAll.app),
+      );
+    }
   }
   const differs = others.find((record) => record.access !== null && record.access !== claim.access);
   if (differs?.access) {
@@ -311,6 +326,11 @@ export function hostFindings(command: string) {
       message: `The OpsCrew app "${app}" on this server already uses public ${ports.length === 1 ? "port" : "ports"} ${listText(ports)}, and a public host port belongs to one app.`,
       hint: `Choose different ports in app.publicPorts in opscrew/plan.yaml, remove "${app}" first, or run this app on its own server, ${rerun}.`,
     }),
+    gamePortTaken: (app: string, ports: readonly string[]): HostFinding => ({
+      code: "public-port-conflict",
+      message: `The game "${app}" on this server keeps ${ports.length === 1 ? "port" : "ports"} ${listText(ports)} for itself, not open to the public, and a port belongs to one app, also while the game is stopped.`,
+      hint: `Choose different ports for this app (\`opscrew design\` moves the ports of a native game that isn't installed yet), remove "${app}" first, or run this app on its own server, ${rerun}.`,
+    }),
     publicPortConflict: (port: string, reason: string): HostFinding => ({
       code: "public-port-conflict",
       message: `Public port ${port} conflicts with this server: ${reason}.`,
@@ -357,6 +377,18 @@ export function hostFindings(command: string) {
       code: "no-domain-shared",
       message: `The OpsCrew app "${app}" on this server has no domain, so it answers every request on port 80, and another app cannot share the server with it.`,
       hint: `Give "${app}" a domain (opscrew interview and opscrew provision in its project), or use another server for this app, ${rerun}.`,
+    }),
+    /** A native game's record written before records said whether an app serves the web (094). */
+    gameRecordWithoutWeb: (app: string): HostFinding => ({
+      code: "no-domain-shared",
+      message: `The OpsCrew app "${app}" on this server is a native game without a domain, but its record was written by an older OpsCrew and doesn't say that it serves no web, so OpsCrew reads it as a site that answers every request on port 80, which another app cannot share the server with.`,
+      hint: `Run opscrew provision again in the project of "${app}", which rewrites its record, ${rerun}.`,
+    }),
+    /** A second app with web on a server whose first app serves none (094, FR-9423). */
+    firstAppWithoutWeb: (first: string): HostFinding => ({
+      code: "first-app-no-web",
+      message: `This app serves the web, and "${first}", the app whose server this is, serves none: neither its cloud firewall nor this server's firewall opens ports 80 and 443 there.`,
+      hint: `Give this app a server of its own (opscrew interview), or share a server whose first app serves the web, ${rerun}.`,
     }),
     tunnelProjectTaken: (project: string): HostFinding => ({
       code: "tunnel-project-taken",
