@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime } from "../check/uptime.fakes";
 import { environmentPaths } from "../environments/paths";
 import { updateServerAddresses } from "../shared";
+import { withBucket } from "../testing/storage";
 import { APP_BUCKET, BACKUPS_BUCKET, withCopies } from "./buckets.fakes";
 import { readMarks } from "./marks";
 import {
@@ -254,12 +255,10 @@ describe.skipIf(!findExecutable("git"))("prepareMove", () => {
   });
 
   it("refuses before any environment changes when only one of them has copies", async () => {
-    const w = await prepareWorld("cloud", { staging: true });
+    const w = await prepareWorld("proxied", { staging: true });
     const { plan } = environmentPaths(w.deps.paths, "staging").files;
-    // The fixture's host is two levels below the zone, which the plan's rules refuse on a write.
-    const staging = await w.planNow("staging");
-    const dns = { ...staging.dns, domain: `staging-shop.${ZONE}` };
-    await writeArtifact("plan", plan, withCopies({ ...staging, dns } as DeployPlan, "web"));
+    const staging = withBucket(await w.planNow("staging"), "r2");
+    await writeArtifact("plan", plan, withCopies(staging, "web"));
     const refused = await w.run().catch((error) => error);
     expect(refused).toMatchObject({ code: "PHASE_PRECONDITION" });
     expect(refused.hint).toContain("in opscrew/environments/staging/plan.yaml, remove app.servers");
