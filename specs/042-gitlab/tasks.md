@@ -44,6 +44,7 @@
 - [x] **T4210 — GitLab Runner host support (`@opscrew/connector-ssh-host`) & agent wiring (`@opscrew/agents`)**
   - Owns: `packages/connectors/ssh-host/src/**`, `packages/agents/src/**`
   - Accept: FR-4205, FR-4209 (`opscrew init` detects GitLab `.com` and self-managed hosts & checks `GITLAB_TOKEN`/`GL_TOKEN`/`glab`; host runner unit & script support for `gitlab-runner` with stdin `glrt-` token).
+  - **Not built (found 2026-12-23):** installing the runner. 102's T10205 and T10206 build it.
 
 - [x] **T4211 — User documentation (`docs/guide/gitlab.md`, `docs/guide/runners.md`) & PR 2 verification**
   - Owns: `docs/guide/gitlab.md`, `docs/guide/runners.md`, `specs/042-gitlab/tasks.md`

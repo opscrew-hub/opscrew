@@ -36,6 +36,7 @@ const credentials = (value: string, url = endpoint) =>
   `OPSCREW_GAME_AGENT_URL=${url}\nOPSCREW_GAME_AGENT_TOKEN=${value}\n`;
 let createAgent: (input: object) => () => void;
 let read: (path: string, credentials: boolean) => string;
+let readKernelFile: (path: string, limit?: number) => string;
 let runData: (env: object, bounds: object, mode: string, input?: object) => Record<string, string>;
 const dataBounds = {
   allowedActions: ["world-backup", "game-update", "config-edit"],
@@ -57,14 +58,22 @@ beforeAll(async () => {
   expect(main).toBeGreaterThan(0);
   expect(script).not.toMatch(/docker|\.sock|shell: true|eval\(/i);
   const file = join(dir, "agent.mjs");
-  writeFileSync(file, `${script.slice(0, main)}export { createAgent, read, runData };\n`);
-  ({ createAgent, read, runData } = await import(pathToFileURL(file).href));
+  writeFileSync(
+    file,
+    `${script.slice(0, main)}export { createAgent, read, readKernelFile, runData };\n`,
+  );
+  ({ createAgent, read, readKernelFile, runData } = await import(pathToFileURL(file).href));
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 function setup(
   actions = ["status", "start", "stop", "restart", "console-command", "console-stream"],
-  options: { create?: typeof createAgent; bounds?: string } = {},
+  options: {
+    create?: typeof createAgent;
+    bounds?: string;
+    now?: () => number;
+    readKernel?: (file: string) => string;
+  } = {},
 ) {
   const plan = DeployPlanSchema.parse({
     ...noWebProcessPlan({ provider: "own" }),
@@ -123,6 +132,13 @@ function setup(
     audit,
     execute,
     WebSocket: Socket,
+    now: options.now,
+    // Never this computer's own processes.
+    readKernel:
+      options.readKernel ??
+      (() => {
+        throw new Error("no such file");
+      }),
   });
   function open() {
     tick();
@@ -507,6 +523,129 @@ describe("native LinuxGSM action agent (#381)", () => {
     expect(await socket.ask("status")).toMatchObject({ ok: false });
   });
 
+  describe("the status reply's times (feature 101)", () => {
+    const NOW = Date.parse("2026-12-23T10:00:00.250Z");
+    const GROUP = "/system.slice/opscrew-gamesrv-bot.service";
+    const BOOT = Date.parse("2026-12-20T00:00:00Z") / 1000;
+    /** The kernel's files for `processes` (pid to command line and start tick) of the game's unit. */
+    function kernel(processes: Record<string, readonly [string, number]>) {
+      const files: Record<string, string> = {
+        [`/sys/fs/cgroup${GROUP}/cgroup.procs`]: `${Object.keys(processes).join("\n")}\n`,
+        "/proc/stat": `cpu  1 2 3\nbtime ${BOOT}\nprocesses 9\n`,
+      };
+      for (const [pid, [cmdline, ticks]] of Object.entries(processes)) {
+        files[`/proc/${pid}/cmdline`] = cmdline;
+        const before = Array.from({ length: 18 }, () => "0").join(" ");
+        files[`/proc/${pid}/stat`] = `${pid} (a (b) c) S ${before} ${ticks} 7 8\n`;
+      }
+      return (file: string) => {
+        const text = files[file];
+        if (text === undefined) throw new Error(`ENOENT ${file}`);
+        return text;
+      };
+    }
+    const TMUX = ["tmux\0-L\0armarserver\0new-session\0", 100] as const;
+    const LOG = ["cat\0", 110] as const;
+    const GAME = ["./ArmaReforgerServer\0-config\0server.json\0", 8_640_050] as const;
+    async function ask(
+      readKernel: (file: string) => string,
+      replies = ["active\n", "8\n", `${GROUP}\n`],
+    ) {
+      const s = setup(["status"], { now: () => NOW, readKernel });
+      const socket = s.open();
+      for (const stdout of replies) {
+        s.execute.mockResolvedValueOnce({ code: stdout === "inactive\n" ? 3 : 0, stdout });
+      }
+      return { reply: await socket.ask("status"), execute: s.execute };
+    }
+
+    it("carries the agent's clock and the game process's own start, read without sudo", async () => {
+      const { reply, execute } = await ask(kernel({ 11: TMUX, 12: LOG, 13: GAME }));
+      expect(reply).toEqual({
+        type: "result",
+        requestId: "request-1",
+        ok: true,
+        status: "running",
+        at: "2026-12-23T10:00:00.250Z",
+        startedAt: "2026-12-21T00:00:00.000Z",
+      });
+      expect(execute.mock.calls.at(-1)?.slice(0, 2)).toEqual([
+        "/usr/bin/systemctl",
+        ["show", "--property=ControlGroup", "--value", "opscrew-gamesrv-bot.service"],
+      ]);
+    });
+
+    it("reads only the first 4 KB of a command line", async () => {
+      const readKernel = vi.fn(kernel({ 11: TMUX, 13: GAME }));
+      await ask(readKernel);
+      const limits = readKernel.mock.calls.filter(([path]) => path.endsWith("/cmdline"));
+      expect(limits).toEqual([
+        ["/proc/11/cmdline", 4096],
+        ["/proc/13/cmdline", 4096],
+      ]);
+      const file = join(dir, "cmdline");
+      writeFileSync(file, `./game\0${"x".repeat(10_000)}`);
+      expect(readKernelFile(file, 4096)).toBe(`./game\0${"x".repeat(4089)}`);
+      expect(readKernelFile(file)).toHaveLength(10_007);
+      writeFileSync(file, "./game\0");
+      expect(readKernelFile(file, 4096)).toBe("./game\0");
+    });
+
+    it("looks past a shell wrapper to the game it runs", async () => {
+      const wrapper = ["/bin/sh\0./srcds_run\0", 200] as const;
+      const { reply } = await ask(kernel({ 11: TMUX, 12: LOG, 13: wrapper, 14: GAME }));
+      expect(reply).toMatchObject({ startedAt: "2026-12-21T00:00:00.000Z" });
+    });
+
+    it("leaves startedAt out when it can't tell which process is the game, or can't read it", async () => {
+      const unknown: Record<string, (file: string) => string> = {
+        "two candidates": kernel({ 11: TMUX, 13: GAME, 14: ["./helper\0", 5] }),
+        "no candidate": kernel({ 11: TMUX, 12: LOG }),
+        "an ended process": kernel({ 11: TMUX, 13: ["", 5] }),
+        "hidden processes": (file) => {
+          if (file.endsWith("cgroup.procs")) return "11\n";
+          throw new Error("EACCES");
+        },
+        "a pid that isn't one": () => "../../etc/passwd\n",
+      };
+      for (const [name, readKernel] of Object.entries(unknown)) {
+        const { reply } = await ask(readKernel);
+        expect(reply, name).toMatchObject({ ok: true, at: "2026-12-23T10:00:00.250Z" });
+        expect(reply, name).not.toHaveProperty("startedAt");
+      }
+      const elsewhere = ["active\n", "8\n", "/system.slice/ssh.service\n"];
+      expect((await ask(kernel({ 13: GAME }), elsewhere)).reply).not.toHaveProperty("startedAt");
+    });
+
+    it("tells a game that ended by itself from one whose unit was stopped", async () => {
+      const at = "2026-12-23T10:00:00.250Z";
+      const base = { type: "result", requestId: "request-1", ok: true, at };
+      const readKernel = kernel({ 13: GAME });
+      const ended = await ask(readKernel, ["active\n", "0\n"]);
+      expect(ended.reply).toEqual({ ...base, status: "exited", endedByItself: true });
+      const stopped = await ask(readKernel, ["inactive\n"]);
+      expect(stopped.reply).toEqual({ ...base, status: "exited" });
+      expect((await ask(readKernel)).reply).not.toHaveProperty("endedByItself");
+      // The commands are the ones status had: no sudo beyond is-active.
+      expect(ended.execute.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+        ["/usr/bin/sudo", ["-n", "/usr/bin/systemctl", "is-active", "opscrew-gamesrv-bot.service"]],
+        [
+          "/usr/bin/systemctl",
+          ["show", "--property=TasksCurrent", "--value", "opscrew-gamesrv-bot.service"],
+        ],
+      ]);
+    });
+
+    it("carries no start when the game isn't running", async () => {
+      for (const replies of [["inactive\n"], ["active\n", "0\n"]]) {
+        const { reply, execute } = await ask(kernel({ 13: GAME }), replies);
+        expect(reply).toMatchObject({ status: "exited", at: "2026-12-23T10:00:00.250Z" });
+        expect(reply).not.toHaveProperty("startedAt");
+        expect(execute).toHaveBeenCalledTimes(replies.length);
+      }
+    });
+  });
+
   it("blocks mutations if auditing fails and enforces the request budget", async () => {
     const s = setup(["restart"]);
     const socket = s.open();
@@ -817,11 +956,10 @@ describe("native typed config-edit (feature 089)", () => {
     return { ...s, ...f, socket, ask, stdin, bounds };
   }
 
-  it("keeps the script byte for byte without a typed entry, and embeds the fragment only with one", () => {
+  it("renders one script without a typed entry, and embeds the fragment only with one", () => {
     for (const plan of [undefined, noWebProcessPlan({ provider: "own" }), legacyPlan()]) {
       const script = renderNativeGameAgentScript(plan);
-      expect(script).toBe(legacyScript);
-      expect(sha256Hex(script)).toBe(sha256Hex(legacyScript));
+      expect(script).toBe(renderNativeGameAgentScript());
       expect(script).not.toContain("OpsCrewGameConfig");
     }
     const script = renderNativeGameAgentScript(typedPlan());
@@ -1538,6 +1676,9 @@ describe("native game query in status (feature 090)", () => {
   /** A split reply, which reads as malformed. */
   const SPLIT = Buffer.from([0xff, 0xff, 0xff, 0xfe, 1, 0, 0, 0, 2, 0]);
 
+  /** The agent's clock (feature 101). */
+  const NOW = "2026-12-23T10:00:00.250Z";
+
   type Mode = "info" | "challenge" | "silent" | "malformed";
   let games: UdpSocket[] = [];
   /** A fake game answering A2S on the loopback address, recording every datagram it gets. */
@@ -1606,7 +1747,7 @@ describe("native game query in status (feature 090)", () => {
   /** An agent of `module` on `bounds`, its game unit `active` unless said otherwise. */
   function start(module: Module, bounds: string, active = "active") {
     const state = { active };
-    const s = setup(ACTIONS, { create: module.createAgent, bounds });
+    const s = setup(ACTIONS, { create: module.createAgent, bounds, now: () => Date.parse(NOW) });
     s.execute.mockImplementation(systemd(state));
     const socket = s.open();
     /** A request whose reply is found by its id, so several may run at once. */
@@ -1653,6 +1794,7 @@ describe("native game query in status (feature 090)", () => {
         bots: 0,
         map: SCENARIO,
       },
+      at: NOW,
     });
     sampleOf(reply);
     expect(game.datagrams).toHaveLength(1);
@@ -1670,6 +1812,10 @@ describe("native game query in status (feature 090)", () => {
       [
         "/usr/bin/systemctl",
         ["show", "--property=TasksCurrent", "--value", "opscrew-gamesrv-bot.service"],
+      ],
+      [
+        "/usr/bin/systemctl",
+        ["show", "--property=ControlGroup", "--value", "opscrew-gamesrv-bot.service"],
       ],
     ]);
   });
@@ -1902,7 +2048,7 @@ describe("native game query in status (feature 090)", () => {
     expect(sampleOf(reply)).toMatchObject({ state: "ok", players: 0, maxPlayers: 64 });
   });
 
-  it("embeds the query only in query mode, byte for byte as before without it", () => {
+  it("embeds the query only in query mode, and only adds to the script without it", () => {
     const sudo = (text: string) => text.match(/execute\(SUDO, /g)?.length ?? 0;
     for (const typed of [false, true]) {
       const query = renderNativeGameAgentScript(queryPlan(QUERY, typed));
@@ -1929,7 +2075,6 @@ describe("native game query in status (feature 090)", () => {
         .replace(", ...queryHello(bounds)", "");
       expect(stripped).toBe(without);
     }
-    expect(renderNativeGameAgentScript(legacyPlan())).toBe(legacyScript);
   });
 
   it("passes node --check and uses nothing newer than Node 18.15", () => {

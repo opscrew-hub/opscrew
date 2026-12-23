@@ -34,8 +34,9 @@ separate MCP configuration file:
 
 - **Claude Code desktop app:** loads the same user-scoped plugin and MCP approval dialogs as the
   CLI. Because apps launched from the desktop do not inherit exports from an interactive terminal
-  session, set cloud tokens in your OS user environment variables and restart the app (or run steps
-  that need tokens in your terminal).
+  session, store cloud tokens with `npx opscrew credentials set <NAME>` in your terminal (no
+  restart; see [Your provider tokens](tokens.md)), or set them in your OS user environment
+  variables and restart the app.
 - **VS Code extension:** runs its own bundled copy of the Claude Code CLI behind a native VS Code
   panel, sharing your installed `opscrew@opscrew` plugin, skills, and MCP elicitation approval
   prompts. Reload VS Code after installing or updating the plugin.
@@ -61,7 +62,10 @@ once, when you first run one.
 
 The server runs with your shell's environment, so it reads the same tokens as the CLI
 (`HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`, `GITHUB_TOKEN` and the others the guide's pages name).
-Set them before you start Claude Code. Tool results never contain a token or a secret.
+Set them before you start Claude Code, or store one at any time with
+`npx opscrew credentials set <NAME>` in your terminal: the next tool call uses it, with no restart.
+The environment wins over the stored value. See [Your provider tokens](tokens.md). Tool results
+never contain a token or a secret.
 
 ## The skills
 

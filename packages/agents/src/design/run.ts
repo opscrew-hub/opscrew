@@ -17,12 +17,14 @@ import {
   detectPhpNeeds,
   detectProjectDetails,
   detectPythonRuntime,
+  detectRubyRuntime,
   detectSite,
   type ElixirRuntimeSignals,
   listProjectFiles,
   normalizeAppDir,
   type PhpRuntimeSignals,
   type PythonRuntimeSignals,
+  type RubyRuntimeSignals,
   type SiteDetection,
 } from "@opscrew/detect";
 import {
@@ -38,6 +40,7 @@ import {
   KAMAL_PROXY_MEMORY_MB,
   nativeLocalServices,
   nativeRemoteServices,
+  type RubyBuiltApp,
   serviceSpec,
   webOnlyFromCloudflare,
 } from "@opscrew/iac-templates";
@@ -87,6 +90,7 @@ import {
   elixirRuntimeDockerfileOf,
   plannedPythonDockerfile,
   pythonRuntimeDockerfileOf,
+  rubyRuntimeDockerfileOf,
 } from "../adapt/build-files";
 import {
   type CompiledBuiltAppPayload,
@@ -305,9 +309,20 @@ import {
   pythonSettingsOf,
   servedPythonApp,
 } from "./python-runtime";
+import { currentOption, requireCurrentOption } from "./recorded";
 import { releaseCommandNote } from "./release";
+import { checkRubyApp } from "./ruby-checks";
+import {
+  designRubyBuild,
+  rubyBuiltApp,
+  rubyDockerfileWarning,
+  rubyPlanWarnings,
+  rubySetFlags,
+  rubySettingsOf,
+  rubyUnusedTokenWarning,
+} from "./ruby-runtime";
 import { resolveRuntime } from "./runtime-version";
-import { withLoadBalancerCost } from "./scaling";
+import { checkPoolSize, withLoadBalancerCost } from "./scaling";
 import { applied, appServerChange, deployedAppServer } from "./server-changes";
 import {
   buildServerlessOption,
@@ -337,12 +352,19 @@ import { designWording } from "./wording";
  */
 export interface RunDesignOptions extends PlacementOptions {
   /**
-   * Interactive picker: receives the options and returns the chosen option id. Ignored when
-   * `optionId` is set; without either, the recommended option is used.
+   * Interactive picker: receives the options, and the id of the one the plan is on now when it
+   * records one, and returns the chosen option id. Ignored when `optionId` is set; without either,
+   * the recommended option is used.
    */
-  choose?: (options: readonly DesignOption[]) => Promise<string>;
+  choose?: (options: readonly DesignOption[], currentId?: string) => Promise<string>;
   /** Option id chosen up front (`opscrew design --option <id>`). */
   optionId?: string;
+  /**
+   * With neither `optionId` nor `choose`: use the option the plan records (`designOption`) instead
+   * of the recommended one, and stop when it is no longer on offer or the plan no longer is on it
+   * (`opscrew design` with no terminal, feature 098). A plan that records none gets the recommended.
+   */
+  reuseRecorded?: boolean;
   /**
    * Repeatable `--set <component>.<field>=<value>`: overrides for managed-cloud targets (e.g. AWS),
    * and on the other targets a Python app's runtime and workers (`build.pythonRuntime`,
@@ -456,6 +478,8 @@ export interface SharedServerDesignInput {
 export interface DesignResult {
   options: DesignOption[];
   chosen: DesignOption;
+  /** True when `chosen` is the option the plan recorded, reused (`reuseRecorded`). */
+  keptRecorded: boolean;
   plan: DeployPlan;
   /** Where prices came from. */
   priceSource: "live" | "static";
@@ -506,7 +530,7 @@ export async function runDesign(
   if (onDisk !== undefined) {
     requireNoMoveInProgress(onDisk.plan, { allowCloudflareMove: true });
   }
-  return runPhase(deps, "design", () => design(deps, options));
+  return runPhase(deps, "design", () => design(deps, options, onDisk?.plan));
 }
 
 export interface PreviewDesignOptions {
@@ -522,6 +546,8 @@ export interface PreviewDesignOptions {
 
 export interface DesignPreview {
   options: DesignOption[];
+  /** The option the plan records, when it is on offer and the plan still is on it (feature 098). */
+  currentId?: string;
   priceSource: "live" | "static";
   warnings: string[];
   facts: ProjectFacts;
@@ -666,7 +692,7 @@ export async function previewDesignOptions(
     previousPlan: previous,
     requirements: inputs.requirements,
   });
-  return priceOptions(deps, inputs, options.catalog, warnings, options.ownServer, {
+  const preview = await priceOptions(deps, inputs, options.catalog, warnings, options.ownServer, {
     previous,
     shared: source?.plan,
     agent: await designAgent(deps, previous, inputs.facts.git),
@@ -679,6 +705,8 @@ export async function previewDesignOptions(
         ? {}
         : storageBasis(read.edits)),
   });
+  const current = currentOption(previous, preview.options, inputs.requirements.provider);
+  return { ...preview, ...(current === undefined ? {} : { currentId: current.id }) };
 }
 
 /**
@@ -1525,7 +1553,47 @@ async function priceOptions(
   };
 }
 
-async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<DesignResult> {
+/**
+ * How this run chooses its option: `optionId`, the caller's picker (told the current one), or with
+ * `reuseRecorded` the option `recorded`, the plan on disk, names. It goes on as a picker because
+ * the recorded option is checked against the options on offer, which each target prices itself.
+ */
+async function optionChoice(
+  deps: PhaseDeps,
+  options: RunDesignOptions,
+  recorded: DeployPlan | undefined,
+  provider: DeployProvider,
+): Promise<{ pick: Pick<RunDesignOptions, "optionId" | "choose">; keptRecorded: boolean }> {
+  const { optionId, choose } = options;
+  if (optionId !== undefined) return { pick: { optionId }, keptRecorded: false };
+  if (choose !== undefined) {
+    return {
+      pick: {
+        choose: (offered) => choose(offered, currentOption(recorded, offered, provider)?.id),
+      },
+      keptRecorded: false,
+    };
+  }
+  const designOption = recorded?.designOption;
+  if (options.reuseRecorded !== true || recorded === undefined || designOption === undefined) {
+    return { pick: {}, keptRecorded: false };
+  }
+  const { root, environment, app } = deps.paths;
+  const command = `opscrew design${await commandFlags(root, environment, app)}`;
+  return {
+    pick: {
+      choose: async (offered) =>
+        requireCurrentOption({ ...recorded, designOption }, offered, provider, command).id,
+    },
+    keptRecorded: true,
+  };
+}
+
+async function design(
+  deps: PhaseDeps,
+  options: RunDesignOptions,
+  recorded: DeployPlan | undefined,
+): Promise<DesignResult> {
   const { paths, reporter } = deps;
   const say = (text: string) => deps.redactor.redact(text);
   const warnings: string[] = [];
@@ -1539,19 +1607,25 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   ) {
     requireDataEncryptionSupported({ provider: inputs.requirements.provider, services: [] });
   }
+  const { pick: chooseBy, keptRecorded } = await optionChoice(
+    deps,
+    options,
+    recorded,
+    inputs.requirements.provider,
+  );
   if (inputs.requirements.provider === "aws") {
     const awsRes = await runAwsDesign(deps, {
       facts: inputs.rawFacts,
       requirements: inputs.requirements,
       ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
-      ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
-      ...(options.choose === undefined ? {} : { choose: options.choose }),
+      ...chooseBy,
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
       ...(options.branch === undefined ? {} : { branch: options.branch }),
     });
     return {
       options: awsRes.options,
       chosen: awsRes.chosen,
+      keptRecorded,
       plan: awsRes.plan,
       priceSource: awsRes.priceSource,
       warnings: awsRes.warnings,
@@ -1563,14 +1637,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       facts: inputs.rawFacts,
       requirements: inputs.requirements,
       ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
-      ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
-      ...(options.choose === undefined ? {} : { choose: options.choose }),
+      ...chooseBy,
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
       ...(options.branch === undefined ? {} : { branch: options.branch }),
     });
     return {
       options: azureRes.options,
       chosen: azureRes.chosen,
+      keptRecorded,
       plan: azureRes.plan,
       priceSource: azureRes.priceSource,
       warnings: azureRes.warnings,
@@ -1582,14 +1656,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       facts: inputs.rawFacts,
       requirements: inputs.requirements,
       ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
-      ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
-      ...(options.choose === undefined ? {} : { choose: options.choose }),
+      ...chooseBy,
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
       ...(options.branch === undefined ? {} : { branch: options.branch }),
     });
     return {
       options: gcpRes.options,
       chosen: gcpRes.chosen,
+      keptRecorded,
       plan: gcpRes.plan,
       priceSource: gcpRes.priceSource,
       warnings: gcpRes.warnings,
@@ -1599,10 +1673,12 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // `--set build.python*`: a Python app's runtime and workers (084), refused here when malformed.
   // `--set build.elixirVersion` / `build.otpVersion`: an Elixir app's pinned Mix Release versions (087).
   // `--set build.jvmMaxRamPercentage` / `javaNativeImage` / `goCgoEnabled` / `dotnetNativeAot`: feature 088.
+  // `--set build.rubyRuntime` / `rubyWorkers` / `rubyThreads`: a Ruby app's runtime and tuning (085).
   // The rest go on to the PHP step's reader (083), which refuses any other `build.*` flag.
   const { settings: pythonSet, rest: afterPython } = pythonSetFlags(options.setFlags);
   const { settings: elixirSet, rest: afterElixir } = elixirSetFlags(afterPython);
   const { settings: compiledSet, rest: afterCompiled } = compiledSetFlags(afterElixir);
+  const { settings: rubySet, rest: afterRuby } = rubySetFlags(afterCompiled);
   const name = paths.environment;
   const prodPlan = name === "prod" ? undefined : await prodPlanOf(deps);
   // The plan without its placement, which design completes from the user's edits below.
@@ -1790,7 +1866,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const budget = requirements.budgetMonthly;
   const now = deps.clock.now();
 
-  const chosen = await pick(designOptions, options);
+  const chosen = await pick(designOptions, chooseBy);
   // Without the chooser (a script, or `--option`), the chosen option's terms it would show.
   if (options.choose === undefined || options.optionId !== undefined) {
     for (const line of await chosenTerms(chosen, preview.catalog)) reporter.info(say(line));
@@ -1816,6 +1892,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   let compiledSignals: CompiledRuntimeSignals | undefined;
   let compiledLanguage: CompiledRuntimeLanguage | undefined;
   let compiledBuiltApps: CompiledBuiltAppPayload | undefined;
+  /** A Ruby app's detection signals and what OpsCrew's image for it is built of (feature 085). */
+  let ruby: { signals: RubyRuntimeSignals; app: RubyBuiltApp } | undefined;
   if (serverless === undefined && hosting === undefined) {
     const declaredBuilder =
       inputs.declared?.app?.build?.builder === undefined
@@ -1861,7 +1939,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
                 file: toPosixRelative(paths.root, paths.files.declared),
               },
             }),
-        set: phpSetFlags(afterCompiled).settings,
+        set: phpSetFlags(afterRuby).settings,
         command: `opscrew design${await appFlag(paths.root, paths.app)}`,
       });
       for (const warning of php.warnings) warn(warning);
@@ -1976,6 +2054,55 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       for (const warning of elixir.warnings) warn(warning);
       build = { ...choice, elixir: elixir.settings };
     }
+    if (choice.runtime.language === "ruby") {
+      // Feature 085: the Ruby runtime and its tuning, from --set, declared.yaml and plan.yaml, and
+      // the builder they need.
+      const signals = await detectRubyRuntime(paths.root, facts.appDir);
+      const app = await rubyBuiltApp(paths.root, facts, signals);
+      ruby = { signals, app };
+      const declaredRuby = rubySettingsOf(inputs.declared?.app?.build);
+      const recorded = (basis?.plan ?? previous)?.app.build;
+      const designed = designRubyBuild({
+        facts,
+        signals,
+        builder: choice.builder,
+        chosen: choice.chosen,
+        // The renderer's own refusals, before anything is written: adapt runs the same renderer.
+        render: (settings) => {
+          const rubyBuild = appBuildOf(
+            { ...choice, builder: "generated-dockerfile", ruby: settings },
+            facts,
+          );
+          rubyRuntimeDockerfileOf(facts, { build: rubyBuild }, facts.port ?? 3000, app);
+        },
+        ...(recorded === undefined ? {} : { recorded }),
+        ...(Object.keys(declaredRuby).length === 0
+          ? {}
+          : {
+              declared: {
+                settings: declaredRuby,
+                file: toPosixRelative(paths.root, paths.files.declared),
+              },
+            }),
+        set: rubySet,
+        buildSecrets: [
+          ...((basis?.plan ?? previous)?.app.env ?? []),
+          ...(inputs.declared?.app?.env ?? []),
+        ]
+          .filter((variable) => variable.buildSecret === true)
+          .map((variable) => variable.name),
+        command: designCommand,
+      });
+      for (const line of designed.lines) reporter.info(say(line));
+      for (const warning of designed.warnings) warn(warning);
+      build = {
+        ...choice,
+        builder: designed.builder,
+        ...(designed.reason === undefined ? {} : { reason: designed.reason }),
+        ...(designed.builder === "generated-dockerfile" ? { probe: "ruby" as const } : {}),
+        ruby: designed.settings,
+      };
+    }
     if (isCompiledLanguage(choice.runtime.language)) {
       // Feature 088: Java/Kotlin, Go, Rust, and .NET hardened Dockerfile proposals & build flags.
       // Pre-write Dockerfile render + SecOps validation runs below after `plan` is assembled so it
@@ -2044,10 +2171,22 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     );
   }
 
+  if (Object.keys(rubySet).length > 0 && ruby === undefined) {
+    const fields = Object.keys(rubySet).map((field) => `--set build.${field}`);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${listText(fields)} ${fields.length === 1 ? "is" : "are"} only for a Ruby app whose image OpsCrew builds, and ${build === undefined ? "this app has no image" : "OpsCrew doesn't read this app as one"}. Nothing was written.`,
+      { hint: `Run \`${designCommand}\` without ${fields.length === 1 ? "it" : "them"}.` },
+    );
+  }
+
   const [signals, scan] = await Promise.all([
     collectCodeChangeSignals(paths.root, facts).catch((): CodeChangeSignals => ({})),
     readScanReport(paths.files.scanReportJson),
   ]);
+  if (build?.ruby?.rubyRuntime !== undefined && build.builder === "generated-dockerfile") {
+    signals.npmTokenFiles = ruby?.app.npmTokenFiles;
+  }
   const derivedChanges = withoutDeclaredChanges(
     deriveCodeChanges(
       facts,
@@ -2244,12 +2383,25 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const costWithLb = withLoadBalancerCost(shaped, shaped.cost);
   const designed: DeployPlan = {
     ...shaped,
+    designOption: chosen.id,
     cost: keepCostTimes(costWithLb, previous?.cost, now.toISOString()),
   };
   const plan =
     whole !== undefined && !answeredLater && samePlan(designed, whole) ? whole : designed;
   // Reject grants the native backend cannot enforce before replacing a working plan.
   if (inputs.declared?.game?.agent?.enabled) checkGameServerAgent(plan);
+  checkPoolSize(plan, {
+    planFile: toPosixRelative(paths.root, paths.files.plan),
+    flags,
+    ...(source === undefined
+      ? {}
+      : {
+          source: {
+            planFile: toPosixRelative(paths.root, environmentPaths(paths, source.name).files.plan),
+            flags: await commandFlags(paths.root, source.name, paths.app),
+          },
+        }),
+  });
   if (shares !== undefined) {
     requireSharedEdge(plan, shares.first, {
       planFile: toPosixRelative(paths.root, paths.files.plan),
@@ -2391,6 +2543,42 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
         );
         if (stale !== undefined) warn(stale);
       }
+    }
+  }
+  if (ruby !== undefined) {
+    // Feature 085: OpsCrew's check of the app's own Ruby settings, which a high finding stops.
+    const checked = await checkRubyApp(paths.root, facts, plan, ruby.app);
+    if (checked.refused.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        say(
+          `OpsCrew can't plan rubyRuntime "${plan.app.build?.rubyRuntime}" for this app: its check of the app's Ruby settings found ${plural(checked.refused.length, "problem")} that would put production at risk. Nothing was written.\n${checked.refused.map((line) => `- ${line}`).join("\n")}`,
+        ),
+        {
+          hint: `Make ${checked.refused.length === 1 ? "that change" : "those changes"} in the app, then run \`${designCommand}\` again.`,
+        },
+      );
+    }
+    for (const warning of checked.warnings) warn(warning);
+    for (const warning of rubyPlanWarnings(plan, facts, ruby.signals, designCommand)) {
+      warn(warning);
+    }
+    if (
+      plan.app.build?.builder === "generated-dockerfile" &&
+      plan.app.build.rubyRuntime !== undefined
+    ) {
+      // A Dockerfile in the repository written for other Ruby settings: adapt leaves it as it is,
+      // so design says which setting differs, on every run, until it is deleted.
+      const dockerfile = plan.app.dockerfile;
+      const existing = await readTextIfExists(join(paths.root, ...dockerfile.split("/")));
+      const planned = rubyRuntimeDockerfileOf(facts, plan.app, facts.port ?? 3000, ruby.app);
+      const unused = rubyUnusedTokenWarning(plan.app, planned);
+      if (unused !== undefined) warn(unused);
+      const stale =
+        existing === undefined
+          ? undefined
+          : rubyDockerfileWarning(dockerfile, existing, planned, designCommand);
+      if (stale !== undefined) warn(stale);
     }
   }
   if (elixirSignals !== undefined) {
@@ -2708,6 +2896,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   return {
     options: designOptions,
     chosen,
+    keptRecorded,
     plan,
     priceSource,
     warnings,
@@ -3786,7 +3975,7 @@ async function chosenTerms(
 
 async function pick(
   designOptions: readonly DesignOption[],
-  options: RunDesignOptions,
+  options: Pick<RunDesignOptions, "optionId" | "choose">,
 ): Promise<DesignOption> {
   let id = options.optionId;
   if (id === undefined && options.choose !== undefined) id = await options.choose(designOptions);

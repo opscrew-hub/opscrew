@@ -102,7 +102,8 @@ describe("opscrew_snapshots", () => {
       "environment",
       "projectDir",
     ]);
-    expect(tool?.description).toContain("`npx opscrew restore <id>`");
+    expect(tool?.description).toContain("opscrew_restore puts one back or drills it");
+    expect(tool?.description).not.toContain("npx opscrew restore");
   });
 
   it("lists the snapshots as text and structured content, changing nothing", async () => {

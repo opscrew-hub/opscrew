@@ -9,8 +9,8 @@ import { appInput, environmentInput, projectDirInput, runTool, toolEnvironment }
 /**
  * `opscrew_snapshots` (024 US8): the environment's snapshots as `opscrew snapshot list` reads them
  * (read-only): each one's id, kind, time, the version that ran, size, services and where it is,
- * and whether its off-server copy exists. Taking, restoring and deleting one stay terminal
- * commands. On the user's own server it connects only once the server's SSH host key was
+ * and whether its off-server copy exists. `opscrew_restore` restores or drills one; taking and
+ * deleting one stay terminal commands. On the user's own server it connects only once the server's SSH host key was
  * confirmed in a terminal. `options` (the machines' and providers' fakes) is for tests only.
  */
 export function registerSnapshotsTool(
@@ -23,7 +23,7 @@ export function registerSnapshotsTool(
     {
       title: "List the snapshots",
       description:
-        "List an environment's data snapshots, newest first, with kind, time, version, size, services, place and off-server copy. Read-only. Taking, restoring (`npx opscrew restore <id>`), deleting and scheduling snapshots stay in the user's terminal (`npx opscrew snapshot …`) because they ask for approval.",
+        "List an environment's data snapshots, newest first, with kind, time, version, size, services, place and off-server copy. Read-only. opscrew_restore puts one back or drills it; taking, deleting and scheduling snapshots stay in the user's terminal (`npx opscrew snapshot …`) because they ask for approval.",
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

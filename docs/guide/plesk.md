@@ -18,6 +18,9 @@ Plesk is tested against a fake of its documented API so far, not on a live accou
 | `OPSCREW_SFTP_USER` | The account's SFTP user |
 | `OPSCREW_SFTP_KEY` | The path of your SSH key file on your computer, such as `~/.ssh/id_ed25519`; never the key itself |
 
+The key file must have no passphrase. A PuTTY key file (`.ppk`) works as it is; for one with a
+passphrase, see [the SFTP guide](sftp.md#the-variables).
+
 Plesk's API for customers can't write files, so OpsCrew writes the agent and the app's settings
 over SFTP (port 22), with the `OPSCREW_SFTP_*` variables. The interview shows the SFTP host's key
 for you to confirm. The token reaches what your Plesk login reaches; OpsCrew uses it only on your

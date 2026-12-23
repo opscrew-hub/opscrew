@@ -149,6 +149,37 @@ npx opscrew status --env staging
 npx opscrew destroy --env staging --confirm shop-staging
 ```
 
+### Designing an environment again
+
+`npx opscrew design` records the option you chose in that environment's plan, as `designOption`
+(for example `hetzner-single-cx33-nbg1`), so a later design knows which one the app is on:
+
+- **In a terminal,** the list marks that option as the current choice, beside the recommended one,
+  and you choose again.
+- **Without a terminal** (a script or CI) and without `--option`, design keeps the recorded option,
+  even when it now recommends another, and prints `Kept the recorded option, <id>.` A plan that
+  records none, from an older OpsCrew version, gets the recommended option, which is then recorded.
+- **With `--option <id>`,** design uses the option you name and records it.
+
+Without a terminal, design stops and leaves the plan as it was when it can't tell which option you
+want:
+
+- the recorded option is no longer on offer, for example because the provider dropped that server
+  type or you changed your answers; or
+- the plan's provider, location or server type changed after you chose it, for example by
+  `opscrew retarget`, by a resize you applied, or on AWS, Azure or Google Cloud by a `--set` that
+  picked another compute.
+
+The message lists the options on offer. Run the command again with the one you want, and with the
+same `--set` values if you use any:
+
+```bash
+npx opscrew design --env staging --option hetzner-single-cx33-nbg1
+```
+
+`opscrew env add` designs a new environment, so without a terminal it takes the recommended option
+and records it.
+
 ### What each environment has of its own
 
 | | prod | Another environment `<env>` |

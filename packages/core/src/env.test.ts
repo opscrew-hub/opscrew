@@ -39,6 +39,7 @@ describe("isSecretEnvName", () => {
     "AWS_SECRET_ACCESS_KEY",
     "DJANGO_SECRET_KEY",
     "SMTP_PASS",
+    "OPSCREW_CHECK_WEBHOOK",
   ])("is true for %s", (name) => {
     expect(isSecretEnvName(name)).toBe(true);
     expect(isSecretEnvName(name.toLowerCase())).toBe(true);

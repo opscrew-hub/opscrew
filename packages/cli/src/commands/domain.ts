@@ -426,7 +426,7 @@ async function servicesFor(
     ...(given === undefined ? {} : { services: given }),
     ...(account === undefined ? {} : { account }),
   };
-  const token = ctx.env.CLOUDFLARE_API_TOKEN?.trim();
+  const token = deps.env.CLOUDFLARE_API_TOKEN?.trim();
   if (!cloudflare || !ctx.isInteractive || account !== undefined || !token) return keep;
   const list = await listAccounts(deps, given, token);
   const services: DomainServices = { ...given, accounts: async () => list };
@@ -468,7 +468,7 @@ function lazyServicesFor(
     ...(given === undefined ? {} : { services: given }),
     ...(account === undefined ? {} : { account }),
   };
-  const token = ctx.env.CLOUDFLARE_API_TOKEN?.trim();
+  const token = deps.env.CLOUDFLARE_API_TOKEN?.trim();
   if (!ctx.isInteractive || account !== undefined || !token) return keep;
   let chosen: Promise<DomainAccount[]> | undefined;
   const accounts = (): Promise<DomainAccount[]> => {

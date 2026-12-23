@@ -33,6 +33,10 @@ A Python app can also be served by a server you choose (Gunicorn, Uvicorn, Grani
 Daphne), in an image built from a Dockerfile OpsCrew writes for it. OpsCrew proposes that and
 never switches by itself: see [Python runtimes](python-runtimes.md).
 
+A Ruby app can also be served by a server you choose (Puma, Puma behind Thruster or Falcon), in an
+image built from a Dockerfile OpsCrew writes for it. OpsCrew proposes that and never switches by
+itself: see [Ruby runtimes](ruby-runtimes.md).
+
 ## The comparison behind the order
 
 OpsCrew built its example apps with every builder that applies to them and compared the results.
@@ -436,9 +440,10 @@ the running app's environment. A later `npx opscrew design` keeps the mark.
   already run, whose image the workflow builds), in a GitLab, Azure or Bitbucket pipeline, and on
   your own computer. Your own Dockerfile mounts it in the step that needs it, for example
   `RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install`. OpsCrew's own
-  Dockerfile mounts one such secret: a PHP app's `COMPOSER_AUTH`, for
-  [private Composer packages](php-runtimes.md#private-composer-packages). OpsCrew refuses the mark
-  on any other variable there.
+  Dockerfile mounts two such secrets: a PHP app's `COMPOSER_AUTH`, for
+  [private Composer packages](php-runtimes.md#private-composer-packages), and the `NPM_TOKEN` of an
+  app with a Ruby runtime, for [private npm packages](ruby-runtimes.md#private-npm-packages).
+  OpsCrew refuses the mark on any other variable there.
 - **Railpack** gets it as a build secret. Its `composer install` step reads the ones whose names
   start with `COMPOSER`.
 - **Buildpacks** has no secret mounts, so OpsCrew refuses the mark there.

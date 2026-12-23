@@ -100,6 +100,8 @@ const StatusReplySchema = z.object({
   v,
   type: z.literal("status"),
   id,
+  /** The agent's clock when it sends the message; agents before feature 101 leave it out. */
+  at: z.optional(rfc3339),
   services: z.array(ServiceStatusSchema),
 });
 

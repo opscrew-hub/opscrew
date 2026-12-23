@@ -1,5 +1,5 @@
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
-import { orText } from "@opscrew/core";
+import { listText, orText } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
@@ -59,12 +59,18 @@ import {
   UrlPathSchema,
 } from "./enums";
 import { AbsolutePathSchema } from "./facts";
-import { GameServerSchema, gameServerAgentOf, linuxGsmOf } from "./game-server";
+import {
+  checkLinuxGsmPublicPorts,
+  GameServerSchema,
+  gameServerAgentOf,
+  linuxGsmOf,
+} from "./game-server";
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
 import { HeadscaleSchema, headscaleOf } from "./headscale";
 import { checkHealthCheck, HealthCheckSchema } from "./health-check";
 import { checkHome } from "./home";
+import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
@@ -76,7 +82,12 @@ import {
   ReplicaRecordSchema,
   targetName,
 } from "./placement";
-import { checkPublicPorts, PublicPortsSchema } from "./public-ports";
+import {
+  checkPublicPorts,
+  checkSharedPorts,
+  PublicPortsSchema,
+  SharedPortsSchema,
+} from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
@@ -232,6 +243,12 @@ export const CloudTargetSchema = z.strictObject({
   backups: z.boolean(),
   edge: EdgeSchema,
   caddyMemoryMb: CaddyMemoryMbSchema.optional(),
+  /**
+   * The public ports of the other apps on this server (spec FR-9406), which its cloud firewall and
+   * own firewall open beside this app's. Written by design from the second apps' records; never
+   * declared.
+   */
+  sharedPorts: SharedPortsSchema.optional(),
 });
 
 export { AppNameSchema, EnvironmentNameSchema };
@@ -366,9 +383,13 @@ export const OwnTargetSchema = z
 
 /**
  * An extra server OpsCrew creates: {@link CloudTargetSchema} without `edge` and `caddyMemoryMb`,
- * as it serves no web traffic.
+ * as it serves no web traffic, and without `sharedPorts`, as no other app runs on it.
  */
-const ExtraCloudTargetSchema = CloudTargetSchema.omit({ edge: true, caddyMemoryMb: true });
+const ExtraCloudTargetSchema = CloudTargetSchema.omit({
+  edge: true,
+  caddyMemoryMb: true,
+  sharedPorts: true,
+});
 
 /**
  * An extra server of the app (`servers[]`), for services placed on it (`services[].server`): one
@@ -1432,13 +1453,21 @@ function checkAppCapAdd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
  * which a PHP app's build stage gives its `composer install` step and nothing else.
  */
 const COMPOSER_AUTH_BUILD_SECRET = "COMPOSER_AUTH";
+/** The same for a Ruby runtime's front end: the npm registry's token, for its install step only. */
+const NPM_TOKEN_BUILD_SECRET = "NPM_TOKEN";
+
+/** True when OpsCrew's own Dockerfile for `build` mounts the build secret `name`. */
+const mountsBuildSecret = (build: AppBuild, name: string): boolean =>
+  build.runtime.language === "php"
+    ? name === COMPOSER_AUTH_BUILD_SECRET
+    : build.rubyRuntime !== undefined && name === NPM_TOKEN_BUILD_SECRET;
 
 /**
  * A variable marked `buildSecret: true` only where the image's build can mount it: never with a
  * serverless target or a hosting account (no image is built), nor a managed cloud (its workflow
  * builds the image without build secrets); never with Buildpacks (no secret mounts); and with
- * OpsCrew's own Dockerfile only as a PHP app's {@link COMPOSER_AUTH_BUILD_SECRET}, the one secret
- * it mounts for the mark (a client-exposed secret is mounted there by its name, without it). The
+ * OpsCrew's own Dockerfile only as a secret it mounts for the mark: a PHP app's
+ * {@link COMPOSER_AUTH_BUILD_SECRET}, a Ruby runtime's {@link NPM_TOKEN_BUILD_SECRET} (a client-exposed secret is mounted there by its name, without it). The
  * user's own Dockerfile and Railpack get every build secret.
  *
  * Not checked here: a mark on a variable a planned service fills (`DATABASE_URL`). The catalog
@@ -1459,9 +1488,8 @@ function checkBuildSecrets(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
           ? `is refused with a managed cloud target: its workflow builds the image without build secrets, so ${name} would never reach the build; ${remove}, or choose a server target`
           : build?.builder === "buildpacks"
             ? `is refused with Buildpacks: Buildpacks has no secret mounts, so ${name} would never reach the build; set app.build.builder to "railpack" or "own-dockerfile", or ${remove}`
-            : build?.builder === "generated-dockerfile" &&
-                !(build.runtime.language === "php" && name === COMPOSER_AUTH_BUILD_SECRET)
-              ? `is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's ${COMPOSER_AUTH_BUILD_SECRET}, which its Composer step mounts; build the image with your own Dockerfile, which can mount ${name}, or ${remove}`
+            : build?.builder === "generated-dockerfile" && !mountsBuildSecret(build, name)
+              ? `is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's ${COMPOSER_AUTH_BUILD_SECRET} and a Ruby runtime's ${NPM_TOKEN_BUILD_SECRET}, which its install steps mount; build the image with your own Dockerfile, which can mount ${name}, or ${remove}`
               : undefined;
     if (message === undefined) return;
     ctx.addIssue({ code: "custom", path: ["app", "env", index, "buildSecret"], message });
@@ -1487,12 +1515,19 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       );
       return;
     }
+    // Spec FR-9405: design counts a shared server's games and moves their ports.
     if (plan.target.provider === "own" && plan.target.shares !== undefined) {
-      issue(
-        ["runtime"],
-        'cannot be used on a shared server (target.shares): bare-metal LinuxGSM runs one game server per Linux server in v1; use a dedicated server or runtime: "docker"',
+      const missing = (["memoryMb", "diskGb", "ports"] as const).flatMap((field) =>
+        linuxgsm[field] === undefined ? [`linuxgsm.${field}`] : [],
       );
+      if (missing.length > 0) {
+        issue(
+          ["linuxgsm"],
+          `needs ${listText(missing)} on a shared server (target.shares): OpsCrew counts every game's memory and disk on the server and moves its ports apart from the other apps'; set ${missing.length === 1 ? "it" : "them"}, or give the game a server of its own`,
+        );
+      }
     }
+    checkLinuxGsmPublicPorts(plan, ctx);
     if (plan.environment?.previews !== undefined) {
       issue(
         ["runtime"],
@@ -2543,6 +2578,8 @@ export const AppBuildSchema = z
     ...COMPILED_BUILD_FIELDS,
     /** Feature 087's Elixir runtime version pins: see {@link ELIXIR_BUILD_FIELDS}. */
     ...ELIXIR_BUILD_FIELDS,
+    /** Feature 086's JavaScript runtime and Deno's permissions: see {@link JS_BUILD_FIELDS}. */
+    ...JS_BUILD_FIELDS,
   })
   .superRefine((build, ctx) => {
     for (const field of ["webRoot", "phpExtensions"] as const) {
@@ -2579,6 +2616,9 @@ export const AppBuildSchema = z
       ctx.addIssue({ code: "custom", path: [path], message });
     }
     for (const { path, message } of elixirBuildIssues(build)) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of jsBuildIssues(build, "plan")) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });
@@ -3017,7 +3057,7 @@ export const AppVariableSchema = z
     buildArg: z.boolean().optional(),
     /**
      * True when the image's build reads it as a BuildKit secret of its name, as a PHP app's
-     * Composer credentials (`COMPOSER_AUTH`): it reaches the build only as that secret mount,
+     * Composer credentials (`COMPOSER_AUTH`) or a Ruby app's npm registry token (`NPM_TOKEN`): it reaches the build only as that secret mount,
      * never as a build argument, an image layer or a log, and the running app does not get it.
      * Only with `secret: true`, and only where a build can mount it ({@link checkBuildSecrets}).
      * Absent means false.
@@ -3141,6 +3181,11 @@ const DeployPlanFieldsSchema = z.strictObject({
     servers: z.array(ServerNameSchema).min(1).optional(),
   }),
   target: DeployTargetSchema,
+  /**
+   * The id of the design option last chosen for this environment (`opscrew design`). A record only:
+   * nothing but design reads it, and an older plan has none.
+   */
+  designOption: z.string().min(1).optional(),
   /**
    * The app's extra servers, for services or app/worker copies placed on them; the app's own
    * server is `target`. Absent: none (a plan without them keeps its bytes).
@@ -3643,6 +3688,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkHome(plan, ctx);
   checkHealthCheck(plan, ctx);
   checkPublicPorts(plan, ctx);
+  checkSharedPorts(plan, ctx);
   checkCompanions(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
   if (environment?.previews !== undefined) {

@@ -107,7 +107,7 @@
     - `needs-founder` comes off the issue.
   - **Depends:** the founder. T9202 and the feature's pull request merge only after this.
 
-- [ ] T9202 (lead; shared: plan-schema) `gameServer.migration`
+- [x] T9202 (lead; shared: plan-schema) `gameServer.migration`
   - **Owns:**
     - in `packages/plan-schema`: `src/game-server.ts` (`GameMigrationSchema` and the `migration`
       field), `src/plan.ts` (the checks beside `retarget`, `cloudflareMove` and
@@ -139,7 +139,7 @@
     `pnpm --filter @opscrew/agents exec vitest run src/design --maxWorkers=2`.
   - **Effort:** medium.
 
-- [ ] T9203 (lead; shared: dependencies) `@opscrew/server-agent` in `@opscrew/agents`
+- [x] T9203 (lead; shared: dependencies) `@opscrew/server-agent` in `@opscrew/agents`
   - **Owns:** `packages/agents/package.json` (the dependency), `pnpm-lock.yaml`, and
     `packages/cli/package.json` only if its bundle check asks for the package.
   - **Reads:** D8; 090's tasks T9003 and T9004.
@@ -156,7 +156,7 @@
 
 ## Wave 2: the server side (`packages/connectors/ssh-host`)
 
-- [ ] T9204 The layout map, the step, the inspection, the state and the lock
+- [x] T9204 The layout map, the step, the inspection, the state and the lock
   - **Owns:**
     - `src/game-migrate-layout.ts`, `src/game-migrate.ts`, and their tests;
     - empty phase modules `src/game-migrate-{hold,copy,end}.ts` whose phases fail closed with
@@ -206,7 +206,7 @@
     then `pnpm --filter @opscrew/connector-ssh-host exec vitest run --maxWorkers=2`.
   - **Effort:** xhigh.
 
-- [ ] T9205 [P] Prepare, hold, settle and release
+- [x] T9205 [P] Prepare, hold, settle and release
   - **Owns:** `src/game-migrate-hold.ts` and its tests.
   - **Reads:** D4, D5, D8, D9; research.md R1, R6; spec FR-9222, FR-9227; `linuxgsm.ts` (the
     unit and the removal); `packages/agents/src/retarget/server-ops.ts` (`markMove`, for how the
@@ -247,7 +247,7 @@
     `pnpm --filter @opscrew/connector-ssh-host exec vitest run --maxWorkers=2`.
   - **Effort:** high.
 
-- [ ] T9206 [P] The backup and the Docker seed
+- [x] T9206 [P] The backup and the Docker seed
   - **Owns:** `src/game-migrate-copy.ts` and its tests.
   - **Reads:** D6, D7, D9; research.md R4, R5; spec FR-9223, FR-9225, FR-9226.
   - **Depends:** T9204.
@@ -283,7 +283,7 @@
     `pnpm --filter @opscrew/connector-ssh-host exec vitest run --maxWorkers=2`.
   - **Effort:** xhigh.
 
-- [ ] T9207 The native seed in the `linuxgsm` step
+- [x] T9207 The native seed in the `linuxgsm` step
   - **Owns:** `src/linuxgsm.ts` (`seedFrom`, the seed, the refusal line), `linuxgsm.test.ts` and
     `linuxgsm-install.test.ts`.
   - **Reads:** D7, D12; spec FR-9224, FR-9271; T9206's helpers.
@@ -312,7 +312,7 @@
     `pnpm --filter @opscrew/connector-ssh-host exec vitest run --maxWorkers=2`.
   - **Effort:** high.
 
-- [ ] T9208 Purge the source, and discard an attempt
+- [x] T9208 Purge the source, and discard an attempt
   - **Owns:** `src/game-migrate-end.ts` and its tests.
   - **Reads:** D4, D6; spec FR-9228, FR-9229, SC-9209; `linuxgsm.ts` (the removal with
     `purgeData`), `native-game-agent.ts` (its removal).
@@ -339,7 +339,7 @@
 
 ## Wave 3: the flows (`packages/agents`, `packages/cli`, `packages/mcp-server`)
 
-- [ ] T9209 The preview and the refusals
+- [x] T9209 The preview and the refusals
   - **Owns:** `packages/agents/src/game-migrate/{preview,refusals,plans,texts}.ts`, their tests,
     and `__fixtures__/plans.ts`.
   - **Reads:** D1 to D5; research.md R4 to R8; spec FR-9210 to FR-9212, SC-9205.
@@ -367,7 +367,7 @@
     `pnpm --filter @opscrew/agents exec vitest run src/game-migrate --maxWorkers=2`.
   - **Effort:** high.
 
-- [ ] T9210 [P] The outside check
+- [x] T9210 [P] The outside check
   - **Owns:** `packages/agents/src/game-migrate/check.ts`, its tests, and `__fixtures__/a2s.ts`.
   - **Reads:** D8; research.md R7; spec FR-9250 to FR-9252; 090's plan.md for the exchange.
   - **Depends:** T9203.
@@ -390,7 +390,7 @@
     `pnpm --filter @opscrew/agents exec vitest run src/game-migrate --maxWorkers=2`.
   - **Effort:** high.
 
-- [ ] T9211 The cutover, the settle and the automatic rollback
+- [x] T9211 The cutover, the settle and the automatic rollback
   - **Owns:**
     - `packages/agents/src/game-migrate/run.ts` and its tests;
     - in `packages/agents/src/retarget/steps.ts`, only an extraction of the GitHub part of
@@ -437,7 +437,7 @@
     `pnpm --filter @opscrew/agents exec vitest run src/game-migrate src/retarget --maxWorkers=2`.
   - **Effort:** xhigh.
 
-- [ ] T9212 Finish, abort and discard
+- [x] T9212 Finish, abort and discard
   - **Owns:** `packages/agents/src/game-migrate/end.ts` and its tests.
   - **Reads:** D4, D8, D10; spec FR-9260 to FR-9262, SC-9209.
   - **Depends:** T9211, T9208.
@@ -470,7 +470,7 @@
     `pnpm --filter @opscrew/agents exec vitest run src/game-migrate --maxWorkers=2`.
   - **Effort:** high.
 
-- [ ] T9213 [P] Guards, status, drift and the provision summary
+- [x] T9213 [P] Guards, status, drift and the provision summary
   - **Owns:**
     - `packages/agents/src/game-migrate/guard.ts` and its tests;
     - the guard's call, and its test, in each command FR-9270 lists: `provision`, `destroy`,
@@ -493,7 +493,7 @@
     `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2`.
   - **Effort:** medium.
 
-- [ ] T9214 The command and the MCP line
+- [x] T9214 The command and the MCP line
   - **Owns:**
     - `packages/cli/src/commands/game.ts`, its registration in `commands/index.ts`, its services in
       `src/deps.ts`, its tests, and the command in `src/plan-only.test.ts`'s list;
@@ -517,7 +517,7 @@
 
 ## Wave 4: the guide and the containers
 
-- [ ] T9215 The guide
+- [x] T9215 The guide
   - **Owns:** `docs/guide/game-server-agent.md`.
   - **Reads:** spec FR-9282, "Security & Trust Boundaries"; plan.md D2 to D8; research.md R4.
   - **Depends:** wave 3.
@@ -538,7 +538,7 @@
   - **Verify:** `pnpm lint`.
   - **Effort:** medium.
 
-- [ ] T9216 [P] Two game apps on one Docker host
+- [x] T9216 [P] Two game apps on one Docker host
   - **Owns:**
     - `packages/iac-templates/src/runtime/game-apps.test.ts` (offline) and
       `game-apps.docker.test.ts` (Docker-gated), and their fixtures under
@@ -569,7 +569,7 @@
     then `OPSCREW_DOCKER_TESTS=1 pnpm --filter @opscrew/iac-templates exec vitest run src/runtime/game-apps.docker.test.ts --maxWorkers=2`.
   - **Effort:** high.
 
-- [ ] T9217 The host steps in containers, both directions (Docker-gated)
+- [x] T9217 The host steps in containers, both directions (Docker-gated)
   - **Owns:** `packages/connectors/ssh-host/src/game-migrate.docker.test.ts`, and its runner
     scripts under `src/__fixtures__/game-migrate/`.
   - **Reads:** `crypt.docker.test.ts` for the pattern; plan.md D5 to D9.

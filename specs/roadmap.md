@@ -20,9 +20,16 @@ the founder (they cost money or need his accounts), 032's website mention and 04
 Docker Swarm in Portainer.
 **Next:**
 
-- [#384](https://github.com/opscrew-hub/opscrew/issues/384) Publish a local project or template to
-  a connected Git host in one step and register a user-owned runner. Include Gitea and trusted
-  same-server jobs. Coordinate with [templates #43](https://github.com/opscrew-hub/templates/issues/43).
+- **`102` Publish to a Git host, with your own runner**
+  ([#384](https://github.com/opscrew-hub/opscrew/issues/384), 0.2.18). One approved step creates a
+  private repository on GitHub, GitLab, Forgejo or Gitea and pushes to it, and OpsCrew installs the
+  runners of the last three. [specs/102-publish-to-git-hosts/](102-publish-to-git-hosts/).
+  Coordinate with [templates #43](https://github.com/opscrew-hub/templates/issues/43). Left for a
+  later feature: repositories encrypted on the user's side, and trust grants for devices.
+- **`103` mailcow on a server of its own**
+  ([#362](https://github.com/opscrew-hub/opscrew/issues/362), 0.2.18). mailcow's own pinned installer
+  on a dedicated server, with DNS records, a safe first login and backups.
+  [specs/103-mailcow-runtime/](103-mailcow-runtime/).
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
@@ -118,6 +125,21 @@ Docker Swarm in Portainer.
   user's terminal and read on each tool call after the environment, which still wins. No tool
   takes a token or the file's path, and the repository's `.env` is never read for tokens. Ships in
   0.2.18.
+- **`098` The recorded design option** ([#403](https://github.com/opscrew-hub/opscrew/issues/403);
+  for 0.2.18): the plan records the chosen design option, so `design` without a terminal keeps it.
+  Spec: [098-recorded-design-option/](098-recorded-design-option/).
+- **`099` PuTTY private keys** ([#483](https://github.com/opscrew-hub/opscrew/issues/483); for
+  0.2.18): an unencrypted `.ppk` file works wherever OpsCrew takes an SSH key file. Spec:
+  [099-ppk-keys/](099-ppk-keys/).
+- **`100` Workers that scale on their queue** ([#502](https://github.com/opscrew-hub/opscrew/issues/502);
+  the founder, 2026-12-23, a priority): a worker opts in to more copies while its backlog is long
+  and fewer once it is empty, within a hash-approved recipe (fewest and most copies, cooldown,
+  budget share, the backlog command), on kept servers and on servers created on demand. The founder
+  approved extending Principle I's bounded scaling recipe to workers. It amends ADR 0042.
+  PgBouncer's `poolSize` and `maxClients` land first, as their own pull request.
+- **`101` The agents' clock, and a backup that rotation keeps** ([#503](https://github.com/opscrew-hub/opscrew/issues/503);
+  for 0.2.18): `at` and `startedAt` in status replies, and one pinned world
+  backup within the approved count: [101-agent-clock-and-pins/](101-agent-clock-and-pins/).
 - **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
   [#125](https://github.com/opscrew-hub/opscrew/issues/125)
 - **`065` OpsCrew in the AI apps' desktop and editor versions** (the founder, 2026-12-02). The

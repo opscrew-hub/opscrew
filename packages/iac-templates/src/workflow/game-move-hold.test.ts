@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { noWebCommandPlan, noWebProcessPlan, testContext, testPlan } from "../__fixtures__/plans";
 import {
   MOVE_COPIED,
@@ -222,6 +223,51 @@ describe("092-pre: deploy-time move-hold for Docker game workflows", () => {
     // Preview scripts omit the deploy-time move-hold block.
     const previewStart = switchCommands(withAgent, [], undefined, { preview: true }).join("\n");
     expect(previewStart).not.toContain(MOVE_HOLD_SENTINEL);
+  });
+});
+
+describe("#509: a reader of the run can tell a started app from one a move holds", () => {
+  type Step = { id?: string; name?: string; if?: string; run?: string };
+  type Job = { name?: string; steps?: Step[] };
+  const jobs = (plan: Parameters<typeof renderWorkflow>[0]) =>
+    Object.values(
+      (parse(renderWorkflow(plan, testContext()).content) as { jobs: Record<string, Job> }).jobs,
+    );
+  const steps = (plan: Parameters<typeof renderWorkflow>[0]) =>
+    jobs(plan).flatMap((job) => job.steps ?? []);
+  const HEALTH = "Check that the app is healthy";
+
+  it("gives a Docker game the waiting output and a health step with the web apps' condition", () => {
+    const web = steps(testPlan()).find((s) => s.name === HEALTH);
+    expect(web?.if).toBe(
+      "steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'",
+    );
+    for (const withAgent of [true, false]) {
+      const game = steps(dockerGamePlan({ withAgent }));
+      const start = game.findIndex((s) => s.id === "start");
+      const health = game.findIndex((s) => s.name === HEALTH);
+      expect(health).toBeGreaterThan(start);
+      expect(game[health]?.if).toBe(web?.if);
+      const run = game[start]?.run ?? "";
+      expect(run).toContain(`grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)}`);
+      // On copied data the game does start here, so the run counts as a deploy.
+      expect(run).not.toContain('echo "moved=true"');
+    }
+  });
+
+  it("adds neither to an app without a web process that isn't a Docker game", () => {
+    const plain = steps(noWebProcessPlan());
+    expect(plain.some((s) => s.name === HEALTH)).toBe(false);
+    expect(plain.find((s) => s.id === "start")?.run).not.toContain("waiting=true");
+  });
+
+  it("keeps the names that readers of a run match", () => {
+    for (const plan of [testPlan(), dockerGamePlan()]) {
+      const names = steps(plan).map((s) => s.name);
+      expect(names).toContain("Start the new version");
+      expect(names).toContain(HEALTH);
+      expect(jobs(plan).map((job) => job.name)).toContain("Label the deployed image");
+    }
   });
 });
 

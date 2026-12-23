@@ -22,6 +22,8 @@ import { registerPlacementTool } from "./tools/placement";
 import { registerPluginsTool } from "./tools/plugins";
 import { registerPortainerTools } from "./tools/portainer";
 import { registerPreviewTools } from "./tools/previews";
+import { registerRestoreTool } from "./tools/restore";
+import { registerRollbackTool } from "./tools/rollback";
 import { registerRunnerHostTools } from "./tools/runners";
 import { registerScanTool } from "./tools/scan";
 import { registerSecretsTools } from "./tools/secrets";
@@ -41,9 +43,9 @@ const INSTRUCTIONS = [
   "Hard rules:",
   "- A tool that changes something asks the user in a dialog and refuses when the client cannot show dialogs. Pass opscrew_apply every hash opscrew_plan returned, under the same names, with the same choices.",
   "- Inputs that are the user's choice (passwordLogins, publicImage, replaceTokens, harden, sshFrom, noHarden, skipOtherAppsCheck, onConflict, allowOldSecrets, digest, version, deep, url): only when the user says so; ask, never guess.",
-  "- Never read a key file the user names (an age key, an SSH private key), and never pass a token as a tool input: add-on and bucket keys come only from the MCP server's environment or the user's terminal.",
+  "- Never read a key file the user names (an age key, an SSH private key), and never pass a token as a tool input.",
   "- Only the user approves a change, each plan in its own OpsCrew dialog: never approve or claim approval yourself. The user also confirms the SSH host key of their server or runner machine and the certificate fingerprint of their Portainer in a dialog: never confirm one for them or pass one yourself.",
-  "- Never ask the user to paste tokens, passwords, passphrases, private keys or .env values into the chat. Tokens come only from the environment (the user's Portainer: PORTAINER_API_KEY); a server the user has is reached with a key file or the SSH agent, never a password. Never read Portainer's password file into the chat, nor an age key file. Use opscrew_values_list/set only for declared plain values (`secret: false`); secrets stay in `npx opscrew values set`.",
+  "- Never ask the user to paste tokens, passwords, passphrases, private keys or .env values into the chat. Tokens and API keys come only from the environment or the user's terminal, where `npx opscrew credentials set <NAME>` stores one for the next call (the user's Portainer: PORTAINER_API_KEY); a server the user has is reached with a key file or the SSH agent, never a password. Never read Portainer's password file into the chat. Use opscrew_values_list/set only for declared plain values (`secret: false`); secrets stay in `npx opscrew values set`.",
   '- The address of a server the user has and of their Portainer stays on their computer: results say "your server" and "your Portainer"; never write the address into a file.',
   "- Never run tofu, terraform, hcloud, doctl, cntb, ssh or curl against Portainer yourself.",
   `- Terminal-only, no tool on purpose (give the user the command): moving the app elsewhere, \`npx opscrew retarget --to <${[...CLOUD_IDS, "own", "portainer"].join("|")}>\`, or to another Cloudflare account, \`npx opscrew cloudflare move --to <account>\` (during a move, pass on the commands the tools name to continue, switch, finish or abort it); moving a game runtime, \`npx opscrew game migrate\` (\`--finish\`, \`--abort\`); buying a domain, \`npx opscrew domain buy <domain> [--registrar <id>]\` (it shows the price and the user types the domain; scripts need --confirm and --max-price); connecting a domain they own, \`npx opscrew domain connect <domain>\`; applying an advise proposal, \`npx opscrew advise --apply <id>\`; removing the app, \`npx opscrew destroy\` (deleting the app's data needs \`--delete-data\` and the app's name typed by the user; \`--undo-host\` also reverses OpsCrew's changes to a server the user has); copying a database's standby again, \`npx opscrew db replica rebuild\`; rotating a credential, \`npx opscrew rotate <name>\` (the recovery key also by opscrew_secrets_rotate).`,
@@ -80,6 +82,7 @@ export function createOpscrewMcpServer(deps: OpscrewMcpDeps): McpServer {
   registerLogsTool(server, resolved);
   registerPreviewTools(server, resolved);
   registerSnapshotsTool(server, resolved);
+  registerRestoreTool(server, resolved);
   registerDbTools(server, resolved);
   registerDeployTools(server, resolved);
   registerDriftTool(server, resolved);
@@ -91,6 +94,7 @@ export function createOpscrewMcpServer(deps: OpscrewMcpDeps): McpServer {
   registerValuesTools(server, resolved);
   registerCredentialsTool(server, resolved);
   registerEnvironmentTools(server, resolved);
+  registerRollbackTool(server, resolved);
   registerAppTools(server, resolved);
   registerRunnerHostTools(server, resolved);
   registerPluginsTool(server, resolved);

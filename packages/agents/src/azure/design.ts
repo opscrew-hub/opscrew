@@ -322,6 +322,7 @@ export async function runAzureDesign(
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
     target: finalTarget,
+    designOption: `azure-${chosenPreset}`,
     processes: { workers: [], cron: [] },
     services: [],
     externalServices: [],

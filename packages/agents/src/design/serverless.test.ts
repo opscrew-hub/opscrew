@@ -129,6 +129,18 @@ async function outputs(deps: TestPhaseDeps): Promise<string> {
 }
 
 describe("design on Cloudflare's hosting", () => {
+  it("records its option and keeps it on a later design with no terminal (feature 098)", async () => {
+    const deps = await project({ example: "static-vite" });
+    expect((await runDesign(deps, { reuseRecorded: true })).plan.designOption).toBe(
+      "cloudflare-workers",
+    );
+    const again = await runDesign(deps, { reuseRecorded: true });
+    expect(again).toMatchObject({
+      keptRecorded: true,
+      plan: { designOption: "cloudflare-workers" },
+    });
+  });
+
   it("plans static-vite as a free static site with the single-page app fallback and its limits", async () => {
     const deps = await project({ example: "static-vite" });
     const result = await runDesign(deps);

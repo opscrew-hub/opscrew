@@ -217,8 +217,9 @@ describe("the add-on tools", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain("which OpsCrew never takes through this chat");
     expect(textOf(result)).toContain(
-      "set OPSCREW_GRAFANA_CLOUD_TOKEN in the MCP server's environment and restart it",
+      "`npx opscrew credentials set OPSCREW_GRAFANA_CLOUD_TOKEN` in a terminal",
     );
+    expect(textOf(result)).not.toContain("restart it");
     expect(textOf(result)).toContain("`npx opscrew addon enable grafana-cloud` in a terminal");
     expect(h.elicited).toEqual([]);
     expect(h.host.applies).toEqual([]);
@@ -261,8 +262,9 @@ describe("the add-on tools", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain("which OpsCrew never takes through this chat");
     expect(textOf(result)).toContain(
-      "set OPSCREW_BESZEL_TOKEN in the MCP server's environment and restart it",
+      "`npx opscrew credentials set OPSCREW_BESZEL_TOKEN` in a terminal",
     );
+    expect(textOf(result)).not.toContain("restart it");
     expect(textOf(result)).toContain("`npx opscrew addon enable beszel` in a terminal");
     expect(h.elicited).toEqual([]);
     expect(h.host.applies).toEqual([]);

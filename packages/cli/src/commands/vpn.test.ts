@@ -1,4 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
+import { PassThrough } from "node:stream";
 import { deviceConfigFile, type VpnServices } from "@opscrew/agents";
 import { firstAppLook, freshFacts, testKeyMaker, testPlan } from "@opscrew/agents/testing";
 import {
@@ -17,6 +18,7 @@ import { resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { readArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
+import { withServices } from "../deps";
 import { writeProjectPlan } from "../ui/__fixtures__/deploy";
 import {
   auditText,
@@ -170,6 +172,29 @@ describe("opscrew vpn", () => {
 
     expect(await run(ctx, "vpn", "revoke", "laptop", "db"), ctx.errors).toBe(0);
     expect(await run(ctx, "vpn", "remove", "laptop"), ctx.errors).toBe(0);
+  });
+
+  it("refuses grant in event mode before any change, naming the terminal command", async () => {
+    const { ctx, applies, keys, project } = await setup({ approvals: new ApproveAll() });
+    const chunks: string[] = [];
+    withServices(ctx, {
+      events: { input: new PassThrough(), output: { write: (text: string) => chunks.push(text) } },
+    });
+    const args = ["--ui", "events", "--ui-client", "opscrew-vscode"];
+    expect(await run(ctx, ...args, "vpn", "grant", "laptop", "db", "--full")).toBe(1);
+    expect(applies).toEqual([]);
+    expect(keys.made).toEqual([]);
+    expect(await auditText(project)).toBe("");
+    expect(chunks.map((chunk) => JSON.parse(chunk)).at(-1)).toEqual({
+      type: "result",
+      ok: false,
+      exitCode: 1,
+      code: "INTERACTIVE_REQUIRED",
+      message:
+        "`opscrew vpn grant` shows the device's new password only once, and event mode never sends a new password to a client. Nothing was changed.",
+      hint: "Run `opscrew vpn grant laptop db --full` in a terminal.",
+    });
+    expect(ctx.output).toBe("");
   });
 
   it("refuses full access in a script without --yes-full-access", async () => {
