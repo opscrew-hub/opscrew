@@ -1150,7 +1150,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore while something else holds the a
 
   it("refuses before the approval, names the way out of that hold, and leaves it", async () => {
     for (const [line, who, end] of [
-      [MOVE, "A move of the app", "`opscrew status --env staging`"],
+      [MOVE, "A move of the app", "`opscrew status` names its next command"],
       [`rotation ${"ab".repeat(32)}\n`, "A credential rotation", "`opscrew rotate --undo"],
       ["promotion db:2026-12-23T10:00:00.000Z\n", "A database promotion", "`opscrew db promote"],
       ["later-holder 1\n", "Something this version of OpsCrew doesn't know", "Update OpsCrew"],

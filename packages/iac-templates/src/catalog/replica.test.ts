@@ -639,9 +639,10 @@ describe("snapshots and drills", () => {
     const plan = replicaPlan();
     expect(snapshotParts(plan, "standby")).toEqual([]);
     expect(snapshotScript(plan, "standby")).toEqual([]);
-    // But for what it says while a promotion holds the app, which only an app with a standby has.
+    // But for what it says while a promotion or a move holds the app, which only an app with a
+    // standby or a bucket on R2 has.
     const said = snapshotScript(plan, "data").map((line) =>
-      line.replace(/"held promotion "\*\) .*? ;; /g, ""),
+      line.replace(/"held (?:promotion|move) "\*\) .*? ;; /g, ""),
     );
     expect(said).toEqual(snapshotScript(withoutReplica(), "data"));
     const drill = (p: DeployPlan) =>

@@ -910,7 +910,9 @@ describe.skipIf(!SH_AVAILABLE)("the database step with a database on an extra se
     const { app, data, step } = await split();
     await data.snapshot(hex(TARGET), TAKEN);
     const chosen = await step();
+    // The look at who holds the app still works; what leaves the approval does not.
     app.failWith = 1;
+    app.failIn = ROLLBACK_APPROVAL_FILE;
     await expect(chosen.leave()).rejects.toThrow(
       "OpsCrew could not leave the one-time approval of the database step on the app's server (exit code 1).",
     );

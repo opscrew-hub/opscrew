@@ -631,7 +631,9 @@ describe("opscrew db promote's hold of the app (100)", () => {
     expect(holds(w)).toEqual([undefined, undefined, undefined]);
     expect(w.state.app.files.get("app.env")).toContain(`@${w.standbyAddress}:5432/app`);
     expect(dbOf(plan).server).toBe("standby");
-    expect(w.handler.requests[0]?.details).toContain("stopped on purpose (`npx opscrew stop`)");
+    expect(w.handler.requests[0]?.details).toContain(
+      "If you stopped the app on purpose (`npx opscrew stop`), it stays so",
+    );
     const text = w.deps.reporter.text();
     expect(text).toContain(
       "shop stays stopped, as it was before: start it with `npx opscrew start`",

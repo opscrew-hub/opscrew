@@ -73,12 +73,12 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
   });
 
   it("leaves every other hold as it is, and says whose it is and how it ends", async () => {
-    for (const [line, who] of [
+    for (const [line, who, end = "--env staging"] of [
       ["", "A restore"],
       ["rotation 3f2a\n", "A credential rotation"],
       [`promotion db2:${AT}\n`, "A database promotion"],
       [`move cloudflare:${AT}\n`, "A move of the app"],
-      ["something new\n", "Something this version of OpsCrew doesn't know"],
+      ["something new\n", "Something this version of OpsCrew doesn't know", "Update OpsCrew"],
     ] as const) {
       const s = server();
       await takeHold(deps, s.shell, plan, promotion, { since: AT, flags: "" });
@@ -90,7 +90,7 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
       }).catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(HeldByOtherError);
       expect((error as HeldByOtherError).message).toBe(`${who} holds the app on the app's server`);
-      expect((error as HeldByOtherError).hint).toContain("--env staging");
+      expect((error as HeldByOtherError).hint).toContain(end);
       await releaseHold(deps, s.shell, plan, promotion, { start: ["mailer"], runs: true });
       expect(s.held()).toBe(line);
       expect(s.read(".stopped")).toBeUndefined();
