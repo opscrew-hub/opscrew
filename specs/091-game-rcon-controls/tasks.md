@@ -167,7 +167,7 @@ reuse them.
 
 ## Wave 2: the adapters and the control core (`packages/server-agent`)
 
-- [ ] T9105 [P] The adapter interface, receipts, transports and the `source` adapter
+- [x] T9105 [P] The adapter interface, receipts, transports and the `source` adapter
   - **Owns:** `packages/server-agent/src/game-rcon/{adapter,receipt,transport,source}.ts` and their
     tests; `__fixtures__/source/` and `fake-source.ts`.
   - **Reads:** D2; research.md R2, R3, R7; `rconPacket` and `rconCommand` in
@@ -189,7 +189,7 @@ reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
   - **Effort:** high.
 
-- [ ] T9106 [P] The `bercon` adapter (UDP)
+- [x] T9106 [P] The `bercon` adapter (UDP)
   - **Owns:** `game-rcon/{bercon,crc32}.ts` and their tests; `__fixtures__/bercon/` and
     `fake-bercon.ts`.
   - **Reads:** D2; research.md R4, R6, R7.
@@ -211,7 +211,7 @@ reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
   - **Effort:** xhigh.
 
-- [ ] T9107 [P] The `arma-reforger` dialect
+- [x] T9107 [P] The `arma-reforger` dialect
   - **Owns:** `game-rcon/dialects/arma-reforger.ts` and its tests; `__fixtures__/arma-reforger/`.
   - **Reads:** D5; spec FR-9150 to FR-9155; research.md R4, R8; T9110's transcripts.
   - **Depends:** T9105. It may start on the shapes of research.md R4; it merges after T9102 and
@@ -233,7 +233,7 @@ reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
   - **Effort:** high.
 
-- [ ] T9108 [P] The control core
+- [x] T9108 [P] The control core
   - **Owns:** `packages/server-agent/src/game-controls/{handlers,args,dispatch,audit}.ts` and their
     tests.
   - **Reads:** D4; spec FR-9140 to FR-9146; plan.md "Lead decisions".
@@ -258,7 +258,7 @@ reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
   - **Effort:** high.
 
-- [ ] T9109 The generated fragment
+- [x] T9109 The generated fragment
   - **Owns:** `game-controls/main.ts`; `scripts/gen-bundle.ts` (one more output);
     `src/generated/game-controls.ts`; `src/game-controls-bundle.test.ts`; the exports in
     `src/index.ts`.

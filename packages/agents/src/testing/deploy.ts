@@ -143,6 +143,18 @@ export function testPlan(options: PlanInputOptions = {}) {
   });
 }
 
+/** `plan` with its site behind Cloudflare Access (`security.cloudflareAccess`). */
+export function protectedByAccess(plan: DeployPlan): DeployPlan {
+  return DeployPlanSchema.parse({
+    ...plan,
+    security: {
+      ...plan.security,
+      httpAllowedFrom: "edge",
+      cloudflareAccess: { allowedEmails: ["dev@example.com"] },
+    },
+  });
+}
+
 /** When the deployed test plans were applied. */
 export const DEPLOYED_AT = "2026-10-11T11:00:00.000Z";
 

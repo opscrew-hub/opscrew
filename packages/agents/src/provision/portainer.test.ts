@@ -136,6 +136,8 @@ interface SetupOptions {
   answer?: (request: ApprovalRequest) => boolean;
   env?: Record<string, string | undefined>;
   connection?: Partial<PortainerConnectionInput>;
+  /** Portainer's address in the engine's plan, as the connection gives it (its default URL). */
+  origin?: string;
   changes?: ResourceChange[];
   /** What the public resolver answers, by host name (default: the app's domain has an A record). */
   dns?: Map<string, FakeDnsRecords>;
@@ -279,7 +281,7 @@ async function setup(options: SetupOptions = {}) {
   });
   const engine = new FakeEngine({
     changes: options.changes ?? [],
-    planJson: portainerPlanJson(),
+    planJson: portainerPlanJson(plan, options.origin),
     outputs: {
       url: "https://shop.example.com",
       tunnel_id: "tunnel-app",
@@ -1803,6 +1805,7 @@ describe.skipIf(!findExecutable("git"))(
         plan: portainerPlan({ web: { mode: "caddy" }, redeploy: "cloudflare" }),
         changes: WEBHOOK_TUNNEL,
         connection: { url: "https://localhost:9443" },
+        origin: "https://host.docker.internal:9443",
       });
       await s.run();
       expect(s.engine.initOptions?.env?.TF_VAR_portainer_origin).toBe(

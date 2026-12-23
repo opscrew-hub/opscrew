@@ -29,6 +29,10 @@
 - [ ] **T10306 Snapshots and restore.**
   - Owns: `packages/agents/src/snapshot/**`, `packages/iac-templates/src/**`
   - Accept: FR-10311, FR-10312, D8
+  - Accept also (lead, 2026-12-23): a restore closes the ports first, then runs the admin password
+    and opening steps again, since the database brings back the password of its time; the "secured"
+    marker is never trusted. The snapshot holds `mailcow.conf` with the volumes. FR-10308's DMARC and
+    old-value rules, and what `rotate` says for mailcow's passwords, are built here too.
   - Effort: high
 - [ ] **T10307 Guide page.** Install, first login, sending mail per provider, updates, restore.
   - Owns: `docs/guide/**`

@@ -9,9 +9,9 @@ import type {
   SDKMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { AuditLog, PhaseRequest } from "@opscrew/contracts";
-import { DefaultToolPolicy, Redactor } from "@opscrew/core";
+import { DefaultToolPolicy, Redactor, resolveAnthropicOidcConfig } from "@opscrew/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ANTHROPIC_TOKEN_REFRESH_INTERVAL_MS } from "./oidc";
+import { ANTHROPIC_TOKEN_REFRESH_INTERVAL_MS, startAnthropicOidcTokenFile } from "./oidc";
 import { ClaudeAgentRuntime, type QueryFn } from "./runtime";
 
 const tempDirs: string[] = [];
@@ -209,6 +209,41 @@ describe("ClaudeAgentRuntime native OIDC federation (ANTHROPIC_IDENTITY_TOKEN_FI
       expect(redactor.redact(`tok=${tok}`)).not.toContain(tok);
     }
     expect(existsSync(tokenPath)).toBe(false);
+  });
+
+  it("refreshes again when the next refresh came due during a slow one", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const runnerTemp = await makeTempDir("opscrew-claude-runner-temp-");
+    let fetchCount = 0;
+    let finishSlow = () => {};
+    const slow = new Promise<void>((resolve) => {
+      finishSlow = resolve;
+    });
+    const env = baseOidcEnv(runnerTemp);
+    const oidc = resolveAnthropicOidcConfig(env);
+    if (oidc.status !== "ready") throw new Error("the test's OIDC settings are incomplete");
+    const handle = await startAnthropicOidcTokenFile({
+      env,
+      config: oidc.config,
+      projectRoot: await makeTempDir("opscrew-claude-proj-"),
+      fetch: async () => {
+        const count = ++fetchCount;
+        if (count === 2) await slow;
+        return new Response(JSON.stringify({ value: `jwt-token-generation-${count}` }));
+      },
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(2 * ANTHROPIC_TOKEN_REFRESH_INTERVAL_MS);
+      expect(fetchCount).toBe(2);
+      finishSlow();
+      await vi.waitFor(async () => {
+        expect(await readFile(handle.filePath, "utf8")).toBe("jwt-token-generation-3");
+      });
+    } finally {
+      await handle.stop();
+    }
+    expect(fetchCount).toBe(3);
+    expect(existsSync(handle.filePath)).toBe(false);
   });
 
   it("deletes ANTHROPIC_IDENTITY_TOKEN_FILE on phase failure and never writes inside the checkout", async () => {
