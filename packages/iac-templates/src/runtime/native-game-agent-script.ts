@@ -286,10 +286,12 @@ const CONTROLS_AGENT = String.raw`  // RCON's settings reach the game's config t
 
   // Each of the two states lasts until the game has started again (spec FR-9114, FR-9115).
   function rconState() {
-    if (bounds.rcon === undefined || rconPassword === undefined || !rconSynced) return "off";
+    if (bounds.rcon === undefined || rconPassword === undefined) return "off";
     if (rconRefusedStart !== undefined && rconRefusedStart !== gameStart) rconRefusedStart = undefined;
     if (rconStaleStart !== undefined && rconStaleStart !== gameStart) rconStaleStart = undefined;
+    // Said first: the sync that follows a refused login changes nothing until the game's next start.
     if (rconRefusedStart !== undefined) return "refused";
+    if (!rconSynced) return "off";
     return rconStaleStart === undefined ? "ready" : "restart-needed";
   }
   function rconHello() {
@@ -314,7 +316,13 @@ const CONTROLS_AGENT = String.raw`  // RCON's settings reach the game's config t
       if (changes) mutating = true;
       try {
         const reply = await rconDialect.run(handler, args, { password });
-        if (reply.code === "login-refused" && password === rconPassword) rconRefusedStart = start;
+        if (reply.code === "login-refused" && password === rconPassword) {
+          // The game runs with another password than its config should hold: write the settings
+          // again, so that its next start reads the right one.
+          rconRefusedStart = start;
+          rconSynced = false;
+          rconSyncAt = 0;
+        }
         return reply;
       } finally {
         pending--;

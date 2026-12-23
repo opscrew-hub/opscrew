@@ -295,7 +295,7 @@ function refusalMessage(code: string | undefined, readKind: ReadKind): string {
     case "ambiguous":
       return `The game's ${readKind} answer was ambiguous, so nothing was changed; refresh and try again.`;
     case "login-refused":
-      return "The game refused the RCON password; restart the game or redeploy credentials before trying again.";
+      return "The game refused the RCON password; restart the game before trying again.";
     case "login-timeout":
       return "The game did not answer the RCON login in time; check that RCON is enabled and running.";
     case "unreachable":

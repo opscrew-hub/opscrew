@@ -345,7 +345,7 @@ const berconDatagram = (...parts: (number | string)[]): Buffer => {
 };
 /** The game's RCON on the loopback address, which records what it gets, never the password. */
 async function berconGame(
-  password: string,
+  password: string | (() => string),
   answer: (command: string) => string | Promise<string> = (command) =>
     command === "#players" ? ROSTER_TEXT : "",
 ) {
@@ -355,7 +355,8 @@ async function berconGame(
   socket.on("message", async (message, from) => {
     const reply = (bytes: Buffer) => socket.send(bytes, from.port, from.address);
     if (message[7] === 0x00) {
-      const accepted = message.toString("utf8", 8) === password;
+      const current = typeof password === "string" ? password : password();
+      const accepted = message.toString("utf8", 8) === current;
       received.push(accepted ? "login" : "refused login");
       reply(berconDatagram(0x00, accepted ? 0x01 : 0x00));
       return;
@@ -762,6 +763,29 @@ describe("native controls (spec FR-9143 to FR-9146, FR-9162)", () => {
     a.game.start = String(Number(RESTARTED) + 1);
     expect(await a.socket.ask(ROSTER())).toMatchObject({ ok: false, code: "login-refused" });
     expect(received).toEqual(["refused login", "refused login"]);
+  });
+
+  it("after a refused login, writes the settings again, so that a restart is enough", async () => {
+    // What the game read when it started: another password than the agent's.
+    let current = ROTATED;
+    const { port, received } = await berconGame(() => current);
+    const a = await readyAgent(port);
+    writeFileSync(join(a.data, CONFIG), synced(port, ROTATED));
+    expect(await a.socket.ask(ROSTER())).toMatchObject({ ok: false, code: "login-refused" });
+    a.tick();
+    await vi.waitFor(() => expect(a.text()).toBe(synced(port)));
+    // Written, and still refused, not off: the running game hasn't read it.
+    await vi.waitFor(async () =>
+      expect(await a.socket.ask(ROSTER())).toMatchObject({
+        ok: false,
+        code: "rcon-refused",
+        error: expect.stringContaining("restart the game"),
+      }),
+    );
+    expect(received).toEqual(["refused login"]);
+    a.game.start = String(Number(RESTARTED) + 1);
+    current = PASSWORD;
+    expect(await a.socket.ask(ROSTER())).toMatchObject({ ok: true, receipt: "answered" });
   });
 
   it("runs no control its audit log can't record, and keeps a receipt when the log fills up later", async () => {

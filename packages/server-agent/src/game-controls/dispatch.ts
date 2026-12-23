@@ -110,8 +110,7 @@ const RCON_STATE_REFUSALS: Readonly<
   },
   refused: {
     code: "rcon-refused",
-    error:
-      "The game refused the RCON password; restart the game or run the deploy again, then retry.",
+    error: "The game refused the RCON password; restart the game, then try again.",
   },
   off: {
     code: "rcon-off",

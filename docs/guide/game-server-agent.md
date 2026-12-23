@@ -1420,7 +1420,7 @@ thirteen, nothing was sent to the game.
 | `no-handler` | The agent on the server can't run this control | Run the deploy to update the agent, or change the plan |
 | `invalid-args` | An argument is missing, unknown or outside its limits | Correct it; the error names it |
 | `restart-needed` | RCON's settings changed after the game started | Restart the game |
-| `rcon-refused` | The game refused the password earlier | Restart the game, or run the deploy again |
+| `rcon-refused` | The game refused the password earlier | Restart the game |
 | `rcon-off` | RCON isn't set up on this server | Apply a plan with `rcon`, then run the deploy |
 | `game-stopped` | The game isn't running | Start it |
 | `audit-unavailable` | The agent can't write to its action log, most often because the disk is full | Free disk space on the server, then try again |
@@ -1428,7 +1428,7 @@ thirteen, nothing was sent to the game.
 | `player-changed` | That number now belongs to another player | Refresh the roster and choose again |
 | `ban-gone` | That id is not on the pages the agent read | Refresh the ban list; the ban may be on another page, or gone |
 | `ambiguous` | The game's answer wasn't one the agent knows | See `receipt`. With `none`, nothing changed. With `answered`, the command was sent: check before you try again |
-| `login-refused` | The game refused the password just now | Restart the game, or run the deploy again |
+| `login-refused` | The game refused the password just now | Restart the game |
 | `login-timeout` | The game didn't answer the login | Check that the game has finished starting and that its RCON is on |
 | `unreachable` | Nothing listens on RCON's port | Check that the game is running and uses the plan's port |
 | `timeout-after-send`, `closed-after-send` | The command left, and no answer came back | It may have run: check before you try again |
@@ -1438,8 +1438,8 @@ thirteen, nothing was sent to the game.
 Every request leaves its trace in the agent's action log. A control that runs has two lines: one
 with `requested` before anything happens, then one with how it ended, its code and its receipt. A
 refused one has a single line. If the first line can't be written, the control doesn't run. The lines
-hold numbers and yes/no values, but only the length of names, ids and answers. A `console-command`
-over RCON is recorded the same way.
+hold numbers and yes/no values, but only the length of names, ids and answers. With
+this agent, a `console-command` over RCON is recorded the same way.
 
 ### The RCON password
 
@@ -1455,6 +1455,8 @@ over RCON is recorded the same way.
   when you grant only `players.list`, and `admin` as soon as a control needs it.
 - **The game reads its config only when it starts.** OpsCrew never restarts it for this. Until you
   do, RCON's state is `restart-needed`.
+- **After a refused password** the agent doesn't log in again until the game has restarted. On bare
+  metal it first writes the four settings again, so a restart is enough.
 - **To change it,** run `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name. In
   Docker the game's container is created again with the new password. On bare metal the command
   replaces the deploy secret and runs the deploy, and you restart the game afterwards.

@@ -643,7 +643,7 @@ function rconConsoleError(bounds, result) {
       why = "The game refused RCON's password, so the agent logs in again only once the game's container has started again. Check that the game reads RCON's password from the variable gameServer.agent.rcon.passwordVar names, then restart the game.";
       break;
     case "rcon-refused":
-      why = "The game refused RCON's password before, so the agent didn't log in again. Restart the game (or run the deploy), then try again.";
+      why = "The game refused RCON's password before, so the agent didn't log in again. Restart the game, then try again.";
       break;
     case "login-timeout":
       why = \`The game's RCON on port \${port} didn't answer the login. Check that RCON is on in the game and speaks the protocol gameServer.agent.rcon.protocol names.\`;
