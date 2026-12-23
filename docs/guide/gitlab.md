@@ -124,6 +124,23 @@ and keeps the database as it is. It stops before anything changes, and the job f
 no longer keeps it. Once it succeeds, GitLab records the deployment in the environment's history
 and the label job tags the image `opscrew-<env>`.
 
+`opscrew rollback` doesn't start this pipeline yet: it stops before anything happens and names the
+pipeline and its inputs.
+
+## What works only on GitHub
+
+- **Signed images and deploy tags:** `supplyChain.sign` and `cicd.deployTags` do nothing. The
+  interview doesn't offer them, and design, provision and status warn when a plan has one on.
+- **The [scheduled check](alerts.md) in Actions:** it isn't added to your repository, and design,
+  provision and status say so. With the app's DNS on Cloudflare,
+  [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
+  checks the app instead.
+- **`opscrew rollback` and `opscrew promote`:** they stop before anything happens. A rollback is the
+  pipeline above; OpsCrew's GitLab pipeline promotes no image, so merge the version you want into
+  the environment's branch.
+- **The check from outside a [server at home](home-hosting.md):** `opscrew verify` skips it and says
+  how to check with your phone.
+
 ## Self-hosted GitLab Runner
 
 With `environment.runner: server` or `host`, OpsCrew installs a pinned GitLab Runner on your server

@@ -205,11 +205,21 @@ the part from `sha256:` is the digest. Your registry also shows the digest of th
 The rollback deploys that image with the deploy's own switch, without the release command, and
 keeps the database as it is. It stops before anything changes when `rollback_to` is no image digest,
 when the server already runs that image, or when the registry no longer keeps it. `opscrew rollback`
-doesn't start this pipeline in this release, as on GitLab: roll back from Azure DevOps or the
-dashboard.
+doesn't start this pipeline in this release, as on GitLab: it stops before anything happens and
+names the pipeline and its parameters. Roll back from Azure DevOps or the dashboard.
 
 ## What this release doesn't do
 
+- **What works only on GitHub:**
+  - `supplyChain.sign` and `cicd.deployTags` do nothing. The interview doesn't offer them, and
+    design, provision and status warn when a plan has one on.
+  - The [scheduled check](alerts.md) isn't added to your repository, and design, provision and
+    status say so. With the app's DNS on Cloudflare,
+    [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
+    checks the app instead.
+  - `opscrew promote` stops before anything happens: this pipeline promotes no image.
+  - `opscrew verify` skips the check from outside a [server at home](home-hosting.md) and says how to
+    check with your phone.
 - **No previews.** Azure Repos pipelines can't start on a pull request from the pipeline file (that
   needs a branch policy), so `environment.previews` is refused.
 - **No agents on your server.** Azure DevOps has no short-lived agent registration token, so OpsCrew

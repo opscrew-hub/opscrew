@@ -12,6 +12,11 @@ With GitHub Actions, nothing runs on your server for it, apart from a disk job o
 deploys from its own runner. With the default interval it costs nothing: Actions minutes are free in a public repository,
 and in a private one the check uses a small share of the minutes your plan includes.
 
+**It works only for a repository on GitHub so far.** On [GitLab](gitlab.md), [Forgejo](forgejo.md),
+[Gitea](gitea.md), [Azure DevOps](azure-devops.md) and [Bitbucket](bitbucket.md), OpsCrew adds no
+check to the repository, and design, provision and status say that none runs. The Cloudflare Worker
+works with all of them. Without it, set `observability.check.enabled: false` to turn that message off.
+
 ## Turning it on
 
 `npx opscrew design` turns the check on for prod and leaves it off for other environments. It shows

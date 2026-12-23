@@ -13,6 +13,11 @@ npx opscrew rollback --to 3f2a1c9     # back to one of them, by its commit or di
 npx opscrew rollback --resume         # deploys from the branch again
 ```
 
+It works only for a repository on GitHub so far. On [GitLab](gitlab.md),
+[Forgejo](forgejo.md#roll-back-or-promote), [Gitea](gitea.md#roll-back-or-promote),
+[Azure DevOps](azure-devops.md) and [Bitbucket](bitbucket.md#roll-back) it stops before anything
+happens and names the pipeline to start by hand, with its inputs.
+
 Like every command, it takes `--app <key>` and `--env <name>` for
 [another app](several-apps.md) or [environment](environments.md).
 

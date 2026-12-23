@@ -72,6 +72,26 @@ deployment variable (`secured: true`), masked in logs and unreadable via the UI 
   2. Under **Branches allowed to deploy**, allow only your deploy branch (for example `main`).
   3. Restrict deployment permissions to **Admins only**.
 
+## Roll back
+
+`opscrew rollback` works only for a repository on GitHub so far. On Bitbucket it stops before
+anything happens and names what to start: in the repository's **Pipelines**, choose **Run
+pipeline** on your deploy branch, the custom pipeline **rollback**, with the variable
+`OPSCREW_ROLLBACK_TO` set to the digest (`sha256:…`) of the image to deploy again. Your registry's tag
+`opscrew-prod-previous` is the version before the one running now, and the log of each build ends
+with its image: `OpsCrew image: <registry>/<image>@sha256:…`.
+
+## What works only on GitHub
+
+- **Signed images and deploy tags:** `supplyChain.sign` and `cicd.deployTags` do nothing. The
+  interview doesn't offer them, and design, provision and status warn when a plan has one on.
+- **The [scheduled check](alerts.md) in Actions:** it isn't added to your repository, and design,
+  provision and status say so. With the app's DNS on Cloudflare,
+  [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
+  checks the app instead.
+- **The check from outside a [server at home](home-hosting.md):** `opscrew verify` skips it and says
+  how to check with your phone.
+
 ## v1 scope limits
 
 - **One production app per repository:** Bitbucket Pipelines reads a single `bitbucket-pipelines.yml`

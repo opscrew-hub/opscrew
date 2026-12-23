@@ -39,9 +39,12 @@ addresses. Build values that are not secret can appear in it (see
 
 ## Signing images
 
-Signing is off by default, and it works only for a repository on GitHub. When it is on, the deploy
-workflow signs each image with [cosign](https://docs.sigstore.dev/)'s keyless signing: there is no
-key to keep, and the signature is stored next to the image. Turn it on in the interview, or with `supplyChain.sign: true` in
+Signing is off by default, and it works only for a repository on GitHub. Elsewhere the interview
+doesn't offer it. A plan with `supplyChain.sign: true` is refused on Forgejo and Gitea; on GitLab,
+Azure DevOps and Bitbucket nothing is signed, and design, provision and status warn you.
+
+When it is on, the deploy workflow signs each image with
+[cosign](https://docs.sigstore.dev/)'s keyless signing: there is no key to keep, and the signature is stored next to the image. Turn it on in the interview, or with `supplyChain.sign: true` in
 `opscrew/plan.yaml`, then run `npx opscrew provision`.
 
 **For a private repository, signing makes its name public.** Keyless signatures are recorded in
@@ -103,7 +106,8 @@ OpsCrew can tag each deploy that passes its health check. The tag is named after
 deploy in UTC, such as `deploy-20261018-142233`, and points at the deployed commit, so you can see
 what ran when and find the version to go back to. Optionally, each tag also gets a GitHub Release
 that names the image's digest. A deploy that fails gets neither. Deploy tags work only for a
-repository on GitHub; OpsCrew refuses the setting on Forgejo and Gitea.
+repository on GitHub: OpsCrew refuses the setting on Forgejo and Gitea, and on GitLab, Azure DevOps
+and Bitbucket it tags nothing and warns you.
 
 Tags are off by default. Turn them on in the interview, or in `opscrew/plan.yaml`:
 

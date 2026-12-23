@@ -36,6 +36,31 @@ npx opscrew init
 
 OpsCrew uses `FORGEJO_TOKEN` only for `codeberg.org` and the host in `FORGEJO_HOST`.
 
+## Plan fields
+
+In `opscrew/plan.yaml`:
+
+```yaml
+cicd:
+  provider: forgejo-actions
+  registry: forgejo-registry
+  workflowPath: .forgejo/workflows/opscrew-deploy.yml
+  branch: main
+  # For your own Forgejo (leave it out on codeberg.org):
+  host: git.example.com
+  # Only when images go to another registry than Forgejo's own:
+  registryHost: registry.example.com
+```
+
+- **`host`:** the hostname your Forgejo is served at over `https://`, with its port when it has one
+  (`git.example.com:3000`). The workflow uses the registry and the API there. `opscrew design` fills
+  it in from `origin`.
+- **When `origin` is on another host** than `cicd.host`, or on your own Forgejo with no `cicd.host`,
+  `opscrew provision` stops before it changes anything and names the value to set. So does every
+  other command that writes the workflow.
+- **With an SSH `origin`,** or one over `http://`, OpsCrew takes the port from `FORGEJO_HOST`, so
+  set that with the port too.
+
 ## Deploy workflow & secrets
 
 - OpsCrew renders the deploy workflow to `.forgejo/workflows/opscrew-deploy.yml` (and
@@ -78,10 +103,11 @@ including what the jobs still fetch from GitHub and how to
 `opscrew rollback` and `opscrew promote` work only for a repository on GitHub so far. On Forgejo,
 start the deploy workflow yourself: in the repository's **Actions**, choose the environment's
 workflow (`.forgejo/workflows/opscrew-deploy.yml` for prod), then **Run workflow** on
-its branch, with:
+its branch (for a promoted environment, the default branch), with:
 
 - **`digest`:** the version's image, `sha256:` and 64 hexadecimal digits. The run that built it
-  names it in its summary.
+  names it: open the log of its build job, step **Record the image digest**, which ends with
+  `Pushed <image>:<tag> as <image>@sha256:…`.
 - **`tag`:** that image's commit tag, `<commit>`, or `<commit>-<env>` outside prod.
 - **`rollback`:** ticked for a rollback, so the release command doesn't run. Leave it off to promote.
 
@@ -99,7 +125,15 @@ environment's images, from the commit in `tag`. For this:
 
 - **Signed images:** `supplyChain.sign` is refused. The signature needs GitHub's own identity.
 - **Previews:** `environment.previews` is refused. They work on GitHub and GitLab.
-- **Deploys by version tag:** `cicd.deployTags` is refused.
+- **Deploy tags:** `cicd.deployTags` is refused.
+- **`opscrew rollback` and `opscrew promote`:** they stop before anything happens and name the
+  workflow to start by hand ([above](#roll-back-or-promote)).
+- **The [scheduled check](alerts.md) in Actions:** it isn't added to your repository, and design,
+  provision and status say so. With the app's DNS on Cloudflare,
+  [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
+  checks the app instead.
+- **The check from outside a [server at home](home-hosting.md):** `opscrew verify` skips it and says
+  how to check with your phone.
 
 ## Live verification checklist
 
