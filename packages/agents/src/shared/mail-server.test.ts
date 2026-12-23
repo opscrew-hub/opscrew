@@ -1,10 +1,14 @@
+import { findExecutable } from "@opscrew/core";
 import { APP_SERVER } from "@opscrew/plan-schema";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runAdapt } from "../adapt/run";
 import { adviseWithFlags } from "../advise/run";
 import { controlApp } from "../app-control/run";
+import { prepareMove } from "../cloudflare-move/prepare";
+import { moveHarness, unencrypted } from "../cloudflare-move/session.fakes";
 import { readLogs } from "../logs/read";
+import { promote } from "../promote/run";
 import { mailPlan } from "../provision/__fixtures__/mail-server";
 import { runRetarget } from "../retarget/run";
 import { rollback } from "../rollback";
@@ -33,6 +37,7 @@ describe("commands with nothing to do for a mail server (103)", () => {
       ["opscrew adapt", () => runAdapt(deps)],
       ["opscrew retarget", () => runRetarget(deps)],
       ["opscrew rollback", () => rollback(deps, {} as never)],
+      ["opscrew promote", () => promote(deps, { target: "prod" })],
       ["opscrew logs", () => readLogs(deps, plan)],
       ["opscrew stop", () => controlApp(deps, { verb: "stop" })],
       ["opscrew advise", () => adviseWithFlags(deps, plan, {})],
@@ -49,6 +54,25 @@ describe("commands with nothing to do for a mail server (103)", () => {
     }
     expect(runner.calls).toEqual([]);
   });
+
+  it.skipIf(!findExecutable("git"))(
+    "a move to another Cloudflare account stops before it changes either one",
+    async () => {
+      const h = await moveHarness({
+        plans: () => ({ prod: unencrypted(mailPlan({ cloud: true })) }),
+      });
+      const error = await prepareMove(h.deps, {
+        services: h.services,
+        confirmStart: async () => true,
+      }).then(
+        () => undefined,
+        (e: unknown) => e as { code: string; message: string },
+      );
+      expect(error?.message).toContain("`opscrew cloudflare move` does not work with one");
+      expect(error?.message).toContain("Nothing was changed.");
+      expect(h.readOnly()).toBe(true);
+    },
+  );
 
   it("never advises turning ufw on, which would break mailcow", () => {
     const check = hostChecksFor(mailPlan(), APP_SERVER, undefined).find(({ id }) => id === "ufw");
