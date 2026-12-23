@@ -35,7 +35,16 @@ describe("localhost-stack FR-1504 parity comparison", () => {
       dns: { provider: "none", proxied: false, www: false },
       cicd: { provider: "github-actions", registry: "ghcr", branch: "main" },
       security: { wafCustomRules: false, httpAllowedFrom: "any" },
-      services: [],
+      services: [
+        {
+          kind: "mysql",
+          name: "mysql",
+          version: "8.4",
+          licence: "GPL-2.0-only",
+          reason: "test",
+          memoryMb: 512,
+        },
+      ],
       externalServices: [],
       codeChanges: [],
       cost: {
@@ -77,6 +86,19 @@ describe("localhost-stack FR-1504 parity comparison", () => {
       const local = await localStack(root, localPlan, { hostname });
       const comparison = compareStacks(server, local, hostname);
       expect(comparison.unlisted, comparisonText(comparison)).toEqual([]);
+
+      expect(
+        [...comparison.listed.values()].flat().filter((d) => d.line.includes("start_period")),
+      ).toEqual(
+        [
+          { side: "server", seconds: 60 },
+          { side: "local", seconds: 180 },
+        ].map(({ side, seconds }) => ({
+          file: "opscrew/runtime/compose.yaml",
+          side,
+          line: `services.mysql.healthcheck.start_period = ${seconds}s`,
+        })),
+      );
 
       // An extra unrelated closing brace on the local site must still be flagged as unlisted.
       const siteFile = [...local.keys()].find((k) => k.endsWith(".caddy"));
