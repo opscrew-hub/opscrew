@@ -252,7 +252,7 @@ export function selection(
 }
 
 /** The workers the autoscaler starts and stops by their queue (feature 100). */
-function scaledWorkerNames(plan: DeployPlan): Set<string> {
+export function scaledWorkerNames(plan: DeployPlan): Set<string> {
   return new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
 }
 

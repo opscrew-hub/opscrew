@@ -20,7 +20,9 @@ import {
 import { describe, expect, it } from "vitest";
 import { appEnvText } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
-import { appEnvOf, dbOf, type SwitchWorld, switchWorld } from "./__fixtures__/switch";
+import { updateServerAddresses } from "../shared/server-record";
+import { appEnvOf, dbOf, type SwitchWorld, switchWorld, teach } from "./__fixtures__/switch";
+import { FakeDatabaseServer } from "./__fixtures__/world";
 import { promoteReplica } from "./promote";
 import { chooseReplica } from "./rebuild";
 
@@ -93,16 +95,26 @@ describe("opscrew db promote with the old primary reachable", () => {
     expect(details).toContain(`Promotion hash: ${request?.planHash}`);
     expect(details).toContain("Typing standby approves it.");
 
-    // In order: the pause, fence, promote, the write proven, the env and restart, the health.
+    // In order: the pause, the holds, fence, promote, the write proven, the env and restart, the
+    // health, and the holds removed, the app's own server last.
     expect(w.log).toEqual([
       "github: pause",
+      "app: hold",
+      "standby: hold",
+      "data: hold",
       "data: fence",
       "standby: promote",
       "standby: proveWrite",
       "app: write app.env",
       "app: restart app",
       "app: health",
+      "data: release",
+      "standby: release",
+      "app: release",
     ]);
+    expect(details).toContain(
+      "Then the app is held on the app's server, server standby and server data until the end (.snapshots/.held in its folder)",
+    );
     expect(w.state.data.restartOff).toBe(true);
     expect(w.servers.data.running.has("db")).toBe(false);
     expect(w.state.standby.inRecovery).toBe(false);
@@ -173,7 +185,7 @@ describe("opscrew db promote with the old primary reachable", () => {
     w.state.app.files.set("worker.db.env", appEnvText(workerVariables(pooled, secret)));
     const plan = await promoteReplica(w.deps, { services: w.services });
 
-    expect(w.log).toEqual([
+    expect(w.log.filter((step) => !/: (hold|release)$/.test(step))).toEqual([
       "github: pause",
       "data: fence",
       "standby: promote",
@@ -234,13 +246,18 @@ describe("opscrew db promote with the old primary unreachable", () => {
     w.state.data.unreachable = true;
     await promoteReplica(w.deps, { services: w.services });
     expect(w.handler.requests.map((r) => r.confirmPhrase)).toEqual(["standby", "data"]);
+    // Nothing is held on the server that is off.
     expect(w.log).toEqual([
       "github: pause",
+      "app: hold",
+      "standby: hold",
       "standby: promote",
       "standby: proveWrite",
       "app: write app.env",
       "app: restart app",
       "app: health",
+      "standby: release",
+      "app: release",
     ]);
     const fenced = w.deps.audit.entries.find((e) => e.action === "fence the old primary db");
     expect(fenced?.detail).toBe("unreachable: confirmed off by the user");
@@ -284,7 +301,13 @@ describe("opscrew db promote when the app's own server failed with the primary o
     expect(details).not.toContain("a health check of");
     expect(details).not.toContain("On the app's server, as deploy:");
     // Nothing reaches the app's server: no env rewrite, restart or health check.
-    expect(w.log).toEqual(["github: pause", "standby: promote", "standby: proveWrite"]);
+    expect(w.log).toEqual([
+      "github: pause",
+      "standby: hold",
+      "standby: promote",
+      "standby: proveWrite",
+      "standby: release",
+    ]);
 
     const written = await planOnDisk(w);
     expect(dbOf(written)).toMatchObject({ server: "standby", replica: { server: "app" } });
@@ -300,6 +323,221 @@ describe("opscrew db promote when the app's own server failed with the primary o
       "db runs on server standby now. The app has no server: its own server, where db's old primary ran, is off. Move the app to a new server with `npx opscrew retarget` (https://docs.opscrew.dev/retarget/); it gets db's address on server standby there.",
     );
     expect(text).not.toContain("the app answers there");
+  });
+});
+
+describe("opscrew db promote's hold of the app (100)", () => {
+  const HELD = "promotion db:2026-10-11T12:00:00.000Z";
+  const holds = (w: SwitchWorld) => [w.state.app.hold, w.state.standby.hold, w.state.data.hold];
+
+  it("keeps every hold when a step fails after the fence began, and the same command ends them", async () => {
+    const w = await switchWorld();
+    w.servers.standby.fail = /pg_promote/;
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(holds(w)).toEqual([HELD, HELD, HELD]);
+    expect(error.message).toContain(
+      "The app stays held until the promotion ends, so nothing else deploys, restores or scales it.",
+    );
+    expect(error.hint).toContain("run `npx opscrew db promote` again");
+
+    w.servers.standby.fail = undefined;
+    w.log.length = 0;
+    await promoteReplica(w.deps, { services: w.services });
+    // Its own holds are taken on, not taken again.
+    expect(w.log).not.toContain("app: hold");
+    expect(holds(w)).toEqual([undefined, undefined, undefined]);
+    expect(dbOf(await planOnDisk(w)).server).toBe("standby");
+  });
+
+  it("refuses while something else holds the app, and takes back what it held", async () => {
+    for (const [line, who, end] of [
+      ["", "A restore", "opscrew restore"],
+      ["rotation 3f2a", "A credential rotation", "opscrew rotate"],
+      ["move m1", "A move of the app", "opscrew status"],
+      ["promotion other:2026-10-11T11:00:00.000Z", "A database promotion", "opscrew db promote"],
+    ] as const) {
+      const w = await switchWorld();
+      w.state.data.hold = line;
+      const error = await failure(promoteReplica(w.deps, { services: w.services }));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain(`${who} holds the app on server data`);
+      expect(error.message).not.toContain("stays held");
+      expect(error.hint).toContain(end);
+      expect(holds(w)).toEqual([undefined, undefined, line]);
+      expect(w.log).not.toContain("data: fence");
+      expect(w.state.standby.inRecovery).toBe(true);
+    }
+  });
+
+  it("leaves a hold of an earlier run when this one stops before the fence", async () => {
+    const w = await switchWorld();
+    w.state.app.hold = "promotion db:2026-10-11T10:00:00.000Z";
+    w.state.data.hold = "";
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(holds(w)).toEqual(["promotion db:2026-10-11T10:00:00.000Z", undefined, ""]);
+    expect(error.message).toContain("The app stays held until the promotion ends");
+  });
+
+  it("says where a hold may stay when a server fails before the fence", async () => {
+    const w = await switchWorld();
+    w.servers.data.fail = /a promotion's hold/;
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(error.message).toContain("Could not hold the app on server data");
+    expect(holds(w)).toEqual([undefined, undefined, undefined]);
+    expect(w.deps.reporter.text()).toContain(
+      "Could not end the promotion's hold of the app on server data",
+    );
+    expect(w.deps.reporter.text()).toContain("until `npx opscrew db promote` has run to its end");
+    expect(w.log).not.toContain("data: fence");
+  });
+
+  it("ends the holds before it writes the plan, so a failed end is tried again", async () => {
+    const w = await switchWorld();
+    w.servers.app.fail = /# release/;
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(error.message).toContain("Could not end the promotion's hold of the app");
+    expect(holds(w)).toEqual([HELD, undefined, undefined]);
+    expect(dbOf(await planOnDisk(w)).server).toBe("data");
+
+    w.servers.app.fail = undefined;
+    await promoteReplica(w.deps, { services: w.services });
+    expect(holds(w)).toEqual([undefined, undefined, undefined]);
+    expect(dbOf(await planOnDisk(w)).server).toBe("standby");
+  });
+
+  /** With a copy of the web process on `web-2` and one of `mailer` on `w-2`, both scaled. */
+  async function scaledWorld() {
+    const w = await switchWorld();
+    const { network, servers = [] } = w.plan;
+    const target = servers[0]?.target;
+    if (network === undefined || target === undefined) throw new Error("no network");
+    const names = ["web-2", "w-2"];
+    const hosts = ["192.0.2.71", "192.0.2.72"];
+    const member = (name: string, at: number) => ({
+      name,
+      address: network.range.replace(/\.0\/\d+$/, `.${200 + at}`),
+      port: 51820,
+      publicKey: `${"XY"[at]?.repeat(42)}A=`,
+    });
+    const share = { amount: 10, currency: "EUR" };
+    const plan = DeployPlanSchema.parse({
+      ...w.plan,
+      app: { ...w.plan.app, servers: ["web-2"] },
+      servers: [...servers, ...names.map((name) => ({ name, target }))],
+      network: { ...network, members: [...network.members, ...names.map(member)] },
+      processes: {
+        ...w.plan.processes,
+        workers: [
+          {
+            name: "mailer",
+            command: "node worker.js",
+            enabled: true,
+            source: "user",
+            servers: ["w-2"],
+          },
+        ],
+      },
+      scaling: {
+        loadBalancer: { kind: "edge" },
+        autoscale: {
+          app: w.plan.app.name,
+          environment: "prod",
+          statelessCopies: ["web-2"],
+          minCopies: 1,
+          maxCopies: 2,
+          triggers: [{ metric: "cpu_percent", scaleOutAbove: 70, scaleInBelow: 25 }],
+          monthlyBudgetCap: share,
+        },
+        workerAutoscale: {
+          monthlyBudgetCap: share,
+          workers: [
+            {
+              worker: "mailer",
+              copies: ["w-2"],
+              minCopies: 0,
+              maxCopies: 2,
+              backlog: {
+                command: "node queue.js",
+                unit: "jobs",
+                scaleOutAbove: 100,
+                scaleInBelow: 5,
+              },
+              monthlyShare: share,
+              allowScaleInRemoval: true,
+            },
+          ],
+        },
+      },
+    });
+    await writeArtifact("plan", w.deps.paths.files.plan, plan);
+    await updateServerAddresses(w.deps.paths, (current) => ({
+      ...current,
+      servers: {
+        ...current.servers,
+        ...Object.fromEntries(names.map((name, i) => [name, { ipv4: hosts[i] ?? "" }])),
+      },
+    }));
+    const copies = hosts.map((host) => new FakeDatabaseServer(host));
+    const [web2, w2] = copies.map((server, i) => {
+      const state = teach(server, names[i] ?? "", w.log);
+      state.files.set("app.env", w.state.app.files.get("app.env") ?? "");
+      return state;
+    });
+    if (web2 === undefined || w2 === undefined) throw new Error("no copies");
+    const remote: SwitchWorld["services"]["remote"] = (host, ...rest) =>
+      copies.find((server) => server.host === host) ?? w.services.remote(host, ...rest);
+    return { ...w, services: { ...w.services, remote }, web2, w2 };
+  }
+
+  it("creates the copies the autoscaler has stopped again without starting them", async () => {
+    const w = await scaledWorld();
+    w.state.app.active = { copies: [], workers: { mailer: ["app"] } };
+    await promoteReplica(w.deps, { services: w.services });
+    expect(w.log).toContain("app: restart app mailer");
+    expect(w.log).toContain("web-2: recreate app");
+    expect(w.log).toContain("w-2: recreate mailer");
+    expect(w.log.filter((step) => /^w.*: restart/.test(step))).toEqual([]);
+    const details = w.handler.requests[0]?.details ?? "";
+    expect(details).toContain(
+      "Those the autoscaler has stopped there are left out of it and stay stopped, created again with:\n  cd /srv/apps/shop && docker compose up --no-start --no-deps --force-recreate mailer",
+    );
+  });
+
+  it("starts the copies that run, and all of them without a list", async () => {
+    const some = await scaledWorld();
+    some.state.app.active = { copies: ["web-2"], workers: { mailer: [] } };
+    await promoteReplica(some.deps, { services: some.services });
+    for (const step of [
+      "app: restart app",
+      "app: recreate mailer",
+      "web-2: restart app",
+      "w-2: recreate mailer",
+    ]) {
+      expect(some.log).toContain(step);
+    }
+
+    const none = await scaledWorld();
+    await promoteReplica(none.deps, { services: none.services });
+    for (const step of ["app: restart app mailer", "web-2: restart app", "w-2: restart mailer"]) {
+      expect(none.log).toContain(step);
+    }
+  });
+
+  it("goes on without a copy that is down, and holds it before it changes it", async () => {
+    const w = await scaledWorld();
+    w.w2.unreachable = true;
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(w.deps.reporter.text()).toContain("server w-2 does not answer");
+    expect(w.log).toContain("standby: promote");
+    expect(w.log).toContain("web-2: restart app");
+    expect(error.message).toContain("Could not hold the app on server w-2");
+    expect([...holds(w), w.web2.hold]).toEqual([HELD, HELD, HELD, HELD]);
+
+    w.w2.unreachable = false;
+    w.log.length = 0;
+    await promoteReplica(w.deps, { services: w.services });
+    expect(w.log.indexOf("w-2: hold")).toBeLessThan(w.log.indexOf("w-2: restart mailer"));
+    expect([...holds(w), w.web2.hold, w.w2.hold]).toEqual(Array(5).fill(undefined));
   });
 });
 
@@ -324,7 +562,7 @@ describe("opscrew db promote's failures", () => {
     expect(error.message).toContain("Done so far: the app's deploys paused.");
     expect(error.hint).toContain("Then run `npx opscrew db promote` again: it goes on from there.");
     expect(w.state.standby.inRecovery).toBe(true);
-    expect(w.log).toEqual(["github: pause"]);
+    expect(w.log).toEqual(["github: pause", "app: hold", "standby: hold", "data: hold"]);
     expect((await planOnDisk(w)).deployment.replicas).toEqual({
       db: { server: "standby", major: 17 },
     });

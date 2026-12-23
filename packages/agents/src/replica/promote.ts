@@ -2,16 +2,19 @@
  * `opscrew db promote [<db>]` (feature 057, plan 7., 19., 20., design 7.): the app switched to its
  * database's standby through one plan approved by its hash, with `allowDestroy` and the standby's
  * server name typed (and the old server's name too when it can't be reached, to confirm it is off).
- * In order, each step audited: the app's deploys paused, the old primary fenced, the standby
- * promoted and proven to take a write, the new primary's pooler and the app's processes on every
+ * In order, each step audited: the app's deploys paused, the app held on every server (`./hold`),
+ * the old primary fenced, the standby promoted and proven to take a write, the new primary's pooler and the app's processes on every
  * server that runs them restarted on env files that name the new primary, the health route
  * checked, and `opscrew/plan.yaml` rewritten (plan 20.). A failed step stops the run, saying what
  * was done and the command that goes on from there; the plan file changes only at the end.
  */
+import { type AppControlFacts, readAppControl } from "@opscrew/connector-ssh-host";
 import {
   canonicalJson,
   durationText,
   errorMessage,
+  HOLD_FILE,
+  listText,
   OpsCrewError,
   realSleep,
   sha256Hex,
@@ -40,8 +43,10 @@ import {
   readArtifact,
   webProcessOf,
 } from "@opscrew/plan-schema";
+import { scaledWorkerNames } from "../app-control/plan";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
+import { commandFlags } from "../environments/choice";
 import { failureDetail, reloadAgent, writeMask } from "../move/app-env";
 import { type MoveShell, moveShell } from "../move/shells";
 import { setupGitHub } from "../provision/credentials";
@@ -79,6 +84,7 @@ import {
   type ServerCommand,
   shownCommand,
 } from "./commands";
+import { HeldByOtherError, type HoldTaken, releaseHold, takeHold } from "./hold";
 import {
   type PrimaryReading,
   parsePrimaryReading,
@@ -238,6 +244,30 @@ function restartCommand(plan: DeployPlan, services: readonly string[]): string {
   return `cd ${appDir(plan)} && docker compose up -d --no-deps --force-recreate ${services.join(" ")}`;
 }
 
+/** {@link restartCommand} for processes the autoscaler has stopped: created again, not started. */
+function recreateCommand(plan: DeployPlan, services: readonly string[]): string {
+  return `cd ${appDir(plan)} && docker compose up --no-start --no-deps --force-recreate ${services.join(" ")}`;
+}
+
+/** The processes of `services` that the autoscaler may have stopped on `server`. */
+function scalable(plan: DeployPlan, server: string, services: readonly string[]): string[] {
+  const web = plan.scaling?.autoscale?.statelessCopies ?? [];
+  const workers = scaledWorkerNames(plan);
+  return services.filter((name) => (name === "app" ? web.includes(server) : workers.has(name)));
+}
+
+/** Those of {@link scalable} that are stopped, by the autoscaler's lists; without one, none. */
+function idleOf(
+  facts: Pick<AppControlFacts, "activeCopies" | "activeWorkers"> | undefined,
+  server: string,
+  names: readonly string[],
+): string[] {
+  return names.filter((name) => {
+    const active = name === "app" ? facts?.activeCopies : facts?.activeWorkers?.[name];
+    return active !== undefined && !active.includes(server);
+  });
+}
+
 /** {@link runAudited} as each step of the promotion runs: its hint names `again`. */
 function auditedStep(
   deps: Pick<PhaseDeps, "audit" | "redactor">,
@@ -311,10 +341,11 @@ function lagLine(
  *   with its server's name typed to confirm it is off, under the same hash; nothing changes
  *   until both are given;
  * - then, each audited: the deploys paused (`OPSCREW_DEPLOY_PAUSED`) and the wait until none
- *   runs; `fence` on the old primary; `promote` (not again when an earlier run did it) and
+ *   runs; the app held on each server until the end, which a run that stops before the fence
+ *   takes back and a later one leaves for the next run; `fence` on the old primary; `promote` (not again when an earlier run did it) and
  *   `proveWrite` on the standby; the pooler beside it restarted; on every server that runs the app
  *   the env files rewritten from the rendering of the promoted plan and the app's processes
- *   recreated; the health route checked; `opscrew/plan.yaml` rewritten (plan 20.).
+ *   recreated, those the autoscaler has stopped without starting them; the health route checked; `opscrew/plan.yaml` rewritten (plan 20.).
  *
  * The deploys stay paused until the next `opscrew provision` publishes the rewritten files.
  * Returns the plan as written.
@@ -385,6 +416,10 @@ export async function promoteReplica(
       ? `cd ${appDir(plan)} && docker compose up -d --no-deps --force-recreate ${poolerName(service)}`
       : undefined,
   };
+  // Every server something changes on, the app's own first: its hold stops the controllers.
+  const held = [
+    ...new Set([...reached.map((s) => s.server), to, ...(probe.reachable ? [from] : [])]),
+  ];
   const binding = {
     promote: db,
     app: plan.app.name,
@@ -402,7 +437,11 @@ export async function promoteReplica(
       server,
       files: files.map(({ file, changes }) => ({ file, names: [...changes.keys()] })),
       restart: restartCommand(plan, restart),
+      ...(scalable(plan, server, restart).length === 0
+        ? {}
+        : { idle: recreateCommand(plan, scalable(plan, server, restart)) }),
     })),
+    hold: held,
     ...(appServerDown ? { appServer: "unreachable" } : {}),
   };
   const hash = sha256Hex(canonicalJson(binding));
@@ -417,6 +456,7 @@ export async function promoteReplica(
         ]
       : [lagLine(db, standbyReading, probe, oldWords)]),
     `The app's deploys are paused (the repository variable ${DEPLOY_PAUSED_VARIABLE}; a deploy started meanwhile skips its deploy job) until the next \`npx opscrew provision\` publishes the new files, and OpsCrew waits until no deploy runs.`,
+    `Then the app is held on ${listText(held.map(serverWords))} until the end (${HOLD_FILE} in its folder), so no restore, start or stop and no autoscaler or crash-loop controller touches it meanwhile. After ${db} is stopped, only \`${again}\` ends a hold that a failed step left.`,
     ...(probe.reachable
       ? [
           `On ${oldWords}, as deploy (stops ${db}${commands.pooler === undefined ? "" : " and its pooler"} with the restart off, so ${commands.pooler === undefined ? "it never starts" : "they never start"} again, even after a reboot):`,
@@ -442,6 +482,12 @@ export async function promoteReplica(
     ...reached.flatMap(({ server, files, restart }) => [
       `On ${serverWords(server)}, as deploy: ${files.map(({ file, changes }) => `${file} (${[...changes.keys()].join(", ")})`).join(", ")} get ${db}'s address on ${newWords}, then the app's processes are created again on them:`,
       `  ${restartCommand(plan, restart)}`,
+      ...(scalable(plan, server, restart).length === 0
+        ? []
+        : [
+            "Those the autoscaler has stopped there are left out of it and stay stopped, created again with:",
+            `  ${recreateCommand(plan, scalable(plan, server, restart))}`,
+          ]),
     ]),
     appServerDown
       ? `The app's server, where ${db}'s old primary ran, can't be reached, so OpsCrew neither points the app there at ${db} on ${newWords} nor checks its health. The app has no server until you move it with \`${RETARGET_COMMAND}\` (${RETARGET_GUIDE}).`
@@ -491,10 +537,12 @@ export async function promoteReplica(
   }
 
   const done: string[] = [];
+  const holds = new Map<string, HoldTaken>();
+  let fenced = false;
   const stopped = (error: unknown) =>
     new OpsCrewError(
       codeOf(error),
-      `The promotion of ${db} stopped: ${failureReason(error)}. ${done.length === 0 ? "Nothing was changed." : `Done so far: ${done.join("; ")}.`} opscrew/plan.yaml is unchanged.`,
+      `The promotion of ${db} stopped: ${failureReason(error)}. ${done.length === 0 ? "Nothing was changed." : `Done so far: ${done.join("; ")}.`}${holds.size === 0 ? "" : " The app stays held until the promotion ends, so nothing else deploys, restores or scales it."} opscrew/plan.yaml is unchanged.`,
       { hint: `${hintOf(error)}Then run \`${again}\` again: it goes on from there.`, cause: error },
     );
   const audit = (action: string, server: string, detail?: string) =>
@@ -507,6 +555,45 @@ export async function promoteReplica(
       decision: "approved",
       ...(detail === undefined ? {} : { detail }),
     });
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const hold = async (server: string, maySilent: boolean) => {
+    const on = await shell(server);
+    // Until it answers: a server that fails halfway may hold already.
+    holds.set(server, "silent");
+    let taken: HoldTaken;
+    try {
+      taken = await takeHold(deps, on, plan, db, { since: at, again, flags, maySilent });
+    } catch (error) {
+      if (error instanceof HeldByOtherError) holds.delete(server);
+      throw error;
+    }
+    holds.set(server, taken);
+    await audit(
+      `hold the app for the promotion of ${db}`,
+      server,
+      taken === "silent" ? "no answer" : undefined,
+    );
+    return taken;
+  };
+  /** Ends the hold on `server`; one that can't be ended stays in `holds`. */
+  const release = async (server: string, since?: string) => {
+    await releaseHold(deps, await shell(server), plan, db, again, since);
+    holds.delete(server);
+    await audit(`end the hold of the promotion of ${db}`, server);
+  };
+  /** Before anything changed, the holds this run took go; one an earlier run left stays. */
+  const giveBack = async () => {
+    for (const [server, taken] of [...holds].reverse()) {
+      if (taken === "ours") continue;
+      try {
+        await release(server, at);
+      } catch (error) {
+        deps.reporter.warn(
+          `${failureReason(error)}. The app may stay held there until \`${again}\` has run to its end.`,
+        );
+      }
+    }
+  };
   const sleep = services.sleep ?? realSleep;
   try {
     deps.reporter.step(`Pausing the deploys of ${key}`);
@@ -516,6 +603,30 @@ export async function promoteReplica(
       outcome: `${db} was not promoted.`,
       hint: `Let it end (https://github.com/${github.owner}/${github.repo}/actions).`,
     });
+    deps.reporter.step(`Holding ${plan.app.name}, so nothing else changes it meanwhile`);
+    for (const server of held) {
+      // A copy that is down must not stop a promotion: nothing changes there until it answers.
+      const spare = server !== APP_SERVER && server !== to && (server !== from || !probe.reachable);
+      if ((await hold(server, spare)) === "silent") {
+        deps.reporter.warn(
+          `${serverWords(server)} does not answer, so the app is not held there yet; OpsCrew tries again before it changes the app there. If it never comes back, take it out of opscrew/plan.yaml (app.servers and the workers' servers), then run \`${again}\` again: the promotion can't end without it.`,
+        );
+      }
+    }
+    const scales = reached.some((s) => scalable(plan, s.server, s.restart).length > 0);
+    // Under the hold, so what the autoscaler has stopped stays so. The copies of an app whose own
+    // server is down all start: nothing says which were stopped.
+    const facts =
+      scales && !appServerDown
+        ? await readAppControl((await shell(APP_SERVER)).remote, plan.app.name, {
+            serverName: APP_SERVER,
+          })
+        : undefined;
+    const idle = new Map(
+      reached.map((s) => [s.server, idleOf(facts, s.server, scalable(plan, s.server, s.restart))]),
+    );
+    // From here a stopped run leaves its holds: the app is between two databases.
+    fenced = true;
     if (probe.reachable) {
       deps.reporter.step(`Stopping ${db} on ${oldWords} for good`);
       await auditedStep(deps, primary, commands.fence, {
@@ -558,6 +669,7 @@ export async function promoteReplica(
       deps.reporter.step(
         `Pointing ${plan.app.name} on ${serverWords(server)} at ${db} on ${newWords}`,
       );
+      if (holds.get(server) === "silent") await hold(server, false);
       for (const { file, changes } of files) await rewrite(deps, at, plan, file, changes);
       await audit(
         `point the app at ${db} on ${to}`,
@@ -568,12 +680,28 @@ export async function promoteReplica(
         await writeMask(at, plan, deps.redactor);
         await reloadAgent(deps, at, plan);
       }
-      await auditedStep(
-        deps,
-        at,
-        { command: restartCommand(plan, restart) },
-        { action: `restart ${restart.join(" ")}`, failed: "Could not restart the app", again },
-      );
+      const stays = idle.get(server) ?? [];
+      const runs = restart.filter((name) => !stays.includes(name));
+      if (runs.length > 0) {
+        await auditedStep(
+          deps,
+          at,
+          { command: restartCommand(plan, runs) },
+          { action: `restart ${runs.join(" ")}`, failed: "Could not restart the app", again },
+        );
+      }
+      if (stays.length > 0) {
+        await auditedStep(
+          deps,
+          at,
+          { command: recreateCommand(plan, stays) },
+          {
+            action: `create ${stays.join(" ")} again, left stopped`,
+            failed: "Could not create the app's stopped processes again",
+            again,
+          },
+        );
+      }
       done.push(`the app on ${serverWords(server)} pointed at ${db} on ${newWords}`);
     }
     if (!appServerDown) {
@@ -590,7 +718,11 @@ export async function promoteReplica(
       });
       await audit("check the app's health", APP_SERVER, health);
     }
+    // Before the plan is written: run again after that, the command would refuse. The app's own
+    // server last, so its controllers start nothing on a copy that is still held.
+    for (const server of [...holds.keys()].reverse()) await release(server);
   } catch (error) {
+    if (!fenced) await giveBack();
     throw stopped(error);
   }
   await writePlanIfChanged(deps, after);
