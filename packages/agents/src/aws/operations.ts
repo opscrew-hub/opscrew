@@ -28,9 +28,12 @@ import {
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
+import { managedDrift } from "../drift/managed";
+import type { DriftReport } from "../drift/types";
 import { writePlanIfChanged } from "../shared";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import { requireManagedAccess } from "../shared/managed-cloud";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -222,7 +225,7 @@ export async function runAwsVerify(
   return { ok: checks.every((c) => c.ok), checks };
 }
 
-/** `opscrew drift` for AWS targets: checks rendered HCL/workflow files + live OpenTofu refresh-only plan. */
+/** `opscrew drift` for AWS targets: the infrastructure files as provision renders them, then {@link managedDrift}. */
 export async function runAwsDrift(
   deps: PhaseDeps,
   options: AwsPlanInput & {
@@ -230,22 +233,16 @@ export async function runAwsDrift(
     readonly githubRepo: string;
     readonly endpointUrl?: string;
   },
-): Promise<{
-  readonly driftedFiles: readonly string[];
-  readonly driftedResources: number;
-  /** Each resource changed outside OpsCrew, with the settings that differ. Never their values. */
-  readonly changedSettings: readonly string[];
-  readonly planSummary: PlanSummary;
-}> {
+): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
-  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
   // As provision renders it: lambda-web's function once the app's image exists.
   const connector = resolveAwsConnector(plugin, deps, options);
   const appImage = await awsAppImage(connector, plan, target, deps.paths.environment);
   // An ec2-compose host behind Cloudflare's proxy admits only Cloudflare's current ranges.
   const ec2Compose = target.compute === "ec2-compose";
   const ranges = ec2Compose ? await proxyRanges(deps, plan) : undefined;
+  const endpointUrl = options.endpointUrl ?? deps.env.AWS_ENDPOINT_URL;
 
   const expectedFiles = plugin.renderHcl({
     appName: plan.app.name,
@@ -260,7 +257,7 @@ export async function runAwsDrift(
     healthPath: requireWebProcess(plan, "the AWS render").healthPath,
     secretNames: awsSecretNames(plan),
     workers: awsWorkers(plan),
-    ...(options.endpointUrl === undefined ? {} : { endpointUrl: options.endpointUrl }),
+    ...(endpointUrl === undefined ? {} : { endpointUrl }),
     ...(appImage === undefined ? {} : { appImage }),
     ...(ec2Compose
       ? { sshAllowedCidrs: plan.security.sshAllowedCidrs, ...webAllowedCidrs(plan, ranges) }
@@ -271,32 +268,8 @@ export async function runAwsDrift(
     ...probeRenderInputs(plan),
   });
 
-  const driftedFiles: string[] = [];
-  for (const file of expectedFiles) {
-    const onDisk = await readTextIfExists(path.join(infraDir, file.path));
-    if (onDisk !== file.content) {
-      driftedFiles.push(`${plan.infra.dir}/${file.path}`);
-    }
-  }
-
-  const planFile = path.join(deps.paths.stateDir, `aws-drift-${deps.paths.environment}.tfplan`);
-  await mkdir(path.dirname(planFile), { recursive: true });
-  await options.engine.init(infraDir, { env: deps.env });
-  const planSummary = await options.engine.plan(infraDir, planFile, {
-    refreshOnly: true,
-    env: deps.env,
-  });
-
-  return {
-    driftedFiles,
-    driftedResources: (planSummary.drift ?? []).length + planSummary.changes.length,
-    changedSettings: (planSummary.drift ?? []).map((item) =>
-      item.action === "delete"
-        ? `${item.address} no longer exists`
-        : `${item.address}: ${item.attributes.join(", ") || "attributes"} changed`,
-    ),
-    planSummary,
-  };
+  await requireManagedAccess(deps, plugin, connector);
+  return managedDrift(deps, { plan, engine: options.engine, renders: [expectedFiles] });
 }
 
 /** Canonical RDS identifier matching `aws_db_instance.app.identifier` in `@opscrew/provider-aws`. */

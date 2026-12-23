@@ -15,7 +15,7 @@ import type {
   ManagedCloudStatusSummary,
   PlanSummary,
 } from "@opscrew/contracts";
-import { OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
   type GcpPreset,
@@ -27,8 +27,11 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
+import { managedDrift } from "../drift/managed";
+import type { DriftReport } from "../drift/types";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import { requireManagedAccess } from "../shared/managed-cloud";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -185,21 +188,16 @@ export async function runGcpVerify(
   return { ok: checks.every((c) => c.ok), checks };
 }
 
+/** `opscrew drift` for Google Cloud targets: the infrastructure files as provision renders them, then {@link managedDrift}. */
 export async function runGcpDrift(
   deps: PhaseDeps,
   options: GcpPlanInput & {
     readonly engine: IacEngine;
     readonly githubRepo: string;
   },
-): Promise<{
-  readonly driftedFiles: readonly string[];
-  readonly driftedResources: number;
-  readonly planSummary: PlanSummary;
-}> {
+): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
-  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
-
   const secretNames = plan.app.env.filter((e) => e.secret).map((e) => e.name);
   const expectedFiles = plugin.renderHcl({
     appName: plan.app.name,
@@ -214,27 +212,8 @@ export async function runGcpDrift(
     ...managedRenderInputs(plan),
   });
 
-  const driftedFiles: string[] = [];
-  for (const file of expectedFiles) {
-    const onDisk = await readTextIfExists(path.join(infraDir, file.path));
-    if (onDisk !== file.content) {
-      driftedFiles.push(`${plan.infra.dir}/${file.path}`);
-    }
-  }
-
-  const planFile = path.join(deps.paths.stateDir, `gcp-drift-${deps.paths.environment}.tfplan`);
-  await mkdir(path.dirname(planFile), { recursive: true });
-  await options.engine.init(infraDir, { env: deps.env });
-  const planSummary = await options.engine.plan(infraDir, planFile, {
-    refreshOnly: true,
-    env: deps.env,
-  });
-
-  return {
-    driftedFiles,
-    driftedResources: (planSummary.drift ?? []).length + planSummary.changes.length,
-    planSummary,
-  };
+  await requireManagedAccess(deps, plugin, resolveGcpConnector(plugin, deps, options));
+  return managedDrift(deps, { plan, engine: options.engine, renders: [expectedFiles] });
 }
 
 export async function runGcpSnapshotList(

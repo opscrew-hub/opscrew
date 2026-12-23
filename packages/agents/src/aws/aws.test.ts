@@ -38,6 +38,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
 import { runDestroy } from "../destroy";
+import type { DriftReport } from "../drift";
 import { environmentPaths } from "../environments";
 import { findSavedPlan, runProvision } from "../provision";
 import { ensureStatePassphrase, readServerAddresses } from "../shared";
@@ -72,6 +73,9 @@ import { awsSecretNames, unvalidatedNames } from "./provision";
 
 const PLAN_HASH = "a".repeat(64);
 const DESTROY_HASH = "b".repeat(64);
+
+/** The infrastructure files a drift report names. */
+const driftedFiles = ({ files }: DriftReport) => [...files.changed, ...files.created];
 
 const tempDirs: string[] = [];
 
@@ -1169,7 +1173,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       connector: fakeConnector(),
       allowWorkspaceFallback: true,
     });
-    expect(drift.driftedFiles.filter((f) => f.endsWith(".tf"))).toEqual([]);
+    expect(driftedFiles(drift).filter((f) => f.endsWith(".tf"))).toEqual([]);
 
     // Proxied, but open to anyone (`httpAllowedFrom: any`): Caddy still trusts Cloudflare,
     // and the web ports stay open.
@@ -1460,7 +1464,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
         connector: fakeConnector(),
         allowWorkspaceFallback: true,
       });
-      expect(drift.driftedFiles, optionId).toEqual([]);
+      expect(driftedFiles(drift), optionId).toEqual([]);
     }
   });
 
@@ -1503,7 +1507,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       connector,
       allowWorkspaceFallback: true,
     });
-    expect(drift.driftedFiles.length).toBeGreaterThan(0);
+    expect(driftedFiles(drift).length).toBeGreaterThan(0);
 
     const snaps = await runAwsSnapshotList(deps, {
       plan: designed.plan,
@@ -1915,7 +1919,7 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
       connector: fakeConnector(),
       allowWorkspaceFallback: true,
     });
-    expect(drift.driftedFiles).toEqual([]);
+    expect(driftedFiles(drift)).toEqual([]);
   });
 
   it("a re-design keeps the user's copies and turned-off workers, and prices only what runs", async () => {
@@ -2198,11 +2202,10 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
       connector: fakeConnector(),
       allowWorkspaceFallback: true,
     });
-    expect(drift.driftedResources).toBe(3);
-    expect(drift.changedSettings).toEqual([
-      "aws_appautoscaling_target.app: max_capacity changed",
-      "aws_appautoscaling_policy.app_cpu: target_tracking_scaling_policy_configuration changed",
-      "aws_lb_target_group.app: health_check changed",
+    expect(drift.drift.map((item) => `${item.address}: ${item.attributes.join(", ")}`)).toEqual([
+      "aws_appautoscaling_policy.app_cpu: target_tracking_scaling_policy_configuration",
+      "aws_appautoscaling_target.app: max_capacity",
+      "aws_lb_target_group.app: health_check",
     ]);
   });
 
@@ -2533,7 +2536,7 @@ describe("AWS lambda-web plans its function once the app's first image exists (#
       connector,
       allowWorkspaceFallback: true,
     });
-    expect(drift.driftedFiles.filter((f) => f.endsWith(".tf"))).toEqual([]);
+    expect(driftedFiles(drift).filter((f) => f.endsWith(".tf"))).toEqual([]);
   });
 });
 
@@ -2937,7 +2940,7 @@ describe("a new AWS account without GitHub's OIDC provider (#87)", () => {
       connector: ec2Connector,
       allowWorkspaceFallback: true,
     });
-    expect(drift.driftedFiles.filter((f) => f.endsWith(".tf"))).toEqual([]);
+    expect(driftedFiles(drift).filter((f) => f.endsWith(".tf"))).toEqual([]);
   });
 
   it("drift renders the recorded choice, so it reports no changed file", async () => {
@@ -2951,7 +2954,7 @@ describe("a new AWS account without GitHub's OIDC provider (#87)", () => {
       connector,
       allowWorkspaceFallback: true,
     });
-    expect(drift.driftedFiles.filter((f) => f.endsWith(".tf"))).toEqual([]);
+    expect(driftedFiles(drift).filter((f) => f.endsWith(".tf"))).toEqual([]);
   });
 });
 
@@ -3791,15 +3794,15 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
       "/phpmyadmin",
     ]);
     const drifted = async () =>
-      (
+      driftedFiles(
         await runAwsDrift(deps, {
           plan: await readArtifact("plan", deps.paths.files.plan),
           engine: fakeEngine(),
           githubRepo: "acme/shop",
           connector,
           allowWorkspaceFallback: true,
-        })
-      ).driftedFiles.filter((f) => f.endsWith(".tf"));
+        }),
+      ).filter((f) => f.endsWith(".tf"));
     expect(await drifted()).toEqual([]);
     // An analysis that no longer names WordPress shows as drift of the file, like any change.
     await analyzedAs(deps, []);
@@ -3812,15 +3815,15 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     const blocked = (cloudfront: string) =>
       JSON.parse(/var BLOCKED = (\[.*\]);/.exec(cloudfront)?.[1] ?? "null") as string[];
     const driftedOf = async (run: Awaited<ReturnType<typeof provision>>) =>
-      (
+      driftedFiles(
         await runAwsDrift(run.deps, {
           plan: await readArtifact("plan", run.deps.paths.files.plan),
           engine: fakeEngine(),
           githubRepo: "acme/shop",
           connector: run.connector,
           allowWorkspaceFallback: true,
-        })
-      ).driftedFiles
+        }),
+      )
         .filter((f) => f.endsWith(".tf"))
         .map((f) => path.basename(f));
     const edit = async (run: Awaited<ReturnType<typeof provision>>, security: object) => {
@@ -3878,7 +3881,7 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
       connector,
       allowWorkspaceFallback: true,
     });
-    expect(drift.driftedFiles.filter((f) => f.endsWith(".tf"))).toEqual([]);
+    expect(driftedFiles(drift).filter((f) => f.endsWith(".tf"))).toEqual([]);
   });
 
   it("stops before the approval when an apply would wait on a record public DNS doesn't show", async () => {

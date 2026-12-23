@@ -29,6 +29,7 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
+import type { DriftReport } from "../drift";
 import { findSavedPlan } from "../provision";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import {
@@ -50,6 +51,9 @@ import {
 
 const PLAN_HASH = "e".repeat(64);
 const DESTROY_HASH = "f".repeat(64);
+
+/** The infrastructure files a drift report names. */
+const driftedFiles = ({ files }: DriftReport) => [...files.changed, ...files.created];
 
 const tempDirs: string[] = [];
 
@@ -464,7 +468,7 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
       connector,
       allowWorkspaceFallback: true,
     });
-    expect(drift.driftedFiles.length).toBeGreaterThan(0);
+    expect(driftedFiles(drift).length).toBeGreaterThan(0);
 
     const snaps = await runGcpSnapshotList(deps, {
       plan: designed.plan,

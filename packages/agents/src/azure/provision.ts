@@ -115,7 +115,7 @@ function safeRepoPath(root: string, rel: string): string {
  * At the zone apex the managed certificate is validated over HTTP (`customDomainValidation`), as
  * Azure requires there; a subdomain's by its CNAME.
  */
-function withBinding(target: AzureTarget, apex: boolean): AzureTarget {
+export function withBinding(target: AzureTarget, apex: boolean): AzureTarget {
   const draft = structuredClone(target);
   const compute = draft.components.compute;
   if (compute !== undefined) {

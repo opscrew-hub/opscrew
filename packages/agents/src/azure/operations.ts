@@ -16,7 +16,7 @@ import type {
   ManagedCloudStatusSummary,
   PlanSummary,
 } from "@opscrew/contracts";
-import { OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { OpsCrewError } from "@opscrew/core";
 import {
   type AzurePreset,
   type AzureTarget,
@@ -28,8 +28,11 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
+import { managedDrift } from "../drift/managed";
+import type { DriftReport } from "../drift/types";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import { requireManagedAccess } from "../shared/managed-cloud";
 import { appRecord } from "../shared/managed-dns";
 import {
   outputsBeforeDestroy,
@@ -42,6 +45,7 @@ import {
   requireAzureTarget,
   resolveAzureConnector,
 } from "./loader";
+import { withBinding } from "./provision";
 
 export interface AzurePlanInput extends AzurePluginOptions {
   readonly plan?: DeployPlan;
@@ -196,55 +200,41 @@ export async function runAzureVerify(
   return { ok: checks.every((c) => c.ok), checks };
 }
 
+/** `opscrew drift` for Azure targets: the infrastructure files as provision renders them, then {@link managedDrift}. */
 export async function runAzureDrift(
   deps: PhaseDeps,
   options: AzurePlanInput & {
     readonly engine: IacEngine;
     readonly githubRepo: string;
   },
-): Promise<{
-  readonly driftedFiles: readonly string[];
-  readonly driftedResources: number;
-  readonly planSummary: PlanSummary;
-}> {
+): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAzurePlugin(deps, options);
-  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  /** The files with the domain bound or not: provision binds it once its records are in DNS. */
+  const render = (rendered: AzureTarget) =>
+    plugin.renderHcl({
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      target: rendered,
+      ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
+      dnsProvider: plan.dns.provider,
+      githubRepo: options.githubRepo,
+      branch: plan.cicd.branch,
+      containerPort: requireWebProcess(plan, "the Azure render").port,
+      secretNames: plan.app.env.filter((v) => v.secret).map((v) => v.name),
+      ...managedRenderInputs(plan),
+    });
 
-  const expectedFiles = plugin.renderHcl({
-    appName: plan.app.name,
-    environment: deps.paths.environment,
-    target,
-    ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
-    dnsProvider: plan.dns.provider,
-    githubRepo: options.githubRepo,
-    branch: plan.cicd.branch,
-    containerPort: requireWebProcess(plan, "the Azure render").port,
-    secretNames: plan.app.env.filter((v) => v.secret).map((v) => v.name),
-    ...managedRenderInputs(plan),
+  await requireManagedAccess(deps, plugin, resolveAzureConnector(plugin, deps, options));
+  return managedDrift(deps, {
+    plan,
+    engine: options.engine,
+    renders: [
+      render(target),
+      render(withBinding(target, false)),
+      render(withBinding(target, true)),
+    ],
   });
-
-  const driftedFiles: string[] = [];
-  for (const file of expectedFiles) {
-    const onDisk = await readTextIfExists(path.join(infraDir, file.path));
-    if (onDisk !== file.content) {
-      driftedFiles.push(`${plan.infra.dir}/${file.path}`);
-    }
-  }
-
-  const planFile = path.join(deps.paths.stateDir, `azure-drift-${deps.paths.environment}.tfplan`);
-  await mkdir(path.dirname(planFile), { recursive: true });
-  await options.engine.init(infraDir, { env: deps.env });
-  const planSummary = await options.engine.plan(infraDir, planFile, {
-    refreshOnly: true,
-    env: deps.env,
-  });
-
-  return {
-    driftedFiles,
-    driftedResources: (planSummary.drift ?? []).length + planSummary.changes.length,
-    planSummary,
-  };
 }
 
 export async function runAzureSnapshotList(

@@ -176,11 +176,7 @@ export async function managedDrift(
     changedFiles: closest.files.changed,
   });
   return finishDriftReport(deps, plan, {
-    drift: namedSettings(
-      compared.drift,
-      compared.refreshPlanJson,
-      ignoredByCode(closest.rendered),
-    ),
+    drift: namedSettings(compared.drift, compared.refreshPlanJson, ignoredByCode(closest.rendered)),
     pending: compared.pending,
     files: closest.files,
     foreignDnsRecords: [],

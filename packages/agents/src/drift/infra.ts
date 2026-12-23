@@ -142,7 +142,8 @@ export async function compareInfrastructure(
     plan: DeployPlan;
     engine: IacEngine;
     engineEnv: Record<string, string | undefined>;
-    statePath: string;
+    /** The root's state file; absent: the root keeps its state beside its files (a managed cloud's). */
+    statePath?: string;
     mirrored: AttributesByType;
     changedFiles: readonly string[];
     /** The root module (default: `plan.infra.dir`; the bucket's is `opscrew/infra/storage`). */
@@ -170,7 +171,10 @@ export async function compareInfrastructure(
     deps.reporter.step(
       `Initialising ${engineLabel(engine.info.name)} in ${toPosixRelative(deps.paths.root, dir)}`,
     );
-    await engine.init(dir, { env: engineEnv, backendConfig: { path: statePath } });
+    await engine.init(dir, {
+      env: engineEnv,
+      ...(statePath === undefined ? {} : { backendConfig: { path: statePath } }),
+    });
     await input.prepare?.(readOutputs);
     deps.reporter.step("Reading the live infrastructure (nothing is changed)");
     const refreshed = await engine.plan(dir, refreshFile, { env: engineEnv, refreshOnly: true });
