@@ -414,6 +414,21 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
     SLOW,
   );
 
+  it(
+    "waits without a word for the program's first run after the install",
+    async () => {
+      const pool = await Pool.create(web());
+      pool.lose("pool.slots");
+      pool.fleet.write("apps/shop/.controllers/pool.run", `${T0} new ${T0}\n`);
+      pool.fleet.run(30);
+      expect([pool.said, pool.mark]).toEqual([[], "busy"]);
+      pool.fleet.write("apps/shop/.controllers/pool.run", `${T0 + 60} refused ${T0 + 60}\n`);
+      pool.fleet.run(90);
+      expect([pool.said, pool.mark]).toEqual([["refused-state"], "refused"]);
+    },
+    SLOW,
+  );
+
   it.each([
     ["missing", undefined],
     ["cut short", "wanted 1\nweb-3 used\n"],
