@@ -165,6 +165,9 @@
     What the controller expects to spend is the environment's fixed cost plus the created copies,
     rounded to cents. Today it counts `app`'s own server at the pool's price, so it can refuse a
     copy that was approved. A pool whose cap equals the most that design quotes starts every copy.
+    The kept controller's calls to the removed `autoscale-pool-action.sh` are replaced, and `stop`'s
+    guard reads this program's own record instead of `.controllers/pool/.provisioned-copies`, which
+    nothing writes since T10018.
   - **Effort:** xhigh.
 - [ ] T10020 A created copy (after T10019)
   - **Accept:** points 10 and 11. A deploy during a create, and a rotation, end with every copy on
@@ -180,7 +183,8 @@
 - [ ] T10021 Removal, `destroy`, `status` and `drift` (after T10019)
   - **Accept:** points 15 and 16. A deletion that fails keeps the token and names what remains.
     `verify`, `secure`, `logs` and the resource figures count created copies, or say that they
-    don't. From #533's review: the plan alone can't say that a created server is gone.
+    don't. The file that 0.2.17's `opscrew rotate controller-token` could write
+    (`/etc/opscrew/controllers/<app>/controller-token`) is deleted. From #533's review: the plan alone can't say that a created server is gone.
     - A slot leaves the plan, and the pool's provider or location changes, only after the old list
       is empty. Else the old provider's server bills on where no list is read, and two servers can
       share a key and an address.
@@ -188,7 +192,9 @@
       refuse, also when the pool is already out of the plan and `provision` didn't run or failed.
   - **Effort:** high.
 - [ ] T10008 Web and worker servers on demand (after T10017 to T10021)
-  - **Accept:** decision 9, FR-10010 and point 14. `on-demand` is accepted. The live test at
+  - **Accept:** decision 9, FR-10010 and point 14. `on-demand` is accepted. The rehearsal also catches
+    a read-only token, which the probe can't see at Hetzner, and `docs/guide/hetzner.md` says that
+    OpsCrew also reaches `api.hetzner.com`. The live test at
     Hetzner comes after the release (the founder, 2026-12-23): its steps and cost are in the pull
     request, and `docs/e2e-coverage.md` says "Not tested live". Until then the rehearsal (point 14)
     proves on each user's own account that a server can be made and deleted.
