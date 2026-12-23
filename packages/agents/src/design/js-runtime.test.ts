@@ -364,10 +364,13 @@ function plan(
     workers?: [string, string][];
     cron?: [string, string][];
     keep?: string;
+    app?: Partial<DeployPlan["app"]>;
+    seed?: string;
+    off?: boolean;
   } = {},
 ): DeployPlan {
   const named = (list: [string, string][] = []) =>
-    list.map(([name, command]) => ({ name, command, enabled: true }));
+    list.map(([name, command]) => ({ name, command, enabled: o.off !== true }));
   return {
     app: {
       build: recorded(build),
@@ -375,7 +378,9 @@ function plan(
       buildContext: ".",
       env: [],
       ...(o.release === undefined ? {} : { releaseCommand: o.release }),
+      ...o.app,
     },
+    ...(o.seed === undefined ? {} : { environment: { previews: { seed: o.seed } } }),
     processes: { workers: named(o.workers), cron: named(o.cron) },
     ...(o.keep === undefined ? {} : { storage: { files: { dir: o.keep } } }),
   } as unknown as DeployPlan;
@@ -400,6 +405,32 @@ describe("checkJsPlan", () => {
     expect(refused).toHaveLength(3);
     expect(refused.join("\n")).toContain("The worker mail");
     expect(refused.join("\n")).toContain("The cron job clean");
+  });
+
+  it("checks every command that runs in the image, those turned off too", () => {
+    const open = "deno run -A --cached-only x.ts";
+    const refused = (o: Parameters<typeof plan>[1]) =>
+      checkJsPlan(plan({ jsRuntime: "deno" }, o), {}, {}).refused.join("\n");
+    expect(refused({ app: { healthCheck: { kind: "command", command: open } } })).toContain(
+      "The health check",
+    );
+    expect(refused({ seed: open })).toContain("The previews' seed");
+    expect(refused({ workers: [["mail", open]], off: true })).toContain("The worker mail");
+    expect(refused({ cron: [["clean", open]], off: true })).toContain("The cron job clean");
+    const migrations = (status: string, down: string) => ({
+      app: { migrations: { tool: "prisma", status, down } } as unknown as Partial<
+        DeployPlan["app"]
+      >,
+    });
+    const read = "deno run --cached-only --allow-net m.ts";
+    expect(refused(migrations(open, read))).toContain("The migrations' status command");
+    expect(refused(migrations(read, `${open} {version}`))).toContain(
+      "The migrations' down command",
+    );
+    expect(refused(migrations(read, `${read} down {version}`))).toBe("");
+    // A program the image lacks matters once the worker is turned on.
+    const off = plan({ jsRuntime: "deno" }, { workers: [["old", "node old.js"]], off: true });
+    expect(checkJsPlan(off, {}, {})).toEqual({ refused: [], warnings: [] });
   });
 
   it("warns about a command whose program's name isn't written in it", () => {

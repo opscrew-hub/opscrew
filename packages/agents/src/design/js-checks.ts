@@ -24,18 +24,51 @@ const PLAN_FILE = "opscrew/plan.yaml";
 /** What Deno's sandbox may never be opened with: `denoPermissions` can't grant it either. */
 const REFUSED_RULES = new Set(["js-runtime/deno-allow-all", "js-runtime/deno-sandbox-escape"]);
 
-/** The plan's commands that run in the app's image besides the server, and what to call each. */
-function planCommands(plan: DeployPlan): { name: string; command: string }[] {
+/** A command of the plan that runs in the app's image. */
+interface PlanCommand {
+  /** What to call it. */
+  name: string;
+  command: string;
+  /** It is turned off, so it doesn't run yet. */
+  off?: true;
+}
+
+/** The plan's commands that run in the app's image besides the server, those turned off too. */
+function planCommands(plan: DeployPlan): PlanCommand[] {
+  const { releaseCommand, migrations, healthCheck } = plan.app;
   const { workers, cron } = plan.processes;
+  const seed = plan.environment?.previews?.seed;
+  const off = (enabled: boolean): { off?: true } => (enabled ? {} : { off: true });
   return [
-    ...(plan.app.releaseCommand === undefined
+    ...(releaseCommand === undefined
       ? []
-      : [{ name: "The release command (app.releaseCommand)", command: plan.app.releaseCommand }]),
-    ...workers
-      .filter((worker) => worker.enabled)
-      .map(({ name, command }) => ({ name: `The worker ${name}`, command })),
+      : [{ name: "The release command (app.releaseCommand)", command: releaseCommand }]),
+    ...(migrations === undefined
+      ? []
+      : [
+          {
+            name: "The migrations' status command (app.migrations.status)",
+            command: migrations.status,
+          },
+          {
+            name: "The migrations' down command (app.migrations.down)",
+            // Its placeholders are filled in with a migration's name or number.
+            command: migrations.down.replace(/\{[A-Za-z]+\}/g, "1"),
+          },
+        ]),
+    ...(healthCheck?.kind === "command"
+      ? [{ name: "The health check (app.healthCheck.command)", command: healthCheck.command }]
+      : []),
+    ...(seed === undefined || seed === null
+      ? []
+      : [{ name: "The previews' seed (environment.previews.seed)", command: seed }]),
+    ...workers.map(({ name, command, enabled }) => ({
+      name: `The worker ${name}`,
+      command,
+      ...off(enabled),
+    })),
     ...cron.flatMap(({ name, command, enabled }) =>
-      command === undefined || !enabled ? [] : [{ name: `The cron job ${name}`, command }],
+      command === undefined ? [] : [{ name: `The cron job ${name}`, command, ...off(enabled) }],
     ),
   ];
 }
@@ -69,7 +102,9 @@ export function checkJsPlan(
   const warnings = findings
     .filter((f) => !refuses(f) && f.severity === "medium")
     .map((f) => lineOf(f));
-  for (const { name, command } of commands) {
+  for (const { name, command, off } of commands) {
+    // The runtime's image is what counts once it is turned on.
+    if (off === true) continue;
     const missing = missingJsProgram(runtime, command);
     if (missing === undefined) continue;
     const other = runtime === "bun" ? bunCommand(command) : command;

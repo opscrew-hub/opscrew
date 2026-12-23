@@ -184,7 +184,9 @@ The plan's hash covers the list, so a wider permission always shows up in a plan
 ### Commands that run Deno
 
 A worker, cron job or release command that runs Deno names its permissions itself, so design reads
-it in full and refuses one it can't. Write it as one of these:
+it in full and refuses one it can't. So it does with the health check's command, the previews' seed,
+the migrations' `status` and `down`, and a worker or cron job that is turned off. Write it as one of
+these:
 
 ```bash
 deno run --cached-only --frozen --allow-net --allow-env=DATABASE_URL worker.ts
@@ -201,11 +203,14 @@ cd jobs && MODE=nightly deno run --cached-only --allow-read=/app clean.ts
   `-R` and `-W`, with a list after `=` or without one. `-A`, `--allow-all`, `-P` and
   `--permission-set` are refused.
 - **Other flags:** the common ones that give Deno nothing, such as `--config`, `--import-map`,
-  `--env-file`, `--no-prompt`, `--unstable-kv` and the `--deny-` ones. Design names a flag it
-  doesn't take.
+  `--env-file`, `--no-prompt`, `--unstable-kv` and the `--deny-` ones. `--host`, `--port` and
+  `--parallel` are for `deno serve` alone, as in Deno. Design names a flag it doesn't take.
 - **The file** needs its extension, so it can't be mistaken for a task. Arguments may follow it.
 
 OpsCrew doesn't open the file: what `worker.ts` does stays within the permissions of its command.
+
+Write a program's name in the command. Design can't tell what `$RUN worker.ts` or `den? worker.ts`
+starts, and warns.
 
 ## Private npm packages
 
@@ -235,8 +240,8 @@ only build secret these Dockerfiles take: an app that needs another one builds w
 Dockerfile, and design proposes no runtime for it.
 
 A settings file with a token or password written in it stays out of the image, and design says so.
-That goes for every `.npmrc`, `.yarnrc.yml`, `bunfig.toml` and `.bunfig.toml` in the repository, not
-only the app's own folder. Revoke that token and give the new one as above.
+That goes for every `.npmrc`, `.yarnrc.yml`, `.yarnrc`, `bunfig.toml` and `.bunfig.toml` in the
+repository, not only the app's own folder. Revoke that token and give the new one as above.
 
 ## What the security scan checks
 
