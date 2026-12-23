@@ -11,7 +11,7 @@ import {
   shannonEntropy,
   TOKEN_PATTERNS,
 } from "./redact";
-import { expandFakeSecrets, fakeSecret, fakeToken } from "./testing";
+import { expandFakeSecrets, fakePpk, fakeSecret, fakeToken } from "./testing";
 
 // No secret-shaped literal may live on disk (GitHub push protection). Every secret-like value in
 // this file is assembled at runtime from harmless pieces or generated with `fakeSecret()`.
@@ -122,6 +122,76 @@ describe("redaction corpus (SC-002)", () => {
     expect(new Redactor().redact(`a\r\n${block}\r\nb`)).toBe(
       "a\r\n[REDACTED:pem-private-key]\r\nb",
     );
+  });
+});
+
+describe("PuTTY key files (feature 099)", () => {
+  const joins: Array<[string, string]> = [
+    ["LF", "\n"],
+    ["CRLF", "\r\n"],
+    ["spaces", " "],
+    ["a literal \\n", "\\n"],
+    ["a literal \\r\\n", "\\r\\n"],
+  ];
+
+  it.each(joins)("masks a whole file whose lines are joined with %s", (_, eol) => {
+    for (const ppk of [
+      fakePpk(),
+      fakePpk({ version: 2, type: "ssh-rsa" }),
+      fakePpk({ encryption: "aes256-cbc" }),
+    ]) {
+      const lines = ppk.text.trimEnd().split("\n");
+      const out = new Redactor().redact(
+        `could not read (${lines.join(eol)}). Nothing was changed.${eol}Next: ${lines.join(eol)}`,
+      );
+      expect(out).toBe(
+        `could not read ([REDACTED:putty-private-key]). Nothing was changed.${eol}Next: [REDACTED:putty-private-key]`,
+      );
+    }
+  });
+
+  it.each(joins)("masks to the end a text joined with %s and cut off before its MAC", (_, eol) => {
+    const { text, privateLines } = fakePpk({ type: "ssh-rsa" });
+    const joined = text.split("\n").join(eol);
+    const inKey = joined.indexOf(privateLines[2] as string) + 20;
+    for (const end of [inKey, joined.indexOf("Private-MAC"), joined.indexOf("Private-MAC") + 9]) {
+      expect(new Redactor().redact(`log start\n${joined.slice(0, end)}`)).toBe(
+        "log start\n[REDACTED:putty-private-key]",
+      );
+    }
+  });
+
+  it("masks the rest of a file whose private lines were masked as registered values", () => {
+    const { text, privateLines } = fakePpk();
+    const redactor = new Redactor();
+    for (const line of privateLines) redactor.addLiteral(line, "ssh-key");
+    expect(redactor.redact(text)).toBe("[REDACTED:putty-private-key]\n");
+  });
+
+  it("leaves text that only mentions PuTTY, its header or a .ppk path", () => {
+    for (const text of [
+      "The PuTTY key file C:\\Users\\me\\server.ppk has a passphrase. Encryption: aes256-cbc.",
+      "A PuTTY file starts with PuTTY-User-Key-File-3: and then the key's type. Nothing was changed.",
+      "Its first line starts with `PuTTY-User-Key-File-2:` or `PuTTY-User-Key-File-3:`.\nThe rest stays.",
+      "Private-MAC: is the last line of a .ppk file",
+    ]) {
+      expect(new Redactor().redact(text)).toBe(text);
+    }
+  });
+
+  it("stays linear on repeated and unfinished headers", () => {
+    const start = "PuTTY-User-Key-File-3: ";
+    const redactor = new Redactor();
+    const started = Date.now();
+    const headers = start.repeat(50_000);
+    expect(redactor.redact(headers)).toBe(headers);
+    expect(redactor.redact(`${start}ssh-rsa Encryption: none `.repeat(50_000))).toBe(
+      "[REDACTED:putty-private-key]",
+    );
+    expect(redactor.redact(`${start}x Encryption: ${"Private-MAC ".repeat(100_000)}`)).toBe(
+      "[REDACTED:putty-private-key]",
+    );
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 });
 
