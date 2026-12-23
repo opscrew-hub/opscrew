@@ -155,7 +155,7 @@ function whatToFix(
     }
     if (/unable to authenticate|no supported methods remain/i.test(said)) {
       return {
-        fix: `The machine refused the key ${OFFSITE_SFTP_KEY_VAR} names: add its public half (\`ssh-keygen -y -f <key file>\` prints it) to ~/.ssh/authorized_keys of ${copy.user} on ${copy.host}.`,
+        fix: `The machine refused the key ${OFFSITE_SFTP_KEY_VAR} names: add its public half (\`ssh-keygen -y -f <key file>\` prints it; for a .ppk file, PuTTYgen shows it) to ~/.ssh/authorized_keys of ${copy.user} on ${copy.host}.`,
         key: true,
       };
     }

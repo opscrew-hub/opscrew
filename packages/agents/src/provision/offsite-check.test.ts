@@ -160,7 +160,7 @@ describe("the off-server copy's write check", () => {
       message: expect.stringMatching(
         /^The app's server could not write a test file in the folder \/backups\/shop-prod\/backups on backup\.example\.com: .*unable to authenticate.*\. The deploy secrets are not stored yet\.$/,
       ),
-      hint: "The machine refused the key OPSCREW_OFFSITE_SFTP_KEY names: add its public half (`ssh-keygen -y -f <key file>` prints it) to ~/.ssh/authorized_keys of shop-backups on backup.example.com. Then run `opscrew provision` again.",
+      hint: "The machine refused the key OPSCREW_OFFSITE_SFTP_KEY names: add its public half (`ssh-keygen -y -f <key file>` prints it; for a .ppk file, PuTTYgen shows it) to ~/.ssh/authorized_keys of shop-backups on backup.example.com. Then run `opscrew provision` again.",
     });
     const folder = await refusal(
       '2026/11/14 03:28:55 NOTICE: Failed to touch: failed to touch (create): Put mkParentDir failed: mkdir "/backups/shop-prod" failed: permission denied',
