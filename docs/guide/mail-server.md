@@ -85,6 +85,11 @@ to add to the command, for example:
 npx opscrew provision --approve <hash> --confirm MX --confirm example.com
 ```
 
+**SPF.** A new SPF record ends in `-all`: only the mail server may send for the domain. When the
+domain had an MX record before, it ends in `~all` instead, so that mail from what already sends for
+it isn't refused. Add those services to the record, then change `~all` to `-all`. OpsCrew leaves your
+change alone.
+
 **DMARC.** A DMARC record you already have stays as it is. Otherwise OpsCrew sets `p=none` when the
 domain had an SPF or MX record before, because something else, such as a newsletter service, may
 send mail for it, and `p=quarantine` when it had neither. The output says which one was set.

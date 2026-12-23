@@ -241,17 +241,39 @@ describe("a mail server's DNS records (FR-10308)", () => {
     expect(asked[0]?.details).toContain("change p=none to p=quarantine");
   });
 
-  it("asks for quarantine when nothing else sent for the domain, and says how to tighten it", async () => {
-    // What the mail server itself needs, set by hand before, is no other sender.
+  const spfOf = (client: ReturnType<typeof zone>) =>
+    client.all.find((r) => r.type === "TXT" && r.content.includes("v=spf1"))?.content;
+
+  it("doesn't refuse what may send already when it adds the first SPF record", async () => {
     const client = zone([
-      { type: "MX", name: "example.com", content: "mail.example.com", priority: 10 },
-      { type: "TXT", name: "example.com", content: '"v=spf1 mx -all"' },
-      { type: "TXT", name: "example.com", content: '"site=1"' },
+      { type: "MX", name: "example.com", content: "mx.example.net", priority: 5 },
     ]);
-    const { asked } = await sync(client);
-    expect(dmarcOf(client)).toBe('"v=DMARC1; p=quarantine"');
-    expect(asked[0]?.details).toContain("change it to p=reject");
+    const { asked, deps } = await sync(client, ["MX example.com"]);
+    expect(spfOf(client)).toBe('"v=spf1 mx ~all"');
+    expect(asked[0]?.details).toContain("ends in ~all, because something else may send");
+    // The next run changes nothing of it, nor does one after the old MX is gone.
+    await sync(client, ["MX example.com"], false, deps.paths.root);
+    expect(spfOf(client)).toBe('"v=spf1 mx ~all"');
+    client.all.splice(0, client.all.length, ...client.all.filter((r) => r.type !== "MX"));
+    const again = await sync(client, [], false, deps.paths.root);
+    expect(again.asked).toHaveLength(1);
+    expect(spfOf(client)).toBe('"v=spf1 mx ~all"');
   });
+
+  it.each(["-all", "~all"])(
+    "asks for quarantine when nothing else sent for the domain, whose SPF is OpsCrew's with %s",
+    async (end) => {
+      // What the mail server itself needs, set by hand before, is no other sender.
+      const client = zone([
+        { type: "MX", name: "example.com", content: "mail.example.com", priority: 10 },
+        { type: "TXT", name: "example.com", content: `"v=spf1 mx ${end}"` },
+        { type: "TXT", name: "example.com", content: '"site=1"' },
+      ]);
+      const { asked } = await sync(client);
+      expect(dmarcOf(client)).toBe('"v=DMARC1; p=quarantine"');
+      expect(asked[0]?.details).toContain("change it to p=reject");
+    },
+  );
 
   it("keeps what it replaced on this computer, and still only watches after that", async () => {
     const client = zone([

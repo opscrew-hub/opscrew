@@ -62,12 +62,21 @@ const MX_PRIORITY = 10;
  */
 export type NewDmarc = "none" | "quarantine";
 
-/** The SPF record of a domain only its mail server sends for. */
-const OWN_SPF = "v=spf1 mx -all";
+/**
+ * A new SPF record: `-all` for a domain only its mail server sends for. While something else may
+ * send for it (as with {@link NewDmarc} `none`), `~all`, with which its mail is still accepted.
+ */
+const NEW_SPF: Record<NewDmarc, string> = {
+  quarantine: "v=spf1 mx -all",
+  none: "v=spf1 mx ~all",
+};
+
+/** True for an SPF text OpsCrew writes itself, so no sign of another sender. */
+const isNewSpf = (text: string) => Object.values(NEW_SPF).includes(text);
 
 /**
  * The records mail for `mail.domain` needs; DKIM's only with the key mailcow made (`dkim`).
- * {@link planMailDns} decides DMARC's policy from what the domain has.
+ * {@link planMailDns} decides DMARC's policy, and SPF's end with it, from what the domain has.
  */
 export function mailDnsRecords(
   mail: Pick<MailServer, "hostname" | "domain">,
@@ -79,7 +88,7 @@ export function mailDnsRecords(
     { role: "MX", type: "MX", name: domain, content: hostname, priority: MX_PRIORITY },
     { role: "autodiscover", type: "CNAME", name: `autodiscover.${domain}`, content: hostname },
     { role: "autoconfig", type: "CNAME", name: `autoconfig.${domain}`, content: hostname },
-    { role: "SPF", type: "TXT", name: domain, content: OWN_SPF },
+    { role: "SPF", type: "TXT", name: domain, content: NEW_SPF[dmarc] },
     {
       role: "DMARC",
       type: "TXT",
@@ -104,6 +113,11 @@ export function dmarcText(policy: NewDmarc, domain: string): string {
   return policy === "none"
     ? `The new DMARC record says p=none, because ${domain} already had an SPF or MX record, so something else may send mail for it: other servers only watch, and nothing goes to spam because of it. Once everything that sends for ${domain} is in its SPF record or signs with DKIM, change p=none to p=quarantine, and later to p=reject. OpsCrew leaves the record as you set it.`
     : `The new DMARC record says p=quarantine: mail that claims to be from ${domain} and fails its checks goes to spam. To have it refused instead, change it to p=reject once your mail arrives well. If another service will send for ${domain}, add it to the SPF record first. OpsCrew leaves the DMARC record as you set it.`;
+}
+
+/** What a new SPF record of a domain something else may send for means, and how to tighten it. */
+export function softSpfText(domain: string): string {
+  return `The new SPF record ends in ~all, because something else may send mail for ${domain}: other servers may mark mail that comes from elsewhere, but don't refuse it for that. Add everything that sends for ${domain} to the record, then change ~all to -all. OpsCrew leaves the record as you set it.`;
 }
 
 /** `MX example.com → mail.example.com (priority 10)`. */
@@ -148,6 +162,8 @@ export interface MailDnsPlans {
   main?: MailDnsPlan;
   /** The policy of the DMARC record `main` adds; none when it adds none. */
   dmarc?: NewDmarc;
+  /** `main` adds an SPF record that ends in `~all`, since something else may send. */
+  softSpf?: true;
   /** One plan for each record of someone else's that would be replaced, approved by its name. */
   existing: MailDnsPlan[];
   /** What the user should know of a record OpsCrew leaves as it is. */
@@ -271,13 +287,14 @@ function mailBefore(record: MailDnsRecord, found: readonly CloudflareDnsRecord[]
     if (isManaged(r)) return false;
     if (record.role === "MX") return r.type === "MX" && !sameHost(r.content, record.content);
     const text = comparable("TXT", r.content);
-    return r.type === "TXT" && /^v=spf1(\s|$)/i.test(text) && text !== OWN_SPF;
+    return r.type === "TXT" && /^v=spf1(\s|$)/i.test(text) && !isNewSpf(text);
   });
 }
 
 /**
  * Compares `records` with the zone's now, read-only. A new DMARC record is `p=none` when the domain
- * has an SPF or MX record of someone else's, or had one before (`mailBefore`), as FR-10308 says.
+ * has an SPF or MX record of someone else's, or had one before (`mailBefore`), as FR-10308 says; a
+ * new SPF record then ends in `~all`.
  */
 export async function planMailDns(
   client: Pick<MailDnsClient, "listDnsRecords">,
@@ -294,22 +311,29 @@ export async function planMailDns(
   const notes: string[] = [];
   let before = input.mailBefore === true;
   let dmarc: NewDmarc | undefined;
+  let softSpf = false;
   for (const wanted of input.records) {
     const found = await client.listDnsRecords(zoneId, { name: wanted.name });
     before ||= mailBefore(wanted, found);
     const policy: NewDmarc = before ? "none" : "quarantine";
     const record =
-      wanted.role === "DMARC" ? { ...wanted, content: `v=DMARC1; p=${policy}` } : wanted;
+      wanted.role === "DMARC"
+        ? { ...wanted, content: `v=DMARC1; p=${policy}` }
+        : wanted.role === "SPF"
+          ? { ...wanted, content: NEW_SPF[policy] }
+          : wanted;
     const { change, managed, note } = changeFor(record, found);
     if (note !== undefined) notes.push(note);
     if (change === undefined) continue;
     if (record.role === "DMARC") dmarc = policy;
+    if (record.role === "SPF" && change.current.length === 0) softSpf = before;
     if (managed) fresh.push(change);
     else existing.push(planOf(app, zoneId, [change]));
   }
   return {
     ...(fresh.length > 0 ? { main: planOf(app, zoneId, fresh) } : {}),
     ...(dmarc === undefined ? {} : { dmarc }),
+    ...(softSpf ? { softSpf } : {}),
     existing,
     notes,
   };
@@ -519,6 +543,7 @@ export async function syncMailDns(
             `OpsCrew didn't make the record that is there now. ${REPLACED[change.role]}`,
             "OpsCrew keeps the old value on this computer and shows it again when you destroy the mail server.",
           ]),
+      ...(own && plans.softSpf === true ? [softSpfText(mail.domain)] : []),
       ...(own && plans.dmarc !== undefined ? [dmarcText(plans.dmarc, mail.domain)] : []),
     ].join("\n");
     await writeFileAtomic(

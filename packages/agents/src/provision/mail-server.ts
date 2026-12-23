@@ -278,7 +278,7 @@ function sayRecords(
       ...[...own, ...mailDnsRecords(mail, dkim, "none").map(mailRecordText)].map(
         (line) => `  ${line}`,
       ),
-      `DMARC's p=none only watches, which is right while something else may send mail for ${mail.domain}. If only this server sends for it, set p=quarantine instead.`,
+      `SPF's ~all and DMARC's p=none only mark and watch, which is right while something else may send mail for ${mail.domain}. If only this server sends for it, set -all and p=quarantine instead.`,
     ].join("\n"),
   );
 }
