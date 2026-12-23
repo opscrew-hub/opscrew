@@ -1,19 +1,20 @@
 /**
  * The `swoole` image on Docker (T8307): `examples/laravel-app` with the pinned laravel/octane added
  * and the files of `__fixtures__/swoole-laravel` over it (a `config/octane.php` whose request time
- * limit is off, routes that report how a worker runs and hold a slow request, and a check of the
- * coroutine hooks), built from {@link renderPhpSwooleImage}'s Dockerfile with Swoole and with
- * OpenSwoole on PHP 8.4, and started as OpsCrew starts an app's container: uid 10001, every
- * capability dropped, no-new-privileges, a read-only file system with `/tmp` a 0700 tmpfs of uid
- * 10001, and no network. Requests come from inside the container (`docker exec … curl`), standing
- * in for kamal-proxy on loopback.
+ * limit is off, routes that report how a worker runs and hold a slow request, a check of the
+ * coroutine hooks) and a front end whose `.npmrc` holds a registry's token, built from
+ * {@link renderPhpSwooleImage}'s Dockerfile with Swoole and with OpenSwoole on PHP 8.4, and
+ * started as OpsCrew starts an app's container: uid 10001, every capability dropped,
+ * no-new-privileges, a read-only file system with `/tmp` a 0700 tmpfs of uid 10001, and no
+ * network. Requests come from inside the container (`docker exec … curl`), standing in for
+ * kamal-proxy on loopback.
  *
- * For each extension it checks that the image holds no compiler and passes `scanPhpImage`, that
- * the sizer's worker count and memory_limit take effect with OPcache on, that Octane's state file
- * holds OpsCrew's drain over the app's own settings, that outgoing TLS requests from coroutines run
- * side by side under `HOOK_ALL` (curl through the native curl hook, and PHP's streams), that a
- * request in flight at `docker stop` finishes with 200 before the container exits 0, and how long
- * an idle container takes to stop.
+ * For each extension it checks that the image holds no compiler and passes `scanPhpImage`, that the
+ * front end's build had the token and the image doesn't, that the sizer's worker count and
+ * memory_limit take effect with OPcache on, that Octane's state file holds OpsCrew's drain over the
+ * app's own settings, that outgoing TLS requests from coroutines run side by side under `HOOK_ALL`
+ * (curl through the native curl hook, and PHP's streams), that a request in flight at `docker stop`
+ * finishes with 200 before the container exits 0, and how long an idle container takes to stop.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build: the build downloads the
  * pinned images, tini, the PECL tarballs and the Composer packages. A BuildKit builder named by
@@ -26,6 +27,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeCommandRunner } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 import { localDocker, scanPhpImage } from "@opscrew/secops";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -74,15 +76,15 @@ const HARDENED = [
   "--cpus=4",
 ];
 
-/** Detection's facts for the example: no front-end build. */
+/** Detection's facts for the example, with the front end {@link prepareContext} gives it. */
 const FACTS: ProjectFacts = {
   name: "shop",
   languages: ["php"],
-  packageManager: "none",
+  packageManager: "npm",
   frameworks: [{ name: "laravel", path: "." }],
   appKind: "fullstack",
   platformExport: { platform: "none", evidence: [] },
-  build: {},
+  build: { buildCommand: "npm run build" },
   runtimeVersions: {},
   envVars: [],
   services: [],
@@ -91,6 +93,9 @@ const FACTS: ProjectFacts = {
   appDir: ".",
   git: {},
 };
+
+/** The registry's token in the app's `.npmrc`. */
+const NPM_TOKEN = fakeSecret("generic-password", "swoole-npm");
 
 const containers: string[] = [];
 const images: string[] = [];
@@ -112,7 +117,8 @@ const dockerEnv = (extra: Record<string, string> = {}) => ({
 });
 
 /**
- * The build context: the example app with the fixture's files over it, its routes added, and
+ * The build context: the example app with the fixture's files over it, its routes added, a front
+ * end without packages whose build records that `.npmrc` holds a token, and
  * {@link COMPOSER_PACKAGES} in its composer.json and composer.lock (Composer resolves them in a
  * build of its own, which writes only those two files back).
  */
@@ -127,6 +133,12 @@ function prepareContext(): string {
   cpSync(FIXTURE, context, { recursive: true });
   const web = join(context, "routes", "web.php");
   writeFileSync(web, `${readFileSync(web, "utf8")}\nrequire __DIR__.'/swoole-smoke.php';\n`);
+  const saw = "grep -q _authToken=. .npmrc && echo yes > saw-token.txt";
+  writeFileSync(
+    join(context, "package.json"),
+    JSON.stringify({ name: "shop", private: true, scripts: { build: saw } }),
+  );
+  writeFileSync(join(context, ".npmrc"), `//npm.example.com/:_authToken=${NPM_TOKEN}\n`);
   writeFileSync(join(context, ".dockerignore"), dockerignore(FACTS, true));
 
   const lock = join(dir, "lock");
@@ -320,9 +332,18 @@ describe.skipIf(SKIP !== undefined)("the swoole image on Docker", () => {
         facts: FACTS,
         extensions: composerExtensions(context),
         drainSeconds: DRAIN_SECONDS,
+        npmTokenFiles: [".npmrc"],
       };
       tag = build(context, options);
     }, THIRTY_MINUTES);
+
+    it("takes the registry's token out once the front end is built", () => {
+      const sh = ["run", "--rm", "--network=none", "--entrypoint=/bin/sh", tag, "-c"];
+      expect(docker([...sh, "cat /app/saw-token.txt /app/.npmrc"])).toBe(
+        "yes\n//npm.example.com/:_authToken=",
+      );
+      expect(docker([...sh, 'grep -rlF -e "$0" /app; true', NPM_TOKEN])).toBe("");
+    });
 
     it("holds no compiler, and OpsCrew's image check finds nothing", async () => {
       expect(await scan(tag)).toEqual([]);

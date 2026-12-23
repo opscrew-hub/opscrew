@@ -10,7 +10,8 @@
  *
  * The Octane case holds a request in flight past RoadRunner's 60 s pool default when the container
  * stops, with a longer drain, and checks it completes with 200 and the container exits 0 before
- * Docker's stop grace runs out.
+ * Docker's stop grace runs out. The standalone case's front end is built with a registry's token in
+ * `.npmrc`, which the image doesn't have.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build: the build downloads the
  * pinned images, tini and the apps' Composer packages.
@@ -22,6 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeCommandRunner } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 import { localDocker, scanPhpImage } from "@opscrew/secops";
 import { afterAll, describe, expect, it } from "vitest";
@@ -320,6 +322,13 @@ describe.skipIf(SKIP !== undefined)("the roadrunner image on Docker", () => {
     "serves a standalone app through its own worker, with no artisan step, and stops with exit 0",
     async () => {
       const ctx = context(STANDALONE);
+      const token = fakeSecret("generic-password", "rr-npm");
+      const saw = "grep -q _authToken=. .npmrc && echo yes > saw-token.txt";
+      writeFileSync(
+        join(ctx, "package.json"),
+        JSON.stringify({ name: "app", private: true, scripts: { build: saw } }),
+      );
+      writeFileSync(join(ctx, ".npmrc"), `//npm.example.com/:_authToken=${token}\n`);
       const options: PhpRoadRunnerOptions = {
         framework: "php",
         build: { phpVersion: "8.4" },
@@ -331,12 +340,22 @@ describe.skipIf(SKIP !== undefined)("the roadrunner image on Docker", () => {
           binary: false,
           packages: lockedPackages(ctx),
         },
-        facts: facts([]),
+        facts: {
+          ...facts([]),
+          packageManager: "npm",
+          build: { buildCommand: "npm run build" },
+        },
+        npmTokenFiles: [".npmrc"],
       };
       const image = renderPhpRoadRunnerImage(options);
       expect(image.warnings).toEqual([]);
       const tag = build(ctx, options);
       expect(await scan(tag)).toEqual([]);
+      const sh = ["run", "--rm", "--network=none", "--entrypoint=/bin/sh", tag, "-c"];
+      expect(docker([...sh, "cat /app/saw-token.txt /app/.npmrc"])).toBe(
+        "yes\n//npm.example.com/:_authToken=",
+      );
+      expect(docker([...sh, 'grep -rlF -e "$0" /app; true', token])).toBe("");
       const name = await start(tag, image.env, "/");
       expect(JSON.parse(curl(name, "/"))).toEqual({
         uid: 10001,

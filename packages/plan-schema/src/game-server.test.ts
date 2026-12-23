@@ -1289,6 +1289,15 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             out[key] = { ...(legacyOnly(value) as object), enum: [] };
             continue;
           }
+          // Feature 083: Swoole and RoadRunner, which its release gate opened.
+          if (key === "phpRuntime" && buildProperties) {
+            const runtime = value as { enum: string[] };
+            out[key] = {
+              ...(legacyOnly(value) as object),
+              enum: runtime.enum.filter((name) => name !== "swoole" && name !== "roadrunner"),
+            };
+            continue;
+          }
           // Feature 086: the health probes of Bun's and Deno's images, which hold no `node`.
           if (key === "probe" && buildProperties) {
             const probe = value as { enum: string[] };
