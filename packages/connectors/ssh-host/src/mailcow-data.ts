@@ -189,10 +189,22 @@ function dataParams(app: string, hostname: string, more: ScriptParams = {}): Scr
 
 /**
  * What bash reads before mailcow's own tool: `docker` notes a container that fails (`problems`) and
- * each data set that went through (`done`); `read` answers the restore's four questions, each once,
+ * each data set that went through (`done`), and has Redis write its data to the disk again when it
+ * did not, which mailcow's tool doesn't look at; `read` answers the restore's four questions, each once,
  * and stops the tool at any other question.
  */
 const GUARD = `docker() {
+  if [ "$1" = exec ] && [ "\${*: -2}" = 'redis-cli save' ]; then
+    # A copy it makes by itself at that moment is the usual reason: soon over.
+    for _try in 1 2 3 4 5 6 7 8 9 10 11 12; do
+      _said=$(command docker "$@" 2>&1)
+      printf '%s\\n' "$_said"
+      [ "\${_said##*$'\\n'}" != OK ] || return 0
+      sleep 5
+    done
+    echo "Redis did not save its data, which holds the DKIM keys" >> "$OPSCREW_WORK/problems"
+    return 1
+  fi
   command docker "$@"
   _opscrew=$?
   if [ "$_opscrew" -gt "$OPSCREW_ALLOWED" ] && { [ "$1" = run ] || [ "$1" = compose ]; }; then

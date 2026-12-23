@@ -48,6 +48,10 @@ case "$1 $2" in
       *container=*) [ ! -e "$S/bindings" ] || echo 'container=nginx-mailcow running Up 5 minutes (healthy)' ;;
       *) [ ! -e "$S/bindings" ] || echo c1 ;;
     esac ;;
+  'exec '*)
+    if [ -e "$S/fail-redis" ]; then echo 'MISCONF Errors writing to the disk'
+    elif [ -e "$S/busy-redis" ]; then rm "$S/busy-redis"; echo 'ERR Background save already in progress'
+    else echo OK; fi ;;
   'inspect '*) cat "$S/bindings" ;;
   'volume ls') exit 0 ;;
   'volume inspect')
@@ -202,7 +206,10 @@ if [ "$1" = backup ]; then
   mkdir -p "$folder"
   cp "$here/mailcow.conf" "$folder"
   touch "$folder/.$(uname -m)"
-  for set in vmail crypt redis rspamd postfix mariadb; do run -Pcvpf "$set"; done
+  for set in vmail crypt redis rspamd postfix mariadb; do
+    [ "$set" != redis ] || docker exec -e REDISCLI_AUTH c1 redis-cli save
+    run -Pcvpf "$set"
+  done
   exit 0
 fi
 for folder in "$at"/mailcow-*/; do folder=\${folder%/}; echo "[ 1 ] - $folder"; done

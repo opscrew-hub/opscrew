@@ -335,6 +335,7 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
 
   it.each<[string, () => void, string]>([
     ["a failed copy", () => put("fail-set", "redis"), "own backup failed"],
+    ["Redis did not save", () => put("fail-redis"), "Redis did not save its data"],
     ["too little disk", () => put("free", "1000"), "a full disk stops the mail"],
     ["mailcow stopped", () => remove("/state/bindings"), "does not run"],
     [
@@ -355,6 +356,13 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     },
     120_000,
   );
+
+  it("waits for a copy Redis makes by itself", () => {
+    setUp();
+    put("busy-redis");
+    ok(take());
+    expect(h.calls().filter((call) => call.endsWith("redis-cli save"))).toHaveLength(2);
+  }, 60_000);
 
   it("replaces everything, keeps the snapshot's password and opens the ports last", () => {
     withSnapshot();
