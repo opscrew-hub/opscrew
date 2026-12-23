@@ -64,7 +64,7 @@ import {
   readHomeNetwork,
   sshSourcesUnknown,
 } from "../home/network";
-import { carrierNatWarning } from "../home/texts";
+import { carrierNatWarning, outsideCheckByHand } from "../home/texts";
 import { checkUpdaterToken, UPDATER_TOKEN_VAR } from "../home/token";
 import { serverNetworkInputs } from "../network";
 import {
@@ -1038,6 +1038,7 @@ export function homeProvisionLines(plan: DeployPlan, home: OwnHomeRun | undefine
     sshFrom: home.sshFrom,
   });
   const router = homeForwards(forwards);
+  const byHand = outsideCheckByHand(plan);
   const settings = (forwards.ipv4 && !forwards.noNat) || forwards.aaaa;
   const when = proxied
     ? "so Cloudflare reaches your server"
@@ -1046,7 +1047,9 @@ export function homeProvisionLines(plan: DeployPlan, home: OwnHomeRun | undefine
     ...(settings
       ? [`Your router's settings (${when}):`, ...router.map((line) => `  ${line}`)]
       : router),
-    "Merge, then run `npx opscrew verify`, which checks from outside your home.",
+    byHand === undefined
+      ? "Merge, then run `npx opscrew verify`, which checks from outside your home."
+      : `Merge, then check from outside your home. ${byHand}`,
   ];
 }
 

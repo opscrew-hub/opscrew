@@ -1,3 +1,4 @@
+import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { homePlan, testContext, testPlan } from "../__fixtures__/plans";
 import type { RenderContext } from "../types";
@@ -209,6 +210,16 @@ describe("renderRunbook for a server the user owns", () => {
       expect(text).toContain("this app's A record at Cloudflare");
       expect(home({ proxied: false })).toContain("A (and AAAA, while your connection has IPv6)");
       expect(home({ ipv4: false })).toContain("this app's AAAA record");
+    });
+
+    it("says how to check from outside by hand for a repository that isn't on GitHub", () => {
+      const cicd = { provider: "forgejo-actions", registry: "forgejo-registry", branch: "main" };
+      const plan = DeployPlanSchema.parse({ ...homePlan(), cicd });
+      const text = renderRunbook(plan, ctx).content;
+      expect(text).toContain("### The outside check");
+      expect(text).toContain("works only for a repository on GitHub so far");
+      expect(text).toContain("Open the site on a phone with Wi-Fi turned off");
+      expect(text).not.toContain("opscrew-outside-check.yml");
     });
 
     it("uses the environment's commands", () => {

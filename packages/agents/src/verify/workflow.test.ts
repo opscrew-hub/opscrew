@@ -192,6 +192,9 @@ describe("checkWorkflowMatches (FR-6105)", () => {
         check: { enabled: true, runner: "actions" },
       },
     });
+    // Off GitHub the check has no files.
+    const gitlab = { ...withCheck.cicd, provider: "gitlab-ci" as const };
+    expect(generatedWorkflowPaths({ ...withCheck, cicd: gitlab })).not.toContain(CHECK_SCRIPT_PATH);
     const paths = generatedWorkflowPaths(withCheck);
     expect(paths).toContain(WORKFLOW_PATH);
     expect(paths).toContain(".github/workflows/opscrew-check.yml");

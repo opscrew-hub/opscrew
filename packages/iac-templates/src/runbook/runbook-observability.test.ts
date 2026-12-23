@@ -51,6 +51,15 @@ describe("the runbook's scheduled check", () => {
     expect(text).toContain("after 60 days without activity");
   });
 
+  it("is absent for a repository that isn't on GitHub, where the check has no workflow", () => {
+    const base = testPlan({ domain: "example.com" });
+    const cicd = { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" };
+    const plan = observed(DeployPlanSchema.parse({ ...base, cicd }), CHECK_ON);
+    const text = renderRunbook(plan, ctx).content;
+    expect(text).not.toContain("## The scheduled check");
+    expect(text).not.toContain("opscrew-check.yml");
+  });
+
   it("names this environment in its commands", () => {
     const staging = observed(
       inEnvironment(testPlan({ domain: "example.com" }), { name: "staging" }),

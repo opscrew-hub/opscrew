@@ -257,7 +257,7 @@ async function ownServerSshPorts(
  * mode, or a Portainer subdomain), the tunnel connector's Compose file
  * (`opscrew/runtime/cloudflared/compose.yaml`, which runs on the server), with origin TLS on a
  * server `pull.pem`, the client certificate (`values`) the site trusts, and on a server at home
- * the outside check's workflow (`renderOutsideCheckWorkflow`), one file every app of the
+ * the outside check's workflow (`renderOutsideCheckWorkflow`, on GitHub), one file every app of the
  * repository at home shares.
  *
  * A preview environment (ADR 0026), rendered with its env templates `previews.templates` (without
@@ -307,7 +307,9 @@ export function deploymentFiles(
   if (ctx.originTls !== undefined && plan.target.provider !== "portainer") {
     files.push(pullPemFile(plan, values));
   }
-  if (homeMode(plan)) files.push(renderOutsideCheckWorkflow());
+  if (homeMode(plan) && plan.cicd.provider === "github-actions") {
+    files.push(renderOutsideCheckWorkflow());
+  }
   return files;
 }
 

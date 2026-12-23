@@ -52,7 +52,7 @@ import { commandFlags } from "../environments/choice";
 import { approveLaterHint } from "../provision/plan-apply";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import type { ProvisionServices } from "../provision/types";
-import { adapterBlocked, gitClient, githubCoordinates, PlanRefusedError } from "../shared";
+import { adapterBlocked, PlanRefusedError, repositoryOf } from "../shared";
 import { readValidJson } from "../shared/files";
 import { ensureReportKey, type ReportKey, readReportKey } from "./key";
 import {
@@ -644,7 +644,15 @@ async function provisionWorker(
 export async function planUptimeTeardown(
   deps: Pick<
     PhaseDeps,
-    "paths" | "env" | "interactive" | "reporter" | "redactor" | "fetch" | "version" | "clock"
+    | "paths"
+    | "env"
+    | "interactive"
+    | "reporter"
+    | "redactor"
+    | "fetch"
+    | "version"
+    | "clock"
+    | "runner"
   >,
   plan: DeployPlan,
   input: {
@@ -656,7 +664,11 @@ export async function planUptimeTeardown(
   if (!usesUptimeWorker(plan) && (await readUptimeRecord(deps.paths)) === undefined) {
     return undefined;
   }
-  const { owner, repo } = input.github;
+  // Off GitHub, destroy resolved no repository there: the entry's id has the plan's own.
+  const { owner, repo } =
+    plan.cicd.provider === "github-actions"
+      ? input.github
+      : await repositoryOf(deps, plan).catch(() => ({ owner: undefined, repo: undefined }));
   const client = sharedCloudflareClient(deps, input.services);
   const repository = owner !== undefined && repo !== undefined ? `${owner}/${repo}` : undefined;
   const target = await uptimeTarget(deps.paths, plan, { client, repository });
@@ -720,7 +732,7 @@ async function uptimeState(deps: PhaseDeps, plan: DeployPlan): Promise<string[]>
   const record = await readUptimeRecord(deps.paths);
   const repository =
     record === undefined
-      ? await githubCoordinates(gitClient(deps)).then(({ owner, repo }) => `${owner}/${repo}`)
+      ? await repositoryOf(deps, plan).then(({ owner, repo }) => `${owner}/${repo}`)
       : undefined;
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, plan.app.key);
   const target = await uptimeTarget(deps.paths, plan, { client, repository });

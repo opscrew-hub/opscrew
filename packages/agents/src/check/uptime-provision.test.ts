@@ -21,6 +21,7 @@ import {
   createTestPhaseDeps,
   FakeEngine,
   FakeGitHub,
+  FakeGitPlatform,
   fakeCloudflare,
   fakeSharedCloudflare,
   planJsonFor,
@@ -194,6 +195,23 @@ describe.skipIf(!findExecutable("git"))("provision with the Cloudflare uptime Wo
     const seen = JSON.stringify([deps.reporter.lines, deps.audit.entries, handler.requests]);
     expect(seen).not.toContain(WEBHOOK_URL);
     expect(seen).not.toContain(key?.value);
+  });
+
+  it("applies the uptime plan for a repository on Forgejo too, under its own name there", async () => {
+    const cicd = { provider: "forgejo-actions", registry: "forgejo-registry", branch: "main" };
+    const s = await setup(DeployPlanSchema.parse({ ...workerPlan(), cicd }));
+    const url = "https://codeberg.org/alice/shop.git";
+    await s.git(s.root, "remote", "set-url", "origin", url);
+    await s.git(s.root, "remote", "set-url", "--push", "origin", s.bare);
+    const services = { ...s.services, github: null, gitPlatform: new FakeGitPlatform().client };
+    await runProvision(s.deps, { services });
+
+    const id = "alice/shop/shop/prod";
+    expect(s.account.uptime.namespace("opscrew-uptime")?.values.has(uptimeEntryKey(id))).toBe(true);
+    expect(s.account.uptime.scripts.get("opscrew-uptime")?.secrets.has(uptimeSecretName(id))).toBe(
+      true,
+    );
+    expect(s.deps.reporter.text()).not.toContain("The scheduled check does NOT run");
   });
 
   it("--plan-only shows the uptime plan with its hash and changes nothing in Cloudflare", async () => {

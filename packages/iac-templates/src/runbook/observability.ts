@@ -20,10 +20,12 @@ function diskText(plan: DeployPlan): string {
 
 /**
  * "The scheduled check", when the plan has it on: what it checks for this environment, what an
- * `opscrew-check` issue means and how to pause it. Nothing without the check.
+ * `opscrew-check` issue means and how to pause it. Nothing without the check, nor for a repository
+ * that isn't on GitHub, where the check has no workflow.
  */
 export function checkSection(plan: DeployPlan, environments?: readonly string[]): string[] {
   if (plan.observability?.check?.enabled !== true) return [];
+  if (plan.cicd.provider !== "github-actions") return [];
   const status = opscrew(plan, "status", environments);
   return [
     "## The scheduled check",

@@ -166,7 +166,8 @@ export async function provisionCheck(
   deps: PhaseDeps,
   input: {
     plan: DeployPlan;
-    github: GitHubSetup;
+    /** `undefined` for a repository on another platform, where only the uptime Worker checks. */
+    github: GitHubSetup | undefined;
     key?: CheckKey;
     server?: CheckServer;
     storeSecrets: boolean;
@@ -179,7 +180,7 @@ export async function provisionCheck(
 ): Promise<HostPlanOutcome | undefined> {
   const { plan, github, server, key } = input;
   await provisionUptime(deps, input.uptime, { command: input.command, phase: input.phase });
-  if (!checksInActions(plan)) return undefined;
+  if (!checksInActions(plan) || github === undefined) return undefined;
   const host =
     server === undefined || key === undefined
       ? undefined

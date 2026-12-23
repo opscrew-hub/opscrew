@@ -81,6 +81,7 @@ import {
   resumeCheck,
 } from "../check/provision";
 import {
+  checkLeftOut,
   repositoryCheckSettings,
   requireCheckSettingsPlace,
   requireUptimeSettings,
@@ -158,7 +159,6 @@ import {
   continuesHint,
   createsServer,
   ensureDeployKey,
-  githubCoordinates,
   type HostPlanOutcome,
   hasDeployment,
   hidesServerAddress,
@@ -198,7 +198,7 @@ import {
   readableDeployPause,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
-import { requireGitPlatformRemote } from "../shared/git-platform";
+import { gitHubOnlySettingWarnings, repositoryOf } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
 import {
   appMemoryMb,
@@ -757,18 +757,20 @@ async function provisionFlow(
   if (!options.planOnly || (options.approveHashes ?? []).length > 0) {
     await requireDeployCheckout(git, plan, phase);
   }
+  // What the plan has on and OpsCrew does only for a repository on GitHub.
+  const checkOff = checkLeftOut(plan);
+  for (const warning of [
+    ...gitHubOnlySettingWarnings(plan),
+    ...(checkOff === undefined ? [] : [checkOff]),
+  ]) {
+    deps.reporter.warn(warning);
+  }
   // The Cloudflare uptime Worker's plan, read-only now: its findings stop the run before anything
   // changes, its hash is told apart from the infrastructure's `--approve` hashes, and it is applied
   // at the check's step.
   const uptime = await planProvisionUptime(deps, {
     plan,
-    github:
-      plan.cicd.provider === "github-actions"
-        ? () => githubCoordinates(git)
-        : async () => {
-            const { remote } = await requireGitPlatformRemote(deps);
-            return { owner: remote.owner, repo: remote.repo };
-          },
+    github: () => repositoryOf(deps, plan),
     services,
     command: rerun,
     ask: options.planOnly !== true,
@@ -2961,39 +2963,37 @@ async function provisionFlow(
   });
   if (plan !== unrecorded) await writePlanIfChanged(deps, persisted(plan));
 
-  // 9b. The scheduled check: its key on the server (a host plan of its own, approved by its hash)
-  // where it reads the disk over SSH, then its secrets.
+  // 9b. The Cloudflare uptime Worker's entry, on every platform; then the scheduled check: its key
+  // on the server (a host plan of its own, approved by its hash) where it reads the disk over SSH,
+  // then its secrets.
   // A server this apply created got the key at its first boot (`created`).
   const keyServer =
     checkKey === undefined || github === undefined
       ? undefined
       : await checkKeyServer(deps, { plan, services, ownRun, key: checkKey, repository, created });
-  const checkHost =
-    github === undefined
-      ? undefined
-      : await provisionCheck(deps, {
-          plan,
-          github,
-          ...(checkKey !== undefined ? { key: checkKey } : {}),
-          ...(keyServer !== undefined
-            ? {
-                server: {
-                  ...keyServer,
-                  reach: {
-                    host: secretsTarget.host,
-                    port: ownRun?.sshPort ?? 22,
-                    user: "deploy",
-                    knownHosts: secretsTarget.knownHosts,
-                  },
-                },
-              }
-            : {}),
-          storeSecrets: options.secrets !== false,
-          services,
-          uptime,
-          command,
-          phase,
-        });
+  const checkHost = await provisionCheck(deps, {
+    plan,
+    github,
+    ...(checkKey !== undefined ? { key: checkKey } : {}),
+    ...(keyServer !== undefined
+      ? {
+          server: {
+            ...keyServer,
+            reach: {
+              host: secretsTarget.host,
+              port: ownRun?.sshPort ?? 22,
+              user: "deploy",
+              knownHosts: secretsTarget.knownHosts,
+            },
+          },
+        }
+      : {}),
+    storeSecrets: options.secrets !== false,
+    services,
+    uptime,
+    command,
+    phase,
+  });
   if (checkHost?.approval) {
     approvals.push(approvalEntry(checkHost.approval));
     plan = record(checkHost.applied || host?.applied === true);
