@@ -473,6 +473,19 @@ describe("container_event", () => {
     expect(await killedThenDied({ StopTimeout: 600, StopSignal: "SIGINT" }, "15", 300)).toBe(1);
   });
 
+  it.each([
+    ["sigint", "2"],
+    ["int", "2"],
+    ["SIGRTMIN", "34"],
+    ["SIGRTMIN+3", "37"],
+    ["rtmin+3", "37"],
+    ["SIGRTMAX", "64"],
+    ["SIGRTMAX-1", "63"],
+  ])("knows the stop signal %s, as Docker accepts it", async (StopSignal, number) => {
+    expect(await killedThenDied({ StopTimeout: 600, StopSignal }, number, 300)).toBe(0);
+    expect(await killedThenDied({ StopTimeout: 600, StopSignal }, "15", 300)).toBe(1);
+  });
+
   it("keeps the longer wait when another signal follows the stop", async () => {
     const h = await harness();
     stopsWith(h, { StopTimeout: 600 });

@@ -215,9 +215,22 @@ export class ContainerWatch {
   }
 }
 
-/** A signal's number, from its number or its name with or without `SIG`, as an image may give it. */
+/** The real-time signals' first and last numbers, as Docker counts them on Linux. */
+const RTMIN = 34;
+const RTMAX = 64;
+
+/**
+ * A signal's number, from its number or its name as Docker accepts it: in either case, with or
+ * without `SIG`, and the real-time ones counted from either end (`SIGRTMIN+3`, `SIGRTMAX-1`).
+ */
 function signalNumber(signal: string): number | undefined {
   if (/^\d+$/.test(signal)) return Number(signal);
-  const name = signal.startsWith("SIG") ? signal : `SIG${signal}`;
-  return (constants.signals as Partial<Record<string, number>>)[name];
+  const name = signal.toUpperCase().replace(/^SIG/, "");
+  const realTime = /^(?:RTMIN(?:\+(\d+))?|RTMAX(?:-(\d+))?)$/.exec(name);
+  if (realTime) {
+    return name.startsWith("RTMIN")
+      ? RTMIN + Number(realTime[1] ?? 0)
+      : RTMAX - Number(realTime[2] ?? 0);
+  }
+  return (constants.signals as Partial<Record<string, number>>)[`SIG${name}`];
 }
