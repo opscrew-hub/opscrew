@@ -57,9 +57,11 @@ export const STATIC_FLAVORS: readonly StaticFlavor[] = [
  * Dated static published price for OVHcloud High Speed Block Storage (net EUR per GB-month, excl.
  * VAT).
  *
- * Source: https://www.ovhcloud.com/en-ie/public-cloud/prices/ read 2026-12-12 (€0.000132/GB/hour
- * × 730h ≈ €0.0964/GB/month, billed hourly).
+ * Source: OVHcloud's public catalogue, `volume.high-speed.consumption` and
+ * `volume.high-speed-gen2.consumption`, read 2026-12-23 at
+ * https://eu.api.ovh.com/1.0/order/catalog/public/cloud?ovhSubsidiary=IE (€0.000119/GB/hour × 730h
+ * ≈ €0.0869/GB/month, billed hourly).
  */
-export const STATIC_VOLUME_PER_GB_MONTH_EUR = 0.0964;
-export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-12T00:00:00.000Z";
+export const STATIC_VOLUME_PER_GB_MONTH_EUR = 0.0869;
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-23T00:00:00.000Z";
 export const STATIC_VOLUME_PRICING_SOURCE = "https://www.ovhcloud.com/en-ie/public-cloud/prices/";

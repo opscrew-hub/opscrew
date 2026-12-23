@@ -62,6 +62,40 @@ describe("design's billing of each cost item", () => {
     expect(cost.breakdown[1]?.hourly?.currency).toBe("USD");
   });
 
+  it("prices Linode's backups at the plan's own price, not a percentage of the server's", async () => {
+    const lines = async (id: string) => {
+      const { offer, extras } = await offerOf("linode", id, "eu-central");
+      const cost = costFor(offer, extras, { backups: true, backupPercent: 21 });
+      expect(CostEstimateSchema.parse(cost)).toEqual(cost);
+      return { total: cost.monthly.amount, backups: cost.breakdown[1] };
+    };
+    expect(await lines("g6-dedicated-2")).toEqual({
+      total: 41,
+      backups: {
+        item: "Automated backups",
+        provider: "linode",
+        monthly: { amount: 5, currency: "USD" },
+        // $0.054 an hour for $36 a month, so $0.0075 for $5.
+        billing: "hourly",
+        hourly: { amount: 0.0075, currency: "USD" },
+      },
+    });
+    expect((await lines("g6-standard-1")).total).toBe(14.5);
+    expect((await lines("g6-nanode-1")).total).toBe(7);
+  });
+
+  it("keeps a live estimate live when the offer's own backup price came with it", async () => {
+    const { offer, extras } = await offerOf("linode", "g6-dedicated-2", "eu-central");
+    const live = { ...offer, source: "live" as const };
+    // Without the offer's price, the published percentage would make the estimate a dated one.
+    expect(costFor(live, extras, { backups: true }).source).toBe("live");
+    const { backupsMonthly: _own, ...percentage } = live;
+    expect(costFor(percentage, extras, { backups: true })).toMatchObject({
+      source: "static",
+      monthly: { amount: 43.56, currency: "USD" },
+    });
+  });
+
   it("bills Contabo's server monthly, with no hourly price", async () => {
     const { offer, extras } = await offerOf("contabo", "V153", "EU");
     const cost = costFor(offer, extras, { backups: true });

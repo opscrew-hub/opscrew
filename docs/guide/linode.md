@@ -61,7 +61,9 @@ reconciliation.
 ## Backups and snapshots
 
 - **Automatic backups:** Enabled on the Linode (`backups_enabled = true`) when your plan requests
-  backups (~21% of the Linode price). Automated backups are removed when the Linode is deleted.
+  backups, at the plan's own backup price: $2.50 a month for `g6-standard-1`, $5 for `g6-standard-2`
+  and `g6-dedicated-2`, $10 for `g6-standard-4` and `g6-dedicated-4` (before tax, as of 2026-12-23).
+  Automated backups are removed when the Linode is deleted.
 - **Whole-server snapshots (Custom Images):** `npx opscrew snapshot --server` captures the single
   boot disk as a private Linode Image (`POST /v4/images`, billed at $0.10/GB/month uncompressed) and
   `npx opscrew restore --server <id>` rebuilds the Linode in place from it. Before capturing or

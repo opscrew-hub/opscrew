@@ -43,11 +43,12 @@ describe("@opscrew/provider-netcup definition & connector (ADR 0029 D14)", () =>
     const all = await catalog.listOffers();
     expect(all.length).toBeGreaterThan(40);
     const nue = await catalog.listOffers("NUE");
-    expect(nue.some((o) => o.id === "vps-500-g12.5" && o.monthly.amount === 7.29)).toBe(true);
+    expect(nue.some((o) => o.id === "vps-500-g12.5" && o.monthly.amount === 8.68)).toBe(true);
     expect(nue.every((o) => o.location === "NUE" && o.provider === "netcup")).toBe(true);
     expect(await catalog.listOffers("UNKNOWN")).toEqual([]);
 
     const extras = await catalog.extras("NUE");
+    expect(extras.ipv4Monthly).toEqual({ amount: 0.5, currency: "EUR" });
     expect(extras.snapshotsIncluded).toBe(true);
     expect(extras.pricesIncludeVat).toBe(false);
     await expect(catalog.extras("UNKNOWN")).rejects.toThrow(/Unknown netcup location/);
