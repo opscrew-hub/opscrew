@@ -7,6 +7,7 @@ import type { PlanSummary, ResourceChange, ServerAdoptionApi } from "@opscrew/co
 import { exists, OpsCrewError } from "@opscrew/core";
 import type { CloudProvider } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { OTHER_ORIGIN_VALUE, PORTAINER_ORIGIN_VALUE, SENSITIVE_VALUE } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, FakeEngine, FakeServers } from "../testing";
 import { applyWithConnectorRemoval } from "./connector-removal";
@@ -372,6 +373,44 @@ describe("applyWithConnectorRemoval", () => {
     });
     expect(result.ok).toBe(true);
     expect(s.engine.calls).toEqual(["state-rm", "plan", "apply"]);
+  });
+
+  it("takes Portainer's address under an older plan's mask for the one OpsCrew passes now, and nothing else (#492)", async () => {
+    const PASSED = "https://192.0.2.44:9443";
+    /** Applies a plan saved with the mask `saved`, planned again with the address `now`. */
+    const run = async (saved: string, now: string) => {
+      const s = await setup(TEARDOWN);
+      Object.assign(s.run.env, { TF_VAR_portainer_origin: PASSED });
+      const plan = (value: string) => ({
+        ...planJson(TEARDOWN, { [SERVER]: APP_ID }),
+        variables: { ...VARIABLES, portainer_origin: { value } },
+      });
+      s.approved = { ...s.approved, planJson: plan(saved) };
+      s.engine.scenario.planJson = plan(now);
+      return s;
+    };
+    for (const saved of [SENSITIVE_VALUE, PORTAINER_ORIGIN_VALUE]) {
+      const s = await run(saved, PASSED);
+      const { approved } = s;
+      const result = await applyWithConnectorRemoval(s.run, approved, {
+        allowDestroy: true,
+        replan: s.replan,
+      });
+      expect(result.ok, saved).toBe(true);
+    }
+    for (const [saved, now] of [
+      [SENSITIVE_VALUE, "https://192.0.2.45:9443"],
+      [PORTAINER_ORIGIN_VALUE, "https://192.0.2.45:9443"],
+      [OTHER_ORIGIN_VALUE, PASSED],
+    ] as const) {
+      const s = await run(saved, now);
+      const error = await stopOf(s);
+      expect(error.message, saved).toContain(
+        "  variable portainer_origin: not the approved plan's value",
+      );
+      expect(error.message).not.toContain("192.0.2.");
+      expect(s.engine.applied).toEqual([]);
+    }
   });
 
   it("says the server is cancelled already when it cannot be taken out of the state", async () => {

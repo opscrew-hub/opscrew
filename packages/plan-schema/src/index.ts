@@ -216,6 +216,7 @@ export {
   PublicPortSchema,
   PublicPortsSchema,
   publicPortsOf,
+  rendersServerFirewall,
   type SharedPort,
   SharedPortSchema,
   SharedPortsSchema,

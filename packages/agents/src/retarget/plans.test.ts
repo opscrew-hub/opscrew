@@ -4,8 +4,8 @@ import { join } from "node:path";
 import type { PlanSummary, ResourceMove } from "@opscrew/contracts";
 import { Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { SENSITIVE_VALUE } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
-import { SENSITIVE_VALUE } from "../provision";
 import { savedPlanOf, writePlanSidecar } from "../provision/plan-apply";
 import { isDnsRecordCountMove, planBounded } from "./plans";
 

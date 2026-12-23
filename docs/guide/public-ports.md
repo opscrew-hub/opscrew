@@ -71,15 +71,38 @@ same time during a rolling deploy.
      `inet opscrew-firewall` nftables table admits each declared port on both `chain input` and
      Docker-DNAT `chain forward` while continuing to drop every other published port.
    - Extra database or worker servers never receive `app.publicPorts`.
+   - When other apps share the server, their public ports are opened by the first app's plan (see
+     [Apps that share a server](#apps-that-share-a-server)).
    - During a move between servers (`opscrew retarget`), both the new app server and the previous
      app server keep `public_ports` open until the old server is removed after cutover.
 3. **Your own server (`target.provider: own`):** `opscrew provision` opens each declared port in
-   `ufw` under the `opscrew-public-port` comment through a hash-approved host plan, removes stale
-   `opscrew-public-port` rules when you remove a port (on unshared servers), and cleans them up on
-   `opscrew destroy --undo-host` without touching your own rules.
-4. **Security checks (`opscrew secure` and plan policies):** permits the exact ports and protocols
+   `ufw` under the `opscrew-public-port` comment through a hash-approved host plan. It removes the
+   rule when you remove the port, unless another app on the server uses that port. `opscrew destroy`
+   closes the app's ports the same way. Your own rules are never touched.
+4. **A native LinuxGSM game on a server OpsCrew created:** provision also opens the game's ports in
+   the server's own firewall (`ufw`), under the comment `opscrew-game-port <app>`, and closes them
+   when you remove the port or the game.
+5. **Security checks (`opscrew secure` and plan policies):** permits the exact ports and protocols
    declared in `app.publicPorts` on the app server while continuing to block any undeclared port,
    wrong protocol, or public database/admin port.
+
+## Apps that share a server
+
+Several apps can run on one server, and two of them can't use the same port. OpsCrew keeps a small
+note on the server for each app, which lists its ports. For a game, the note also lists the ports
+only the server itself uses, such as RCON, so another game never takes them while the first one is
+stopped. An app without a website has `web: false` in its note, so several of them can share a
+server without a domain.
+
+- **On a server of yours,** each app's provision opens and closes its own ports.
+- **On a server OpsCrew created,** the cloud provider's firewall belongs to the first app. After you
+  add, change or remove another app with public ports, go to the first app's folder and run
+  `npx opscrew design`, then `npx opscrew provision`. Design writes the other apps' ports in its plan
+  as `target.sharedPorts`; don't write them yourself.
+
+See [A second app on another app's server](shared-server.md#ports-other-than-the-webs), and for games
+[Several games on one server](game-server-agent.md#several-games-on-one-server), where OpsCrew also
+picks free ports for you.
 
 ## Safety rules and limits
 

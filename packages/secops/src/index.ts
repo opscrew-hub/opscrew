@@ -73,6 +73,7 @@ export {
 } from "./php-runtime";
 export {
   blockingPolicyFailures,
+  closedPublicPorts,
   type DataEncryptionPolicyInput,
   type EvaluatePlanPoliciesOptions,
   type ExistingOwnFirewallServer,
@@ -86,11 +87,20 @@ export {
   evaluateHeadscalePolicies,
   evaluatePlanPolicies,
   existingOwnFirewallServers,
+  expectedTunnelIngress,
   type GiteaPolicyInput,
   type HeadscalePolicyInput,
+  isMaskedValue,
+  OTHER_ORIGIN_VALUE,
+  OTHER_ROOT_CLOUDFLARE_TYPES,
+  type PlanKind,
   type PlannedServerFirewallUpdate,
+  PORTAINER_ORIGIN_VALUE,
+  SENSITIVE_VALUE,
   type ServerFirewallNetworks,
   serverFirewallUpdates,
+  TUNNEL_ROOT_CLOUDFLARE_TYPES,
+  type TunnelRoute,
 } from "./policies";
 export {
   type ProxyAdditionsContext,

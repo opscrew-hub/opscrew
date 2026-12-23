@@ -930,9 +930,12 @@ const ClaimSchema = z
     hostnames: spaceList,
     homeIpv4: z.boolean().optional(),
     publicPorts: spaceList.optional(),
+    loopbackPorts: spaceList.optional(),
+    web: z.literal(false).optional(),
   })
-  .transform(({ homeIpv4, ...claim }) => ({
+  .transform(({ homeIpv4, loopbackPorts, ...claim }) => ({
     ...claim,
+    linuxGsmPorts: loopbackPorts,
     home: homeIpv4 === undefined ? undefined : { ipv4: homeIpv4 },
   }));
 
