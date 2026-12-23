@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { RCON_LIMITS } from "../game-rcon/adapter";
 import type { ControlAuditEntry } from "./audit";
 import {
   type ControlBounds,
@@ -6,6 +7,8 @@ import {
   type ControlRconPort,
   type ControlReply,
   createControlDispatcher,
+  GAME_CHECK_LIMIT_MS,
+  RCON_RUN_LIMIT_MS,
   type RconState,
 } from "./dispatch";
 import { type ControlHandler, GAME_CONTROL_HANDLERS } from "./handlers";
@@ -300,6 +303,42 @@ describe("the checks of D4, in order, each sending nothing", () => {
   });
 });
 
+describe("bounds whose parameters can't be checked", () => {
+  it("audits a pattern that doesn't compile, runs nothing and frees the slot", async () => {
+    const f = fake();
+    const broken: ControlBounds = {
+      allowedActions: ["status"],
+      controls: [
+        {
+          id: "test.echo",
+          version: 1,
+          handler: "test.ping",
+          params: { note: { type: "string", pattern: "^[a-z$", maxLength: 8 } },
+        },
+        { id: "gamesrv.status", version: 1, handler: "status" },
+      ],
+    };
+    const dispatch = createControlDispatcher(broken, f.ports, HANDLERS);
+    const reply = await dispatch(request("test.echo", 1, { note: "hidden" }));
+    expect(reply).toMatchObject({ ok: false, requestId: "req-1", code: "failed" });
+    expect(reply.error).toContain("nothing ran");
+    expect(f.audits).toEqual([
+      {
+        requestId: "req-1",
+        action: "control",
+        controlId: "test.echo",
+        controlVersion: 1,
+        handler: "test.ping",
+        outcome: "refused",
+        code: "failed",
+      },
+    ]);
+    expect(JSON.stringify([reply, f.audits])).not.toContain("hidden");
+    expect(f.sent).toEqual([]);
+    expect((await dispatch(request("gamesrv.status", 1))).ok).toBe(true);
+  });
+});
+
 describe("running a control", () => {
   it("calls the action port with the control's arguments and adds its id and version", async () => {
     const f = fake();
@@ -507,6 +546,51 @@ describe("an exception in the RCON path", () => {
       expect((await dispatch(kick)).ok).toBe(true);
     });
   }
+});
+
+describe("a host's promise that never settles", () => {
+  const never = () => new Promise<never>(() => {});
+  const cases: [string, number, (f: Fake) => void, "none" | "unknown"][] = [
+    [
+      "gameRunning()",
+      GAME_CHECK_LIMIT_MS,
+      (f) => vi.mocked(f.rcon.gameRunning).mockImplementationOnce(never),
+      "none",
+    ],
+    [
+      "run()",
+      RCON_RUN_LIMIT_MS,
+      (f) => vi.mocked(f.rcon.run).mockImplementationOnce(never),
+      "unknown",
+    ],
+  ];
+  for (const [name, limit, arrange, receipt] of cases) {
+    it(`${name}: ends at its limit with ${receipt}, audited, and frees the slot`, async () => {
+      vi.useFakeTimers();
+      try {
+        const f = fake();
+        arrange(f);
+        const dispatch = createControlDispatcher(BOUNDS, f.ports, HANDLERS);
+        const first = dispatch(request("players.list", 1));
+        await vi.advanceTimersByTimeAsync(limit - 1);
+        expect(refusal(await dispatch(request("players.list", 1)))).toBe("busy");
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await first).toMatchObject({ ok: false, code: "failed", receipt });
+        expect(f.audits.at(-1)).toMatchObject({ outcome: "failed", receipt });
+        expect((await dispatch(request("players.list", 1))).ok).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  }
+
+  it("gives RCON longer than its longest session takes", () => {
+    const { commandTimeoutMs, messageWindowMs, maxSteps } = RCON_LIMITS;
+    expect(RCON_RUN_LIMIT_MS).toBeGreaterThan(
+      2 * commandTimeoutMs + maxSteps * (commandTimeoutMs + messageWindowMs),
+    );
+  });
 });
 
 describe("one at a time", () => {

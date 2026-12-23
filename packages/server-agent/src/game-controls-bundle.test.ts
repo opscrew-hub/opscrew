@@ -246,8 +246,10 @@ describe("the game controls fragment", () => {
     expect(GAME_CONTROLS_SCRIPT).not.toMatch(/zod/i);
   });
 
-  it("stays under 64 KiB", () => {
-    expect(Buffer.byteLength(GAME_CONTROLS_SCRIPT, "utf8")).toBeLessThan(64 * 1024);
+  // Half of it is feature 089's JSON adapter, for the native sync of Arma Reforger's config. The
+  // native agent embeds this fragment beside the config and query ones, in at most 256 KiB.
+  it("stays under 96 KiB", () => {
+    expect(Buffer.byteLength(GAME_CONTROLS_SCRIPT, "utf8")).toBeLessThan(96 * 1024);
   });
 
   it("holds no secret-shaped literal", () => {

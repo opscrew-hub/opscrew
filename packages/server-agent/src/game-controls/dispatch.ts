@@ -119,6 +119,27 @@ const RCON_STATE_REFUSALS: Readonly<
 };
 
 /**
+ * The most time the check whether the game runs may take: past it, nothing was sent. The host's own
+ * check gives up earlier.
+ */
+export const GAME_CHECK_LIMIT_MS = 15_000;
+
+/**
+ * The most time one control's RCON may take: past it, its command may have run. Over the longest
+ * session `RCON_LIMITS` allows: connect, log in, then four commands with their message windows.
+ */
+export const RCON_RUN_LIMIT_MS = 45_000;
+
+/** `work`, or a rejection after `ms`: a host's promise that never settles can't hold `busy`. */
+function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Timed out.")), ms);
+    const done = () => clearTimeout(timer);
+    work.then(resolve, reject).then(done, done);
+  });
+}
+
+/**
  * Makes the dispatcher of one agent: a function that runs a control request through D4's checks,
  * in order (the rate limit, `busy`, `not-granted`, `stale-version`, `no-handler`, `invalid-args`,
  * then for RCON handlers RCON's state and `game-stopped`), then its handler. One control runs at a
@@ -197,8 +218,19 @@ export function createControlDispatcher(
         );
       }
       // 5. The arguments.
-      const params = controlParams(handler, control);
-      const checked = checkBoundArgs(handler, control, request.args);
+      let params: ReturnType<typeof controlParams>;
+      let checked: ReturnType<typeof checkBoundArgs>;
+      try {
+        params = controlParams(handler, control);
+        checked = checkBoundArgs(handler, control, request.args);
+      } catch {
+        // The bounds' own parameters are at fault, such as a pattern that doesn't compile.
+        return refuse(
+          "failed",
+          "The agent couldn't check the arguments against the approved plan, so nothing ran; fix the control's params in the plan and apply it.",
+          { ...named, handler: control.handler },
+        );
+      }
       if (!checked.ok) {
         return refuse("invalid-args", checked.error, { ...named, handler: control.handler });
       }
@@ -246,7 +278,7 @@ export function createControlDispatcher(
       let gameRunning: boolean;
       try {
         state = rcon.state();
-        gameRunning = state === "ready" && (await rcon.gameRunning());
+        gameRunning = state === "ready" && (await within(GAME_CHECK_LIMIT_MS, rcon.gameRunning()));
       } catch {
         return failed(
           "none",
@@ -265,7 +297,10 @@ export function createControlDispatcher(
       }
       let result: RconControlReply;
       try {
-        result = await rcon.run(control.handler, checked.args, requestId);
+        result = await within(
+          RCON_RUN_LIMIT_MS,
+          rcon.run(control.handler, checked.args, requestId),
+        );
       } catch {
         return failed(
           "unknown",
