@@ -252,6 +252,22 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     if (result.status === 0) h.run(`mv '${STORE}/${id}.taking' '${STORE}/${id}'`);
     return result;
   };
+  /** The settings in the snapshot {@link ID}, changed by the shell lines `change` in their folder. */
+  const editSettings = (change: string) =>
+    ok(
+      h.run(
+        [
+          `cd '${STORE}/${ID}' && mkdir x && tar -C x -xf mailcow-settings.tar && cd x && {`,
+          change,
+          "} && cd .. && tar -C x -cf mailcow-settings.tar $(cat x/.names 2>/dev/null || echo mailcow.conf commit arch files.tar) && rm -rf x",
+        ].join("\n"),
+      ),
+    );
+  /** The user's files in the snapshot {@link ID}, made by `make` in an empty folder. */
+  const editFiles = (make: string, names: string, options = "") =>
+    editSettings(
+      `mkdir -p y/data/hooks && (cd y && ${make}) && tar -C y -P ${options} -cf files.tar ${names} && rm -rf y`,
+    );
   const restorePlan = (id = ID) =>
     planMailcowRestore({ ...NAMED, id, about: ABOUT, safety: SAFETY }).steps;
   const restore = (id = ID) =>
@@ -351,6 +367,94 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     expect(h.exists("/state/exposed")).toBe(false);
     expect(h.exists("/srv/apps/post/.mailcow-restore")).toBe(false);
   }, 180_000);
+
+  it.each<[string, () => void, string]>([
+    ["no processor it knows", () => editSettings("echo ../../x > arch"), "which processor"],
+    [
+      "one more file with the settings",
+      () => editSettings("touch extra && echo 'mailcow.conf commit arch files.tar extra' > .names"),
+      "could not read the settings",
+    ],
+    [
+      "a file outside mailcow's folder",
+      () => editFiles("echo x > ../out", "data/hooks/../../../out"),
+      "none of those a user adds",
+    ],
+    [
+      "a file named by its whole path",
+      () => editFiles("echo x > a", "a", "--transform 's|^a$|/etc/cron.d/a|'"),
+      "none of those a user adds",
+    ],
+    [
+      "one of mailcow's own files",
+      () => editFiles("echo x > update.sh", "update.sh"),
+      "none of those a user adds",
+    ],
+    [
+      "a link",
+      // As tar itself writes one: not every test machine can make a link.
+      () =>
+        editFiles(
+          "echo x > data/hooks/a && ln data/hooks/a data/hooks/b",
+          "data/hooks/a data/hooks/b",
+        ),
+      "none of those a user adds",
+    ],
+    [
+      "a command in a setting",
+      () => editSettings("echo 'TZ=$(touch /srv/ran)' >> mailcow.conf"),
+      "The setting TZ",
+    ],
+    [
+      "a command in the database's password",
+      () => editSettings("echo 'DBPASS=x;id' >> mailcow.conf"),
+      "The setting DBPASS",
+    ],
+  ])(
+    "changes nothing when the snapshot holds %s",
+    (_name, arrange, said) => {
+      withSnapshot();
+      arrange();
+      const result = restore();
+      expect(result.status).toBe(3);
+      expect(result.stderr).toContain(said);
+      expect(result.stderr).toContain("nothing was changed");
+      expect(mails()).toBe("of later");
+      expect(isClosed()).toBe(false);
+      expect(wasMarked("restoring")).toBe(false);
+    },
+    120_000,
+  );
+
+  it("takes settings with quotes and gives mailcow's own restore the database's alone", () => {
+    withSnapshot();
+    const body = `WATCHDOG_NOTIFY_WEBHOOK_BODY='{"content": "**\${SUBJECT}**; $(x)"}'`;
+    editSettings(
+      `cat >> mailcow.conf <<'END'\nWATCHDOG_SUBJECT="Watchdog ALERT"\n${body}\nOTHER=$(id)\nEND`,
+    );
+    ok(restore());
+    expect(conf()).toContain('WATCHDOG_SUBJECT="Watchdog ALERT"');
+    expect(conf()).toContain(body);
+    expect(conf()).not.toContain("OTHER");
+  }, 120_000);
+
+  it("leaves links among the user's files out of a snapshot", () => {
+    setUp();
+    h.write(`${MAILCOW}/data/conf/postfix/extra.cf`, "message_size_limit = 1\n");
+    const linked = h.run(
+      `ln -s extra.cf '${MAILCOW}/data/hooks-link' && [ -L '${MAILCOW}/data/hooks-link' ]`,
+    );
+    // Git Bash copies the file instead where Windows allows no link.
+    if (linked.status !== 0) return;
+    h.run(
+      `mkdir -p '${MAILCOW}/data/hooks/postfix' && ln -s ../../conf/postfix/extra.cf '${MAILCOW}/data/hooks/postfix/own.sh'`,
+    );
+    ok(take());
+    const inside = h.run(
+      `cd '${STORE}/${ID}' && tar -xf mailcow-settings.tar -O files.tar | tar -tf -`,
+    );
+    expect(inside.stdout.trim()).toBe("data/conf/postfix/extra.cf");
+  }, 60_000);
 
   it("counts the room of what it replaces as free", () => {
     withSnapshot();

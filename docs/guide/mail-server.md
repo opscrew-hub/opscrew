@@ -166,6 +166,8 @@ leaves out: `mailcow.conf` and the files mailcow's documentation has you add, su
 [off-server copy](snapshots.md#an-encrypted-copy-off-the-server) work as they do for an app.
 
 - It is one whole: `--skip` is refused.
+- It leaves out links among the files you added, which mailcow's containers can't follow. Copy the
+  file itself into mailcow's folder instead.
 - It doesn't hold changes you made to mailcow's own files, other than the sender lists its web page
   edits. Make changes in the override files its documentation names instead.
 - mailcow's backup runs in a helper image that mailcow doesn't pin to a version, so the server uses

@@ -127,6 +127,16 @@ const RESTORED_SETTINGS = [
   "WEBAUTHN_ONLY_TRUSTED_VENDORS",
 ];
 
+/** The database's settings, which mailcow's own restore reads from the snapshot's `mailcow.conf`. */
+const DATABASE_SETTINGS = ["DBNAME", "DBUSER", "DBPASS", "DBROOT"];
+
+/**
+ * What a restored setting's value may be, as an extended regular expression: mailcow's own scripts
+ * run `mailcow.conf` as shell commands, so nothing that would start one.
+ */
+const SAFE_VALUE =
+  "('[^']*'|\"([^\"\\\\`$]|\\\\.|\\$\\{?[A-Za-z_]+\\}?)*\"|[A-Za-z0-9_.,:/@%+=~^#!*?-]*) *";
+
 const SnapshotIdSchema = z.string().regex(/^[0-9A-Za-z]{1,80}$/, { message: "must be an id" });
 
 const NamedSchema = z.strictObject({
@@ -312,8 +322,13 @@ uname -m > "$settings/arch"
   set -f
   git ls-files -z --others -- $USER_FILES
   git diff --name-only --diff-filter=d -z HEAD -- "$EDITED_FILES"
-) > "$work/files" || fail "OpsCrew could not list the files you added to mailcow, so it copied nothing."
-tar -C "$MAILCOW_DIR" --null --no-recursion -T "$work/files" -cf "$settings/files.tar" 2>>"$LOG" ||
+) > "$work/found" || fail "OpsCrew could not list the files you added to mailcow, so it copied nothing."
+# Not links: mailcow's containers can't follow them, and a restore takes plain files only.
+(
+  cd "$MAILCOW_DIR"
+  xargs -0 -r sh -c 'for file; do if [ -f "$file" ] && [ ! -L "$file" ]; then printf "%s\\0" "$file"; fi; done' _
+) < "$work/found" > "$work/files" || fail "OpsCrew could not list the files you added to mailcow, so it copied nothing."
+tar -C "$MAILCOW_DIR" --hard-dereference --null --no-recursion -T "$work/files" -cf "$settings/files.tar" 2>>"$LOG" ||
   fail "OpsCrew could not copy the files you added to mailcow. See $LOG."
 # A file that changes while it is read is mail that arrives: tar's code 1.
 run_tool backup 1 all
@@ -506,9 +521,32 @@ KNOWN
 )" ]
 }`;
 
+/** A `case` pattern for the files a snapshot may put into mailcow's folder. */
+const USER_FILE_PATTERN = USER_FILES.flatMap((path) => [path, `${path}/*`]).join("|");
+
+/**
+ * `plain_files <archive>`: it holds plain files only, no folder, link or device. `user_files
+ * <archive>`: only files a user adds to mailcow, none outside its folder.
+ */
+const ARCHIVE_CHECKS = `plain_files() {
+  listed=$(tar -tvf "$1" 2>>"$LOG" </dev/null) || return 1
+  [ -z "$(printf '%s\\n' "$listed" | grep . | grep -v '^-')" ]
+}
+user_files() {
+  names=$(tar -tf "$1" 2>>"$LOG" </dev/null) || return 1
+  while IFS= read -r name; do
+    case "$name" in /*) return 1 ;; esac
+    case "/$name/" in */../*) return 1 ;; esac
+    case "$name" in ''|${USER_FILE_PATTERN}) ;; *) return 1 ;; esac
+  done <<EOF
+$names
+EOF
+}`;
+
 const RESTORE = `${MAILCOW_SCRIPT_FUNCTIONS}
 ${DATA_FUNCTIONS}
 ${TOOL_KNOWN}
+${ARCHIVE_CHECKS}
 lock
 is_ours && marked installed || fail "mailcow is not set up on this server yet, so nothing was changed. Run opscrew provision first."
 tool_known || fail "mailcow's own restore on this server asks something else than OpsCrew knows, so nothing was changed. Update OpsCrew, then run opscrew restore again."
@@ -528,8 +566,15 @@ install -d -m 0700 "$work"
 install -d -m 0755 "$work/out" "$work/out/mailcow-snapshot"
 saved="$work/settings"
 install -d -m 0700 "$saved"
-tar -C "$saved" -xf "$from/$SETTINGS_FILE" mailcow.conf commit arch files.tar 2>>"$LOG" ||
+[ "$(tar -tf "$from/$SETTINGS_FILE" 2>>"$LOG" | tr '\\n' ' ')" = 'mailcow.conf commit arch files.tar ' ] &&
+  plain_files "$from/$SETTINGS_FILE" &&
+  tar -C "$saved" -xf "$from/$SETTINGS_FILE" 2>>"$LOG" ||
   fail "OpsCrew could not read the settings in the snapshot $ID, so nothing was changed. See $LOG."
+plain_files "$saved/files.tar" && user_files "$saved/files.tar" ||
+  fail "The snapshot $ID holds a file that is none of those a user adds to mailcow, so nothing was changed."
+unsafe=$(grep -E "^($(printf '%s' "$KEYS $DATABASE" | tr ' ' '|'))=" "$saved/mailcow.conf" | grep -vE "^[A-Z_]+=$SAFE_VALUE\\$" | head -n 1 | cut -d = -f 1)
+[ -z "$unsafe" ] ||
+  fail "The setting $unsafe in the snapshot $ID holds something that could run as a command, so nothing was changed."
 [ "$(setting "$saved" MAILCOW_HOSTNAME)" = "$HOST" ] ||
   fail "The snapshot $ID is of another mail server than $HOST, so nothing was changed."
 [ "$(setting "$saved" MAILDIR_SUB)" = "$(conf_value MAILDIR_SUB)" ] ||
@@ -540,6 +585,10 @@ ${RELEASE_FITS} ||
   fail "This server's mailcow is older than the one the snapshot $ID is of, so nothing was changed. Update mailcow here first (./update.sh in $MAILCOW_DIR, as root)."
 # The rspamd data of another processor doesn't work here: mailcow leaves it out, and so do we.
 arch=$(cat "$saved/arch")
+case "$arch" in
+  x86_64|aarch64) ;;
+  *) fail "The snapshot $ID does not say which processor it is of, so nothing was changed." ;;
+esac
 sets=$SETS
 volumes='vmail vmail-index crypt redis postfix rspamd'
 if [ "$arch" != "$(uname -m)" ]; then
@@ -573,7 +622,9 @@ for set in $SETS; do
     fail "OpsCrew could not prepare the snapshot $ID. Check the free disk space. Nothing was changed."
 done
 : > "$folder/.$arch"
-(umask 077 && cat "$saved/mailcow.conf" > "$folder/mailcow.conf")
+# mailcow's own restore runs this file, for the database's settings alone.
+(umask 077 && grep -E "^($(printf '%s' "$DATABASE" | tr ' ' '|'))=" "$saved/mailcow.conf" > "$folder/mailcow.conf") ||
+  fail "The snapshot $ID does not say how to open its database, so nothing was changed."
 
 # From here on: every port on the server itself first, and mailcow stopped.
 rm -f "$STATE_DIR/secured"
@@ -745,6 +796,8 @@ ${there}`,
     ABOUT: about,
     SAFETY: safety ?? "",
     KEYS: RESTORED_SETTINGS.join(" "),
+    DATABASE: DATABASE_SETTINGS.join(" "),
+    SAFE_VALUE,
   });
   return {
     // Asked for by hand each time: whatever is there is replaced.
