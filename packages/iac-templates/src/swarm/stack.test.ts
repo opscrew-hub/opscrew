@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose/Swarm interpolation in expected YAML, not JavaScript templates.
 import { sha256Hex } from "@opscrew/core";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type AppBuild, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
@@ -14,6 +14,7 @@ import {
 } from "../portainer-target";
 import { portainerTestPlan, TEST_ENV } from "../portainer-target/__fixtures__/plans";
 import type { RuntimeContext } from "../runtime";
+import { appHealthcheck } from "../runtime/healthcheck";
 import { withBuild, withProcesses, withSqlite } from "../workflow/__fixtures__/plans";
 import {
   hasSwarmCaddyCapabilities,
@@ -646,6 +647,73 @@ describe("renderSwarmStack", () => {
       /the image ghcr\.io\/acme\/shop:latest, which is not a GitHub Container Registry image pinned by digest/,
     );
     expect(refusal(swarmPlan(), testContext(), { image: IMAGE })).toBe("rendered");
+  });
+});
+
+describe("the app's health check on a Swarm", () => {
+  /** A Swarm plan whose image `builder` builds for `language`, probed with `probe`. */
+  function builtPlan(
+    builder: AppBuild["builder"],
+    language: AppBuild["runtime"]["language"],
+    probe: AppBuild["probe"],
+  ): DeployPlan {
+    const plan = withBuild(swarmPlan({ web: { mode: "caddy" } }), builder, {
+      language,
+      version: "1.0",
+    });
+    const build = { ...(plan.app.build as AppBuild), probe };
+    return DeployPlanSchema.parse({ ...plan, app: { ...plan.app, build } });
+  }
+  const healthcheckOf = (plan: DeployPlan) =>
+    render(plan).doc.services.app?.healthcheck as { test: string[] } | undefined;
+
+  it.each([
+    ["python", "generated-dockerfile", "python", "python"],
+    ["ruby", "generated-dockerfile", "ruby", "env"],
+    ["php", "generated-dockerfile", "php", "php"],
+    ["elixir", "generated-dockerfile", "bash", "bash"],
+    ["node", "generated-dockerfile", "node", "node"],
+    ["node (static site)", "generated-dockerfile", "wget", "wget"],
+    ["go", "buildpacks", "bash", "/cnb/lifecycle/launcher"],
+    ["ruby", "railpack", "ruby", "env"],
+    ["rust", "railpack", "bash", "bash"],
+  ] as const)(
+    "probes a %s image from %s with what it holds, as Compose does (%s)",
+    (name, builder, probe, program) => {
+      const language = name === "node (static site)" ? "node" : name;
+      const plan = builtPlan(builder, language, probe);
+      const test = healthcheckOf(plan)?.test;
+      expect(test?.slice(0, 2)).toEqual(["CMD", program]);
+      expect(test).toEqual((appHealthcheck(plan) as { test: string[] }).test);
+      // The probe's own shell variables are escaped, never asked of the stack's environment.
+      expect(swarmStackEnvKeys(render(plan).stack.content)).not.toContain("code");
+    },
+  );
+
+  it.each(["java", "go", "rust", "dotnet"] as const)(
+    "gives OpsCrew's %s image no check, as Compose does: it has no shell to run one",
+    (language) => {
+      expect(healthcheckOf(builtPlan("generated-dockerfile", language, "none"))).toBeUndefined();
+    },
+  );
+
+  it("asks the user's own image with wget or curl, unless the plan names a probe", () => {
+    const today = {
+      test: [
+        "CMD-SHELL",
+        expect.stringMatching(
+          /^wget -qO- \S+ >\/dev\/null 2>&1 \|\| curl -fsS \S+ >\/dev\/null 2>&1$/,
+        ),
+      ],
+      interval: "15s",
+      timeout: "5s",
+      retries: 3,
+      start_period: "30s",
+    };
+    const { build: _build, ...app } = swarmPlan().app;
+    expect(healthcheckOf(DeployPlanSchema.parse({ ...swarmPlan(), app }))).toEqual(today);
+    expect(healthcheckOf(builtPlan("own-dockerfile", "python", "none"))).toEqual(today);
+    expect(healthcheckOf(builtPlan("own-dockerfile", "python", "python"))?.test[1]).toBe("python");
   });
 });
 
