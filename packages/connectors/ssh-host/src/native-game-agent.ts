@@ -488,6 +488,9 @@ export const nativeAgentProbe = `${probe}
 if [ -e "$AGENT_UNIT_PATH" ] || [ -L "$AGENT_UNIT_PATH" ] || [ -e "$AGENT_JS" ] || [ -e "$AGENT_TAIL" ] || { [ -n "$SCRIPT_PATH" ] && [ -e "$AGENT_BOUNDS" ]; }; then
   echo native_agent=present
   echo "native_agent_sha256=$(agent_fingerprint)"
+fi
+if [ -f "$AGENT_UNIT_PATH" ] && [ -f "$AGENT_BOUNDS" ] && [ ! -L "$AGENT_BOUNDS" ] && grep -Eq '"rcon"[[:space:]]*:' "$AGENT_BOUNDS"; then
+  echo native_agent_rcon=yes
 fi`;
 
 function safePaths(): string {

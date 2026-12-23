@@ -1,6 +1,7 @@
 import {
   type HostPlan,
   hostPlanHash,
+  type LinuxGsmFacts,
   linuxGsmUfwComment,
   linuxGsmUnitName,
   planLinuxGsm,
@@ -17,7 +18,6 @@ import {
   createTestPhaseDeps,
   ownPlan,
   ScriptedApprovalHandler,
-  ScriptedRunner,
   SERVER_IPV4,
   testPlan,
 } from "../testing";
@@ -254,23 +254,11 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
       protocol: "bercon",
       dialect: "arma-reforger",
     } as const;
-    const before = {
-      ...plan,
-      gameServer: { ...plan.gameServer, agent: { ...agent, rcon, controls: [] } },
-    };
-    const install = async (committed: object) => {
+    const install = async (current: Partial<LinuxGsmFacts>) => {
       const { root } = await createProject(plan);
       const approvals: ApprovalRequest[] = [];
       const deps = await createTestPhaseDeps({
         root,
-        runner: new ScriptedRunner((command, args) => ({
-          exitCode: 0,
-          stdout:
-            command === "git" && args.join(" ") === "show HEAD:opscrew/plan.yaml"
-              ? JSON.stringify(committed)
-              : "",
-          stderr: "",
-        })),
         approvalHandler: new ScriptedApprovalHandler((req) => {
           approvals.push(req);
           return true;
@@ -289,7 +277,7 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
         phase: "provision",
         command: "opscrew provision",
         host: {
-          inspect: notInstalled,
+          inspect: async () => ({ ...(await notInstalled()), ...current }),
           apply: async (_remote, hostPlan) => ({
             planHash: hostPlanHash(hostPlan),
             applied: ["linuxgsm"],
@@ -300,7 +288,8 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
       });
       return approvals[0];
     };
-    const dropped = await install(before);
+    // The new plan may be committed already: what the server's agent has counts.
+    const dropped = await install({ nativeAgentRcon: true });
     expect(dropped?.details).toContain(
       "the game's own config keeps RCON on the loopback address with its last password",
     );
@@ -308,21 +297,21 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
       `/srv/gamesrv/${plan.app.name}/serverfiles/armarserver_config.json`,
     );
     // Without RCON before, no note; and it never changes the plan or its hash.
-    const never = await install(plan);
+    const never = await install({});
     expect(never?.details).not.toContain("last password");
     expect(dropped?.planHash).toBe(never?.planHash);
 
     // An agent that keeps its controls mode and the config helper empties the password itself.
-    const committed = { runtime: "linuxgsm", agent: { rcon } };
+    const current = { nativeAgentRcon: true } as const;
     const withAgent = (part: object): DeployPlan => ({
       ...plan,
       gameServer: { runtime: "linuxgsm", ...plan.gameServer, agent: { ...agent, ...part } },
     });
     const emptied = { controls: [], allowedActions: ["status", "world-backup"] };
-    expect(droppedRconNote(withAgent(emptied), committed)).toBeUndefined();
-    expect(droppedRconNote(withAgent({ controls: [] }), committed)).toContain("last password");
-    expect(droppedRconNote(withAgent({ rcon }), committed)).toBeUndefined();
-    expect(droppedRconNote(plan, undefined)).toBeUndefined();
+    expect(droppedRconNote(withAgent(emptied), current)).toBeUndefined();
+    expect(droppedRconNote(withAgent({ controls: [] }), current)).toContain("last password");
+    expect(droppedRconNote(withAgent({ rcon }), current)).toBeUndefined();
+    expect(droppedRconNote(plan, {})).toBeUndefined();
   });
 
   it("removes bare-metal LinuxGSM on cloud server when switching back to docker (hadLinuxGsm)", async () => {

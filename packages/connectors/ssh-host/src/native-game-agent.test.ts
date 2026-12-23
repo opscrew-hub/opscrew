@@ -475,6 +475,14 @@ esac`,
         expect(planLinuxGsm({ ...base, nativeAgent: nativeAgent(), current }).steps[1]?.state).toBe(
           "in-place",
         );
+        // Whether the installed agent has RCON, from its bounds: the setting, not the word.
+        expect(current.nativeAgentRcon).toBeUndefined();
+        const installedBounds = h.read(`${dir}/bounds.json`) ?? "";
+        h.write(`${dir}/bounds.json`, '{"console":"rcon"}');
+        expect((await inspect()).nativeAgentRcon).toBeUndefined();
+        h.write(`${dir}/bounds.json`, '{\n  "rcon": {\n    "port": 19999\n  }\n}\n');
+        expect((await inspect()).nativeAgentRcon).toBe(true);
+        h.write(`${dir}/bounds.json`, installedBounds);
         h.write(`${dir}/agent.mjs`, "// drift");
         expect(
           planLinuxGsm({ ...base, nativeAgent: nativeAgent(), current: await inspect() }).steps[1]

@@ -659,6 +659,8 @@ export const LinuxGsmFactsSchema = z.strictObject({
   unitEnabled: z.boolean().optional(),
   unitFailed: z.boolean().optional(),
   nativeAgentPresent: z.boolean().optional(),
+  /** The installed native agent's bounds have RCON (feature 091). */
+  nativeAgentRcon: z.literal(true).optional(),
   nativeAgentSha256: Sha256Schema.optional(),
   sudoersSha256: Sha256Schema.optional(),
   updateHelperSha256: Sha256Schema.optional(),
@@ -705,6 +707,7 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     unitEnabled: map.get("unit_enabled") === "yes",
     unitFailed: map.get("unit_failed") === "yes",
     ...(map.get("native_agent") === "present" ? { nativeAgentPresent: true } : {}),
+    ...(map.get("native_agent_rcon") === "yes" ? { nativeAgentRcon: true as const } : {}),
     ...optional("nativeAgentSha256", sha("native_agent_sha256")),
     ...optional("sudoersSha256", sha("sudoers_sha256")),
     ...optional("updateHelperSha256", sha("update_helper_sha256")),
