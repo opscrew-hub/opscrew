@@ -442,7 +442,7 @@ export const UPTIME_REPORT_URL_RE =
  * `uptimeRepository`).
  */
 export const UPTIME_ENTRY_RE =
-  /^[A-Za-z0-9_][A-Za-z0-9._-]{0,399}\/[A-Za-z0-9._-]{1,400}\/[a-z0-9][a-z0-9-]{0,40}\/[a-z0-9][a-z0-9-]{0,40}$/;
+  /^[A-Za-z0-9._][A-Za-z0-9._-]{0,399}\/[A-Za-z0-9._-]{1,400}\/[a-z0-9][a-z0-9-]{0,40}\/[a-z0-9][a-z0-9-]{0,40}$/;
 
 /**
  * The longest credential name the uptime report dates, so the largest report fits the Worker's

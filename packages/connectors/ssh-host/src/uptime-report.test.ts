@@ -274,6 +274,8 @@ describe("planning the uptime-report step", () => {
       "acme.2FMy.20Project/web/shop/prod",
       "group.2Fsub/web/shop/prod",
       "my_group/web/shop/prod",
+      // An owner that starts with a letter outside ASCII.
+      ".C3.9Cbung/web/shop/prod",
     ]) {
       const enable = { ...REPORT, entry };
       const plan = planUptimeReport({ app: "shop", facts: NO_FACTS, enable });
