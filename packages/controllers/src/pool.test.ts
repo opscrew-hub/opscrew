@@ -249,6 +249,8 @@ describe("a create that fails", () => {
     world.failing = {};
     await world.minutes(62);
     expect(world.state("web-2")).toBe("ready");
+    world.want("web-2");
+    await world.minutes(1);
     expect(world.troubles).toEqual([]);
   });
 
@@ -317,6 +319,35 @@ describe("a create that fails", () => {
     expect(world.took()).toEqual([]);
     await world.minutes(3);
     expect(world.took()).toEqual(["create web-2"]);
+  });
+
+  it("stays a failed create until the server it left is used or gone", async () => {
+    const world = new World().want(NEW("web-2"));
+    world.failing.create = () => {
+      world.server("web-2");
+      return Promise.reject(new Error("it failed halfway"));
+    };
+    world.boots = undefined;
+    await world.run();
+    // Paid for, listed, and never ready: it is deleted, and nothing in between looks like an end.
+    while (world.servers().length > 0) {
+      expect(world.troubles).toContain("create:web-2");
+      await world.minutes(1);
+    }
+    expect(world.took()).toEqual(["create web-2", "delete web-2"]);
+    expect(world.troubles).toEqual(["create:web-2"]);
+    world.failing = {};
+    world.boots = 60;
+    while (world.state("web-2") !== "ready") {
+      await world.minutes(1);
+      expect(world.troubles).toContain("create:web-2");
+    }
+    // Ready isn't used yet: it may never answer the controller.
+    await world.minutes(3);
+    expect(world.troubles).toEqual(["create:web-2"]);
+    world.want("web-2");
+    await world.minutes(1);
+    expect(world.troubles).toEqual([]);
   });
 
   it("deletes a server that never answered the controller, and only that one", async () => {

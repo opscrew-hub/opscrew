@@ -226,6 +226,27 @@ describe.runIf(SH_AVAILABLE)("the script of the program for servers on demand", 
     expect([app.got(1, "wanted"), app.got(1, "slots")]).toEqual(["-", "-"]);
   });
 
+  it.each([".stopped", ".controllers/paused"])(
+    "keeps no server for a first copy that can't start now: %s",
+    async (marker) => {
+      const app = await App.create();
+      const wanted = "wanted 1\nweb-2 new\nweb-3 used\nw-2 new 12 1760000000 3\nw-3 gone\nend\n";
+      app.put("pool.wanted", wanted);
+      app.write(`apps/shop/${marker}`, "{}");
+      app.run(0, [says([])]);
+      expect(app.got(1, "wanted")).toBe("wanted 1\nweb-3 used\nw-3 gone\nend\n");
+      // It asks the controller for nothing: the file is as it was when the app goes on.
+      expect(app.get("pool.wanted")).toBe(wanted);
+      app.put("pool.wanted", "wanted 1\nweb-2 new\nweb-3 us");
+      app.run(60, [says([])]);
+      expect(app.got(1, "wanted")).not.toMatch(/end\n$/);
+      rmSync(join(app.root, "apps/shop", marker));
+      app.put("pool.wanted", wanted);
+      app.run(120, [says([])]);
+      expect(app.got(1, "wanted")).toBe(wanted);
+    },
+  );
+
   it("writes what comes next before the round that does it, and reads the files again", async () => {
     const app = await App.create();
     expect(app.run(0, [says([SLOT("asked")], ["again"]), says([SLOT("making")])])).toBe(2);
