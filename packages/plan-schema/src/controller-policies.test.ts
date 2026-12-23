@@ -579,7 +579,7 @@ describe("058 controller policy schemas (plan-schema)", () => {
         autoscale: onDemandPolicy,
         fullPoolMonthlyCost: { amount: 12, currency: "EUR" },
       }).join(" "),
-    ).toContain("probeControllerToken");
+    ).toContain("nothing else");
 
     // The pool's provider counts, not the app's (amendment of 2026-12-23, point 8)
     const onContabo = (part: "target" | "pool") =>

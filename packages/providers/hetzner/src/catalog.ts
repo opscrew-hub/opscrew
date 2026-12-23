@@ -40,6 +40,8 @@ export class HetznerCatalog implements ComputeCatalog {
       this.serverTypes = undefined;
       throw error;
     });
+    // The server types' prices are in the account's currency, which only the price list names.
+    const currency = toCurrency((await this.readPricing()).currency);
     const asOf = this.now().toISOString();
     const offers: ComputeOffer[] = [];
     for (const type of types) {
@@ -58,7 +60,7 @@ export class HetznerCatalog implements ComputeCatalog {
           cpuType: type.cpu_type === "dedicated" ? "dedicated" : "shared",
           architecture: type.architecture === "arm" ? "arm" : "x86",
           location: price.location,
-          monthly: { amount: price.price_monthly.net, currency: "EUR" },
+          monthly: { amount: price.price_monthly.net, currency },
           billing: "hourly",
           pricesIncludeVat: false,
           deprecated:
@@ -70,7 +72,7 @@ export class HetznerCatalog implements ComputeCatalog {
           asOf,
         };
         if (price.price_hourly !== undefined) {
-          offer.hourly = { amount: price.price_hourly.net, currency: "EUR" };
+          offer.hourly = { amount: price.price_hourly.net, currency };
         }
         if (type.description !== undefined) offer.description = type.description;
         offers.push(offer);
@@ -79,12 +81,16 @@ export class HetznerCatalog implements ComputeCatalog {
     return offers;
   }
 
-  async extras(location: string): Promise<ProviderExtras> {
+  private readPricing(): Promise<HetznerPricing> {
     this.pricing ??= this.client.getPricing();
-    const pricing = await this.pricing.catch((error: unknown) => {
+    return this.pricing.catch((error: unknown) => {
       this.pricing = undefined;
       throw error;
     });
+  }
+
+  async extras(location: string): Promise<ProviderExtras> {
+    const pricing = await this.readPricing();
     const currency = toCurrency(pricing.currency);
     const out: ProviderExtras = {
       pricesIncludeVat: false,

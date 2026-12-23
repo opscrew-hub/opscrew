@@ -7,7 +7,7 @@
  * per-controller summary.
  */
 import { join } from "node:path";
-import type { VpsConnector } from "@opscrew/contracts";
+import type { ServerPoolApi } from "@opscrew/contracts";
 import {
   errorText,
   formatMoney,
@@ -823,7 +823,7 @@ export async function controllerStatusReport(
   deps: PhaseDeps,
   plan: DeployPlan,
   optionsOrOutput: ComponentStatusOptions | string = {},
-  poolOptions?: { connector?: VpsConnector | undefined },
+  poolOptions?: { pool?: ServerPoolApi | undefined },
 ): Promise<{ lines: string[]; controllers?: ControllersStatus }> {
   if (!onOneServer(plan.target.provider)) {
     return { lines: [] };
@@ -834,14 +834,11 @@ export async function controllerStatusReport(
     approvedHashes["crash-loop"] !== undefined ||
     approvedHashes.autoscale !== undefined;
 
-  const reprobeConnector =
-    poolOptions?.connector ??
-    (typeof optionsOrOutput === "string" ? undefined : optionsOrOutput.services?.poolConnector);
-  const poolReprobe = await reprobeAutoscalePoolToken(
-    deps,
-    plan,
-    reprobeConnector !== undefined ? { connector: reprobeConnector } : undefined,
-  );
+  const poolReprobe = await reprobeAutoscalePoolToken(deps, plan, {
+    pool:
+      poolOptions?.pool ??
+      (typeof optionsOrOutput === "string" ? undefined : optionsOrOutput.services?.serverPool),
+  });
   const poolIsolationAlert =
     poolReprobe?.status === "failed" || poolReprobe?.status === "error"
       ? poolReprobe.detail
