@@ -35,8 +35,18 @@ export interface LeftHold {
 export interface LeftPromotion {
   /** The holds of the app it left. */
   holds: LeftHold[];
+  /** The servers that didn't say whether it left one there. */
+  unread: string[];
   /** The old primary runs as before, so the promotion can end without being finished. */
   endable: boolean;
+}
+
+/** What {@link leftPromotion} finds. */
+export interface Leftovers {
+  /** What an earlier run left; absent when none stopped part way. */
+  left?: LeftPromotion;
+  /** Why the pause that stands is not offered to end, and how it ends by hand. */
+  kept?: string;
 }
 
 /** A promotion's entry in `OPSCREW_DEPLOY_PAUSED`. */
@@ -66,6 +76,10 @@ export function pauseOwner(pause: PromotePause): string {
     : `the promotion of ${pause.db}`;
 }
 
+/** How the pause ends by hand, after "remove": which key, of which variable, where. */
+export const pauseByHand = (plan: DeployPlan): string =>
+  `${checkEnvironmentKey(plan)} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (Settings → Secrets and variables → Actions → Variables)`;
+
 /** Why the deploys may not resume yet ({@link whyStayPaused}), by this computer's plan as it is now. */
 async function whyPaused(deps: Pick<PhaseDeps, "paths">, at: PromotionAt) {
   const plan = await readArtifact("plan", deps.paths.files.plan);
@@ -92,25 +106,51 @@ export async function fenceState(
 /**
  * What an earlier run of `holder`'s promotion left, read-only: its holds on `servers`, or only its
  * pause of the deploys, when it stopped before it held the app. `asBefore` says whether the old
- * primary still runs as before that promotion. `undefined` when no earlier run stopped part way.
+ * primary still runs as before that promotion. A pause that can't be ended that way comes with why.
  */
 export async function leftPromotion(
   deps: Pick<PhaseDeps, "paths">,
   at: PromotionAt,
   holder: Holder,
   o: { servers: readonly string[]; asBefore: () => Promise<boolean> },
-): Promise<LeftPromotion | undefined> {
+): Promise<Leftovers> {
   const holds: LeftHold[] = [];
+  const unread: string[] = [];
   for (const server of o.servers) {
-    const since = await heldSince(await at.shell(server), at.plan, holder);
-    if (since !== undefined) holds.push({ server, since });
+    const shell = await at.shell(server);
+    try {
+      const since = await heldSince(shell, at.plan, holder);
+      if (since !== undefined) holds.push({ server, since });
+    } catch {
+      unread.push(server);
+    }
   }
+  const { branch } = at.plan.cicd;
+  const nameless =
+    at.pause === undefined || at.pause.db !== undefined
+      ? {}
+      : {
+          kept: `That pause doesn't name its database (OpsCrew 0.2.17 or earlier wrote it), so OpsCrew never offers to end it. If no promotion is under way or finished, and ${branch} holds this computer's files, remove ${pauseByHand(at.plan)}.`,
+        };
   if (holds.length === 0) {
     // A pause without a hold may also be a finished promotion's that is not published yet.
-    if (ownPause(at) === undefined) return undefined;
-    if ((await whyPaused(deps, at).catch(failureReason)) !== undefined) return undefined;
+    if (ownPause(at) === undefined) return nameless;
+    const why = await whyPaused(deps, at).catch(failureReason);
+    if (why !== undefined) {
+      return {
+        kept: `OpsCrew doesn't offer to end that pause without promoting: ${why}. Once this computer and ${branch} have the same files (\`git pull\`, or merge the pull request), \`${holder.again}\` offers it. If no promotion is under way or finished by then, you can also remove ${pauseByHand(at.plan)}.`,
+      };
+    }
   }
-  return { holds, endable: await o.asBefore() };
+  return { ...nameless, left: { holds, unread, endable: await o.asBefore() } };
+}
+
+/** What an ending says of the servers it couldn't read; nothing when it read them all. */
+function unreadLine(left: LeftPromotion, again: string): string[] {
+  if (left.unread.length === 0) return [];
+  return [
+    `OpsCrew could not read ${listText(left.unread.map(serverWords))}, so a hold of that promotion there stays, and refuses every deploy on it. Once it answers, run \`${again}\` again and don't approve its plan: OpsCrew then asks whether to end that hold.`,
+  ];
 }
 
 /**
@@ -127,7 +167,7 @@ export async function endPause(
 ): Promise<boolean> {
   const { github, plan, db } = at;
   const key = checkEnvironmentKey(plan);
-  const byHand = `remove ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (Settings → Secrets and variables → Actions → Variables)`;
+  const byHand = `remove ${pauseByHand(plan)}`;
   const stay = (why: string) =>
     deps.reporter.warn(
       deps.redactor.redact(
@@ -239,6 +279,7 @@ export async function endLeftPromotion(
         : [
             `OpsCrew removes that run's hold of the app on ${where} (${HOLD_FILE} in its folder, and ${STOPPED_MARKER} on the app's server when that run wrote it), so deploys, restores and the autoscaler work again. Nothing is started or stopped.`,
           ]),
+      ...unreadLine(left, again),
       ...deploysLine(at),
       `Approve this only when no \`${again}\` still runs, here or on another computer.`,
       `Ending hash: ${hash}`,
@@ -284,6 +325,7 @@ export async function endLeftPromotion(
   deps.reporter.success(
     `The promotion of ${db} that stopped part way is ended, and nothing was promoted: ${db} still runs on ${serverWords(from)}, and the promotion no longer holds ${app} (${key}).`,
   );
+  for (const line of unreadLine(left, again)) deps.reporter.warn(line);
   // A server that restarted under the hold may have left the app down: an encrypted one's stays so.
   const runs = await o.runs();
   const start = `start it with \`npx opscrew start${o.flags}\``;
@@ -299,7 +341,11 @@ export async function endLeftPromotion(
 /** True while each hold and the pause are the ones the ending's approval showed. */
 async function asAsked(at: PromotionAt, left: LeftPromotion, holder: Holder): Promise<boolean> {
   for (const { server, since } of left.holds) {
-    if ((await heldSince(await at.shell(server), at.plan, holder)) !== since) return false;
+    const now = await at
+      .shell(server)
+      .then((shell) => heldSince(shell, at.plan, holder))
+      .catch(() => undefined);
+    if (now !== since) return false;
   }
   const pause = ownPause(at);
   if (pause === undefined) return true;

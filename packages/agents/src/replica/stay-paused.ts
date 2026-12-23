@@ -1,9 +1,9 @@
 /**
  * When the deploys a database's promotion paused may resume (057 plan 19., feature 100): a deploy
- * from the branch must not start any database's old primary again. So its plan has every service
- * where this computer's has it, and no standby this computer's plan records takes writes, as one
- * does that another computer promoted. The promotion's own end (`left-over.ts`) and
- * `opscrew provision` ask the same.
+ * from the branch must not start any database's old primary again. So each service its plan lists
+ * is where this computer's has it (a deploy starts none it doesn't list), and no standby this
+ * computer's plan records takes writes, as one does that another computer promoted. The
+ * promotion's own end (`left-over.ts`) and `opscrew provision` ask the same.
  */
 import { listText } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -54,7 +54,12 @@ export async function whyStayPaused(
   const there = branchServers(text);
   if (there === undefined) return `OpsCrew could not read ${file} on ${branch}`;
   const elsewhere = plan.services
-    .filter((service) => service.enabled && there.get(service.name) !== primaryServer(service))
+    .filter(
+      (service) =>
+        service.enabled &&
+        there.has(service.name) &&
+        there.get(service.name) !== primaryServer(service),
+    )
     .map((service) => service.name);
   if (elsewhere.length > 0) {
     return `${branch} doesn't have ${listText(elsewhere)} on the same server as this computer's ${file}`;

@@ -861,6 +861,11 @@ deploys, and starts or stops nothing. If a server restarted meanwhile, the app m
 run without `--approve` shows, does the same. Once OpsCrew began to stop the old primary, only
 finishing the promotion ends it.
 
+- A server that doesn't answer then keeps its hold. OpsCrew names it: once it answers, run the
+  command again the same way.
+- When OpsCrew can't offer to end the pause, the plan says why and how to end it by hand. One that
+  OpsCrew 0.2.17 or earlier wrote doesn't name its database, so it always takes that way.
+
 The command reads the standby first, so the standby must answer. If its server is gone for good, the
 old primary still runs and you never confirmed to a run that the old server was off, end the interrupted promotion by hand: as the deploy user, remove
 `.snapshots/.held` in the app's folder on each of its servers (check that its first line begins with
@@ -876,7 +881,7 @@ rebuild has no tool: run it in your terminal.
 #### After a promotion
 
 The deploys stay paused until the deploy branch holds the promoted `opscrew/plan.yaml`, with every
-service on the same server as in this computer's:
+service it lists on the same server as in this computer's:
 
 1. Run `npx opscrew provision`. It publishes the rewritten files in a pull request.
 2. Merge the pull request.
@@ -894,7 +899,18 @@ point the app back at the old primary:
 - **If it finished**, on this computer or another, pull the latest file (`git pull`), then run
   `npx opscrew provision` again.
 
-Then `npx opscrew db replica rebuild` makes the old primary the standby again.
+Then `npx opscrew db replica rebuild` makes the old primary the standby again. It is refused until
+the deploys have resumed, since it replaces the record that provision knows the promotion by.
+
+**While the app moves to [another Cloudflare account](cloudflare-move.md)**, provision waits for that
+move:
+
+- **Before its switch**, run `npx opscrew cloudflare move --abort`, then the steps above, then start
+  the move again. The switch is refused until the deploys have resumed.
+- **Once the switch has begun**, OpsCrew can't publish the promotion yet. The app runs on the new
+  primary, its deploys stay paused, and the move's finish stops where it needs a deploy. Don't end the
+  pause by hand: a deploy of the branch's old files can start the old primary again. So while the old
+  primary still runs, finish the move first and promote after it.
 
 #### When the app's own server held the primary
 

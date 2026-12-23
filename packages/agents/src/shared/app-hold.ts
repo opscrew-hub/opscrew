@@ -162,7 +162,9 @@ export async function takeHold(
 
 /**
  * When `holder`'s hold on `shell`'s server began, as its line says (read-only); `undefined` without
- * one, and when the server can't say.
+ * one, or without the app's folder there.
+ * @throws OpsCrewError `COMMAND_FAILED` when the server doesn't answer or can't say, never taken
+ * for one without a hold.
  */
 export async function heldSince(
   shell: MoveShell,
@@ -172,7 +174,7 @@ export async function heldSince(
   const read = await shell.remote.run("sh -s", {
     input: [
       "# opscrew: read the app's hold",
-      `cd ${appDir(plan)} || exit 1`,
+      `cd ${appDir(plan)} 2> /dev/null || { [ ! -d ${appDir(plan)} ]; exit; }`,
       `if ${holdTest()}; then`,
       `  case "$(head -n 1 ${HOLD_FILE})" in ${ours(holder)}) head -n 1 ${HOLD_FILE} ;; esac`,
       "fi",
@@ -180,9 +182,16 @@ export async function heldSince(
     ].join("\n"),
     timeoutMs: 60_000,
   });
+  if (read.exitCode !== 0 || read.timedOut === true) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not read on ${serverWords(shell.name)} whether something holds the app`,
+      { hint: `Check that the server answers, then run \`${holder.again}\` again.` },
+    );
+  }
   const line = read.stdout.trim();
   const mine = lineOf(holder, "");
-  return read.exitCode === 0 && line.startsWith(mine) ? line.slice(mine.length) : undefined;
+  return line.startsWith(mine) ? line.slice(mine.length) : undefined;
 }
 
 /** The longest run id a stopped marker takes. */

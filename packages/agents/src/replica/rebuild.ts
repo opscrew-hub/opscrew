@@ -29,10 +29,12 @@ import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
 import { commandFlags } from "../environments/choice";
 import { confirmedServices, type MoveShell, moveShell } from "../move/shells";
+import { setupGitHub } from "../provision/credentials";
 import type { ProvisionServices } from "../provision/types";
 import { sizeText } from "../retarget/texts";
-import { hasDeployment, serverWords, writePlanIfChanged } from "../shared";
+import { hasDeployment, requireGitRepo, serverWords, writePlanIfChanged } from "../shared";
 import { releaseHold } from "../shared/app-hold";
+import { deployPauseOf } from "../shared/deploy-pause";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import {
   copyAndWait,
@@ -58,6 +60,7 @@ import {
   type StandbyCopy,
   shownCommand,
 } from "./commands";
+import { pauseOwner } from "./left-over";
 
 /** What `opscrew db promote` and `opscrew db replica rebuild` take. */
 export interface ReplicaCommandOptions {
@@ -159,6 +162,40 @@ export function requireClearable(
     );
   }
   return record;
+}
+
+/**
+ * Refuses a rebuild while the deploys are paused for `service`'s promotion, or one that names no
+ * database: `opscrew provision` knows a promotion whose files it may publish by the fence in the
+ * record, which a rebuild removes, so it would refuse from then on.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before anything is read on a server or deleted.
+ */
+async function requirePublished(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  service: ReplicatedService,
+  record: ReplicaRecord | undefined,
+  again: string,
+  services: ProvisionServices,
+): Promise<void> {
+  // Only an app on GitHub has a promotion, or its pause.
+  if (plan.cicd.provider !== "github-actions") return;
+  const db = service.name;
+  const github = await setupGitHub(deps, await requireGitRepo(deps), services);
+  const pause = await deployPauseOf(github, plan);
+  if (pause?.reason !== "promote" || (pause.db !== undefined && pause.db !== db)) return;
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const publish = `\`opscrew provision${flags}\` until it has resumed the deploys, then run \`${again}\` again`;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since} for ${pauseOwner(pause)}, and until its files are published OpsCrew needs the record of the old primary that a rebuild replaces. Nothing was changed.`,
+    {
+      hint:
+        record?.fencedAt === undefined
+          ? `Finish or end the promotion with \`${PROMOTE_COMMAND} ${db}${flags}\` first. If it finished, run ${publish}.`
+          : `Run ${publish}.`,
+    },
+  );
 }
 
 /**
@@ -415,6 +452,7 @@ export async function rebuildReplica(
   const service = chooseReplica(plan, options.db);
   const again = await againCommand(deps, REBUILD_COMMAND, options.db);
   const record = requireClearable(plan, service, again);
+  await requirePublished(deps, plan, service, record, again, services);
   const steps = rebuildSteps(deps, plan, services);
   if (record?.fencedAt === undefined) {
     await requireStandbyLive(await steps.shell(service.replica.server), plan, service.name, again);
