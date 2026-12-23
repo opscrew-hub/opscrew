@@ -449,8 +449,10 @@ refuses while it is there. Your GitHub token needs the Variables permission for 
 ## Automatic rollback on a crash loop
 
 A release can pass its initial health check and then crash repeatedly once real requests arrive.
-On a single server or a multi-server app deployment, OpsCrew can install a local crash-loop
-rollback controller on `app` through a host plan approved by its SHA-256 hash.
+When the web process and every worker run only on server `app`, OpsCrew can install a crash-loop
+rollback controller there through a host plan approved by its SHA-256 hash. It rolls back only that
+server, so `npx opscrew provision` refuses it while [web or worker copies](scaling.md) run on other
+servers: those would stay on the failing release. A database on its own server is no obstacle.
 
 - **What it watches:** after a release passes its initial health check, the controller counts web
   container restarts during the approved post-deploy observation window (300 seconds by default).
@@ -477,12 +479,16 @@ rollback controller on `app` through a host plan approved by its SHA-256 hash.
   hash, shows recent actions and any open alert, and copies new actions once into your local audit
   log.
 
+**After you update OpsCrew to 0.2.18,** run `npx opscrew provision` once if you installed the
+crash-loop rollback with an earlier version. It shows the controller's corrected script and asks for
+your approval again; until then the old one keeps running.
+
 ### Alerts and alert delay
 
 Installing the crash-loop controller requires an active alert path: either OpsCrew's scheduled
 check (with its check key on the server) or Cloudflare uptime server reports. Both alert on
 automatic rollbacks, stops for unknown schema compatibility or an invalid target, a changed recipe
-file, an unreachable copy, or a disarmed controller seeing another crash loop.
+file, or a disarmed controller seeing another crash loop.
 
 Alerts are delivered on the schedule of the alert channel you use rather than instantaneously:
 
@@ -497,8 +503,8 @@ Alerts are delivered on the schedule of the alert channel you use rather than in
 
 The crash-loop rollback (and the autoscaler) run on your server `app` as its deploy user. They hold
 no cloud, GitHub or registry credential. On `app` they can use Docker, which reaches every
-container and file on that server; with copies, a key on `app` lets them run only OpsCrew's copy
-command for this app on each copy. They can reach this app's containers in this environment on
+container and file on that server; the autoscaler also has a key on `app` that runs only OpsCrew's
+copy command for this app on each copy. They can reach this app's containers in this environment on
 these servers, and nothing of another app or environment. Anyone with root on these servers, or in
 their docker group, can use that access beyond the recipe's limits. That includes the deploy
 runner, so anyone who can push to the branch that deploys, edit the deploy workflow or read the

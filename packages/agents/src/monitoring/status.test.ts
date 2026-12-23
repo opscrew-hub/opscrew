@@ -32,6 +32,7 @@ import {
   type TestPhaseDeps,
   testKeyMaker,
 } from "../testing";
+import { addOnDemandCopies } from "../testing/on-demand";
 import { monitoringChecks } from "../verify/monitoring";
 import { MONITORING_STATUS_COMMAND, monitoringStatus } from "./status";
 
@@ -318,6 +319,15 @@ describe("monitoringStatus", () => {
     expect(reading.stack).toEqual({ app: "shop", env: "prod", server: "monitoring" });
     expect(reading.servers.filter((s) => s.silent).map((s) => s.server)).toEqual(["app"]);
     expectNoLeak(r.staging);
+  });
+
+  it("a sender reads it while both plans have web copies on demand (100, T10016)", async () => {
+    const r = await repository();
+    await addOnDemandCopies(r.prod.paths.files.plan);
+    await addOnDemandCopies(r.staging.paths.files.plan);
+    const servers = fakeServers(IPS.monitoring, stackAnswer());
+    const reading = await monitoringStatus(r.staging, r.sender, { remote: servers.remote });
+    expect(reading.servers.filter((s) => s.silent).map((s) => s.server)).toEqual(["app"]);
   });
 
   it("flags nothing silent when Prometheus does not answer, and says so", async () => {

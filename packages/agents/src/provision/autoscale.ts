@@ -48,7 +48,11 @@ import { convertMoney, roundCents } from "../design/cost";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { extraServers, loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
-import { clearApprovedControllerHash, recordApprovedControllerHash } from "../status/controllers";
+import {
+  clearApprovedControllerHash,
+  readApprovedControllerHashes,
+  recordApprovedControllerHash,
+} from "../status/controllers";
 import { buildCloudIsolationProbeCommand, parseCloudIsolationProbe } from "./crash-loop";
 import type { ServerReach } from "./secrets";
 import type { ProvisionServices } from "./types";
@@ -400,12 +404,6 @@ export function desiredAutoscaleOf(
 
   const triggers: DesiredWebAutoscale["triggers"] = [];
   for (const t of policy.triggers) {
-    if (t.metric === "request_latency_ms") {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        'Version 1 autoscaling cannot measure "request_latency_ms"; use "cpu_percent" or "memory_percent". Nothing was changed.',
-      );
-    }
     triggers.push({
       metric: t.metric,
       scaleOutAbove: t.scaleOutAbove,
@@ -534,6 +532,20 @@ export async function committedHasAutoscale(
   }
   const onDisk = await readTextIfExists(planPath);
   return onDisk !== undefined && CONTROLLER_KEY.test(onDisk);
+}
+
+/**
+ * True when the controller may be on the server though the plan no longer asks for it: this
+ * computer recorded its approved recipe, which a commit of the removal doesn't change, or the
+ * committed plan still has it ({@link committedHasAutoscale}).
+ */
+export async function hadAutoscaleController(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+): Promise<boolean> {
+  return (
+    (await readApprovedControllerHashes(deps.paths)).autoscale !== undefined ||
+    (await committedHasAutoscale(deps.paths.root, deps.paths.files.plan, deps.runner))
+  );
 }
 
 /**
@@ -785,8 +797,7 @@ export async function applyAutoscaleController(
   const hadAutoscale =
     enabled ||
     input.host?.inspectApp !== undefined ||
-    (input.hadAutoscale ??
-      (await committedHasAutoscale(deps.paths.root, deps.paths.files.plan, deps.runner)));
+    (input.hadAutoscale ?? (await hadAutoscaleController(deps)));
   // A server can still have the controller's key from an earlier run or version, in an app with
   // extra servers.
   if (!enabled && !hadAutoscale && extraServers(plan).length === 0) return [];
@@ -848,7 +859,11 @@ export async function applyAutoscaleController(
         item.app === plan.app.name &&
         (item.dropIn !== null || item.recipe !== null || item.timer.enabled || item.timer.active),
     );
-    if (!installed) return removeLeftCopyKeys(deps, input, copyShell, apply);
+    if (!installed) {
+      // Nothing to remove: forget the recorded recipe, so later runs don't look for it again.
+      if (input.planOnly !== true) await clearApprovedControllerHash(deps.paths, "autoscale");
+      return removeLeftCopyKeys(deps, input, copyShell, apply);
+    }
     const removePlan = planAutoscale({
       app: plan.app.name,
       remove: true,
@@ -1020,7 +1035,7 @@ export async function applyAutoscaleController(
   }).catch(stillEarlier);
   const inPlace =
     autoscaleOutcome.applied || hostPlan.steps.every((step) => step.state === "in-place");
-  if (inPlace) {
+  if (inPlace && input.planOnly !== true) {
     const recipeSha256 = sha256Hex(autoscaleRecipeText(plan.app.name, desired));
     await recordApprovedControllerHash(deps.paths, "autoscale", recipeSha256);
   }

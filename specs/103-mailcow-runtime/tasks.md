@@ -41,3 +41,10 @@
 ## Live checks (the founder)
 
 - [ ] **T10308** SC-10305 on a paid server with a real domain. Start with the admin password step.
+  Then check that Docker's `no-new-privileges` (OpsCrew's daemon setting) has no effect on mailcow:
+  - After the install, and again after a restart of Docker, every container runs and is healthy.
+    `docker inspect` shows whether the option applies to each.
+  - The logs of dovecot, postfix, rspamd, sogo, netfilter, dockerapi and watchdog have no "operation
+    not permitted" or other privilege errors.
+  - Sending, receiving, IMAP login, SOGo login, a netfilter ban and a certificate renewal work. If
+    one fails, note which container needs an exception.

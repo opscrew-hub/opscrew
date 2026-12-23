@@ -7,7 +7,12 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { IMAGES } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, networkInterface, readArtifact } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  networkInterface,
+  readDeployedPlan,
+} from "@opscrew/plan-schema";
 import type { EngineDeps } from "../shared/engine";
 import { serverRemote } from "../shared/server-address";
 import { appServers } from "../shared/servers";
@@ -86,7 +91,7 @@ async function memberRemote(
 ): Promise<RemoteExec> {
   const owner = monitoringOwner(deps.paths, plan);
   if (owner?.server !== server) return serverRemote(deps, plan, server);
-  const ownerPlan = await readArtifact("plan", owner.paths.files.plan);
+  const { plan: ownerPlan } = await readDeployedPlan(owner.paths.files.plan);
   return serverRemote({ ...deps, paths: owner.paths }, ownerPlan, server);
 }
 

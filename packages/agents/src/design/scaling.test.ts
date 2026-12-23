@@ -28,6 +28,7 @@ import {
 import { placementEstimate } from "./placement";
 import { runDesign } from "./run";
 import {
+  autoscaleThresholdWarnings,
   checkPoolSize,
   copyLatencyWarnings,
   copyServerLimits,
@@ -333,6 +334,61 @@ describe("checkPoolSize (100, FR-10022)", () => {
     const workers = Array.from({ length: 10 }, (_, i) => worker(`w${i}`, 10));
     expect(refusal(pooledPlan(1, { workers }))?.hint).toContain("run fewer worker copies");
     expect(refusal(pooledPlan(undefined, { workers }))).toBeUndefined();
+  });
+});
+
+describe("autoscaleThresholdWarnings (100, T10016)", () => {
+  const web = (scaleOutAbove: number, scaleInBelow: number) =>
+    ({
+      scaling: {
+        autoscale: { triggers: [{ metric: "cpu_percent", scaleOutAbove, scaleInBelow }] },
+      },
+    }) as unknown as DeployPlan;
+
+  it("warns from half of scaleOutAbove on, for web triggers and for a worker's backlog", () => {
+    expect(autoscaleThresholdWarnings(web(70, 34))).toEqual([]);
+    expect(autoscaleThresholdWarnings(web(70, 35))).toEqual([
+      "The thresholds of cpu_percent in scaling.autoscale are close: scaleInBelow (35) is at least half of scaleOutAbove (70). When one of two copies stops, the other takes its work, so copies could start and stop in turn. Set scaleInBelow below 35.",
+    ]);
+    const workers = {
+      scaling: {
+        workerAutoscale: {
+          workers: [{ worker: "mailer", backlog: { scaleOutAbove: 100, scaleInBelow: 60 } }],
+        },
+      },
+    } as unknown as DeployPlan;
+    expect(autoscaleThresholdWarnings(workers).join()).toMatch(
+      /backlog of worker mailer.*below 50/,
+    );
+    expect(autoscaleThresholdWarnings(testPlan())).toEqual([]);
+  });
+
+  it("is part of what design says", async () => {
+    const deps = await setup(
+      nextPostgresFacts(),
+      makeRequirements({ budgetMonthly: { amount: 200, currency: "EUR" } }),
+    );
+    const design = () => runDesign(deps, { catalog: euCatalog(), keys: testKeyMaker() });
+    await design();
+    await editPlan(deps, (raw) => {
+      const app = raw.app as Record<string, unknown>;
+      app.servers = ["web2"];
+      raw.servers = [{ name: "web2" }];
+      raw.scaling = {
+        loadBalancer: { kind: "edge" },
+        autoscale: {
+          app: app.name,
+          environment: "prod",
+          billing: "kept",
+          statelessCopies: ["web2"],
+          minCopies: 1,
+          maxCopies: 2,
+          triggers: [{ metric: "cpu_percent", scaleOutAbove: 70, scaleInBelow: 40 }],
+          monthlyBudgetCap: { amount: 200, currency: "EUR" },
+        },
+      };
+    });
+    expect((await design()).warnings.join("\n")).toContain("scaleInBelow (40) is at least half");
   });
 });
 

@@ -22,6 +22,7 @@ import {
   sharedServerProject,
   testPlan,
 } from "../testing";
+import { addOnDemandCopies } from "../testing/on-demand";
 import { otherAppsLines, removedAppPortsLines, secondAppPortsLines } from "./other-apps";
 import { componentStatusReport } from "./run";
 
@@ -126,6 +127,9 @@ describe("a second app's ports in its first app's firewall (094 T9412, FR-9428)"
       `2466/udp and 2467/udp aren't open in the firewall of "shop"'s server yet: ${step}: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the firewall opens them.`,
     ]);
     const first = await readArtifact("plan", s.shared.first.files.plan);
+    // Web copies on demand in the first app's plan stop no status of the second (100, T10016).
+    await addOnDemandCopies(s.shared.first.files.plan);
+    expect(await secondAppPortsLines(s.deps, plan)).toHaveLength(1);
     const listing = async (ports: number[]) =>
       writeArtifact("plan", s.shared.first.files.plan, {
         ...first,

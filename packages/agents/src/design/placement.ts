@@ -53,6 +53,7 @@ import { hasPlacement, type PlacementEdits } from "./placement-edits";
 import { withServerThreads } from "./plan";
 import {
   autoscaleDesignLines,
+  autoscaleThresholdWarnings,
   copyLatencyWarnings,
   copyServerLimits,
   loadBalancerDesignLines,
@@ -341,6 +342,7 @@ export async function designPlacement(
   warnings.push(
     ...statelessReadinessWarnings(plan, input.facts),
     ...pgbouncer.warnings,
+    ...autoscaleThresholdWarnings(plan),
     ...copyLatencyWarnings(plan),
   );
   const storageAddresses =

@@ -547,16 +547,17 @@ describe("design", () => {
 
   it("checks the database's connections with every worker at its most copies (FR-10022)", () => {
     const plan = workersPlan({ minCopies: 0 });
-    const pooled = (poolSize: number) =>
+    const pooled = (poolSize?: number, workers = plan.processes.workers) =>
       ({
         ...plan,
+        processes: { ...plan.processes, workers },
         services: [
           {
             name: "db",
             kind: "postgres",
             enabled: true,
             version: "17",
-            options: { pooler: "pgbouncer", logins: "separate", poolSize },
+            options: { pooler: "pgbouncer", logins: "separate", ...(poolSize && { poolSize }) },
           },
         ],
       }) as unknown as DeployPlan;
@@ -565,6 +566,21 @@ describe("design", () => {
     const free = 97 - 5 - (plan.app.releaseCommand === undefined ? 0 : 1);
     expect(() => checkPoolSize(pooled(free), at)).not.toThrow();
     expect(() => checkPoolSize(pooled(free + 1), at)).toThrow(/4 for worker mailer/);
+    // Without poolSize, the default pool of 20 is held against them (decision 10).
+    expect(() => checkPoolSize(pooled(), at)).not.toThrow();
+    const many = plan.processes.workers.map((w) => ({ ...w, count: w.name === "mailer" ? 40 : 1 }));
+    expect(() => checkPoolSize(pooled(undefined, many), at)).toThrow(
+      /20 for PgBouncer \(the default poolSize\).*80 for worker mailer/,
+    );
+    const unscaled = { ...pooled(undefined, many), scaling: undefined };
+    expect(() => checkPoolSize(unscaled, at)).not.toThrow();
+    // Design says what it counts, and that it checks no other database.
+    expect(autoscaleDesignLines(pooled()).join("\n")).toMatch(
+      /one direct connection to PostgreSQL db for each worker container.*checks no other database/,
+    );
+    expect(autoscaleDesignLines({ ...plan, services: [] }).join("\n")).toMatch(
+      /only of a PostgreSQL behind PgBouncer, and this plan has none/,
+    );
   });
 });
 

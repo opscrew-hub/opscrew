@@ -9,7 +9,9 @@ import {
   isNewerOpscrewVersion,
   parseArtifact,
   readArtifact,
+  readDeployedPlan,
   readOptionalArtifact,
+  readOptionalDeployedPlan,
   serializeArtifact,
   setCurrentOpscrewVersion,
   writeArtifact,
@@ -43,6 +45,71 @@ function catchArtifactError(fn: () => unknown): ArtifactError {
   }
   throw new Error("expected an ArtifactError");
 }
+
+describe("readDeployedPlan: a plan with web copies on demand (100, T10016)", () => {
+  const onDemand = (app: string) => `scaling:
+  autoscale:
+    app: ${app}
+    environment: prod
+    poolMode: on-demand
+    statelessCopies: [pool-1, pool-2]
+    minCopies: 1
+    maxCopies: 3
+    triggers:
+      - { metric: cpu_percent, scaleOutAbove: 70, scaleInBelow: 25 }
+    monthlyBudgetCap: { amount: 40, currency: EUR }
+`;
+  const write = async (scaling: (app: string) => string, edit = (text: string) => text) => {
+    const text = await fixture("plan.yaml");
+    const app = parseArtifact("plan", text, "plan.yaml").app.name;
+    const file = join(dir, "plan.yaml");
+    await writeFile(file, edit(`${text}${scaling(app)}`));
+    return file;
+  };
+
+  it("leaves scaling.autoscale out and says so, where every other read refuses the plan", async () => {
+    const file = await write(onDemand);
+    await expect(readArtifact("plan", file)).rejects.toThrow(
+      /scaling\.autoscale\.poolMode: can't be "on-demand" yet.*Use "kept"/,
+    );
+    const { plan, notice } = await readDeployedPlan(file);
+    expect(plan).toEqual(parseArtifact("plan", await fixture("plan.yaml"), "plan.yaml"));
+    expect(notice).toContain('scaling.autoscale.poolMode can\'t be "on-demand" yet');
+    expect(notice).toContain("goes on without it");
+  });
+
+  it("keeps the other scaling settings", async () => {
+    const file = await write((app) => `${onDemand(app)}  loadBalancer: { kind: edge }\n`);
+    expect((await readDeployedPlan(file)).plan.scaling).toEqual({
+      loadBalancer: { kind: "edge", policy: "round_robin" },
+    });
+  });
+
+  it("refuses every other problem, and a plan a newer OpsCrew wrote", async () => {
+    const other = await write(onDemand, (text) => text.replace("  serverType: ", "  typo: "));
+    await expect(readDeployedPlan(other)).rejects.toThrow(/target\.typo/);
+    const newer = await write(onDemand, (text) =>
+      text.replace("\ndeployment:\n", "\ndeployment:\n  generatedBy: 0.3.0\n"),
+    );
+    await expect(readDeployedPlan(newer, { currentVersion: "0.2.18" })).rejects.toThrow(
+      /newer than this OpsCrew/,
+    );
+    expect((await readDeployedPlan(newer, { currentVersion: "0.3.0" })).notice).toBeDefined();
+  });
+
+  it("reads another environment's plan that may not exist", async () => {
+    expect(await readOptionalDeployedPlan(join(dir, "none.yaml"))).toBeUndefined();
+    const file = await write(onDemand);
+    expect(await readOptionalDeployedPlan(file)).toEqual((await readDeployedPlan(file)).plan);
+    const other = await write(onDemand, (text) => text.replace("  serverType: ", "  typo: "));
+    await expect(readOptionalDeployedPlan(other)).rejects.toThrow(/target\.typo/);
+  });
+
+  it("reads any other plan as it is", async () => {
+    const file = await write(() => "");
+    expect(await readDeployedPlan(file)).toEqual({ plan: await readArtifact("plan", file) });
+  });
+});
 
 describe("round-trip", () => {
   it.each(VALID)("%s fixture serialises back byte-identically", async (kind, name) => {

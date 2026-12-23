@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -54,6 +54,22 @@ describe("opscrew status and the server's address", () => {
     expect(ctx.output).toContain(
       `Server address (kept on this computer only, never in the repository):\n  ${SERVER_IPV4} (IPv6 ${SERVER_IPV6})\n`,
     );
+  });
+
+  it("still shows a plan with web copies on demand, and says what to use instead (100)", async () => {
+    await provisioned();
+    const { plan } = resolveProjectPaths(dir, { env: {} }).files;
+    await writeFile(
+      plan,
+      `${await readFile(plan, "utf8")}scaling:\n  autoscale:\n    app: shop\n    environment: prod\n    poolMode: on-demand\n    statelessCopies: [pool-1, pool-2]\n    minCopies: 1\n    maxCopies: 3\n    triggers:\n      - { metric: cpu_percent, scaleOutAbove: 70, scaleInBelow: 25 }\n    monthlyBudgetCap: { amount: 40, currency: EUR }\n`,
+    );
+    const ctx = createTestContext({ cwd: dir });
+    expect(await main(argv("status"), ctx)).toBe(0);
+    expect(ctx.errors).toMatch(/can't be "on-demand" yet.*Use "kept".*goes on without it/);
+    expect(ctx.output).toContain("\nImage signing: off (the default).");
+    const ip = createTestContext({ cwd: dir });
+    expect(await main(argv("status", "--ip"), ip)).toBe(0);
+    expect(ip.output).toBe(`${SERVER_IPV4}\n`);
   });
 
   it("shows the image builder and the deploy strategy with their reasons", async () => {
