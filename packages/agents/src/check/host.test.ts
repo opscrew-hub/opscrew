@@ -1,10 +1,10 @@
 import { checkKeyLine } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { CHECK_COMMAND, checkCommand, STANDBY_CHECK_COMMAND } from "@opscrew/iac-templates";
+import { CHECK_COMMAND, STANDBY_CHECK_COMMAND } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, testPlan } from "../testing";
-import { hasCheckKey, keyReadsControllers, keyReadsStandby, listsCheckKey } from "./host";
+import { hasCheckKey, keyReadsMore, listsCheckKey } from "./host";
 import { ensureCheckKey } from "./key";
 
 /** A shell whose `cat ~/.ssh/authorized_keys` prints `keys`. */
@@ -27,7 +27,6 @@ const CONTROLLED = {
   ...PLAIN,
   scaling: { crashLoopRollback: { restartThreshold: 3 } },
 } as unknown as DeployPlan;
-const BOTH = { ...CONTROLLED, ...REPLICATED } as DeployPlan;
 
 describe("hasCheckKey", () => {
   it("finds only the repository's line with today's command, so an older OpsCrew's line is planned again", async () => {
@@ -64,29 +63,27 @@ describe("hasCheckKey", () => {
     const key = await ensureCheckKey(deps.paths, deps.redactor);
     const plain = shell(checkKeyLine(key.publicKeyOpenSsh, "acme/shop"));
     const standby = shell(checkKeyLine(key.publicKeyOpenSsh, "acme/shop", undefined, true));
-    expect(keyReadsStandby(PLAIN)).toBe(false);
-    expect(keyReadsStandby(REPLICATED)).toBe(true);
+    expect(keyReadsMore(PLAIN)).toBe(false);
+    expect(keyReadsMore(REPLICATED)).toBe(true);
     expect(await hasCheckKey(deps, plain, key, "acme/shop", REPLICATED)).toBe(false);
     expect(await hasCheckKey(deps, standby, key, "acme/shop", REPLICATED)).toBe(true);
     expect(await hasCheckKey(deps, standby, key, "acme/shop", PLAIN)).toBe(true);
   });
 
-  it("wants the line that reads the controllers' runs for an app with one, and takes it for any app", async () => {
+  it("wants the same longer line for an app with a controller, whose runs it reads", async () => {
     const deps = await createTestPhaseDeps();
     const key = await ensureCheckKey(deps.paths, deps.redactor);
-    const line = (standby: boolean, controllers: boolean) =>
-      shell(checkKeyLine(key.publicKeyOpenSsh, "acme/shop", undefined, standby, controllers));
-    expect(keyReadsControllers(PLAIN)).toBe(false);
-    expect(keyReadsControllers(CONTROLLED)).toBe(true);
-    const has = (held: RemoteExec, plan: DeployPlan) =>
-      hasCheckKey(deps, held, key, "acme/shop", plan);
-    expect(await has(line(false, false), CONTROLLED)).toBe(false);
-    expect(await has(line(true, false), CONTROLLED)).toBe(false);
-    expect(await has(line(false, true), CONTROLLED)).toBe(true);
-    expect(await has(line(true, true), CONTROLLED)).toBe(true);
-    expect(await has(line(false, true), PLAIN)).toBe(true);
-    expect(await has(line(false, true), BOTH)).toBe(false);
-    expect(await has(line(true, true), BOTH)).toBe(true);
+    const has = (longer: boolean) =>
+      hasCheckKey(
+        deps,
+        shell(checkKeyLine(key.publicKeyOpenSsh, "acme/shop", undefined, longer)),
+        key,
+        "acme/shop",
+        CONTROLLED,
+      );
+    expect(keyReadsMore(CONTROLLED)).toBe(true);
+    expect(await has(false)).toBe(false);
+    expect(await has(true)).toBe(true);
   });
 });
 
@@ -100,14 +97,8 @@ describe("listsCheckKey", () => {
     expect(listsCheckKey(plain, "acme/shop", REPLICATED)).toBe(false);
     expect(listsCheckKey(standby, "acme/shop", REPLICATED)).toBe(true);
     expect(listsCheckKey(standby, "acme/shop", PLAIN)).toBe(true);
-    const runs = {
-      ...user,
-      checkKeys: ["acme/shop"],
-      controllerCheckKeys: ["acme/shop"],
-    } as never;
     expect(listsCheckKey(plain, "acme/shop", CONTROLLED)).toBe(false);
-    expect(listsCheckKey(runs, "acme/shop", CONTROLLED)).toBe(true);
-    expect(listsCheckKey(runs, "acme/shop", BOTH)).toBe(false);
+    expect(listsCheckKey(standby, "acme/shop", CONTROLLED)).toBe(true);
   });
 });
 
@@ -119,10 +110,5 @@ describe("the check's command", () => {
     expect(checkKeyLine("ssh-ed25519 AAAA", "acme/shop", undefined, true)).toBe(
       `restrict,command="${STANDBY_CHECK_COMMAND}" ssh-ed25519 AAAA opscrew-check:acme/shop`,
     );
-    for (const standby of [false, true]) {
-      expect(checkKeyLine("ssh-ed25519 AAAA", "acme/shop", undefined, standby, true)).toBe(
-        `restrict,command="${checkCommand(standby, true)}" ssh-ed25519 AAAA opscrew-check:acme/shop`,
-      );
-    }
   });
 });

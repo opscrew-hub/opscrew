@@ -12,6 +12,7 @@
  *   a later one sees the worker stopped. Nothing waits in between, and nothing else changes for
  *   that worker until then.
  */
+import { REFUSAL_REPEAT_SEC } from "./controller-run";
 import { COPY_CONTROL_BUSY_EXIT } from "./copy-control";
 import type { DesiredWorkerScaling } from "./types";
 
@@ -174,7 +175,7 @@ load_worker() {
 }
 
 # Nothing to read for while something else has the app's containers.
-if app_waits "$APP_DIR" "$APP"; then exit 0; fi
+if see_waits || paused; then exit 0; fi
 release_image() { sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" 2>/dev/null | head -n 1; }
 READ_IMAGE=$(release_image)
 [ -n "$READ_IMAGE" ] || exit 0
@@ -182,12 +183,10 @@ READ_IMAGE=$(release_image)
 # One reading per worker, before the lock, so a slow queue never holds a deploy. The command runs
 # in the worker's own service: its image, values, network and memory limit. At most 64 bytes of
 # what it prints are read, only one plain number counts, and nothing of it is written anywhere.
-_copies_tmp=""
 BACKLOG_FILE=$(mktemp "$CTRL_DIR/.backlog.XXXXXX")
-trap 'rm -f "$BACKLOG_FILE" "$BACKLOG_FILE.code" "$_copies_tmp"' EXIT
 READINGS=""
 for _r_worker in $WORKER_NAMES; do
-  if app_waits "$APP_DIR" "$APP"; then exit 0; fi
+  if see_waits || paused; then exit 0; fi
   load_worker "$_r_worker"
   _r_name="opscrew-backlog-$APP-$W"
   TARGET="$W" awk '
@@ -269,8 +268,10 @@ const STATE_FILE_AWK = `
 export function workersObserve(): string {
   return `# Workers: see every copy on every server, end finished stops, and time the readings (feature 100).
 worker_log() { # action, reason, alertOwner
-  ( HOLDER="$HOLDER:$W"; append_action "$1" "$2" "$(csv_json "$S_ACTIVE")" "$3" "$EXPECTED_RECIPE_SHA" )
+  ( HOLDER="$HOLDER:$W"; log_action "$1" "$2" "$(csv_json "$S_ACTIVE")" "$3" "$EXPECTED_RECIPE_SHA" )
 }
+# lately <time in ms>: a refusal said then isn't said again yet, only once an hour while it lasts.
+lately() { [ -n "$1" ] && [ "$1" -le "$NOW_MS" ] && [ $((NOW_MS - $1)) -lt ${REFUSAL_REPEAT_SEC}000 ]; }
 csv_json() {
   if [ -z "$1" ]; then printf '[]'; else printf '["%s"]' "$(printf '%s' "$1" | sed 's/,/","/g')"; fi
 }
@@ -449,7 +450,9 @@ observe_worker() {
       elif [ $(( (NOW_MS - \${S_DRAIN_SINCE:-0}) / 1000 )) -gt $(( W_GRACE + ${RESEND_AFTER_SECONDS} )) ]; then
         _ow_code=0
         send_stop "$W" "$S_DRAIN" || _ow_code=$?
-        if [ "$_ow_code" != ${COPY_CONTROL_BUSY_EXIT} ]; then
+        if [ "$_ow_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+          busy_server
+        else
           S_DRAIN_SINCE=$NOW_MS
           worker_log refused-state "Worker \\"$W\\" on $S_DRAIN still runs after its stop; it was sent again." true
         fi
@@ -481,8 +484,9 @@ observe_worker() {
     if [ -n "$S_ALERTED" ]; then S_ALERTED="" RECOVERED=$W; fi
     WORKER_READINGS="\${WORKER_READINGS:+$WORKER_READINGS,}\\"$W\\":{\\"value\\":$_ow_value,\\"sustainedSeconds\\":$(( (NOW_MS - S_SINCE) / 1000 ))}"
   else
+    RUN=refused
     S_BAD_SINCE=\${S_BAD_SINCE:-$NOW_MS}
-    if [ -z "$S_ALERTED" ] && [ $(( (NOW_MS - S_BAD_SINCE) / 1000 )) -ge "$W_COOLDOWN" ]; then
+    if ! lately "$S_ALERTED" && [ $(( (NOW_MS - S_BAD_SINCE) / 1000 )) -ge "$W_COOLDOWN" ]; then
       S_ALERTED=$NOW_MS
       worker_log refused-state "$_ow_trouble" true
     fi
@@ -530,6 +534,7 @@ if [ "$(printf '%s\\n' "$DECISIONS" | grep -c '"action":"scale-')" -gt 1 ]; then
 fi
 
 refuse_worker() {
+  RUN=refused
   S_REFUSED=$NOW_MS
   worker_log "\${2:-refused-state}" "$1" true
 }
@@ -554,7 +559,7 @@ start_worker() { # server, reason
   else
     _sw_code=0
     worker_ssh "$1" "worker-start $W" >/dev/null 2>&1 || _sw_code=$?
-    if [ "$_sw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then back_worker; return 0; fi
+    if [ "$_sw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then busy_server; back_worker; return 0; fi
     if [ "$_sw_code" != 0 ]; then refuse_worker "Starting worker \\"$W\\" on $1 failed."; return 0; fi
   fi
   sleep 5
@@ -590,6 +595,7 @@ stop_worker() { # server, reason
   if [ "$_pw_code" = 0 ]; then
     worker_log scale-in "\${2:-Stopping worker $W on $1.}" false
   elif [ "$_pw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+    busy_server
     back_worker
     write_active_workers "$W" "$(told "$S_ACTIVE")"
   else
@@ -599,6 +605,7 @@ stop_worker() { # server, reason
   fi
 }
 
+still_refused() { S_REFUSED=$_d_was RUN=refused; }
 for _d_worker in $WORKER_NAMES; do
   get_worker "$_d_worker"
   _d_line=$(printf '%s\\n' "$DECISIONS" | grep -F "\\"worker\\":\\"$W\\"" | head -n 1) || _d_line=""
@@ -609,10 +616,9 @@ for _d_worker in $WORKER_NAMES; do
     noop|cooldown) ;;
     scale-out) start_worker "$(json_str "$_d_line" ensureCopy)" "$_d_reason" ;;
     scale-in) stop_worker "$(json_str "$_d_line" removeCopy)" "$_d_reason" ;;
-    # Said once, not in every run, while it lasts.
-    refused-budget) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "$_d_reason" refused-budget; fi ;;
-    refused-state) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "$_d_reason"; fi ;;
-    *) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "Decision program gave no valid answer for worker \\"$W\\"."; fi ;;
+    refused-budget) if lately "$_d_was"; then still_refused; else refuse_worker "$_d_reason" refused-budget; fi ;;
+    refused-state) if lately "$_d_was"; then still_refused; else refuse_worker "$_d_reason"; fi ;;
+    *) if lately "$_d_was"; then still_refused; else refuse_worker "Decision program gave no valid answer for worker \\"$W\\"."; fi ;;
   esac
   if [ -n "$_d_was" ] && [ -z "$S_REFUSED" ]; then RECOVERED=$W; fi
   put_worker
@@ -654,6 +660,7 @@ DECISION_OUT=$(printf '%s\\n' "$DECISIONS" | grep -vF '"worker":"' | head -n 1) 
 # The web copies' own decision, exactly as for an app without scaled workers.
 set +e
 (
+trap 'printf "%s\\n" "$RUN" > "$BACKLOG_FILE.run"' EXIT
 set -e
 `;
 
@@ -662,6 +669,7 @@ export const WORKERS_END = `
 )
 _web_code=$?
 set -e
+read -r RUN < "$BACKLOG_FILE.run" || true
 settle_alerts
 exit "$_web_code"
 `;

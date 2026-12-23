@@ -128,6 +128,14 @@ export const CHECK_COMMAND = [
 ].join(" ");
 
 /**
+ * What an app with a scaling controller adds before the loop's end: a copy of `RUNS_READ` in
+ * OpsCrew's `@opscrew/connector-ssh-host`. `scheduled <app> runs <the server's clock>`, then for each
+ * controller `scheduled <app> run <controller> <when it last ran> <result> <since>`.
+ */
+const RUNS_READ =
+  "echo scheduled $a runs $(date +%s); for c in crash-loop autoscale pool; do sed -nE '1s/^([0-9]{1,12} [a-z][a-z-]{0,31} [0-9]{1,12})$/scheduled '$a' run '$c' \\1/p' $d.controllers/$c.run 2>/dev/null || true; done;";
+
+/**
  * What an app with a PostgreSQL standby adds before the loop's end: a copy of `STANDBY_READ` in
  * OpsCrew's `@opscrew/connector-ssh-host`. For each such database, `scheduled <app> standby <db>`,
  * then `connected <standby>`, `slot <slot> <wal_status>` and, when all of it was read, `read`. The
@@ -154,8 +162,8 @@ const STANDBY_READ = [
   "done;",
 ].join(" ");
 
-/** {@link CHECK_COMMAND} on a server of an app with a PostgreSQL standby. */
-export const STANDBY_CHECK_COMMAND = `${CHECK_COMMAND.slice(0, -"done".length)}${STANDBY_READ} done`;
+/** {@link CHECK_COMMAND} on a server of an app with a PostgreSQL standby or a scaling controller. */
+export const STANDBY_CHECK_COMMAND = `${CHECK_COMMAND.slice(0, -"done".length)}${RUNS_READ} ${STANDBY_READ} done`;
 
 /**
  * What is wrong with a PostgreSQL standby, as its primary tells it (`stopped`: none is connected;
@@ -221,6 +229,30 @@ export const CONTROLLER_ALERTS = {
 
 export const CONTROLLER_HINT =
   "To see the controller state and recent actions, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. After an automatic rollback, push a fix and run `npx opscrew rollback --env <env> --resume` to resume deploys and re-arm the controller. Each action stays on the server, in .controllers/actions.log in the app's folder.";
+
+/** A controller runs every minute or oftener: one that last ran longer ago than this doesn't run. */
+export const CONTROLLER_STALE_SECONDS = 600;
+
+/** A controller that gives the same reason for doing nothing for longer than this is stuck. */
+export const CONTROLLER_WAITS_SECONDS = 1800;
+
+/**
+ * Why a controller's run did nothing, by the word it leaves in `.controllers/<controller>.run`
+ * (`CONTROLLER_RUN_RESULTS` in OpsCrew's `@opscrew/connector-ssh-host`).
+ */
+export const CONTROLLER_WAITS = {
+  busy: "a deploy, a snapshot or another command has the app's lock",
+  stopped: "the app is stopped on purpose",
+  held: "a restore, a rotation, a move or a promotion holds the app",
+  locked: "the app's encrypted data is locked",
+  canary: "a canary release is running",
+  paused: "deploys are paused",
+  refused: "it refuses to act; its last action says why",
+  failed: "its runs end with an error",
+};
+
+const CONTROLLER_RUN_HINT =
+  "To see when each controller last ran and why it waits, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. `npx opscrew provision` starts a controller's timer again, and `npx opscrew rollback --env <env> --resume` lifts a pause of the deploys.";
 
 /** A scheduled snapshot's id: the hour of its slot, `20261107T030000Z`. */
 const SCHEDULED_ID = /^\d{8}T\d{6}Z$/;
@@ -311,9 +343,12 @@ export async function run(env, io) {
 
   /** Each server's answer to CHECK_COMMAND, read once for its disk and its snapshots. */
   const reads = new Map();
-  /** The servers of an app with a PostgreSQL standby, whose command reads it too. */
+  /** The servers of an app with a PostgreSQL standby or a controller, whose command reads it too. */
   const standbys = new Set(
-    config.environments.flatMap((each) => (each.standbys ?? []).map(({ server }) => server)),
+    config.environments.flatMap((each) => [
+      ...(each.standbys ?? []).map(({ server }) => server),
+      ...(each.controller === undefined ? [] : [each.controller.server]),
+    ]),
   );
   const readAgain = (server) => readServer(server, env, io, standbys.has(server.id));
   const read = (server) => {
@@ -619,6 +654,13 @@ function checksOf(environment, servers, records) {
       server: controllerServer,
       app: environment.controller.app,
     });
+    checks.push({
+      key: `${environment.key}/controller-run/${controllerServer.id}`,
+      kind: "controller-run",
+      environment,
+      server: controllerServer,
+      app: environment.controller.app,
+    });
   }
   const cryptServer =
     environment.crypt === undefined ? undefined : servers.get(environment.crypt.server);
@@ -689,6 +731,7 @@ function describe(key) {
       snapshot: "the scheduled snapshot",
       drill: "the scheduled restore drill",
       controller: "the scaling controller",
+      "controller-run": "the scaling controllers' runs",
       crypt: "the encrypted data lock",
     }[kind] ?? kind;
   return `${appLabel(key)}, ${what} on ${target}`;
@@ -702,6 +745,7 @@ function runCheck(check, config, read, io, lockedEnvs, lockedSnapshots, readAgai
   if (check.kind === "snapshot") return checkSnapshot(check, read, io, lockedSnapshots);
   if (check.kind === "drill") return checkDrill(check, read, io);
   if (check.kind === "controller") return checkController(check, read, io);
+  if (check.kind === "controller-run") return checkControllerRuns(check, read, io);
   if (check.kind === "crypt") {
     return checkCrypt(check, config.intervalMinutes, read, io, lockedEnvs);
   }
@@ -1249,6 +1293,62 @@ async function checkController(check, read, io) {
     title: `OpsCrew check: ${appLabel(check.key)} ${controller} controller ${desc.title} on ${server.id}`,
     what: `The ${controller} controller of ${app} on the server ${server.id} at ${utc(new Date(at))}: ${desc.what}`,
     hint: CONTROLLER_HINT,
+  };
+}
+
+/**
+ * That the app's controllers run, from the mark each run leaves (ADR 0042, "one hold", point 3): a
+ * failure when one last ran over 10 minutes ago or gives the same reason for doing nothing for over
+ * 30, both by the server's own clock. Not for an app stopped on purpose, nor for a refusal, which
+ * has its own alert ({@link checkController}). Unknown when the key or the controllers are an older
+ * OpsCrew's.
+ */
+async function checkControllerRuns(check, read, io) {
+  const { server, app } = check;
+  const output = await read(server);
+  if (output === undefined) return undefined;
+  if (appStoppedSince(output, app) !== undefined) {
+    io.log(`${server.id}: ${app} is stopped on purpose, so its controllers' runs are not checked.`);
+    return null;
+  }
+  const lines = output.split("\n").map((line) => line.trim().split(" "));
+  const about = (word) => lines.filter(([, name, what]) => name === app && what === word);
+  const now = Number(about("runs")[0]?.[3]);
+  const runs = about("run").map(([, , , controller, at, result, since]) => ({
+    controller,
+    at: Number(at),
+    result,
+    since: Number(since),
+  }));
+  if (!(now > 0) || runs.length === 0) {
+    io.log(
+      `::warning::The server ${server.id} doesn't say when ${app}'s controllers last ran. \`npx opscrew provision\` updates its check key and the controllers.`,
+    );
+    return undefined;
+  }
+  const failures = runs.flatMap(({ controller, at, result, since }) => {
+    const name = `The ${controller} controller of ${app} on the server ${server.id}`;
+    if (now - at > CONTROLLER_STALE_SECONDS) {
+      return {
+        title: `${controller} controller doesn't run`,
+        what: `${name} last ran at ${utc(new Date(at * 1000))}, ${plural(Math.floor((now - at) / 60), "minute")} before the check looked. It should run every minute.`,
+      };
+    }
+    const waits = !["ok", "new", "stopped", "refused"].includes(result);
+    if (!waits || now - since <= CONTROLLER_WAITS_SECONDS) return [];
+    return {
+      title: `${controller} controller has done nothing for over 30 minutes`,
+      what: `${name} has done nothing since ${utc(new Date(since * 1000))}: ${Object.hasOwn(CONTROLLER_WAITS, result) ? CONTROLLER_WAITS[result] : "it doesn't say why"}.`,
+    };
+  });
+  if (failures.length === 0) {
+    io.log(`${server.id}: ${app}'s controllers run.`);
+    return null;
+  }
+  return {
+    title: `OpsCrew check: ${appLabel(check.key)} ${failures[0].title} on ${server.id}`,
+    what: failures.map(({ what }) => what).join(" "),
+    hint: CONTROLLER_RUN_HINT,
   };
 }
 

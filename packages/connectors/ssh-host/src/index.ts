@@ -206,6 +206,7 @@ export {
   unlockKeyComment,
   unlockKeyLine,
 } from "./constants";
+export { CONTROLLER_RUN_RESULTS } from "./controller-run";
 export {
   buildCopyControlStep,
   COPY_CONTROL_BUSY_EXIT,

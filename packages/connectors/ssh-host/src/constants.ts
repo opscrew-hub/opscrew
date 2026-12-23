@@ -507,6 +507,20 @@ const STOPPED_CHECK_KEY_TAIL = [
   "done",
 ].join(" ");
 
+/**
+ * What the scheduled check reads of the marks the controllers' runs leave (`controller-run.ts`):
+ * `scheduled <app> runs <the server's clock>`, then for each controller `scheduled <app> run
+ * <controller> <when it last ran> <result> <since>`, only from a line in that form. With
+ * {@link STANDBY_READ} it is all that the longer form of the check key's command has, which a
+ * server of an app with a PostgreSQL standby or a scaling controller gets: one form for both, so
+ * two apps on one server never put each other's key line back.
+ */
+const RUNS_READ =
+  "echo scheduled $a runs $(date +%s); for c in crash-loop autoscale pool; do sed -nE '1s/^([0-9]{1,12} [a-z][a-z-]{0,31} [0-9]{1,12})$/scheduled '$a' run '$c' \\1/p' $d.controllers/$c.run 2>/dev/null || true; done;";
+
+/** What the longer form reads ({@link checkKeyCommand}'s `standby`). */
+const LONG_READ = `${RUNS_READ} ${STANDBY_READ}`;
+
 /** The end of {@link checkKeyCommand}, up to the loop's `done`. */
 const CHECK_KEY_LOOP = [
   "echo scheduled &&",
@@ -560,12 +574,12 @@ export const STORAGE_CHECK_PREFIX = "export LC_ALL=C; df -P -B1 / && (test -d ";
 /**
  * Renders the forced check-key command for a server, measuring `/` and `storageRoot` when present
  * (defaults to `/srv/storage`; on an own storage server, its validated `storage.dir`, L1). With
- * `standby` it also reads the app's PostgreSQL standby ({@link STANDBY_READ}); without, it is the
- * command every other server has.
+ * `standby` it also reads the app's PostgreSQL standby and its controllers' runs
+ * ({@link LONG_READ}); without, it is the command every other server has.
  */
 export function checkKeyCommand(storageRoot = "/srv/storage", standby = false): string {
   const root = StorageRootSchema.parse(storageRoot);
-  return `${STORAGE_CHECK_PREFIX}${root} && df -P -B1 ${root} | tail -n 1 || true) && ${standby ? `${CHECK_KEY_LOOP} ${STANDBY_READ} done` : CHECK_KEY_TAIL}`;
+  return `${STORAGE_CHECK_PREFIX}${root} && df -P -B1 ${root} | tail -n 1 || true) && ${standby ? `${CHECK_KEY_LOOP} ${LONG_READ} done` : CHECK_KEY_TAIL}`;
 }
 
 export const CHECK_KEY_COMMAND = checkKeyCommand("/srv/storage");
@@ -631,10 +645,10 @@ function literalRe(text: string): string {
  * {@link STORAGE_ROOT_ERE} rather than tied together. A line with an older OpsCrew's command
  * ({@link OLD_CHECK_KEY_LINE_RE}) is no check key, so the check-key step writes the line again.
  */
-export const CHECK_KEY_LINE_RE = checkKeyLineRe(`(${literalRe(`${STANDBY_READ} `)})?`);
+export const CHECK_KEY_LINE_RE = checkKeyLineRe(`(${literalRe(`${LONG_READ} `)})?`);
 
-/** {@link CHECK_KEY_LINE_RE} for a line whose command also reads a PostgreSQL standby. */
-export const STANDBY_CHECK_KEY_LINE_RE = checkKeyLineRe(literalRe(`${STANDBY_READ} `));
+/** {@link CHECK_KEY_LINE_RE} for a line whose command also reads a standby and the controllers' runs. */
+export const STANDBY_CHECK_KEY_LINE_RE = checkKeyLineRe(literalRe(`${LONG_READ} `));
 
 function checkKeyLineRe(standby: string): string {
   return `^restrict,command="${literalRe(STORAGE_CHECK_PREFIX)}${STORAGE_ROOT_ERE}${literalRe(" && df -P -B1 ")}${STORAGE_ROOT_ERE}${literalRe(" | tail -n 1 || true) && ")}${literalRe(`${CHECK_KEY_LOOP} `)}${standby}done" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;

@@ -37,6 +37,12 @@ import {
 } from "./autoscale-workers";
 import { APPS_DIR } from "./constants";
 import {
+  controllerRunFile,
+  controllerRunFns,
+  newRunMark,
+  REFUSAL_REPEAT_SEC,
+} from "./controller-run";
+import {
   COPY_CONTROL_BUSY_EXIT,
   COPY_CONTROL_KNOWN_HOSTS_REL,
   COPY_CONTROL_PRIVATE_KEY_REL,
@@ -61,10 +67,10 @@ import {
 } from "./types";
 
 /** The autoscale script and units' version: a step never replaces a newer copy on the server. */
-export const AUTOSCALE_SCRIPT_VERSION = 6;
+export const AUTOSCALE_SCRIPT_VERSION = 8;
 
 /** The version installed for a recipe with workers (feature 100); the newest this CLI knows. */
-export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 7;
+export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 9;
 
 /** The file's name in `.controllers`: see {@link FINISHING_COPIES_REL}. */
 const FINISHING_COPIES = "finishing-copies";
@@ -319,7 +325,9 @@ export function autoscaleTimerDropInText(app: string, timerIntervalSec: number):
  *   `OPSCREW_CONTROLLER_LOCKED=1 .controllers/start.sh upstreams`;
  * - On `scale-in`: remove from `active-copies` -> `start.sh upstreams` -> wait `drainSeconds +
  *   2 * healthCheckIntervalSeconds` -> `stop` copy;
- * - Logs non-noop/non-cooldown actions and refusals to `.controllers/actions.log` (mode `0640`).
+ * - Logs non-noop/non-cooldown actions and refusals to `.controllers/actions.log` (mode `0640`), a
+ *   refusal that lasts when it starts and then once an hour;
+ * - Leaves its mark in `.controllers/autoscale.run` however it ends ({@link controllerRunFns}).
  *
  * With `workers` (feature 100, version {@link AUTOSCALE_WORKERS_SCRIPT_VERSION}) the same run also
  * reads and scales the recipe's workers (`./autoscale-workers`), and skips every web and edge step
@@ -387,7 +395,7 @@ json_escape() {
   printf '%s' "$1" | awk '{ gsub(/\\\\/, "\\\\\\\\"); gsub(/"/, "\\\\\\""); gsub(/\\r/, ""); printf "%s", $0 }'
 }
 
-append_action() {
+log_action() {
   _aa_action=$1 _aa_reason=$2 _aa_copies_json=$3 _aa_alert=$4 _aa_hash=$5
   [ -d "$CTRL_DIR" ] && [ ! -L "$CTRL_DIR" ] || return 0
   [ ! -L "$ACTIONS_LOG" ] || return 0
@@ -408,6 +416,62 @@ append_action() {
     chmod 0640 "$ACTIONS_LOG" 2>/dev/null || true
   )
 }
+
+# append_action: log_action, but a refusal is said when it starts and then once an hour while it lasts.
+append_action() {
+  case "$1" in
+    refused-* | recipe-changed)
+      RUN=refused
+      if said_lately "$1:$4:$2" "$4"; then return 0; fi
+      ;;
+  esac
+  log_action "$@"
+}
+
+# ALERTED_FILE holds a line "<when it was logged> <run> <refusal>" for each refusal that lasts.
+RUN_ID="$NOW_SEC.$$"
+said_lately() { # refusal, alertOwner; false when it is to be logged now
+  if [ ! -d "$CTRL_DIR" ] || [ -L "$CTRL_DIR" ] || [ -L "$ALERTED_FILE" ]; then return 1; fi
+  _sl_closed=no
+  if [ "$2" = true ]; then
+    # The newest line of actions.log says whether an alert is open (ADR 0042 D9): keep this one open.
+    case "$(tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"autoscale"' | tail -n 1)" in *'"alertOwner":true'*) ;; *) _sl_closed=yes ;; esac
+  fi
+  if [ -f "$ALERTED_FILE" ]; then _sl_from=$ALERTED_FILE; else _sl_from=/dev/null; fi
+  _sl_tmp=$(mktemp "$CTRL_DIR/.alerted.XXXXXX") || return 1
+  _sl_said=0
+  # Names in quotes, such as a lease's holder, differ from run to run.
+  KEY=$(printf '%s' "$1" | tr '\\r\\n' '  ' | sed 's/"[^"]*"/""/g') awk -v now="$NOW_SEC" -v run="$RUN_ID" -v closed="$_sl_closed" '
+    { key = $0; sub(/^[^ ]* [^ ]* /, "", key) }
+    key != ENVIRON["KEY"] { print; next }
+    closed == "no" && $1 ~ /^[0-9]+$/ && $1 + 0 <= now + 0 && now - $1 < ${REFUSAL_REPEAT_SEC} { at = $1 }
+    END { print (at == "" ? now : at) " " run " " ENVIRON["KEY"]; exit (at == "") }
+  ' "$_sl_from" > "$_sl_tmp" || _sl_said=1
+  chmod 0640 "$_sl_tmp" 2>/dev/null || true
+  mv -f "$_sl_tmp" "$ALERTED_FILE"
+  return "$_sl_said"
+}
+
+${controllerRunFns("autoscale")}
+_copies_tmp=""
+end_run() { # exit code
+  # A refusal this run didn't meet has ended. A run that waited or failed can't tell.
+  if [ -s "$ALERTED_FILE" ] && [ ! -L "$ALERTED_FILE" ]; then
+    case "$RUN:$1" in
+      ok:0 | refused:*)
+        _er_tmp=$(mktemp "$CTRL_DIR/.alerted.XXXXXX")
+        awk -v run="$RUN_ID" '$2 == run' "$ALERTED_FILE" > "$_er_tmp"
+        chmod 0640 "$_er_tmp"
+        mv -f "$_er_tmp" "$ALERTED_FILE"
+        ;;
+    esac
+  fi
+  mark_run "$1"
+  rm -f ${w ? '"$BACKLOG_FILE" "$BACKLOG_FILE.code" "$BACKLOG_FILE.run" ' : ""}"$_copies_tmp"
+}
+# A copy's own server is at work: what it was asked for waits for the next run.
+busy_server() { if [ "$RUN" = ok ]; then RUN=busy; fi; }
+${w ? 'BACKLOG_FILE=""\n' : ""}trap 'end_run $? || true' EXIT
 
 sha_of() {
   sha256sum "$1" 2>/dev/null | cut -d ' ' -f 1
@@ -437,15 +501,17 @@ if [ ! -f "$BUNDLE_FILE" ] || [ "$(sha_of "$BUNDLE_FILE")" != "$EXPECTED_BUNDLE_
 fi
 
 ${APP_WAITS_FNS}
+paused() { deploys_paused "$APP_DIR" && RUN=paused; }
 ${w ? workersBeforeLock() : ""}# 2. Coordinate with deploys, snapshots, drills, and crash-loop on .start.lock (ADR 0042 D6).
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
+  RUN=busy
   exit 0
 fi
 
 # Skip while something else has the app's containers: a restore, a rotation, a move, a promotion,
 # opscrew stop (079), locked data (081), a canary or paused deploys.
-if app_waits "$APP_DIR" "$APP"; then exit 0; fi
+if see_waits || paused; then exit 0; fi
 
 ${w ? WORKERS_AFTER_LOCK : ""}# 3. Parse verified recipe fields (pure POSIX awk; zero eval).
 recipe_int() {
@@ -674,7 +740,7 @@ if [ "$POOL_MODE" = "on-demand" ] && [ -f "$CTRL_DIR/pool/.provisioned-copies" ]
   done < "$CTRL_DIR/pool/.provisioned-copies"
 fi
 _copies_tmp=$(mktemp "$CTRL_DIR/.copies.XXXXXX")
-${w ? "" : `trap 'rm -f "$_copies_tmp"' EXIT\n`}printf '%s\\n' "$COPIES_TABLE" > "$_copies_tmp"
+printf '%s\\n' "$COPIES_TABLE" > "$_copies_tmp"
 
 while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
   [ -n "$_c_name" ] || continue
@@ -927,6 +993,7 @@ case "$DEC_ACTION" in
     copy_ssh "$_t_addr" "$_t_port" "start $(sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" 2>/dev/null | head -n 1)" >/dev/null 2>&1 || _start_code=$?
     if [ "$_start_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
       # A deploy or a hold is at work there and nothing changed: the next run asks again.
+      busy_server
       release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
       exit 0
     fi
@@ -1010,6 +1077,12 @@ case "$DEC_ACTION" in
     fi
     # 2. Drain: wait deploy.drainSeconds + 2 * healthCheckIntervalSeconds (ADR 0042 D8).
     _drain_wait=$(( DRAIN_SEC + 2 * HEALTH_INTERVAL_SEC ))
+    # A long wait leaves its mark in between, so it isn't taken for a controller that stopped.
+    while [ "$_drain_wait" -gt 300 ]; do
+      sleep 300
+      _drain_wait=$((_drain_wait - 300))
+      mark_run 0 || true
+    done
     if [ "$_drain_wait" -gt 0 ]; then
       sleep "$_drain_wait"
     fi
@@ -1028,6 +1101,7 @@ case "$DEC_ACTION" in
         exit 1
       fi
       release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+      busy_server
       exit 0
     fi
     if [ "$_stop_code" != 0 ]; then
@@ -1892,7 +1966,7 @@ export function autoscaleStepScripts(step: HostStep): StepScripts {
         scriptParams,
         `left=no
 for a in $APPS; do
-  if [ -d "/etc/systemd/system/opscrew-autoscale@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-autoscale@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.json" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.alerted" ] || [ -e "$APPS_DIR/$a/.controllers/active-copies" ] || [ -n "$(ls -A "$APPS_DIR/$a/.controllers/active-workers" 2>/dev/null)" ]; then left=yes; fi
+  if [ -d "/etc/systemd/system/opscrew-autoscale@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-autoscale@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.json" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.alerted" ] || [ -e "$APPS_DIR/$a/.controllers/${controllerRunFile("autoscale")}" ] || [ -e "$APPS_DIR/$a/.controllers/active-copies" ] || [ -n "$(ls -A "$APPS_DIR/$a/.controllers/active-workers" 2>/dev/null)" ]; then left=yes; fi
   if systemctl is-enabled --quiet "opscrew-autoscale@$a.timer" 2>/dev/null || systemctl is-active --quiet "opscrew-autoscale@$a.timer" 2>/dev/null; then left=yes; fi
 done
 if [ "$SHARED" = yes ]; then
@@ -1927,7 +2001,7 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
     web=no
     if ! grep -q '^  "workers": {$' "$ctrl/autoscale.json" 2>/dev/null || grep -q '^  "policy": {$' "$ctrl/autoscale.json"; then web=yes; fi
     restore_scaled "$a" "$web" yes
-    rm -f "$ctrl/active-copies" "$ctrl/autoscale.json" "$ctrl/autoscale.state.json" "$ctrl/autoscale.alerted"
+    rm -f "$ctrl/active-copies" "$ctrl/autoscale.json" "$ctrl/autoscale.state.json" "$ctrl/autoscale.alerted" "$ctrl/${controllerRunFile("autoscale")}"
   fi
 done
 if [ "$SHARED" = yes ]; then
@@ -2050,6 +2124,7 @@ fi`,
     APP_DIR: `${APPS_DIR}/${p.app}`,
     CTRL_DIR: autoscaleControllersDir(p.app),
     RECIPE_FILE: autoscaleRecipePath(p.app),
+    RUN_FILE: `${autoscaleControllersDir(p.app)}/${controllerRunFile("autoscale")}`,
     KNOWN_HOSTS_FILE: `${APPS_DIR}/${p.app}/${COPY_CONTROL_KNOWN_HOSTS_REL}`,
     HAS_KNOWN_HOSTS: hasKnownHosts ? "yes" : "no",
     KNOWN_HOSTS_SHA: p.knownHostsSha256 ?? "",
@@ -2196,6 +2271,7 @@ if [ "$HAS_KNOWN_HOSTS" = yes ]; then
   write_b64 "$KNOWN_HOSTS_FILE" 0644 "$KNOWN_HOSTS_SHA" "$KNOWN_HOSTS_B64"
 fi
 docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || docker pull "$NODE_IMAGE"
+${newRunMark(AUTOSCALE_USER)}
 systemctl daemon-reload
 systemctl enable --now --quiet "$TIMER_NAME"`,
     ),

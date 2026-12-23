@@ -21,6 +21,12 @@ import {
 import { APP_WAITS_FNS, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
+import {
+  controllerRunFile,
+  controllerRunFns,
+  newRunMark,
+  REFUSAL_REPEAT_SEC,
+} from "./controller-run";
 import { type CrashLoopFacts, CrashLoopFactsSchema, type HostFacts } from "./facts";
 import { type HostPrivilege, PINNED_IMAGE_RE, readAsRoot } from "./privilege";
 import { buildScript } from "./shell";
@@ -37,7 +43,7 @@ import {
 } from "./types";
 
 /** The crash-loop script and units' version: a step never replaces a newer copy on the server. */
-export const CRASH_LOOP_SCRIPT_VERSION = 4;
+export const CRASH_LOOP_SCRIPT_VERSION = 5;
 
 /** Default timer interval in seconds (ADR 0042 D1). */
 export const CRASH_LOOP_DEFAULT_TIMER_INTERVAL_SEC = 30;
@@ -200,7 +206,8 @@ export function crashLoopTimerDropInText(app: string, timerIntervalSec: number):
  * - Double-checks the returned decision independently against the recipe and `.env.previous`;
  * - On `rollback-once`, runs `OPSCREW_CONTROLLER_ROLLBACK=1 .controllers/start.sh <digest> rollback`,
  *   writes `.controllers/paused` and disarmed state, and appends a redacted JSONL line to
- *   `.controllers/actions.log` (mode `0640`).
+ *   `.controllers/actions.log` (mode `0640`);
+ * - Leaves its mark in `.controllers/crash-loop.run` however it ends ({@link controllerRunFns}).
  */
 export function renderCrashLoopScript(): string {
   return `#!/bin/sh
@@ -253,6 +260,7 @@ case "$NOW_SEC" in ''|*[!0-9]*) echo "crash-loop: date -u +%s failed" >&2; exit 
 NOW_MS="\${NOW_SEC}000"
 
 ${APP_WAITS_FNS}
+${controllerRunFns("crash-loop")}
 # json_clean <text>: strip characters that could break single-line JSON strings.
 json_clean() {
   printf '%s' "$1" | tr '\\r\\n\\t' '   ' | tr -d '"\\\\'
@@ -310,12 +318,15 @@ append_action() {
 }
 
 # append_action_once <dedupeKey> <action> <reason> <alertOwner:true|false> [fromDigest] [toDigest]
+# Said when it starts, then once an hour while it lasts: ALERTED_FILE holds its key and when.
 append_action_once() {
   _aao_key=$1
   shift
+  case "$1" in refused-* | recipe-changed) RUN=refused ;; esac
   if [ -f "$ALERTED_FILE" ] && [ ! -L "$ALERTED_FILE" ]; then
-    _aao_prev=$(cat "$ALERTED_FILE" 2>/dev/null || true)
-    if [ "$_aao_prev" = "$_aao_key" ]; then
+    _aao_prev=$(sed -n 1p "$ALERTED_FILE" 2>/dev/null || true)
+    _aao_at=$(sed -n 2p "$ALERTED_FILE" 2>/dev/null || true)
+    if [ "$_aao_prev" = "$_aao_key" ] && digits "$_aao_at" && [ "$_aao_at" -le "$NOW_SEC" ] && [ $((NOW_SEC - _aao_at)) -lt ${REFUSAL_REPEAT_SEC} ]; then
       return 0
     fi
   fi
@@ -324,7 +335,7 @@ append_action_once() {
     (
       umask 027
       _aao_tmp=$(mktemp "$CTRL_DIR/.alerted.XXXXXX")
-      printf '%s\\n' "$_aao_key" > "$_aao_tmp"
+      printf '%s\\n%s\\n' "$_aao_key" "$NOW_SEC" > "$_aao_tmp"
       chmod 0640 "$_aao_tmp" 2>/dev/null || true
       mv -f "$_aao_tmp" "$ALERTED_FILE"
     )
@@ -434,6 +445,8 @@ write_state() {
   )
 }
 
+trap 'mark_run $? || true' EXIT
+
 # 1. Verify recipe and decision bundle SHA-256 against the root-owned unit hashes (ADR 0042 D6).
 ACTUAL_RECIPE_SHA=$(file_sha256 "$RECIPE_FILE" || true)
 if [ "$ACTUAL_RECIPE_SHA" != "$EXPECTED_RECIPE_SHA" ]; then
@@ -463,13 +476,11 @@ fi
 # 2. Take non-blocking .start.lock (ADR 0042 D6). Skip silently when held or app folder absent.
 [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] || exit 0
 exec 9>"$LOCK_FILE"
-flock -n 9 || exit 0
+flock -n 9 || { RUN=busy; exit 0; }
 
 # Skip silently while a restore, a rotation, a move or a promotion changes the app's data, the app
 # is stopped on purpose (079), its encrypted data is locked (081) or a canary runs (ADR 0042 D6).
-if app_held "$APP_DIR" || data_locked "$APP_DIR" "$APP" || app_stopped "$APP_DIR" || canary_runs "$APP"; then
-  exit 0
-fi
+if see_waits; then exit 0; fi
 
 # 3. Read .release (PR #181 schema) and return immediately outside the observation window (D1, D7).
 if [ ! -f "$RELEASE_FILE" ] || [ -L "$RELEASE_FILE" ]; then
@@ -513,10 +524,12 @@ fi
 
 # Deploys paused by hand or by a rollback: change nothing. A disarmed controller can only alert (D9).
 if [ "$DISARMED" != "true" ] && deploys_paused "$APP_DIR"; then
+  RUN=paused
   exit 0
 fi
 
 if [ -n "$EXISTING_LEASE_HOLDER" ] && digits "$EXISTING_LEASE_EXPIRES_MS" && [ "$EXISTING_LEASE_EXPIRES_MS" -gt "$NOW_MS" ]; then
+  RUN=busy
   exit 0
 fi
 
@@ -1202,7 +1215,7 @@ fi`,
         scriptParams,
         `left=no
 for a in $APPS; do
-  if [ -d "/etc/systemd/system/opscrew-crash-loop@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-crash-loop@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.alerted" ]; then left=yes; fi
+  if [ -d "/etc/systemd/system/opscrew-crash-loop@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-crash-loop@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.alerted" ] || [ -e "$APPS_DIR/$a/.controllers/${controllerRunFile("crash-loop")}" ]; then left=yes; fi
   if systemctl is-enabled --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null || systemctl is-active --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null; then left=yes; fi
 done
 if [ "$SHARED" = yes ]; then
@@ -1221,7 +1234,7 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
   systemctl stop "opscrew-crash-loop@$a.service" 2>/dev/null || true
   rm -rf "/etc/systemd/system/opscrew-crash-loop@$a.service.d" "/etc/systemd/system/opscrew-crash-loop@$a.timer.d"
   if [ -d "$APPS_DIR/$a/.controllers" ] && [ ! -L "$APPS_DIR/$a/.controllers" ]; then
-    rm -f "$APPS_DIR/$a/.controllers/crash-loop.json" "$APPS_DIR/$a/.controllers/crash-loop.state.json" "$APPS_DIR/$a/.controllers/crash-loop.alerted"
+    rm -f "$APPS_DIR/$a/.controllers/crash-loop.json" "$APPS_DIR/$a/.controllers/crash-loop.state.json" "$APPS_DIR/$a/.controllers/crash-loop.alerted" "$APPS_DIR/$a/.controllers/${controllerRunFile("crash-loop")}"
   fi
 done
 if [ "$SHARED" = yes ]; then
@@ -1318,6 +1331,7 @@ fi`,
     APP_DIR: `${APPS_DIR}/${p.app}`,
     CTRL_DIR: crashLoopControllersDir(p.app),
     RECIPE_FILE: crashLoopRecipePath(p.app),
+    RUN_FILE: `${crashLoopControllersDir(p.app)}/${controllerRunFile("crash-loop")}`,
     TIMER_NAME: crashLoopTimer(p.app),
     NODE_IMAGE: p.nodeImage,
     VERSION: CRASH_LOOP_SCRIPT_VERSION,
@@ -1408,6 +1422,7 @@ write_b64 "$DROPIN_FILE" 0644 "$DROPIN_SHA" "$DROPIN_B64"
 write_b64 "$TIMER_DROPIN_FILE" 0644 "$TIMER_DROPIN_SHA" "$TIMER_DROPIN_B64"
 write_b64 "$RECIPE_FILE" 0644 "$RECIPE_SHA" "$RECIPE_B64"
 docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || docker pull "$NODE_IMAGE"
+${newRunMark(CRASH_LOOP_USER)}
 systemctl daemon-reload
 systemctl enable --now --quiet "$TIMER_NAME"`,
     ),

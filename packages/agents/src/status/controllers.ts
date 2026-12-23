@@ -17,7 +17,12 @@ import {
   plural,
   writeFileAtomic,
 } from "@opscrew/core";
-import { appDir } from "@opscrew/iac-templates";
+import {
+  appDir,
+  CONTROLLER_STALE_SECONDS,
+  CONTROLLER_WAITS,
+  CONTROLLER_WAITS_SECONDS,
+} from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, onOneServer } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
@@ -207,6 +212,17 @@ const MAX_DATE_MS = 8.64e15;
 /** Maximum `(time, holder)` keys retained in the local deduplication cursor. */
 const MAX_SEEN_KEYS = 2000;
 
+/** The mark a controller's last run left on the server (ADR 0042, "one hold", point 3). */
+export interface ControllerLastRun {
+  at: string;
+  /** `ok`, `new` (installed, not run yet) or why it did nothing, a key of `CONTROLLER_WAITS`. */
+  result: string;
+  /** Since when it gives that result. */
+  since: string;
+  /** `stale`: it doesn't run; `waits`: it has done nothing for too long. Absent when all is well. */
+  alert?: "stale" | "waits";
+}
+
 /** Status of one controller on the app's primary server (ADR 0042 D9). */
 export interface ControllerStateSummary {
   controller: ControllerName;
@@ -220,6 +236,8 @@ export interface ControllerStateSummary {
   installedRecipeHash?: string;
   approvedRecipeHash?: string;
   recipeHashMatches?: boolean;
+  /** Absent when the installed controller is an older OpsCrew's, which leaves no mark. */
+  lastRun?: ControllerLastRun;
   activeCopies?: string[];
   cooldownLeftSeconds?: number;
   /** When the autoscaler last started or stopped a web copy. */
@@ -271,6 +289,8 @@ export const CONTROLLERS_READ_SNIPPET = [
   'if [ -f .controllers/paused ]; then head -c 8192 .controllers/paused 2>/dev/null; echo ""; fi;',
   `echo '${CONTROLLERS_MARK}active-copies';`,
   "if [ -f .controllers/active-copies ]; then head -n 64 .controllers/active-copies 2>/dev/null; fi;",
+  `echo '${CONTROLLERS_MARK}runs';`,
+  'date -u +%s; for c in crash-loop autoscale; do if [ -f .controllers/$c.run ]; then echo "$c $(head -c 80 .controllers/$c.run 2>/dev/null | head -n 1)"; fi; done;',
   `echo '${CONTROLLERS_MARK}actions';`,
   "if [ -f .controllers/actions.log ]; then tail -n 200 .controllers/actions.log 2>/dev/null; fi;",
   `else echo '${CONTROLLERS_MARK}absent'; fi`,
@@ -359,6 +379,61 @@ function parseHashSection(lines: readonly string[] | undefined): string | undefi
   return value !== undefined && SHA256_HEX.test(value) ? value : undefined;
 }
 
+/**
+ * Each controller's last run from the `runs` section: the server's clock, then its mark. Both
+ * limits are the scheduled check's, by the server's own clock.
+ */
+function lastRuns(lines: readonly string[] | undefined): Map<string, ControllerLastRun> {
+  const runs = new Map<string, ControllerLastRun>();
+  const now = Number(lines?.[0]?.trim());
+  for (const line of lines?.slice(1) ?? []) {
+    const match = /^([a-z-]+) (\d{1,12}) ([a-z][a-z-]{0,31}) (\d{1,12})$/.exec(line.trim());
+    if (match === null) continue;
+    const [, controller = "", at, result = "", since] = match;
+    const waits = !["ok", "new", "refused"].includes(result);
+    const alert =
+      result === "stopped"
+        ? undefined
+        : now - Number(at) > CONTROLLER_STALE_SECONDS
+          ? "stale"
+          : waits && now - Number(since) > CONTROLLER_WAITS_SECONDS
+            ? "waits"
+            : undefined;
+    const iso = (seconds: string | undefined) => new Date(Number(seconds) * 1000).toISOString();
+    runs.set(controller, {
+      at: iso(at),
+      result,
+      since: iso(since),
+      ...(alert === undefined ? {} : { alert }),
+    });
+  }
+  return runs;
+}
+
+/** `status`'s line on a controller's last run, with what to do when it doesn't run or waits for long. */
+function lastRunLine(
+  controller: ControllerName,
+  run: ControllerLastRun | undefined,
+  flags: string,
+): string {
+  const provision = `\`npx opscrew provision${flags}\``;
+  if (run === undefined) return `    Last run: not known until ${provision} updates it`;
+  const { at, result, since, alert } = run;
+  const why = Object.hasOwn(CONTROLLER_WAITS, result) ? CONTROLLER_WAITS[result] : undefined;
+  const said =
+    result === "new"
+      ? `none yet, installed ${formatUtc(at)}`
+      : why === undefined
+        ? `${formatUtc(at)}, ${result}`
+        : `${formatUtc(at)}. It did nothing: ${why} (since ${formatUtc(since)})`;
+  if (alert === undefined) return `    Last run: ${said}`;
+  const todo =
+    alert === "stale"
+      ? `It last ran over ${CONTROLLER_STALE_SECONDS / 60} minutes ago, so it doesn't run now. ${provision} starts its timer again; on the server, \`systemctl status 'opscrew-${controller}@*'\` says why it stopped.`
+      : `It has done nothing for over ${CONTROLLER_WAITS_SECONDS / 60} minutes.`;
+  return `    Last run: ${said}. ${todo}`;
+}
+
 /** The created servers among `active`, `app`'s copy left out, with the recipe's price for one. */
 function serversOnDemand(
   active: readonly string[],
@@ -428,6 +503,11 @@ export function parseControllersOutput(
     .filter((line) => /^[a-z0-9][a-z0-9-]*$/.test(line));
 
   const controllers: ControllerStateSummary[] = [];
+  const runs = lastRuns(parts.get("runs"));
+  const lastRun = (controller: ControllerName) => {
+    const run = runs.get(controller);
+    return run === undefined ? {} : { lastRun: run };
+  };
 
   const crashEntries = entries.filter((entry) => entry.controller === "crash-loop");
   const paused = pausedPresent || pause !== undefined;
@@ -468,6 +548,7 @@ export function parseControllersOutput(
       ...(crashLoopHash !== undefined && approvedRecipeHash !== undefined
         ? { recipeHashMatches: crashLoopHash === approvedRecipeHash }
         : {}),
+      ...lastRun("crash-loop"),
       ...(openAlert !== undefined ? { openAlert } : {}),
       recentActions: crashEntries.slice(-5).reverse(),
     });
@@ -558,6 +639,7 @@ export function parseControllersOutput(
       ...(autoscaleHash !== undefined && approvedRecipeHash !== undefined
         ? { recipeHashMatches: autoscaleHash === approvedRecipeHash }
         : {}),
+      ...lastRun("autoscale"),
       ...(activeCopies !== undefined ? { activeCopies } : {}),
       ...(cooldownLeftSeconds !== undefined ? { cooldownLeftSeconds } : {}),
       ...(lastScaleAtMs !== undefined && lastScaleAtMs > 0 && lastScaleAtMs <= MAX_DATE_MS
@@ -742,6 +824,10 @@ export function controllerStatusLines(status: ControllersStatus, flags: string):
       lines.push(
         `    Recipe: missing on server (approved sha256:${ctrl.approvedRecipeHash.slice(0, 12)})`,
       );
+    }
+
+    if (ctrl.installedRecipeHash !== undefined || ctrl.lastRun !== undefined) {
+      lines.push(lastRunLine(ctrl.controller, ctrl.lastRun, flags));
     }
 
     if (ctrl.activeCopies !== undefined || ctrl.cooldownLeftSeconds !== undefined) {

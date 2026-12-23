@@ -10,7 +10,6 @@ import {
   type CheckConfig,
   type CheckEnvironment,
   type CheckIo,
-  checkCommand,
   parseCryptState,
   run,
   type ServerEntry,
@@ -116,8 +115,6 @@ class World {
   localDisk = "";
   /** For each read on the server's own runner, whether it asked for the standby too. */
   localStandby: boolean[] = [];
-  /** And whether it asked for the controllers' runs. */
-  localControllers: boolean[] = [];
   posts: { headers: Record<string, string>; body: string }[] = [];
   logs: string[] = [];
   summaries: string[] = [];
@@ -175,9 +172,8 @@ class World {
         if (disk instanceof Error) throw disk;
         return disk;
       },
-      local: async (standby, controllers) => {
+      local: async (standby) => {
         this.localStandby.push(standby === true);
-        this.localControllers.push(controllers === true);
         return this.localDisk;
       },
       repoFile: async (path) => this.files.get(path),
@@ -1563,7 +1559,7 @@ describe("a controller that doesn't run, or only waits (ADR 0042, one hold, poin
     const controller = { app: "example-app", server: "own-example-app" };
     w.config = config({ environments: [{ ...PROD, server, controller }] });
     await run(env(), w.io(only));
-    expect(w.localControllers).toEqual([false, true]);
+    expect(w.localStandby).toEqual([false, true]);
     expect(w.open()[0]?.title).toContain("crash-loop controller doesn't run on own-example-app");
   });
 
@@ -1581,24 +1577,18 @@ describe("a controller that doesn't run, or only waits (ADR 0042, one hold, poin
       const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
         encoding: "utf8",
       }).stdout.trim();
-      for (const standby of [false, true]) {
-        const command = checkCommand(standby, true);
-        expect(command).not.toContain('"');
-        const result = spawnSync("sh", ["-c", command.replaceAll("/srv/apps", `${root}/apps`)], {
-          encoding: "utf8",
-        });
-        expect(result.status, result.stderr).toBe(0);
-        const said = result.stdout.split("\n").filter((line) => / runs? /.test(line));
-        expect(said.map((line) => line.replace(/ runs \d+$/, " runs <now>"))).toEqual([
-          "scheduled blog runs <now>",
-          "scheduled shop runs <now>",
-          "scheduled shop run crash-loop 1761651000 ok 1761650000",
-          "scheduled shop run pool 1761651000 held 1761650000",
-        ]);
-        expect(result.stdout).not.toContain(SECRETS.inBody);
-      }
-      expect(checkCommand(false, false)).toBe(CHECK_COMMAND);
-      expect(checkCommand(true, false)).toBe(STANDBY_CHECK_COMMAND);
+      const command = STANDBY_CHECK_COMMAND.replaceAll("/srv/apps", `${root}/apps`);
+      const result = spawnSync("sh", ["-c", command], { encoding: "utf8" });
+      expect(result.status, result.stderr).toBe(0);
+      const said = result.stdout.split("\n").filter((line) => / runs? /.test(line));
+      expect(said.map((line) => line.replace(/ runs \d+$/, " runs <now>"))).toEqual([
+        "scheduled blog runs <now>",
+        "scheduled shop runs <now>",
+        "scheduled shop run crash-loop 1761651000 ok 1761650000",
+        "scheduled shop run pool 1761651000 held 1761650000",
+      ]);
+      expect(result.stdout).not.toContain(SECRETS.inBody);
+      expect(CHECK_COMMAND).not.toContain(".run");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

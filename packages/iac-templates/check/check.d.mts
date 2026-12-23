@@ -179,8 +179,17 @@ export function localRead(standby?: boolean): Promise<string>;
  */
 export const CHECK_COMMAND: string;
 
-/** {@link CHECK_COMMAND} on a server of an app with a PostgreSQL standby (feature 100). */
+/** {@link CHECK_COMMAND} on a server of an app with a PostgreSQL standby or a controller (feature 100). */
 export const STANDBY_CHECK_COMMAND: string;
+
+/** A controller that last ran longer ago than this doesn't run. */
+export const CONTROLLER_STALE_SECONDS: number;
+
+/** A controller that gives the same reason for doing nothing for longer than this is stuck. */
+export const CONTROLLER_WAITS_SECONDS: number;
+
+/** Why a controller's run did nothing, by the word it leaves in `.controllers/<controller>.run`. */
+export const CONTROLLER_WAITS: Readonly<Record<string, string>>;
 
 /** What is wrong with a PostgreSQL standby, in the scheduled check's and `advise`'s words. */
 export const STANDBY_ALERTS: Readonly<
