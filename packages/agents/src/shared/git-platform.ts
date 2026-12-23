@@ -55,8 +55,7 @@ export async function requireGitPlatformRemote(
 /**
  * Builds the platform connector for `platform` (resolving its API token from `deps.env` or the
  * platform CLI, for that host only; the connector registers it with `deps.redactor`), for `remote`
- * when known
- * (Azure DevOps checks its token in the remote's organisation).
+ * when known (Azure DevOps checks its token in the remote's organisation).
  */
 export async function gitPlatformConnectorFor(
   deps: Pick<PhaseDeps, "env" | "runner" | "redactor" | "fetch" | "version">,
