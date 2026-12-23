@@ -1,3 +1,4 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 /**
  * The catalog's rotation recipes (feature 025) on Docker with the pinned images, each service as the
  * localhost target renders it (its volumes, settings, env file and the internal network), as
@@ -16,14 +17,15 @@
  * its reload) and Garage (the second key, the old one deleted, then the RPC secret by a restart; and
  * a restore's re-login of a copy from before its key's rotation, the old key deleted by its ID).
  * On MySQL also the app's Node.js drivers (#547), which log in without TLS only while the server has
- * the login in its cache: after the first start, a restart, FLUSH PRIVILEGES and a rotation.
+ * the login in its cache: after the first start, a restart, FLUSH PRIVILEGES and a rotation. And
+ * MySQL's rotation and its undo by the server's own script, `rotate.sh`, a cut-off one too.
  *
  * It pulls the pinned images, so it runs only with OPSCREW_DOCKER_TESTS=1. Each case removes its
  * project with its volumes and network, and the run removes the images it pulled.
  */
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DeployPlan, PlanService } from "@opscrew/plan-schema";
@@ -42,7 +44,15 @@ import { onThisComputer } from "../edge/__fixtures__/localhost";
 import { IMAGES } from "../pins";
 import { renderCompose } from "../runtime";
 import { composeLiteral } from "../runtime/services";
-import { skipReason } from "../workflow/__fixtures__/sh";
+import { splitPlan } from "../workflow/__fixtures__/plans";
+import { fakeBin, skipReason, write } from "../workflow/__fixtures__/sh";
+import {
+  ROTATE_APPROVAL_FILE,
+  type RotateStep,
+  renderRotateScript,
+  rotateApprovalLine,
+  rotateInput,
+} from "../workflow/rotate";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the rotation recipes on Docker: ${reason}`);
@@ -416,6 +426,85 @@ function planOf(entry: Record<string, unknown>, fields: Record<string, unknown> 
   return onThisComputer(withServices([entry as never], fields), { environment: "staging" });
 }
 
+/**
+ * A `docker` that passes everything on; the `exec` the pattern CUT matches is cut off: it did its
+ * work (with CUT_BEFORE: nothing), and its caller never learns that it did.
+ */
+const CUTTING_DOCKER = [
+  "#!/bin/bash",
+  'PATH="${PATH#*:}"',
+  'cut=""; [[ "$1" != exec || "$*" != ${CUT:-} ]] || cut=1',
+  '[[ -z "$cut" || -z "${CUT_BEFORE:-}" ]] || exit 137',
+  'docker "$@"; status=$?',
+  '[[ -z "$cut" ]] || exit 137',
+  'exit "$status"',
+].join("\n");
+
+/**
+ * `rotate.sh` of the project's MySQL as OpsCrew renders it for a database server of its own, where
+ * it changes the services only: `begin` or `--undo`, with the `old` and `next` values of the app and
+ * of root. Its exit status and output, which never holds a value.
+ */
+function serverRotation(project: Project, old: SqlValues, next: SqlValues) {
+  const split = splitPlan();
+  const services = split.services.filter((s) => s.kind === "mysql");
+  const server = services[0]?.server;
+  const service = project.service.name;
+  const plan = { ...split, services: services.map((s) => ({ ...s, name: service })) };
+  const envFile = `${service}.env`;
+  const steps = serviceSpec("mysql").rotation.secrets.map(
+    (r): RotateStep => ({
+      service,
+      envFile,
+      mode: r.mode,
+      secrets: r.secrets,
+      begin: r.begin(project.ctx),
+      finish: r.finish(project.ctx),
+      recreate: r.recreate,
+      ...(r.undo === undefined ? {} : { undo: r.undo(project.ctx) }),
+    }),
+  );
+  const apps = `${project.dir}/apps`;
+  mkdirSync(apps);
+  symlinkSync(project.dir, `${apps}/${plan.app.name}`);
+  fakeBin(project.dir, { docker: CUTTING_DOCKER });
+  const script = `${project.dir}/rotate.sh`;
+  write(script, `${renderRotateScript(plan, steps, server).join("\n")}\n`);
+  const envFiles = { [envFile]: "UNUSED=1\n" };
+  const values = [
+    { old: old.password, new: next.password },
+    { old: old.root, new: next.root },
+  ];
+  const input = rotateInput(plan, steps, { envFiles, values }, server);
+  const hash = createHash("sha256").update(project.name).digest("hex");
+  return (action: "begin" | "undo", env: Record<string, string> = {}) => {
+    const approval = rotateApprovalLine(hash, action, Math.floor(Date.now() / 1000) + 600);
+    write(`${project.dir}/${ROTATE_APPROVAL_FILE}`, `${approval}\n`);
+    const result = spawnSync("sh", [script, action === "undo" ? "--undo" : action, hash], {
+      env: {
+        ...project.env,
+        PATH: `${project.dir}/bin:${process.env.PATH}`,
+        OPSCREW_APPS_DIR: apps,
+        ...env,
+      },
+      input,
+      encoding: "utf8",
+      timeout: 300_000,
+    });
+    const output = `${result.stdout}${result.stderr}`;
+    for (const value of [old.password, old.root, next.password, next.root]) {
+      expect(output).not.toContain(value);
+    }
+    return { status: result.status, output };
+  };
+}
+
+/** The app's and root's password of a MySQL. */
+interface SqlValues {
+  password: string;
+  root: string;
+}
+
 /** MySQL's and MariaDB's logins: the app's over TCP, root's over the socket and over TCP. */
 function sqlLogins(project: Project, client: string) {
   return {
@@ -638,6 +727,73 @@ describe.skipIf(reason !== undefined)(
         project.run(password.finish(project.ctx), next.password, third);
         expect(app(next.password)).not.toBe(0);
         expect(app(third)).toBe(0);
+      });
+    });
+
+    describe("MySQL's old passwords put back by the server's script, rotate.sh --undo (#550)", () => {
+      /** Runs `body` on a MySQL with {@link serverRotation}, and what tells that all is as before. */
+      async function onServer(
+        name: string,
+        body: (
+          rotate: ReturnType<typeof serverRotation>,
+          asBefore: (at: string) => void,
+          logins: () => number,
+        ) => void,
+      ): Promise<void> {
+        const pair = (): SqlValues => ({
+          password: newValue("mysql", "password"),
+          root: newValue("mysql", "root-password"),
+        });
+        const [old, next] = [pair(), pair()];
+        const project = new Project(name, planOf({ kind: "mysql" }), {
+          password: old.password,
+          "root-password": old.root,
+        });
+        await withProject(project, async () => {
+          const { app, root } = sqlLogins(project, "mysql");
+          /** How many of the six logins work: the app, and root over the socket and TCP. */
+          const logins = () =>
+            [app(old.password), app(next.password), ...root(old.root), ...root(next.root)].filter(
+              (status) => status === 0,
+            ).length;
+          const asBefore = (at: string) => {
+            expect(app(old.password), at).toBe(0);
+            expect(root(old.root), at).toEqual([0, 0]);
+            expect(logins(), at).toBe(3);
+            const files = "cat /tmp/opscrew-password; echo; cat /tmp/opscrew-root-password";
+            // Not the values themselves in a failure's message.
+            expect(project.ok(files) === `${old.password}\n${old.root}`, at).toBe(true);
+            expect(project.sh("[ ! -e /tmp/opscrew-old-password ]").status, at).toBe(0);
+          };
+          body(serverRotation(project, old, next), asBefore, logins);
+        });
+      }
+
+      it("after begin", async () => {
+        await onServer("mysql-undo", (rotate, asBefore, logins) => {
+          const begun = rotate("begin");
+          expect(begun.status, begun.output).toBe(0);
+          expect(logins()).toBe(6);
+          const undone = rotate("undo");
+          expect(undone.status, undone.output).toBe(0);
+          asBefore("after begin");
+        });
+      });
+
+      it("after a begin that was cut off, or that never ran", async () => {
+        await onServer("mysql-cut", (rotate, asBefore) => {
+          for (const user of ["app", "root"]) {
+            const CUT = `*'${user}'*RETAIN*`;
+            const cuts: Record<string, string>[] = [{ CUT, CUT_BEFORE: "1" }, { CUT }];
+            for (const cut of cuts) {
+              const at = `${user}'s begin ${"CUT_BEFORE" in cut ? "never ran" : "cut off"}`;
+              expect(rotate("begin", cut).status, at).not.toBe(0);
+              const undone = rotate("undo");
+              expect(undone.status, undone.output).toBe(0);
+              asBefore(at);
+            }
+          }
+        });
       });
     });
 

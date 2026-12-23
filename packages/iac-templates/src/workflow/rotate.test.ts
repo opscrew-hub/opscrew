@@ -5,8 +5,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sha256Hex } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import type { DeployPlan, PlanService } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderContext, serviceSpec } from "../catalog";
 import { withPooler, withServices } from "../catalog/__fixtures__/plans";
 import { renderCompose } from "../runtime";
 import { splitPlan, withMonitoring, withProcesses, withSqlite } from "./__fixtures__/plans";
@@ -119,6 +120,10 @@ const IMAGE = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
  *   OPSCREW_NEW, `drop` logs in with OPSCREW_NEW and removes OPSCREW_OLD, `own` only logs. A login
  *   with a value the service doesn't have fails, and so does the action EXEC_FAIL names (any other
  *   action succeeds); the one HOLD_DURING names leaves a restore's hold, as if one began meanwhile.
+ *   `own` also logs the service and its two values to $WORK/own.log.
+ * - `exec` in `c-mysql` runs the command itself, with {@link FAKE_MYSQL} as its client and the
+ *   container's files in $WORK/files. The one the pattern CUT matches is cut off: it did its work
+ *   (with CUT_BEFORE: nothing), and the script never learns that it did.
  * - `compose ps -q <service>` prints `c-<service>` while $WORK/running/<service> exists; `ps -aq app`
  *   the app's containers ($WORK/apps/list); `ps -aq <worker>` `p-<worker>` for those in PROCESSES.
  * - `compose up` of services or workers creates again each whose env file (the app's for those in
@@ -168,6 +173,13 @@ const FAKE_DOCKER = [
   '    echo "$action $svc: ${OPSCREW_OLD:-} to ${OPSCREW_NEW:-}" >&2',
   '    [[ "${EXEC_FAIL:-}" != "$svc $action" ]] || exit 1',
   '    [[ "${HOLD_DURING:-}" != "$svc $action" ]] || : > .snapshots/.held',
+  '    if [[ "$svc" == mysql ]]; then',
+  '      cut=""; [[ "$action" != ${CUT:-} ]] || cut=1',
+  '      [[ -z "$cut" || -z "${CUT_BEFORE:-}" ]] || exit 137',
+  '      "$7" "$8" "${action//\\/tmp\\/opscrew-/$WORK/files/opscrew-}" || exit',
+  '      [[ -z "$cut" ]] || exit 137',
+  "      exit 0",
+  "    fi",
   '    v="$WORK/values/$svc"',
   '    mapfile -t have < "$v"',
   '    has() { local x; for x in "${have[@]}"; do [[ "$x" == "$1" ]] && return 0; done; return 1; }',
@@ -177,6 +189,7 @@ const FAKE_DOCKER = [
   "      drop)",
   '        has "$OPSCREW_NEW" || exit 2',
   '        : > "$v"; for x in "${have[@]}"; do [[ "$x" == "$OPSCREW_OLD" ]] || printf "%s\\n" "$x" >> "$v"; done ;;',
+  '      own) echo "$svc $OPSCREW_OLD $OPSCREW_NEW" >> "$WORK/own.log" ;;',
   "    esac ;;",
   '  "compose ps")',
   '    if [[ "$last" == app ]]; then',
@@ -221,6 +234,36 @@ const FAKE_DOCKER = [
   '    mapfile -t ids < "$apps/list"; : > "$apps/list"',
   '    for id in "${ids[@]}"; do [[ "$id" == "$last" ]] || echo "$id" >> "$apps/list"; done ;;',
   "esac",
+].join("\n");
+
+/**
+ * The stand-in `mysql` and `mysqladmin`: accounts in $WORK/accounts/<user>@<host>, the password on
+ * the first line and the one it retains, if any, on the second, as MySQL keeps them. `mysql` logs in
+ * with either (root over the socket) and takes the recipe's statements on stdin; `mysqladmin ping`
+ * passes, also with a refused login, unless PING_FAIL is set.
+ */
+const FAKE_MYSQL = [
+  "#!/bin/bash",
+  'if [[ "${0##*/}" == mysqladmin ]]; then [[ -z "${PING_FAIL:-}" ]]; exit; fi',
+  'password=""',
+  'while IFS= read -r line; do [[ "$line" != password=* ]] || password="${line#password=}"; done < "${1#--defaults-extra-file=}"',
+  'for arg in "$@"; do [[ "$arg" != -u* ]] || user="${arg#-u}"; done',
+  "host=%; [[ $user != root ]] || host=localhost",
+  'mapfile -t have < "$WORK/accounts/$user@$host"',
+  'if [[ "$password" != "${have[0]}" && "$password" != "${have[1]:-none}" ]]; then echo "ERROR 1045: Access denied" >&2; exit 1; fi',
+  '[[ " $* " != *" -e "* ]] || exit 0',
+  `statement="^[[:space:]]*ALTER USER '([a-z]+)'@'([^']+)' (.+)$"`,
+  `identified="^IDENTIFIED BY '([^']*)'( RETAIN CURRENT PASSWORD)?$"`,
+  'while IFS= read -r -d ";" sql; do',
+  '  [[ "$sql" =~ $statement ]] || exit 2',
+  '  account="$WORK/accounts/${BASH_REMATCH[1]}@${BASH_REMATCH[2]}"; change="${BASH_REMATCH[3]}"',
+  '  mapfile -t have < "$account"',
+  '  if [[ "$change" == "DISCARD OLD PASSWORD" ]]; then echo "${have[0]}" > "$account"',
+  '  elif [[ "$change" =~ $identified ]]; then',
+  '    kept="${have[1]:-}"; [[ -z "${BASH_REMATCH[2]}" ]] || kept="${have[0]}"',
+  '    echo "${BASH_REMATCH[1]}" > "$account"; [[ -z "$kept" ]] || echo "$kept" >> "$account"',
+  "  else exit 2; fi",
+  "done",
 ].join("\n");
 
 /** The fake `flock`: logged; with FLOCK_BUSY, `-n` finds the lock held, as while a deploy runs. */
@@ -1146,6 +1189,9 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
         "stream own",
       ]);
       expect(valid("db")).toEqual([value("db").old]);
+      // The own undo gets the values as `begin` does, not swapped: OPSCREW_OLD is the one to put back.
+      const { old, new: next } = value("stream");
+      expect(lines(`${work}/own.log`)).toEqual(Array(3).fill(`stream ${old} ${next}`));
       // The own undo comes after the switch back, the last kamal-proxy deploy.
       const calls = lines(`${work}/docker.log`);
       const back = calls.findLastIndex((call) => call.includes("kamal-proxy deploy shop"));
@@ -1153,6 +1199,112 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       expect(owns).toHaveLength(3);
       expect(back).toBeGreaterThan(owns[0] ?? -1);
       expect(owns[1] ?? -1).toBeGreaterThan(back);
+    });
+
+    it("runs a step's own undo after a begin that was cut off too, but not before its turn came", () => {
+      const steps: RotateStep[] = [
+        STEPS[0] as RotateStep,
+        {
+          service: "stream",
+          envFile: "stream.env",
+          mode: "dual",
+          begin: [play("own")],
+          finish: [],
+          recreate: false,
+          undo: [play("own")],
+        },
+      ];
+      approve();
+      expect(run([HASH], { EXEC_FAIL: "db change" }, { steps }).status).toBe(1);
+      approve("undo");
+      expect(run(["--undo", HASH], {}, { steps }).status).toBe(0);
+      expect(ran("stream own")).toBe(0);
+      approve();
+      expect(run([HASH], { EXEC_FAIL: "stream own" }, { steps }).status).toBe(1);
+      approve("undo");
+      expect(run(["--undo", HASH], {}, { steps }).status).toBe(0);
+      expect(ran("stream own")).toBe(2);
+      expect(valid("db")).toEqual([value("db").old]);
+    });
+
+    describe("with MySQL's own recipe", () => {
+      const plan = withServices([{ kind: "mysql", name: "mysql" }]);
+      const ctx = renderContext(plan, plan.services[0] as PlanService);
+      const steps = serviceSpec("mysql").rotation.secrets.map(
+        (r): RotateStep => ({
+          service: "mysql",
+          envFile: "mysql.env",
+          mode: r.mode,
+          secrets: r.secrets,
+          begin: r.begin(ctx),
+          finish: r.finish(ctx),
+          recreate: r.recreate,
+          ...(r.undo === undefined ? {} : { undo: r.undo(ctx) }),
+        }),
+      );
+      /** The app's and root's values: two of the test's, which no output may hold. */
+      const app = () => value("db");
+      const root = () => value("cache");
+      const rotate = (args: readonly string[], env: Record<string, string> = {}) => {
+        approve(args[0] === "--undo" ? "undo" : "rotate");
+        const input = rotateInput(plan, steps, {
+          envFiles: { ...envFiles("new"), "mysql.env": `SECRET=${app().new}\n` },
+          values: [app(), root()],
+        });
+        return run(args, env, { plan, steps, input });
+      };
+      const account = (name: string) => lines(`${work}/accounts/${name}`);
+      const file = (name: string) => read(`${work}/files/opscrew-${name}`);
+      /** Only the `which` values log in, and the container's files hold them. */
+      const expectOnly = (which: "old" | "new") => {
+        expect(account("app@%"), "app").toEqual([app()[which]]);
+        expect(account("root@localhost"), "root over the socket").toEqual([root()[which]]);
+        expect(account("root@%"), "root over TCP").toEqual([root()[which]]);
+        expect(file("password")).toBe(app()[which]);
+        expect(file("root-password")).toBe(root()[which]);
+        expect(file("old-password")).toBeUndefined();
+      };
+      beforeEach(() => {
+        fakeBin(work, { mysql: FAKE_MYSQL, mysqladmin: FAKE_MYSQL });
+        write(at("mysql.env"), `SECRET=${app().old}\n`);
+        write(`${work}/running/mysql`, "");
+        write(`${work}/accounts/app@%`, `${app().old}\n`);
+        for (const host of ["localhost", "%"]) {
+          write(`${work}/accounts/root@${host}`, `${root().old}\n`);
+        }
+        write(`${work}/files/opscrew-password`, app().old);
+        write(`${work}/files/opscrew-root-password`, root().old);
+      });
+
+      it("puts the app's and root's old passwords back after a failed switch, then rotates again", () => {
+        const failed = rotate([HASH], { HEALTH_FAIL: "1" });
+        expect(failed.stderr).toContain("The rotation stopped at step 5 of 6");
+        // Both work until the end, so the app's running copy keeps its login.
+        expect(account("app@%")).toEqual([app().new, app().old]);
+        expect(account("root@%")).toEqual([root().new, root().old]);
+        const undone = rotate(["--undo", HASH]);
+        expect(undone.status, undone.output).toBe(0);
+        expectOnly("old");
+        const again = rotate([HASH]);
+        expect(again.status, again.output).toBe(0);
+        expectOnly("new");
+      });
+
+      const APP_BEGIN = "*'app'*RETAIN*";
+      const ROOT_BEGIN = "*'root'*RETAIN*";
+      it.each([
+        ["the app's, between its change and its files", { PING_FAIL: "1" }],
+        ["the app's, once it had done all of it", { CUT: APP_BEGIN }],
+        ["the app's, before it did anything", { CUT: APP_BEGIN, CUT_BEFORE: "1" }],
+        ["root's, before the container's file", { CUT: ROOT_BEGIN }],
+        ["root's, before it did anything", { CUT: ROOT_BEGIN, CUT_BEFORE: "1" }],
+      ])("puts them back after a begin that was cut off: %s", (_at, env) => {
+        const failed = rotate([HASH], env);
+        expect(failed.stderr).toContain("The rotation stopped at step 3 of 6");
+        const undone = rotate(["--undo", HASH]);
+        expect(undone.status, undone.output).toBe(0);
+        expectOnly("old");
+      });
     });
   });
 
