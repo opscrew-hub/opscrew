@@ -53,8 +53,9 @@ app's logs, and nothing more.
 
 A container that stops by itself is reported to the dashboard as a failure. One that was asked to
 stop isn't: the agent leaves alone a death within two minutes of the request, or within the
-container's own stop grace period and 30 seconds more when that is longer (a worker's
-`stopGraceSeconds`, up to 600).
+container's own stop grace period and 30 seconds more when that is longer: a worker's
+`stopGraceSeconds`, up to 600, or for a PHP app its longest request and 10 seconds. It counts no
+grace period longer than 3610 seconds, the longest a plan can give.
 
 ### With autoscaling
 
@@ -69,6 +70,9 @@ stopped there. So a worker stopped because its queue is empty doesn't look like 
   `.controllers`, with the key for the copies' servers, isn't mounted.
 - **When it can't tell,** because a file is missing, half-written or not such a list, it says nothing
   about that worker.
+- **A worker's stop isn't reported as a failure** while autoscaling keeps it stopped. If Docker
+  starts the container again, or the agent can't tell, it is: Docker never restarts one that was
+  asked to stop.
 - **Copies on other servers are unknown to it.** The agent runs only on the app's server, so its
   counts never include them.
 - **A worker you stop by hand** also leaves the controller's list, so it shows as kept stopped by
