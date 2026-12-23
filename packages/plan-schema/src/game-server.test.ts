@@ -1270,6 +1270,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if (buildProperties && laterBuildKeys.has(key)) {
             continue;
           }
+          // Feature 100: PgBouncer's optional limits beside `pooler`.
+          if ("pooler" in node && (key === "poolSize" || key === "maxClients")) continue;
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
           if (key === "writableConfigs" && items?.anyOf !== undefined) {
             expect(items.anyOf).toHaveLength(2);
