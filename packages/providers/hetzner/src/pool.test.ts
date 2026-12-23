@@ -181,8 +181,11 @@ function refusal(status: number, code: string, message = `refused: ${code}`): Re
   return json(status, { error: { code, message } });
 }
 
-/** What happens to a request: `lost` is carried out and its answer lost; a response replaces it. */
-type Fault = "lost" | Response;
+/**
+ * What happens to a request: `lost` is carried out and its answer lost; a response replaces it; a
+ * function runs just before it, and may answer it.
+ */
+type Fault = "lost" | Response | (() => Response | undefined);
 
 interface Setup {
   project?: FakeProject;
@@ -215,7 +218,8 @@ function setup({
       calls.push({ call, host: url.host, body });
       const secret = new Headers(init?.headers).get("authorization");
       const seen = secret === `Bearer ${poolToken}` ? project : own;
-      const fault = faults[call]?.shift();
+      const next = faults[call]?.shift();
+      const fault = typeof next === "function" ? next() : next;
       if (fault instanceof Response) return fault;
       const response = seen.answer(method, url, body);
       if (fault === "lost") throw new TypeError("fetch failed");
@@ -333,6 +337,28 @@ describe("list", () => {
     expect(made("GET /servers")).toHaveLength(4);
   });
 
+  it("is an error when a server goes between two pages, which hides another", async () => {
+    // The first page has web-2 and web-3. Without web-2, web-4 moves up to it, and the second page
+    // has web-5 alone: three servers read of the three that are left, and web-4 not among them.
+    const losingOne = () => {
+      const project = new FakeProject();
+      project.pageSize = 2;
+      for (const name of ["web-2", "web-3", "web-4", "web-5"]) project.addCopy(name);
+      const answer = project.answer.bind(project);
+      project.answer = (method, url, body) => {
+        const response = answer(method, url, body);
+        if (url.pathname === "/v1/servers") {
+          const { servers = [] } = project.lists;
+          project.lists.servers = servers.filter((server) => server.name !== "shop-web-2");
+        }
+        return response;
+      };
+      return setup({ project }).pool;
+    };
+    expect((await failure(losingOne().list())).message).toContain("changed while");
+    expect((await failure(losingOne().delete("web-4"))).message).toContain("changed while");
+  });
+
   it("waits out the rate limit", async () => {
     const { pool, waits } = setup({
       faults: { "GET /servers": [refusal(429, "rate_limit_exceeded")] },
@@ -423,26 +449,87 @@ describe("create", () => {
     expect(made("POST /primary_ips")).toHaveLength(1);
   });
 
-  it("deletes the address of a server Hetzner refused", async () => {
-    const { pool, project } = setup({
+  it("keeps the address of a server Hetzner refused, for the next create", async () => {
+    const { pool, calls, made, waits } = setup({
       faults: { "POST /servers": [refusal(412, "resource_unavailable")] },
     });
     expect((await failure(pool.create(web2))).message).toContain("resource_unavailable");
-    expect(project.names("primary_ips")).toEqual([]);
+    expect(waits).toEqual([]);
+    expect((await pool.list()).resources).toEqual([{ kind: "address", id: "101", name: "web-2" }]);
+
+    await pool.create(web2);
+    expect(made("POST /primary_ips")).toHaveLength(1);
+    expect(calls.filter(({ call }) => call.startsWith("DELETE"))).toEqual([]);
   });
 
-  it("still lists the address when that delete fails too", async () => {
+  it("lets a delete remove the address of a server that was refused", async () => {
     const { pool } = setup({
-      faults: {
-        "POST /servers": [refusal(412, "resource_unavailable")],
-        "DELETE /primary_ips/101": [refusal(503, "unavailable")],
-      },
+      faults: { "POST /servers": [refusal(412, "resource_unavailable")] },
     });
-    expect((await failure(pool.create(web2))).message).toContain("resource_unavailable");
-    expect((await pool.list()).resources).toEqual([{ kind: "address", id: "101", name: "web-2" }]);
-    // A delete finishes it.
+    await failure(pool.create(web2));
     expect(await pool.delete("web-2")).toEqual([]);
     expect((await pool.list()).resources).toEqual([]);
+  });
+
+  it.each([
+    ["the name is taken", undefined],
+    ["the address is in use", refusal(422, "primary_ip_assigned")],
+  ])("returns the server another run made just before its own request: %s", async (_why, reply) => {
+    const project = new FakeProject();
+    let theirs: Item | undefined;
+    const { pool, calls, made } = setup({
+      project,
+      faults: {
+        "POST /servers": [
+          () => {
+            // It found the same address in the list and used it.
+            const labels = { ...POOLS, "opscrew-copy": "web-2" };
+            theirs = project.add("servers", "shop-web-2", { labels });
+            for (const ip of project.lists.primary_ips ?? []) ip.assignee_id = theirs.id;
+            return reply;
+          },
+        ],
+      },
+    });
+    expect((await pool.create(web2)).id).toBe(String(theirs?.id));
+    expect(made("POST /servers")).toHaveLength(1);
+    expect(calls.filter(({ call }) => call.startsWith("DELETE"))).toEqual([]);
+    expect(project.names("servers")).toEqual(["shop-web-2"]);
+    expect(project.names("primary_ips")).toEqual(["shop-web-2"]);
+  });
+
+  it("uses the address another run made just before its own request", async () => {
+    const project = new FakeProject();
+    let theirs: Item | undefined;
+    const { pool, calls, made } = setup({
+      project,
+      faults: {
+        "POST /primary_ips": [
+          () => {
+            const labels = { ...POOLS, "opscrew-copy": "web-2" };
+            theirs = project.add("primary_ips", "shop-web-2", { labels });
+            return undefined;
+          },
+        ],
+      },
+    });
+    await pool.create(web2);
+    expect(made("POST /primary_ips")).toHaveLength(1);
+    expect(made("POST /servers").map((call) => call.body?.public_net)).toEqual([
+      { enable_ipv4: true, enable_ipv6: false, ipv4: theirs?.id },
+    ]);
+    expect(calls.filter(({ call }) => call.startsWith("DELETE"))).toEqual([]);
+    expect(project.names("primary_ips")).toEqual(["shop-web-2"]);
+  });
+
+  it("says where to raise a limit of the project", async () => {
+    const { pool } = setup({
+      faults: { "POST /primary_ips": [refusal(403, "resource_limit_exceeded")] },
+    });
+    const { hint } = await failure(pool.create(web2));
+    expect(hint).toContain("Limits");
+    expect(hint).toContain("primary IPs");
+    expect(hint).not.toContain("token");
   });
 
   it("never takes a server without the pool's labels for its own", async () => {
@@ -451,7 +538,8 @@ describe("create", () => {
     const error = await failure(pool.create(web2));
     expect(error.hint).toContain("isn't the pool's");
     expect(project.names("servers")).toEqual(["shop-web-2"]);
-    expect(project.names("primary_ips")).toEqual([]);
+    expect(await pool.delete("web-2")).toEqual([]);
+    expect(project.names("servers")).toEqual(["shop-web-2"]);
   });
 
   it("refuses a leftover address that is in use", async () => {

@@ -33,7 +33,6 @@ describe("Hetzner's declaration", () => {
         sourceFiltering: false,
       },
       controllerToken: {
-        isolation: "project",
         envVars: ["OPSCREW_CONTROLLER_HCLOUD_TOKEN"],
       },
       volume: {
