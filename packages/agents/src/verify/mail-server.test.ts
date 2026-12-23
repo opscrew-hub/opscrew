@@ -110,6 +110,32 @@ describe.skipIf(!findExecutable("git"))("verify of a mail server (FR-10309, FR-1
     expect(by("mail-reverse-dns")).toMatchObject({ status: "fail" });
   });
 
+  it.each<[string, CheckResult["status"], string]>([
+    [`v=spf1 ip4:${OWN_IPV4} include:example.net ~all`, "pass", "names the server"],
+    ["v=spf1 a:mail.example.com -all", "pass", "names the server"],
+    ["v=spf1 include:example.net ~all", "warn", "can't tell"],
+    ["v=spf1 a:www.example.com -all", "warn", "can't tell"],
+    ["v=spf1 ip4:198.51.100.7 -all", "fail", "doesn't name the server"],
+  ])("reads whether the SPF record names this server: %s", async (spf, status, said) => {
+    const { by } = await verify({
+      dns: {
+        resolveTxt: async (name) => (name === "example.com" ? [[spf]] : DNS.resolveTxt(name)),
+      },
+    });
+    expect(by("mail-dns-spf")).toMatchObject({ status });
+    expect(by("mail-dns-spf").message).toContain(said);
+    if (status !== "pass") {
+      expect(by("mail-dns-spf").remediation).toContain(`adds \`ip4:${OWN_IPV4}\``);
+    }
+  });
+
+  it("counts `mx` in the SPF record only while the MX record names this server", async () => {
+    const { by } = await verify({
+      dns: { resolveMx: async () => [{ exchange: "mx.example.net", priority: 1 }] },
+    });
+    expect(by("mail-dns-spf")).toMatchObject({ status: "fail" });
+  });
+
   it("only warns when port 25 is blocked, since mail still arrives", async () => {
     const { result, by } = await verify({
       change: (s) => {

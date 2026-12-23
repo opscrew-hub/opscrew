@@ -18,6 +18,7 @@ import type { DeployPlan, MailServer } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { outgoingMailText } from "../design/mail-server";
 import { type MailDkim, mailDnsRecords, mailRecordText } from "../domain/mail-dns";
+import { isSpf, spfAnswer, spfPartsOf } from "../domain/mail-spf";
 import { type ServerAddress, serverAddress, writePlanIfChanged } from "../shared";
 import { checkResult, summarizeChecks } from "../shared/check-results";
 import {
@@ -76,19 +77,21 @@ const DAY_MS = 86_400_000;
 const same = (a: string, b: string) => normalizeHostName(a) === normalizeHostName(b);
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** One DNS check: `find` says what is wrong with a record, or nothing. */
+/** One DNS check: `find` says what is wrong with a record, or that it can't tell, or nothing. */
 async function dnsCheck(
   id: string,
   title: string,
   severity: CheckResult["severity"],
   remediation: string,
-  find: () => Promise<{ ok: string } | { wrong: string }>,
+  find: () => Promise<{ ok: string } | { wrong: string } | { unsure: string }>,
 ): Promise<CheckResult> {
   try {
     const found = await find();
     return "ok" in found
       ? checkResult(id, title, severity, "pass", found.ok)
-      : checkResult(id, title, severity, "fail", found.wrong, { remediation });
+      : "unsure" in found
+        ? checkResult(id, title, severity, "warn", found.unsure, { remediation })
+        : checkResult(id, title, severity, "fail", found.wrong, { remediation });
   } catch (error) {
     return checkResult(id, title, severity, "warn", `The lookup failed: ${reason(error)}.`, {
       remediation: "Check this computer's DNS, then run the command again.",
@@ -121,6 +124,12 @@ async function recordChecks(input: {
     input.managed
       ? `Run \`opscrew provision${input.again}\`, which writes one: p=none when something else may send mail for the domain, otherwise p=quarantine.`
       : `Set a TXT record \`v=DMARC1; p=none\` at _dmarc.${domain}, or p=quarantine if only this server sends mail for the domain.`
+  } New records can take a few minutes to show.`;
+  const parts = listText(spfPartsOf({ ...mail, address: server }).map((part) => `\`${part}\``));
+  const spfFix = `${
+    input.managed
+      ? `Run \`opscrew provision${input.again}\`, which writes the record, or adds ${parts} to the one you have.`
+      : `Add ${parts} to the SPF record of ${domain}, before its last part. Without a record, set a TXT record \`v=spf1 mx ~all\` at ${domain}, or \`v=spf1 mx -all\` if only this server sends mail for it.`
   } New records can take a few minutes to show.`;
   const txt = async (name: string) =>
     (await mailResolver.resolveTxt(name)).map((chunks) => chunks.join(""));
@@ -165,24 +174,29 @@ async function recordChecks(input: {
         return { ok: `The MX record of ${domain} names ${hostname}.` };
       },
     ),
-    await dnsCheck(
-      "mail-dns-spf",
-      "SPF allows the server to send",
-      "medium",
-      fix("SPF"),
-      async () => {
-        const found = (await txt(domain)).filter((value) => /^v=spf1(\s|$)/i.test(value));
-        if (found.length === 0) return { wrong: `${domain} has no SPF record.` };
-        if (found.length > 1) {
-          return {
-            wrong: `${domain} has ${found.length} SPF records, and other mail servers accept only one.`,
-          };
-        }
-        return /(?:^|\s)\+?(?:mx|a:\S+|ip4:\S+|include:\S+)/i.test(found[0] ?? "")
-          ? { ok: `${domain} has one SPF record: ${found[0]}` }
-          : { wrong: `The SPF record of ${domain} doesn't name its MX host: ${found[0]}` };
-      },
-    ),
+    await dnsCheck("mail-dns-spf", "SPF allows the server to send", "medium", spfFix, async () => {
+      const found = (await txt(domain)).filter(isSpf);
+      if (found.length === 0) return { wrong: `${domain} has no SPF record.` };
+      if (found.length > 1) {
+        return {
+          wrong: `${domain} has ${found.length} SPF records, and other mail servers accept only one.`,
+        };
+      }
+      const [spf = ""] = found;
+      const hosts = await mailResolver.resolveMx(domain);
+      const answer = spfAnswer(
+        spf,
+        { hostname, domain, address: server },
+        hosts.some(({ exchange }) => same(exchange, hostname)),
+      );
+      return answer === "yes"
+        ? { ok: `The SPF record of ${domain} names the server: ${spf}` }
+        : answer === "no"
+          ? { wrong: `The SPF record of ${domain} doesn't name the server: ${spf}` }
+          : {
+              unsure: `OpsCrew can't tell whether the SPF record of ${domain} names the server, because it leads to other records: ${spf}`,
+            };
+    }),
     await dnsCheck("mail-dns-dmarc", "DMARC is set", "medium", dmarcFix, async () => {
       const found = (await txt(`_dmarc.${domain}`)).filter((value) => /^v=DMARC1/i.test(value));
       return found.length === 0
