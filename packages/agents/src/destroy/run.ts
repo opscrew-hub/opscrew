@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
-import { exists, lowerFirst, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
+import { exists, listText, lowerFirst, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
 import { cloudTarget, runnerLabel } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -78,6 +78,7 @@ import {
   deploySecretsLeft,
   type GitHubTarget,
   nothingDeployed,
+  onGitHub,
   pauseCheckForTeardown,
   recordTeardown,
   removeDeploySecrets,
@@ -715,7 +716,7 @@ async function destroyDeployment(
   // 2. Credentials
   const usesCloudflare = plan.dns.provider === "cloudflare";
   deps.reporter.step(
-    `Checking your ${profile.displayName}${usesCloudflare ? ", Cloudflare" : ""} and GitHub access`,
+    `Checking your ${listText([profile.displayName, ...(usesCloudflare ? ["Cloudflare"] : []), ...(onGitHub(plan) ? ["GitHub"] : [])])} access`,
   );
   await checkProvider(deps, provider, services);
   // The extra servers at another provider are deleted too: that provider's token as well.
@@ -724,7 +725,7 @@ async function destroyDeployment(
     await checkProvider(deps, cloud, services);
   }
   await checkCloudflare(deps, plan, services);
-  const github = await resolveGitHub(deps, services);
+  const github = await resolveGitHub(deps, plan, services);
   // The server's runner: its registration is deleted through its Git platform's API before the server, so
   // a missing token, or a runner GitHub would not delete because it runs a job, stops here, before
   // anything changes.

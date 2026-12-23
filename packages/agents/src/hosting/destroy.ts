@@ -710,7 +710,7 @@ export async function destroyHosting(
   const reach = await reachHostingAccount(deps, plan, services);
   const { panel, files, record, folder, hostname, account } = reach;
   await checkCloudflare(deps, plan, destroyServices);
-  const github = await resolveGitHub(deps, destroyServices);
+  const github = await resolveGitHub(deps, plan, destroyServices);
   const name = PANEL_NAMES[panel.kind];
 
   // 3. The DNS records' destroy plan, previewed.

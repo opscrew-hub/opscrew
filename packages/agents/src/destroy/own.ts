@@ -113,6 +113,7 @@ import {
   deploySecretsLeft,
   type GitHubTarget,
   nothingDeployed,
+  onGitHub,
   pauseCheckForTeardown,
   previewCloudflareRemoval,
   type RemovalServerWords,
@@ -887,15 +888,20 @@ export async function destroyOwnServer(
   // 2. Credentials: the extra servers' providers too, whose servers the teardown deletes
   const cloudflare = removeApp && stateHere && plan.dns.provider === "cloudflare";
   const clouds = removeApp && stateHere ? extraCloudProviders(given) : [];
+  const access = [
+    ...clouds.map((cloud) => `your ${providerProfile(cloud).displayName} access`),
+    ...(cloudflare ? ["your Cloudflare access"] : []),
+    ...(onGitHub(plan) ? ["GitHub access"] : []),
+  ];
   deps.reporter.step(
     gone
-      ? `Checking ${listText([...clouds.map((cloud) => `your ${providerProfile(cloud).displayName} access`), ...(cloudflare ? ["your Cloudflare access"] : []), "GitHub access"])}`
-      : `Checking the login to your server${clouds.map((cloud) => `, your ${providerProfile(cloud).displayName} access`).join("")}${cloudflare ? ", your Cloudflare access" : ""}${removeApp ? " and GitHub access" : ""}`,
+      ? `Checking ${access.length === 0 ? "what this computer recorded" : listText(access)}`
+      : `Checking the login to your server${clouds.map((cloud) => `, your ${providerProfile(cloud).displayName} access`).join("")}${cloudflare ? ", your Cloudflare access" : ""}${removeApp && onGitHub(plan) ? " and GitHub access" : ""}`,
   );
   if (!gone) await checkProvider(deps, "own", services);
   for (const cloud of clouds) await checkProvider(deps, cloud, services);
   if (cloudflare) await checkCloudflare(deps, plan, services);
-  const github: GitHubTarget = removeApp ? await resolveGitHub(deps, services) : {};
+  const github: GitHubTarget = removeApp ? await resolveGitHub(deps, plan, services) : {};
   // The host plans never touch a runner another repository registered on the server. Without a
   // GitHub remote named origin the repository is unknown: they leave every runner, and say so.
   const repository = await project(deps);

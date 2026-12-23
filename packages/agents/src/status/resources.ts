@@ -654,17 +654,28 @@ export function appImageRepository(
   }
 }
 
+/**
+ * Off GitHub, the image repository the pipeline builds, named from origin, whose instance the plan
+ * may not name; `undefined` on GitHub, on this computer and when origin is on another platform.
+ */
+export async function originImageRepository(
+  deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor">,
+  plan: DeployPlan,
+): Promise<string | undefined> {
+  if (plan.cicd.provider === "github-actions" || plan.target.provider === "localhost") {
+    return undefined;
+  }
+  const origin = await detectProjectGitPlatform(deps).catch(() => undefined);
+  if (origin?.platform.cicdProvider !== plan.cicd.provider) return undefined;
+  return origin.platform.containerImage(origin.remote, plan.app.key, plan.cicd.registryHost);
+}
+
 async function resolveImageRepo(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor">,
   plan: DeployPlan,
 ): Promise<string> {
-  // Off GitHub, the name the pipeline builds comes from origin, whose instance the plan may not name.
-  if (plan.cicd.provider !== "github-actions" && plan.target.provider !== "localhost") {
-    const origin = await detectProjectGitPlatform(deps).catch(() => undefined);
-    if (origin?.platform.cicdProvider === plan.cicd.provider) {
-      return origin.platform.containerImage(origin.remote, plan.app.key, plan.cicd.registryHost);
-    }
-  }
+  const built = await originImageRepository(deps, plan);
+  if (built !== undefined) return built;
   const arch = await readOptionalArtifact("architecture", deps.paths.files.architecture).catch(
     () => undefined,
   );
