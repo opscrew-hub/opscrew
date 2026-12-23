@@ -1,5 +1,5 @@
 // Feature 086's `jsRuntime` and `denoPermissions` (T8602): the release gate as this release ships
-// it (empty), then the rules with every runtime let through it.
+// it, then a release that takes no runtime, and the rules with every runtime let through.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -46,12 +46,54 @@ const NOT_OURS =
   'is a build setting OpsCrew can\'t apply to your own Dockerfile (builder "own-dockerfile"), which it never rewrites; remove it, or make the change in your Dockerfile';
 
 describe("the release gate, as shipped", () => {
-  it("knows three runtimes and lets none through yet", () => {
+  it("knows three runtimes and lets every one through, in that order", () => {
     expect(JS_RUNTIMES).toEqual(["node", "bun", "deno"]);
-    expect(ENABLED_JS_RUNTIMES).toEqual([]);
+    expect(ENABLED_JS_RUNTIMES).toEqual([...JS_RUNTIMES]);
   });
 
-  it("refuses every runtime, node included, with one message whatever else the build says", () => {
+  it("takes each in the plan and the declared app, and names them all for another value", () => {
+    for (const jsRuntime of JS_RUNTIMES) {
+      expect(generated({ jsRuntime }).data?.jsRuntime).toBe(jsRuntime);
+      expect(declared({ jsRuntime }).data?.app?.build?.jsRuntime).toBe(jsRuntime);
+    }
+    expect(issuesOf(generated({ jsRuntime: "workerd" }))).toEqual([
+      { path: "jsRuntime", message: 'must be one of "node", "bun", "deno"' },
+    ]);
+  });
+
+  it("publishes the runtimes in the JSON schemas, and the permissions' grammar", async () => {
+    for (const file of ["plan.schema.json", "declared.schema.json"]) {
+      const text = await readFile(new URL(`../schemas/${file}`, import.meta.url), "utf8");
+      expect(text, file).toMatch(/"jsRuntime": \{[^}]*"enum": \["node", "bun", "deno"\]/);
+      expect(text, file).toMatch(
+        /"denoPermissions": \{[^}]*"pattern": "\^\(net\|env\|read\|write\)/,
+      );
+    }
+  });
+
+  it("has its test seam on the testing subpath, never on the package root", async () => {
+    expect(await import("./index")).not.toHaveProperty("setEnabledJsRuntimesForTests");
+    const restore = setEnabledJsRuntimesForTests(["bun"]);
+    expect(JsRuntimeSchema.safeParse("bun").success).toBe(true);
+    expect(JsRuntimeSchema.safeParse("deno").error?.issues[0]?.message).toBe(
+      '"deno" is not available in this release yet: its smoke tests have not passed on amd64 and arm64; choose one of "bun"',
+    );
+    expect(JsRuntimeSchema.safeParse("workerd").error?.issues[0]?.message).toBe(
+      'must be one of "bun"',
+    );
+    restore();
+    expect(ENABLED_JS_RUNTIMES).toEqual([...JS_RUNTIMES]);
+  });
+});
+
+describe("a release that takes no JavaScript runtime", () => {
+  let restore: () => void;
+  beforeEach(() => {
+    restore = setEnabledJsRuntimesForTests([]);
+  });
+  afterEach(() => restore());
+
+  it("refuses every one, node included, with one message whatever else the build says", () => {
     for (const jsRuntime of [...JS_RUNTIMES, "workerd"]) {
       for (const builder of ["generated-dockerfile", "own-dockerfile", "railpack"] as const) {
         const python = { language: "python", version: "3.13" };
@@ -74,33 +116,9 @@ describe("the release gate, as shipped", () => {
     const fields = { denoPermissions: ["net"] };
     expect(issuesOf(generated(fields))).toEqual([{ path: "denoPermissions", message }]);
     expect(issuesOf(declared(fields))).toEqual([{ path: "app.build.denoPermissions", message }]);
-    const restore = setEnabledJsRuntimesForTests(["node", "bun"]);
+    restore();
+    restore = setEnabledJsRuntimesForTests(["node", "bun"]);
     expect(issuesOf(declared(fields))).toEqual([{ path: "app.build.denoPermissions", message }]);
-    restore();
-  });
-
-  it("publishes no runtime in the JSON schemas, and the permissions' grammar", async () => {
-    for (const file of ["plan.schema.json", "declared.schema.json"]) {
-      const text = await readFile(new URL(`../schemas/${file}`, import.meta.url), "utf8");
-      expect(text, file).toMatch(/"jsRuntime": \{[^}]*"enum": \[\]/);
-      expect(text, file).toMatch(
-        /"denoPermissions": \{[^}]*"pattern": "\^\(net\|env\|read\|write\)/,
-      );
-    }
-  });
-
-  it("has its test seam on the testing subpath, never on the package root", async () => {
-    expect(await import("./index")).not.toHaveProperty("setEnabledJsRuntimesForTests");
-    const restore = setEnabledJsRuntimesForTests(["bun"]);
-    expect(JsRuntimeSchema.safeParse("bun").success).toBe(true);
-    expect(JsRuntimeSchema.safeParse("deno").error?.issues[0]?.message).toBe(
-      '"deno" is not available in this release yet: its smoke tests have not passed on amd64 and arm64; choose one of "bun"',
-    );
-    expect(JsRuntimeSchema.safeParse("workerd").error?.issues[0]?.message).toBe(
-      'must be one of "bun"',
-    );
-    restore();
-    expect(ENABLED_JS_RUNTIMES).toEqual([]);
   });
 });
 

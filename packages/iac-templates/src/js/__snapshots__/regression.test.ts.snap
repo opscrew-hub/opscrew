@@ -1,0 +1,173 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Express, Buildpacks 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "998cae3ad72a4d5b8f81414e86b65c42c40c9c33f98935c8d4950f6e60055959 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "54e41878ba486e79da81dd35b44b4f3af031f3a760f14c585499858c06d7ba13",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Express, Portainer, workers and cron 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "03d8e0d0e2ad3fd8b9f48920bbf73ee8ac0a3b863f4c67a58b3024418b97099f",
+  "opscrew/runtime/compose.yaml": "f748bb57c9d9f7be421a40baeefabeb868587b0d50b13401933f66c884ab7593",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Express, Swarm, workers and cron 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "421433b99b6736bbe513506c52bc55c8d28485e5592c4347654a8b401d9cc72a",
+  "opscrew/runtime/swarm-stack.yaml": "a38a2d0fc2a7175461f054bdba6e41c782465e70aa006140172331911dae6fed",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Express, npm 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "5f609e65f29c53327491b4fca4750a57afcceb21bbba42d19cb95c3a0c71ac93",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "239cd5a50b6591ae90056ca144cd0bcc0e3d45de8272e98f446872c1bdf048c9 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "57c7c2bcac8f60b47a4f9e94070260595e7c34f47e0cd2ece976410f7fd1f9e1",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Express, own Dockerfile 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "dc6bdaab26b6370e8e7fd19420a643a3439c34806e7c935f60f6cf20c295aeff 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "3e128b451a338b6b487a8313fb6c316923b9102e8ea67e200b89b827e2cdd6b4",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Express, the user's own server, rolling 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "5f609e65f29c53327491b4fca4750a57afcceb21bbba42d19cb95c3a0c71ac93",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "8f393891714e0494d1e8c669d687d3dd9024fbd7f7fd49fd5ad1d7cb910a8c33 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "93a0afc77e42ed26008965a13a42e24ae2f59bd1eaacc2c210c368a2b42c79d1 644",
+  "opscrew/runtime/compose.yaml": "a2a4318153190a51f7affdf23389ca1cb4edfdb65607f18480fa869cb2f60d69",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Express, workers and cron 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "421433b99b6736bbe513506c52bc55c8d28485e5592c4347654a8b401d9cc72a",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "97e7020f9b258c846ad5126da6f0ed6fd6436fed44925d6a1ca9c047b81dc480 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "653b66a735bf066e0aa36c44e34de310b55f811c425c147af650dc4cd3af1205 644",
+  "opscrew/runtime/compose.yaml": "ffba431a324f0706206b6260fb8e232a75e2899f5782ee314486ba6d5a6e0940",
+  "opscrew/runtime/crontab": "45f9c6111937674b72effa85ed6a6dbe061ed0df4a418f393c2a2345fd6eded9",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Fastify, pnpm, Prisma migrations 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "6b795caf72a067e0cce4a16d38b70e69ddbb9ad937e79661207c23005fd992a2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "6f7f928a556540aaacd85631a510d5adef84b0963416777f3a4d4fd188ac8d01 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "bc5aaa2f0b5c1bb2b9833865a4bab12f3c1003106c6484d524a500637c63fbbf",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Hono in a folder 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "api/Dockerfile": "822687c2bf5927ebd302b2ddacc1fb180469ddd7b24f39f00b82c4dac0c96196",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "239cd5a50b6591ae90056ca144cd0bcc0e3d45de8272e98f446872c1bdf048c9 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "57c7c2bcac8f60b47a4f9e94070260595e7c34f47e0cd2ece976410f7fd1f9e1",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Hono, Bun installs, Railpack 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "71adde0afb5dea6261738c5232d0a6a34e8ccf9165c81c2b705413af33065126 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "e52637ec0514f941dff10b1dd305e7119b54153c47a752d79af6482c25b17477 644",
+  "opscrew/runtime/compose.yaml": "c5d293dde6b79e531efab9daaa7189b68dae60595e81f75bf2baf744d00403bb",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Koa, Yarn 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "17153de05ca9564b19c3426d1be4b6843f7befb750742869fb0dd9c36f06596a",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "239cd5a50b6591ae90056ca144cd0bcc0e3d45de8272e98f446872c1bdf048c9 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "57c7c2bcac8f60b47a4f9e94070260595e7c34f47e0cd2ece976410f7fd1f9e1",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Next.js 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "426e47b167220d42025c51f37ca87d458746c7e831490f5c6731b5e89ec8170f",
+  "Dockerfile": "3e1e25a231d09789464a2c41ccd1dca22df0a08993d80f25af23e35c089d8c38",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "239cd5a50b6591ae90056ca144cd0bcc0e3d45de8272e98f446872c1bdf048c9 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "57c7c2bcac8f60b47a4f9e94070260595e7c34f47e0cd2ece976410f7fd1f9e1",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > Next.js in a pnpm monorepo 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "apps/web/Dockerfile": "f53de85461b5efad50b3c280be079760eaf218dff3343919f7ece486d1568f84",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "239cd5a50b6591ae90056ca144cd0bcc0e3d45de8272e98f446872c1bdf048c9 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "57c7c2bcac8f60b47a4f9e94070260595e7c34f47e0cd2ece976410f7fd1f9e1",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`JavaScript apps without a jsRuntime render as before feature 086 (SC-8601) > a static site 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "b67fbabf5aacc6777f3fd161c19aad83a2ba0c8eb13a804ed2dd804a895eb629",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "239cd5a50b6591ae90056ca144cd0bcc0e3d45de8272e98f446872c1bdf048c9 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "4ca319d3debdea05f43dc5f50422dac67f6bf86a7ebb494c007c9bc8c6e20cce",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;

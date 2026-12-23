@@ -654,6 +654,10 @@ describe("isSecretPath", () => {
     "id_ecdsa_sk",
     "deploy.ppk",
     ".npmrc",
+    ".yarnrc.yml",
+    "web/.yarnrc",
+    "bunfig.toml",
+    "apps/api/.bunfig.toml",
     ".pypirc",
     ".netrc",
     ".pgpass",
@@ -736,6 +740,9 @@ describe("DefaultToolPolicy: file tools", () => {
       ["Read", { file_path: "/home/dev/app/opscrew/plan.yaml" }],
       ["Glob", { pattern: "**/*.ts" }],
       ["Glob", { pattern: "*.json", path: "/home/dev/app/src" }],
+      ["Glob", { pattern: "**/*.toml" }],
+      ["Glob", { pattern: "*.yml" }],
+      ["Read", { file_path: "Cargo.toml" }],
       // A Grep needs a glob that keeps secret files out (#21).
       ["Grep", { pattern: "TODO", glob: "*.ts" }],
       ["Grep", { pattern: "TODO", path: "src", glob: "*.ts" }],
@@ -748,6 +755,23 @@ describe("DefaultToolPolicy: file tools", () => {
         );
       }
     }
+  });
+
+  it("keeps the package managers' settings files from agents, and no other .yml or .toml", () => {
+    for (const file of [".npmrc", ".yarnrc.yml", ".yarnrc", "bunfig.toml", "web/.bunfig.toml"]) {
+      expect(read(file), file).toBe("deny");
+      expect(write(file), file).toBe("deny");
+      expect(edit(file), file).toBe("deny");
+    }
+    for (const file of ["pyproject.toml", "compose.yml", "bunfig.ts", "yarnrc.md"]) {
+      expect(read(file), file).toBe("allow");
+      expect(edit(file), file).toBe("allow");
+    }
+    const grep = (glob: string) => decide("Grep", { pattern: "x", glob }, "read-only").decision;
+    expect(grep("compose.yml")).toBe("allow");
+    // As `*.json`: it could match a file with secrets.
+    expect(grep("*.yml")).toBe(grep("*.json"));
+    expect(grep("*.toml")).toBe(grep("*.json"));
   });
 
   it("denies paths outside the project root (POSIX)", () => {

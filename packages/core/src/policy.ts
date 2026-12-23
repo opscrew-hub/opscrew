@@ -79,6 +79,10 @@ const CONFIG_SECRET_DIRS = new Set([
 ]);
 const SECRET_NAMES = new Set([
   ".npmrc",
+  ".yarnrc.yml",
+  ".yarnrc",
+  "bunfig.toml",
+  ".bunfig.toml",
   ".pypirc",
   ".netrc",
   ".git-credentials",
@@ -176,6 +180,10 @@ const SECRET_FILE_SAMPLES = [
   "id_ecdsa",
   "deploy.ppk",
   ".npmrc",
+  ".yarnrc.yml",
+  ".yarnrc",
+  "bunfig.toml",
+  ".bunfig.toml",
   ".pypirc",
   ".netrc",
   ".pgpass",
@@ -193,6 +201,8 @@ const NEUTRAL_FILE_SAMPLES = [
   "app.py",
   "README.md",
   "package.json",
+  "Cargo.toml",
+  "compose.yml",
   "style.css",
   "Makefile",
 ];

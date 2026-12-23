@@ -140,6 +140,22 @@ describe("createConfigScanner", () => {
     expect(find(findings, "config/env-not-gitignored").evidence).toBe(".env, web/.env.local");
   });
 
+  it("checks how a Dockerfile installs and starts Bun and Deno (feature 086)", async () => {
+    const dockerfile = (...lines: string[]) => `${lines.join("\n")}\n`;
+    const findings = await scanFiles({
+      "api/Dockerfile": dockerfile("FROM denoland/deno:2.9.9", 'CMD ["run", "-A", "main.ts"]'),
+      "web/Dockerfile": dockerfile("FROM oven/bun:1.4.4", "RUN bun install", "CMD bun index.ts"),
+      "node/Dockerfile": dockerfile("FROM node:24", "CMD node index.js"),
+    });
+    const js = findings.filter((f) => f.ruleId.startsWith("js-runtime/"));
+    expect(js.map((f) => `${f.file} ${f.severity} ${f.ruleId}`).sort()).toEqual([
+      "api/Dockerfile high js-runtime/deno-allow-all",
+      "api/Dockerfile medium js-runtime/uncached-imports",
+      "web/Dockerfile low js-runtime/node-env",
+      "web/Dockerfile medium js-runtime/unfrozen-install",
+    ]);
+  });
+
   describe("negative cases", () => {
     it("accepts a non-root Dockerfile with pinned images and runtime secrets", async () => {
       const findings = await scanFixture();

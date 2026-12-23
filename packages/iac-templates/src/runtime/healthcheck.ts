@@ -43,6 +43,18 @@ type Probe = NonNullable<AppBuild["probe"]>;
 export const RUBY_WITHOUT_RUBYOPT = ["env", "RUBYOPT="] as const;
 
 /**
+ * Starts a script of OpsCrew's own with Deno: no prompts, and nothing of the app's (its
+ * configuration, its lockfile). `deno eval` would grant the script every permission, so it runs from
+ * a `data:` URL ({@link denoScript}) with only the ones listed.
+ */
+export const DENO_SCRIPT = ["deno", "run", "--no-prompt", "--no-config", "--no-lock"] as const;
+
+/** `code` as the `data:` URL Deno runs; `%` and `#` mean something in a URL. */
+export function denoScript(code: string): string {
+  return `data:application/javascript,${code.replaceAll("%", "%25").replaceAll("#", "%23")}`;
+}
+
+/**
  * The command of each probe for `web`: it fetches `http://127.0.0.1:<port><healthPath>` and exits
  * 0 only for a success, with a tool the image has, since images may lack curl (research R3, R8).
  */
@@ -51,6 +63,19 @@ const PROBES: Record<Exclude<Probe, "none">, (web: WebProcess) => string[]> = {
     "node",
     "-e",
     `fetch('http://127.0.0.1:'+process.env.PORT+${scriptLiteral(web.healthPath)},{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))`,
+  ],
+  bun: (web) => [
+    "bun",
+    "-e",
+    `fetch('http://127.0.0.1:'+process.env.PORT+${scriptLiteral(web.healthPath)},{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))`,
+  ],
+  /** Deno may reach only the app's own port, whatever the app itself is allowed. */
+  deno: (web) => [
+    ...DENO_SCRIPT,
+    `--allow-net=127.0.0.1:${web.port}`,
+    denoScript(
+      `fetch(${scriptLiteral(`http://127.0.0.1:${web.port}${web.healthPath}`)},{signal:AbortSignal.timeout(2000)}).then(r=>Deno.exit(r.ok?0:1),()=>Deno.exit(1))`,
+    ),
   ],
   python: (web) => [
     "python",
