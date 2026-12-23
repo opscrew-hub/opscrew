@@ -459,6 +459,70 @@ describe("Redactor", () => {
     expect(r.redact(interpolated)).toBe(interpolated);
   });
 
+  it("masks npm's _auth, and leaves _authToken to its own rule and other text alone", () => {
+    const r = new Redactor();
+    const token = fakeSecret("generic-password", "npm");
+    const masked = "[REDACTED:npm-auth]";
+    for (const login of [`ci:${token}`, "me:pw", "admin:admin"]) {
+      const secret = Buffer.from(login).toString("base64");
+      for (const [text, expected] of [
+        [`_auth=${secret}\na=b`, `_auth=${masked}\na=b`],
+        [`_auth = "${secret}"\r\n`, `_auth = "${masked}"\r\n`],
+        [`//npm.example.com/:_auth=${secret}`, `//npm.example.com/:_auth=${masked}`],
+        [`npm_config__auth=${secret} npm ci`, `npm_config__auth=${masked} npm ci`],
+        [`{"_auth":"${secret}","b":1}`, `{"_auth":"${masked}","b":1}`],
+        [`"{\\"_auth\\":\\"${secret}\\"}"`, `"{\\"_auth\\":\\"${masked}\\"}"`],
+      ] as const) {
+        expect(r.redact(text), text).toBe(expected);
+        expect(r.redact(r.redact(text)), text).toBe(expected);
+      }
+    }
+    expect(r.redact(`//npm.example.com/:_authToken=${token}`)).toBe(
+      "//npm.example.com/:_authToken=[REDACTED:labelled-secret]",
+    );
+    for (const text of [
+      "auth=required",
+      "https://example.com/?auth=oauth2-proxy1",
+      "basic_auth=Enabled12345",
+      "_auth=",
+      `_auth=\${NPM_AUTH}`,
+      "_auth=$NPM_AUTH",
+      "_auth=<base64-login>",
+      "_auth = null",
+      "this._auth = createAuth(options);",
+      "this._auth = undefined;",
+      "_auth_type=Basic12345",
+    ]) {
+      expect(r.redact(text), text).toBe(text);
+    }
+  });
+
+  it("masks the login in Yarn's npmAuthIdent, in each way it is written", () => {
+    const r = new Redactor();
+    const secret = `ci:${fakeSecret("generic-password", "npm")}`;
+    const masked = "[REDACTED:npm-auth-ident]";
+    for (const [text, expected] of [
+      [`npmAuthIdent: "${secret}"\na: b`, `npmAuthIdent: "${masked}"\na: b`],
+      [`npmAuthIdent: ${secret}\na: b`, `npmAuthIdent: ${masked}\na: b`],
+      [`npmAuthIdent: ci:a,#}'${secret}\r\na: b`, `npmAuthIdent: ${masked}\r\na: b`],
+      [`npmAuthIdent: >-\n  ${secret}\na: b`, `npmAuthIdent: >-\n  ${masked}\na: b`],
+      [`a: { npmAuthIdent: '${secret}', b: c }`, `a: { npmAuthIdent: '${masked}', b: c }`],
+      [`{"npmAuthIdent":"a\\"${secret}","b":1}`, `{"npmAuthIdent":"${masked}","b":1}`],
+      [`"{\\"npmAuthIdent\\":\\"${secret}\\"}"`, `"{\\"npmAuthIdent\\":\\"${masked}\\"}"`],
+    ] as const) {
+      expect(r.redact(text), text).toBe(expected);
+      expect(r.redact(r.redact(text)), text).toBe(expected);
+    }
+    for (const text of [
+      `npmAuthIdent: "${"$"}{NPM_IDENT}"`,
+      `npmAuthIdent: "${"$"}{NPM_IDENT:-}"`,
+      "npmAuthIdent:\nnodeLinker: node-modules",
+      "Set npmAuthIdent in .yarnrc.yml.",
+    ]) {
+      expect(r.redact(text), text).toBe(text);
+    }
+  });
+
   it("masks DigitalOcean personal, OAuth and refresh tokens by value anywhere", () => {
     const r = new Redactor();
     const token = fakeSecret("digitalocean-token");
@@ -840,7 +904,12 @@ describe("DEFAULT_REDACTION_RULES", () => {
     const at = ids.indexOf("url-password");
     expect(declared.length).toBeGreaterThan(0);
     expect(ids.slice(at - declared.length, at)).toEqual(declared.map((entry) => entry.id));
-    expect(ids.slice(at)).toEqual(["url-password", "labelled-secret"]);
+    expect(ids.slice(at)).toEqual([
+      "url-password",
+      "npm-auth-ident",
+      "npm-auth",
+      "labelled-secret",
+    ]);
     for (const entry of declared) {
       const rule = DEFAULT_REDACTION_RULES.find((r) => r.id === entry.id);
       expect(rule?.pattern).toBe(entry.pattern);

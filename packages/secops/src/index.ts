@@ -66,6 +66,11 @@ export {
   type TcpConnect,
 } from "./hardening";
 export {
+  checkJsRuntimeConfig,
+  type JsRuntimeConfigInput,
+  scanJsImage,
+} from "./js-runtime";
+export {
   checkPhpRuntimeConfig,
   type PhpRuntimeConfigInput,
   type PhpRuntimeFile,
@@ -132,13 +137,17 @@ export {
 } from "./ruby-runtime";
 export { scanDockerfile } from "./rules/config";
 export {
-  createSecretsScanner,
-  findSecrets,
   holdsNpmToken,
-  isUncheckedBinary,
-} from "./rules/secrets";
+  isNpmSettingsFile,
+  type NpmToken,
+  npmTokens,
+  npmTokenVariable,
+  yarnDocument,
+} from "./rules/npm-settings";
+export { createSecretsScanner, findSecrets, isUncheckedBinary } from "./rules/secrets";
 export { isNotApplicableReason, notApplicableDetail } from "./scan/candidates";
 export { SEVERITY_RANK } from "./scan/finding";
 export { applyIgnores, readScanIgnores } from "./scan/ignore";
 export { runScan } from "./scan/run";
+export { startedCommands } from "./scan/shell-commands";
 export { defaultScanners } from "./scanners";
