@@ -4,7 +4,7 @@ import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import type { CommandResult } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, Redactor } from "@opscrew/core";
 import { fakePpk, fakeSecret } from "@opscrew/core/testing";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -37,6 +37,7 @@ import {
   ownServerFacts,
   ownServerLoginCheck,
   ownServerPublicAddress,
+  requireOwnServerKey,
 } from "./own-server";
 import { inspectOwnServerForDesign } from "./own-server-design";
 import { sshArgs } from "./remote";
@@ -679,6 +680,29 @@ describe("a PuTTY key file as the admin login's key (feature 099)", () => {
       hint: expect.stringContaining("`agent`"),
     });
     expect(s.runner.calls.filter((call) => call.command === "ssh")).toEqual([]);
+  });
+
+  it("says that OpsCrew's folder can't be written, not that the server can't be reached", async () => {
+    const s = await ppkSetup(fakePpk());
+    const folder = join(s.deps.paths.homeDir, "tmp-keys");
+    await mkdir(s.deps.paths.homeDir, { recursive: true });
+    await writeFile(folder, "a file in the folder's place");
+    await expect(connectOwnServer(s.deps)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(`in its folder ${folder} (`),
+    });
+    expect(s.runner.calls.filter((call) => call.command === "ssh")).toEqual([]);
+  });
+
+  it("shows no line of a key given in place of its file's path", async () => {
+    const ppk = fakePpk({ version: 2, type: "ssh-rsa" });
+    const error = await requireOwnServerKey({ agent: false, keyPath: ppk.text }, {}).then(
+      () => undefined,
+      (e: Error) => e,
+    );
+    expect(new Redactor().redact(error?.message ?? "")).toBe(
+      "The SSH key [REDACTED:putty-private-key]\n that OpsCrew should log in to your server with is not on this computer.",
+    );
   });
 });
 

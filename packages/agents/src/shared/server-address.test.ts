@@ -278,6 +278,8 @@ describe("a server the user owns in OpsCrew's local state", () => {
       ["key path dash", { ...own, keyPath: "-/home/me/.ssh/id_ed25519" }],
       ["key itself", { ...own, keyPath: pem }],
       ["key marker", { ...own, keyPath: `/home/me/${pemFirstLine}` }],
+      ["PuTTY key itself", { ...own, keyPath: fakePpk().text }],
+      ["PuTTY key marker", { ...own, keyPath: `/home/me/${fakePpk().text.replaceAll("\n", " ")}` }],
       ["private key words", { ...own, keyPath: "/home/me/PRIVATE KEY" }],
       ["relative key path", { ...own, keyPath: ".ssh/id_ed25519" }],
       ["bare key name", { ...own, keyPath: "id_ed25519" }],
@@ -289,6 +291,7 @@ describe("a server the user owns in OpsCrew's local state", () => {
       );
       expect(error, label).toBeInstanceOf(Error);
       expect(String((error as Error).message), label).not.toContain("-----BEGIN");
+      expect(String((error as Error).message), label).not.toContain("Private-Lines");
     }
     expect(await readFile(serverAddressesFile(deps.paths), "utf8")).toBe(before);
   });

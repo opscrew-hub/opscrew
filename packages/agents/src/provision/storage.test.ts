@@ -1264,6 +1264,31 @@ describe("the off-server copies' bucket: its key, engine environment and values"
     });
   });
 
+  it("shows no line of a PuTTY key pasted in place of its file's path", async () => {
+    const machine = withOffsite(testPlan(), {
+      provider: "sftp",
+      host: "backup.example.com",
+      user: "shop-backups",
+      path: "/backups",
+      hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+    });
+    const ppk = fakePpk({ type: "ecdsa-sha2-nistp521" });
+    for (const eol of ["\n", "\r\n", " ", "\\n"]) {
+      const text = ppk.text.replaceAll("\n", eol);
+      const d = await createTestPhaseDeps({ env: { [OFFSITE_SFTP_KEY_VAR]: text } });
+      const error = await requireOffsiteSftpKey(d, machine, { command: "opscrew provision" }).then(
+        () => undefined,
+        (e: Error & { hint?: string }) => e,
+      );
+      const shown = d.redactor.redact(`${error?.message} ${error?.hint}`);
+      expect(shown).toContain(
+        "OpsCrew could not read the private key file OPSCREW_OFFSITE_SFTP_KEY names ([REDACTED:putty-private-key]",
+      );
+      expect(shown).toContain("Nothing was changed.");
+      for (const line of ppk.privateLines) expect(shown).not.toContain(line);
+    }
+  });
+
   it("gives the user's own bucket's endpoint from the plan", () => {
     const own = withOffsite(testPlan(), {
       provider: "s3",
