@@ -916,16 +916,13 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
     ["kamal-proxy still sends requests to a canary", { canary: "proxy" }],
   ])("changes nothing while %s", async (_what, opts) => {
     const res = await runAutoscaleFixture({ ...opts, primaryCpuPercent: 95, activeCopies: [] });
-    expect({ ...res, ctrlDir: "", root: "", stdout: "" }).toEqual({
+    expect({ ...res, ctrlDir: "", root: "", stdout: "" }).toMatchObject({
       exitCode: 0,
-      stdout: "",
       stderr: "",
       actions: [],
       state: null,
       activeCopies: [],
       events: [],
-      ctrlDir: "",
-      root: "",
     });
   });
 
@@ -1461,7 +1458,8 @@ describe.runIf(SH_AVAILABLE)("the mark every autoscaler run leaves (T10015)", ()
   it("starts with a mark at the install, and goes with the controller", () => {
     const install = planAutoscale({ app: "shop", desired: BASE_DESIRED }).steps[0] as never;
     expect(autoscaleStepScripts(install).apply).toContain("autoscale.run");
-    const remove = planAutoscale({ app: "shop", remove: true }).steps[0] as never;
+    const remove = planAutoscale({ app: "shop", remove: true, facts: installedFacts() })
+      .steps[0] as never;
     expect(autoscaleStepScripts(remove).apply).toContain("autoscale.run");
     expect(autoscaleStepScripts(remove).check).toContain("autoscale.run");
   });

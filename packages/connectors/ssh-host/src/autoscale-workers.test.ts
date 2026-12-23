@@ -1016,13 +1016,13 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       damaged.forEach((text, i) => {
         expect(text).not.toBe(good);
         fleet.write("apps/shop/.controllers/autoscale.state.json", text);
-        expect([text, fleet.run(1000 * (i + 1))]).toEqual([text, []]);
+        expect([text, fleet.run(4000 * (i + 1))]).toEqual([text, []]);
         expect(fleet.actions).toHaveLength(i + 1);
         expect(fleet.actions.at(-1)).toMatchObject({ action: "refused-state", alertOwner: true });
         expect(String(fleet.actions.at(-1)?.reason)).toContain("state file");
         expect(fleet.state).toMatchObject({ armed: true, workers: [{ activeCopies: ["app"] }] });
       });
-      const last = 1000 * damaged.length;
+      const last = 4000 * damaged.length;
       expect(fleet.run(last + 60)).toEqual([]);
       expect(fleet.actions).toHaveLength(damaged.length);
       expect(fleet.run(last + 300)).toEqual(["start w-2 mailer"]);
