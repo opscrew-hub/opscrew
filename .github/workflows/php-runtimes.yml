@@ -33,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       octane_spike:
-        description: "Also compare the ways to start Octane's servers when a stop finds a request in flight (about 20 minutes)"
+        description: "Also compare the ways to start Octane's servers when a stop finds a request in flight (about 8 minutes more)"
         type: boolean
         default: false
 
