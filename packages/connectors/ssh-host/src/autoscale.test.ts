@@ -1530,6 +1530,7 @@ describe.runIf(SH_AVAILABLE)("the mark every autoscaler run leaves (T10015)", ()
     writeFileSync(recipe, tampered, "utf8");
     expect(run.again(180).actions.map((a) => a.action)).toEqual([
       "recipe-changed",
+      "resumed",
       "recipe-changed",
     ]);
   });
