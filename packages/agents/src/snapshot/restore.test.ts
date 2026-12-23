@@ -1042,3 +1042,94 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore on this computer", () => {
     expect(held).toEqual(["hold", "resume", "hold", "resume"]);
   });
 });
+
+describe.skipIf(!SH_AVAILABLE)("opscrew restore while a copy still finishes its job (100)", () => {
+  const LIST = ".controllers/finishing-copies";
+  const inSeconds = (seconds: number) => Math.floor(Date.now() / 1000) + seconds;
+
+  /** The split plan with the snapshot of `db` on `data`, whose Docker runs `services`. */
+  async function world(services: readonly string[] = [], idle: readonly string[] = []) {
+    const w = await snapshotWorld(splitStagingPlan());
+    await store(w, "data", about([DB]));
+    await w.servers.data?.write("images/db", `${IMAGES.postgres.ref} sha256:${RUNNING}\n`);
+    const data = w.servers.data;
+    if (data === undefined) throw new Error("no data server");
+    for (const worker of idle) await data.write(`.controllers/idle-workers/${worker}`, "");
+    data.answer = (command) =>
+      command.includes("oneoff=False")
+        ? {
+            exitCode: 0,
+            stdout: [
+              ...services.map((name) => `runs ${name}`),
+              ...idle.map((name) => `idle ${name}`),
+              "",
+            ].join("\n"),
+            stderr: "",
+          }
+        : undefined;
+    return w;
+  }
+
+  it("refuses with the worker, its server and when to try again, though that server left the plan", async () => {
+    const w = await world();
+    await w.servers.app?.write(LIST, `mailer w-2 ${inSeconds(-5)}\nmailer w-3 ${inSeconds(115)}\n`);
+    const error = await failure(restoreSnapshot(w.deps, ID, { services: w.services }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain(
+      "A copy of mailer on server w-3 was told to stop and may still be finishing its job",
+    );
+    expect(error.hint).toBe("It has stopped in 2 minutes at the latest: try again then.");
+    expect(w.handler.requests).toEqual([]);
+    expect(await restores(w, "data")).toEqual([]);
+  });
+
+  it("goes on once every copy has had its time, and reads nothing more of an app without controllers", async () => {
+    const past = await world(["db"]);
+    await past.servers.app?.write(LIST, `mailer w-3 ${inSeconds(-1)}\nnonsense\n`);
+    await restoreSnapshot(past.deps, ID, { services: past.services });
+    expect(await restores(past, "data")).toHaveLength(1);
+
+    const never = await world(["app"]);
+    await restoreSnapshot(never.deps, ID, { services: never.services });
+    expect(never.servers.data?.commands.filter((c) => c.includes("oneoff=False"))).toEqual([]);
+  });
+
+  it("refuses while a server of the plan runs a copy the plan no longer has, or doesn't answer", async () => {
+    for (const [services, idle, copy] of [
+      [["db", "app"], [], "app"],
+      [["db", "mailer"], ["mailer"], "mailer"],
+    ] as const) {
+      const w = await world(services, idle);
+      await w.servers.app?.write(LIST, "");
+      const error = await failure(restoreSnapshot(w.deps, ID, { services: w.services }));
+      expect(error.message).toContain(`Server data still runs a copy of ${copy}`);
+      expect(error.hint).toContain(`compose.yaml stop ${copy}`);
+      expect(w.handler.requests).toEqual([]);
+    }
+
+    const silent = await world();
+    await silent.servers.app?.write(LIST, "");
+    if (silent.servers.data !== undefined) {
+      silent.servers.data.answer = (command) =>
+        command.includes("oneoff=False")
+          ? { exitCode: 255, stdout: "", stderr: "ssh: timed out" }
+          : undefined;
+    }
+    const error = await failure(restoreSnapshot(silent.deps, ID, { services: silent.services }));
+    expect(error.message).toContain("Server data did not answer over SSH");
+    expect(silent.handler.requests).toEqual([]);
+  });
+
+  it("looks again after the approval, before anything is restored", async () => {
+    const w = await world(["db"]);
+    const request = w.handler.request.bind(w.handler);
+    w.handler.request = async (asked) => {
+      await w.servers.app?.write(LIST, `mailer w-3 ${inSeconds(60)}\n`);
+      return request(asked);
+    };
+    const error = await failure(restoreSnapshot(w.deps, ID, { services: w.services }));
+    expect(error.message).toContain("A copy of mailer on server w-3");
+    expect(w.handler.requests).toHaveLength(1);
+    expect(await restores(w, "data")).toEqual([]);
+  });
+});

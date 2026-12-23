@@ -40,6 +40,7 @@ import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
 import { ensureColdFence } from "./cold-fence";
 import { coldPostgresPlan, coldPostgresScript, coldReceipt } from "./cold-postgres";
+import { requireNoFinishingCopies } from "./finishing-copies";
 import { type Relogin, reloginCommand, restoreRelogins } from "./generations";
 import {
   dataHosts,
@@ -204,6 +205,7 @@ async function restoreOnHosts(
     environment,
     flags,
   });
+  await requireNoFinishingCopies(run, app);
   const partsOf = (server: string): SnapshotPart[] =>
     local ? snapshotParts(plan) : snapshotParts(plan, server);
   // 1. What each machine holds and runs, read-only.
@@ -279,6 +281,8 @@ async function restoreOnHosts(
     ...(cold ? { coldPostgres: cold } : {}),
   };
   await approveRestore(run, approval);
+  // Again after the wait for an answer: a provision may have taken a copy off meanwhile.
+  await requireNoFinishingCopies(run, app);
   // 4. The copies from the bucket, then the restores.
   for (const holder of holders.filter((each) => copies.has(each.server))) {
     const host = hosts.get(holder.server) as ScriptHost;

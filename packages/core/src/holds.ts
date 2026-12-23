@@ -94,13 +94,13 @@ export function moveWaitingTest(dir?: string): string {
 }
 
 /** The sh test of each marker the controllers wait for; the canary has its own function. */
-const CONTROLLER_TESTS: Record<Exclude<AppMarkerName, "canary">, string> = {
+const controllerTests = (): Record<Exclude<AppMarkerName, "canary">, string> => ({
   hold: holdTest("$1"),
   move: moveWaitingTest("$1"),
   stopped: `[ -f ${markerPath(APP_MARKERS.stopped.file, "$1")} ]`,
   locked: `[ -d ${markerPath(APP_MARKERS.locked.file, "$1")} ] && [ ! -f "${UNLOCKED_DIR_SH}/$2" ]`,
   paused: `[ -f ${markerPath(APP_MARKERS.paused.file, "$1")} ]`,
-};
+});
 
 /**
  * Shell functions for the controllers, on `$1` (the app's folder) and `$2` (its name):
@@ -111,18 +111,23 @@ const CONTROLLER_TESTS: Record<Exclude<AppMarkerName, "canary">, string> = {
  * - `canary_runs` (`$1` is the app's name): a canary's container runs, or kamal-proxy still sends requests to one;
  * - `app_waits`: any of them, so a controller changes nothing.
  */
-export const APP_WAITS_FNS = `# Who may not touch the app's containers now (OpsCrew's one table of markers, ADR 0042).
+export const APP_WAITS_FNS = /* @__PURE__ */ appWaitsFns();
+
+/** Made by a function, so a bundle that uses none of it leaves it out. */
+function appWaitsFns(): string {
+  const tests = controllerTests();
+  return `# Who may not touch the app's containers now (OpsCrew's one table of markers, ADR 0042).
 app_held() {
-  ${CONTROLLER_TESTS.hold} || { ${CONTROLLER_TESTS.move}; }
+  ${tests.hold} || { ${tests.move}; }
 }
 data_locked() {
-  ${CONTROLLER_TESTS.locked}
+  ${tests.locked}
 }
 app_stopped() {
-  ${CONTROLLER_TESTS.stopped}
+  ${tests.stopped}
 }
 deploys_paused() {
-  ${CONTROLLER_TESTS.paused}
+  ${tests.paused}
 }
 canary_runs() {
   if [ -n "$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=canary" --filter "status=running" -q 2>/dev/null | head -n 1)" ]; then return 0; fi
@@ -137,6 +142,7 @@ app_waits() {
   app_held "$1" || data_locked "$1" "$2" || app_stopped "$1" || deploys_paused "$1" || canary_runs "$2"
 }
 `;
+}
 
 /** Who holds an app: what the first line of {@link HOLD_FILE} says. */
 export type AppHold =
