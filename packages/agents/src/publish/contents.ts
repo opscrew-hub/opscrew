@@ -73,7 +73,6 @@ const NOTHING_SENT = "Nothing was sent or created.";
 /** The kinds of files that never leave this computer, by their names (FR-10204). */
 const NEVER_SENT: readonly { pattern: RegExp; kind: string }[] = [
   { pattern: /(?:^|\/)\.opscrew(?:\/|$)/i, kind: "OpsCrew's own folder" },
-  { pattern: /(?:^|\/)secrets\.sops\.json$/i, kind: "a recovery file" },
   {
     pattern: /\.tfstate(?:\.[^/]*)?(?:\/|$)|(?:^|\/)\.terraform(?:\/|$)/i,
     kind: "Terraform state",
@@ -89,6 +88,8 @@ const PUBLIC_KEY_STORE = /(?:^|\/)debug\.keystore$/i;
 const ENV_FILE = /(?:^|\/)(?:\.env(?:\.[^/]*)?|[^/]*\.env)$/i;
 /** `example.env`, and `.env.vault`, which is encrypted to be committed (as `opscrew scan` treats it). */
 const PUBLIC_ENV_FILE = /(?:example|sample|template)[^/]*\.env$|(?:^|\/)\.env\.vault$/i;
+/** OpsCrew's recovery copy of the secrets: committed by design, once every value is encrypted. */
+const SOPS_COPY = /(?:^|\/)secrets\.sops\.json$/i;
 const AGE_KEY = /(?<![A-Za-z0-9_])AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}/;
 
 /** What `path` is when it is one of the files that never leave this computer (FR-10204). */
@@ -386,22 +387,62 @@ export async function checkContents(
 }
 
 function secretsIn(path: string, text: string): Finding[] {
-  const findings = findSecrets(path, text);
-  if (!AGE_KEY.test(text)) return findings;
-  return [
-    ...findings,
-    {
-      id: "publish-age-key",
-      ruleId: "secrets/age-key",
-      title: "age private key",
-      severity: "critical",
-      category: "secret",
-      file: path,
-      description: "An age private key is written in this file.",
-      remediation: "Make a new key, and keep this file out of the repository.",
-      source: "opscrew-publish",
-    },
-  ];
+  const copy = SOPS_COPY.test(path);
+  const encrypted = copy && isEncryptedCopy(text);
+  // Encrypted values look random, so the guess by name would stop every such copy.
+  const findings = findSecrets(path, text).filter(
+    ({ ruleId }) => !(encrypted && ruleId === "secrets/generic-high-entropy"),
+  );
+  const own = (id: string, title: string, description: string, remediation: string): Finding => ({
+    id: `publish-${id}`,
+    ruleId: `secrets/${id}`,
+    title,
+    severity: "critical",
+    category: "secret",
+    file: path,
+    description,
+    remediation,
+    source: "opscrew-publish",
+  });
+  if (AGE_KEY.test(text)) {
+    findings.push(
+      own(
+        "age-key",
+        "age private key",
+        "An age private key is written in this file.",
+        "Make a new key, and keep this file out of the repository.",
+      ),
+    );
+  }
+  if (copy && !encrypted) {
+    findings.push(
+      own(
+        "recovery-copy",
+        "recovery copy that isn't encrypted",
+        "Not every value in this recovery copy is encrypted.",
+        "Replace the secrets in it, and let OpsCrew write the file again.",
+      ),
+    );
+  }
+  return findings;
+}
+
+/** Whether `text` is a SOPS file whose every value is encrypted (SOPS leaves empty ones empty). */
+function isEncryptedCopy(text: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (typeof parsed !== "object" || parsed === null || !("sops" in parsed)) return false;
+  const { sops, ...values } = parsed as Record<string, unknown>;
+  if (typeof sops !== "object" || sops === null || !("mac" in sops)) return false;
+  const encrypted = (value: unknown): boolean =>
+    typeof value === "object" && value !== null
+      ? Object.values(value).every(encrypted)
+      : value === "" || (typeof value === "string" && /^ENC\[AES256_GCM,[^\]]+\]$/.test(value));
+  return Object.values(values).every(encrypted);
 }
 
 /** `sizes` in parts small enough to hold in memory; a larger object is a part of its own. */

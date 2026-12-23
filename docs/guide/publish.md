@@ -40,7 +40,10 @@ There is no `--yes` for it. An assistant can tell you the command, but you run i
 - `.opscrew/`, OpsCrew's own folder;
 - `.env` files (examples such as `.env.example` are sent);
 - private keys, key stores and age keys;
-- recovery files (`secrets.sops.json`) and Terraform state.
+- Terraform state.
+
+OpsCrew's [recovery copy](secrets-recovery.md) of your secrets, `secrets.sops.json`, belongs in the
+repository and is sent, but only while every value in it is encrypted. Otherwise publishing stops.
 
 In a folder with no commits yet, these are left out and listed. Add them to `.gitignore`, so your
 next commit leaves them out too. When one of them is **already committed**, publishing stops and

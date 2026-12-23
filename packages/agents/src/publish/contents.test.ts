@@ -52,8 +52,6 @@ describe("neverSent", () => {
     ".ENV",
     ".env.keys",
     ".opscrew/state/terraform.tfstate",
-    "opscrew/secrets.sops.json",
-    "opscrew/environments/staging/secrets.sops.json",
     "infra/terraform.tfstate",
     "infra/terraform.tfstate.backup",
     "infra/.terraform/modules/modules.json",
@@ -71,6 +69,8 @@ describe("neverSent", () => {
     ".env.local.sample",
     "example.env",
     ".env.vault",
+    "opscrew/secrets.sops.json",
+    "opscrew/environments/staging/secrets.sops.json",
     "src/env.ts",
     ".envoy/config.yaml",
     "ssh/id_ed25519.pub",
@@ -115,6 +115,31 @@ describe("a folder without a repository", () => {
     ]);
     expect(existsSync(join(folder.root, ".git"))).toBe(false);
     expect(await check(folder)).toEqual({ commits: [], guessesLeftOut: 0, usesLfs: false });
+  });
+
+  it("sends OpsCrew's recovery copy only when every value in it is encrypted", async () => {
+    const enc = "ENC[AES256_GCM,data:q83vEjRW,iv:EjRWeJCrze8=,tag:mrvM3e7/ABE=,type:str]";
+    const copy = (values: object) =>
+      JSON.stringify({ ...values, sops: { mac: enc, version: "3.10.2" } }, null, 2);
+    const path = "opscrew/secrets.sops.json";
+    folder = await testFolder({
+      [path]: copy({ DB_PASSWORD: enc, NESTED: { A: enc }, EMPTY: "" }),
+    });
+    expect(await check(folder)).toMatchObject({ commits: [] });
+
+    const plain = "plain-words-only";
+    for (const text of [
+      copy({ DB_PASSWORD: enc, NOTE: plain }),
+      copy({ NESTED: { A: [plain] } }),
+      copy({ PORT: 5432 }),
+      JSON.stringify({ DB_PASSWORD: enc }),
+      "not json",
+    ]) {
+      await folder.write({ [path]: text });
+      const error = await refusal(check(folder));
+      expect(error.message).toContain("recovery copy that isn't encrypted");
+      expect(error.message).not.toContain(plain);
+    }
   });
 
   it("gives the same tree again, and another once a file changes", async () => {
