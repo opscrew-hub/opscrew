@@ -437,6 +437,76 @@ describe("Node.js", () => {
     }
   });
 
+  it("gives Bun to such a framework when the app can't run without it", async () => {
+    const kit = {
+      scripts: { dev: "vite dev", build: "vite build", preview: "vite preview" },
+      devDependencies: { "@sveltejs/kit": "2", "svelte-adapter-bun": "1" },
+    };
+    const db = { "src/lib/server/db.ts": 'import { Database } from "bun:sqlite";\n' };
+    const svelte = await runtimeOf({ "package.json": pkg(kit), ...db });
+    expect(svelte.runtime).toBe("bun");
+    expect(svelte.signals).toEqual([
+      { marker: "bun-adapter", file: "package.json" },
+      { marker: "bun:sqlite", file: "src/lib/server/db.ts" },
+    ]);
+    const adapter = await runtimeOf({ "package.json": pkg(kit) });
+    expect(markers(adapter)).toEqual(["bun-adapter"]);
+    const next = pkg({ dependencies: { next: "16" }, scripts: { start: "next start" } });
+    for (const [text, marker] of [
+      [db["src/lib/server/db.ts"], "bun:sqlite"],
+      ['import { dlopen } from "bun:ffi";\n', "bun-import"],
+      ["Bun.serve({ fetch });\n", "Bun.serve"],
+    ] as const) {
+      const found = await runtimeOf({ "package.json": next, "lib/a.ts": text });
+      expect(found.runtime, text).toBe("bun");
+      expect(markers(found), text).toEqual([marker]);
+    }
+  });
+
+  it("takes a dev script on the app's own file over a framework, never its own command", async () => {
+    const hono = pkg({
+      scripts: { dev: "bun --hot src/index.ts" },
+      dependencies: { hono: "4" },
+      devDependencies: { astro: "5" },
+    });
+    for (const text of ["Bun.serve({ fetch: app.fetch });\n", "export default app;\n"]) {
+      const found = await runtimeOf({ "package.json": hono, "src/index.ts": text });
+      expect(found.runtime, text).toBe("bun");
+      expect(found.entry, text).toBe("src/index.ts");
+    }
+    for (const dev of ["bun --bun next dev", "bun run dev", "bunx astro dev"]) {
+      for (const scripts of [{ dev, start: "next start" }, { dev }]) {
+        const found = await runtimeOf({
+          "package.json": pkg({ scripts, dependencies: { next: "16" }, engines: { bun: "1" } }),
+        });
+        expect(found.runtime, JSON.stringify(scripts)).toBe("node");
+      }
+    }
+  });
+
+  it("counts TanStack Start as such a framework", async () => {
+    for (const name of ["@tanstack/react-start", "@tanstack/solid-start"]) {
+      const found = await runtimeOf({
+        "package.json": pkg({ dependencies: { [name]: "1" }, engines: { bun: "1" } }),
+      });
+      expect(found.runtime, name).toBe("node");
+    }
+  });
+
+  it("reads serve only without a start or start:prod script", async () => {
+    for (const scripts of [
+      { start: "turbo run start", serve: "node mock/server.js" },
+      { start: "./server", serve: "bun static.ts" },
+      { "start:prod": "./server", serve: "node mock/server.js" },
+    ]) {
+      const found = await runtimeOf({ "package.json": pkg({ scripts }) });
+      expect(found.runtime, JSON.stringify(scripts)).toBe("node");
+      expect(markers(found), JSON.stringify(scripts)).toEqual(["package.json"]);
+      expect(found.start?.command).toBe(Object.values(scripts)[0]);
+      expect(found.entry).toBeUndefined();
+    }
+  });
+
   it("takes the first production script that is certain, past a start that isn't", async () => {
     const found = await runtimeOf({
       "package.json": pkg({
@@ -474,6 +544,11 @@ describe("Node.js", () => {
         "package.json": pkg({ scripts, main: "server.js" }),
       });
       expect(main.entry, runtime).toBe("server.js");
+      const built = await runtimeOf({
+        ...files,
+        "package.json": pkg({ scripts, main: "./dist/server.js" }),
+      });
+      expect(built.entry, runtime).toBe("dist/server.js");
     }
   });
 

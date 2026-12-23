@@ -19,8 +19,12 @@ export type DetectedJsRuntime = "bun" | "deno" | "node";
  * scripts (`start-script` is `start`, `start:prod` or `serve`),
  * `deno-task` is `deno.json`'s `start` task; `fresh`, `oak` and `hono` are the Deno builds of those
  * frameworks, imported by the app's code; `package.json` alone stands for Node.js, the default.
+ * `bun-adapter` is a package that builds a framework's app for Bun, `bun-import` a `bun:` module
+ * other than `bun:sqlite`.
  */
 export type JsRuntimeMarker =
+  | "bun-adapter"
+  | "bun-import"
   | "bun-lockfile"
   | "Bun.serve"
   | "bun:sqlite"
@@ -63,8 +67,10 @@ export interface JsRuntimeSignals {
   entry?: string;
 }
 
-/** Scripts that start an app in production, the likeliest first. */
-const PRODUCTION_SCRIPTS = ["start", "start:prod", "serve"];
+/** Packages that build a framework's app into a server for Bun. */
+const BUN_ADAPTERS = ["@nurodev/astro-bun", "svelte-adapter-bun"];
+/** Frameworks with their own Node.js server that `detectFrameworks` doesn't name. */
+const TANSTACK_START = ["@tanstack/react-start", "@tanstack/solid-start"];
 const DENO_CONFIGS = ["deno.json", "deno.jsonc"];
 const BUN_LOCKFILES = ["bun.lock", "bun.lockb"];
 
@@ -87,10 +93,10 @@ const DENO_SERVE = /\bDeno\.serve\s*[(<]/;
  * repository root), read from the app's folder when it has a package.json or `deno.json`, else from
  * the repository root. Lockfiles and version files may also be at the root.
  *
- * The first of the scripts `start`, `start:prod` and `serve` that is certain to run one decides.
- * Otherwise a framework with its own Node.js server (Next.js) runs on Node.js, unless a Deno task
- * starts it. For other apps the markers of Deno and then Bun decide, and an app with neither runs
- * on Node.js. Elysia is a marker only when the app's code imports more than its types and the app
+ * The first of the scripts `start` and `start:prod` that is certain to run one decides, or `serve`
+ * without either. Otherwise the markers of Deno and then Bun decide, and an app with neither runs
+ * on Node.js. With a framework that has its own Node.js server (Next.js), `elysia` and
+ * `engines.bun` are no markers. Elysia is a marker only when the app's code imports more than its types and the app
  * doesn't run on Node.js, by its adapter or its dev script. Next to a package.json, `deno.json`
  * and `deno.lock` may only be tooling, so they need a `start` task that runs Deno, or code for
  * Deno. A Bun lockfile only means that Bun installs the packages.
@@ -117,10 +123,12 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
     tasks: denoTasks(config),
   };
 
-  // The first production script that is certain (`nest start` isn't, `node dist/main` is).
-  const startName =
-    PRODUCTION_SCRIPTS.find((name) => runs(commands.scripts[name], commands).runtime) ?? "start";
-  const scriptStart = commands.scripts[startName];
+  // The first of `start` and `start:prod` that is certain (`nest start` isn't, `node dist/main`
+  // is). `serve` often runs a static or mock server beside them, so it counts only alone.
+  const { start, "start:prod": startProd, serve } = commands.scripts;
+  const certain = (command: string | undefined) => runs(command, commands).runtime !== undefined;
+  const scriptStart =
+    [start, startProd].find(certain) ?? start ?? startProd ?? (certain(serve) ? serve : undefined);
   const taskStart = commands.tasks.start;
   const script = runs(scriptStart, commands);
   const task = runs(taskStart, commands);
@@ -140,13 +148,30 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
   if (task.runtime === "deno" && configFile !== undefined) {
     deno.push({ marker: "deno-task", file: configFile });
   }
+  const npm = (name: string) =>
+    unit === undefined ? undefined : findDependency(unit, "npm", name);
+  // Next.js and the like serve their app on Node.js, with an Elysia route or `engines.bun` too:
+  // only what can't run on Node.js, or runs the app's own file on Bun, outweighs them.
+  const nodeFramework =
+    unit !== undefined &&
+    (TANSTACK_START.some((name) => npm(name) !== undefined) ||
+      detectFrameworks(unit).some(
+        ({ name, role }) => role === "ssr" || role === "astro" || name === "redwood",
+      ));
   const enginesBun = enginesOf(parseJson(await read(packageFile))).bun;
-  if (enginesBun !== undefined) bun.push({ marker: "engines.bun", file: packageFile });
+  if (enginesBun !== undefined && !nodeFramework) {
+    bun.push({ marker: "engines.bun", file: packageFile });
+  }
+  if (BUN_ADAPTERS.some((name) => npm(name) !== undefined)) {
+    bun.push({ marker: "bun-adapter", file: packageFile });
+  }
   // Elysia also runs on Node.js, with its adapter.
   const onNode = dev.runtime === "node" && dev.file !== undefined;
-  const npm = (name: string) =>
-    unit !== undefined && findDependency(unit, "npm", name)?.dev === false;
-  const elysia = npm("elysia") && !npm("@elysiajs/node") && !onNode;
+  const elysia =
+    npm("elysia")?.dev === false &&
+    npm("@elysiajs/node")?.dev !== false &&
+    !onNode &&
+    !nodeFramework;
   bun.push(...code.bun.filter(({ marker }) => marker !== "elysia" || elysia));
   deno.push(...code.deno);
   // A dev script counts only when it runs the app's own file: `bunx --bun vite` is a build tool.
@@ -166,15 +191,8 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
     unit === undefined
       ? deno.length + denoFiles.length > 0
       : deno.length > code.deno.length || (code.deno.length > 0 && denoFiles.length > 0);
-  // Next.js and the like serve their app on Node.js, with an Elysia route or `engines.bun` too.
-  const nodeFramework =
-    unit !== undefined &&
-    detectFrameworks(unit).some(
-      ({ name, role }) => role === "ssr" || role === "astro" || name === "redwood",
-    );
   const runtime =
     script.runtime ??
-    (nodeFramework ? (task.runtime === "deno" ? "deno" : "node") : undefined) ??
     (isDeno ? "deno" : bun.length > 0 ? "bun" : unit === undefined ? undefined : "node");
   if (runtime === undefined) return { signals: [] };
 
@@ -203,12 +221,12 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
     (run) => run.runtime === runtime && run.file !== undefined,
   )?.file;
   const named = written === undefined ? undefined : entryFile(folder, written, files);
-  // `node .` runs package.json's `main` when it has one.
+  // `node .` runs package.json's `main` when it has one, which may be build output.
+  const { main } = strings(parseJson(await read(packageFile)));
   const wholeFolder = written !== undefined && inRepo(folder, written) === inRepo(folder, ".");
   const entry =
-    (wholeFolder ? undefined : named) ??
+    (wholeFolder && main !== undefined ? entryFile(folder, main, files) : named) ??
     (await packageEntry(packageFile, read, files)) ??
-    named ??
     (runtime === "node" ? undefined : code[runtime].find(startsServer)?.file) ??
     (runtime === "deno" ? code.deno[0]?.file : undefined);
   if (entry !== undefined) found.entry = entry;
@@ -298,6 +316,7 @@ async function codeSignals(
       if (written === "bun" && names.includes("serve")) add(bun, "Bun.serve", file);
       if (written === "elysia" && names.length > 0) add(bun, "elysia", file);
       if (written === "bun:sqlite") add(bun, "bun:sqlite", file);
+      else if (written.startsWith("bun:")) add(bun, "bun-import", file);
       const specifier = resolveImport(written, imports);
       for (const [framework, pattern] of DENO_FRAMEWORKS) {
         if (pattern.test(specifier)) add(deno, framework, file);
