@@ -127,6 +127,18 @@
     autoscaler starts a copy while a bucket is copied. Without it, a copy that starts and ends between
     the window's looks isn't seen. The hold ends with the window, also when it rolls back.
   - **Effort:** high.
+- [ ] T10022 Publish a promotion made during a Cloudflare move (after T10014)
+  - **Owns:** a new module in `packages/agents/src/provision/`, its call in `run.ts`, the texts in
+    `packages/agents/src/{cloudflare-move,replica}/**`, `docs/guide/{cloudflare-move,databases}.md`
+  - **Accept:** from #529's review. When the primary's server is lost after the switch of
+    `opscrew cloudflare move`, `db promote` works, but neither `provision` nor `move --finish` can go
+    on, so the deploys stay paused. `opscrew provision` then does only this, in this order: it
+    publishes the promoted files after their approval, with no call to Cloudflare or a server
+    provider; it stores every deploy secret the promotion changed, for every server, after a
+    `github-secrets` approval; and it lets the deploys go on. Without the second step the next deploy
+    writes the old primary's address back. `--plan-only` shows the same, a run that stops at any step
+    goes on when run again, and `move --finish` works afterwards.
+  - **Effort:** high.
 - [ ] T10015 A controller that doesn't run is seen (after T10014)
   - **Owns:** the controllers' scripts for the run line, `packages/agents/src/status/controllers.ts`,
     `packages/iac-templates/check/**`, their tests
