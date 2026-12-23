@@ -1867,6 +1867,10 @@
         }
       ]
     },
+    "designOption": {
+      "type": "string",
+      "minLength": 1
+    },
     "servers": {
       "type": "array",
       "items": {

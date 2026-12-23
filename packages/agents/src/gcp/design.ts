@@ -306,6 +306,7 @@ export async function runGcpDesign(
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
     target: finalTarget,
+    designOption: `gcp-${chosenPreset}`,
     processes: { workers: [], cron: [] },
     services: [],
     externalServices: [],

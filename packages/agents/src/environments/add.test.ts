@@ -165,6 +165,9 @@ describe("addEnvironment", () => {
       randomInt: counting(),
     });
     const { plan } = result.design;
+    // The recommendation, recorded (feature 098).
+    expect(result.design).toMatchObject({ keptRecorded: false, chosen: { recommended: true } });
+    expect(plan.designOption).toBe(result.design.chosen.id);
     expect(plan.environment).toEqual({
       name: "staging",
       deploySource: { from: "main" },

@@ -3175,6 +3175,11 @@ const DeployPlanFieldsSchema = z.strictObject({
   }),
   target: DeployTargetSchema,
   /**
+   * The id of the design option last chosen for this environment (`opscrew design`). A record only:
+   * nothing but design reads it, and an older plan has none.
+   */
+  designOption: z.string().min(1).optional(),
+  /**
    * The app's extra servers, for services or app/worker copies placed on them; the app's own
    * server is `target`. Absent: none (a plan without them keeps its bytes).
    */
