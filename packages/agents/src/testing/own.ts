@@ -40,6 +40,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { selfHostedServices } from "../design/sizing";
 import {
+  generateEd25519KeyPair,
   type HostAdapterApi,
   knownHostsName,
   type OwnServerConnection,
@@ -674,7 +675,8 @@ export interface SharedServerProject {
 /**
  * A first app `shop` provisioned on a Hetzner server at {@link SERVER_IPV4} (`plan`, default
  * {@link testPlan} deployed, proxied at `shop.example.com`) in a repository folder of its own, with
- * its address, deploy key (synthetic content) and the server's pinned host key ({@link ED25519})
+ * its address, deploy key (synthetic content, its public half a real one made now) and the
+ * server's pinned host key ({@link ED25519})
  * on this computer; and a second app's project whose `own` names it, with its own deploy key. The
  * runner's `ssh-keyscan` answers `keys` (default: the pinned key).
  */
@@ -699,6 +701,8 @@ export async function sharedServerProject(
   const firstKey = fakeSecret("private-key-pem", "first-app-deploy-key");
   await mkdir(dirname(first.files.deployKey), { recursive: true });
   await writeFile(first.files.deployKey, firstKey, { mode: 0o600 });
+  const firstPublic = generateEd25519KeyPair("opscrew-deploy@shop").publicKeyOpenSsh;
+  await writeFile(first.files.deployKeyPub, `${firstPublic}\n`);
   await writeFile(
     first.files.knownHosts,
     `${knownHostsName(SERVER_IPV4)} ssh-ed25519 ${ED25519}\n`,

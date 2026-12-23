@@ -118,9 +118,12 @@ export async function controlApp(
 
   const sel = selection(plan, verb, service);
 
-  // Inspect every server in selection plus APP_SERVER when whole-app (for active-copies/pool).
+  // Inspect every server in selection plus APP_SERVER where the controller's lists may matter.
   const serversToRead = [...Object.keys(sel.byServer)];
-  if (sel.wholeApp && !serversToRead.includes(APP_SERVER)) {
+  if (
+    (sel.wholeApp || plan.scaling?.workerAutoscale !== undefined) &&
+    !serversToRead.includes(APP_SERVER)
+  ) {
     serversToRead.unshift(APP_SERVER);
   }
 
@@ -197,6 +200,7 @@ export async function controlApp(
 
   const stepsPlan = steps(plan, verb, sel, {
     ...(appFacts?.activeCopies !== undefined ? { activeCopies: appFacts.activeCopies } : {}),
+    ...(appFacts?.activeWorkers !== undefined ? { activeWorkers: appFacts.activeWorkers } : {}),
   });
 
   // Check for missing containers on start (or start/restart phase) BEFORE changing anything anywhere.
@@ -390,6 +394,7 @@ export async function controlApp(
     planHash,
     servers: planServers,
     ...(stepsPlan.parkedCopies.length > 0 ? { parkedCopies: stepsPlan.parkedCopies } : {}),
+    ...(stepsPlan.parkedWorkers !== undefined ? { parkedWorkers: stepsPlan.parkedWorkers } : {}),
     ...(staleControllers.length > 0 ? { staleControllers } : {}),
     ...(markerOnlyStop ? { markerOnly: true } : {}),
   });

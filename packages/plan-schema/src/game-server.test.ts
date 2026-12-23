@@ -1294,6 +1294,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             out[key] = value.replace("COMPOSER_AUTH, a Ruby app's NPM_TOKEN)", "COMPOSER_AUTH)");
             continue;
           }
+          // Feature 100: PgBouncer's optional limits beside `pooler`.
+          if ("pooler" in node && (key === "poolSize" || key === "maxClients")) continue;
+          // Feature 100: `scaling.workerAutoscale` beside `scaling.autoscale`.
+          if ("autoscale" in node && key === "workerAutoscale") continue;
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
           if (key === "writableConfigs" && items?.anyOf !== undefined) {
             expect(items.anyOf).toHaveLength(2);

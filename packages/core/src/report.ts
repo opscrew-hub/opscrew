@@ -105,7 +105,7 @@ const RunReportFailureSchema: z.ZodType<RunReportFailure> = z.object({
 });
 
 /** A second app's join request (feature 095): an `ssh-ed25519` key with no options or comment. */
-const RunReportJoinRequestSchema: z.ZodType<RunReportJoinRequest> = z.strictObject({
+export const RunReportJoinRequestSchema: z.ZodType<RunReportJoinRequest> = z.strictObject({
   schemaVersion: z.literal(1),
   kind: z.literal("opscrew-join-request"),
   app: z.string().min(1),

@@ -2,7 +2,8 @@
  * The first app, whose server OpsCrew created and a second app shares, as this computer knows it:
  * read from its repository folder (its plan, its server's address, its deploy login and the
  * server's pinned host key), never copied into the second app's state. Only the server's public
- * host key is copied, by `secondAppLogin`.
+ * host key is copied, by `secondAppLogin`. A second app that knows the first app only by the
+ * server's facts (feature 095) reads the same view of it from them ({@link firstAppView}).
  */
 import { listText, type ProjectPaths, readTextIfExists, upperFirst } from "@opscrew/core";
 import { siteHosts } from "@opscrew/iac-templates";
@@ -20,7 +21,7 @@ import { refusedBeforeChange, sharedPreviewsOn } from "../previews/host";
 import { deployLogin } from "../provision/origin-tls";
 import { appMemoryMb } from "../shared/memory";
 import { hasDeployment, serverAddress } from "../shared/server-address";
-import type { ServerAddress, SharesReference } from "../shared/server-record";
+import type { OwnShares, ServerAddress, SharesReference } from "../shared/server-record";
 import { hostKeyFingerprint, keysFor, knownHostsName, type ScannedHostKey } from "../shared/wait";
 import { mailServerAlone } from "./mail-server";
 import { firstAppPaths, readShares } from "./reference";
@@ -80,10 +81,12 @@ export async function firstApp(
   const itsRef = await readShares(paths);
   if (itsFirst !== undefined || itsRef !== undefined) {
     const named = itsFirst === undefined ? "another app" : `"${itsFirst}"`;
+    // With the server's facts this computer has no folder of that app to name.
+    const folder = itsRef !== undefined && "root" in itsRef ? ` (${itsRef.root})` : "";
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
       `${name} itself runs on the server of ${named}, which OpsCrew created for that app.`,
-      `Name the repository folder of ${named}${itsRef === undefined ? "" : ` (${itsRef.root})`} instead, with \`opscrew interview\`.`,
+      `Name the repository folder of ${named}${folder} instead, with \`opscrew interview\`.`,
     );
   }
   // During a move the plan's target is the new side, and the recorded address still the old
@@ -141,6 +144,47 @@ export async function firstApp(
 }
 
 /**
+ * The first app as a second app's design and provision read it: its plan, its server's addresses,
+ * its deploy login's address and port, and the server's pinned host key. Never its folder's paths
+ * or its deploy key.
+ */
+export type FirstAppView = Pick<FirstApp, "plan" | "address" | "login" | "hostKey">;
+
+/**
+ * The first app named by `ref` (`own.shares`) as {@link FirstAppView}: from its folder, exactly
+ * {@link firstApp}'s values, with every refusal of {@link firstApp}; from the server's facts
+ * (feature 095), theirs, with the host key's fingerprint computed from its key, and nothing of any
+ * folder or OpsCrew home read. With the second app's plan (`second`), a first app without web
+ * refuses one that serves the web either way.
+ * @throws OpsCrewError `PHASE_PRECONDITION` from {@link firstApp}, or for that web.
+ */
+export async function firstAppView(
+  deps: FirstAppDeps,
+  ref: OwnShares,
+  second?: Pick<DeployPlan, "app" | "gameServer">,
+): Promise<FirstAppView> {
+  if ("facts" in ref) {
+    const { plan, address, login, hostKey } = ref.facts;
+    const why = webProblem(plan, second);
+    if (why !== undefined) {
+      throw refusedBeforeChange(
+        "PHASE_PRECONDITION",
+        why,
+        "Choose another server with `opscrew interview`.",
+      );
+    }
+    return {
+      plan,
+      address,
+      login,
+      hostKey: { ...hostKey, fingerprint: hostKeyFingerprint(hostKey.key) },
+    };
+  }
+  const { plan, address, login, hostKey } = await firstApp(deps, ref, second);
+  return { plan, address, login, hostKey };
+}
+
+/**
  * Whether the app of `plan` serves the web: it has a web process and is no native LinuxGSM game.
  * An app that doesn't holds no port 80 or 443 on its server (feature 094).
  */
@@ -149,9 +193,23 @@ function servesWeb(plan: Pick<DeployPlan, "app" | "gameServer">): boolean {
 }
 
 /**
+ * Why the first app `plan` can't take the second app `second` (when known) for its web, or
+ * `undefined`: a second app with web may not join a first app without web, whose firewalls open no
+ * web ports (feature 094, spec FR-9423).
+ */
+function webProblem(
+  plan: DeployPlan,
+  second: Pick<DeployPlan, "app" | "gameServer"> | undefined,
+): string | undefined {
+  if (second === undefined || !servesWeb(second) || servesWeb(plan)) return undefined;
+  const why = linuxGsmOf(plan) !== undefined ? "it is a native game" : "it has no web process";
+  return `"${plan.app.name}" serves no web (${why}), so neither its cloud firewall nor its server's firewall opens ports 80 and 443, and this app serves the web.`;
+}
+
+/**
  * Why the server of the first app `plan` can't take a second app (`second`, when known), or
- * `undefined` when it can. A native game may be the first app (feature 094); a second app with web
- * may not join a first app without web, whose firewalls open no web ports (spec FR-9423).
+ * `undefined` when it can. A native game may be the first app (feature 094), for an app without web
+ * ({@link webProblem}).
  */
 async function sharingProblem(
   paths: ProjectPaths,
@@ -159,13 +217,9 @@ async function sharingProblem(
   name: string,
   second: Pick<DeployPlan, "app" | "gameServer"> | undefined,
 ): Promise<string | undefined> {
-  if (second !== undefined && servesWeb(second) && !servesWeb(plan)) {
-    const why = linuxGsmOf(plan) !== undefined ? "it is a native game" : "it has no web process";
-    return `${name} serves no web (${why}), so neither its cloud firewall nor its server's firewall opens ports 80 and 443, and this app serves the web.`;
-  }
-  if (plan.mailServer !== undefined) {
-    return mailServerAlone(name);
-  }
+  if (plan.mailServer !== undefined) return mailServerAlone(name);
+  const web = webProblem(plan, second);
+  if (web !== undefined) return web;
   if (plan.environment?.previews !== undefined) {
     return `${name} is a preview environment, whose server runs pull requests' code.`;
   }

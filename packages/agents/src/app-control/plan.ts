@@ -64,6 +64,8 @@ export interface ServerControlAction {
 export interface AppControlStepsPlan {
   readonly actions: readonly ServerControlAction[];
   readonly parkedCopies: readonly string[];
+  /** Copies of workers that scale on their queue which stay stopped, as `<worker> on <server>`. */
+  readonly parkedWorkers?: readonly string[];
 }
 
 /** Input to {@link appControlHash}. */
@@ -98,6 +100,7 @@ export interface AppControlRequestInput {
   }[];
   readonly stack?: { readonly id: number; readonly name: string; readonly status: number };
   readonly parkedCopies?: readonly string[];
+  readonly parkedWorkers?: readonly string[];
   readonly staleControllers?: readonly string[];
   readonly markerOnly?: boolean;
 }
@@ -226,11 +229,26 @@ export function selection(
     );
   }
 
+  if (verb === "stop" && scaledWorkerNames(plan).has(service)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${service} is scaled by its queue (scaling.workerAutoscale), so stopping it alone would not last: the autoscaler starts it again. Nothing was changed.`,
+      {
+        hint: `To keep it stopped, remove ${service} from scaling.workerAutoscale in opscrew/plan.yaml and run \`opscrew provision\`, then stop it. Stopping the whole app works as before.`,
+      },
+    );
+  }
+
   const filtered: Record<string, string[]> = {};
   for (const [server, names] of Object.entries(byServer)) {
     if (names.includes(service)) filtered[server] = [service];
   }
   return { wholeApp: false, service, services: [service], byServer: filtered };
+}
+
+/** The workers the autoscaler starts and stops by their queue (feature 100). */
+function scaledWorkerNames(plan: DeployPlan): Set<string> {
+  return new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
 }
 
 function splitStatelessAndData(
@@ -271,12 +289,17 @@ function startStepsFor(plan: DeployPlan, services: readonly string[]): AppContro
  * - Whole-app restart: stop then start (combined into one action on a single-server app; ordered
  *   stop phase then start phase on multi-server apps).
  * - One-service restart: `restart --no-deps <service>` on each server running it.
+ * - A worker that scales on its queue starts and restarts only where `activeWorkers` lets it run;
+ *   without a list for it, everywhere.
  */
 export function steps(
   plan: DeployPlan,
   verb: AppControlVerb,
   sel: AppControlSelection,
-  options: { activeCopies?: readonly string[] } = {},
+  options: {
+    activeCopies?: readonly string[];
+    activeWorkers?: Readonly<Record<string, readonly string[]>>;
+  } = {},
 ): AppControlStepsPlan {
   const copies = appCopyServers(plan);
   const copySet = new Set(copies);
@@ -291,18 +314,45 @@ export function steps(
     (s) => (sel.byServer[s]?.length ?? 0) > 0,
   );
 
+  const scaled = scaledWorkerNames(plan);
+  const parkedWorkers: string[] = [];
+  /** Servers with such a worker: a start still takes the app's stopped marker away there. */
+  const parkedOn = new Set<string>();
+  /** The selected services of `server` without the workers the autoscaler stopped there. */
+  const awake = (server: string): string[] =>
+    (sel.byServer[server] ?? []).filter((name) => {
+      const active = scaled.has(name) ? options.activeWorkers?.[name] : undefined;
+      if (active === undefined || active.includes(server)) return true;
+      pushUnique(parkedWorkers, `${name} on ${server}`);
+      parkedOn.add(server);
+      return false;
+    });
+  const parked = () => (parkedWorkers.length > 0 ? { parkedWorkers } : {});
+
+  if (!sel.wholeApp && verb !== "stop") {
+    const { service = "" } = sel;
+    if (stopOrder.every((server) => awake(server).length === 0)) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The autoscaler has stopped every copy of ${service}, as its queue is empty, and starts one when a job waits (scaling.workerAutoscale). Nothing was changed.`,
+      );
+    }
+  }
+
   if (!sel.wholeApp && verb === "restart") {
-    const actions: ServerControlAction[] = stopOrder.map((server) => ({
-      server,
-      phase: "restart",
-      steps: [{ verb: "restart", services: [...(sel.byServer[server] ?? [])] }],
-    }));
-    return { actions, parkedCopies: [] };
+    const actions: ServerControlAction[] = stopOrder
+      .filter((server) => awake(server).length > 0)
+      .map((server) => ({
+        server,
+        phase: "restart",
+        steps: [{ verb: "restart", services: awake(server) }],
+      }));
+    return { actions, parkedCopies: [], ...parked() };
   }
 
   const parkedCopies: string[] = [];
   const startServicesOn = (server: string): string[] => {
-    const list = [...(sel.byServer[server] ?? [])];
+    const list = awake(server);
     if (
       sel.wholeApp &&
       copySet.has(server) &&
@@ -331,14 +381,14 @@ export function steps(
     for (const server of startOrder) {
       const svcs = startServicesOn(server);
       if (svcs.length === 0) {
-        if (parkedCopies.includes(server)) {
+        if (parkedCopies.includes(server) || (sel.wholeApp && parkedOn.has(server))) {
           actions.push({ server, phase: "start", steps: [] });
         }
         continue;
       }
       actions.push({ server, phase: "start", steps: startStepsFor(plan, svcs) });
     }
-    return { actions, parkedCopies };
+    return { actions, parkedCopies, ...parked() };
   }
 
   // Whole-app restart.
@@ -349,6 +399,7 @@ export function steps(
     return {
       actions: [{ server, phase: "restart", steps: [...stopSteps, ...startSteps] }],
       parkedCopies,
+      ...parked(),
     };
   }
 
@@ -360,14 +411,14 @@ export function steps(
   for (const server of startOrder) {
     const svcs = startServicesOn(server);
     if (svcs.length === 0) {
-      if (parkedCopies.includes(server)) {
+      if (parkedCopies.includes(server) || (sel.wholeApp && parkedOn.has(server))) {
         actions.push({ server, phase: "start", steps: [] });
       }
       continue;
     }
     actions.push({ server, phase: "start", steps: startStepsFor(plan, svcs) });
   }
-  return { actions, parkedCopies };
+  return { actions, parkedCopies, ...parked() };
 }
 
 /** True when `planHash` appears in `hashes` (case-insensitive, matching the CLI's `hashListed`). */
@@ -552,6 +603,12 @@ export function appControlRequest(input: AppControlRequestInput): ApprovalReques
   if (input.parkedCopies !== undefined && input.parkedCopies.length > 0) {
     lines.push(
       `Autoscaler parked copy servers stay stopped: ${listText([...input.parkedCopies])}.`,
+    );
+  }
+
+  if (input.parkedWorkers !== undefined && input.parkedWorkers.length > 0) {
+    lines.push(
+      `Workers the autoscaler stopped stay stopped: ${listText([...input.parkedWorkers])}.`,
     );
   }
 

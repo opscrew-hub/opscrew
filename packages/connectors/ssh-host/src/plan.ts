@@ -264,7 +264,7 @@ import {
   webFilterTable6Hash,
 } from "./web-filter";
 
-function parseFacts(facts: HostFacts): HostFacts {
+export function parseFacts(facts: HostFacts): HostFacts {
   const parsed = HostFactsSchema.safeParse(facts);
   if (!parsed.success) {
     throw new OpsCrewError("INVALID_INPUT", "The server facts are not valid.", {
@@ -279,7 +279,7 @@ function parseFacts(facts: HostFacts): HostFacts {
  * `input` as `schema` reads it, or an INVALID_INPUT error: `what` ("The settings for this server
  * are not valid") with the first problem, and `hint`.
  */
-function parseInput<T extends z.ZodType>(
+export function parseInput<T extends z.ZodType>(
   schema: T,
   input: unknown,
   what: string,
@@ -2468,7 +2468,9 @@ export function planHost(
       : buildGameAgentStep(d.app, d.gameAgent, ctx.facts.gameAgentBounds?.[d.app]),
     copyControl.step,
     crashLoopStep(ctx.facts.crashLoop, d.app, d.crashLoop),
-    autoscaleStep(ctx.facts.autoscale, d.app, d.autoscale),
+    d.autoscaleApart === true
+      ? undefined
+      : autoscaleStep(ctx.facts.autoscale, d.app, d.autoscale, d.planCopies),
     ownRunnerStep(ctx, d.app, d.runner, d.repositoryUrl),
     tunnelStep(ctx),
     portainerStep(ctx),
@@ -2509,7 +2511,7 @@ function recordedKeys(own: AppRecord | null): string[] {
 }
 
 /** The key (the base64 word) of an authorized_keys line, as a second app's deploy-key step reads it. */
-function keyBlob(line: string): string {
+export function keyBlob(line: string): string {
   return line.trim().split(/\s+/)[1] ?? "";
 }
 
@@ -2521,7 +2523,7 @@ function keyBlob(line: string): string {
  * apps' deploy keys and any line OpsCrew did not write. Undefined for a removal with no line of the
  * app's there.
  */
-function secondAppKeyStep(
+export function secondAppKeyStep(
   facts: HostFacts,
   app: string,
   first: string | undefined,
@@ -2564,7 +2566,7 @@ function secondAppKeyStep(
  * sudo or is another user means the facts are of another kind of server; one that cannot run
  * Docker cannot write the app's record.
  */
-function secondAppPrivilege(
+export function secondAppPrivilege(
   facts: HostFacts,
   findings: HostFindings,
   first: string | undefined,
