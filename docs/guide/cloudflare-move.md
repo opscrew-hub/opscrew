@@ -66,6 +66,14 @@ infrastructure state still names the old account's pieces, so the next provision
 - **A quiet time for the switch.** Visitors may get certificate errors for a while after it (see
   [The HTTPS gap](#the-https-gap)).
 
+An app with its own R2 bucket and [copies on other servers](scaling.md) can't start this move: the
+finish's maintenance window stops the app on its own server only, so what the copies upload
+meanwhile would be lost. Scale back first: in `opscrew/plan.yaml`, remove `app.servers`, each
+worker's `servers` and `scaling.autoscale`, and take each server that then runs nothing out of
+`servers`. Run `npx opscrew design` and `npx opscrew provision`, merge the pull request and wait
+for the deploy. Add the copies back after the move. Without a bucket of the app's own on R2,
+copies are no obstacle.
+
 The move stops before any change, and says why, when the old account's zone isn't active or has a
 zone hold (release it in the zone's Overview), when an environment of the app is moving with
 [`opscrew retarget`](retarget.md), or when another app of the repository is moving the same zone
@@ -416,6 +424,12 @@ in the new account. The files are copied with rclone in a one-off container on t
   starts the app on them. If anything fails before the app's settings take the new bucket, OpsCrew
   puts the old account's settings back and starts the app again; the old bucket keeps every file. Once the settings point
   at the new bucket, OpsCrew only goes forward: running the finish again completes it.
+- **Copies on other servers.** For a move prepared while the app had them, the finish stops before
+  it changes anything while one still runs, and gives the command that stops it on its server. Run
+  it, then run the finish again: its deploy starts the copies again, on the new bucket. If the
+  window fails, OpsCrew starts the app on its own server only; start the copies yourself with
+  `docker compose start` in `/srv/apps/<app>` on their servers if you don't run the finish again
+  soon.
 - **The snapshots' copies** need no window: the app uploads new copies to the new bucket from the
   finish's deploy, and the copies made since the first copy follow right after. A restore from the
   copy then works from the new account. The new bucket's lifecycle rule counts each copy's age from

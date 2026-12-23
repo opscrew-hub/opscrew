@@ -464,6 +464,44 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       expect(w.paused()).toEqual({ deploys: false, check: false });
     });
 
+    it.each([
+      ["web", "app"],
+      ["worker", "worker"],
+    ] as const)(
+      "refuses while a %s copy runs on another server, stopping and copying nothing",
+      async (copies, service) => {
+        const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies });
+        const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+        expect(error.code).toBe("PHASE_PRECONDITION");
+        expect(error.message).toContain(
+          `shop still runs on other servers (${service} on server web-2).`,
+        );
+        expect(w.trail).toEqual(["rclone size"]);
+        expect(await windowOf(w)).toBeUndefined();
+        expect(w.paused()).toEqual({ deploys: false, check: false });
+
+        // Stopped by hand: the window runs, though the plan still has the copy.
+        w.copies.clear();
+        expect(await bucketWindow(w.session, w.environment, stepOne(w))).toBeUndefined();
+        expect(w.trail).toContain("rclone sync");
+      },
+    );
+
+    it("with a copy elsewhere, a stopped window starts the app on A before it refuses, and a pointed one goes forward", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "web" });
+      await recordWindowStop(w.deps, "prod");
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.message).toContain("shop still runs on other servers");
+      expect(w.trail).toEqual(["back to A", "start app", "start worker", "rclone size"]);
+      expect(await windowOf(w)).toBeUndefined();
+
+      await recordWindowStop(w.deps, "prod");
+      await markWindow(w.deps, "pointingAt");
+      w.trail.length = 0;
+      expect(await bucketWindow(w.session, w.environment, stepOne(w))).toBeUndefined();
+      expect(w.trail).toEqual(["secrets", "deploy"]);
+    });
+
     it("a run that finds the app stopped before pointing at B starts it on A first, then repeats the window", async () => {
       const w = await bucketWorld("cloud", { command: FINISH_COMMAND });
       await firstCopies(w.session, w.environment);

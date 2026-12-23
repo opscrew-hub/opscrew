@@ -14,6 +14,7 @@ import { dirname } from "node:path";
 import { exists, listText, renameWithRetry, toPosixRelative, upperFirst } from "@opscrew/core";
 import type { CloudflareMove } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { copiesStillRun, runningCopies } from "../move/copies";
 import { promoteNextOriginTls } from "../provision/origin-tls";
 import { readCloudflareRecord } from "../provision/shared-cloudflare";
 import { appliesNow } from "../retarget/steps";
@@ -148,6 +149,25 @@ async function recoverFirst(run: Run, environment: MoveEnvironment): Promise<voi
     await recordWindowStop(deps, environment.environment);
   }
   await steps.recoverWindow(session, environment, () => steps.backToA(session, environment));
+}
+
+/**
+ * Refuses, before anything changes, while the environment's bucket window is still ahead and the
+ * app's web process or a worker runs on another server, where it would keep writing to A's bucket
+ * (100, decision 11). What runs counts, not the plan: provision waits for the move and the switch
+ * can't be undone, so the user stops the copies by hand and the finish's deploy starts them again.
+ * An app that reads B's bucket already has no window.
+ */
+async function requireNoCopyWrites(run: Run, environment: MoveEnvironment): Promise<void> {
+  const { session, steps } = run;
+  const { plan } = environment;
+  if (!moveBuckets(plan).some((bucket) => bucket.root === "storage")) return;
+  const deps = environmentDeps(session, environment);
+  const { window } = await readAppProgress(deps.paths);
+  if (window?.environment === environment.environment && window.pointingAt !== undefined) return;
+  const copies = await runningCopies(deps, plan, session.services, session.command);
+  if (copies.length === 0 || (await steps.pointAtB(session, environment)).pointing) return;
+  throw copiesStillRun(plan, copies, session.command);
 }
 
 /**
@@ -345,8 +365,9 @@ async function changedFiles(session: MoveSession): Promise<string[]> {
 /**
  * `opscrew cloudflare move --finish` (plan 7.): refused, before any change, unless every covered
  * environment is prepared in B (or adopted there by an earlier finish) and B's zone is active.
- * Then a stopped maintenance window is recovered first; each environment not adopted yet goes
- * through steps 1 to 6, one at a time; then A's pieces of each are removed (`removeA`) and A's kept
+ * Then a stopped maintenance window is recovered first, and a window still ahead is refused while
+ * the app runs on other servers too ({@link requireNoCopyWrites}); each environment not adopted yet
+ * goes through steps 1 to 6, one at a time; then A's pieces of each are removed (`removeA`) and A's kept
  * bucket keys forgotten; then the end (`endFinish`). Stops on purpose (`done: false`, `next` says
  * what to do) for an approval a script gives with `--approve <hash>`, the window in a script
  * without `--allow-downtime`, and the revocation of A's origin certificate until the server serves
@@ -366,6 +387,9 @@ export async function finishMove(
     environment.plan.cloudflareMove?.step === "adopted";
   for (const environment of session.environments) {
     if (!adopted(environment)) await recoverFirst(run, environment);
+  }
+  for (const environment of session.environments) {
+    if (!adopted(environment)) await requireNoCopyWrites(run, environment);
   }
   for (const environment of session.environments) {
     if (adopted(environment)) continue;

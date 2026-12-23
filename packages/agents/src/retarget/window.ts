@@ -27,6 +27,7 @@ import { z } from "zod";
 import { changeCheckPause } from "../check/pause";
 import { failureReason } from "../destroy/deletion";
 import { commandFlags } from "../environments/choice";
+import { requireCopiesStopped, requireNoCopiesElsewhere } from "../move/copies";
 import { withDeploysPaused } from "../move/deploys";
 import { shortImage } from "../rollback/versions";
 import { pollUntil, readServerAddresses, readValidJson, type ServerAddress } from "../shared";
@@ -80,6 +81,7 @@ import {
   approveCommand,
   downtimeUntilDnsChange,
   MAINTENANCE_WINDOW_TITLE,
+  MOVE_WHAT,
   type MoveSizes,
   manualSwitchDowntime,
   moveMinutes,
@@ -711,6 +713,11 @@ export async function maintenanceWindow(
   const { deps, plan } = session;
   // Before any command reaches a side: the window replaces the new side's data.
   assertDistinctServers(session.servers, session.command);
+  await requireNoCopiesElsewhere(deps, plan, {
+    what: MOVE_WHAT,
+    again: RUN_COMMAND,
+    abort: ABORT_COMMAND,
+  });
   const old = moveSide(session, "old");
   const fresh = moveSide(session, "new");
   const oldWords = sideWords(moveOf(session).from.target, "old");
@@ -747,6 +754,8 @@ export async function maintenanceWindow(
     await startWithoutCopy(session, fresh, waiting);
     return "done";
   }
+  // A plan scaled back without a deploy leaves its copies running: found before any copy.
+  await requireCopiesStopped(deps, plan, session.services, RUN_COMMAND);
   // The database's logins and the buckets' keys, before anything is asked or changed.
   const db = window.postgres;
   const logins =

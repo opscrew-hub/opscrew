@@ -12,6 +12,8 @@ export const RUN_COMMAND = "opscrew retarget";
 export const FINISH_COMMAND = "opscrew retarget --finish";
 /** Undoes a move before the switch. */
 export const ABORT_COMMAND = "opscrew retarget --abort";
+/** A move as a refusal for copies on other servers names it (`MoveWords.what`). */
+export const MOVE_WHAT = "a move to another server";
 
 /** The next step when no move is in progress. */
 export const START_MOVE_HINT = `Start one with \`${RUN_COMMAND} --to <target>\`.`;

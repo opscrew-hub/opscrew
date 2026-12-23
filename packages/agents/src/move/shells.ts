@@ -43,10 +43,14 @@ export async function moveShell(
 
 /**
  * The services of the app's Compose project running on `shell`'s server (read-only); none when the
- * project is not there yet.
+ * project is not there yet. `again` is the command to run again when the server doesn't answer.
  * @throws OpsCrewError `COMMAND_FAILED` when the server does not answer over SSH.
  */
-export async function runningServices(shell: MoveShell, plan: DeployPlan): Promise<string[]> {
+export async function runningServices(
+  shell: MoveShell,
+  plan: DeployPlan,
+  again = "opscrew provision",
+): Promise<string[]> {
   const result = await shell.remote.run(
     `cd ${appDir(plan)} && docker compose ps --status running --services`,
     { timeoutMs: 60_000 },
@@ -55,7 +59,7 @@ export async function runningServices(shell: MoveShell, plan: DeployPlan): Promi
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `OpsCrew could not reach ${serverWords(shell.name)} over SSH to see what runs there.`,
-      { hint: "Check that it is on and reachable, then run `opscrew provision` again." },
+      { hint: `Check that it is on and reachable, then run \`${again}\` again.` },
     );
   }
   if (result.exitCode !== 0) return [];

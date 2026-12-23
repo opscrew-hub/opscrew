@@ -48,6 +48,7 @@ import {
   writeAppEnv,
   writeMask,
 } from "./app-env";
+import { type MoveWords, requireCopiesStopped, requireNoCopiesElsewhere } from "./copies";
 import { withDeploysPaused } from "./deploys";
 import { type MoveShell, runningServices } from "./shells";
 
@@ -55,6 +56,14 @@ import { type MoveShell, runningServices } from "./shells";
 export const MOVE_COMMAND = "opscrew provision";
 /** The command that deletes a moved service's old copy once the app runs on the new one. */
 export const FINISH_COMMAND = "opscrew provision --finish-move";
+
+/** How a refusal names `move`. */
+export function moveWords(move: Move): MoveWords {
+  return {
+    what: `moving ${move.service} to ${serverWords(move.to)}`,
+    again: MOVE_COMMAND,
+  };
+}
 
 /** What a run of a move works with. */
 export interface MoveRun {
@@ -128,7 +137,8 @@ async function windowSetup(run: MoveRun): Promise<WindowSetup> {
  * - before any change: the app's settings on its server read and their switch prepared (refused
  *   when they don't hold the database's address as OpsCrew writes it), the app started on the old
  *   copy when an earlier window stopped it before the switch, and for a copy the database's size
- *   (`move.sizeBytes`) and both servers' SSH port;
+ *   (`move.sizeBytes`) and both servers' SSH port; refused, once that app runs again, while the app
+ *   has copies on other servers or one still runs there;
  * - a `remote-exec` approval listing every step (its title starts with the maintenance window's,
  *   so scripts approve it as retarget's), which also covers the pauses of the check and deploys;
  * - the app's deploys paused, and the window waits until none runs ({@link withDeploysPaused});
@@ -169,6 +179,9 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
     await startService(app.remote, "app", ops);
     await audited(deps, "start app", app.name, "the app runs again on the old copy");
   }
+  // The app runs on the old copy here, with nothing copied yet.
+  await requireNoCopiesElsewhere(deps, plan, moveWords(move));
+  await requireCopiesStopped(deps, plan, run.services, MOVE_COMMAND);
   const copies = move.copy === "dump";
   let size = 0;
   if (copies) {

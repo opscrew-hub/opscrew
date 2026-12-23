@@ -17,13 +17,14 @@ import type {
 import { ApprovalGate, MemoryApprovalStore } from "@opscrew/core";
 import { CHECK_PAUSED_VARIABLE, DEPLOY_PAUSED_VARIABLE, IMAGES } from "@opscrew/iac-templates";
 import { type CloudflareMove, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { networked } from "../network/__fixtures__/plans";
 import {
   NEW_OFFSITE_KEY_VARS,
   NEW_STORAGE_KEY_VARS,
   OFFSITE_KEY_VARS,
   STORAGE_KEY_VARS,
 } from "../provision/storage";
-import type { StorageLogin } from "../shared";
+import { type StorageLogin, updateServerAddresses } from "../shared";
 import { portainerPlan, ScriptedApprovalHandler, SERVER_IPV4 } from "../testing";
 import { withBucket } from "../testing/storage";
 import { fakeClock } from "./connector.fakes";
@@ -217,6 +218,42 @@ export interface BucketWorldOptions {
   command?: string;
   /** The move's recorded step (default `started`). */
   step?: CloudflareMove["step"];
+  /** Extra servers with a web copy (`web`) or the worker's (`worker`), each running it. */
+  copies?: "web" | "worker";
+}
+
+/** The extra server of {@link withCopies}. */
+export const COPY_HOST = "203.0.113.40";
+
+/** `plan` with the extra server `web-2`, which runs a copy of the web process or of the worker. */
+export function withCopies(plan: DeployPlan, copies: "web" | "worker"): DeployPlan {
+  const { network: _none, ...base } = plan;
+  return networked({
+    ...base,
+    app: { ...base.app, ...(copies === "web" ? { servers: ["web-2"] } : {}) },
+    processes: {
+      ...base.processes,
+      ...(copies === "worker"
+        ? {
+            workers: [
+              { name: "worker", command: "node worker.js", source: "user", servers: ["web-2"] },
+            ],
+          }
+        : {}),
+    },
+    servers: [
+      {
+        name: "web-2",
+        target: {
+          provider: "hetzner",
+          mode: "vps-compose",
+          location: "nbg1",
+          serverType: "cx23",
+          backups: false,
+        },
+      },
+    ],
+  } as Omit<DeployPlan, "network">).plan;
 }
 
 /**
@@ -236,7 +273,8 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
     ...server,
     observability: { ...server.observability, check: { enabled: true } },
   });
-  const plan = o.none ? base : o.appOnly ? withBucket(base, "r2") : withR2(base);
+  const bucketed = o.none ? base : o.appOnly ? withBucket(base, "r2") : withR2(base);
+  const plan = o.copies === undefined ? bucketed : withCopies(bucketed, o.copies);
   const env: Record<string, string> = {
     [STORAGE_KEY_VARS.accessKeyId]: keys.a.storage.accessKeyId,
     [STORAGE_KEY_VARS.secretAccessKey]: keys.a.storage.secretAccessKey,
@@ -251,6 +289,12 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
     plans: (cloudflare) => ({ prod: atStep(recordedMove(plan, cloudflare), o.step ?? "started") }),
     env,
   });
+  if (o.copies !== undefined) {
+    await updateServerAddresses(h.deps.paths, (current) => ({
+      ...current,
+      servers: { "web-2": { ipv4: COPY_HOST } },
+    }));
+  }
   const old = h.cloudflare.account("Old").id;
   const fresh = h.cloudflare.account("New").id;
   const trail: string[] = [];
@@ -270,6 +314,8 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
   /** Every command run on the app's server, and its standard input. */
   const commands: { host: string; command: string; input: string }[] = [];
   let stopFailure = false;
+  /** The services that run on the extra server. */
+  const copies = new Set(o.copies === undefined ? [] : [o.copies === "web" ? "app" : "worker"]);
   const remote = (host: string): RemoteExec => ({
     host,
     run: async (command: string, options?: RemoteRunOptions): Promise<CommandResult> => {
@@ -277,6 +323,9 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
       if (command.includes(IMAGES.rclone.ref)) {
         const args = /exec rclone --config \/tmp\/r\.conf (.*)'$/.exec(command)?.[1] ?? "";
         return r2.run("ssh", args.split(" "), options?.input ?? "");
+      }
+      if (host === COPY_HOST && command.endsWith("docker compose ps --status running --services")) {
+        return { exitCode: 0, stdout: [...copies].map((name) => `${name}\n`).join(""), stderr: "" };
       }
       const compose = /^cd \/srv\/apps\/shop && docker compose (stop|up -d) (.+)$/.exec(command);
       if (compose === null) throw new Error(`unexpected command on the server: ${command}`);
@@ -379,6 +428,7 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
     r2,
     trail,
     commands,
+    copies,
     docker,
     containers,
     clock,

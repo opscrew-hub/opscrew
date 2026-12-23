@@ -31,6 +31,7 @@ import { APP_SERVER, backupsBucketOf, type DeployPlan } from "@opscrew/plan-sche
 import { changeCheckPause } from "../check/pause";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
+import { requireCopiesStopped } from "../move/copies";
 import { resumeDeploys } from "../move/deploys";
 import { moveShell } from "../move/shells";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
@@ -699,7 +700,8 @@ async function goForward(
  * - left with the app stopped before that: the app starts on A first ({@link recoverWindow}).
  *
  * Then the `remote-exec` approval with the window's length (scripts: `allowDowntime`; its title is a
- * maintenance window's), the deploys paused and a running one awaited, the scheduled check paused
+ * maintenance window's), the deploys paused and a running one awaited, refused while the app runs
+ * on another server too ({@link requireCopiesStopped}), the scheduled check paused
  * under that approval, `stoppedAt`, the app, its workers and cron stopped, `rclone sync --checksum
  * --metadata` from A's bucket to B's (B's was made by the move and never used yet, so `sync` deletes
  * there only what A no longer has), B's secrets and values, `pointingAt`, the deploys resumed, the
@@ -812,6 +814,8 @@ export async function bucketWindow(
       outcome: "the maintenance window did not start. Nothing was changed on the servers.",
       hint: `Let it end (https://github.com/${github.owner}/${github.repo}/actions), then run \`${session.command}\` again.`,
     });
+    // Looked at with the deploys paused: a deploy starts again what the user stopped there.
+    await requireCopiesStopped(deps, plan, session.services, session.command);
     // The scheduled check opens no issue while the app is offline for the window.
     await changeCheckPause(deps, github, plan, "retarget", MOVE_PHASE, approval);
     await recordWindowStop(deps, environment.environment);

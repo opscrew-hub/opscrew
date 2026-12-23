@@ -1,0 +1,212 @@
+/**
+ * `opscrew retarget` of an app with copies on other servers (feature 100, decision 11): its window
+ * stops the app on its own server only, so the move refuses at its start and at its window, and a
+ * move already in progress can still be aborted, or finished once its data was copied.
+ */
+import { appendFile } from "node:fs/promises";
+import { findExecutable } from "@opscrew/core";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { selfHostedServices } from "../design/sizing";
+import { networked } from "../network/__fixtures__/plans";
+import { updateServerAddresses } from "../shared";
+import { recordGeneratedEntries } from "../shared/app-secrets";
+import { HOST_KEY, type MoveHarness, moveHarness, OLD_IPV4 } from "../testing";
+import { caught, crashAfter, moveOnDisk, run } from "./__fixtures__/assert";
+import { abortRetarget } from "./abort";
+import { cloudFacts, cloudHosts } from "./network.fakes";
+
+const DATA_IP = "203.0.113.20";
+
+/** `plan` with a copy of the web process, or of the worker `mailer`, on the server `data`. */
+function withCopy(plan: DeployPlan, kind: "web" | "worker"): DeployPlan {
+  return DeployPlanSchema.parse({
+    ...plan,
+    app: { ...plan.app, ...(kind === "web" ? { servers: ["data"] } : {}) },
+    processes: {
+      ...plan.processes,
+      workers:
+        kind === "worker"
+          ? [{ name: "mailer", command: "node mailer.js", source: "user", servers: ["data"] }]
+          : plan.processes.workers,
+    },
+  });
+}
+
+/** The live app with Postgres on its server and Valkey on the extra server `data`. */
+async function splitHarness(change: (plan: DeployPlan) => DeployPlan = (plan) => plan) {
+  const h = await moveHarness();
+  const { network: _none, ...base } = h.plan;
+  const cache = selfHostedServices({ postgres: false, redis: true })
+    .filter((service) => service.name === "cache")
+    .map((service) => ({ ...service, server: "data" }));
+  const split = {
+    ...base,
+    services: [...base.services.filter((service) => service.name !== "cache"), ...cache],
+    servers: [
+      {
+        name: "data",
+        target: {
+          provider: "hetzner",
+          mode: "vps-compose",
+          location: "nbg1",
+          serverType: "cx23",
+          backups: true,
+        },
+      },
+    ],
+  } as Omit<DeployPlan, "network">;
+  const { plan, privateKeys } = networked(split);
+  await writeArtifact("plan", h.paths.files.plan, change(plan));
+  await recordGeneratedEntries(h.deps, "network", privateKeys);
+  await updateServerAddresses(h.paths, (current) => ({
+    ...current,
+    servers: { data: { ipv4: DATA_IP } },
+  }));
+  await appendFile(h.paths.files.knownHosts, `${DATA_IP} ${HOST_KEY}\n`);
+  const key = (name: string) => plan.network?.members.find((m) => m.name === name)?.publicKey;
+  h.services.serverHost = cloudHosts({
+    [OLD_IPV4]: cloudFacts({ publicKey: key("app") }),
+    [DATA_IP]: cloudFacts({ publicKey: key("data") }),
+  }).adapter;
+  return h;
+}
+
+/** Adds the copies to the plan on disk, as an edit or an older OpsCrew left it. */
+async function addCopies(h: MoveHarness): Promise<void> {
+  const plan = await readArtifact("plan", h.paths.files.plan);
+  await writeArtifact("plan", h.paths.files.plan, withCopy(plan, "web"));
+}
+
+/** Runs the app's web process on the server `data`. */
+function runCopy(h: MoveHarness): string {
+  const id = "c0".padEnd(64, "0");
+  h.hosts.docker(DATA_IP).containers.set(id, {
+    id,
+    name: "shop-app-1",
+    image: "ghcr.io/acme/shop@sha256:1",
+    cmd: [],
+    env: [],
+    labels: { "com.docker.compose.project": "shop", "com.docker.compose.service": "app" },
+    binds: [],
+    mounts: [],
+    state: "running",
+    exitCode: 0,
+    stdout: "",
+    stderr: "",
+  });
+  return id;
+}
+
+const WHY =
+  "shop also runs on server data, and a move to another server stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. Nothing was changed.";
+const SCALE_BACK =
+  "cale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers and scaling.autoscale, and take each server that then runs nothing out of servers. Run `opscrew design`, then `opscrew provision`, merge its pull request and wait for the deploy to succeed. Then run `opscrew retarget` again; add the copies back after the move.";
+
+describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other servers", () => {
+  it.each(["web", "worker"] as const)(
+    "refuses with a %s copy before any connection or change",
+    async (kind) => {
+      const h = await splitHarness((plan) => withCopy(plan, kind));
+      const mark = h.events.length;
+      const error = await caught(run(h));
+      expect(error).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: WHY,
+        hint: `S${SCALE_BACK}`,
+      });
+      expect(h.events.slice(mark)).toEqual([]);
+      expect(h.handler.requests).toEqual([]);
+      expect(await moveOnDisk(h)).toBeUndefined();
+    },
+  );
+
+  it("a move in progress goes no further, and an abort undoes it", async () => {
+    const h = await splitHarness();
+    crashAfter(h, "deployed");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    await addCopies(h);
+    const error = await caught(run(h));
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: WHY,
+      hint: `Run \`opscrew retarget --abort\` first (\`opscrew provision\` waits for the move in progress), then s${SCALE_BACK}`,
+    });
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    expect((await moveOnDisk(h))?.step).toBe("deployed");
+    expect(await abortRetarget(h.deps, { services: h.services, confirm: h.confirm })).toMatchObject(
+      { step: "aborted", done: true },
+    );
+  });
+
+  it("an interrupted window starts the old app again before it refuses", async () => {
+    const h = await splitHarness();
+    crashAfter(h, "deployed");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    await addCopies(h);
+    const plan = await readArtifact("plan", h.paths.files.plan);
+    if (plan.retarget === undefined) throw new Error("the move is recorded");
+    await writeArtifact("plan", h.paths.files.plan, {
+      ...plan,
+      retarget: { ...plan.retarget, oldAppStoppedAt: "2026-10-11T12:00:00.000Z" },
+    });
+    h.hosts.host(OLD_IPV4).app = false;
+    expect((await caught(run(h))).message).toBe(WHY);
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    expect((await moveOnDisk(h))?.oldAppStoppedAt).toBeUndefined();
+  });
+
+  it("a move whose data was copied can still switch, with a warning about the copies' writes", async () => {
+    const h = await splitHarness();
+    crashAfter(h, "migrated");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    await addCopies(h);
+    expect(await run(h)).toMatchObject({ step: "switched" });
+    expect(h.reporter.text()).toContain(
+      "The app's data was copied while shop also ran on server data, so what those copies wrote during the maintenance window may be missing on",
+    );
+  });
+
+  it("refuses the window while a copy the plan no longer has still runs, then goes on", async () => {
+    const h = await splitHarness();
+    const id = runCopy(h);
+    const error = await caught(run(h));
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("shop still runs on other servers (app on server data)."),
+      hint: expect.stringContaining("Then run `opscrew retarget` again."),
+    });
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    expect(await moveOnDisk(h)).toMatchObject({ step: "deployed" });
+    expect((await moveOnDisk(h))?.oldAppStoppedAt).toBeUndefined();
+
+    h.hosts.docker(DATA_IP).containers.delete(id);
+    expect(await run(h)).toMatchObject({ step: "switched" });
+  });
+
+  it("gives the scheduled check every server, as provision does", async () => {
+    const h = await splitHarness((plan) => ({
+      ...plan,
+      observability: { ...plan.observability, check: { enabled: true } },
+    }));
+    const servers = () =>
+      JSON.parse(h.github.secrets.get("OPSCREW_CHECK_SERVER") ?? "[]") as unknown[];
+    const data = { id: "data", host: DATA_IP, port: 22, user: "deploy" };
+    crashAfter(h, "deployed");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    expect(servers()).toEqual([
+      expect.objectContaining({ id: "app", host: h.newServer.ipv4 }),
+      expect.objectContaining(data),
+    ]);
+    await abortRetarget(h.deps, { services: h.services, confirm: h.confirm });
+    expect(servers()).toEqual([
+      expect.objectContaining({ id: "app", host: OLD_IPV4 }),
+      expect.objectContaining(data),
+    ]);
+  });
+});

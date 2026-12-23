@@ -342,12 +342,16 @@ npx opscrew retarget --to github-pages
 ## Apps on several servers, and monitoring
 
 For an app with [services on servers of their own](split-placement.md), only the app server moves.
+An app with web or worker copies on other servers [can't move yet](#what-cant-move-yet).
+
 The extra servers stay where they are, with their data. The new app server joins the app's
 [private network](private-network.md), and the old one leaves it at `--finish` (or the new one at
 `--abort`). The services on the app server move with their data.
 
 [Self-hosted monitoring](monitoring.md) on the app server moves with its data, or starts empty
 (`--empty monitoring`). On a server of its own it stays, and the new app server sends to it.
+
+The [scheduled check](alerts.md) keeps watching every server of the app.
 
 ### To keep a service at the old provider
 
@@ -535,6 +539,15 @@ offers a snapshot first), so back up your data first and restore it on the new t
   the server first (a snapshot stays on the same server unless it has an
   [off-site copy](snapshots.md)), then remove the app with `destroy` and set it up on the new
   target. A move started before this check can still be stopped with `opscrew retarget --abort`.
+- **An app with [copies on other servers](scaling.md)** (`app.servers`, or a worker's `servers`):
+  the maintenance window stops the app on its own server only, so the copies would keep writing
+  while the data is copied, and those writes would be lost. Scale back first: in
+  `opscrew/plan.yaml`, remove `app.servers`, each worker's `servers` and `scaling.autoscale`, and
+  take each server that then runs nothing out of `servers`. Run `npx opscrew design` and
+  `npx opscrew provision`, merge the pull request and wait for the deploy. Then move, and add the
+  copies back afterwards. A move already in progress stops the same way: run
+  `npx opscrew retarget --abort` first. The window also looks at the other servers, and doesn't start while a copy still
+  runs there.
 - **A move within one cloud provider:** for another size, see
   [Advice on size, cost and upkeep](advise.md#applying-a-proposal). For another location, back up
   the data, run `destroy`, then `interview` with the new location, `design` and `provision`, and

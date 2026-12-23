@@ -9,7 +9,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime } from "../check/uptime.fakes";
 import { environmentPaths } from "../environments/paths";
-import { APP_BUCKET, BACKUPS_BUCKET } from "./buckets.fakes";
+import { APP_BUCKET, BACKUPS_BUCKET, withCopies } from "./buckets.fakes";
 import { readMarks } from "./marks";
 import {
   PREPARE_TARGETS,
@@ -217,6 +217,29 @@ describe.skipIf(!findExecutable("git"))("prepareMove", () => {
     expect(w.done()).toEqual([]);
     expect(w.wroteToA()).toBe(false);
     expect((await w.planNow()).cloudflareMove).toBeUndefined();
+  });
+
+  it.each(["web", "worker"] as const)(
+    "refuses an app with its bucket on R2 and a %s copy on another server before anything changes",
+    async (copies) => {
+      const w = await prepareWorld("cloud");
+      await writeArtifact("plan", w.deps.paths.files.plan, withCopies(await w.planNow(), copies));
+      await expect(w.run()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message:
+          "shop also runs on server web-2, and the window that moves its R2 bucket to another Cloudflare account stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. Nothing was changed.",
+        hint: "Scale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers and scaling.autoscale, and take each server that then runs nothing out of servers. Run `opscrew design`, then `opscrew provision`, merge its pull request and wait for the deploy to succeed. Then run `opscrew cloudflare move` again; add the copies back after the move.",
+      });
+      expect(w.requests).toEqual([]);
+      expect(w.done()).toEqual([]);
+      expect((await w.planNow()).cloudflareMove).toBeUndefined();
+    },
+  );
+
+  it("prepares an app with copies on other servers and no bucket on R2", async () => {
+    const w = await prepareWorld("proxied");
+    await writeArtifact("plan", w.deps.paths.files.plan, withCopies(await w.planNow(), "web"));
+    expect(await w.run()).toMatchObject({ step: "prepared", done: true });
   });
 
   it("fails a site's shadow apply that lost -var custom_domains=false, as OpenTofu does", async () => {

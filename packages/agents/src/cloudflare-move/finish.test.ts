@@ -495,6 +495,36 @@ describe.skipIf(!findExecutable("git"))("finishMove", () => {
     );
   });
 
+  it.each([
+    ["web", "app"],
+    ["worker", "worker"],
+  ] as const)(
+    "refuses while a %s copy runs on another server with the window ahead, and goes on once it is stopped",
+    async (copies, service) => {
+      const w = await world("cloud", { buckets: true, copies });
+      const error = await caught(finish(w));
+      expect(error).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: `shop still runs on other servers (${service} on server web-2). The copies there would keep writing while the data is copied, and those writes would be lost, so OpsCrew did not start the maintenance window: it stopped and copied nothing.`,
+        hint: `As deploy, stop them for the move: on server web-2, run \`cd /srv/apps/shop && docker compose stop ${service}\`. Then run \`opscrew cloudflare move --finish\` again. The deploy it runs starts them again.`,
+      });
+      // Nothing after the recovery: no certificate, secret, approval or window.
+      expect(trail).toEqual(["recover prod"]);
+      expect(w.handler.requests).toEqual([]);
+
+      w.copies?.clear();
+      expect(await finish(w)).toMatchObject({ done: true });
+      expect(trail).toContain("window");
+    },
+  );
+
+  it("goes on with copies running once the app reads B's bucket: no window is left", async () => {
+    const w = await world("cloud", { buckets: true, copies: "web" });
+    point = { done: false, pointing: true };
+    expect(await finish(w)).toMatchObject({ done: true });
+    expect(trail).not.toContain("window");
+  });
+
   it("refuses, changing nothing, before every environment is prepared or while B's zone is pending", async () => {
     const started = await world("own", { step: "started" });
     const error = await caught(finish(started));
