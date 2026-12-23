@@ -114,6 +114,8 @@ class RestoredServer {
     const match = WRAPPED.exec(wrapped);
     if (match?.[1] === undefined) throw new Error(`unexpected command: ${wrapped}`);
     const command = unquote(match[1]);
+    // The look for another change's hold, which these servers don't have.
+    if (command.includes('echo "held ')) return ok();
     this.commands.push(command);
     if (this.unreachable > 0) {
       this.unreachable -= 1;

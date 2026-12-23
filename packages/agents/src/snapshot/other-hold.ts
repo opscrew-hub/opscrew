@@ -5,8 +5,13 @@
  * since a server may still have a `snapshot.sh` that doesn't know every holder.
  */
 import { describeHold, HOLD_FILE, holdTest, OpsCrewError, parseHold } from "@opscrew/core";
+import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import { APP_SERVER } from "@opscrew/plan-schema";
+import { failureReason } from "../destroy/deletion";
 import { NOTHING_CHANGED } from "../promote/shared";
-import { hostFailure, READ_TIMEOUT_MS, type ScriptHost } from "./hosts";
+import { serverWords } from "../shared";
+import { promoteWindowText, readableDeployPause } from "../shared/deploy-pause";
+import { hostFailure, READ_TIMEOUT_MS, type ScriptHost, serverHost } from "./hosts";
 import type { SnapshotRun } from "./run";
 
 /** True when `text`, what {@link HOLD_FILE} says (`undefined` without one), is someone else's hold. */
@@ -42,6 +47,57 @@ async function readHold(run: SnapshotRun, app: ScriptHost): Promise<string | und
 /** {@link refuseOtherHold} on what the app's server (`app`), or this computer, says now. */
 export async function requireNoOtherHold(run: SnapshotRun, app: ScriptHost): Promise<void> {
   refuseOtherHold(await readHold(run, app), run.flags);
+}
+
+/**
+ * Refuses to rebuild `server` from a whole-server snapshot in the middle of another change (feature
+ * 100): while a move or a promotion pauses the app's deploys, or anything but a restore, or this
+ * restore's own rotation (`own`, its hash), holds the app there or on the app's server. That server
+ * may be dead, which the rebuild repairs, so one that doesn't answer refuses nothing: a warning
+ * says that its hold couldn't be read, once for each server in `unread`.
+ * @throws OpsCrewError `PHASE_PRECONDITION` saying whose it is and what ends it.
+ */
+export async function requireNoOtherChange(
+  run: SnapshotRun,
+  github: Parameters<typeof readableDeployPause>[0],
+  o: { server: string; own: string; again: string; unread: Set<string> },
+): Promise<void> {
+  const { deps, plan, flags } = run;
+  const key = checkEnvironmentKey(plan);
+  const pause = await readableDeployPause(github, plan);
+  if (pause?.reason === "move" || pause?.reason === "promote") {
+    const what = pause.reason === "move" ? "a move's maintenance window" : promoteWindowText(flags);
+    const end =
+      pause.reason === "move"
+        ? "Let the move finish"
+        : `Finish the promotion with \`opscrew db promote${flags}\`, then run \`opscrew provision${flags}\``;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The deploys of ${key} are paused since ${pause.since} for ${what}, so OpsCrew does not restore a server from an older snapshot now. ${NOTHING_CHANGED}`,
+      {
+        hint: `${end}, then run \`${o.again}\` again. If that can't end any more, for example because this server is gone, remove ${key} from ${DEPLOY_PAUSED_VARIABLE} in the repository's Settings → Secrets and variables → Actions → Variables first.`,
+      },
+    );
+  }
+  for (const server of new Set([o.server, APP_SERVER])) {
+    let text: string | undefined;
+    try {
+      text = await readHold(run, await serverHost(run, server));
+    } catch (error) {
+      if (!o.unread.has(server)) {
+        o.unread.add(server);
+        deps.reporter.warn(
+          deps.redactor.redact(
+            `OpsCrew could not read on ${serverWords(server)} whether something else holds the app (${failureReason(error)}), so make sure that no rotation, move or promotion is at work there. The restore goes on: it may be what repairs that server.`,
+          ),
+        );
+      }
+      continue;
+    }
+    const hold = text === undefined ? undefined : parseHold(text);
+    if (hold?.by === "rotation" && hold.id === o.own) continue;
+    refuseOtherHold(text, flags);
+  }
 }
 
 /** True when the app's hold, if any, is a restore's; false too when it can't be read. */
