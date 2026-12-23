@@ -252,7 +252,11 @@ import {
   showCancelDates,
   shutDownCancelled,
 } from "./cancel";
-import { applyCloudCrashLoop, committedHasCrashLoop } from "./crash-loop";
+import {
+  applyCloudCrashLoop,
+  committedHasCrashLoop,
+  requireCrashLoopOnOneServer,
+} from "./crash-loop";
 import {
   createdHandOffPending,
   createdStop,
@@ -719,6 +723,8 @@ async function provisionFlow(
   requireNoNativeMove(plan, plan, "Nothing was changed.");
   // Nor does a move start while the app has copies on other servers (100, decision 11).
   await requireMovable(deps, plan);
+  // Nor is anything applied for a crash-loop rollback the plan's own copies rule out.
+  requireCrashLoopOnOneServer(plan);
   /**
    * The plan a connection to a server before the infrastructure apply reaches it by: with
    * `privateSshUntilApply`, over the private network, as with public SSH closed.

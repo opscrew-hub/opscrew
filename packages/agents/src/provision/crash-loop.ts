@@ -34,6 +34,7 @@ import {
   appCopyServers,
   type DeployPlan,
   isCloudTarget,
+  onOneServer,
   webServers,
   workflowPathFor,
 } from "@opscrew/plan-schema";
@@ -123,6 +124,46 @@ export function crashLoopInstallFactsFromHost(
   };
 }
 
+/** Why the plan alone rules the controller out: the app's web or worker copies on other servers. */
+function crashLoopCopyIssues(
+  plan: Pick<DeployPlan, "app"> & Partial<Pick<DeployPlan, "processes">>,
+): string[] {
+  const issues: string[] = [];
+  const extraWebCopies = webServers(plan).filter((server) => server !== APP_SERVER);
+  if (extraWebCopies.length > 0) {
+    issues.push(
+      `Single-server crash-loop rollback cannot be installed while the app runs extra web copies (${extraWebCopies.join(", ")}): rolling back only the app server would leave those copies on the failing release.`,
+    );
+  }
+  const workerCopies = appCopyServers({ app: {}, processes: plan.processes });
+  if (workerCopies.length > 0) {
+    issues.push(
+      `Crash-loop rollback cannot be installed while workers run on other servers (${workerCopies.join(", ")}): it rolls back only server app, so those workers would stay on the failing release. Remove scaling.crashLoopRollback, or remove those servers from the workers' servers in the plan.`,
+    );
+  }
+  return issues;
+}
+
+/** Stops when `issues` says why the controller can't be installed. */
+function refuseCrashLoop(issues: readonly string[]): void {
+  if (issues.length === 0) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Cannot install the crash-loop rollback controller: ${issues.join(" ")} Nothing was changed.`,
+    { hint: "Fix what is named above, then run `opscrew provision` again." },
+  );
+}
+
+/**
+ * The part of {@link requireValidCrashLoopInstall} the plan alone answers, for the start of a run:
+ * on a server OpsCrew creates, the rest is checked only once its infrastructure was applied.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the app has web or worker copies on other servers.
+ */
+export function requireCrashLoopOnOneServer(plan: DeployPlan): void {
+  if (plan.scaling?.crashLoopRollback === undefined || !onOneServer(plan.target.provider)) return;
+  refuseCrashLoop(crashLoopCopyIssues(plan));
+}
+
 /**
  * Enforces {@link controllerInstallIssues} and the PR-3 single-server gate before any crash-loop
  * host plan is shown or applied.
@@ -144,25 +185,7 @@ export function requireValidCrashLoopInstall(
     Partial<Pick<DeployPlan, "processes">>,
   facts: ControllerInstallFacts,
 ): void {
-  const issues = controllerInstallIssues(plan, facts);
-  const extraWebCopies = webServers(plan).filter((server) => server !== APP_SERVER);
-  if (extraWebCopies.length > 0) {
-    issues.push(
-      `Single-server crash-loop rollback cannot be installed while the app runs extra web copies (${extraWebCopies.join(", ")}): rolling back only the app server would leave those copies on the failing release.`,
-    );
-  }
-  const workerCopies = appCopyServers({ app: {}, processes: plan.processes });
-  if (workerCopies.length > 0) {
-    issues.push(
-      `Crash-loop rollback cannot be installed while workers run on other servers (${workerCopies.join(", ")}): it rolls back only server app, so those workers would stay on the failing release. Remove scaling.crashLoopRollback, or remove those servers from the workers' servers in the plan.`,
-    );
-  }
-  if (issues.length === 0) return;
-  throw new OpsCrewError(
-    "PHASE_PRECONDITION",
-    `Cannot install the crash-loop rollback controller: ${issues.join(" ")} Nothing was changed.`,
-    { hint: "Fix what is named above, then run `opscrew provision` again." },
-  );
+  refuseCrashLoop([...controllerInstallIssues(plan, facts), ...crashLoopCopyIssues(plan)]);
 }
 
 /**

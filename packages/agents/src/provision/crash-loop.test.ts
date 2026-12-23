@@ -12,6 +12,7 @@ import { tempDir } from "@opscrew/core/testing";
 import { KEPT_START_SCRIPT, RELEASE_RECORD } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { ensureDeployKey, PlanRefusedError, recordServerAddress } from "../shared";
 import {
   createProject,
@@ -31,6 +32,7 @@ import {
   requireDeployWorkflowSupportsCrashLoop,
   requireValidCrashLoopInstall,
 } from "./crash-loop";
+import { runProvision } from "./run";
 
 const EMPTY_FACTS: CrashLoopFacts = {
   version: null,
@@ -187,6 +189,48 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
       cloudCrashLoopPlan(withWorker({ servers: ["w-2"], enabled: false }), cleanContext()),
     ).not.toThrow();
   });
+
+  it.each([
+    ["web", true],
+    ["web", false],
+    ["worker", true],
+    ["worker", false],
+  ])(
+    "stops a provision with a %s copy before anything (--plan-only: %s) (100, T10016)",
+    async (kind, planOnly) => {
+      const base = networked(splitPlan()).plan;
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, ...(kind === "web" ? { servers: ["data"] } : {}) },
+        processes: {
+          ...base.processes,
+          workers:
+            kind === "worker"
+              ? [{ name: "mailer", command: "node mailer.js", source: "user", servers: ["data"] }]
+              : base.processes.workers,
+        },
+        scaling: crashLoopCloudPlan().scaling,
+      });
+      const project = await createProject(plan);
+      const handler = new ScriptedApprovalHandler(() => true);
+      const deps = await createTestPhaseDeps({ root: project.root, approvalHandler: handler });
+      const reached = async () => {
+        throw new Error("nothing may be reached");
+      };
+      await expect(
+        runProvision(deps, {
+          planOnly,
+          services: { engine: reached, remote: () => ({ host: "server", run: reached }) },
+        }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(
+          /^Cannot install the crash-loop rollback controller: .*\(data\).* Nothing was changed\.$/,
+        ),
+      });
+      expect(handler.requests).toEqual([]);
+    },
+  );
 
   it("refuses install when the deploy workflow does not write .release and .controllers/start.sh yet", async () => {
     const plan = crashLoopCloudPlan();
