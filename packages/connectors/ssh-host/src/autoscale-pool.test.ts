@@ -32,7 +32,7 @@ function remoteWith(apply: Partial<CommandResult>) {
   const remote: RemoteExec = {
     host: "198.51.100.10",
     async run(command, options): Promise<CommandResult> {
-      calls.push({ command, stdin: options?.stdin });
+      calls.push({ command, stdin: options?.input });
       const done = { exitCode: 0, stdout: "", stderr: "", timedOut: false };
       if (command.includes("id -u")) return { ...done, stdout: "root\n" };
       if (command.includes("autoscale-pool.check")) return { ...done, stdout: "state=change\n" };
@@ -61,7 +61,7 @@ describe("the autoscale-pool step", () => {
       controllerTokenSha256: sha256Hex(CREDENTIAL),
     });
     expect(plan.deleteData).toBeUndefined();
-    expect(JSON.stringify([plan, stepScripts(onlyStep())])).not.toContain(TOKEN);
+    expect(JSON.stringify([plan, stepScripts(plan, onlyStep())])).not.toContain(TOKEN);
     const other = planPoolCredential({ app: "shop", credential: `${CREDENTIAL} ` });
     expect(hostPlanHash(other)).not.toBe(hostPlanHash(plan));
   });
