@@ -1828,7 +1828,9 @@ restore_scaled() {
       if [ -n "\${4:-}" ] && scales_worker "$4" "\${w_list##*/}"; then continue; fi
       rm -f "$w_list"
     done
-    if [ -z "\${4:-}" ]; then rm -rf "$ctrl/active-workers"; fi
+    # The folder stays, empty: the server agent's container mounts it until the next deploy, and
+    # wouldn't start again without it.
+    if [ -z "\${4:-}" ]; then rm -rf "$ctrl/active-workers"/.[!.]* "$ctrl/active-workers"/..?*; fi
   fi
   # ADR 0042 D10: start every stopped copy and put all copies back in front upstreams.
   if [ "$2" = yes ] && [ -f "$recipe" ] && [ ! -L "$recipe" ] && [ -f "$key" ] && [ ! -L "$key" ] && [ -f "$kh" ] && [ ! -L "$kh" ]; then
@@ -1882,7 +1884,7 @@ export function autoscaleStepScripts(step: HostStep): StepScripts {
         scriptParams,
         `left=no
 for a in $APPS; do
-  if [ -d "/etc/systemd/system/opscrew-autoscale@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-autoscale@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.json" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.alerted" ] || [ -e "$APPS_DIR/$a/.controllers/active-copies" ] || [ -e "$APPS_DIR/$a/.controllers/active-workers" ]; then left=yes; fi
+  if [ -d "/etc/systemd/system/opscrew-autoscale@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-autoscale@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.json" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/autoscale.alerted" ] || [ -e "$APPS_DIR/$a/.controllers/active-copies" ] || [ -n "$(ls -A "$APPS_DIR/$a/.controllers/active-workers" 2>/dev/null)" ]; then left=yes; fi
   if systemctl is-enabled --quiet "opscrew-autoscale@$a.timer" 2>/dev/null || systemctl is-active --quiet "opscrew-autoscale@$a.timer" 2>/dev/null; then left=yes; fi
 done
 if [ "$SHARED" = yes ]; then
@@ -1935,7 +1937,7 @@ systemctl daemon-reload 2>/dev/null || true`,
   [ ! -e "/etc/systemd/system/opscrew-autoscale@$a.service.d" ] || fail "Autoscale drop-in for $a still exists." 5
   [ ! -e "$APPS_DIR/$a/.controllers/autoscale.json" ] || fail "Autoscale recipe for $a still exists." 5
   [ ! -e "$APPS_DIR/$a/.controllers/active-copies" ] || fail "active-copies for $a still exists." 5
-  [ ! -e "$APPS_DIR/$a/.controllers/active-workers" ] || fail "active-workers for $a still exists." 5
+  [ -z "$(ls -A "$APPS_DIR/$a/.controllers/active-workers" 2>/dev/null)" ] || fail "active-workers for $a still holds a worker's list." 5
   if systemctl is-active --quiet "opscrew-autoscale@$a.timer" 2>/dev/null; then
     fail "opscrew-autoscale@$a.timer is still active." 5
   fi
