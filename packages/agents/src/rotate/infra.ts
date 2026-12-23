@@ -269,17 +269,18 @@ async function discardRotationPlans(plansDir: string, label: string): Promise<vo
  */
 async function approvedRotationPlan(
   plansDir: string,
-  input: Pick<RotationPlanInput, "engine" | "label" | "approveHashes" | "again">,
+  input: Pick<RotationPlanInput, "engine" | "label" | "approveHashes" | "again" | "unchanged">,
 ): Promise<SavedPlan | undefined> {
+  const unchanged = input.unchanged ?? "Nothing was changed.";
   for (const hash of input.approveHashes ?? []) {
     const retry = `Run \`${input.again}\` again without --approve ${hash}: it plans again, and you approve the new plan's hash.`;
-    const saved = await findSavedPlan(plansDir, hash, { hint: retry });
+    const saved = await findSavedPlan(plansDir, hash, { hint: retry, unchanged });
     if (saved === undefined || !saved.planFile.endsWith(rotationPlanSuffix(input.label))) continue;
     const engine = input.engine.info.name;
     if (saved.engine.name !== engine) {
       throw new OpsCrewError(
         "PLAN_HASH_MISMATCH",
-        `The saved plan with the hash ${saved.planHash} was made with ${engineLabel(saved.engine.name)}, but this run uses ${engineLabel(engine)}, so OpsCrew will not apply it. Nothing was changed.`,
+        `The saved plan with the hash ${saved.planHash} was made with ${engineLabel(saved.engine.name)}, but this run uses ${engineLabel(engine)}, so OpsCrew will not apply it. ${unchanged}`,
         {
           hint: `Run \`${input.again}\` again with --engine ${saved.engine.name}, or without --approve ${hash} to plan again.`,
         },
@@ -289,7 +290,7 @@ async function approvedRotationPlan(
       await discardSaved(saved.planFile);
       throw new OpsCrewError(
         "PLAN_HASH_MISMATCH",
-        `The saved plan with the hash ${saved.planHash} is missing or changed after it was saved, so OpsCrew will not apply it. Nothing was changed.`,
+        `The saved plan with the hash ${saved.planHash} is missing or changed after it was saved, so OpsCrew will not apply it. ${unchanged}`,
         { hint: retry },
       );
     }
@@ -1170,6 +1171,23 @@ export async function rotateStatePassphrase(
         env: await each.env(tofuEncryptionEnv(next, { name, previous: current })),
       };
       const label = `state-passphrase-${each.label}`;
+      // What a stop or a refusal says stays as it was: nothing (default) before the new passphrase
+      // is kept.
+      const refusal = (): Pick<RotationText, "unchanged" | "undo"> => {
+        if (!untouched(i)) {
+          return {
+            unchanged:
+              "The states rewritten so far are encrypted with the new passphrase, which stays on this computer beside the current one until every state is.",
+          };
+        }
+        if (!held) return {};
+        return {
+          unchanged:
+            "No state was changed. The new passphrase waits on this computer beside the current one, and until the rotation finishes or is undone, the commands that read the states stop.",
+          undo: true,
+        };
+      };
+      const { unchanged } = refusal();
       const saved = await planRotation(deps, plan, {
         ...setup,
         root: { dir: each.dir, statePath: each.statePath },
@@ -1177,22 +1195,9 @@ export async function rotateStatePassphrase(
         ...(options.approveHashes !== undefined ? { approveHashes: options.approveHashes } : {}),
         allowed: () => false,
         again,
+        ...(unchanged !== undefined ? { unchanged } : {}),
       });
       if (!deps.interactive) await keep();
-      // What a refusal says stays as it was: nothing (default) before the new passphrase is kept.
-      let refusal: Pick<RotationText, "unchanged" | "undo"> = {};
-      if (!untouched(i)) {
-        refusal = {
-          unchanged:
-            "The states rewritten so far are encrypted with the new passphrase, which stays on this computer beside the current one until every state is.",
-        };
-      } else if (held) {
-        refusal = {
-          unchanged:
-            "No state was changed. The new passphrase waits on this computer beside the current one, and until the rotation finishes or is undone, the commands that read the states stop.",
-          undo: true,
-        };
-      }
       const count = pending.length === 1 ? "" : ` (${i + 1} of ${pending.length})`;
       await approveRotationPlan(deps, plan, saved, {
         title: `Rewrite ${each.noun} of ${environment} under a new passphrase${count}`,
@@ -1205,7 +1210,7 @@ export async function rotateStatePassphrase(
           `If a step fails, both passphrases stay on this computer and \`${again}\` goes on from there.`,
         ],
         noun: `plan rewriting ${each.noun} under a new passphrase`,
-        ...refusal,
+        ...refusal(),
         again,
       });
       await keep();

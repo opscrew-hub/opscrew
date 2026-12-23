@@ -682,14 +682,15 @@ function firstIssue(error: z.ZodError): string {
  * plans that cannot be read are ignored; the matching sidecar is validated in full (changes,
  * moves, counts, policies, engine, plan JSON, hash) and an incomplete or damaged one stops with a
  * plain `PLAN_HASH_MISMATCH` error (fail closed: it is never applied or shown as the plan) whose
- * hint is `options.hint` (default: plan again and approve the new hash). The returned `planFile`
+ * hint is `options.hint` (default: plan again and approve the new hash) and which says what stays
+ * as it was (`options.unchanged`, default: nothing was changed). The returned `planFile`
  * is the file beside the sidecar (`<plan file>.json`), not the path stored in it (the redactor may
  * have masked part of that); callers still check that file's hash before applying it.
  */
 export async function findSavedPlan(
   plansDir: string,
   planHash: string,
-  options: { hint?: string } = {},
+  options: { hint?: string; unchanged?: string } = {},
 ): Promise<SavedPlan | undefined> {
   let names: string[];
   try {
@@ -714,7 +715,7 @@ export async function findSavedPlan(
     if (!saved.success) {
       throw new OpsCrewError(
         "PLAN_HASH_MISMATCH",
-        `The saved plan with the hash ${planHash} is incomplete or damaged (${firstIssue(saved.error)}), so OpsCrew will not use it. Nothing was changed.`,
+        `The saved plan with the hash ${planHash} is incomplete or damaged (${firstIssue(saved.error)}), so OpsCrew will not use it. ${options.unchanged ?? "Nothing was changed."}`,
         {
           hint:
             options.hint ??
@@ -787,6 +788,8 @@ export function lastLines(text: string, count = 8): string {
 function planKindOf(root: string, plan: DeployPlan, made: MadePlan): PlanKind {
   if (made.destroy === true) return "removal";
   const dir = resolve(made.dir);
+  // The app's own folder may be named as one of the others would be: it is checked all the same.
+  if (dir === resolve(root, plan.infra.dir)) return "app-root";
   const separate = [storageRootDir, backupsRootDir, pagesVerificationRootDir].some(
     (rootDir) => resolve(root, rootDir(plan)) === dir,
   );

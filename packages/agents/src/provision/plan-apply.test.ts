@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { ResourceChange, ResourceMove, ServerSnapshotApi } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { backupsRootDir, storageRootDir } from "@opscrew/iac-templates";
+import { backupsRootDir, pagesVerificationRootDir, storageRootDir } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import { hidePortainerAddress, PlanRefusedError } from "../shared";
 import {
@@ -291,11 +291,16 @@ describe("cloudflare-access-applied by root and plan kind (issue #492)", () => {
   }));
 
   /** Plans `dir` (below the project) and answers the saved results of the check. */
-  async function planned(dir: string, changes: ResourceChange[], destroy = false) {
+  async function planned(
+    dir: string,
+    changes: ResourceChange[],
+    destroy = false,
+    deployPlan = plan,
+  ) {
     const { deps, options } = await setup({ changes, planJson: EMPTY });
     const result = await planAndApply(deps, {
       ...options,
-      deployPlan: plan,
+      deployPlan,
       dir: join(deps.paths.root, dir),
       planOnly: true,
       ...(destroy ? { destroy } : {}),
@@ -328,6 +333,20 @@ describe("cloudflare-access-applied by root and plan kind (issue #492)", () => {
     await expect(planned(plan.infra.dir, changes)).rejects.toThrow(
       "The plan fails 1 security policy: Cloudflare Access protects the environment's hostnames.",
     );
+  });
+
+  it.each([
+    ["storage", storageRootDir],
+    ["backups", backupsRootDir],
+    ["GitHub verification", pagesVerificationRootDir],
+  ])("checks an app's root named as its %s root would be", async (_what, rootDir) => {
+    const dir = rootDir(plan);
+    const named = { ...plan, infra: { ...plan.infra, dir } };
+    expect(rootDir(named)).toBe(dir);
+    await expect(planned(dir, DNS_UPDATE, false, named)).rejects.toThrow(
+      "Cloudflare Access protects the environment's hostnames",
+    );
+    expect(await planned(dir, ACCESS, true, named)).toEqual([]);
   });
 
   it("checks a root it does not know as the app's", async () => {

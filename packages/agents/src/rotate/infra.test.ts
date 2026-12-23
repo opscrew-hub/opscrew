@@ -156,7 +156,7 @@ class CryptEngine implements IacEngine {
       /** Managed resources changed outside the engine, which each plan reports. */
       drift?: ResourceDrift[];
       /** What the plans from the second one on report instead. */
-      later?: { drift?: ResourceDrift[]; planJson?: unknown };
+      later?: { drift?: ResourceDrift[]; moves?: ResourceMove[]; planJson?: unknown };
       /** State renames each plan reports. */
       moves?: ResourceMove[];
     } = {},
@@ -234,7 +234,7 @@ class CryptEngine implements IacEngine {
       hasDestroy: changes.some((c) => c.action === "delete" || c.action === "replace"),
       planJson: reported.planJson ?? { resource_changes: [] },
       ...(reported.drift !== undefined ? { drift: reported.drift } : {}),
-      ...(this.scenario.moves !== undefined ? { moves: this.scenario.moves } : {}),
+      ...(reported.moves !== undefined ? { moves: reported.moves } : {}),
     };
   }
 
@@ -739,6 +739,28 @@ describe("rotateStatePassphrase", () => {
     expect(await passphraseNow(w)).toBe(kept);
     expect(await readFile(storage, "utf8")).toBe(lockedState("opscrew_next", kept));
     expect(await exists(nextFile(w))).toBe(false);
+  });
+
+  it("never says nothing was changed when the plan of a later state stops (#492)", async () => {
+    const move = { from: "cloudflare_r2_bucket.old", to: "cloudflare_r2_bucket.this" };
+    const moves = [{ ...move, type: "cloudflare_r2_bucket" }];
+    const stopped = async (engine: CryptEngine) => {
+      const w = await world(withBucket(testPlan({ deployed: true }), "r2"), engine);
+      const storage = join(w.deps.paths.files.tfstateDir, "storage.tfstate");
+      await writeFile(storage, lockedState("opscrew", w.passphrase));
+      return { w, error: await failure(rotateStatePassphrase(w.deps, w.plan, services(w))) };
+    };
+    const later = await stopped(new CryptEngine({ later: { moves } }));
+    expect(later.w.engine.applied).toHaveLength(1);
+    expect(later.error.message).toContain(
+      `${move.from} (renamed to ${move.to})), so OpsCrew applied none of it. The states rewritten so far are encrypted with the new passphrase, which stays on this computer beside the current one until every state is.`,
+    );
+    expect(later.error.message).not.toContain("Nothing was changed");
+    // The first one's stop leaves everything as it was.
+    const first = await stopped(new CryptEngine({ moves }));
+    expect(first.w.engine.applied).toEqual([]);
+    expect(first.error.message).toMatch(/ Nothing was changed\.$/);
+    expect(await exists(nextFile(first.w))).toBe(false);
   });
 
   it("refuses without state encryption, with Terraform, and beside a bucket's state the plan no longer has", async () => {
