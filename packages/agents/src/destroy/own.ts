@@ -138,7 +138,7 @@ import {
 } from "./deletion";
 import { removeDeploymentRecords } from "./dnssrv";
 import { deleteHomeRecords, proposeOutsideCheckRemoval, updaterTokenLeft } from "./home";
-import { mailDnsRemovalText, planMailDnsRemoval, removeMailDns } from "./mail-dns";
+import { mailDnsRemovalText, planMailDnsRemoval, removeMailDns, withoutMailDns } from "./mail-dns";
 import { leaveSharedMonitoring } from "./monitoring";
 import {
   confirmExtraServers,
@@ -1478,7 +1478,11 @@ export async function destroyOwnServer(
       });
     }
   } catch (error) {
-    throw lifted.length > 0 && destroyed.length === 0 ? stillUnprotected(error, lifted) : error;
+    const stopped =
+      lifted.length > 0 && destroyed.length === 0 ? stillUnprotected(error, lifted) : error;
+    throw mailDnsApproval !== undefined && teardownApproval === undefined
+      ? withoutMailDns(deps, stopped)
+      : stopped;
   } finally {
     // Never left behind for a later apply (applyCloudflareRemoval deletes it, too).
     if (removal !== undefined) await discardPlan(removal.summary);

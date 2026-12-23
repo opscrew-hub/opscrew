@@ -5,6 +5,7 @@ import {
   applyShared,
   type CloudflareClient,
   inspectShared,
+  OPSCREW_MANAGED_COMMENT,
   planShared,
   type SharedRecord,
 } from "@opscrew/connector-cloudflare";
@@ -34,7 +35,7 @@ import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime, WEBHOOK_URL } from "../check/uptime.fakes";
 import { FakeDnssrv } from "../dnssrv/testing";
-import { mailPlan } from "../provision/__fixtures__/mail-server";
+import { mailPlan, mailZone } from "../provision/__fixtures__/mail-server";
 import { mailcowSecretsFile } from "../provision/mailcow-secrets";
 import { applyMarkerFile } from "../provision/takeover";
 import { ensureStatePassphrase, readServerAddresses, recordServerAddress } from "../shared";
@@ -936,6 +937,42 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
       expect(result.destroyed).toEqual(deployedResources());
       expect(s.engine.applied.map(({ kind }) => kind)).toEqual(["unprotect", "destroy"]);
       expect(existsSync(mailcowSecretsFile(s.deps.paths))).toBe(false);
+    } finally {
+      close();
+    }
+  });
+
+  it("says that a mail server's DNS records are gone when its deletion is refused (103)", async () => {
+    const close = setMailServerEnabledForTests(true);
+    try {
+      const base = mailPlan({ cloud: true });
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, name: "shop" },
+        deployment: { ...deployedPlan().deployment, url: undefined },
+      });
+      const s = await setup({
+        plan,
+        answer: (request) => !request.title.startsWith("Delete shop"),
+      });
+      const zone = mailZone([
+        {
+          type: "MX",
+          name: "example.com",
+          content: "mail.example.com",
+          priority: 10,
+          comment: OPSCREW_MANAGED_COMMENT,
+        },
+      ]);
+      const error = await runDestroy(s.deps, {
+        services: { ...s.services, sharedCloudflare: zone.client },
+        snapshot: false,
+      }).catch((e: unknown) => e);
+      expect(zone.all).toEqual([]);
+      expect(error).toMatchObject({ code: "APPROVAL_REFUSED" });
+      expect((error as OpsCrewError).message).toContain("Nothing else was deleted.");
+      expect((error as OpsCrewError).message).toContain("DNS records are deleted already");
+      expect((error as OpsCrewError).hint).toContain("`opscrew provision`");
     } finally {
       close();
     }

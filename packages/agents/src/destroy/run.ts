@@ -105,7 +105,7 @@ import {
   snapshotKeptNote,
 } from "./deletion";
 import { removeDeploymentRecords } from "./dnssrv";
-import { mailDnsRemovalText, planMailDnsRemoval, removeMailDns } from "./mail-dns";
+import { mailDnsRemovalText, planMailDnsRemoval, removeMailDns, withoutMailDns } from "./mail-dns";
 import { leaveSharedMonitoring, requireNoMonitoringSenders } from "./monitoring";
 import { destroyOwnServer, offsiteCopiesStay } from "./own";
 import { destroyOwnSwarm } from "./own-swarm";
@@ -956,6 +956,7 @@ async function destroyDeployment(
   let ownApprovals: ApprovalRecord[] = [];
   let monitoringApprovals: ApprovalRecord[] = [];
   let mailDnsApproval: ApprovalRecord | undefined;
+  let serverGone = false;
   try {
     // Another environment's monitoring server this one sends to: left first, over its
     // owner's login, while nothing is deleted yet.
@@ -994,6 +995,7 @@ async function destroyDeployment(
       addresses: preview.addresses,
       serverIds,
     });
+    serverGone = true;
     if (bucket !== undefined && bucket.bucket.provider !== "r2") {
       bucketDeleted = await deleteBucket(bucket, {
         ...(services.sleep ? { sleep: services.sleep } : {}),
@@ -1007,6 +1009,8 @@ async function destroyDeployment(
       deleteData: options.deleteData === true,
       services,
     });
+  } catch (error) {
+    throw mailDnsApproval !== undefined && !serverGone ? withoutMailDns(deps, error) : error;
   } finally {
     if (bucket !== undefined) await discardBucketDeletion(bucket);
   }

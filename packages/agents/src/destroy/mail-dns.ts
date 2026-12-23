@@ -8,6 +8,7 @@ import {
   type CloudflareDnsRecord,
   OPSCREW_MANAGED_COMMENT,
 } from "@opscrew/connector-cloudflare";
+import { HostApplyError } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord } from "@opscrew/contracts";
 import {
   canonicalJson,
@@ -241,4 +242,28 @@ export async function removeMailDns(
   }
   deps.reporter.success(`Deleted ${deleted.length} mail DNS records.`);
   return approval;
+}
+
+/**
+ * A stop after {@link removeMailDns} deleted the records and before the mail server went: it says
+ * they are gone, and what writes them again. A host apply's error keeps its own words (the steps it
+ * applied), so there it is said beside it.
+ */
+export function withoutMailDns(deps: Pick<PhaseDeps, "reporter">, error: unknown): unknown {
+  const gone =
+    "The mail domain's DNS records are deleted already, so other mail servers no longer find this one.";
+  const back = "To keep the mail server, run `opscrew provision`, which writes them again.";
+  if (!(error instanceof OpsCrewError) || error instanceof HostApplyError) {
+    deps.reporter.warn(`${gone} ${back}`);
+    return error;
+  }
+  const message = error.message.replace(
+    /\b([Nn])othing (in Cloudflare )?was (deleted|changed)\b/g,
+    (_all, n: string, where: string | undefined, what: string) =>
+      `${n}othing else ${where ?? ""}was ${what}`,
+  );
+  return new OpsCrewError(error.code, `${message} ${gone}`, {
+    hint: error.hint === undefined ? back : `${error.hint} ${back}`,
+    cause: error,
+  });
 }

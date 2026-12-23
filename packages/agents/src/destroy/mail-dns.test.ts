@@ -193,6 +193,22 @@ describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", (
     });
   });
 
+  it("says that the DNS records are gone when a later approval is refused, and who writes them", async () => {
+    let refuse = false;
+    const s = await deployed({ answer: (r) => !(refuse && r.kind === "host-apply") });
+    refuse = true;
+    const error = await destroy(s).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "APPROVAL_REFUSED",
+      message: expect.stringContaining("DNS records are deleted already"),
+      hint: expect.stringContaining("run `opscrew provision`, which writes them again"),
+    });
+    expect(s.zone.all.map((r) => r.content)).toEqual(['"site=1"']);
+    refuse = false;
+    await runProvision(s.deps, { services: s.services, hostKey: ED25519_FINGERPRINT });
+    expect(s.zone.all.some((r) => r.type === "MX")).toBe(true);
+  });
+
   it("deletes nothing when the DNS removal is refused", async () => {
     let refuse = false;
     const s = await deployed({ answer: () => !refuse });
