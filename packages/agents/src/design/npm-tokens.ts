@@ -127,7 +127,12 @@ export function emptiesNpmTokens(file: string, text: string): boolean {
   if (!file.endsWith(".yml")) return true;
   const [before, then] = [yarnDocument(text), yarnDocument(after)];
   if (before.errors.length > 0 || then.errors.length > 0) return false;
-  return JSON.stringify(emptied(before.toJS())) === JSON.stringify(then.toJS());
+  try {
+    return JSON.stringify(emptied(before.toJS())) === JSON.stringify(then.toJS());
+  } catch {
+    // An alias whose anchor was in the emptied value, or too many aliases to follow.
+    return false;
+  }
 }
 
 /** What design says of the settings files with a token in a repository. */
