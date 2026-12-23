@@ -462,6 +462,9 @@ const SLOW = 900_000;
 /** Where the install step starts to write root-owned files. */
 const INSTALL_WRITES = 'write_b64 "$SCRIPT" 0755';
 
+const NOT_DEPLOYED =
+  "The plan has no copy of worker mailer on w-2, and there was none to stop: the app isn't deployed there.";
+
 /** Runs the autoscale step's apply script up to `until`: the part before its root-owned files. */
 function applyPart(
   fleet: Fleet,
@@ -1112,7 +1115,7 @@ mkdir -p "$R/apps/shop/.snapshots"; : > "$R/apps/shop/.snapshots/.held"`,
         fleet.write("systemctl", "");
         const failed = applyPart(fleet, next, INSTALL_WRITES, 1);
         expect(failed.stderr).toContain(
-          `The plan has no copy of worker mailer on w-2, but the one there couldn't be stopped: ${why}. The controller goes on with its earlier recipe`,
+          `The plan has no copy of worker mailer on w-2, but the one there couldn't be stopped: ${why}. If w-2 is gone for good, take it out of \`servers\`; if it was recreated, put mailer back on it, run \`opscrew provision\`, then take mailer off again. The controller goes on with its earlier recipe`,
         );
         expect(failed.events).not.toContain("stop w-2 mailer");
         expect(fleet.active()).toEqual(["app", "w-2", "w-3"]);
@@ -1142,6 +1145,23 @@ mkdir -p "$R/apps/shop/.snapshots"; : > "$R/apps/shop/.snapshots/.held"`,
       const refused = applyPart(fleet, next, INSTALL_WRITES);
       expect(refused.notes).toHaveLength(1);
       expect(refused.notes[0]).toMatch(/docker compose -p shop -f \S+compose\.yaml stop mailer$/);
+
+      // The app never got there, so no copy runs: said, and it holds nothing up.
+      for (const answer of ["app-dir", "compose-missing"]) {
+        listed();
+        fleet.write("refuse-w-2", `opscrew-copy-control: refused ${answer}\n`);
+        expect([answer, applyPart(fleet, next, INSTALL_WRITES)]).toEqual([
+          answer,
+          { events: [], notes: [NOT_DEPLOYED], stderr: "" },
+        ]);
+        expect(fleet.active()).toEqual(["app", "w-3"]);
+        // Only that answer on a line of its own.
+        listed();
+        fleet.write("refuse-w-2", `sh: opscrew-copy-control: refused ${answer}: not found\n`);
+        expect(applyPart(fleet, next, INSTALL_WRITES, 1).stderr).toContain(
+          "couldn't be stopped: its copy command failed.",
+        );
+      }
       rmSync(join(fleet.root, "refuse-w-2"));
 
       // Given to another scaled worker: its key line's own step stopped the copy before this one.
@@ -1286,6 +1306,7 @@ mkdir -p "$R/apps/shop/.snapshots"; : > "$R/apps/shop/.snapshots/.held"`,
       const until = 'if [ "$SHARED" = yes ]; then';
       const failed = applyPart(fleet, undefined, until, 1, planCopies);
       expect(failed.stderr).toContain("The plan has no copy of worker mailer on w-2");
+      expect(failed.stderr).toContain("If w-2 is gone for good, take it out of `servers`;");
       expect(failed.events).toEqual([]);
       expect(fleet.read("systemctl")).toMatch(/\nstart opscrew-autoscale@shop\.timer\n$/);
       expect(fleet.read("systemctl")).not.toContain("disable");
@@ -1299,4 +1320,34 @@ mkdir -p "$R/apps/shop/.snapshots"; : > "$R/apps/shop/.snapshots/.held"`,
     },
     SLOW,
   );
+
+  it.each(["app-dir", "compose-missing"])(
+    "removes the controller when the copy command on a dropped server says %s: the app never got there",
+    async (answer) => {
+      const fleet = await Fleet.create(workersOnly());
+      fleet.set("app", "mailer", 1);
+      fleet.write("refuse-w-2", `opscrew-copy-control: refused ${answer}\n`);
+      const planCopies = { servers: ["w-2"], workers: { mailer: [] } };
+      const until = 'if [ "$SHARED" = yes ]; then';
+      expect(applyPart(fleet, undefined, until, 0, planCopies)).toEqual({
+        events: ["start app mailer"],
+        notes: [NOT_DEPLOYED],
+        stderr: "",
+      });
+      expect(existsSync(join(fleet.ctrl, "autoscale.json"))).toBe(false);
+    },
+    SLOW,
+  );
+
+  it("speaks of a worker's copy only as an earlier plan's when the app may have none", () => {
+    const [step] = planAutoscale({
+      app: "shop",
+      desired: undefined,
+      remove: true,
+      planCopies: { servers: ["web-2"], workers: {} },
+      facts: parseAutoscaleFacts(`version 4\napp shop\napp shop recipe 644 root ${"9".repeat(64)}`),
+    }).steps;
+    expect(step?.reason).toContain("If an earlier plan scaled a worker, its copy stops");
+    expect(step?.reason?.match(/worker/g)).toHaveLength(1);
+  });
 });

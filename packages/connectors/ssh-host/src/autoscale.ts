@@ -1360,7 +1360,7 @@ export function autoscaleStep(
       scope: "app",
       state: "change",
       reason:
-        "scaling.autoscale is not enabled in the plan; stops and removes the autoscaling timer, drop-ins, recipe, and state (keeping actions.log), starts any stopped copies that the plan still has, stops a worker's copy where it no longer has one, and restores all web copies to the front upstreams.",
+        "scaling.autoscale is not enabled in the plan; stops and removes the autoscaling timer, drop-ins, recipe, and state (keeping actions.log), starts any stopped copies that the plan still has, and restores all web copies to the front upstreams. If an earlier plan scaled a worker, its copy stops after its current job on each server where this plan no longer has it.",
       params: {
         remove: true,
         apps: app,
@@ -1629,8 +1629,11 @@ worker_command() { # server, command; ssh's or the copy command's exit code, and
 # The key's own answer to a worker it doesn't name. Exit code 2 alone says nothing: a shell that can't
 # write a file ends with it too.
 key_refused() { printf '%s\\n' "$WC_OUT" | grep -qxE 'opscrew-copy-control: refused (worker|command)'; }
+# The copy command's own answer on a server where no deploy put the app yet: no copy can run there.
+app_missing() { printf '%s\\n' "$WC_OUT" | grep -qxE 'opscrew-copy-control: refused (app-dir|compose-missing)'; }
 why_not() { # exit code of worker_command
   if key_refused; then echo "the controller's key there no longer names it"; return 0; fi
+  if app_missing; then echo "the app isn't deployed there"; return 0; fi
   case "$1" in
     ${COPY_CONTROL_BUSY_EXIT}) echo "a deploy, a restore or a rotation is at work there" ;;
     124 | 255) echo "the server doesn't answer" ;;
@@ -1695,10 +1698,13 @@ stop_left_copies() { # app, [new recipe]
         still_runs "$_sl_s" "$_sl_w"
       elif key_refused; then
         note "The plan has no copy of worker $_sl_w on $_sl_s, and the controller's key can't stop one there. If it still runs, stop it on that server: $_sl_by_hand"
+      elif app_missing; then
+        note "The plan has no copy of worker $_sl_w on $_sl_s, and there was none to stop: the app isn't deployed there."
       else
         case "$PLAN_KNOWN $PLAN_SERVERS " in
           "no "* | *" $_sl_s "*)
-            LEFT_WHY="The plan has no copy of worker $_sl_w on $_sl_s, but the one there couldn't be stopped: $(why_not "$_sl_code"). The controller goes on with its earlier recipe"
+            # The way out comes before the list of workers: a long message is cut at its end.
+            LEFT_WHY="The plan has no copy of worker $_sl_w on $_sl_s, but the one there couldn't be stopped: $(why_not "$_sl_code"). If $_sl_s is gone for good, take it out of \\\`servers\\\`; if it was recreated, put $_sl_w back on it, run \\\`opscrew provision\\\`, then take $_sl_w off again. The controller goes on with its earlier recipe"
             if [ -n "\${2:-}" ]; then
               _sl_not=$(rekeyed_workers "$2" | tr '\\n' ' ')
               if [ -n "$_sl_not" ]; then LEFT_WHY="$LEFT_WHY, but doesn't scale these until this command finishes: \${_sl_not% }"; fi

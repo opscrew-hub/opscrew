@@ -390,7 +390,9 @@ describe("the copy-control step with workers", () => {
       planWorkers: ["reports"],
     }).steps;
     expect(moved?.params).toMatchObject({ workers: "reports", planWorkers: "reports" });
-    expect(moved?.reason).toContain("of a worker that this plan no longer has on this server");
+    expect(moved?.reason).toBe(
+      "If an earlier plan scaled a worker here that this plan no longer has on this server, its copy stops after its current job.",
+    );
     const line = copyControlKeyLine(KEY, "shop", ["mailer", "reports"]);
     expect(line).toMatch(/^restrict,command="[^"]+ shop --workers mailer,reports" ssh-ed25519 /);
     expect(line).toMatch(new RegExp(COPY_CONTROL_KEY_LINE_RE));

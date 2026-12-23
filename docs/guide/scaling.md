@@ -568,8 +568,10 @@ after its current job, also when you stop scaling it in the same edit. This come
 bounds are in place or the controller goes. The command says when a copy is still busy: let it finish
 before you restore a snapshot. If that server doesn't answer, or a deploy is at work on it, the
 command stops and says so, and the controller goes on with its earlier bounds, or names the workers
-that don't scale meanwhile: run it again. A server that you took out of the plan altogether holds
-nothing up; the command says when a copy may still run there.
+that don't scale meanwhile: run it again. If the server is gone for good, take it out of `servers`.
+If you recreated it, put the worker back on it, run `npx opscrew provision`, then take it off again.
+Two kinds of servers hold nothing up: one that your app was never deployed to, and one that you took
+out of the plan altogether, where the command says when a copy may still run.
 
 ## On-demand cloud pool autoscaling (version 2)
 

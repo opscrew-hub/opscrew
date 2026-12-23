@@ -863,7 +863,7 @@ export function buildCopyControlStep(
       ...(desired.planWorkers !== undefined && !inPlace
         ? {
             reason:
-              "A copy that an earlier plan scaled here, of a worker that this plan no longer has on this server, stops after its current job.",
+              "If an earlier plan scaled a worker here that this plan no longer has on this server, its copy stops after its current job.",
           }
         : {}),
       params: parsed.data,
