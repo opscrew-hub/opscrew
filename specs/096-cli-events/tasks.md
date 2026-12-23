@@ -33,7 +33,7 @@ is the spec's user story n.
 
 ## Wave 1: the mode
 
-- [ ] T9601 [US1] [US2] The protocol and the session in `packages/cli/src/ui/events/`
+- [x] T9601 [US1] [US2] The protocol and the session in `packages/cli/src/ui/events/`
   - **Owns:** `ui/events/protocol.ts`, `ui/events/session.ts`, their tests.
   - **Reads:** D2; contracts/events-protocol.md; data-model.md.
   - **Accept:**
@@ -49,7 +49,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/cli`, then `pnpm --filter @opscrew/cli exec vitest run --maxWorkers=2 src/ui/events`.
   - **Effort:** high.
 
-- [ ] T9602 [US1] Prompts and approvals over the session in `packages/cli/src/ui/events/`
+- [x] T9602 [US1] Prompts and approvals over the session in `packages/cli/src/ui/events/`
   - **Owns:** `ui/events/prompts.ts`, `ui/events/approval.ts`, their tests.
   - **Reads:** D3, D4; R1, R4; `ui/prompts.ts`, `approval.ts` (`InteractiveApprovalHandler`,
     `askTypedName`, `approvalRequestLines`).
@@ -69,7 +69,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/cli`, then `pnpm --filter @opscrew/cli exec vitest run --maxWorkers=2 src/ui/events`.
   - **Effort:** high.
 
-- [ ] T9603 [US1] [US2] The flags, the context and the output in `packages/cli/src/`
+- [x] T9603 [US1] [US2] The flags, the context and the output in `packages/cli/src/`
   - **Owns:** `program.ts` (the `--ui`, `--ui-client`, `--ui-timeout`, `--ui-passwords` global
     options and their refusals), `context.ts` (`ui?: "terminal" | "events"` on `CliContext`),
     `deps.ts` (the event services), `ui/events/context.ts`, `ui/events/output.ts`, their tests;
@@ -92,7 +92,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/cli`, then `pnpm --filter @opscrew/cli exec vitest run --maxWorkers=2 src/ui/events src/program src/deps`.
   - **Effort:** xhigh.
 
-- [ ] T9604 [US1] The `result` line in `packages/cli/src/bin.ts` and `exit.ts`
+- [x] T9604 [US1] The `result` line in `packages/cli/src/bin.ts` and `exit.ts`
   - **Owns:** `bin.ts`, `exit.ts` (event-mode result only), `ui/events/result.ts`, their tests.
   - **Reads:** D8.
   - **Depends:** T9603.
@@ -107,7 +107,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/cli`, then `pnpm --filter @opscrew/cli exec vitest run --maxWorkers=2 src/ui/events src/exit src/bin`.
   - **Effort:** high.
 
-- [ ] T9605 [US3] Passwords and secrets shown once
+- [x] T9605 [US3] Passwords and secrets shown once
   - **Owns:** `ui/events/prompts.ts` (the `password` method), `ui/events/context.ts`
     (`showOnce`), the event-mode refusal at the start of `commands/vpn.ts`'s `grant` and of
     `commands/wordpress.ts`, the event-mode refusal of the standard-input readers (`values set`
@@ -137,7 +137,7 @@ is the spec's user story n.
 
 ## Wave 2: every command
 
-- [ ] T9606 [US1] [US2] [US3] The sweep in `packages/cli/src/ui/events/commands.test.ts`
+- [x] T9606 [US1] [US2] [US3] The sweep in `packages/cli/src/ui/events/commands.test.ts`
   - **Owns:** `ui/events/commands.test.ts`.
   - **Reads:** spec's acceptance scenarios; the existing command tests' fixtures.
   - **Depends:** T9601-T9605.
@@ -156,7 +156,7 @@ is the spec's user story n.
 
 ## Wave 3: the MCP tools (US4)
 
-- [ ] T9607 [P] [US4] `opscrew_rollback` in `packages/mcp-server/src/tools/rollback.ts`
+- [x] T9607 [P] [US4] `opscrew_rollback` in `packages/mcp-server/src/tools/rollback.ts`
   - **Owns:** `tools/rollback.ts`, its test, its registration in the tools index, and in
     `tools/environments.ts` only `opscrew_promote`'s description sentence about rollbacks.
   - **Reads:** D9; R5; `tools/dialog-tool.ts`, `tools/environments.ts` (`opscrew_promote`),
@@ -173,7 +173,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/mcp-server`, then `pnpm --filter @opscrew/mcp-server exec vitest run --maxWorkers=2 src/tools/rollback`.
   - **Effort:** high.
 
-- [ ] T9608 [P] [US4] `opscrew_restore` in `packages/mcp-server/src/tools/restore.ts`
+- [x] T9608 [P] [US4] `opscrew_restore` in `packages/mcp-server/src/tools/restore.ts`
   - **Owns:** `tools/restore.ts`, its test, its registration in the tools index.
   - **Reads:** D9; R5; `packages/cli/src/commands/restore.ts`, `agents/src/snapshot`.
   - **Accept:**
@@ -184,7 +184,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/mcp-server`, then `pnpm --filter @opscrew/mcp-server exec vitest run --maxWorkers=2 src/tools/restore`.
   - **Effort:** high.
 
-- [ ] T9609 [US4] The skills and the generated lists
+- [x] T9609 [US4] The skills and the generated lists
   - **Owns:** `plugin/skills/opscrew-troubleshoot/SKILL.md`, `plugin/skills/opscrew-snapshots/SKILL.md`,
     the MCP server's instructions text, and the files the tool-list generator writes; also (lead,
     2026-12-20, from T9607/T9608's report) the descriptions of `opscrew_status`
@@ -203,7 +203,7 @@ is the spec's user story n.
 
 ## Wave 4: the guide and the gate
 
-- [ ] T9610 The protocol page in `docs/guide/cli-events.md`
+- [x] T9610 The protocol page in `docs/guide/cli-events.md`
   - **Owns:** `docs/guide/cli-events.md`, its link in the guide's index, and `docs/guide/snapshots.md`'s line on restores staying in the terminal (lead, 2026-12-20).
   - **Reads:** contracts/events-protocol.md.
   - **Accept:** a client author can write a client from the page alone: the flags, each line with
@@ -211,7 +211,7 @@ is the spec's user story n.
   - **Verify:** the docs check, if one exists for the guide.
   - **Effort:** medium.
 
-- [ ] T9611 (lead) The gate
+- [x] T9611 (lead) The gate
   - **Accept:** the full check passes on the pull request's head; the review's findings are all
     fixed; `CHANGELOG.md`'s upcoming section names the mode and the two tools; the extension's
     session is told when it merges.
