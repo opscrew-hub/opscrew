@@ -27,7 +27,12 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type Architecture, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type Architecture,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDesign } from "../design";
 import { runDestroy } from "../destroy";
@@ -47,6 +52,7 @@ import {
   euCatalog,
   FakeDestroyGitHub,
   FakeEngine,
+  FakeGitPlatform,
   FakeHostServer,
   fakeSharedCloudflare,
   freshFacts,
@@ -63,6 +69,9 @@ import {
   sharedServerProject,
   withOtherApp,
 } from "../testing";
+import { exportFacts } from "./facts";
+import { joinPhase, readJoinRequest } from "./join";
+import { joinRequest } from "./request";
 
 /** The first game's app and the second's. */
 const FIRST = "shop";
@@ -315,10 +324,14 @@ async function computer() {
 type Computer = Awaited<ReturnType<typeof computer>>;
 
 /** The Valheim world `name` in a git project of its own, analysed and declared, not designed. */
-async function world(name: string, at: Computer, provider: "hetzner" | "own") {
+async function world(
+  name: string,
+  at: Computer,
+  provider: "hetzner" | "own",
+  origin = `https://github.com/example/${name}.git`,
+) {
   const project = await createProject();
   await rm(join(project.root, "opscrew", "plan.yaml"));
-  const origin = `https://github.com/example/${name}.git`;
   await project.git(project.root, "remote", "set-url", "origin", origin);
   const handler = new ScriptedApprovalHandler(() => true);
   const env: Record<string, string | undefined> = {
@@ -653,6 +666,68 @@ describe.skipIf(!findExecutable("git"))(
       expect((await c.design()).plan.target).not.toHaveProperty("sharedPorts");
 
       await expectNoSecret(c.at, server, first, second);
+    });
+
+    it("lets a second game whose repository is on GitLab join from its request (102)", async () => {
+      const c = await createdWorld();
+      const { server, first } = c;
+      const token = fakeSecret("gitlab-token");
+      const origin = `https://oauth2:${token}@gitlab.com/example/games/${SECOND}.git`;
+      const second = await world(SECOND, c.at, "own", origin);
+      const { deps } = second;
+      const { paths } = deps;
+      await recordOwnServer(paths, {
+        host: SERVER_IPV4,
+        port: 22,
+        user: "deploy",
+        agent: false,
+        keyPath: paths.files.deployKey,
+        shares: { facts: await exportFacts(first.deps) },
+        hostKey: ED25519_FINGERPRINT,
+        joined: true,
+      });
+      const request = readJoinRequest(JSON.stringify(await joinRequest(deps)), "--request");
+      const repository = `https://gitlab.com/example/games/${SECOND}`;
+      expect(request).toMatchObject({ app: SECOND, repository });
+      const joined = await joinPhase(first.deps, request, {
+        services: { remote: gameRemote, host: server },
+      });
+      expect(joined.applied).toBe(true);
+
+      const ownServer = await inspectOwnServerForDesign(deps, {
+        services: { host: server, remote: (connection) => gameRemote(connection.host) },
+      });
+      const { plan } = await runDesign(deps, { ownServer });
+      const { branch } = plan.cicd;
+      const cicd = { provider: "gitlab-ci", registry: "gitlab-registry", branch };
+      await writeArtifact("plan", paths.files.plan, DeployPlanSchema.parse({ ...plan, cicd }));
+      const gitPlatform = Object.assign(new FakeGitPlatform(), {
+        restrictPipelineVariables: async () => undefined,
+      }).client;
+      await runProvision(deps, {
+        services: { ...ownServices(second, server, SERVER_IPV4), github: null, gitPlatform },
+      });
+      expect(server.parts(SECOND)).toMatchObject({
+        record: { repository, shares: { app: FIRST }, web: false },
+        game: { unit: true, home: true },
+      });
+
+      // Joined again after its own provision: the same repository, so the plan has no finding.
+      const planned = await joinPhase(first.deps, request, {
+        planOnly: true,
+        services: { remote: gameRemote, host: server },
+      });
+      expect(planned.plan.findings).toEqual([]);
+      const said = JSON.stringify([
+        request,
+        server.applied.map((applied) => applied.plan),
+        ...[first, second].map((w) => [
+          w.deps.reporter.text(),
+          w.deps.audit.entries,
+          w.handler.requests,
+        ]),
+      ]);
+      expect(said).not.toContain(token);
     });
 
     it("refuses the second game before any change once the server is too small for it", async () => {

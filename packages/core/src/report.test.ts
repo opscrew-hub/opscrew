@@ -229,6 +229,8 @@ describe("report.json v1 (Feature 041)", () => {
       "octo org/second-game",
       "/second-game",
       "octo-org/",
+      // Only GitHub gives a key to seal to.
+      "https://gitlab.com/octo-org/second-game",
     ])("refuses the repository place %s, which is not owner/repo", (repository) => {
       const report = sampleReport({
         secrets: [
@@ -249,6 +251,42 @@ describe("report.json v1 (Feature 041)", () => {
       expect(RunReportSchema.parse(sampleReport({ joinRequest: keyed })).joinRequest).toEqual(
         keyed,
       );
+    });
+
+    it.each([
+      "https://gitlab.com/octo-org/games/second-game",
+      "https://codeberg.org/octo-org/second-game",
+      "https://git.example.com:8443/Octo-Org/second_game.v2",
+      "https://dev.azure.com/octo-org/web/second-game",
+    ])("takes a join request from %s", (repository) => {
+      const request = { ...joinRequest, repository };
+      const report = RunReportSchema.parse(sampleReport({ joinRequest: request }));
+      expect(report.joinRequest).toEqual(request);
+      expect(redactRunReport(report, new Redactor()).joinRequest).toEqual(request);
+    });
+
+    const token = fakeSecret("gitlab-token");
+    it.each([
+      ["a user and a password", `https://oauth2:${token}@gitlab.com/octo-org/second-game`],
+      ["a user", `https://${token}@gitlab.com/octo-org/second-game`],
+      ["a query", `https://gitlab.com/octo-org/second-game?private_token=${token}`],
+      ["a fragment", `https://gitlab.com/octo-org/second-game#${token}`],
+      ["no path", "https://gitlab.com/"],
+      ["one name for a path", "https://gitlab.com/second-game"],
+      ["a path that leaves its folder", "https://gitlab.com/octo-org/.."],
+      ["http", "http://gitlab.com/octo-org/second-game"],
+      ["shell characters", "https://gitlab.com/octo-org/$(id)"],
+      ["a line break at its end", "https://gitlab.com/octo-org/second-game\n"],
+      ["GitHub's address, not owner/repo", "https://github.com/octo-org/second-game"],
+      ["GitHub's address with a port", "https://github.com:443/octo-org/second-game"],
+    ])("refuses a join request's repository with %s, and never repeats it", (_name, repository) => {
+      const report = sampleReport({ joinRequest: { ...joinRequest, repository } });
+      const parsed = RunReportSchema.safeParse(report);
+      expect(parsed.success).toBe(false);
+      const said = JSON.stringify(parsed.error?.issues);
+      expect(said).toContain("must be owner/repo on GitHub, or the https:// address");
+      expect(said).not.toContain(token);
+      expect(said).not.toContain(repository);
     });
 
     it.each([
