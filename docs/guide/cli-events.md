@@ -129,10 +129,16 @@ A failure carries the error's `code`, `message` and, when there is one, `hint`, 
 
 An unexpected error (a bug, not one of OpsCrew's own) has `code` `INTERNAL` and never a stack trace.
 
-A command that reports its own outcome and then stops with exit code 1 (failed checks of `opscrew
-verify`, `opscrew secure` or `opscrew init`, findings at `opscrew scan --fail-on`, drift found by
-`opscrew drift`) ends with a `result` without `code`, `message` or `hint`; the `progress` lines
-before it say what failed and what to do.
+A command that reports its own outcome and then stops with exit code 1 ends with a `result` without
+`code`, `message` or `hint`; the `progress` lines before it say what happened and what to do:
+
+- failed checks of `opscrew verify`, `opscrew secure` or `opscrew init`;
+- findings at `opscrew scan --fail-on`, and drift found by `opscrew drift`;
+- workflow files `opscrew workflows check` finds affected by a known problem;
+- a restore drill (`opscrew restore --drill`) that didn't pass;
+- a move that isn't finished yet, such as one waiting for you to merge a pull request: `opscrew
+  retarget`, `opscrew cloudflare move` or `opscrew game migrate`;
+- a report `opscrew bug-report publish` didn't post, for example because you declined.
 
 With `--plan-only`, a success lists every plan the run stopped before, each needing its own
 approval, and `approve`, the exact command that applies them, when the terminal prints one:
