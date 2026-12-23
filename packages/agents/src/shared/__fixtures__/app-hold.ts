@@ -24,6 +24,10 @@ export class FakeHold {
 
   /** The answer to a command of the hold or of `readAppControl`; `undefined` to any other. */
   answer(command: string, input = ""): CommandResult | undefined {
+    if (input.includes("read the app's hold")) {
+      const mine = /in '([^']+)'/.exec(input)?.[1] ?? "?";
+      return ok(this.line?.startsWith(mine) === true ? "ours\n" : "");
+    }
     if (input.includes("take the app's hold")) return this.take(input);
     if (input.includes("release the app's hold")) return this.release(input);
     return `${input}${command}`.includes("app-control.read") ? ok(this.reading()) : undefined;

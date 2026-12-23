@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import type { CommandResult, RemoteRunOptions } from "@opscrew/contracts";
 import { NodeCommandRunner } from "@opscrew/core";
 import type { DeployPlan, PlanService } from "@opscrew/plan-schema";
+import { stringify } from "yaml";
 import { copyServerAppEnv } from "../../shared";
 import { generatedValuesFile } from "../../shared/app-secrets";
 import { FakeHold } from "../../shared/__fixtures__/app-hold";
@@ -59,7 +60,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       input?.includes("pg_promote") ||
       input?.includes("txid_current") ||
       /the app's hold|app-control\.read/.test(`${input ?? ""}${command}`) ||
-      /docker update --restart=no|-mindepth 1 -delete|^cat \/srv|cat > \/srv|--force-recreate (app|db-pooler|mailer)|service=app --format|opscrew-agent/.test(
+      /docker update --restart=no|RestartPolicy|-mindepth 1 -delete|^cat \/srv|cat > \/srv|--force-recreate (app|db-pooler|mailer)|service=app --format|opscrew-agent/.test(
         command,
       );
     if (!own) {
@@ -91,6 +92,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       seen("proveWrite");
       return state.inRecovery ? { exitCode: 3, stdout: "", stderr: "read-only" } : ok("1\n");
     }
+    if (command.includes("RestartPolicy")) return ok(state.restartOff ? "no\n" : "unless-stopped\n");
     if (command.includes("docker update --restart=no")) {
       seen("fence");
       state.restartOff = true;
@@ -188,6 +190,8 @@ export async function switchWorld(o: ReplicaWorldOptions = {}) {
     log.push("github: pause");
     return setVariable(...args);
   };
+  // The deploys' branch holds the plan as it is on this computer now.
+  Object.assign(github, { fileText: async () => stringify(w.plan) });
   const services = { ...w.services, github };
   const standbyAddress = w.plan.network?.members.find((m) => m.name === "standby")?.address ?? "";
   return { ...w, log, state, secrets, github, services, standbyAddress };

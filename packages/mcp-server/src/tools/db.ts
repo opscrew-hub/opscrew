@@ -113,12 +113,22 @@ export function registerDbTools(
         const wanted = planHash.toLowerCase();
         const dialogs = dialogHandler(deps, ctx);
         let changed: string | undefined;
+        /** The reviewed plan's dialog was shown; what follows it is shown in full in its own. */
+        let asked = false;
+        let ended = false;
         const approvals: ApprovalHandler = {
           request: async (request) => {
             if (request.planHash === undefined || request.planHash.toLowerCase() === wanted) {
+              asked = true;
               return dialogs.request(request);
             }
-            changed = request.planHash;
+            if (asked) {
+              // Not promoted: whether to end what an earlier run of it left instead.
+              const decision = await dialogs.request(request);
+              ended = decision.approved;
+              return decision;
+            }
+            changed ??= request.planHash;
             return refuse(
               `the plan changed since the user reviewed it: its hash is now ${changed}`,
             );
@@ -138,8 +148,14 @@ export function registerDbTools(
           }
           throw error;
         }
+        if (ended) {
+          return {
+            text: `Nothing was promoted. The user ended the promotion that an earlier run left part way: the database stays on its server, and nothing holds the app.`,
+            data: { ended: true, approvals: dialogs.decisions },
+          };
+        }
         return {
-          text: `Promoted the standby (promotion ${wanted}): it is the primary now, and the app answers there. Next: the user runs \`npx opscrew provision${flag}\` to publish the rewritten files and resume the deploys, then \`npx opscrew db replica rebuild${database === undefined ? "" : ` ${database}`}${flag}\` in a terminal to make the old primary the standby again.`,
+          text: `Promoted the standby (promotion ${wanted}): it is the primary now, and the app uses it. Next: the user runs \`npx opscrew provision${flag}\` to publish the rewritten files and resume the deploys, then \`npx opscrew db replica rebuild${database === undefined ? "" : ` ${database}`}${flag}\` in a terminal to make the old primary the standby again.`,
           data: { promotionHash: wanted, approvals: dialogs.decisions },
         };
       }),

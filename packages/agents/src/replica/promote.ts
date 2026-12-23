@@ -92,6 +92,7 @@ import {
   type ServerCommand,
   shownCommand,
 } from "./commands";
+import { endLeftPromotion, endPause, leftPromotion } from "./left-over";
 import {
   type PrimaryReading,
   parsePrimaryReading,
@@ -337,10 +338,13 @@ function lagLine(
  *   until both are given;
  * - then, each audited: the deploys paused (`OPSCREW_DEPLOY_PAUSED`) and the wait until none
  *   runs; the app held on each server until the end, which a run that stops before the fence
- *   takes back and a later one leaves for the next run; `fence` on the old primary; `promote` (not again when an earlier run did it) and
+ *   takes back, with the pause, and a later one leaves for the next run; `fence` on the old primary; `promote` (not again when an earlier run did it) and
  *   `proveWrite` on the standby; the pooler beside it restarted; on every server that runs the app
  *   the env files rewritten from the rendering of the promoted plan and the app's processes
  *   recreated, those the autoscaler has stopped without starting them; the health route checked; `opscrew/plan.yaml` rewritten (plan 20.).
+ *
+ * What a run left that was stopped before the fence ({@link leftPromotion}) can end without a
+ * promotion: when the plan is not approved, a second approval asks for that alone.
  *
  * The deploys stay paused until the next `opscrew provision` publishes the rewritten files.
  * Returns the plan as written.
@@ -442,18 +446,33 @@ export async function promoteReplica(
       : { marker: STOPPED_MARKER, whenStopped: "--no-start" }),
   };
   const hash = sha256Hex(canonicalJson(binding));
+  const holder: Holder = { by: "promotion", what: db, again };
+  const position = { plan, db, from, to, github, pause };
+  // Not in the hash: ending an earlier run's hold must not make the reviewed plan another one.
+  const left = await leftPromotion(position, holder, shell, {
+    servers: held,
+    primaryAnswers: probe.reading !== undefined,
+    promoted,
+  });
   const web = webProcessOf(plan);
   const health =
     web === undefined ? "its process check" : `http://app:${web.port}${web.healthPath}`;
   const lines = [
     `${db} switches to its standby on ${newWords}, which becomes the primary; ${db} on ${oldWords} is stopped for good.`,
+    ...(left === undefined
+      ? []
+      : [
+          left.endable
+            ? `An earlier run of this command stopped before it changed ${db}${left.servers.length === 0 ? "" : `, and the app is still held on ${listText(left.servers.map(serverWords))}`}. To end that promotion without promoting ${db}, don't approve this plan: OpsCrew then asks whether to end it.`
+            : `An earlier run of this command stopped part way, and ${db} on ${oldWords} no longer runs as before (or OpsCrew can't tell), so only running this command to its end ends its hold.`,
+        ]),
     ...(promoted
       ? [
           `${db} on ${newWords} takes writes already: an earlier run promoted it, so it is not promoted again.`,
         ]
       : [lagLine(db, standbyReading, probe, oldWords)]),
     `The app's deploys are paused (the repository variable ${DEPLOY_PAUSED_VARIABLE}; a deploy started meanwhile skips its deploy job) until the next \`npx opscrew provision\` publishes the new files, and OpsCrew waits until no deploy runs.`,
-    `Then the app is held on ${listText(held.map(serverWords))} until the end (${HOLD_FILE} in its folder${appServerDown ? "" : `, and ${STOPPED_MARKER} on the app's server`}), so no restore, start or stop and no autoscaler or crash-loop controller touches it meanwhile. After ${db} is stopped, only \`${again}\` ends a hold that a failed step left.`,
+    `Then the app is held on ${listText(held.map(serverWords))} until the end (${HOLD_FILE} in its folder${appServerDown ? "" : `, and ${STOPPED_MARKER} on the app's server`}), so no restore, start or stop and no autoscaler or crash-loop controller touches it meanwhile. A step that fails before ${db} is stopped ends the hold and the pause; after that, only \`${again}\` ends them.`,
     ...(probe.reachable
       ? [
           `On ${oldWords}, as deploy (stops ${db}${commands.pooler === undefined ? "" : " and its pooler"} with the restart off, so ${commands.pooler === undefined ? "it never starts" : "they never start"} again, even after a reboot):`,
@@ -502,6 +521,28 @@ export async function promoteReplica(
     `Typing ${to} approves it.`,
     `Promotion hash: ${hash}`,
   ];
+  /** What each server is held by; what an earlier run left first, until this one takes it on. */
+  const holds = new Map<string, HoldTaken>(left?.servers.map((server) => [server, "ours"]));
+  /** The servers in `holds`, the app's own last: it holds the controllers. */
+  const heldNow = () => held.filter((server) => holds.has(server)).reverse();
+  const audit = (action: string, server: string, detail?: string) =>
+    deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action,
+      phase: "provision",
+      target: `server ${server}`,
+      decision: "approved",
+      ...(detail === undefined ? {} : { detail }),
+    });
+  /** Ends the hold on `server`, with `since` only this run's; one that can't be ended stays in `holds`. */
+  const release = async (server: string, since?: string) => {
+    await releaseHold(deps, await shell(server), plan, holder, {
+      ...(since === undefined ? { runs: server === APP_SERVER } : { since }),
+    });
+    holds.delete(server);
+    await audit(`end the hold of the promotion of ${db}`, server);
+  };
   const approval = await deps.approvals.request({
     kind: "remote-exec",
     title: `Promote the standby of ${db} on ${newWords} and switch ${plan.app.name} (${key}) to it`,
@@ -511,7 +552,20 @@ export async function promoteReplica(
     confirmPhrase: to,
   });
   if (!approval.approved) {
-    throw typedApprovalRefused(`${db} was not promoted`, approval.reason, again, to, hash);
+    const refused = typedApprovalRefused(
+      `${db} was not promoted`,
+      approval.reason,
+      again,
+      to,
+      hash,
+    );
+    if (left?.endable !== true) throw refused;
+    await endLeftPromotion(deps, position, left, {
+      again,
+      refused,
+      release: (server) => release(server),
+    });
+    return plan;
   }
   if (!probe.reachable) {
     const off = await deps.approvals.request({
@@ -539,27 +593,27 @@ export async function promoteReplica(
   }
 
   const done: string[] = [];
-  const holder: Holder = { by: "promotion", what: db, again };
-  const holds = new Map<string, HoldTaken>();
   let fenced = false;
+  /** This run stopped before it changed anything, and nothing holds or pauses the app for it. */
+  let ended = false;
   /** The app was started on the new primary and passed its check. */
   let answers = false;
-  const stopped = (error: unknown) =>
-    new OpsCrewError(
+  const stopped = (error: unknown) => {
+    const changed =
+      done.length > 0
+        ? `Done so far: ${done.join("; ")}.`
+        : `Nothing was changed.${left !== undefined && ended ? " What an earlier run held or paused is ended too." : ""}`;
+    const stays =
+      " The app stays held until the promotion ends, so nothing else deploys, restores or scales it.";
+    return new OpsCrewError(
       codeOf(error),
-      `The promotion of ${db} stopped: ${failureReason(error)}. ${done.length === 0 ? "Nothing was changed." : `Done so far: ${done.join("; ")}.`}${holds.size === 0 ? "" : " The app stays held until the promotion ends, so nothing else deploys, restores or scales it."} opscrew/plan.yaml is unchanged.`,
-      { hint: `${hintOf(error)}Then run \`${again}\` again: it goes on from there.`, cause: error },
+      `The promotion of ${db} stopped: ${failureReason(error)}. ${changed}${holds.size === 0 ? "" : stays} opscrew/plan.yaml is unchanged.`,
+      {
+        hint: `${hintOf(error)}Then run \`${again}\` again${done.length > 0 ? ": it goes on from there" : ""}.`,
+        cause: error,
+      },
     );
-  const audit = (action: string, server: string, detail?: string) =>
-    deps.audit.append({
-      kind: "remote-exec",
-      actor: "opscrew",
-      action,
-      phase: "provision",
-      target: `server ${server}`,
-      decision: "approved",
-      ...(detail === undefined ? {} : { detail }),
-    });
+  };
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const hold = async (server: string, maySilent: boolean) => {
     const on = await shell(server);
@@ -586,27 +640,28 @@ export async function promoteReplica(
     );
     return taken;
   };
-  /** Ends the hold on `server`; one that can't be ended stays in `holds`. */
-  const release = async (server: string, since?: string) => {
-    await releaseHold(deps, await shell(server), plan, holder, {
-      ...(since === undefined ? {} : { since }),
-      runs: server === APP_SERVER,
-    });
-    holds.delete(server);
-    await audit(`end the hold of the promotion of ${db}`, server);
-  };
-  /** Before anything changed, the holds this run took go; one an earlier run left stays. */
+  /**
+   * Before this run changed anything, its holds and pause go, and those an earlier run left; those
+   * stay when the earlier run went further.
+   */
   const giveBack = async () => {
-    for (const [server, taken] of [...holds].reverse()) {
-      if (taken === "ours") continue;
+    const endable = left?.endable ?? true;
+    for (const server of heldNow()) {
+      if (holds.get(server) === "ours" && !endable) continue;
       try {
-        await release(server, at);
+        await release(server, endable ? undefined : at);
       } catch (error) {
         deps.reporter.warn(
-          `${failureReason(error)}. The app may stay held there until \`${again}\` has run to its end.`,
+          `${failureReason(error)}. The app may be held there still: once it answers, run \`${again}\` again, which goes on or ends that hold.`,
         );
       }
     }
+    // A pause without a hold would still stop every deploy; one that failed says how to end it.
+    const pauses = done.length > 0 || pause !== undefined;
+    if (!endable || holds.size > 0) return;
+    if (pauses && !(await endPause(deps, position))) return;
+    done.length = 0;
+    ended = true;
   };
   const sleep = services.sleep ?? realSleep;
   try {
@@ -753,7 +808,7 @@ export async function promoteReplica(
     answers = !appServerDown && !appStays;
     // Before the plan is written: run again after that, the command would refuse. The app's own
     // server last, so its controllers start nothing on a copy that is still held.
-    for (const server of [...holds.keys()].reverse()) await release(server);
+    for (const server of heldNow()) await release(server);
   } catch (error) {
     if (!fenced) await giveBack();
     throw stopped(error);

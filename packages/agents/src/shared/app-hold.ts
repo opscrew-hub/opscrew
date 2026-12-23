@@ -159,6 +159,29 @@ export async function takeHold(
   return result.stdout.trim() === "ours" ? "ours" : "new";
 }
 
+/**
+ * True when `holder`'s hold is on `shell`'s server, whenever it began (read-only); false too when
+ * the server can't say.
+ */
+export async function holdsApp(
+  shell: MoveShell,
+  plan: DeployPlan,
+  holder: Holder,
+): Promise<boolean> {
+  const read = await shell.remote.run("sh -s", {
+    input: [
+      "# opscrew: read the app's hold",
+      `cd ${appDir(plan)} || exit 1`,
+      `if ${holdTest()}; then`,
+      `  case "$(head -n 1 ${HOLD_FILE})" in ${ours(holder)}) echo ours ;; esac`,
+      "fi",
+      "",
+    ].join("\n"),
+    timeoutMs: 60_000,
+  });
+  return read.exitCode === 0 && read.stdout.trim() === "ours";
+}
+
 /** The run id that tells `holder`'s stopped marker from one of `opscrew stop`. */
 export const stoppedBy = (holder: Holder): string => `${holder.by}-${holder.what}`;
 

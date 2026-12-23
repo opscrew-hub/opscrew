@@ -373,12 +373,157 @@ describe("opscrew db promote's hold of the app (100)", () => {
     }
   });
 
-  it("leaves a hold of an earlier run when this one stops before the fence", async () => {
+  const EARLIER = "promotion db:2026-10-11T10:00:00.000Z";
+  /** What a run that was stopped (Ctrl-C) after it held the app left: the holds and the pause. */
+  async function stoppedWorld() {
     const w = await switchWorld();
-    w.state.app.held.line = "promotion db:2026-10-11T10:00:00.000Z";
+    w.state.app.held.line = EARLIER;
+    w.state.app.held.stopped = '{"stoppedAt":"2026-10-11T10:00:00Z","runId":"promotion-db"}';
+    w.state.standby.held.line = EARLIER;
+    w.github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({
+        "shop/prod": { reason: "promote", since: "2026-10-11T10:00:00.000Z" },
+        "blog/prod": { reason: "move", since: "2026-10-11T09:00:00.000Z" },
+      }),
+    );
+    return w;
+  }
+  const paused = (w: SwitchWorld) =>
+    Object.keys(JSON.parse(w.github.variables.get(DEPLOY_PAUSED_VARIABLE) ?? "{}"));
+
+  it("puts everything back when it stops before the fence, an earlier run's hold too", async () => {
+    const w = await stoppedWorld();
     w.state.data.held.line = "";
     const error = await failure(promoteReplica(w.deps, { services: w.services }));
-    expect(holds(w)).toEqual(["promotion db:2026-10-11T10:00:00.000Z", undefined, ""]);
+    expect(holds(w)).toEqual([undefined, undefined, ""]);
+    expect(w.state.app.held.stopped).toBeUndefined();
+    expect(paused(w)).toEqual(["blog/prod"]);
+    expect(error.message).toContain("A restore holds the app on server data. Nothing was changed.");
+    expect(error.message).toContain("What an earlier run held or paused is ended too.");
+    expect(error.message).not.toContain("stays held");
+
+    // The holds of servers it had not come to, too: here a deploy still runs.
+    const waiting = await stoppedWorld();
+    waiting.github.listWorkflowRuns = async () => {
+      throw new OpsCrewError("COMMAND_FAILED", "GitHub does not answer");
+    };
+    await failure(promoteReplica(waiting.deps, { services: waiting.services }));
+    expect(waiting.log).not.toContain("data: hold");
+    expect(holds(waiting)).toEqual([undefined, undefined, undefined]);
+    expect(paused(waiting)).toEqual(["blog/prod"]);
+  });
+
+  it("resumes the deploys when it stops before the fence, unless main has the database elsewhere", async () => {
+    const w = await switchWorld();
+    w.state.data.held.line = "";
+    await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBeUndefined();
+
+    // A finished promotion that was never published, and a rebuild since: the pause must stay.
+    const other = await stoppedWorld();
+    other.state.data.held.line = "";
+    Object.assign(other.github, {
+      fileText: async () => "services:\n  - name: db\n    server: standby\n",
+    });
+    await failure(promoteReplica(other.deps, { services: other.services }));
+    expect(paused(other)).toEqual(["shop/prod", "blog/prod"].reverse());
+    expect(other.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toContain(
+      "2026-10-11T10:00:00.000Z",
+    );
+    expect(other.deps.reporter.text()).toContain("The deploys of shop/prod stay paused");
+    expect(holds(other)).toEqual([undefined, undefined, ""]);
+  });
+
+  it("offers to end what an earlier run left when its plan is not approved", async () => {
+    const w = await stoppedWorld();
+    answering(w, (request) => request.confirmPhrase === undefined);
+    const plan = await promoteReplica(w.deps, { services: w.services });
+
+    const [promotion, end] = w.handler.requests;
+    expect(promotion?.details).toContain(
+      "An earlier run of this command stopped before it changed db, and the app is still held on the app's server and server standby. To end that promotion without promoting db, don't approve this plan: OpsCrew then asks whether to end it.",
+    );
+    expect(end).toMatchObject({
+      kind: "remote-exec",
+      title: "End the promotion of db that stopped part way, without promoting it",
+    });
+    expect(end?.allowDestroy).toBeUndefined();
+    expect(end?.planHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(end?.planHash).not.toBe(promotion?.planHash);
+    expect(end?.details).toContain(`Ending hash: ${end?.planHash}`);
+    expect(w.log.filter((step) => !step.startsWith("github"))).toEqual([
+      "standby: release",
+      "app: release",
+    ]);
+    expect(holds(w)).toEqual([undefined, undefined, undefined]);
+    expect(w.state.app.held.stopped).toBeUndefined();
+    expect(paused(w)).toEqual(["blog/prod"]);
+    expect(dbOf(plan).server).toBe("data");
+    expect(w.deps.reporter.text()).toContain("nothing was promoted");
+    expect(w.deps.audit.entries.map((entry) => entry.action)).toContain(
+      "end the hold of the promotion of db",
+    );
+  });
+
+  it("changes nothing without either approval, and names both hashes for a script", async () => {
+    const w = await stoppedWorld();
+    answering(w, () => false);
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+    const [promotion, end] = w.handler.requests;
+    expect(w.handler.requests).toHaveLength(2);
+    expect(error.code).toBe("APPROVAL_REFUSED");
+    expect(error.hint).toContain(`--approve ${promotion?.planHash}`);
+    expect(error.hint).toContain(`(in a script: --approve ${end?.planHash})`);
+    expect(w.log).toEqual([]);
+    expect(holds(w)).toEqual([EARLIER, EARLIER, undefined]);
+    expect(paused(w)).toEqual(["shop/prod", "blog/prod"]);
+  });
+
+  it("offers it for a run that stopped while it waited for the deploys, too", async () => {
+    const w = await stoppedWorld();
+    w.state.app.held.line = undefined;
+    w.state.standby.held.line = undefined;
+    answering(w, (request) => request.confirmPhrase === undefined);
+    await promoteReplica(w.deps, { services: w.services });
+    expect(w.handler.requests).toHaveLength(2);
+    expect(paused(w)).toEqual(["blog/prod"]);
+  });
+
+  it("offers nothing once the old primary was stopped, or OpsCrew can't tell", async () => {
+    for (const change of [
+      (w: SwitchWorld) => {
+        w.state.data.restartOff = true;
+      },
+      (w: SwitchWorld) => {
+        w.state.data.unreachable = true;
+      },
+      (w: SwitchWorld) => {
+        w.state.standby.inRecovery = false;
+      },
+    ]) {
+      const w = await stoppedWorld();
+      change(w);
+      answering(w, () => false);
+      const error = await failure(promoteReplica(w.deps, { services: w.services }));
+      expect(w.handler.requests).toHaveLength(1);
+      expect(w.handler.requests[0]?.details).toContain(
+        "so only running this command to its end ends its hold.",
+      );
+      expect(error.code).toBe("APPROVAL_REFUSED");
+      expect(holds(w)).toEqual([EARLIER, EARLIER, undefined]);
+      expect(paused(w)).toEqual(["shop/prod", "blog/prod"]);
+    }
+  });
+
+  it("keeps an earlier run's hold when it stops before the fence with the old primary stopped", async () => {
+    const w = await stoppedWorld();
+    w.state.data.restartOff = true;
+    w.state.data.held.line = "";
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(holds(w)).toEqual([EARLIER, EARLIER, ""]);
+    expect(w.state.app.held.stopped).toContain("promotion-db");
+    expect(paused(w)).toContain("shop/prod");
     expect(error.message).toContain("The app stays held until the promotion ends");
   });
 
@@ -389,7 +534,10 @@ describe("opscrew db promote's hold of the app (100)", () => {
     expect(error.message).toContain("Could not hold the app on server data");
     expect(holds(w)).toEqual([undefined, undefined, undefined]);
     expect(w.deps.reporter.text()).toContain("Could not end the hold of the app on server data");
-    expect(w.deps.reporter.text()).toContain("until `npx opscrew db promote` has run to its end");
+    expect(w.deps.reporter.text()).toContain(
+      "The app may be held there still: once it answers, run `npx opscrew db promote` again, which goes on or ends that hold.",
+    );
+    expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toContain("shop/prod");
     expect(w.log).not.toContain("data: fence");
   });
 

@@ -840,12 +840,27 @@ for a second typed name, the old server's, to confirm it is off: turn it off fir
 provider's console. In a script that is `--confirm-off <the old server>`. A database that comes
 back on that server later is stopped by the next deploy, since its folder holds no standby copy.
 
-If a step fails, the run stops, says what it did and prints the command that resumes it.
-`opscrew/plan.yaml` changes only at the end.
+If a step fails, the run stops and says what it did. Before the old primary is stopped, it also ends
+the hold and the pause, so everything is as it was. After that, both stay, and the same command goes
+on from there. `opscrew/plan.yaml` changes only at the end.
+
+**To end a promotion that was interrupted** (Ctrl-C, or this computer went off) without promoting,
+run `npx opscrew db promote` again and don't approve its plan. While the old primary still runs as
+before, OpsCrew then asks whether to end that promotion: it removes the hold and resumes the
+deploys, and starts or stops nothing. In a script, `--approve` with the ending's own hash, which a
+run without `--approve` shows, does the same. Once OpsCrew began to stop the old primary, only
+finishing the promotion ends it.
+
+The command reads the standby first, so the standby must answer. If its server is gone for good, the
+old primary still runs and you never confirmed to a run that the old server was off, end the interrupted promotion by hand: as the deploy user, remove
+`.snapshots/.held` in the app's folder on each of its servers (check that its first line begins with
+`promotion`), and `.stopped` on the app's own server when it names `promotion-`. Then remove the
+environment from the repository variable `OPSCREW_DEPLOY_PAUSED`.
 
 From [Claude Code](mcp-clients.md), the tool `opscrew_db_promote` returns the plan and its hash
 first, changing nothing. Called again with that hash as `planHash`, it promotes only after you
-type the server name, or both names, in its dialogs; a plan that changed since is refused. The
+type the server name, or both names, in its dialogs; a plan that changed since is refused. When you
+don't approve it and an earlier run was interrupted, a second dialog asks whether to end that. The
 rebuild has no tool: run it in your terminal.
 
 #### After a promotion
@@ -863,7 +878,8 @@ deploy files from before the promotion.
 Provision refuses an `opscrew/plan.yaml` that doesn't record the promotion, since its files would
 point the app back at the old primary:
 
-- **If the promotion stopped part way**, run `npx opscrew db promote` to finish it.
+- **If the promotion stopped part way**, run `npx opscrew db promote` to finish it, or to
+  [end it](#switching-to-the-standby) while the old primary still runs.
 - **If it finished**, on this computer or another, pull the latest file (`git pull`), then run
   `npx opscrew provision` again.
 

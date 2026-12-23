@@ -1032,7 +1032,7 @@ async function provisionFlow(
       "PHASE_PRECONDITION",
       `The deploys of ${checkEnvironmentKey(plan)} are paused since ${paused.since} for a database's promotion, and this computer's ${planFile(plan)} does not record it (no deployment.replicas entry fenced since then): its files would point the app back at the old primary. Nothing was changed.`,
       {
-        hint: `If the promotion stopped part way, run \`${PROMOTE_COMMAND}${flags}\` to finish it. If it finished, on this computer or another, pull the latest ${planFile(plan)} (\`git pull\`), then run \`${rerun}\` again.`,
+        hint: `If the promotion stopped part way, run \`${PROMOTE_COMMAND}${flags}\` to finish or end it. If it finished, on this computer or another, pull the latest ${planFile(plan)} (\`git pull\`), then run \`${rerun}\` again.`,
       },
     );
   }

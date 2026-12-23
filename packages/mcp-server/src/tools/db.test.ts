@@ -51,12 +51,24 @@ const OFF: ApprovalRequest = {
   confirmPhrase: "app",
 };
 
+/** Asked after a refusal, when an earlier run left the promotion part way. */
+const END: ApprovalRequest = {
+  kind: "remote-exec",
+  title: "End the promotion of db that stopped part way, without promoting it",
+  details: `Ending hash: ${OTHER}`,
+  planHash: OTHER,
+};
+
 /**
  * The tool on prod with a fake promotion that asks `requests` in turn (throwing, as the agent does,
  * on a refusal) and records each run; `typed` answers the dialogs in order (none: the client shows
  * no dialog).
  */
-async function connect(requests: ApprovalRequest[], typed?: string[]) {
+async function connect(
+  requests: ApprovalRequest[],
+  typed?: (string | true)[],
+  end?: ApprovalRequest,
+) {
   const dir = await mkdtemp(path.join(tmpdir(), "opscrew-mcp-db-"));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const env = { OPSCREW_HOME: path.join(dir, "home") };
@@ -69,6 +81,9 @@ async function connect(requests: ApprovalRequest[], typed?: string[]) {
     for (const request of requests) {
       const decision = await deps.approvals.request(request);
       if (!decision.approved) {
+        if (end !== undefined && (await deps.approvals.request(end)).approved) {
+          return testPlan({ deployed: true });
+        }
         throw new OpsCrewError(
           "APPROVAL_REFUSED",
           `db was not promoted: ${decision.reason}. Nothing was changed.`,
@@ -104,7 +119,9 @@ async function connect(requests: ApprovalRequest[], typed?: string[]) {
       const answer: ElicitResult =
         confirmation === undefined
           ? { action: "decline" }
-          : { action: "accept", content: { confirmation } };
+          : confirmation === true
+            ? { action: "accept", content: { approve: true } }
+            : { action: "accept", content: { confirmation } };
       return answer;
     });
   }
@@ -194,6 +211,22 @@ describe("opscrew_db_promote", () => {
     const declined = await connect([PROMOTE], []);
     expect((await declined.call({ planHash: HASH })).isError).toBe(true);
     expect(declined.runs.map((run) => run.promoted)).toEqual([false]);
+  });
+
+  it("asks whether to end what an earlier run left once the user did not approve the plan", async () => {
+    const h = await connect([PROMOTE], ["no", true], END);
+    const result = await h.call({ planHash: HASH });
+    expect(result.isError, textOf(result)).toBeFalsy();
+    expect(h.elicited).toHaveLength(2);
+    expect(h.elicited[1]).toContain(END.title);
+    expect(textOf(result)).toContain("Nothing was promoted.");
+    expect(textOf(result)).not.toContain("Promoted the standby");
+    expect(dataOf(result)).toMatchObject({ ended: true });
+
+    // Without planHash the plan is only shown: neither is asked.
+    const shown = await connect([PROMOTE], ["no", true], END);
+    expect(dataOf(await shown.call())).toMatchObject({ promotionHash: HASH });
+    expect(shown.elicited).toEqual([]);
   });
 
   it("refuses without a dialog when the plan's hash is no longer the one the user reviewed", async () => {

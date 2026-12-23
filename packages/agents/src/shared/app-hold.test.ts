@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { MoveShell } from "../move/shells";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import { testPlan } from "../testing";
-import { HeldByOtherError, type Holder, releaseHold, takeHold } from "./app-hold";
+import { HeldByOtherError, type Holder, holdsApp, releaseHold, takeHold } from "./app-hold";
 
 const AT = "2026-12-23T10:00:00.000Z";
 const LATER = "2026-12-23T11:00:00.000Z";
@@ -63,6 +63,8 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
     );
     expect(s.held()).toBe(`promotion db:${AT}\n`);
     // Only the hold this run took goes when it asks for that one.
+    expect(await holdsApp(s.shell, plan, promotion)).toBe(true);
+    expect(await holdsApp(s.shell, plan, { ...promotion, what: "db2" })).toBe(false);
     await releaseHold(deps, s.shell, plan, promotion, { since: LATER });
     expect(s.held()).toBe(`promotion db:${AT}\n`);
     await releaseHold(deps, s.shell, plan, promotion);

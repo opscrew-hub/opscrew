@@ -13,6 +13,7 @@ import {
   NOT_IN_RECOVERY_CHECK,
   promote,
   proveWrite,
+  restartPolicy,
   type StandbyCopy,
   standbyFolder,
 } from "./commands";
@@ -131,6 +132,10 @@ describe("fence", () => {
 
   it("refuses a bad name", () => {
     expect(() => fence({ app: "shop", db: "DB", pooler: false })).toThrow(/database/);
+    expect(restartPolicy({ app: "shop", db: "db" }).command).toMatch(
+      /^cd \S*\/srv\/apps\/shop\S* && docker inspect -f '\{\{\.HostConfig\.RestartPolicy\.Name\}\}' "\$\(docker compose ps -aq \S*db\S*\)"$/,
+    );
+    expect(() => restartPolicy({ app: "shop", db: "DB" })).toThrow(/database/);
   });
 });
 

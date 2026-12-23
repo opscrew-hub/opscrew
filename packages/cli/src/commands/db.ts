@@ -6,9 +6,9 @@ import {
   retirePostgresSource,
 } from "@opscrew/agents";
 import type { ApprovalHandler, ApprovalRequest, Clock } from "@opscrew/contracts";
-import { isPlanHash, OpsCrewError } from "@opscrew/core";
+import { approvalDecision, isPlanHash, OpsCrewError } from "@opscrew/core";
 import type { Command } from "commander";
-import { FlagConfirmation } from "../approval";
+import { FlagConfirmation, hashListed } from "../approval";
 import type { CliContext } from "../context";
 import { createPhaseDeps, servicesOf } from "../deps";
 import { refusePlanOnlyWithApprove, runApprovalPlanOnly } from "../ui/deploy";
@@ -68,7 +68,8 @@ const typedRequest = (request: ApprovalRequest) =>
  * The run's approvals: destroy-grade, typed. In a terminal each name is typed; in a script the
  * first (the standby's server) is `--confirm <server>` and the second, asked only when a
  * promotion can't reach the old primary, `--confirm-off <server>`, each only with `--approve`
- * and the hash, which the request shows first. `--yes` never approves them.
+ * and the hash, which the request shows first. `--yes` never approves them. The end of a promotion
+ * that stopped part way changes no data, so in a script `--approve` with its own hash is enough.
  */
 function replicaApprovals(
   ctx: CliContext,
@@ -99,7 +100,15 @@ function replicaApprovals(
     let typedOnce = false;
     return {
       async request(request) {
-        if (!typedRequest(request)) return first.request(request);
+        if (!typedRequest(request)) {
+          const given = flags.approve === undefined ? [] : [flags.approve];
+          const ends = request.kind === "remote-exec" && request.confirmPhrase === undefined;
+          if (ctx.isInteractive || !ends || !hashListed(given, request.planHash)) {
+            return first.request(request);
+          }
+          ctx.stdout(`  ✓ ${request.title} (approved with --approve)\n`);
+          return approvalDecision(clock, "--approve flag", true);
+        }
         if (!typedOnce) {
           typedOnce = true;
           return first.request(request);
