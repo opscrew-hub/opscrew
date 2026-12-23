@@ -18,8 +18,14 @@ import { createServer as createTcpServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { crc32 } from "node:zlib";
 import { expandFakeSecrets, fakeSecret } from "@opscrew/core/testing";
-import { GAME_QUERY_PROTOCOLS } from "@opscrew/plan-schema";
+import {
+  GAME_CONTROL_HANDLERS,
+  GAME_QUERY_PROTOCOLS,
+  GAME_RCON_DIALECTS,
+  GAME_RCON_PROTOCOLS,
+} from "@opscrew/plan-schema";
 import {
   GAME_CONFIG_SCRIPT,
   GAME_QUERY_PROTOCOLS_SPOKEN,
@@ -155,9 +161,9 @@ async function fakeDocker(socket: string): Promise<void> {
 
 /**
  * The generated script (`script`, the legacy-mode one by default) as a module: its container
- * folders moved under the test's folder, the relay's reply and RCON's answer awaited for 300 ms,
- * RCON reached on this computer, and `handleAction` (and `extra` exports) in place of the outbound
- * connection `main()` would open.
+ * folders moved under the test's folder, the relay's reply and RCON's answer awaited for 300 ms
+ * (in controls mode, a server message for 100 ms), RCON reached on this computer, and
+ * `handleAction` (and `extra` exports) in place of the outbound connection `main()` would open.
  */
 async function loadAgent<T extends Agent = Agent>(
   script = renderGameAgentScript(),
@@ -177,11 +183,21 @@ async function loadAgent<T extends Agent = Agent>(
     expect(script).toContain(line);
     script = script.replace(line, `const ${name} = ${JSON.stringify(at(folder))};`);
   }
-  for (const [line, local] of [
+  // In controls mode, the fragment's RCON limits in place of the legacy client's.
+  const timeouts: [string, string][] = script.includes(
+    "const GAME_CONTROLS = globalThis.OpsCrewGameControls;",
+  )
+    ? [
+        ["commandTimeoutMs: 5e3,", "commandTimeoutMs: 300,"],
+        ["messageWindowMs: 2e3", "messageWindowMs: 100"],
+      ]
+    : [["const RCON_TIMEOUT_MS = 5_000;", "const RCON_TIMEOUT_MS = 300;"]];
+  const replacements: [string, string][] = [
     ["const RELAY_REPLY_TIMEOUT_MS = 5_000;", "const RELAY_REPLY_TIMEOUT_MS = 300;"],
-    ["const RCON_TIMEOUT_MS = 5_000;", "const RCON_TIMEOUT_MS = 300;"],
+    ...timeouts,
     ["const RCON_HOST = SERVICE;", 'const RCON_HOST = "127.0.0.1";'],
-  ] as const) {
+  ];
+  for (const [line, local] of replacements) {
     expect(script).toContain(line);
     script = script.replace(line, local);
   }
@@ -2015,5 +2031,674 @@ describe("the game-server agent's game query in status (feature 090)", () => {
         expect(without, text).not.toContain(text);
       }
     }
+  });
+});
+
+describe("the game-server agent's controls and RCON protocols (feature 091)", () => {
+  /** OpsCrew's RCON passwords are letters and digits alone. */
+  const PASSWORD = fakeSecret("generic-password", "controls").replaceAll("-", "");
+  /** A `#players` answer in research.md R4's synthetic shape. */
+  const ROSTER_TEXT = [
+    "Players on server:",
+    "3 ; 00000000-0000-4000-8000-000000000003 ; Ada",
+    "7 ; 00000000-0000-4000-8000-000000000007 ; Bo",
+  ].join("\n");
+  const STOP = { id: "gamesrv.stop-now", version: 1, handler: "stop" };
+  const RESTART = { id: "gamesrv.restart-now", version: 1, handler: "restart" };
+  const PING = {
+    id: "gamesrv.ping",
+    version: 2,
+    handler: "test.ping",
+    params: { note: { type: "string", pattern: "^[a-z]+$", maxLength: 8 } },
+  };
+  const ROSTER = { id: "players.roster", version: 1, handler: "players.list" };
+  const KICK = { id: "players.boot", version: 3, handler: "players.kick" };
+  /** A handler no agent has: the bounds can still name it, and nothing runs it. */
+  const MUTE = { id: "players.mute", version: 1, handler: "players.mute" };
+  const ADA = { playerId: 3, playerName: "Ada" };
+
+  /** Arma Reforger's version 3 bounds in Docker: its controls, and BattlEye's RCON on `port`. */
+  const controlsBounds = (port: number, more: Record<string, unknown> = {}) => ({
+    ...BOUNDS,
+    schemaVersion: 3,
+    allowedActions: ["status", "stop", "console-command"],
+    console: "rcon",
+    rcon: { port, passwordVar: "RCON_PASSWORD", protocol: "bercon", dialect: "arma-reforger" },
+    controls: [STOP, PING, ROSTER, KICK],
+    ...more,
+  });
+  /** Version 3 bounds with console-command over Source RCON on `port`. */
+  const sourceBounds = (port: number) => ({
+    ...BOUNDS,
+    schemaVersion: 3,
+    allowedActions: ["console-command"],
+    console: "rcon",
+    rcon: { port, passwordVar: "RCON_PASSWORD", protocol: "source" },
+  });
+  const control = (
+    requestId: string,
+    controlId: string,
+    controlVersion: number,
+    args: Record<string, unknown> = {},
+  ) => ({ requestId, action: "control", controlId, controlVersion, args });
+  const command = (requestId: string, line: string) => ({
+    requestId,
+    action: "console-command",
+    command: line,
+  });
+  const fixtureScript = () =>
+    readFileSync(new URL("./__fixtures__/game-agent-0.2.17.mjs", import.meta.url), "utf8");
+
+  type ControlsAgent = Agent & {
+    controlsHello(bounds: object): { controls: unknown; rcon: unknown };
+    setWindowCount(count: number): void;
+    windowCountNow(): number;
+    setUpdateInFlight(value: boolean): void;
+    GAME_CONTROLS: { handlers: object; dialects: object; protocols: readonly string[] };
+  };
+  /** The controls-mode agent, with its hello, its fragment, and the shared window and update lock. */
+  const loadControls = (typedConfigs = false) =>
+    loadAgent<ControlsAgent>(
+      renderGameAgentScript({ typedConfigs, controls: true }),
+      [
+        "export { controlsHello, GAME_CONTROLS };",
+        "export function setWindowCount(count) { windowCount = count; }",
+        "export function windowCountNow() { return windowCount; }",
+        "export function setUpdateInFlight(value) { updateInFlight = value; }",
+        "",
+      ].join("\n"),
+    );
+
+  /**
+   * A BERCon datagram (research.md R4): 'B', 'E', the CRC32 of 0xFF and the payload,
+   * little-endian, then 0xFF and the payload.
+   */
+  const berconDatagram = (payload: Buffer): Buffer => {
+    const bytes = Buffer.alloc(7 + payload.length);
+    bytes.write("BE", 0, "latin1");
+    bytes[6] = 0xff;
+    payload.copy(bytes, 7);
+    bytes.writeUInt32LE(crc32(bytes.subarray(6)), 2);
+    return bytes;
+  };
+
+  interface FakeBercon {
+    port: number;
+    /** What the agent sent, in order: `login`, each command, `ack <seq>`. Never the password. */
+    received: string[];
+    /** Whether each login carried the game's password: one login a session. */
+    logins: boolean[];
+  }
+  let berconSockets: UdpSocket[] = [];
+
+  /**
+   * A fake game's BattlEye RCON on the loopback address: a login with `password` is accepted, any
+   * other refused; a command gets its acknowledgement with `answer(command)` as its text, or none
+   * when that is undefined; `@logout` gets none, as the agent reads none.
+   */
+  async function fakeBercon(o: {
+    password: string;
+    answer?: (command: string) => string | undefined;
+  }): Promise<FakeBercon> {
+    const socket = createUdpSocket("udp4");
+    berconSockets.push(socket);
+    const game: FakeBercon = { port: 0, received: [], logins: [] };
+    socket.on("error", () => {});
+    socket.on("message", (message, from) => {
+      if (
+        message.length < 8 ||
+        message.toString("latin1", 0, 2) !== "BE" ||
+        message[6] !== 0xff ||
+        message.readUInt32LE(2) !== crc32(message.subarray(6))
+      ) {
+        game.received.push("bad datagram");
+        return;
+      }
+      const reply = (payload: Buffer) =>
+        socket.send(berconDatagram(payload), from.port, from.address);
+      const type = message[7];
+      if (type === 0x00) {
+        const accepted = message.toString("utf8", 8) === o.password;
+        game.received.push("login");
+        game.logins.push(accepted);
+        reply(Buffer.of(0x00, accepted ? 0x01 : 0x00));
+      } else if (type === 0x01) {
+        const seq = message[8] ?? 0;
+        const line = message.toString("utf8", 9);
+        game.received.push(line);
+        const answer = line === "@logout" ? undefined : o.answer?.(line);
+        if (answer !== undefined) {
+          reply(Buffer.concat([Buffer.of(0x01, seq), Buffer.from(answer, "utf8")]));
+        }
+      } else {
+        game.received.push(`ack ${message[8]}`);
+      }
+    });
+    await new Promise<void>((resolve) => socket.bind(0, "127.0.0.1", resolve));
+    game.port = socket.address().port;
+    return game;
+  }
+  /** The roster for `#players`, and an empty acknowledgement for anything else. */
+  const rosterGame = () =>
+    fakeBercon({
+      password: PASSWORD,
+      answer: (line) => (line === "#players" ? ROSTER_TEXT : ""),
+    });
+
+  beforeEach(() => {
+    gameEnv = ["JAVA_OPTS=-Xmx2G", `RCON_PASSWORD=${PASSWORD}`];
+  });
+
+  afterEach(async () => {
+    await Promise.all(
+      berconSockets.map((socket) => new Promise<void>((resolve) => socket.close(() => resolve()))),
+    );
+    berconSockets = [];
+  });
+
+  describe("the bounds' schema version", () => {
+    /** `loadBounds` of `script`, given `bounds`. */
+    async function loadBoundsOf(script: string, bounds: object): Promise<() => unknown> {
+      const content = `${JSON.stringify(bounds)}\n`;
+      writeFileSync(at("bounds.json"), content);
+      vi.stubEnv("OPSCREW_GAME_BOUNDS_FILE", at("bounds.json"));
+      vi.stubEnv("OPSCREW_GAME_BOUNDS_SHA256", createHash("sha256").update(content).digest("hex"));
+      const agent = await loadAgent<Agent & { loadBounds: () => unknown }>(
+        script,
+        "export { loadBounds };\n",
+      );
+      return agent.loadBounds;
+    }
+
+    it("loads only version 3 in controls mode, and says to apply the newest plan otherwise", async () => {
+      const controls = renderGameAgentScript({ controls: true });
+      expect((await loadBoundsOf(controls, controlsBounds(19999)))()).toMatchObject({
+        schemaVersion: 3,
+      });
+      for (const schemaVersion of [1, 2]) {
+        expect(await loadBoundsOf(controls, { ...controlsBounds(19999), schemaVersion })).toThrow(
+          new RegExp(
+            `has schema version ${schemaVersion}, and this agent, which serves game controls and RCON protocols, loads only version 3: the bounds and the agent come from different plans\\. Apply the newest plan \\(opscrew provision\\), then deploy again\\.`,
+          ),
+        );
+      }
+      // A dialect with another protocol than its own keeps it down too.
+      const mismatched = controlsBounds(19999, {
+        rcon: { port: 19999, passwordVar: "RCON_PASSWORD", dialect: "arma-reforger" },
+      });
+      expect(await loadBoundsOf(controls, mismatched)).toThrow(
+        /names RCON settings or controls this agent doesn't run together\. Apply the newest plan \(opscrew provision\), then deploy again\./,
+      );
+    });
+
+    it("is refused by the legacy, typed and 0.2.17 agents", async () => {
+      const v3 = controlsBounds(19999);
+      for (const script of [renderGameAgentScript(), fixtureScript()]) {
+        expect(await loadBoundsOf(script, v3)).toThrow(
+          /Refusing to start: invalid bounds manifest/,
+        );
+      }
+      expect(await loadBoundsOf(renderGameAgentScript({ typedConfigs: true }), v3)).toThrow(
+        /has schema version 3, and this agent, which serves typed config grants, loads only version 2/,
+      );
+    });
+  });
+
+  it("the 0.2.17 agent, given a control and version 3 bounds, acts on neither", async () => {
+    const game = await rosterGame();
+    const older = await loadAgent(fixtureScript());
+    const reply = await older.handleAction(
+      controlsBounds(game.port),
+      control("old-1", "gamesrv.stop-now", 1),
+    );
+    expect(reply).toEqual({
+      ok: false,
+      requestId: "old-1",
+      error: 'Action "control" is outside the approved bounds.',
+    });
+    expect(docker).toEqual([]);
+    expect(game.received).toEqual([]);
+    expect(audit()).toEqual([
+      {
+        ts: expect.any(String),
+        requestId: "old-1",
+        action: "control",
+        outcome: "refused",
+        reason: "action-not-allowed",
+      },
+    ]);
+  });
+
+  it("runs exactly the handlers, dialects and protocols of the plan's schema", async () => {
+    const agent = await loadControls();
+    const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
+    expect(plain(agent.GAME_CONTROLS.handlers)).toEqual(GAME_CONTROL_HANDLERS);
+    expect(plain(agent.GAME_CONTROLS.dialects)).toEqual(GAME_RCON_DIALECTS);
+    expect(plain(agent.GAME_CONTROLS.protocols)).toEqual([...GAME_RCON_PROTOCOLS]);
+  });
+
+  describe("console-command over RCON", () => {
+    it("sends it over BattlEye's RCON once, replying with its receipt and the answer redacted", async () => {
+      const game = await fakeBercon({
+        password: PASSWORD,
+        answer: (line) => (line.startsWith("say") ? "" : `You said: ${line}`),
+      });
+      const agent = await loadControls();
+      const bounds = controlsBounds(game.port);
+      const answered = await agent.handleAction(bounds, command("cc-1", `#echo ${PASSWORD}`));
+      expect(answered).toEqual({
+        ok: true,
+        requestId: "cc-1",
+        delivery: "rcon",
+        receipt: "answered",
+        reply: "You said: #echo [REDACTED]",
+      });
+      await vi.waitFor(() => expect(game.received).toContain("@logout"));
+      expect(game.received).toEqual(["login", `#echo ${PASSWORD}`, "@logout"]);
+      expect(audit().at(-1)).toEqual({
+        ts: expect.any(String),
+        requestId: "cc-1",
+        action: "console-command",
+        command: "#echo [REDACTED]",
+        delivery: "rcon",
+        outcome: "ok",
+        receipt: "answered",
+        replyLength: `You said: #echo ${PASSWORD}`.length,
+      });
+
+      const acknowledged = await agent.handleAction(bounds, command("cc-2", "say -1 hello"));
+      expect(acknowledged).toEqual({
+        ok: true,
+        requestId: "cc-2",
+        delivery: "rcon",
+        receipt: "acknowledged",
+      });
+      expect(game.logins).toEqual([true, true]);
+      expect(read("audit.jsonl")).not.toContain(PASSWORD);
+    });
+
+    it("over Source RCON says whether the command reached the game, and never sends it twice", async () => {
+      const rcon = await fakeRcon({
+        password: PASSWORD,
+        answer: (line) => (line === "list" ? "0 players" : ""),
+      });
+      const agent = await loadControls();
+      expect(await agent.handleAction(sourceBounds(rcon.port), command("s-1", "list"))).toEqual({
+        ok: true,
+        requestId: "s-1",
+        delivery: "rcon",
+        receipt: "answered",
+        reply: "0 players",
+      });
+      expect(await agent.handleAction(sourceBounds(rcon.port), command("s-2", "say hi"))).toEqual({
+        ok: true,
+        requestId: "s-2",
+        delivery: "rcon",
+        receipt: "acknowledged",
+      });
+      expect(rcon.connections).toEqual([
+        [`3 ${PASSWORD}`, "2 list"],
+        [`3 ${PASSWORD}`, "2 say hi"],
+      ]);
+
+      const silent = await fakeRcon({ password: PASSWORD, silent: true });
+      const unknown = await agent.handleAction(sourceBounds(silent.port), command("s-3", "save"));
+      expect(unknown).toMatchObject({
+        ok: false,
+        requestId: "s-3",
+        delivery: "rcon",
+        receipt: "unknown",
+        code: "timeout-after-send",
+      });
+      expect(unknown.error).toContain("so it may have run");
+      expect(silent.connections).toEqual([[`3 ${PASSWORD}`, "2 save"]]);
+      expect(audit().at(-1)).toMatchObject({
+        requestId: "s-3",
+        outcome: "failed",
+        receipt: "unknown",
+        code: "timeout-after-send",
+      });
+    });
+
+    it("after a refused login, logs in again only once the game's container has started again", async () => {
+      const rcon = await fakeRcon({ password: `${PASSWORD}x`, answer: () => "" });
+      const agent = await loadControls();
+      const refused = await agent.handleAction(sourceBounds(rcon.port), command("r-1", "list"));
+      expect(refused).toMatchObject({
+        ok: false,
+        requestId: "r-1",
+        receipt: "none",
+        code: "login-refused",
+      });
+      expect(refused.error).toContain("safe to send the command again");
+      expect(rcon.connections).toEqual([[`3 ${PASSWORD}`]]);
+
+      const again = await agent.handleAction(sourceBounds(rcon.port), command("r-2", "list"));
+      expect(again).toMatchObject({ ok: false, receipt: "none", code: "rcon-refused" });
+      expect(rcon.connections).toHaveLength(1);
+      expect(agent.controlsHello(sourceBounds(rcon.port)).rcon).toEqual({
+        protocol: "source",
+        state: "refused",
+      });
+
+      gameStart = "t2";
+      const restarted = await agent.handleAction(sourceBounds(rcon.port), command("r-3", "list"));
+      expect(restarted).toMatchObject({ ok: false, code: "login-refused" });
+      expect(rcon.connections).toHaveLength(2);
+    });
+
+    it("sends nothing with a password that is missing, short, or not letters and digits alone", async () => {
+      const game = await rosterGame();
+      const agent = await loadControls();
+      const bounds = controlsBounds(game.port);
+      for (const [env, text] of [
+        [[], "has no RCON_PASSWORD in its environment"],
+        [[`RCON_PASSWORD=${PASSWORD.slice(0, 23)}`], "fewer than 24 characters"],
+        [[`RCON_PASSWORD=${PASSWORD.slice(0, 23)}-`], "isn't 24 to 128 letters and digits"],
+      ] as const) {
+        gameEnv = [...env];
+        const reply = await agent.handleAction(bounds, command("pw-1", "#players"));
+        expect(reply, text).toMatchObject({ ok: false, delivery: "rcon", receipt: "none" });
+        expect(reply.error).toContain(text);
+        const roster = await agent.handleAction(bounds, control("pw-2", "players.roster", 1));
+        expect(roster, text).toMatchObject({ ok: false, receipt: "none", code: "rcon-off" });
+        expect(roster.error).toContain(text);
+      }
+      expect(game.received).toEqual([]);
+    });
+  });
+
+  describe("controls", () => {
+    it("runs an action's control as the action runs, and test.ping's echo", async () => {
+      const agent = await loadControls();
+      const bounds = controlsBounds(19999);
+      const ping = await agent.handleAction(
+        bounds,
+        control("c-1", "gamesrv.ping", 2, { note: "hello" }),
+      );
+      expect(ping).toEqual({
+        ok: true,
+        requestId: "c-1",
+        controlId: "gamesrv.ping",
+        controlVersion: 2,
+        args: { note: "hello" },
+      });
+      expect(audit().at(-1)).toEqual({
+        ts: expect.any(String),
+        requestId: "c-1",
+        action: "control",
+        controlId: "gamesrv.ping",
+        controlVersion: 2,
+        handler: "test.ping",
+        outcome: "ok",
+        args: { note: { length: 5 } },
+      });
+
+      const stop = await agent.handleAction(bounds, control("c-2", "gamesrv.stop-now", 1));
+      expect(stop).toEqual({
+        ok: true,
+        requestId: "c-2",
+        status: 204,
+        controlId: "gamesrv.stop-now",
+        controlVersion: 1,
+      });
+      expect(docker).toContain("POST /containers/mc-app-1/stop");
+      // The action's own audit entry, then the control's.
+      expect(audit().slice(-2)).toEqual([
+        { ts: expect.any(String), requestId: "c-2", action: "stop", outcome: "ok" },
+        {
+          ts: expect.any(String),
+          requestId: "c-2",
+          action: "control",
+          controlId: "gamesrv.stop-now",
+          controlVersion: 1,
+          handler: "stop",
+          outcome: "ok",
+          args: {},
+        },
+      ]);
+    });
+
+    it("routes the dialect's moderation handlers to its RCON: the roster, then a kick after a fresh roster", async () => {
+      const game = await rosterGame();
+      const agent = await loadControls();
+      const bounds = controlsBounds(game.port);
+      const roster = await agent.handleAction(bounds, control("m-1", "players.roster", 1));
+      expect(roster).toEqual({
+        ok: true,
+        requestId: "m-1",
+        receipt: "answered",
+        players: [
+          { playerId: 3, name: "Ada" },
+          { playerId: 7, name: "Bo" },
+        ],
+        controlId: "players.roster",
+        controlVersion: 1,
+      });
+      await vi.waitFor(() => expect(game.received).toContain("@logout"));
+      expect(game.received).toEqual(["login", "#players", "@logout"]);
+      expect(audit().at(-1)).toEqual({
+        ts: expect.any(String),
+        requestId: "m-1",
+        action: "control",
+        controlId: "players.roster",
+        controlVersion: 1,
+        handler: "players.list",
+        outcome: "ok",
+        receipt: "answered",
+        args: {},
+      });
+
+      game.received.length = 0;
+      const kick = await agent.handleAction(bounds, control("m-2", "players.boot", 3, ADA));
+      expect(kick).toEqual({
+        ok: true,
+        requestId: "m-2",
+        receipt: "acknowledged",
+        controlId: "players.boot",
+        controlVersion: 3,
+      });
+      await vi.waitFor(() => expect(game.received).toContain("@logout"));
+      expect(game.received).toEqual(["login", "#players", "#kick 3", "@logout"]);
+      // The player's id, and the name's length alone; no name and no password.
+      expect(audit().at(-1)).toEqual({
+        ts: expect.any(String),
+        requestId: "m-2",
+        action: "control",
+        controlId: "players.boot",
+        controlVersion: 3,
+        handler: "players.kick",
+        outcome: "ok",
+        receipt: "acknowledged",
+        args: { playerId: 3, playerName: { length: 3 } },
+      });
+      const log = read("audit.jsonl") ?? "";
+      expect(log).not.toContain("Ada");
+      expect(log).not.toContain(PASSWORD);
+      expect(JSON.stringify([roster, kick])).not.toContain(PASSWORD);
+    });
+
+    it("replies unknown when the kick's acknowledgement never comes, having sent it once", async () => {
+      const game = await fakeBercon({
+        password: PASSWORD,
+        answer: (line) => (line === "#players" ? ROSTER_TEXT : undefined),
+      });
+      const agent = await loadControls();
+      const kick = await agent.handleAction(
+        controlsBounds(game.port),
+        control("u-1", "players.boot", 3, ADA),
+      );
+      expect(kick).toMatchObject({
+        ok: false,
+        requestId: "u-1",
+        receipt: "unknown",
+        code: "timeout-after-send",
+        controlId: "players.boot",
+        controlVersion: 3,
+      });
+      expect(kick.error).toContain("read the roster before trying again");
+      await vi.waitFor(() => expect(game.received).toContain("@logout"));
+      expect(game.received.filter((line) => line.startsWith("#kick"))).toEqual(["#kick 3"]);
+      expect(audit().at(-1)).toMatchObject({
+        requestId: "u-1",
+        outcome: "failed",
+        code: "timeout-after-send",
+        receipt: "unknown",
+      });
+    });
+
+    it("refuses, sending nothing, each request plan.md D4 refuses in Docker", async () => {
+      const game = await rosterGame();
+      const agent = await loadControls();
+      const bounds = controlsBounds(game.port, { controls: [STOP, PING, ROSTER, KICK, MUTE] });
+      const refusals: [ReturnType<typeof control>, string][] = [
+        [control("d-1", "players.unknown", 1), "not-granted"],
+        [control("d-2", "players.boot", 2, ADA), "stale-version"],
+        [control("d-3", "players.mute", 1), "no-handler"],
+        [control("d-4", "players.boot", 3, { ...ADA, playerId: -1 }), "invalid-args"],
+        [control("d-5", "players.boot", 3, { ...ADA, reason: "spam" }), "invalid-args"],
+        [control("d-6", "players.boot", 3, { playerId: 3 }), "invalid-args"],
+      ];
+      for (const [request, code] of refusals) {
+        const reply = await agent.handleAction(bounds, request);
+        expect(reply, request.requestId).toMatchObject({
+          ok: false,
+          requestId: request.requestId,
+          code,
+        });
+        expect(audit().at(-1), request.requestId).toMatchObject({
+          requestId: request.requestId,
+          action: "control",
+          outcome: "refused",
+          code,
+        });
+      }
+      expect(
+        (await agent.handleAction(bounds, control("d-2b", "players.boot", 2, ADA))).error,
+      ).toBe("This server runs version 3 of the control; reload and use it.");
+
+      // While a game update runs: busy.
+      agent.setUpdateInFlight(true);
+      const busy = await agent.handleAction(bounds, control("d-7", "players.boot", 3, ADA));
+      expect(busy).toMatchObject({ ok: false, requestId: "d-7", code: "busy" });
+      expect(audit().at(-1)).toMatchObject({ requestId: "d-7", outcome: "refused", code: "busy" });
+      agent.setUpdateInFlight(false);
+
+      // Past the 60-a-minute window it shares with every request: rate-limited, audited by the
+      // WebSocket loop once a window, not here.
+      agent.setWindowCount(61);
+      const entries = audit().length;
+      const limited = await agent.handleAction(bounds, control("d-8", "gamesrv.ping", 2, {}));
+      expect(limited).toMatchObject({ ok: false, requestId: "d-8", code: "rate-limited" });
+      expect(audit()).toHaveLength(entries);
+      agent.setWindowCount(0);
+
+      // A stopped game: game-stopped.
+      await agent.handleAction(bounds, { requestId: "d-9", action: "stop" });
+      const stopped = await agent.handleAction(bounds, control("d-10", "players.roster", 1));
+      expect(stopped).toMatchObject({ ok: false, requestId: "d-10", code: "game-stopped" });
+
+      expect(game.received).toEqual([]);
+      expect(docker.filter((call) => call.startsWith("POST"))).toEqual([
+        "POST /containers/mc-app-1/stop",
+      ]);
+    });
+
+    it("reads the shared window without counting again", async () => {
+      const agent = await loadControls();
+      agent.setWindowCount(60);
+      const ping = await agent.handleAction(
+        controlsBounds(19999),
+        control("w-1", "gamesrv.ping", 2, { note: "hi" }),
+      );
+      expect(ping).toMatchObject({ ok: true, requestId: "w-1" });
+      expect(agent.windowCountNow()).toBe(60);
+    });
+
+    it("runs one control at a time: a second one while the first runs is busy", async () => {
+      const game = await fakeBercon({
+        password: PASSWORD,
+        answer: (line) => (line === "#players" ? ROSTER_TEXT : undefined),
+      });
+      const agent = await loadControls();
+      const bounds = controlsBounds(game.port);
+      const replies = await Promise.all([
+        agent.handleAction(bounds, control("b-1", "players.boot", 3, ADA)),
+        agent.handleAction(bounds, control("b-2", "players.boot", 3, ADA)),
+      ]);
+      expect(replies.map((reply) => reply.code).sort()).toEqual(["busy", "timeout-after-send"]);
+      await vi.waitFor(() => expect(game.received).toContain("@logout"));
+      expect(game.received.filter((line) => line.startsWith("#kick"))).toEqual(["#kick 3"]);
+    });
+
+    it("after a refused login, refuses RCON's controls until the game's container has started again", async () => {
+      const game = await fakeBercon({ password: `${PASSWORD}x`, answer: () => ROSTER_TEXT });
+      const agent = await loadControls();
+      const bounds = controlsBounds(game.port);
+      const first = await agent.handleAction(bounds, control("x-1", "players.roster", 1));
+      expect(first).toMatchObject({ ok: false, receipt: "none", code: "login-refused" });
+      expect(audit().at(-1)).toMatchObject({
+        requestId: "x-1",
+        outcome: "failed",
+        code: "login-refused",
+        receipt: "none",
+      });
+      const second = await agent.handleAction(bounds, control("x-2", "players.roster", 1));
+      expect(second).toMatchObject({ ok: false, code: "rcon-refused" });
+      expect(audit().at(-1)).toMatchObject({ requestId: "x-2", outcome: "refused" });
+      expect(game.logins).toEqual([false]);
+      expect(agent.controlsHello(bounds).rcon).toMatchObject({ state: "refused" });
+
+      gameStart = "t2";
+      await agent.handleAction(bounds, control("x-3", "players.roster", 1));
+      expect(game.logins).toEqual([false, false]);
+    });
+  });
+
+  it("announces the controls it can run and RCON's state in its hello, in controls mode alone", async () => {
+    const agent = await loadControls();
+    const bounds = controlsBounds(19999, { controls: [STOP, RESTART, PING, ROSTER, KICK, MUTE] });
+    // Not restart, whose action the bounds don't allow, nor the handler no agent has.
+    expect(agent.controlsHello(bounds)).toEqual({
+      controls: [
+        { id: "gamesrv.stop-now", version: 1 },
+        { id: "gamesrv.ping", version: 2 },
+        { id: "players.roster", version: 1 },
+        { id: "players.boot", version: 3 },
+      ],
+      rcon: { protocol: "bercon", dialect: "arma-reforger", state: "ready" },
+    });
+    // Without RCON, no moderation control, and RCON is off.
+    const { rcon: _rcon, console: _console, ...noRcon } = bounds;
+    expect(agent.controlsHello(noRcon)).toEqual({
+      controls: [
+        { id: "gamesrv.stop-now", version: 1 },
+        { id: "gamesrv.ping", version: 2 },
+      ],
+      rcon: { state: "off" },
+    });
+    expect(renderGameAgentScript({ controls: true })).toContain(
+      "actions: bounds.allowedActions, ...controlsHello(bounds) }",
+    );
+    for (const typedConfigs of [false, true]) {
+      for (const query of [false, true]) {
+        const without = renderGameAgentScript({ typedConfigs, query });
+        for (const text of ["controlsHello", "OpsCrewGameControls", "GAME_CONTROLS"]) {
+          expect(without, text).not.toContain(text);
+        }
+      }
+    }
+  });
+
+  it("loads with typed mode and query mode too, the fragments sharing one require", async () => {
+    const script = renderGameAgentScript({ typedConfigs: true, query: true, controls: true });
+    expect(script.split("const require = createRequire(import.meta.url);")).toHaveLength(2);
+    expect(script.split('import { createRequire } from "node:module";')).toHaveLength(2);
+    const agent = await loadAgent(script);
+    const ping = await agent.handleAction(
+      controlsBounds(19999),
+      control("t-1", "gamesrv.ping", 2, { note: "typed" }),
+    );
+    expect(ping).toMatchObject({ ok: true, requestId: "t-1", args: { note: "typed" } });
   });
 });

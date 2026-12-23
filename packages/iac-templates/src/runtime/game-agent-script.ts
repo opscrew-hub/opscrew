@@ -1,5 +1,5 @@
 import { GAME_RCON_PASSWORD_MIN_LENGTH } from "@opscrew/plan-schema";
-import { GAME_CONFIG_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
+import { GAME_CONFIG_SCRIPT, GAME_CONTROLS_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 
 /** Shared recursive value redaction. Each runtime supplies its own secrets and output patterns. */
@@ -385,6 +385,382 @@ const QUERY_STATUS = `      if (bounds.query !== undefined) {
       }
 `;
 
+/**
+ * The legacy Source RCON client (ADR 0043, 2026-12-11 amendment): one connection, one command and
+ * its first answer. Rendered only without feature 091's fields, so those plans keep their bytes
+ * (plan.md D2, D7); controls mode reaches RCON through the fragment's adapters instead.
+ */
+const LEGACY_RCON_CLIENT = `// A Source RCON packet (Valve's framing): size, id, type, the body and two NULs, little-endian.
+function rconPacket(id, type, body) {
+  const text = Buffer.from(body, "utf8");
+  const packet = Buffer.alloc(14 + text.length);
+  packet.writeInt32LE(10 + text.length, 0);
+  packet.writeInt32LE(id, 4);
+  packet.writeInt32LE(type, 8);
+  text.copy(packet, 12);
+  return packet;
+}
+
+// One command on its own connection to the game's RCON: log in (type 3), send the command (type
+// 2), take the first packet that answers it (type 0, the command's id) and close. A refused login
+// (an answer with id -1), a malformed or oversized packet, a closed connection or no answer within
+// RCON_TIMEOUT_MS is an error.
+function rconCommand(port, password, command) {
+  const AUTH_ID = 1;
+  const EXEC_ID = 2;
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: RCON_HOST, port });
+    let settled = false;
+    let authed = false;
+    let buffer = Buffer.alloc(0);
+    const finish = (err, reply) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (err) reject(err);
+      else resolve(reply);
+    };
+    const timer = setTimeout(
+      () => finish(new Error(\`The game's RCON gave no answer within \${RCON_TIMEOUT_MS / 1000} seconds, so the command may not have reached the game.\`)),
+      RCON_TIMEOUT_MS,
+    );
+    socket.on("connect", () => socket.write(rconPacket(AUTH_ID, 3, password)));
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (!settled && buffer.length >= 4) {
+        const size = buffer.readInt32LE(0);
+        if (size < 10 || size > RCON_MAX_BODY_BYTES + 10) {
+          finish(new Error(\`The game's RCON sent a malformed or oversized packet (\${size} bytes, at most \${RCON_MAX_BODY_BYTES + 10}), so its answer was not read.\`));
+          return;
+        }
+        if (buffer.length < 4 + size) return;
+        // Every packet ends with two NULs: the body's terminator and the empty string's.
+        if (buffer[4 + size - 2] !== 0 || buffer[4 + size - 1] !== 0) {
+          finish(new Error(\`The game's RCON sent a malformed packet (it does not end with the two NUL bytes RCON packets end with), so its answer was not read.\`));
+          return;
+        }
+        const id = buffer.readInt32LE(4);
+        const type = buffer.readInt32LE(8);
+        const body = buffer.toString("utf8", 12, 4 + size - 2);
+        buffer = buffer.subarray(4 + size);
+        if (!authed) {
+          // Source games send an empty answer (type 0) before the login's (type 2).
+          if (type !== 2) continue;
+          if (id !== AUTH_ID && id !== -1) {
+            finish(new Error(\`The game's RCON answered the login with an unexpected id (\${id}), so the command was not sent. Check that the port in gameServer.agent.rcon.port is the game's RCON port.\`));
+            return;
+          }
+          if (id === -1) {
+            finish(new Error(\`The game's RCON refused the password in the game's environment. Check that the game reads RCON's password from the variable gameServer.agent.rcon.passwordVar names.\`));
+            return;
+          }
+          authed = true;
+          socket.write(rconPacket(EXEC_ID, 2, command));
+        } else if (type === 0 && id === EXEC_ID) {
+          finish(undefined, body);
+        }
+      }
+    });
+    socket.on("error", (err) => finish(new Error(\`The agent could not reach the game's RCON on port \${port} (\${err.code || err.message}). Check that the game is running and listens for RCON on that port.\`)));
+    socket.on("close", () => finish(new Error("The game's RCON closed the connection before it answered the command.")));
+  });
+}
+
+`;
+
+/** `console-command` over the legacy client: today's reply and audit entry (spec FR-9133). */
+const LEGACY_RCON_CONSOLE = `      if (bounds.console === "rcon") {
+        // ok: the game's RCON answered the command. The audit keeps the answer's length alone.
+        let answer;
+        try {
+          answer = await rconCommand(bounds.rcon.port, rconPassword(bounds, info), rawCmd);
+        } catch (err) {
+          const reason = redactString(err instanceof Error ? err.message : String(err));
+          appendAudit({
+            requestId,
+            action,
+            command: redactString(rawCmd),
+            delivery: "rcon",
+            outcome: "failed",
+            reason,
+          });
+          return { ok: false, requestId, delivery: "rcon", error: reason };
+        }
+        appendAudit({
+          requestId,
+          action,
+          command: redactString(rawCmd),
+          delivery: "rcon",
+          outcome: "ok",
+          replyLength: answer.length,
+        });
+        return { ok: true, requestId, delivery: "rcon", reply: redactString(answer) };
+      }
+`;
+
+/** The legacy client's limits; controls mode takes the fragment's (`RCON_LIMITS`). */
+const LEGACY_RCON_LIMITS = "const RCON_TIMEOUT_MS = 5_000;\nconst RCON_MAX_BODY_BYTES = 4096;\n";
+
+/** `main`'s own rate window; controls mode keeps it at module level, where controls read it. */
+const LOCAL_RATE_WINDOW = "  let windowStart = Date.now();\n  let windowCount = 0;\n";
+
+/**
+ * Controls mode's fragment, after typed mode's, which already defines `require` when both render.
+ * Read at render time only, so modules that load this one without controls mode never touch
+ * `GAME_CONTROLS_SCRIPT`.
+ */
+const controlsFragment = (typed: boolean): string => `
+// Game controls and RCON (feature 091): OpsCrew's RCON adapters, dialects and control core, which
+// set only globalThis.OpsCrewGameControls and load Node's built-ins with require.
+${typed ? "" : "const require = createRequire(import.meta.url);\n"}${GAME_CONTROLS_SCRIPT.replace(/\n$/, "")}
+const GAME_CONTROLS = globalThis.OpsCrewGameControls;
+`;
+
+/** Controls mode's check of the bounds: only version 3, then RCON and the controls (plan.md D1). */
+const CONTROLS_VERSION_CHECK = `  if (parsed.schemaVersion !== 3) {
+    throw new Error(
+      \`Refusing to start: the bounds manifest at \${BOUNDS_PATH} has schema version \${JSON.stringify(parsed.schemaVersion)}, and this agent, which serves game controls and RCON protocols, loads only version 3: the bounds and the agent come from different plans. Apply the newest plan (opscrew provision), then deploy again.\`,
+    );
+  }
+  checkControlBounds(parsed);
+`;
+
+/** Controls mode's route for a control, before the actions' check: `control` is no action. */
+const CONTROL_ROUTE = `  // A control is no action: the controls in the bounds are its grant (spec FR-9143).
+  if (action === "control") return await handleControl(bounds, request, requestId);
+`;
+
+/** Controls mode's `console-command` over RCON: the adapter of the bounds' protocol, with receipts. */
+const CONTROLS_RCON_CONSOLE = `      if (bounds.console === "rcon") return await rconConsoleCommand(bounds, info, requestId, rawCmd);
+`;
+
+/** Controls mode's RCON, `console-command` over it, the control core's ports and the hello. */
+const CONTROLS_ROUTES = `
+// Game controls and RCON (feature 091, plan.md D2, D4): the bounds name RCON's protocol, dialect
+// and port and the granted controls, never a request. Each RCON session opens its own socket,
+// logs in once and never sends a command twice.
+// The WebSocket loop's 60-a-minute window, which controls share without counting again.
+let windowStart = Date.now();
+let windowCount = 0;
+// The game container's inspect at the latest control: RCON's state and whether the game runs.
+let latestGameInfo;
+// The StartedAt of the game container whose RCON refused the password: no login until it changes.
+let rconRefusedAt;
+const RCON_PASSWORD_RULE = /^[A-Za-z0-9]{24,128}$/;
+const controlDispatchers = new WeakMap();
+
+// The D1 table again at start: a protocol and a dialect this agent speaks, the dialect's own
+// protocol, and RCON for console-command or a dialect's controls. Anything else keeps it down.
+function checkControlBounds(bounds) {
+  const rcon = bounds.rcon;
+  const dialects = GAME_CONTROLS.dialects;
+  const protocol = rcon?.protocol ?? "source";
+  const rconFits =
+    rcon === undefined
+      ? bounds.console !== "rcon"
+      : GAME_CONTROLS.protocols.includes(protocol) &&
+        Number.isInteger(rcon.port) &&
+        rcon.port >= 1 &&
+        rcon.port <= 65535 &&
+        typeof rcon.passwordVar === "string" &&
+        (rcon.dialect === undefined
+          ? bounds.console === "rcon"
+          : Object.hasOwn(dialects, rcon.dialect) && dialects[rcon.dialect].protocol === protocol);
+  if (!rconFits || (bounds.controls !== undefined && !Array.isArray(bounds.controls))) {
+    throw new Error(
+      \`Refusing to start: the bounds manifest at \${BOUNDS_PATH} names RCON settings or controls this agent doesn't run together. Apply the newest plan (opscrew provision), then deploy again.\`,
+    );
+  }
+}
+
+// RCON's password: the game's own variable from its inspect, as the legacy client reads it, and
+// only 24 to 128 letters and digits, as OpsCrew generates it. Anything else sends nothing.
+function controlsRconPassword(bounds, info) {
+  const password = rconPassword(bounds, info);
+  if (!RCON_PASSWORD_RULE.test(password)) {
+    throw new Error(
+      \`RCON's password in \${bounds.rcon.passwordVar} isn't 24 to 128 letters and digits, so the agent won't use it. Leave \${bounds.rcon.passwordVar} to OpsCrew, which generates it, and run opscrew provision again.\`,
+    );
+  }
+  return password;
+}
+
+// RCON's state (spec FR-9115): refused after a refused login until the game's container starts
+// again (its StartedAt changes), so the agent never tries the password twice; off without RCON.
+function rconState(bounds, info) {
+  if (bounds.rcon === undefined) return "off";
+  const startedAt = info?.State?.StartedAt;
+  if (rconRefusedAt !== undefined && typeof startedAt === "string" && startedAt !== rconRefusedAt) {
+    rconRefusedAt = undefined;
+  }
+  return rconRefusedAt === undefined ? "ready" : "refused";
+}
+
+function noteRconLogin(result, info) {
+  if (result.code === "login-refused") rconRefusedAt = info?.State?.StartedAt ?? "";
+}
+
+function rconAdapterOf(bounds) {
+  return GAME_CONTROLS.createRconAdapter({
+    protocol: bounds.rcon.protocol ?? "source",
+    host: RCON_HOST,
+    port: bounds.rcon.port,
+  });
+}
+
+// The bounds' dialect over its adapter, names redacted before they leave; undefined without one.
+function rconDialectOf(bounds) {
+  if (bounds.rcon?.dialect === undefined) return undefined;
+  return GAME_CONTROLS.createRconDialect(bounds.rcon.dialect, {
+    adapter: rconAdapterOf(bounds),
+    redact: (text) => redactString(text),
+  });
+}
+
+// Why a console-command over RCON didn't go through, and what to do next. With unknown it may
+// have run, so the owner checks the game before sending it again.
+function rconConsoleError(bounds, result) {
+  if (result.receipt === "unknown") {
+    return "The command reached the game's RCON, but no answer came in time, so it may have run. Check the game (its console log or its state) before you send it again; the agent never sends a command twice.";
+  }
+  const port = bounds.rcon.port;
+  let why;
+  switch (result.code) {
+    case "login-refused":
+      why = "The game refused RCON's password, so the agent logs in again only once the game's container has started again. Check that the game reads RCON's password from the variable gameServer.agent.rcon.passwordVar names, then restart the game.";
+      break;
+    case "rcon-refused":
+      why = "The game refused RCON's password before, so the agent didn't log in again. Restart the game (or run the deploy), then try again.";
+      break;
+    case "login-timeout":
+      why = \`The game's RCON on port \${port} didn't answer the login. Check that RCON is on in the game and speaks the protocol gameServer.agent.rcon.protocol names.\`;
+      break;
+    case "malformed":
+    case "oversized":
+      why = \`The game's RCON on port \${port} answered with a packet the agent couldn't read. Check that the port and gameServer.agent.rcon.protocol are the game's.\`;
+      break;
+    default:
+      why = \`The agent could not reach the game's RCON on port \${port}. Check that the game is running and listens for RCON on that port.\`;
+  }
+  return \`\${why} Nothing reached the game, so it is safe to send the command again once that is fixed.\`;
+}
+
+// console-command over RCON (spec FR-9130, FR-9161): one session with the one command, over the
+// adapter of the bounds' protocol, its receipt in the reply and the audit. After a refused login,
+// no login until the game starts again.
+async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
+  const entry = {
+    requestId,
+    action: "console-command",
+    command: redactString(rawCmd),
+    delivery: "rcon",
+  };
+  let result;
+  if (rconState(bounds, info) === "refused") {
+    result = { receipt: "none", code: "rcon-refused" };
+  } else {
+    let password;
+    try {
+      password = controlsRconPassword(bounds, info);
+    } catch (err) {
+      const reason = redactString(err instanceof Error ? err.message : String(err));
+      appendAudit({ ...entry, outcome: "failed", receipt: "none", reason });
+      return { ok: false, requestId, delivery: "rcon", receipt: "none", error: reason };
+    }
+    const results = await rconAdapterOf(bounds).runSession([{ command: rawCmd }], { password });
+    result = results[0];
+    noteRconLogin(result, info);
+  }
+  if (result.receipt === "answered" || result.receipt === "acknowledged") {
+    const answer = result.answer ?? "";
+    appendAudit({ ...entry, outcome: "ok", receipt: result.receipt, replyLength: answer.length });
+    return {
+      ok: true,
+      requestId,
+      delivery: "rcon",
+      receipt: result.receipt,
+      ...(result.receipt === "answered" ? { reply: redactString(answer) } : {}),
+    };
+  }
+  const error = rconConsoleError(bounds, result);
+  appendAudit({ ...entry, outcome: "failed", receipt: result.receipt, code: result.code, reason: error });
+  return { ok: false, requestId, delivery: "rcon", receipt: result.receipt, code: result.code, error };
+}
+
+// The game's RCON for the control core: its state, the dialect's handlers, whether the game runs,
+// and one session per control, with the password read from the latest inspect.
+function controlRconPort(bounds) {
+  if (bounds.rcon === undefined) return undefined;
+  return {
+    state: () => rconState(bounds, latestGameInfo),
+    supports: (handler) => rconDialectOf(bounds)?.supports(handler) === true,
+    gameRunning: async () => latestGameInfo?.State?.Running === true,
+    run: async (handler, args) => {
+      const info = latestGameInfo;
+      let password;
+      try {
+        password = controlsRconPassword(bounds, info);
+      } catch (err) {
+        const error = redactString(err instanceof Error ? err.message : String(err));
+        return { ok: false, receipt: "none", code: "rcon-off", error };
+      }
+      const reply = await rconDialectOf(bounds).run(handler, args, { password });
+      noteRconLogin(reply, info);
+      return reply;
+    },
+  };
+}
+
+// A control request (spec FR-9143, plan.md D4): the fragment's control core runs D4's checks in
+// order, each refusal sending nothing, then the handler: an action as it runs today, test.ping's
+// echo, or the dialect over RCON. One core per bounds, so one control at a time.
+async function handleControl(bounds, request, requestId) {
+  latestGameInfo = await refreshSecretsFromContainer();
+  let dispatch = controlDispatchers.get(bounds);
+  if (dispatch === undefined) {
+    dispatch = GAME_CONTROLS.createControlDispatcher(bounds, {
+      withinRateLimit: () => windowCount <= RATE_LIMIT_MAX_REQUESTS,
+      hostBusy: () => updateInFlight,
+      runAction: (action, args, id) => handleAction(bounds, { ...args, requestId: id, action }),
+      rcon: controlRconPort(bounds),
+      audit: (entry) => appendAudit(entry),
+    });
+    controlDispatchers.set(bounds, dispatch);
+  }
+  return await dispatch({
+    requestId,
+    controlId: request.controlId,
+    controlVersion: request.controlVersion,
+    args: request.args,
+  });
+}
+
+// The hello's controls and RCON (spec FR-9144): the granted controls this agent can run, by id and
+// version, and RCON's protocol, dialect and state.
+function controlsHello(bounds) {
+  const handlers = GAME_CONTROLS.handlers;
+  const dialect = rconDialectOf(bounds);
+  const controls = (bounds.controls ?? [])
+    .filter((control) => {
+      if (!Object.hasOwn(handlers, control.handler)) return false;
+      const handler = handlers[control.handler];
+      if (handler.action !== undefined) return bounds.allowedActions.includes(handler.action);
+      return control.handler === "test.ping" || dialect?.supports(control.handler) === true;
+    })
+    .map(({ id, version }) => ({ id, version }));
+  const rcon =
+    bounds.rcon === undefined
+      ? { state: "off" }
+      : {
+          protocol: bounds.rcon.protocol ?? "source",
+          ...(bounds.rcon.dialect === undefined ? {} : { dialect: bounds.rcon.dialect }),
+          state: rconState(bounds, latestGameInfo),
+        };
+  return { controls, rcon };
+}
+`;
+
 /** Options of {@link renderGameAgentScript}. */
 export interface GameAgentScriptOptions {
   /**
@@ -401,6 +777,14 @@ export interface GameAgentScriptOptions {
    * none of that.
    */
   readonly query?: boolean;
+  /**
+   * Controls mode (feature 091), only when the plan's agent has `controls`, `rcon.protocol` or
+   * `rcon.dialect`: the script embeds `GAME_CONTROLS_SCRIPT` instead of its own Source RCON
+   * client, serves `control` requests, answers `console-command` over RCON with a receipt,
+   * announces its controls and RCON in its hello and loads only version 3 bounds. Without it, the
+   * script renders byte for byte as before controls mode.
+   */
+  readonly controls?: boolean;
 }
 
 /**
@@ -464,19 +848,29 @@ export interface GameAgentScriptOptions {
  *   (never a host, port or protocol from the request), over `game-query`, reused for 10 seconds;
  *   `stopped`, `unsupported` (a protocol it doesn't speak, or a bad query in the bounds) and the
  *   failures send nothing more and never change `ok`, `status` or `image`. The audit entry
- *   records the sample's state alone.
+ *   records the sample's state alone;
+ * - in controls mode ({@link GameAgentScriptOptions.controls}), runs a `control` request through
+ *   the fragment's control core: plan.md D4's checks in order (the 60-a-minute window it shares
+ *   with every request, a `game-update` running, a control not granted or at another version, a
+ *   handler this agent lacks, arguments outside their limits, RCON refused or off, the game
+ *   stopped), each refusal sending nothing, then an action as it runs today, `test.ping`'s echo, or
+ *   the bounds' dialect over RCON. `console-command` over RCON uses the adapter of the bounds'
+ *   `rcon.protocol` (Source over TCP, BattlEye over UDP) and replies with a receipt (`none`,
+ *   `unknown`, `acknowledged`, `answered`), saying what to do next on `none` and `unknown`. After
+ *   a refused login, RCON is `refused` and the agent logs in again only once the game's container
+ *   has started again. The hello carries the controls it can run and RCON's state.
  */
 export function renderGameAgentScript(options: GameAgentScriptOptions = {}): string {
   const typed = options.typedConfigs === true;
   const query = options.query === true;
+  const controls = options.controls === true;
   return `// Generated by OpsCrew (ADR 0043): bounded outbound-only game-server action agent.
 // Enforces root-owned read-only bounds on the target; never opens an inbound port.
 import { createHash, randomBytes } from "node:crypto";
 ${query ? 'import dgram from "node:dgram";\n' : ""}import fs from "node:fs";
 import http from "node:http";
-import net from "node:net";
-import path from "node:path";
-${typed ? TYPED_IMPORTS : ""}${typed ? typedFragment() : ""}${query ? queryFragment() : ""}
+${controls ? "" : 'import net from "node:net";\n'}import path from "node:path";
+${typed || controls ? TYPED_IMPORTS : ""}${typed ? typedFragment() : ""}${controls ? controlsFragment(typed) : ""}${query ? queryFragment() : ""}
 const BOUNDS_PATH = process.env.OPSCREW_GAME_BOUNDS_FILE || "/etc/opscrew/game-agent.bounds.json";
 const EXPECTED_SHA256 = process.env.OPSCREW_GAME_BOUNDS_SHA256 || "";
 const AUDIT_PATH = process.env.OPSCREW_GAME_AUDIT_LOG || "/var/log/opscrew/game-agent.audit.jsonl";
@@ -494,9 +888,7 @@ const SERVICE = process.env.OPSCREW_GAME_SERVICE || "app";
 const CONTAINER_NAME = \`\${PROJECT}-\${SERVICE}-1\`;
 // The game's RCON, by its Compose service's name (on game-rcon, which only it and the agent join).
 const RCON_HOST = SERVICE;
-const RCON_TIMEOUT_MS = 5_000;
-const RCON_MAX_BODY_BYTES = 4096;
-const RCON_PASSWORD_MIN_LENGTH = ${GAME_RCON_PASSWORD_MIN_LENGTH};
+${controls ? "" : LEGACY_RCON_LIMITS}const RCON_PASSWORD_MIN_LENGTH = ${GAME_RCON_PASSWORD_MIN_LENGTH};
 ${query ? QUERY_HOST_LINE : ""}const DOCKER_SOCKET = (process.env.DOCKER_HOST || "unix:///run/opscrew-game-docker/docker.sock")
   .replace(/^unix:\\/\\//, "");
 const AGENT_URL = process.env.OPSCREW_GAME_AGENT_URL || "";
@@ -536,7 +928,7 @@ function loadBounds() {
     );
   }
   const parsed = JSON.parse(raw);
-${typed ? TYPED_VERSION_CHECK : ""}  if (parsed.schemaVersion !== ${typed ? 2 : 1} || !Array.isArray(parsed.allowedActions) || parsed.allowedActions.length === 0) {
+${controls ? CONTROLS_VERSION_CHECK : typed ? TYPED_VERSION_CHECK : ""}  if (parsed.schemaVersion !== ${controls ? 3 : typed ? 2 : 1} || !Array.isArray(parsed.allowedActions) || parsed.allowedActions.length === 0) {
     throw new Error(\`Refusing to start: invalid bounds manifest at \${BOUNDS_PATH}.\`);
   }
   return Object.freeze(parsed);
@@ -757,84 +1149,7 @@ function rconPassword(bounds, info) {
   return password;
 }
 
-// A Source RCON packet (Valve's framing): size, id, type, the body and two NULs, little-endian.
-function rconPacket(id, type, body) {
-  const text = Buffer.from(body, "utf8");
-  const packet = Buffer.alloc(14 + text.length);
-  packet.writeInt32LE(10 + text.length, 0);
-  packet.writeInt32LE(id, 4);
-  packet.writeInt32LE(type, 8);
-  text.copy(packet, 12);
-  return packet;
-}
-
-// One command on its own connection to the game's RCON: log in (type 3), send the command (type
-// 2), take the first packet that answers it (type 0, the command's id) and close. A refused login
-// (an answer with id -1), a malformed or oversized packet, a closed connection or no answer within
-// RCON_TIMEOUT_MS is an error.
-function rconCommand(port, password, command) {
-  const AUTH_ID = 1;
-  const EXEC_ID = 2;
-  return new Promise((resolve, reject) => {
-    const socket = net.connect({ host: RCON_HOST, port });
-    let settled = false;
-    let authed = false;
-    let buffer = Buffer.alloc(0);
-    const finish = (err, reply) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      socket.destroy();
-      if (err) reject(err);
-      else resolve(reply);
-    };
-    const timer = setTimeout(
-      () => finish(new Error(\`The game's RCON gave no answer within \${RCON_TIMEOUT_MS / 1000} seconds, so the command may not have reached the game.\`)),
-      RCON_TIMEOUT_MS,
-    );
-    socket.on("connect", () => socket.write(rconPacket(AUTH_ID, 3, password)));
-    socket.on("data", (chunk) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      while (!settled && buffer.length >= 4) {
-        const size = buffer.readInt32LE(0);
-        if (size < 10 || size > RCON_MAX_BODY_BYTES + 10) {
-          finish(new Error(\`The game's RCON sent a malformed or oversized packet (\${size} bytes, at most \${RCON_MAX_BODY_BYTES + 10}), so its answer was not read.\`));
-          return;
-        }
-        if (buffer.length < 4 + size) return;
-        // Every packet ends with two NULs: the body's terminator and the empty string's.
-        if (buffer[4 + size - 2] !== 0 || buffer[4 + size - 1] !== 0) {
-          finish(new Error(\`The game's RCON sent a malformed packet (it does not end with the two NUL bytes RCON packets end with), so its answer was not read.\`));
-          return;
-        }
-        const id = buffer.readInt32LE(4);
-        const type = buffer.readInt32LE(8);
-        const body = buffer.toString("utf8", 12, 4 + size - 2);
-        buffer = buffer.subarray(4 + size);
-        if (!authed) {
-          // Source games send an empty answer (type 0) before the login's (type 2).
-          if (type !== 2) continue;
-          if (id !== AUTH_ID && id !== -1) {
-            finish(new Error(\`The game's RCON answered the login with an unexpected id (\${id}), so the command was not sent. Check that the port in gameServer.agent.rcon.port is the game's RCON port.\`));
-            return;
-          }
-          if (id === -1) {
-            finish(new Error(\`The game's RCON refused the password in the game's environment. Check that the game reads RCON's password from the variable gameServer.agent.rcon.passwordVar names.\`));
-            return;
-          }
-          authed = true;
-          socket.write(rconPacket(EXEC_ID, 2, command));
-        } else if (type === 0 && id === EXEC_ID) {
-          finish(undefined, body);
-        }
-      }
-    });
-    socket.on("error", (err) => finish(new Error(\`The agent could not reach the game's RCON on port \${port} (\${err.code || err.message}). Check that the game is running and listens for RCON on that port.\`)));
-    socket.on("close", () => finish(new Error("The game's RCON closed the connection before it answered the command.")));
-  });
-}
-
-function resolveInsideDataRoot(relPath) {
+${controls ? "" : LEGACY_RCON_CLIENT}function resolveInsideDataRoot(relPath) {
   const rootReal = fs.realpathSync(DATA_ROOT);
   const full = path.resolve(rootReal, relPath);
   const parent = path.dirname(full);
@@ -985,7 +1300,7 @@ function applyConfigEdit(bounds, relPath, updates) {
 ${GAME_CONFIG_PATCH.slice(1)}
   writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode, owner);
 }
-${typed ? TYPED_ROUTES : ""}${query ? QUERY_ROUTES : ""}${GAME_BACKUP_PIN}
+${typed ? TYPED_ROUTES : ""}${query ? QUERY_ROUTES : ""}${controls ? CONTROLS_ROUTES : ""}${GAME_BACKUP_PIN}
 
 // A copy in progress, beside the backups: no backup until it is complete and renamed.
 const STAGING = /^\\.pending-[0-9a-f]{12}$/;
@@ -1047,7 +1362,7 @@ let updateInFlight = false;
 
 async function handleAction(bounds, request) {
   const { requestId = randomBytes(8).toString("hex"), action } = request || {};
-  if (!bounds.allowedActions.includes(action)) {
+${controls ? CONTROL_ROUTE : ""}  if (!bounds.allowedActions.includes(action)) {
     appendAudit({ requestId, action: String(action), outcome: "refused", reason: "action-not-allowed" });
     return { ok: false, requestId, error: \`Action "\${action}" is outside the approved bounds.\` };
   }
@@ -1101,34 +1416,7 @@ ${query ? QUERY_STATUS : ""}      appendAudit({ requestId, action, outcome: "ok"
           \`console-command must be a single printable non-empty line up to \${MAX_CONSOLE_CMD_CHARS} characters.\`,
         );
       }
-      if (bounds.console === "rcon") {
-        // ok: the game's RCON answered the command. The audit keeps the answer's length alone.
-        let answer;
-        try {
-          answer = await rconCommand(bounds.rcon.port, rconPassword(bounds, info), rawCmd);
-        } catch (err) {
-          const reason = redactString(err instanceof Error ? err.message : String(err));
-          appendAudit({
-            requestId,
-            action,
-            command: redactString(rawCmd),
-            delivery: "rcon",
-            outcome: "failed",
-            reason,
-          });
-          return { ok: false, requestId, delivery: "rcon", error: reason };
-        }
-        appendAudit({
-          requestId,
-          action,
-          command: redactString(rawCmd),
-          delivery: "rcon",
-          outcome: "ok",
-          replyLength: answer.length,
-        });
-        return { ok: true, requestId, delivery: "rcon", reply: redactString(answer) };
-      }
-      if (bounds.console === "linuxgsm") {
+${controls ? CONTROLS_RCON_CONSOLE : LEGACY_RCON_CONSOLE}      if (bounds.console === "linuxgsm") {
         // ok: the relay typed the line into the game's tmux session (its exit 0).
         let exit;
         try {
@@ -1308,16 +1596,14 @@ async function main() {
     throw new Error("Refusing to start: OPSCREW_GAME_AGENT_URL must use wss://.");
   }
   let delayMs = 1000;
-  let windowStart = Date.now();
-  let windowCount = 0;
-  let rateLimitAudited = false;
+${controls ? "" : LOCAL_RATE_WINDOW}  let rateLimitAudited = false;
   const connect = () => {
     const ws = new WebSocket(AGENT_URL, {
       headers: { Authorization: \`Bearer \${AGENT_TOKEN}\` },
     });
     ws.addEventListener("open", () => {
       delayMs = 1000;
-      ws.send(JSON.stringify({ type: "hello", app: bounds.app, environment: bounds.environment, ...pinHello(bounds, true), actions: bounds.allowedActions${typed ? ", config: CONFIG_CAPABILITY" : ""}${query ? ", ...queryHello(bounds)" : ""} }));
+      ws.send(JSON.stringify({ type: "hello", app: bounds.app, environment: bounds.environment, ...pinHello(bounds, true), actions: bounds.allowedActions${typed ? ", config: CONFIG_CAPABILITY" : ""}${query ? ", ...queryHello(bounds)" : ""}${controls ? ", ...controlsHello(bounds)" : ""} }));
     });
     ws.addEventListener("message", async (event) => {
       const now = Date.now();
