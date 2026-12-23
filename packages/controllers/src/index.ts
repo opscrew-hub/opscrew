@@ -59,3 +59,17 @@ export {
 } from "./decision";
 export { CONTROLLER_DECISION_SCRIPT, CONTROLLER_DECISION_SHA256 } from "./generated/bundle";
 export { CONTROLLER_DECISION_VERSION } from "./generated/version";
+export {
+  evaluateWorkersRun,
+  type ScalingRunDecision,
+  type WorkerCosts,
+  WorkerCostsSchema,
+  type WorkerDecision,
+  type WorkerReadings,
+  WorkerReadingsSchema,
+  type WorkerState,
+  WorkerStateSchema,
+  type WorkersState,
+  WorkersStateSchema,
+  workerCopyOrder,
+} from "./workers";
