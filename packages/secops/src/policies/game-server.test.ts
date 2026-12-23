@@ -547,6 +547,319 @@ describe("evaluateGameServerPolicies with console: rcon (ADR 0043, 2026-12-11 am
       "game-server-rcon-password-generated",
     );
   });
+
+  it("gives a plan without protocol, dialect or controls the same findings as before feature 091", () => {
+    const ids = [
+      "game-server-supported-target",
+      "game-server-single-recreate-container",
+      "game-server-allowed-actions-non-empty",
+      "game-server-config-edit-bounds",
+      "game-server-writable-config-paths-safe",
+      "game-server-writable-config-keys-non-secret",
+      "game-server-update-requires-backup",
+      "game-server-rcon-port-private",
+      "game-server-rcon-password-generated",
+      "game-server-bounds-disclosure",
+    ];
+    const rconResults = (plan: DeployPlan) =>
+      evaluateGameServerPolicies(plan).filter((r) => r.policyId.startsWith("game-server-rcon"));
+    const passing = rconPlan({ publicPorts: [{ port: 25565, protocol: "tcp" }] });
+    expect(evaluateGameServerPolicies(passing).map((r) => r.policyId)).toEqual(ids);
+    expect(rconResults(passing)).toEqual([
+      {
+        policyId: "game-server-rcon-port-private",
+        title: "Game-server RCON port stays off the public ports",
+        severity: "critical",
+        passed: true,
+        message:
+          "RCON's port 25575/tcp is reached only on the game-server agent's private network.",
+        resource: "gameServer.agent",
+      },
+      {
+        policyId: "game-server-rcon-password-generated",
+        title: "Game-server RCON password is a generated secret",
+        severity: "critical",
+        passed: true,
+        message:
+          "RCON_PASSWORD is a generated secret in app.env: OpsCrew generates it with at least 24 characters, and the agent refuses a shorter one.",
+        resource: "gameServer.agent",
+      },
+    ]);
+    const failing = rconPlan({ env: [], publicPorts: [{ port: 25575, protocol: "tcp" }] });
+    expect(evaluateGameServerPolicies(failing).map((r) => r.policyId)).toEqual(ids);
+    expect(rconResults(failing).map((r) => r.message)).toEqual([
+      "RCON's port 25575/tcp is also a public port in app.publicPorts (25575/tcp), which would let anyone on the internet try its password; remove it from app.publicPorts, or give RCON another port.",
+      "RCON_PASSWORD must be a generated secret in app.env (source: generated, secret: true), so RCON's password is OpsCrew's, at least 24 characters, and nobody else's; run `opscrew design`, which adds it that way.",
+    ]);
+    const noPort = rconPlan({}, { rcon: { passwordVar: "RCON_PASSWORD" } });
+    expect(rconResults(noPort)[0]?.message).toBe(
+      "gameServer.agent.rcon.port must be a TCP port from 1 to 65535 with console: rcon.",
+    );
+  });
+});
+
+describe("evaluateGameServerPolicies with RCON protocols, dialects and controls (feature 091, spec FR-9170)", () => {
+  const GENERATED = { name: "RCON_PASSWORD", secret: true, source: "generated" as const };
+  const BERCON = {
+    port: 19999,
+    passwordVar: "RCON_PASSWORD",
+    protocol: "bercon",
+    dialect: "arma-reforger",
+  };
+  const MODERATION = [
+    { id: "players.list", version: 1, handler: "players.list" },
+    { id: "players.kick", version: 1, handler: "players.kick" },
+    { id: "bans.list", version: 1, handler: "bans.list" },
+  ];
+
+  /** A Docker plan with `app` and `agent` changes; the agent reaches the game over BERCon. */
+  function dockerPlan(
+    app: Record<string, unknown> = {},
+    agent: Record<string, unknown> = {},
+  ): DeployPlan {
+    const base = validDeployPlan();
+    return {
+      ...base,
+      app: { ...base.app, env: [GENERATED], ...app },
+      gameServer: {
+        agent: {
+          enabled: true,
+          dataDir: "data",
+          appDataPath: "/game-data",
+          console: "attach",
+          rcon: BERCON,
+          allowedActions: ["status"],
+          controls: MODERATION,
+          ...agent,
+        },
+      },
+    } as unknown as DeployPlan;
+  }
+
+  /** A native LinuxGSM Arma Reforger plan whose agent reaches the game over BERCon on loopback. */
+  function nativePlan(
+    app: Record<string, unknown> = {},
+    agent: Record<string, unknown> = {},
+    serverScript = "armarserver",
+  ): DeployPlan {
+    const plan = dockerPlan(app, { console: "linuxgsm", ...agent });
+    return {
+      ...plan,
+      gameServer: { ...plan.gameServer, runtime: "linuxgsm", linuxgsm: { serverScript } },
+    } as unknown as DeployPlan;
+  }
+
+  const rule = (plan: DeployPlan, policyId: string) =>
+    evaluateGameServerPolicies(plan).find((result) => result.policyId === policyId);
+
+  const CONTROL_RULES = [
+    "game-server-control-actions-granted",
+    "game-server-control-handlers-built-in",
+    "game-server-control-params-non-secret",
+    "game-server-control-string-params-bounded",
+    "game-server-control-dialect-supported",
+  ];
+
+  it("passes every row of the selection table, with one passing block per rule", () => {
+    const rows: Array<[string, DeployPlan]> = [
+      [
+        "docker, console: rcon, bercon without a dialect",
+        dockerPlan(
+          {},
+          {
+            console: "rcon",
+            rcon: { port: 19999, passwordVar: "RCON_PASSWORD", protocol: "bercon" },
+            allowedActions: ["status", "console-command"],
+            controls: undefined,
+          },
+        ),
+      ],
+      [
+        "docker, console: rcon, bercon with arma-reforger",
+        dockerPlan({}, { console: "rcon", allowedActions: ["status", "console-command"] }),
+      ],
+      ["docker, console: attach, controls only", dockerPlan()],
+      ["native arma-reforger, controls only", nativePlan()],
+    ];
+    for (const [name, plan] of rows) {
+      const results = evaluateGameServerPolicies(plan);
+      expect(blockingPolicyFailures(results), name).toEqual([]);
+      expect(rule(plan, "game-server-rcon-combination")?.passed, name).toBe(true);
+      expect(rule(plan, "game-server-rcon-port-private")?.passed, name).toBe(true);
+      expect(rule(plan, "game-server-rcon-password-generated")?.passed, name).toBe(true);
+    }
+    const withControls = evaluateGameServerPolicies(dockerPlan());
+    for (const policyId of CONTROL_RULES) {
+      expect(
+        withControls.filter((result) => result.policyId === policyId),
+        policyId,
+      ).toMatchObject([{ passed: true, severity: "critical" }]);
+    }
+    expect(rule(nativePlan(), "game-server-rcon-port-private")?.message).toContain("19999/udp");
+    expect(rule(nativePlan(), "game-server-rcon-port-private")?.message).toContain("loopback");
+  });
+
+  it("blocks a protocol, dialect and runtime combination outside FR-9101 and FR-9102", () => {
+    const cases: Array<[DeployPlan, string]> = [
+      [
+        dockerPlan({}, { rcon: { ...BERCON, dialect: undefined }, controls: undefined }),
+        "set gameServer.agent.rcon.dialect",
+      ],
+      [dockerPlan({}, { rcon: { ...BERCON, protocol: "source" } }), "set protocol: bercon"],
+      [dockerPlan({}, { rcon: { ...BERCON, protocol: undefined } }), "set protocol: bercon"],
+      [dockerPlan({}, { rcon: { ...BERCON, protocol: "telnet" } }), "source, bercon"],
+      [dockerPlan({}, { rcon: { ...BERCON, dialect: "minecraft" } }), "arma-reforger"],
+      [
+        nativePlan({}, { rcon: { ...BERCON, dialect: undefined }, controls: undefined }),
+        "set gameServer.agent.rcon.dialect",
+      ],
+      [
+        nativePlan({}, { rcon: { ...BERCON, dialect: undefined, protocol: undefined } }),
+        "set gameServer.agent.rcon.dialect",
+      ],
+      [nativePlan({}, {}, "rustserver"), "linuxgsm.serverScript: armarserver"],
+    ];
+    for (const [plan, expected] of cases) {
+      const result = rule(plan, "game-server-rcon-combination");
+      expect(result, expected).toMatchObject({ passed: false, severity: "critical" });
+      expect(result?.message).toContain("gameServer.agent.rcon");
+      expect(result?.message).toContain(expected);
+    }
+  });
+
+  it("matches the public-port check to the RCON port's transport: UDP for bercon, TCP for source", () => {
+    for (const plan of [
+      dockerPlan({ publicPorts: [{ port: 19999, protocol: "udp" }] }),
+      dockerPlan({ publicPorts: [{ port: 2001, containerPort: 19999, protocol: "udp" }] }),
+      nativePlan({ publicPorts: [{ port: 19999, protocol: "udp" }] }),
+    ]) {
+      const result = rule(plan, "game-server-rcon-port-private");
+      expect(result?.passed).toBe(false);
+      expect(result?.message).toContain("19999/udp");
+      expect(result?.message).toContain("remove it from app.publicPorts");
+    }
+    const tcp = dockerPlan({ publicPorts: [{ port: 19999, protocol: "tcp" }] });
+    expect(rule(tcp, "game-server-rcon-port-private")?.passed).toBe(true);
+    const source = dockerPlan(
+      { publicPorts: [{ port: 19999, protocol: "udp" }] },
+      {
+        console: "rcon",
+        rcon: { port: 19999, passwordVar: "RCON_PASSWORD", protocol: "source" },
+        allowedActions: ["status", "console-command"],
+        controls: undefined,
+      },
+    );
+    expect(rule(source, "game-server-rcon-port-private")?.passed).toBe(true);
+    const noPort = rule(
+      dockerPlan({}, { rcon: { ...BERCON, port: undefined } }),
+      "game-server-rcon-port-private",
+    );
+    expect(noPort?.passed).toBe(false);
+    expect(noPort?.message).toContain("must be a UDP port from 1 to 65535");
+  });
+
+  it("checks the generated secret for every plan with rcon, native included", () => {
+    for (const plan of [dockerPlan({ env: [] }), nativePlan({ env: [] })]) {
+      const result = rule(plan, "game-server-rcon-password-generated");
+      expect(result?.passed).toBe(false);
+      expect(result?.message).toContain("RCON_PASSWORD must be a generated secret in app.env");
+      expect(result?.message).toContain("opscrew design");
+    }
+  });
+
+  it("blocks a control whose action handler isn't in allowedActions", () => {
+    const result = rule(
+      dockerPlan({}, { controls: [{ id: "gamesrv.restart-now", version: 1, handler: "restart" }] }),
+      "game-server-control-actions-granted",
+    );
+    expect(result?.passed).toBe(false);
+    expect(result?.message).toContain("gameServer.agent.controls[0] (gamesrv.restart-now)");
+    expect(result?.message).toContain("add restart to gameServer.agent.allowedActions");
+  });
+
+  it("blocks console-command, config-edit or an unknown name as a handler", () => {
+    for (const handler of ["console-command", "config-edit", "shell.exec"]) {
+      const result = rule(
+        dockerPlan(
+          {},
+          {
+            allowedActions: ["status", "console-command", "config-edit"],
+            controls: [{ id: "gamesrv.anything", version: 1, handler }],
+          },
+        ),
+        "game-server-control-handlers-built-in",
+      );
+      expect(result?.passed, handler).toBe(false);
+      expect(result?.message).toContain(`gameServer.agent.controls[0].handler (${handler})`);
+      expect(result?.message).toContain("pick a built-in handler");
+    }
+  });
+
+  it("blocks a secret-shaped parameter name", () => {
+    const result = rule(
+      dockerPlan(
+        {},
+        {
+          controls: [
+            {
+              id: "test.ping",
+              version: 1,
+              handler: "test.ping",
+              params: { apiToken: { type: "boolean" } },
+            },
+          ],
+        },
+      ),
+      "game-server-control-params-non-secret",
+    );
+    expect(result?.passed).toBe(false);
+    expect(result?.message).toContain("gameServer.agent.controls[0].params.apiToken");
+    expect(result?.message).toContain("rename");
+  });
+
+  it("blocks a string parameter without an anchored pattern or a maxLength, or over 128", () => {
+    for (const param of [
+      { type: "string", maxLength: 32 },
+      { type: "string", pattern: "[a-z]+", maxLength: 32 },
+      { type: "string", pattern: "^[a-z]+", maxLength: 32 },
+      { type: "string", pattern: "^[a-z]+$" },
+      { type: "string", pattern: "^[a-z]+$", maxLength: 200 },
+    ]) {
+      const plan = dockerPlan(
+        {},
+        {
+          controls: [
+            { id: "test.ping", version: 1, handler: "test.ping", params: { name: param } },
+          ],
+        },
+      );
+      const result = rule(plan, "game-server-control-string-params-bounded");
+      expect(result?.passed, JSON.stringify(param)).toBe(false);
+      expect(result?.message).toContain("gameServer.agent.controls[0].params.name");
+    }
+  });
+
+  it("blocks a moderation handler without a dialect that supports it", () => {
+    const plan = dockerPlan(
+      {},
+      {
+        console: "rcon",
+        rcon: { port: 25575, passwordVar: "RCON_PASSWORD" },
+        allowedActions: ["status", "console-command"],
+        controls: [{ id: "players.kick", version: 1, handler: "players.kick" }],
+      },
+    );
+    const result = rule(plan, "game-server-control-dialect-supported");
+    expect(result?.passed).toBe(false);
+    expect(result?.message).toContain("gameServer.agent.controls[0] (players.kick)");
+    expect(result?.message).toContain("rcon.dialect");
+  });
+
+  it("adds no new rule to a plan without rcon or controls", () => {
+    const ids = evaluateGameServerPolicies(rawPlanWithAgent({})).map((r) => r.policyId);
+    expect(ids.filter((id) => id.startsWith("game-server-rcon"))).toEqual([]);
+    expect(ids.filter((id) => id.startsWith("game-server-control"))).toEqual([]);
+  });
 });
 
 describe("evaluateGameServerPolicies for native games on a shared server (feature 094, FR-9443)", () => {

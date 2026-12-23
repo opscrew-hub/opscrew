@@ -1,8 +1,8 @@
 source "https://rubygems.org"
 
 # The rails-8 fixture on Falcon in place of Puma and Thruster.
-gem "actionpack", "8.1.4"
+gem "actionpack", "8.1.4.1"
 gem "bootsnap", require: false
 gem "falcon"
 gem "propshaft"
-gem "railties", "8.1.4"
+gem "railties", "8.1.4.1"

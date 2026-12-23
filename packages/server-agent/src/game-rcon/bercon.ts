@@ -110,6 +110,8 @@ const LOGIN_DATAGRAMS = 3;
 const LOGIN_RESEND_MS = Math.floor(RCON_LIMITS.commandTimeoutMs / LOGIN_DATAGRAMS);
 /** Frees the game's RCON slot (research.md R4). */
 const LOGOUT = "@logout";
+/** The most the end waits for `@logout` to leave, so a session always ends. */
+const LOGOUT_WAIT_MS = 1_000;
 
 /** The `bercon` adapter for one game's RCON. */
 export function berconAdapter(options: BerconAdapterOptions): RconAdapter {
@@ -163,7 +165,11 @@ function runSession(
       done = true;
       clearTimeout(deadline);
       clearTimeout(resend);
+      let closed = false;
       const close = () => {
+        if (closed) return;
+        closed = true;
+        clearTimeout(deadline);
         try {
           socket?.close();
         } catch {
@@ -171,8 +177,9 @@ function runSession(
         }
         resolve(endSession(results, steps.length, code));
       };
-      if (loggedIn) send(commandPacket(nextSeq++, LOGOUT), close);
-      else close();
+      if (!loggedIn) return close();
+      deadline = setTimeout(close, LOGOUT_WAIT_MS);
+      send(commandPacket(nextSeq++, LOGOUT), close);
     };
     /** Whether the step in flight was acknowledged: its empty acknowledgement, or a part. */
     const acknowledged = () => phase === "window" || parts !== undefined;

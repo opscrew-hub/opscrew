@@ -250,7 +250,7 @@ credentials out of the declaration. See [Game server action agent](game-server-a
 | `game.linuxgsm` | Native launcher settings, including the required `serverScript`. |
 | `game.agent` | Optional native action agent. Enabling it requires a nonempty list of distinct `allowedActions`. |
 | `game.console` | The native agent uses `linuxgsm` for direct tmux access. Docker games can use `attach` (stdin), `linuxgsm` (tmux through the console relay) or `rcon`. |
-| `game.rcon` | With `console: rcon` only, where it is required: `port`, the TCP port the game listens on for RCON inside its container, and `passwordVar`, the variable the game reads RCON's password from (such as `RCON_PASSWORD`). |
+| `game.rcon` | In Docker: required with `console: rcon`, and used by controls with any console once it has a `dialect`. `port` is the port the game listens on for RCON inside its container (TCP, or UDP with `protocol: bercon`), and `passwordVar` the variable the game reads RCON's password from (such as `RCON_PASSWORD`). On bare metal set `game.agent.rcon` instead. See [RCON protocols and game controls](game-server-agent.md#rcon-protocols-and-game-controls-rconprotocol-rcondialect-and-controls). |
 
 When `opscrew/plan.yaml` has `gameServer.agent`, design writes any declared console settings into
 `gameServer.agent.console` and `gameServer.agent.rcon` there, replacing the plan's own like every

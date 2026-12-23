@@ -98,7 +98,10 @@ game:
   recover a crashed server.
 - **Console:** bare-metal LinuxGSM sends console commands through the game's tmux session, so
   `console` must be `linuxgsm` there. `console: rcon` (and `attach`) is refused with
-  `runtime: linuxgsm`; use `runtime: docker` for a game you reach over RCON. The unit loads no
+  `runtime: linuxgsm`; use `runtime: docker` to send console commands over RCON. Arma Reforger can
+  use RCON on bare metal for player controls (see
+  [RCON protocols and game controls](#rcon-protocols-and-game-controls-rconprotocol-rcondialect-and-controls)).
+  The unit loads no
   environment file, and provision deletes the empty `/etc/opscrew/gamesrv/<app>.env` older
   versions created.
 - **Fixed-argument sudoers (zero wildcards, `visudo -cf` enforced):** when `gameServer.agent.enabled: true`,
@@ -190,7 +193,8 @@ game:
       - { name: query, protocol: udp, default: 2457, set: derived }
 ```
 
-Arma Reforger keeps its ports in its own config file, and writes the first one in two places:
+Arma Reforger keeps its ports in its own config file, and writes the first one in two places. Its
+third port is for RCON, which only OpsCrew's agent uses:
 
 ```yaml
 schemaVersion: 1
@@ -216,23 +220,44 @@ game:
         protocol: udp
         default: 17777
         set: [{ file: armarserver_config.json, format: json, pointer: /a2s/port }]
+      - { name: rcon, protocol: udp, default: 19999, set: agent, public: false }
+  agent:
+    enabled: true
+    console: linuxgsm
+    query: { protocol: a2s, port: 17777 }
+    rcon:
+      protocol: bercon
+      dialect: arma-reforger
+      port: 19999
+      passwordVar: RCON_PASSWORD
+    allowedActions: [status, restart, world-backup]
+    worldDir: profile
+    backupLimits: { dir: backups, maxCount: 5, minFreeDiskMb: 1024 }
+    controls:
+      - { id: players.list, version: 1, handler: players.list }
+      - { id: players.kick, version: 1, handler: players.kick }
 ```
+
+Without RCON, leave out the `rcon` port and the agent's `rcon` and `controls`.
+
+After the first deploy of a new Arma Reforger game with RCON, restart the game once. It starts with
+LinuxGSM's own RCON port and password, and takes yours only at its next start. Until then its RCON
+can be on the port of another game on the server.
 
 For each port:
 
 - `default` is the port the game uses on its own. Always write the game's normal ports, also for a
-  second game: here, in `app.publicPorts`, and in the agent's `query` when you set one. Design moves
-  them together.
+  second game: here, in `app.publicPorts`, and in the agent's `query` and `rcon` when you set them.
+  Design moves them together.
 - `set` says where the port is written:
   - `{ lgsm: port }` is a LinuxGSM setting. Its name is `port` or ends with `port`;
   - `{ file, format, pointer }` is a field in the game's config file. `file` is its path inside the
     game's `serverfiles` folder;
-  - `derived` means the game works this port out from another one, so OpsCrew writes nothing.
+  - `derived` means the game works this port out from another one, so OpsCrew writes nothing;
+  - `agent` is for the port of the agent's `rcon`. The agent writes it into the game's config,
+    together with [RCON's password](#the-rcon-password).
 - `public: false` marks a port only the server itself uses, such as RCON. OpsCrew keeps it apart
   from the other games' ports and never opens it. Leave it out of `app.publicPorts`.
-
-`set: agent` is for RCON through OpsCrew's agent on a native game. This version doesn't have that
-yet, so it refuses the setting.
 
 ### How OpsCrew picks the ports
 
@@ -373,7 +398,9 @@ This command runs in your terminal only; no MCP tool runs it.
    and max players, with an advertised game port in `app.publicPorts`). It polls every 10 seconds
    for up to 15 minutes.
 5. When the check passes, OpsCrew records the move as `cut-over` and opens a pull request with the
-   native deploy files.
+   native deploy files. If the game has [RCON](#the-rcon-password), it first sets the GitHub secret
+   `OPSCREW_GAME_RCON_PASSWORD`, because the native deploy needs it. The game keeps the password it
+   had. The preview names the secret, never its value.
 6. Merge that pull request and check that the game works as expected.
 7. Run `opscrew game migrate --finish` to delete the old Docker data, backups and the move backup.
 
@@ -1178,6 +1205,10 @@ container.
 
 ### RCON (`console: rcon`)
 
+This is Source RCON over TCP, the protocol when `rcon.protocol` is left out. For UDP games and for
+controls such as kicking a player, see
+[RCON protocols and game controls](#rcon-protocols-and-game-controls-rconprotocol-rcondialect-and-controls).
+
 ```yaml
 gameServer:
   agent:
@@ -1225,6 +1256,280 @@ only RCON's, since Docker can't limit a network to one port. It gets the game's 
 the reach `console-command` already gives. And through the game container's inspect it can read
 the game's environment, RCON's password included, as redaction already requires; it still mounts
 none of the app's env files.
+
+## RCON protocols and game controls (`rcon.protocol`, `rcon.dialect` and `controls`)
+
+`allowedActions` says which actions the agent may run. **Controls** are smaller: each is one named
+button with fixed limits, such as "kick this player" or "ban for at most a week". You approve each
+one in the plan. A control that isn't in the plan never runs, and no control types free text into
+the game's console.
+
+Some controls run an action the plan already allows. Others moderate players through the game's
+RCON, and for those the agent must know the game's RCON **protocol** (how messages travel) and its
+**dialect** (which commands the game has and how it answers).
+
+> **Arma Reforger is not yet checked against a live server.** Its RCON is built from the game's
+> documentation and from test data written from it. The agent refuses any answer it doesn't
+> recognize and then changes nothing, so on a real server a control may answer `ambiguous` until
+> the formats are confirmed. Try `players.list` first, on a server where that does no harm.
+
+### What works where
+
+| | In Docker | On bare metal (`runtime: linuxgsm`) |
+|---|---|---|
+| **`source`**: Source RCON over TCP | Supported for `console-command` with `console: rcon`. No dialect uses it, so it has no moderation controls | Unsupported: OpsCrew has no tested way yet to set those games' RCON up on the server |
+| **`bercon`**: BERCon over UDP | Built from documentation, not yet checked against a live server: `console-command` with `console: rcon`, and controls with the `arma-reforger` dialect | Built from documentation, not yet checked against a live server: Arma Reforger (`serverScript: armarserver`) only, for controls. `console-command` keeps using the game's tmux session |
+| **WebRCON** (Rust), **econ** (Teeworlds), **RCON over plain UDP** (Quake and its relatives) and others | Unsupported: OpsCrew has no adapter for them | Unsupported, for the same reason |
+
+OpsCrew never guesses a protocol from the game, and never turns RCON on by itself: the plan or your
+`opscrew/declared.yaml` names it. A combination that isn't in this table is refused when you plan,
+by the security check, and again by the agent.
+
+**The `arma-reforger` dialect** (protocol `bercon`):
+
+| Handler | What it does | RCON permission it needs in the game |
+|---|---|---|
+| `players.list` | Reads who is playing: each player's number and name | `monitor` |
+| `players.kick` | Kicks one player, who can join again | `admin` |
+| `players.ban` | Bans one player for a time, 60 seconds to 365 days | `admin` |
+| `players.ban-permanent` | Bans one player for good | `admin` |
+| `bans.list` | Reads one page of the ban list | `admin` |
+| `bans.remove` | Removes one ban | `admin` |
+| announce | **Unsupported:** the game's documentation lists no RCON command for it | |
+
+### LinuxGSM's parsers that read RCON settings
+
+LinuxGSM knows where these games keep an RCON port, password or switch. That says nothing about the
+protocol, so "unverified" means nobody has checked it for OpsCrew yet. On bare metal OpsCrew uses
+RCON for Arma Reforger alone. In Docker you can use `source` where an image's own documentation says
+the game speaks Source RCON.
+
+| LinuxGSM parser | Games | Protocol family |
+|---|---|---|
+| `armar` | Arma Reforger | `bercon`, from the game's documentation |
+| `source` | Every Source and GoldSrc game | Source games: `source`. GoldSrc games: unverified |
+| `ark` `fctr` `mc` `pz` `squad` | ARK: Survival Evolved, Factorio, Minecraft, Project Zomboid, Squad | `source`, in Docker |
+| `cod` `cod2` `cod4` `coduo` `codwaw` `etl` `jk2` `jk3` `mohaa` `q2` `q3` `qw` `rtcw` `sof2` `wet` `wf` `xnt` | Call of Duty 1 to 4 and World at War, ET: Legacy, Jedi Knight II and Jedi Academy, Medal of Honor: Allied Assault, Quake 2, 3 and World, Return to Castle Wolfenstein, Soldier of Fortune 2, Wolfenstein: Enemy Territory, Warfork, Xonotic | Unverified; likely Quake's own RCON over UDP, which sends the password with every command. No adapter |
+| `rust` | Rust | Unverified; likely WebRCON. No adapter |
+| `tw` | Teeworlds | Unverified; likely econ, a console over TCP. No adapter |
+| `av` `cd` `cmw` `col` `eco` `fivem` `hz` `inss` `mh` `ohd` `ps` `q4` `ql` `rw` `samp` `sb` `ti` | Avorion, Chivalry: Medieval Warfare, Colony Survival, Eco, FiveM, Humanitz, Insurgency: Sandstorm, MORDHAU, Operation: Harsh Doorstop, Squad 44, Quake 4, Quake Live, Rising World, San Andreas Multiplayer, Starbound, The Isle (`cd` serves no game in the pinned release) | Unverified |
+
+For OpsCrew's developers: whenever the pinned LinuxGSM release (`LINUXGSM_RELEASE`) changes, run
+the check below on that release's `lgsm/modules/info_game.sh`. It fails when a parser that reads
+RCON settings has no row here.
+
+```bash
+node scripts/linuxgsm-rcon-audit.mjs <info_game.sh> docs/guide/game-server-agent.md
+```
+
+### Adding controls to the plan
+
+This is Arma Reforger on bare metal. In Docker, leave out `runtime` and `linuxgsm`.
+
+```yaml
+gameServer:
+  runtime: linuxgsm
+  linuxgsm: { serverScript: armarserver }
+  agent:
+    enabled: true
+    console: linuxgsm
+    rcon:
+      protocol: bercon          # left out means source
+      dialect: arma-reforger
+      port: 19999               # UDP for bercon, TCP for source; never one of app.publicPorts
+      passwordVar: RCON_PASSWORD
+    allowedActions: [status, restart, world-backup]
+    worldDir: profile
+    backupLimits: { dir: backups, maxCount: 5, minFreeDiskMb: 1024 }
+    controls:
+      - { id: gamesrv.restart-now, version: 1, handler: restart }
+      - { id: players.list, version: 1, handler: players.list }
+      - { id: players.kick, version: 1, handler: players.kick }
+      - id: players.ban-temporary
+        version: 1
+        handler: players.ban
+        params:
+          durationSeconds: { type: integer, min: 300, max: 604800 }
+```
+
+- **`id`** is the control's name: two parts joined by a dot, such as `players.kick`. A plan has at
+  most 32 controls, each with its own id.
+- **`version`** is a whole number from 1 to 999. Raise it when you change what the control may do.
+  The agent refuses a request that names another version, so an old button never runs with new
+  limits.
+- **`handler`** is one of those built into the agent. A template can't add one:
+  - `start`, `stop`, `restart`, `status`, `console-stream`, `world-backup` and `game-update` run
+    that action, and only when `allowedActions` has it too;
+  - the dialect's handlers in the table above;
+  - `test.ping` sends its arguments back and touches nothing, to test the connection.
+
+  `console-command` and `config-edit` are never handlers.
+- **`requires`** may name the `runtime`, `console` and `dialect` a control is made for. A plan that
+  doesn't have them is refused.
+- **`params`** narrows what a control takes, never widens it. Each parameter has a type: `string`
+  (a `pattern` and a `maxLength` up to 128), `integer` (`min` and `max`), `boolean` or `enum`
+  (`values`, at most 32). A name that looks like a password is refused.
+
+The moderation handlers take these, always all of them:
+
+| Handler | Arguments |
+|---|---|
+| `players.kick`, `players.ban-permanent` | `playerId` (whole number), `playerName` (at most 64 characters) |
+| `players.ban` | the same, and `durationSeconds` (60 to 31536000) |
+| `bans.list` | `page` (1 to 40) |
+| `bans.remove` | `identityId` (the ban's id), `page` (1 to 40) |
+
+**On bare metal, RCON needs `world-backup` or `config-edit` in `allowedActions`.** The helper that
+writes RCON's settings into the game's config is the one those two actions install, and RCON adds
+no sudo rule of its own. `opscrew provision` says so when both are missing. Controls that use no
+RCON need neither.
+
+The controls are part of the bounds manifest. Adding, changing or removing one needs a new host
+plan that you approve by its hash, and the approval lists every control with its limits. A plan
+without `controls`, `rcon.protocol` and `rcon.dialect` keeps the agent, the manifest and the hash it
+had.
+
+After `opscrew provision`, run the deploy: it brings the agent's new script in Docker, and the RCON
+password on bare metal.
+
+### Running a control
+
+The dashboard sends one request per click over the agent's connection:
+
+```json
+{
+  "requestId": "7c1e",
+  "action": "control",
+  "controlId": "players.kick",
+  "controlVersion": 1,
+  "args": { "playerId": 7, "playerName": "Alice" }
+}
+```
+
+The agent's hello lists the controls it can run (`controls`, each with its id and version) and
+RCON's `state`. A `status` reply carries RCON's state too.
+
+**Before a kick or a ban the agent reads the roster again.** It acts only when exactly one player
+has that number and that name. Numbers are used again when a player leaves, so this stops a kick
+from hitting whoever joined next. The command itself holds only the number, never the name. Before
+it removes a ban, it looks for the id on the page you named and the pages beside it.
+
+One control runs at a time, and controls share the agent's limit of 60 requests a minute.
+
+### Receipts: did the command reach the game?
+
+Each reply that used RCON says so in `receipt`:
+
+| Receipt | What it means | What to do |
+|---|---|---|
+| `none` | The command never left the agent | Fix what the error names, then try again |
+| `unknown` | The command left, and no answer came in time. It may have run | Read the roster or the ban list before you try again |
+| `acknowledged` | The game took the command and said nothing more | Read the roster or the ban list to see the result |
+| `answered` | The game answered | Read the reply |
+
+**OpsCrew never sends a command twice**, not even when the connection drops. A second kick could
+hit another player. After `unknown`, you look and decide.
+
+### Refusals and what to do
+
+A refused or failed control has `ok: false`, a `code` and an `error` in plain words. With the first
+eleven, nothing was sent to the game. With `player-gone`, `player-changed` and `ban-gone`, the agent
+read a list from the game, but sent nothing that changes the game.
+
+| Code | Why | What to do |
+|---|---|---|
+| `rate-limited` | More than 60 requests this minute | Wait a minute |
+| `busy` | Another control or change is running | Try again when it ends |
+| `not-granted` | The approved plan has no such control | Add it to the plan and apply it |
+| `stale-version` | The server runs another version of the control | Reload the dashboard, and use that version |
+| `no-handler` | The agent on the server can't run this control | Run the deploy to update the agent, or change the plan |
+| `invalid-args` | An argument is missing, unknown or outside its limits | Correct it; the error names it |
+| `restart-needed` | RCON's settings changed after the game started | Restart the game |
+| `rcon-refused` | The game refused the password earlier | Restart the game |
+| `rcon-off` | The plan has RCON, but it isn't ready on this server: the agent has no password yet, or couldn't write the game's config | Run the deploy. If it stays, check the game's config file and the agent's action log |
+| `game-stopped` | The game isn't running | Start it |
+| `audit-unavailable` | The agent can't write to its action log, most often because the disk is full | Free disk space on the server, then try again |
+| `player-gone` | That number is no longer on the roster | Refresh the roster |
+| `player-changed` | That number now belongs to another player | Refresh the roster and choose again |
+| `ban-gone` | That id is not on the pages the agent read | Refresh the ban list; the ban may be on another page, or gone |
+| `ambiguous` | The game's answer wasn't one the agent knows | See `receipt`. With `none`, nothing changed. With `answered`, the command was sent: check before you try again |
+| `login-refused` | The game refused the password just now | Restart the game |
+| `login-timeout` | The game didn't answer the login | Check that the game has finished starting and that its RCON is on |
+| `rcon-not-listening` | On bare metal: the game doesn't listen for RCON yet, so nothing was sent | Wait until the game has finished starting |
+| `rcon-port-taken` | On bare metal: a program of another user holds RCON's port, so the password wasn't sent | Stop that program, then restart the game |
+| `rcon-port-unknown` | On bare metal: the agent couldn't tell who holds RCON's port, so the password wasn't sent | Restart the agent's service (`opscrew-game-agent-<app>.service`) on the server |
+| `unreachable` | Nothing listens on RCON's port | Check that the game is running and uses the plan's port |
+| `timeout-after-send`, `closed-after-send` | The command left, and no answer came back | It may have run: check before you try again |
+| `malformed`, `oversized` | The game's answer was broken or too long | See `receipt`, as for `ambiguous` |
+| `failed` | The control stopped before its end | Read the error; it says whether anything was sent |
+
+Every request leaves its trace in the agent's action log. A control that runs has two lines: one
+with `requested` before anything happens, then one with how it ended, its code and its receipt. A
+refused one has a single line. If the first line can't be written, the control doesn't run. The lines
+hold numbers and yes/no values, but only the length of names, ids and answers. With
+this agent, a `console-command` over RCON is recorded the same way.
+
+### The RCON password
+
+- **OpsCrew makes it.** Design adds `passwordVar` to `app.env` as a generated secret, 32 letters and
+  digits. Never set it yourself.
+- **In Docker** the game reads it from its environment, and its image must copy it into the game's
+  config. OpsCrew doesn't write that config or set the game's RCON permission: the image does.
+- **On bare metal** `opscrew provision` stores it as the deploy secret
+  `OPSCREW_GAME_RCON_PASSWORD` (`opscrew game migrate` does it for a game that moves from Docker),
+  and the deploy gives it to the agent on standard input. The agent
+  passes it, on standard input again, to its root-owned helper. As the game's user, the helper
+  writes four settings into `armarserver_config.json`: the address `127.0.0.1`, the port, the
+  password and the permission. It changes nothing else in the file. The permission is `monitor`
+  when you grant only `players.list`, and `admin` as soon as a control needs it.
+- **The game reads its config only when it starts.** OpsCrew never restarts it for this. Until you
+  do, RCON's state is `restart-needed`.
+- **After a refused password** the agent doesn't log in again until the game has restarted. On bare
+  metal it first writes the four settings again, so a restart is enough.
+- **To change it,** run `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name. In
+  Docker the game's container is created again with the new password. On bare metal the command
+  replaces the deploy secret and runs the deploy, and you restart the game afterwards.
+
+**Turning RCON off.** On bare metal LinuxGSM's own config for Arma Reforger starts with RCON on and
+with a password every install shares, so an empty password is the safe way to leave it. If the game
+has `linuxgsm.ports`, remove the port with `set: agent` there too: it can't stay without `rcon`.
+
+- **The agent stays, with `controls`:** remove `rcon` and the controls that use it. Keep the
+  `controls` list, even empty (`controls: []`), and `world-backup` or `config-edit`. Apply the plan
+  and run the deploy. The agent then empties the password, and RCON stays off from the game's next
+  start.
+- **In every other case** (`rcon` and `controls` removed together, neither of those two actions, or
+  no agent at all) the game's config keeps RCON on the loopback address with its last password. To
+  turn it off by hand, stop the game, open `/srv/gamesrv/<app>/serverfiles/armarserver_config.json`
+  as the game's user, set `password` inside `rcon` to `""`, and start the game. `opscrew provision`
+  reminds you of this with the plan it asks you to approve.
+
+Either way, `opscrew provision` takes the password out of the agent's credentials file when it
+installs the agent, so the agent stays connected.
+
+### What RCON and controls widen
+
+From [ADR 0043's 2026-12-17 amendments](../adr/0043-game-server-standing-approval.md):
+
+- **A leaked agent token** can run the granted controls within their limits: kick and ban, and read
+  players' names and ids when you grant the roster or the ban list. It can run nothing else.
+- **Players' names and game ids leave the server** in replies to the dashboard. The agent keeps none
+  of them.
+- **On bare metal,** RCON's password is in the game's config and in the deploy user's
+  `game-agent.env`. Whoever holds it on the server reaches RCON with its full permission, beyond the
+  controls you granted: with `admin`, any kick, ban, restart or shutdown. Any program on the server
+  can reach the loopback port. The firewall never opens it.
+- **Another program on a bare-metal server could pose as the game's RCON** to collect the password.
+  So before each login the agent checks that the game's own user holds the port, and sends nothing
+  otherwise. What remains is the moment between that check and the login, and whatever runs as root
+  or as the game's user.
+- **In Docker,** a tampered agent can reach any port of the game's container on their shared
+  network, not only RCON's, and can read the game container's environment, the password included.
+  UDP adds nothing to that. The app's other containers can reach RCON's port on the app's internal
+  network, where the password guards it.
+- **Root, the deploy user with Docker access,** and anyone who can change the bounds manifest or
+  the deploy can go beyond every limit here (see
+  [Who on the server can exceed these bounds](#who-on-the-server-can-exceed-these-bounds)).
 
 ## The times in a `status` reply
 
@@ -1466,7 +1771,7 @@ malformed, or does not match the SHA-256 digest of `/etc/opscrew/game-agent.boun
 ## Outbound-only transport, scoped proxy, and redaction
 
 - **Zero inbound listening ports:** `opscrew-game-agent` runs on its own isolated bridge network
-  (`game-agent`, and with `console: rcon` also the private `game-rcon`, and with `query` also the
+  (`game-agent`, and with RCON also the private `game-rcon`, and with `query` also the
   private `game-query`, each shared with the game alone) and opens one outbound `wss://` WebSocket
   (refusing `ws://`) authenticated by a
   per-environment bearer token in `game-agent.env` (delivered with `umask 077` over stdin). Inbound
@@ -1513,8 +1818,9 @@ and uploads `game-agent/game-agent.mjs`, `game-agent/Caddyfile` and, with `conso
 `game-agent/console-relay.sh`) can alter the agent, proxy, console relay, or game container directly
 and exceed these bounds.**
 
-With `console: rcon`, a tampered agent can also reach any port of the game's container on their
+With RCON in Docker, a tampered agent can also reach any port of the game's container on their
 shared network, not only RCON's, use the game's full RCON console, and read the game container's
-environment through its inspect (see [RCON](#rcon-console-rcon)). With `query` in Docker, a
+environment through its inspect (see [RCON](#rcon-console-rcon)). What controls and RCON on bare
+metal add is in [What RCON and controls widen](#what-rcon-and-controls-widen). With `query` in Docker, a
 tampered agent can likewise reach any port of the game's container on `game-query`, not only the
 query port (see [What the local query widens](#what-the-local-query-widens)).

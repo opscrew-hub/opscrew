@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
@@ -474,12 +475,31 @@ esac`,
         expect(planLinuxGsm({ ...base, nativeAgent: nativeAgent(), current }).steps[1]?.state).toBe(
           "in-place",
         );
+        // Whether the installed agent has RCON, from its bounds: the setting, not the word.
+        expect(current.nativeAgentRcon).toBeUndefined();
+        const installedBounds = h.read(`${dir}/bounds.json`) ?? "";
+        h.write(`${dir}/bounds.json`, '{"console":"rcon"}');
+        expect((await inspect()).nativeAgentRcon).toBeUndefined();
+        h.write(`${dir}/bounds.json`, '{\n  "rcon": {\n    "port": 19999\n  }\n}\n');
+        expect((await inspect()).nativeAgentRcon).toBe(true);
+        h.write(`${dir}/bounds.json`, installedBounds);
         h.write(`${dir}/agent.mjs`, "// drift");
         expect(
           planLinuxGsm({ ...base, nativeAgent: nativeAgent(), current: await inspect() }).steps[1]
             ?.state,
         ).toBe("change");
         expect(h.read(credentials)).toBe("opaque\n");
+        // Without RCON in the bounds, the password an earlier plan's deploy left goes, or the agent
+        // would refuse the file; its other lines stay, and no copy is left behind.
+        h.write(credentials, `opaque\nOPSCREW_GAME_RCON_PASSWORD=${"r".repeat(32)}\n`);
+        const again = planLinuxGsm({ ...base, nativeAgent: nativeAgent() });
+        const reinstall = again.steps[1];
+        if (!reinstall) throw new Error("Missing agent");
+        const { apply, payload } = stepScripts(again, reinstall);
+        const reinstalled = run(apply, payload);
+        expect(reinstalled.status, reinstalled.stderr).toBe(0);
+        expect(h.read(credentials)).toBe("opaque\n");
+        expect(readdirSync(h.native("/srv/apps/arma"))).toEqual(["game-agent.env"]);
         const disabled = planLinuxGsm({ ...base, current });
         const remove = disabled.steps[0];
         expect(remove?.params.remove).toBe(true);
@@ -685,6 +705,104 @@ describe("game query bounds (feature 090, T9007)", () => {
       expect(run, JSON.stringify(query)).toThrow(OpsCrewError);
       expect(run, JSON.stringify(query)).toThrow(/query/);
       expect(run, JSON.stringify(query)).toThrow(
+        "The native game agent's bounds don't fit what this version of OpsCrew installs",
+      );
+    }
+  });
+});
+
+describe("controls and RCON bounds (feature 091, T9112)", () => {
+  const CONTROLS = [
+    { id: "gamesrv.status-now", version: 1, handler: "status" },
+    {
+      id: "players.ban-temporary",
+      version: 2,
+      handler: "players.ban",
+      requires: { runtime: "linuxgsm", dialect: "arma-reforger" },
+      params: { durationSeconds: { type: "integer", min: 300, max: 604800 } },
+    },
+  ];
+  const RCON = {
+    port: 19999,
+    passwordVar: "RCON_PASSWORD",
+    protocol: "bercon",
+    dialect: "arma-reforger",
+    configFile: "armarserver_config.json",
+    permission: "admin",
+  };
+  /** A native agent whose bounds have `more`; `config-edit` brings the data helper. */
+  function agentWith(more: object, actions = ["status", "config-edit"]) {
+    const agent = nativeAgent(actions);
+    const writableConfigs = [{ path: "settings.ini", allowedKeys: ["Motd"] }];
+    return {
+      ...agent,
+      boundsJson: JSON.stringify({
+        ...JSON.parse(agent.boundsJson),
+        ...(actions.includes("config-edit") ? { writableConfigs } : {}),
+        ...more,
+      }),
+    };
+  }
+  /** The step's installed files that don't hold the bounds' own hash or text. */
+  function installed(agent: { script: string; boundsJson: string }) {
+    const plan = planLinuxGsm({ ...base, nativeAgent: agent });
+    const step = plan.steps[1];
+    if (!step) throw new Error("Missing agent");
+    const texts =
+      stepScripts(plan, step)
+        .payload?.trim()
+        .split("\n")
+        .map((line) => Buffer.from(line, "base64").toString()) ?? [];
+    return texts
+      .filter((text) => text !== agent.boundsJson)
+      .map((text) => text.replaceAll(sha256Hex(agent.boundsJson), "<bounds>"));
+  }
+
+  it("accepts version 3 with controls and RCON, adding no sudo rule, helper or unit change", () => {
+    const agent = agentWith({ schemaVersion: 3, rcon: RCON, controls: CONTROLS });
+    const plan = planLinuxGsm({ ...base, nativeAgent: agent });
+    expect(plan.steps[1]?.params.boundsSha256).toBe(sha256Hex(agent.boundsJson));
+    expect(installed(agent)).toEqual(installed(agentWith({})));
+    const sudoers = installed(agent).find((text) => /^deploy ALL=/m.test(text));
+    expect(sudoers?.trim().split("\n").slice(1)).toEqual([
+      `deploy ALL=(gamesrv-arma) NOPASSWD: ${helpers}data-arma ""`,
+      "deploy ALL=(root) NOPASSWD: /usr/bin/systemctl is-active opscrew-gamesrv-arma.service",
+    ]);
+    // Controls alone need no helper.
+    const alone = agentWith({ schemaVersion: 3, controls: CONTROLS }, ["status"]);
+    expect(installed(alone)).toEqual(installed(agentWith({}, ["status"])));
+  });
+
+  it("refuses version 3 bounds that don't fit, with a plain message", () => {
+    for (const [more, actions, message] of [
+      [{ schemaVersion: 1, controls: CONTROLS }, undefined, "schemaVersion must be 3 with rcon"],
+      [{ schemaVersion: 2, rcon: RCON }, undefined, "schemaVersion must be 3 with rcon"],
+      [{ schemaVersion: 3 }, undefined, "schemaVersion must be 2 with a typed"],
+      [
+        { schemaVersion: 3, rcon: RCON },
+        ["status", "restart"],
+        "rcon needs config-edit or world-backup in allowedActions",
+      ],
+      [{ schemaVersion: 3, rcon: { ...RCON, protocol: "source" } }, undefined, "rcon.protocol"],
+      [{ schemaVersion: 3, rcon: { ...RCON, dialect: "other" } }, undefined, "rcon.dialect"],
+      [{ schemaVersion: 3, rcon: { ...RCON, host: "app" } }, undefined, "rcon"],
+      [{ schemaVersion: 3, rcon: { ...RCON, port: 0 } }, undefined, "rcon.port"],
+      [
+        { schemaVersion: 3, rcon: { ...RCON, configFile: "../other_config.json" } },
+        undefined,
+        "rcon.configFile",
+      ],
+      [
+        { schemaVersion: 3, controls: [{ ...CONTROLS[0], command: "#shutdown" }] },
+        undefined,
+        "controls.0",
+      ],
+      [{ schemaVersion: 3, controls: [{ ...CONTROLS[0], id: "bad" }] }, undefined, "controls.0.id"],
+    ] as const) {
+      const run = () => planLinuxGsm({ ...base, nativeAgent: agentWith(more, actions?.slice()) });
+      expect(run, JSON.stringify(more)).toThrow(OpsCrewError);
+      expect(run, JSON.stringify(more)).toThrow(message);
+      expect(run, JSON.stringify(more)).toThrow(
         "The native game agent's bounds don't fit what this version of OpsCrew installs",
       );
     }

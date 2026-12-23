@@ -41,6 +41,7 @@ import {
   edgeMemoryMb,
   edgeProxy,
   GAME_AGENT_MEMORY_MB,
+  gameAgentControlsLine,
   gameAgentTypedConfigLine,
   gameServerBoundsDisclosure,
   KAMAL_PROXY_MEMORY_MB,
@@ -3094,6 +3095,10 @@ async function design(
   // may change (spec FR-8940). None without them.
   const typedConfigLine = gameAgentTypedConfigLine(plan);
   if (typedConfigLine !== undefined) reporter.info(say(typedConfigLine));
+  // Feature 091: a line of its own for the controls and RCON (spec FR-9180), the approval note's.
+  // None without them.
+  const controlsLine = gameAgentControlsLine(plan);
+  if (controlsLine !== undefined) reporter.info(say(controlsLine));
   const otherEnvironments = (await environmentsOf(paths.root, paths.app)).filter(
     (env) => env !== name,
   );
@@ -3705,11 +3710,26 @@ function declaredGameAgent(
  * `portOffset`, which is design's (feature 094), and a declared agent's query and RCON ports move
  * with it ({@link movedAgentPorts}), so the plan's ports stay where the previous plan put them
  * until design picks the offset again.
+ * @throws OpsCrewError `INVALID_INPUT` when `game` sets both `rcon` and `agent.rcon`.
  */
 function withDeclaredGameServer(
   existing: DeployPlan["gameServer"],
   game: NonNullable<DeclaredApp["game"]>,
 ): DeployPlan["gameServer"] {
+  if (
+    game.rcon !== undefined &&
+    game.agent !== undefined &&
+    "allowedActions" in game.agent &&
+    game.agent.rcon !== undefined
+  ) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Declared app sets both game.rcon and game.agent.rcon. The native agent takes RCON only from game.agent.rcon. plan.yaml was not changed.",
+      {
+        hint: "Keep game.agent.rcon and remove game.rcon from opscrew/declared.yaml, then run `opscrew design` again.",
+      },
+    );
+  }
   const runtime = game.runtime ?? existing?.runtime;
   const agent = declaredGameAgent(existing?.agent, game);
   const migration = existing?.migration;
@@ -4049,21 +4069,27 @@ function sharedGameSummary(
   };
 }
 
-/** Applies `declared.game` on a fresh plan (no previous `plan.yaml`), defaulting strategy to `recreate` for LinuxGSM. */
+/**
+ * Applies `declared.game` on a fresh plan (no previous `plan.yaml`), defaulting strategy to
+ * `recreate` for LinuxGSM, with RCON's password variable a generated secret
+ * ({@link rconPasswordVariable}).
+ */
 function withFreshDeclaredGame(fresh: DeployPlan, declared: DeclaredApp | undefined): DeployPlan {
   if (declared?.game?.runtime !== "linuxgsm" || declared.game.linuxgsm === undefined) return fresh;
   const gameServer = withDeclaredGameServer(undefined, declared.game);
+  const rconPassword = rconPasswordVariable(gameServer, declared, fresh);
   return {
     ...fresh,
+    app: { ...fresh.app, env: withRconPassword(fresh.app.env, rconPassword) },
     deploy: { ...fresh.deploy, strategy: "recreate" },
     ...(gameServer === undefined ? {} : { gameServer }),
   };
 }
 
 /**
- * The name of RCON's password variable with `console: rcon` (ADR 0043, 2026-12-11 amendment),
- * else undefined. The password is OpsCrew's, so a declared app that names the variable itself is
- * refused.
+ * The name of RCON's password variable for an agent with `rcon`, whatever its console or runtime
+ * (ADR 0043, 2026-12-11 amendment; feature 091, spec FR-9110, FR-9181), else undefined. The
+ * password is OpsCrew's, so a declared app that names the variable itself is refused.
  * @throws OpsCrewError `INVALID_INPUT` when `declared`'s `app.env` names the variable.
  */
 function rconPasswordVariable(
@@ -4072,13 +4098,13 @@ function rconPasswordVariable(
   plan: DeployPlan,
 ): string | undefined {
   const agent = gameServer?.agent;
-  if (agent?.console !== "rcon" || agent.rcon === undefined) return undefined;
+  if (agent?.rcon === undefined) return undefined;
   const name = agent.rcon.passwordVar;
   if (declared?.app?.env?.some((variable) => variable.name === name)) {
     const file = declaredFile(plan.app.key);
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `${file} declares ${name} in app.env, but OpsCrew generates RCON's password in it (gameServer.agent.rcon.passwordVar, with console: rcon). plan.yaml was not changed.`,
+      `${file} declares ${name} in app.env, but OpsCrew generates RCON's password in it (gameServer.agent.rcon.passwordVar). plan.yaml was not changed.`,
       { hint: `Remove ${name} from app.env in ${file}, then run \`opscrew design\` again.` },
     );
   }
@@ -4130,7 +4156,7 @@ function withRconPassword(
  * storage, the web process's memory) are already the user's: `fresh` was made from
  * `designComponents` with this previous plan. `gameServer` is kept too (not on a server-less
  * target), its agent taking `declared`'s `game` when it is set ({@link declaredGameAgent}); with
- * `console: rcon`, RCON's password variable is a generated secret ({@link rconPasswordVariable}).
+ * `rcon`, RCON's password variable is a generated secret ({@link rconPasswordVariable}).
  */
 function keepPlanSettings(
   fresh: DeployPlan,

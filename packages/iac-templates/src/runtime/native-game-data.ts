@@ -83,13 +83,83 @@ async function editTyped(data, b, input) {
 `;
 
 /**
+ * RCON's settings in Arma Reforger's config (feature 091, spec FR-9113): the agent sends only the
+ * password, on standard input, and when the running game started; the file, the fields, the port
+ * and the permission come from the root-owned bounds and the fragment. The marker beside
+ * `serverfiles` says when OpsCrew last changed the file, so a later agent still knows that the
+ * running game hasn't read it, and only a config OpsCrew wrote to is ever turned off.
+ */
+const RCON_DATA = `
+const RCON_ADDRESS = "127.0.0.1";
+const RCON_PASSWORD = /^[A-Za-z0-9]{24,128}$/;
+const RCON_MARKER = ".opscrew-rcon";
+
+function rconConfigFile(dialect) {
+  return GAME_CONTROLS.dialects[dialect].nativeServerScript + "_config.json";
+}
+
+// Replaces the file readData read whole, as its owner and with its mode, unless it has changed.
+function replaceData({ target, st }, bytes) {
+  const temp = target + ".tmp-" + randomBytes(8).toString("hex");
+  const fd = fs.openSync(temp, "wx", 0o600);
+  try {
+    try {
+      const owner = fs.fstatSync(fd);
+      requireSafe(owner.uid === st.uid && owner.gid === st.gid);
+      fs.writeFileSync(fd, bytes);
+      fs.fchmodSync(fd, st.mode & 0o777);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const latest = fs.lstatSync(target);
+    requireSafe(latest.ino === st.ino && latest.dev === st.dev && latest.ctimeMs === st.ctimeMs);
+    fs.renameSync(temp, target);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+// Answers { changed } alone: whether the game that runs still has RCON's settings from before.
+function syncRcon(data, b, input) {
+  const { rcon } = b;
+  const keys = Object.keys(input).sort().join();
+  requireSafe(Number.isSafeInteger(input.startedAt) && input.startedAt >= 0);
+  const marker = path.join(path.dirname(data), RCON_MARKER);
+  const marked = fs.lstatSync(marker, { throwIfNoEntry: false });
+  if (rcon === undefined) {
+    requireSafe(keys === "action,startedAt");
+    if (!marked) return { changed: false };
+    const file = readData(data, rconConfigFile("arma-reforger"));
+    const off = GAME_CONTROLS.setArmaReforgerRcon(file.bytes, "off");
+    requireSafe(off);
+    if (off.changed) replaceData(file, off.bytes);
+    fs.rmSync(marker);
+    return { changed: off.changed };
+  }
+  requireSafe(keys === "action,password,startedAt" && rcon.dialect === "arma-reforger" &&
+    typeof input.password === "string" && RCON_PASSWORD.test(input.password));
+  const file = readData(data, rcon.configFile);
+  const next = GAME_CONTROLS.setArmaReforgerRcon(file.bytes, {
+    address: RCON_ADDRESS, port: rcon.port, password: input.password, permission: rcon.permission,
+  });
+  requireSafe(next);
+  if (next.changed || !marked) writeAtomic(marker, "", 0o600);
+  if (next.changed) replaceData(file, next.bytes);
+  return { changed: next.changed || (marked !== undefined && input.startedAt > 0 && marked.mtimeMs >= input.startedAt) };
+}
+`;
+
+/**
  * Shared by the outbound agent (request validation only) and its fixed game-user
  * helpers. Only --data accepts input. Neither update stage accepts a request, so the agent pins a
  * game-update's backup through --data once the update is over (feature 101). With `typed`
  * (bounds with a typed entry, plan.md D8) it also checks typed entries and runs typed requests;
- * without it, the text has none of that.
+ * without it, the text has none of that. With `controls` (feature 091's version 3 bounds) --data
+ * also takes the one `rcon-config` operation.
  */
-export function renderNativeGameData(typed: boolean): string {
+export function renderNativeGameData(typed: boolean, controls = false): string {
   return String.raw`
 const CONFIG_KEY = ${NATIVE_CONFIG_KEY};
 const BACKUP_ID = /^world-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[0-9a-f]{12}$/;
@@ -348,7 +418,7 @@ function runData(env, b, mode, input) {
   const data = directory(env.OPSCREW_GAME_DATA_ROOT);
   const backups = env.OPSCREW_GAME_BACKUPS_ROOT;
   if (mode === "--data") {
-    requireSafe(b.allowedActions.includes(input.action));
+${controls ? '    if (input.action === "rcon-config") return syncRcon(data, b, input);\n' : ""}    requireSafe(b.allowedActions.includes(input.action));
 ${typed ? '    if (input.action === "config-edit" && Object.hasOwn(input, "request")) return editTyped(data, b, input);\n' : ""}    if (input.action === "config-edit") return editConfig(data, b, input);
     return backupRequest(data, backups, b, input);
   }
@@ -369,5 +439,5 @@ async function readRequest() {
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
-${typed ? TYPED_BOUNDS + TYPED_DATA : ""}`;
+${typed ? TYPED_BOUNDS + TYPED_DATA : ""}${controls ? RCON_DATA : ""}`;
 }
