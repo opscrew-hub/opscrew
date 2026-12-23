@@ -286,6 +286,9 @@ const PostgresExtensionsSchema = z.array(PostgresExtensionSchema).superRefine((l
   }
 });
 
+/** PgBouncer's limits when the plan sets none (`options.poolSize` and `options.maxClients`, 100). */
+export const POOLER_DEFAULT_LIMITS = { poolSize: 20, maxClients: 100 } as const;
+
 /** A service entry as written, its name perhaps left out. */
 export const ServiceEntrySchema = z.discriminatedUnion("kind", [
   serviceEntry(z.enum(["valkey", "redis"]), z.strictObject({ mode: RedisModeSchema })),
@@ -326,6 +329,16 @@ export const ServiceEntrySchema = z.discriminatedUnion("kind", [
          * cron reach it through; the release keeps its direct address (050). Needs `logins`.
          */
         pooler: z.literal("pgbouncer", { message: 'must be "pgbouncer"' }).optional(),
+        /**
+         * The most connections PgBouncer opens to PostgreSQL (`default_pool_size`, 100); absent:
+         * 20. Needs `pooler`.
+         */
+        poolSize: z.int().min(1).optional(),
+        /**
+         * The most connections PgBouncer takes from the app (`max_client_conn`, 100), at least
+         * `poolSize`; absent: 100. Needs `pooler`.
+         */
+        maxClients: z.int().min(1).optional(),
       })
       .superRefine((options, ctx) => {
         if (options.pooler !== undefined && options.logins !== "separate") {
@@ -334,6 +347,27 @@ export const ServiceEntrySchema = z.discriminatedUnion("kind", [
             path: ["pooler"],
             message:
               "`pooler: pgbouncer` needs `logins: separate` under the same options: migrations must reach PostgreSQL directly, and only separate logins give the release its own address.",
+          });
+        }
+        if (options.pooler === undefined) {
+          for (const field of ["poolSize", "maxClients"] as const) {
+            if (options[field] === undefined) continue;
+            ctx.addIssue({
+              code: "custom",
+              path: [field],
+              message: `\`${field}\` needs \`pooler: pgbouncer\` under the same options: it is a limit of PgBouncer's; add the pooler or remove \`${field}\`.`,
+            });
+          }
+          return;
+        }
+        const { poolSize, maxClients } = { ...POOLER_DEFAULT_LIMITS, ...options };
+        if (maxClients < poolSize) {
+          const from = (field: "poolSize" | "maxClients") =>
+            options[field] === undefined ? " (its default)" : "";
+          ctx.addIssue({
+            code: "custom",
+            path: [options.maxClients === undefined ? "poolSize" : "maxClients"],
+            message: `\`maxClients\` is ${maxClients}${from("maxClients")}, below \`poolSize\`, ${poolSize}${from("poolSize")}: PgBouncer would never use the whole pool. Set \`maxClients\` to ${poolSize} or more, or lower \`poolSize\`.`,
           });
         }
       })
@@ -434,6 +468,15 @@ export function postgresImageVariant(service: PlanService): PostgresImageVariant
 /** Whether a service is a PostgreSQL with PgBouncer beside it (`pooler: pgbouncer`, 050). */
 export function postgresPooler(service: PlanService): boolean {
   return service.kind === "postgres" && service.options.pooler === "pgbouncer";
+}
+
+/** The limits of `service`'s pooler (100): the plan's, else {@link POOLER_DEFAULT_LIMITS}. */
+export function poolerLimits(service: PlanService): { poolSize: number; maxClients: number } {
+  const options = service.kind === "postgres" ? service.options : {};
+  return {
+    poolSize: options.poolSize ?? POOLER_DEFAULT_LIMITS.poolSize,
+    maxClients: options.maxClients ?? POOLER_DEFAULT_LIMITS.maxClients,
+  };
 }
 
 /** A PostgreSQL service's standby (`replica`, 057), or `undefined` when it has none. */

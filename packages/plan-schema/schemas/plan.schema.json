@@ -2753,6 +2753,16 @@
                   "pooler": {
                     "type": "string",
                     "const": "pgbouncer"
+                  },
+                  "poolSize": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "maxClients": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
                   }
                 },
                 "additionalProperties": false
