@@ -1468,11 +1468,14 @@ with a password every install shares, so an empty password is the safe way to le
   `controls` list, even empty (`controls: []`), and `world-backup` or `config-edit`. Apply the plan
   and run the deploy. The agent then empties the password, and RCON stays off from the game's next
   start.
-- **In every other case** (no `controls` list, neither of those two actions, or no agent at all) the
-  game's config keeps RCON on the loopback address with its last password. To turn it off by hand,
-  stop the game, open `/srv/gamesrv/<app>/serverfiles/armarserver_config.json` as the game's user,
-  set `password` inside `rcon` to `""`, and start the game. Run the deploy too, so that the
-  password leaves the agent's credentials file.
+- **In every other case** (`rcon` and `controls` removed together, neither of those two actions, or
+  no agent at all) the game's config keeps RCON on the loopback address with its last password. To
+  turn it off by hand, stop the game, open `/srv/gamesrv/<app>/serverfiles/armarserver_config.json`
+  as the game's user, set `password` inside `rcon` to `""`, and start the game. `opscrew provision`
+  reminds you of this with the plan it asks you to approve.
+
+Either way, `opscrew provision` takes the password out of the agent's credentials file when it
+installs the agent, so the agent stays connected.
 
 ### What RCON and controls widen
 

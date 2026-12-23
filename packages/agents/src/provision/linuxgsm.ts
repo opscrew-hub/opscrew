@@ -70,31 +70,64 @@ export interface CloudLinuxGsmHost {
  * `gameServer` before `opscrew provision`. A Docker game server is also checked on the server
  * itself (`probe` in {@link applyLinuxGsmOnRemote}), for a change the history no longer shows.
  */
-function planTextHasLinuxGsm(text: string): boolean {
-  try {
-    const parsed = parseYaml(text) as { gameServer?: { runtime?: unknown } } | null;
-    return parsed?.gameServer?.runtime === "linuxgsm";
-  } catch {
-    return false;
-  }
-}
-
 export async function committedHasLinuxGsm(
   root: string,
   plan: DeployPlan,
   runner?: Pick<PhaseDeps["runner"], "run">,
 ): Promise<boolean> {
+  return (await committedGameServer(root, plan, runner))?.runtime === "linuxgsm";
+}
+
+/** The parts of a plan's `gameServer` read from the committed plan, unchecked. */
+interface CommittedGameServer {
+  readonly runtime?: unknown;
+  readonly agent?: { readonly rcon?: unknown } | null;
+}
+
+/** `gameServer` of the committed `plan.yaml`, read as {@link committedHasLinuxGsm} says. */
+async function committedGameServer(
+  root: string,
+  plan: DeployPlan,
+  runner?: Pick<PhaseDeps["runner"], "run">,
+): Promise<CommittedGameServer | undefined> {
+  const read = (text: string): CommittedGameServer | undefined => {
+    try {
+      const parsed = parseYaml(text) as { gameServer?: CommittedGameServer | null } | null;
+      return parsed?.gameServer ?? undefined;
+    } catch {
+      return undefined;
+    }
+  };
   const relPath = planFile(plan);
   if (runner !== undefined) {
     try {
       const res = await runner.run("git", ["show", `HEAD:${relPath}`], { cwd: root });
-      if (res.exitCode === 0) return planTextHasLinuxGsm(res.stdout);
+      if (res.exitCode === 0) return read(res.stdout);
     } catch {
       // Fall back to on-disk plan.yaml when not inside a git checkout with HEAD.
     }
   }
   const text = await readTextIfExists(join(root, relPath));
-  return text !== undefined && planTextHasLinuxGsm(text);
+  return text === undefined ? undefined : read(text);
+}
+
+/**
+ * What stays when `plan` drops a bare-metal game's RCON and its agent has no controls mode left to
+ * empty the password in the game's config (feature 091, spec FR-9113): shown with the approval,
+ * never part of the host plan or its hash. `undefined` in every other case.
+ */
+export function droppedRconNote(
+  plan: DeployPlan,
+  committed: CommittedGameServer | undefined,
+): string | undefined {
+  if (committed?.runtime !== "linuxgsm" || committed.agent?.rcon === undefined) return undefined;
+  const agent = gameServerAgentOf(plan);
+  if (linuxGsmOf(plan) === undefined || agent?.rcon !== undefined) return undefined;
+  const empties =
+    agent?.controls !== undefined &&
+    agent.allowedActions.some((action) => action === "config-edit" || action === "world-backup");
+  if (empties) return undefined;
+  return `Note: this plan no longer has gameServer.agent.rcon. OpsCrew takes the RCON password out of the agent's credentials file, but the game's own config keeps RCON on the loopback address with its last password. To turn RCON off in the game too, stop the game, set password inside rcon to "" in ${linuxGsmHomeDir(plan.app.name)}/serverfiles/armarserver_config.json, and start the game. Or keep an empty controls list (controls: []) with world-backup or config-edit in the plan, and the agent does it.`;
 }
 
 /**
@@ -286,11 +319,16 @@ async function applyLinuxGsmOnRemote(
   const title = enabled
     ? `Install bare-metal LinuxGSM runtime (${lgsm.serverScript} via ${unit})`
     : `Remove bare-metal LinuxGSM runtime (${unit})`;
-  const note = enabled
-    ? gameAgentApprovalNote(plan)
-    : input.skipNativeToDockerNote === true
-      ? undefined
-      : nativeToDockerWorldNote(plan, commandFlagsFrom(input.command));
+  const notes = (
+    enabled
+      ? [
+          gameAgentApprovalNote(plan),
+          droppedRconNote(plan, await committedGameServer(deps.paths.root, plan, deps.runner)),
+        ]
+      : input.skipNativeToDockerNote === true
+        ? []
+        : [nativeToDockerWorldNote(plan, commandFlagsFrom(input.command))]
+  ).filter((note) => note !== undefined);
 
   return approveAndApplyHostPlan(deps, {
     plan: hostPlan,
@@ -300,7 +338,7 @@ async function applyLinuxGsmOnRemote(
     // The step changes ufw only for the game's own ports, never SSH or its rule: no login check.
     verifyLogin: async () => true,
     title,
-    ...(note === undefined ? {} : { intro: [note] }),
+    ...(notes.length === 0 ? {} : { intro: notes }),
     server: "the server",
     planOf: "the bare-metal LinuxGSM runtime",
     upToDate: enabled

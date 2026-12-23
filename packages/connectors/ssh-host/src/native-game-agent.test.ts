@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
@@ -480,6 +481,17 @@ esac`,
             ?.state,
         ).toBe("change");
         expect(h.read(credentials)).toBe("opaque\n");
+        // Without RCON in the bounds, the password an earlier plan's deploy left goes, or the agent
+        // would refuse the file; its other lines stay, and no copy is left behind.
+        h.write(credentials, `opaque\nOPSCREW_GAME_RCON_PASSWORD=${"r".repeat(32)}\n`);
+        const again = planLinuxGsm({ ...base, nativeAgent: nativeAgent() });
+        const reinstall = again.steps[1];
+        if (!reinstall) throw new Error("Missing agent");
+        const { apply, payload } = stepScripts(again, reinstall);
+        const reinstalled = run(apply, payload);
+        expect(reinstalled.status, reinstalled.stderr).toBe(0);
+        expect(h.read(credentials)).toBe("opaque\n");
+        expect(readdirSync(h.native("/srv/apps/arma"))).toEqual(["game-agent.env"]);
         const disabled = planLinuxGsm({ ...base, current });
         const remove = disabled.steps[0];
         expect(remove?.params.remove).toBe(true);

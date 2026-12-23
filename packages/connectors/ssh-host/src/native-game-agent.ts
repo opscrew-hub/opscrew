@@ -420,7 +420,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
     unitSha256: sha256Hex(files.AGENT_UNIT_PATH),
     installationSha256: fingerprint,
   };
-  return { entries, params, backup, update };
+  return { entries, params, backup, update, rcon: bounds.rcon !== undefined };
 }
 
 /**
@@ -556,6 +556,25 @@ agent_absent || fail "The native game agent or its credentials remain on this se
   };
 }
 
+/**
+ * Without RCON in the bounds, takes an earlier plan's RCON password out of the agent's credentials
+ * file, as the deploy user who owns it: an agent without RCON refuses the line, and would stay
+ * offline until the next deploy wrote the file again. A file without the line stays as it is.
+ */
+const DROP_RCON_PASSWORD = `runuser -u deploy -- sh -c '
+  set -eu
+  umask 077
+  cd "$1"
+  [ -f game-agent.env ] && [ ! -L game-agent.env ] || exit 0
+  grep -q "^OPSCREW_GAME_RCON_PASSWORD=" game-agent.env || exit 0
+  tmp=$(mktemp ./.game-agent.env.XXXXXX)
+  trap "rm -f \\"$tmp\\"" EXIT
+  sed "/^OPSCREW_GAME_RCON_PASSWORD=/d" game-agent.env > "$tmp"
+  chmod 600 "$tmp"
+  mv -fT "$tmp" game-agent.env
+' sh "$AGENT_APP_DIR" </dev/null || fail "The RCON password of an earlier plan could not be taken out of the game agent's credentials file."
+`;
+
 export function nativeAgentScripts(step: HostStep): StepScripts {
   if (step.params.remove === true) return removal(step);
   const input = z
@@ -566,7 +585,7 @@ export function nativeAgentScripts(step: HostStep): StepScripts {
       boundsJson: z.string(),
     })
     .parse(step.params);
-  const { entries, params, backup, update } = content(input.app, input.serverScript, input);
+  const { entries, params, backup, update, rcon } = content(input.app, input.serverScript, input);
   if (canonicalJson(params) !== canonicalJson(step.params)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -618,7 +637,7 @@ agent_file() {
   trap - EXIT
 }
 ${entries.map(({ key, mode, sha }) => `agent_file "$${key}" ${mode} ${sha}`).join("\n")}
-systemctl daemon-reload
+${rcon ? "" : DROP_RCON_PASSWORD}systemctl daemon-reload
 systemctl enable "$AGENT_UNIT"
 systemctl start "$AGENT_UNIT"`,
     ),
