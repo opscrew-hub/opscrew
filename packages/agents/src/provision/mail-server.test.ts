@@ -203,7 +203,13 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     s.engine.changes = [];
     await provision(s);
     const text = s.deps.reporter.text();
-    for (const record of ["MX example.com", "v=spf1 mx ~all", "v=DMARC1", "v=DKIM1"]) {
+    for (const record of [
+      "MX example.com",
+      "v=spf1 mx ~all",
+      "v=DMARC1",
+      "v=DKIM1",
+      "ALIAS or ANAME",
+    ]) {
       expect(text).toContain(record);
     }
     expect(s.zone.all).toEqual([]);

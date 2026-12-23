@@ -129,6 +129,7 @@ export async function mailServerDrift(
     const plans = await planMailDns(client, {
       app: plan.app.name,
       zoneId: zone.id,
+      zoneName: zone.name,
       records: mailDnsRecords(mail, facts?.dkim),
     });
     for (const change of [plans.main, ...plans.existing].flatMap((p) => p?.changes ?? [])) {

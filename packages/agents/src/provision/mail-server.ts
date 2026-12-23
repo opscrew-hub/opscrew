@@ -279,6 +279,7 @@ function sayRecords(
         (line) => `  ${line}`,
       ),
       `SPF's ~all and DMARC's p=none only mark and watch, which is right while something else may send mail for ${mail.domain}. If only this server sends for it, set -all and p=quarantine instead.`,
+      `If ${mail.domain} itself is an alias (CNAME) there, MX and TXT records can't stand beside it. To keep your website, use the DNS service's ALIAS or ANAME record in its place, or A and AAAA records with the website's addresses.`,
     ].join("\n"),
   );
 }
@@ -568,6 +569,7 @@ export async function provisionMailServer(
           app: plan.app.name,
           mail,
           zoneId: cloudflareZone.zoneId,
+          zoneName: cloudflareZone.zoneName,
           dkim,
           command,
           phase,

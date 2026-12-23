@@ -84,6 +84,7 @@ async function sync(
     app: "post",
     mail: MAIL,
     zoneId: "z1",
+    zoneName: "example.com",
     dkim: DKIM,
     command: "opscrew provision",
     phase: "provision",
@@ -175,6 +176,7 @@ describe("a mail server's DNS records (FR-10308)", () => {
     const plans = await planMailDns(client, {
       app: "post",
       zoneId: "z1",
+      zoneName: "example.com",
       records: mailDnsRecords(MAIL, DKIM),
     });
     expect(plans.existing).toEqual([]);
@@ -185,6 +187,30 @@ describe("a mail server's DNS records (FR-10308)", () => {
       "DKIM",
     ]);
     expect(plans.notes.join()).toContain("_dmarc.example.com stays as it is: v=DMARC1; p=reject");
+  });
+
+  it("writes MX and SPF beside an alias at the zone's apex, which Cloudflare flattens", async () => {
+    const client = zone([{ type: "CNAME", name: "example.com", content: "site.example.net" }]);
+    const { deps } = await sync(client);
+    expect(client.calls).toContain("create MX example.com");
+    expect(client.calls).toContain("create TXT example.com");
+    expect(client.all.find((r) => r.name === "example.com")?.content).toBe("site.example.net");
+    expect(deps.reporter.text()).not.toContain("is an alias");
+  });
+
+  it("writes neither beside an alias below the apex, and says how to keep what runs there", async () => {
+    const mail = { hostname: "mail.post.example.com", domain: "post.example.com" };
+    const client = zone([{ type: "CNAME", name: "post.example.com", content: "site.example.net" }]);
+    const plans = await planMailDns(client, {
+      app: "post",
+      zoneId: "z1",
+      zoneName: "example.com",
+      records: mailDnsRecords(mail, DKIM),
+    });
+    expect(plans.main?.changes.map((c) => c.role)).not.toContain("MX");
+    expect(plans.main?.changes.map((c) => c.role)).not.toContain("SPF");
+    expect(plans.notes.join()).toContain("To keep what runs there, put A and AAAA records");
+    expect(plans.notes.join()).not.toContain("remove the alias");
   });
 
   it("changes neither of two SPF records, and says why", async () => {
@@ -218,6 +244,7 @@ describe("a mail server's DNS records (FR-10308)", () => {
         app: "post",
         mail: MAIL,
         zoneId: "z1",
+        zoneName: "example.com",
         dkim: DKIM,
         command: "opscrew provision",
         phase: "provision",

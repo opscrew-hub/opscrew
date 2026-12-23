@@ -189,10 +189,14 @@ const allowsMx = (spf: string) => /(?:^|\s)\+?mx(?=\s|$)/i.test(spf);
 
 const isManaged = (record: CloudflareDnsRecord) => record.comment === OPSCREW_MANAGED_COMMENT;
 
-/** The change `record` calls for with `found` at its name, or what to say when there is none. */
+/**
+ * The change `record` calls for with `found` at its name, or what to say when there is none. At
+ * the zone's `apex` Cloudflare flattens an alias (CNAME) and takes MX and TXT records beside it.
+ */
 function changeFor(
   record: MailDnsRecord,
   found: readonly CloudflareDnsRecord[],
+  apex: boolean,
 ): { change?: MailDnsChange; managed: boolean; note?: string } {
   const { role, ...wanted } = record;
   const { type, name, content } = wanted;
@@ -211,10 +215,10 @@ function changeFor(
           : role === "DKIM"
             ? found.filter((r) => r.type === "TXT")
             : found.filter((r) => ["A", "AAAA", "CNAME"].includes(r.type));
-  if (type !== "CNAME" && cname.length > 0) {
+  if (type !== "CNAME" && cname.length > 0 && !apex) {
     return {
       managed: false,
-      note: `${name} is an alias (CNAME) of ${cname[0]?.content}, so it can't have the ${role} record the mail server needs: remove the alias, or set the record where that name leads.`,
+      note: `${name} is an alias (CNAME) of ${cname[0]?.content}, so it can't have the ${role} record the mail server needs. To keep what runs there, put A and AAAA records with its addresses in the alias's place, or set the ${role} record where the alias leads.`,
     };
   }
   if (relevant.length === 0) return { change: { role, name, current: [], wanted }, managed: true };
@@ -301,6 +305,7 @@ export async function planMailDns(
   input: {
     app: string;
     zoneId: string;
+    zoneName: string;
     records: readonly MailDnsRecord[];
     mailBefore?: boolean;
   },
@@ -322,7 +327,11 @@ export async function planMailDns(
         : wanted.role === "SPF"
           ? { ...wanted, content: NEW_SPF[policy] }
           : wanted;
-    const { change, managed, note } = changeFor(record, found);
+    const { change, managed, note } = changeFor(
+      record,
+      found,
+      sameHost(record.name, input.zoneName),
+    );
     if (note !== undefined) notes.push(note);
     if (change === undefined) continue;
     if (record.role === "DMARC") dmarc = policy;
@@ -508,17 +517,19 @@ export async function syncMailDns(
     app: string;
     mail: Pick<MailServer, "hostname" | "domain">;
     zoneId: string;
+    zoneName: string;
     dkim: MailDkim | undefined;
     command: string;
     phase: PhaseName;
     planOnly: boolean;
   },
 ): Promise<MailDnsOutcome> {
-  const { client, app, mail, zoneId, command } = input;
+  const { client, app, mail, zoneId, zoneName, command } = input;
   const replaced = await readReplacedRecords(deps.paths);
   const request = {
     app,
     zoneId,
+    zoneName,
     records: mailDnsRecords(mail, input.dkim),
     mailBefore: replaced.some(({ role }) => role === "MX" || role === "SPF"),
   };
