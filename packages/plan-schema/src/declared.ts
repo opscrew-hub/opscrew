@@ -31,6 +31,7 @@ import {
   checkGameControlRequires,
   checkGameRcon,
   checkGameRuntime,
+  checkLinuxGsmPortGrants,
   GameServerAgentSchema,
   GameServerConsoleSchema,
   GameServerRconSchema,
@@ -371,6 +372,12 @@ const DeclaredServiceSchema = z.discriminatedUnion(
 );
 
 /**
+ * A declared game's LinuxGSM settings: the plan's, its ports and disk included, without
+ * `portOffset`, which design picks (spec FR-9408).
+ */
+const DeclaredLinuxGsmConfigSchema = LinuxGsmConfigSchema.safeExtend(byDesign("portOffset"));
+
+/**
  * The agent's own issues when a declared `game.agent` isn't `{ enabled: false }`, so a typed grant's
  * message names its field and the fix rather than "Invalid input".
  */
@@ -440,7 +447,7 @@ export const DeclaredAppSchema = z
         runtime: GameServerRuntimeSchema.optional().describe(
           'How the game server runs: "linuxgsm" (bare metal on Linux via pinned LinuxGSM, first choice for game servers) or "docker" (opt-in container runtime; default when omitted for backwards compatibility).',
         ),
-        linuxgsm: LinuxGsmConfigSchema.optional().describe(
+        linuxgsm: DeclaredLinuxGsmConfigSchema.optional().describe(
           'With runtime: "linuxgsm" only: LinuxGSM server script name (for example armarserver), optional allowlisted Debian/Ubuntu apt packages, and optional systemd memory/CPU caps.',
         ),
         agent: z
@@ -461,6 +468,13 @@ export const DeclaredAppSchema = z
       .superRefine((game, ctx) => {
         checkGameRuntime(game, ctx);
         checkGameRcon(game, ctx);
+        checkLinuxGsmPortGrants(
+          game.linuxgsm,
+          game.agent !== undefined && "writableConfigs" in game.agent
+            ? game.agent.writableConfigs
+            : undefined,
+          ctx,
+        );
         if (game.agent !== undefined) {
           if (game.runtime !== "linuxgsm") {
             ctx.addIssue({

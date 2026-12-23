@@ -96,7 +96,7 @@ npx opscrew snapshot list --json
 ```
 
 ```text
-20261106T190000Z: by hand, 2026-11-06 19:00 UTC, version sha256:ab12cd34ef56, 1.2 GB, db, queue, sqlite, on the app's server, copied off the server
+20261106T190000Z: by hand, 2026-11-06 19:00 UTC, version sha256:ab12cd34ef56, 1.2 GB, db, queue and sqlite, on the app's server, copied off the server
 ```
 
 Each snapshot is listed once, newest first, with its kind (`by hand`, `before a release`,
