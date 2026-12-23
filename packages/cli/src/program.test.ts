@@ -33,6 +33,7 @@ describe("opscrew program", () => {
     expect(ctx.output).toContain("--cwd <dir>");
     for (const name of [
       "init",
+      "publish",
       "scan",
       "app",
       "analyze",
@@ -82,7 +83,7 @@ describe("opscrew program", () => {
     ]) {
       expect(ctx.output).toMatch(new RegExp(`^\\s+${name}\\b`, "m"));
     }
-    expect(ALL_COMMANDS).toHaveLength(46);
+    expect(ALL_COMMANDS).toHaveLength(47);
   });
 
   it("exits 2 for an unknown command", async () => {

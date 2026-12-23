@@ -95,7 +95,12 @@ export async function readText(context: ScanContext, file: string): Promise<stri
   } catch {
     return undefined;
   }
-  return text.slice(0, 8_000).includes("\0") ? undefined : text;
+  return isBinaryText(text) ? undefined : text;
+}
+
+/** True when `text` looks like a binary file's content (a NUL byte near its start). */
+export function isBinaryText(text: string): boolean {
+  return text.slice(0, 8_000).includes("\0");
 }
 
 /** Maps `items` with at most `limit` calls of `fn` in flight; results keep the input order. */

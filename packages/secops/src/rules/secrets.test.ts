@@ -12,7 +12,7 @@ import {
   materialize,
   scanWith,
 } from "../scan/test-utils";
-import { createSecretsScanner } from "./secrets";
+import { createSecretsScanner, findSecrets } from "./secrets";
 
 let fixture: MaterializedFixture | undefined;
 afterEach(async () => {
@@ -295,5 +295,22 @@ describe("secrets/generic-high-entropy", () => {
       ].join("\n"),
     });
     expect(keys(findings)).toEqual([]);
+  });
+});
+
+describe("findSecrets (102)", () => {
+  it("applies the scanner's rules to text that is not on disk", () => {
+    const ids = (file: string, text: string) => findSecrets(file, text).map((f) => f.ruleId);
+    const token = fakeSecret("github-token");
+    expect(ids("src/a.ts", `const t = "${token}";`)).toEqual(["secrets/github-token"]);
+    expect(ids("k.pem", fakeSecret("private-key-pem"))).toEqual(["secrets/private-key"]);
+    expect(ids("cert.p12", "\0")).toEqual(["secrets/private-key"]);
+    expect(ids("server/db.js", `const k = "${fakeSecret("supabase-service-role-jwt")}";`)).toEqual([
+      "supabase/secret-key-in-source",
+    ]);
+    expect(ids("logo.png", token)).toEqual([]);
+    expect(ids("data", `\0${token}`)).toEqual([]);
+    expect(ids("yarn.lock", token)).toEqual([]);
+    expect(JSON.stringify(findSecrets("src/a.ts", token))).not.toContain(token);
   });
 });

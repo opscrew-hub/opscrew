@@ -316,6 +316,15 @@ const RepoSchema = z.looseObject({
   has_issues: z.boolean().optional(),
   permissions: z.looseObject({ push: z.boolean().optional() }).optional(),
 });
+const CreatedRepoSchema = z.looseObject({
+  full_name: z.string(),
+  private: z.boolean(),
+  default_branch: z.string(),
+  html_url: z.string(),
+});
+const CreateRefusalSchema = z.looseObject({
+  errors: z.array(z.looseObject({ message: z.string().optional() })).optional(),
+});
 const WorkflowSchema = z.looseObject({
   state: z.enum(["active", "deleted", "disabled_fork", "disabled_inactivity", "disabled_manually"]),
 });
@@ -753,6 +762,14 @@ function assertSecretName(name: string): void {
   }
 }
 
+/** A repository {@link GitHubClient.createPrivateRepo} created. */
+export interface CreatedRepo {
+  fullName: string;
+  private: boolean;
+  defaultBranch: string;
+  url: string;
+}
+
 /** Minimal GitHub REST client for what OpsCrew needs. The token never appears in errors. */
 export class GitHubClient {
   readonly #token: string;
@@ -875,6 +892,59 @@ export class GitHubClient {
       canPush: data.permissions?.push ?? false,
       ...(data.has_issues === undefined ? {} : { hasIssues: data.has_issues }),
     };
+  }
+
+  /**
+   * Creates an empty private repository for the token's user, or for the organisation `owner`.
+   * A name that is taken is a plain `PHASE_PRECONDITION`.
+   */
+  async createPrivateRepo(input: { owner?: string; name: string }): Promise<CreatedRepo> {
+    const { owner, name } = input;
+    const what = `create the repository ${owner === undefined ? name : `${owner}/${name}`}`;
+    const { status, json } = await this.#request(
+      "POST",
+      owner === undefined ? "/user/repos" : `/orgs/${encodeURIComponent(owner)}/repos`,
+      what,
+      { body: { name, private: true, auto_init: false }, ok: [403, 404, 422] },
+    );
+    if (status === 422) {
+      const { errors } = CreateRefusalSchema.safeParse(json).data ?? {};
+      const reasons = (errors ?? []).flatMap((error) => error.message ?? []);
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `GitHub could not ${what}: ${this.#redactor.redact(reasons.join("; ") || messageOf(json, "HTTP 422"))}.`,
+        {
+          hint: "If it already exists, give the token access to it; otherwise choose another name with --name. Then run the command again.",
+        },
+      );
+    }
+    if (status === 403 || status === 404) {
+      throw new OpsCrewError(
+        "CREDENTIALS_INVALID",
+        `GitHub refused to ${what} (${messageOf(json, `HTTP ${status}`)}).`,
+        {
+          hint: `Give the token permission to create repositories: a classic token needs the repo scope, a fine-grained one Administration: Read and write on all repositories${owner === undefined ? "" : ` of ${owner}, which must be an organisation you may create repositories in`}. Then run the command again.`,
+        },
+      );
+    }
+    const repo = this.#parse(CreatedRepoSchema, json, what);
+    return {
+      fullName: repo.full_name,
+      private: repo.private,
+      defaultBranch: repo.default_branch,
+      url: repo.html_url,
+    };
+  }
+
+  /** Whether the repository has no commits; undefined when the token sees no such repository. */
+  async repoIsEmpty(owner: string, repo: string): Promise<boolean | undefined> {
+    const what = `check whether ${owner}/${repo} is empty`;
+    const path = `/repos/${owner}/${repo}`;
+    const found = await this.#request("GET", path, what, { ok: [404] });
+    if (found.status === 404) return undefined;
+    // GitHub answers 409 to a commit list of an empty repository.
+    const commits = await this.#request("GET", `${path}/commits?per_page=1`, what, { ok: [409] });
+    return commits.status === 409;
   }
 
   /**

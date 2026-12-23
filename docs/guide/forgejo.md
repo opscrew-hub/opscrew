@@ -16,6 +16,8 @@ secret is written to your repository, logs, or audit trail.
   `https://<your-forgejo-host>/user/settings/applications` with:
   - `write:repository` (files, pull requests, deploy keys, Actions secrets/variables/runs/runners)
   - `write:package` (container images in Forgejo's OCI package registry)
+- **No repository yet?** `npx opscrew publish --to forgejo` creates a private one and pushes your project
+  to it; the token needs one more scope. See [Publishing your project to a Git host](publish.md).
 
 ## Remote detection
 

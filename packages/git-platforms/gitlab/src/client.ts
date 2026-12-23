@@ -23,7 +23,9 @@ const ProjectSchema = z.looseObject({
   default_branch: z.string().nullable().optional(),
   visibility: z.enum(["public", "internal", "private"]).optional(),
   web_url: z.string(),
+  empty_repo: z.boolean().optional(),
 });
+const NamespaceSchema = z.looseObject({ id: z.number() });
 const MergeRequestSchema = z.looseObject({
   iid: z.number(),
   web_url: z.string(),
@@ -102,6 +104,18 @@ function toPipelineRun(p: z.infer<typeof PipelineSchema>): GitPlatformPipelineRu
     ...(p.ref !== undefined ? { ref: p.ref } : {}),
     ...(p.sha !== undefined ? { sha: p.sha } : {}),
     ...(p.created_at !== undefined ? { createdAt: p.created_at } : {}),
+  };
+}
+
+function toRepoInfo(project: z.infer<typeof ProjectSchema>): GitPlatformRepoInfo {
+  const visibility = project.visibility ?? "private";
+  return {
+    id: project.id,
+    fullPath: project.path_with_namespace,
+    defaultBranch: project.default_branch ?? "main",
+    private: visibility !== "public",
+    visibility,
+    webUrl: project.web_url,
   };
 }
 
@@ -202,16 +216,66 @@ export class GitLabClient implements GitPlatformClient {
     const { json } = await this.#request("GET", `/projects/${this.#project(remote)}`, what, {
       host: remote.host,
     });
-    const project = this.#parse(ProjectSchema, json, what);
-    const visibility = project.visibility ?? "private";
-    return {
-      id: project.id,
-      fullPath: project.path_with_namespace,
-      defaultBranch: project.default_branch ?? "main",
-      private: visibility !== "public",
-      visibility,
-      webUrl: project.web_url,
-    };
+    return toRepoInfo(this.#parse(ProjectSchema, json, what));
+  }
+
+  async createRepository(input: { owner?: string; name: string }): Promise<GitPlatformRepoInfo> {
+    const { owner, name } = input;
+    const what = `create the project ${owner === undefined ? name : `${owner}/${name}`}`;
+    let namespace: { namespace_id?: number } = {};
+    if (owner !== undefined) {
+      const found = await this.#request("GET", `/namespaces/${encodeURIComponent(owner)}`, what, {
+        ok: [404],
+      });
+      if (found.status === 404) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `GitLab has no group ${owner} that your token can see, so no project was created.`,
+          { hint: "Check --owner: a group's full path, such as group/subgroup. Then try again." },
+        );
+      }
+      namespace = { namespace_id: this.#parse(NamespaceSchema, found.json, what).id };
+    }
+    const { status, json } = await this.#request("POST", "/projects", what, {
+      body: {
+        name,
+        path: name,
+        ...namespace,
+        visibility: "private",
+        initialize_with_readme: false,
+      },
+      ok: [400, 403],
+    });
+    if (status === 400) {
+      const reason = this.#redactor.redact(JSON.stringify(json));
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        reason.includes("has already been taken")
+          ? `GitLab could not ${what}: that name is already taken.`
+          : `GitLab could not ${what}: ${reason}.`,
+        {
+          hint: "If the project already exists, give the token access to it; otherwise choose another name with --name. Then run the command again.",
+        },
+      );
+    }
+    if (status === 403) {
+      throw new OpsCrewError("CREDENTIALS_INVALID", `GitLab refused to ${what} (HTTP 403).`, {
+        hint: `Give GITLAB_TOKEN the api scope, and check that you may create projects${owner === undefined ? "" : ` in ${owner}`}. Then run the command again.`,
+      });
+    }
+    return toRepoInfo(this.#parse(ProjectSchema, json, what));
+  }
+
+  async repositoryIsEmpty(remote: GitPlatformRemote): Promise<boolean | undefined> {
+    const what = `check whether ${remote.fullPath} is empty`;
+    const { status, json } = await this.#request(
+      "GET",
+      `/projects/${this.#project(remote)}`,
+      what,
+      { host: remote.host, ok: [404] },
+    );
+    // Without the field nothing says it is empty, so it counts as holding commits.
+    return status === 404 ? undefined : this.#parse(ProjectSchema, json, what).empty_repo === true;
   }
 
   async findOpenChangeRequest(

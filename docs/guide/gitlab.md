@@ -8,7 +8,8 @@ store deploy secrets as **GitLab CI/CD variables** scoped to the app's environme
 ## What you need
 
 - A GitLab project on `gitlab.com` or your own GitLab server, with `origin` pointing to it
-  (nested subgroups such as `group/subgroup/project` work as-is).
+  (nested subgroups such as `group/subgroup/project` work as-is). Without one,
+  `npx opscrew publish --to gitlab` [creates a private project and pushes to it](publish.md).
 - On your own GitLab server: **GitLab 17.11 or later**. OpsCrew's `.gitlab-ci.yml` declares
   pipeline inputs (`spec:inputs`), which an older GitLab refuses. Check yours under
   **Help > Help** or at `https://<your-host>/api/v4/version`.
