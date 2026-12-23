@@ -939,8 +939,56 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       });
       const last = 1000 * damaged.length;
       expect(fleet.run(last + 60)).toEqual([]);
-      expect(fleet.actions).toHaveLength(damaged.length);
+      expect(fleet.actions).toHaveLength(damaged.length + 1);
+      expect(fleet.actions.at(-1)).toMatchObject({ action: "resumed" });
+      expect(fleet.run(last + 120)).toEqual([]);
+      expect(fleet.actions).toHaveLength(damaged.length + 1);
       expect(fleet.run(last + 300)).toEqual(["start w-2 mailer"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "closes the web copies' alert while a worker is held back, which it says again, and a dropped worker's",
+    async () => {
+      const fleet = await Fleet.create({ ...WEB, workers: workersOf() });
+      fleet.set("app", "mailer", 1);
+      fleet.backlog("mailer", "exit 1");
+      const said = (at: number) => {
+        const before = fleet.actions.length;
+        fleet.run(at);
+        return fleet.actions.slice(before).map((a) => [a.action, String(a.holder)]);
+      };
+      expect(said(0)).toEqual([]);
+      expect(said(300)).toEqual([["refused-state", "run-300:mailer"]]);
+      expect(said(360)).toEqual([]);
+      fleet.write("silent-web-2", "");
+      expect(said(420)).toEqual([["refused-state", "run-420"]]);
+      expect(said(480)).toEqual([["refused-state", "run-480"]]);
+      rmSync(join(fleet.root, "silent-web-2"));
+      expect(said(540)).toEqual([
+        ["resumed", "run-540"],
+        ["refused-state", "run-540:mailer"],
+      ]);
+      expect(said(600)).toEqual([]);
+      fleet.backlog("mailer", "echo 5");
+      expect(said(660)).toEqual([["resumed", "run-660:mailer"]]);
+      expect(said(720)).toEqual([]);
+
+      for (const desired of [workersOnly(), { ...WEB, workers: workersOf() }]) {
+        const next = await Fleet.create(desired);
+        next.set("app", "mailer", 1);
+        next.backlog("mailer", "echo 5");
+        const log = `{"time":"2026-10-12T09:00:00Z","controller":"autoscale","recipeHash":"${"e".repeat(64)}","action":"refused-state","reason":"x","holder":"i:reports","alertOwner":true}\n`;
+        next.write("apps/shop/.controllers/actions.log", log);
+        next.run(0);
+        next.run(60);
+        expect(next.actions.map((a) => a.action)).toEqual(["refused-state", "resumed"]);
+        // One of a worker it still scales is that worker's to close.
+        next.write("apps/shop/.controllers/actions.log", log.replace("reports", "mailer"));
+        next.run(120);
+        expect(next.actions).toHaveLength(1);
+      }
     },
     SLOW,
   );
@@ -1079,23 +1127,26 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       const both = { ...WEB, workers: workersOf([{}, { worker: "reports", copies: ["r-2"] }]) };
       const webAndMailer = { ...WEB, workers: workersOf() };
       const { workers } = both;
-      const line = (holder: string, alert = true) =>
-        `{"time":"2026-10-12T10:00:00Z","controller":"autoscale","recipeHash":"${"e".repeat(64)}","action":"refused-state","reason":"x","holder":"${holder}"${alert ? ',"alertOwner":true' : ""}}\n`;
+      const noWeb = DesiredAutoscaleSchema.parse({ ...workersOnly(), workers });
+      const line = (holder: string, action = "refused-state", alert = true) =>
+        `{"time":"2026-10-12T10:00:00Z","controller":"autoscale","recipeHash":"${"e".repeat(64)}","action":"${action}","reason":"x","holder":"${holder}"${alert ? ',"alertOwner":true' : ""}}\n`;
       const other = `{"time":"2026-10-12T10:01:00Z","controller":"crash-loop","recipeHash":"${"f".repeat(64)}","action":"disarmed","reason":"x","alertOwner":true,"holder":"i"}\n`;
       const installed = 'docker image inspect "$NODE_IMAGE"';
       const removed = 'if [ "$SHARED" = yes ]; then';
       const cases: [string, string, DesiredAutoscale | undefined, string | undefined][] = [
         ["a dropped worker's", line("i:reports"), webAndMailer, "host-plan:reports"],
         ["all workers dropped", line("i:mailer"), WEB, "host-plan:mailer"],
-        [
-          "the web's",
-          line("i"),
-          DesiredAutoscaleSchema.parse({ ...workersOnly(), workers }),
-          "host-plan",
-        ],
+        ["the web's", line("i"), noWeb, "host-plan"],
+        ["the web's in its first cooldown", line("i", "refused-state", false), noWeb, "host-plan"],
+        ["a changed recipe", line("i", "recipe-changed"), webAndMailer, "host-plan"],
         ["another worker's", line("i:mailer"), webAndMailer, undefined],
         ["the web's, still scaled", line("i"), webAndMailer, undefined],
-        ["closed already", line("i:reports") + line("i:reports", false), webAndMailer, undefined],
+        [
+          "closed already",
+          line("i:reports") + line("i:reports", "resumed", false),
+          webAndMailer,
+          undefined,
+        ],
         ["everything goes", line("i:mailer"), undefined, "host-plan:mailer"],
       ];
       for (const [name, log, next, holder] of cases) {

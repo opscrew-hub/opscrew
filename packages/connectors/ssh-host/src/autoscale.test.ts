@@ -161,6 +161,10 @@ interface AutoscaleFixtureOptions {
   provisionedCopies?: string[];
   /** Exit code returned by the shimmed `autoscale-pool-action.sh` helper (default 0). */
   poolActionExitCode?: number;
+  /** What `.controllers/actions.log` holds already. */
+  log?: string;
+  /** The run's id, as systemd gives it. */
+  invocation?: string;
 }
 
 async function runAutoscaleFixture(opts: AutoscaleFixtureOptions = {}) {
@@ -405,9 +409,12 @@ esac`,
 esac`,
   );
 
+  if (opts.log !== undefined) writeFileSync(join(ctrlDir, "actions.log"), opts.log, "utf8");
+
   const env = {
     ...process.env,
     PATH: `${toPosixPath(binDir)}:${process.env.PATH ?? ""}`,
+    ...(opts.invocation !== undefined ? { INVOCATION_ID: opts.invocation } : {}),
     OPSCREW_APP: "shop",
     OPSCREW_APPS_DIR: toPosixPath(appsDir),
     OPSCREW_UNLOCKED_DIR: toPosixPath(unlockedDir),
@@ -979,6 +986,108 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
     expect(calm.actions).toEqual([]);
     expect(calm.state).not.toHaveProperty("noFiguresSinceMs");
   });
+
+  /** Runs one after another on one log; the actions each of them added. */
+  const actionsOfRuns = async (steps: AutoscaleFixtureOptions[], before = "") => {
+    let log = before;
+    const added: unknown[][] = [];
+    for (const [i, step] of steps.entries()) {
+      const run = { activeCopies: [], primaryCpuPercent: 50, log, invocation: `run-${i}` };
+      const res = await runAutoscaleFixture({ ...run, ...step });
+      const file = join(res.ctrlDir, "actions.log");
+      const now = existsSync(file) ? readFileSync(file, "utf8") : "";
+      expect(now.startsWith(log)).toBe(true);
+      added.push(res.actions.slice(log.split("\n").length - 1).map((a) => a.action));
+      log = now;
+    }
+    return added;
+  };
+  const alertLine = (holder: string) =>
+    `{"time":"2026-10-12T10:00:00Z","controller":"autoscale","recipeHash":"${"e".repeat(64)}","action":"refused-state","reason":"x","holder":"${holder}","alertOwner":true}\n`;
+
+  it("closes each alert once it recovered, and says it again in every run it lasts", async () => {
+    const nowSec = 1_760_000_600;
+    const hot = { nowSec, primaryCpuPercent: 90, state: { cpuHotSinceMs: (nowSec - 240) * 1000 } };
+    const copy = (state: Partial<CopyFixtureState>) => ({
+      "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, ...state },
+    });
+    const faults: [string, AutoscaleFixtureOptions][] = [
+      ["refused-state", { nowSec, copies: copy({ unreachable: true }) }],
+      [
+        "refused-state",
+        {
+          nowSec,
+          copies: copy({ unreachable: true }),
+          state: { unreachableSinceMs: (nowSec - 400) * 1000 },
+        },
+      ],
+      [
+        "refused-budget",
+        { ...hot, desired: { ...BASE_DESIRED, monthlyBudgetCap: { amount: 1, currency: "EUR" } } },
+      ],
+      // This alert and the decision to change nothing come in one run.
+      [
+        "refused-state",
+        {
+          nowSec,
+          primaryCpuPercent: null,
+          primaryMemoryPercent: null,
+          state: { noFiguresSinceMs: (nowSec - 300) * 1000 },
+        },
+      ],
+      ["recipe-changed", { tamperRecipe: true }],
+      ["recipe-changed", { tamperBundle: true }],
+      ["refused-state", { decisionOverride: { action: "x" } }],
+      ["refused-state", { ...hot, copies: copy({ exitCode: 1 }) }],
+      ["refused-state", { ...hot, copies: copy({ healthy: false }) }],
+    ];
+    for (const [action, fault] of faults) {
+      expect([fault, await actionsOfRuns([fault, fault, {}, {}, fault, {}])]).toEqual([
+        fault,
+        [[action], [action], ["resumed"], [], [action], ["resumed"]],
+      ]);
+    }
+  }, 600_000);
+
+  it("keeps an alert open until the next attempt, or while a copy that should be off still runs", async () => {
+    const nowSec = 1_760_000_600;
+    const since = (sec: number) => (nowSec - sec) * 1000;
+    const running = {
+      "10.99.0.12": { running: true, cpuPercent: 10, memoryPercent: 10, healthy: true },
+    };
+    const two = { nowSec, activeCopies: ["web-2"], copies: running, primaryCpuPercent: 10 };
+    const open: AutoscaleFixtureOptions[] = [
+      // Each failed start waits for the load to last, then for the cooldown, before the next.
+      { nowSec, primaryCpuPercent: 90 },
+      {
+        nowSec,
+        primaryCpuPercent: 90,
+        state: { cpuHotSinceMs: since(240), lastScaleAtMs: since(60) },
+      },
+      { ...two },
+      { nowSec, copies: running },
+    ];
+    for (const run of open) {
+      expect([run, await actionsOfRuns([run], alertLine("run-x"))]).toEqual([run, [[]]]);
+    }
+    const over: AutoscaleFixtureOptions[] = [
+      {},
+      { nowSec, primaryCpuPercent: 10 },
+      { ...two, primaryCpuPercent: 90 },
+      { ...two, desired: { ...BASE_DESIRED, allowScaleInRemoval: false } },
+      // Hot, with every copy there is.
+      {
+        ...two,
+        primaryCpuPercent: 90,
+        copies: { "10.99.0.12": { running: true, cpuPercent: 90, memoryPercent: 10 } },
+      },
+    ];
+    for (const run of over) {
+      expect([run, await actionsOfRuns([run], alertLine("run-x"))]).toEqual([run, [["resumed"]]]);
+    }
+    // A worker that an earlier recipe scaled: nothing here scales workers.
+    expect(await actionsOfRuns([{}, {}], alertLine("run-x:reports"))).toEqual([["resumed"], []]);
+  }, 600_000);
 
   it("honors live lease left by another run and proceeds once lease expires", async () => {
     const nowSec = 1_760_000_600;

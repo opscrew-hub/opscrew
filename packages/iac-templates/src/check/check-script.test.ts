@@ -132,6 +132,8 @@ class World {
   /** How often an issue's title, text or state was changed. */
   edits = 0;
   reactions = 0;
+  /** The method of the calls about reactions that GitHub refuses. */
+  failReaction: "GET" | "POST" | "DELETE" | undefined;
   sshCalls: { server: ServerReach; key: string }[] = [];
   hostRequests: string[] = [];
   pagesRead: number[] = [];
@@ -277,6 +279,7 @@ class World {
     const reacted = this.issues.find((i) => i.number === Number(reaction?.[1]));
     if (reacted !== undefined) {
       const eyes = reacted.eyes ?? [];
+      if (method === this.failReaction) return json({ message: "Forbidden" }, 403);
       if (method === "GET") {
         // A person's own reaction is never the check's.
         return json([
@@ -2543,6 +2546,38 @@ describe("encrypted data check, unlock output and alerts (081, T8110)", () => {
     state("scheduled example-app crypt unlocked 1793189000");
     expect(await check("doesn't fail")).toEqual([undefined, 4]);
     expect(world.issues.at(-1)?.comments.at(-1)).toMatch(/^Resolved after /);
+  });
+
+  it("fails the run and keeps the title when GitHub refuses a reaction, at the cost of one title later", async () => {
+    // The exit codes of the check and of its unlock job, and the edits once GitHub answers again.
+    const cases = [
+      ["GET", 1, 1, 1],
+      ["POST", 1, 0, 1],
+      ["DELETE", 0, 1, 3],
+    ] as const;
+    for (const [method, checked, unlocked, edits] of cases) {
+      const world = new World();
+      world.config = config({
+        environments: [{ ...PROD, crypt: { app: "example-app", server: "hetzner-example-app" } }],
+      });
+      const lines = "scheduled example-app crypt locked\nscheduled example-app crypt boot 7200";
+      world.disks.set(SERVER_HOST, `${df(40)}${lines}\n`);
+      const both = async () => {
+        const codes = [
+          await run(env(), world.io()),
+          await run(env(), world.io(["--unlock-failed", "example-app/prod"])),
+        ];
+        world.later(15);
+        expect(world.open()[0]?.title).toContain("unlock failed");
+        return [method, ...codes, world.edits];
+      };
+      expect(await both()).toEqual([method, 0, 0, 1]);
+      world.failReaction = method;
+      expect(await both()).toEqual([method, checked, unlocked, 1]);
+      world.failReaction = undefined;
+      expect(await both()).toEqual([method, 0, 0, edits]);
+      expect(await both()).toEqual([method, 0, 0, edits]);
+    }
   });
 });
 
