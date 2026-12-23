@@ -74,7 +74,7 @@ function sh(script: string): RotationCommand {
   return ["sh", "-c", script];
 }
 
-/** `script` through the image's bash, for a defaults or config file on a pipe (`<(…)`). */
+/** `script` through the image's bash, for a defaults or config file on a pipe (`3<<<`, `<(…)`). */
 function bash(script: string): RotationCommand {
   return ["bash", "-c", script];
 }
@@ -112,6 +112,9 @@ function restart(secret: string, seconds: number): SecretRotation {
  * and a container created again from a new env file starts from that.
  */
 const PASSWORD_FILE = "/tmp/opscrew-password";
+
+/** MySQL's old password of the app while its rotation is under way: the app may still use it. */
+const OLD_PASSWORD_FILE = "/tmp/opscrew-old-password";
 
 /** MySQL's and MariaDB's root password, as {@link PASSWORD_FILE}. */
 const ROOT_PASSWORD_FILE = "/tmp/opscrew-root-password";
@@ -800,9 +803,13 @@ function asRoot(client: string, login: string, statement: string, ...values: str
   return [`printf "${statement}\\n"`, ...values, `| ${sqlClient(client, "root", login)}`].join(" ");
 }
 
-/** `client` as `user` over the container's socket, with the password `login` (a shell word). */
+/**
+ * `client` as `user` over the container's socket, with the password `login` (a shell word). The
+ * defaults file is bash's here-string, which needs no process of its own: a `<(…)` one would stay
+ * in the container for good once it ended, since `mysqld` and `mariadbd` collect no children.
+ */
 function sqlClient(client: string, user: string, login: string): string {
-  return `${client} --defaults-extra-file=<(printf '[client]\\npassword=%s\\n' ${login}) -u${user}`;
+  return `${client} --defaults-extra-file=/dev/fd/3 3<<< $'[client]\\npassword='${login} -u${user}`;
 }
 
 /**
@@ -863,15 +870,18 @@ function mysqlAppPing(password: string): string {
   return `${sqlClient("mysqladmin", "app", password)} -h 127.0.0.1 ping`;
 }
 
+/** {@link mysqlAppPing} with the app's old password too, while a rotation is under way. */
+const MYSQL_OLD_PING = `[ ! -f ${OLD_PASSWORD_FILE} ] || ${mysqlAppPing(current(OLD_PASSWORD_FILE))}`;
+
 /**
  * MySQL's start: root's and the app's passwords from the env into {@link ROOT_PASSWORD_FILE} and
- * {@link PASSWORD_FILE} at the container's first start only, then the image's own start, with one
+ * {@link PASSWORD_FILE} at the container's first start only, then the image's own start, with
  * {@link mysqlAppPing} in the background as soon as the server answers, for an app that connects
  * again after a restart before the next health check.
  */
 function mysqlCommand(): string[] {
   const keep = `${keepFile("MYSQL_ROOT_PASSWORD", ROOT_PASSWORD_FILE)} && ${keepFile("MYSQL_PASSWORD")}`;
-  const login = `(until ${mysqlAppPing(current())}; do sleep 0.5; done) > /dev/null 2>&1`;
+  const login = `(until ${mysqlAppPing(current())}; do sleep 0.5; done; ${MYSQL_OLD_PING}) > /dev/null 2>&1`;
   return ["bash", "-c", `${keep} && { ${login} & exec docker-entrypoint.sh mysqld; }`];
 }
 
@@ -908,7 +918,7 @@ const MYSQL: ServiceSpec = {
   // every driver of the app logs in (#547). The start time is longer on this computer, where
   // Docker's virtual machine is slower (#379); a changed value recreates a server's container.
   healthcheck: ({ plan }) => ({
-    test: ["CMD", ...bash(mysqlAppPing(current()))],
+    test: ["CMD", ...bash(`${MYSQL_OLD_PING}; exec ${mysqlAppPing(current())}`)],
     startSeconds: plan.target.provider === "localhost" ? 180 : 60,
   }),
   secrets: [PASSWORD, ROOT_PASSWORD],
@@ -922,7 +932,8 @@ const MYSQL: ServiceSpec = {
   // rotation stopped: root's `begin` writes the file only once the new password works. Each undo
   // is its own: `begin` with the values swapped would skip (the old password logs in, retained)
   // and `finish` would then discard it. Each change drops the app from the server's cache, so the
-  // same command logs in again at once with every password the app may use ({@link mysqlAppPing}).
+  // same command logs in again at once with every password the app may use ({@link mysqlAppPing}),
+  // and the old one's file has the start and the health check do so until `finish` or `undo`.
   rotation: {
     secrets: [
       dual(PASSWORD.name, {
@@ -936,6 +947,7 @@ const MYSQL: ServiceSpec = {
               ),
               mysqlAppPing(OLD),
               mysqlAppPing(NEW),
+              newFile(OLD_PASSWORD_FILE, "OPSCREW_OLD"),
               newFile(),
             ].join(" && "),
           ),
@@ -943,7 +955,11 @@ const MYSQL: ServiceSpec = {
         // A discard with no old password left changes nothing.
         finish: () => [
           bash(
-            `${mysqlRoot("ALTER USER 'app'@'%%' DISCARD OLD PASSWORD;")} && ${mysqlAppPing(NEW)}`,
+            [
+              mysqlRoot("ALTER USER 'app'@'%%' DISCARD OLD PASSWORD;"),
+              mysqlAppPing(NEW),
+              `rm -f ${OLD_PASSWORD_FILE}`,
+            ].join(" && "),
           ),
         ],
         // The old password the only one again (a new primary keeps the retained one until the
@@ -957,6 +973,7 @@ const MYSQL: ServiceSpec = {
               ),
               mysqlAppPing(OLD),
               newFile(PASSWORD_FILE, "OPSCREW_OLD"),
+              `rm -f ${OLD_PASSWORD_FILE}`,
             ].join(" && "),
           ),
         ],

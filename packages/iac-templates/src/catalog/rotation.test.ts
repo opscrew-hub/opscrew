@@ -25,11 +25,15 @@ const newFile = (file = PASSWORD_FILE, variable = "OPSCREW_NEW") =>
 
 /** MySQL's or MariaDB's `client` as `user` over the socket, with the password `login`. */
 const asUser = (client: string, user: string, login: string) =>
-  `${client} --defaults-extra-file=<(printf '[client]\\npassword=%s\\n' ${login}) -u${user}`;
+  `${client} --defaults-extra-file=/dev/fd/3 3<<< $'[client]\\npassword='${login} -u${user}`;
 const asRoot = (client: string, login: string) => asUser(client, "root", login);
 
 /** MySQL's ping that logs in as the app, which puts its login in the server's cache (#547). */
 const appPing = (login: string) => `${asUser("mysqladmin", "app", login)} -h 127.0.0.1 ping`;
+
+/** The same with the app's old password, whose file is there while a rotation is under way. */
+const OLD_FILE = "/tmp/opscrew-old-password";
+const oldPing = `[ ! -f ${OLD_FILE} ] || ${appPing(`"$(cat ${OLD_FILE})"`)}`;
 
 /** `change` unless `done` passes (its output dropped): run again, the step changes nothing. */
 const unlessDone = (done: string, change: string) => `{ ${done} > /dev/null 2>&1 || ${change}; }`;
@@ -241,7 +245,7 @@ describe("the databases' recipes", () => {
     expect(serviceSpec("mysql").command?.(only("mysql"))).toEqual([
       "bash",
       "-c",
-      `${keep("MYSQL_ROOT_PASSWORD", ROOT_FILE)} && ${keep("MYSQL_PASSWORD")} && { (until ${appPing(`"$(cat ${PASSWORD_FILE})"`)}; do sleep 0.5; done) > /dev/null 2>&1 & exec docker-entrypoint.sh mysqld; }`,
+      `${keep("MYSQL_ROOT_PASSWORD", ROOT_FILE)} && ${keep("MYSQL_PASSWORD")} && { (until ${appPing(`"$(cat ${PASSWORD_FILE})"`)}; do sleep 0.5; done; ${oldPing}) > /dev/null 2>&1 & exec docker-entrypoint.sh mysqld; }`,
     ]);
     expect(serviceSpec("mariadb").command?.(only("mariadb"))).toEqual([
       "sh",
@@ -252,7 +256,25 @@ describe("the databases' recipes", () => {
 
   it("MySQL: its health check logs in as the app with the container's current password (#547)", () => {
     const { test } = serviceSpec("mysql").healthcheck(only("mysql"));
-    expect(test).toEqual(["CMD", "bash", "-c", appPing(`"$(cat ${PASSWORD_FILE})"`)]);
+    expect(test).toEqual([
+      "CMD",
+      "bash",
+      "-c",
+      `${oldPing}; exec ${appPing(`"$(cat ${PASSWORD_FILE})"`)}`,
+    ]);
+  });
+
+  it("MySQL and MariaDB: no command leaves a process behind, which their servers never collect", () => {
+    for (const kind of ["mysql", "mariadb"] as const) {
+      const ctx = only(kind);
+      const spec = serviceSpec(kind);
+      const commands = spec.rotation.secrets.flatMap((secret) =>
+        [secret.begin, secret.finish, secret.undo].flatMap((steps) => steps?.(ctx) ?? []),
+      );
+      for (const command of [spec.healthcheck(ctx).test, spec.command?.(ctx), ...commands]) {
+        expect(JSON.stringify(command), kind).not.toContain("<(");
+      }
+    }
   });
 
   it("MySQL: as root on stdin, the app's password retained then discarded, and retained once", () => {
@@ -270,11 +292,12 @@ describe("the databases' recipes", () => {
         ),
         appPing('"$OPSCREW_OLD"'),
         appPing('"$OPSCREW_NEW"'),
+        newFile(OLD_FILE, "OPSCREW_OLD"),
         newFile(),
       ].join(" && "),
     ]);
     expect(app.finish(ctx).map(script)).toEqual([
-      `printf "ALTER USER 'app'@'%%' DISCARD OLD PASSWORD;\\n" | ${root} && ${appPing('"$OPSCREW_NEW"')}`,
+      `printf "ALTER USER 'app'@'%%' DISCARD OLD PASSWORD;\\n" | ${root} && ${appPing('"$OPSCREW_NEW"')} && rm -f ${OLD_FILE}`,
     ]);
     expect(app.begin(ctx)[0]).toEqual(["bash", "-c", expect.any(String)]);
   });
@@ -299,7 +322,7 @@ describe("the databases' recipes", () => {
     const asFile = asRoot("mysql", `"$(cat ${ROOT_FILE})"`);
     // Swapped, `begin` would skip (the old password logs in, retained) and `finish` discard it.
     expect(rotationOf("mysql", "password").undo?.(ctx).map(script)).toEqual([
-      `printf "ALTER USER 'app'@'%%' IDENTIFIED BY '%s'; ALTER USER 'app'@'%%' DISCARD OLD PASSWORD;\\n" "$OPSCREW_OLD" | ${asFile} && ${appPing('"$OPSCREW_OLD"')} && ${newFile(PASSWORD_FILE, "OPSCREW_OLD")}`,
+      `printf "ALTER USER 'app'@'%%' IDENTIFIED BY '%s'; ALTER USER 'app'@'%%' DISCARD OLD PASSWORD;\\n" "$OPSCREW_OLD" | ${asFile} && ${appPing('"$OPSCREW_OLD"')} && ${newFile(PASSWORD_FILE, "OPSCREW_OLD")} && rm -f ${OLD_FILE}`,
     ]);
     // Root's file first, then its change logged in with the old password, which logs in before
     // `finish` wherever the rotation stopped and also run again (the file's would not, once the
