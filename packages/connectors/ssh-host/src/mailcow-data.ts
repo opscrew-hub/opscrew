@@ -556,6 +556,8 @@ from="$SNAPSHOTS/$ID"
 for file in "$SETTINGS_FILE" $(for set in $SETS; do echo "mailcow-$set.tar.zst"; done); do
   [ -s "$from/$file" ] && [ ! -L "$from/$file" ] ||
     fail "The snapshot $ID has no $file on this server, so nothing was changed."
+  grep -qE "\\"file\\":\\"$file\\",\\"size\\":$(wc -c < "$from/$file" | tr -d ' ')[,}]" "$from/about.json" ||
+    fail "The file $file on this server is not as large as the snapshot $ID says, so nothing was changed."
 done
 log_file
 work="$APP_DIR/.mailcow-restore"

@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -66,8 +66,7 @@ const DONE: MailcowFacts = {
 };
 const ID = "20261223T100000Z";
 const SAFETY = "20261224T100000Z";
-const RECORD = '{"id":"x"}';
-const ABOUT = sha256Hex(RECORD);
+const ABOUT = sha256Hex('{"id":"x"}');
 const OFFSITE = "OFFSITE_KEY=abcdefghijklmnop\nOFFSITE_RECIPIENT=age1example\n";
 const SNAPSHOTS: DesiredMailcowSnapshots = {
   app: "post",
@@ -245,15 +244,27 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
       ok(h.run(short(mailcowStepScripts(step).apply), input));
     }
   };
+  /** The record of the snapshot `id`, as `snapshot.sh` writes it of the files there. */
+  const writeRecord = (id = ID, folder = id) => {
+    const parts = ["mailcow-settings.tar", ...MAILCOW_SETS.map((set) => `mailcow-${set}.tar.zst`)];
+    const services = parts.map((file) => {
+      const path = h.native(`${STORE}/${folder}/${file}`);
+      const size = existsSync(path) ? statSync(path).size : 0;
+      return { name: file.split(".")[0], kind: "mailcow", file, size };
+    });
+    h.write(`${STORE}/${folder}/about.json`, `${JSON.stringify({ id, services })}\n`);
+  };
+  /** The hash of the record there, which the approval names. */
+  const about = (id = ID) => sha256Hex((h.read(`${STORE}/${id}/about.json`) ?? "").trimEnd());
   const take = (id = ID) => {
     h.write(`${STORE}/${id}.taking/started`, "");
     const result = h.run(`set -- ${id}.taking\n${mailcowBackupScript("post", NAMED.hostname)}`);
-    h.write(`${STORE}/${id}.taking/about.json`, `${RECORD}\n`);
+    writeRecord(id, `${id}.taking`);
     if (result.status === 0) h.run(`mv '${STORE}/${id}.taking' '${STORE}/${id}'`);
     return result;
   };
   /** The settings in the snapshot {@link ID}, changed by the shell lines `change` in their folder. */
-  const editSettings = (change: string) =>
+  const editSettings = (change: string) => {
     ok(
       h.run(
         [
@@ -263,15 +274,17 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
         ].join("\n"),
       ),
     );
+    writeRecord();
+  };
   /** The user's files in the snapshot {@link ID}, made by `make` in an empty folder. */
   const editFiles = (make: string, names: string, options = "") =>
     editSettings(
       `mkdir -p y/data/hooks && (cd y && ${make}) && tar -C y -P ${options} -cf files.tar ${names} && rm -rf y`,
     );
-  const restorePlan = (id = ID) =>
-    planMailcowRestore({ ...NAMED, id, about: ABOUT, safety: SAFETY }).steps;
-  const restore = (id = ID) =>
-    h.run(short(mailcowDataStepScripts(restorePlan(id)[0] as HostStep).apply));
+  const restorePlan = (approved = about()) =>
+    planMailcowRestore({ ...NAMED, id: ID, about: approved, safety: SAFETY }).steps;
+  const restore = (approved = about()) =>
+    h.run(short(mailcowDataStepScripts(restorePlan(approved)[0] as HostStep).apply));
   /** mailcow's own tool, as an update of mailcow may change it. */
   const editTool = (from: string, to: string) => {
     const file = `${MAILCOW}/helper-scripts/backup_and_restore.sh`;
@@ -473,6 +486,7 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     h.run(
       `cd '${STORE}/${ID}' && mkdir x && echo moohoo > x/password && tar -C x -cf mailcow-mariadb.tar.zst . && rm -rf x`,
     );
+    writeRecord();
     ok(restore());
     expect(h.read("/state/password")?.trim()).toBe("moohoo");
     expect(isClosed()).toBe(true);
@@ -498,6 +512,11 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
       () => h.write(`${STORE}/${ID}/about.json`, '{"id":"y"}\n'),
       "not the one you approved",
     ],
+    [
+      "has a file of another size than its record says",
+      () => h.run(`echo x >> '${STORE}/${ID}/mailcow-vmail.tar.zst'`),
+      "mailcow-vmail.tar.zst on this server is not as large",
+    ],
     ["lacks a file", () => remove(`${STORE}/${ID}/mailcow-crypt.tar.zst`), "has no mailcow-crypt"],
     [
       "would go through a tool that words a question another way",
@@ -513,8 +532,9 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     "changes nothing when the snapshot %s",
     (_name, arrange, said) => {
       withSnapshot();
+      const approved = about();
       arrange();
-      const result = restore();
+      const result = restore(approved);
       expect(result.status).toBe(3);
       expect(result.stderr).toContain(said);
       expect(result.stderr).toContain("nothing was changed");
