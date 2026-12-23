@@ -21,6 +21,7 @@ import {
   COPY_CONTROL_PRIVATE_KEY_REL,
   copyControlPublicKeySha256,
   type DesiredAutoscale,
+  type DesiredPool,
   type DesiredWebAutoscale,
   type DesiredWorkerScaling,
   type HostPlan,
@@ -29,6 +30,7 @@ import {
   type PlanCopies,
   planAutoscale,
   planCopyControl,
+  poolRecipeText,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { type ControllerInstallFacts, controllerInstallIssues } from "@opscrew/controllers";
@@ -50,6 +52,7 @@ import {
   poolServers,
   workflowPathFor,
 } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { convertedNote, convertMoney, convertMoneyUp, roundCents } from "../design/cost";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
@@ -412,8 +415,35 @@ export function planCopiesOf(plan: Pick<DeployPlan, "servers" | "processes">): P
 }
 
 /**
+ * The servers the plan's pool may have, for the program on `app` that makes and deletes them (100);
+ * undefined without a pool. `apiPrices` says whether the provider's API has prices, which only the
+ * API tells (`ServerPoolApi.hourlyPrice`). Left out, it counts as having them: a create whose price
+ * then can't be read is refused.
+ */
+export function desiredPoolOf(
+  plan: Pick<DeployPlan, "app" | "processes" | "scaling">,
+  apiPrices = true,
+): DesiredPool | undefined {
+  const pool = plan.scaling?.pool;
+  if (pool === undefined) return undefined;
+  const { billing } = cloudProvider(pool.provider).offering;
+  return {
+    provider: pool.provider,
+    location: pool.location,
+    startedHours: billing.model !== "hourly" || billing.counts === "started-hour",
+    apiPrices,
+    slots: poolServers(plan).map(({ name, serverType, hourlyPrice: { amount, currency } }) => ({
+      name,
+      serverType,
+      hourlyPrice: { amount, currency },
+    })),
+  };
+}
+
+/**
  * Converts `plan.scaling.autoscale` + WireGuard copy addresses + pinned host keys into
- * {@link DesiredAutoscale} for `planAutoscale` / `planHost`.
+ * {@link DesiredAutoscale} for `planAutoscale` / `planHost`. A copy on demand has the address the
+ * plan keeps for its server, which may not exist yet.
  */
 export function desiredAutoscaleOf(
   plan: DeployPlan,
@@ -424,11 +454,13 @@ export function desiredAutoscaleOf(
     timerIntervalSec?: number;
     nodeImage?: string;
     nowIso?: string;
+    /** As for {@link desiredPoolOf}. */
+    apiPrices?: boolean;
   },
 ): DesiredAutoscale | undefined {
   const policy = plan.scaling?.autoscale;
   const workerPolicy = plan.scaling?.workerAutoscale;
-  const members = plan.network?.members ?? [];
+  const members = [...(plan.network?.members ?? []), ...(plan.scaling?.pool?.slots ?? [])];
   const copyOf = (name: string): DesiredWebAutoscale["copies"][number] => {
     const member = members.find((m) => m.name === name);
     if (member === undefined) {
@@ -449,11 +481,13 @@ export function desiredAutoscaleOf(
       ...(hostKey !== undefined ? { hostKey } : {}),
     };
   };
+  const pool = desiredPoolOf(plan, options.apiPrices);
   const common = {
     copyKeySha256: options.copyKeySha256,
     timerIntervalSec: options.timerIntervalSec ?? AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
     nodeImage: options.nodeImage ?? IMAGES.nodeAlpine.ref,
     planCopies: planCopiesOf(plan),
+    ...(pool === undefined ? {} : { pool }),
   };
   const workers =
     workerPolicy === undefined
@@ -490,6 +524,7 @@ export function desiredAutoscaleOf(
   return {
     environment: policy.environment,
     server: APP_SERVER,
+    ...(pool === undefined ? {} : { poolMode: "on-demand" as const }),
     billing: policy.billing,
     statelessCopies: [...policy.statelessCopies],
     minCopies: policy.minCopies,
@@ -1107,6 +1142,10 @@ export async function applyAutoscaleController(
   if (inPlace && input.planOnly !== true) {
     const recipeSha256 = sha256Hex(autoscaleRecipeText(plan.app.name, desired));
     await recordApprovedControllerHash(deps.paths, "autoscale", recipeSha256);
+    if (desired.pool !== undefined) {
+      const recipe = poolRecipeText(plan.app.name, desired.environment, desired.pool);
+      await recordApprovedControllerHash(deps.paths, "pool", sha256Hex(recipe));
+    }
   }
   outcomes.push(autoscaleOutcome);
   if (inPlace || input.planOnly === true) {

@@ -495,11 +495,12 @@ describe("the servers on demand (100, T10019)", () => {
     return { controllers, entries, text };
   };
   const SLOTS = [
-    "slots 1 4",
+    "slots 1 2",
     `web-2 ready 11 used ${at(0)} ${at(2)} - 0`,
     `web-3 waiting 12 used ${at(0)} ${at(5)} ${at(41)} 1`,
     `job-2 deleting 13 used ${at(1)} ${at(7)} - 0`,
     `job-3 none - new - ${at(7)} - 0`,
+    `job-4 unsure - new - ${at(8)} ${at(38)} 4`,
     "end",
     "",
   ].join("\n");
@@ -517,11 +518,12 @@ describe("the servers on demand (100, T10019)", () => {
         { name: "web-2", state: "ready", since: "2026-12-04T20:02:00.000Z" },
         { name: "web-3", state: "waiting", until: "2026-12-04T20:41:00.000Z" },
         { name: "job-2", state: "deleting" },
+        { name: "job-4", state: "unsure" },
       ],
     });
     expect(text).toContain("  Servers on demand: on\n");
     expect(text).toContain(
-      "    Servers: web-2 (ready since 2026-12-04 20:02 UTC), web-3 (none, and no new one before 2026-12-04 20:41 UTC) and job-2 (being deleted since 2026-12-04 20:07 UTC)\n",
+      "    Servers: web-2 (ready since 2026-12-04 20:02 UTC), web-3 (none, and no new one before 2026-12-04 20:41 UTC), job-2 (being deleted since 2026-12-04 20:07 UTC) and job-4 (making it failed, and something of it may be there and cost money; no new one before 2026-12-04 20:38 UTC)\n",
     );
   });
 

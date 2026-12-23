@@ -289,7 +289,7 @@ describe("a create that fails", () => {
     expect(world.state("web-2")).toBe("unsure");
     world.failing = {};
     await world.minutes(1);
-    expect(world.state("web-2")).toBe("ready");
+    expect(world.state("web-2")).toBe("spare");
     world.want("web-2");
     await world.minutes(1);
     expect(world.took()).toEqual(["create web-2"]);

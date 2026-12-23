@@ -264,7 +264,7 @@ if [ -f "$R/asked-ssh" ]; then echo "ssh $s \${cmd%% *}" >> "$R/asked-ssh"; fi
 if [ -f "$R/silent-$s" ]; then exit 255; fi
 case "$cmd" in
   status) printf '{"app":"shop","running":%s}\\n' "$(cat "$R/$s")"; exit ;;
-  stats) echo '{"app":"shop","running":true,"cpuPercent":50,"memoryPercent":30}'; exit ;;
+  stats) printf '{"app":"shop","running":true,"cpuPercent":%s,"memoryPercent":30}\\n' "${this.pool ? '$(cat "$R/web-cpu")' : "50"}"; exit ;;
 esac
 w=\${cmd#* }
 # A deploy at work there: "busy-<server>" holds how often it still says so.

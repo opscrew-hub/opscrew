@@ -135,6 +135,11 @@ const SLOT_STATES = [
   "waiting",
   /** The next round makes its server. */
   "asked",
+  /**
+   * A create failed or got no answer, or something was left behind, so a server, an address or a disk
+   * may be there. It stays so until the list shows nothing of it. None is made before `until`.
+   */
+  "unsure",
   /** Made, and not ready yet. */
   "making",
   "ready",
@@ -336,6 +341,13 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
   const wanted = parsePoolWanted(input.wanted);
   const record = parsePoolSlots(input.slots);
   const allServers = resources.filter((r): r is CreatedServer => r.kind === "server");
+  if (record === undefined) {
+    // For this run only: an alert that is open isn't over because nobody remembers why.
+    unfinished(
+      "record",
+      `What the program knew of the servers on demand (.controllers/pool.slots) was missing or damaged, so it starts again from ${at}'s list.`,
+    );
+  }
   if (now === undefined) {
     refuse(
       "time",
@@ -530,6 +542,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
         ["deleting", "none"].includes(before.state));
     if (left && cleared) {
       // An address or a disk that a create or a delete left. No copy can be here.
+      if (slot.fails > 0) result.still.push(`create:${name}`);
       if (before?.state === "deleting") deletes.push(slot);
       else mark(slot, "deleting");
       continue;
@@ -557,20 +570,26 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       slot.state = "none";
       slot.since = now;
     }
-    if (slot.state === "waiting") {
-      if (now !== undefined) {
-        slot.until ??= now + (recipe.startedHours ? HOUR : UNSEEN_SEC);
-        if (now >= slot.until) {
-          slot.state = "none";
-          slot.since = now;
-          slot.until = undefined;
-        }
+    if (now !== undefined) {
+      if (slot.state === "waiting") slot.until ??= now + (recipe.startedHours ? HOUR : UNSEEN_SEC);
+      if (slot.state === "unsure" && slot.fails > 0) slot.until ??= now + retryAfter(slot.fails);
+      if (left && slot.state !== "unsure") {
+        slot.state = "unsure";
+        slot.since = now;
+      } else if (!left && slot.state === "unsure" && now - (slot.since ?? now) >= UNSEEN_SEC) {
+        slot.state = "waiting";
+        slot.since = now;
+      }
+      if (slot.state === "waiting" && now >= (slot.until ?? now)) {
+        slot.state = "none";
+        slot.since = now;
+        slot.until = undefined;
       }
     }
     const age = now === undefined || slot.since === undefined ? 0 : now - slot.since;
     if (slot.state === "none" && age >= HOUR) slot.fails = 0;
     // The controller asks again within a few runs, or nobody needs the server any more.
-    if (slot.fails > 0 && (slot.state === "waiting" || asks || age < VANISHED_SEC)) {
+    if (slot.fails > 0 && (slot.state !== "none" || asks || age < VANISHED_SEC)) {
       result.still.push(`create:${name}`);
     }
   }
@@ -602,9 +621,11 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
   if (create !== undefined) {
     await make(create);
   } else if (wanted !== undefined) {
+    const free = ({ state, until }: PoolSlotRecord) =>
+      state === "none" || (state === "unsure" && now !== undefined && now >= (until ?? now));
     const next = slots.find(
       (slot) =>
-        slot.state === "none" &&
+        free(slot) &&
         ["used", "new"].includes(wanted.names.get(slot.name)?.word ?? "") &&
         recipe.slots.some((own) => own.name === slot.name),
     );
@@ -614,6 +635,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       next.used = false;
       next.created = undefined;
       next.since = now;
+      next.until = undefined;
     }
   }
 
@@ -650,7 +672,9 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     } catch (error) {
       slot.fails += 1;
       slot.id = undefined;
-      slot.state = "waiting";
+      // Refused here, the provider wasn't asked for anything.
+      const asked = !(error instanceof Refusal) || resources.some((r) => r.name === name);
+      slot.state = asked ? "unsure" : "waiting";
       slot.since = now;
       slot.until = now === undefined ? undefined : now + retryAfter(slot.fails);
       refuse(

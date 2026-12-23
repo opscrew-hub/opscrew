@@ -651,6 +651,7 @@ describe.runIf(SH_AVAILABLE)("workers' copies on servers made on demand", () => 
       pool.says("web-2 used", "w-2 used");
       pool.silent("web-2");
       pool.fleet.set("w-2", "mailer", 1);
+      pool.fleet.write("apps/shop/.controllers/active-workers/mailer", "app\nw-2\n");
       expect(pool.fleet.run(0)).toEqual([]);
       expect(pool.wanted.toSorted()).toEqual(["w-2 used", "web-2 used"]);
     },
@@ -663,6 +664,7 @@ describe.runIf(SH_AVAILABLE)("workers' copies on servers made on demand", () => 
       const pool = await Pool.create(workers(), { "w-2": "ready 12" });
       pool.says("w-2 used");
       pool.fleet.set("w-2", "mailer", 1);
+      pool.fleet.write("apps/shop/.controllers/active-workers/mailer", "app\nw-2\n");
       pool.fleet.backlog("mailer", "echo 0");
       expect(pool.fleet.run(0)).toEqual(["stop w-2 mailer"]);
       pool.slots({ "w-2": "waiting 12" });

@@ -28,7 +28,7 @@ const SLOTS_AWK = `
   NR == 1 { if ($0 !~ /^slots 1 [0-9]+$/) bad = 1; next }
   end { bad = 1 }
   $0 == "end" { end = 1; next }
-  $0 !~ /^[a-z][a-z0-9-]* (none|waiting|asked|making|ready|spare|down|leaving|deleting) [^ ]+ (used|new) ([0-9]+|-) ([0-9]+|-) ([0-9]+|-) [0-9]+$/ || seen[$1]++ { bad = 1 }
+  $0 !~ /^[a-z][a-z0-9-]* (none|waiting|asked|unsure|making|ready|spare|down|leaving|deleting) [^ ]+ (used|new) ([0-9]+|-) ([0-9]+|-) ([0-9]+|-) [0-9]+$/ || seen[$1]++ { bad = 1 }
   { out = out $1 " " $2 " " $3 "\\n" }
   END { if (bad || !end) exit 1; printf "%s", out }
 `;
@@ -90,7 +90,7 @@ write_wanted() {
 }
 
 # LOOK, for server $1: ask (its copy command may answer), none (no server, and one can be made), wait
-# (no server, and none can be made yet) or busy. While a server is made or deleted, POOL_BUSY: what
+# (no server, or only what a failed create left, and none can be made yet) or busy. While a server is made or deleted, POOL_BUSY: what
 # scales there gets no other change.
 pool_look() {
   LOOK=ask
@@ -102,7 +102,7 @@ pool_look() {
       LOOK=none
       # Asked for by an earlier run, and the program hasn't taken it up yet.
       if [ "$WORD" = new ]; then want "$1" new; fi ;;
-    waiting)
+    waiting | unsure)
       LOOK=wait
       # Its copy ran, and a provider's list can miss a server: if it comes back, it stays.
       case "$WORD" in used | gone) want "$1" gone ;; esac ;;

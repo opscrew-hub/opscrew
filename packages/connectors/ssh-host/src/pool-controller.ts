@@ -354,7 +354,9 @@ while read -r _t_since _t_key _t_action _t_reason; do
   ALERTS=yes
   if ! said_lately "$_t_key" true; then log_action "$_t_action" "$_t_reason" true; fi
 done < "$TROUBLE_FILE"
-if [ "$ALERTS" = no ] && [ "$KNOWN" = yes ] && alert_open; then
+# Over only when nothing at all is wrong or on its way: what comes next for a server is another line
+# of the same trouble, and starts its own ten minutes.
+if [ "$ALERTS" = no ] && [ "$KNOWN" = yes ] && [ ! -s "$TROUBLE_FILE" ] && alert_open; then
   log_action resumed "The servers on demand are as they should be again." false
 fi
 `;

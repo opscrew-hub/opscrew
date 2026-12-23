@@ -163,7 +163,7 @@ const STANDBY_READ = [
 ].join(" ");
 
 /** {@link CHECK_COMMAND} on a server of an app with a PostgreSQL standby or a scaling controller. */
-export const STANDBY_CHECK_COMMAND = `${CHECK_COMMAND.slice(0, -"done".length)}${RUNS_READ} ${STANDBY_READ} done`;
+export const STANDBY_CHECK_COMMAND = `${CHECK_COMMAND.slice(0, -"done".length).replace("(crash-loop|autoscale)", "(crash-loop|autoscale|pool)")}${RUNS_READ} ${STANDBY_READ} done`;
 
 /**
  * What is wrong with a PostgreSQL standby, as its primary tells it (`stopped`: none is connected;
@@ -189,7 +189,7 @@ export const STANDBY_HINT =
 
 /** The answer's line on the latest unresolved controller alert: time, controller and action. */
 const CONTROLLER_LINE =
-  /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (crash-loop|autoscale) ([a-z][a-z0-9-]{0,39})$/;
+  /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (crash-loop|autoscale|pool) ([a-z][a-z0-9-]{0,39})$/;
 
 /** Fixed sentences for each controller alert action (ADR 0042 D9). */
 export const CONTROLLER_ALERTS = {
@@ -229,6 +229,21 @@ export const CONTROLLER_ALERTS = {
 
 export const CONTROLLER_HINT =
   "To see the controller state and recent actions, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. After an automatic rollback, push a fix and run `npx opscrew rollback --env <env> --resume` to resume deploys and re-arm the controller. Each action stays on the server, in .controllers/actions.log in the app's folder.";
+
+/** The same for `pool`, the program that makes and deletes the servers on demand (feature 100). */
+const POOL_ALERTS = {
+  "refused-state": {
+    title: "has a server on demand that needs a look",
+    what: "couldn't make, check or delete a server on demand for 10 minutes. A server it made costs money until it is deleted.",
+  },
+  "refused-budget": {
+    title: "refused to make a server on demand (its price)",
+    what: "made no server on demand, because its price is above the one you approved, is in another currency or can't be read.",
+  },
+};
+
+const POOL_HINT =
+  "To see which server it is about and why, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. Each action stays on the server, in .controllers/actions.log in the app's folder.";
 
 /** A controller runs every minute or oftener: one that last ran longer ago than this doesn't run. */
 export const CONTROLLER_STALE_SECONDS = 600;
@@ -1283,8 +1298,10 @@ async function checkController(check, read, io) {
     return undefined;
   }
   const [, at, controller, action] = match;
-  const desc = Object.hasOwn(CONTROLLER_ALERTS, action)
-    ? CONTROLLER_ALERTS[action]
+  const alerts =
+    controller === "pool" ? { ...CONTROLLER_ALERTS, ...POOL_ALERTS } : CONTROLLER_ALERTS;
+  const desc = Object.hasOwn(alerts, action)
+    ? alerts[action]
     : {
         title: "raised an alert",
         what: "recorded an alert that requires owner attention.",
@@ -1292,34 +1309,38 @@ async function checkController(check, read, io) {
   return {
     title: `OpsCrew check: ${appLabel(check.key)} ${controller} controller ${desc.title} on ${server.id}`,
     what: `The ${controller} controller of ${app} on the server ${server.id} at ${utc(new Date(at))}: ${desc.what}`,
-    hint: CONTROLLER_HINT,
+    hint: controller === "pool" ? POOL_HINT : CONTROLLER_HINT,
   };
 }
 
 /**
  * That the app's controllers run, from the mark each run leaves (ADR 0042, "one hold", point 3): a
  * failure when one last ran over 10 minutes ago or gives the same reason for doing nothing for over
- * 30, both by the server's own clock. Not for an app stopped on purpose, nor for a refusal, which
- * has its own alert ({@link checkController}). Unknown when the key or the controllers are an older
+ * 30, both by the server's own clock. Not for an app stopped on purpose, whose servers on demand still
+ * cost money until `pool` deleted them, nor for a refusal, which has its own alert
+ * ({@link checkController}). Unknown when the key or the controllers are an older
  * OpsCrew's.
  */
 async function checkControllerRuns(check, read, io) {
   const { server, app } = check;
   const output = await read(server);
   if (output === undefined) return undefined;
-  if (appStoppedSince(output, app) !== undefined) {
-    io.log(`${server.id}: ${app} is stopped on purpose, so its controllers' runs are not checked.`);
-    return null;
-  }
+  const stopped = appStoppedSince(output, app) !== undefined;
   const lines = output.split("\n").map((line) => line.trim().split(" "));
   const about = (word) => lines.filter(([, name, what]) => name === app && what === word);
   const now = Number(about("runs")[0]?.[3]);
-  const runs = about("run").map(([, , , controller, at, result, since]) => ({
-    controller,
-    at: Number(at),
-    result,
-    since: Number(since),
-  }));
+  const runs = about("run")
+    .map(([, , , controller, at, result, since]) => ({
+      controller,
+      at: Number(at),
+      result,
+      since: Number(since),
+    }))
+    .filter(({ controller }) => !stopped || controller === "pool");
+  if (stopped && runs.length === 0) {
+    io.log(`${server.id}: ${app} is stopped on purpose, so its controllers' runs are not checked.`);
+    return null;
+  }
   if (!(now > 0) || runs.length === 0) {
     io.log(
       `::warning::The server ${server.id} doesn't say when ${app}'s controllers last ran. \`npx opscrew provision\` updates its check key and the controllers.`,
