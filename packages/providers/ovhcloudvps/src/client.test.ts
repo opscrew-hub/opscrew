@@ -1,4 +1,5 @@
-import { Redactor } from "@opscrew/core";
+import { OpsCrewError, Redactor } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {
   missingConsumerKeyRoutes,
@@ -204,5 +205,22 @@ describe("OvhcloudVpsClient", () => {
         new RegExp(`HTTP ${status}`),
       );
     }
+  });
+});
+
+describe("OvhcloudVpsClient: a secret at the cut of an error text", () => {
+  it("is masked before the text is shortened", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(287)} ${secret} end`;
+    const client = new OvhcloudVpsClient({
+      credentials: CREDS,
+      redactor: new Redactor(),
+      now: () => new Date("2026-12-12T00:00:00Z"),
+      fetch: async () => new Response(text, { status: 400 }),
+    });
+    const error = await client.verifyAccessRules().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain("[REDACTED");
+    expect((error as OpsCrewError).message).not.toContain("ghp_");
   });
 });

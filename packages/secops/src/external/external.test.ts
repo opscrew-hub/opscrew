@@ -262,3 +262,34 @@ describe("relativePath", () => {
     expect(relativePath("/home/me/app", "Dockerfile")).toBe("Dockerfile");
   });
 });
+
+describe("a secret at the cut of a scanner's words", () => {
+  it("is masked before trivy's message is shortened to evidence", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(187)} ${secret} end`;
+    const trivy = JSON.stringify({
+      Results: [
+        {
+          Target: "Dockerfile",
+          Misconfigurations: [{ ID: "DS001", Status: "FAIL", Message: text }],
+        },
+      ],
+    });
+    const { runner } = scriptedRunner([ok(trivy)]);
+    const [finding] = await createTrivyScanner({ which: installed }).scan(context(runner));
+    expect(finding?.evidence).toContain("[REDACTED");
+    expect(finding?.evidence).not.toContain("ghp_");
+  });
+
+  it("is masked before a failed scanner's last lines are taken", async () => {
+    const key = fakeSecret("private-key-pem", "cut");
+    const { runner } = scriptedRunner([
+      { exitCode: 1, stdout: "", stderr: `bad key:\n${key}\nstopped` },
+    ]);
+    const error = (await createTrivyScanner({ which: installed })
+      .scan(context(runner))
+      .catch((e: unknown) => e)) as Error;
+    expect(error.message).toContain("[REDACTED:pem-private-key]");
+    for (const line of key.split("\n").slice(1, -1)) expect(error.message).not.toContain(line);
+  });
+});

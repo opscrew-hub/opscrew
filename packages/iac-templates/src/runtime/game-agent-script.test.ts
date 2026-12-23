@@ -84,6 +84,8 @@ let stdin: string[] = [];
 let gameEnv: string[] = [];
 /** The game container's `State.StartedAt`; no time at all by default. */
 let gameStart = "t";
+/** What the game container printed, as Docker's logs answer it. */
+let gameLogs: Buffer = Buffer.alloc(0);
 
 const at = (path: string) => `${root}/${path}`;
 /** A file's text, or undefined when no file is there (a folder in its place counts as none). */
@@ -116,6 +118,10 @@ async function fakeDocker(socket: string): Promise<void> {
           Config: { Env: gameEnv },
         }),
       );
+      return;
+    }
+    if (req.method === "GET" && path.includes("/logs?")) {
+      res.writeHead(200).end(gameLogs);
       return;
     }
     if (req.method === "POST" && path.endsWith("/stop")) {
@@ -223,6 +229,7 @@ beforeEach(async () => {
   stdin = [];
   gameEnv = [];
   gameStart = "t";
+  gameLogs = Buffer.alloc(0);
   const socket =
     process.platform === "win32"
       ? `\\\\.\\pipe\\opscrew-game-agent-${randomBytes(6).toString("hex")}`
@@ -2817,5 +2824,29 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       control("t-1", "gamesrv.ping", 2, { note: "typed" }),
     );
     expect(ping).toMatchObject({ ok: true, requestId: "t-1", args: { note: "typed" } });
+  });
+});
+
+describe("console-stream", () => {
+  it("redacts a secret at the 64 KiB cut before cutting", async () => {
+    const token = fakeSecret("github-token", "agent");
+    vi.stubEnv("OPSCREW_GAME_AGENT_TOKEN", token);
+    // The cut falls inside the token.
+    const text = Buffer.from(`${`${"-".repeat(199)}\n`.repeat(327)}${"-".repeat(110)} ${token}\n`);
+    const header = Buffer.alloc(8);
+    header[0] = 1;
+    header.writeUInt32BE(text.length, 4);
+    gameLogs = Buffer.concat([header, text]);
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(
+      { ...BOUNDS, allowedActions: ["console-stream"] },
+      { requestId: "logs-1", action: "console-stream", tail: 500 },
+    );
+    expect(reply.ok).toBe(true);
+    const lines = reply.lines as string[];
+    expect(lines).toHaveLength(328);
+    expect(lines.at(-1)).toContain("[REDACTED");
+    expect(lines.join("\n")).not.toContain("ghp_");
+    expect(Buffer.byteLength(lines.join("\n"))).toBeLessThanOrEqual(65_536);
   });
 });

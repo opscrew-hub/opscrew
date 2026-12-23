@@ -686,6 +686,25 @@ describe("gateAndRunBuiltinTool", () => {
     expect(h.events.at(-1)).toEqual({ kind: "tool-result", tool: "Bash", message: "Bash failed" });
   });
 
+  it("redacts a secret at the cut of the output and of the audit's detail before shortening", async () => {
+    const root = await makeTempProject();
+    const h = harness(root, { decision: "allow" });
+    h.runner.next = {
+      exitCode: 1,
+      stdout: "",
+      // One token across the audit's 300 characters, one across the output's 64,000.
+      stderr: `${"-".repeat(270)}${SECRET}${"-".repeat(63_675)}${SECRET} end`,
+      timedOut: false,
+    };
+
+    const result = await gateAndRunBuiltinTool("Bash", { command: "ls" }, h.gate);
+
+    expect(result.output).toContain("more characters truncated");
+    expect(result.output).not.toContain("ghp_");
+    expect(h.audit[0]?.detail).toContain("[REDACTED]");
+    expect(h.audit[0]?.detail).not.toContain("ghp_");
+  });
+
   it("denies what the policy denies: audited, reported, and the tool never runs", async () => {
     const root = await makeTempProject();
     const h = harness(root, { decision: "deny", reason: `Blocked ${SECRET}.` });

@@ -686,6 +686,17 @@ describe("connectOwnServer's test login", () => {
     expect(`${error.message} ${error.hint}`).not.toContain(secret);
   });
 
+  it("redacts what ssh said before it takes the last lines, a private key over several lines too", async () => {
+    const key = fakeSecret("private-key-pem", "cut");
+    const s = await connectSetup({ ssh: failed(`bad key:\n${key}\nConnection refused`) });
+    const error = (await connectOwnServer(s.deps, { hostKey: ED25519_FINGERPRINT }).catch(
+      (e: unknown) => e,
+    )) as OpsCrewError;
+    expect(`${error.message} ${error.hint}`).toContain("[REDACTED:pem-private-key]");
+    for (const line of key.split("\n").slice(1, -1))
+      expect(`${error.message} ${error.hint}`).not.toContain(line);
+  });
+
   it("keeps an earlier known_hosts when the login fails", async () => {
     const s = await connectSetup({
       own: { host: OWN_IPV4, port: 22, user: "root", agent: true, hostKey: ED25519_FINGERPRINT },
