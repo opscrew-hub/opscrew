@@ -30,6 +30,7 @@ import {
   MANAGED_CLOUDS,
   managedCloudProject,
   ScriptedApprovalHandler,
+  type TestPhaseDeps,
 } from "./testing";
 
 /** Each cloud's output that holds the app's address. */
@@ -45,6 +46,9 @@ const STORE: Record<ManagedCloudProviderId, { group: string; label: string }> = 
   azure: { group: "workspace-1", label: "Azure Log Analytics" },
   gcp: { group: "opscrew-shop-api-prod", label: "Google Cloud Logging" },
 };
+
+/** The approvals asked so far. */
+const asks = (deps: TestPhaseDeps) => (deps.approvalHandler as ScriptedApprovalHandler).requests;
 
 const methods = (calls: readonly { method: string }[]) => calls.map((call) => call.method);
 
@@ -203,6 +207,7 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
         ],
       },
     });
+    const asked = asks(deps).length;
     const found = await listSnapshots(deps);
     expect(found.map((entry) => [entry.id, entry.kind])).toEqual([
       ["newer", "scheduled"],
@@ -210,14 +215,14 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
     ]);
     expect(snapshotListLines(found)[0]).toContain(`on ${name}`);
     expect(methods(cloud.calls)).toEqual(["listSnapshots"]);
-    expect(deps.approvalHandler.requests).toEqual([]);
+    expect(asks(deps).length).toBe(asked);
   });
 
   it("takes one only once its hash is approved, and says where it is restored", async () => {
     const { deps, cloud } = await managedCloudProject(id);
-    const asked = deps.approvalHandler.requests.length;
+    const asked = asks(deps).length;
     const taken = await takeSnapshot(deps);
-    const requests = deps.approvalHandler.requests.slice(asked);
+    const requests = asks(deps).slice(asked);
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ kind: "remote-exec" });
     expect(requests[0]?.details).toContain(taken.id);
@@ -246,7 +251,7 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
 
   it("refuses to restore, delete, drill and schedule plainly, and says where that is done", async () => {
     const { deps, cloud } = await managedCloudProject(id);
-    const asked = deps.approvalHandler.requests.length;
+    const asked = asks(deps).length;
     for (const command of [
       () => restoreSnapshot(deps, SNAPSHOT),
       () => deleteSnapshot(deps, SNAPSHOT),
@@ -262,7 +267,7 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
     }
     await expect(takeServerSnapshot(deps)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
     expect(cloud.calls).toEqual([]);
-    expect(deps.approvalHandler.requests.length).toBe(asked);
+    expect(asks(deps).length).toBe(asked);
   });
 });
 
@@ -444,9 +449,9 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
       outputs,
       env: { APP_SECRET: value },
     });
-    const asked = deps.approvalHandler.requests.length;
+    const asked = asks(deps).length;
     const rotated = await rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine });
-    const requests = deps.approvalHandler.requests.slice(asked);
+    const requests = asks(deps).slice(asked);
     expect(requests.map((r) => [r.kind, r.planHash])).toEqual([["remote-exec", rotated.hash]]);
     expect(methods(cloud.calls)).toEqual(["verifyCredentials", "writeSecrets"]);
     expect(cloud.calls[1]?.input).toMatchObject({ secrets: [{ ...SECRET_AT[id], value }] });

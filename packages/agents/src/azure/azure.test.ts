@@ -519,6 +519,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     const logs = await runAzureLogs(deps, {
       plan: designed.plan,
       connector,
+      workspaceId: "workspace-1",
       allowWorkspaceFallback: true,
     });
     expect(logs.lines[0]?.message).toBe("ready on 3000");
