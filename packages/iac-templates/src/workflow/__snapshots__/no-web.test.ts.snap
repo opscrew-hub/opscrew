@@ -3230,6 +3230,7 @@ jobs:
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "Pushed \\\`$NAME:$GITHUB_SHA\\\` as \\\`$ref\\\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "Pushed $NAME:$GITHUB_SHA as $ref."
       # The scan runs after the registry logout, so it never holds the job's packages: write token.
       - name: Scan the image (report only)
         env:
@@ -4114,6 +4115,7 @@ jobs:
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "Pushed \\\`$NAME:$GITHUB_SHA\\\` as \\\`$ref\\\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "Pushed $NAME:$GITHUB_SHA as $ref."
       # The scan runs after the registry logout, so it never holds the job's packages: write token.
       - name: Scan the image (report only)
         env:
