@@ -8,7 +8,8 @@
  * it back through the drop-in, both restart Docker (whose own chain comes back), and stopping
  * nftables stops both. Back to IPv4 alone, the table goes and the drop-in stays: a flush wipes the
  * IPv4 filter too (iptables-nft), and `systemctl restart nftables` or `reload nftables` puts it
- * back and restarts Docker. It pulls the images and installs packages, so it runs only with
+ * back and restarts Docker, also when nftables reloads more often in a minute than Docker's unit may
+ * start (three times, here too). It pulls the images and installs packages, so it runs only with
  * OPSCREW_DOCKER_TESTS=1.
  */
 import { spawnSync } from "node:child_process";
@@ -78,10 +79,13 @@ docker_restarted() {
 }
 echo "iptables: $(iptables -V)"
 # A stand-in for Docker: it creates DOCKER-USER when it starts, as dockerd does, and its own
-# chain DOCKER (which only a restart of Docker puts back after a flush).
+# chain DOCKER (which only a restart of Docker puts back after a flush). It may start three times
+# in a minute, as Docker's own unit says.
 cat > /etc/systemd/system/docker.service <<'UNIT'
 [Unit]
 Description=A stand-in for Docker
+StartLimitBurst=3
+StartLimitIntervalSec=60
 [Service]
 ExecStartPre=/bin/sh -c 'iptables -w -n -L DOCKER-USER >/dev/null 2>&1 || iptables -w -N DOCKER-USER'
 ExecStartPre=/bin/sh -c 'iptables -w -n -L DOCKER >/dev/null 2>&1 || iptables -w -N DOCKER'
@@ -118,9 +122,6 @@ sh /t/back-apply.sh && echo "back: ok"
 sh /t/back-verify.sh && echo "back verify: ok"
 systemd-analyze verify /etc/systemd/system/opscrew-web-filter.service && echo "back unit: ok"
 echo "@@inspect4"; sh /t/inspect.sh; echo "@@end4"
-# The checks restart Docker more often in ten seconds than systemd allows a unit to start (five
-# times), which a server's own reloads don't: the count starts again here.
-systemctl reset-failed docker.service
 # With iptables-nft a flush of the ruleset wipes the IPv4 filter (and Docker's chains) too.
 nft flush ruleset
 sh /t/back-verify.sh 2>/dev/null || echo "ipv4 flushed: failed"
@@ -139,7 +140,14 @@ iptables -w -n -L FLUSH-MARK >/dev/null 2>&1 || echo "ipv4 reload: flushed"
 chain_back && echo "ipv4 reload: filter back"
 docker_restarted "$before" && echo "ipv4 reload: docker restarted"
 sh /t/back-verify.sh && echo "ipv4 verify after reload: ok"
-iptables -w -n -L DOCKER >/dev/null 2>&1 && echo "ipv4 reload: docker's chain back" || {
+iptables -w -n -L DOCKER >/dev/null 2>&1 && echo "ipv4 reload: docker's chain back"
+# More reloads within the minute than Docker's unit allows starts.
+for n in 1 2 3 4; do
+  before=$(docker_run)
+  systemctl reload nftables
+  docker_restarted "$before" && echo "reload $n in a row: docker restarted"
+done
+[ "$(systemctl is-active docker.service)" = active ] || {
   systemctl status --no-pager docker opscrew-web-filter nftables >&2
   journalctl --no-pager -n 60 -o short-precise >&2
   exit 1
@@ -248,6 +256,9 @@ describe.skipIf(reason !== undefined)(
           expect(out, all).toContain("ipv4 reload: docker restarted");
           expect(out, all).toContain("ipv4 verify after reload: ok");
           expect(out, all).toContain("ipv4 reload: docker's chain back");
+          for (const n of [1, 2, 3, 4]) {
+            expect(out, all).toContain(`reload ${n} in a row: docker restarted`);
+          }
 
           // The inspection reads the table as the plan expects it, a flushed one as another.
           const expected = webFilterTable6Hash(IPV6);
