@@ -33,11 +33,10 @@ import { OpsCrewError, readTextIfExists, sha256Hex } from "@opscrew/core";
 import { IMAGES, KEPT_START_SCRIPT, RELEASE_RECORD, shellQuote } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
-  appCopyServers,
+  appCopies,
   type DeployPlan,
   isCloudTarget,
   onOneServer,
-  webServers,
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -133,19 +132,25 @@ export function crashLoopInstallFactsFromHost(
 
 /** Why the plan alone rules the controller out: the app's web or worker copies on other servers. */
 function crashLoopCopyIssues(
-  plan: Pick<DeployPlan, "app"> & Partial<Pick<DeployPlan, "processes">>,
+  plan: Pick<DeployPlan, "app"> & Partial<Pick<DeployPlan, "processes" | "scaling">>,
 ): string[] {
   const issues: string[] = [];
-  const extraWebCopies = webServers(plan).filter((server) => server !== APP_SERVER);
+  const copies = appCopies(plan);
+  const extraWebCopies = copies
+    .filter((copy) => copy.services.includes(APP_SERVER))
+    .map((copy) => copy.server);
   if (extraWebCopies.length > 0) {
     issues.push(
       `Single-server crash-loop rollback cannot be installed while the app runs extra web copies (${extraWebCopies.join(", ")}): rolling back only the app server would leave those copies on the failing release.`,
     );
   }
-  const workerCopies = appCopyServers({ app: {}, processes: plan.processes });
+  const workerCopies = copies
+    .filter((copy) => copy.services.some((service) => service !== APP_SERVER))
+    .map((copy) => copy.server);
   if (workerCopies.length > 0) {
+    const created = copies.some((copy) => copy.created && !copy.services.includes(APP_SERVER));
     issues.push(
-      `Crash-loop rollback cannot be installed while workers run on other servers (${workerCopies.join(", ")}): it rolls back only server app, so those workers would stay on the failing release. Remove scaling.crashLoopRollback, or remove those servers from the workers' servers in the plan.`,
+      `Crash-loop rollback cannot be installed while workers run on other servers (${workerCopies.join(", ")}): it rolls back only server app, so those workers would stay on the failing release. Remove scaling.crashLoopRollback, or remove those servers from the workers' servers${created ? " and from scaling.workerAutoscale" : ""} in the plan.`,
     );
   }
   return issues;

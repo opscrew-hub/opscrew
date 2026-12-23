@@ -170,7 +170,11 @@ export {
   PhpRuntimeSchema,
 } from "./php-runtime";
 export {
+  type AppCopy,
+  type AppCopyFields,
+  appCopies,
   appCopyServers,
+  createdCopies,
   DeviceNameSchema,
   GRANTABLE_KINDS,
   hasRemoteAppCopies,
@@ -196,7 +200,9 @@ export {
   type ReplicaRecord,
   ReplicaRecordSchema,
   replicasOn,
+  SERVER_ADDRESS_RANGE,
   serverOfService,
+  serversRunning,
   servicesOn,
   TAILSCALE_INTERFACE,
   WIREGUARD_FIRST_PORT,
@@ -205,6 +211,7 @@ export {
   workerServers,
 } from "./placement";
 export * from "./plan";
+export * from "./pool";
 export {
   allPublicPortsOf,
   formatPublicPort,

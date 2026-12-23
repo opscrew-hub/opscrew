@@ -7,6 +7,7 @@ import {
 import { APP_KAMAL_PROXY_SERVICE } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  appCopies,
   appCopyServers,
   type DeployPlan,
   isMeshOnlyNetwork,
@@ -14,6 +15,8 @@ import {
   MONITORING_PUSH_PORT,
   monitoringServerName,
   networkInterface,
+  type PoolServer,
+  poolServers,
   postgresReplica,
 } from "@opscrew/plan-schema";
 import { hasPublicAddress, PREVIOUS_MEMBER } from "./endpoints";
@@ -51,7 +54,28 @@ const OPSCREW_INTERFACE = /^wg-opscrew\d+$/;
 
 /** What the network's steps read of a plan. */
 type NetworkPlan = Pick<DeployPlan, "network" | "target" | "observability" | "retarget"> &
-  Partial<Pick<DeployPlan, "app" | "processes" | "services">>;
+  Partial<Pick<DeployPlan, "app" | "processes" | "services" | "scaling">>;
+
+/** Every server beside `app` that may run a copy of the app, but `server`. */
+function copiesBut(plan: NetworkPlan, server: string): string[] {
+  const { app, processes, scaling } = plan;
+  if (app === undefined) return [];
+  return appCopies({ app, processes, scaling })
+    .map((copy) => copy.server)
+    .filter((name) => name !== server);
+}
+
+/**
+ * The pool's servers that are on the network (100): those the install made a key for. Without one
+ * no server knows it, so no filter names its address either.
+ */
+function installedSlots(plan: NetworkPlan): (PoolServer & { publicKey: string })[] {
+  const { app, processes, scaling } = plan;
+  if (app === undefined) return [];
+  return poolServers({ app, processes, scaling }).filter(
+    (slot): slot is PoolServer & { publicKey: string } => slot.publicKey !== undefined,
+  );
+}
 
 /**
  * The plan's network and the server `server` on it, with the servers it links to: the other
@@ -82,7 +106,8 @@ function onNetwork(plan: NetworkPlan, server: string) {
  * stack on the app's server, the app reaches its services as it always does). During a move to
  * another app server, the old app server is admitted wherever the app's server is, until
  * `--finish`. A PostgreSQL primary's port also admits its standby's server (057), which copies
- * and streams from it; the standby's own port is a service's like any other.
+ * and streams from it; the standby's own port is a service's like any other. A service's port also
+ * admits every server with a copy of the app, those a pool creates (100) from the install on.
  * @throws Error when the plan has no network or the server is not on it.
  */
 export function networkFilterRules(
@@ -97,12 +122,10 @@ export function networkFilterRules(
   const devices = () => (admitted ? network.devices.map((d) => d.address) : []);
   const deviceAddress = (name: string) =>
     admitted ? network.devices.find((d) => d.name === name)?.address : undefined;
-  const copyAddresses =
-    plan.app === undefined
-      ? []
-      : appCopyServers({ app: plan.app, processes: plan.processes })
-          .filter((name) => name !== server)
-          .map((name) => network.members.find((m) => m.name === name)?.address);
+  const slots = installedSlots(plan);
+  const copyAddresses = copiesBut(plan, server).map(
+    (name) => [...network.members, ...slots].find((m) => m.name === name)?.address,
+  );
   /** The private address of the standby of the primary `name` on this server, if it has one. */
   const standbyAddress = (name: string) => {
     const primary = plan.services?.find((s) => s.name === name && s.enabled);
@@ -154,7 +177,9 @@ function otherInterfaces(wireguardInterfaces: readonly string[], iface: string):
  * every server on the network, even with no rules: after the per-port rules it drops every other
  * new connection to the private address (the default deny). During a move to another app server
  * the old app server is a peer too ({@link PREVIOUS_MEMBER}, its endpoint by that name), except on
- * the new app server.
+ * the new app server. A server the pool creates (100) is a peer, from the install on, of `app` and
+ * of each server with a service its copy uses: without an endpoint or a keepalive, since the
+ * created server opens the tunnel and lets no new connection in.
  * @throws Error when the plan has no network or the server is not on it.
  */
 export function networkSteps(
@@ -175,6 +200,15 @@ export function networkSteps(
       ...(facts.presharedPeers?.has(m.name) === true ? { presharedKey: true } : {}),
     };
   });
+  const needed =
+    server === APP_SERVER ||
+    facts.published.some((p) => p.dashboard !== true && p.service !== APP_KAMAL_PROXY_SERVICE);
+  const created = (needed ? installedSlots(plan) : []).map((slot) => ({
+    name: slot.name,
+    publicKey: slot.publicKey,
+    allowedIp: `${slot.address}/32`,
+    ...(facts.presharedPeers?.has(slot.name) === true ? { presharedKey: true } : {}),
+  }));
   const devices = hasPublicAddress(plan, server)
     ? network.devices.map((d) => ({
         name: d.name,
@@ -189,7 +223,7 @@ export function networkSteps(
       address: `${self.address}/${(network.range ?? "10.200.0.0/24").split("/")[1]}`,
       port: self.port,
       publicKey: self.publicKey,
-      peers: [...servers, ...devices],
+      peers: [...servers, ...created, ...devices],
       otherInterfaces: otherInterfaces(facts.wireguardInterfaces, iface),
       sshPort: facts.sshPort,
     },
