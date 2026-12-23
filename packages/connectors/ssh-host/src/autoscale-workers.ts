@@ -269,7 +269,7 @@ const STATE_FILE_AWK = `
   BEGIN {
     n = "[0-9]+"; s = "\\"[a-z][a-z0-9-]*\\""
     w = "^[{]\\"worker\\":" s ",\\"activeCopies\\":\\\\[(" s "(," s ")*)?\\\\]"
-    w = w "(,\\"draining\\":" s ",\\"drainingSinceMs\\":" n ")?(,\\"scaledAtMs\\":" n ")?"
+    w = w "(,\\"draining\\":" s ",\\"drainingSinceMs\\":" n ")?(,\\"scaledAtMs\\":" n ")?(,\\"lastChange\\":\\"(start|stop)\\")?"
     w = w "(,\\"backlog\\":" n "([.]" n ")?)?(,\\"readAtMs\\":" n ")?"
     w = w "(,\\"side\\":\\"(high|low|between)\\",\\"sideSinceMs\\":" n ")?"
     w = w "(,\\"troubleSinceMs\\":" n ")?(,\\"alertedAtMs\\":" n ")?(,\\"refusedAtMs\\":" n ")?"
@@ -309,6 +309,7 @@ get_worker() {
   S_DRAIN=$(json_str "$_gw" draining)
   S_DRAIN_SINCE=$(json_num "$_gw" drainingSinceMs)
   S_SCALED=$(json_num "$_gw" scaledAtMs)
+  S_LAST=$(json_str "$_gw" lastChange)
   S_BACKLOG=$(json_num "$_gw" backlog decimal)
   S_READ_AT=$(json_num "$_gw" readAtMs)
   S_SIDE=$(json_str "$_gw" side)
@@ -322,6 +323,7 @@ put_worker() {
   _pw="{\\"worker\\":\\"$W\\",\\"activeCopies\\":$(csv_json "$S_ACTIVE")"
   if [ -n "$S_DRAIN" ]; then _pw="$_pw,\\"draining\\":\\"$S_DRAIN\\",\\"drainingSinceMs\\":\${S_DRAIN_SINCE:-0}"; fi
   if [ -n "$S_SCALED" ]; then _pw="$_pw,\\"scaledAtMs\\":$S_SCALED"; fi
+  if [ -n "$S_LAST" ]; then _pw="$_pw,\\"lastChange\\":\\"$S_LAST\\""; fi
   if [ -n "$S_BACKLOG" ]; then _pw="$_pw,\\"backlog\\":$S_BACKLOG"; fi
   if [ -n "$S_READ_AT" ]; then _pw="$_pw,\\"readAtMs\\":$S_READ_AT"; fi
   if [ -n "$S_SIDE" ] && [ -n "$S_SINCE" ]; then _pw="$_pw,\\"side\\":\\"$S_SIDE\\",\\"sideSinceMs\\":$S_SINCE"; fi
@@ -511,6 +513,7 @@ for _q_worker in $WORKER_NAMES; do
   _q="{\\"worker\\":\\"$W\\",\\"activeCopies\\":$(csv_json "$S_ACTIVE")"
   if [ -n "$S_DRAIN" ]; then _q="$_q,\\"draining\\":\\"$S_DRAIN\\""; fi
   if [ -n "$S_SCALED" ]; then _q="$_q,\\"scaledAtMs\\":$S_SCALED"; fi
+  if [ -n "$S_LAST" ]; then _q="$_q,\\"lastChange\\":\\"$S_LAST\\""; fi
   WORKERS_REQ_STATE="\${WORKERS_REQ_STATE:+$WORKERS_REQ_STATE,}$_q}"
 done
 workers_block() {
@@ -545,8 +548,8 @@ refuse_worker() {
 
 # A server where a deploy, a restore or a rotation is at work changed nothing: the worker's record goes
 # back to what it was, and the next run asks again.
-keep_worker() { K_ACTIVE=$S_ACTIVE K_DRAIN=$S_DRAIN K_DRAIN_SINCE=$S_DRAIN_SINCE K_SCALED=$S_SCALED K_SIDE=$S_SIDE K_SINCE=$S_SINCE; }
-back_worker() { S_ACTIVE=$K_ACTIVE S_DRAIN=$K_DRAIN S_DRAIN_SINCE=$K_DRAIN_SINCE S_SCALED=$K_SCALED S_SIDE=$K_SIDE S_SINCE=$K_SINCE; }
+keep_worker() { K_ACTIVE=$S_ACTIVE K_DRAIN=$S_DRAIN K_DRAIN_SINCE=$S_DRAIN_SINCE K_SCALED=$S_SCALED K_LAST=$S_LAST K_SIDE=$S_SIDE K_SINCE=$S_SINCE; }
+back_worker() { S_ACTIVE=$K_ACTIVE S_DRAIN=$K_DRAIN S_DRAIN_SINCE=$K_DRAIN_SINCE S_SCALED=$K_SCALED S_LAST=$K_LAST S_SIDE=$K_SIDE S_SINCE=$K_SINCE; }
 
 start_worker() { # server, reason
   if ! in_csv "$1" "$(printf '%s' "$W_SERVERS" | tr ' ' ',')" || in_csv "$1" "$S_ACTIVE" || [ -n "$S_DRAIN" ] || [ $(( $(count_csv "$S_ACTIVE") + 1 )) -gt "$W_MAX" ]; then
@@ -555,7 +558,7 @@ start_worker() { # server, reason
   fi
   # The attempt counts for the cooldown, however it ends; only a busy server's doesn't.
   keep_worker
-  S_SCALED=$NOW_MS S_SIDE="" S_SINCE=""
+  S_SCALED=$NOW_MS S_LAST=start S_SIDE="" S_SINCE=""
   put_worker
   save_state
   if [ "$1" = app ]; then
@@ -590,7 +593,7 @@ stop_worker() { # server, reason
   for _pw_s in $(printf '%s' "$S_ACTIVE" | tr ',' ' '); do
     if [ "$_pw_s" != "$1" ]; then _pw_next="\${_pw_next:+$_pw_next,}$_pw_s"; fi
   done
-  S_ACTIVE=$_pw_next S_DRAIN=$1 S_DRAIN_SINCE=$NOW_MS S_SCALED=$NOW_MS S_SIDE="" S_SINCE=""
+  S_ACTIVE=$_pw_next S_DRAIN=$1 S_DRAIN_SINCE=$NOW_MS S_SCALED=$NOW_MS S_LAST=stop S_SIDE="" S_SINCE=""
   put_worker
   save_state
   write_active_workers "$W" "$S_ACTIVE"

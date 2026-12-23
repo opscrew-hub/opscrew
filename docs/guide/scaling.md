@@ -538,8 +538,9 @@ makes the reading invalid.
   `stopGraceSeconds` is cut off, as in a deploy, and the record says so. Until the copy has
   stopped, nothing else changes for that worker.
 - **With `minCopies: 0`** the command is still read while no copy runs, and the first waiting job
-  starts one: that job waits for the next reading, up to a minute or a little more. The last copy
-  stops only when the command prints 0.
+  starts one: that job waits for the next reading, up to a minute or a little more, and never for
+  the cooldown after the last stop. Only after a start that failed does the next one wait for
+  `cooldownSeconds`. The last copy stops only when the command prints 0.
 - **A server that doesn't answer** stops every change for that worker, and you get an alert once
   that has lasted longer than the cooldown.
 - **Deploys and rollbacks** keep a stopped copy stopped, with the new version ready for its next

@@ -536,7 +536,7 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
   it(
     "with minCopies 0 stops app's copy too, still reads, and starts it on the first job",
     async () => {
-      const fleet = await Fleet.create(workersOnly([{ minCopies: 0 }]));
+      const fleet = await Fleet.create(workersOnly([{ minCopies: 0, cooldownSeconds: 3600 }]));
       fleet.set("app", "mailer", 1);
       fleet.backlog("mailer", "echo 0");
       fleet.run(0);
@@ -546,10 +546,16 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       expect(fleet.events).toContain("stop app mailer");
       expect(fleet.active()).toEqual([]);
       fleet.set("app", "mailer", 0, 0);
-      expect(fleet.run(300)).toEqual([]);
+      expect(fleet.run(60)).toEqual([]);
       expect(fleet.actions.at(-1)).toMatchObject({ action: "drained", copies: [] });
+      // The cooldown its stop left doesn't hold back the first copy; a failed start's does.
       fleet.backlog("mailer", "echo 1");
-      expect(fleet.run(360)).toEqual(["start app mailer"]);
+      fleet.write("wont-start", "");
+      expect(fleet.run(120)).toEqual(["start app mailer"]);
+      expect(fleet.active()).toEqual([]);
+      rmSync(join(fleet.root, "wont-start"));
+      expect(fleet.run(180)).toEqual([]);
+      expect(fleet.run(3720)).toEqual(["start app mailer"]);
       expect(fleet.active()).toEqual(["app"]);
     },
     SLOW,

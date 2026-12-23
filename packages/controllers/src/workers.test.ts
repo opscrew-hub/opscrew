@@ -117,6 +117,38 @@ describe("scaling a worker out", () => {
     ).toMatchObject({ action: "scale-out", ensureCopy: "app", targetActiveCopies: ["app"] });
   });
 
+  it("starts the first copy whatever cooldown its stop left, but not after a failed start", () => {
+    const waking = (state: Partial<WorkerState>, value = 1) =>
+      run({
+        workers: [{ ...mailer, minCopies: 0, cooldownSeconds: 3600 }],
+        states: { mailer: { activeCopies: [], scaledAtMs: NOW - 60_000, ...state } },
+        readings: { mailer: { value, sustainedSeconds: 0 } },
+      }).decision;
+    expect(waking({ lastChange: "stop" })).toMatchObject({
+      action: "scale-out",
+      ensureCopy: "app",
+      targetCopies: 1,
+    });
+    expect(waking({ lastChange: "stop" }, 0)).toMatchObject({ action: "noop" });
+    expect(waking({ lastChange: "start" })).toMatchObject({
+      action: "cooldown",
+      retryAfterMs: 3_540_000,
+    });
+    expect(waking({})).toMatchObject({ action: "cooldown" });
+    // A copy still runs: the stop's cooldown holds the next change back.
+    expect(waking({ activeCopies: ["app"], lastChange: "stop" }, 200)).not.toMatchObject({
+      action: "scale-out",
+    });
+    // The lease and the budget count as before.
+    expect(
+      run({
+        workers: [{ ...mailer, minCopies: 0 }],
+        states: { mailer: { activeCopies: [], lastChange: "stop" } },
+        lease: { holder: "run-2", expiresAtMs: NOW + 60_000 },
+      }).decision,
+    ).toMatchObject({ action: "refused-state" });
+  });
+
   it("waits for the worker's own cooldown", () => {
     expect(run({ states: { mailer: { scaledAtMs: NOW - 299_000 } } }).decision).toMatchObject({
       action: "cooldown",

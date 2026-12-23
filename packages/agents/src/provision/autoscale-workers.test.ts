@@ -426,6 +426,33 @@ describe("status and drift", () => {
     expect(lines).toContain("Worker reports: running on: none; no valid backlog reading");
   });
 
+  it("shows no cooldown for a sleeping worker, whose first job doesn't wait for it", () => {
+    const left = (over: object) =>
+      parseControllersOutput(
+        output({
+          "autoscale-state": JSON.stringify({
+            armed: true,
+            workers: [
+              {
+                worker: "mailer",
+                activeCopies: [],
+                scaledAtMs: nowMs,
+                lastChange: "stop",
+                ...over,
+              },
+            ],
+          }),
+          "autoscale-recipe": JSON.stringify({
+            workers: { policy: { workers: [{ worker: "mailer", cooldownSeconds: 300 }] } },
+          }),
+        }),
+        { nowMs },
+      ).controllers[0]?.workers?.[0]?.cooldownLeftSeconds;
+    expect(left({})).toBeUndefined();
+    expect(left({ lastChange: "start" })).toBe(300);
+    expect(left({ activeCopies: ["app"] })).toBe(300);
+  });
+
   it("says which server doesn't answer, not that no copy runs", () => {
     const line = (activeCopies: string[]) => {
       const { controllers } = parseControllersOutput(

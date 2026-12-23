@@ -42,6 +42,8 @@ export const WorkerStateSchema = z.strictObject({
   draining: CopyServerSchema.optional(),
   /** When this worker's last change was started. */
   scaledAtMs: EpochMsSchema.optional(),
+  /** What that change was; a start counts as one even when it failed. */
+  lastChange: z.enum(["start", "stop"]).optional(),
 });
 export type WorkerState = z.infer<typeof WorkerStateSchema>;
 
@@ -168,10 +170,13 @@ function evaluateWorker(
   const belowMin = active.length < entry.minCopies;
   // With no copy running, any waiting job starts the first one: no worker is there to take it.
   const waking = active.length === 0 && reading.value > 0;
+  // A sleeping worker's job waits for one reading, not for the cooldown its stop left. After a
+  // failed start it does, or a worker that can't start would be tried in every run.
+  const cooled = waking && state.lastChange === "stop";
   const gated = (label: "scaling out" | "scaling in") =>
     checkCooldownAndLease(
       { cooldownSeconds: entry.cooldownSeconds },
-      { lastScaleAtMs: state.scaledAtMs, lease: states.lease },
+      { lastScaleAtMs: cooled ? undefined : state.scaledAtMs, lease: states.lease },
       nowMs,
       lease,
       label,

@@ -95,6 +95,7 @@ const AutoscaleStateFileSchema = z.object({
           .regex(/^[a-z][a-z0-9-]{0,63}$/)
           .optional(),
         scaledAtMs: z.number().finite().nonnegative().optional(),
+        lastChange: z.enum(["start", "stop"]).optional(),
         backlog: z.number().finite().nonnegative().optional(),
         readAtMs: z.number().finite().nonnegative().optional(),
         silent: z
@@ -428,7 +429,10 @@ export function parseControllersOutput(
         ...(entry.readAtMs !== undefined && entry.readAtMs <= MAX_DATE_MS
           ? { readAt: new Date(entry.readAtMs).toISOString() }
           : {}),
-        ...(entry.scaledAtMs !== undefined && cooldown !== undefined
+        // A sleeping worker's first copy doesn't wait for the cooldown its stop left.
+        ...(entry.scaledAtMs !== undefined &&
+        cooldown !== undefined &&
+        !(entry.activeCopies.length === 0 && entry.lastChange === "stop")
           ? {
               cooldownLeftSeconds: Math.max(
                 0,
