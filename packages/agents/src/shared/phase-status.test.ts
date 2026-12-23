@@ -44,6 +44,12 @@ describe("supplyChainLines", () => {
     ]);
   });
 
+  it("offers deploy tags only on GitHub", () => {
+    const plan = testPlan();
+    const lines = supplyChainLines({ ...plan, cicd: { ...plan.cicd, provider: "gitea-actions" } });
+    expect(lines[1]).toBe("Deploy tags: off. They work only for a repository on GitHub.");
+  });
+
   it("shows signing, tags with a release, and retention turned off", () => {
     const plan = testPlan();
     expect(

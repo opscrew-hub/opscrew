@@ -3873,7 +3873,8 @@ const AZURE_PIPELINES_REGISTRY_HOSTS = {
  * CI/CD providers target only cloud VPS and own-server deployments until other targets have
  * matching pipelines. `cicd.skipPaths` needs a push path filter: none on GitLab, Azure or
  * Bitbucket pipelines, or in a managed cloud service's deploy workflow (one rule for every managed
- * cloud target, an ec2-compose host included).
+ * cloud target, an ec2-compose host included). `cicd.deployTags` is refused on Forgejo and Gitea:
+ * its job works only on GitHub.
  */
 function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider, registry } = plan.cicd;
@@ -3929,6 +3930,17 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         message: `can't be used with cicd.provider "${provider}": OpsCrew's ${name} pipeline doesn't filter pushes by path, so it can't skip these paths there. cicd.skipPaths works only on GitHub Actions and Forgejo or Gitea Actions; remove it`,
       });
     }
+  }
+  if (
+    plan.cicd.deployTags.enabled &&
+    (provider === "forgejo-actions" || provider === "gitea-actions")
+  ) {
+    const name = { "forgejo-actions": "Forgejo", "gitea-actions": "Gitea" }[provider];
+    ctx.addIssue({
+      code: "custom",
+      path: ["cicd", "deployTags", "enabled"],
+      message: `must be false with cicd.provider "${provider}": the job that tags deploys works only on GitHub, not on ${name}; set cicd.deployTags.enabled to false`,
+    });
   }
   if (isManagedCloudTarget(plan.target) && skips) {
     ctx.addIssue({

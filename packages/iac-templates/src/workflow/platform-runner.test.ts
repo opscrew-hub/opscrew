@@ -160,6 +160,17 @@ describe("GitLab on a runner of the user's own", () => {
 describe.each(["forgejo-actions", "gitea-actions"] as const)(
   "%s on a runner of the user's own",
   (provider) => {
+    it("never has the deploy tags' job, also for a plan from before the setting was refused", () => {
+      const plan = on(web(), provider, { runner: "github" });
+      const render = (enabled: boolean) =>
+        renderWorkflow(
+          { ...plan, cicd: { ...plan.cicd, deployTags: { enabled, release: true } } },
+          testContext(),
+        ).content;
+      expect(render(true)).toBe(render(false));
+      expect(parse(render(true)).jobs).not.toHaveProperty("tag");
+    });
+
     it("gives it the deploy job, which takes only actions/checkout from elsewhere", () => {
       for (const plan of [web(), nativePlan("hetzner")]) {
         for (const environment of Object.values(RUNNERS)) {

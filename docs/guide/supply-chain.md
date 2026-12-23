@@ -102,7 +102,8 @@ OpsCrew's releases: update OpsCrew and run `npx opscrew provision` to get the ne
 OpsCrew can tag each deploy that passes its health check. The tag is named after the time of the
 deploy in UTC, such as `deploy-20261018-142233`, and points at the deployed commit, so you can see
 what ran when and find the version to go back to. Optionally, each tag also gets a GitHub Release
-that names the image's digest. A deploy that fails gets neither.
+that names the image's digest. A deploy that fails gets neither. Deploy tags work only for a
+repository on GitHub; OpsCrew refuses the setting on Forgejo and Gitea.
 
 Tags are off by default. Turn them on in the interview, or in `opscrew/plan.yaml`:
 

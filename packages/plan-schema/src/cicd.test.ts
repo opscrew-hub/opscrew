@@ -99,6 +99,30 @@ describe("CI/CD provider and registry validation (042)", () => {
     );
   });
 
+  it("refuses deploy tags on Forgejo and Gitea, whose workflows have no such job", () => {
+    const issues = (provider: string, enabled: boolean) =>
+      (
+        DeployPlanSchema.safeParse(
+          basePlan({ cicd: { provider, branch: "main", deployTags: { enabled } } }),
+        ).error?.issues ?? []
+      ).map((i) => ({ path: i.path.join("."), message: i.message }));
+    for (const [provider, name] of [
+      ["forgejo-actions", "Forgejo"],
+      ["gitea-actions", "Gitea"],
+    ] as const) {
+      expect(issues(provider, true), provider).toEqual([
+        {
+          path: "cicd.deployTags.enabled",
+          message: `must be false with cicd.provider "${provider}": the job that tags deploys works only on GitHub, not on ${name}; set cicd.deployTags.enabled to false`,
+        },
+      ]);
+      expect(issues(provider, false), provider).toEqual([]);
+    }
+    for (const provider of ["github-actions", "gitlab-ci"]) {
+      expect(issues(provider, true), provider).toEqual([]);
+    }
+  });
+
   it("refuses non-VPS targets with gitlab-ci, forgejo-actions, and gitea-actions", () => {
     const cases: Array<Record<string, unknown>> = [
       {
