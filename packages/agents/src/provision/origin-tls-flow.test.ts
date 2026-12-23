@@ -145,7 +145,10 @@ async function again(s: Project) {
 
 /** The deploy of the committed files: the server serves what the deploy secret and site hold. */
 async function deploy(s: Project) {
-  const secret = s.github.secrets.get("OPSCREW_ORIGIN_TLS") ?? "";
+  // In the GitHub environment once the environment has one of its own, as GitHub reads it.
+  const { environments, secrets } = s.github;
+  const held = [...environments.values()].find((known) => known.has("OPSCREW_ORIGIN_TLS"));
+  const secret = (held ?? secrets).get("OPSCREW_ORIGIN_TLS") ?? "";
   const site = await repo(s, SITE);
   s.server.proxy = "caddy";
   s.server.site = site;
@@ -494,6 +497,7 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the app's origin TLS
     const promotes = "Run `opscrew promote --to prod`";
     await runProvision(s.deps, { services: s.services });
     await deploy(s);
+    expect(s.server.origin).toContain("BEGIN CERTIFICATE");
     expect(await rerun()).not.toContain(promotes);
     const old = await record(s);
     const tls = old.tls as NonNullable<SharedRecord["tls"]>;
