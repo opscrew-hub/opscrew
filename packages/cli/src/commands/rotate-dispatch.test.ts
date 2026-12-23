@@ -192,6 +192,46 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
     expect(hosts.length).toBeGreaterThan(0);
   });
 
+  it("a native game's RCON password reaches its own secret and a deploy, never the server over SSH", async () => {
+    const base = testPlan({ deployed: true, userSecret: false });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, env: [{ name: "RCON_PASSWORD", secret: true, source: "generated" }] },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          allowedActions: ["status", "world-backup"],
+          worldDir: "world",
+          backupLimits: { dir: "copies", maxCount: 3, minFreeDiskMb: 1024 },
+          rcon: {
+            port: 19999,
+            passwordVar: "RCON_PASSWORD",
+            protocol: "bercon",
+            dialect: "arma-reforger",
+          },
+          controls: [{ id: "players.list", version: 1, handler: "players.list" }],
+        },
+      },
+    });
+    const { p, paths } = await setup(plan);
+    const password = fakeSecret("generic-password", "cli-dispatch-rcon");
+    await writeFile(
+      path.join(paths.projectHomeDir, "generated_values.json"),
+      `${JSON.stringify({ env: { RCON_PASSWORD: password } })}\n`,
+    );
+    const { ctx, github } = context(p);
+    expect(await run(ctx, "rotate", "app:RCON_PASSWORD"), ctx.errors).toBe(0);
+    expect(github.dispatches).toHaveLength(1);
+    const fresh = github.secrets.get("OPSCREW_GAME_RCON_PASSWORD");
+    expect(fresh).toMatch(/^[A-Za-z0-9]{24,128}$/);
+    expect(fresh).not.toBe(password);
+    expect(ctx.output + ctx.errors).not.toContain(fresh);
+  });
+
   it("services in Portainer reach the Portainer rotation", async () => {
     const { p } = await setup(portainerPlan());
     const { ctx } = context(p);

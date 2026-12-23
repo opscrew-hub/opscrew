@@ -72,6 +72,7 @@ export {
 } from "./rotate/addons-portainer";
 export {
   rotateSiteAppSecrets,
+  rotatesNativeRcon,
   type SiteRotation,
   type SiteRotationOptions,
 } from "./rotate/app-site";

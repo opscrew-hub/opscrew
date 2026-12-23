@@ -6,8 +6,11 @@ import type { Receipt } from "../game-rcon/receipt";
 import type { ControlArgs } from "./args";
 import type { ControlParam } from "./handlers";
 
-/** How a control ended: it ran, it ran and failed, or a check refused it before anything ran. */
-export type ControlOutcome = "ok" | "failed" | "refused";
+/**
+ * How far a control came: `requested` before it runs, then `ok` or `failed`; or a check refused it
+ * before anything ran.
+ */
+export type ControlOutcome = "requested" | "ok" | "failed" | "refused";
 
 /** One line of the agent's audit log for a control. */
 export interface ControlAuditEntry {

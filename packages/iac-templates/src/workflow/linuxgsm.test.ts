@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -235,6 +236,104 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
         ).not.toBe(0);
       }
       expect(existsSync(file)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("delivers RCON's password with the agent's credentials only for a plan with rcon (feature 091)", () => {
+    const base = nativePlan();
+    const planWith = (more: object) =>
+      DeployPlanSchema.parse({
+        ...base,
+        environment: { runner: "server" },
+        gameServer: {
+          ...base.gameServer,
+          agent: {
+            enabled: true,
+            console: "linuxgsm",
+            allowedActions: ["status", "world-backup"],
+            worldDir: "world",
+            backupLimits: { dir: "backups", maxCount: 3, minFreeDiskMb: 1024 },
+            ...more,
+          },
+        },
+      });
+    const controls = [{ id: "players.list", version: 1, handler: "players.list" }];
+    const rcon = {
+      port: 19999,
+      passwordVar: "RCON_PASSWORD",
+      protocol: "bercon",
+      dialect: "arma-reforger",
+    };
+    const stepOf = (more: object) => {
+      const [workflow] = renderWorkflowFiles(planWith(more), testContext());
+      return parse(workflow.content).jobs.deploy.steps.find(
+        (s: { env?: Record<string, string> }) => s.env?.OPSCREW_GAME_AGENT_TOKEN,
+      );
+    };
+    const plain = stepOf({});
+    expect(JSON.stringify(plain)).not.toContain("RCON");
+    // Controls of actions alone need no password.
+    expect(
+      stepOf({ controls: [{ id: "gamesrv.status-now", version: 1, handler: "status" }] }),
+    ).toEqual(plain);
+    const step = stepOf({ rcon, controls });
+    const { OPSCREW_GAME_RCON_PASSWORD: password, ...env } = step.env;
+    expect(password).toBe(`\${{ secrets.OPSCREW_GAME_RCON_PASSWORD }}`);
+    expect(env).toEqual(plain.env);
+    // Provision stores what the workflow reads, from the same list.
+    expect(deploySecretNamesFor(planWith({ rcon, controls }))).toEqual([
+      ...deploySecretNamesFor(planWith({})),
+      "OPSCREW_GAME_RCON_PASSWORD",
+    ]);
+    // The value goes only into Bash's own printf, piped to the file: no echo, no command's argument,
+    // and no other tool's environment.
+    const uses = step.run
+      .split("\n")
+      .filter((line: string) => /\$\{?_rcon|RCON_PASSWORD/.test(line));
+    expect(uses.map((line: string) => line.trim().split(" ").slice(0, 2).join(" "))).toEqual([
+      `_rcon="\${OPSCREW_GAME_RCON_PASSWORD:-}"`,
+      "unset OPSCREW_GAME_RCON_PASSWORD",
+      "elif [[",
+      "echo \"::error::RCON's",
+      "printf 'OPSCREW_GAME_AGENT_URL=%s\\nOPSCREW_GAME_AGENT_TOKEN=%s\\nOPSCREW_GAME_RCON_PASSWORD=%s\\n'",
+    ]);
+    expect(uses.find((line: string) => line.includes("echo"))).not.toContain("$_rcon");
+    expect(step.run).toContain("export -n _rcon");
+    if (!bash) return;
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-game-rcon-"));
+    const file = join(dir, "game-agent.env");
+    const token = `opscrew_game_agent_${randomBytes(32).toString("base64url")}`;
+    const url = "wss://dashboard.example.com/game-agent";
+    const run = (value: string) => {
+      const result = spawnSync(bash, ["-e"], {
+        cwd: dir,
+        env: {
+          PATH: process.env.PATH,
+          OPSCREW_GAME_AGENT_URL: url,
+          OPSCREW_GAME_AGENT_TOKEN: token,
+          OPSCREW_GAME_RCON_PASSWORD: value,
+        },
+        input: `systemctl() { return 0; }\n${step.run.replaceAll("/srv/apps/bot", ".")}`,
+        encoding: "utf8",
+      });
+      const output = result.stdout + result.stderr;
+      if (value) expect(output).not.toContain(value);
+      return { status: result.status, output };
+    };
+    try {
+      const good = fakeSecret("generic-password", "deploy-rcon").replaceAll("-", "");
+      expect(run(good).status).toBe(0);
+      expect(readFileSync(file, "utf8")).toBe(
+        `OPSCREW_GAME_AGENT_URL=${url}\nOPSCREW_GAME_AGENT_TOKEN=${token}\nOPSCREW_GAME_RCON_PASSWORD=${good}\n`,
+      );
+      for (const bad of ["", good.slice(0, 23), `${good}\nOTHER=1`, `${good}"`]) {
+        const refused = run(bad);
+        expect(refused.status).toBe(1);
+        expect(refused.output).toContain("isn't 24 to 128 letters and digits");
+        expect(existsSync(file)).toBe(false);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

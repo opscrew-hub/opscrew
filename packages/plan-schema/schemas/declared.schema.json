@@ -2462,7 +2462,7 @@
           "enum": ["attach", "linuxgsm", "rcon"]
         },
         "rcon": {
-          "description": "With console: rcon only: the TCP port the game listens on for RCON, and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env).",
+          "description": "RCON's settings in Docker: the port the game listens on for RCON (TCP for source, UDP for bercon) and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env), with the protocol and the dialect when the game needs them. It serves console-command with console: rcon, and controls under any console with a dialect. Natively, set game.agent.rcon instead.",
           "type": "object",
           "properties": {
             "port": {
