@@ -157,6 +157,8 @@ export async function takeManagedSnapshot(
       plan: "snapshot",
       unchanged: "No snapshot was taken.",
       again: `opscrew snapshot${await commandFlags(deps.paths.root, environment, deps.paths.app)}`,
+      // The command takes no --approve: it is approved in a terminal.
+      scripted: false,
     },
   });
   await deps.approvals.assertApprovedRemoteExec(hash);
