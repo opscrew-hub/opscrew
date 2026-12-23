@@ -20,6 +20,7 @@ import {
   FakeGitHub,
   fakeCloudflare,
   fakeSharedCloudflare,
+  noOtherApps,
   opscrewRecord,
   planJsonFor,
   projectRunner,
@@ -99,6 +100,8 @@ async function project() {
     tcpConnect: async () => true,
     remote: readyRemote,
     sleep: async () => undefined,
+    // The look at the deployed server for other apps' ports finds none.
+    otherApps: { inspect: noOtherApps },
     sharedCloudflare: fakeSharedCloudflare(zone),
   };
   return {

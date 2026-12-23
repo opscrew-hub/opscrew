@@ -223,9 +223,11 @@ describe("firstApp", () => {
       testPlan({ domain: "landing.example.com" }),
     );
     expect(error?.hint).toContain("`opscrew interview`");
+    const plain = testPlan({ deployed: true, postgres: false });
     const worker = DeployPlanSchema.parse({
-      ...testPlan({ deployed: true, postgres: false }),
+      ...plain,
       app: { name: "shop", healthCheck: { kind: "process" }, env: [] },
+      deploy: { ...plain.deploy, strategy: "recreate" },
     });
     await refuses(
       await withPlan(worker),
@@ -271,14 +273,17 @@ describe("hostDescription", () => {
     const voice = DeployPlanSchema.parse({
       ...base,
       app: { ...base.app, publicPorts: [{ port: 9987, protocol: "udp" }] },
+      deploy: { ...base.deploy, strategy: "recreate" },
     });
     const described = hostDescription(voice);
     expect(described.publicPorts).toEqual(["9987/udp"]);
     expect(described).not.toHaveProperty("linuxGsmPorts");
     expect(described).not.toHaveProperty("web");
+    const plain = testPlan({ deployed: true, postgres: false });
     const worker = DeployPlanSchema.parse({
-      ...testPlan({ deployed: true, postgres: false }),
+      ...plain,
       app: { name: "shop", healthCheck: { kind: "process" }, env: [] },
+      deploy: { ...plain.deploy, strategy: "recreate" },
     });
     expect(hostDescription(worker).web).toBe(false);
     expect(hostDescription(worker)).not.toHaveProperty("publicPorts");

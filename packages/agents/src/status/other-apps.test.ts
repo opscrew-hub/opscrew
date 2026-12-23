@@ -109,6 +109,7 @@ function inventoryWithPorts(): DeployPlan {
         { port: 2467, protocol: "udp" },
       ],
     },
+    deploy: { ...base.deploy, strategy: "recreate" },
   });
 }
 

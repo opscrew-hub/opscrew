@@ -5,7 +5,7 @@ import type { FetchLike, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { edgeMemoryMb, edgeProxy, KAMAL_PROXY_MEMORY_MB } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { CLOUD_TARGET_PROVIDER_IDS, type DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { afterEach, describe, expect, it } from "vitest";
 import { appMemoryMb } from "../shared/memory";
@@ -28,6 +28,11 @@ import {
 } from "../testing";
 import { runProvision } from "./run";
 import type { ProvisionOptions } from "./types";
+
+/** The cloud providers without a cloud firewall, whose firewall is the server's own (registry). */
+const SERVER_FIREWALL_PROVIDERS = CLOUD_TARGET_PROVIDER_IDS.filter(
+  (id) => cloudProvider(id).texts.secops.firewallCheck === "server",
+);
 
 const HCLOUD = fakeSecret("hcloud-token");
 const APPLIED = { lastApplyAt: "2026-10-11T12:30:00.000Z", lastPlanHash: "a".repeat(64) };
@@ -735,10 +740,9 @@ describe.skipIf(!findExecutable("git"))(
         expect(t.server.inspections).toHaveLength(1);
       });
 
-      it.each(["kamatera", "upcloud"] as const)(
+      it.each(SERVER_FIREWALL_PROVIDERS)(
         "checks a server on %s, whose firewall is the server's own that OpsCrew renders",
         async (provider) => {
-          expect(cloudProvider(provider).texts.secops.firewallCheck).toBe("server");
           const plan = { ...testPlan({ provider }), deployment: APPLIED } as DeployPlan;
           const t = await provisionWith(plan, undefined, { records: [world2()] });
           const error = await refusedBeforeAnyChange(t);

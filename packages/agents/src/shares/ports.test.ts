@@ -30,6 +30,7 @@ function firstPlan(): DeployPlan {
   return DeployPlanSchema.parse({
     ...base,
     app: { ...base.app, publicPorts: [{ port: 7777, protocol: "udp" }] },
+    deploy: { ...base.deploy, strategy: "recreate" },
   });
 }
 
