@@ -584,6 +584,24 @@ describe("the most copies on demand can cost (100, T10017)", () => {
     expect(text).not.toContain("saves no money");
   });
 
+  it("converts what always runs, rounded up, and both approvals name the rate", () => {
+    const usd = (plan: DeployPlan): DeployPlan => ({
+      ...plan,
+      cost: { ...plan.cost, monthly: { amount: 10, currency: "USD" } },
+    });
+    // 10 USD is 9.0909 EUR: 9.10 + 22.32 = 31.42.
+    expect(autoscalePricingOf(usd(withCreatedCopies(base))).fullPoolMonthlyCost).toEqual({
+      amount: 31.42,
+      currency: "EUR",
+    });
+    const rate = /what always runs is .*10\.00.* converted at 1 EUR = 1\.10 USD/;
+    for (const only of [{ web: false }, { worker: false }]) {
+      const plan = withCreatedCopies(base, only);
+      expect(autoscaleApprovalDetails(usd(plan)).join("\n")).toMatch(rate);
+      expect(autoscaleApprovalDetails(plan).join("\n")).not.toContain("converted");
+    }
+  });
+
   it("stops without the pool's prices", () => {
     const plan = withCreatedCopies(base);
     const { pool: _none, ...scaling } = plan.scaling ?? {};
