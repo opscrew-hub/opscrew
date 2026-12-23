@@ -3174,6 +3174,9 @@ jobs:
       image: \${{ steps.final.outputs.ref }}
       tag: \${{ steps.image.outputs.image }}
     steps:
+      - name: Check the runner's CPU
+        run: |
+          case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Give the ubuntu-latest label to an x86-64 runner instead, then run the job again.' >&2; exit 1 ;; esac
       - uses: <pin:ACTIONS.checkout>
       - id: image
         name: Choose the image name
@@ -4058,6 +4061,9 @@ jobs:
       image: \${{ steps.final.outputs.ref }}
       tag: \${{ steps.image.outputs.image }}
     steps:
+      - name: Check the runner's CPU
+        run: |
+          case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Give the ubuntu-latest label to an x86-64 runner instead, then run the job again.' >&2; exit 1 ;; esac
       - uses: <pin:ACTIONS.checkout>
       - id: image
         name: Choose the image name
@@ -7031,6 +7037,7 @@ build:
     - if: $CI_COMMIT_BRANCH == "main"
   script:
     - set -eu
+    - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Give this project an x86-64 runner, or deploy from an x86-64 runner machine (environment.runner host), which also builds the image. Then retry the job.' >&2; exit 1 ;; esac
     - REGISTRY_HOST="$CI_REGISTRY"
     - APP_IMAGE_BASE="$CI_REGISTRY_IMAGE"
     - printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin
@@ -7804,6 +7811,7 @@ build:
     - if: $CI_COMMIT_BRANCH == "main"
   script:
     - set -eu
+    - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Give this project an x86-64 runner, or deploy from an x86-64 runner machine (environment.runner host), which also builds the image. Then retry the job.' >&2; exit 1 ;; esac
     - REGISTRY_HOST="$CI_REGISTRY"
     - APP_IMAGE_BASE="$CI_REGISTRY_IMAGE"
     - printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin

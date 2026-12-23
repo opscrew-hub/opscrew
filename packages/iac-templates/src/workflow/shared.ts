@@ -333,6 +333,24 @@ export function buildRunner(plan: DeployPlan): string {
   return buildArch(plan) === "arm64" ? "ubuntu-24.04-arm" : "ubuntu-latest";
 }
 
+/** Each CPU type as users read it, and what `uname -m` prints on it. */
+const CPU_TYPES: Record<PinArch, { name: string; machines: string }> = {
+  amd64: { name: "x86-64", machines: "x86_64 | amd64" },
+  arm64: { name: "ARM64", machines: "aarch64 | arm64" },
+};
+
+/**
+ * The shell line that stops an image build on a runner without the server's CPU type: the image is
+ * built for the runner's own, with no emulation. For the builds whose runner the platform picks;
+ * GitHub's runners ({@link buildRunner}) and a runner machine are known to match. `fix` says what
+ * to do, given the CPU type's name.
+ */
+export function cpuCheck(plan: DeployPlan, fix: (cpu: string) => string): string {
+  const { name, machines } = CPU_TYPES[buildArch(plan)];
+  const message = `The server is ${name} and this runner is not, so the image it builds would not run there. ${fix(name)}`;
+  return `case "$(uname -m)" in ${machines}) ;; *) echo ${shellQuote(message)} >&2; exit 1 ;; esac`;
+}
+
 /** True when the image is built on the environment's own runner (`environment.build` `runner`). */
 export function buildsOnRunner(plan: DeployPlan): boolean {
   return plan.environment?.build === "runner";

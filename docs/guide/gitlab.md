@@ -145,8 +145,8 @@ in Docker.
 - **The jobs run in the machine's shell,** not in containers: they use the Docker and the tools the
   host plan installs there.
 - **The image needs the server's CPU type.** A runner machine builds for its own CPU, so it must
-  match the server's. An ARM64 server with `runner: server` needs an ARM64 GitLab runner for the
-  build, which stops with that message on any other.
+  match the server's. On any other GitLab runner the build checks the CPU first and stops with a
+  message when it isn't the server's.
 - **GitLab advises a runner of the same version as the server.** OpsCrew pins one version; a much
   older self-managed GitLab is untested.
 

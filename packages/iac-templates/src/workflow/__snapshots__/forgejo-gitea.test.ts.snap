@@ -226,6 +226,9 @@ jobs:
       image: \${{ steps.final.outputs.ref }}
       tag: \${{ steps.image.outputs.image }}
     steps:
+      - name: Check the runner's CPU
+        run: |
+          case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Give the ubuntu-latest label to an x86-64 runner instead, then run the job again.' >&2; exit 1 ;; esac
       - uses: <pin:ACTIONS.checkout>
       - id: image
         name: Choose the image name
@@ -2200,6 +2203,9 @@ jobs:
       image: \${{ steps.final.outputs.ref }}
       tag: \${{ steps.image.outputs.image }}
     steps:
+      - name: Check the runner's CPU
+        run: |
+          case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Give the ubuntu-latest label to an x86-64 runner instead, then run the job again.' >&2; exit 1 ;; esac
       - uses: <pin:ACTIONS.checkout>
       - id: image
         name: Choose the image name

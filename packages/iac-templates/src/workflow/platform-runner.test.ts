@@ -4,6 +4,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse, parseAllDocuments } from "yaml";
 import { homePlan, testContext, testPlan } from "../__fixtures__/plans";
+import { previewPlan } from "../previews/__fixtures__/plans";
 import { nativePlan } from "./__fixtures__/native-servers";
 import { renderWorkflow } from "./index";
 
@@ -44,6 +45,24 @@ function gitlabJobs(plan: DeployPlan): [string, Job][] {
 }
 
 const BASH = findExecutable("bash");
+
+/** Runs `script`'s CPU check as each kind of machine, and returns the check's place in it. */
+function expectCpuCheck(script: readonly string[], server: "amd64" | "arm64", fix: string): number {
+  const index = script.findIndex((line) => line.includes("uname -m"));
+  expect(index).toBeGreaterThan(-1);
+  if (BASH === undefined) return index;
+  for (const [machine, arch] of [
+    ["x86_64", "amd64"],
+    ["aarch64", "arm64"],
+  ] as const) {
+    const run = spawnSync(BASH, ["-c", `uname() { echo ${machine}; }\n${script[index]}`], {
+      encoding: "utf8",
+    });
+    expect(run.status, machine).toBe(arch === server ? 0 : 1);
+    if (arch !== server) expect(run.stderr).toContain(fix);
+  }
+  return index;
+}
 
 describe("GitLab on a runner of the user's own", () => {
   it.each([
@@ -92,20 +111,36 @@ describe("GitLab on a runner of the user's own", () => {
     );
   });
 
-  it.skipIf(BASH === undefined)("builds for an ARM64 server only on an ARM64 runner", () => {
-    const plan = on(testPlan({ provider: "own", arch: "arm64" }), "gitlab-ci", {
-      runner: "server",
-    });
-    const script = gitlabJobs(plan).find(([id]) => id === "build")?.[1].script ?? [];
-    const check = script.find((line) => line.includes("uname -m")) ?? "missing";
-    const run = (machine: string) =>
-      spawnSync(BASH as string, ["-c", `uname() { echo ${machine}; }\n${check}`], {
-        encoding: "utf8",
-      });
-    expect(run("aarch64").status).toBe(0);
-    expect(run("x86_64").status).toBe(1);
-    expect(run("x86_64").stderr).toContain("environment.runner host");
-    expect(script.indexOf(check)).toBeLessThan(script.findIndex((l) => l.includes("docker login")));
+  it.each(["github", "server"] as const)(
+    "stops the build on a runner without the server's CPU (runner: %s)",
+    (runner) => {
+      for (const arch of ["amd64", "arm64"] as const) {
+        const jobs = Object.fromEntries(
+          gitlabJobs(on(testPlan({ provider: "own", arch }), "gitlab-ci", { runner })),
+        );
+        const script = jobs.build?.script ?? [];
+        const check = expectCpuCheck(script, arch, "environment.runner host");
+        expect(check).toBeLessThan(script.findIndex((line) => line.includes("docker login")));
+        for (const id of ["deploy", "verify", "rollback", "label"]) {
+          expect(jobs[id]?.script?.join("\n"), id).not.toContain("uname -m");
+        }
+      }
+    },
+  );
+
+  it("stops a preview's build on a runner without the server's CPU", () => {
+    const plan = on(previewPlan(), "gitlab-ci", previewPlan().environment ?? {});
+    const script = gitlabJobs(plan).find(([id]) => id.startsWith("preview_up"))?.[1].script ?? [];
+    const check = expectCpuCheck(script, "amd64", "Give this project an x86-64 runner");
+    expect(check).toBeLessThan(script.findIndex((line) => line.includes("docker login")));
+    // Previews never use a runner machine, so the message doesn't offer one.
+    expect(script[check]).not.toContain("environment.runner");
+  });
+
+  it("needs no CPU check on a runner machine, whose CPU the plan already matched", () => {
+    for (const [id, job] of gitlabJobs(on(web(), "gitlab-ci", RUNNERS.host))) {
+      expect(job.script?.join("\n"), id).not.toContain("uname -m");
+    }
   });
 
   it("keeps the deploy key on a runner machine only while the job runs", () => {
@@ -157,6 +192,12 @@ describe("GitLab on a runner of the user's own", () => {
   });
 });
 
+it("leaves the build on GitHub without a CPU check, since its runners are chosen by CPU", () => {
+  const { content } = renderWorkflow(testPlan({ provider: "own", arch: "arm64" }), testContext());
+  expect(parse(content).jobs.build["runs-on"]).toBe("ubuntu-24.04-arm");
+  expect(content).not.toContain("this runner is not");
+});
+
 describe.each(["forgejo-actions", "gitea-actions"] as const)(
   "%s on a runner of the user's own",
   (provider) => {
@@ -169,6 +210,25 @@ describe.each(["forgejo-actions", "gitea-actions"] as const)(
         ).content;
       expect(render(true)).toBe(render(false));
       expect(parse(render(true)).jobs).not.toHaveProperty("tag");
+    });
+
+    it("stops the build on a runner without the server's CPU, before anything else", () => {
+      for (const arch of ["amd64", "arm64"] as const) {
+        for (const runner of ["github", "server"] as const) {
+          const plan = on(testPlan({ provider: "own", arch }), provider, { runner });
+          const { jobs } = parse(renderWorkflow(plan, testContext()).content) as {
+            jobs: Record<string, { steps: { run?: string }[] }>;
+          };
+          const cpu = arch === "arm64" ? "ARM64" : "x86-64";
+          const script = jobs.build?.steps.map((step) => step.run ?? "") ?? [];
+          expect(
+            expectCpuCheck(script, arch, `Give the ubuntu-latest label to an ${cpu} runner`),
+          ).toBe(0);
+          expect(jobs.deploy?.steps.map((step) => step.run ?? "").join("\n")).not.toContain(
+            "this runner is not",
+          );
+        }
+      }
     });
 
     it("gives it the deploy job, which takes only actions/checkout from elsewhere", () => {

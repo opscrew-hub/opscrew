@@ -18,6 +18,7 @@ import {
   buildArch,
   buildRunner,
   buildsOnRunner,
+  cpuCheck,
   DEPLOY_SECRETS,
   DIGEST_REF_PATTERN,
   DOCKER_CONTEXT_HOST,
@@ -903,6 +904,9 @@ export function buildReads(
  * and Railpack go into the job's temp folder, through Docker off Linux ({@link installTool}). It
  * first moves the Docker settings into the job's temp folder ({@link OWN_DOCKER_CONFIG}), and its
  * checkout keeps the job's token out of the runner's kept workspace.
+ *
+ * On Forgejo and Gitea, whose `ubuntu-latest` runner can have any CPU, it first checks that it is
+ * the server's ({@link cpuCheck}).
  */
 export function buildJob(plan: DeployPlan, condition: string, needs?: string): string[] {
   const builder = plan.app.build?.builder;
@@ -923,6 +927,18 @@ export function buildJob(plan: DeployPlan, condition: string, needs?: string): s
     permissions: ["contents: read", "packages: write"],
     outputs: ["image: ${{ steps.final.outputs.ref }}", "tag: ${{ steps.image.outputs.image }}"],
     steps: [
+      ...(own || plan.cicd.provider === "github-actions"
+        ? []
+        : [
+            "- name: Check the runner's CPU",
+            ...run([
+              cpuCheck(
+                plan,
+                (cpu) =>
+                  `Give the ubuntu-latest label to an ${cpu} runner instead, then run the job again.`,
+              ),
+            ]),
+          ]),
       ...(own ? OWN_DOCKER_CONFIG : []),
       `- uses: ${ACTIONS.checkout}`,
       ...(own ? ["  with:", "    persist-credentials: false"] : []),

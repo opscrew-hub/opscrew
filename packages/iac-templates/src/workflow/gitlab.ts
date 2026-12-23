@@ -22,6 +22,7 @@ import {
   sshPreamble,
 } from "./pipeline-shell";
 import {
+  cpuCheck,
   DEPLOY_SECRETS,
   deploySecretName,
   environmentName,
@@ -246,16 +247,17 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
   const registryLogin =
     'printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin';
   // On a runner of the user's own the job's `image` and `services` do nothing: its tools are the
-  // machine's. GitLab's own runner builds for its own CPU, x86-64 unless the instance has others.
-  const needsBuilder = onMachine
+  // machine's. GitLab picks any other runner, so the build checks its CPU first.
+  const checkCpu = cpuCheck(
+    plan,
+    (cpu) =>
+      `Give this project an ${cpu} runner${previews ? "" : `, or deploy from an ${cpu} runner machine (environment.runner host), which also builds the image`}. Then retry the job.`,
+  );
+  const builderCheck = onMachine
     ? [
         `docker buildx version > /dev/null 2>&1 || { echo ${shellQuote("Docker on this runner's machine has no Buildx, which builds the image. Install the docker-buildx-plugin package there, then retry the job.")} >&2; exit 1; }`,
       ]
-    : onServer && targetArch(plan.target) === "arm64"
-      ? [
-          `case "$(uname -m)" in aarch64 | arm64) ;; *) echo ${shellQuote("The server is ARM64 and this GitLab runner is not, so the image it builds would not run there. Deploy from an ARM64 runner machine instead (environment.runner host), which also builds the image.")} >&2; exit 1 ;; esac`,
-        ]
-      : [];
+    : [checkCpu];
   const commitTag = `\${APP_IMAGE_BASE}:${environmentTag("$CI_COMMIT_SHA", environmentName(plan))}`;
 
   const buildJob: Record<string, unknown> = {
@@ -264,7 +266,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     rules: deployRules,
     script: [
       "set -eu",
-      ...needsBuilder,
+      ...builderCheck,
       ...registrySetup(plan),
       registryLogin,
       ...dockerBuildLines(plan, commitTag),
@@ -431,6 +433,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       },
       before_script: ["apk add --no-cache openssh-client"],
       script: [
+        checkCpu,
         ...previewSsh,
         ...registrySetup(plan),
         ...guardLines(plan, true),

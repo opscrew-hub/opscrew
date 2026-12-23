@@ -65,8 +65,8 @@ With `environment.runner: server` or `host`, OpsCrew installs a pinned Forgejo R
 - **It needs Forgejo 15 or later** and a private repository. OpsCrew refuses it before any change
   otherwise.
 - **It runs the deploy job only.** The build and the other jobs ask for `ubuntu-latest`, so an app
-  with an image still needs a runner of your own with that label. A native game server has only the
-  deploy job.
+  with an image still needs a runner of your own with that label and the server's CPU type (the
+  build checks it first). A native game server has only the deploy job.
 - **Your token's account must administer the repository,** on top of `write:repository`.
 
 See [GitLab, Forgejo, and Gitea runners](runners.md#gitlab-forgejo-and-gitea-runners) for the rest,

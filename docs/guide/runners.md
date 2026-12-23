@@ -402,7 +402,8 @@ Forgejo and Gitea its jobs run after someone approves them, so read the change f
 With `runner: server`, the build runs on another runner: GitLab's own, or one your GitLab, Forgejo
 or Gitea already has. When it has none, the build job waits. On GitLab the answer is
 `runner: host`: the [runner machine](#runner-machines) then runs the build too, and must have the
-server's CPU type, since it builds for its own.
+server's CPU type, since it builds for its own. On any other runner the build first checks that its
+CPU type (x86-64 or ARM64) is the server's, and stops with what to change when it isn't.
 
 ### What the jobs still fetch from GitHub
 
