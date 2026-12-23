@@ -1,12 +1,14 @@
 /**
- * Feature 086's images on Docker (T8604, T8605): Elysia and Hono on Bun, Oak and Fresh on Deno (which
- * also gets only the permissions the plan lists), and a plain Node.js server with `jsRuntime: "node"` (`__fixtures__/`). Each is built from the Dockerfile
+ * Feature 086's images on Docker (T8604, T8605): Elysia and Hono on Bun, Oak and Fresh on Deno
+ * (which also gets only the permissions the plan lists), and a plain Node.js server and Next.js
+ * with `jsRuntime: "node"` (`__fixtures__/`). Each is built from the Dockerfile
  * {@link renderDockerAssets} writes and started hardened: read-only, no network, no capabilities.
  *
  * Each case checks the image holds no token, `.env` file or development setting, the server answers
  * 200 as uid 10001 under tini and passes the probe Compose's health check runs, sees the scheme
  * kamal-proxy forwards, can't write the app's files, finishes the request in flight when the
- * container stops and exits 0, and runs another command as it is.
+ * container stops and exits as it does on its own, and runs another command as it is. Next.js also
+ * makes a page again while it runs, which it can only keep in memory.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build: the build downloads the
  * pinned images, tini and the fixtures' packages from their registries.
@@ -89,6 +91,10 @@ interface Case {
   denoPermissions?: string[];
   /** What `/whoami` answers besides the scheme. */
   whoami: Record<string, unknown>;
+  /** How the server ends once it has stopped: 0 and its own last line when left out. */
+  exitCode?: number;
+  /** `/` is a page the server makes again while it runs (Next.js's `revalidate`). */
+  regenerates?: boolean;
   /** Runs `script` with the image's own runtime, as a worker's command. */
   evaluate: (script: string) => string[];
 }
@@ -129,6 +135,21 @@ const CASES: Record<string, Case> = {
     facts: { build: { startCommand: "npm start" } },
     app: {},
     whoami: { nodeEnv: "production" },
+    evaluate: (script) => ["node", "-e", script],
+  },
+  "Next.js": {
+    runtime: "node",
+    fixture: "next",
+    facts: {
+      appKind: "fullstack",
+      frameworks: [{ name: "next", path: "." }],
+      build: { buildCommand: "npm run build", startCommand: "npm start" },
+    },
+    app: {},
+    whoami: { nodeEnv: "production" },
+    // Next.js ends the requests in flight, then exits with SIGTERM's own code.
+    exitCode: 143,
+    regenerates: true,
     evaluate: (script) => ["node", "-e", script],
   },
 };
@@ -306,13 +327,27 @@ describe.skipIf(SKIP !== undefined)("the JavaScript runtimes' images", () => {
       const owned = "find /app -maxdepth 2 ! -user root | head -1";
       expect(docker(["exec", name, "sh", "-c", owned])).toBe("");
 
+      if (c.regenerates === true) {
+        const made = () => /made at (\d+)/.exec(get(c, name, "/"))?.[1];
+        const first = made();
+        expect(first).toBeDefined();
+        const until = Date.now() + 60_000;
+        // The first request after the page's second still gets the page the build made.
+        while (made() === first) {
+          expect(Date.now(), `the page never changed:\n${logs(name)}`).toBeLessThan(until);
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+        // It is served from memory: the image's files can't be written.
+        expect(logs(name)).toContain("Failed to update prerender cache");
+      }
+
       const request = inFlight(c, name, tag, `/slow?s=${SLOW_SECONDS}`);
       await untilInProgress(name);
       const grace = String(jsStopGraceSeconds(DRAIN_SECONDS));
       docker(["stop", "-t", grace, name], { timeoutMs: 300_000 });
       expect(await request, logs(name)).toBe("200 done");
-      expect(logs(name)).toContain("stopping");
-      expect(docker(["inspect", "-f", "{{.State.ExitCode}}", name])).toBe("0");
+      if (c.exitCode === undefined) expect(logs(name)).toContain("stopping");
+      expect(docker(["inspect", "-f", "{{.State.ExitCode}}", name])).toBe(String(c.exitCode ?? 0));
     }, 300_000);
 
     it("runs a command as it is, without starting the server", () => {
