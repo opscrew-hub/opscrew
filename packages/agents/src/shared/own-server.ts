@@ -32,6 +32,7 @@ import {
   HOST_KEY_FINGERPRINT,
   keyExchangeError,
   knownHostsName,
+  quotePath,
   type ScannedHostKey,
   scanHostKeys,
   writeKnownHost,
@@ -571,9 +572,20 @@ function sshSaid(deps: Pick<OwnServerDeps, "redactor">, stderr: string): string 
 
 const HOST_KEY_FAILED = /host key verification failed|remote host identification has changed/i;
 const LOGIN_REFUSED = /permission denied|too many authentication failures/i;
-/** The key worked, but the account must set a new password first (sshd's and PAM's own words). */
-const PASSWORD_CHANGE =
-  /password change required but no tty available|you are required to change your password immediately/i;
+/**
+ * The key worked, but the account must set a new password first. Only sshd's own line, printed
+ * after the login: PAM's "You are required to change your password" can precede a refusal.
+ */
+const PASSWORD_CHANGE = /password change required but no tty available/i;
+
+/**
+ * A key file's path in a command to copy: quoted only when a shell would split or change it, with
+ * a leading `~/` left out of the quotes so the shell still expands it.
+ */
+function keyPathArg(path: string): string {
+  if (/^[\w./~:-]+$/.test(path)) return path;
+  return path.startsWith("~/") ? `~/${quotePath(path.slice(2))}` : quotePath(path);
+}
 const UNREACHABLE =
   /connection refused|timed out|no route to host|could not resolve|name or service not known|network is unreachable|connection closed|connection reset|kex_exchange_identification/i;
 
@@ -608,6 +620,10 @@ async function testLogin(
   }
   if (result.exitCode === 0) return;
   const detail = sshSaid(deps, result.stderr);
+  const key =
+    connection.agent || connection.keyPath === undefined
+      ? ""
+      : `-i ${keyPathArg(connection.keyPath)} `;
   if (HOST_KEY_FAILED.test(result.stderr)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -622,7 +638,7 @@ async function testLogin(
     const add =
       connection.agent || connection.keyPath === undefined
         ? "Make sure your SSH agent holds the key (`ssh-add -l` lists them; `ssh-add <your key file>` adds one, also a key with a passphrase)."
-        : `If the key has a passphrase, add it to your SSH agent first (\`ssh-add ${connection.keyPath}\`): OpsCrew never asks for a passphrase.`;
+        : `If the key has a passphrase, add it to your SSH agent first (\`ssh-add ${keyPathArg(connection.keyPath)}\`): OpsCrew never asks for a passphrase.`;
     throw new OpsCrewError(
       "CREDENTIALS_INVALID",
       `${upperFirst(noun)} at ${where} refused the login as ${connection.user} with ${sshKeyWords(connection)}. Nothing was changed.`,
@@ -632,13 +648,11 @@ async function testLogin(
     );
   }
   if (PASSWORD_CHANGE.test(result.stderr)) {
-    const key =
-      connection.agent || connection.keyPath === undefined ? "" : `-i ${connection.keyPath} `;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${upperFirst(noun)} at ${where} accepted the login as ${connection.user} with ${sshKeyWords(connection)}, but the account must change its password before it can run anything. Nothing was changed.`,
       {
-        hint: `The key works, so another key or another try won't help. Run \`ssh ${key}-p ${connection.port} ${connection.user}@${connection.host}\` in your own terminal, set the new password there, then run the command again. OpsCrew never asks for or stores either password.${detail}`,
+        hint: `The key works, so another key or another try won't help. Run \`ssh ${key}-p ${connection.port} ${connection.user}@${connection.host}\` in your own terminal, set the new password there (it may ask for the current one first, usually the temporary one your provider gave you), then run the command again. OpsCrew never asks for or stores either password.${detail}`,
       },
     );
   }
@@ -647,7 +661,7 @@ async function testLogin(
     "COMMAND_FAILED",
     `The test login to ${noun} at ${where} as ${connection.user} failed (exit code ${result.exitCode}). Nothing was changed.`,
     {
-      hint: `Try \`ssh -p ${connection.port} ${connection.user}@${connection.host} true\` yourself to see what goes wrong, fix it, then run the command again.${detail}`,
+      hint: `Try \`ssh ${key}-p ${connection.port} ${connection.user}@${connection.host} true\` yourself to see what goes wrong, fix it, then run the command again.${detail}`,
     },
   );
 }

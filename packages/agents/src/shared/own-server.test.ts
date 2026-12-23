@@ -578,11 +578,10 @@ describe("connectOwnServer's test login", () => {
     expect(error.hint).toContain("ssh-add ~/.ssh/id_ed25519");
   });
 
-  // What sshd and PAM print when an account must change its password and ssh has no terminal.
+  // What sshd prints when an account must change its password and ssh has no terminal.
   it.each([
     "Password change required but no TTY available.",
     "WARNING: Your password has expired.\nPassword change required but no TTY available.",
-    "You are required to change your password immediately (administrator enforced).",
   ])("says a forced password change is the user's to finish in a terminal: %s", async (said) => {
     const { error, runner } = await refused({
       own: { host: OWN_IPV4, port: 2222, user: "alice", agent: true },
@@ -600,16 +599,30 @@ describe("connectOwnServer's test login", () => {
     expect(runner.calls.filter((c) => c.command === "ssh")).toHaveLength(1);
   });
 
-  it("gives the key file in the forced password change's command", async () => {
+  it("keeps a refused login a refused login when PAM asked for a password change first", async () => {
+    const { error } = await refused({
+      ssh: failed(
+        `You are required to change your password immediately (administrator enforced).\nroot@${OWN_IPV4}: Permission denied (publickey).`,
+      ),
+    });
+    expect(error.code).toBe("CREDENTIALS_INVALID");
+  });
+
+  it.each([
+    ["~/.ssh/id_ed25519", "~/.ssh/id_ed25519"],
+    ["~/my keys/id_ed25519", '~/"my keys/id_ed25519"'],
+  ])("gives the key file %s in the forced password change's command", async (keyPath, given) => {
     const s = await connectSetup({
-      own: { host: OWN_IPV4, port: 22, user: "root", agent: false, keyPath: "~/.ssh/id_ed25519" },
+      own: { host: OWN_IPV4, port: 22, user: "root", agent: false, keyPath },
       ssh: failed("Password change required but no TTY available.", { exitCode: 1 }),
     });
-    await placeholderKey(s.deps.env.HOME as string);
+    const file = join(s.deps.env.HOME as string, keyPath.slice(2));
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, "placeholder");
     const error = (await connectOwnServer(s.deps, { hostKey: ED25519_FINGERPRINT }).catch(
       (e: unknown) => e,
     )) as OpsCrewError;
-    expect(error.hint).toContain(`\`ssh -i ~/.ssh/id_ed25519 -p 22 root@${OWN_IPV4}\``);
+    expect(error.hint).toContain(`\`ssh -i ${given} -p 22 root@${OWN_IPV4}\``);
   });
 
   it("keeps a refused login a refused login when the server's banner mentions passwords", async () => {
