@@ -2,10 +2,10 @@
 
 ## Wave 1: Detection & Schema
 
-- [ ] **T8601** Detect native Bun (`elysia`, `Bun.serve`, `engines.bun`) and Deno (`deno.json`/`deno.lock`, Fresh/Oak/Hono) projects in `packages/detect` + unit tests
+- [x] **T8601** Detect native Bun (`elysia`, `Bun.serve`, `engines.bun`) and Deno (`deno.json`/`deno.lock`, Fresh/Oak/Hono) projects in `packages/detect` + unit tests
   - **Owns:** `packages/detect/src/js-runtime.ts`, its test and `packages/detect/src/index.ts`. **Effort:** medium.
   - Accept also (lead, 2026-12-23): `detectJsRuntime(root, appDir)` returns the runtime, the signals that decided it, the declared version and the entry file or start task. One test per marker in FR-8601, and one each for: a Bun lockfile with a Node server stays `node`; a `deno.json` used only for tooling beside a `package.json` start script stays `node`; a monorepo member reads its own folder first.
-- [ ] **T8602** Add `jsRuntime` (`node | bun | deno`) and strict-grammar `denoPermissions` (anti-arg-injection) + validation matrix (hard schema error on build-time fields with `own-dockerfile`, Constitution I) in `packages/plan-schema` and regenerate `declared.schema.json` + `plan.schema.json`
+- [x] **T8602** Add `jsRuntime` (`node | bun | deno`) and strict-grammar `denoPermissions` (anti-arg-injection) + validation matrix (hard schema error on build-time fields with `own-dockerfile`, Constitution I) in `packages/plan-schema` and regenerate `declared.schema.json` + `plan.schema.json`
   - **Owns:** `packages/plan-schema/**`. **Effort:** medium.
   - Accept also (lead, 2026-12-23): the gate, field kinds, frameworks and permission rules in `plan.md`, "Lead decisions (Wave 1)"; the declared app takes the same fields as the plan; a plan without them keeps its bytes and its hash.
 

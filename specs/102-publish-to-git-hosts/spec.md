@@ -66,7 +66,8 @@ step, and its deploys can run on the user's own server there, without a GitHub a
 - **FR-10217 (status and drift):** `status` and `drift` report these runners as they do GitHub's.
 - **FR-10218 (jobs need no GitHub):** the workflow's jobs run on that runner with no GitHub
   credentials. Where a job still fetches something from GitHub, the guide says what and how to
-  mirror it.
+  mirror it. With `runner: server`, only the jobs that act on the server run there: the production
+  server never builds the image, on any host. A runner machine (`runner: host`) may build.
 - **FR-10219 (versions):** before any change, a host that is too old for the pinned runner is
   refused with the version it needs: Forgejo 15, Gitea 1.26.2.
 

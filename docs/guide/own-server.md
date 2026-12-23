@@ -16,7 +16,11 @@ change it would make, and changes nothing until you approve that exact list.
   (for example a Raspberry Pi with the 64-bit OS).
 - SSH access with a key, as `root` or as a user that can run `sudo` without a password. OpsCrew
   never asks for a password or a passphrase: give it the path to your key file, or let it use your
-  SSH agent (which also covers a key with a passphrase). Some server images make you set a new
+  SSH agent (which also covers a key with a passphrase). A PuTTY key file (`.ppk`) works as it is
+  when it has no passphrase. For one with a passphrase, load the key into your SSH agent and answer
+  `agent`, or in PuTTYgen load it, clear the passphrase, choose **Conversions > Export OpenSSH key**
+  and give that file's path.
+  Some server images make you set a new
   password at the first login, and until then no command runs, even with a working key. OpsCrew
   says so and gives you the `ssh` command: set the password in your own terminal, then run the
   OpsCrew command again.

@@ -309,6 +309,12 @@ describe("native LinuxGSM systemd journal logs (#376)", () => {
 
     for (const response of [
       { exitCode: 1, stdout: "", stderr: "sudo: a password is required\n" },
+      { exitCode: 1, stdout: "", stderr: "sudo: interactive authentication is required\n" },
+      {
+        exitCode: 1,
+        stdout: "",
+        stderr: "sudo: I'm sorry deploy. I'm afraid I can't do that\n",
+      },
       {
         exitCode: 1,
         stdout: "",

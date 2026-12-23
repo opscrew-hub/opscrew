@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CommandResult, FetchLike } from "@opscrew/contracts";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakePpk, fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, makeRequirements, ScriptedRunner } from "../testing";
@@ -182,6 +182,17 @@ describe("opscrew init for an app on a hosting account", () => {
     });
     expect(find(noKey, "provider").status).toBe("fail");
     expect(find(noKey, "provider").message).toContain("is not on this computer");
+
+    // The key's text in place of its path (a pasted .ppk) is refused and never quoted.
+    const { checks: pasted } = await checks({
+      plan: "plesk",
+      env: { ...PANEL, ...sftp, OPSCREW_SFTP_KEY: fakePpk().text },
+    });
+    expect(find(pasted, "provider")).toMatchObject({
+      status: "fail",
+      message: "OPSCREW_SFTP_KEY must be the path of your SSH key file, never the key itself.",
+    });
+    expect(JSON.stringify(pasted)).not.toContain("Private-Lines");
 
     const { checks: badHost } = await checks({
       plan: "plesk",

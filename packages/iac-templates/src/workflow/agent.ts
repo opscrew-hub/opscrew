@@ -127,7 +127,9 @@ export function progressFunctions(logout: string): string[] {
     "progress_state=running",
     'output_dir="$(mktemp -d)"',
     'mkfifo "$output_dir/all" "$output_dir/kept"',
-    `(umask 027; tail -c ${OUTPUT_BYTES} < "$output_dir/kept" > ${OUTPUT_FILE}) &`,
+    // Through `cat`: Ubuntu 26.04's tail (uutils) opens a FIFO on its stdin again, and once `tee` has
+    // ended that waits forever, so the deploy would never finish.
+    `(umask 027; cat "$output_dir/kept" | tail -c ${OUTPUT_BYTES} > ${OUTPUT_FILE}) &`,
     "output_pid=$!",
     'tee "$output_dir/kept" < "$output_dir/all" &',
     'exec 3>&1 4>&2 > "$output_dir/all" 2>&1',

@@ -526,6 +526,8 @@ anything, and prices nothing for it. Set it up once:
    on the machine.
 4. Set `OPSCREW_OFFSITE_SFTP_KEY` to the private key's path, for example
    `export OPSCREW_OFFSITE_SFTP_KEY=~/.ssh/opscrew-backups`. Provision and restores read it there.
+   A PuTTY key file (`.ppk`) without a passphrase works too: OpsCrew converts it, and the server gets
+   it in OpenSSH's format. PuTTYgen shows its public half for step 3.
 5. Run `npx opscrew snapshot offsite on --to sftp --host <host> --user <user> --path /backups`
    (with `--port` when SSH isn't on 22).
 
