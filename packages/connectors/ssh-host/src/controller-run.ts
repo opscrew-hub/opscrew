@@ -83,13 +83,14 @@ see_waits() {
 export function refusalFns(controller: "autoscale" | "pool"): string {
   return `# ALERTED_FILE holds a line "<when it was logged> <run> <refusal>" for each refusal that lasts.
 RUN_ID="$NOW_SEC.$$"
-# The newest line of actions.log says whether an alert is open (ADR 0042 D9).
-alert_open() { case "$(tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"${controller}"' | tail -n 1)" in *'"alertOwner":true'*) return 0 ;; *) return 1 ;; esac; }
+# This controller's newest line in actions.log says whether an alert is open (ADR 0042 D9).
+newest_action() { tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"${controller}"' | tail -n 1 || true; }
+newest_alerts() { case "$(newest_action)" in *'"alertOwner":true'*) return 0 ;; *) return 1 ;; esac; }
 said_lately() { # refusal, alertOwner; false when it is to be logged now
   if [ ! -d "$CTRL_DIR" ] || [ -L "$CTRL_DIR" ] || [ -L "$ALERTED_FILE" ]; then return 1; fi
   _sl_closed=no
   # An alert that lasts stays open, so it is said again after another line.
-  if [ "$2" = true ] && ! alert_open; then _sl_closed=yes; fi
+  if [ "$2" = true ] && ! newest_alerts; then _sl_closed=yes; fi
   if [ -f "$ALERTED_FILE" ]; then _sl_from=$ALERTED_FILE; else _sl_from=/dev/null; fi
   _sl_tmp=$(mktemp "$CTRL_DIR/.alerted.XXXXXX") || return 1
   _sl_said=0

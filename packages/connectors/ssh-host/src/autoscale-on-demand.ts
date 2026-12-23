@@ -50,10 +50,10 @@ export const POOL_SETUP = `# Servers on demand (feature 100): opscrew-pool@<app>
 POOL="\${OPSCREW_POOL:-no}"
 SLOTS_FILE="$CTRL_DIR/${POOL_SLOTS_FILE}"
 WANTED_FILE="$CTRL_DIR/${POOL_WANTED_FILE}"
-SLOTS="" WORDS="" WORDS_KNOWN=no WANTED="" POOL_BUSY=no POOL_HINT=""
+SLOTS="" WORDS="" WORDS_KNOWN=no WANTED="" POOL_BUSY=no LEFT_SERVERS="" POOL_HINT=""
 SLOT="" SLOT_ID="" WORD="" WORD_ID="" WORD_AT="" WORD_TRIES=""
 WEB_GONE="" WEB_LEFT="" WEB_READY="" WEB_SPARE="" WEB_NONE=""
-WORKER_FREE="" WORKER_NONE=""
+WORKER_FREE="" WORKER_NONE="" WORKER_LEFT=""
 
 read_slots() {
   SLOTS=$(awk '${SLOTS_AWK}' "$SLOTS_FILE" 2>/dev/null) || { SLOTS=""; return 1; }
@@ -90,13 +90,18 @@ write_wanted() {
 }
 
 # LOOK, for server $1: ask (its copy command may answer), none (no server, and one can be made), wait
-# (no server, or only what a failed create left, and none can be made yet) or busy. While a server is made or deleted, POOL_BUSY: what
-# scales there gets no other change.
+# (no server, or only what a failed create left, and none can be made yet) or busy. While a server is
+# made or deleted, POOL_BUSY: what scales there gets no other change. LEFT_SERVERS: those that no copy
+# uses and that may still be there, which keeps an alert open. A spare is there on purpose.
 pool_look() {
   LOOK=ask
   [ "$POOL" = yes ] || return 0
   slot_of "$1"
   word_of "$1"
+  case "$SLOT:$WORD" in
+    down:used) ;;
+    asked:* | unsure:* | making:* | down:* | leaving:* | deleting:*) LEFT_SERVERS="$LEFT_SERVERS $1" ;;
+  esac
   case "$SLOT" in
     none)
       LOOK=none
@@ -125,7 +130,7 @@ pool_seen() {
     silent:yes:) SEEN=off ;;
     silent:yes:new | silent:yes:failed)
       # It never answered: it is at its first boot, or it never comes.
-      SEEN=off POOL_BUSY=yes
+      SEEN=off POOL_BUSY=yes LEFT_SERVERS="$LEFT_SERVERS $1"
       if [ "$WORD" = failed ] && [ "$WORD_ID" = "$SLOT_ID" ]; then want "$1" "failed $SLOT_ID"; return 0; fi
       if [ "$WORD" = failed ] || [ "$WORD_ID" != "$SLOT_ID" ]; then WORD_AT="" WORD_TRIES=0; fi
       if [ -z "$WORD_AT" ] || [ "$WORD_AT" -gt "$NOW_SEC" ]; then WORD_AT=$NOW_SEC; fi
@@ -184,7 +189,7 @@ fi
  * The loop over the web copies. Every one is asked, also after one that doesn't answer: a name that
  * this run didn't look at would leave `pool.wanted`.
  */
-export const POOL_WEB_LOOK = `POOL_BUSY=no
+export const POOL_WEB_LOOK = `POOL_BUSY=no LEFT_SERVERS=""
 while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
   [ -n "$_c_name" ] || continue
   pool_look "$_c_name"
@@ -215,6 +220,7 @@ while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
       esac ;;
   esac
 done < "$_copies_tmp"
+LEFT_COPY="$LEFT_SERVERS$WEB_LEFT"
 write_wanted
 
 # A copy whose server is gone gets no more requests, whatever comes back under its name.
@@ -283,7 +289,7 @@ export const POOL_WEB_CLAIM = `    if ! pool_claim "$DEC_ENSURE"; then
 `;
 
 /** The loop over one worker's servers: every one is asked, as for the web copies. */
-export const POOL_WORKER_LOOK = `  POOL_BUSY=no _ow_gone=no _ow_free="" _ow_ready="" _ow_spare="" _ow_none=""
+export const POOL_WORKER_LOOK = `  POOL_BUSY=no LEFT_SERVERS="" _ow_gone=no _ow_free="" _ow_ready="" _ow_spare="" _ow_none=""
   for _ow_s in $W_SERVERS; do
     LOOK=ask
     if [ "$_ow_s" != app ]; then pool_look "$_ow_s"; fi
@@ -308,6 +314,7 @@ export const POOL_WORKER_LOOK = `  POOL_BUSY=no _ow_gone=no _ow_free="" _ow_read
       esac
     fi
   done
+  if [ -n "$LEFT_SERVERS" ]; then WORKER_LEFT="$WORKER_LEFT $W "; fi
   WORKER_FREE="$WORKER_FREE$W:$_ow_free$_ow_ready$_ow_spare$_ow_none
 "
   WORKER_NONE="$WORKER_NONE$W:$_ow_none

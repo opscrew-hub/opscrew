@@ -2,6 +2,13 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  crashLoopRecipeText,
+  crashLoopStepScripts,
+  planCrashLoopRearm,
+  renderCrashLoopScript,
+} from "@opscrew/connector-ssh-host";
+import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type CredentialsRecord, serializeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -89,6 +96,8 @@ interface FakeIssue {
   created_at: string;
   labels: string[];
   comments: string[];
+  /** The ids of the bot's own `eyes` reactions. */
+  eyes?: number[];
   /** A pull request, which GitHub lists with the issues. */
   pullRequest?: boolean;
 }
@@ -120,6 +129,11 @@ class World {
   summaries: string[] = [];
   outputs: string[] = [];
   sleeps: number[] = [];
+  /** How often an issue's title, text or state was changed. */
+  edits = 0;
+  reactions = 0;
+  /** The method of the calls about reactions that GitHub refuses. */
+  failReaction: "GET" | "POST" | "DELETE" | undefined;
   sshCalls: { server: ServerReach; key: string }[] = [];
   hostRequests: string[] = [];
   pagesRead: number[] = [];
@@ -259,6 +273,30 @@ class World {
       this.issues.push(created);
       return json({ number: created.number }, 201);
     }
+    const reaction = /^\/issues\/(\d+)\/reactions(?:\/(\d+)|\?content=eyes&per_page=100)?$/.exec(
+      path,
+    );
+    const reacted = this.issues.find((i) => i.number === Number(reaction?.[1]));
+    if (reacted !== undefined) {
+      const eyes = reacted.eyes ?? [];
+      if (method === this.failReaction) return json({ message: "Forbidden" }, 403);
+      if (method === "GET") {
+        // A person's own reaction is never the check's.
+        return json([
+          { id: 7, user: { login: "someone" } },
+          ...eyes.map((id) => ({ id, user: { login: "github-actions[bot]" } })),
+        ]);
+      }
+      if (method === "POST") {
+        expect(body).toEqual({ content: "eyes" });
+        this.reactions += 1;
+        reacted.eyes = [...eyes, 100 + this.reactions];
+        return json({ id: 100 + this.reactions }, 201);
+      }
+      expect([method, eyes]).toEqual(["DELETE", [Number(reaction?.[2])]]);
+      reacted.eyes = [];
+      return new Response(null, { status: 204 });
+    }
     const found = this.issues.find((i) => i.number === Number(issue?.[1]));
     if (found !== undefined && method === "POST" && issue?.[2] !== undefined) {
       found.comments.push(String(body.body));
@@ -266,6 +304,7 @@ class World {
     }
     if (found !== undefined && method === "PATCH") {
       Object.assign(found, body);
+      this.edits += 1;
       return json({});
     }
     throw new Error(`The fake GitHub has no ${method} ${path}.`);
@@ -2666,11 +2705,14 @@ describe("encrypted data check, unlock output and alerts (081, T8110)", () => {
     expect(world.open()).toHaveLength(1);
     expect(world.open()[0]?.title).toContain("encrypted data unlock failed");
 
-    // 3. Locked for >2 intervals (35 minutes = 2100s > 1800s): updates/opens single crypt issue.
+    // 3. Locked for >2 intervals (35 minutes = 2100s > 1800s): the issue says already that the unlock
+    // failed, until a run in which that job didn't.
     world.disks.set(
       SERVER_HOST,
       `${df(40)}\nscheduled\nscheduled example-app crypt locked\nscheduled example-app crypt boot 2100\n`,
     );
+    expect(await run(env, world.io())).toBe(0);
+    expect(world.open()[0]?.title).toContain("encrypted data unlock failed");
     expect(await run(env, world.io())).toBe(0);
     expect(world.open()).toHaveLength(1);
     expect(world.open()[0]?.title).toContain("encrypted data stayed locked");
@@ -2685,4 +2727,181 @@ describe("encrypted data check, unlock output and alerts (081, T8110)", () => {
     expect(world.outputs.at(-1)).toBe("locked=\n");
     expect(world.open()).toHaveLength(0);
   });
+
+  it("changes the issue only when what fails changes, over many runs", async () => {
+    const world = new World();
+    world.config = config({
+      environments: [{ ...PROD, crypt: { app: "example-app", server: "hetzner-example-app" } }],
+    });
+    const state = (lines: string) => world.disks.set(SERVER_HOST, `${df(40)}${lines}\n`);
+    const check = async (unlock: "fails" | "doesn't fail") => {
+      expect(await run(env(), world.io())).toBe(0);
+      if (unlock === "fails") {
+        expect(await run(env(), world.io(["--unlock-failed", "example-app/prod"]))).toBe(0);
+      }
+      world.later(15);
+      const [issue] = world.open();
+      return [issue?.title.replace(/^.*encrypted data (.*) on .*$/, "$1"), world.edits];
+    };
+    state("scheduled example-app crypt locked\nscheduled example-app crypt boot 7200");
+    // Opened as "stayed locked", then the job of the same run says more.
+    expect(await check("fails")).toEqual(["unlock failed", 1]);
+    const text = world.open()[0]?.body;
+    for (let n = 0; n < 6; n++) expect(await check("fails")).toEqual(["unlock failed", 1]);
+    expect(world.open()[0]?.comments).toHaveLength(1);
+    expect(world.open()[0]?.body).toBe(text);
+
+    // The job no longer fails, but the data stays locked: said by the run after that one.
+    expect(await check("doesn't fail")).toEqual(["unlock failed", 1]);
+    expect(await check("doesn't fail")).toEqual(["stayed locked", 2]);
+    expect(await check("doesn't fail")).toEqual(["stayed locked", 2]);
+    // It fails again: said once, and it takes a new run without a failure to change back.
+    expect(await check("fails")).toEqual(["unlock failed", 3]);
+    expect(await check("fails")).toEqual(["unlock failed", 3]);
+    expect(world.open()[0]?.eyes).toEqual([]);
+
+    state("scheduled example-app crypt unlocked 1793189000");
+    expect(await check("doesn't fail")).toEqual([undefined, 4]);
+    expect(world.issues.at(-1)?.comments.at(-1)).toMatch(/^Resolved after /);
+  });
+
+  it("fails the run and keeps the title when GitHub refuses a reaction, at the cost of one title later", async () => {
+    // The exit codes of the check and of its unlock job, and the edits once GitHub answers again.
+    const cases = [
+      ["GET", 1, 1, 1],
+      ["POST", 1, 0, 1],
+      ["DELETE", 0, 1, 3],
+    ] as const;
+    for (const [method, checked, unlocked, edits] of cases) {
+      const world = new World();
+      world.config = config({
+        environments: [{ ...PROD, crypt: { app: "example-app", server: "hetzner-example-app" } }],
+      });
+      const lines = "scheduled example-app crypt locked\nscheduled example-app crypt boot 7200";
+      world.disks.set(SERVER_HOST, `${df(40)}${lines}\n`);
+      const both = async () => {
+        const codes = [
+          await run(env(), world.io()),
+          await run(env(), world.io(["--unlock-failed", "example-app/prod"])),
+        ];
+        world.later(15);
+        expect(world.open()[0]?.title).toContain("unlock failed");
+        return [method, ...codes, world.edits];
+      };
+      expect(await both()).toEqual([method, 0, 0, 1]);
+      world.failReaction = method;
+      expect(await both()).toEqual([method, checked, unlocked, 1]);
+      world.failReaction = undefined;
+      expect(await both()).toEqual([method, 0, 0, edits]);
+      expect(await both()).toEqual([method, 0, 0, edits]);
+    }
+  });
 });
+
+describe.skipIf(!inShell("sha256sum") || !inShell("tail"))(
+  "a crash-loop alert, from the server's log to the closed issue (#527)",
+  () => {
+    it("closes on `rollback --resume` and on a matching recipe, and never comes back after an autoscale refusal", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "opscrew-check-alerts-"));
+      try {
+        const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
+          encoding: "utf8",
+        }).stdout.trim();
+        const ctrl = join(dir, "apps/example-app/.controllers");
+        const log = join(ctrl, "actions.log");
+        await mkdir(ctrl, { recursive: true });
+        await mkdir(join(dir, "bin"));
+        for (const name of ["flock", "docker"]) {
+          await writeFile(join(dir, "bin", name), "#!/bin/sh\nexit 0\n");
+        }
+        spawnSync("sh", ["-c", 'chmod +x "$1"/bin/*', "sh", root]);
+        const shell = (script: string, variables: Record<string, string> = {}) =>
+          spawnSync("sh", ["-s"], {
+            input: `PATH=${root}/bin:$PATH\n${script
+              .replace(/^PATH=.*$/m, "")
+              .replaceAll("/srv/apps", `${root}/apps`)}`,
+            encoding: "utf8",
+            env: { ...process.env, ...variables },
+          });
+
+        const KEY = "example-app/prod/controller/hetzner-example-app";
+        const world = new World();
+        world.config = config({
+          environments: [
+            { ...PROD, controller: { app: "example-app", server: "hetzner-example-app" } },
+          ],
+        });
+        /** One scheduled check of what the server's log says now: the open alert's title. */
+        const check = async () => {
+          const read = shell(CHECK_COMMAND);
+          expect(read.status, read.stderr).toBe(0);
+          const line = read.stdout.split("\n").find((l) => l.includes(" controller"));
+          world.disks.set(SERVER_HOST, `${df(40)}${line}\n`);
+          expect(await run(env(), world.io())).toBe(0);
+          world.later(15);
+          return world.open().find((issue) => issue.body.includes(KEY))?.title;
+        };
+        const append = async (controller: string, action: string, alertOwner: boolean) =>
+          writeFile(
+            log,
+            `${JSON.stringify({ time: "2026-10-28T10:00:00Z", controller, recipeHash: "a".repeat(64), action, reason: "x", alertOwner, holder: "h" })}\n`,
+            { flag: "a" },
+          );
+
+        // The rollback paused deploys: only the owner's resume closes it.
+        await append("crash-loop", "rollback-once", true);
+        await writeFile(join(ctrl, "paused"), "{}\n");
+        expect(await check()).toContain("crash-loop controller rolled back");
+        const [step] = planCrashLoopRearm({ app: "example-app" }).steps;
+        if (step === undefined) throw new Error("no step");
+        const resumed = shell(crashLoopStepScripts(step).apply);
+        expect(resumed.status, resumed.stderr).toBe(0);
+        expect(await check()).toBeUndefined();
+
+        // An autoscale refusal takes over the issue; once it resolves, nothing older comes back.
+        await append("autoscale", "refused-state", true);
+        expect(await check()).toContain("autoscale controller refused");
+        await append("autoscale", "scale-out", false);
+        expect(await check()).toBeUndefined();
+
+        // The recipe is changed by hand, then put back: the controller closes its own alert.
+        const recipe = crashLoopRecipeText("example-app", {
+          environment: "prod",
+          server: "app",
+          restartThreshold: 3,
+          observationWindowSeconds: 300,
+          previousReleaseSource: "recorded-digest",
+          timerIntervalSec: 30,
+          nodeImage: `node:24-alpine@sha256:${"1".repeat(64)}`,
+        });
+        await writeFile(join(dir, "bundle.mjs"), "// the decision program\n");
+        const controller = async (text: string) => {
+          await writeFile(join(ctrl, "crash-loop.json"), text);
+          return shell(renderCrashLoopScript(), {
+            OPSCREW_APP: "example-app",
+            OPSCREW_DECISION_BUNDLE: `${root}/bundle.mjs`,
+            OPSCREW_RECIPE_SHA256: sha256Hex(recipe),
+            OPSCREW_BUNDLE_SHA256: sha256Hex("// the decision program\n"),
+            OPSCREW_NODE_IMAGE: `node:24-alpine@sha256:${"1".repeat(64)}`,
+          }).status;
+        };
+        expect(await controller(recipe.replace("300", "301"))).toBe(2);
+        expect(await check()).toContain("crash-loop controller refused to run");
+        expect(await controller(recipe)).toBe(0);
+        expect(await controller(recipe)).toBe(0);
+        expect(await check()).toBeUndefined();
+        const lines = (await readFile(log, "utf8")).trim().split("\n");
+        expect(lines.map((line) => JSON.parse(line).action)).toEqual([
+          "rollback-once",
+          "resumed",
+          "refused-state",
+          "scale-out",
+          "recipe-changed",
+          "resolved",
+        ]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  },
+);

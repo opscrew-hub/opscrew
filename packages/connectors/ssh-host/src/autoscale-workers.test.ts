@@ -30,7 +30,8 @@ import {
   planAutoscale,
   renderAutoscaleScript,
 } from "./autoscale";
-import { backlogOverride } from "./autoscale-workers";
+import { ALERT_LINE, backlogOverride } from "./autoscale-workers";
+import { CHECK_KEY_COMMAND } from "./constants";
 import { type DesiredAutoscale, DesiredAutoscaleSchema, type PlanCopies } from "./types";
 
 describe.skipIf(!SH_AVAILABLE)(
@@ -161,6 +162,14 @@ describe("a plan without scaled workers", () => {
   });
 });
 
+it("takes the same autoscale actions for alerts as the check that reads the log", () => {
+  const read = /act ~ \/\^\(([a-z|-]+)\)\$\//.exec(CHECK_KEY_COMMAND)?.[1]?.split("|") ?? [];
+  const closed = [...ALERT_LINE.matchAll(/"action":"([a-z-]+)"/g)].map((match) => match[1]);
+  // The other actions are the crash-loop controller's.
+  expect(closed.sort()).toEqual(read.filter((a) => /^(refused-|recipe-)/.test(a)).sort());
+  expect(closed).toHaveLength(3);
+});
+
 describe("the install step with workers", () => {
   it.skipIf(!SH_AVAILABLE)("is valid shell, for only workers and beside the web copies", () => {
     expect(shSyntax(renderAutoscaleScript({ workers: true }))).toEqual({ ok: true, stderr: "" });
@@ -288,6 +297,12 @@ function applyPart(
   const res = spawnSync("sh", ["-s"], {
     input: script
       .slice(0, end)
+      // Of the files it writes as root, only the recipe is there afterwards.
+      .replace(
+        /^write_b64 "\$RECIPE_FILE".*$/m,
+        'printf %s "$RECIPE_B64" | base64 -d > "$RECIPE_FILE"',
+      )
+      .replace(/^ *write_b64 .*$/gm, ":")
       .replace(path, `PATH='${posix(join(fleet.root, "bin"))}':/usr/bin:/bin`)
       .replace(/^IFS= read -r RECIPE_B64$/m, `RECIPE_B64='${recipe}'`)
       .replace(/^IFS= read -r .*$/gm, "")
@@ -436,6 +451,8 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       expect(fleet.active()).toEqual([]);
       rmSync(join(fleet.root, "wont-start"));
       expect(fleet.run(180)).toEqual([]);
+      // Its alert stays until the next attempt.
+      expect(fleet.actions.at(-1)).toMatchObject({ action: "refused-state", alertOwner: true });
       expect(fleet.run(3720)).toEqual(["start app mailer"]);
       expect(fleet.active()).toEqual(["app"]);
     },
@@ -726,8 +743,150 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       });
       const last = 4000 * damaged.length;
       expect(fleet.run(last + 60)).toEqual([]);
-      expect(fleet.actions).toHaveLength(damaged.length);
+      expect(fleet.actions).toHaveLength(damaged.length + 1);
+      expect(fleet.actions.at(-1)).toMatchObject({ action: "resumed" });
+      expect(fleet.run(last + 120)).toEqual([]);
+      expect(fleet.actions).toHaveLength(damaged.length + 1);
       expect(fleet.run(last + 300)).toEqual(["start w-2 mailer"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "closes the web copies' alert while a worker is held back, which it says again, and a dropped worker's",
+    async () => {
+      const fleet = await Fleet.create({ ...WEB, workers: workersOf() });
+      fleet.set("app", "mailer", 1);
+      fleet.backlog("mailer", "exit 1");
+      const said = (at: number) => {
+        const before = fleet.actions.length;
+        fleet.run(at);
+        return fleet.actions.slice(before).map((a) => [a.action, String(a.holder)]);
+      };
+      expect(said(0)).toEqual([]);
+      expect(said(300)).toEqual([["refused-state", "run-300:mailer"]]);
+      expect(said(360)).toEqual([]);
+      fleet.write("silent-web-2", "");
+      expect(said(420)).toEqual([["refused-state", "run-420"]]);
+      expect(said(480)).toEqual([]);
+      rmSync(join(fleet.root, "silent-web-2"));
+      expect(said(540)).toEqual([
+        ["resumed", "run-540"],
+        ["refused-state", "run-540:mailer"],
+      ]);
+      expect(said(600)).toEqual([]);
+      fleet.backlog("mailer", "echo 5");
+      expect(said(660)).toEqual([["resumed", "run-660:mailer"]]);
+      expect(said(720)).toEqual([]);
+
+      for (const desired of [workersOnly(), { ...WEB, workers: workersOf() }]) {
+        const next = await Fleet.create(desired);
+        next.set("app", "mailer", 1);
+        next.backlog("mailer", "echo 5");
+        const log = `{"time":"2026-10-12T09:00:00Z","controller":"autoscale","recipeHash":"${"e".repeat(64)}","action":"refused-state","reason":"x","holder":"i:reports","alertOwner":true}\n`;
+        next.write("apps/shop/.controllers/actions.log", log);
+        next.run(0);
+        next.run(60);
+        expect(next.actions.map((a) => a.action)).toEqual(["refused-state", "resumed"]);
+        // One of a worker it still scales, whose recovery a run cut off after its state never said.
+        next.write("apps/shop/.controllers/actions.log", log.replace("reports", "mailer"));
+        next.run(120);
+        next.run(180);
+        expect(next.actions.map((a) => [a.action, a.holder])).toEqual([
+          ["refused-state", "i:mailer"],
+          ["resumed", "run-120:mailer"],
+        ]);
+      }
+    },
+    SLOW,
+  );
+
+  it(
+    "keeps the alert of a worker that doesn't start until a start works or the queue is short",
+    async () => {
+      const failing = async (entry: Entry) => {
+        const fleet = await Fleet.create(workersOnly([entry]));
+        fleet.set("app", "mailer", 1);
+        fleet.backlog("mailer", "echo 50");
+        fleet.write("refuse-w-2", "opscrew-copy-control: refused release\n");
+        return { fleet, said: () => fleet.actions.map((a) => a.action) };
+      };
+      const one = await failing({});
+      one.fleet.run(0);
+      expect(one.said()).toEqual(["refused-state"]);
+      // In its cooldown: neither closed nor said again.
+      one.fleet.run(60);
+      one.fleet.run(240);
+      expect(one.said()).toEqual(["refused-state"]);
+      one.fleet.run(300);
+      expect(one.said()).toEqual(["refused-state", "refused-state"]);
+      one.fleet.run(360);
+      rmSync(join(one.fleet.root, "refuse-w-2"));
+      expect(one.fleet.run(600)).toEqual(["start w-2 mailer"]);
+      one.fleet.run(660);
+      expect(one.said()).toEqual(["refused-state", "refused-state", "scale-out"]);
+
+      // After the cooldown the queue must be long for some time again, and nothing is decided.
+      const two = await failing({ cooldownSeconds: 60, sustainedSeconds: 120 });
+      for (const at of [0, 60, 120]) two.fleet.run(at);
+      expect(two.said()).toEqual(["refused-state"]);
+      two.fleet.run(180);
+      two.fleet.run(240);
+      expect(two.said()).toEqual(["refused-state"]);
+      // Without a reading nobody knows, too.
+      two.fleet.backlog("mailer", "exit 1");
+      two.fleet.run(270);
+      expect(two.said()).toEqual(["refused-state"]);
+      // Its last copy keeps a small backlog: nothing more is due.
+      two.fleet.backlog("mailer", "echo 1");
+      two.fleet.run(300);
+      two.fleet.run(360);
+      expect(two.said()).toEqual(["refused-state", "resumed"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "keeps the alert of a stop that a server didn't take until the copy has stopped, or isn't the worker's",
+    async () => {
+      const steady = async (servers: string[]) => {
+        const fleet = await Fleet.create(workersOnly([{ copies: servers }]));
+        fleet.set("app", "mailer", 1);
+        fleet.set("w-2", "mailer", 1);
+        fleet.backlog("mailer", "echo 5");
+        fleet.run(0);
+        fleet.backlog("mailer", "echo 0");
+        fleet.write("refuse-w-2", "opscrew-copy-control: refused release\n");
+        fleet.run(60);
+        expect(fleet.state.workers[0]).toMatchObject({ draining: "w-2" });
+        fleet.backlog("mailer", "echo 5");
+        const closed = () =>
+          fleet.actions.map((a) => a.action).filter((action) => action !== "refused-state");
+        return { fleet, closed };
+      };
+      const one = await steady(["w-2"]);
+      one.fleet.run(120);
+      one.fleet.run(180);
+      expect(one.closed()).toEqual([]);
+      rmSync(join(one.fleet.root, "refuse-w-2"));
+      expect(one.fleet.run(240)).toEqual(["stop w-2 mailer"]);
+      one.fleet.set("w-2", "mailer", 0);
+      // A long queue in the cooldown doesn't bring the alert back.
+      one.fleet.backlog("mailer", "echo 50");
+      one.fleet.run(300);
+      expect(one.closed()).toEqual(["drained"]);
+      expect(one.fleet.actions.at(-1)).toMatchObject({ action: "drained" });
+
+      const two = await steady(["w-2", "w-3"]);
+      two.fleet.write(
+        "apps/shop/.controllers/autoscale.json",
+        autoscaleRecipeText("shop", workersOnly([{ copies: ["w-3"] }])),
+      );
+      two.fleet.run(120);
+      expect(two.closed()).toEqual(["resumed"]);
+      two.fleet.run(180);
+      expect(two.closed()).toEqual(["resumed"]);
+      expect(two.fleet.actions.at(-1)).toMatchObject({ holder: "run-120:mailer" });
     },
     SLOW,
   );
@@ -856,6 +1015,64 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
         rmSync(join(fleet.root, "apps/shop", file));
         rmSync(join(fleet.root, "apps/shop/.crypt"), { recursive: true, force: true });
       }
+    },
+    SLOW,
+  );
+
+  it(
+    "closes the last alert of what the new recipe no longer scales, and no other",
+    async () => {
+      const both = { ...WEB, workers: workersOf([{}, { worker: "reports", copies: ["r-2"] }]) };
+      const webAndMailer = { ...WEB, workers: workersOf() };
+      const { workers } = both;
+      const noWeb = DesiredAutoscaleSchema.parse({ ...workersOnly(), workers });
+      const line = (holder: string, action = "refused-state", alert = true) =>
+        `{"time":"2026-10-12T10:00:00Z","controller":"autoscale","recipeHash":"${"e".repeat(64)}","action":"${action}","reason":"x","holder":"${holder}"${alert ? ',"alertOwner":true' : ""}}\n`;
+      const other = `{"time":"2026-10-12T10:01:00Z","controller":"crash-loop","recipeHash":"${"f".repeat(64)}","action":"disarmed","reason":"x","alertOwner":true,"holder":"i"}\n`;
+      const installed = 'docker image inspect "$NODE_IMAGE"';
+      const removed = 'if [ "$SHARED" = yes ]; then';
+      const cases: [string, string, DesiredAutoscale | undefined, string | undefined][] = [
+        ["a dropped worker's", line("i:reports"), webAndMailer, "host-plan:reports"],
+        ["all workers dropped", line("i:mailer"), WEB, "host-plan:mailer"],
+        ["the web's", line("i"), noWeb, "host-plan"],
+        ["the web's in its first cooldown", line("i", "refused-state", false), noWeb, "host-plan"],
+        ["a changed recipe", line("i", "recipe-changed"), webAndMailer, "host-plan"],
+        ["another worker's", line("i:mailer"), webAndMailer, undefined],
+        ["the web's, still scaled", line("i"), webAndMailer, undefined],
+        [
+          "closed already",
+          line("i:reports") + line("i:reports", "resumed", false),
+          webAndMailer,
+          undefined,
+        ],
+        ["everything goes", line("i:mailer"), undefined, "host-plan:mailer"],
+      ];
+      for (const [name, log, next, holder] of cases) {
+        const fleet = await Fleet.create(both);
+        fleet.write("apps/shop/.controllers/actions.log", log + other);
+        applyPart(fleet, next, next === undefined ? removed : installed);
+        const added = fleet.actions.slice(log.trimEnd().split("\n").length + 1);
+        expect([name, added]).toEqual([
+          name,
+          holder === undefined
+            ? []
+            : [
+                {
+                  time: expect.any(String),
+                  controller: "autoscale",
+                  recipeHash: "e".repeat(64),
+                  action: "resolved",
+                  reason: expect.any(String),
+                  holder,
+                  alertOwner: false,
+                },
+              ],
+        ]);
+      }
+      // Without a log there is nothing to close, and none is made.
+      const fresh = await Fleet.create(both);
+      applyPart(fresh, webAndMailer, installed);
+      expect(existsSync(join(fresh.ctrl, "actions.log"))).toBe(false);
     },
     SLOW,
   );

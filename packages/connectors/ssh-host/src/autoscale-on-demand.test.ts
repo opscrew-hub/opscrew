@@ -137,6 +137,20 @@ class Pool {
   get said(): string[] {
     return this.fleet.actions.map((a) => `${a.action}${a.alertOwner === true ? "!" : ""}`);
   }
+  /** Opens an alert in `actions.log`, as an earlier run left it. */
+  alert(holder = "i", controller = "autoscale"): void {
+    const line = {
+      time: "2026-10-12T09:00:00Z",
+      controller,
+      recipeHash: "a".repeat(64),
+      action: "refused-state",
+      reason: "x",
+      holder,
+      alertOwner: true,
+    };
+    const log = this.fleet.read("apps/shop/.controllers/actions.log");
+    this.fleet.write("apps/shop/.controllers/actions.log", `${log}${JSON.stringify(line)}\n`);
+  }
   get mark(): string {
     return (this.file("autoscale.run") ?? "").split(" ")[1] ?? "";
   }
@@ -562,6 +576,111 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
       fleet.write("silent-web-2", "");
       fleet.run(60);
       expect(fleet.actions.at(-1)).toMatchObject({ action: "refused-state" });
+    },
+    SLOW,
+  );
+});
+
+describe.runIf(SH_AVAILABLE)("an alert, while a server may be there that no copy uses", () => {
+  const LEFT = ["asked run-9", "unsure -", "making 13", "down 13", "leaving 13", "deleting 13"];
+
+  it.each(LEFT)(
+    "stays open for the web copies while web-3 is %s, and closes with only a spare",
+    async (state) => {
+      const pool = await Pool.create(web(), { "web-2": "ready 12", "web-3": state });
+      pool.says("web-2 used");
+      pool.runs("web-2");
+      if (state.startsWith("down")) pool.silent("web-3");
+      pool.fleet.write("apps/shop/.controllers/active-copies", "web-2\n");
+      pool.alert();
+      // The other program's alert is its own to close.
+      pool.alert("h", "pool");
+      for (const at of [0, 60]) expect(pool.fleet.run(at)).toEqual([]);
+      expect(pool.said).toEqual(["refused-state!", "refused-state!"]);
+      pool.silent("web-3", false);
+      pool.slots({ "web-2": "ready 12", "web-3": "spare 13" });
+      expect(pool.fleet.run(120)).toEqual(["edge upstreams"]);
+      expect(pool.fleet.actions.slice(2)).toMatchObject([
+        { controller: "autoscale", action: "resumed" },
+      ]);
+      expect(pool.fleet.run(180)).toEqual([]);
+      expect(pool.said).toHaveLength(3);
+    },
+    SLOW,
+  );
+
+  it(
+    "stays open while the program's record is missing or damaged",
+    async () => {
+      const pool = await Pool.create(web(true), { "web-2": "spare 12" });
+      pool.alert();
+      const whole = pool.file("pool.slots") as string;
+      pool.lose("pool.slots");
+      pool.fleet.run(0);
+      pool.fleet.write("apps/shop/.controllers/pool.slots", whole.replace("end\n", ""));
+      pool.fleet.run(60);
+      expect(new Set(pool.said.map((line) => line.replace("!", "")))).toEqual(
+        new Set(["refused-state"]),
+      );
+      pool.fleet.write("apps/shop/.controllers/pool.slots", whole);
+      pool.fleet.run(120);
+      expect(pool.said.at(-1)).toBe("resumed");
+    },
+    SLOW,
+  );
+
+  it.each(LEFT)(
+    "stays open for a worker while its w-3 is %s, and closes with only a spare",
+    async (state) => {
+      const pool = await Pool.create(workers(), { "w-3": state });
+      if (state.startsWith("down")) pool.silent("w-3");
+      pool.alert("i:mailer");
+      for (const at of [0, 60]) expect(pool.fleet.run(at)).toEqual([]);
+      expect(pool.said).toEqual(["refused-state!"]);
+      pool.silent("w-3", false);
+      pool.slots({ "w-3": "spare 13" });
+      pool.fleet.run(120);
+      expect(pool.fleet.actions.slice(1)).toMatchObject([
+        { action: "resumed", holder: "run-120:mailer" },
+      ]);
+    },
+    SLOW,
+  );
+
+  it(
+    "stays open after a worker's failed start until its server is gone, or the next start works",
+    async () => {
+      const failed = async () => {
+        const pool = await Pool.create(workers(), { "w-2": "ready 12", "w-3": "waiting 13" });
+        pool.fleet.backlog("mailer", "echo 50");
+        pool.fleet.write("refuse-w-2", "opscrew-copy-control: refused release\n");
+        pool.fleet.run(0);
+        expect(pool.said).toEqual(["refused-state!"]);
+        rmSync(join(pool.fleet.root, "refuse-w-2"));
+        return pool;
+      };
+      const calm = await failed();
+      calm.fleet.backlog("mailer", "echo 5");
+      for (const [at, state] of [
+        [60, "leaving 12"],
+        [120, "deleting 12"],
+      ] as const) {
+        calm.slots({ "w-2": state, "w-3": "waiting 13" });
+        calm.fleet.run(at);
+        expect(calm.said).toEqual(["refused-state!"]);
+      }
+      calm.slots({ "w-2": "waiting 12", "w-3": "waiting 13" });
+      calm.fleet.run(180);
+      expect(calm.said).toEqual(["refused-state!", "resumed"]);
+
+      // Its server went, so the next attempt asks for one first: the alert waits for that start.
+      const busy = await failed();
+      busy.slots({ "w-2": "none -", "w-3": "waiting 13" });
+      for (const at of [60, 300, 360]) expect(busy.fleet.run(at)).toEqual([]);
+      expect([busy.wanted, busy.said]).toEqual([["w-2 new"], ["refused-state!"]]);
+      busy.slots({ "w-2": "ready 14", "w-3": "waiting 13" });
+      expect(busy.fleet.run(420)).toEqual(["start w-2 mailer"]);
+      expect(busy.said).toEqual(["refused-state!", "scale-out"]);
     },
     SLOW,
   );
