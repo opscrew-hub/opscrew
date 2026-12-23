@@ -11,7 +11,9 @@ import {
   canonicalJson,
   exists,
   formatMoney,
+  isPpk,
   OpsCrewError,
+  openSshFromPpk,
   type ProjectPaths,
   readTextIfExists,
   realSleep,
@@ -511,9 +513,10 @@ function opensshCipher(text: string): string | undefined {
 /**
  * The private key the server logs in to the SFTP machine of the off-server copies with: the file
  * {@link OFFSITE_SFTP_KEY_VAR} names on this computer, without a passphrase (the server uses it
- * unattended). Returned as `key_pem` takes it, on one line with its line ends written `\n`, and
- * registered with the redactor, line by line too. OpsCrew never logs in there with it to change
- * anything: the user puts its public half in the account's `authorized_keys`.
+ * unattended). A PuTTY key file is converted to OpenSSH's format in memory. Returned as `key_pem`
+ * takes it, on one line with its line ends written `\n`, and registered with the redactor, line by
+ * line too. OpsCrew never logs in there with it to change anything: the user puts its public half
+ * in the account's `authorized_keys`.
  * @throws OpsCrewError `CREDENTIALS_MISSING` without the variable, `INVALID_INPUT` for a file that
  * can't be read, holds no private key, or has a passphrase.
  */
@@ -536,9 +539,9 @@ export async function requireOffsiteSftpKey(
       },
     );
   }
-  let text: string;
+  let data: Buffer;
   try {
-    text = await readFile(file, "utf8");
+    data = await readFile(file);
   } catch {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -556,6 +559,12 @@ export async function requireOffsiteSftpKey(
         hint: `Make a key of its own without a passphrase (\`ssh-keygen -t ed25519 -N "" -f ~/.ssh/opscrew-backups\`), add its .pub file to ~/.ssh/authorized_keys of ${offsite.user} on the machine, set ${OFFSITE_SFTP_KEY_VAR} to it, then run \`${options.command}\` again.`,
       },
     );
+  const passphrase = "is protected by a passphrase, and the server uses the key unattended";
+  let text = data.toString("utf8");
+  if (isPpk(text)) {
+    if (/^Encryption: (?!none\s*$)/m.test(text)) throw refuse(passphrase);
+    text = openSshFromPpk(data, file, deps.redactor);
+  }
   // An OpenSSH key names its cipher (`none` without a passphrase); a PEM key says ENCRYPTED.
   const cipher = text.includes("BEGIN OPENSSH PRIVATE KEY") ? opensshCipher(text) : "none";
   if (!PRIVATE_KEY.test(text) || cipher === undefined) throw refuse("holds no SSH private key");
@@ -566,7 +575,7 @@ export async function requireOffsiteSftpKey(
   const sshKey = lines.join("\\n");
   deps.redactor.addLiteral(sshKey, "sftp-key");
   if (/ENCRYPTED/.test(text) || cipher !== "none") {
-    throw refuse("is protected by a passphrase, and the server uses the key unattended");
+    throw refuse(passphrase);
   }
   return { sshKey };
 }
