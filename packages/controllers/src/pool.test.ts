@@ -1,0 +1,610 @@
+import { describe, expect, it } from "vitest";
+import {
+  NEW_POOL_SLOTS,
+  parsePoolSlots,
+  parsePoolWanted,
+  poolSlotsText,
+  poolWantedText,
+} from "./pool";
+import { NOON, RECIPE, refusal, World } from "./pool.test-world";
+
+const NEW = (name: string) => ({ name, word: "new" }) as const;
+
+/** A world where `names` were asked for and their servers are ready. */
+async function ready(world: World, ...names: string[]): Promise<World> {
+  world.want(...names);
+  for (let i = 0; i < 4 * names.length && names.some((n) => world.state(n) !== "ready"); i += 1) {
+    await world.minutes(1);
+  }
+  expect(names.map((name) => world.state(name))).toEqual(names.map(() => "ready"));
+  world.took();
+  return world;
+}
+
+describe("the pool's files", () => {
+  it("reads back what it writes", () => {
+    const names = [
+      { name: "web-2", word: "used" as const },
+      { name: "web-3", word: "failed" as const, id: "fr-par-1%2F12" },
+      { name: "w-2", word: "new" as const },
+    ];
+    expect(parsePoolWanted(poolWantedText(names))?.names).toEqual(
+      new Map(names.map((item) => [item.name, item])),
+    );
+    expect(parsePoolWanted("remove 1\nend\n")).toEqual({ remove: true, names: new Map() });
+    const slot = {
+      name: "web-2",
+      state: "ready" as const,
+      id: "12",
+      used: true,
+      created: NOON,
+      since: NOON + 90,
+      until: undefined,
+      fails: 0,
+    };
+    expect(parsePoolSlots(poolSlotsText(3, [slot]))).toEqual({ listed: 3, slots: [slot] });
+    expect(parsePoolSlots(NEW_POOL_SLOTS)).toEqual({ listed: 0, slots: [] });
+  });
+
+  it("takes a file that is missing, empty, cut short or edited for one that says nothing", () => {
+    const wanted = poolWantedText([
+      { name: "web-2", word: "used" },
+      { name: "web-3", word: "used" },
+    ]);
+    for (const text of [
+      undefined,
+      "",
+      "end\n",
+      wanted.slice(0, -1),
+      wanted.slice(0, wanted.indexOf("web-3")),
+      wanted.replace("web-3 used", "web-3"),
+      wanted.replace("web-3 used", "../x used"),
+      wanted.replace("web-3", "web-2"),
+      wanted.replace("wanted 1", "wanted 2"),
+      `${wanted}web-4 used\n`,
+      "remove 1\nweb-2 used\nend\n",
+    ]) {
+      expect([text, parsePoolWanted(text)]).toEqual([text, undefined]);
+    }
+    expect(parsePoolWanted("wanted 1\nend\n")?.names.size).toBe(0);
+    const slots = "slots 1 1\nweb-2 ready 12 used 1 2 - 0\nend\n";
+    expect(parsePoolSlots(slots)?.slots).toHaveLength(1);
+    for (const text of [undefined, "", slots.slice(0, 30), slots.replace("ready", "well")]) {
+      expect([text, parsePoolSlots(text)]).toEqual([text, undefined]);
+    }
+  });
+});
+
+describe("a server on demand", () => {
+  it("is asked for on disk first, made once, and ready when the provider says so", async () => {
+    const world = new World().want(NEW("web-2"));
+    await world.run();
+    expect(world.calls).toEqual(["list", "list", "hourlyPrice cpx22", "create web-2"]);
+    expect(world.state("web-2")).toBe("making");
+    expect(world.last).toMatchObject({ refused: false, notes: [{ action: "server-made" }] });
+    await world.minutes(1);
+    expect(world.state("web-2")).toBe("making");
+    await world.minutes(1);
+    expect(world.state("web-2")).toBe("ready");
+    await world.minutes(30);
+    expect(world.servers()).toHaveLength(1);
+    expect(world.troubles).toEqual([]);
+  });
+
+  it("is a spare once it isn't wanted, until the last five minutes of its paid hour", async () => {
+    const world = await ready(new World(), "web-2");
+    const made = Date.parse(world.servers()[0]?.createdAt ?? "") / 1000;
+    world.want();
+    await world.run();
+    expect(world.state("web-2")).toBe("spare");
+    while (world.now + 60 < made + 55 * 60) await world.minutes(1);
+    expect(world.took()).toEqual([]);
+    expect(world.state("web-2")).toBe("spare");
+    await world.minutes(1);
+    expect(world.took()).toEqual(["delete web-2"]);
+    expect(world.now - made).toBeLessThan(56 * 60);
+    expect(world.resources).toEqual([]);
+    expect(world.state("web-2")).toBe("waiting");
+    expect(world.last?.notes).toMatchObject([{ action: "server-deleted" }]);
+  });
+
+  it("waits a whole hour more when its last minutes went by", async () => {
+    const world = await ready(new World(), "web-2");
+    const made = Date.parse(world.servers()[0]?.createdAt ?? "") / 1000;
+    world.want();
+    await world.run();
+    world.now = made + 59.5 * 60;
+    await world.run();
+    world.now = made + 61 * 60;
+    await world.run();
+    expect(world.took()).toEqual([]);
+    world.now = made + 115 * 60;
+    await world.run();
+    expect(world.took()).toEqual(["delete web-2"]);
+  });
+
+  it("is the same server when it is wanted again within its paid hour", async () => {
+    const world = await ready(new World(), "web-2");
+    const [server] = world.servers();
+    world.want();
+    await world.minutes(10);
+    expect(world.state("web-2")).toBe("spare");
+    world.want("web-2");
+    await world.minutes(60);
+    expect(world.state("web-2")).toBe("ready");
+    expect(world.took()).toEqual([]);
+    expect(world.servers()).toEqual([server]);
+  });
+
+  it("stays when it is wanted again after the program wrote that it leaves", async () => {
+    const world = await ready(new World({ startedHours: false }), "web-2");
+    world.want();
+    await world.minutes(5);
+    expect(world.state("web-2")).toBe("spare");
+    const seen: (string | undefined)[] = [];
+    world.between = () => {
+      seen.push(world.state("web-2"));
+      world.want("web-2");
+    };
+    await world.minutes(1);
+    expect(seen).toEqual(["leaving"]);
+    expect(world.took()).toEqual([]);
+    expect(world.state("web-2")).toBe("ready");
+  });
+
+  it("has five minutes as a spare where no hour is paid ahead", async () => {
+    const world = await ready(new World({ startedHours: false }), "web-2");
+    world.want();
+    await world.minutes(5);
+    expect(world.took()).toEqual([]);
+    await world.minutes(1);
+    expect(world.took()).toEqual(["delete web-2"]);
+    // Nothing is paid for its time after that: the slot is free at once.
+    world.want(NEW("web-2"));
+    await world.minutes(2);
+    expect(world.took()).toEqual(["create web-2"]);
+  });
+
+  it("gets no new one before the hour paid for the last one has ended", async () => {
+    const world = new World();
+    let paidHours = 0;
+    const from = world.now;
+    // Every 56 minutes the controller lets it go, and asks again as soon as it can.
+    while (world.now < from + 24 * 3600) {
+      const [server] = world.servers();
+      const age = server === undefined ? 0 : world.now - Date.parse(server.createdAt) / 1000;
+      if (server !== undefined && age > 40 * 60) world.want();
+      else world.want(NEW("web-2"));
+      await world.minutes(1);
+      for (const call of world.took()) if (call === "create web-2") paidHours += 1;
+    }
+    expect(paidHours).toBeGreaterThan(20);
+    expect(paidHours).toBeLessThanOrEqual(24);
+  });
+
+  it("has a full hour to wait when nothing says what its slot had", async () => {
+    const world = new World().want(NEW("web-2"));
+    world.slots = undefined;
+    await world.minutes(59);
+    expect(world.took()).toEqual([]);
+    await world.minutes(3);
+    expect(world.took()).toEqual(["create web-2"]);
+  });
+
+  it("is made at once in a slot that the plan added", async () => {
+    const world = await ready(new World(), "web-2");
+    world.recipe = {
+      ...world.recipe,
+      slots: [...RECIPE.slots, { ...(RECIPE.slots[0] as never), name: "web-4" }],
+    };
+    world.want("web-2", NEW("web-4"));
+    await world.minutes(1);
+    expect(world.took()).toEqual(["create web-4"]);
+  });
+
+  it("comes one at a time", async () => {
+    const world = new World().want(NEW("web-2"), NEW("web-3"), NEW("w-2"));
+    for (const count of [1, 2, 3]) {
+      await world.run();
+      expect(world.servers()).toHaveLength(count);
+    }
+  });
+});
+
+describe("what a pool that goes leaves", () => {
+  it("deletes every server at once, spares too, and says when nothing is left", async () => {
+    const world = await ready(new World(), "web-2", "w-2");
+    world.server("web-9", { ready: true });
+    world.addition("web-3");
+    world.wanted = "remove 1\nend\n";
+    await world.run();
+    expect(world.took().sort()).toEqual([
+      "delete w-2",
+      "delete web-2",
+      "delete web-3",
+      "delete web-9",
+    ]);
+    await world.run();
+    expect(parsePoolSlots(world.slots)?.listed).toBe(0);
+  });
+});
+
+describe("a create that fails", () => {
+  it("waits longer before each next try: 2, 5, 15, 30, then 60 minutes", async () => {
+    const world = new World().want(NEW("web-2"));
+    world.failing.create = refusal("nbg1 has no cpx22 left (resource_unavailable).");
+    const tries: number[] = [];
+    for (let minute = 0; minute < 260; minute += 1) {
+      await world.minutes(1);
+      if (world.took().includes("create web-2")) tries.push(minute);
+    }
+    const waits = tries.slice(1).map((at, i) => at - (tries[i] ?? 0));
+    expect(waits.slice(0, 6)).toEqual([2, 5, 15, 30, 60, 60]);
+    expect(world.troubles).toEqual(["create:web-2"]);
+    world.failing = {};
+    await world.minutes(62);
+    expect(world.state("web-2")).toBe("ready");
+    expect(world.troubles).toEqual([]);
+  });
+
+  it("says why, and lets the other slots go on", async () => {
+    const world = new World().want(NEW("web-2"), NEW("web-3"));
+    world.failing.create = refusal("The project's limit of 5 servers is reached.");
+    await world.run();
+    expect(world.last).toMatchObject({
+      refused: true,
+      troubles: [
+        {
+          key: "create:web-2",
+          action: "refused-state",
+          reason: expect.stringContaining("limit of 5 servers"),
+        },
+      ],
+    });
+    world.failing = {};
+    await world.run();
+    expect(world.took()).toEqual(["create web-2", "create web-3"]);
+    expect(world.last?.still).toEqual(["create:web-2"]);
+  });
+
+  it("finds the server whose create got no answer", async () => {
+    const world = new World().want(NEW("web-2"));
+    world.failing.create = () => {
+      world.server("web-2");
+      return Promise.reject(new Error("socket hang up"));
+    };
+    await world.run();
+    expect(world.state("web-2")).toBe("waiting");
+    world.failing = {};
+    await world.minutes(3);
+    expect(world.took()).toEqual(["create web-2"]);
+    expect(world.state("web-2")).toBe("ready");
+  });
+
+  it("uses the address it left, or deletes it once the name isn't wanted", async () => {
+    const world = new World().want(NEW("web-2"));
+    world.failing.create = () => {
+      world.addition("web-2");
+      return Promise.reject(new Error("out of stock"));
+    };
+    await world.run();
+    await world.minutes(1);
+    expect(world.took()).toEqual(["create web-2"]);
+    world.failing = {};
+    world.want();
+    await world.minutes(1);
+    expect(world.took()).toEqual(["delete web-2"]);
+    expect(world.resources).toEqual([]);
+    // What the refused create cost in waiting isn't forgotten with the address.
+    expect(world.state("web-2")).toBe("waiting");
+  });
+
+  it("deletes a server that isn't ready after 15 minutes, and counts it as one", async () => {
+    const world = new World().want(NEW("web-2"));
+    world.boots = undefined;
+    await world.minutes(15);
+    expect(world.took()).toEqual(["create web-2"]);
+    await world.minutes(1);
+    expect(world.took()).toEqual(["delete web-2"]);
+    expect(world.troubles).toEqual(["create:web-2"]);
+    // Its hour is paid: the slot waits for the end of it, not only for the first step.
+    await world.minutes(44);
+    expect(world.took()).toEqual([]);
+    await world.minutes(3);
+    expect(world.took()).toEqual(["create web-2"]);
+  });
+
+  it("deletes a server that never answered the controller, and only that one", async () => {
+    const world = await ready(new World(), "web-2");
+    const [server] = world.servers();
+    world.want({ name: "web-2", word: "failed", id: "7" });
+    await world.minutes(1);
+    expect(world.took()).toEqual([]);
+    world.want({ name: "web-2", word: "failed", id: server?.id });
+    await world.minutes(1);
+    expect(world.took()).toEqual(["delete web-2"]);
+    expect(world.troubles).toEqual(["create:web-2"]);
+  });
+
+  it.each([
+    ["a price that rose", { amount: 0.0137, currency: "EUR" } as const, "0.0137 EUR"],
+    ["a price in another currency", { amount: 0.0136, currency: "USD" } as const, "USD"],
+    ["a price that can't be read", new Error("503"), "can't be read"],
+    ["no price where there should be one", undefined, "no price"],
+  ])("makes nothing at %s", async (_what, price, text) => {
+    const world = new World().want(NEW("web-2"));
+    world.price = price;
+    await world.minutes(1);
+    expect(world.took()).toEqual([]);
+    expect(world.last?.troubles).toMatchObject([
+      {
+        key: "create:web-2",
+        action: "refused-budget",
+        reason: expect.stringContaining(text),
+      },
+    ]);
+    world.price = RECIPE.slots[0]?.hourlyPrice;
+    await world.minutes(3);
+    expect(world.took()).toEqual(["create web-2"]);
+  });
+
+  it("takes the approved figure where the provider's API has no prices, if the recipe says so", async () => {
+    const world = new World({ apiPrices: false }).want(NEW("web-2"));
+    world.price = undefined;
+    await world.run();
+    expect(world.took()).toEqual(["create web-2"]);
+  });
+
+  it("makes nothing without the name's first-boot data, or past the approved count", async () => {
+    const world = new World().want(NEW("web-2"));
+    world.bootData = undefined;
+    await world.run();
+    expect(world.took()).toEqual([]);
+    expect(world.last?.troubles[0]?.reason).toContain("first-boot");
+
+    const full = new World().want("web-3", "w-2", "web-8", NEW("web-2"));
+    for (const name of ["web-3", "w-2", "web-8"]) full.server(name, { ready: true });
+    await full.minutes(1);
+    expect(full.took()).toEqual([]);
+    expect(full.last?.troubles.find((t) => t.key === "create:web-2")?.reason).toContain(
+      "3 servers",
+    );
+  });
+
+  it("never makes a name outside the recipe", async () => {
+    const world = new World().want(NEW("web-8"));
+    await world.minutes(5);
+    expect(world.took()).toEqual([]);
+  });
+});
+
+describe("a delete that fails", () => {
+  it.each([
+    ["is refused", refusal("The server is locked.")],
+    ["isn't answered", () => Promise.reject(new Error("timeout"))],
+  ])("is tried every run when it %s, and the slot stays taken", async (_what, fails) => {
+    const world = await ready(new World({ startedHours: false }), "web-2");
+    world.want();
+    world.failing.delete = fails;
+    await world.minutes(8);
+    expect(world.state("web-2")).toBe("deleting");
+    expect(world.took().length).toBeGreaterThan(1);
+    expect(world.troubles).toEqual(["delete:web-2"]);
+    // Wanted again: its delete may still be carried out, so it finishes first.
+    world.want(NEW("web-2"));
+    await world.minutes(1);
+    expect(world.took()).toEqual(["delete web-2"]);
+    world.failing = {};
+    await world.minutes(3);
+    expect(world.took()).toEqual(["delete web-2", "create web-2"]);
+  });
+
+  it("goes on until the address and the disk are gone too", async () => {
+    const world = await ready(new World({ startedHours: false }), "web-2");
+    world.addition("web-2", "address");
+    world.addition("web-2", "disk");
+    world.want();
+    await world.minutes(4);
+    const all = world.api.delete;
+    world.api.delete = async (name) => {
+      world.resources = world.resources.filter((r) => r.kind !== "server");
+      world.calls.push(`delete ${name}`);
+      return world.resources;
+    };
+    await world.minutes(3);
+    expect(world.state("web-2")).toBe("deleting");
+    expect(world.troubles).toEqual(["delete:web-2"]);
+    world.api.delete = all;
+    await world.minutes(1);
+    expect(world.resources).toEqual([]);
+    expect(world.state("web-2")).not.toBe("deleting");
+  });
+});
+
+describe("a provider that can't be trusted", () => {
+  it("changes nothing in a run whose list fails, and keeps what it knew", async () => {
+    const world = await ready(new World({ startedHours: false }), "web-2");
+    world.want(NEW("web-3"));
+    world.failing.list = refusal("Hetzner Cloud answered 503.");
+    const before = world.slots;
+    await world.minutes(30);
+    expect(world.took()).toEqual([]);
+    expect(world.slots).toBe(before);
+    expect(world.last).toMatchObject({ refused: true, troubles: [{ key: "list" }] });
+    expect(world.last?.troubles[0]?.reason).toContain("503");
+  });
+
+  it("keeps every server when only the list answers", async () => {
+    const world = await ready(new World(), "web-2");
+    world.serving.add("web-2");
+    const fails = refusal("Hetzner Cloud answered 500.");
+    world.failing = { create: fails, delete: fails, hourlyPrice: fails };
+    world.want("web-2", NEW("web-3"));
+    await world.minutes(90);
+    expect(world.servers()).toHaveLength(1);
+    expect(world.state("web-2")).toBe("ready");
+  });
+
+  it("doesn't take a server that is off one list for gone", async () => {
+    const world = await ready(new World({ startedHours: false }), "web-2");
+    world.serving.add("web-2");
+    const [server] = world.servers();
+    world.resources = [];
+    await world.minutes(2);
+    expect(world.took()).toEqual([]);
+    expect(world.state("web-2")).toBe("waiting");
+    // Back, and restarting: it served, so it isn't one that never got ready.
+    world.resources = [{ ...server, ready: false } as never];
+    world.boots = undefined;
+    await world.minutes(40);
+    expect(world.took()).toEqual([]);
+    expect(world.state("web-2")).toBe("down");
+    expect(world.troubles).toEqual(["down:web-2"]);
+  });
+
+  it("leaves two servers of one name alone while it is wanted", async () => {
+    const world = await ready(new World(), "web-2");
+    world.server("web-2");
+    world.boots = undefined;
+    await world.minutes(40);
+    expect(world.took()).toEqual([]);
+    expect(world.troubles).toContain("twice:web-2");
+    world.want();
+    await world.minutes(60);
+    expect(world.took()).toEqual(["delete web-2"]);
+    expect(world.resources).toEqual([]);
+  });
+
+  it("deletes nothing, and makes nothing that had to wait, when nothing says what time it is", async () => {
+    const world = await ready(new World(), "web-2");
+    world.tellsTime = false;
+    world.want();
+    await world.minutes(120);
+    expect(world.took()).toEqual([]);
+    expect(world.troubles).toContain("time");
+    world.slots = undefined;
+    world.want("web-2", NEW("web-3"));
+    await world.minutes(120);
+    expect(world.took()).toEqual([]);
+  });
+
+  it("says a server of another type or place than approved", async () => {
+    const world = new World().want("web-2");
+    world.server("web-2", { ready: true, serverType: "cpx51" });
+    await world.minutes(1);
+    expect(world.took()).toEqual([]);
+    expect(world.troubles).toEqual(["other:web-2"]);
+  });
+
+  it("keeps a server outside the recipe unless it knows that nothing runs there", async () => {
+    const world = await ready(new World(), "web-2", "web-3");
+    world.want("web-2");
+    await world.minutes(1);
+    expect(world.state("web-3")).toBe("spare");
+    // The plan drops both: only the spare is known to have no running copy.
+    world.recipe = { ...world.recipe, slots: RECIPE.slots.filter((s) => s.name === "w-2") };
+    world.want();
+    await world.minutes(120);
+    expect(world.took()).toEqual(["delete web-3"]);
+    expect(world.troubles).toEqual(["stranger:web-2"]);
+  });
+});
+
+describe("files that are lost", () => {
+  it.each([[[]], [["web-2"]], [["web-2", "web-3", "w-2"]]])(
+    "keeps every server when all of `app`'s are, with %j running",
+    async (names) => {
+      const world = new World();
+      if (names.length > 0) await ready(world, ...names);
+      for (const name of names) world.serving.add(name);
+      world.wanted = undefined;
+      world.slots = undefined;
+      await world.minutes(70);
+      expect(world.took()).toEqual([]);
+      expect(world.servers()).toHaveLength(names.length);
+      expect(names.map((name) => world.state(name))).toEqual(names.map(() => "ready"));
+      expect(world.troubles).toEqual(names.length > 0 ? ["wanted"] : []);
+      // The controller looked, and says what runs.
+      world.want(...names);
+      await world.minutes(70);
+      expect(world.took()).toEqual([]);
+      expect(world.troubles).toEqual([]);
+    },
+  );
+
+  it("deletes nothing while the controller hasn't said, whatever was on its way", async () => {
+    const world = new World().want(NEW("web-2"));
+    world.boots = undefined;
+    await world.minutes(1);
+    world.took();
+    for (const wanted of [undefined, "", "wanted 1\nweb-"]) {
+      world.wanted = wanted;
+      await world.minutes(30);
+      expect(world.took()).toEqual([]);
+    }
+  });
+
+  it("never deletes one that isn't ready when nothing says that it never was", async () => {
+    const world = await ready(new World(), "web-2");
+    world.serving.add("web-2");
+    for (const server of world.servers()) server.ready = false;
+    world.boots = undefined;
+    world.slots = undefined;
+    await world.minutes(120);
+    expect(world.took()).toEqual([]);
+    expect(world.state("web-2")).toBe("down");
+  });
+});
+
+describe("a program that is killed", () => {
+  /** One server's whole life, with each change of mind the controller can have. */
+  async function life(world: World): Promise<void> {
+    world.want(NEW("web-2"), NEW("web-3"));
+    await world.minutes(8);
+    world.want("web-2", "web-3");
+    for (const name of ["web-2", "web-3"]) {
+      if (world.state(name) === "ready") world.serving.add(name);
+    }
+    await world.minutes(5);
+    world.serving.delete("web-3");
+    world.want("web-2");
+    await world.minutes(60);
+    world.want("web-2", NEW("web-3"));
+    await world.minutes(15);
+    world.serving.delete("web-2");
+    world.want();
+    await world.minutes(125);
+  }
+
+  it("ends the same wherever it is killed", async () => {
+    const whole = new World();
+    await life(whole);
+    expect(whole.resources).toEqual([]);
+    const calls = whole.calls.length;
+    const changes = whole.calls.flatMap((call, i) => (call === "list" ? [] : [i + 1]));
+    expect(changes.length).toBeGreaterThan(6);
+    // Every call that isn't a list, and the lists around it.
+    const points = new Set(changes.flatMap((i) => [i - 1, i, i + 1]));
+    for (const at of points) {
+      if (at < 1 || at > calls) continue;
+      for (const when of ["before", "after"] as const) {
+        const world = new World();
+        world.kill = { at, when };
+        await life(world);
+        expect([at, when, world.resources]).toEqual([at, when, []]);
+      }
+    }
+  }, 60_000);
+
+  it("waits two minutes before it asks again for a server nobody saw", async () => {
+    const world = new World().want(NEW("web-2"));
+    world.kill = { at: 4, when: "before" };
+    await world.run();
+    expect(world.took()).toEqual(["create web-2"]);
+    expect(world.state("web-2")).toBe("asked");
+    await world.minutes(1);
+    expect(world.took()).toEqual([]);
+    await world.minutes(1);
+    expect(world.took()).toEqual(["create web-2"]);
+  });
+});
