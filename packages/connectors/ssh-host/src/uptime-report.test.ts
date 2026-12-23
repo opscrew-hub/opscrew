@@ -311,9 +311,29 @@ describe("planning the uptime-report step", () => {
     expect(plan.steps[0]?.params.instance).toBe(uptimeReportInstance(enable.entry));
     expect(plan.steps[1]).toMatchObject({
       id: "uptime-report",
+      title: `Remove the uptime report ${INSTANCE}, the one for the repository's earlier address`,
       state: "change",
       params: { remove: true, instances: INSTANCE, shared: false },
     });
+  });
+
+  it("turns the app's reports off by its name, also one for the repository's earlier address (102)", () => {
+    const facts = installed();
+    facts.instances.push(
+      ...installed({ ...REPORT, entry: "acme/shop/blog/prod" }, "blog").instances,
+    );
+    const disable = { entry: "acme/store/shop/prod" };
+    const step = stepOf(planUptimeReport({ app: "shop", facts, disable }));
+    expect(step).toMatchObject({
+      title: `Remove the uptime report ${INSTANCE}, the one for the repository's earlier address`,
+      state: "change",
+      params: { remove: true, instances: INSTANCE, shared: false },
+    });
+    const last = stepOf(planUptimeReport({ app: "shop", facts: installed(), disable }));
+    expect(last.params).toEqual({ remove: true, instances: INSTANCE, shared: true });
+    expect(
+      stepOf(planUptimeReport({ app: "docs", facts, disable: { entry: "acme/shop/docs/prod" } })),
+    ).toMatchObject({ state: "in-place", reason: "Not on this server." });
   });
 
   it("refuses settings that are not valid before anything is planned", () => {

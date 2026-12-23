@@ -288,7 +288,7 @@ describe.skipIf(!findExecutable("git"))("provision with the scheduled check", ()
   });
 
   it("removes the check's files once the repository moved off GitHub (102)", async () => {
-    const { deps, services, root, bare, git } = await setup();
+    const { deps, handler, services, root, bare, git } = await setup();
     await runProvision(deps, { services });
     const paths = [
       ".github/workflows/opscrew-check.yml",
@@ -315,6 +315,10 @@ describe.skipIf(!findExecutable("git"))("provision with the scheduled check", ()
       expect(changed).toContain(`D\t${path}`);
     }
     expect(existsSync(join(root, ".forgejo/workflows/opscrew-deploy.yml"))).toBe(true);
+    // The push approval tells what it deletes from what it writes.
+    const push = handler.requests.findLast((request) => request.kind === "git-push");
+    for (const path of paths) expect(push?.details).toContain(`  ${path} (deleted)`);
+    expect(push?.details).toMatch(/^ {2}\.forgejo\/workflows\/opscrew-deploy\.yml$/m);
     expect(deps.reporter.text()).toContain("the pull request removes its files");
     expect(deps.reporter.text()).toContain(
       "The repository is on Forgejo now, so the pull request removes .github/workflows/opscrew-deploy.yml. The old repository on GitHub keeps its workflow and deploy secrets",

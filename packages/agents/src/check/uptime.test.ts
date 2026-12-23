@@ -135,8 +135,14 @@ function namespaceOf(uptime: FakeUptime) {
 }
 
 /** The environment's entry in the account, as the Worker reads it. */
-function entryOf(uptime: FakeUptime): Record<string, unknown> {
-  return JSON.parse(namespaceOf(uptime).values.get(uptimeEntryKey(ID)) ?? "");
+function entryOf(uptime: FakeUptime, id = ID): Record<string, unknown> {
+  return JSON.parse(namespaceOf(uptime).values.get(uptimeEntryKey(id)) ?? "");
+}
+
+/** Another app took the environment's entry: it has the repository's old name, and its own site. */
+function reusedName(uptime: FakeUptime) {
+  const entry = { ...entryOf(uptime), hosts: [{ hostname: "new.example.org", healthPath: "/" }] };
+  namespaceOf(uptime).values.set(uptimeEntryKey(ID), JSON.stringify(entry));
 }
 
 /** Another app's entry and secret in the account, as its own provision left them. */
@@ -535,6 +541,65 @@ describe("provisionCheck with the Cloudflare uptime Worker", () => {
     },
   );
 
+  it("keeps the recorded entry, and forgets it, once another app has the repository's old name (102)", async () => {
+    const s = await setup();
+    await s.provision(uptimePlan("cloudflare"));
+    reusedName(s.uptime);
+    s.handler.requests.length = 0;
+    Object.assign(s.repository, { repo: "shop-old" });
+    await s.provision(uptimePlan("cloudflare"));
+
+    const [request] = s.requests("cloudflare-apply");
+    expect(request?.details).not.toContain("Delete the");
+    expect(request?.details).toContain("The entry of acme/shop (prod)");
+    expect(request?.details).toContain("stays: it checks new.example.org");
+    const values = namespaceOf(s.uptime).values;
+    expect(values.has(uptimeEntryKey(ID))).toBe(true);
+    expect(values.has(uptimeEntryKey("acme/shop-old/shop/prod"))).toBe(true);
+    expect(s.uptime.scripts.get("opscrew-uptime")?.secrets.has(SECRET)).toBe(true);
+    expect(await readUptimeRecord(s.deps.paths)).toMatchObject({ id: "acme/shop-old/shop/prod" });
+
+    // The next run has nothing to say about it.
+    s.handler.requests.length = 0;
+    s.deps.env.OPSCREW_CHECK_WEBHOOK = undefined;
+    const before = s.deps.reporter.text().length;
+    await s.provision(uptimePlan("cloudflare"));
+    expect(s.handler.requests).toEqual([]);
+    expect(s.deps.reporter.text().slice(before)).not.toContain("new.example.org");
+  });
+
+  it("keeps it too when that provision also turns the check off, and says so with nothing else to change (102)", async () => {
+    const s = await setup();
+    await s.provision(uptimePlan("cloudflare"));
+    reusedName(s.uptime);
+    s.handler.requests.length = 0;
+    Object.assign(s.repository, { repo: "shop-old" });
+    await s.provision(uptimePlan("cloudflare", { enabled: false }));
+    expect(s.requests("cloudflare-apply")).toEqual([]);
+    expect(s.deps.reporter.text()).toContain("stays: it checks new.example.org");
+    expect(namespaceOf(s.uptime).values.has(uptimeEntryKey(ID))).toBe(true);
+    expect(await readUptimeRecord(s.deps.paths)).toBeUndefined();
+    // This app's timer on its server goes all the same.
+    expect(s.server.report.instances).toEqual([]);
+  });
+
+  it("removes the server's timer when the repository is renamed and its server stops reporting in one run (102)", async () => {
+    const s = await setup();
+    await s.provision(uptimePlan("cloudflare"));
+    expect(s.server.report.instances).toHaveLength(1);
+    s.handler.requests.length = 0;
+    Object.assign(s.repository, { repo: "store" });
+    const plan = uptimePlan("cloudflare");
+    // Its deploys run on the server's own runner now, so the check never reaches it over SSH.
+    await s.provision(DeployPlanSchema.parse({ ...plan, environment: { runner: "server" } }));
+    expect(entryOf(s.uptime, "acme/store/shop/prod")).not.toHaveProperty("servers");
+    expect(namespaceOf(s.uptime).values.has(uptimeEntryKey(ID))).toBe(false);
+    expect(s.server.report.instances).toEqual([]);
+    expect(s.requests("host-apply")[0]?.title).toBe(
+      "Remove the uptime report of this environment from the server",
+    );
+  });
+
   it("leaves a recorded entry of another app or environment alone (102)", async () => {
     const s = await setup();
     await s.provision(uptimePlan("cloudflare"));
@@ -797,6 +862,34 @@ describe("the uptime entry's teardown", () => {
     expect(s.uptime.scripts.has("opscrew-uptime")).toBe(false);
     expect(await readUptimeRecord(s.deps.paths)).toBeUndefined();
   });
+
+  it.each([
+    ["the repository has another name now", { owner: "acme", repo: "shop-old" }],
+    ["only the record names the entry", {}],
+  ])(
+    "keeps another app's entry under the recorded id, and the Worker, when %s (102)",
+    async (_, github) => {
+      const s = await setup();
+      await s.provision(uptimePlan("cloudflare"));
+      reusedName(s.uptime);
+      const plan = uptimePlan("cloudflare");
+      const step = await planUptimeTeardown(s.deps, plan, {
+        services: s.services,
+        github,
+        command: "opscrew destroy",
+      });
+      if (step === undefined) throw new Error("no teardown planned");
+      expect(uptimeTeardownNote(step).join("\n")).toContain("stays: it checks new.example.org");
+      expect(uptimeTeardownNote(step).join("\n")).not.toContain("This also removes");
+      await applyUptimeTeardown(s.deps, plan, step, {
+        command: "opscrew destroy",
+        phase: "provision",
+      });
+      expect(namespaceOf(s.uptime).values.has(uptimeEntryKey(ID))).toBe(true);
+      expect(s.uptime.scripts.get("opscrew-uptime")?.secrets.has(SECRET)).toBe(true);
+      expect(await readUptimeRecord(s.deps.paths)).toBeUndefined();
+    },
+  );
 
   it("stops, never skipping, when neither a record nor a remote says which entry it is", async () => {
     const s = await setup();
