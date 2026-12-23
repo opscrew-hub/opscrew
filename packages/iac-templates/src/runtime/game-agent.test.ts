@@ -9,7 +9,7 @@ import {
   GAME_SERVER_ACTIONS,
   gameServerAgentOf,
 } from "@opscrew/plan-schema";
-import { GAME_CONFIG_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
+import { GAME_CONFIG_SCRIPT, GAME_CONTROLS_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { noWebProcessPlan, testContext, testPlan } from "../__fixtures__/plans";
@@ -60,6 +60,7 @@ import {
   gameAgentAppVolumes,
   gameAgentAuditLogPath,
   gameAgentBoundsHash,
+  gameAgentControlsLine,
   gameAgentHostBoundsPath,
   gameAgentManifestVersion,
   gameAgentTypedConfigLine,
@@ -900,18 +901,45 @@ describe("typed config grants (feature 089)", () => {
   });
 });
 
-describe("controls and rcon.protocol before the agents that run them (feature 091)", () => {
-  const CONTROLS = [{ id: "gamesrv.restart-now", version: 1, handler: "restart" }];
+describe("controls and RCON protocols (feature 091)", () => {
   const RCON = { port: 25575, passwordVar: "RCON_PASSWORD" };
+  const BERCON = {
+    port: 19999,
+    passwordVar: "RCON_PASSWORD",
+    protocol: "bercon",
+    dialect: "arma-reforger",
+  };
+  const STOP = { id: "gamesrv.stop-now", version: 1, handler: "stop" };
+  const ROSTER = { id: "players.roster", version: 1, handler: "players.list" };
+  const KICK = { id: "players.boot", version: 2, handler: "players.kick" };
+  /** Arma Reforger in Docker: console-command and controls over BattlEye's RCON. */
+  const CONTROLS_AGENT = {
+    enabled: true,
+    dataDir: "mc-data",
+    appDataPath: "/data",
+    console: "rcon",
+    rcon: BERCON,
+    allowedActions: ["status", "console-command", "stop"],
+    controls: [STOP, ROSTER, KICK],
+  };
+  const { controls: _controls, ...NO_CONTROLS } = CONTROLS_AGENT;
+  /** The same agent before feature 091: console-command over Source RCON. */
+  const SOURCE_AGENT = { ...NO_CONTROLS, rcon: RCON };
   const native = (agent: Record<string, unknown>) =>
     DeployPlanSchema.parse({
       ...recreateBase(),
       gameServer: {
         runtime: "linuxgsm",
         linuxgsm: { serverScript: "armarserver" },
-        agent: { enabled: true, console: "linuxgsm", allowedActions: ["restart"], ...agent },
+        agent: { enabled: true, console: "linuxgsm", allowedActions: ["status"], ...agent },
       },
     });
+  const composeOf = (plan: DeployPlan) =>
+    parse(renderCompose(plan, { opscrewVersion: VERSION }).content) as Compose;
+  const script = (plan: DeployPlan) =>
+    renderGameAgentFiles(plan).find((file) => file.path.endsWith("/game-agent.mjs"))?.content ?? "";
+  const fixture = () =>
+    readFileSync(new URL("./__fixtures__/game-agent-0.2.17.mjs", import.meta.url), "utf8");
 
   /** The error `run` throws, as `message hint`. */
   const thrown = (run: () => unknown): string => {
@@ -925,49 +953,216 @@ describe("controls and rcon.protocol before the agents that run them (feature 09
     throw new Error("expected an error");
   };
 
-  it("refuses controls in Docker and natively, saying to remove them", () => {
-    const docker = gamePlan({ ...FULL_GAME_AGENT, controls: CONTROLS });
-    for (const plan of [docker, native({ controls: CONTROLS })]) {
-      expect(thrown(() => checkGameServerAgent(plan))).toMatch(
-        /can't run gameServer\.agent\.controls yet.*Remove controls from gameServer\.agent/,
-      );
-    }
-    expect(() => renderCompose(docker)).toThrow(/gameServer\.agent\.controls/);
-  });
-
-  it("refuses rcon.protocol, saying to leave it out for source", () => {
-    const plan = gamePlan({
-      ...FULL_GAME_AGENT,
-      console: "rcon",
-      rcon: { ...RCON, protocol: "source" },
-    });
-    expect(thrown(() => checkGameServerAgent(plan))).toMatch(
-      /can't take gameServer\.agent\.rcon\.protocol yet.*Remove protocol from gameServer\.agent\.rcon/,
-    );
-    expect(() => renderCompose(plan)).toThrow(/rcon\.protocol/);
-  });
-
-  it("refuses rcon.dialect in Docker and natively, saying to remove it", () => {
-    const rcon = { ...RCON, port: 19999, protocol: "bercon", dialect: "arma-reforger" };
-    const docker = gamePlan({ ...FULL_GAME_AGENT, console: "attach", rcon });
-    for (const plan of [
-      docker,
-      gamePlan({ ...FULL_GAME_AGENT, console: "rcon", rcon }),
-      native({ rcon }),
+  it("renders them in Docker, and natively still refuses them until the native agent runs them", () => {
+    for (const agent of [
+      CONTROLS_AGENT,
+      { ...SOURCE_AGENT, rcon: { ...RCON, protocol: "source" } },
+      { ...FULL_GAME_AGENT, controls: [STOP] },
     ]) {
-      expect(thrown(() => checkGameServerAgent(plan))).toMatch(
-        /can't take gameServer\.agent\.rcon\.dialect yet.*Remove rcon from gameServer\.agent/,
+      const plan = gamePlan(agent);
+      expect(() => checkGameServerAgent(plan)).not.toThrow();
+      expect(() => renderCompose(plan)).not.toThrow();
+    }
+    for (const agent of [
+      { rcon: BERCON, controls: [KICK] },
+      { rcon: BERCON },
+      { controls: [{ id: "gamesrv.status-now", version: 1, handler: "status" }] },
+    ]) {
+      expect(thrown(() => checkGameServerAgent(native(agent)))).toMatch(
+        /native game agent can't run gameServer\.agent\.controls or gameServer\.agent\.rcon yet.*Remove controls and rcon from gameServer\.agent/,
       );
     }
-    expect(() => renderCompose(docker)).toThrow(/rcon\.dialect/);
+    expect(() => checkGameServerAgent(native({}))).not.toThrow();
+    expect(() => checkGameServerAgent(gamePlan(SOURCE_AGENT))).not.toThrow();
   });
 
-  it("leaves plans without them as they were", () => {
-    expect(() => checkGameServerAgent(gamePlan())).not.toThrow();
-    expect(() =>
-      checkGameServerAgent(gamePlan({ ...FULL_GAME_AGENT, console: "rcon", rcon: RCON })),
-    ).not.toThrow();
-    expect(() => checkGameServerAgent(native({}))).not.toThrow();
+  it("gives the bounds version 3 on one line with the controls and RCON's protocol and dialect, and keeps version 1 without them", () => {
+    const plan = gamePlan(CONTROLS_AGENT);
+    const bounds = buildGameAgentBounds(plan);
+    expect(gameAgentManifestVersion(plan)).toBe(3);
+    expect(bounds).toMatchObject({
+      schemaVersion: 3,
+      console: "rcon",
+      rcon: BERCON,
+      controls: [STOP, ROSTER, KICK],
+    });
+    // In Docker the game's image sets RCON's permission: the bounds name no config file or one.
+    expect(bounds?.rcon).toEqual(BERCON);
+    const file = renderGameAgentBounds(plan);
+    expect(file?.content).toBe(`${JSON.stringify(bounds)}\n`);
+    expect(gameAgentBoundsHash(plan)).toBe(sha256Hex(file?.content ?? ""));
+    expect(
+      composeOf(plan).services[GAME_AGENT_SERVICE]?.environment?.OPSCREW_GAME_BOUNDS_SHA256,
+    ).toBe(gameAgentBoundsHash(plan));
+
+    // rcon.protocol alone is the new mode too.
+    const protocol = gamePlan({ ...SOURCE_AGENT, rcon: { ...RCON, protocol: "source" } });
+    expect(buildGameAgentBounds(protocol)?.schemaVersion).toBe(3);
+    expect(buildGameAgentBounds(protocol)?.rcon).toEqual({ ...RCON, protocol: "source" });
+    expect(buildGameAgentBounds(protocol)).not.toHaveProperty("controls");
+
+    // Without them, version 1 with its bytes and its hash.
+    const legacy = buildGameAgentBounds(gamePlan(SOURCE_AGENT));
+    expect(legacy?.schemaVersion).toBe(1);
+    expect(legacy).not.toHaveProperty("controls");
+    expect(legacy?.rcon).toEqual(RCON);
+    expect(renderGameAgentBounds(gamePlan(SOURCE_AGENT))?.content).toBe(
+      `${JSON.stringify(legacy, null, 2)}\n`,
+    );
+  });
+
+  it("names natively the game's config file and the permission the controls need", () => {
+    const kick = buildGameAgentBounds(native({ rcon: BERCON, controls: [KICK] }));
+    expect(kick?.schemaVersion).toBe(3);
+    expect(kick?.rcon).toEqual({
+      ...BERCON,
+      configFile: "armarserver_config.json",
+      permission: "admin",
+    });
+    const roster = buildGameAgentBounds(native({ rcon: BERCON, controls: [ROSTER] }));
+    expect(roster?.rcon).toEqual({
+      ...BERCON,
+      configFile: "armarserver_config.json",
+      permission: "monitor",
+    });
+  });
+
+  it("keeps typed config grants in version 3, with the recovery folder", () => {
+    const typed = {
+      enabled: true,
+      dataDir: "data",
+      allowedActions: ["status", "config-edit"],
+      writableConfigs: [
+        {
+          path: "serverfiles/armarserver_config.json",
+          format: "json",
+          fields: [{ pointer: "/game/maxPlayers", type: "integer", min: 1, max: 128 }],
+        },
+      ],
+    };
+    const plan = gamePlan({
+      ...typed,
+      controls: [{ id: "gamesrv.ping", version: 1, handler: "test.ping" }],
+    });
+    expect(buildGameAgentBounds(plan)?.schemaVersion).toBe(3);
+    expect(buildGameAgentBounds(plan)?.writableConfigs).toEqual(
+      buildGameAgentBounds(gamePlan(typed))?.writableConfigs,
+    );
+    expect(composeOf(plan).services[GAME_AGENT_SERVICE]?.volumes).toContain(
+      `./${GAME_AGENT_RECOVERY_PREFIX}/data:${GAME_AGENT_CONTAINER_RECOVERY_DIR}`,
+    );
+    // Both fragments, which share one require.
+    const both = script(plan);
+    expect(both).toContain(GAME_CONFIG_SCRIPT.trimEnd());
+    expect(both).toContain(GAME_CONTROLS_SCRIPT.trimEnd());
+    expect(both.split("const require = createRequire(import.meta.url);")).toHaveLength(2);
+  });
+
+  it("renders the agent in controls mode only with version 3, and as before without it", () => {
+    const controls = script(gamePlan(CONTROLS_AGENT));
+    expect(controls).toContain(GAME_CONTROLS_SCRIPT.trimEnd());
+    expect(controls).toContain("const GAME_CONTROLS = globalThis.OpsCrewGameControls;");
+    expect(controls).toContain("...controlsHello(bounds)");
+    expect(controls).toContain("parsed.schemaVersion !== 3");
+    // Its RCON client is the fragment's: the legacy Source client is gone.
+    expect(controls).not.toContain('import net from "node:net";');
+    expect(controls).not.toContain("function rconCommand(");
+    for (const agent of [SOURCE_AGENT, FULL_GAME_AGENT]) {
+      const legacy = script(gamePlan(agent));
+      expect(legacy).toBe(fixture());
+      expect(legacy).not.toContain("OpsCrewGameControls");
+    }
+  });
+
+  it("reaches BattlEye's RCON over UDP on the same private network as Source's, publishing nothing", () => {
+    const bercon = composeOf(gamePlan(CONTROLS_AGENT));
+    const source = composeOf(gamePlan(SOURCE_AGENT));
+    expect(bercon.networks).toEqual(source.networks);
+    expect(bercon.networks[GAME_RCON_NETWORK]).toEqual({ internal: true });
+    expect(bercon.services.app).toEqual(source.services.app);
+    expect(bercon.services.app?.networks).toEqual(["internal", GAME_RCON_NETWORK]);
+    expect(bercon.services.app?.ports).toBeUndefined();
+    /** The agent's service, but for its bounds' hash. */
+    const agentOf = (doc: Compose): Service => {
+      const { environment, ...agent } = doc.services[GAME_AGENT_SERVICE] as Service;
+      const { OPSCREW_GAME_BOUNDS_SHA256: _hash, ...rest } = environment ?? {};
+      return { ...agent, environment: rest };
+    };
+    expect(agentOf(bercon)).toEqual(agentOf(source));
+    expect(agentOf(bercon).networks).toEqual([GAME_AGENT_NETWORK, GAME_RCON_NETWORK]);
+    expect(agentOf(bercon).ports).toBeUndefined();
+  });
+
+  it("joins game-rcon for a dialect's controls without console-command, and names its reach in the disclosure", () => {
+    const rosterOnly = {
+      enabled: true,
+      dataDir: "mc-data",
+      appDataPath: "/data",
+      allowedActions: ["status"],
+      rcon: BERCON,
+      controls: [ROSTER],
+    };
+    const plan = gamePlan(rosterOnly);
+    const doc = composeOf(plan);
+    expect(doc.networks[GAME_RCON_NETWORK]).toEqual({ internal: true });
+    expect(doc.services.app?.networks).toEqual(["internal", GAME_RCON_NETWORK]);
+    expect(doc.services[GAME_AGENT_SERVICE]?.networks).toEqual([
+      GAME_AGENT_NETWORK,
+      GAME_RCON_NETWORK,
+    ]);
+    const disclosure = gameServerBoundsDisclosure(plan);
+    expect(disclosure).toContain(
+      " With RCON for controls, the agent and the game share a network that no other container joins: a tampered agent can reach any port of the game's container on it, not only RCON's (Docker can't limit a network to one port), and through the game container's inspect it can read RCON's password and use the game's full RCON console, at the permission the game's image sets, beyond the granted controls.",
+    );
+    expect(buildGameAgentBounds(plan)?.disclosure).toBe(disclosure);
+    // console: rcon keeps its own sentence alone.
+    expect(gameServerBoundsDisclosure(gamePlan(CONTROLS_AGENT))).toBe(
+      gameServerBoundsDisclosure(gamePlan(SOURCE_AGENT)),
+    );
+    // Controls of actions alone reach no RCON.
+    const { rcon: _rcon, ...noRcon } = rosterOnly;
+    const actions = gamePlan({ ...noRcon, allowedActions: ["stop"], controls: [STOP] });
+    expect(composeOf(actions).networks).not.toHaveProperty(GAME_RCON_NETWORK);
+    expect(composeOf(actions).services[GAME_AGENT_SERVICE]?.networks).toEqual([GAME_AGENT_NETWORK]);
+    expect(gameServerBoundsDisclosure(actions)).not.toContain("RCON");
+  });
+
+  it("lists each control, RCON's protocol, dialect, port and reach, and what they widen, in the approval note", () => {
+    const plan = gamePlan(CONTROLS_AGENT);
+    const line = gameAgentControlsLine(plan);
+    expect(line).toBe(
+      "Game controls (ADR 0043, 2026-12-17 amendment, #391): the agent runs only these controls, each at its version, with its arguments within these limits, one at a time and within its 60-a-minute limit: " +
+        "gamesrv.stop-now version 1 (stop); players.roster version 1 (players.list); " +
+        "players.boot version 2 (players.kick: playerId from 0 to 2147483647, playerName of at most 64 characters matching ^\\P{Cc}+$). " +
+        `RCON (ADR 0043, 2026-12-17 amendment, #383 and #391): bercon over UDP on port 19999 with the arma-reforger dialect, reached only on the private ${GAME_RCON_NETWORK} network that the game and the agent alone join, with no port published. ` +
+        "Each reply that uses it says whether the command reached the game, and the agent never sends a command twice. " +
+        "OpsCrew doesn't set the game's RCON permission in Docker: the game's image does. " +
+        "What this widens: a leaked agent token can run players.kick within the granted controls and their limits, and read players' names and game ids; " +
+        "players' names and game ids leave the server in replies to the dashboard, and the agent keeps none of them; " +
+        "UDP adds no reach in Docker: the agent already reaches every port of the game's container on that network.",
+    );
+    const note = gameAgentApprovalNote(plan) ?? "";
+    expect(note).toContain(`a new hash-approved host plan). ${line} `);
+    expect(note).toContain(gameAgentBoundsHash(plan));
+    expect(note.endsWith(gameServerBoundsDisclosure(plan))).toBe(true);
+
+    // Natively: loopback, the permission OpsCrew sets, and the password on the server.
+    const nativeLine = gameAgentControlsLine(native({ rcon: BERCON, controls: [KICK] })) ?? "";
+    expect(nativeLine).toContain(
+      "reached only on the server's loopback address; the firewall never opens its port.",
+    );
+    expect(nativeLine).toContain(
+      "OpsCrew sets the game's RCON permission to admin: whoever holds RCON's password can run any RCON command, beyond the granted controls, including any kick, ban, restart or shutdown.",
+    );
+    expect(nativeLine).toContain("RCON's password is in the game's config");
+    expect(gameAgentControlsLine(native({ rcon: BERCON, controls: [ROSTER] }))).toContain(
+      "OpsCrew sets the game's RCON permission to monitor: the game itself refuses RCON commands that change its state.",
+    );
+
+    // Without the new fields, no line, and the note as it was.
+    expect(gameAgentControlsLine(gamePlan(SOURCE_AGENT))).toBeUndefined();
+    expect(gameAgentApprovalNote(gamePlan(SOURCE_AGENT))).not.toContain("Game controls");
+    expect(gameAgentApprovalNote(gamePlan(SOURCE_AGENT))).not.toContain("RCON (ADR 0043");
   });
 });
 
