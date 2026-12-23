@@ -11,34 +11,34 @@
 
 ## Wave 1: publishing
 
-- [ ] **T10202 Client operations.** `createRepository` and `repositoryIsEmpty` in the contract and
+- [x] **T10202 Client operations.** `createRepository` and `repositoryIsEmpty` in the contract and
   the four clients.
   - Owns: `packages/contracts/src/git-platform.ts`, `packages/git-platforms/**`
   - Accept: FR-10202, D1; the conformance test covers both; a taken name and a missing scope give
     plain messages.
   - Effort: medium
-- [ ] **T10203 What leaves the computer.** The file list, what is never sent, and the check of the
+- [x] **T10203 What leaves the computer.** The file list, what is never sent, and the check of the
   files and the history.
   - Owns: `packages/agents/src/publish/**`, `packages/secops/src/**`
   - Accept: FR-10203 to FR-10205, SC-10203, D4
   - Effort: high
-- [ ] **T10204 The command.** Plan, approval, create, push, `origin`, rerun, and the guide page.
+- [x] **T10204 The command.** Plan, approval, create, push, `origin`, rerun, and the guide page.
   - Owns: `packages/agents/src/publish/**`, `packages/cli/src/**`, `packages/connectors/github/src/git.ts`, `docs/guide/**`
   - Accept: FR-10201, FR-10206 to FR-10211, SC-10201, SC-10202, D2, D3, D5, D12
   - Effort: high
 
 ## Wave 2: runners
 
-- [ ] **T10205 The host plan step.** Pins, install, registration and removal for the three runners.
+- [x] **T10205 The host plan step.** Pins, install, registration and removal for the three runners.
   - Owns: `packages/connectors/ssh-host/src/**`, `packages/iac-templates/src/pins.ts`
   - Accept: FR-10212 to FR-10214, FR-10216, SC-10205, D6 to D11, FR-10219
   - Effort: high
-- [ ] **T10206 Wiring.** Provision, destroy, drift, status and runner machines for the three hosts,
+- [x] **T10206 Wiring.** Provision, destroy, drift, status and runner machines for the three hosts,
   the visibility check, and the rendered jobs' labels.
   - Owns: `packages/agents/src/{runners,provision,destroy,drift,status}/**`, `packages/iac-templates/src/workflow/**`
   - Accept: FR-10213, FR-10215 to FR-10218, SC-10204, SC-10205
   - Effort: high
-- [ ] **T10207 Guides.** The runner pages say exactly what each host supports.
+- [x] **T10207 Guides.** The runner pages say exactly what each host supports.
   - Owns: `docs/guide/**`
   - Effort: low
 
