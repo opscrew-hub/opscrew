@@ -1979,6 +1979,46 @@ describe("the deploy's upload of snapshot.sh", () => {
     }
   });
 
+  it("names a move's hold in an app with a bucket on R2, which snapshot.sh neither takes nor ends", () => {
+    const plan = splitPlan();
+    const moved = DeployPlanSchema.parse({
+      ...plan,
+      storage: {
+        ...plan.storage,
+        objectStorage: {
+          provider: "r2",
+          bucket: "shop-uploads",
+          region: "auto",
+          cors: true,
+          expected: { storageGb: 10, egressGbPerMonth: 50 },
+          price: { monthly: 0, currency: "USD", source: "test", checkedOn: "2026-10-19" },
+        },
+      },
+    });
+    const said =
+      "a move to another Cloudflare account holds the app, so a file it writes now could be missing in the new account";
+    const content = workflowWithScripts(moved, testContext()).content;
+    for (const prefix of [HELD_STOP, HELD_ROLLBACK, "%s"]) {
+      expect(content).toContain(`"held move "*) printf '${prefix}${said}`);
+    }
+    expect(workflowWithScripts(plan, testContext()).content).not.toContain(said);
+    // snapshot.sh hold, resume and restore ask the function, given here what the file says.
+    const refuse = (p: DeployPlan) => {
+      const script = [
+        "cat() { echo 'move cloudflare:2026-12-23T10:00:00.000Z'; }",
+        ...rotationHeldFunction(p),
+        "if snapshot_rotation_held 'OpsCrew changed nothing: '; then echo refused; fi",
+      ].join("\n");
+      return spawnSync("sh", ["-c", script], { encoding: "utf8" });
+    };
+    const refused = refuse(moved);
+    expect(refused.stdout).toBe("refused\n");
+    expect(refused.stderr).toContain(`OpsCrew changed nothing: ${said}`);
+    expect(refused.stderr).toContain("(opscrew status names its next command)");
+    expect(refused.stderr).not.toContain("resume");
+    expect(refuse(plan).stdout).toBe("");
+  });
+
   it("checks for a hold first in the start step, and the rollback step says plainly which", () => {
     const content = workflowWithScripts(splitPlan(), testContext()).content;
     expect(content).toContain(

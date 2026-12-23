@@ -542,9 +542,9 @@ describe("the app's server start with a PostgreSQL standby there (057, T5711)", 
     });
   };
 
-  /** `lines` without what they say while a promotion holds the app, as only one with a standby does. */
+  /** `lines` without what they say while a promotion or a move holds an app with a standby. */
   const withoutPromotion = (lines: readonly string[]) =>
-    lines.map((line) => line.replace(/"held promotion "\*\) .*? ;; /g, ""));
+    lines.map((line) => line.replace(/"held (?:promotion|move) "\*\) .*? ;; /g, ""));
 
   it("starts the standby by its own rule, after the pull and before the services' up", () => {
     const plan = withStandby("app");

@@ -140,7 +140,9 @@ npx opscrew restore 20261106T190000Z --only db
 A restore puts the snapshot's data back exactly as it was and keeps the version that runs. While
 it runs, the app's requests wait and the app stops until its data is back:
 
-1. OpsCrew reads the snapshot and checks it, before any change (see below).
+1. OpsCrew reads the snapshot and checks it, before any change (see below). While a credential
+   rotation, a move or a database promotion holds the app, it refuses and names the command that
+   ends that first.
 2. It asks you to approve the restore, like a [destroy](environments.md#removing-an-environment):
    it says what is lost, everything written since the snapshot, and you type the app's name
    (`shop-staging` for staging, `shop` for prod).

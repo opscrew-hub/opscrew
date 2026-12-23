@@ -1371,15 +1371,18 @@ export function heldProbe(dir: string): string {
 /**
  * The sh line that prints why a script or a step stops while the app is held, after `prefix`: the
  * shell variable `variable` holds {@link heldProbe}'s line. A rotation's hold names its plan and the
- * way out (`opscrew rotate` again, or `--undo`), and so does a promotion's, which only an app whose
- * database has a standby can have ({@link promotionSaid}); any other is a restore's, which only an
+ * way out (`opscrew rotate` again, or `--undo`), and so do a promotion's, which only an app whose
+ * database has a standby can have ({@link promotionSaid}), and a move's ({@link moveSaid}); any other is a restore's, which only an
  * app with data on one of its servers can have ({@link holdsData}).
  */
 export function heldSaid(plan: DeployPlan, variable: string, prefix: string): string {
   const restore = `${prefix}a restore holds the app (${RESTORE_HELD} in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app's folder as the deploy user, then try again.`;
   const byRotation = rotationSaid(plan, variable, prefix);
-  if (!holdsData(plan)) return byRotation;
-  return `case "$${variable}" in "${ROTATION_HELD}"*) ${byRotation} ;; ${promotionSaid(plan, prefix, "")}*) ${said(restore)} ;; esac`;
+  const byMove = moveSaid(plan, prefix, "");
+  if (!holdsData(plan)) {
+    return byMove === "" ? byRotation : `case "$${variable}" in ${byMove}*) ${byRotation} ;; esac`;
+  }
+  return `case "$${variable}" in "${ROTATION_HELD}"*) ${byRotation} ;; ${promotionSaid(plan, prefix, "")}${byMove}*) ${said(restore)} ;; esac`;
 }
 
 /** The start of {@link heldProbe}'s line while a rotation holds the app, before its plan's hash. */
@@ -1395,6 +1398,16 @@ function promotionSaid(plan: DeployPlan, prefix: string, end: string): string {
   return `"held promotion "*) ${said(`${prefix}${why}`)}${end} ;; `;
 }
 
+/**
+ * {@link promotionSaid} for a move to another Cloudflare account, which holds an app with a bucket
+ * on R2 while its files are copied. Empty for any other app without a standby.
+ */
+function moveSaid(plan: DeployPlan, prefix: string, end: string): string {
+  if (plan.storage?.objectStorage?.provider !== "r2" && !hasStandby(plan)) return "";
+  const why = `a move to another Cloudflare account holds the app, so a file it writes now could be missing in the new account: finish or undo the move (${opscrew(plan, "status")} names its next command), then try again.`;
+  return `"held move "*) ${said(`${prefix}${why}`)}${end} ;; `;
+}
+
 /** What a rotation's hold says, its `%s` the plan's hash. */
 function rotationHolds(plan: DeployPlan): string {
   return `a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with ${opscrew(plan, "rotate")}, or put the old values back with ${opscrew(plan, "rotate --undo")}, then try again.`;
@@ -1407,14 +1420,14 @@ function rotationSaid(plan: DeployPlan, variable: string, prefix: string): strin
 
 /**
  * The sh function `snapshot_rotation_held <prefix>`, which succeeds, saying why after `prefix`,
- * while a rotation or a promotion holds the app ({@link RESTORE_HELD} reads `rotation <hash>` or
- * `promotion <time>`), and fails on a restore's hold or none: `if snapshot_rotation_held '<prefix>'; then return 1; fi`.
+ * while a rotation, a promotion or a move holds the app ({@link RESTORE_HELD} reads `rotation <hash>`,
+ * `promotion <id>` or `move <id>`), and fails on a restore's hold or none: `if snapshot_rotation_held '<prefix>'; then return 1; fi`.
  */
 export function rotationHeldFunction(plan: DeployPlan): string[] {
   return [
     "snapshot_rotation_held() {",
     `  _holder="held $(cat ${RESTORE_HELD} 2> /dev/null || true)"`,
-    `  case "$_holder" in "${ROTATION_HELD}"*) ${said(`%s${rotationHolds(plan)}`)} "$1" "\${_holder#${ROTATION_HELD}}" >&2; return 0 ;; ${promotionSaid(plan, "%s", ' "$1" >&2; return 0')}esac`,
+    `  case "$_holder" in "${ROTATION_HELD}"*) ${said(`%s${rotationHolds(plan)}`)} "$1" "\${_holder#${ROTATION_HELD}}" >&2; return 0 ;; ${promotionSaid(plan, "%s", ' "$1" >&2; return 0')}${moveSaid(plan, "%s", ' "$1" >&2; return 0')}esac`,
     "  return 1",
     "}",
   ];

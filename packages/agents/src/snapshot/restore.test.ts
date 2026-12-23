@@ -1133,3 +1133,74 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore while a copy still finishes its 
     expect(await restores(w, "data")).toEqual([]);
   });
 });
+
+describe.skipIf(!SH_AVAILABLE)("opscrew restore while something else holds the app (100)", () => {
+  const HELD = ".snapshots/.held";
+  const MOVE = "move cloudflare:2026-12-23T10:00:00.000Z\n";
+
+  async function world() {
+    const w = await snapshotWorld(splitStagingPlan());
+    await store(w, "data", about([DB]));
+    await w.servers.data?.write("images/db", `${IMAGES.postgres.ref} sha256:${RUNNING}\n`);
+    if (w.servers.app === undefined) throw new Error("no app server");
+    return { ...w, app: w.servers.app };
+  }
+  const holds = async (w: Awaited<ReturnType<typeof world>>) =>
+    (await w.app.calls()).filter((call) => call === "hold" || call === "resume");
+
+  it("refuses before the approval, names the way out of that hold, and leaves it", async () => {
+    for (const [line, who, end] of [
+      [MOVE, "A move of the app", "`opscrew status --env staging`"],
+      [`rotation ${"ab".repeat(32)}\n`, "A credential rotation", "`opscrew rotate --undo"],
+      ["promotion db:2026-12-23T10:00:00.000Z\n", "A database promotion", "`opscrew db promote"],
+      ["later-holder 1\n", "Something this version of OpsCrew doesn't know", "Update OpsCrew"],
+    ] as const) {
+      const w = await world();
+      await w.app.write(HELD, line);
+      const error = await failure(restoreSnapshot(w.deps, ID, { services: w.services }));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toBe(`${who} holds the app. Nothing was changed.`);
+      expect(error.hint).toContain(end);
+      expect(error.hint).not.toContain("snapshot.sh resume");
+      expect(w.handler.requests).toEqual([]);
+      expect(await w.app.read(HELD)).toBe(line);
+      expect(await restores(w, "data")).toEqual([]);
+    }
+  });
+
+  it("looks again right before it holds the app, whose own snapshot.sh may not know the holder", async () => {
+    const w = await world();
+    const request = w.handler.request.bind(w.handler);
+    w.handler.request = async (asked) => {
+      await w.app.write(HELD, MOVE);
+      return request(asked);
+    };
+    const error = await failure(restoreSnapshot(w.deps, ID, { services: w.services }));
+    expect(error.message).toContain("A move of the app holds the app");
+    expect(w.handler.requests).toHaveLength(1);
+    expect(await holds(w)).toEqual([]);
+    expect(await w.app.read(HELD)).toBe(MOVE);
+    expect(await restores(w, "data")).toEqual([]);
+  });
+
+  it("never resumes another's hold after its own failed, and goes on with a restore's", async () => {
+    const w = await world();
+    await w.app.write("hold.exit", "1");
+    w.app.answer = (command) => {
+      // The move takes the app right before this one does, whose script refuses it.
+      if (/snapshot\.sh .*hold/.test(command)) {
+        mkdirSync(join(w.app.dir, ".snapshots"), { recursive: true });
+        writeFileSync(join(w.app.dir, HELD), MOVE);
+      }
+      return undefined;
+    };
+    await failure(restoreSnapshot(w.deps, ID, { services: w.services }));
+    expect(await holds(w)).toEqual(["hold"]);
+    expect(await w.app.read(HELD)).toBe(MOVE);
+
+    const own = await world();
+    await own.app.write(HELD, "");
+    await restoreSnapshot(own.deps, ID, { services: own.services });
+    expect(await restores(own, "data")).toHaveLength(1);
+  });
+});
