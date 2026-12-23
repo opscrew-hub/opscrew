@@ -120,6 +120,9 @@
   - **Accept also (#517's review):** once the new recipe is in place, a server that no longer runs
     copies loses the controller's key line, web copies included
     (`planCopyControl({ enabled: false })`). A failed removal is said and tried again.
+  - **Accept also (#517's fixes):** `opscrew restore` refuses while a copy that was told to stop still
+    finishes its job, also on a server where the plan no longer has that worker. Today its check
+    sees only the copies the plan has, and provision only names the copy and says to wait.
   - **Effort:** high.
 - [ ] T10015 A controller that doesn't run is seen (after T10014)
   - **Owns:** the controllers' scripts for the run line, `packages/agents/src/status/controllers.ts`,
