@@ -1167,7 +1167,7 @@ const PLAN_COPIES_PARAMS = {
     .optional(),
 };
 
-function planCopiesParams(copies: PlanCopies | undefined) {
+function planCopiesParams(copies: PlanCopies | undefined): Record<string, string> {
   if (copies === undefined) return {};
   return {
     planServers: copies.servers.join(" "),

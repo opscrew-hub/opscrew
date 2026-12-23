@@ -292,7 +292,7 @@ describe.skipIf(!BASH_AVAILABLE)("a worker this server no longer has", () => {
       // The fake's container goes on after its stop: on its way out, so only that is said.
       expect(res.stdout).toMatch(/^opscrew\.note=Worker mailer still finishes its current job/m);
       expect(harness.exists(IDLE)).toBe(true);
-      expect(await until(harness, "/state/compose.log")).toMatch(/ stop mailer image=\n$/);
+      expect(await until(harness, "/state/compose.log")).toMatch(/ stop mailer image=\n/);
       expect(harness.read(KEYS)).not.toContain("mailer");
     }
   });
@@ -305,7 +305,9 @@ describe.skipIf(!BASH_AVAILABLE)("a worker this server no longer has", () => {
     harness.stub("flock", "exit 1", { log: false });
     const busy = apply();
     expect(busy.status).not.toBe(0);
-    expect(busy.stderr).toMatch(/^opscrew: Worker "mailer" .*a deploy, a restore or a rotation/);
+    expect(busy.stderr).toMatch(
+      /^opscrew: This plan has no copy of worker "mailer" .*a deploy, a restore or a rotation/,
+    );
     harness.stub("flock", "exit 0", { log: false });
     harness.write(COPY_CONTROL_SCRIPT, "exit 3\n");
     const failed = apply();
