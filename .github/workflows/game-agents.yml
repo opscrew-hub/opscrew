@@ -13,6 +13,9 @@ on:
       - packages/server-agent/src/game-rcon/**
       - packages/server-agent/src/generated/game-controls.ts
       - packages/iac-templates/src/runtime/*game*
+      - packages/iac-templates/src/runtime/__fixtures__/game-rcon-*
+      - packages/connectors/ssh-host/src/native-game-agent.ts
+      - packages/plan-schema/src/game-server.ts
       - packages/iac-templates/src/pins.ts
       - .github/workflows/game-agents.yml
   pull_request:
@@ -23,6 +26,9 @@ on:
       - packages/server-agent/src/game-rcon/**
       - packages/server-agent/src/generated/game-controls.ts
       - packages/iac-templates/src/runtime/*game*
+      - packages/iac-templates/src/runtime/__fixtures__/game-rcon-*
+      - packages/connectors/ssh-host/src/native-game-agent.ts
+      - packages/plan-schema/src/game-server.ts
       - packages/iac-templates/src/pins.ts
       - .github/workflows/game-agents.yml
   workflow_dispatch:
