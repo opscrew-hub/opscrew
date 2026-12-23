@@ -193,7 +193,8 @@ game:
       - { name: query, protocol: udp, default: 2457, set: derived }
 ```
 
-Arma Reforger keeps its ports in its own config file, and writes the first one in two places:
+Arma Reforger keeps its ports in its own config file, and writes the first one in two places. Its
+third port is for RCON, which only OpsCrew's agent uses:
 
 ```yaml
 schemaVersion: 1
@@ -219,23 +220,40 @@ game:
         protocol: udp
         default: 17777
         set: [{ file: armarserver_config.json, format: json, pointer: /a2s/port }]
+      - { name: rcon, protocol: udp, default: 19999, set: agent, public: false }
+  agent:
+    enabled: true
+    console: linuxgsm
+    query: { protocol: a2s, port: 17777 }
+    rcon:
+      protocol: bercon
+      dialect: arma-reforger
+      port: 19999
+      passwordVar: RCON_PASSWORD
+    allowedActions: [status, restart, world-backup]
+    worldDir: profile
+    backupLimits: { dir: backups, maxCount: 5, minFreeDiskMb: 1024 }
+    controls:
+      - { id: players.list, version: 1, handler: players.list }
+      - { id: players.kick, version: 1, handler: players.kick }
 ```
+
+Without RCON, leave out the `rcon` port and the agent's `rcon` and `controls`.
 
 For each port:
 
 - `default` is the port the game uses on its own. Always write the game's normal ports, also for a
-  second game: here, in `app.publicPorts`, and in the agent's `query` when you set one. Design moves
-  them together.
+  second game: here, in `app.publicPorts`, and in the agent's `query` and `rcon` when you set them.
+  Design moves them together.
 - `set` says where the port is written:
   - `{ lgsm: port }` is a LinuxGSM setting. Its name is `port` or ends with `port`;
   - `{ file, format, pointer }` is a field in the game's config file. `file` is its path inside the
     game's `serverfiles` folder;
-  - `derived` means the game works this port out from another one, so OpsCrew writes nothing.
+  - `derived` means the game works this port out from another one, so OpsCrew writes nothing;
+  - `agent` is for the port of the agent's `rcon`. The agent writes it into the game's config,
+    together with [RCON's password](#the-rcon-password).
 - `public: false` marks a port only the server itself uses, such as RCON. OpsCrew keeps it apart
   from the other games' ports and never opens it. Leave it out of `app.publicPorts`.
-
-`set: agent` is for RCON through OpsCrew's agent on a native game. This version doesn't have that
-yet, so it refuses the setting.
 
 ### How OpsCrew picks the ports
 
