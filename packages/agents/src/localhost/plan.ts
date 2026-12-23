@@ -158,7 +158,7 @@ export function describeLocalPlan(plan: LocalPlan, hash: string): string {
     ),
     plan.purpose === "teardown"
       ? "OpsCrew removes only what it lists here: its own containers, networks and folders of this app, and its volumes only with --delete-data."
-      : "OpsCrew changes nothing on this computer it did not list here. Unlike a server's: no SSH, hardening, firewall, DNS records or Cloudflare; the ports on 127.0.0.1 only; certificates from OpsCrew's local CA; the services' data in Docker volumes; MySQL, if the app uses it, gets 4 minutes instead of 2 to become healthy on its first start.",
+      : "OpsCrew changes nothing on this computer it did not list here. Unlike a server's: no SSH, hardening, firewall, DNS records or Cloudflare; the ports on 127.0.0.1 only; certificates from OpsCrew's local CA; the services' data in Docker volumes; the Compose project named opscrew-<app>; no HSTS header; MySQL, if the app uses it, gets 4 minutes instead of 2 to become healthy on its first start.",
     `Local plan hash: ${hash}`,
   ].join("\n");
 }

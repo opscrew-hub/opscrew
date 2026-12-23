@@ -131,7 +131,9 @@ The stack is the production stack, with exactly these differences, each stated i
 - the data the server keeps in `/srv/data/<app>` kept in Docker volumes,
   `opscrew-<app>_<component>_data`;
 - MySQL gets 4 minutes instead of 2 to become healthy on its first start, since Docker runs in a
-  slower virtual machine on macOS and Windows.
+  slower virtual machine on macOS and Windows;
+- the Compose project named `opscrew-<app>`, apart from your own projects;
+- no HSTS header, since a browser would then insist on HTTPS for the `.localhost` name.
 
 The deploy itself is the production deploy: OpsCrew runs the same switch scripts a server runs,
 with this computer's shell, in `~/.opscrew/local/srv/apps/<app>` and `~/.opscrew/local/srv/edge`
