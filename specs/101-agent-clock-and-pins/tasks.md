@@ -4,7 +4,7 @@
   - **Owns:** `packages/server-agent/src/protocol.ts`, `packages/server-agent/src/session/**`, its
     generated bundle; the three game agent files under `packages/iac-templates/src/runtime/`; their
     tests and snapshots; `docs/guide/game-server-agent.md`, `docs/guide/dashboard*.md`
-  - **Accept:** FR-10101 to FR-10103. The clock is injected in tests.
+  - **Accept:** FR-10101 to FR-10103, and FR-10112. The clock is injected in tests.
   - **Effort:** medium.
 - [ ] T10102 The pinned backup (after T10101)
   - **Owns:** the game agent files, tests, snapshots and guide page of T10101

@@ -24,6 +24,12 @@ ceiling as today, and no new action or approval is needed.
   knows it: the container's start for Docker, the game process's own start for native LinuxGSM.
   When it is unknown or the game isn't running, `startedAt` is left out, never guessed.
 - **FR-10103:** the fields are optional in every schema, so older readers and agents keep working.
+- **FR-10112 (a native game that ended by itself):** when the game's unit is still up but none of its
+  processes is left, the native agent's `status` stays `exited` and also carries
+  `endedByItself: true`. After a stop through the agent or the unit, the unit is down and the field
+  is absent. It means that nobody stopped the unit, not that the game crashed: a quit typed in the
+  game's own console looks the same. The guide says so, and that `failed` means the unit's last
+  start or stop command failed, which stays until the next start that succeeds.
 
 ### The pin (part 2)
 
