@@ -7,7 +7,7 @@
  * Read-only.
  */
 import { plural } from "@opscrew/core";
-import { APP_SERVER, postgresPooler, serviceOf } from "@opscrew/plan-schema";
+import { APP_SERVER, postgresPooler, serversRunning, serviceOf } from "@opscrew/plan-schema";
 import { cheapestServerOffer } from "../../design/servers";
 import {
   type Basis,
@@ -72,7 +72,7 @@ function atSingleServerCeiling(
  */
 export function scalingRules(readings: Readings): Proposal[] {
   const { plan, flags } = readings;
-  if (!canHaveCopies(readings) || (plan.app.servers?.length ?? 0) > 0) return [];
+  if (!canHaveCopies(readings) || serversRunning(plan, APP_SERVER).length > 1) return [];
   const figures = readings.servers[APP_SERVER];
   if (figures === undefined) return [];
 
