@@ -180,6 +180,16 @@ async function change(
   flags: ChangeFlags,
 ): Promise<void> {
   refuseValuesInArguments(ctx, command, names, flags);
+  // In event mode standard input carries the client's answers, so it holds no value.
+  if (ctx.ui === "events" && command === "set" && flags.fromFile === undefined) {
+    throw new OpsCrewError(
+      "INTERACTIVE_REQUIRED",
+      "`opscrew values set` reads the value from standard input, which carries the client's answers in event mode. Nothing was changed.",
+      {
+        hint: `Run \`opscrew values set${givenFlags(flags)}${names.map((n) => ` ${n}`).join("")}\` in a terminal, or give the values in a file with \`--from-file <file>\`.`,
+      },
+    );
+  }
   const { app, name, flag } = await chooseEnvironment(ctx, flags, `values ${command}`);
   const again = `opscrew values ${command}${flag}`;
   const fromFile = command === "set" ? await fileValues(ctx, names, flags, again) : undefined;

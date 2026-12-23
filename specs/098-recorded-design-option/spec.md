@@ -1,6 +1,6 @@
 # Specification: The recorded design option (098)
 
-**Feature:** `098` · **Issue:** [#403](https://github.com/opscrew-hub/opscrew/issues/403) · **Target release:** 0.2.19
+**Feature:** `098` · **Issue:** [#403](https://github.com/opscrew-hub/opscrew/issues/403) · **Target release:** 0.2.18
 
 ## Goal
 

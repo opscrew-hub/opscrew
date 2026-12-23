@@ -1,0 +1,7 @@
+source "https://rubygems.org"
+
+# The oldest gems OpsCrew's Falcon image takes.
+gem "async-container", "0.37.0"
+gem "async-http", "0.94.2"
+gem "falcon", "0.55.2"
+gem "rack"

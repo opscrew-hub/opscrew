@@ -144,6 +144,8 @@ export {
 } from "./python/sizer";
 export { imageDigest } from "./registry";
 export * from "./render";
+export type { RubyBuiltApp } from "./ruby/dockerfile";
+export { rubySizing } from "./ruby/sizer";
 export * from "./runbook";
 export * from "./runtime";
 export {

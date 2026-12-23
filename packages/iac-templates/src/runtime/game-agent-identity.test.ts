@@ -1,6 +1,7 @@
 // Byte identity of plans without typed config grants (feature 089, spec SC-8901, plan.md D8):
 // every game fixture plan renders its agent script, its bounds manifest (version 1), Compose, the
 // deploy steps and the approval note as the committed snapshots, recorded before typed mode existed.
+// The agent's script itself changes with each feature of its own (101): only its hash moves then.
 // A pin refresh changes none of them: pins are written as placeholders, as the other snapshots do.
 import { sha256Hex } from "@opscrew/core";
 import {
@@ -115,7 +116,7 @@ const PLANS: readonly (readonly [string, () => DeployPlan])[] = [
 
 /**
  * One output: its text with its SHA-256, or with `hashOnly` its SHA-256 alone, for the large ones
- * (the agent script, whose text is `__fixtures__/game-agent-0.2.17.mjs`, and the workflow files).
+ * (the agent script and the workflow files).
  * Pins are placeholders before hashing, so a pin refresh changes no hash.
  */
 function section(name: string, content: string | undefined, hashOnly = false): string {

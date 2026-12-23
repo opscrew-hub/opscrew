@@ -24,6 +24,10 @@ Supported `--plan-only` commands include `provision`, `destroy`, `promote`, `rol
 `rotate`, `retarget`, `secure --close-public-ssh|--open-public-ssh`, `addon enable|disable`,
 `portainer enable|disable`, `start`, `stop`, `restart`, and `values set|unset`.
 
+`opscrew design` in a workflow keeps the design option the plan records, and stops without changing
+the plan when it can't: see
+[Designing an environment again](environments.md#designing-an-environment-again).
+
 ## Global flags for Actions runs
 
 Pass these flags before the subcommand (or set the matching environment variables):

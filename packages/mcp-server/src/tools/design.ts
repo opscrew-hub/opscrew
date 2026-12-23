@@ -170,6 +170,13 @@ function componentText(preview: Pick<DesignPreview, "lines">): string[] {
   return ["What runs next to the app:", ...preview.lines.map((line) => `- ${line}`), ""];
 }
 
+/** Which option the saved plan is on now, when it records one that is still on offer. */
+function currentText({ currentId }: Pick<DesignPreview, "currentId">): string[] {
+  return currentId === undefined
+    ? []
+    : [`The saved plan uses ${currentId} now; keep it unless the user wants another.`];
+}
+
 /** Plain-text block for one option. */
 function renderOption(option: DesignOption): string {
   // Nor does a hosting account have a price or a budget to fit.
@@ -308,6 +315,7 @@ export function registerDesignTools(
             ...result.options.map(renderOption),
             "",
             ...componentText(result),
+            ...currentText(result),
             `After the user agrees, call opscrew_select_design with the option id (${recommended?.id ?? result.options[0]?.id}).`,
           ].join("\n");
           return {
@@ -315,6 +323,7 @@ export function registerDesignTools(
             data: {
               options: result.options.map(optionData),
               recommendedId: recommended?.id,
+              currentId: result.currentId,
               ...(unpriced === "own" ? { ownServer: true } : { portainer: true }),
               components: result.components,
               warnings: result.warnings,
@@ -329,6 +338,7 @@ export function registerDesignTools(
             ...result.options.map(renderOption),
             "",
             ...componentText(result),
+            ...currentText(result),
             `After the user agrees, call opscrew_select_design with the option id (${recommended?.id ?? result.options[0]?.id}).`,
           ].join("\n");
           return {
@@ -336,6 +346,7 @@ export function registerDesignTools(
             data: {
               options: result.options,
               recommendedId: recommended?.id,
+              currentId: result.currentId,
               hosting: true,
               warnings: result.warnings,
             },
@@ -355,6 +366,7 @@ export function registerDesignTools(
             ...result.options.map(renderOption),
             "",
             ...(fitting ? [] : ["The option does not fit the budget."]),
+            ...currentText(result),
             `After the user agrees, call opscrew_select_design with the option id (${recommended?.id ?? result.options[0]?.id}).`,
           ].join("\n");
           return {
@@ -362,6 +374,7 @@ export function registerDesignTools(
             data: {
               options: result.options,
               recommendedId: recommended?.id,
+              currentId: result.currentId,
               priceSource: result.priceSource,
               budget: requirements.budgetMonthly,
               fitsBudget: fitting,
@@ -381,6 +394,7 @@ export function registerDesignTools(
           "",
           ...componentText(result),
           ...(fitting ? [] : ["None of the options fits the budget."]),
+          ...currentText(result),
           `OpsCrew recommends ${recommended?.id ?? "the first option"}. After the user chooses, call opscrew_select_design with the option id.`,
         ].join("\n");
         return {
@@ -388,6 +402,7 @@ export function registerDesignTools(
           data: {
             options: result.options,
             recommendedId: recommended?.id,
+            currentId: result.currentId,
             priceSource: result.priceSource,
             budget: requirements.budgetMonthly,
             fitsBudget: fitting,

@@ -116,7 +116,11 @@ function sourcePattern(source: string): RegExp {
  * among `files`; when several share the name, none of them is read, so a script the image never
  * runs can't refuse the plan.
  */
-function startScripts(dockerfile: string, files: readonly string[], context: string): string[] {
+export function startScripts(
+  dockerfile: string,
+  files: readonly string[],
+  context: string,
+): string[] {
   const inContext = (path: string) => posix.normalize(posix.join(context, path));
   const has = (path: string) => files.includes(path);
   let workdir = "/";
@@ -220,7 +224,7 @@ function underMainGuard(content: string, line: number): boolean {
 }
 
 /** A finding as one line: its title, where it is, what is wrong and what to do. */
-function lineOf(finding: Finding, note = ""): string {
+export function lineOf(finding: Finding, note = ""): string {
   const { file, line } = finding;
   const place = file === undefined ? "" : ` (${file}${line === undefined ? "" : `:${line}`})`;
   return `${finding.title}${place}: ${finding.description} ${finding.remediation}${note}`;

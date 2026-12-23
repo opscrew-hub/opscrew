@@ -58,6 +58,11 @@ export interface CodeChangeSignals {
   trustedProxy?: readonly TrustedProxyFinding[];
   /** Existing `.dockerignore` and `<Dockerfile>.dockerignore` contents keyed by repo-relative path (#374). */
   dockerignores?: Readonly<Record<string, string>>;
+  /**
+   * Files that hold a package registry's token, which `.dockerignore` keeps out of OpsCrew's Ruby
+   * image (feature 085); design's Ruby step sets them.
+   */
+  npmTokenFiles?: readonly string[];
   /** Existing `.env.example` (or sample/template) path and content for names-only drift checks (#374). */
   envExample?: { path: string; content: string };
 }
@@ -381,7 +386,11 @@ export function deriveCodeChanges(
           signals.files === undefined
             ? undefined
             : filesInBuildContext(signals.files, buildContextFor(facts, builder));
-        const { missing, conflicts } = analyzeDockerignore(existingContent, contextFiles);
+        const { missing, conflicts } = analyzeDockerignore(
+          existingContent,
+          contextFiles,
+          signals.npmTokenFiles,
+        );
         if (missing.length > 0) {
           const preview = missing.slice(0, 4).join(", ");
           const more = missing.length > 4 ? `, +${missing.length - 4} more` : "";
