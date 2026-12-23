@@ -65,6 +65,7 @@ import {
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { ordersInLocation } from "@opscrew/providers";
+import { closedPublicPorts } from "@opscrew/secops";
 import { z } from "zod";
 import { runAwsProvision } from "../aws";
 import {
@@ -893,14 +894,14 @@ async function provisionFlow(
         })
       : [];
   for (const line of restarts) deps.reporter.warn(line);
-  if (sharedHost === undefined) {
-    await requireSharedPortsListed(deps, plan, {
+  const portsUnseen =
+    sharedHost === undefined &&
+    (await requireSharedPortsListed(deps, plan, {
       reach: beforeApply(plan),
       again: rerun,
       options,
       services: lookOnce,
-    });
-  }
+    }));
   // Managed cloud load balancers are not yet supported on servers shared by multiple apps (030):
   // their private-network CIDRs and :18090 bindings assume dedicated web servers for this app.
   if (usesManagedLoadBalancer(plan) && sharedHost !== undefined) {
@@ -1786,6 +1787,13 @@ async function provisionFlow(
         ...(services.sleep !== undefined ? { sleep: services.sleep } : {}),
         ...(approvalNotes.length > 0 ? { notes: approvalNotes } : {}),
       });
+  // What the plan closes while OpsCrew doesn't know every other app's ports: said once it is made.
+  const warnClosed = (saved: Pick<SavedPlan, "planJson">): string[] => {
+    const warning = portsUnseen ? closedPortsWarning(saved, plan) : undefined;
+    if (warning === undefined) return [];
+    deps.reporter.warn(warning);
+    return [warning];
+  };
   // A server the plan removes at a provider that cancels it at the end of its term.
   const cancel = { deps, plan, services, command, phase };
   let applied: Awaited<ReturnType<typeof planAndApply>>;
@@ -1820,6 +1828,7 @@ async function provisionFlow(
         if (nativeToDockerNote !== undefined) nativeToDockerNoteShown = true;
         return [
           ...first.hooks.approvalNotes(saved),
+          ...warnClosed(saved),
           ...(nativeToDockerNote === undefined ? [] : [nativeToDockerNote]),
           ...removalNotes(
             plan,
@@ -1874,6 +1883,7 @@ async function provisionFlow(
     }
     throw first.stopped(error);
   }
+  if (options.planOnly === true && applied.plan !== undefined) warnClosed(applied.plan);
   // Applied, or nothing left to apply: no apply of this environment stopped halfway any more.
   if (options.planOnly !== true) await clearApplyMarker(deps);
   // After an apply that imported servers the state holds them, so the root's main.tf goes back to
@@ -3342,10 +3352,13 @@ async function appServerChanges(
  * app's own is refused too (`requirePortsApart`). It looks at every deployed server whose firewall
  * OpsCrew renders from the plan's ports (`rendersServerFirewall`), whether or not the plan lists
  * other apps' ports. When the server can't be looked at, it refuses only when the plan lists other
- * apps' ports and the app was deployed before (`deployment.firstDeployAt`); otherwise it warns and
- * goes on, since a port the plan never listed was never open, so going on closes nothing. When an
- * app's record there can't be read, it refuses. `--skip-other-apps-check` only warns in both cases;
- * the flag is no part of any plan or its hash.
+ * apps' ports and the app's first deploy was checked (`deployment.firstDeployAt`, set by verify);
+ * otherwise it warns and goes on. The ports the plan lists stay open either way, so going on harms
+ * no app a current plan knows of; a plan from before another app joined closes that app's ports,
+ * which {@link closedPortsWarning} names once the infrastructure is planned. When an app's record
+ * there can't be read, it refuses. `--skip-other-apps-check` only warns in both cases; the flag is
+ * no part of any plan or its hash.
+ * @returns whether the run goes on without knowing every other app's ports.
  */
 async function requireSharedPortsListed(
   deps: PhaseDeps,
@@ -3356,9 +3369,9 @@ async function requireSharedPortsListed(
     options: ProvisionOptions;
     services: ProvisionServices;
   },
-): Promise<void> {
+): Promise<boolean> {
   const { target } = plan;
-  if (!rendersServerFirewall(target) || !hasDeployment(plan)) return;
+  if (!rendersServerFirewall(target) || !hasDeployment(plan)) return false;
   const { again } = input;
   const skip = input.options.skipOtherAppsCheck === true;
   const found = await otherAppsOnServer(deps, input.reach, {
@@ -3368,14 +3381,14 @@ async function requireSharedPortsListed(
     const why = `OpsCrew couldn't look at the server for other apps (${found.reason}), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists every other app's public ports`;
     if (skip) {
       deps.reporter.warn(`${why}, and is going on as you asked (--skip-other-apps-check).`);
-      return;
+      return true;
     }
     const listsPorts = (target.sharedPorts ?? []).length > 0;
     if (!listsPorts || plan.deployment.firstDeployAt === undefined) {
       deps.reporter.warn(
-        `${why}. It goes on: ${listsPorts ? "this app was never deployed, so no other app relies on them yet" : "the plan lists none, so this closes no port that was open"}. If another app shares this server, run \`opscrew design\` once the server can be reached, which lists its public ports.`,
+        `${why}. It goes on: the ports listed there stay open, and the server's firewall closes another app's port that isn't listed. If another app shares this server, run \`opscrew design\` once the server can be reached, which lists its public ports.`,
       );
-      return;
+      return true;
     }
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
@@ -3407,20 +3420,35 @@ async function requireSharedPortsListed(
   }
   // A record OpsCrew can't read never counts as an app without ports. Only its name is shown.
   const { unreadable } = found;
-  if (unreadable.length === 0) return;
+  if (unreadable.length === 0) return false;
   const one = unreadable.length === 1;
   const why = `The server also runs ${listText(unreadable.map((app) => `"${app}"`))}, whose ${one ? "record" : "records"} on the server OpsCrew can't read (written by a newer OpsCrew, or damaged), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists ${one ? "its" : "their"} public ports`;
   if (skip) {
     deps.reporter.warn(
       `${why}; going on as you asked (--skip-other-apps-check), the server's firewall may close them.`,
     );
-    return;
+    return true;
   }
   throw refusedBeforeChange(
     "PHASE_PRECONDITION",
     `${why}.`,
     `Provision ${one ? "it" : "each one"} again with a current OpsCrew in ${one ? "its" : "each one's"} repository, then run \`opscrew design\` here, which lists the other apps' public ports, and \`${again}\` again; or run \`${again} --skip-other-apps-check\` to go on without checking ${one ? "its" : "their"} ports.`,
   );
+}
+
+/**
+ * The warning of a run that doesn't know every other app's public ports, once its infrastructure
+ * plan (`saved`) closes ports that are open now, naming them: a plan.yaml from before another app
+ * joined closes that app's. `undefined` when it closes none.
+ */
+function closedPortsWarning(
+  saved: Pick<SavedPlan, "planJson">,
+  plan: DeployPlan,
+): string | undefined {
+  const closed = closedPublicPorts(saved.planJson, plan.target.provider);
+  if (closed.length === 0) return undefined;
+  const one = closed.length === 1;
+  return `This plan closes ${listText(closed)} in the server's firewall, which ${one ? "is" : "are"} open now, and OpsCrew couldn't check whether another app on the server uses ${one ? "it" : "them"}. If one does, don't approve this plan: run \`opscrew design\` once the server can be reached, which lists the other apps' ports.`;
 }
 
 /**

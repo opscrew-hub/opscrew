@@ -710,8 +710,10 @@ describe.skipIf(!findExecutable("git"))(
         const t = await provisionWith(plan, rendered(), { fails: unreachable() });
         const warning = wentOnUnseen(t);
         expect(warning).toContain(
-          "It goes on: the plan lists none, so this closes no port that was open.",
+          "It goes on: the ports listed there stay open, and the server's firewall closes another app's port that isn't listed.",
         );
+        // This plan closes nothing, so no line names a port.
+        expect(t.printed()).not.toContain("This plan closes");
         expect(warning).toContain("run `opscrew design` once the server can be reached");
         expect(t.server.inspections).toHaveLength(1);
       });
@@ -740,12 +742,72 @@ describe.skipIf(!findExecutable("git"))(
       });
 
       it("warns and goes on again after a first provision whose wait for SSH failed", async () => {
-        // The server was created, so the plan has its apply and no first deploy yet; its ports
-        // listed for another app can't be relied on by anyone.
+        // The server was created, so the plan has its apply and no checked deploy yet. Another app
+        // can have joined since: the ports the plan lists for it stay open, so going on is safe.
         for (const plan of [deployedPlan("cx23"), listing([2466])]) {
           expect(plan.deployment.firstDeployAt).toBeUndefined();
-          wentOnUnseen(await provisionWith(plan, rendered(), { fails: unreachable() }));
+          const t = await provisionWith(plan, rendered(), { fails: unreachable() });
+          expect(wentOnUnseen(t)).toContain("the ports listed there stay open");
+          expect(t.printed()).not.toContain("never deployed");
+          expect(t.printed()).not.toContain("This plan closes");
         }
+      });
+
+      it("names a public port the plan closes when the server can't be reached, before the approval and in it (R1)", async () => {
+        const rule = (protocol: string, port: string) => ({
+          direction: "in",
+          protocol,
+          port,
+          source_ips: OPEN,
+        });
+        const web = [rule("tcp", "22"), rule("tcp", "80"), rule("tcp", "443"), rule("udp", "443")];
+        const firewall = "module.server.hcloud_firewall.this";
+        const t = await firstAppProject(
+          deployedPlan("cx23"),
+          rendered(),
+          { fails: unreachable() },
+          {
+            changes: [
+              {
+                address: firewall,
+                type: "hcloud_firewall",
+                name: "this",
+                provider: "registry.opentofu.org/hetznercloud/hcloud",
+                action: "update",
+              },
+            ],
+            planJson: {
+              ...(planJsonFor() as Record<string, unknown>),
+              resource_changes: [
+                {
+                  address: firewall,
+                  type: "hcloud_firewall",
+                  name: "this",
+                  change: {
+                    actions: ["update"],
+                    before: { rule: [...web, rule("udp", "2466")] },
+                    after: { rule: web },
+                  },
+                },
+              ],
+            },
+          },
+        );
+        const closes =
+          "This plan closes 2466/udp in the server's firewall, which is open now, and OpsCrew couldn't check whether another app on the server uses it. If one does, don't approve this plan: run `opscrew design` once the server can be reached, which lists the other apps' ports.";
+        const warned = () =>
+          t.deps.reporter.lines.filter((line) => line.level === "warn" && line.message === closes);
+        const planned = await t.provision();
+        wentOnUnseen({ ...t, ...planned });
+        expect(warned()).toHaveLength(1);
+
+        await t.provision({
+          planOnly: false,
+          approveHashes: [planned.result?.planHash as string],
+        });
+        expect(warned()).toHaveLength(2);
+        const approval = t.handler.requests.find((request) => request.kind === "iac-apply");
+        expect(approval?.details).toContain(closes);
       });
 
       it("warns and goes on without the app's deploy key on this computer when no port is listed", async () => {

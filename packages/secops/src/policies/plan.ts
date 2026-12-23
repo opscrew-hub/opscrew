@@ -728,6 +728,64 @@ function storedFirewallResult(
   };
 }
 
+/**
+ * The app's public ports the plan closes in the cloud firewall of its server at `providerId`, as
+ * `<port>/<protocol>`, sorted: open to the whole internet before (the change's `before`, the
+ * engine's state) and in no rule after. SSH and the web ports aren't among them. Empty for a server
+ * whose firewall is its own (`firewallCheck` `server`: {@link serverFirewallUpdates} lists its
+ * changes), and when the plan's rules can't be read.
+ */
+export function closedPublicPorts(planJson: unknown, providerId: string): string[] {
+  const provider = PROVIDERS.find((item) => item.id === providerId);
+  if (provider === undefined || provider.firewallCheck === "server") return [];
+  // A provider may keep every rule in one resource or one resource per rule: all of them together.
+  const appFirewall = (resource: PlannedResourceJson) => {
+    const prefix = modulePrefix(resource.address);
+    return (
+      (prefix === "" || prefix === "module.server.") &&
+      isFirewall(resource, provider.firewall, new Set([prefix]))
+    );
+  };
+  const inbound = (resources: PlannedResourceJson[]) =>
+    resources
+      .filter(appFirewall)
+      .flatMap((resource) => provider.rules(resource))
+      .filter((rule) => (rule.direction ?? "in") === "in")
+      .map((rule) => ({
+        port: `${rule.port ?? ""}/${(rule.protocol ?? "").toLowerCase()}`,
+        open: (rule.source_ips ?? []).some((ip) => OPEN_TO_ALL.has(ip)),
+      }));
+  const after = new Set(inbound(plannedResources(planJson)).map((rule) => rule.port));
+  // A firewall always lets something in (SSH or the web ports): none is one the plan can't tell yet.
+  if (after.size === 0) return [];
+  const web = new Set(["22/tcp", "80/tcp", "443/tcp", "443/udp"]);
+  const closed = inbound(priorResources(planJson))
+    .filter(({ port, open }) => open && /^\d+\/(?:tcp|udp)$/.test(port))
+    .map(({ port }) => port)
+    .filter((port) => !web.has(port) && !after.has(port));
+  return [...new Set(closed)].sort((a, b) => Number.parseInt(a, 10) - Number.parseInt(b, 10));
+}
+
+/** The resources of `resource_changes` as they are before the plan: each change's `before`. */
+function priorResources(planJson: unknown): PlannedResourceJson[] {
+  const changes = isRecord(planJson) ? planJson.resource_changes : undefined;
+  return (Array.isArray(changes) ? changes : []).flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.address !== "string" || !isRecord(entry.change)) return [];
+    const { type, name, address } = entry;
+    const { before } = entry.change;
+    if (typeof type !== "string" || !isRecord(before)) return [];
+    return [
+      {
+        address,
+        type,
+        name: typeof name === "string" ? name : address,
+        values: before,
+        unknown: {},
+      },
+    ];
+  });
+}
+
 /** Module prefix of a resource address (e.g. `"module.server."`), or `""` at root. */
 function modulePrefix(address: string): string {
   return /^(module\.[^.]+\.)/.exec(address)?.[1] ?? "";
