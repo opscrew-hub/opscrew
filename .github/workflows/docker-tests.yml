@@ -3,6 +3,10 @@
 #
 #   gh workflow run docker-tests.yml --ref <branch> \
 #     -f package=@opscrew/iac-templates -f files="src/runtime/agent.docker.test.ts"
+#
+# The files run one after another: they share one Docker, where each removes the images it pulled and
+# some check that nothing is left, so a file running beside another sees or removes what is the
+# other's.
 name: Docker tests
 
 on:
@@ -16,6 +20,11 @@ on:
           - "@opscrew/iac-templates"
           - "@opscrew/connector-ssh-host"
           - "@opscrew/agents"
+          - "@opscrew/connector-docker"
+          - "@opscrew/connector-portainer"
+          - "@opscrew/connector-sftp"
+          - "@opscrew/provider-aws"
+          - "@opscrew/secops"
           - opscrew
       files:
         description: The test files or folders, from the package's folder, with spaces between them
@@ -47,6 +56,17 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.1
+          tofu_wrapper: false
+      - name: The runner
+        run: |
+          uname -srm
+          docker version --format '{{.Server.Version}}'
+          docker compose version
+          free -m
+          df -h /
       - name: The chosen tests
         env:
           OPSCREW_DOCKER_TESTS: "1"
@@ -59,4 +79,4 @@ jobs:
           for file in "${files[@]}"; do
             [[ "$file" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ ]] || { echo "::error::Not a test path: $file"; exit 1; }
           done
-          pnpm --filter "$PACKAGE" exec vitest run --reporter=verbose "${files[@]}"
+          pnpm --filter "$PACKAGE" exec vitest run --no-file-parallelism --reporter=verbose "${files[@]}"
