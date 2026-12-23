@@ -326,12 +326,13 @@ function indexProposals(db: DatabaseReading): Proposal[] {
 /**
  * A standby's slot (057, plan.md design 6.): at `unreserved` the primary keeps more changes for the
  * standby than its limit allows and may drop the ones it still needs, so a warning with the bytes
- * left (`safe_wal_size`) and what to check; at `lost` it dropped them, so the standby must be
- * copied again. With a slot in order, a standby that isn't connected to its primary. Nothing for a
+ * left (`safe_wal_size`) and what to check; at `lost` it dropped them, or it has no such slot,
+ * so the standby must be copied again. With a slot in order, a standby that isn't connected to its primary. Nothing for a
  * connected one at `reserved` or `extended`. The scheduled check says the same ({@link STANDBY_ALERTS}).
  */
 function replicaFindings(replica: ReplicaReading, flags: string): Proposal[] {
-  const status = replica.slot?.walStatus;
+  // Without its slot the primary keeps nothing for it: `status` and the scheduled check say so too.
+  const status = replica.slot === undefined ? "lost" : replica.slot.walStatus;
   const words = databaseWords(replica.server, replica.service);
   if (status === "unreserved") {
     const left = replica.slot?.safeWalBytes ?? 0;

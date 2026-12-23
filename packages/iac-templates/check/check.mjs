@@ -130,7 +130,8 @@ export const CHECK_COMMAND = [
 /**
  * What an app with a PostgreSQL standby adds before the loop's end: a copy of `STANDBY_READ` in
  * OpsCrew's `@opscrew/connector-ssh-host`. For each such database, `scheduled <app> standby <db>`,
- * then `connected <standby>`, `slot <slot> <wal_status>` and, when all of it was read, `read`.
+ * then `connected <standby>`, `slot <slot> <wal_status>` and, when all of it was read, `read`. The
+ * databases of a server have 30 seconds together, so that the disk's figures arrive in time.
  */
 const STANDBY_READ = [
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
@@ -138,15 +139,17 @@ const STANDBY_READ = [
   "test -f $f || continue;",
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
   "s=${f%/*}; s=${s##*/};",
-  "case $s in *[!a-z0-9-]*) continue;; esac;",
-  "timeout 20 docker compose -p $a exec -T -e PGOPTIONS='-c statement_timeout=5000 -c default_transaction_read_only=on' $s",
+  "case $s in -*|*[!a-z0-9-]*) continue;; esac;",
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "e=${e:-$(($(date +%s)+30))}; n=$((e-$(date +%s))); test $n -gt 0 || continue; test $n -lt 20 || n=20;",
+  "timeout -s KILL $n docker compose -p $a exec -T -e PGOPTIONS='-c statement_timeout=5000 -c default_transaction_read_only=on' $s",
   "psql -X -q -At -v ON_ERROR_STOP=1 -U app -d app",
   "-c 'SELECT 1, application_name, state FROM pg_stat_replication'",
   "-c 'SELECT 2, slot_name, wal_status FROM pg_replication_slots'",
   "-c 'SELECT 3, pg_is_in_recovery(), 0'",
   "</dev/null 2>/dev/null | sed -nE",
   "'s/^1\\|([a-z][a-z0-9-]*)\\|([a-z]+)$/scheduled '$a' standby '$s' connected \\1/p;",
-  "s/^2\\|([a-z0-9_]+)\\|([a-z]+)$/scheduled '$a' standby '$s' slot \\1 \\2/p;",
+  "s/^2\\|([a-z0-9_]+)\\|([a-z]*)$/scheduled '$a' standby '$s' slot \\1 \\2/p;",
   "s/^3\\|f\\|0$/scheduled '$a' standby '$s' read/p';",
   "done;",
 ].join(" ");
@@ -1286,7 +1289,8 @@ async function checkCrypt(check, intervalMinutes, read, io, lockedEnvs) {
 /**
  * What the primary of a PostgreSQL standby says of it, from the `scheduled <app> standby <db>`
  * lines of its answer: `read` when it was read in full, `connected` when the standby is connected
- * and `slot`, its slot's `wal_status`. Undefined without those lines.
+ * and `slot`, its slot's `wal_status`: `lost` when the primary has no such slot, as it then keeps
+ * nothing for the standby. Undefined without those lines.
  */
 function standbyState(output, app, { service, standby, slot }) {
   const prefix = `scheduled ${app} standby ${service} `;
@@ -1295,16 +1299,20 @@ function standbyState(output, app, { service, standby, slot }) {
     .filter((line) => line.startsWith(prefix))
     .map((line) => line.slice(prefix.length).trim());
   if (!lines.includes("read")) return undefined;
+  const found = lines
+    .map((line) => line.split(" "))
+    .find(([what, name]) => what === "slot" && name === slot);
   return {
     connected: lines.includes(`connected ${standby}`),
-    slot: lines.find((line) => line.startsWith(`slot ${slot} `))?.slice(`slot ${slot} `.length),
+    // A slot not in use yet has no status.
+    slot: found === undefined ? "lost" : (found[2] ?? ""),
   };
 }
 
 /**
  * The app's PostgreSQL standby, as its primary tells it: a failure when the primary dropped changes
- * it needs, may soon, or has no standby connected in any of `tries` reads (a restart takes
- * seconds). Unknown when the answer has no line on it: the server's check key is an older
+ * it needs or has no slot for it, may drop them soon, or has no standby connected in any of `tries`
+ * reads (a restart takes seconds). Unknown when the answer has no line on it: the server's check key is an older
  * OpsCrew's, the database didn't answer, or the app's data is locked.
  */
 async function checkStandby(check, t, read, readAgain, io) {

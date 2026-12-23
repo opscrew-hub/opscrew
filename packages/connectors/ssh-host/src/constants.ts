@@ -438,10 +438,12 @@ const CRYPT_READ =
 /**
  * The part only a server of an app with a PostgreSQL standby (057) gets ({@link checkKeyCommand}'s
  * `standby`, feature 100): for each service of the app with a standby (`services/<db>/pg_hba.conf`
- * in its folder), two fixed `SELECT`s in the database's container, read-only and bounded, printed as
+ * in its folder), three fixed `SELECT`s in the database's container, read-only and bounded, printed as
  * `scheduled <app> standby <db> connected <standby>` for each standby connected, `… slot <slot>
  * <wal_status>` for each slot and, when all of it was read on a primary, `… read`. Nothing when
- * the database didn't answer, or is itself a standby: the check then says it doesn't know. Only
+ * the database didn't answer, or is itself a standby: the check then says it doesn't know. All the
+ * databases of the server have 30 seconds together, at most 20 each: the check gives the login and
+ * everything the key reads 60, and the disk's figures, printed first, must not be lost with them. Only
  * names and states in these forms are printed. Without `"`, as it sits inside `command="..."`.
  */
 const STANDBY_READ = [
@@ -450,15 +452,17 @@ const STANDBY_READ = [
   "test -f $f || continue;",
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
   "s=${f%/*}; s=${s##*/};",
-  "case $s in *[!a-z0-9-]*) continue;; esac;",
-  "timeout 20 docker compose -p $a exec -T -e PGOPTIONS='-c statement_timeout=5000 -c default_transaction_read_only=on' $s",
+  "case $s in -*|*[!a-z0-9-]*) continue;; esac;",
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "e=${e:-$(($(date +%s)+30))}; n=$((e-$(date +%s))); test $n -gt 0 || continue; test $n -lt 20 || n=20;",
+  "timeout -s KILL $n docker compose -p $a exec -T -e PGOPTIONS='-c statement_timeout=5000 -c default_transaction_read_only=on' $s",
   "psql -X -q -At -v ON_ERROR_STOP=1 -U app -d app",
   "-c 'SELECT 1, application_name, state FROM pg_stat_replication'",
   "-c 'SELECT 2, slot_name, wal_status FROM pg_replication_slots'",
   "-c 'SELECT 3, pg_is_in_recovery(), 0'",
   "</dev/null 2>/dev/null | sed -nE",
   "'s/^1\\|([a-z][a-z0-9-]*)\\|([a-z]+)$/scheduled '$a' standby '$s' connected \\1/p;",
-  "s/^2\\|([a-z0-9_]+)\\|([a-z]+)$/scheduled '$a' standby '$s' slot \\1 \\2/p;",
+  "s/^2\\|([a-z0-9_]+)\\|([a-z]*)$/scheduled '$a' standby '$s' slot \\1 \\2/p;",
   "s/^3\\|f\\|0$/scheduled '$a' standby '$s' read/p';",
   "done;",
 ].join(" ");
