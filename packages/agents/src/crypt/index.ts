@@ -1,3 +1,4 @@
+export { copiesText, type DataCopy, dataCopies, requireOneCopy } from "./copies";
 export {
   isDataEncrypted,
   readUnlockedState,

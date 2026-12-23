@@ -3,11 +3,18 @@
  * and formats the `opscrew status` Data line and last five unlock log lines. Produces nothing for
  * environments without `plan.dataEncryption`.
  */
-import { type CryptFacts, cryptInspectScript, parseCryptFacts } from "@opscrew/connector-ssh-host";
+import {
+  type CryptFacts,
+  cryptInspectScript,
+  inspectCryptMoveInventory,
+  parseCryptFacts,
+} from "@opscrew/connector-ssh-host";
 import { errorText, isUserFacingError } from "@opscrew/core";
+import { IMAGES } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { isDataEncrypted } from "../crypt";
+import { copiesText, type DataCopy, dataCopies, isDataEncrypted } from "../crypt";
+import { commandFlags } from "../environments/choice";
 import { hasDeployment } from "../shared";
 import { READ_TIMEOUT_MS } from "../snapshot/hosts";
 import type { ComponentStatusOptions } from "./run";
@@ -23,6 +30,10 @@ export interface CryptStatus {
   unlockedBy?: string;
   bootAt?: string;
   unlockLog: string[];
+  /** The app's data that is still unencrypted on the server's disk, when there is any. */
+  unencrypted?: DataCopy[];
+  /** `opscrew provision` for this environment, which finishes the move of {@link unencrypted}. */
+  finishWith?: string;
 }
 
 const SOURCE_LABELS: Readonly<Record<string, string>> = {
@@ -65,6 +76,9 @@ export function cryptStatusLines(status: CryptStatus): string[] {
         ? `locked since the server started at ${status.bootAt}`
         : "locked since the server started";
     dataLine = `Data: encrypted (${descriptor}), ${since}`;
+  }
+  if (status.unencrypted !== undefined && status.unencrypted.length > 0) {
+    dataLine += `. But unencrypted data is still on the server's disk: ${copiesText(status.unencrypted)}. Run \`${status.finishWith ?? "opscrew provision"}\` to finish: it moves the data in, or says how to go on when the encrypted volume holds data too`;
   }
   if (status.unlockLog.length === 0) return [dataLine];
   return [dataLine, "Recent unlocks:", ...status.unlockLog.slice(-5).map((line) => `  ${line}`)];
@@ -151,8 +165,22 @@ export async function cryptStatusReport(
       decision: "allow",
     });
     const crypt = toCryptStatus(plan, facts, bootEpoch);
+    // The folders and volumes left on the disk are root's.
+    const left = await inspectCryptMoveInventory(remote, plan.app.name, "in", {
+      rootImage: IMAGES.caddy.ref,
+    }).then(dataCopies, () => undefined);
+    if (left !== undefined && left.length > 0) {
+      const { root, environment, app } = deps.paths;
+      crypt.unencrypted = left;
+      crypt.finishWith = `opscrew provision${await commandFlags(root, environment, app)}`;
+    }
     return {
-      lines: cryptStatusLines(crypt).map((line) => deps.redactor.redact(line)),
+      lines: [
+        ...cryptStatusLines(crypt),
+        ...(left === undefined
+          ? ["  OpsCrew could not check whether unencrypted data is left on the server's disk."]
+          : []),
+      ].map((line) => deps.redactor.redact(line)),
       crypt,
     };
   } catch (error) {

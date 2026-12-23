@@ -329,6 +329,7 @@ export {
   CRYPT_LOG_LINE_RE,
   CRYPT_MARKER_FILE,
   CRYPT_MOUNT_OPTIONS,
+  CRYPT_MOVE_UNFINISHED,
   CRYPT_RUN_DIR,
   CRYPT_SCRIPT_VERSION,
   CRYPT_SUDOERS_DIR,
@@ -377,6 +378,7 @@ export {
 } from "./crypt-files";
 export {
   type ApplyCryptMoveOptions,
+  aboutSize,
   applyCryptMoveIn,
   applyCryptMoveOut,
   CRYPT_MOVE_BACKUP_NOTICE,

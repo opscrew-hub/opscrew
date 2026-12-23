@@ -31,6 +31,7 @@ import {
   dataCryptStepScripts,
   type HostFacts,
   type HostPlan,
+  inspectCryptMoveInventory,
   inspectDataCrypt,
   planAddon,
   planCryptMoveIn,
@@ -58,6 +59,7 @@ import {
 } from "@opscrew/secops";
 import type { CheckSettings } from "../check/settings";
 import type { PhaseDeps } from "../context";
+import { requireOneCopy } from "../crypt/copies";
 import { lockedSentenceForPlan } from "../crypt/sentence";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { knownRecipients, sopsBinary } from "../secrets/store";
@@ -70,6 +72,7 @@ import {
 import { restrictPrivateKeyPermissions } from "../shared/key-permissions";
 import { ensureSecretFile, readSecretFile, type SecretFile } from "../shared/secret-files";
 import { generateEd25519KeyPair } from "../shared/ssh-keys";
+import { follows } from "./plan-steps";
 
 /** Secret name of the 32-byte base64 LUKS2 key in the SOPS copy and GitHub environment. */
 export const DATA_KEY_SECRET_NAME = DATA_KEY_ENV_VAR;
@@ -423,9 +426,9 @@ export async function writeEncryptedHeaderBackup(
   return { path: dest, sha256: sha256Hex(encrypted) };
 }
 
-/** Said when a `--plan-only` run shows the move: its hash holds how much data there is. */
+/** Said when a `--plan-only` run shows the move: its hash leaves the sizes out. */
 const MOVE_SIZE_NOTE =
-  "This plan names the size of the data. When the app writes more before you apply it, OpsCrew shows the plan again and asks for its new hash.";
+  "The sizes are what is there now. The app can go on writing: the plan's hash doesn't depend on them.";
 
 /** Input to {@link provisionDataEncryption}. */
 export interface ProvisionDataEncryptionInput {
@@ -448,17 +451,24 @@ export interface ProvisionDataEncryptionInput {
   renderedFiles?: Readonly<Record<string, string>> | undefined;
   /** Optional test seam overriding `refreshRecoveryCopy` sealed before formatting (Finding 7). */
   refreshRecovery?: (deps: PhaseDeps, plan: DeployPlan) => Promise<RefreshRecoveryResult>;
-  /** Move-in data items when enabling encryption on an already-deployed environment. */
+  /**
+   * The app's unencrypted data on the server's disk, when there is any: it moves in once the
+   * volume is known to hold none.
+   */
   moveIn?:
     | {
         items: readonly CryptMoveItem[];
         snapshotsBytes?: number;
+        /** The paths among them that hold data; every item's unless said. */
+        filled?: readonly string[];
         composeYaml: string;
       }
     | undefined;
   command: string;
   phase: PhaseName;
   planOnly?: boolean;
+  /** With `planOnly`: why the move's plan can't be shown yet is kept here for the run's result. */
+  later?: string[] | undefined;
   checkSettings?: CheckSettings | undefined;
   isPublic?: boolean;
   hasReviewers?: boolean;
@@ -490,8 +500,10 @@ export interface ProvisionDataEncryptionResult {
  *    LUKS2 header backup to `.opscrew/crypt/<env>/header-<UTC>.img.age`.
  * 4. Plans and applies the `unlock-key` host plan.
  * 5. Writes both GitHub environment secrets (when `github` is provided).
- * 6. When `moveIn` is provided (enabling encryption on an already-deployed app), plans and applies
- *    the hash-approved move-in plan with `<app>-encrypt` typed confirmation.
+ * 6. When `moveIn` is provided (unencrypted data is on the server's disk), plans and applies the
+ *    hash-approved move-in plan with `<app>-encrypt` typed confirmation. A volume that holds data
+ *    too stops the run ({@link requireOneCopy}): before anything changes when it is open, else once
+ *    step 3 has opened it.
  */
 export async function provisionDataEncryption(
   deps: PhaseDeps,
@@ -519,6 +531,23 @@ export async function provisionDataEncryption(
       },
     );
   }
+  const { moveIn } = input;
+  const requireEmptyVolume = async () => {
+    if (moveIn === undefined) return;
+    requireOneCopy({
+      app,
+      command: input.command,
+      plain: {
+        items: [...moveIn.items],
+        snapshotsBytes: moveIn.snapshotsBytes ?? 0,
+        filled: [...(moveIn.filled ?? moveIn.items.map(({ sourcePath }) => sourcePath))],
+      },
+      inside: await inspectCryptMoveInventory(input.remote, app, "out", {
+        rootImage: IMAGES.caddy.ref,
+      }),
+    });
+  };
+  if (facts.mounted) await requireEmptyVolume();
   const dataKey = await ensureDataKey(deps, {
     ...(input.randomBytes === undefined ? {} : { randomBytes: input.randomBytes }),
   });
@@ -675,13 +704,20 @@ export async function provisionDataEncryption(
   });
 
   let moveInResult: ProvisionDataEncryptionResult["moveIn"];
-  if (input.moveIn !== undefined) {
+  if (moveIn !== undefined && input.planOnly === true && facts.backingPresent && !facts.mounted) {
+    follows(
+      deps,
+      input.later,
+      `The plan that moves the unencrypted data of ${app} into its encrypted volume follows once the volume is open: it is locked now, so OpsCrew can't see whether it holds data already. The run that applies the plans opens it, then asks for that approval separately.`,
+    );
+  } else if (moveIn !== undefined) {
+    if (!facts.mounted && input.planOnly !== true) await requireEmptyVolume();
     const planned = planCryptMoveIn({
       app,
       backing: crypt.backing,
-      items: [...input.moveIn.items],
-      snapshotsBytes: input.moveIn.snapshotsBytes ?? 0,
-      composeYaml: input.moveIn.composeYaml,
+      items: [...moveIn.items],
+      snapshotsBytes: moveIn.snapshotsBytes ?? 0,
+      composeYaml: moveIn.composeYaml,
     });
     if (input.planOnly === true) {
       deps.reporter.info(
@@ -700,14 +736,15 @@ export async function provisionDataEncryption(
         throw new PlanRefusedError({
           plan: "encryption move-in plan",
           ...(approval.reason ? { reason: approval.reason } : {}),
-          unchanged: "Existing data stayed where it was.",
-          hint: `Run \`${input.command} --approve ${planned.planHash} --confirm ${planned.plan.confirmPhrase}\` to move the data.`,
+          unchanged:
+            "What was to move stays unencrypted on the server's disk, and the app runs on as before.",
+          hint: `Run \`${input.command} --approve ${planned.planHash} --confirm ${planned.plan.confirmPhrase}\` to move the data, or \`${input.command}\` to be asked again. Until then OpsCrew opens no pull request that starts the app in the encrypted volume.`,
         });
       }
       await applyCryptMoveIn(input.remote, planned.plan, {
         approvedHash: planned.planHash,
         confirmPhrase: planned.plan.confirmPhrase,
-        composeYaml: input.moveIn.composeYaml,
+        composeYaml: moveIn.composeYaml,
         rootImage: IMAGES.caddy.ref,
       });
       await deps.audit.append({

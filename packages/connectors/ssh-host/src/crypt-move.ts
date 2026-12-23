@@ -3,11 +3,13 @@
  * Moving an encrypted environment's data in and out of `/srv/crypt/<app>` (feature 081, T8106;
  * Plan design 12, FR-8126, FR-8127):
  * - {@link planCryptMoveIn} and {@link planCryptMoveOut}: hash-bound plans listing every data
- *   folder and named volume by path with byte counts, downtime estimate (bytes ÷ 100 MB/s, at
+ *   folder and named volume by path with its size, downtime estimate (bytes ÷ 100 MB/s, at
  *   least 1 minute, explicitly labelled an estimate), typed confirmation (`<app>-encrypt` for in;
- *   `allowDestroy` + `<app>-encryption` for out), and the unencrypted-backups notice;
+ *   `allowDestroy` + `<app>-encryption` for out), and the unencrypted-backups notice. The hash
+ *   leaves the sizes out: a running app changes them;
  * - {@link renderCryptMoveInScript} and {@link renderCryptMoveOutScript}: POSIX `sh` scripts using
- *   `.start.lock` (`flock`), byte-and-file-count verification, rollback on any pre-removal failure,
+ *   `.start.lock` (`flock`), a refusal to copy over a destination that holds data,
+ *   byte-and-file-count verification, rollback on any pre-removal failure,
  *   preservation of feature 079's `.stopped` state, and full cleanup on move-out;
  * - {@link applyCryptMoveIn} and {@link applyCryptMoveOut}: enforce plan hash, typed confirmation,
  *   `allowDestroy` (for out), and Compose digest before running on the server.
@@ -25,6 +27,7 @@ import { z } from "zod";
 import { APPS_DIR, DATA_DIR } from "./constants";
 import {
   CRYPT_MARKER_FILE,
+  CRYPT_MOVE_UNFINISHED,
   CRYPT_TMPFILES_PATH,
   CryptAppNameSchema,
   CryptDeployUserSchema,
@@ -108,9 +111,39 @@ export function estimateCryptMoveMinutes(totalBytes: number): number {
   return Math.max(1, Math.ceil(seconds / 60));
 }
 
-/** Deterministic SHA-256 hash of a {@link CryptMovePlan}. */
+/** A size in plain words that says it is no exact figure (`about 47.7 MB`). */
+export function aboutSize(bytes: number): string {
+  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `about ${unit === 0 ? value : value.toFixed(1)} ${units[unit]}`;
+}
+
+/**
+ * Deterministic SHA-256 hash of what a {@link CryptMovePlan} does: which data goes where, and the
+ * Compose file it switches to. The sizes, and the texts that name them, are left out: they change
+ * while the app runs, and the approval would be void before it is given.
+ */
 export function cryptMovePlanHash(plan: CryptMovePlan): string {
-  return sha256Hex(canonicalJson(CryptMovePlanSchema.parse(plan)));
+  const {
+    items,
+    snapshotsBytes,
+    totalBytes: _total,
+    downtimeEstimateMinutes: _downtime,
+    summary: _summary,
+    ...bound
+  } = CryptMovePlanSchema.parse(plan);
+  return sha256Hex(
+    canonicalJson({
+      ...bound,
+      items: items.map(({ bytes: _bytes, ...item }) => item),
+      snapshots: snapshotsBytes > 0,
+    }),
+  );
 }
 
 function buildMovePlan(
@@ -131,10 +164,10 @@ function buildMovePlan(
       ? ["  (no data folders or named volumes)"]
       : items.map(
           (item) =>
-            `  - ${item.kind} ${item.name}: ${item.sourcePath} -> ${item.destPath} (${item.bytes} bytes)`,
+            `  - ${item.kind} ${item.name}: ${item.sourcePath} -> ${item.destPath} (${aboutSize(item.bytes)})`,
         );
   if (input.snapshotsBytes > 0) {
-    itemLines.push(`  - snapshots: ${input.snapshotsBytes} bytes`);
+    itemLines.push(`  - snapshots: ${aboutSize(input.snapshotsBytes)}`);
   }
 
   const heading =
@@ -145,7 +178,7 @@ function buildMovePlan(
   const summary = [
     `${heading}:`,
     ...itemLines,
-    `Estimated downtime: about ${downtimeEstimateMinutes} ${downtimeEstimateMinutes === 1 ? "minute" : "minutes"} (estimate based on ${totalBytes} bytes at 100 MB/s).`,
+    `Estimated downtime: about ${downtimeEstimateMinutes} ${downtimeEstimateMinutes === 1 ? "minute" : "minutes"} (estimate based on ${aboutSize(totalBytes)} at 100 MB/s).`,
     `Notice: ${CRYPT_MOVE_BACKUP_NOTICE}.`,
     `Confirmation required: type "${confirmPhrase}"${allowDestroy ? " (destroy-class change: requires allowDestroy)" : ""}.`,
   ].join("\n");
@@ -193,9 +226,28 @@ dir_stats() {
   echo "$_count $_bytes"
 }
 
+holds_data() {
+  [ -n "$(find "$1" -type f 2>/dev/null | head -n 1)" ]
+}
+
+# What an interrupted move left in the destinations is no data.
+retried=no
+[ ! -f "$UNFINISHED" ] || retried=yes
+
+# Before anything changes: data on both sides is never copied over.
+check_destination() {
+  if [ "$retried" = no ] && holds_data "$1" && holds_data "$2"; then
+    fail "$2 already holds data, and so does $1. OpsCrew copies over neither, so it changed nothing."
+  fi
+}
+
+copied=''
 copy_and_verify() {
   _src="$1" _dst="$2"
   [ -d "$_src" ] || return 0
+  # An empty folder never replaces data.
+  if [ "$retried" = no ] && holds_data "$_dst" && ! holds_data "$_src"; then return 0; fi
+  copied="$copied $_dst"
   mkdir -p "$_dst"
   find "$_dst" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || return 1
   cp -a "$_src/." "$_dst/" || return 1
@@ -203,14 +255,26 @@ copy_and_verify() {
   _d=$(dir_stats "$_dst")
   [ "$_s" = "$_d" ] || return 1
   return 0
+}
+
+# A failed move leaves no copy behind: the next one finds the destinations empty again.
+empty_copied() {
+  _left=no
+  for _c in $copied; do
+    if [ -d "$_c" ]; then
+      find "$_c" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || _left=yes
+    fi
+  done
+  [ "$_left" = yes ] || rm -f "$UNFINISHED"
 }`;
 
 /**
  * Renders the POSIX `sh` script that moves an app's data into `/srv/crypt/<app>` (FR-8126):
- * lock -> stop -> copy & verify counts/bytes -> switch compose & `.snapshots` -> start & health
+ * lock -> refuse a filled destination -> stop -> copy & verify counts/bytes -> switch compose &
+ * `.snapshots` -> start & health
  * check (unless `.stopped`) -> remove old data folders, old named volumes, `fstrim -v /`.
- * Any failure before removal restores the previous `compose.yaml` and `.snapshots` and restarts
- * the app on the old data.
+ * Any failure before removal restores the previous `compose.yaml` and `.snapshots`, restarts the
+ * app on the old data and empties what it copied.
  */
 export function renderCryptMoveInScript(plan: CryptMovePlan): string {
   const p = CryptMovePlanSchema.parse(plan);
@@ -221,6 +285,9 @@ export function renderCryptMoveInScript(plan: CryptMovePlan): string {
   const dataDir = `${DATA_DIR}/${p.app}`;
   const mountPoint = cryptMountPoint(p.app);
 
+  const checkSteps = p.items.map(
+    (item) => `check_destination ${shellQuote(item.sourcePath)} ${shellQuote(item.destPath)}`,
+  );
   const copySteps = p.items.map(
     (item) =>
       `copy_and_verify ${shellQuote(item.sourcePath)} ${shellQuote(item.destPath)} || { rollback_in; fail ${shellQuote(`Failed to copy or verify ${item.sourcePath} -> ${item.destPath}; previous app restored.`)}; }`,
@@ -246,6 +313,7 @@ export function renderCryptMoveInScript(plan: CryptMovePlan): string {
       MARKER: cryptMarkerText(p.app),
       COMPOSE_SHA256: p.composeSha256,
       DEPLOY_USER: p.deployUser,
+      UNFINISHED: `${mountPoint}/${CRYPT_MOVE_UNFINISHED.in}`,
     },
     `${MOVE_HELPERS}
 _COMPOSE_B64=''
@@ -259,6 +327,10 @@ if ${holdTest("$APP_DIR")}; then fail "${HELD_MESSAGE}"; fi
 
 mountpoint -q "$MOUNT_POINT" || fail "$MOUNT_POINT is not mounted; unlock the encrypted container first."
 [ -f "$MOUNT_POINT/${CRYPT_MARKER_FILE}" ] && [ "$(head -c 256 "$MOUNT_POINT/${CRYPT_MARKER_FILE}" | head -n 1)" = "$MARKER" ] || fail "$MOUNT_POINT does not hold the expected OpsCrew marker ($MARKER)."
+${checkSteps.join("\n")}
+if [ -d "$APP_DIR/.snapshots" ] && [ ! -L "$APP_DIR/.snapshots" ]; then
+  check_destination "$APP_DIR/.snapshots" "$MOUNT_POINT/snapshots"
+fi
 
 was_stopped=no
 [ -f "$APP_DIR/.stopped" ] && was_stopped=yes
@@ -281,12 +353,14 @@ rollback_in() {
   if [ "$was_stopped" = no ]; then
     docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120 >/dev/null 2>&1 || true
   fi
+  empty_copied
 }
 
 if [ "$was_stopped" = no ]; then
   docker compose --project-directory "$APP_DIR" stop -t 120 || { rollback_in; fail "Could not stop the app before moving data."; }
 fi
 
+: > "$UNFINISHED"
 ${copySteps.join("\n")}
 
 # Move .snapshots content into the encrypted mount if it is currently a real directory.
@@ -309,6 +383,8 @@ if [ "$(sha256sum "$_ctmp" | cut -d ' ' -f 1)" != "$COMPOSE_SHA256" ]; then
   fail "compose.yaml SHA-256 does not match the approved plan." 2
 fi
 chmod 0644 "$_ctmp"
+# The copy is whole, and from here on the app may write to it.
+rm -f "$UNFINISHED"
 mv -f "$_ctmp" "$APP_DIR/compose.yaml"
 
 # Start on encrypted paths and wait for health (unless the app was stopped on purpose).
@@ -330,7 +406,8 @@ fstrim -v / >/dev/null 2>&1 || true`,
 /**
  * Renders the POSIX `sh` script that moves an encrypted app's data back to unencrypted paths and
  * removes the server-side encryption artifacts (FR-8127):
- * lock -> stop -> reverse copy & verify counts/bytes -> replace `.snapshots` symlink & switch
+ * lock -> refuse a filled destination -> stop -> reverse copy & verify counts/bytes -> replace
+ * `.snapshots` symlink & switch
  * compose -> start & health check (unless `.stopped`) -> stop unit, unmount, close mapper, detach
  * loop, remove backing file (if file backing), config, unit, sudoers, tmpfiles (if last encrypted
  * app), `chattr -i` and remove mount point.
@@ -347,6 +424,9 @@ export function renderCryptMoveOutScript(plan: CryptMovePlan): string {
   const mountPoint = cryptMountPoint(p.app);
   const filePath = cryptFilePath(p.app);
 
+  const checkSteps = p.items.map(
+    (item) => `check_destination ${shellQuote(item.sourcePath)} ${shellQuote(item.destPath)}`,
+  );
   const copySteps = p.items.map(
     (item) =>
       `copy_and_verify ${shellQuote(item.sourcePath)} ${shellQuote(item.destPath)} || { rollback_out; fail ${shellQuote(`Failed to copy or verify ${item.sourcePath} -> ${item.destPath}; encrypted app restored.`)}; }`,
@@ -375,6 +455,8 @@ export function renderCryptMoveOutScript(plan: CryptMovePlan): string {
       UNLOCKED_FILE: cryptUnlockedMarker(p.app),
       LOCK_FILE: cryptLockPath(p.app),
       COMPOSE_SHA256: p.composeSha256,
+      UNFINISHED: `${mountPoint}/${CRYPT_MOVE_UNFINISHED.out}`,
+      UNFINISHED_IN: `${mountPoint}/${CRYPT_MOVE_UNFINISHED.in}`,
     },
     `${MOVE_HELPERS}
 _COMPOSE_B64=''
@@ -387,6 +469,13 @@ flock -w 120 7 || fail "Could not acquire $APP_DIR/.start.lock within 120 second
 if ${holdTest("$APP_DIR")}; then fail "${HELD_MESSAGE}"; fi
 
 mountpoint -q "$MOUNT_POINT" || fail "$MOUNT_POINT is not mounted; unlock the encrypted container before turning encryption off."
+# Half a move in left no data of the app's here: the server's disk still has all of it.
+half_in=no
+[ ! -f "$UNFINISHED_IN" ] || half_in=yes
+if [ "$half_in" = no ]; then
+  :
+${checkSteps.map((line) => `  ${line}`).join("\n")}
+fi
 
 was_stopped=no
 [ -f "$APP_DIR/.stopped" ] && was_stopped=yes
@@ -411,6 +500,7 @@ rollback_out() {
     docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120 >/dev/null 2>&1 || true
     systemctl start "$UNIT_NAME" >/dev/null 2>&1 || true
   fi
+  empty_copied
 }
 
 if [ "$was_stopped" = no ]; then
@@ -420,7 +510,10 @@ else
   systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || true
 fi
 
-${copySteps.join("\n")}
+if [ "$half_in" = no ]; then
+  : > "$UNFINISHED"
+${copySteps.map((line) => `  ${line}`).join("\n")}
+fi
 
 # Replace .snapshots symlink with a real folder containing the copied snapshots.
 if [ -L "$APP_DIR/.snapshots" ]; then
@@ -441,6 +534,8 @@ if [ "$(sha256sum "$_ctmp" | cut -d ' ' -f 1)" != "$COMPOSE_SHA256" ]; then
   fail "compose.yaml SHA-256 does not match the approved plan." 2
 fi
 chmod 0644 "$_ctmp"
+# The copy is whole, and from here on the app may write to it.
+rm -f "$UNFINISHED"
 mv -f "$_ctmp" "$APP_DIR/compose.yaml"
 
 if [ "$was_stopped" = no ]; then
@@ -566,11 +661,19 @@ export function applyCryptMoveOut(
 export interface CryptMoveInventory {
   items: CryptMoveItem[];
   snapshotsBytes: number;
+  /** The source paths among them (the snapshots' folder too) that hold data, not only folders. */
+  filled: string[];
 }
+
+const INVENTORY_HELPERS = `dir_bytes() { du -sb "$1" 2>/dev/null | awk '{print $1}'; }
+note_data() {
+  if [ -n "$(find "$1" -type f 2>/dev/null | head -n 1)" ]; then printf 'holds\\t%s\\n' "$1"; fi
+}`;
 
 /**
  * Renders the read-only inventory script used before planning a move-in or move-out (FR-8126,
- * FR-8127). Emits tab-separated `data\t...`, `volume\t...`, and `snapshots\t<bytes>` lines.
+ * FR-8127). Emits tab-separated `data\t...`, `volume\t...`, and `snapshots\t<bytes>` lines, and
+ * `holds\t<path>` for each that holds a file. A half-made copy in the volume holds nothing.
  */
 export function renderCryptMoveInventoryScript(app: string, direction: "in" | "out"): string {
   const name = CryptAppNameSchema.parse(app);
@@ -581,13 +684,14 @@ export function renderCryptMoveInventoryScript(app: string, direction: "in" | "o
     return buildScript(
       "crypt-move-inventory-in",
       { APP: name, APP_DIR: appDir, DATA_DIR: dataDir, MOUNT_POINT: mountPoint },
-      `dir_bytes() { du -sb "$1" 2>/dev/null | awk '{print $1}'; }
+      `${INVENTORY_HELPERS}
 if [ -d "$DATA_DIR" ]; then
   for _d in "$DATA_DIR"/*; do
     [ -d "$_d" ] || continue
     _n=$(basename "$_d")
     _b=$(dir_bytes "$_d")
     printf 'data\\t%s\\t%s\\t%s\\t%s\\n' "$_n" "$_d" "$MOUNT_POINT/data/$_n" "\${_b:-0}"
+    note_data "$_d"
   done
 fi
 if command -v docker >/dev/null 2>&1; then
@@ -599,25 +703,34 @@ if command -v docker >/dev/null 2>&1; then
     [ -n "$_vk" ] && [ "$_vk" != "kamal-proxy-config" ] && [ -n "$_mp" ] && [ -d "$_mp" ] || continue
     _b=$(dir_bytes "$_mp")
     printf 'volume\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$_vk" "$_mp" "$MOUNT_POINT/volumes/$_vk" "$_v" "\${_b:-0}"
+    note_data "$_mp"
   done
 fi
 if [ -d "$APP_DIR/.snapshots" ] && [ ! -L "$APP_DIR/.snapshots" ]; then
   _sb=$(dir_bytes "$APP_DIR/.snapshots")
   printf 'snapshots\\t%s\\n' "\${_sb:-0}"
+  note_data "$APP_DIR/.snapshots"
 fi`,
       { tolerant: true },
     );
   }
   return buildScript(
     "crypt-move-inventory-out",
-    { APP: name, DATA_DIR: dataDir, MOUNT_POINT: mountPoint },
-    `dir_bytes() { du -sb "$1" 2>/dev/null | awk '{print $1}'; }
+    {
+      APP: name,
+      DATA_DIR: dataDir,
+      MOUNT_POINT: mountPoint,
+      UNFINISHED: `${mountPoint}/${CRYPT_MOVE_UNFINISHED.in}`,
+    },
+    `${INVENTORY_HELPERS}
+if [ -f "$UNFINISHED" ]; then note_data() { :; }; fi
 if [ -d "$MOUNT_POINT/data" ]; then
   for _d in "$MOUNT_POINT/data"/*; do
     [ -d "$_d" ] || continue
     _n=$(basename "$_d")
     _b=$(dir_bytes "$_d")
     printf 'data\\t%s\\t%s\\t%s\\t%s\\n' "$_n" "$_d" "$DATA_DIR/$_n" "\${_b:-0}"
+    note_data "$_d"
   done
 fi
 if [ -d "$MOUNT_POINT/volumes" ]; then
@@ -626,11 +739,13 @@ if [ -d "$MOUNT_POINT/volumes" ]; then
     _n=$(basename "$_d")
     _b=$(dir_bytes "$_d")
     printf 'volume\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$_n" "$_d" "/var/lib/docker/volumes/\${APP}_\${_n}/_data" "\${APP}_crypt_\${_n}" "\${_b:-0}"
+    note_data "$_d"
   done
 fi
 if [ -d "$MOUNT_POINT/snapshots" ]; then
   _sb=$(dir_bytes "$MOUNT_POINT/snapshots")
   printf 'snapshots\\t%s\\n' "\${_sb:-0}"
+  note_data "$MOUNT_POINT/snapshots"
 fi`,
     { tolerant: true },
   );
@@ -639,6 +754,7 @@ fi`,
 /** Parses stdout of {@link renderCryptMoveInventoryScript} into a {@link CryptMoveInventory}. */
 export function parseCryptMoveInventory(stdout: string): CryptMoveInventory {
   const items: CryptMoveItem[] = [];
+  const filled: string[] = [];
   let snapshotsBytes = 0;
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
@@ -667,9 +783,12 @@ export function parseCryptMoveInventory(stdout: string): CryptMoveInventory {
       if (parsed.success) items.push(parsed.data);
     } else if (parts[0] === "snapshots" && parts.length === 2 && /^\d+$/.test(parts[1] ?? "")) {
       snapshotsBytes = Number(parts[1]);
+    } else if (parts[0] === "holds" && parts.length === 2) {
+      const path = SafePathSchema.safeParse(parts[1]);
+      if (path.success) filled.push(path.data);
     }
   }
-  return { items, snapshotsBytes };
+  return { items, snapshotsBytes, filled };
 }
 
 /** Reads the server-side move-in or move-out data inventory as root (read-only). */

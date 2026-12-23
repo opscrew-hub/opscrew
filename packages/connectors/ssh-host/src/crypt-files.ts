@@ -35,6 +35,15 @@ export const UNLOCKED_DIR = `${CRYPT_RUN_DIR}/unlocked`;
 export const CRYPT_LOG = ".crypt/unlock.log";
 /** Marker file placed at the root of the decrypted ext4 filesystem (`/srv/crypt/<app>/.opscrew-crypt`). */
 export const CRYPT_MARKER_FILE = ".opscrew-crypt";
+
+/**
+ * In the opened volume while a move copies data into it (`in`) or out of it (`out`), until the copy
+ * is whole. After an interruption it tells the half-made copy from data the app wrote.
+ */
+export const CRYPT_MOVE_UNFINISHED = {
+  in: ".opscrew-move-in-unfinished",
+  out: ".opscrew-move-out-unfinished",
+} as const;
 /** Filesystem label for ext4 inside OpsCrew's LUKS2 container. */
 export const CRYPT_FS_LABEL = "opscrew-crypt";
 /** Mount options for the decrypted filesystem (no `discard` to avoid leaking free-space maps). */

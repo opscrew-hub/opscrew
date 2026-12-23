@@ -13,6 +13,7 @@ import {
   inspectDataCrypt,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, PhaseName } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
 import { githubEnvironment, IMAGES, runtimeDir } from "@opscrew/iac-templates";
 import { type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
 import { repositoryCheckSettings } from "../check/settings";
@@ -33,7 +34,7 @@ export interface DataEncryptionStepInput {
   services: ProvisionServices;
   /** The app's server when the user owns it; else the one OpsCrew created. */
   ownRun?: Pick<OwnServerRun, "session" | "host" | "facts"> | undefined;
-  /** The environment has been deployed, so it may have data to move. */
+  /** The environment has been deployed, so it may have encryption to turn off. */
   hadDeployment: boolean;
   /** The files the run renders: the app's `compose.yaml` among them. */
   files: readonly { path: string; content: string }[];
@@ -65,7 +66,9 @@ const NOTHING: DataEncryptionStepResult = { hostPlans: [], approvals: [], applie
 /**
  * The server's encrypted data as the plan wants it: the container, the key of its scheduled unlock
  * and the move of existing data into it with `dataEncryption` set; the move out and the key's
- * removal on a server that still has a container without it. Nothing where neither is there.
+ * removal on a server that still has a container without it. Nothing where neither is there. The
+ * move is offered in every run until no unencrypted data is left, and a run that applies stops
+ * when it isn't approved: it never reaches the pull request that starts the app in the volume.
  */
 export async function dataEncryptionStep(
   deps: PhaseDeps,
@@ -78,14 +81,21 @@ export async function dataEncryptionStep(
   if (ownRun === undefined && !isCloudTarget(plan.target)) return NOTHING;
   const remote = ownRun?.session.remote ?? (await deployShell(deps, plan, input.services));
   if (remote === undefined) {
-    if (enabled && input.planOnly === true) {
+    if (!enabled) return NOTHING;
+    if (input.planOnly === true) {
       follows(
         deps,
         input.later,
         "The host plans for encryption at rest follow once the server exists: the run that creates it shows each and asks for its approval separately.",
       );
+      return NOTHING;
     }
-    return NOTHING;
+    // Going on would open a pull request that starts the app in a volume nobody set up.
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew could not connect to the server over SSH to set up encryption at rest. Nothing was changed on the server.",
+      { hint: `Run \`${input.command}\` again once the server is reachable over SSH.` },
+    );
   }
   const app = plan.app.name;
   // On a server OpsCrew created the deploy user becomes root through Docker, in this image.
@@ -147,19 +157,10 @@ export async function dataEncryptionStep(
           .then((found) => (found?.reviewers.length ?? 0) > 0)
           .catch(() => undefined);
   let moveIn: Parameters<typeof provisionDataEncryption>[1]["moveIn"];
-  if (input.hadDeployment && compose !== undefined) {
-    const now = await inspectDataCrypt(remote, app, ROOT_IMAGE);
-    if (!now.backingPresent && !now.mounted) {
-      const { items, snapshotsBytes } = await inspectCryptMoveInventory(
-        remote,
-        app,
-        "in",
-        ROOT_IMAGE,
-      );
-      if (items.length > 0 || snapshotsBytes > 0) {
-        moveIn = { items, snapshotsBytes, composeYaml: compose };
-      }
-    }
+  if (compose !== undefined) {
+    // Whatever earlier runs did or the plan records: what is on the server's disk decides.
+    const plain = await inspectCryptMoveInventory(remote, app, "in", ROOT_IMAGE);
+    if (plain.filled.length > 0) moveIn = { ...plain, composeYaml: compose };
   }
   const result = await provisionDataEncryption(deps, {
     ...common,
@@ -169,6 +170,7 @@ export async function dataEncryptionStep(
     ...(isPublic === undefined ? {} : { isPublic }),
     ...(hasReviewers === undefined ? {} : { hasReviewers }),
     ...(moveIn === undefined ? {} : { moveIn }),
+    ...(input.later === undefined ? {} : { later: input.later }),
   });
   const hostPlans = [
     result.dataCrypt,
