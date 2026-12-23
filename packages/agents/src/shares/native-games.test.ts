@@ -342,10 +342,13 @@ async function world(name: string, at: Computer, provider: "hetzner" | "own") {
 
 type World = Awaited<ReturnType<typeof world>>;
 
-/** Merges the deployment files provision committed, as the user does. */
+/** Merges the deployment files provision committed, as the user does: each run's own branch. */
 async function merged(w: World): Promise<void> {
   await w.git(w.root, "checkout", "-q", "main");
-  await w.git(w.root, "merge", "-q", "opscrew/deploy-setup");
+  const setup = ["branch", "--format=%(refname:short)", "--list", "opscrew/deploy-setup*"];
+  const branches = (await w.git(w.root, ...setup)).split("\n").filter(Boolean);
+  expect(branches.length).toBeGreaterThan(0);
+  for (const branch of branches) await w.git(w.root, "merge", "-q", branch.trim());
 }
 
 /** The services both kinds of server share. */
@@ -571,7 +574,10 @@ describe.skipIf(!findExecutable("git"))(
       const kept = server.parts(FIRST);
       const result = await destroy(second, services);
       expect(server.parts(FIRST)).toEqual(kept);
-      expect(server.parts(SECOND)).toMatchObject({ record: undefined, agent: false, rules: [] });
+      expect(server.parts(SECOND)).toMatchObject({ agent: false, rules: [] });
+      // At most a record that its data is kept, which holds no port.
+      expect(server.parts(SECOND).record?.state).not.toBe("active");
+      expect(server.parts(SECOND).record?.publicPorts).toBeUndefined();
       expect(server.parts(SECOND).game?.unit).not.toBe(true);
       expect(server.facts.deployUser?.keys).toEqual(BEFORE);
       expectApart(server, SECOND, FIRST);
