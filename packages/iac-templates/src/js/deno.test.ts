@@ -80,7 +80,9 @@ describe('the image of jsRuntime "deno"', () => {
       "--allow-net",
       "--allow-read=/app/data",
     ]);
-    for (const bad of ["all", "run", "ffi=./x.so", "net --allow-run", "net=x\n-A", "env=$(id)"]) {
+    const paths = ["read=..", "read=/app/../etc", "write=/app/data,../x"];
+    const others = ["all", "run", "ffi=./x.so", "net --allow-run", "net=x\n-A", "env=$(id)"];
+    for (const bad of [...others, ...paths]) {
       expect(() => denoPermissionFlags([bad]), bad).toThrow(/can't give Deno/);
     }
   });

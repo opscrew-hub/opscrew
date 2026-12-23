@@ -36,8 +36,11 @@ import { jsImageEnd, npmTokenMount, tiniStages } from "./image";
 /** Where the image keeps the modules the build cached: with the app, so both are copied at once. */
 export const DENO_CACHE = "/app/.deno-cache";
 
-/** What the entrypoint may be given as a permission, whatever read the plan. */
-const PERMISSION = /^(?:net|env|read|write)(?:=[A-Za-z0-9_.:/,-]+)?$/;
+/**
+ * What the entrypoint may be given as a permission, whatever read the plan: the schema's grammar,
+ * with no `..` in a path.
+ */
+const PERMISSION = /^(?:net|env|(?:read|write)(?!=.*\.\.))(?:=[A-Za-z0-9_.:/,-]+)?$/;
 
 /** Deno's `--allow-*` flags for `permissions` (`app.build.denoPermissions`). */
 export function denoPermissionFlags(permissions: readonly string[] = []): string[] {
@@ -46,7 +49,9 @@ export function denoPermissionFlags(permissions: readonly string[] = []): string
       throw new OpsCrewError(
         "INVALID_INPUT",
         "app.build.denoPermissions has an entry OpsCrew can't give Deno.",
-        { hint: 'List only "net", "env", "read" and "write", such as "net=0.0.0.0:3000".' },
+        {
+          hint: 'List only "net", "env", "read" and "write", such as "net=0.0.0.0:3000", with no ".." in a path.',
+        },
       );
     }
     return `--allow-${permission}`;
