@@ -17,6 +17,13 @@ describe("Vultr's declaration", () => {
         maxGb: 10240,
         resize: "unknown",
       },
+      outgoingMail: {
+        port25: "on-request",
+        page: "https://docs.vultr.com/support/products/compute/why-is-smtp-blocked",
+        requires: "Open a support ticket that says what you send mail for.",
+        reverseDns:
+          "Set it to the mail server's name on the server's IP address, through the provider's console or API.",
+      },
     });
   });
 

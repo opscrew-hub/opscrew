@@ -3,7 +3,7 @@
  * a server of its own, with nothing to build or deploy. Every refusal gives its reason and comes
  * before anything is written; `opscrew provision` checks the server itself before it changes it.
  */
-import { CLOUD_PROVIDER_DECLARATIONS, type ComputeOffer } from "@opscrew/contracts";
+import { CLOUD_PROVIDER_OUTGOING_MAIL, type ComputeOffer } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import {
   type DeclaredApp,
@@ -274,7 +274,7 @@ export function outgoingMailText(
   hostname: string,
 ): { port25: { text: string; warning: boolean }; reverseDns: string } {
   const id = serverProvider(target);
-  const mail = CLOUD_PROVIDER_DECLARATIONS.find((one) => one.id === id)?.outgoingMail;
+  const mail = id === undefined ? undefined : CLOUD_PROVIDER_OUTGOING_MAIL[id];
   const name =
     id !== undefined && isCloudProvider(id)
       ? providerProfile(id).displayName

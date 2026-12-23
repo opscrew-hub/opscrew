@@ -428,12 +428,22 @@ function literal(value: unknown, indent: string): string {
   return `{\n${entries.join("\n")}\n${indent}}`;
 }
 
-/** `packages/contracts/src/generated/cloud-providers.ts`: the ids and a copy of the declarations. */
+/**
+ * `packages/contracts/src/generated/cloud-providers.ts`: the ids and a copy of the declarations.
+ * `outgoingMail` is a list of its own: the declarations are bundled into programs that run on
+ * servers, which would otherwise carry a mail server's texts they never use (103).
+ */
 export function renderContractsList(declarations: readonly BuiltDeclaration[]): string {
-  const list = inOrder(declarations);
+  const ordered = inOrder(declarations);
+  const list = ordered.map(({ outgoingMail: _mail, ...declaration }) => declaration);
+  const mail = Object.fromEntries(
+    ordered.flatMap(({ id, outgoingMail }) =>
+      outgoingMail === undefined ? [] : [[id, outgoingMail]],
+    ),
+  );
   return [
     ...HEADER,
-    'import type { CloudProviderDeclaration } from "../provider";',
+    'import type { CloudProviderDeclaration, ProviderOutgoingMailDeclaration } from "../provider";',
     "",
     "/** The built-in cloud server providers' ids, in their order. */",
     "export const CLOUD_PROVIDER_IDS = [",
@@ -444,9 +454,17 @@ export function renderContractsList(declarations: readonly BuiltDeclaration[]): 
     "export type CloudProviderId = (typeof CLOUD_PROVIDER_IDS)[number];",
     "",
     "/** A plain-data copy of each built-in cloud server provider's declaration, in order. */",
-    "export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<RegExp> & {",
+    "export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<",
+    "  CloudProviderDeclaration<RegExp>,",
+    '  "outgoingMail"',
+    "> & {",
     "  readonly id: CloudProviderId;",
     `})[] = ${literal(list, "")};`,
+    "",
+    "/** What each provider's pages say about mail leaving its servers (feature 103), by id. */",
+    "export const CLOUD_PROVIDER_OUTGOING_MAIL: Readonly<",
+    "  Partial<Record<string, ProviderOutgoingMailDeclaration>>",
+    `> = ${Object.keys(mail).length === 0 ? "{}" : literal(mail, "")};`,
     "",
   ].join("\n");
 }

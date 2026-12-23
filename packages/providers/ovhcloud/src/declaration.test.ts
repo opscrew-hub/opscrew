@@ -17,6 +17,12 @@ describe("OVHcloud's declaration", () => {
         maxGb: 12000,
         resize: "unknown",
       },
+      outgoingMail: {
+        port25: "on-request",
+        page: "https://docs.ovhcloud.com/en/guides/public-cloud/cross-functional/faq-pci",
+        requires:
+          "Port 25 is closed on Public Cloud instances until support opens it; in Local Zones no mail can be sent.",
+      },
     });
   });
 

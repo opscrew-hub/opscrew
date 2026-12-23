@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
+import { CLOUD_PROVIDER_IDS, CLOUD_PROVIDER_OUTGOING_MAIL } from "@opscrew/contracts";
 import { exists, type OpsCrewError } from "@opscrew/core";
 import {
   type Architecture,
@@ -313,7 +313,8 @@ describe("outgoingMailText (FR-10309)", () => {
     outgoingMailText({ provider } as DeployPlan["target"], "mail.example.com");
 
   it("says what each provider documents, with its page, and warns unless port 25 is open", () => {
-    for (const { id, outgoingMail } of CLOUD_PROVIDER_DECLARATIONS) {
+    for (const id of CLOUD_PROVIDER_IDS) {
+      const outgoingMail = CLOUD_PROVIDER_OUTGOING_MAIL[id];
       const { port25, reverseDns } = at(id);
       expect(port25.warning).toBe(outgoingMail?.port25 !== "open");
       if (outgoingMail === undefined) expect(port25.text).toContain("doesn't know");

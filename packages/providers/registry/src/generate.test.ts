@@ -369,9 +369,17 @@ describe("collectDeclarations", () => {
         expect(message).toContain("Fix:");
       });
 
-      it("is read and copied when it is whole", () => {
+      it("is copied into a list of its own, which the declarations' readers don't bundle", async () => {
         const declarations = collectDeclarations([withMail(MAIL)]);
         expect(declarations[0]?.outgoingMail).toEqual(MAIL);
+        const list = await loadContractsList("outgoing-mail", renderContractsList(declarations));
+        expect(list.CLOUD_PROVIDER_OUTGOING_MAIL).toEqual({ fixturecloud: MAIL });
+        expect(list.CLOUD_PROVIDER_DECLARATIONS[0]).not.toHaveProperty("outgoingMail");
+        const without = await loadContractsList(
+          "no-outgoing-mail",
+          renderContractsList(collectDeclarations([FIXTURE])),
+        );
+        expect(without.CLOUD_PROVIDER_OUTGOING_MAIL).toEqual({});
       });
     });
 
@@ -491,6 +499,7 @@ async function loadContractsList(name: string, text: string) {
   return (await import(pathToFileURL(file).href)) as {
     CLOUD_PROVIDER_IDS: readonly string[];
     CLOUD_PROVIDER_DECLARATIONS: readonly BuiltDeclaration[];
+    CLOUD_PROVIDER_OUTGOING_MAIL: Readonly<Record<string, unknown>>;
   };
 }
 
