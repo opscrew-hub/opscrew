@@ -167,7 +167,7 @@
     Pool copies are in neither `app.servers` nor `servers` today, so T10013's refusal of a move and
     `opscrew restore`'s check must use that function too.
   - **Effort:** high.
-- [ ] T10018 Hetzner's calls and probe (after T10017)
+- [x] T10018 Hetzner's calls and probe (after T10017)
   - **Accept:** list, create, delete, price and probe as one contract in `packages/contracts`. Points 5
     and 13, DNS zones and Storage Boxes included. The OpenTofu pool root, its script, its
     passphrase and its own addresses (`infra/pool.ts`) are removed.
