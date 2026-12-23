@@ -31,6 +31,7 @@ import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { type NewEnvironment, planEnvironment } from "../shared/managed-environment";
 import { type GcpPluginOptions, loadGcpPlugin } from "./loader";
 
 const PRESETS: readonly GcpPreset[] = ["lean", "balanced", "production-ha"];
@@ -43,6 +44,8 @@ export interface RunGcpDesignOptions extends GcpPluginOptions {
   readonly requirements?: Requirements;
   readonly declared?: DeclaredApp;
   readonly branch?: string;
+  /** A new environment's settings (`opscrew env add`); a later design keeps the plan's own. */
+  readonly environment?: NewEnvironment;
   readonly appName?: string;
 }
 
@@ -305,6 +308,7 @@ export async function runGcpDesign(
       }),
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
+    ...planEnvironment(envName, options.environment ?? previous?.environment),
     target: finalTarget,
     designOption: `gcp-${chosenPreset}`,
     processes: { workers: [], cron: [] },
@@ -326,7 +330,7 @@ export async function runGcpDesign(
       provider: "github-actions",
       workflowPath: workflowPathFor(deps.paths.app, envName),
       registry: "ghcr",
-      branch: options.branch ?? "main",
+      branch: options.branch ?? previous?.cicd.branch ?? "main",
       deployTags: {
         enabled: deployTagsMode !== "off",
         release: deployTagsMode === "tag-and-release",

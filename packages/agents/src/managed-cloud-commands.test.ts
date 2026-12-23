@@ -392,16 +392,16 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
   });
 
   it("takes nothing once the credentials are another account's, or without a known account", async () => {
-    let asked = 0;
+    let accountId = "account-1";
+    let switching = false;
     const changed = await managedCloudProject(id, {
-      cloud: {
-        verifyCredentials: async () => ({
-          ok: true,
-          accountId: asks(changed.deps).length > asked ? "account-2" : "account-1",
-        }),
-      },
+      cloud: { verifyCredentials: async () => ({ ok: true, accountId }) },
+      approvalHandler: new ScriptedApprovalHandler(() => {
+        if (switching) accountId = "account-2";
+        return true;
+      }),
     });
-    asked = asks(changed.deps).length;
+    switching = true;
     await expect(takeSnapshot(changed.deps)).rejects.toThrow(/account-2.*account-1/);
     expect(methods(changed.cloud.calls)).not.toContain("takeSnapshot");
 
@@ -412,7 +412,7 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
       },
     });
     known = false;
-    asked = asks(unknown.deps).length;
+    const asked = asks(unknown.deps).length;
     await expect(takeSnapshot(unknown.deps)).rejects.toMatchObject({ code: "CREDENTIALS_INVALID" });
     expect(asks(unknown.deps)).toHaveLength(asked);
   });
@@ -731,20 +731,19 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
   });
 
   it("writes nothing once the credentials are another account's", async () => {
-    let asked = 0;
-    const project = await managedCloudProject(id, {
+    let accountId = "account-1";
+    let switching = false;
+    const { deps, plan, cloud, engine } = await managedCloudProject(id, {
       outputs,
       env: { APP_SECRET: value },
       edit: withAppSecret,
-      cloud: {
-        verifyCredentials: async () => ({
-          ok: true,
-          accountId: asks(project.deps).length > asked ? "account-2" : "account-1",
-        }),
-      },
+      cloud: { verifyCredentials: async () => ({ ok: true, accountId }) },
+      approvalHandler: new ScriptedApprovalHandler(() => {
+        if (switching) accountId = "account-2";
+        return true;
+      }),
     });
-    const { deps, plan, cloud, engine } = project;
-    asked = asks(deps).length;
+    switching = true;
     await expect(rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine })).rejects.toThrow(
       /account-2.*account-1/,
     );

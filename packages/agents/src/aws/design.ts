@@ -37,6 +37,7 @@ import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../desi
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { type NewEnvironment, planEnvironment } from "../shared/managed-environment";
 import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./loader";
 
 const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
@@ -115,6 +116,8 @@ export interface RunAwsDesignOptions extends AwsPluginOptions {
   readonly declared?: DeclaredApp;
   /** Default git branch for generated CI/CD workflow. */
   readonly branch?: string;
+  /** A new environment's settings (`opscrew env add`); a later design keeps the plan's own. */
+  readonly environment?: NewEnvironment;
   /** App name override (defaults to sanitized project directory/facts name). */
   readonly appName?: string;
 }
@@ -460,6 +463,7 @@ export async function runAwsDesign(
       }),
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
+    ...planEnvironment(envName, options.environment ?? previous?.environment),
     target: finalTarget,
     designOption: `aws-${chosenPreset}`,
     processes: { workers: designed.workers, cron: [] },
@@ -480,7 +484,7 @@ export async function runAwsDesign(
       provider: "github-actions",
       workflowPath: workflowPathFor(deps.paths.app, envName),
       registry: "ghcr",
-      branch: options.branch ?? "main",
+      branch: options.branch ?? previous?.cicd.branch ?? "main",
       deployTags: {
         enabled: deployTagsMode !== "off",
         release: deployTagsMode === "tag-and-release",

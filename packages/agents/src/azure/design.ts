@@ -35,6 +35,7 @@ import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { type NewEnvironment, planEnvironment } from "../shared/managed-environment";
 import { type AzurePluginOptions, loadAzurePlugin } from "./loader";
 
 const PRESETS: readonly AzurePreset[] = ["lean", "balanced", "production-ha"];
@@ -47,6 +48,8 @@ export interface RunAzureDesignOptions extends AzurePluginOptions {
   readonly requirements?: Requirements;
   readonly declared?: DeclaredApp;
   readonly branch?: string;
+  /** A new environment's settings (`opscrew env add`); a later design keeps the plan's own. */
+  readonly environment?: NewEnvironment;
   readonly appName?: string;
 }
 
@@ -321,6 +324,7 @@ export async function runAzureDesign(
       }),
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
+    ...planEnvironment(envName, options.environment ?? previous?.environment),
     target: finalTarget,
     designOption: `azure-${chosenPreset}`,
     processes: { workers: [], cron: [] },
@@ -342,7 +346,7 @@ export async function runAzureDesign(
       provider: "github-actions",
       workflowPath: workflowPathFor(deps.paths.app, envName),
       registry: "ghcr",
-      branch: options.branch ?? "main",
+      branch: options.branch ?? previous?.cicd.branch ?? "main",
       deployTags: {
         enabled: deployTagsMode !== "off",
         release: deployTagsMode === "tag-and-release",

@@ -103,7 +103,7 @@ describe.each(MANAGED_CLOUDS)("opscrew drift on %s", (id) => {
   it("stops before anything is deployed, and when the cloud refuses the credentials", async () => {
     const designed = await managedCloudProject(id, { deployed: false });
     await expect(runDrift(designed.deps, { services: designed.services })).rejects.toMatchObject({
-      message: "Nothing is deployed yet, so there is nothing to check for drift.",
+      message: expect.stringContaining("This computer holds no state of prod's resources"),
     });
     let ok = true;
     const refused = await managedCloudProject(id, {

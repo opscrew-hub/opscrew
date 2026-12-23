@@ -5,7 +5,8 @@
  */
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { resolveProjectPaths } from "@opscrew/core";
+import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { addonDisable, addonEnable, addonOpen, addonStatus } from "./addons";
 import { controlApp } from "./app-control";
@@ -17,6 +18,7 @@ import { runDns } from "./dns";
 import { nextProjectStep } from "./domain/project";
 import { runDrift } from "./drift";
 import { removeEnvironment, setEnvironment } from "./environments";
+import { addEnvironment } from "./environments/add";
 import { withDeploySource } from "./environments/source";
 import {
   describePortainerStatus,
@@ -37,6 +39,7 @@ import {
   type ManagedCloudProject,
   managedCloudProject,
   type ScriptedApprovalHandler,
+  ScriptedRunner,
   type TestPhaseDeps,
   withAppSecret,
   writeManagedState,
@@ -153,9 +156,8 @@ describe.each(PLACES)("commands OpsCrew doesn't have on $place", ({ place, name,
   });
 
   it("cloudflare move stops before it asks for a token", async () => {
-    const { deps } = await (ec2
-      ? ec2Project(onCloudflare)
-      : managedCloudProject(place as (typeof MANAGED_CLOUDS)[number], { edit: onCloudflare }));
+    const { deps, plan } = await make();
+    await writeArtifact("plan", deps.paths.files.plan, onCloudflare(plan));
     await expect(prepareMove(deps, { to: "another" })).rejects.toMatchObject({
       message: expect.stringMatching(new RegExp(`on ${name}\\. Nothing was changed\\.$`)),
       hint: expect.stringContaining("Cloudflare dashboard"),
@@ -169,8 +171,14 @@ describe("what works on an EC2 server of AWS and nowhere else at a cloud", () =>
     const kind = "edge-origin-token";
     expect(() => refuseCloudRotation(plan, kind, [kind], "")).toThrow(/Nothing was changed/);
     if (plan.target.provider !== "aws") throw new Error("the plan is on AWS");
-    const edge = { service: "cloudfront-acm", monthlyCostUsd: 0, config: {}, purpose: "edge" };
-    const components = { ...plan.target.components, edge } as typeof plan.target.components;
+    const edge = {
+      service: "cloudfront-acm",
+      why: "in front of the server",
+      alternatives: [],
+      monthlyCostUsd: 0,
+      config: {},
+    };
+    const components = { ...plan.target.components, edge };
     const fronted: DeployPlan = { ...plan, target: { ...plan.target, components } };
     expect(() => refuseCloudRotation(fronted, kind, [kind], "")).not.toThrow();
   });
@@ -186,6 +194,32 @@ describe("another environment deployed with a cloud environment's releases", () 
       "OpsCrew can't deploy prod with staging's releases: staging runs on Google Cloud. Nothing was changed.",
     );
   });
+
+  it.each(MANAGED_CLOUDS)(
+    "is refused when it is added on %s, unless it has a branch",
+    async (id) => {
+      const { deps } = await managedCloudProject(id);
+      const branches = `${"a".repeat(40)}\trefs/heads/develop\n`;
+      const staging = {
+        ...deps,
+        runner: new ScriptedRunner((_command, args) => ({
+          exitCode: 0,
+          stdout: args.includes("ls-remote") ? branches : "",
+          stderr: "",
+        })),
+        paths: resolveProjectPaths(deps.paths.root, { env: {}, environment: "staging" }),
+      };
+      await expect(addEnvironment(staging, { answers: { from: "prod" } })).rejects.toThrow(
+        "OpsCrew can't deploy staging with prod's releases",
+      );
+      await addEnvironment(staging, { answers: { from: "main", branch: "develop" } });
+      expect(await readArtifact("plan", staging.paths.files.plan)).toMatchObject({
+        environment: { name: "staging", deploySource: { from: "main" } },
+        cicd: { branch: "develop" },
+        target: { provider: id },
+      });
+    },
+  );
 });
 
 function onCloudflare(plan: DeployPlan): DeployPlan {

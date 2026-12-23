@@ -6,6 +6,7 @@
 import type { ManagedCloudProviderId } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
+import { runDesign } from "./design/run";
 import { readLogs } from "./logs";
 import { rotateCloudAppSecrets } from "./rotate/cloud";
 import { listSnapshots, takeSnapshot } from "./snapshot";
@@ -92,5 +93,28 @@ describe.each(MANAGED_CLOUDS)("a second environment or app on %s", (id) => {
       );
     }
     expect(prod.cloud.calls).toEqual([]);
+  });
+
+  it("keeps its name, runner and branch when it is designed again", async () => {
+    const prod = await managedCloudProject(id);
+    const environment = {
+      name: "staging",
+      deploySource: { from: "main" },
+      runner: "host",
+    } as const;
+    const runnerHost = { name: "builder", arch: "amd64" } as const;
+    const { deps } = await managedCloudProject(id, {
+      root: prod.deps.paths.root,
+      environment: "staging",
+      edit: (plan) => ({
+        ...plan,
+        environment: { ...environment, runnerHost },
+        cicd: { ...plan.cicd, branch: "develop" },
+      }),
+    });
+    const { plan } = await runDesign(deps, { optionId: `${id}-balanced` });
+    expect(plan.environment).toMatchObject({ ...environment, runnerHost });
+    expect(plan.cicd.branch).toBe("develop");
+    expect(prod.plan.environment).toBeUndefined();
   });
 });
