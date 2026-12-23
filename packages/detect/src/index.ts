@@ -11,11 +11,40 @@
  */
 export { normalizeAppDir } from "./app-dir";
 export {
+  type CompiledRuntimeSignals,
+  type DotnetRuntimeSignals,
+  detectCompiledRuntime,
+  detectDotnetRuntime,
+  detectGoRuntime,
+  detectJavaRuntime,
+  detectRustRuntime,
+  type GoMigrationTool,
+  type GoRuntimeSignals,
+  type JavaBuildTool,
+  type JavaFramework,
+  type JavaMigrationTool,
+  type JavaRuntimeSignals,
+  type RustFramework,
+  type RustMigrationTool,
+  type RustRuntimeSignals,
+  type SpringEmbeddedServer,
+} from "./compiled-runtime";
+export {
   type DetectOptions,
   detectProject,
   detectProjectDetails,
   type ProjectDetection,
 } from "./detect";
+export {
+  detectElixirRuntime,
+  type ElixirAssetTool,
+  type ElixirHttpServer,
+  type ElixirRuntimeSignals,
+  type ElixirVersionSignal,
+  type OtpVersionSignal,
+  parseMixLock,
+  splitElixirOtpVersion,
+} from "./elixir-runtime";
 export {
   extractEnvReferences,
   isClientExposed,

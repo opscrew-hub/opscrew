@@ -106,6 +106,18 @@ Docker Swarm in Portainer.
     native LinuxGSM games (#370), `094` several native LinuxGSM game servers on one machine (the
     founder, 2026-12-17, relayed by the dashboard's lead). Every one ships in 0.2.18 (the founder,
     2026-12-17).
+    `095` a second app on a shared server set up from CI (#438; the founder approved the safety
+    change on 2026-12-18, recorded in ADR 0035's amendment) follows 094, which it builds on. It
+    ships in 0.2.18 with the rest (the founder, 2026-12-19: everything ships in the upcoming
+    release unless the founder says a release is close).
+- **`097` Provider tokens a running MCP server can load** ([#493](https://github.com/opscrew-hub/opscrew/issues/493);
+  the founder, 2026-12-21, next after 096). Today the MCP server reads tokens only from the
+  environment its AI app started it with, so a token added later means restarting the app; a live
+  Codex run fell back to the terminal for it. A per-user credentials file outside every repository
+  (owner-only, OpsCrew's token names only), written by `npx opscrew credentials set <NAME>` in the
+  user's terminal and read on each tool call after the environment, which still wins. No tool
+  takes a token or the file's path, and the repository's `.env` is never read for tokens. Ships in
+  0.2.18.
 - **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
   [#125](https://github.com/opscrew-hub/opscrew/issues/125)
 - **`065` OpsCrew in the AI apps' desktop and editor versions** (the founder, 2026-12-02). The

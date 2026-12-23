@@ -14,6 +14,9 @@
  * (SC-8401).
  */
 import type { DeployPlan, PythonRuntime } from "@opscrew/plan-schema";
+import { compiledRuntimeLanguageOf, compiledStopGraceSeconds } from "../compiled/server";
+import { elixirStopGraceSeconds } from "../elixir/dockerfile";
+import { isElixirPlan } from "../elixir/server";
 import { stopGraceSecondsOf } from "../php/server";
 import { rubyStopGraceSeconds } from "../ruby/entrypoint";
 import { rubyRuntimeOf } from "../ruby/server";
@@ -66,6 +69,10 @@ export function appStopGraceSeconds(plan: DeployPlan): number {
     return pythonStopGraceSeconds(plan.deploy.drainSeconds);
   }
   if (rubyRuntimeOf(plan) !== undefined) return rubyStopGraceSeconds(plan.deploy.drainSeconds);
+  if (isElixirPlan(plan)) return elixirStopGraceSeconds(plan.deploy.drainSeconds);
+  if (compiledRuntimeLanguageOf(plan) !== undefined) {
+    return compiledStopGraceSeconds(plan.deploy.drainSeconds);
+  }
   return stopGraceSecondsOf(plan);
 }
 

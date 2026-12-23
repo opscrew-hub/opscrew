@@ -70,3 +70,25 @@ passwordless sudo.
   app without web.
 - **Records say whether an app serves the web,** so apps without web need no domain to share a
   server.
+
+## Amendment (2026-12-18, #438): a second app set up from CI
+
+Approved by the founder on 2026-12-18. Built as feature 095. Until then, the terminal route is the
+only one.
+
+- **D2 gets a second source.** A second app may read the first app's server from a facts file
+  instead of the first app's folder. The file holds the server's address, its pinned host key,
+  exactly as the first app's state pins it, and the first app's identity (app and environment).
+  It holds no secret, and a test proves that.
+- **Who writes the facts file:** the first app's own GitHub Actions, where its deploy key already
+  lives. The same run applies the host plan that adds the second app's deploy key (D3, D7).
+- **The approval stays a person's.** That run is started by hand (`workflow_dispatch`), with the
+  plan's hash typed in as an input. The hash comes from an earlier run's output, which shows the
+  plan. CI never approves its own plan, and this adds no standing approval.
+- **The first app's key never leaves its repository.** The second app's CI uses only the second
+  app's own key. Putting the first app's key in the second repository is refused: it would stay a
+  working login after the setup and after the second app is removed, beyond what D7 says.
+- **The server agent (ADR 0036) stays read-only.** It may report the server's address and host key
+  to the dashboard, but it never adds a key or changes anything.
+- Removing the second app removes its key as before (D5). The first app's design and provision
+  still run once afterwards, to take in the second app's record (`target.sharedPorts`, #424).

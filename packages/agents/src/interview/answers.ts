@@ -43,6 +43,85 @@ export interface AnswersToRequirementsOptions extends InterviewContext {
   noBudget?: boolean;
 }
 
+/**
+ * True for a provider whose servers are created on the user's own hardware (set up by host plans,
+ * not ordered in a declared provider location, e.g. Proxmox; ADR 0029, D15).
+ */
+export function isOwnHardwareProvider(provider: string | undefined): boolean {
+  return provider !== undefined && setsUpByHostPlan(provider) && !ordersInLocation(provider);
+}
+
+/**
+ * True when `provider` needs a `region` answer. Already-owned targets (`own`, own-hardware
+ * providers such as Proxmox, `portainer`, `hosting`), `localhost`, and server-less targets
+ * (`cloudflare-workers`, `github-pages`) need no region and record none.
+ */
+export function targetNeedsRegion(provider: string | undefined): boolean {
+  return !(
+    provider === "own" ||
+    isOwnHardwareProvider(provider) ||
+    provider === "portainer" ||
+    provider === "hosting" ||
+    provider === "localhost" ||
+    isServerlessProvider(provider)
+  );
+}
+
+/**
+ * True when `provider` needs a `budgetMonthly` answer. Already-owned / unpriced targets (`own`,
+ * own-hardware providers such as Proxmox, `portainer`, `hosting`, `localhost`) default to 0 EUR
+ * when omitted; cloud VPS providers, location-ordered providers, managed clouds and server-less
+ * targets still ask for and require a monthly budget.
+ */
+export function targetNeedsBudget(provider: string | undefined): boolean {
+  return !(
+    provider === "own" ||
+    isOwnHardwareProvider(provider) ||
+    provider === "portainer" ||
+    provider === "hosting" ||
+    provider === "localhost"
+  );
+}
+
+/** True when `provider` uses a custom domain (`localhost` serves at `.localhost` only). */
+export function targetNeedsDomain(provider: string | undefined): boolean {
+  return provider !== "localhost";
+}
+
+/**
+ * Resolves the chosen deployment provider from the given answer, falling back to `previous`, then
+ * to the default provider for `context` (inferred from tokens or Hetzner). Single source of truth
+ * shared by {@link answersToRequirements} and `runInterview`.
+ */
+export function resolveChosenProvider(
+  answers: InterviewAnswers,
+  previous?: Pick<Requirements, "provider">,
+  context: InterviewContext = {},
+): string | undefined {
+  const raw =
+    Object.hasOwn(answers, "provider") && !isBlank(answers.provider)
+      ? answers.provider
+      : (previous?.provider ?? defaultProvider(undefined, context));
+  return typeof raw === "string" ? raw.trim().toLowerCase() : undefined;
+}
+
+/**
+ * Single source of truth for core interview question IDs that are irrelevant to `provider` and
+ * skipped in both default and `--advanced` modes.
+ */
+export function skippedQuestionIdsForProvider(
+  provider: string | undefined,
+): ReadonlySet<QuestionId> {
+  const skipped = new Set<QuestionId>();
+  if (!targetNeedsRegion(provider)) skipped.add("region");
+  if (!targetNeedsBudget(provider)) skipped.add("budgetMonthly");
+  if (!targetNeedsDomain(provider)) {
+    skipped.add("domain");
+    skipped.add("dnsProvider");
+  }
+  return skipped;
+}
+
 /** Requirements fields that must have an answer (from the answers, previous run or inference). */
 const REQUIRED: readonly QuestionId[] = [
   "expectedMonthlyUsers",
@@ -223,35 +302,20 @@ export function answersToRequirements(
   const given = (id: QuestionId) => Object.hasOwn(answers, id) && !isBlank(answers[id]);
   // A server the user already has (or runs Portainer on) stays where it is: no region is asked
   // for or recorded.
-  const provider = given("provider") ? answers.provider : (previous?.provider ?? inferred.provider);
-  const chosenProvider = typeof provider === "string" ? provider.trim().toLowerCase() : undefined;
-  // This computer has no region, domain or DNS either: the app is served at its .localhost address.
-  const localhost = chosenProvider === "localhost";
-  // Nor does a server-less target, which has no location; design checks that it fits the app.
-  // Nor does a hosting account, which stays where it is, or a new server OpsCrew creates on the
-  // user's own hardware (ADR 0029, D15).
+  const chosenProvider = resolveChosenProvider(answers, options.previous, context);
   const createdServer = chosenProvider !== undefined && setsUpByHostPlan(chosenProvider);
-  // One ordered in a declared provider location (adopted or API-ordered) is placed by the region,
-  // as a cloud server is (ADR 0029, D14/D15).
-  const ownHardware =
-    createdServer && chosenProvider !== undefined && !ordersInLocation(chosenProvider);
-  const ownServer =
-    chosenProvider === "own" ||
-    ownHardware ||
-    chosenProvider === "portainer" ||
-    chosenProvider === "hosting" ||
-    localhost ||
-    isServerlessProvider(chosenProvider);
-  const noBudget = options.noBudget === true;
+  const noRegion = !targetNeedsRegion(chosenProvider);
+  const noDomain = !targetNeedsDomain(chosenProvider);
+  const noBudget = options.noBudget === true || !targetNeedsBudget(chosenProvider);
   const required: readonly QuestionId[] = [
     ...REQUIRED.filter(
-      (id) => !(ownServer && id === "region") && !(noBudget && id === "budgetMonthly"),
+      (id) => !(noRegion && id === "region") && !(noBudget && id === "budgetMonthly"),
     ),
     ...(appCandidates.length > 1 ? (["appDir"] as const) : []),
   ];
   const pick = (id: QuestionId): unknown => {
-    if (ownServer && id === "region") return undefined;
-    if (localhost && (id === "domain" || id === "dnsProvider")) return undefined;
+    if (noRegion && id === "region") return undefined;
+    if (noDomain && (id === "domain" || id === "dnsProvider")) return undefined;
     if (given(id)) return answers[id];
     // An explicit empty answer clears an optional field instead of reusing the previous value.
     if (Object.hasOwn(answers, id) && !required.includes(id)) return undefined;
@@ -260,15 +324,19 @@ export function answersToRequirements(
       return undefined;
     }
     if (id === "appDir") return inferred.appDir ?? previous?.appDir;
-    // An earlier budget of 0 (an app on another app's server) stays on a server of the user's;
-    // a server OpsCrew creates, or any other target, is asked for one.
-    if (
-      id === "budgetMonthly" &&
-      !noBudget &&
-      chosenProvider !== "own" &&
-      options.previous?.budgetMonthly.amount === 0
-    ) {
-      return undefined;
+    if (id === "budgetMonthly") {
+      // An earlier budget of 0 (a shared server or already-owned target) does not carry over to a
+      // priced target: ask for one there.
+      if (!noBudget && options.previous?.budgetMonthly.amount === 0) return undefined;
+      // Switching from a priced target to an already-owned/unpriced target resets the omitted
+      // budget to 0 EUR instead of carrying over the old cloud budget.
+      if (
+        !targetNeedsBudget(chosenProvider) &&
+        options.previous !== undefined &&
+        targetNeedsBudget(options.previous.provider)
+      ) {
+        return undefined;
+      }
     }
     return previous?.[id] ?? inferred[id];
   };

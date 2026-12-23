@@ -43,6 +43,14 @@ export {
   MAX_COMPANIONS,
   normalizeContainerPath,
 } from "./companions";
+export {
+  COMPILED_BUILD_FIELD_LANGUAGES,
+  COMPILED_BUILD_FIELDS,
+  type CompiledBuildField,
+  type CompiledBuildView,
+  compiledBuildIssues,
+  JVM_MAX_RAM_PERCENTAGE_RANGE,
+} from "./compiled-runtime";
 export * from "./components";
 export * from "./controller-policies";
 export * from "./credentials";
@@ -54,6 +62,17 @@ export {
 } from "./data-encryption";
 export { DECLARED_BY_DESIGN, type DeclaredApp, DeclaredAppSchema } from "./declared";
 export * from "./design";
+export {
+  ELIXIR_BUILD_FIELDS,
+  ELIXIR_OTP_COMPAT,
+  ELIXIR_VERSIONS,
+  type ElixirBuildField,
+  type ElixirBuildView,
+  type ElixirVersion,
+  elixirBuildIssues,
+  OTP_VERSIONS,
+  type OtpVersion,
+} from "./elixir-runtime";
 export * from "./enums";
 export {
   appsOf,
@@ -168,6 +187,7 @@ export {
   serverOfService,
   servicesOn,
   TAILSCALE_INTERFACE,
+  WIREGUARD_FIRST_PORT,
   WireGuardKeySchema,
   webServers,
   workerServers,
@@ -179,12 +199,17 @@ export {
   hasMailPublicPorts,
   MAIL_PUBLIC_PORTS,
   MAX_PUBLIC_PORTS,
+  MAX_SHARED_PORTS,
   type PublicPort,
   type PublicPortProtocol,
   PublicPortProtocolSchema,
   PublicPortSchema,
   PublicPortsSchema,
   publicPortsOf,
+  type SharedPort,
+  SharedPortSchema,
+  SharedPortsSchema,
+  serverPublicPortsOf,
 } from "./public-ports";
 export {
   PYTHON_BUILD_FIELD_KINDS,

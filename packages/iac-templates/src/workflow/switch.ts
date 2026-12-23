@@ -17,6 +17,7 @@ import {
 } from "@opscrew/plan-schema";
 import { dataDirs, serviceSpec } from "../catalog";
 import { standbyStart } from "../catalog/replica";
+import { compiledKamalProxyFlags } from "../compiled/server";
 import {
   APP_COPY_PROXY_PORT,
   APP_KAMAL_PROXY_SERVICE,
@@ -52,6 +53,7 @@ import {
   RELOAD_DIR,
 } from "../edge/nginx";
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
+import { elixirKamalProxyFlags } from "../elixir/server";
 import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balancer";
 import {
   drainSecondsOf,
@@ -97,6 +99,10 @@ import {
   companionServices,
   environmentName,
   healthPath,
+  MOVE_COPIED,
+  MOVE_HELD_TEST,
+  MOVE_HOLD_SENTINEL,
+  MOVE_WAITING,
   opscrew,
   planFilePath,
   printfFormat,
@@ -351,20 +357,7 @@ const BEFORE_SWITCH_BACK = [
   'if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi',
 ];
 
-/**
- * The marker a move to this server leaves in the app's folder (FR-3027). While the app's data is
- * still on the server it moves from, it is empty, and the start script brings up only the image
- * and the services ({@link moveWaiting}); once the move's maintenance window copied the data, it
- * says {@link MOVE_COPIED}, and the start script deploys the app on that data, saying so for the
- * move's own check ({@link MOVE_COPIED_NOTICE}). The move removes it once the app answers there.
- */
-export const MOVE_WAITING = ".move.waiting";
-
-/** What {@link MOVE_WAITING} says once the move copied the app's data. */
-export const MOVE_COPIED = "copied";
-
-/** True (an sh test) while a move's marker holds the app: it is there and doesn't say copied. */
-const MOVE_HOLDS = `[ -f ${MOVE_WAITING} ] && [ "$(cat ${MOVE_WAITING})" != ${MOVE_COPIED} ]`;
+export { MOVE_COPIED, MOVE_HELD_TEST, MOVE_HOLD_SENTINEL, MOVE_WAITING };
 
 /** What the start script prints when a move's marker held the app; the start step reads it. */
 export const MOVE_WAITING_NOTICE =
@@ -377,6 +370,14 @@ export const MOVE_WAITING_NOTICE =
  */
 export const MOVE_COPIED_NOTICE =
   "::notice::A move to this server copied the app's data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.";
+
+/**
+ * What the start script prints for a Docker game server without a web process when it deploys on
+ * copied migration data ({@link MOVE_WAITING} says {@link MOVE_COPIED}), before `opscrew game
+ * migrate` settles the migration and removes the marker.
+ */
+export const MOVE_COPIED_NOTICE_NO_WEB =
+  "::notice::A migration copied the app's data here, so this deploy starts the app on it while waiting for the migration to settle.";
 
 /**
  * Rewrites `APP_IMAGE` (and optional deploy UID/GID or `OPSCREW_PRIVATE_IPV4`) in `.env` using
@@ -427,17 +428,27 @@ function writeEnvFor(plan: DeployPlan, server: string, base: string = WRITE_ENV)
  * it again); {@link START_OUTCOME} says `waiting <image>`; the notice says why
  * ({@link MOVE_WAITING_NOTICE}); and the script ends successfully before the snapshot, the release
  * command, the switch, the workers and cron: nothing changes kamal-proxy's routes. Once the marker
- * says {@link MOVE_COPIED}, the deploy goes on, with {@link MOVE_COPIED_NOTICE}. With OpsCrew's
- * agent (`agent`), `.env` also holds the deploy user's ids, and the current step is `done`.
+ * says {@link MOVE_COPIED}, the deploy goes on, with {@link MOVE_COPIED_NOTICE} (or
+ * {@link MOVE_COPIED_NOTICE_NO_WEB} for a Docker game server without a web process). With
+ * `keepIds` (OpsCrew's server agent or game agent), `.env` also holds the deploy user's ids; with
+ * OpsCrew's server agent (`agent`), the current step is marked `done`.
  */
 function moveWaiting(
   plan: DeployPlan,
-  agent: boolean,
+  options: {
+    agent: boolean;
+    keepIds: boolean;
+    hasWeb: boolean;
+    sentinel?: boolean;
+  },
   beforeExit: readonly string[] = [],
 ): string[] {
-  const writeEnv = writeEnvFor(plan, APP_SERVER, agent ? WRITE_ENV_WITH_IDS : WRITE_ENV);
+  const { agent, keepIds, hasWeb, sentinel = false } = options;
+  const writeEnv = writeEnvFor(plan, APP_SERVER, keepIds ? WRITE_ENV_WITH_IDS : WRITE_ENV);
+  const copiedNotice = hasWeb ? MOVE_COPIED_NOTICE : MOVE_COPIED_NOTICE_NO_WEB;
   return [
-    `if [ "$MODE" = deploy ] && ${MOVE_HOLDS}; then`,
+    `if [ "$MODE" = deploy ] && ${MOVE_HELD_TEST}; then`,
+    ...(sentinel ? [`  ${MOVE_HOLD_SENTINEL}`] : []),
     ...beforeExit.map((line) => `  ${line}`),
     "  docker compose up --no-start --no-deps app",
     `  ${writeEnv}`,
@@ -446,7 +457,7 @@ function moveWaiting(
     ...(agent ? ['  progress "$progress_step" done'] : []),
     "  exit 0",
     "fi",
-    `if [ "$MODE" = deploy ] && [ -f ${MOVE_WAITING} ]; then echo ${shellQuote(MOVE_COPIED_NOTICE)}; fi`,
+    `if [ "$MODE" = deploy ] && [ -f ${MOVE_WAITING} ]; then echo ${shellQuote(copiedNotice)}; fi`,
   ];
 }
 
@@ -456,7 +467,7 @@ function moveWaiting(
  */
 function moveRollbackRefusal(): string[] {
   return [
-    `if [ "\${2:-}" = rollback ] && ${MOVE_HOLDS}; then`,
+    `if [ "\${2:-}" = rollback ] && ${MOVE_HELD_TEST}; then`,
     `  echo ${shellQuote("::error::A move to this server waits for the app's data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.")}`,
     "  exit 1",
     "fi",
@@ -878,7 +889,7 @@ function deployTimeoutSeconds(plan: DeployPlan): number {
  */
 function deployOptions(plan: DeployPlan, what?: string): string {
   const target = Math.max(TARGET_TIMEOUT_SECONDS, phpRequestTimeoutSeconds(plan) ?? 0);
-  return `--health-check-path ${shellQuote(healthPath(plan, what))} --deploy-timeout ${deployTimeoutSeconds(plan)}s --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${target}s${phpKamalProxyFlags(plan)}${pythonKamalProxyFlags(plan)}${rubyKamalProxyFlags(plan)}`;
+  return `--health-check-path ${shellQuote(healthPath(plan, what))} --deploy-timeout ${deployTimeoutSeconds(plan)}s --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${target}s${phpKamalProxyFlags(plan)}${pythonKamalProxyFlags(plan)}${rubyKamalProxyFlags(plan)}${elixirKamalProxyFlags(plan)}${compiledKamalProxyFlags(plan)}`;
 }
 
 const BUILDER_LABEL: Record<ImageBuilder, string> = {
@@ -2797,6 +2808,7 @@ export function switchCommands(
           "fi",
         ];
   const hasWeb = webProcessOf(plan) !== undefined;
+  const isDockerGame = plan.gameServer?.runtime === "docker";
   const autoscaleCopies = o.preview !== true && hasWeb && edgeAutoscaleCopies(plan);
   const hosts = hasWeb ? proxyHosts(plan, edgeFiles.localhost) : "";
   const writeEnv = markSwitched(
@@ -2920,20 +2932,24 @@ export function switchCommands(
     ...(canary && preReleaseServices.length > 0
       ? ['if [ "$MODE" != canary ]; then', ...preReleaseServices.map((line) => `  ${line}`), "fi"]
       : preReleaseServices),
-    ...(hasWeb
-      ? [
-          ...(autoscaleCopies ? [] : ["install_edge() {", ...edgeCommands(plan, edgeFiles), "}"]),
-          // A move to the server keeps the app off its empty services until its data is copied;
-          // start per-app kamal-proxy (empty, no routes) before install_edge so OpenLiteSpeed resolves
-          // <app>-kamal-proxy on opscrew-edge during reload without starting `app`.
-          ...(o.preview === true
-            ? []
-            : moveWaiting(plan, agent, [
+    ...(hasWeb && !autoscaleCopies
+      ? ["install_edge() {", ...edgeCommands(plan, edgeFiles), "}"]
+      : []),
+    ...(o.preview !== true && (hasWeb || isDockerGame)
+      ? moveWaiting(
+          plan,
+          { agent, keepIds, hasWeb, sentinel: isDockerGame },
+          hasWeb
+            ? [
+                // A move to the server keeps the app off its empty services until its data is copied;
+                // start per-app kamal-proxy (empty, no routes) before install_edge so OpenLiteSpeed resolves
+                // <app>-kamal-proxy on opscrew-edge during reload without starting `app`.
                 '_switch_mode=""; old=""; new=""',
                 ...ensureAppProxy(plan),
                 "install_edge",
-              ])),
-        ]
+              ]
+            : [],
+        )
       : []),
     ...(o.preview === true
       ? []

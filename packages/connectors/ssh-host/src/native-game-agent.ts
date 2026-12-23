@@ -26,46 +26,106 @@ export interface DesiredNativeAgent {
   boundsJson: string;
 }
 
-const boundsSchema = z.object({
-  schemaVersion: z.literal(1),
-  app: AppNameSchema,
-  service: z.string(),
-  environment: z.string().min(1),
-  console: z.literal("linuxgsm"),
-  allowedActions: z
+/**
+ * A typed `writableConfigs` entry (feature 089). The plan's schema checked its limits and both
+ * agents check them again; here, every field must spell out its access, which the edit core would
+ * otherwise read as read-only.
+ */
+const typedConfigSchema = z.strictObject({
+  path: z.string().min(1),
+  format: z.enum(["json", "ini", "properties", "keyvalue"]),
+  fields: z
     .array(
-      z.enum([
-        "status",
-        "start",
-        "stop",
-        "restart",
-        "console-command",
-        "console-stream",
-        "config-edit",
-        "world-backup",
-        "game-update",
-      ]),
+      z.object({
+        pointer: z.string().min(2).max(256),
+        type: z.enum(["string", "integer", "number", "boolean"]),
+        access: z.enum(["read", "read-write"]),
+      }),
     )
-    .min(1),
-  writableConfigs: z
-    .array(z.object({ path: z.string().min(1), allowedKeys: z.array(z.string().min(1)).min(1) }))
-    .optional(),
-  worldDir: z.string().min(1).optional(),
-  backupLimits: z
-    .object({
-      dir: z.string().min(1),
-      maxCount: z.int().min(1).max(100),
-      minFreeDiskMb: z.int().min(100),
-    })
-    .optional(),
-  updateLimits: z
-    .object({
-      requireBackupFirst: z.literal(true),
-      minIntervalSeconds: z.int().min(60),
-      minFreeDiskMb: z.int().min(100),
-    })
-    .optional(),
+    .min(1)
+    .max(50),
+  requireStopped: z.boolean().optional(),
 });
+
+const boundsSchema = z
+  .object({
+    schemaVersion: z.union([z.literal(1), z.literal(2)]),
+    app: AppNameSchema,
+    service: z.string(),
+    environment: z.string().min(1),
+    console: z.literal("linuxgsm"),
+    allowedActions: z
+      .array(
+        z.enum([
+          "status",
+          "start",
+          "stop",
+          "restart",
+          "console-command",
+          "console-stream",
+          "config-edit",
+          "world-backup",
+          "game-update",
+        ]),
+      )
+      .min(1),
+    writableConfigs: z
+      .array(
+        z.union([
+          z.strictObject({
+            path: z.string().min(1),
+            allowedKeys: z.array(z.string().min(1)).min(1),
+          }),
+          typedConfigSchema,
+        ]),
+      )
+      .optional(),
+    worldDir: z.string().min(1).optional(),
+    backupLimits: z
+      .object({
+        dir: z.string().min(1),
+        maxCount: z.int().min(1).max(100),
+        minFreeDiskMb: z.int().min(100),
+      })
+      .optional(),
+    updateLimits: z
+      .object({
+        requireBackupFirst: z.literal(true),
+        minIntervalSeconds: z.int().min(60),
+        minFreeDiskMb: z.int().min(100),
+      })
+      .optional(),
+    // The game's query (feature 090): the agent asks the game on the loopback address from its own
+    // process, so it adds no sudo rule, helper or unit change.
+    query: z
+      .strictObject({ protocol: z.enum(["a2s"]), port: z.int().min(1).max(65535) })
+      .optional(),
+  })
+  // The agent's script loads only its own version: 2 with a typed entry, 1 without (plan.md D8).
+  .refine(
+    (bounds) =>
+      (bounds.schemaVersion === 2) ===
+      (bounds.writableConfigs ?? []).some((entry) => "fields" in entry),
+    {
+      path: ["schemaVersion"],
+      message: "must be 2 with a typed writableConfigs entry and 1 without",
+    },
+  );
+
+/** The bounds, or a plain error naming what doesn't fit. */
+function parseBounds(boundsJson: string) {
+  const parsed = boundsSchema.safeParse(JSON.parse(boundsJson));
+  if (parsed.success) return parsed.data;
+  const issues = parsed.error.issues
+    .slice(0, 3)
+    .map((issue) => `${issue.path.join(".") || "the bounds"} ${issue.message}`)
+    .join("; ");
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    `The native game agent's bounds don't fit what this version of OpsCrew installs: ${issues}.`,
+    { hint: "Render the plan again with this version of OpsCrew, then apply it." },
+  );
+}
 
 const packages = "nodejs node-ws sudo";
 const paths = [
@@ -240,7 +300,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
   z.string().regex(LINUXGSM_SERVER_SCRIPT_RE).parse(serverScript);
   z.string().min(1).max(262144).parse(agent.script);
   z.string().min(1).max(65536).parse(agent.boundsJson);
-  const bounds = boundsSchema.parse(JSON.parse(agent.boundsJson));
+  const bounds = parseBounds(agent.boundsJson);
   if (
     bounds.app !== app ||
     bounds.service !== linuxGsmUnitName(app) ||
@@ -321,6 +381,21 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
     installationSha256: fingerprint,
   };
   return { entries, params, backup, update };
+}
+
+/**
+ * The data helper (`undefined` when the bounds need none) and the sudoers file that the native
+ * `game-agent` step installs for `app`, exactly as the step writes them; for tests that run them
+ * outside a host plan (089, T8912).
+ */
+export function nativeAgentFiles(
+  app: string,
+  serverScript: string,
+  agent: DesiredNativeAgent,
+): { dataHelper: string | undefined; sudoers: string } {
+  const { entries } = content(app, serverScript, agent);
+  const text = (key: string) => entries.find((entry) => entry.key === key)?.text;
+  return { dataHelper: text("AGENT_DATA"), sudoers: text("AGENT_SUDO") ?? "" };
 }
 
 export function nativeAgentInstallStep(

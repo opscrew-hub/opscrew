@@ -1384,4 +1384,48 @@ describe("Symfony and WordPress: their keys and the database login on the first 
       message: "Production values are missing for: DB_HOST, DB_NAME, DB_PASSWORD, DB_USER.",
     });
   });
+
+  it("marks APP_KEY, APP_KEYS and APP_PREVIOUS_KEYS secret and keeps DB_FOREIGN_KEYS plain in generated plans (#487)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-plan-keyrings-"));
+    try {
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "keyring-app",
+          dependencies: { express: "^5.0.0" },
+          scripts: { start: "node server.js" },
+        }),
+      );
+      await writeFile(
+        join(dir, ".env.example"),
+        ["APP_KEY=", "APP_KEYS=", "APP_PREVIOUS_KEYS=", "DB_FOREIGN_KEYS=", ""].join("\n"),
+      );
+      const facts = await detectProject(dir);
+      const requirements = makeRequirements({ domain: "shop.example.com", dnsProvider: "other" });
+      const [option] = await buildDesignOptions({ facts, requirements, catalog: euCatalog() });
+      if (!option) throw new Error("no option");
+      const plan = optionToPlan(option, {
+        facts,
+        requirements,
+        now: NOW,
+        codeChanges: [],
+        build: autoBuild(facts),
+      });
+      const env = Object.fromEntries(plan.app.env.map((v) => [v.name, v]));
+      expect(env.APP_KEY).toEqual({ name: "APP_KEY", secret: true, source: "user" });
+      expect(env.APP_KEYS).toEqual({ name: "APP_KEYS", secret: true, source: "user" });
+      expect(env.APP_PREVIOUS_KEYS).toEqual({
+        name: "APP_PREVIOUS_KEYS",
+        secret: true,
+        source: "user",
+      });
+      expect(env.DB_FOREIGN_KEYS).toEqual({
+        name: "DB_FOREIGN_KEYS",
+        secret: false,
+        source: "user",
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
 });

@@ -1,0 +1,589 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the game's unit after the private network (feature 093, D5) > keeps the unit, the step and the host plan's hash of every existing fixture > limited apply 1`] = `
+"# opscrew-host: linuxgsm.install.apply
+set -eu
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+LANG=C
+DEBIAN_FRONTEND=noninteractive
+export PATH LC_ALL LANG DEBIAN_FRONTEND
+umask 022
+APP='armar'
+ROOT_DIR='/srv/gamesrv'
+ETC_DIR='/etc/opscrew/gamesrv'
+GAME_USER='gamesrv-armar'
+HOME_DIR='/srv/gamesrv/armar'
+PENDING_INSTALL='/etc/opscrew/gamesrv/armar.installing'
+TMUX_DIR='/srv/gamesrv/armar/.tmux'
+ENV_PATH='/etc/opscrew/gamesrv/armar.env'
+SERVER_SCRIPT='armarserver'
+SCRIPT_PATH='/srv/gamesrv/armar/armarserver'
+APT_PACKAGES='bc binutils bsdmainutils bzip2 ca-certificates cpio curl distro-info file gzip hostname jq netcat-openbsd pigz procps python3 sudo tar tmux unzip util-linux uuid-runtime wget xz-utils lib32gcc-s1 lib32stdc++6 libsdl2-2.0-0:i386 libcurl4t64'
+NEEDS_I386='1'
+LINUXGSM_URL='https://raw.githubusercontent.com/GameServerManagers/LinuxGSM/9ca2e951c6e15d4db7184a60e1fd8a831b2cdb0f/linuxgsm.sh'
+LINUXGSM_SHA='f0fa0f6e60c6d8fb296f4e50fe88ab441d7dd5ff930abaf1487a055961411f6e'
+UNIT_NAME='opscrew-gamesrv-armar.service'
+UNIT_PATH='/etc/systemd/system/opscrew-gamesrv-armar.service'
+UNIT_SHA='133c310d9e8403f8af47796b33366be35d55a1b3dfcec1073be0e9eb1be8c9b4'
+UNIT_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXcgKGZlYXR1cmUgMDgyLCBBRFIgMDA0MykuIERvIG5vdCBlZGl0IGJ5IGhhbmQuCltVbml0XQpEZXNjcmlwdGlvbj1PcHNDcmV3IExpbnV4R1NNIGdhbWUgc2VydmVyIChhcm1hcjogYXJtYXJzZXJ2ZXIpCkFmdGVyPW5ldHdvcmstb25saW5lLnRhcmdldApXYW50cz1uZXR3b3JrLW9ubGluZS50YXJnZXQKCltTZXJ2aWNlXQpUeXBlPW9uZXNob3QKUmVtYWluQWZ0ZXJFeGl0PXllcwpVc2VyPWdhbWVzcnYtYXJtYXIKR3JvdXA9Z2FtZXNydi1hcm1hcgpXb3JraW5nRGlyZWN0b3J5PS9zcnYvZ2FtZXNydi9hcm1hcgpFbnZpcm9ubWVudD1UTVVYX1RNUERJUj0vc3J2L2dhbWVzcnYvYXJtYXIvLnRtdXgKRXhlY1N0YXJ0PS91c3IvYmluL2VudiBTSEVMTD0vYmluL2Jhc2ggL3Nydi9nYW1lc3J2L2FybWFyL2FybWFyc2VydmVyIHN0YXJ0CkV4ZWNTdG9wPS91c3IvYmluL2VudiBTSEVMTD0vYmluL2Jhc2ggL3Nydi9nYW1lc3J2L2FybWFyL2FybWFyc2VydmVyIHN0b3AKTm9OZXdQcml2aWxlZ2VzPXRydWUKUHJvdGVjdFN5c3RlbT1zdHJpY3QKUHJvdGVjdEhvbWU9dHJ1ZQpQcml2YXRlVG1wPXRydWUKUmVhZFdyaXRlUGF0aHM9L3Nydi9nYW1lc3J2L2FybWFyClRhc2tzTWF4PTUxMgpNZW1vcnlNYXg9ODE5Mk0KQ1BVUXVvdGE9NDAwJQoKW0luc3RhbGxdCldhbnRlZEJ5PW11bHRpLXVzZXIudGFyZ2V0Cg=='
+JOURNAL_HELPER_PATH='/usr/local/libexec/opscrew-linuxgsm-journal-armar'
+JOURNAL_HELPER_SHA='7381842ccd7ccf6df69dc5c53cb0ad9616063042049eb7c66ee5b8f951a214d3'
+JOURNAL_HELPER_B64='IyEvYmluL3NoCiMgTWFuYWdlZCBieSBPcHNDcmV3IChmZWF0dXJlIDA4MiwgQURSIDAwNDMpLiBEbyBub3QgZWRpdCBieSBoYW5kLgpzZXQgLWV1CnRhaWxfYXJnPSIiCnNpbmNlX2FyZz0iIgpmb2xsb3dfYXJnPSIiCndoaWxlIFsgIiQjIiAtZ3QgMCBdOyBkbwogIGNhc2UgIiQxIiBpbgogICAgLW4pCiAgICAgIFsgIiQjIiAtZ2UgMiBdIHx8IHsgZWNobyAnTWlzc2luZyB2YWx1ZSBmb3IgLW4uJyA+JjI7IGV4aXQgMjsgfQogICAgICBjYXNlICIkMiIgaW4KICAgICAgICAnJ3wwKnwqWyEwLTldKikgZWNobyAnSW52YWxpZCAtbiB2YWx1ZS4nID4mMjsgZXhpdCAyIDs7CiAgICAgIGVzYWMKICAgICAgWyAiJHsjMn0iIC1sZSA1IF0gfHwgeyBlY2hvICdJbnZhbGlkIC1uIHZhbHVlLicgPiYyOyBleGl0IDI7IH0KICAgICAgdGFpbF9hcmc9IiQyIgogICAgICBzaGlmdCAyCiAgICAgIDs7CiAgICAtLXNpbmNlKQogICAgICBbICIkIyIgLWdlIDIgXSB8fCB7IGVjaG8gJ01pc3NpbmcgdmFsdWUgZm9yIC0tc2luY2UuJyA+JjI7IGV4aXQgMjsgfQogICAgICB2YWw9IiR7MiNAfSIKICAgICAgaWYgWyAiJHZhbCIgPSAiJDIiIF0gfHwgWyAteiAiJHZhbCIgXTsgdGhlbgogICAgICAgIGVjaG8gJ0ludmFsaWQgLS1zaW5jZSB2YWx1ZS4nID4mMjsgZXhpdCAyCiAgICAgIGZpCiAgICAgIGNhc2UgIiR2YWwiIGluCiAgICAgICAgKlshMC05XSopIGVjaG8gJ0ludmFsaWQgLS1zaW5jZSB2YWx1ZS4nID4mMjsgZXhpdCAyIDs7CiAgICAgIGVzYWMKICAgICAgWyAiJHsjdmFsfSIgLWxlIDEyIF0gfHwgeyBlY2hvICdJbnZhbGlkIC0tc2luY2UgdmFsdWUuJyA+JjI7IGV4aXQgMjsgfQogICAgICBzaW5jZV9hcmc9IiQyIgogICAgICBzaGlmdCAyCiAgICAgIDs7CiAgICAtZikKICAgICAgZm9sbG93X2FyZz0iLWYiCiAgICAgIHNoaWZ0CiAgICAgIDs7CiAgICAqKQogICAgICBlY2hvICJVbnN1cHBvcnRlZCBhcmd1bWVudDogJDEiID4mMgogICAgICBleGl0IDIKICAgICAgOzsKICBlc2FjCmRvbmUKc2V0IC0tIC11IG9wc2NyZXctZ2FtZXNydi1hcm1hci5zZXJ2aWNlIC0tdXRjIC0tb3V0cHV0PXNob3J0LWlzby1wcmVjaXNlIC0tbm8tcGFnZXIKaWYgWyAtbiAiJHRhaWxfYXJnIiBdOyB0aGVuCiAgc2V0IC0tICIkQCIgLW4gIiR0YWlsX2FyZyIKZmkKaWYgWyAtbiAiJHNpbmNlX2FyZyIgXTsgdGhlbgogIHNldCAtLSAiJEAiIC0tc2luY2UgIiRzaW5jZV9hcmciCmZpCmlmIFsgLW4gIiRmb2xsb3dfYXJnIiBdOyB0aGVuCiAgc2V0IC0tICIkQCIgLWYKZmkKZXhlYyAvdXNyL2Jpbi9qb3VybmFsY3RsICIkQCIK'
+LIBEXEC_DIR='/usr/local/libexec'
+SUDOERS_DIR='/etc/sudoers.d'
+JOURNAL_SUDOERS_PATH='/etc/sudoers.d/opscrew-linuxgsm-journal-armar'
+JOURNAL_SUDOERS_SHA='23b908c9ff2d308ef58c14a5e9bb168a0392a0eb263a0f55374d913405dbd398'
+JOURNAL_SUDOERS_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXcgKGZlYXR1cmUgMDgyLCBBRFIgMDA0MykuIERvIG5vdCBlZGl0IGJ5IGhhbmQuCmRlcGxveSBBTEw9KHJvb3QpIE5PUEFTU1dEOiAvdXNyL2xvY2FsL2xpYmV4ZWMvb3BzY3Jldy1saW51eGdzbS1qb3VybmFsLWFybWFyCg=='
+SEPARATE_AGENT='0'
+SUDOERS_PATH='/etc/sudoers.d/opscrew-game-agent-armar'
+UPDATE_HELPER_PATH='/usr/local/libexec/opscrew-linuxgsm-update-armar'
+SEND_HELPER_PATH='/usr/local/libexec/opscrew-linuxgsm-send-armar'
+apt_get() {
+  install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
+  if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
+  tail -n 5 '/var/log/opscrew/apt.log' >&2 2>/dev/null || true
+  return 1
+}
+is_installed() {
+  dpkg-query -W -f='\${Status}' "$1" 2>/dev/null | grep -q ' installed$'
+}
+fail() {
+  printf 'opscrew: %s\\n' "$1" >&2
+  exit "\${2:-3}"
+}
+write_file() {
+  tmp=$(mktemp "$(dirname "$1")/.opscrew.XXXXXX")
+  cat > "$tmp"
+  if [ -n "\${3:-}" ]; then chown "$3" "$tmp"; fi
+  chmod "$2" "$tmp"
+  mv -f "$tmp" "$1"
+}
+probe_game_files() {
+  game_files=absent
+  [ ! -L "$HOME_DIR" ] && [ ! -L "$HOME_DIR/serverfiles" ] || return 1
+  if [ -e "$HOME_DIR/serverfiles" ]; then
+    [ -d "$HOME_DIR/serverfiles" ] || return 1
+    found=$(find "$HOME_DIR/serverfiles" -type f -size +0c -printf x -quit 2>/dev/null) || return 1
+    if [ -n "$found" ]; then game_files=present; fi
+  fi
+}
+game_ready() {
+  [ ! -e "$PENDING_INSTALL" ] && [ ! -L "$PENDING_INSTALL" ] &&
+    probe_game_files && [ "$game_files" = present ]
+}
+lgsm_sha() {
+  runuser -u "$GAME_USER" -- timeout -k 2s 15s /bin/sh -c '[ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %s "$1")" -le 1048576 ] || exit 1; exec sha256sum < "$1"' opscrew "$HOME_DIR/linuxgsm.sh" </dev/null 2>/dev/null | awk '{print $1}'
+}
+[ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
+[ ! -L "$HOME_DIR" ] || fail "$HOME_DIR must not be a symlink."
+[ ! -L "$ETC_DIR" ] || fail "$ETC_DIR must not be a symlink."
+[ ! -L "$PENDING_INSTALL" ] || fail "$PENDING_INSTALL must not be a symlink."
+command -v systemctl >/dev/null 2>&1 || fail "LinuxGSM requires systemd. Install systemd before retrying."
+# A stopped Compose container can also regain the game ports on the next restart.
+if command -v docker >/dev/null 2>&1; then
+  containers=$(docker ps -aq --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" 2>/dev/null) ||
+    fail "Could not check Docker containers for $APP. Check the Docker daemon and retry."
+  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. Run opscrew game migrate to move the world to native LinuxGSM, or set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again."
+fi
+# pigz and some i386 libraries are in Ubuntu's universe component, which minimal images leave off.
+# Its sources stay the user's: say what to enable before anything changes.
+os_id=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d "\\"'" | head -n 1) || os_id=''
+if [ "$os_id" = ubuntu ]; then
+  universe=0
+  # One-line sources: a "deb" line naming universe.
+  for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+    [ -f "$file" ] || continue
+    if awk '{ sub(/#.*/, "") } $1 == "deb" { for (i = 2; i <= NF; i++) if ($i == "universe") found = 1 } END { exit found ? 0 : 1 }' "$file"; then
+      universe=1
+    fi
+  done
+  # deb822 sources, stanza by stanza: field names in any case, values continued on indented
+  # lines; a stanza counts only with "deb" in Types, universe in Components and not turned off
+  # (Enabled: no, or another of apt's words for no).
+  for file in /etc/apt/sources.list.d/*.sources; do
+    [ -f "$file" ] || continue
+    if awk '
+      function stanza_end() {
+        if (types ~ / deb / && comps ~ / universe / && enabled !~ / (no|false|without|off|disable) /) found = 1
+        types = ""; comps = ""; enabled = ""; field = ""
+      }
+      function add(v) {
+        v = " " tolower(v) " "; gsub(/[ \\t]+/, " ", v)
+        if (field == "types") types = types v
+        else if (field == "components") comps = comps v
+        else if (field == "enabled") enabled = enabled v
+      }
+      /^#/ { next }
+      /^[ \\t]*$/ { stanza_end(); next }
+      /^[ \\t]/ { add($0); next }
+      { i = index($0, ":"); if (i == 0) { field = ""; next }
+        field = tolower(substr($0, 1, i - 1)); add(substr($0, i + 1)) }
+      END { stanza_end(); exit found ? 0 : 1 }' "$file"; then
+      universe=1
+    fi
+  done
+  [ "$universe" = 1 ] ||
+    fail "Enable Ubuntu's universe component (\\\`sudo add-apt-repository universe\\\`) and run \\\`opscrew provision\\\` again."
+fi
+if [ "$NEEDS_I386" = "1" ]; then
+  [ "$(dpkg --print-architecture)" = amd64 ] ||
+    fail "$SERVER_SCRIPT requires i386 libraries for SteamCMD or the game itself. Use an x86-64 (amd64) server."
+  dpkg --add-architecture i386
+fi
+apt_get update
+# shellcheck disable=SC2086
+apt_get install --no-install-recommends $APT_PACKAGES
+if ! id -u "$GAME_USER" >/dev/null 2>&1; then
+  nologin_shell=/usr/sbin/nologin
+  [ -x "$nologin_shell" ] || nologin_shell=/sbin/nologin
+  useradd --system --home-dir "$HOME_DIR" --no-create-home --shell "$nologin_shell" "$GAME_USER"
+fi
+install -d -m 0755 -o root -g root "$ROOT_DIR"
+install -d -m 0755 -o root -g root "$ETC_DIR"
+install -d -m 0750 -o "$GAME_USER" -g "$GAME_USER" "$HOME_DIR"
+# Create .tmux as the unprivileged game user so root never follows symlinks inside $HOME_DIR.
+[ ! -L "$TMUX_DIR" ] || fail "$TMUX_DIR must not be a symlink."
+runuser -u "$GAME_USER" -- /bin/sh -c 'mkdir -p "$1" && chmod 0700 "$1"' opscrew "$TMUX_DIR" </dev/null
+# Nothing reads the empty environment file older versions created.
+rm -f "$ENV_PATH"
+
+lgsm_dest="$HOME_DIR/linuxgsm.sh"
+[ ! -L "$lgsm_dest" ] || fail "$lgsm_dest must not be a symlink."
+need_lgsm=1
+if [ -f "$lgsm_dest" ] && [ -x "$lgsm_dest" ] && [ "$(lgsm_sha)" = "$LINUXGSM_SHA" ]; then
+  need_lgsm=0
+fi
+if [ "$need_lgsm" = "1" ]; then
+  # Download and verify inside a root-only temp dir, then write as $GAME_USER (no root write in $HOME_DIR).
+  tmp_dir=$(mktemp -d /tmp/opscrew-lgsm.XXXXXX)
+  trap 'rm -rf "$tmp_dir"' EXIT
+  chmod 0700 "$tmp_dir"
+  curl -fsSL --proto '=https' --tlsv1.2 "$LINUXGSM_URL" -o "$tmp_dir/linuxgsm.sh"
+  actual_sha=$(sha256sum "$tmp_dir/linuxgsm.sh" | awk '{print $1}')
+  if [ "$actual_sha" != "$LINUXGSM_SHA" ]; then
+    fail "Downloaded linuxgsm.sh SHA-256 ($actual_sha) did not match pinned hash ($LINUXGSM_SHA)."
+  fi
+  runuser -u "$GAME_USER" -- /bin/sh -c 'umask 027 && tmp="$1.tmp.$$" && rm -f "$tmp" && cat > "$tmp" && chmod 0750 "$tmp" && mv -f "$tmp" "$1"' opscrew "$lgsm_dest" < "$tmp_dir/linuxgsm.sh"
+  rm -rf "$tmp_dir"
+  trap - EXIT
+fi
+
+# Do not adopt another apply's partial download. Only retry the same game's
+# interrupted installation. Keep installer output (which may contain secrets) off SSH.
+(
+  flock -n 9 || fail "Another LinuxGSM installation is running. Wait for it to finish and retry."
+  [ ! -L "$SCRIPT_PATH" ] || fail "$SCRIPT_PATH must not be a symlink."
+  probe_game_files || fail "Cannot safely inspect $HOME_DIR/serverfiles. Check its type and permissions."
+  if [ -e "$PENDING_INSTALL" ]; then
+    [ -f "$PENDING_INSTALL" ] && [ "$(cat "$PENDING_INSTALL")" = "$SERVER_SCRIPT" ] ||
+      fail "Another game has an unfinished install in $HOME_DIR. Check its files before retrying."
+  elif [ "$game_files" = present ] && [ ! -x "$SCRIPT_PATH" ]; then
+    # Refuse before creating a launcher, or the next retry would adopt these files.
+    fail "Existing game files in $HOME_DIR have no $SERVER_SCRIPT launcher. Move the files to a safe location or explicitly approve removal with purgeData before switching games."
+  fi
+  if [ ! -x "$SCRIPT_PATH" ]; then
+    runuser -u "$GAME_USER" -- /usr/bin/env SHELL=/bin/bash /bin/bash -c 'cd "$1" && ./linuxgsm.sh "$2"' opscrew "$HOME_DIR" "$SERVER_SCRIPT" 9<&- </dev/null >/dev/null 2>&1 ||
+      fail "LinuxGSM could not create $SERVER_SCRIPT. Check the launcher name and network access."
+  fi
+  [ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] ||
+    fail "LinuxGSM did not create an executable $SCRIPT_PATH. Check the launcher name."
+  if [ "$game_files" != present ] || [ -e "$PENDING_INSTALL" ]; then
+    if systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then
+      fail "Stop $UNIT_NAME before retrying the game install. Check $HOME_DIR/serverfiles first."
+    fi
+    printf '%s\\n' "$SERVER_SCRIPT" | write_file "$PENDING_INSTALL" 0600
+    rc=0
+    runuser -u "$GAME_USER" -- /usr/bin/env SHELL=/bin/bash /bin/bash -c 'cd "$1" && TMUX_TMPDIR="$3" exec timeout -k 30s 120m ./"$2" auto-install' opscrew "$HOME_DIR" "$SERVER_SCRIPT" "$TMUX_DIR" 9<&- </dev/null >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0) ;;
+      124|137) fail "LinuxGSM auto-install timed out. Check network access and free space, then retry." ;;
+      *) fail "LinuxGSM auto-install failed (exit $rc). Check $HOME_DIR/log and retry." ;;
+    esac
+    probe_game_files && [ "$game_files" = present ] ||
+      fail "LinuxGSM auto-install left no game files. Check $HOME_DIR/log and retry."
+    rm -f "$PENDING_INSTALL"
+  fi
+) 9< "$ETC_DIR"
+
+tmp_unit="$UNIT_PATH.tmp.$$"
+rm -f "$tmp_unit"
+printf '%s' "$UNIT_B64" | base64 -d > "$tmp_unit"
+chown root:root "$tmp_unit"
+chmod 0644 "$tmp_unit"
+mv -f "$tmp_unit" "$UNIT_PATH"
+
+install -d -m 0755 -o root -g root "$LIBEXEC_DIR"
+tmp_jhelper="$JOURNAL_HELPER_PATH.tmp.$$"
+rm -f "$tmp_jhelper"
+printf '%s' "$JOURNAL_HELPER_B64" | base64 -d > "$tmp_jhelper"
+chown root:root "$tmp_jhelper"
+chmod 0755 "$tmp_jhelper"
+mv -f "$tmp_jhelper" "$JOURNAL_HELPER_PATH"
+
+install -d -m 0750 -o root -g root "$SUDOERS_DIR"
+tmp_jsudo="$JOURNAL_SUDOERS_PATH.tmp.$$"
+rm -f "$tmp_jsudo"
+printf '%s' "$JOURNAL_SUDOERS_B64" | base64 -d > "$tmp_jsudo"
+chown root:root "$tmp_jsudo"
+chmod 0440 "$tmp_jsudo"
+command -v visudo >/dev/null 2>&1 || { rm -f "$tmp_jsudo"; fail "visudo is required to validate $JOURNAL_SUDOERS_PATH before installing."; }
+visudo -cf "$tmp_jsudo" >/dev/null || { rm -f "$tmp_jsudo"; fail "Generated journal sudoers file failed visudo validation."; }
+mv -f "$tmp_jsudo" "$JOURNAL_SUDOERS_PATH"
+
+# Without the agent's own step, remove the agent files an older version installed.
+if [ "$SEPARATE_AGENT" != "1" ]; then
+  rm -f "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH"
+fi
+
+systemctl daemon-reload
+systemctl enable --now "$UNIT_NAME" || fail "Could not start $UNIT_NAME. Check its journal and retry."
+"
+`;
+
+exports[`the game's unit after the private network (feature 093, D5) > keeps the unit, the step and the host plan's hash of every existing fixture > limited hash 1`] = `"7e6571a81fa4277bfb2510cd84283c29c9aad94820b45221e3ad7eecbb55240a"`;
+
+exports[`the game's unit after the private network (feature 093, D5) > keeps the unit, the step and the host plan's hash of every existing fixture > limited step 1`] = `
+{
+  "id": "linuxgsm",
+  "params": {
+    "app": "armar",
+    "aptPackages": "libcurl4t64",
+    "baseAptPackages": "bc binutils bsdmainutils bzip2 ca-certificates cpio curl distro-info file gzip hostname jq netcat-openbsd pigz procps python3 sudo tar tmux unzip util-linux uuid-runtime wget xz-utils lib32gcc-s1 lib32stdc++6 libsdl2-2.0-0:i386",
+    "cpuQuotaPercent": 400,
+    "installMode": "auto-install-if-missing",
+    "journalHelperSha256": "7381842ccd7ccf6df69dc5c53cb0ad9616063042049eb7c66ee5b8f951a214d3",
+    "journalSudoersSha256": "23b908c9ff2d308ef58c14a5e9bb168a0392a0eb263a0f55374d913405dbd398",
+    "linuxgsmSha256": "f0fa0f6e60c6d8fb296f4e50fe88ab441d7dd5ff930abaf1487a055961411f6e",
+    "linuxgsmUrl": "https://raw.githubusercontent.com/GameServerManagers/LinuxGSM/9ca2e951c6e15d4db7184a60e1fd8a831b2cdb0f/linuxgsm.sh",
+    "memoryMb": 8192,
+    "serverScript": "armarserver",
+    "unitSha256": "133c310d9e8403f8af47796b33366be35d55a1b3dfcec1073be0e9eb1be8c9b4",
+  },
+  "scope": "app",
+  "state": "change",
+  "title": "Install bare-metal LinuxGSM and dependencies (including sudo) for "armar", run armarserver auto-install if game files are missing or unfinished (accepts any applicable game EULA), install a read-only journal helper that deploy may run through sudo, then enable and start the service",
+}
+`;
+
+exports[`the game's unit after the private network (feature 093, D5) > keeps the unit, the step and the host plan's hash of every existing fixture > limited unit 1`] = `
+"# Managed by OpsCrew (feature 082, ADR 0043). Do not edit by hand.
+[Unit]
+Description=OpsCrew LinuxGSM game server (armar: armarserver)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=gamesrv-armar
+Group=gamesrv-armar
+WorkingDirectory=/srv/gamesrv/armar
+Environment=TMUX_TMPDIR=/srv/gamesrv/armar/.tmux
+ExecStart=/usr/bin/env SHELL=/bin/bash /srv/gamesrv/armar/armarserver start
+ExecStop=/usr/bin/env SHELL=/bin/bash /srv/gamesrv/armar/armarserver stop
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/gamesrv/armar
+TasksMax=512
+MemoryMax=8192M
+CPUQuota=400%
+
+[Install]
+WantedBy=multi-user.target
+"
+`;
+
+exports[`the game's unit after the private network (feature 093, D5) > keeps the unit, the step and the host plan's hash of every existing fixture > plain apply 1`] = `
+"# opscrew-host: linuxgsm.install.apply
+set -eu
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+LANG=C
+DEBIAN_FRONTEND=noninteractive
+export PATH LC_ALL LANG DEBIAN_FRONTEND
+umask 022
+APP='armar'
+ROOT_DIR='/srv/gamesrv'
+ETC_DIR='/etc/opscrew/gamesrv'
+GAME_USER='gamesrv-armar'
+HOME_DIR='/srv/gamesrv/armar'
+PENDING_INSTALL='/etc/opscrew/gamesrv/armar.installing'
+TMUX_DIR='/srv/gamesrv/armar/.tmux'
+ENV_PATH='/etc/opscrew/gamesrv/armar.env'
+SERVER_SCRIPT='armarserver'
+SCRIPT_PATH='/srv/gamesrv/armar/armarserver'
+APT_PACKAGES='bc binutils bsdmainutils bzip2 ca-certificates cpio curl distro-info file gzip hostname jq netcat-openbsd pigz procps python3 sudo tar tmux unzip util-linux uuid-runtime wget xz-utils lib32gcc-s1 lib32stdc++6 libsdl2-2.0-0:i386'
+NEEDS_I386='1'
+LINUXGSM_URL='https://raw.githubusercontent.com/GameServerManagers/LinuxGSM/9ca2e951c6e15d4db7184a60e1fd8a831b2cdb0f/linuxgsm.sh'
+LINUXGSM_SHA='f0fa0f6e60c6d8fb296f4e50fe88ab441d7dd5ff930abaf1487a055961411f6e'
+UNIT_NAME='opscrew-gamesrv-armar.service'
+UNIT_PATH='/etc/systemd/system/opscrew-gamesrv-armar.service'
+UNIT_SHA='51ec96f70722589e350936bbc25b3140202286f0e2a08adb85515e819a709e6b'
+UNIT_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXcgKGZlYXR1cmUgMDgyLCBBRFIgMDA0MykuIERvIG5vdCBlZGl0IGJ5IGhhbmQuCltVbml0XQpEZXNjcmlwdGlvbj1PcHNDcmV3IExpbnV4R1NNIGdhbWUgc2VydmVyIChhcm1hcjogYXJtYXJzZXJ2ZXIpCkFmdGVyPW5ldHdvcmstb25saW5lLnRhcmdldApXYW50cz1uZXR3b3JrLW9ubGluZS50YXJnZXQKCltTZXJ2aWNlXQpUeXBlPW9uZXNob3QKUmVtYWluQWZ0ZXJFeGl0PXllcwpVc2VyPWdhbWVzcnYtYXJtYXIKR3JvdXA9Z2FtZXNydi1hcm1hcgpXb3JraW5nRGlyZWN0b3J5PS9zcnYvZ2FtZXNydi9hcm1hcgpFbnZpcm9ubWVudD1UTVVYX1RNUERJUj0vc3J2L2dhbWVzcnYvYXJtYXIvLnRtdXgKRXhlY1N0YXJ0PS91c3IvYmluL2VudiBTSEVMTD0vYmluL2Jhc2ggL3Nydi9nYW1lc3J2L2FybWFyL2FybWFyc2VydmVyIHN0YXJ0CkV4ZWNTdG9wPS91c3IvYmluL2VudiBTSEVMTD0vYmluL2Jhc2ggL3Nydi9nYW1lc3J2L2FybWFyL2FybWFyc2VydmVyIHN0b3AKTm9OZXdQcml2aWxlZ2VzPXRydWUKUHJvdGVjdFN5c3RlbT1zdHJpY3QKUHJvdGVjdEhvbWU9dHJ1ZQpQcml2YXRlVG1wPXRydWUKUmVhZFdyaXRlUGF0aHM9L3Nydi9nYW1lc3J2L2FybWFyClRhc2tzTWF4PTUxMgoKW0luc3RhbGxdCldhbnRlZEJ5PW11bHRpLXVzZXIudGFyZ2V0Cg=='
+JOURNAL_HELPER_PATH='/usr/local/libexec/opscrew-linuxgsm-journal-armar'
+JOURNAL_HELPER_SHA='7381842ccd7ccf6df69dc5c53cb0ad9616063042049eb7c66ee5b8f951a214d3'
+JOURNAL_HELPER_B64='IyEvYmluL3NoCiMgTWFuYWdlZCBieSBPcHNDcmV3IChmZWF0dXJlIDA4MiwgQURSIDAwNDMpLiBEbyBub3QgZWRpdCBieSBoYW5kLgpzZXQgLWV1CnRhaWxfYXJnPSIiCnNpbmNlX2FyZz0iIgpmb2xsb3dfYXJnPSIiCndoaWxlIFsgIiQjIiAtZ3QgMCBdOyBkbwogIGNhc2UgIiQxIiBpbgogICAgLW4pCiAgICAgIFsgIiQjIiAtZ2UgMiBdIHx8IHsgZWNobyAnTWlzc2luZyB2YWx1ZSBmb3IgLW4uJyA+JjI7IGV4aXQgMjsgfQogICAgICBjYXNlICIkMiIgaW4KICAgICAgICAnJ3wwKnwqWyEwLTldKikgZWNobyAnSW52YWxpZCAtbiB2YWx1ZS4nID4mMjsgZXhpdCAyIDs7CiAgICAgIGVzYWMKICAgICAgWyAiJHsjMn0iIC1sZSA1IF0gfHwgeyBlY2hvICdJbnZhbGlkIC1uIHZhbHVlLicgPiYyOyBleGl0IDI7IH0KICAgICAgdGFpbF9hcmc9IiQyIgogICAgICBzaGlmdCAyCiAgICAgIDs7CiAgICAtLXNpbmNlKQogICAgICBbICIkIyIgLWdlIDIgXSB8fCB7IGVjaG8gJ01pc3NpbmcgdmFsdWUgZm9yIC0tc2luY2UuJyA+JjI7IGV4aXQgMjsgfQogICAgICB2YWw9IiR7MiNAfSIKICAgICAgaWYgWyAiJHZhbCIgPSAiJDIiIF0gfHwgWyAteiAiJHZhbCIgXTsgdGhlbgogICAgICAgIGVjaG8gJ0ludmFsaWQgLS1zaW5jZSB2YWx1ZS4nID4mMjsgZXhpdCAyCiAgICAgIGZpCiAgICAgIGNhc2UgIiR2YWwiIGluCiAgICAgICAgKlshMC05XSopIGVjaG8gJ0ludmFsaWQgLS1zaW5jZSB2YWx1ZS4nID4mMjsgZXhpdCAyIDs7CiAgICAgIGVzYWMKICAgICAgWyAiJHsjdmFsfSIgLWxlIDEyIF0gfHwgeyBlY2hvICdJbnZhbGlkIC0tc2luY2UgdmFsdWUuJyA+JjI7IGV4aXQgMjsgfQogICAgICBzaW5jZV9hcmc9IiQyIgogICAgICBzaGlmdCAyCiAgICAgIDs7CiAgICAtZikKICAgICAgZm9sbG93X2FyZz0iLWYiCiAgICAgIHNoaWZ0CiAgICAgIDs7CiAgICAqKQogICAgICBlY2hvICJVbnN1cHBvcnRlZCBhcmd1bWVudDogJDEiID4mMgogICAgICBleGl0IDIKICAgICAgOzsKICBlc2FjCmRvbmUKc2V0IC0tIC11IG9wc2NyZXctZ2FtZXNydi1hcm1hci5zZXJ2aWNlIC0tdXRjIC0tb3V0cHV0PXNob3J0LWlzby1wcmVjaXNlIC0tbm8tcGFnZXIKaWYgWyAtbiAiJHRhaWxfYXJnIiBdOyB0aGVuCiAgc2V0IC0tICIkQCIgLW4gIiR0YWlsX2FyZyIKZmkKaWYgWyAtbiAiJHNpbmNlX2FyZyIgXTsgdGhlbgogIHNldCAtLSAiJEAiIC0tc2luY2UgIiRzaW5jZV9hcmciCmZpCmlmIFsgLW4gIiRmb2xsb3dfYXJnIiBdOyB0aGVuCiAgc2V0IC0tICIkQCIgLWYKZmkKZXhlYyAvdXNyL2Jpbi9qb3VybmFsY3RsICIkQCIK'
+LIBEXEC_DIR='/usr/local/libexec'
+SUDOERS_DIR='/etc/sudoers.d'
+JOURNAL_SUDOERS_PATH='/etc/sudoers.d/opscrew-linuxgsm-journal-armar'
+JOURNAL_SUDOERS_SHA='23b908c9ff2d308ef58c14a5e9bb168a0392a0eb263a0f55374d913405dbd398'
+JOURNAL_SUDOERS_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXcgKGZlYXR1cmUgMDgyLCBBRFIgMDA0MykuIERvIG5vdCBlZGl0IGJ5IGhhbmQuCmRlcGxveSBBTEw9KHJvb3QpIE5PUEFTU1dEOiAvdXNyL2xvY2FsL2xpYmV4ZWMvb3BzY3Jldy1saW51eGdzbS1qb3VybmFsLWFybWFyCg=='
+SEPARATE_AGENT='0'
+SUDOERS_PATH='/etc/sudoers.d/opscrew-game-agent-armar'
+UPDATE_HELPER_PATH='/usr/local/libexec/opscrew-linuxgsm-update-armar'
+SEND_HELPER_PATH='/usr/local/libexec/opscrew-linuxgsm-send-armar'
+apt_get() {
+  install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
+  if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
+  tail -n 5 '/var/log/opscrew/apt.log' >&2 2>/dev/null || true
+  return 1
+}
+is_installed() {
+  dpkg-query -W -f='\${Status}' "$1" 2>/dev/null | grep -q ' installed$'
+}
+fail() {
+  printf 'opscrew: %s\\n' "$1" >&2
+  exit "\${2:-3}"
+}
+write_file() {
+  tmp=$(mktemp "$(dirname "$1")/.opscrew.XXXXXX")
+  cat > "$tmp"
+  if [ -n "\${3:-}" ]; then chown "$3" "$tmp"; fi
+  chmod "$2" "$tmp"
+  mv -f "$tmp" "$1"
+}
+probe_game_files() {
+  game_files=absent
+  [ ! -L "$HOME_DIR" ] && [ ! -L "$HOME_DIR/serverfiles" ] || return 1
+  if [ -e "$HOME_DIR/serverfiles" ]; then
+    [ -d "$HOME_DIR/serverfiles" ] || return 1
+    found=$(find "$HOME_DIR/serverfiles" -type f -size +0c -printf x -quit 2>/dev/null) || return 1
+    if [ -n "$found" ]; then game_files=present; fi
+  fi
+}
+game_ready() {
+  [ ! -e "$PENDING_INSTALL" ] && [ ! -L "$PENDING_INSTALL" ] &&
+    probe_game_files && [ "$game_files" = present ]
+}
+lgsm_sha() {
+  runuser -u "$GAME_USER" -- timeout -k 2s 15s /bin/sh -c '[ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %s "$1")" -le 1048576 ] || exit 1; exec sha256sum < "$1"' opscrew "$HOME_DIR/linuxgsm.sh" </dev/null 2>/dev/null | awk '{print $1}'
+}
+[ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
+[ ! -L "$HOME_DIR" ] || fail "$HOME_DIR must not be a symlink."
+[ ! -L "$ETC_DIR" ] || fail "$ETC_DIR must not be a symlink."
+[ ! -L "$PENDING_INSTALL" ] || fail "$PENDING_INSTALL must not be a symlink."
+command -v systemctl >/dev/null 2>&1 || fail "LinuxGSM requires systemd. Install systemd before retrying."
+# A stopped Compose container can also regain the game ports on the next restart.
+if command -v docker >/dev/null 2>&1; then
+  containers=$(docker ps -aq --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" 2>/dev/null) ||
+    fail "Could not check Docker containers for $APP. Check the Docker daemon and retry."
+  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. Run opscrew game migrate to move the world to native LinuxGSM, or set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again."
+fi
+# pigz and some i386 libraries are in Ubuntu's universe component, which minimal images leave off.
+# Its sources stay the user's: say what to enable before anything changes.
+os_id=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d "\\"'" | head -n 1) || os_id=''
+if [ "$os_id" = ubuntu ]; then
+  universe=0
+  # One-line sources: a "deb" line naming universe.
+  for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+    [ -f "$file" ] || continue
+    if awk '{ sub(/#.*/, "") } $1 == "deb" { for (i = 2; i <= NF; i++) if ($i == "universe") found = 1 } END { exit found ? 0 : 1 }' "$file"; then
+      universe=1
+    fi
+  done
+  # deb822 sources, stanza by stanza: field names in any case, values continued on indented
+  # lines; a stanza counts only with "deb" in Types, universe in Components and not turned off
+  # (Enabled: no, or another of apt's words for no).
+  for file in /etc/apt/sources.list.d/*.sources; do
+    [ -f "$file" ] || continue
+    if awk '
+      function stanza_end() {
+        if (types ~ / deb / && comps ~ / universe / && enabled !~ / (no|false|without|off|disable) /) found = 1
+        types = ""; comps = ""; enabled = ""; field = ""
+      }
+      function add(v) {
+        v = " " tolower(v) " "; gsub(/[ \\t]+/, " ", v)
+        if (field == "types") types = types v
+        else if (field == "components") comps = comps v
+        else if (field == "enabled") enabled = enabled v
+      }
+      /^#/ { next }
+      /^[ \\t]*$/ { stanza_end(); next }
+      /^[ \\t]/ { add($0); next }
+      { i = index($0, ":"); if (i == 0) { field = ""; next }
+        field = tolower(substr($0, 1, i - 1)); add(substr($0, i + 1)) }
+      END { stanza_end(); exit found ? 0 : 1 }' "$file"; then
+      universe=1
+    fi
+  done
+  [ "$universe" = 1 ] ||
+    fail "Enable Ubuntu's universe component (\\\`sudo add-apt-repository universe\\\`) and run \\\`opscrew provision\\\` again."
+fi
+if [ "$NEEDS_I386" = "1" ]; then
+  [ "$(dpkg --print-architecture)" = amd64 ] ||
+    fail "$SERVER_SCRIPT requires i386 libraries for SteamCMD or the game itself. Use an x86-64 (amd64) server."
+  dpkg --add-architecture i386
+fi
+apt_get update
+# shellcheck disable=SC2086
+apt_get install --no-install-recommends $APT_PACKAGES
+if ! id -u "$GAME_USER" >/dev/null 2>&1; then
+  nologin_shell=/usr/sbin/nologin
+  [ -x "$nologin_shell" ] || nologin_shell=/sbin/nologin
+  useradd --system --home-dir "$HOME_DIR" --no-create-home --shell "$nologin_shell" "$GAME_USER"
+fi
+install -d -m 0755 -o root -g root "$ROOT_DIR"
+install -d -m 0755 -o root -g root "$ETC_DIR"
+install -d -m 0750 -o "$GAME_USER" -g "$GAME_USER" "$HOME_DIR"
+# Create .tmux as the unprivileged game user so root never follows symlinks inside $HOME_DIR.
+[ ! -L "$TMUX_DIR" ] || fail "$TMUX_DIR must not be a symlink."
+runuser -u "$GAME_USER" -- /bin/sh -c 'mkdir -p "$1" && chmod 0700 "$1"' opscrew "$TMUX_DIR" </dev/null
+# Nothing reads the empty environment file older versions created.
+rm -f "$ENV_PATH"
+
+lgsm_dest="$HOME_DIR/linuxgsm.sh"
+[ ! -L "$lgsm_dest" ] || fail "$lgsm_dest must not be a symlink."
+need_lgsm=1
+if [ -f "$lgsm_dest" ] && [ -x "$lgsm_dest" ] && [ "$(lgsm_sha)" = "$LINUXGSM_SHA" ]; then
+  need_lgsm=0
+fi
+if [ "$need_lgsm" = "1" ]; then
+  # Download and verify inside a root-only temp dir, then write as $GAME_USER (no root write in $HOME_DIR).
+  tmp_dir=$(mktemp -d /tmp/opscrew-lgsm.XXXXXX)
+  trap 'rm -rf "$tmp_dir"' EXIT
+  chmod 0700 "$tmp_dir"
+  curl -fsSL --proto '=https' --tlsv1.2 "$LINUXGSM_URL" -o "$tmp_dir/linuxgsm.sh"
+  actual_sha=$(sha256sum "$tmp_dir/linuxgsm.sh" | awk '{print $1}')
+  if [ "$actual_sha" != "$LINUXGSM_SHA" ]; then
+    fail "Downloaded linuxgsm.sh SHA-256 ($actual_sha) did not match pinned hash ($LINUXGSM_SHA)."
+  fi
+  runuser -u "$GAME_USER" -- /bin/sh -c 'umask 027 && tmp="$1.tmp.$$" && rm -f "$tmp" && cat > "$tmp" && chmod 0750 "$tmp" && mv -f "$tmp" "$1"' opscrew "$lgsm_dest" < "$tmp_dir/linuxgsm.sh"
+  rm -rf "$tmp_dir"
+  trap - EXIT
+fi
+
+# Do not adopt another apply's partial download. Only retry the same game's
+# interrupted installation. Keep installer output (which may contain secrets) off SSH.
+(
+  flock -n 9 || fail "Another LinuxGSM installation is running. Wait for it to finish and retry."
+  [ ! -L "$SCRIPT_PATH" ] || fail "$SCRIPT_PATH must not be a symlink."
+  probe_game_files || fail "Cannot safely inspect $HOME_DIR/serverfiles. Check its type and permissions."
+  if [ -e "$PENDING_INSTALL" ]; then
+    [ -f "$PENDING_INSTALL" ] && [ "$(cat "$PENDING_INSTALL")" = "$SERVER_SCRIPT" ] ||
+      fail "Another game has an unfinished install in $HOME_DIR. Check its files before retrying."
+  elif [ "$game_files" = present ] && [ ! -x "$SCRIPT_PATH" ]; then
+    # Refuse before creating a launcher, or the next retry would adopt these files.
+    fail "Existing game files in $HOME_DIR have no $SERVER_SCRIPT launcher. Move the files to a safe location or explicitly approve removal with purgeData before switching games."
+  fi
+  if [ ! -x "$SCRIPT_PATH" ]; then
+    runuser -u "$GAME_USER" -- /usr/bin/env SHELL=/bin/bash /bin/bash -c 'cd "$1" && ./linuxgsm.sh "$2"' opscrew "$HOME_DIR" "$SERVER_SCRIPT" 9<&- </dev/null >/dev/null 2>&1 ||
+      fail "LinuxGSM could not create $SERVER_SCRIPT. Check the launcher name and network access."
+  fi
+  [ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] ||
+    fail "LinuxGSM did not create an executable $SCRIPT_PATH. Check the launcher name."
+  if [ "$game_files" != present ] || [ -e "$PENDING_INSTALL" ]; then
+    if systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then
+      fail "Stop $UNIT_NAME before retrying the game install. Check $HOME_DIR/serverfiles first."
+    fi
+    printf '%s\\n' "$SERVER_SCRIPT" | write_file "$PENDING_INSTALL" 0600
+    rc=0
+    runuser -u "$GAME_USER" -- /usr/bin/env SHELL=/bin/bash /bin/bash -c 'cd "$1" && TMUX_TMPDIR="$3" exec timeout -k 30s 120m ./"$2" auto-install' opscrew "$HOME_DIR" "$SERVER_SCRIPT" "$TMUX_DIR" 9<&- </dev/null >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0) ;;
+      124|137) fail "LinuxGSM auto-install timed out. Check network access and free space, then retry." ;;
+      *) fail "LinuxGSM auto-install failed (exit $rc). Check $HOME_DIR/log and retry." ;;
+    esac
+    probe_game_files && [ "$game_files" = present ] ||
+      fail "LinuxGSM auto-install left no game files. Check $HOME_DIR/log and retry."
+    rm -f "$PENDING_INSTALL"
+  fi
+) 9< "$ETC_DIR"
+
+tmp_unit="$UNIT_PATH.tmp.$$"
+rm -f "$tmp_unit"
+printf '%s' "$UNIT_B64" | base64 -d > "$tmp_unit"
+chown root:root "$tmp_unit"
+chmod 0644 "$tmp_unit"
+mv -f "$tmp_unit" "$UNIT_PATH"
+
+install -d -m 0755 -o root -g root "$LIBEXEC_DIR"
+tmp_jhelper="$JOURNAL_HELPER_PATH.tmp.$$"
+rm -f "$tmp_jhelper"
+printf '%s' "$JOURNAL_HELPER_B64" | base64 -d > "$tmp_jhelper"
+chown root:root "$tmp_jhelper"
+chmod 0755 "$tmp_jhelper"
+mv -f "$tmp_jhelper" "$JOURNAL_HELPER_PATH"
+
+install -d -m 0750 -o root -g root "$SUDOERS_DIR"
+tmp_jsudo="$JOURNAL_SUDOERS_PATH.tmp.$$"
+rm -f "$tmp_jsudo"
+printf '%s' "$JOURNAL_SUDOERS_B64" | base64 -d > "$tmp_jsudo"
+chown root:root "$tmp_jsudo"
+chmod 0440 "$tmp_jsudo"
+command -v visudo >/dev/null 2>&1 || { rm -f "$tmp_jsudo"; fail "visudo is required to validate $JOURNAL_SUDOERS_PATH before installing."; }
+visudo -cf "$tmp_jsudo" >/dev/null || { rm -f "$tmp_jsudo"; fail "Generated journal sudoers file failed visudo validation."; }
+mv -f "$tmp_jsudo" "$JOURNAL_SUDOERS_PATH"
+
+# Without the agent's own step, remove the agent files an older version installed.
+if [ "$SEPARATE_AGENT" != "1" ]; then
+  rm -f "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH"
+fi
+
+systemctl daemon-reload
+systemctl enable --now "$UNIT_NAME" || fail "Could not start $UNIT_NAME. Check its journal and retry."
+"
+`;
+
+exports[`the game's unit after the private network (feature 093, D5) > keeps the unit, the step and the host plan's hash of every existing fixture > plain hash 1`] = `"096fe089f6319e15fde53769996195d9b791e0373e981c1c2e7d44937883a70f"`;
+
+exports[`the game's unit after the private network (feature 093, D5) > keeps the unit, the step and the host plan's hash of every existing fixture > plain step 1`] = `
+{
+  "id": "linuxgsm",
+  "params": {
+    "app": "armar",
+    "aptPackages": "",
+    "baseAptPackages": "bc binutils bsdmainutils bzip2 ca-certificates cpio curl distro-info file gzip hostname jq netcat-openbsd pigz procps python3 sudo tar tmux unzip util-linux uuid-runtime wget xz-utils lib32gcc-s1 lib32stdc++6 libsdl2-2.0-0:i386",
+    "installMode": "auto-install-if-missing",
+    "journalHelperSha256": "7381842ccd7ccf6df69dc5c53cb0ad9616063042049eb7c66ee5b8f951a214d3",
+    "journalSudoersSha256": "23b908c9ff2d308ef58c14a5e9bb168a0392a0eb263a0f55374d913405dbd398",
+    "linuxgsmSha256": "f0fa0f6e60c6d8fb296f4e50fe88ab441d7dd5ff930abaf1487a055961411f6e",
+    "linuxgsmUrl": "https://raw.githubusercontent.com/GameServerManagers/LinuxGSM/9ca2e951c6e15d4db7184a60e1fd8a831b2cdb0f/linuxgsm.sh",
+    "serverScript": "armarserver",
+    "unitSha256": "51ec96f70722589e350936bbc25b3140202286f0e2a08adb85515e819a709e6b",
+  },
+  "scope": "app",
+  "state": "change",
+  "title": "Install bare-metal LinuxGSM and dependencies (including sudo) for "armar", run armarserver auto-install if game files are missing or unfinished (accepts any applicable game EULA), install a read-only journal helper that deploy may run through sudo, then enable and start the service",
+}
+`;
+
+exports[`the game's unit after the private network (feature 093, D5) > keeps the unit, the step and the host plan's hash of every existing fixture > plain unit 1`] = `
+"# Managed by OpsCrew (feature 082, ADR 0043). Do not edit by hand.
+[Unit]
+Description=OpsCrew LinuxGSM game server (armar: armarserver)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=gamesrv-armar
+Group=gamesrv-armar
+WorkingDirectory=/srv/gamesrv/armar
+Environment=TMUX_TMPDIR=/srv/gamesrv/armar/.tmux
+ExecStart=/usr/bin/env SHELL=/bin/bash /srv/gamesrv/armar/armarserver start
+ExecStop=/usr/bin/env SHELL=/bin/bash /srv/gamesrv/armar/armarserver stop
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/gamesrv/armar
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target
+"
+`;

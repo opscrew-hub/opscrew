@@ -34,6 +34,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlockedHost } from "../crypt";
+import { requireNoGameMigration } from "../game-migrate";
 import { restoreHostingSnapshot } from "../hosting/snapshot";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
@@ -704,6 +705,7 @@ export async function restoreSnapshot(
 ): Promise<RestoredSnapshot> {
   const services = options.services ?? {};
   const run = await snapshotRun(deps, services);
+  requireNoGameMigration(run.plan, `opscrew restore${run.flags}`, { flags: run.flags });
   if (run.plan.target.provider === "hosting") return restoreHostingSnapshot(run, id, options);
   requireSnapshotId(id);
   hideIdentity(run, options.identity);

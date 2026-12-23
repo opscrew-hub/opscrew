@@ -75,7 +75,7 @@ export interface InterviewContext {
 /** The provider question's hints for the server-less targets. */
 const SERVERLESS_HINTS: Readonly<Record<ServerlessProvider, string>> = {
   "cloudflare-workers":
-    "Cloudflare serves the site from its edge, with no server to rent or patch; free for static files, and server-side rendering for Astro, Next.js, Nuxt and SvelteKit; needs the domain's DNS on Cloudflare",
+    "Cloudflare serves the site from its edge, with no server to rent or patch; free for static files, and server-side rendering for Astro, Next.js, Nuxt and SvelteKit; uses your domain (DNS on Cloudflare) or Cloudflare's *.workers.dev address if you leave the domain empty",
   "github-pages":
     "GitHub publishes the static site from your repository's workflow at no cost; public repositories, or private ones on a paid GitHub plan; no custom headers and no commercial use; needs the domain's DNS on Cloudflare",
 };
@@ -196,7 +196,7 @@ export function buildQuestions(
         { value: "10k-100k", label: "10,000 to 100,000" },
         { value: ">100k", label: "More than 100,000" },
       ],
-      default: previous?.expectedMonthlyUsers ?? "<1k",
+      ...withDefault(previous?.expectedMonthlyUsers),
       required: true,
     },
     {
@@ -309,7 +309,7 @@ export function buildQuestions(
         { value: "us-west", label: "United States, west coast" },
         { value: "ap-southeast", label: "Southeast Asia (Singapore)" },
       ],
-      default: previous?.region ?? "eu-central",
+      ...withDefault(previous?.region),
       required: true,
     },
     {
@@ -370,7 +370,7 @@ export function buildQuestions(
           { value: "other", label: "Another provider", hint: "you add the DNS record yourself" },
           { value: "none", label: "No domain yet" },
         ],
-        default: previous?.dnsProvider ?? "cloudflare",
+        ...withDefault(previous?.dnsProvider),
         required: false,
       },
     );
@@ -421,4 +421,70 @@ export function encryptDataQuestion(previous?: Pick<Requirements, "encryptData">
     default: previous?.encryptData ?? false,
     required: false,
   });
+}
+
+/**
+ * Core interview questions hidden in default (simple) mode with sensible defaults pre-selected,
+ * and asked when `--advanced` is passed or the user opts in via "Customize advanced options?".
+ */
+export const ADVANCED_QUESTION_IDS: ReadonlySet<QuestionId> = new Set([
+  "uptime",
+  "dataCriticality",
+  "signImages",
+  "deployTags",
+  "encryptData",
+]);
+
+/**
+ * Defaults for required advanced questions skipped in default mode, read directly from the built
+ * questions so previous answers and question defaults stay the single source of truth. Optional
+ * advanced fields (`signImages`, `deployTags`, `encryptData`) are intentionally left unset so
+ * `answersToRequirements` preserves `previous` or omits them just like `--answers`.
+ */
+export function defaultAdvancedAnswers(questions: readonly Question[]): InterviewAnswers {
+  const defaults: InterviewAnswers = {};
+  for (const question of questions) {
+    if (
+      ADVANCED_QUESTION_IDS.has(question.id) &&
+      question.required &&
+      question.default !== undefined
+    ) {
+      defaults[question.id] = question.default;
+    }
+  }
+  return defaults;
+}
+
+/** Internal prompt id for the default-mode opt-in confirmation (never persisted in requirements). */
+export const CUSTOMIZE_ADVANCED_ID = "customizeAdvanced";
+
+/** Single confirm prompt shown at the end of default interactive mode. */
+export interface AdvancedConfirmQuestion extends Omit<Question, "id"> {
+  id: typeof CUSTOMIZE_ADVANCED_ID;
+  kind: "confirm";
+  default: false;
+  required: false;
+}
+
+/** Builds the default-mode opt-in confirmation prompt tailored to the chosen target and app. */
+export function customizeAdvancedQuestion(
+  options: { ownServer?: boolean; storesData?: boolean; onOneServer?: boolean } = {},
+): AdvancedConfirmQuestion {
+  const items = ["uptime"];
+  if (options.storesData === true) items.push("backups/data criticality");
+  items.push("image signing", "deploy tags");
+  if (options.onOneServer === true) items.push("data encryption");
+  const list = `${items[0]?.slice(0, 1).toUpperCase()}${items[0]?.slice(1)}, ${items.slice(1).join(", ")}`;
+  const serverPart =
+    options.ownServer === true
+      ? ", and server connection details (SSH port, home server, Cloudflare tunnel/proxy, sharing another app's server)"
+      : "";
+  return {
+    id: CUSTOMIZE_ADVANCED_ID,
+    prompt: "Customize advanced options?",
+    help: `${list}${serverPart}. Default settings are already pre-selected.`,
+    kind: "confirm",
+    default: false,
+    required: false,
+  };
 }

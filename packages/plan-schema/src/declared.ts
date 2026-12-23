@@ -8,6 +8,7 @@
  */
 import { z } from "zod";
 import { CapAddSchema, CompanionsSchema, checkDeclaredCompanions } from "./companions";
+import { COMPILED_BUILD_FIELDS, compiledBuildIssues } from "./compiled-runtime";
 import {
   ComponentNameSchema,
   CronJobSchema,
@@ -16,6 +17,7 @@ import {
   StorageSchema,
   WorkerSchema,
 } from "./components";
+import { ELIXIR_BUILD_FIELDS, elixirBuildIssues } from "./elixir-runtime";
 import {
   CommandLineSchema,
   EnvVarNameSchema,
@@ -30,6 +32,7 @@ import {
   checkGameRcon,
   checkGameRconRuntime,
   checkGameRuntime,
+  checkLinuxGsmPortGrants,
   GameServerAgentSchema,
   GameServerConsoleSchema,
   GameServerRconSchema,
@@ -195,6 +198,18 @@ const DeclaredBuildSchema = z
       rubyYjit: "false turns YJIT off; left out, it is on with Ruby 3.3 and later.",
       rubyJemalloc: "false keeps Ruby's own memory allocator instead of jemalloc.",
     }),
+    ...declaredFields(COMPILED_BUILD_FIELDS, {
+      jvmMaxRamPercentage:
+        "JVM -XX:MaxRAMPercentage (10 to 95); left out, 75.0 in the hardened Java/Kotlin image.",
+      javaNativeImage: "true builds a GraalVM Native Image instead of a JVM JAR.",
+      goCgoEnabled: "true enables CGO (CGO_ENABLED=1) for Go builds that link C libraries.",
+      dotnetNativeAot:
+        "true publishes a .NET Native AOT binary on the chiseled runtime-deps image.",
+    }),
+    ...declaredFields(ELIXIR_BUILD_FIELDS, {
+      elixirVersion: "The Elixir minor version of the Mix Release builder image, 1.17 to 1.19.",
+      otpVersion: "The Erlang/OTP major version of the Mix Release builder image, 26 to 28.",
+    }),
   })
   .superRefine((build, ctx) => {
     // Design fills in what is left out; a rule on a field not declared waits for the plan.
@@ -205,6 +220,12 @@ const DeclaredBuildSchema = z
       ctx.addIssue({ code: "custom", path: [path], message });
     }
     for (const { path, message } of rubyBuildIssues(build, "declared")) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of compiledBuildIssues(build)) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of elixirBuildIssues(build)) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });
@@ -352,6 +373,12 @@ const DeclaredServiceSchema = z.discriminatedUnion(
 );
 
 /**
+ * A declared game's LinuxGSM settings: the plan's, its ports and disk included, without
+ * `portOffset`, which design picks (spec FR-9408).
+ */
+const DeclaredLinuxGsmConfigSchema = LinuxGsmConfigSchema.safeExtend(byDesign("portOffset"));
+
+/**
  * The agent's own issues when a declared `game.agent` isn't `{ enabled: false }`, so a typed grant's
  * message names its field and the fix rather than "Invalid input".
  */
@@ -421,7 +448,7 @@ export const DeclaredAppSchema = z
         runtime: GameServerRuntimeSchema.optional().describe(
           'How the game server runs: "linuxgsm" (bare metal on Linux via pinned LinuxGSM, first choice for game servers) or "docker" (opt-in container runtime; default when omitted for backwards compatibility).',
         ),
-        linuxgsm: LinuxGsmConfigSchema.optional().describe(
+        linuxgsm: DeclaredLinuxGsmConfigSchema.optional().describe(
           'With runtime: "linuxgsm" only: LinuxGSM server script name (for example armarserver), optional allowlisted Debian/Ubuntu apt packages, and optional systemd memory/CPU caps.',
         ),
         agent: z
@@ -443,6 +470,13 @@ export const DeclaredAppSchema = z
         checkGameRuntime(game, ctx);
         checkGameRcon(game, ctx);
         checkGameRconRuntime(game, ctx, ["rcon"]);
+        checkLinuxGsmPortGrants(
+          game.linuxgsm,
+          game.agent !== undefined && "writableConfigs" in game.agent
+            ? game.agent.writableConfigs
+            : undefined,
+          ctx,
+        );
         if (game.agent !== undefined) {
           if (game.runtime !== "linuxgsm") {
             ctx.addIssue({

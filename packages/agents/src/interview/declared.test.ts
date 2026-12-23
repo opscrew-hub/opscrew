@@ -145,6 +145,7 @@ describe("runInterview with opscrew/declared.yaml (066 T6603)", () => {
     const askedMain: Question[] = [];
     const askedServer: ServerQuestion[] = [];
     const result = await runInterview(deps, {
+      advanced: true,
       ask: async (questions) => {
         askedMain.push(...questions);
         if (questions.length === 1 && questions[0]?.id === "budgetMonthly") {

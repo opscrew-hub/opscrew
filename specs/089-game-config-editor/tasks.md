@@ -310,7 +310,7 @@ them, and later tasks reuse them.
 
 ## Wave 3: the agents on the server
 
-- [ ] T8908 [P] Docker: typed mode, the manifest, the recovery folder, the approval note
+- [x] T8908 [P] Docker: typed mode, the manifest, the recovery folder, the approval note
   - **Owns:**
     - in `packages/iac-templates/src/`:
       - `runtime/game-agent-script.ts` and `runtime/game-agent.ts`, with their tests and snapshots;
@@ -375,7 +375,7 @@ them, and later tasks reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
   - **Effort:** xhigh.
 
-- [ ] T8909 [P] Native LinuxGSM: typed mode in the agent and the data helper
+- [x] T8909 [P] Native LinuxGSM: typed mode in the agent and the data helper
   - **Owns:**
     - `packages/iac-templates/src/runtime/native-game-agent-script.ts` and `native-game-data.ts`,
       with their tests;
@@ -426,7 +426,7 @@ them, and later tasks reuse them.
 
 ## Wave 4: SecOps, the guide, the container test
 
-- [ ] T8910 [P] SecOps rules for typed grants
+- [x] T8910 [P] SecOps rules for typed grants
   - **Owns:** `packages/secops/src/policies/game-server.ts` and its test.
   - **Reads:** spec FR-8905 to FR-8909, FR-8941.
   - **Depends:** T8902.
@@ -441,7 +441,7 @@ them, and later tasks reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/secops`.
   - **Effort:** medium.
 
-- [ ] T8911 [P] The guide
+- [x] T8911 [P] The guide
   - **Owns:** `docs/guide/game-server-agent.md`.
   - **Reads:** plan.md "Security model", D1 to D4; research.md R7.
   - **Depends:** T8908, T8909.
@@ -465,7 +465,7 @@ them, and later tasks reuse them.
   - **Verify:** `pnpm lint`.
   - **Effort:** medium.
 
-- [ ] T8912 Both runtimes in containers (Docker-gated)
+- [x] T8912 Both runtimes in containers (Docker-gated)
   - **Owns:** `packages/iac-templates/src/runtime/game-config.docker.test.ts` and its small runner
     script under `runtime/__fixtures__/`.
   - **Reads:** `runtime/agent.docker.test.ts` and `runtime/crypt.docker.test.ts` for the pattern;

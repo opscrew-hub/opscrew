@@ -183,7 +183,14 @@ function targetFor(
   option: DesignOption,
   input: Pick<
     OptionToPlanInput,
-    "access" | "ownSwarm" | "portainer" | "localhost" | "build" | "serverless" | "hosting"
+    | "access"
+    | "ownSwarm"
+    | "portainer"
+    | "localhost"
+    | "build"
+    | "serverless"
+    | "hosting"
+    | "requirements"
   >,
   components: Components,
   appName: string,
@@ -231,7 +238,11 @@ function targetFor(
     if (input.serverless === undefined) {
       throw new Error("A design for a server-less target needs the site's detection.");
     }
-    return serverlessTargetFor(input.serverless, appName);
+    return serverlessTargetFor(
+      input.serverless,
+      appName,
+      target.provider === "cloudflare-workers" && input.requirements.domain === undefined,
+    );
   }
   if (target.provider === "hosting") {
     if (input.hosting === undefined) {
@@ -371,7 +382,8 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
         ? "generated"
         : addressVariable(variable.name) &&
             variable.name !== "DEFAULT_URI" &&
-            variable.name !== "WP_HOME"
+            variable.name !== "WP_HOME" &&
+            variable.name !== "PHX_HOST"
           ? "derived"
           : "user",
       // A code default for a secret is a development placeholder: production needs a value.
@@ -411,6 +423,12 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   if (facts.frameworks.some((f) => f.name === "symfony")) {
     env.set("APP_ENV", derived("APP_ENV", false));
     env.set("DEFAULT_URI", derived("DEFAULT_URI", false));
+  }
+  // Phoenix (087) reads PHX_HOST in config/runtime.exs for Endpoint url: [host: host] and
+  // check_origin matching; without it mix phx.gen.release falls back to "example.com" and
+  // LiveView/Channel WebSockets fail with 403.
+  if (facts.frameworks.some((f) => f.name === "phoenix")) {
+    env.set("PHX_HOST", derived("PHX_HOST", false));
   }
   // A value of the app's example that chose a service (`DB_CONNECTION=pgsql`) stays that value,
   // even where the code has a default: without it, the app would not use the service.
@@ -552,8 +570,11 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
     codeChanges: input.codeChanges,
     dns,
     ...(webFilter ? { security: { httpAllowedFrom: "edge" } } : {}),
-    // GitHub Pages' hostnames are DNS-only, so Cloudflare's WAF never sees their traffic.
-    ...(pages ? { security: { wafCustomRules: false } } : {}),
+    // GitHub Pages' hostnames are DNS-only, and a workers.dev-only site has no Cloudflare zone,
+    // so Cloudflare's WAF custom rules do not apply to either.
+    ...(pages || (serverless?.provider === "cloudflare-workers" && onCloudflare === undefined)
+      ? { security: { wafCustomRules: false } }
+      : {}),
     cicd: {
       provider: "github-actions",
       registry: "ghcr",

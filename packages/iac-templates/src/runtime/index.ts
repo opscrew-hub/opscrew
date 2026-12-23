@@ -15,6 +15,7 @@ import {
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
+import { compiledRuntimeEnvironment, compiledRuntimeSecurity } from "../compiled/server";
 import {
   APP_COPY_PROXY_PORT,
   APP_KAMAL_PROXY_SERVICE,
@@ -46,6 +47,7 @@ import {
   openlitespeedAdditionsFile,
   openlitespeedSite,
 } from "../edge/openlitespeed";
+import { elixirReadOnly, elixirTmpfs } from "../elixir/server";
 import { loadBalancerPrivateBind, managedLoadBalancerActive } from "../load-balancer";
 import { phpTmpfs } from "../php/server";
 import { trustsCompactEdgeRealIp, usesSharedOriginHeader } from "../predicates";
@@ -327,6 +329,7 @@ export function renderCompose(
     ...imageEnvironment(plan),
     ...pythonRuntimeEnvironment(plan),
     ...rubyRuntimeEnvironment(plan),
+    ...compiledRuntimeEnvironment(plan),
     ...gameAgentAppEnvironment(plan),
   };
   const environment = (files: readonly string[] = []) => ({
@@ -352,6 +355,9 @@ export function renderCompose(
     ...phpTmpfs(plan),
     ...pythonTmpfs(plan),
     ...rubyTmpfs(plan),
+    ...elixirReadOnly(plan),
+    ...elixirTmpfs(plan),
+    ...compiledRuntimeSecurity(plan),
     // Docker waits this long after SIGTERM: the drain, plus time to finish shutting down.
     stop_grace_period: `${appStopGraceSeconds(plan)}s`,
     ...memoryLimit(plan.app.memoryMb),
@@ -386,6 +392,8 @@ export function renderCompose(
     profiles: [name],
     ...environment(files),
     ...appVolumes(plan),
+    ...elixirReadOnly(plan),
+    ...elixirTmpfs(plan),
     ...oneOffStart(plan, command),
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
@@ -515,7 +523,11 @@ export function renderServerCompose(
   const canaryImage =
     "${CANARY_IMAGE:-${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}}";
   const web = webProcessOf(plan);
-  const runtimeEnv = { ...pythonRuntimeEnvironment(plan), ...rubyRuntimeEnvironment(plan) };
+  const runtimeEnv = {
+    ...pythonRuntimeEnvironment(plan),
+    ...rubyRuntimeEnvironment(plan),
+    ...compiledRuntimeEnvironment(plan),
+  };
   const envMap =
     web !== undefined
       ? { PORT: String(web.port), ...imageEnvironment(plan), ...runtimeEnv }
@@ -536,6 +548,9 @@ export function renderServerCompose(
       ...phpTmpfs(plan),
       ...pythonTmpfs(plan),
       ...rubyTmpfs(plan),
+      ...elixirReadOnly(plan),
+      ...elixirTmpfs(plan),
+      ...compiledRuntimeSecurity(plan),
       stop_grace_period: `${appStopGraceSeconds(plan)}s`,
       ...memoryLimit(plan.app.memoryMb),
       ...hardened({ noCapabilities: true, internal: true }),

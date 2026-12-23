@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedFirewallRule,
   PlannedResourceJson,
@@ -160,7 +160,7 @@ const SECOPS: ProviderSecOps = {
 };
 
 /** IONOS Cloud, as OpsCrew creates servers there (ADR 0029). */
-export const definition: CloudProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "IONOS Cloud",
@@ -313,6 +313,7 @@ export const definition: CloudProviderDefinition = {
     design: { summaryNoun: "IONOS Cloud server", titleSuffix: " on IONOS Cloud" },
     init: {
       fix: `${IONOS_CREDENTIALS_HINT} A token can't be limited: it acts as the user who made it, so make it as a sub-user, and give it at most 90 days. IONOS Cloud sells to businesses only.`,
+      tokenSteps: `In IONOS's Data Center Designer, open the Token Manager (${IONOS_TOKEN_MANAGER_URL}) and generate a token, best as a sub-user whose group has only the "Create Data Center", "Create Snapshot" and "Reserve IP" permissions, then copy it. A token can't be limited: it acts as the user who made it, so make it as a sub-user, and give it at most 90 days. IONOS Cloud sells to businesses only.`,
       scopeNote: "",
     },
     runbook: {

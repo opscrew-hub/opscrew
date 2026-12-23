@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedFirewallRule,
   PlannedResourceJson,
@@ -126,7 +126,7 @@ const SECOPS: ProviderSecOps = {
 };
 
 /** Vultr, as OpsCrew creates Cloud Compute instances there (ADR 0029, feature 037). */
-export const definition: CloudProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: DISPLAY_NAME,
@@ -295,6 +295,7 @@ export const definition: CloudProviderDefinition = {
     },
     init: {
       fix: VULTR_CREDENTIALS_HINT,
+      tokenSteps: `Create an API key at ${VULTR_TOKEN_URL}, allow your machine's IP under Account → API → Access Control (or Allow All IPv4/IPv6 for CI/roaming; Vultr API keys have full-account permission), and copy the key.`,
       scopeNote:
         " Make sure your machine's IP (or Allow All IPv4/IPv6) is permitted under Account → API → Access Control in Vultr.",
     },

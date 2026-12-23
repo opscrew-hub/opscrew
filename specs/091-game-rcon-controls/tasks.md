@@ -155,7 +155,13 @@ reuse them.
       its permission (spec FR-9150);
     - a helper `gameRconPermission(agent)` returns `monitor` when `players.list` is the only
       moderation handler, `admin` otherwise, and `undefined` without a dialect;
-    - the existing `rcon` messages for plans without the new fields are unchanged.
+    - the existing `rcon` messages for plans without the new fields are unchanged;
+    - **handed over by 094's T9402 (094 plan.md Q9), once 094's `ports` is on `main`:**
+      - a native game's `ports[].set: "agent"` is valid only with `agent.rcon` on that same moved
+        port, and refused otherwise with a message naming `ports[].set`;
+      - `agent.rcon.port`, when set, is the moved port of one of `ports`' entries (094 FR-9403);
+      - T9402's test "refuses set: agent until feature 091's agent.rcon is in the schema" flips
+        to accept it.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`.
   - **Effort:** high.
 
@@ -286,6 +292,8 @@ reuse them.
     - if the framing differs from BERCon, the lead renames or changes the protocol in plan.md before
       T9104 merges.
   - **Depends:** the founder. Beside wave 2.
+  - **Accept also (T9104's report):** if the transcripts show another `identityId` shape, change
+    `GAME_CONTROL_HANDLERS["bans.remove"]`'s pattern (today a UUID, `maxLength` 36) and its test.
 
 ## Wave 3: the agents on the server
 
@@ -390,6 +398,9 @@ reuse them.
       of each);
     - **the summary line:** a separate line lists each control, the protocol, dialect, port, where
       it is reachable and the permission; it is absent without the new fields.
+  - **Accept also (T9104's report):** the declared `game.rcon` description no longer says "With
+    console: rcon only" (re-pin the declared-schema hash); a declared app setting both `game.rcon`
+    and `game.agent.rcon` is refused with a plain message naming which to keep.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/agents`.
   - **Effort:** high.
 

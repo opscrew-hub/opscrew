@@ -1,14 +1,20 @@
 import {
+  APP_SERVER,
   type DeployPlan,
   gameServerAgentOf,
   ghcrImageFor,
   linuxGsmOf,
+  type PlanService,
   publicPortsOf,
+  servicesOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { checkEnvironmentKey } from "../check";
 import { appDir } from "../edge";
-import { hasSupportingServices, linuxGsmService } from "../runtime/linuxgsm";
+import { garageFolder } from "../runtime/components";
+import { hasSupportingServices, linuxGsmService, nativeRemoteServices } from "../runtime/linuxgsm";
+import { privateAddress } from "../runtime/network";
 import { appFolder, artefactsFolder, runtimeDir } from "../runtime-dir";
 import type { RenderContext } from "../types";
 import { DEPLOY_PAUSED_VARIABLE } from "../workflow/pause";
@@ -211,6 +217,7 @@ export function deploySections(
         : []),
       "Back up the game folder separately before making changes. Service snapshots and a Git revert cannot restore the world.",
       "",
+      ...remoteServicesLines(plan, environments),
       ...(agent === undefined
         ? []
         : [
@@ -372,6 +379,98 @@ function rollbackSection(plan: DeployPlan, environments: readonly string[] | und
 }
 
 /**
+ * "Services on other servers" of a native game (093, FR-9341): each service with its server and
+ * the private address and port the game uses, that the workflow deploys them there, where the
+ * game's login is on the game host, and that the game's own copy is updated by hand after a
+ * rotation. Nothing when every service runs on the game host. Names and addresses only.
+ */
+function remoteServicesLines(
+  plan: DeployPlan,
+  environments: readonly string[] | undefined,
+): string[] {
+  const remote = nativeRemoteServices(plan);
+  if (remote.length === 0) return [];
+  return [
+    "### Services on other servers",
+    "",
+    "| Service | Server | The game reaches it at |",
+    "|---|---|---|",
+    ...remote.map(
+      ({ service, server, address, port }) =>
+        `| \`${service}\` | \`${server}\` | ${address}:${port}, over the private network |`,
+    ),
+    "",
+    "The workflow deploys each of them with Docker Compose on its server, then checks that the game server reaches it.",
+    `The game's login is in \`${appDir(plan)}/app.env\` on the game server, readable only by the deploy user. The game and any mod or plugin it loads connect with it; copy the values into their config.`,
+    `After \`${opscrew(plan, "rotate <name>", environments)}\`, the next deploy updates \`app.env\`. Update the game's config by hand with the new values.`,
+    "",
+  ];
+}
+
+/**
+ * The enabled services placed on an extra server, in the plan's order, each with its server: a
+ * native game's (093) or a Docker app's (#431). Garage on the storage server (076) is not among
+ * them: the runbook names its storage folder instead.
+ */
+export function servicesOnExtraServers(
+  plan: DeployPlan,
+): { service: PlanService; server: string }[] {
+  return plan.services.flatMap((service) =>
+    service.enabled &&
+    service.server !== undefined &&
+    service.server !== APP_SERVER &&
+    garageFolder(plan, service.server) === undefined
+      ? [{ service, server: service.server }]
+      : [],
+  );
+}
+
+/** How a runbook names the app's own server beside its extra servers. */
+export function appServerLabel(plan: DeployPlan): string {
+  return linuxGsmOf(plan) === undefined ? "the app's server" : "the game server";
+}
+
+/**
+ * The app's extra servers at a cloud provider, whatever runs on them: `opscrew destroy` deletes
+ * each after its typed name (destroy's `extraCloudServers`). Own servers are not among them.
+ */
+export function cloudExtraServers(
+  plan: DeployPlan,
+): (NonNullable<DeployPlan["servers"]>[number] & { name: string })[] {
+  return (plan.servers ?? []).filter((server) => server.target.provider !== "own");
+}
+
+/**
+ * "Tear it down"'s line for each of {@link cloudExtraServers}, with the name destroy asks to type
+ * (`<app>-<name>`), and as destroy's `serverSnapshots` decides: a provider snapshot first where
+ * the provider's snapshots outlive the server and a service there keeps data (enabled, not
+ * `mode: cache`) or its backups are on; else none, and why.
+ */
+export function cloudServerLines(plan: DeployPlan, environments?: readonly string[]): string[] {
+  const destroy = opscrew(plan, "destroy", environments);
+  return cloudExtraServers(plan).map(({ name, target }) => {
+    const provider = cloudProvider(target.provider as Parameters<typeof cloudProvider>[0]);
+    const kept = servicesOn(plan, name).filter(
+      (service) => !("mode" in service.options && service.options.mode === "cache"),
+    );
+    const backups = "backups" in target && target.backups === true;
+    const lead = `- **The server \`${name}\`:** \`${destroy}\` deletes it after you type its name (\`${plan.app.name}-${name}\`).`;
+    if (!provider.offering.serverSnapshotsOutliveServer) {
+      return `${lead} OpsCrew takes no ${provider.name} snapshot of it: ${provider.name} deletes a ${provider.serverNoun}'s snapshots with the ${provider.serverNoun}, so one would not keep its data.${kept.length > 0 ? ` With data on it, \`${destroy}\` offers to stop first so you can take OpsCrew's own snapshot (\`${opscrew(plan, "snapshot", environments)}\`).` : ""}`;
+    }
+    if (kept.length === 0 && !backups) {
+      return `${lead} None of the app's services keeps data on it, so OpsCrew takes no snapshot first.`;
+    }
+    const names = kept.map((service) => `\`${service.name}\``).join(", ");
+    const why = [
+      ...(kept.length > 0 ? [`${names} ${kept.length === 1 ? "keeps" : "keep"} data on it`] : []),
+      ...(backups ? ["its automated backups are on"] : []),
+    ].join(" and ");
+    return `${lead} Because ${why}, OpsCrew first takes a ${provider.name} snapshot of it (skip it with \`--no-snapshot\`).`;
+  });
+}
+
+/**
  * The last bullet of "Roll back": the fix pushed to the branch, then for a promoted environment
  * deployed by its source and promoted; otherwise a revert the workflow deploys.
  */
@@ -383,8 +482,33 @@ export function fixForward(plan: DeployPlan): string {
     : `- **With git:** revert the bad commit and push to \`${branch}\`; the workflow deploys the reverted code.`;
 }
 
-/** A shell block that logs in with `login` and shows the app's containers in `/srv/apps/<app>`. */
-export function serverCommands(plan: DeployPlan, login: readonly string[]): string[] {
+/**
+ * A shell block that logs in with `login` and shows the app's containers in `/srv/apps/<app>` (a
+ * native game's service). An app with services on extra servers ({@link servicesOnExtraServers})
+ * gets one more block per such server: the deploy key `keyPath` at the server's private address,
+ * with `-p` for its SSH port in `serverSshPorts` (`RenderContext.serverSshPorts`) when that isn't
+ * 22, and its containers.
+ */
+export function serverCommands(
+  plan: DeployPlan,
+  login: readonly string[],
+  keyPath: string,
+  serverSshPorts?: Readonly<Record<string, number>>,
+): string[] {
+  const servers = [...new Set(servicesOnExtraServers(plan).map((r) => r.server))];
+  const extra = servers.flatMap((server) => {
+    const port = serverSshPorts?.[server] ?? 22;
+    return [
+      "",
+      `The server \`${server}\`, over the private network (with this computer on it, see "Devices and SSH"):`,
+      "",
+      "```bash",
+      `ssh ${port === 22 ? "" : `-p ${port} `}-i ${keyPath} deploy@${privateAddress(plan, server)}`,
+      `cd ${appDir(plan)}`,
+      "docker compose ps",
+      "```",
+    ];
+  });
   if (linuxGsmOf(plan) !== undefined) {
     return [
       "```bash",
@@ -392,6 +516,7 @@ export function serverCommands(plan: DeployPlan, login: readonly string[]): stri
       `systemctl status ${linuxGsmService(plan)}`,
       ...(hasSupportingServices(plan) ? [`cd ${appDir(plan)}`, "docker compose ps"] : []),
       "```",
+      ...extra,
     ];
   }
   return [
@@ -402,6 +527,7 @@ export function serverCommands(plan: DeployPlan, login: readonly string[]): stri
     "docker compose logs -f app        # follow the app's logs",
     "docker compose restart app        # restart the app",
     "```",
+    ...extra,
   ];
 }
 

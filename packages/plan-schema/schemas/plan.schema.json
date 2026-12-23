@@ -372,7 +372,18 @@
               "properties": {
                 "language": {
                   "type": "string",
-                  "enum": ["node", "python", "ruby", "go", "java", "dotnet", "php", "rust", "other"]
+                  "enum": [
+                    "node",
+                    "python",
+                    "ruby",
+                    "go",
+                    "java",
+                    "dotnet",
+                    "php",
+                    "rust",
+                    "elixir",
+                    "other"
+                  ]
                 },
                 "version": {
                   "type": "string",
@@ -524,6 +535,28 @@
             },
             "rubyJemalloc": {
               "type": "boolean"
+            },
+            "jvmMaxRamPercentage": {
+              "type": "number",
+              "minimum": 10,
+              "maximum": 95
+            },
+            "javaNativeImage": {
+              "type": "boolean"
+            },
+            "goCgoEnabled": {
+              "type": "boolean"
+            },
+            "dotnetNativeAot": {
+              "type": "boolean"
+            },
+            "elixirVersion": {
+              "type": "string",
+              "enum": ["1.17", "1.18", "1.19"]
+            },
+            "otpVersion": {
+              "type": "string",
+              "enum": ["26", "27", "28"]
             }
           },
           "required": ["builder", "chosen", "reason", "runtime", "probe"],
@@ -592,6 +625,30 @@
               "type": "integer",
               "minimum": 64,
               "maximum": 4096
+            },
+            "sharedPorts": {
+              "maxItems": 128,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "app": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,40}$"
+                  },
+                  "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "enum": ["tcp", "udp"]
+                  }
+                },
+                "required": ["app", "port", "protocol"],
+                "additionalProperties": false
+              }
             }
           },
           "required": ["provider", "mode", "location", "serverType", "backups"],
@@ -4870,6 +4927,93 @@
               "type": "integer",
               "minimum": 10,
               "maximum": 6400
+            },
+            "diskGb": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            },
+            "ports": {
+              "minItems": 1,
+              "maxItems": 16,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "enum": ["tcp", "udp"]
+                  },
+                  "default": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "public": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "set": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "derived"
+                      },
+                      {
+                        "minItems": 1,
+                        "maxItems": 4,
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "lgsm": {
+                                  "type": "string",
+                                  "pattern": "^(?:[a-z][a-z0-9]{0,30})?port$"
+                                }
+                              },
+                              "required": ["lgsm"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "file": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "format": {
+                                  "type": "string",
+                                  "enum": ["json", "ini", "properties", "keyvalue"]
+                                },
+                                "pointer": {
+                                  "type": "string",
+                                  "maxLength": 256,
+                                  "pattern": "^[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]*$"
+                                }
+                              },
+                              "required": ["file", "format", "pointer"],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "required": ["name", "protocol", "default", "set"],
+                "additionalProperties": false
+              }
+            },
+            "portOffset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
             }
           },
           "required": ["serverScript"],
@@ -5337,6 +5481,679 @@
             }
           },
           "required": ["enabled", "allowedActions"],
+          "additionalProperties": false
+        },
+        "migration": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^m-[0-9]{8}-[0-9a-f]{6}$"
+            },
+            "startedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "step": {
+              "type": "string",
+              "enum": ["started", "cut-over"]
+            },
+            "from": {
+              "type": "object",
+              "properties": {
+                "runtime": {
+                  "type": "string",
+                  "enum": ["docker", "linuxgsm"]
+                },
+                "linuxgsm": {
+                  "type": "object",
+                  "properties": {
+                    "serverScript": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9]{1,31}$"
+                    },
+                    "aptPackages": {
+                      "maxItems": 24,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "cpio",
+                          "dos2unix",
+                          "dotnet-runtime-10.0",
+                          "dotnet-runtime-8.0",
+                          "lib32tinfo6",
+                          "lib32z1",
+                          "libatomic1",
+                          "libc++1",
+                          "libc6-dev",
+                          "libc6:i386",
+                          "libcurl4",
+                          "libcurl4-gnutls-dev:i386",
+                          "libcurl4:i386",
+                          "libcurl4t64",
+                          "libcurl4t64:i386",
+                          "libgcc-s1:i386",
+                          "libgdiplus",
+                          "libgpg-error0:i386",
+                          "libicu74",
+                          "libidn2-0:i386",
+                          "libncurses6:i386",
+                          "libncursesw6",
+                          "libpulse-dev",
+                          "libpulse0",
+                          "libsdl2-2.0-0",
+                          "libsdl2-2.0-0:i386",
+                          "libsqlite3-0",
+                          "libssl3",
+                          "libssl3:i386",
+                          "libssl3t64",
+                          "libssl3t64:i386",
+                          "libstdc++5:i386",
+                          "libstdc++6",
+                          "libstdc++6:i386",
+                          "libtinfo6",
+                          "libx11-6:i386",
+                          "libxext6:i386",
+                          "libxi6",
+                          "libxml2-utils",
+                          "libzstd1",
+                          "mono-complete",
+                          "openjdk-17-jre-headless",
+                          "openjdk-21-jre-headless",
+                          "openjdk-25-jre",
+                          "p7zip-full",
+                          "rng-tools5",
+                          "speex",
+                          "speex:i386",
+                          "unzip",
+                          "wine64",
+                          "xvfb",
+                          "xz-utils",
+                          "zlib1g",
+                          "zlib1g:i386"
+                        ]
+                      }
+                    },
+                    "memoryMb": {
+                      "type": "integer",
+                      "minimum": 256,
+                      "maximum": 262144
+                    },
+                    "cpuQuotaPercent": {
+                      "type": "integer",
+                      "minimum": 10,
+                      "maximum": 6400
+                    },
+                    "diskGb": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 4096
+                    },
+                    "ports": {
+                      "minItems": 1,
+                      "maxItems": 16,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                          },
+                          "protocol": {
+                            "type": "string",
+                            "enum": ["tcp", "udp"]
+                          },
+                          "default": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535
+                          },
+                          "public": {
+                            "default": true,
+                            "type": "boolean"
+                          },
+                          "set": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "const": "derived"
+                              },
+                              {
+                                "minItems": 1,
+                                "maxItems": 4,
+                                "type": "array",
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "lgsm": {
+                                          "type": "string",
+                                          "pattern": "^(?:[a-z][a-z0-9]{0,30})?port$"
+                                        }
+                                      },
+                                      "required": ["lgsm"],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "file": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        },
+                                        "format": {
+                                          "type": "string",
+                                          "enum": ["json", "ini", "properties", "keyvalue"]
+                                        },
+                                        "pointer": {
+                                          "type": "string",
+                                          "maxLength": 256,
+                                          "pattern": "^[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]*$"
+                                        }
+                                      },
+                                      "required": ["file", "format", "pointer"],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "required": ["name", "protocol", "default", "set"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "portOffset": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000
+                    }
+                  },
+                  "required": ["serverScript"],
+                  "additionalProperties": false
+                },
+                "agent": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "dataDir": {
+                      "default": "data",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "appDataPath": {
+                      "default": "/game-data",
+                      "type": "string",
+                      "minLength": 2,
+                      "maxLength": 240,
+                      "pattern": "^\\/[A-Za-z0-9._/-]+$"
+                    },
+                    "console": {
+                      "type": "string",
+                      "enum": ["attach", "linuxgsm", "rcon"]
+                    },
+                    "rcon": {
+                      "type": "object",
+                      "properties": {
+                        "port": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 65535
+                        },
+                        "passwordVar": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                        },
+                        "protocol": {
+                          "type": "string",
+                          "enum": ["source"]
+                        }
+                      },
+                      "required": ["port", "passwordVar"],
+                      "additionalProperties": false
+                    },
+                    "worldDir": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "allowedActions": {
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "start",
+                          "stop",
+                          "restart",
+                          "status",
+                          "console-stream",
+                          "console-command",
+                          "config-edit",
+                          "game-update",
+                          "world-backup"
+                        ]
+                      }
+                    },
+                    "writableConfigs": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "allowedKeys": {
+                                "minItems": 1,
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:[^\\r\\n\\0]*\\S)?$"
+                                }
+                              }
+                            },
+                            "required": ["path", "allowedKeys"],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "format": {
+                                "type": "string",
+                                "enum": ["json", "ini", "properties", "keyvalue"]
+                              },
+                              "fields": {
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "pointer": {
+                                          "type": "string",
+                                          "maxLength": 256,
+                                          "pattern": "^[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]*$"
+                                        },
+                                        "access": {
+                                          "default": "read-write",
+                                          "type": "string",
+                                          "enum": ["read", "read-write"]
+                                        },
+                                        "type": {
+                                          "type": "string",
+                                          "const": "string"
+                                        },
+                                        "maxLength": {
+                                          "type": "integer",
+                                          "minimum": 1,
+                                          "maximum": 256
+                                        },
+                                        "enum": {
+                                          "minItems": 1,
+                                          "maxItems": 32,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 64,
+                                            "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+                                          }
+                                        }
+                                      },
+                                      "required": ["pointer", "type", "maxLength"],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "pointer": {
+                                          "type": "string",
+                                          "maxLength": 256,
+                                          "pattern": "^[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]*$"
+                                        },
+                                        "access": {
+                                          "default": "read-write",
+                                          "type": "string",
+                                          "enum": ["read", "read-write"]
+                                        },
+                                        "type": {
+                                          "type": "string",
+                                          "const": "integer"
+                                        },
+                                        "min": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "max": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        }
+                                      },
+                                      "required": ["pointer", "type", "min", "max"],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "pointer": {
+                                          "type": "string",
+                                          "maxLength": 256,
+                                          "pattern": "^[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]*$"
+                                        },
+                                        "access": {
+                                          "default": "read-write",
+                                          "type": "string",
+                                          "enum": ["read", "read-write"]
+                                        },
+                                        "type": {
+                                          "type": "string",
+                                          "const": "number"
+                                        },
+                                        "min": {
+                                          "type": "number"
+                                        },
+                                        "max": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": ["pointer", "type", "min", "max"],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "pointer": {
+                                          "type": "string",
+                                          "maxLength": 256,
+                                          "pattern": "^[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]*$"
+                                        },
+                                        "access": {
+                                          "default": "read-write",
+                                          "type": "string",
+                                          "enum": ["read", "read-write"]
+                                        },
+                                        "type": {
+                                          "type": "string",
+                                          "const": "boolean"
+                                        },
+                                        "text": {
+                                          "type": "array",
+                                          "items": [
+                                            {
+                                              "type": "string",
+                                              "pattern": "^[A-Za-z0-9_.-]{1,32}$"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "pattern": "^[A-Za-z0-9_.-]{1,32}$"
+                                            }
+                                          ],
+                                          "additionalItems": false,
+                                          "minItems": 2,
+                                          "maxItems": 2
+                                        }
+                                      },
+                                      "required": ["pointer", "type"],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                }
+                              },
+                              "requireStopped": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": ["path", "format", "fields"],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "query": {
+                      "type": "object",
+                      "properties": {
+                        "protocol": {
+                          "type": "string",
+                          "enum": ["a2s"]
+                        },
+                        "port": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 65535
+                        }
+                      },
+                      "required": ["protocol", "port"],
+                      "additionalProperties": false
+                    },
+                    "controls": {
+                      "maxItems": 32,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9-]{1,31}\\.[a-z][a-z0-9-]{1,31}$"
+                          },
+                          "version": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 999
+                          },
+                          "handler": {
+                            "type": "string",
+                            "enum": [
+                              "start",
+                              "stop",
+                              "restart",
+                              "status",
+                              "console-stream",
+                              "world-backup",
+                              "game-update",
+                              "test.ping"
+                            ]
+                          },
+                          "requires": {
+                            "type": "object",
+                            "properties": {
+                              "runtime": {
+                                "type": "string",
+                                "enum": ["docker", "linuxgsm"]
+                              },
+                              "console": {
+                                "type": "string",
+                                "enum": ["attach", "linuxgsm", "rcon"]
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "params": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-zA-Z0-9]{0,31}$"
+                            },
+                            "additionalProperties": {
+                              "oneOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "type": {
+                                      "type": "string",
+                                      "const": "string"
+                                    },
+                                    "pattern": {
+                                      "type": "string"
+                                    },
+                                    "maxLength": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 128
+                                    }
+                                  },
+                                  "required": ["type", "pattern", "maxLength"],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "type": {
+                                      "type": "string",
+                                      "const": "integer"
+                                    },
+                                    "min": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "max": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": ["type", "min", "max"],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "type": {
+                                      "type": "string",
+                                      "const": "boolean"
+                                    }
+                                  },
+                                  "required": ["type"],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "type": {
+                                      "type": "string",
+                                      "const": "enum"
+                                    },
+                                    "values": {
+                                      "minItems": 1,
+                                      "maxItems": 32,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 64,
+                                        "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+                                      }
+                                    }
+                                  },
+                                  "required": ["type", "values"],
+                                  "additionalProperties": false
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "required": ["id", "version", "handler"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "updateLimits": {
+                      "type": "object",
+                      "properties": {
+                        "requireBackupFirst": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "minIntervalSeconds": {
+                          "default": 300,
+                          "type": "integer",
+                          "minimum": 60,
+                          "maximum": 9007199254740991
+                        },
+                        "minFreeDiskMb": {
+                          "default": 1024,
+                          "type": "integer",
+                          "minimum": 100,
+                          "maximum": 9007199254740991
+                        },
+                        "buildMarkerPath": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": ["requireBackupFirst"],
+                      "additionalProperties": false
+                    },
+                    "backupLimits": {
+                      "type": "object",
+                      "properties": {
+                        "dir": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "maxCount": {
+                          "default": 10,
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100
+                        },
+                        "minFreeDiskMb": {
+                          "default": 1024,
+                          "type": "integer",
+                          "minimum": 100,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["dir"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["enabled", "allowedActions"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["runtime"],
+              "additionalProperties": false
+            },
+            "archive": {
+              "type": "object",
+              "properties": {
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "files": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": ["sha256", "bytes", "files"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["id", "startedAt", "step", "from"],
           "additionalProperties": false
         }
       },
@@ -5919,6 +6736,30 @@
                       "type": "integer",
                       "minimum": 64,
                       "maximum": 4096
+                    },
+                    "sharedPorts": {
+                      "maxItems": 128,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "app": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9-]{0,40}$"
+                          },
+                          "port": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535
+                          },
+                          "protocol": {
+                            "type": "string",
+                            "enum": ["tcp", "udp"]
+                          }
+                        },
+                        "required": ["app", "port", "protocol"],
+                        "additionalProperties": false
+                      }
                     }
                   },
                   "required": ["provider", "mode", "location", "serverType", "backups"],
@@ -6313,6 +7154,7 @@
                         "dotnet",
                         "php",
                         "rust",
+                        "elixir",
                         "other"
                       ]
                     },
@@ -6473,6 +7315,28 @@
                 },
                 "rubyJemalloc": {
                   "type": "boolean"
+                },
+                "jvmMaxRamPercentage": {
+                  "type": "number",
+                  "minimum": 10,
+                  "maximum": 95
+                },
+                "javaNativeImage": {
+                  "type": "boolean"
+                },
+                "goCgoEnabled": {
+                  "type": "boolean"
+                },
+                "dotnetNativeAot": {
+                  "type": "boolean"
+                },
+                "elixirVersion": {
+                  "type": "string",
+                  "enum": ["1.17", "1.18", "1.19"]
+                },
+                "otpVersion": {
+                  "type": "string",
+                  "enum": ["26", "27", "28"]
                 }
               },
               "required": ["builder", "chosen", "reason", "runtime", "probe"],

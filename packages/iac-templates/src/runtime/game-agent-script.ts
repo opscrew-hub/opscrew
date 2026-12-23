@@ -1,4 +1,5 @@
 import { GAME_RCON_PASSWORD_MIN_LENGTH } from "@opscrew/plan-schema";
+import { GAME_CONFIG_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 
 /** Shared recursive value redaction. Each runtime supplies its own secrets and output patterns. */
@@ -79,6 +80,243 @@ export const GAME_CONFIG_PATCH = `
   }`;
 
 /**
+ * What a typed-mode agent announces in its hello (spec FR-8931): the protocol of typed
+ * `config-edit` requests and the version of the fragment's adapter for each format, which its
+ * replies name too (`json@1`).
+ */
+export const GAME_CONFIG_CAPABILITY = {
+  protocol: 1,
+  formats: { json: 1, ini: 1, properties: 1, keyvalue: 1 },
+} as const;
+
+/** Typed mode's modules: the fragment loads Node's built-ins with `require`. */
+const TYPED_IMPORTS = `import { createRequire } from "node:module";
+`;
+
+/**
+ * The fragment and its `require`, right after the imports. Read at render time only, so modules
+ * that load this one without typed mode never touch `GAME_CONFIG_SCRIPT`.
+ */
+const typedFragment = (): string => `
+// Typed config-edit (feature 089): OpsCrew's config adapters and edit core, which set only
+// globalThis.OpsCrewGameConfig and load Node's built-ins with require.
+const require = createRequire(import.meta.url);
+${GAME_CONFIG_SCRIPT.replace(/\n$/, "")}
+const TYPED_CONFIG = globalThis.OpsCrewGameConfig;
+const CONFIG_CAPABILITY = ${JSON.stringify(GAME_CONFIG_CAPABILITY)};
+`;
+
+/** The typed requests' routes, after the legacy `applyConfigEdit`. */
+const TYPED_ROUTES = `
+// Typed config-edit (feature 089): read, patch and rollback of the typed entries' granted fields.
+// One edit core per bounds, so one per agent start, with a revision key kept in memory only; it
+// refuses a second change at once (busy), and the recovery copies stay in RECOVERY_ROOT, which
+// only this container mounts.
+const CONFIG_REVISION_KEY = randomBytes(32);
+// A config-edit request's own keys: the typed ones, and the legacy path and updates, which the
+// edit core refuses beside op. Any other key of the message (its envelope) stays here.
+const CONFIG_REQUEST_KEYS = ["action", "op", "file", "revision", "set", "path", "updates"];
+const TYPED_OPS = ["read", "patch", "rollback"];
+const configEditors = new WeakMap();
+
+function typedConfigEntries(bounds) {
+  return (bounds.writableConfigs || []).filter((entry) => Array.isArray(entry.fields));
+}
+
+function typedConfigEditor(bounds) {
+  let editor = configEditors.get(bounds);
+  if (editor === undefined) {
+    editor = TYPED_CONFIG.createGameConfigEditor({
+      entries: typedConfigEntries(bounds),
+      files: TYPED_CONFIG.nodeConfigFiles({ dataRoot: DATA_ROOT, recoveryRoot: RECOVERY_ROOT }),
+      revisionKey: CONFIG_REVISION_KEY,
+      // The secrets the agent knows at each request: its token and the game's environment.
+      checks: {
+        get knownSecrets() {
+          return [...secretValues];
+        },
+        redact: (text) => redactString(text),
+      },
+    });
+    configEditors.set(bounds, editor);
+  }
+  return editor;
+}
+
+// A typed request: only its own keys reach the edit core, never the message's envelope. A patch or
+// a rollback is refused with busy while a game-update runs; a read is still served. Every request,
+// answered or refused, appends one audit entry, which never holds a value.
+async function handleTypedConfig(bounds, request, requestId, info) {
+  const op = TYPED_OPS.includes(request.op) ? request.op : undefined;
+  const typed = { requestId };
+  for (const key of CONFIG_REQUEST_KEYS) {
+    if (Object.hasOwn(request, key)) typed[key] = request[key];
+  }
+  const entry = typedConfigEntries(bounds).find((candidate) => candidate.path === request.file);
+  const file = entry === undefined ? {} : { file: entry.path };
+  if ((op === "patch" || op === "rollback") && updateInFlight) {
+    appendAudit({ requestId, action: "config-edit", op, ...file, outcome: "refused", code: "busy" });
+    return {
+      ok: false,
+      requestId,
+      op,
+      code: "busy",
+      error: "A game update is in progress, and the agent changes no config file meanwhile. Try again when it ends.",
+    };
+  }
+  // Unknown counts as running: a file the game rewrites is then left alone.
+  const running = info?.State?.Running !== false;
+  let result;
+  try {
+    result = await typedConfigEditor(bounds).handle(typed, { running });
+  } catch (err) {
+    appendAudit({
+      requestId,
+      action: "config-edit",
+      op,
+      ...file,
+      outcome: "failed",
+      reason: redactString(err instanceof Error ? err.message : String(err)),
+    });
+    return {
+      ok: false,
+      requestId,
+      op,
+      error: "The agent couldn't answer this config request because of an unexpected error on the server. Read the file again before another change; if it keeps failing, check docker compose logs opscrew-game-agent in the app's folder on the server.",
+    };
+  }
+  appendAudit(result.audit);
+  return result.reply;
+}
+`;
+
+/** Typed mode's start of `config-edit`: typed requests to the edit core, legacy ones kept off typed files. */
+const TYPED_CONFIG_EDIT = `      if (TYPED_CONFIG.isTypedConfigRequest(request)) {
+        return await handleTypedConfig(bounds, request, requestId, info);
+      }
+      if (typedConfigEntries(bounds).some((entry) => entry.path === request.path)) {
+        throw new Error(
+          \`Config file \${request.path} is granted as a typed file, so the agent changes it only through typed requests: read it with op "read", then send op "patch" with the revision.\`,
+        );
+      }
+`;
+
+/** Typed mode's check of the bounds' version: only version 2 bounds, with a plain error. */
+const TYPED_VERSION_CHECK = `  if (parsed.schemaVersion !== 2) {
+    throw new Error(
+      \`Refusing to start: the bounds manifest at \${BOUNDS_PATH} has schema version \${JSON.stringify(parsed.schemaVersion)}, and this agent, which serves typed config grants, loads only version 2: the bounds and the agent come from different plans. Apply the newest plan (opscrew provision), then deploy again.\`,
+    );
+  }
+`;
+
+/**
+ * The game query fragment, right after typed mode's (feature 090). Read at render time only, so
+ * modules that load this one without query mode never touch `GAME_QUERY_SCRIPT`.
+ */
+const queryFragment = (): string => `
+// Game query (feature 090): OpsCrew's A2S_INFO client, which sets only globalThis.OpsCrewGameQuery
+// and reaches nothing but the UDP socket maker the agent hands it.
+${GAME_QUERY_SCRIPT.replace(/\n$/, "")}
+const GAME_QUERY = globalThis.OpsCrewGameQuery;
+`;
+
+/** Query mode's host: the game's Compose service, on `game-query`, which only it and the agent join. */
+const QUERY_HOST_LINE = `// The game's query port, by its Compose service's name (on game-query, which only it and the agent join).
+const QUERY_HOST = SERVICE;
+`;
+
+/**
+ * The game query's helpers both agents share (feature 090): the query made from the bounds, the
+ * sample for `status` and the hello's capability. Each agent defines `GAME_QUERY`, `QUERY_HOST`
+ * and `dgram` before it.
+ */
+export const GAME_QUERY_HELPERS = `// Game query (feature 090): the bounds name the protocol and the port, never a request. One query
+// per bounds, so one per agent start, made inside a try: a bad query in the bounds reads as
+// unsupported and never fails status. The fragment shares one frozen sample in its reuse window;
+// each reply gets its own copy.
+const QUERY_PROTOCOL_NAME = /^[a-z0-9-]{1,32}$/;
+const gameQueries = new WeakMap();
+
+function gameQueryOf(bounds) {
+  if (!gameQueries.has(bounds)) {
+    let query;
+    try {
+      const { protocol, port } = bounds.query;
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error("The bounds' query port must be an integer from 1 to 65535.");
+      }
+      query = GAME_QUERY.createGameQuery({
+        query: { protocol, port },
+        host: QUERY_HOST,
+        createSocket: (type) => dgram.createSocket(type),
+        now: () => Date.now(),
+      });
+    } catch {
+      query = undefined;
+    }
+    gameQueries.set(bounds, query);
+  }
+  return gameQueries.get(bounds);
+}
+
+// The protocol a sample and the hello name: the bounds', when it is a protocol name at all.
+function queryProtocolOf(bounds) {
+  const protocol = bounds.query?.protocol;
+  return typeof protocol === "string" && QUERY_PROTOCOL_NAME.test(protocol) ? protocol : "unknown";
+}
+
+async function gameQuerySample(bounds, running) {
+  const query = gameQueryOf(bounds);
+  if (query === undefined) {
+    return {
+      v: 1,
+      protocol: queryProtocolOf(bounds),
+      state: "unsupported",
+      sampledAt: new Date().toISOString(),
+    };
+  }
+  return { ...(await query.sample(running)) };
+}
+
+// The hello's query capability, only with a query in the bounds.
+function queryHello(bounds) {
+  return bounds.query === undefined ? {} : { query: { v: 1, protocol: queryProtocolOf(bounds) } };
+}`;
+
+/** Query mode's sample for `status` and its hello, after the config routes. */
+const QUERY_ROUTES = `
+${GAME_QUERY_HELPERS}
+`;
+
+/** Query mode's `status`, with a query in the bounds: the sample after the fields it had. */
+const QUERY_STATUS = `      if (bounds.query !== undefined) {
+        // Only a running game is queried. The sample can only add query: ok, status and image
+        // stay as they are, and the audit records its state alone.
+        const sample = await gameQuerySample(bounds, state === "running");
+        appendAudit({ requestId, action, outcome: "ok", query: sample.state });
+        return { ok: true, requestId, status: state, image: redactString(info?.Image || ""), query: sample };
+      }
+`;
+
+/** Options of {@link renderGameAgentScript}. */
+export interface GameAgentScriptOptions {
+  /**
+   * Typed mode (feature 089), only when the bounds have a typed `writableConfigs` entry: the
+   * script embeds `GAME_CONFIG_SCRIPT`, serves typed `config-edit` requests, announces them in its
+   * hello and loads only version 2 bounds. Without it, the script renders byte for byte as before
+   * typed mode and loads only version 1 bounds.
+   */
+  readonly typedConfigs?: boolean;
+  /**
+   * Query mode (feature 090), only when the plan has `gameServer.agent.query`: the script embeds
+   * `GAME_QUERY_SCRIPT`, imports `node:dgram`, and with a query in its bounds adds the game's
+   * player counts to `status` and announces them in its hello. Without it, the script renders
+   * byte for byte as before query mode.
+   */
+  readonly query?: boolean;
+}
+
+/**
  * Generates the self-contained Node 24 ESM script (`game-agent/game-agent.mjs`) installed into
  * `opscrew-game-agent` (ADR 0043 D2–D4).
  *
@@ -123,17 +361,31 @@ export const GAME_CONFIG_PATCH = `
  *     carries the game's answer, redacted, and says `delivery: "rcon"`; the audit entry records
  *     the answer's length, never its text;
  * - recursively redacts secrets (including JSON-escaped forms) before serializing replies or
- *   appending JSONL audit entries via `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW`.
+ *   appending JSONL audit entries via `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW`;
+ * - in typed mode ({@link GameAgentScriptOptions.typedConfigs}), answers typed `config-edit`
+ *   requests (`op`: `read`, `patch`, `rollback`) with the fragment's edit core on `/game-data`,
+ *   keeping recovery copies in `/game-config-recovery`, passing it only the request's own keys,
+ *   the game container's running state and the secrets the agent knows, and refusing a patch or
+ *   a rollback while a `game-update` runs. A legacy request on a typed file, and a typed request
+ *   on a legacy one, are refused;
+ * - in query mode ({@link GameAgentScriptOptions.query}), with a query in its bounds, adds `query`
+ *   to `status`: for a running game, one A2S_INFO exchange with `app` on the bounds' port alone
+ *   (never a host, port or protocol from the request), over `game-query`, reused for 10 seconds;
+ *   `stopped`, `unsupported` (a protocol it doesn't speak, or a bad query in the bounds) and the
+ *   failures send nothing more and never change `ok`, `status` or `image`. The audit entry
+ *   records the sample's state alone.
  */
-export function renderGameAgentScript(): string {
+export function renderGameAgentScript(options: GameAgentScriptOptions = {}): string {
+  const typed = options.typedConfigs === true;
+  const query = options.query === true;
   return `// Generated by OpsCrew (ADR 0043): bounded outbound-only game-server action agent.
 // Enforces root-owned read-only bounds on the target; never opens an inbound port.
 import { createHash, randomBytes } from "node:crypto";
-import fs from "node:fs";
+${query ? 'import dgram from "node:dgram";\n' : ""}import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
-
+${typed ? TYPED_IMPORTS : ""}${typed ? typedFragment() : ""}${query ? queryFragment() : ""}
 const BOUNDS_PATH = process.env.OPSCREW_GAME_BOUNDS_FILE || "/etc/opscrew/game-agent.bounds.json";
 const EXPECTED_SHA256 = process.env.OPSCREW_GAME_BOUNDS_SHA256 || "";
 const AUDIT_PATH = process.env.OPSCREW_GAME_AUDIT_LOG || "/var/log/opscrew/game-agent.audit.jsonl";
@@ -141,7 +393,7 @@ const DATA_ROOT = "/game-data";
 const BACKUP_ROOT = "/game-backups";
 const CONTROL_ROOT = "/game-control";
 const CONSOLE_ROOT = "/game-console";
-const RELAY_PIPE = "${CONSOLE_RELAY_PIPE}";
+${typed ? 'const RECOVERY_ROOT = "/game-config-recovery";\n' : ""}const RELAY_PIPE = "${CONSOLE_RELAY_PIPE}";
 const RELAY_REPLY = "${CONSOLE_RELAY_REPLY}";
 const RELAY_REPLY_TIMEOUT_MS = 5_000;
 const UPDATE_REQUEST_FILE = "update-request";
@@ -154,7 +406,7 @@ const RCON_HOST = SERVICE;
 const RCON_TIMEOUT_MS = 5_000;
 const RCON_MAX_BODY_BYTES = 4096;
 const RCON_PASSWORD_MIN_LENGTH = ${GAME_RCON_PASSWORD_MIN_LENGTH};
-const DOCKER_SOCKET = (process.env.DOCKER_HOST || "unix:///run/opscrew-game-docker/docker.sock")
+${query ? QUERY_HOST_LINE : ""}const DOCKER_SOCKET = (process.env.DOCKER_HOST || "unix:///run/opscrew-game-docker/docker.sock")
   .replace(/^unix:\\/\\//, "");
 const AGENT_URL = process.env.OPSCREW_GAME_AGENT_URL || "";
 const AGENT_TOKEN = process.env.OPSCREW_GAME_AGENT_TOKEN || "";
@@ -192,7 +444,7 @@ function loadBounds() {
     );
   }
   const parsed = JSON.parse(raw);
-  if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.allowedActions) || parsed.allowedActions.length === 0) {
+${typed ? TYPED_VERSION_CHECK : ""}  if (parsed.schemaVersion !== ${typed ? 2 : 1} || !Array.isArray(parsed.allowedActions) || parsed.allowedActions.length === 0) {
     throw new Error(\`Refusing to start: invalid bounds manifest at \${BOUNDS_PATH}.\`);
   }
   return Object.freeze(parsed);
@@ -641,7 +893,7 @@ function applyConfigEdit(bounds, relPath, updates) {
 ${GAME_CONFIG_PATCH.slice(1)}
   writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode, owner);
 }
-
+${typed ? TYPED_ROUTES : ""}${query ? QUERY_ROUTES : ""}
 function runWorldBackup(bounds) {
   if (!bounds.backupLimits || !bounds.worldDir) {
     throw new Error("Backup limits or worldDir missing from bounds manifest.");
@@ -683,7 +935,7 @@ async function handleAction(bounds, request) {
     const info = await refreshSecretsFromContainer();
     if (action === "status") {
       const state = info?.State?.Status || "unknown";
-      appendAudit({ requestId, action, outcome: "ok" });
+${query ? QUERY_STATUS : ""}      appendAudit({ requestId, action, outcome: "ok" });
       return { ok: true, requestId, status: state, image: redactString(info?.Image || "") };
     }
     if (action === "start" || action === "stop" || action === "restart") {
@@ -793,7 +1045,7 @@ async function handleAction(bounds, request) {
       return { ok, requestId, status: res.status, delivery };
     }
     if (action === "config-edit") {
-      applyConfigEdit(bounds, request.path, request.updates);
+${typed ? TYPED_CONFIG_EDIT : ""}      applyConfigEdit(bounds, request.path, request.updates);
       appendAudit({
         requestId,
         action,
@@ -924,7 +1176,7 @@ async function main() {
     });
     ws.addEventListener("open", () => {
       delayMs = 1000;
-      ws.send(JSON.stringify({ type: "hello", app: bounds.app, environment: bounds.environment, actions: bounds.allowedActions }));
+      ws.send(JSON.stringify({ type: "hello", app: bounds.app, environment: bounds.environment, actions: bounds.allowedActions${typed ? ", config: CONFIG_CAPABILITY" : ""}${query ? ", ...queryHello(bounds)" : ""} }));
     });
     ws.addEventListener("message", async (event) => {
       const now = Date.now();

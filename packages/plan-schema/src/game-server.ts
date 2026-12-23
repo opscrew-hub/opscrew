@@ -6,9 +6,11 @@
  * named explicitly here so the installing host plan's SHA-256 approval binds to it and the target
  * action agent enforces the root-owned read-only bounds manifest locally.
  */
+import { orText } from "@opscrew/core";
 import { z } from "zod";
 import { AbsContainerPathSchema, normalizeContainerPath } from "./companions";
 import { EnvVarNameSchema, PortSchema } from "./enums";
+import { type PublicPort, PublicPortProtocolSchema } from "./public-ports";
 
 /** Every day-to-day action the game-server standing approval may permit (ADR 0043 D2). */
 export const GAME_SERVER_ACTIONS = [
@@ -134,30 +136,6 @@ export const ALLOWED_LINUXGSM_APT_PACKAGES = [
 
 export const LinuxGsmAptPackageSchema = z.enum(ALLOWED_LINUXGSM_APT_PACKAGES);
 export type LinuxGsmAptPackage = z.output<typeof LinuxGsmAptPackageSchema>;
-
-/** Bare-metal LinuxGSM runtime settings (`runtime: "linuxgsm"`, Feature 082, #346). */
-export const LinuxGsmConfigSchema = z.strictObject({
-  /** LinuxGSM server script name (e.g. `armarserver`, `fctrserver`, `sfserver`). */
-  serverScript: z
-    .string()
-    .regex(
-      LINUXGSM_SERVER_SCRIPT_RE,
-      "must be a lowercase LinuxGSM script name of 2–32 letters and digits starting with a letter (for example armarserver or fctrserver)",
-    ),
-  /** Optional extra Debian/Ubuntu runtime packages from OpsCrew's allowlist (unique). */
-  aptPackages: z
-    .array(LinuxGsmAptPackageSchema)
-    .max(24)
-    .refine((list) => new Set(list).size === list.length, {
-      message: "must not repeat package names in aptPackages",
-    })
-    .optional(),
-  /** Optional systemd MemoryMax cap in MiB (defaults from server sizing with SSH headroom). */
-  memoryMb: z.number().int().min(256).max(262_144).optional(),
-  /** Optional systemd CPUQuota percentage (10–6400, e.g. 200 = 2 vCPUs). */
-  cpuQuotaPercent: z.number().int().min(10).max(6400).optional(),
-});
-export type LinuxGsmConfig = z.output<typeof LinuxGsmConfigSchema>;
 
 /**
  * Checks `rcon` against the runtime (feature 091, spec FR-9102), for the plan's agent and the
@@ -1022,6 +1000,14 @@ export function gameServerBuildMarkerPathIssue(rawPath: string): string | undefi
   return own === undefined ? undefined : `${own}; choose another marker file`;
 }
 
+/** Why `rawPath`'s extension doesn't fit `format` (spec FR-8902), or `undefined` when it does. */
+function formatExtensionIssue(rawPath: string, format: GameConfigFormat): string | undefined {
+  const extensions = GAME_CONFIG_FORMAT_EXTENSIONS[format];
+  const lower = rawPath.toLowerCase();
+  if (extensions.some((ext) => lower.endsWith(ext))) return undefined;
+  return `must end in ${extensions.join(", ")} for format: ${format}; choose the format that fits the file, or another file`;
+}
+
 /**
  * Validates a writable config file path: must satisfy {@link gameServerPathIssue}, not be a file
  * LinuxGSM or the system reads (`lgsm`/`config-lgsm`/`tmux`/`environment.d`/`systemd`/`pip`/`gnupg`
@@ -1039,14 +1025,8 @@ export function gameServerWritableConfigPathIssue(
   if (baseIssue !== undefined) return baseIssue;
   const own = notGameFileIssue(rawPath);
   if (own !== undefined) return `${own}; remove this writableConfigs entry`;
+  if (format !== undefined) return formatExtensionIssue(rawPath, format);
   const lower = rawPath.toLowerCase();
-  if (format !== undefined) {
-    const extensions = GAME_CONFIG_FORMAT_EXTENSIONS[format];
-    if (!extensions.some((ext) => lower.endsWith(ext))) {
-      return `must end in ${extensions.join(", ")} for format: ${format}; choose the format that fits the file, or another file`;
-    }
-    return undefined;
-  }
   if (!ALLOWED_GAME_CONFIG_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
     return `must use a supported key=value config extension (${ALLOWED_GAME_CONFIG_EXTENSIONS.join(", ")}) so config-edit never corrupts structured files like JSON or YAML`;
   }
@@ -1409,6 +1389,11 @@ function writableConfigEntryError(issue: z.core.$ZodRawIssue): string | undefine
   if (issues === undefined) {
     return "must list allowedKeys (a key=value file edited by key) or format and fields (a typed file)";
   }
+  return joinIssues(issues);
+}
+
+/** One union branch's issues as one message, each `path: message`. */
+function joinIssues(issues: readonly z.core.$ZodIssue[]): string {
   return issues
     .map((inner) =>
       inner.path.length === 0 ? inner.message : `${inner.path.join(".")}: ${inner.message}`,
@@ -1426,6 +1411,467 @@ export const GameServerWritableConfigSchema = z.union(
   { error: writableConfigEntryError },
 );
 export type GameServerWritableConfig = z.output<typeof GameServerWritableConfigSchema>;
+
+/**
+ * The limits of a native game's ports (spec FR-9401, FR-9402 and FR-9404). Read by the plan's
+ * schema here and by design's offset picker.
+ */
+export const LINUXGSM_PORT_LIMITS = {
+  /** Entries in `linuxgsm.ports`. */
+  ports: 16,
+  /** Targets per entry. */
+  targetsPerPort: 4,
+  /** The largest `linuxgsm.portOffset`. */
+  offset: 1000,
+  /** The lowest moved port: the game's own Linux user can't open a lower one. */
+  lowestPort: 1024,
+  /** The largest `linuxgsm.diskGb`. */
+  diskGb: 4096,
+} as const;
+
+/** A `linuxgsm.ports` entry's name, such as `game` or `query` (spec FR-9401). */
+export const LINUXGSM_PORT_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+/**
+ * A LinuxGSM port setting a target writes, such as `port` or `queryport` (spec FR-9401). The prefix
+ * is optional, so Valheim's `port` (plan.md D2) fits.
+ */
+export const LINUXGSM_PORT_VARIABLE_RE = /^(?:[a-z][a-z0-9]{0,30})?port$/;
+
+/**
+ * A port written as a LinuxGSM setting, in OpsCrew's block at the end of the instance config.
+ * Read by the `linuxgsm` host step.
+ */
+const LinuxGsmVariableTargetSchema = z.strictObject({
+  /** The setting's name, such as `port` or `queryport`. */
+  lgsm: z
+    .string()
+    .regex(
+      LINUXGSM_PORT_VARIABLE_RE,
+      "must be a LinuxGSM port setting, lowercase letters and digits ending in port, such as port or queryport; use the name the game's _default.cfg gives it",
+    ),
+});
+
+/**
+ * Why a port target can't write `file` (spec FR-9401), or `undefined` when it can: a path under
+ * `serverfiles` as feature 089's are, outside LinuxGSM's own folders and `secrets-*` files, with an
+ * extension that fits `format`.
+ */
+function portFileIssue(file: string, format: GameConfigFormat): string | undefined {
+  const pathIssue = gameServerPathIssue(file);
+  if (pathIssue !== undefined) {
+    return `${pathIssue}; give the game's config file relative to serverfiles, such as armarserver_config.json`;
+  }
+  const own = notGameFileIssue(file);
+  if (own !== undefined) {
+    return `${own}; name the game's own config file, or write a LinuxGSM setting with { lgsm: <name> }`;
+  }
+  return formatExtensionIssue(file, format);
+}
+
+/**
+ * A port written into one field of the game's own config file. Read by the ports helper, which
+ * patches the field through feature 089's adapters.
+ */
+const LinuxGsmFileTargetSchema = z
+  .strictObject({
+    /** The game's config file, relative to `serverfiles`, with an extension that fits `format`. */
+    file: z
+      .string()
+      .min(
+        1,
+        "must name the game's config file relative to serverfiles, such as armarserver_config.json",
+      ),
+    /** How the ports helper parses and patches the file: a typed grant's formats. */
+    format: GameServerTypedConfigSchema.shape.format,
+    /** RFC 6901 pointer to the port's field, checked as a typed grant's is, port names allowed. */
+    pointer: gameConfigFieldBase.pointer,
+  })
+  .superRefine((target, ctx) => {
+    const fileIssue = portFileIssue(target.file, target.format);
+    if (fileIssue !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["file"], message: fileIssue });
+    }
+    // The pointer's own schema already refused one too long or with other characters.
+    if (
+      target.pointer.length > GAME_CONFIG_LIMITS.pointerLength ||
+      !POINTER_CHARACTERS.test(target.pointer)
+    ) {
+      return;
+    }
+    // A port's field has a port's name, which 089 keeps read-only: only a key whose own name (its
+    // last part, past any number) is a port's skips that rule (access read), so an address, a
+    // command or a location stays refused, /rconPortCommand too.
+    const last = readOnlyNameParts(pointerKey(target.pointer))
+      .filter((part) => !/^\d+$/.test(part))
+      .at(-1);
+    const portNamed = last !== undefined && last.endsWith("PORT") && !EDITABLE_NAME_PARTS.has(last);
+    const pointerIssue = gameConfigPointerIssue(
+      target.pointer,
+      target.format,
+      portNamed ? "read" : "read-write",
+    );
+    if (pointerIssue !== undefined) {
+      // A port target has no access to set: point it at the port's own field instead.
+      const message = pointerIssue.replace(
+        "; set access: read, or drop this field",
+        "; point this target at the port's own field",
+      );
+      ctx.addIssue({ code: "custom", path: ["pointer"], message });
+    }
+  });
+
+/** A plain answer when a port target fits neither shape. */
+function portTargetError(issue: z.core.$ZodRawIssue): string | undefined {
+  if (issue.code !== "invalid_union") return undefined;
+  const input = issue.input;
+  const keys =
+    typeof input === "object" && input !== null && !Array.isArray(input) ? Object.keys(input) : [];
+  const branch = keys.includes("lgsm")
+    ? 0
+    : keys.some((key) => key === "file" || key === "format" || key === "pointer")
+      ? 1
+      : -1;
+  const issues = issue.errors[branch];
+  if (issues === undefined) {
+    return "must be { lgsm: <LinuxGSM port setting> }, or { file, format, pointer } naming the port's field in the game's config file";
+  }
+  return joinIssues(issues);
+}
+
+/** A plain answer when a port's `set` is neither `derived` nor a list of targets. */
+function portSetError(issue: z.core.$ZodRawIssue): string | undefined {
+  if (issue.code !== "invalid_union") return undefined;
+  const targets = Array.isArray(issue.input) ? issue.errors[1] : undefined;
+  if (targets !== undefined) return joinIssues(targets);
+  return 'must be "derived" (the game derives the port from another one, so OpsCrew writes nothing) or a list of 1 to 4 targets, such as [{ lgsm: port }]';
+}
+
+/**
+ * Where OpsCrew writes a moved port (spec FR-9401): a LinuxGSM setting (`{ lgsm }`), or a field of
+ * the game's config file (`{ file, format, pointer }`).
+ */
+export const LinuxGsmPortTargetSchema = z.union(
+  [LinuxGsmVariableTargetSchema, LinuxGsmFileTargetSchema],
+  { error: portTargetError },
+);
+export type LinuxGsmPortTarget = z.output<typeof LinuxGsmPortTargetSchema>;
+
+/**
+ * One port of a native game (`gameServer.linuxgsm.ports[]`, spec FR-9401). Read by design's offset
+ * picker, the `linuxgsm` host step and the firewalls.
+ */
+export const LinuxGsmPortSchema = z.strictObject({
+  /** The port's name, unique in the game, such as `game` or `query`. */
+  name: z
+    .string()
+    .regex(
+      LINUXGSM_PORT_NAME_RE,
+      "must be 1 to 32 lowercase letters, digits and -, starting with a letter, such as game or query",
+    ),
+  /** The port's protocol. */
+  protocol: PublicPortProtocolSchema,
+  /** The game's own port, before `portOffset` moves it. */
+  default: PortSchema,
+  /** False for a port only the server itself reaches, such as RCON; absent, true. */
+  public: z.boolean().default(true),
+  /**
+   * How the port moves: `derived` when the game derives it from another port (OpsCrew writes
+   * nothing, checks it is free and opens it), or the 1 to 4 targets OpsCrew writes it to.
+   */
+  set: z.union(
+    [
+      z.literal("derived"),
+      z
+        .array(LinuxGsmPortTargetSchema)
+        .min(1, 'must list at least one target, or be "derived"')
+        .max(
+          LINUXGSM_PORT_LIMITS.targetsPerPort,
+          "may list at most 4 targets; keep the places the game reads this port from",
+        ),
+    ],
+    { error: portSetError },
+  ),
+});
+export type LinuxGsmPort = z.output<typeof LinuxGsmPortSchema>;
+
+/** A file target with the name of the port it writes. */
+type NamedFileTarget = Extract<LinuxGsmPortTarget, { file: string }> & { readonly port: string };
+
+/** The file targets of `ports`, each with its port's name. */
+function fileTargetsOf(ports: readonly LinuxGsmPort[]): NamedFileTarget[] {
+  return ports.flatMap((entry) =>
+    entry.set === "derived"
+      ? []
+      : entry.set.flatMap((target) => ("file" in target ? [{ ...target, port: entry.name }] : [])),
+  );
+}
+
+/**
+ * What a port target writes: the target's field naming it, a key the same for every target writing
+ * the same setting or field (`ini` without letter case), and words for it.
+ */
+function targetWrites(target: LinuxGsmPortTarget): { field: string; key: string; text: string } {
+  if ("lgsm" in target) {
+    return {
+      field: "lgsm",
+      key: `lgsm ${target.lgsm}`,
+      text: `the LinuxGSM setting ${target.lgsm}`,
+    };
+  }
+  const pointer = target.format === "ini" ? target.pointer.toLowerCase() : target.pointer;
+  return {
+    field: "pointer",
+    key: `file ${normalizeGameRelativePath(target.file)} ${pointer}`,
+    text: `${target.pointer} of ${target.file}`,
+  };
+}
+
+/**
+ * The rules between a game's ports (spec FR-9401): unique names, ports and targets, and at least
+ * one port with targets. Paths start at `linuxgsm.ports`.
+ */
+function checkPortEntries(ports: readonly LinuxGsmPort[], ctx: z.core.$RefinementCtx): void {
+  const issue = (path: (string | number)[], message: string) =>
+    ctx.addIssue({ code: "custom", path, message });
+  const names = new Set<string>();
+  const byPort = new Map<string, string>();
+  const writers = new Map<string, string>();
+  for (const [index, entry] of ports.entries()) {
+    if (names.has(entry.name)) {
+      issue([index, "name"], `repeats ${entry.name}; give each port its own name`);
+    }
+    names.add(entry.name);
+    const port = `${entry.default}/${entry.protocol}`;
+    const other = byPort.get(port);
+    if (other !== undefined) {
+      issue([index, "default"], `is ${port}, as port ${other} is; list each port once`);
+    } else {
+      byPort.set(port, entry.name);
+    }
+    if (entry.set === "derived") continue;
+    for (const [at, target] of entry.set.entries()) {
+      const { field, key, text } = targetWrites(target);
+      const writer = writers.get(key);
+      if (writer !== undefined) {
+        issue(
+          [index, "set", at, field],
+          `writes ${text}, which a target of port ${writer} writes already; keep one target for it`,
+        );
+      } else {
+        writers.set(key, entry.name);
+      }
+    }
+  }
+  if (writers.size === 0) {
+    issue(
+      [],
+      "must have at least one port with targets in set: OpsCrew moves the game's ports by writing those, and the derived ones follow; give the game's main port its LinuxGSM setting or config field",
+    );
+  }
+}
+
+/** A native game's ports (`gameServer.linuxgsm.ports`, spec FR-9401): 1 to 16 entries. */
+export const LinuxGsmPortsSchema = z
+  .array(LinuxGsmPortSchema)
+  .min(1, "must list at least one port, or leave ports out")
+  .max(
+    LINUXGSM_PORT_LIMITS.ports,
+    "may list at most 16 ports; leave out the ones the game doesn't need",
+  )
+  .superRefine(checkPortEntries);
+
+const DISK_GB_MESSAGE =
+  "must be a whole number of GB from 1 to 4096: the disk the game's installation and worlds need, such as 8";
+
+const PORT_OFFSET_MESSAGE =
+  "must be a whole number from 0 to 1000: how far every port in linuxgsm.ports moves, such as 10";
+
+/** Bare-metal LinuxGSM runtime settings (`runtime: "linuxgsm"`, Feature 082, #346; feature 094). */
+export const LinuxGsmConfigSchema = z
+  .strictObject({
+    /** LinuxGSM server script name (e.g. `armarserver`, `fctrserver`, `sfserver`). */
+    serverScript: z
+      .string()
+      .regex(
+        LINUXGSM_SERVER_SCRIPT_RE,
+        "must be a lowercase LinuxGSM script name of 2–32 letters and digits starting with a letter (for example armarserver or fctrserver)",
+      ),
+    /** Optional extra Debian/Ubuntu runtime packages from OpsCrew's allowlist (unique). */
+    aptPackages: z
+      .array(LinuxGsmAptPackageSchema)
+      .max(24)
+      .refine((list) => new Set(list).size === list.length, {
+        message: "must not repeat package names in aptPackages",
+      })
+      .optional(),
+    /** Optional systemd MemoryMax cap in MiB (defaults from server sizing with SSH headroom). */
+    memoryMb: z.number().int().min(256).max(262_144).optional(),
+    /** Optional systemd CPUQuota percentage (10–6400, e.g. 200 = 2 vCPUs). */
+    cpuQuotaPercent: z.number().int().min(10).max(6400).optional(),
+    /**
+     * The disk the game's installation and worlds need, in GB (spec FR-9404). Read by design's
+     * capacity checks; required on a shared server.
+     */
+    diskGb: z
+      .int({ error: DISK_GB_MESSAGE })
+      .min(1, { error: DISK_GB_MESSAGE })
+      .max(LINUXGSM_PORT_LIMITS.diskGb, { error: DISK_GB_MESSAGE })
+      .optional(),
+    /**
+     * The game's ports and where OpsCrew writes them (spec FR-9401). Absent, the game is alone on
+     * its server with the ports the plan gives it; required on a shared server.
+     */
+    ports: LinuxGsmPortsSchema.optional(),
+    /**
+     * How far every port moves, design's pick (spec FR-9402); only with `ports`. Absent, 0.
+     * Never declared.
+     */
+    portOffset: z
+      .int({ error: PORT_OFFSET_MESSAGE })
+      .min(0, { error: PORT_OFFSET_MESSAGE })
+      .max(LINUXGSM_PORT_LIMITS.offset, { error: PORT_OFFSET_MESSAGE })
+      .optional(),
+  })
+  .superRefine((linuxgsm, ctx) => {
+    if (linuxgsm.ports === undefined) {
+      if (linuxgsm.portOffset !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["portOffset"],
+          message:
+            "is only for a game with ports: it moves the ports linuxgsm.ports lists; remove portOffset, or list the game's ports",
+        });
+      }
+      return;
+    }
+    const offset = linuxgsm.portOffset ?? 0;
+    for (const [index, entry] of linuxgsm.ports.entries()) {
+      const moved = entry.default + offset;
+      const at = offset === 0 ? `is ${moved}` : `moves to ${moved} with portOffset ${offset}`;
+      if (moved < LINUXGSM_PORT_LIMITS.lowestPort) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["ports", index, "default"],
+          message: `${at}, under 1024, which the game's own Linux user can't open; set the game to a port from 1024 up, in its config and here`,
+        });
+      } else if (moved > 65535) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["ports", index, "default"],
+          message: `${at}, over 65535, the highest port; lower portOffset`,
+        });
+      }
+    }
+  });
+export type LinuxGsmConfig = z.output<typeof LinuxGsmConfigSchema>;
+
+/** True when two pointers are equal or one names a member of the other (`ignoreCase` for ini). */
+function pointersOverlap(a: string, b: string, ignoreCase: boolean): boolean {
+  const x = ignoreCase ? a.toLowerCase() : a;
+  const y = ignoreCase ? b.toLowerCase() : b;
+  return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
+}
+
+/** The key or member a pointer names: its last token, unescaped. */
+function pointerKey(pointer: string): string {
+  const token = pointer.slice(pointer.lastIndexOf("/") + 1);
+  return token.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+/**
+ * Refuses a `writableConfigs` grant on a field or key a `linuxgsm.ports` target writes (spec
+ * FR-9409): the agent never changes a port. Both paths are relative to `serverfiles`. For the
+ * plan's `gameServer` and the declared app's `game`; paths start there.
+ */
+export function checkLinuxGsmPortGrants(
+  linuxgsm: { readonly ports?: readonly LinuxGsmPort[] | undefined } | undefined,
+  writableConfigs: readonly GameServerWritableConfig[] | undefined,
+  ctx: z.core.$RefinementCtx,
+): void {
+  const targets = fileTargetsOf(linuxgsm?.ports ?? []);
+  if (targets.length === 0) return;
+  for (const [index, grant] of (writableConfigs ?? []).entries()) {
+    const file = normalizeGameRelativePath(grant.path);
+    const written = targets.filter((target) => normalizeGameRelativePath(target.file) === file);
+    const refuse = (path: (string | number)[], name: string, port: string, what: string) =>
+      ctx.addIssue({
+        code: "custom",
+        path: ["agent", "writableConfigs", index, ...path],
+        message: `names ${name} of ${grant.path}, which linuxgsm.ports' ${port} port writes, and the agent never changes a port; remove this ${what}`,
+      });
+    if ("fields" in grant) {
+      for (const [at, field] of grant.fields.entries()) {
+        const target = written.find((one) =>
+          pointersOverlap(one.pointer, field.pointer, grant.format === "ini"),
+        );
+        if (target !== undefined) {
+          refuse(["fields", at, "pointer"], field.pointer, target.port, "field");
+        }
+      }
+    } else {
+      for (const [at, key] of grant.allowedKeys.entries()) {
+        const target = written.find((one) => {
+          if (one.format === "json") return false;
+          const writes = pointerKey(one.pointer);
+          return one.format === "ini" ? writes.toLowerCase() === key.toLowerCase() : writes === key;
+        });
+        if (target !== undefined) {
+          refuse(["allowedKeys", at], key, target.port, "key");
+        }
+      }
+    }
+  }
+}
+
+/**
+ * With `linuxgsm.ports`, the public ports' moved ports are exactly the native game's
+ * `app.publicPorts`, with the same protocols, and no other port is there (spec FR-9403). Called
+ * from the plan's game-server rules.
+ */
+export function checkLinuxGsmPublicPorts(
+  plan: {
+    readonly app: { readonly publicPorts?: readonly PublicPort[] | undefined };
+    readonly gameServer?: GameServerSettings | undefined;
+  },
+  ctx: z.core.$RefinementCtx,
+): void {
+  const linuxgsm = linuxGsmOf(plan);
+  const ports = linuxgsm?.ports;
+  if (ports === undefined) return;
+  const offset = linuxgsm?.portOffset ?? 0;
+  const published = plan.app.publicPorts ?? [];
+  for (const entry of ports) {
+    const port = entry.default + offset;
+    if (!entry.public || published.some((p) => p.port === port && p.protocol === entry.protocol)) {
+      continue;
+    }
+    ctx.addIssue({
+      code: "custom",
+      path: ["app", "publicPorts"],
+      message: `must list ${port}/${entry.protocol}, where linuxgsm.ports' public ${entry.name} port moves to; add it, or set public: false on that port`,
+    });
+  }
+  for (const [index, listed] of published.entries()) {
+    const entry = ports.find(
+      (one) => one.default + offset === listed.port && one.protocol === listed.protocol,
+    );
+    const port = `${listed.port}/${listed.protocol}`;
+    if (entry === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["app", "publicPorts", index],
+        message: `is ${port}, where no port in gameServer.linuxgsm.ports moves to: with ports set, app.publicPorts lists exactly the game's public ports; remove it, or add it to linuxgsm.ports`,
+      });
+    } else if (!entry.public) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["app", "publicPorts", index],
+        message: `is ${port}, linuxgsm.ports' ${entry.name} port, which is not public; remove it, or set public: true on that port`,
+      });
+    }
+  }
+}
 
 /** Safety bounds required when `"game-update"` is in `allowedActions` (ADR 0043 D2 & D3). */
 export const GameServerUpdateLimitsSchema = z.strictObject({
@@ -2096,12 +2542,265 @@ export const GameServerAgentSchema = z
   });
 export type GameServerAgent = z.output<typeof GameServerAgentSchema>;
 
+/**
+ * Strict pattern for a game-server runtime migration identifier (`gameServer.migration.id`,
+ * feature 092, spec FR-9201): `m-YYYYMMDD-<6 lowercase hex>`. Read by the migration
+ * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+ */
+export const GAME_MIGRATION_ID_RE = /^m-[0-9]{8}-[0-9a-f]{6}$/;
+
+/**
+ * Recorded lifecycle steps of a game-server runtime migration (`gameServer.migration.step`,
+ * feature 092, spec FR-9201): `started` from the run's first server change until the check
+ * passes, then `cut-over`. Read by the migration (`opscrew game migrate`), the guard
+ * (`requireNoGameMigration`), `status` and `drift`.
+ */
+export const GAME_MIGRATION_STEPS = ["started", "cut-over"] as const;
+
+/**
+ * Schema for `gameServer.migration.step` (feature 092, spec FR-9201). Read by the migration
+ * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+ */
+export const GameMigrationStepSchema = z.enum(GAME_MIGRATION_STEPS, {
+  error: (issue) =>
+    issue.input === undefined
+      ? 'migration.step is required: must be "started" or "cut-over"; restore opscrew/plan.yaml or let `opscrew game migrate` write it'
+      : 'migration.step must be "started" or "cut-over"; restore opscrew/plan.yaml or finish/abort with `opscrew game migrate`',
+});
+export type GameMigrationStep = z.output<typeof GameMigrationStepSchema>;
+
+/** Lowercase 64-character SHA-256 hex digest for `gameServer.migration.archive.sha256` (FR-9201). */
+const LOWERCASE_SHA256_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * Source `gameServer` settings before a runtime migration (`gameServer.migration.from`,
+ * feature 092, spec FR-9201, FR-9202): the source's `runtime`, `linuxgsm` and `agent` as the plan
+ * on GitHub's deploy branch had them. Never nests another `migration`. Read by the migration
+ * (`opscrew game migrate`, for rollback and `--abort`), the guard (`requireNoGameMigration`),
+ * `status` and `drift`.
+ */
+export const GameMigrationFromSchema = z
+  .strictObject(
+    {
+      /**
+       * Source runtime being migrated away from (`"docker"` or `"linuxgsm"`), which must differ
+       * from `gameServer.runtime` (spec FR-9201, FR-9202). Read by the migration
+       * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+       */
+      runtime: GameServerRuntimeSchema,
+      /**
+       * Source bare-metal LinuxGSM settings when `from.runtime` is `"linuxgsm"`, validated with
+       * {@link LinuxGsmConfigSchema} (spec FR-9201). Read by the migration (`opscrew game migrate`),
+       * the guard (`requireNoGameMigration`), `status` and `drift`.
+       */
+      linuxgsm: LinuxGsmConfigSchema.optional(),
+      /**
+       * Source game-server action agent bounds, validated with {@link GameServerAgentSchema}
+       * (spec FR-9201). Read by the migration (`opscrew game migrate`), the guard
+       * (`requireNoGameMigration`), `status` and `drift`.
+       */
+      agent: GameServerAgentSchema.optional(),
+    },
+    {
+      error: (issue) => {
+        if (issue.code === "unrecognized_keys") {
+          if (issue.keys.includes("migration")) {
+            return `migration.from cannot contain a nested migration (found ${issue.keys.join(", ")}); remove migration from gameServer.migration.from or restore opscrew/plan.yaml`;
+          }
+          return `migration.from takes only runtime, linuxgsm and agent; remove ${issue.keys.join(", ")}`;
+        }
+        if (issue.code === "invalid_type") {
+          return "migration.from must be an object with runtime (and optionally linuxgsm and agent); restore opscrew/plan.yaml";
+        }
+        return undefined;
+      },
+    },
+  )
+  .superRefine((from, ctx) => {
+    checkGameRuntime(
+      {
+        runtime: from.runtime,
+        linuxgsm: from.linuxgsm,
+        console: from.agent?.console,
+      },
+      ctx,
+    );
+    checkGameControlRequires(
+      {
+        runtime: from.runtime,
+        console: from.agent?.console ?? (from.runtime === "docker" ? "attach" : undefined),
+        dialect: from.agent?.rcon?.dialect,
+        controls: from.agent?.controls,
+      },
+      ctx,
+    );
+    if (
+      from.runtime === "linuxgsm" &&
+      from.agent?.enabled === true &&
+      from.agent.console === undefined
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["agent", "console"],
+        message:
+          'is required when migration.from.runtime is "linuxgsm" and migration.from.agent.enabled is true: set console to "linuxgsm"',
+      });
+    }
+  });
+export type GameMigrationFrom = z.output<typeof GameMigrationFromSchema>;
+
+/**
+ * Verified backup archive metadata recorded once the backup passes `tar --compare`
+ * (`gameServer.migration.archive`, feature 092, spec FR-9201). Read by the migration
+ * (`opscrew game migrate`, including `--finish`'s `purge-source` check), the guard
+ * (`requireNoGameMigration`), `status` and `drift`.
+ */
+export const GameMigrationArchiveSchema = z.strictObject(
+  {
+    /**
+     * Lowercase 64-character SHA-256 hex digest of the verified backup archive (`source.tar`).
+     * Read by the migration (`opscrew game migrate`), the guard (`requireNoGameMigration`),
+     * `status` and `drift`.
+     */
+    sha256: z
+      .string({
+        error: (issue) =>
+          issue.input === undefined
+            ? "archive.sha256 is required: 64 lowercase hex characters; restore opscrew/plan.yaml or re-run `opscrew game migrate`"
+            : "archive.sha256 must be 64 lowercase hex characters; restore opscrew/plan.yaml or re-run `opscrew game migrate`",
+      })
+      .regex(
+        LOWERCASE_SHA256_RE,
+        "archive.sha256 must be 64 lowercase hex characters (0-9, a-f); restore opscrew/plan.yaml or re-run `opscrew game migrate`",
+      ),
+    /**
+     * Size of the verified backup archive in bytes (safe non-negative integer). Read by the
+     * migration (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and
+     * `drift`.
+     */
+    bytes: z
+      .int({
+        error: (issue) =>
+          issue.input === undefined
+            ? "archive.bytes is required: a safe non-negative integer byte count; restore opscrew/plan.yaml"
+            : "archive.bytes must be a safe non-negative integer (0 to 9007199254740991); restore opscrew/plan.yaml",
+      })
+      .min(
+        0,
+        "archive.bytes must be a safe non-negative integer (0 or more); restore opscrew/plan.yaml",
+      ),
+    /**
+     * Count of entries recorded in the verified backup manifest (safe non-negative integer).
+     * Read by the migration (`opscrew game migrate`), the guard (`requireNoGameMigration`),
+     * `status` and `drift`.
+     */
+    files: z
+      .int({
+        error: (issue) =>
+          issue.input === undefined
+            ? "archive.files is required: a safe non-negative integer file count; restore opscrew/plan.yaml"
+            : "archive.files must be a safe non-negative integer (0 to 9007199254740991); restore opscrew/plan.yaml",
+      })
+      .min(
+        0,
+        "archive.files must be a safe non-negative integer (0 or more); restore opscrew/plan.yaml",
+      ),
+  },
+  {
+    error: (issue) => {
+      if (issue.code === "unrecognized_keys") {
+        return `migration.archive takes only sha256, bytes and files; remove ${issue.keys.join(", ")}`;
+      }
+      if (issue.code === "invalid_type") {
+        return "migration.archive must be { sha256, bytes, files }, or left out before the backup is verified; restore opscrew/plan.yaml";
+      }
+      return undefined;
+    },
+  },
+);
+export type GameMigrationArchive = z.output<typeof GameMigrationArchiveSchema>;
+
+/**
+ * In-progress runtime migration record between Docker (`docker`) and native LinuxGSM (`linuxgsm`)
+ * on `plan.gameServer.migration` (feature 092, spec FR-9201, FR-9202, plan.md D4, D10). Written
+ * and cleared only by `opscrew game migrate` (never by `opscrew design`). Read by the migration
+ * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+ */
+export const GameMigrationSchema = z.strictObject(
+  {
+    /**
+     * Unique migration attempt id matching `^m-[0-9]{8}-[0-9a-f]{6}$` (for example
+     * `m-20261218-1a2b3c`). Read by the migration (`opscrew game migrate`), the guard
+     * (`requireNoGameMigration`), `status` and `drift`.
+     */
+    id: z
+      .string({
+        error: (issue) =>
+          issue.input === undefined
+            ? "migration.id is required: must match m-YYYYMMDD-<6 lowercase hex>; restore opscrew/plan.yaml or let `opscrew game migrate` write it"
+            : "migration.id must match m-YYYYMMDD-<6 lowercase hex> (for example m-20261218-1a2b3c); restore opscrew/plan.yaml or let `opscrew game migrate` write it",
+      })
+      .regex(
+        GAME_MIGRATION_ID_RE,
+        "migration.id must match m-YYYYMMDD-<6 lowercase hex> (for example m-20261218-1a2b3c); restore opscrew/plan.yaml or let `opscrew game migrate` write it",
+      ),
+    /**
+     * RFC 3339 timestamp when the migration started (for example `2026-12-18T14:30:00Z` or with a
+     * numeric offset). Read by the migration (`opscrew game migrate`), the guard
+     * (`requireNoGameMigration`), `status` and `drift`.
+     */
+    startedAt: z.iso.datetime({
+      offset: true,
+      error: (issue) =>
+        issue.input === undefined
+          ? "migration.startedAt is required: an RFC 3339 timestamp such as 2026-12-18T14:30:00Z; restore opscrew/plan.yaml"
+          : "migration.startedAt must be an RFC 3339 timestamp (for example 2026-12-18T14:30:00Z); restore opscrew/plan.yaml or re-run `opscrew game migrate`",
+    }),
+    /**
+     * Current migration step (`"started"` or `"cut-over"`). Read by the migration
+     * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+     */
+    step: GameMigrationStepSchema,
+    /**
+     * Source `gameServer` settings (`runtime`, `linuxgsm`, `agent`) as the deploy branch had them
+     * before the move. Read by the migration (`opscrew game migrate`), the guard
+     * (`requireNoGameMigration`), `status` and `drift`.
+     */
+    from: GameMigrationFromSchema,
+    /**
+     * Verified backup archive digest and counts, set once the backup is verified. Read by the
+     * migration (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and
+     * `drift`.
+     */
+    archive: GameMigrationArchiveSchema.optional(),
+  },
+  {
+    error: (issue) => {
+      if (issue.code === "unrecognized_keys") {
+        return `gameServer.migration takes only id, startedAt, step, from and archive; remove ${issue.keys.join(", ")}`;
+      }
+      if (issue.code === "invalid_type") {
+        return "gameServer.migration must be a migration record written by `opscrew game migrate`, or removed";
+      }
+      return undefined;
+    },
+  },
+);
+export type GameMigration = z.output<typeof GameMigrationSchema>;
+
 /** Optional game-server settings on `opscrew/plan.yaml` (`plan.gameServer`, ADR 0043, Feature 082). */
 export const GameServerSchema = z
   .strictObject({
     runtime: GameServerRuntimeSchema.optional(),
     linuxgsm: LinuxGsmConfigSchema.optional(),
     agent: GameServerAgentSchema.optional(),
+    /**
+     * In-progress runtime migration between Docker and native LinuxGSM (feature 092, spec
+     * FR-9201, FR-9202). Absent when no migration is active; never written by `opscrew design`.
+     * Read by the migration (`opscrew game migrate`), the guard (`requireNoGameMigration`),
+     * `status` and `drift`.
+     */
+    migration: GameMigrationSchema.optional(),
   })
   .superRefine((gameServer, ctx) => {
     checkGameRuntime(
@@ -2145,6 +2844,33 @@ export const GameServerSchema = z
           'is required when gameServer.runtime is "linuxgsm" and gameServer.agent.enabled is true: set console to "linuxgsm"',
       });
     }
+    checkLinuxGsmPortGrants(gameServer.linuxgsm, gameServer.agent?.writableConfigs, ctx);
+    // Spec FR-9403: the agent queries the game where its query port moved.
+    const ports = gameServer.linuxgsm?.ports;
+    const query = gameServer.agent?.query;
+    if (ports !== undefined && query !== undefined) {
+      const offset = gameServer.linuxgsm?.portOffset ?? 0;
+      const moved = ports.flatMap((entry) =>
+        entry.protocol === "udp" ? [entry.default + offset] : [],
+      );
+      if (!moved.includes(query.port)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["agent", "query", "port"],
+          message:
+            moved.length === 0
+              ? `is ${query.port}, but linuxgsm.ports has no udp port; add the game's query port there, and set this to where it moves`
+              : `is ${query.port}, where no udp port in linuxgsm.ports moves to; set it to the moved query port, ${orText(moved.map(String))}`,
+        });
+      }
+    }
+    if (gameServer.migration !== undefined && gameServer.migration.from.runtime === runtime) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["migration", "from", "runtime"],
+        message: `migration.from.runtime ("${gameServer.migration.from.runtime}") cannot equal gameServer.runtime ("${runtime}"): a runtime migration moves between docker and linuxgsm; restore opscrew/plan.yaml or finish/abort with \`opscrew game migrate\``,
+      });
+    }
   });
 export type GameServerSettings = z.output<typeof GameServerSchema>;
 
@@ -2167,4 +2893,15 @@ export function linuxGsmOf(plan: {
   readonly gameServer?: GameServerSettings | undefined;
 }): LinuxGsmConfig | undefined {
   return plan.gameServer?.runtime === "linuxgsm" ? plan.gameServer.linuxgsm : undefined;
+}
+
+/**
+ * The plan's active game-server runtime migration record (`plan.gameServer.migration`, feature
+ * 092), or `undefined` when no migration is recorded. Read by the migration
+ * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+ */
+export function gameServerMigrationOf(plan: {
+  readonly gameServer?: GameServerSettings | undefined;
+}): GameMigration | undefined {
+  return plan.gameServer?.migration;
 }

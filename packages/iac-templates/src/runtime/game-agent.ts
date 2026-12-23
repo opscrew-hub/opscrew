@@ -7,7 +7,10 @@ import {
   GameServerAgentSchema,
   type GameServerBackupLimits,
   type GameServerConsole,
+  type GameServerQuery,
   type GameServerRcon,
+  type GameServerTypedConfig,
+  GameServerTypedConfigSchema,
   type GameServerUpdateLimits,
   type GameServerWritableConfig,
   gameServerAgentOf,
@@ -54,6 +57,14 @@ export const GAME_AGENT_NETWORK = "game-agent";
  */
 export const GAME_RCON_NETWORK = "game-rcon";
 
+/**
+ * With `gameServer.agent.query`, the network (`internal: true`, no way out) that only `app` and
+ * `opscrew-game-agent` join, on which the agent asks the game for its player counts (feature 090,
+ * ADR 0043's 2026-12-17 amendment). Separate from {@link GAME_RCON_NETWORK}, so each network has
+ * one reason to exist.
+ */
+export const GAME_QUERY_NETWORK = "game-query";
+
 /** Memory limit (MB) for the game-server action agent container. */
 export const GAME_AGENT_MEMORY_MB = 64;
 
@@ -78,6 +89,14 @@ export const GAME_AGENT_BACKUP_PREFIX = "game-backups";
  * alone, read-only in `app`.
  */
 export const GAME_AGENT_CONTROL_PREFIX = "game-control";
+
+/**
+ * Fixed sibling host subdirectory prefix of the agent's config recovery folder
+ * (`./game-config-recovery/<dataDir>`), there only with typed config grants (feature 089): it
+ * holds one recovery copy per typed file, writable by `opscrew-game-agent` alone and never
+ * mounted in `app` or its workers.
+ */
+export const GAME_AGENT_RECOVERY_PREFIX = "game-config-recovery";
 
 /**
  * The console relay's Compose service (`console: linuxgsm`, ADR 0043's 2026-12-10 amendment): the
@@ -122,6 +141,9 @@ export const GAME_AGENT_CONTAINER_DATA_DIR = "/game-data";
 /** Mount path of the isolated backup folder inside `opscrew-game-agent` alone (never mounted in `app`). */
 export const GAME_AGENT_CONTAINER_BACKUP_DIR = "/game-backups";
 
+/** Mount path of the config recovery folder inside `opscrew-game-agent` alone, read-write. */
+export const GAME_AGENT_CONTAINER_RECOVERY_DIR = "/game-config-recovery";
+
 /** Mount path of the control folder inside `opscrew-game-agent`, read-write. */
 export const GAME_AGENT_CONTAINER_CONTROL_DIR = "/game-control";
 
@@ -148,7 +170,8 @@ export const GAME_AGENT_ENV_FILE = "game-agent.env";
 
 /** The target-enforced read-only JSON bounds manifest installed by a hash-approved host plan. */
 export interface GameAgentBoundsManifest {
-  schemaVersion: 1;
+  /** 2 with a typed config grant, which only a typed-mode agent loads; 1 otherwise (feature 089). */
+  schemaVersion: 1 | 2;
   app: string;
   environment: string;
   service: string;
@@ -165,6 +188,8 @@ export interface GameAgentBoundsManifest {
   console?: Exclude<GameServerConsole, "attach">;
   /** RCON's port and password variable, with `console: rcon`. */
   rcon?: GameServerRcon;
+  /** The game's query protocol and port, with `gameServer.agent.query` (feature 090). */
+  query?: GameServerQuery;
   disclosure: string;
 }
 
@@ -188,11 +213,17 @@ export function gameConsoleOf(plan: Pick<DeployPlan, "gameServer">): GameServerC
   return agent.console ?? "attach";
 }
 
+/** The game's query protocol and port in `plan`, from its enabled agent (feature 090). */
+function gameQueryOf(plan: Pick<DeployPlan, "gameServer">): GameServerQuery | undefined {
+  return gameServerAgentOf(plan)?.query;
+}
+
 /**
  * Plain-English Constitution I / ADR 0043 D7 disclosure stating who on the server can exceed the
  * game-server action agent's standing-approval bounds, with `console: linuxgsm` what the console
- * relay's tmux socket reaches (the 2026-12-10 amendment), and with `console: rcon` what the private
- * network and the game's inspect reach (the 2026-12-11 amendment).
+ * relay's tmux socket reaches (the 2026-12-10 amendment), with `console: rcon` what the private
+ * network and the game's inspect reach (the 2026-12-11 amendment), and in Docker with a game query
+ * what its private network reaches (the 2026-12-17 amendment).
  */
 export function gameServerBoundsDisclosure(
   plan?: Pick<DeployPlan, "app" | "environment" | "gameServer">,
@@ -238,6 +269,12 @@ export function gameServerBoundsDisclosure(
         `redaction already requires; it still mounts none of the app's env files. The game's RCON ` +
         `port is also reachable from the app's other services on its internal network, as every ` +
         `port the game listens on is, behind the generated 32-character password.`
+      : "") +
+    (plan !== undefined && gameQueryOf(plan) !== undefined
+      ? ` With a game query, the agent and the game share a network, \`${GAME_QUERY_NETWORK}\`, ` +
+        `that no other container joins: a tampered agent can reach any port of the game's ` +
+        `container on it, not only the query port (Docker can't limit a network to one port), as ` +
+        `with RCON's network.`
       : "")
   );
 }
@@ -407,12 +444,22 @@ export function gameAgentAppVolumes(plan: DeployPlan): string[] {
 }
 
 /**
- * The networks of the game's `app` service with `console: rcon` (and `console-command`): its
- * project's `internal` and {@link GAME_RCON_NETWORK}, on which the agent reaches RCON. `{}`
- * otherwise, keeping `app` as it was.
+ * The networks of the game's `app` service: its project's `internal`, with `console: rcon` (and
+ * `console-command`) {@link GAME_RCON_NETWORK}, on which the agent reaches RCON, and with a game
+ * query {@link GAME_QUERY_NETWORK}, on which it asks the game for its counts. `{}` with neither,
+ * keeping `app` as it was.
  */
 export function gameAgentAppNetworks(plan: DeployPlan): { networks?: string[] } {
-  return gameConsoleOf(plan) === "rcon" ? { networks: ["internal", GAME_RCON_NETWORK] } : {};
+  const rcon = gameConsoleOf(plan) === "rcon";
+  const query = gameQueryOf(plan) !== undefined;
+  if (!rcon && !query) return {};
+  return {
+    networks: [
+      "internal",
+      ...(rcon ? [GAME_RCON_NETWORK] : []),
+      ...(query ? [GAME_QUERY_NETWORK] : []),
+    ],
+  };
 }
 
 /** The game's data folder and, with `game-update`, the agent's control folder read-only. */
@@ -438,6 +485,54 @@ export function gameAgentWorkerVolumes(plan: DeployPlan): string[] {
   return gameDataVolumes(plan).map((volume) => (volume.endsWith(":ro") ? volume : `${volume}:ro`));
 }
 
+/** The typed `writableConfigs` entries of `plan`'s enabled game agent (feature 089). */
+function typedGameConfigs(plan: Pick<DeployPlan, "gameServer">): GameServerTypedConfig[] {
+  return (gameServerAgentOf(plan)?.writableConfigs ?? []).filter(
+    (entry): entry is GameServerTypedConfig => "fields" in entry,
+  );
+}
+
+/**
+ * The bounds manifest's schema version for `plan` (feature 089, plan.md D3): 2 with a typed
+ * `writableConfigs` entry, which agents older than typed mode refuse to load, and 1 otherwise, so
+ * the bounds of every earlier plan keep their bytes and their hash. The Docker agent renders in
+ * typed mode exactly when this is 2, and then loads only version 2 bounds.
+ */
+export function gameAgentManifestVersion(plan: Pick<DeployPlan, "gameServer">): 1 | 2 {
+  return typedGameConfigs(plan).length > 0 ? 2 : 1;
+}
+
+/**
+ * The typed config grants in words, for the approval note and the design summary (spec FR-8940):
+ * each typed file with its format and the fields owners may change. `undefined` without a typed
+ * entry or without `config-edit`, which alone reads and changes them.
+ */
+export function gameAgentTypedConfigLine(plan: Pick<DeployPlan, "gameServer">): string | undefined {
+  const typed = typedGameConfigs(plan);
+  if (typed.length === 0 || !gameServerAgentOf(plan)?.allowedActions.includes("config-edit")) {
+    return undefined;
+  }
+  const files = typed.map((entry) => {
+    const writable = entry.fields
+      .filter((field) => field.access !== "read")
+      .map((field) => field.pointer);
+    const readOnly = entry.fields.length - writable.length;
+    const fields = (n: number) => `${n} ${n === 1 ? "field" : "fields"}`;
+    const grant =
+      writable.length === 0
+        ? `${fields(readOnly)}, all read-only`
+        : `owners may change ${writable.join(", ")}${readOnly === 0 ? "" : `; ${fields(readOnly)} more read-only`}`;
+    const stopped =
+      entry.requireStopped === true ? " (changed only while the game is stopped)" : "";
+    return `${entry.path} (${entry.format})${stopped}: ${grant}`;
+  });
+  return (
+    `Typed game config grants (ADR 0043, 2026-12-16 amendment): config-edit reads the granted fields ` +
+    `of these files and changes only the read-write ones, within their types and limits, and can ` +
+    `undo its last change to each: ${files.join("; ")}.`
+  );
+}
+
 /**
  * Builds the target-enforced bounds manifest object from `plan.gameServer.agent` (ADR 0043 D2).
  * Returns `undefined` when `plan.gameServer.agent` is absent or disabled.
@@ -447,7 +542,7 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
   if (agent === undefined) return undefined;
   const native = linuxGsmOf(plan) !== undefined;
   return {
-    schemaVersion: 1,
+    schemaVersion: gameAgentManifestVersion(plan),
     app: plan.app.name,
     environment: environmentName(plan),
     service: native ? linuxGsmService(plan) : "app",
@@ -457,10 +552,12 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
     auditLogPath: gameAgentAuditLogPath(plan),
     redactionSource: native ? "agent-token" : "container-env-and-agent-token",
     allowedActions: [...agent.allowedActions],
-    // A typed entry passes through unchanged: until the typed agents (feature 089) it grants no
-    // key, as the Docker agent finds no allowedKeys and the native agent refuses such bounds.
+    // A typed entry as the plan's schema outputs it, every field's access spelled out: the
+    // agents' edit core reads a missing access as read-only (feature 089).
     writableConfigs: (agent.writableConfigs ?? []).map((entry) =>
-      "allowedKeys" in entry ? { path: entry.path, allowedKeys: [...entry.allowedKeys] } : entry,
+      "allowedKeys" in entry
+        ? { path: entry.path, allowedKeys: [...entry.allowedKeys] }
+        : GameServerTypedConfigSchema.parse(entry),
     ),
     ...(agent.updateLimits !== undefined ? { updateLimits: { ...agent.updateLimits } } : {}),
     ...(agent.backupLimits !== undefined ? { backupLimits: { ...agent.backupLimits } } : {}),
@@ -469,6 +566,8 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
       ? { console: agent.console }
       : {}),
     ...(agent.rcon !== undefined ? { rcon: { ...agent.rcon } } : {}),
+    // Only when set, so the bounds of plans without a query keep their bytes and their hash.
+    ...(agent.query !== undefined ? { query: { ...agent.query } } : {}),
     disclosure: gameServerBoundsDisclosure(plan),
   };
 }
@@ -487,7 +586,12 @@ export function renderGameAgentBounds(plan: DeployPlan): RenderedFile | undefine
   if (bounds === undefined) return undefined;
   return {
     path: `${runtimeDir(plan)}/${GAME_AGENT_BOUNDS_FILE}`,
-    content: `${JSON.stringify(bounds, null, 2)}\n`,
+    // Version 2 is one line: indented, typed grants under the schema's 40 KiB (an enum's values
+    // one per line) would pass the agents' 64 KiB limits. Version 1 keeps its bytes and its hash.
+    content:
+      bounds.schemaVersion === 1
+        ? `${JSON.stringify(bounds, null, 2)}\n`
+        : `${JSON.stringify(bounds)}\n`,
     kind: "runtime",
   };
 }
@@ -512,11 +616,20 @@ export function gameAgentApprovalNote(plan: DeployPlan): string | undefined {
   const agent = gameServerAgentOf(plan);
   const hash = gameAgentBoundsHash(plan);
   if (agent === undefined || hash === undefined) return undefined;
+  const typed = gameAgentTypedConfigLine(plan);
+  const query = agent.query;
+  const queryLine =
+    query === undefined
+      ? ""
+      : `Game query (ADR 0043, 2026-12-17 amendment): while it answers status for a running game, ` +
+        `the agent asks the game itself, on the server, for its player counts and map with ` +
+        `${query.protocol} on port ${query.port}: at most two datagrams a query, one query at a ` +
+        `time, a result kept 10 seconds, and never to another host or port. `;
   return (
     `Game-server standing approval (ADR 0043): permits [${agent.allowedActions.join(", ")}] ` +
     `on ${plan.app.name} (${environmentName(plan)}); root-owned bounds at ` +
     `${gameAgentHostBoundsPath(plan)} with SHA-256 ${hash} (any change to these bounds requires ` +
-    `a new hash-approved host plan). ${gameServerBoundsDisclosure(plan)}`
+    `a new hash-approved host plan). ${typed === undefined ? "" : `${typed} `}${queryLine}${gameServerBoundsDisclosure(plan)}`
   );
 }
 
@@ -545,7 +658,10 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
   };
   const scriptFile: RenderedFile = {
     path: `${runtimeDir(plan)}/game-agent/game-agent.mjs`,
-    content: renderGameAgentScript(),
+    content: renderGameAgentScript({
+      typedConfigs: gameAgentManifestVersion(plan) === 2,
+      query: agent.query !== undefined,
+    }),
     kind: "runtime",
   };
   const relayFile: RenderedFile[] =
@@ -636,7 +752,9 @@ export function gameAgentAppEnvironment(plan: DeployPlan): Record<string, string
  *   `game-agent.env` so `docker compose up` never fails before token setup, mounts
  *   `./game-data/<dataDir>:/game-data` (`:ro` when `config-edit` is off), isolated sibling
  *   `./game-backups/<dir>:/game-backups` (never mounted in `app`), with `game-update` its control
- *   folder `./game-control/<dataDir>:/game-control` (read-only in `app`), and never mounts
+ *   folder `./game-control/<dataDir>:/game-control` (read-only in `app`), with typed config
+ *   grants its recovery folder `./game-config-recovery/<dataDir>:/game-config-recovery` (in no
+ *   other service), and never mounts
  *   `/var/run/docker.sock`, `.env`, `app.env`, `agent.env`, or SSH keys;
  * - `opscrew-game-agent-proxy`: `network_mode: "none"` Caddy proxy exposing only the approved
  *   actions on the single game service container `<project>-app-1` (never `containers/json`);
@@ -645,7 +763,9 @@ export function gameAgentAppEnvironment(plan: DeployPlan): Record<string, string
  *   agent (mounted at `/game-console`). The agent, the relay and the game all run as the deploy
  *   user;
  * - with `console: rcon`, the agent also joins {@link GAME_RCON_NETWORK} (`internal: true`), which
- *   only `app` shares ({@link gameAgentAppNetworks}).
+ *   only `app` shares ({@link gameAgentAppNetworks});
+ * - with a game query, the agent also joins {@link GAME_QUERY_NETWORK} (`internal: true`), which
+ *   only `app` shares: nothing is published, and the scoped proxy gains no route.
  * The agent takes the console's delivery and RCON's settings from the approved bounds.
  */
 export function gameAgentServices(
@@ -698,6 +818,12 @@ export function gameAgentServices(
     const backupDir = safeRelativeMountPath(agent.backupLimits.dir, "backupLimits.dir");
     volumes.push(`./${GAME_AGENT_BACKUP_PREFIX}/${backupDir}:${GAME_AGENT_CONTAINER_BACKUP_DIR}`);
   }
+  if (gameAgentManifestVersion(plan) === 2) {
+    // Typed config grants: the recovery copies, in a folder of the agent's own, which no grant
+    // can name and the game can't reach (feature 089, research.md R7).
+    const dataDir = safeDataMountSubpath(agent.dataDir);
+    volumes.push(`./${GAME_AGENT_RECOVERY_PREFIX}/${dataDir}:${GAME_AGENT_CONTAINER_RECOVERY_DIR}`);
+  }
   if (agent.allowedActions.includes("game-update")) {
     // The one folder game-update writes: its update request for the game's entrypoint, which
     // `app` mounts read-only. World data stays read-only here unless config-edit is allowed.
@@ -707,6 +833,7 @@ export function gameAgentServices(
   const relay = gameConsoleOf(plan) === "linuxgsm";
   if (relay) volumes.push(`${GAME_CONSOLE_VOLUME}:${GAME_AGENT_CONTAINER_CONSOLE_DIR}`);
   const rcon = gameConsoleOf(plan) === "rcon";
+  const query = agent.query !== undefined;
 
   const service = {
     image: IMAGES.nodeAlpine.ref,
@@ -727,7 +854,11 @@ export function gameAgentServices(
       ...(opscrewVersion !== undefined ? { OPSCREW_VERSION: opscrewVersion } : {}),
     },
     volumes,
-    networks: [GAME_AGENT_NETWORK, ...(rcon ? [GAME_RCON_NETWORK] : [])],
+    networks: [
+      GAME_AGENT_NETWORK,
+      ...(rcon ? [GAME_RCON_NETWORK] : []),
+      ...(query ? [GAME_QUERY_NETWORK] : []),
+    ],
     read_only: true,
     ...memoryLimit(GAME_AGENT_MEMORY_MB),
     ...hardened({ noCapabilities: true }),
@@ -745,6 +876,7 @@ export function gameAgentServices(
     networks: {
       [GAME_AGENT_NETWORK]: {},
       ...(rcon ? { [GAME_RCON_NETWORK]: { internal: true } } : {}),
+      ...(query ? { [GAME_QUERY_NETWORK]: { internal: true } } : {}),
     },
     volumes: {
       [GAME_AGENT_PROXY_VOLUME]: {},

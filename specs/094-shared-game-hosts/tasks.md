@@ -114,7 +114,7 @@ n). **Issue:** opened by the lead from this spec.
         - `agent` without `agent.rcon`, or with a different port (only when 091's schema is in,
           Q9);
       - **a target:**
-        - an `lgsm` variable not matching `^[a-z][a-z0-9]{0,30}port$`;
+        - an `lgsm` variable not matching `^(?:[a-z][a-z0-9]{0,30})?port$` (Valheim's is `port` alone);
         - a file through `lgsm` or `config-lgsm`, naming a `secrets-*` file, or absolute;
         - a format whose extension doesn't fit;
         - a pointer 089 refuses, other than for its port-named rule;

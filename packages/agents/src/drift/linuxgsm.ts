@@ -26,6 +26,7 @@ import { errorText } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isCloudTarget, linuxGsmOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { hasGameMigration } from "../game-migrate";
 import { cloudLinuxGsmPlan } from "../provision/linuxgsm";
 import { sharesOf } from "../provision/own";
 import { loginShell } from "../shared/servers";
@@ -101,6 +102,8 @@ function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFact
  * service a Docker game server's server still has. Provision puts each back.
  */
 export function linuxGsmDifferences(plan: DeployPlan, current: LinuxGsmFacts): HostDifference[] {
+  // Feature 092 (FR-9270): during an active runtime migration, drift proposes no game step changes.
+  if (hasGameMigration(plan)) return [];
   const enabled = linuxGsmOf(plan) !== undefined;
   if (!enabled && !linuxGsmInstalled(current)) return [];
   const host = cloudLinuxGsmPlan(plan, current, { removing: !enabled });
@@ -140,6 +143,7 @@ export async function linuxGsmDrift(
   services: ComponentStatusOptions["services"],
   notes: string[],
 ): Promise<HostDifference[]> {
+  if (hasGameMigration(plan)) return [];
   const lgsm = linuxGsmOf(plan);
   if (lgsm === undefined && plan.gameServer === undefined) return [];
   // A second app's server is the first app's, and provision installs no LinuxGSM there.

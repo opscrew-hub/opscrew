@@ -39,6 +39,7 @@ import {
   workerCreate,
   workerPlanJson,
 } from "../../testing/serverless";
+import { verifySite, WORKER_PATH } from "../../verify/serverless";
 
 const CF_TOKEN = fakeSecret("cloudflare-token", "site-main");
 const DEPLOY_TOKEN = fakeSecret("cloudflare-token", "site-deploy");
@@ -967,5 +968,135 @@ describe.skipIf(!findExecutable("git"))("provision on Cloudflare's hosting", () 
     expect(s.github.secrets.has("OPSCREW_CHECK_SSH_KEY")).toBe(false);
     expect(s.handler.requests.map((r) => r.kind)).not.toContain("host-apply");
     expect(await everything(s)).not.toContain(webhook);
+  });
+
+  it("provisions a workers.dev-only site without a custom domain and records its workers.dev URL", async () => {
+    const base = sitePlan({ workersDev: true, env: [] });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...base.security, wafCustomRules: false },
+      deployment: {},
+    });
+    const scenario: FakeEngineScenario = {
+      changes: workerCreate(plan).filter((c) => !c.address.includes("custom_domain")),
+      planJson: workerPlanJson(plan),
+      outputs: { url: "https://example-app.opscrew-test.workers.dev" },
+    };
+    const s = await setup({ plan, scenario });
+    if (s.services.cloudflare) {
+      s.services.cloudflare = {
+        ...s.services.cloudflare,
+        listAccounts: async () => [{ id: FAKE_ACCOUNT_ID, name: "Test" }],
+      };
+    }
+    const result = await runProvision(s.deps, { services: s.services });
+    expect(result.applied).toBe(true);
+    // No zone-scoped Cloudflare plan, rules, or /zones API calls (account-scoped only).
+    expect(s.handler.requests.map((r) => r.kind)).not.toContain("cloudflare-apply");
+    expect(s.zone.calls.every((c) => !c.path.startsWith("/zones"))).toBe(true);
+    expect(
+      s.zone.calls.some((c) => c.path === `/accounts/${FAKE_ACCOUNT_ID}/workers/scripts`),
+    ).toBe(true);
+    expect(s.github.secrets.get("OPSCREW_CLOUDFLARE_API_TOKEN")).toBe(DEPLOY_TOKEN);
+    const saved = await readArtifact("plan", s.deps.paths.files.plan);
+    expect(saved.deployment.url).toBe("https://example-app.opscrew-test.workers.dev");
+    const mainTf = await readFile(join(s.root, "opscrew/infra/prod/main.tf"), "utf8");
+    expect(mainTf).toContain("custom_domains        = false");
+    const wrangler = await readFile(join(s.root, "opscrew/cloudflare/wrangler.jsonc"), "utf8");
+    expect(wrangler).toContain('"workers_dev": true');
+    expect(wrangler).not.toContain('"routes"');
+    expect(wrangler).not.toContain('"custom_domain"');
+    const workflow = await readFile(join(s.root, ".github/workflows/opscrew-deploy.yml"), "utf8");
+    expect(workflow).toContain("URL: https://example-app.opscrew-test.workers.dev/");
+  });
+
+  it("provisions and verifies an SSR app on workers.dev (headers-entry.js + WORKER_PATH check, no routes/custom_domain)", async () => {
+    const base = sitePlan({ render: "ssr", workersDev: true, env: ["API_KEY"] });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...base.security, wafCustomRules: false },
+      deployment: {},
+    });
+    const scenario: FakeEngineScenario = {
+      changes: workerCreate(plan).filter((c) => !c.address.includes("custom_domain")),
+      planJson: workerPlanJson(plan),
+      outputs: { url: "https://example-app.opscrew-test.workers.dev" },
+    };
+    const s = await setup({ plan, scenario });
+    if (s.services.cloudflare) {
+      s.services.cloudflare = {
+        ...s.services.cloudflare,
+        listAccounts: async () => [{ id: FAKE_ACCOUNT_ID, name: "Test" }],
+      };
+    }
+    const result = await runProvision(s.deps, { services: s.services });
+    expect(result.applied).toBe(true);
+
+    // SSR wrapper rendered; wrangler.jsonc has workers_dev: true and no routes/custom_domain.
+    expect(await exists(join(s.root, "opscrew/cloudflare/headers-entry.js"))).toBe(true);
+    const wrangler = await readFile(join(s.root, "opscrew/cloudflare/wrangler.jsonc"), "utf8");
+    expect(wrangler).toContain('"workers_dev": true');
+    expect(wrangler).not.toContain('"routes"');
+    expect(wrangler).not.toContain('"custom_domain"');
+
+    // Verify checks the *.workers.dev hostname including WORKER_PATH security headers.
+    const saved = await readArtifact("plan", s.deps.paths.files.plan);
+    const requestedUrls: string[] = [];
+    const verified = await verifySite(s.deps, saved, {
+      resolver: {
+        resolve4: async () => ["104.21.0.1"],
+        resolve6: async () => [],
+      },
+      tlsConnect: async () => ({
+        subjectCN: "*.workers.dev",
+        subjectAltNames: ["*.workers.dev", "example-app.opscrew-test.workers.dev"],
+        validFrom: new Date(s.deps.clock.now().getTime() - 86_400_000).toISOString(),
+        validTo: new Date(s.deps.clock.now().getTime() + 90 * 86_400_000).toISOString(),
+        issuer: "Google Trust Services",
+      }),
+      fetch: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        requestedUrls.push(url);
+        return new Response("ok", {
+          status: 200,
+          headers: {
+            "strict-transport-security": "max-age=63072000; includeSubDomains",
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "DENY",
+            "referrer-policy": "strict-origin-when-cross-origin",
+          },
+        });
+      },
+      github: {},
+      flag: "",
+    });
+    expect(verified.passed).toBe(true);
+    expect(verified.url).toBe("https://example-app.opscrew-test.workers.dev");
+    expect(requestedUrls).toContain(`https://example-app.opscrew-test.workers.dev${WORKER_PATH}`);
+    expect(requestedUrls.every((u) => !u.includes("<your-subdomain>"))).toBe(true);
+  });
+
+  it("stops before changes when provisioning a workers.dev-only site on an account with no workers.dev subdomain", async () => {
+    const base = sitePlan({ workersDev: true, env: [] });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...base.security, wafCustomRules: false },
+      deployment: {},
+    });
+    const s = await setup({ plan });
+    if (s.services.cloudflare) {
+      s.services.cloudflare = {
+        ...s.services.cloudflare,
+        listAccounts: async () => [{ id: FAKE_ACCOUNT_ID, name: "Test" }],
+      };
+    }
+    s.zone.workersSubdomain = undefined;
+    await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("no workers.dev subdomain yet"),
+    });
   });
 });

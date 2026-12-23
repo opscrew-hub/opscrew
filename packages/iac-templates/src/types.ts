@@ -44,13 +44,18 @@ export interface RenderContext {
   /** Email for TLS certificate registration (Caddy ACME). */
   acmeEmail?: string;
   cloudflare?: {
-    zoneId: string;
+    zoneId?: string;
     /**
      * Cloudflare account id. Required when the plan uses a Cloudflare Tunnel (an own server in
      * tunnel mode, or a Portainer subdomain) or Cloudflare's hosting (a Worker): tunnels, Access
      * and Workers belong to the account.
      */
     accountId?: string;
+    /**
+     * Account's `workers.dev` subdomain (for example `acme` in `<worker>.acme.workers.dev`). Used
+     * when a Cloudflare Workers site is served on `*.workers.dev` with no custom domain.
+     */
+    workersDevSubdomain?: string;
     /**
      * Id of the account's one-time PIN login method, which OpsCrew creates outside the IaC
      * configuration when the account has none. Required with a Portainer subdomain (Portainer's

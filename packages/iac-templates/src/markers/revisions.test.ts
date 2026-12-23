@@ -18,6 +18,7 @@ import { renderDependabot } from "../dependabot";
 import { ACTIONS } from "../pins";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { previewPlan } from "../previews/__fixtures__/plans";
+import { renderLinuxGsmPortsHelper } from "../runtime/linuxgsm-ports";
 import { cloudflarePlan, pagesPlan, ssrPlan } from "../serverless/__fixtures__/plans";
 import type { RenderedFile } from "../types";
 import { renderWorkflowFiles } from "../workflow";
@@ -219,6 +220,18 @@ const FIXTURES: readonly {
         testContext(),
       ),
     templates: [[/./, "bitbucket-deploy"]],
+  },
+  {
+    name: "linuxgsm-ports",
+    files: () => [
+      {
+        path: "opscrew-linuxgsm-ports.cjs",
+        content: renderLinuxGsmPortsHelper().script,
+        kind: "runtime",
+        template: { id: "linuxgsm-ports", revision: TEMPLATE_REVISIONS["linuxgsm-ports"] },
+      },
+    ],
+    templates: [[/./, "linuxgsm-ports"]],
   },
 ];
 

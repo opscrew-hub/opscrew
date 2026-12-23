@@ -88,6 +88,7 @@ import {
 import { planProvisionUptime, provisionUptime } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { setupFeeOf } from "../design/cost";
+import { requireNoNativeMove, withRanPlacement } from "../design/moves";
 import { resolveCatalog } from "../design/run";
 import { appServerChange } from "../design/server-changes";
 import { ownServerMemory } from "../design/sizing";
@@ -98,6 +99,7 @@ import { builderBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts } from "../environments/shared-parts";
+import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { runGcpProvision } from "../gcp";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
 import { provisionHosting } from "../hosting/provision";
@@ -276,7 +278,12 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
-import { applyCloudLinuxGsm, applyOwnLinuxGsm, committedHasLinuxGsm } from "./linuxgsm";
+import {
+  applyCloudLinuxGsm,
+  applyOwnLinuxGsm,
+  committedHasLinuxGsm,
+  nativeToDockerWorldNote,
+} from "./linuxgsm";
 import {
   applyLoadBalancerPrivateFilters,
   deleteLoadBalancerOriginCertificate,
@@ -461,7 +468,7 @@ async function requireDockerfile(deps: PhaseDeps, git: GitClient, plan: DeployPl
   const tracked = await trackedFiles(deps, [dockerfile]);
   if (!(await exists(join(deps.paths.root, dockerfile))) || tracked.length === 0) {
     throw new OpsCrewError(
-      "PHASE_PRECONDITION",
+      "DOCKERFILE_NOT_COMMITTED",
       `${dockerfile} is not committed on ${await git.currentBranch()}, so GitHub Actions has nothing to build.`,
       {
         hint: "Run `opscrew adapt`, merge its pull request, check out the updated branch, then run `opscrew provision` again.",
@@ -669,7 +676,11 @@ async function provisionFlow(
   extras: PhaseFlowExtras,
 ): Promise<ProvisionResult> {
   const root = deps.paths.root;
-  let plan = extras.plan ?? (await readArtifact("plan", deps.paths.files.plan));
+  // A native game deployed before 093 records no placement: where its services really ran.
+  let plan = await withRanPlacement(
+    deps,
+    extras.plan ?? (await readArtifact("plan", deps.paths.files.plan)),
+  );
   const initialRecovery =
     optionsArg.planOnly === true
       ? optionsArg.recovery
@@ -680,15 +691,19 @@ async function provisionFlow(
   };
   const services = options.services ?? {};
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
-  if (linuxGsmOf(plan) !== undefined && (plan.servers?.length ?? 0) > 0) {
+  // A live service's move stops the app's containers during its window; a native game has none,
+  // so it would go on writing to the old copy (093, D7): neither a placement edited by hand nor a
+  // move goes on, before any change.
+  if (linuxGsmOf(plan) !== undefined && plan.move !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      "Bare-metal LinuxGSM cannot deploy services on extra servers. Nothing was changed.",
+      `OpsCrew can't move ${plan.move.service} of a LinuxGSM game to another server yet: the game keeps running during a move and would go on using the old copy. Nothing was changed.`,
       {
-        hint: "Keep supporting services on the game host. For a new deployment, remove servers and services[].server from opscrew/plan.yaml, then run `opscrew provision --plan-only` again. Back up and migrate existing data before changing placement.",
+        hint: `Remove move from ${planFile(plan)} and keep services[].server of ${plan.move.service} as it was, then run \`opscrew design\` and \`opscrew provision\` again. A service that never ran may go on any server.`,
       },
     );
   }
+  requireNoNativeMove(plan, plan, "Nothing was changed.");
   /**
    * The plan a connection to a server before the infrastructure apply reaches it by: with
    * `privateSshUntilApply`, over the private network, as with public SSH closed.
@@ -1541,6 +1556,13 @@ async function provisionFlow(
   const hadLinuxGsm =
     plan.gameServer?.runtime !== "linuxgsm" &&
     (await committedHasLinuxGsm(deps.paths.root, plan, deps.runner));
+  const nativeToDockerNote = hadLinuxGsm
+    ? nativeToDockerWorldNote(
+        plan,
+        await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+      )
+    : undefined;
+  let nativeToDockerNoteShown = false;
   // Capture once before step 4 so removing `scaling.crashLoopRollback` or `scaling.autoscale`
   // from `plan.yaml` still removes the controller on the next provision run.
   const hadCrashLoop =
@@ -1773,8 +1795,10 @@ async function provisionFlow(
           deletedStorageVolumes(saved.changes).length > 0
             ? await readStorageRemovalContext(deps, plan, services)
             : undefined;
+        if (nativeToDockerNote !== undefined) nativeToDockerNoteShown = true;
         return [
           ...first.hooks.approvalNotes(saved),
+          ...(nativeToDockerNote === undefined ? [] : [nativeToDockerNote]),
           ...removalNotes(
             plan,
             saved,
@@ -1933,6 +1957,7 @@ async function provisionFlow(
           command,
           planOnly: true,
           hadLinuxGsm,
+          skipNativeToDockerNote: nativeToDockerNoteShown,
         });
       } else {
         appPending = true;
@@ -1964,6 +1989,7 @@ async function provisionFlow(
         command,
         planOnly: true,
         hadLinuxGsm,
+        skipNativeToDockerNote: nativeToDockerNoteShown,
       });
     }
     // The scheduled check's key on a server that exists: its host plan, shown and saved (a new
@@ -2422,6 +2448,7 @@ async function provisionFlow(
       phase,
       command,
       hadLinuxGsm,
+      skipNativeToDockerNote: nativeToDockerNoteShown,
     });
     if (linuxGsmHost?.approval) {
       approvals.push(approvalEntry(linuxGsmHost.approval));
@@ -2487,6 +2514,7 @@ async function provisionFlow(
       phase,
       command,
       hadLinuxGsm,
+      skipNativeToDockerNote: nativeToDockerNoteShown,
     });
     if (linuxGsmHost?.approval) {
       approvals.push(approvalEntry(linuxGsmHost.approval));
@@ -3658,7 +3686,13 @@ export async function runProvision(
       "INVALID_INPUT",
       "PostgreSQL maintenance requires a supported single-server plan.",
     );
-  if (plan !== undefined) requireNoMoveInProgress(plan);
+  if (plan !== undefined) {
+    requireNoMoveInProgress(plan);
+    if (hasGameMigration(plan)) {
+      const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+      requireNoGameMigration(plan, `opscrew provision${flags}`, { flags });
+    }
+  }
   const pendingStorageRotation = await readPendingStorageRotation(deps);
   if (pendingStorageRotation !== undefined) {
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);

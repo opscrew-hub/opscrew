@@ -1,14 +1,17 @@
 import type { CloudProviderDefinition } from "@opscrew/contracts";
-import { formatMoney, taxLabel } from "@opscrew/core";
+import { formatMoney, listText, taxLabel } from "@opscrew/core";
 import {
+  APP_SERVER,
   type CloudDeployTarget,
   type DeployPlan,
   ghcrImageFor,
   linuxGsmOf,
   serviceOf,
+  servicesOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import { appDir } from "../edge";
 import { usesCloudflare } from "../predicates";
 import { cloudTarget } from "../providers";
 import { siteHosts } from "../runtime";
@@ -27,7 +30,10 @@ import { networkSection } from "./network";
 import { addonSections, checkSection } from "./observability";
 import { renderOwnRunbook } from "./own";
 import {
+  appServerLabel,
   cell,
+  cloudExtraServers,
+  cloudServerLines,
   DATABASE_DUMP,
   deployAgain,
   deployKeyStored,
@@ -41,6 +47,7 @@ import {
   runbookHead,
   securityHead,
   serverCommands,
+  servicesOnExtraServers,
   settingsSection,
   troubleshooting,
 } from "./shared";
@@ -72,7 +79,11 @@ function money(plan: DeployPlan, provider: CloudProviderDefinition): string {
   const unpriced = orderPageProviders(servers).map(
     (id) => ` ${orderPageBackupsText(id, "this cost")}`,
   );
-  return `${formatMoney(monthly)} per month (${tax}${source})${unpriced.join("")}`;
+  // The cost covers the extra servers OpsCrew created too (#431).
+  const extras = cloudExtraServers(plan).map((server) => `the server \`${server.name}\``);
+  const covers =
+    extras.length === 0 ? "" : `, for ${appServerLabel(plan)} and ${listText(extras)} together`;
+  return `${formatMoney(monthly)} per month (${tax}${source})${covers}${unpriced.join("")}`;
 }
 
 /**
@@ -116,12 +127,19 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
   const repo = `${ctx.github.owner}/${ctx.github.repo}`;
   const snapshot = opscrew(plan, "snapshot", environments);
   const { providerBackups } = provider.offering;
+  // Services on other servers (a native game's, 093; a Docker app's, #431): the provider's
+  // backups are the app's server's, so the cell says so.
+  const remote = servicesOnExtraServers(plan);
   const db = dataCell(
     plan,
     target.backups
-      ? text.backupsOnDatabaseCell
+      ? `${text.backupsOnDatabaseCell}${remote.length > 0 ? ` for ${appServerLabel(plan)}` : ""}`
       : providerBackups
-        ? "automated backups are off"
+        ? remote.length === 0
+          ? "automated backups are off"
+          : native
+            ? "the game server's automated backups are off"
+            : "automated backups of the app's server are off"
         : `snapshots with \`${snapshot}\``,
     externalDatabaseCell(plan),
   );
@@ -147,12 +165,17 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
     ...networkSection(plan, environments),
     "## Connect to the server",
     "",
-    ...serverCommands(plan, [
-      ssh,
-      ...(ip === undefined
-        ? [`# without a global install: ssh -i ${keyPath} deploy@$(npx ${statusIp})`]
-        : []),
-    ]),
+    ...serverCommands(
+      plan,
+      [
+        ssh,
+        ...(ip === undefined
+          ? [`# without a global install: ssh -i ${keyPath} deploy@$(npx ${statusIp})`]
+          : []),
+      ],
+      keyPath,
+      ctx.serverSshPorts,
+    ),
     "",
     deployKeyStored(plan, environments),
     "secret). Password login and root login are disabled on the server.",
@@ -173,7 +196,18 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
     ...text.connectNote,
   ];
 
-  if (serviceOf(plan, "postgres")) {
+  const remoteDb = remote.find((r) => r.service.name === serviceOf(plan, "postgres")?.name);
+  if (remoteDb !== undefined) {
+    lines.push(
+      ...remoteDatabaseBackups(
+        plan,
+        { service: remoteDb.service.name, server: remoteDb.server },
+        target,
+        provider,
+        environments,
+      ),
+    );
+  } else if (serviceOf(plan, "postgres")) {
     lines.push(
       "## Database backups",
       "",
@@ -258,7 +292,10 @@ function moving(plan: DeployPlan, environments: readonly string[] | undefined): 
     : plan.dns.domain !== undefined
       ? `shows you the DNS records to change at your DNS provider (${confirm}).`
       : `shows you the new server's address (${confirm}).`;
-  const copy = serviceOf(plan, "postgres") ? ", copies the database" : "";
+  // A database on an extra server (#431) stays there: the move copies only the app's server's.
+  const db = serviceOf(plan, "postgres");
+  const away = servicesOnExtraServers(plan).find((r) => r.service.name === db?.name);
+  const copy = db !== undefined && away === undefined ? ", copies the database" : "";
   const retarget = (options: string) => `\`${opscrew(plan, `retarget${options}`, environments)}\``;
   return [
     "## Moving to another provider",
@@ -274,12 +311,15 @@ function moving(plan: DeployPlan, environments: readonly string[] | undefined): 
     ),
     "",
     ...wrap(
-      serviceOf(plan, "postgres")
-        ? "- **Maintenance window:** the database is copied while the app is stopped, so the app is offline for a few " +
+      away !== undefined
+        ? `- **The database stays on the server \`${away.server}\`:** the move leaves that server as it is and copies ` +
+            `nothing of \`${away.service.name}\`; the new server joins the private network and reaches it there.`
+        : db !== undefined
+          ? "- **Maintenance window:** the database is copied while the app is stopped, so the app is offline for a few " +
             "minutes. OpsCrew shows the database size and the expected downtime first and asks before it stops the app " +
             "(in scripts, pass `--allow-downtime`). If the copy or the new app fails, the app starts again on the current server." +
             manualSwitchDowntime(plan, environments)
-        : "- **No maintenance window:** this app keeps no database on the server, so there is nothing to copy and the " +
+          : "- **No maintenance window:** this app keeps no database on the server, so there is nothing to copy and the " +
             "current server serves users until DNS points at the new one.",
       "  ",
     ),
@@ -345,6 +385,95 @@ function wrap(text: string, indent = "", width = 118): string[] {
   return lines;
 }
 
+/**
+ * "Database backups" of an app whose PostgreSQL runs on an extra server (a native game's, 093; a
+ * Docker app's, #431): OpsCrew's snapshots on that server, that server's own provider backups when
+ * on, the app's server's provider backups as that server's, and the manual dump on that server.
+ */
+function remoteDatabaseBackups(
+  plan: DeployPlan,
+  db: { service: string; server: string },
+  target: CloudDeployTarget,
+  provider: CloudProviderDefinition,
+  environments: readonly string[] | undefined,
+): string[] {
+  const server = plan.servers?.find((s) => s.name === db.server)?.target;
+  const serverBackups =
+    server !== undefined && server.provider !== "own" && "backups" in server && server.backups
+      ? cloudProvider(server.provider).name
+      : undefined;
+  return [
+    "## Database backups",
+    "",
+    `The database \`${db.service}\` runs on the server \`${db.server}\`. \`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of its data there,`,
+    `\`${opscrew(plan, "snapshot schedule on", environments)}\` takes them on a schedule, and \`${opscrew(plan, "snapshot offsite on --to <provider>", environments)}\` keeps an encrypted copy of each`,
+    `off the server; \`${opscrew(plan, "restore <id>", environments)}\` puts one back.`,
+    ...(serverBackups === undefined
+      ? []
+      : [`${serverBackups}'s automated backups of the server \`${db.server}\` are on as well.`]),
+    ...(target.backups
+      ? [`For ${appServerLabel(plan)}: ${provider.texts.runbook.backupsOn}`]
+      : provider.offering.providerBackups
+        ? [
+            linuxGsmOf(plan) === undefined
+              ? "Automated backups of the app's server are off."
+              : "The game server's automated backups are off.",
+          ]
+        : []),
+    "",
+    `You can also dump the database by hand on the server \`${db.server}\`, in \`${appDir(plan)}\`:`,
+    "",
+    ...DATABASE_DUMP,
+  ];
+}
+
+/**
+ * "Tear it down"'s snapshot lines (#431): each cloud extra server's ({@link cloudServerLines}),
+ * then the app's server's as destroy's `serverSnapshots` decides: a snapshot first where data is on
+ * it (an enabled service not in `mode: cache`, the app's SQLite database or kept folder) or, where
+ * the provider's snapshots outlive the server, its backups are on; else none, and why. With extra
+ * servers (`split`) the line names the app's server.
+ */
+function snapshotLines(
+  plan: DeployPlan,
+  backups: boolean,
+  provider: CloudProviderDefinition,
+  split: boolean,
+  environments?: readonly string[],
+): string[] {
+  const text = provider.texts.runbook;
+  const [snapshotLead = "", ...snapshotRest] = text.snapshotFirst;
+  const native = linuxGsmOf(plan) !== undefined;
+  const services = servicesOn(plan, APP_SERVER);
+  const keepsData =
+    services.some((service) => !("mode" in service.options && service.options.mode === "cache")) ||
+    plan.storage?.sqlite !== undefined ||
+    plan.storage?.files !== undefined;
+  const backupsKept = backups && provider.offering.serverSnapshotsOutliveServer;
+  const reason = split
+    ? backupsKept
+      ? text.snapshotReason
+      : native
+        ? "supporting services keep data on it"
+        : "the app keeps data on it"
+    : services.some((service) => service.kind === "postgres")
+      ? `the database lives on the ${provider.serverNoun}`
+      : backupsKept
+        ? text.snapshotReason
+        : `the app keeps data on the ${provider.serverNoun}`;
+  return [
+    ...cloudServerLines(plan, environments),
+    ...(backupsKept || keepsData
+      ? [
+          `- **Snapshot first${split ? ` (${appServerLabel(plan)})` : ""}:** because ${reason}, ${snapshotLead}`,
+          ...snapshotRest,
+        ]
+      : native
+        ? ["- OpsCrew does not take an automatic snapshot of this game before deleting the server."]
+        : text.noSnapshot),
+  ];
+}
+
 /** "Tear it down": what `opscrew destroy` deletes, the snapshot offer and what remains. */
 function teardown(
   plan: DeployPlan,
@@ -359,11 +488,8 @@ function teardown(
   const deletes = usesCloudflare(plan)
     ? `${text.deletes(name)}, and the Cloudflare DNS records and rules OpsCrew created`
     : text.deletes(name);
-  const keepsData = serviceOf(plan, "postgres") !== undefined || backups;
-  const reason = serviceOf(plan, "postgres")
-    ? `the database lives on the ${noun}`
-    : text.snapshotReason;
-  const [snapshotLead = "", ...snapshotRest] = text.snapshotFirst;
+  const split = (plan.servers ?? []).length > 0;
+  const extras = cloudExtraServers(plan).length;
   return [
     "## Tear it down",
     "",
@@ -371,13 +497,16 @@ function teardown(
     `${deletes}.`,
     `It first lists everything it will delete and the data at risk, then asks you to type the ${noun} name`,
     `(\`${name}\`) before anything is deleted. In scripts, pass \`--confirm ${name}\`.`,
+    ...(extras === 0
+      ? []
+      : [
+          extras === 1
+            ? "It also deletes the extra server OpsCrew created for this app, after you type its own name (below)."
+            : "It also deletes the extra servers OpsCrew created for this app, each after you type its own name (below).",
+        ]),
     "",
     ...text.deleteProtectionNote,
-    ...(keepsData
-      ? [`- **Snapshot first:** because ${reason}, ${snapshotLead}`, ...snapshotRest]
-      : linuxGsmOf(plan) !== undefined
-        ? ["- OpsCrew does not take an automatic snapshot of this game before deleting the server."]
-        : text.noSnapshot),
+    ...snapshotLines(plan, backups, provider, split, environments),
     ...(linuxGsmOf(plan) !== undefined
       ? [
           `- **Game data at risk.** Copy \`/srv/gamesrv/${name}\` off the server before deleting it. Deleting the server removes the game and its saves.`,

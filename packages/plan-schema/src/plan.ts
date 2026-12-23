@@ -1,10 +1,11 @@
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
-import { orText } from "@opscrew/core";
+import { listText, orText } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
 import { CapAddSchema, CompanionsSchema, checkCompanions } from "./companions";
+import { COMPILED_BUILD_FIELDS, compiledBuildIssues } from "./compiled-runtime";
 import {
   APP_SERVER,
   ComponentNameSchema,
@@ -24,6 +25,7 @@ import {
   DataEncryptionSchema,
 } from "./data-encryption";
 import { CostEstimateSchema, CostItemSchema } from "./design";
+import { ELIXIR_BUILD_FIELDS, elixirBuildIssues } from "./elixir-runtime";
 import {
   CLOUD_TARGET_PROVIDER_IDS,
   type CloudProvider,
@@ -57,7 +59,12 @@ import {
   UrlPathSchema,
 } from "./enums";
 import { AbsolutePathSchema } from "./facts";
-import { GameServerSchema, gameServerAgentOf, linuxGsmOf } from "./game-server";
+import {
+  checkLinuxGsmPublicPorts,
+  GameServerSchema,
+  gameServerAgentOf,
+  linuxGsmOf,
+} from "./game-server";
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
 import { HeadscaleSchema, headscaleOf } from "./headscale";
@@ -74,7 +81,12 @@ import {
   ReplicaRecordSchema,
   targetName,
 } from "./placement";
-import { checkPublicPorts, PublicPortsSchema } from "./public-ports";
+import {
+  checkPublicPorts,
+  checkSharedPorts,
+  PublicPortsSchema,
+  SharedPortsSchema,
+} from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
@@ -230,6 +242,12 @@ export const CloudTargetSchema = z.strictObject({
   backups: z.boolean(),
   edge: EdgeSchema,
   caddyMemoryMb: CaddyMemoryMbSchema.optional(),
+  /**
+   * The public ports of the other apps on this server (spec FR-9406), which its cloud firewall and
+   * own firewall open beside this app's. Written by design from the second apps' records; never
+   * declared.
+   */
+  sharedPorts: SharedPortsSchema.optional(),
 });
 
 export { AppNameSchema, EnvironmentNameSchema };
@@ -364,9 +382,13 @@ export const OwnTargetSchema = z
 
 /**
  * An extra server OpsCrew creates: {@link CloudTargetSchema} without `edge` and `caddyMemoryMb`,
- * as it serves no web traffic.
+ * as it serves no web traffic, and without `sharedPorts`, as no other app runs on it.
  */
-const ExtraCloudTargetSchema = CloudTargetSchema.omit({ edge: true, caddyMemoryMb: true });
+const ExtraCloudTargetSchema = CloudTargetSchema.omit({
+  edge: true,
+  caddyMemoryMb: true,
+  sharedPorts: true,
+});
 
 /**
  * An extra server of the app (`servers[]`), for services placed on it (`services[].server`): one
@@ -1485,12 +1507,19 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       );
       return;
     }
+    // Spec FR-9405: design counts a shared server's games and moves their ports.
     if (plan.target.provider === "own" && plan.target.shares !== undefined) {
-      issue(
-        ["runtime"],
-        'cannot be used on a shared server (target.shares): bare-metal LinuxGSM runs one game server per Linux server in v1; use a dedicated server or runtime: "docker"',
+      const missing = (["memoryMb", "diskGb", "ports"] as const).flatMap((field) =>
+        linuxgsm[field] === undefined ? [`linuxgsm.${field}`] : [],
       );
+      if (missing.length > 0) {
+        issue(
+          ["linuxgsm"],
+          `needs ${listText(missing)} on a shared server (target.shares): OpsCrew counts every game's memory and disk on the server and moves its ports apart from the other apps'; set ${missing.length === 1 ? "it" : "them"}, or give the game a server of its own`,
+        );
+      }
     }
+    checkLinuxGsmPublicPorts(plan, ctx);
     if (plan.environment?.previews !== undefined) {
       issue(
         ["runtime"],
@@ -1965,20 +1994,75 @@ function checkServerlessTarget(
   const issue = (path: (string | number)[], message: string) =>
     ctx.addIssue({ code: "custom", path, message });
   const { dns } = plan;
-  if (dns.provider !== "cloudflare") {
-    const why = pages
-      ? "OpsCrew creates the site's DNS records, and GitHub's verification record, in the domain's Cloudflare zone"
-      : "the site answers on your domain as a custom domain of its Worker, which needs the domain on Cloudflare";
+  const workersDevOnly = !pages && dns.provider === "none";
+  if (pages) {
+    if (dns.provider !== "cloudflare") {
+      issue(
+        ["dns", "provider"],
+        "must be \"cloudflare\" with GitHub Pages: OpsCrew creates the site's DNS records, and GitHub's verification record, in the domain's Cloudflare zone; move your domain's DNS to Cloudflare (opscrew domain connect), then set dns.provider to \"cloudflare\" with dns.domain",
+      );
+    }
+  } else if (dns.provider !== "cloudflare" && !(dns.provider === "none" && target.workersDev)) {
     issue(
       ["dns", "provider"],
-      `must be "cloudflare" with ${name}: ${why}; move your domain's DNS to Cloudflare (opscrew domain connect), then set dns.provider to "cloudflare" with dns.domain`,
+      'must be "cloudflare" with Cloudflare hosting: the site answers on your domain as a custom domain of its Worker, which needs the domain on Cloudflare; move your domain\'s DNS to Cloudflare (opscrew domain connect), then set dns.provider to "cloudflare" with dns.domain, or set target.workersDev to true to serve on *.workers.dev with dns.provider "none"',
     );
   }
-  if (!pages && !dns.proxied) {
+  if (!pages && dns.provider === "cloudflare" && !dns.proxied) {
     issue(
       ["dns", "proxied"],
       "must be true with Cloudflare hosting: a custom domain of a Worker is always behind Cloudflare's proxy; set dns.proxied to true",
     );
+  }
+  if (workersDevOnly) {
+    if (dns.domain !== undefined) {
+      issue(
+        ["dns", "domain"],
+        'is refused with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no custom domain; remove dns.domain, or set dns.provider to "cloudflare"',
+      );
+    }
+    if (dns.zone !== undefined) {
+      issue(
+        ["dns", "zone"],
+        'is refused with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no Cloudflare zone; remove dns.zone, or set dns.provider to "cloudflare"',
+      );
+    }
+    if (dns.proxied) {
+      issue(
+        ["dns", "proxied"],
+        'must be false with Cloudflare hosting when dns.provider is "none": there is no custom domain behind Cloudflare\'s proxy; set dns.proxied to false',
+      );
+    }
+    if (dns.www) {
+      issue(
+        ["dns", "www"],
+        'must be false with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no custom domain for www; set dns.www to false',
+      );
+    }
+    if (dns.registration !== undefined) {
+      issue(
+        ["dns", "registration"],
+        'is refused with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no registered custom domain; remove dns.registration',
+      );
+    }
+    if (plan.security.wafCustomRules) {
+      issue(
+        ["security", "wafCustomRules"],
+        'must be false with Cloudflare hosting when dns.provider is "none": there is no Cloudflare zone for WAF custom rules; set security.wafCustomRules to false',
+      );
+    }
+    if (plan.security.wordpressXmlrpc !== undefined) {
+      issue(
+        ["security", "wordpressXmlrpc"],
+        'is refused with Cloudflare hosting when dns.provider is "none": there is no Cloudflare zone or WAF probe rule; remove security.wordpressXmlrpc',
+      );
+    }
+    if (plan.cloudflareMove !== undefined) {
+      issue(
+        ["cloudflareMove"],
+        'is refused with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no Cloudflare zone to move; remove cloudflareMove',
+      );
+    }
   }
   if (pages && dns.proxied) {
     issue(
@@ -2482,6 +2566,10 @@ export const AppBuildSchema = z
     ...PYTHON_BUILD_FIELDS,
     /** Feature 085's Ruby runtime and its tuning: see {@link RUBY_BUILD_FIELDS}. */
     ...RUBY_BUILD_FIELDS,
+    /** Feature 088's compiled & JVM/CLR runtime build options: see {@link COMPILED_BUILD_FIELDS}. */
+    ...COMPILED_BUILD_FIELDS,
+    /** Feature 087's Elixir runtime version pins: see {@link ELIXIR_BUILD_FIELDS}. */
+    ...ELIXIR_BUILD_FIELDS,
   })
   .superRefine((build, ctx) => {
     for (const field of ["webRoot", "phpExtensions"] as const) {
@@ -2512,6 +2600,12 @@ export const AppBuildSchema = z
       ctx.addIssue({ code: "custom", path: [path], message });
     }
     for (const { path, message } of rubyBuildIssues(build, "plan")) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of compiledBuildIssues(build)) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of elixirBuildIssues(build)) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });
@@ -3568,6 +3662,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkServerSetup(plan, ctx);
   if (plan.retarget !== undefined) checkRetarget(plan.retarget, plan, ctx);
   if (plan.cloudflareMove !== undefined) checkCloudflareMove(plan.cloudflareMove, plan, ctx);
+  if (plan.gameServer?.migration !== undefined) checkGameMigration(plan, ctx);
   if (plan.target.provider === "portainer") checkPortainerTarget(plan.target, plan, ctx);
   if (plan.target.provider === "localhost") checkLocalhostTarget(plan, ctx);
   if (isServerlessTarget(plan.target)) checkServerlessTarget(plan.target, plan, ctx);
@@ -3575,6 +3670,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkHome(plan, ctx);
   checkHealthCheck(plan, ctx);
   checkPublicPorts(plan, ctx);
+  checkSharedPorts(plan, ctx);
   checkCompanions(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
   if (environment?.previews !== undefined) {
@@ -4311,6 +4407,31 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         }
       }
     }
+  }
+}
+
+/**
+ * Mutual-exclusion rules for `gameServer.migration` (feature 092, spec FR-9202): never beside
+ * `retarget`, `cloudflareMove` or `dataEncryption`. Read by the migration
+ * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+ */
+function checkGameMigration(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const issue = (message: string) =>
+    ctx.addIssue({ code: "custom", path: ["gameServer", "migration"], message });
+  if (plan.retarget !== undefined) {
+    issue(
+      "gameServer.migration can't be present beside retarget: finish or abort the target move first (opscrew retarget --finish or --abort), or finish or abort the runtime migration (opscrew game migrate --finish or --abort)",
+    );
+  }
+  if (plan.cloudflareMove !== undefined) {
+    issue(
+      "gameServer.migration can't be present beside cloudflareMove: finish or abort the Cloudflare zone move first (opscrew cloudflare move --finish or --abort), or finish or abort the runtime migration (opscrew game migrate --finish or --abort)",
+    );
+  }
+  if (plan.dataEncryption !== undefined) {
+    issue(
+      "gameServer.migration can't be present beside dataEncryption: game runtime migration is not supported with encrypted data yet; finish or abort the migration with `opscrew game migrate` or remove dataEncryption",
+    );
   }
 }
 

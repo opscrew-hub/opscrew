@@ -152,6 +152,9 @@ describe("createOpscrewMcpServer", () => {
       `\`npx opscrew retarget --to <${[...CLOUD_TARGET_PROVIDERS.map(({ id }) => id), "own", "portainer"].join("|")}>\``,
       "or to another Cloudflare account, `npx opscrew cloudflare move --to <account>`",
       "continue, switch, finish or abort",
+      "`npx opscrew game migrate`",
+      "`--finish`",
+      "`--abort`",
       "`npx opscrew domain buy <domain> [--registrar <id>]`",
       "scripts need --confirm and --max-price",
       "`npx opscrew domain connect <domain>`",
@@ -220,6 +223,10 @@ describe("createOpscrewMcpServer", () => {
     const h = await connect(await fixture("static-vite"));
     const { tools } = await h.client.listTools();
     expect(tools.length).toBeGreaterThan(40);
+    // FR-9281: game runtime migration is terminal-only; no MCP tool runs it.
+    expect(
+      tools.some((t) => t.name.includes("game_migrate") || t.name.includes("game-migrate")),
+    ).toBe(false);
     for (const { name, annotations } of tools) {
       expect(typeof annotations?.readOnlyHint, name).toBe("boolean");
       if (annotations?.readOnlyHint === true) continue;
@@ -242,8 +249,9 @@ describe("createOpscrewMcpServer", () => {
       expect(input, name).toContain("--skip-other-apps-check");
       expect(input, name).toContain("approves nothing");
     }
-    // The answers' help comes with the questions, not in the tool list (issue #9).
-    const questions = textOf(await h.call("opscrew_interview_questions"));
+    // The answers' help comes with the questions, not in the tool list (issue #9). Sharing another
+    // app's server is an advanced setting (#484), so it is asked for with advanced: true.
+    const questions = textOf(await h.call("opscrew_interview_questions", { advanced: true }));
     expect(questions).toMatch(/- server\.shares: .*repository folder/);
     expect(questions).toMatch(/- server\.shares-app: With server\.shares/);
     expect(questions).toMatch(/- server\.shares-env: .*default prod/);

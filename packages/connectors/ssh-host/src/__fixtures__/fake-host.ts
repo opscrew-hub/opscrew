@@ -24,6 +24,7 @@ import {
   EDGE_DIR,
   EDGE_PROJECT,
   FAIL2BAN_JAIL_PATH,
+  GAME_DATA_ENTRIES,
   GRAFANA_ADMIN_CREDENTIAL,
   HASHED_RUNTIME_FILES,
   PORTAINER_DIR,
@@ -826,17 +827,22 @@ export class FakeHost implements RemoteExec {
     this.removeUnder(path);
   }
 
-  /** True when `path` is under `dir`, but not `keep` or under it. */
-  private static goesBut(path: string, dir: string, keep: string): boolean {
-    return path.startsWith(`${dir}/`) && path !== keep && !path.startsWith(`${keep}/`);
+  /** True when `path` is under `dir`, but not one of `keep` or under it. */
+  private static goesBut(path: string, dir: string, keep: readonly string[]): boolean {
+    return (
+      path.startsWith(`${dir}/`) &&
+      !keep.some((kept) => path === kept || path.startsWith(`${kept}/`))
+    );
   }
 
-  /** Empties `dir` but `keep` (a folder in it) and what is in that. */
-  private removeBut(dir: string, keep: string): void {
+  /** Empties `dir` but `keep` (folders or files in it) and what is in those folders. */
+  private removeBut(dir: string, keep: readonly string[]): void {
     for (const path of [...this.files.keys()]) if (FakeHost.goesBut(path, dir, keep)) this.files.delete(path);
     for (const path of [...this.dirs.keys()]) if (FakeHost.goesBut(path, dir, keep)) this.dirs.delete(path);
+    // Its own entries are then the kept files (the kept folders count as folders).
     const kept = this.dirs.get(dir);
-    if (kept !== undefined) this.dirs.set(dir, { ...kept, entries: 0 });
+    const files = keep.filter((path) => this.files.has(path)).length;
+    if (kept !== undefined) this.dirs.set(dir, { ...kept, entries: files });
   }
 
   private removeProject(project: string, volumes: boolean): void {
@@ -1149,6 +1155,7 @@ export class FakeHost implements RemoteExec {
     add("previews", this.previewLines());
     add("snapshot-schedules", this.snapshotScheduleLines());
     add("snapshot-dirs", this.snapshotDirLines());
+    add("game-data", this.gameDataLines());
     add("drills", this.drillLines());
     const fileLine = (name: string, path: string) => {
       const content = this.files.get(path);
@@ -2398,11 +2405,12 @@ export class FakeHost implements RemoteExec {
       case "app-dirs.teardown.verify": {
         const wipe = p.DELETE_DATA === "true";
         const app = p.APP_DIR ?? "";
-        const snapshots = p.SNAPSHOTS_DIR ?? "";
-        // Without DELETE_DATA the app's snapshots stay in its folder.
+        // Without DELETE_DATA the app's snapshots and game data stay in its folder.
+        const kept = this.keptEntries(p);
+        const paths = [...this.files.keys(), ...this.dirs.keys()];
         const appGone =
-          !wipe && this.dirs.has(snapshots)
-            ? ![...this.files.keys(), ...this.dirs.keys()].some((path) => FakeHost.goesBut(path, app, snapshots))
+          kept.length > 0
+            ? !paths.some((path) => FakeHost.goesBut(path, app, kept))
             : !this.dirs.has(app);
         const ok =
           !this.running(p.APP ?? "") &&
@@ -2429,7 +2437,8 @@ export class FakeHost implements RemoteExec {
           }
           this.proxyServices.delete(p.APP ?? "");
         }
-        if (p.DELETE_DATA !== "true" && this.dirs.has(p.SNAPSHOTS_DIR ?? "")) this.removeBut(p.APP_DIR ?? "", p.SNAPSHOTS_DIR ?? "");
+        const kept = this.keptEntries(p);
+        if (kept.length > 0) this.removeBut(p.APP_DIR ?? "", kept);
         else this.removeDir(p.APP_DIR ?? "");
         this.appFiles.delete(p.APP ?? "");
         if (p.DELETE_DATA === "true") this.removeDir(p.DATA_DIR ?? "");
@@ -2697,6 +2706,31 @@ export class FakeHost implements RemoteExec {
   private snapshotScheduleLines(): string {
     const tag = / # opscrew-snapshots ([a-z0-9][a-z0-9-]*)$/;
     return (this.crontab ?? []).flatMap((line) => tag.exec(line)?.[1] ?? []).join("\n");
+  }
+
+  /** The entries of `KEPT` in the app's folder an `app-dirs.teardown` keeps (none with DELETE_DATA). */
+  private keptEntries(p: Record<string, string>): string[] {
+    if (p.DELETE_DATA === "true") return [];
+    return FakeHost.words(p.KEPT)
+      .map((name) => `${p.APP_DIR}/${name}`)
+      .filter((path) => this.dirs.has(path) || this.files.has(path));
+  }
+
+  /**
+   * The `game-data` section: `<app> <name>` for each of the game agent's data folders and log in
+   * an app's folder, by app, each app's in `GAME_DATA_ENTRIES` order.
+   */
+  private gameDataLines(): string {
+    const folder = new RegExp(`^${APPS_DIR}/([a-z0-9-]+)$`);
+    const apps = [...this.dirs.keys()].flatMap((path) => folder.exec(path)?.[1] ?? []).sort();
+    return apps
+      .flatMap((app) =>
+        GAME_DATA_ENTRIES.filter((name) => {
+          const path = `${APPS_DIR}/${app}/${name}`;
+          return this.dirs.has(path) || this.files.has(path);
+        }).map((name) => `${app} ${name}`),
+      )
+      .join("\n");
   }
 
   /** The `snapshot-dirs` section: the apps whose folder holds a `.snapshots` folder. */
