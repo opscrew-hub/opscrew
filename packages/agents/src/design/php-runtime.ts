@@ -345,6 +345,16 @@ export function designPhpBuild(input: PhpBuildInput): PhpBuildDesign {
   }
 
   if (input.recorded !== undefined) lines.push(...changeLines(input.recorded, settings, builder));
+  const extension = settings.phpSwooleExtension ?? "swoole";
+  if (
+    runtime === "swoole" &&
+    builder === "generated-dockerfile" &&
+    (input.recorded?.phpRuntime !== "swoole" ||
+      (input.recorded.phpSwooleExtension ?? "swoole") !== extension)
+  ) {
+    const note = swooleVersionNote(extension, input.needs);
+    if (note !== undefined) lines.push(note);
+  }
   if (runtime === undefined && builder !== "own-dockerfile") {
     lines.push(...proposals(framework, signals, input));
   }
@@ -366,6 +376,20 @@ function proposedRuntime(framework: PhpFramework, signals: PhpRuntimeSignals): P
   if (framework !== "laravel") return "php-fpm";
   const server = signals.octane?.server;
   return server === undefined ? "frankenphp-octane" : OCTANE_RUNTIMES[server].runtime;
+}
+
+/**
+ * The line that names the Swoole release OpsCrew's image installs, for an app whose Composer
+ * packages require it: Composer refuses to install them on a release their constraint leaves out.
+ * Undefined for an app that requires neither extension.
+ */
+function swooleVersionNote(
+  extension: "openswoole" | "swoole",
+  needs: Pick<PhpNeeds, "extensions">,
+): string | undefined {
+  if (!needs.extensions.includes(extension)) return undefined;
+  const title = extension === "openswoole" ? "OpenSwoole" : "Swoole";
+  return `OpsCrew installs ${title} ${PECL_EXTENSIONS[extension].version}: the version the app's Composer packages ask for (ext-${extension}) must allow it, or the image's build fails.`;
 }
 
 /** The one Swoole extension the app's Composer packages require; undefined for none or both. */
@@ -584,6 +608,7 @@ function proposals(
     if (error instanceof OpsCrewError) return [];
     throw error;
   }
+  const note = extension === undefined ? undefined : swooleVersionNote(extension, input.needs);
   const cron =
     framework === "wordpress" && runtime === "php-fpm"
       ? wordpressCronJob(
@@ -607,6 +632,7 @@ function proposals(
     ...(cron === undefined
       ? []
       : [`  + processes.cron: ${cron.name} (${cron.schedule}: ${cron.command})`]),
+    ...(note === undefined ? [] : [note]),
   ];
 }
 

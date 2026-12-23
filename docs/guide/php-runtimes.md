@@ -484,6 +484,10 @@ npx opscrew design --set build.phpRuntime=swoole
   packages require one of them (`ext-swoole` or `ext-openswoole`), design takes that one, and
   refuses the other, since PHP can't load both. OpsCrew has no OpenSwoole for PHP 8.2: set
   `phpVersion` to 8.3 or later, or use `swoole`.
+- **Their versions.** The image has
+  <!-- opscrew:generated swoole-versions -->Swoole 6.3.1 or OpenSwoole 26.11.1<!-- /opscrew:generated -->.
+  The version your Composer packages ask for (`ext-swoole` or `ext-openswoole`) must allow it, or the
+  build fails.
 - **`config/octane.php` needs `state_file`.** Octane publishes it since version 2.18. An app whose
   file is older gets a warning from design, and `npx opscrew adapt` shows the line to add. Without
   it the container doesn't start, and its log says why.
