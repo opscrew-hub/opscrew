@@ -61,7 +61,8 @@ Dockerfile.
 - **Locked packages.** The build installs what the lockfile names, and stops when it is out of date.
 - **Workers, cron jobs and the release command** run from the same image with their own command
   (see [Workers and cron jobs](workers-and-cron.md)). Design warns about a command whose program
-  the image doesn't have, such as `npm` in the Bun image.
+  the image doesn't have, such as `npm` in the Bun image. It reads the command itself, not a script
+  the command runs: what `migrate.sh` or a script of package.json starts is yours to check.
 
 ### Finishing requests on a deploy
 
@@ -108,6 +109,10 @@ Never trust every address (`true`): a visitor could then pose as another one. Se
   container's memory, so Node.js frees memory before the system stops the app. A
   `--max-old-space-size` in the app's own `NODE_OPTIONS` stays as it is.
 - **Next.js** keeps its image and fetch cache in `/tmp`, so it is empty after each deploy.
+- **Pages Next.js makes again** (`revalidate`) stay in memory, since the app can't write its own
+  files. Each container makes its own, and starts again from the build's pages after a restart.
+  Next.js logs `Failed to update prerender cache` each time. To stop that, set
+  `experimental: { isrFlushToDisk: false }` in `next.config.js`.
 
 ## Bun
 
@@ -117,11 +122,12 @@ Never trust every address (`true`): a visitor could then pose as another one. Se
 - **No downloads at run time.** Bun can install missing packages while the app runs. OpsCrew turns
   that off.
 - **Development packages** stay out of the image, unless the release command runs one of the
-  packages' tools (`bunx prisma migrate deploy`): then they stay in it.
+  packages' tools (`bunx --no-install prisma migrate deploy`): then they stay in it.
 - **The `prepare` script** of your package.json runs in the build, and not a second time for the
   production packages.
-- **Commands.** Write `bun run <script>` and `bunx --no-install <tool>`. The image has no npm, npx,
-  pnpm or Yarn.
+- **Commands.** Write `bun run <script>` and `bunx --no-install <tool>`: without `--no-install`,
+  `bunx` downloads a tool the image lacks when the command starts, and design warns. The image has
+  no npm, npx, pnpm or Yarn.
 
 ## Deno
 
@@ -134,6 +140,10 @@ Never trust every address (`true`): a visitor could then pose as another one. Se
   out.
 - **npm packages with install scripts.** Deno doesn't run those scripts, and OpsCrew doesn't turn
   them on.
+- **Fastify's logger and pino don't work.** pino reads the machine's name when it is loaded, which
+  Deno allows only with `--allow-sys`, and OpsCrew never gives that. With `Fastify({ logger: true })`
+  the app stops when it starts. Leave `logger` out and log with `console`, or run the app on Node.js
+  or Bun. Design warns when the app uses either package.
 
 ### Permissions
 
@@ -164,11 +174,38 @@ can:
   would have none of Deno's limits. Design also refuses a worker, cron job or release command that
   asks for them, or for every permission.
 - **A folder that a volume keeps** needs `write=<folder>`. Design warns with the line to add.
-- **Your workers and cron jobs** name their own permissions in their commands.
+- **Your workers, cron jobs and release command** name their own permissions, in a form OpsCrew can
+  read: see [Commands that run Deno](#commands-that-run-deno).
 - **An empty list** allows nothing, which is enough for an app started with `deno serve` that reads
   no files or environment variables.
 
 The plan's hash covers the list, so a wider permission always shows up in a plan you approve.
+
+### Commands that run Deno
+
+A worker, cron job or release command that runs Deno names its permissions itself, so design reads
+it in full and refuses one it can't. Write it as one of these:
+
+```bash
+deno run --cached-only --frozen --allow-net --allow-env=DATABASE_URL worker.ts
+deno task worker        # a task of the app's folder, itself written as on this list
+cd jobs && MODE=nightly deno run --cached-only --allow-read=/app clean.ts
+```
+
+- **Before `deno`:** only `cd <folder> &&` and `NAME=value`. Put a time limit or a condition in the
+  script instead of `timeout` or `if`. Variables that change which program runs (`PATH`,
+  `NODE_OPTIONS`, `LD_…`) and most `DENO_…` ones are refused.
+- **After `deno`:** `run`, `serve` or `task`. `deno x`, `dx`, `deno eval`, `deno repl` and `deno test`
+  are refused.
+- **Permissions:** `--allow-net`, `--allow-env`, `--allow-read` and `--allow-write`, or `-N`, `-E`,
+  `-R` and `-W`, with a list after `=` or without one. `-A`, `--allow-all`, `-P` and
+  `--permission-set` are refused.
+- **Other flags:** the common ones that give Deno nothing, such as `--config`, `--import-map`,
+  `--env-file`, `--no-prompt`, `--unstable-kv` and the `--deny-` ones. Design names a flag it
+  doesn't take.
+- **The file** needs its extension, so it can't be mistaken for a task. Arguments may follow it.
+
+OpsCrew doesn't open the file: what `worker.ts` does stays within the permissions of its command.
 
 ## Private npm packages
 
@@ -192,13 +229,14 @@ app:
       buildSecret: true
 ```
 
-The token is in no layer of the image, no build argument, and not in the running app's environment.
+In Bun's own `bunfig.toml`, write `token = "$NPM_TOKEN"`. The token is in no layer of the image, no build argument, and not in the running app's environment.
 The packages' own install scripts run in that step and can read it, as on your computer. It is the
 only build secret these Dockerfiles take: an app that needs another one builds with your own
 Dockerfile, and design proposes no runtime for it.
 
-A settings file with a token written in it stays out of the image, and design says so. Revoke that
-token and give the new one as above.
+A settings file with a token or password written in it stays out of the image, and design says so.
+That goes for every `.npmrc`, `.yarnrc.yml`, `bunfig.toml` and `.bunfig.toml` in the repository, not
+only the app's own folder. Revoke that token and give the new one as above.
 
 ## What the security scan checks
 
@@ -208,9 +246,9 @@ token and give the new one as above.
 |---|---|
 | `js-runtime/deno-allow-all` | Deno started with every permission |
 | `js-runtime/deno-sandbox-escape` | `--allow-run`, `--allow-ffi` or `--allow-sys` |
-| `js-runtime/uncached-imports` | a server that may download code while it runs |
+| `js-runtime/uncached-imports` | a server that may download code while it runs, `bunx` without `--no-install` included |
 | `js-runtime/unfrozen-install` | an install that may take other versions than the lockfile's |
-| `js-runtime/node-env` | `NODE_ENV` missing, or not `production` |
+| `js-runtime/node-env` | `NODE_ENV` missing, or not `production`; not asked of an image for development, such as `Dockerfile.dev` |
 
 This works today, whether or not a runtime is available. It reads the Dockerfile only: the flags of
 a task that `deno task` runs are in `deno.json`, where the scan doesn't look.

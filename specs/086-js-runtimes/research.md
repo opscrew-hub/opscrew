@@ -73,3 +73,18 @@ Read in the official documentation, and tried with the release binaries of Bun 1
   (<https://usefresh.dev/docs/deployment/docker>); it answered with only `env` and `read`.
 - **Health probes:** `bun -e` for Bun. `deno eval` has every permission, so Deno's probe is a script
   in a `data:` URL with `--allow-net` for the app's own port only.
+- **Deno's command line:** permission flags take a list only after `=`, while `--config`, `--import-map`,
+  `--location`, `--seed`, `--host`, `--port`, `--log-level`, `--cert` and `--ext` also take the next
+  word; `deno run <name>` can start a task; `deno eval` allows everything
+  (<https://github.com/denoland/deno/blob/v2.9.9/libs/cli_parser/src/defs.rs> and `convert.rs`).
+  `deno x` gives a package every permission unless it is given some or `-P`
+  (<https://docs.deno.com/runtime/reference/cli/x/>). The `DENO_…` variables are in
+  <https://docs.deno.com/runtime/reference/env_variables/>.
+- **Tokens in Bun's settings:** `bunfig.toml` holds `token`, `password` or a login in the registry's
+  address, each a literal or `"$variable"` (<https://bun.sh/docs/runtime/bunfig>).
+- **pino on Deno:** pino 10 calls `os.hostname()` when it is loaded, which Deno allows only with
+  `--allow-sys`; Fastify 5 loads pino only when its logger is on (read in both packages' source).
+- **Next.js regeneration in a read-only image:** Next.js 16.5.3 keeps a regenerated page in memory
+  first, then fails to write it to `.next/server/app` and logs `Failed to update prerender cache`;
+  `experimental.isrFlushToDisk: false` stops the write. On SIGTERM it finishes the requests in
+  flight and exits with 143 (read in its source; `images.docker.test.ts` checks both).
