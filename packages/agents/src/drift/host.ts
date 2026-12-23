@@ -167,8 +167,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "copy-control": "Copy-control command and forced SSH key (/usr/local/sbin/opscrew-copy-control)",
   "crash-loop": "Crash-loop auto-rollback controller (units, script, bundle and recipe)",
   autoscale: "Bounded autoscaling controller (units, script, bundle and recipe)",
-  "autoscale-pool":
-    "On-demand cloud pool OpenTofu root, bounded helper script, and root-only pool secrets",
+  "autoscale-pool": "The on-demand pool's credential on app",
 };
 
 const RUNTIME_FILES_TITLE = "OpsCrew's runtime files of the app";
@@ -965,9 +964,7 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
         "The bounded autoscaling controller's recipe, units, script, bundle or timer differs from the approved plan.",
       ];
     case "autoscale-pool":
-      return [
-        "The on-demand cloud pool OpenTofu root, helper script, or root-only pool secrets differ from the approved plan.",
-      ];
+      return ["The on-demand pool's credential on app is missing or isn't the approved one."];
   }
 }
 
@@ -1030,8 +1027,9 @@ export function containerDifferences(
     });
   }
   const oneShot = oneShotServices(plan);
-  // The autoscaler stops and starts a scaled worker's copies itself (100); its status says which.
+  // The autoscaler stops and starts the copies it scales itself (100); its status says which.
   const scaled = new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
+  if (plan.scaling?.autoscale?.statelessCopies.includes(server)) scaled.add("app");
   const stopped = containers
     .filter((c) => {
       const svc = containerService(plan.app.name, c.name) ?? "";

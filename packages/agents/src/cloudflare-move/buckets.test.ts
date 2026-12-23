@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { canonicalJson, findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
@@ -14,7 +15,7 @@ import {
 } from "./buckets";
 import { APP_BUCKET, BACKUPS_BUCKET, type BucketWorld, bucketWorld } from "./buckets.fakes";
 import { moveFolder, recordedHash, recordHash } from "./paths";
-import { markWindow, readAppProgress, recordWindowStop } from "./progress";
+import { appProgressFile, markWindow, readAppProgress, recordWindowStop } from "./progress";
 import { asScript } from "./record.fakes";
 import { FINISH_COMMAND, MOVE_COMMAND } from "./texts";
 
@@ -367,7 +368,7 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       await markWindow(w.deps, "pointingAt");
       const error = await caught(bucketWindow(w.session, w.environment, stepOne(w, "deploy")));
       expect(error.message).toBe(
-        "Pointing shop (prod) at the new Cloudflare account failed again: The deploy step failed. Its bucket's last changes are in the new account and its settings point there, so OpsCrew does not go back: the app runs on the new account's settings, or is down until its deploy succeeds.",
+        "Pointing shop (prod) at the new Cloudflare account failed again: The deploy step failed. Its bucket's last changes are in the new account and its settings point there, so OpsCrew does not go back: the app runs on the new account's settings, or is down until its deploy succeeds. Don't start it with `opscrew start` until then: it would run on the old settings.",
       );
       expect(error.hint).toBe(`Then run \`${FINISH_COMMAND}\` again: it completes the switch.`);
       expect(w.trail).toEqual(["secrets", "deploy"]);
@@ -382,7 +383,7 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
         w.trail.length = 0;
         const error = await caught(bucketWindow(w.session, w.environment, stepOne(w, "deploy")));
         expect(error.message).toBe(
-          "Pointing shop (prod) at the new Cloudflare account failed: The deploy step failed. Its bucket's last changes are in the new account and its settings point there, so OpsCrew does not go back: the app runs on the new account's settings, or is down until its deploy succeeds.",
+          "Pointing shop (prod) at the new Cloudflare account failed: The deploy step failed. Its bucket's last changes are in the new account and its settings point there, so OpsCrew does not go back: the app runs on the new account's settings, or is down until its deploy succeeds. Don't start it with `opscrew start` until then: it would run on the old settings.",
         );
         expect(error.hint).toBe(`Then run \`${FINISH_COMMAND}\` again: it completes the switch.`);
         expect(w.trail).toEqual([
@@ -512,6 +513,23 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       );
     });
 
+    it("doesn't start while a database's promotion is being published, whose pause it would end", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND });
+      const promoted = JSON.stringify({
+        "shop/prod": { reason: "promote", since: "2026-10-11T11:00:00.000Z", db: "db" },
+      });
+      w.github.variables.set(DEPLOY_PAUSED_VARIABLE, promoted);
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("Nothing was changed.");
+      // The switch is over by the finish, and provision waits for the move: neither is offered.
+      expect(error.hint).not.toContain("--abort");
+      expect(error.hint).toContain("no command publishes");
+      expect(error.hint).toContain("can start the database's old primary again");
+      expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(promoted);
+      expect(w.trail).toEqual([]);
+    });
+
     it("says after a refused window that the copies stopped by hand stay stopped", async () => {
       const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "worker" });
       w.copies.clear();
@@ -555,6 +573,145 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       expect(w.trail).toEqual(["secrets", "deploy"]);
     });
 
+    describe("its hold of the app (100)", () => {
+      const HELD = "move cloudflare:2026-01-01T00:00:00.000Z";
+      const scaled = { command: FINISH_COMMAND, copies: "worker", scaled: true } as const;
+
+      it("holds the app from before it stops until its settings point at B, and stops what the autoscaler runs", async () => {
+        const w = await bucketWorld("cloud", { ...scaled, trailHolds: true });
+        const one = stepOne(w);
+        const seen: unknown[] = [];
+        const deploy = one.pointAtB.deploy;
+        one.pointAtB.deploy = async () => {
+          seen.push(w.holds.app.line, w.holds.copy.line, w.holds.app.stopped);
+          await deploy();
+        };
+        expect(await bucketWindow(w.session, w.environment, one)).toBeUndefined();
+        expect(w.trail).toEqual([
+          "rclone size",
+          "app: hold",
+          "web-2: hold",
+          "web-2: stop worker",
+          "stop app",
+          "stop worker",
+          "rclone sync",
+          "secrets (deploys paused)",
+          "web-2: release",
+          "app: release",
+          "deploy",
+        ]);
+        // No hold refuses the deploy, and the app counts as stopped until it starts it.
+        expect(seen).toEqual([
+          undefined,
+          undefined,
+          expect.stringContaining('"runId":"move-cloudflare"'),
+        ]);
+        const details = w.handler.requests.at(-1)?.details;
+        expect(details).toContain("hold the app (.snapshots/.held and .stopped in its folder)");
+        expect(details).toContain("on server web-2: stop worker, where the autoscaler runs it");
+        expect(w.leaks()).toBe(false);
+      });
+
+      it("ends with a window that rolls back, once the app and the copies it stopped run again", async () => {
+        const w = await bucketWorld("cloud", { ...scaled, trailHolds: true });
+        w.r2.fail = (verb) =>
+          verb === "sync" ? { exitCode: 1, stdout: "", stderr: "timed out" } : undefined;
+        const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+        expect(error.message).toContain("runs again on the current Cloudflare account's bucket");
+        expect(w.trail.slice(-5)).toEqual([
+          "start app",
+          "start worker",
+          "web-2: start worker",
+          "web-2: release",
+          "app: release",
+        ]);
+        expect([w.holds.app.line, w.holds.copy.line, w.holds.app.stopped]).toEqual([
+          undefined,
+          undefined,
+          undefined,
+        ]);
+        // Nothing was stopped by hand.
+        expect(w.deps.reporter.text()).not.toContain("Copies you stopped by hand");
+      });
+
+      it("leaves what the autoscaler had stopped stopped, and ends the hold an interrupted run left", async () => {
+        const w = await bucketWorld("cloud", scaled);
+        w.copies.clear();
+        w.holds.app.active = { workers: { worker: ["app"] } };
+        w.holds.app.line = HELD;
+        w.holds.copy.line = HELD;
+        await recordWindowStop(w.deps, "prod");
+        await recoverWindow(w.session, w.environment, async () => undefined);
+        expect(w.trail).toEqual(["start app", "start worker"]);
+        expect([w.holds.app.line, w.holds.copy.line]).toEqual([undefined, undefined]);
+        expect(await windowOf(w)).toBeUndefined();
+
+        // One that stopped after the settings pointed at B goes forward, without the hold.
+        w.holds.app.line = HELD;
+        await recordWindowStop(w.deps, "prod");
+        await markWindow(w.deps, "pointingAt");
+        expect(await bucketWindow(w.session, w.environment, stepOne(w))).toBeUndefined();
+        expect(w.holds.app.line).toBeUndefined();
+      });
+
+      it("doesn't start while something else holds the app, whose hold stays", async () => {
+        const w = await bucketWorld("cloud", { command: FINISH_COMMAND });
+        w.holds.app.line = "";
+        const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+        expect(error.message).toContain("A restore holds the app on the app's server");
+        expect(w.holds.app.line).toBe("");
+        expect(w.trail).toEqual(["rclone size"]);
+        expect(await windowOf(w)).toBeUndefined();
+        expect(w.paused()).toEqual({ deploys: false, check: false });
+      });
+
+      it("records the window before it takes the hold, so an interruption meanwhile is recovered", async () => {
+        const w = await bucketWorld("cloud", scaled);
+        const at: unknown[] = [];
+        const answer = w.holds.app.answer.bind(w.holds.app);
+        let died = false;
+        w.holds.app.answer = (command, input) => {
+          const said = answer(command, input);
+          if (!died && input?.includes("take the app's hold") === true) {
+            died = true;
+            at.push(readFileSync(appProgressFile(w.deps.paths), "utf8"));
+          }
+          return said;
+        };
+        await bucketWindow(w.session, w.environment, stepOne(w));
+        expect(at).toEqual([expect.stringContaining("stoppedAt")]);
+
+        // It died right after the record: something else may hold the app since, and keeps it.
+        const again = await bucketWorld("cloud", scaled);
+        await recordWindowStop(again.deps, "prod");
+        again.holds.app.line = "";
+        const error = await caught(
+          recoverWindow(again.session, again.environment, async () => undefined),
+        );
+        expect(error.message).toContain("A restore holds the app on the app's server");
+        expect(again.trail).toEqual([]);
+        expect(await windowOf(again)).toBeDefined();
+        again.holds.app.line = undefined;
+        await recoverWindow(again.session, again.environment, async () => undefined);
+        expect(again.trail).toEqual(["start app", "start worker"]);
+        expect([again.holds.app.line, again.holds.app.stopped]).toEqual([undefined, undefined]);
+        expect(await windowOf(again)).toBeUndefined();
+      });
+
+      it("keeps the record while the hold of a window that didn't start can't be ended", async () => {
+        const w = await bucketWorld("cloud", scaled);
+        w.holds.copy.line = "";
+        const answer = w.holds.app.answer.bind(w.holds.app);
+        w.holds.app.answer = (command, input) =>
+          input?.includes("release the app's hold") === true
+            ? { exitCode: 255, stdout: "", stderr: "" }
+            : answer(command, input);
+        await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+        expect(w.deps.reporter.text()).toContain("The app may stay held until");
+        expect(await windowOf(w)).toBeDefined();
+      });
+    });
+
     it("a run that finds the app stopped before pointing at B starts it on A first, then repeats the window", async () => {
       const w = await bucketWorld("cloud", { command: FINISH_COMMAND });
       await firstCopies(w.session, w.environment);
@@ -578,7 +735,7 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
         "deploy",
       ]);
       expect(w.deps.reporter.text()).toContain(
-        "An earlier run stopped shop (prod) for the maintenance window",
+        "An earlier run began the maintenance window of shop (prod)",
       );
       expect((await windowOf(w))?.endedAt).toEqual(expect.any(String));
     });

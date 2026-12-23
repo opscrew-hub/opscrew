@@ -12,10 +12,13 @@ import { deployed, FakeAdviseGitHub, fakeServers, IPS, project } from "./__fixtu
 import { databaseCommand, databaseScript } from "./database";
 import { runAdvise } from "./run";
 
-/** psql's answer to the primary's reading: no standby connected, OpsCrew's slot at `walStatus`. */
-function reading(walStatus: string, safeWalSize: string): string {
+/**
+ * psql's answer to the primary's reading: OpsCrew's slot at `walStatus`, and the standby streaming
+ * when `connected`.
+ */
+function reading(walStatus: string, safeWalSize: string, connected = false): string {
   const parts: [string, string[][]][] = [
-    ["replication", []],
+    ["replication", connected ? [["app", "streaming", "0.1", "0"]] : []],
     ["slots", [["opscrew_app", "f", walStatus, safeWalSize, walStatus === "lost" ? "" : "999"]]],
     ["size", [["52428800"]]],
     ["wal", [["1073741824", "1764633600.5"]]],
@@ -106,11 +109,18 @@ describe("runAdvise: a database's standby", () => {
     });
   });
 
-  it("proposes nothing at reserved or extended", async () => {
-    expect(ids((await advise(replicaPlan(), reading("reserved", "8589934592"))).report)).toEqual(
-      [],
-    );
-    expect(ids((await advise(replicaPlan(), reading("extended", "-1"))).report)).toEqual([]);
+  it("says a standby that isn't connected to its primary", async () => {
+    const { report } = await advise(replicaPlan(), reading("reserved", "8589934592"));
+    expect(ids(report)).toEqual(["db.data.replica-stopped"]);
+  });
+
+  it("proposes nothing for a connected one at reserved or extended", async () => {
+    for (const answer of [
+      reading("reserved", "8589934592", true),
+      reading("extended", "-1", true),
+    ]) {
+      expect(ids((await advise(replicaPlan(), answer)).report)).toEqual([]);
+    }
   });
 
   it("does not read a fenced old primary", async () => {

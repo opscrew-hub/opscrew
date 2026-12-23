@@ -619,7 +619,7 @@ async function rotate(
       phase: "provision",
     });
     ctx.stdout(
-      rotated.outcome.applied
+      rotated.applied
         ? `Rotated the on-demand cloud pool controller token for ${plan.app.name}.\n`
         : `The on-demand cloud pool controller token for ${plan.app.name} is already up to date.\n`,
     );

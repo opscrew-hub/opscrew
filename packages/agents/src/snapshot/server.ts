@@ -67,6 +67,7 @@ import { serverShell } from "../status/servers";
 import { checkHealth, siteUrl, type VerifyCheckContext } from "../verify/checks";
 import { defaultDnsResolver, defaultTlsConnect } from "../verify/net";
 import { READ_TIMEOUT_MS } from "./hosts";
+import { requireNoOtherChange } from "./other-hold";
 import { cloudProviders, type ProviderSnapshot, providerSnapshots, serverApi } from "./provider";
 import {
   NOTHING_TAKEN,
@@ -704,7 +705,8 @@ export async function appHealth(
 
 /**
  * `opscrew restore --server <id>` on the environment `deps` belong to: refused on own servers
- * OpsCrew did not create, Portainer, this computer and while a deploy or a move runs; otherwise
+ * OpsCrew did not create, Portainer, this computer and while a deploy or a move runs, or a
+ * promotion or anything else holds the app ({@link requireNoOtherChange}); otherwise
  * finds the whole-server snapshot `id` among those OpsCrew took of the app's servers, asks the
  * destroy-grade approval (`allowDestroy`, the server's name typed, `--confirm <name>` in a script;
  * its hash covers the snapshot, the server and the text), rebuilds that server from it in place through its
@@ -771,11 +773,12 @@ export async function restoreServerSnapshot(
     });
   }
   const keys = await restoredKeys(run, found.entry);
-  const relogin = await plannedRelogin(run, found.entry, async () => {
+  const repository = async () => {
     const api = services.github === undefined ? await githubClientFromToken(deps) : services.github;
     if (!api) throw new Error("requireNoDeployOrMove checks the GitHub token first.");
     return { api, ...(await githubCoordinates(gitClient(deps))) };
-  });
+  };
+  const relogin = await plannedRelogin(run, found.entry, repository);
   const standbys = restoredStandbys(run.plan, extra?.name ?? APP_SERVER, flags);
   const lines = restoreLines(
     found,
@@ -804,6 +807,16 @@ export async function restoreServerSnapshot(
   if (relogin !== undefined) {
     await requireNoOtherPause(deps, relogin.github, run.plan, { own: hash, again, flags });
   }
+  const github = await repository();
+  const unread = new Set<string>();
+  const requireAlone = () =>
+    requireNoOtherChange(run, github, {
+      server: extra?.name ?? APP_SERVER,
+      own: hash,
+      again,
+      unread,
+    });
+  await requireAlone();
   const approval = await deps.approvals.request({
     kind: "remote-exec",
     title: `Rebuild the ${noun} ${server.name} of ${environment} from the snapshot ${id}`,
@@ -831,6 +844,8 @@ export async function restoreServerSnapshot(
       detail: deps.redactor.redact(detail),
     });
   const rebuild = async (): Promise<RestoredServer> => {
+    // Again, since the approval, and the wait for a running deploy, may have taken long.
+    await requireAlone();
     deps.reporter.step(
       `Rebuilding the ${noun} ${server.name} from the snapshot ${id} (this can take several minutes)`,
     );
@@ -896,6 +911,8 @@ export async function restoreServerSnapshot(
     return { ...result, checked: true };
   };
   if (relogin === undefined) return rebuild();
+  // Pausing the deploys replaces the pause there now.
+  await requireAlone();
   return withDeploysPausedUntilDone(
     deps,
     relogin.github,

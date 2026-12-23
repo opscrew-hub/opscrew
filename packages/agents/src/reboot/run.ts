@@ -7,6 +7,7 @@
  * longer matches. Refuses every target where OpsCrew created no server, and while a deploy or a
  * move runs.
  */
+import { UNLOCKED_BUT_HELD } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, AppServer, ServerSnapshotApi } from "@opscrew/contracts";
 import {
   canonicalJson,
@@ -25,7 +26,7 @@ import {
 import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
-import { isDataEncrypted, lockedSentenceForPlan, runUnlockScript } from "../crypt";
+import { isDataEncrypted, lockedSentenceForPlan, runUnlockScript, type UnlockHold } from "../crypt";
 import { destroyTexts } from "../destroy/texts";
 import { refusedBeforeChange } from "../previews/host";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -399,6 +400,7 @@ export async function rebootServer(
 
   await powerCycle(run, provider, api, server, planHash);
   let unlocked = false;
+  let hold: UnlockHold | undefined;
   if (encrypted && dataKey !== undefined) {
     deps.reporter.step("Waiting for SSH and unlocking the encrypted data (up to 5 minutes)");
     const remote = await pollUntil(
@@ -432,7 +434,7 @@ export async function rebootServer(
         },
       );
     }
-    await runUnlockScript(deps, {
+    const { held } = await runUnlockScript(deps, {
       remote,
       app: plan.app.name,
       key: dataKey.key,
@@ -441,12 +443,19 @@ export async function rebootServer(
       flags,
     });
     unlocked = true;
+    hold = held;
   }
   const result = {
     server: { provider, id: server.id, name: server.name },
     ...(encrypted ? { unlocked } : {}),
   };
   const rebooted = `Rebooted the ${noun} ${server.name} of ${environment} at ${profile.displayName}`;
+  if (hold !== undefined) {
+    deps.reporter.warn(
+      `${rebooted} and unlocked the encrypted data. ${hold.who}${UNLOCKED_BUT_HELD} ${hold.end}`,
+    );
+    return { ...result, checked: false };
+  }
   if (!checksApp) {
     deps.reporter.success(
       encrypted && appStopped

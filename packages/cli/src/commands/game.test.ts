@@ -302,6 +302,7 @@ describe("opscrew game migrate non-interactive approvals", () => {
         repo: "armar",
         github: { fileText: async () => undefined },
         githubApi: {
+          getRepoVariable: async () => undefined,
           dispatchWorkflow: async () => ({
             runId: 1,
             url: "https://github.com/acme/armar/actions/runs/1",
@@ -330,6 +331,7 @@ describe("opscrew game migrate non-interactive approvals", () => {
         repo: "armar",
         github: { fileText: async () => undefined },
         githubApi: {
+          getRepoVariable: async () => undefined,
           dispatchWorkflow: async () => ({
             runId: 1,
             url: "https://github.com/acme/armar/actions/runs/1",

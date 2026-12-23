@@ -340,19 +340,24 @@ describe("workers that scale on their queue (100)", () => {
 });
 
 describe("steps ordering and autoscaler parked copies (T7902)", () => {
-  it("orders stop (copies -> app -> extras; stateless then data -t 120), start (extras -> app -> copies; data --wait then stateless) and restart", () => {
+  it("orders stop (app's processes -> copies -> app's services -> extras; stateless then data -t 120), start (extras -> app -> copies; data --wait then stateless) and restart", () => {
     const plan = multiServerPlan();
     const whole = selection(plan, "stop");
 
     const stopPlan = steps(plan, "stop", whole);
     expect(stopPlan.actions).toEqual([
+      {
+        server: "app",
+        phase: "stop",
+        steps: [{ verb: "stop", services: ["app", "mailer", "cron"] }],
+      },
       { server: "web-2", phase: "stop", steps: [{ verb: "stop", services: ["app", "mailer"] }] },
       { server: "web-3", phase: "stop", steps: [{ verb: "stop", services: ["app"] }] },
       {
         server: "app",
         phase: "stop",
         steps: [
-          { verb: "stop", services: ["app", "mailer", "cron", "db-pooler"] },
+          { verb: "stop", services: ["db-pooler"] },
           { verb: "stop", services: ["db"], timeoutSeconds: 120 },
         ],
       },
@@ -365,6 +370,13 @@ describe("steps ordering and autoscaler parked copies (T7902)", () => {
         ],
       },
     ]);
+
+    // Without copies, one step on the app's server; one service, wherever it runs.
+    const alone = steps(testPlan(), "stop", selection(testPlan(), "stop")).actions;
+    expect(alone.map((a) => a.server)).toEqual(["app"]);
+    expect(
+      steps(plan, "stop", selection(plan, "stop", "mailer")).actions.map((a) => a.server),
+    ).toEqual(["app", "web-2"]);
 
     // Start with web-3 parked by the autoscaler (only web-2 active).
     const startPlan = steps(plan, "start", selection(plan, "start"), { activeCopies: ["web-2"] });

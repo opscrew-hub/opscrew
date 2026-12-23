@@ -141,7 +141,9 @@ npx opscrew restore 20261106T190000Z --only db
 A restore puts the snapshot's data back exactly as it was and keeps the version that runs. While
 it runs, the app's requests wait and the app stops until its data is back:
 
-1. OpsCrew reads the snapshot and checks it, before any change (see below).
+1. OpsCrew reads the snapshot and checks it, before any change (see below). While a credential
+   rotation, a move or a database promotion holds the app, it refuses and names the command that
+   ends that first.
 2. It asks you to approve the restore, like a [destroy](environments.md#removing-an-environment):
    it says what is lost, everything written since the snapshot, and you type the app's name
    (`shop-staging` for staging, `shop` for prod).
@@ -385,7 +387,10 @@ npx opscrew restore --server <id>                  # rebuild the server from it
 - **Restoring rebuilds the server in place** from the snapshot: its disk is replaced, so everything
   written since, the app's data, version and settings included, is lost for good. Its addresses
   and firewall stay. You type the server's name to approve it (in a script, see
-  [In a script](#in-a-script)).
+  [In a script](#in-a-script)). It is refused while a move or a database promotion pauses the app's
+  deploys, and while a rotation, a move or a promotion holds the app on that server or the app's
+  own; a server that no longer answers is restored all the same, with a warning that OpsCrew
+  couldn't look there.
   At Hetzner, OpsCrew lifts the server's delete and rebuild protection for the rebuild and sets it
   again right after, whether the rebuild succeeds or fails. Then it checks that the app answers,
   as `opscrew verify` does. The next `opscrew provision` doesn't replace the rebuilt server.

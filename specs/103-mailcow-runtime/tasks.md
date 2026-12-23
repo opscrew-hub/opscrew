@@ -15,18 +15,18 @@
 
 ## Wave 2: the server
 
-- [ ] **T10304 Host steps.** Install, admin password, opening the ports, removal.
+- [x] **T10304 Host steps.** Install, admin password, opening the ports, removal.
   - Owns: `packages/connectors/ssh-host/src/**`, `packages/iac-templates/src/pins.ts`
   - Accept: FR-10303 to FR-10307, D2 to D6, SC-10302, SC-10303
   - Effort: high
-- [ ] **T10305 Provision, DNS, verify, status, drift and destroy.**
+- [x] **T10305 Provision, DNS, verify, status, drift and destroy.**
   - Owns: `packages/agents/src/{provision,domain,dns,verify,status,drift,destroy}/**`
   - Accept: FR-10308 to FR-10310, FR-10313, FR-10314, SC-10301
   - Effort: high
 
 ## Wave 3: data and guide
 
-- [ ] **T10306 Snapshots and restore.**
+- [x] **T10306 Snapshots and restore.**
   - Owns: `packages/agents/src/snapshot/**`, `packages/iac-templates/src/**`
   - Accept: FR-10311, FR-10312, D8
   - Accept also (lead, 2026-12-23): a restore closes the ports first, then runs the admin password
@@ -34,7 +34,7 @@
     marker is never trusted. The snapshot holds `mailcow.conf` with the volumes. FR-10308's DMARC and
     old-value rules, and what `rotate` says for mailcow's passwords, are built here too.
   - Effort: high
-- [ ] **T10307 Guide page.** Install, first login, sending mail per provider, updates, restore.
+- [x] **T10307 Guide page.** Install, first login, sending mail per provider, updates, restore.
   - Owns: `docs/guide/**`
   - Effort: low
 

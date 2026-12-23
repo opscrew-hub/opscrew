@@ -30,13 +30,7 @@ import { cloudflareRulesDrift } from "./cloudflare-rules";
 import { dataCryptDrift } from "./crypt";
 import { firewallDrift } from "./firewalls";
 import { gameMigrationDriftNote } from "./game-migrate";
-import {
-  AREA_TITLES,
-  cloudRunnerDrift,
-  type HostDrift,
-  ownHostDrift,
-  serverComponentDrift,
-} from "./host";
+import { cloudRunnerDrift, type HostDrift, ownHostDrift, serverComponentDrift } from "./host";
 import {
   compareInfrastructure,
   driftEngine,
@@ -49,6 +43,7 @@ import { linuxGsmDrift } from "./linuxgsm";
 import { mailServerDrift } from "./mail-server";
 import { monitoringDrift } from "./monitoring";
 import { ownSwarmDrift } from "./own-swarm";
+import { poolProjectDrift } from "./pool";
 import { portainerDrift } from "./portainer";
 import { appZoneDrift, previewRecipeDrift } from "./previews";
 import { providerBackupsNotes } from "./provider-backups";
@@ -331,28 +326,11 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
 
   // 5d2. On-demand autoscaling cloud pool (ADR 0042 D5): re-probe controller token isolation read-only
   // so resources added to the pool project after provisioning are flagged as drift.
-  const poolReprobe = await reprobeAutoscalePoolToken(
-    deps,
-    plan,
-    services.poolConnector !== undefined ? { connector: services.poolConnector } : undefined,
-  );
-  if (poolReprobe?.status === "failed") {
-    host = {
-      ...host,
-      differences: [
-        ...(host?.differences ?? []),
-        {
-          area: "autoscale-pool",
-          title: AREA_TITLES["autoscale-pool"],
-          detail: `${poolReprobe.detail} Remove the foreign resource(s) from the pool project or rotate the token with \`opscrew rotate${flag} controller-token\`.`,
-          restoredByProvision: false,
-        },
-      ],
-    };
-  } else if (poolReprobe?.status === "skipped") {
-    notes.push(poolReprobe.reason);
-  } else if (poolReprobe?.status === "error") {
-    notes.push(poolReprobe.detail);
+  const poolReprobe = await reprobeAutoscalePoolToken(deps, plan, { pool: services.serverPool });
+  const pool = poolProjectDrift(poolReprobe, flag);
+  notes.push(...pool.notes);
+  if (pool.difference !== undefined) {
+    host = { ...host, differences: [...(host?.differences ?? []), pool.difference] };
   }
 
   const workflows =

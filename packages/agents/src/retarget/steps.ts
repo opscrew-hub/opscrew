@@ -65,6 +65,7 @@ import {
   writeRenderedFiles,
 } from "../shared";
 import { requireBasicAuthSecret } from "../shared/app-secrets";
+import { requireDeploysRun } from "../shared/deploy-pause";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
@@ -837,7 +838,10 @@ function firstDeploy(session: MoveSession): DeployRun {
 export interface DispatchDeployWorkflowInput {
   readonly deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor">;
   readonly github: {
-    readonly api: Pick<RetargetGitHubApi, "dispatchWorkflow" | "waitForWorkflowRun">;
+    readonly api: Pick<
+      RetargetGitHubApi,
+      "dispatchWorkflow" | "waitForWorkflowRun" | "getRepoVariable"
+    >;
     readonly owner: string;
     readonly repo: string;
   };
@@ -875,6 +879,12 @@ export async function dispatchAndWaitDeployWorkflow(
   const workflowFile = posix.basename(plan.cicd.workflowPath);
   const branch = plan.cicd.branch;
   const digest = how.inputs[ROLLBACK_INPUTS.digest];
+  const paused = {
+    digest: digest !== undefined,
+    unchanged: how.still,
+    next: `Then run \`${again}\` again, or \`${abort}\` to undo the move.`,
+  };
+  await requireDeploysRun(input.github, plan, paused);
   deps.reporter.step(`Running the deploy workflow (${workflowFile} on ${branch}) ${how.purpose}`);
   let run: Awaited<ReturnType<typeof githubApi.waitForWorkflowRun>>;
   try {
@@ -928,6 +938,7 @@ export async function dispatchAndWaitDeployWorkflow(
       { hint: how.hint },
     );
   }
+  await requireDeploysRun(input.github, plan, { ...paused, ran: true });
   deps.reporter.success(`The deploy workflow succeeded (${run.htmlUrl}).`);
 }
 

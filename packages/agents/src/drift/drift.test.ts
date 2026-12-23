@@ -447,6 +447,31 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
     expect(text).not.toContain("changed outside OpsCrew");
   });
 
+  it("names the changed setting of a load balancer (100)", async () => {
+    const engine = new DriftEngine({
+      drift: [
+        drifted("module.load_balancer.hcloud_load_balancer_service.https", "update", [
+          "health_check",
+        ]),
+        drifted("module.load_balancer.hcloud_load_balancer.app", "update", [
+          "algorithm",
+          "load_balancer_type",
+        ]),
+      ],
+    });
+    const { deps, services } = await setup({ engine });
+    const report = await runDrift(deps, { services });
+    expect(report.clean).toBe(false);
+    const text = renderDriftReport(report);
+    expect(text).toContain(
+      "~ module.load_balancer.hcloud_load_balancer_service.https: health_check changed",
+    );
+    expect(text).toContain(
+      "~ module.load_balancer.hcloud_load_balancer.app: algorithm, load_balancer_type changed",
+    );
+    expect(text).toContain("`opscrew provision` would undo these changes");
+  });
+
   it("names a firewall the connector applies that differs at Contabo, with how it differs", async () => {
     const wanted = fakeWantedFirewall("contabo", "202611001");
     // The engine's own drift sorts after the firewall's, which is found later.

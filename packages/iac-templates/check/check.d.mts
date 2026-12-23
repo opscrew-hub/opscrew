@@ -71,6 +71,14 @@ export interface CheckEnvironment {
     server: string;
   };
   /**
+   * The app's PostgreSQL standbys (057) that were copied and stream: the app's folder in
+   * `/srv/apps`, the id of the primary's server, the PostgreSQL service, the standby's server in the
+   * plan (its name at the primary) and its replication slot. Absent without one the check can read.
+   */
+  standbys?: { app: string; server: string; service: string; standby: string; slot: string }[];
+  /** Autoscaling creates servers for this environment, whose disks the check doesn't read. */
+  onDemand?: true;
+  /**
    * With `observability.check.credentials` on: the app's committed rotation record (its path from
    * the repository's root), the environment's name in it, the age in days from which a
    * credential's date opens an issue, the environment's first deploy (`since`, the date of a
@@ -139,8 +147,8 @@ export interface CheckIo {
   tlsDaysLeft(hostname: string, timeoutMs: number): Promise<number>;
   /** The server's answer over SSH with the check key: its {@link CHECK_COMMAND} output. */
   ssh(server: ServerReach, key: string): Promise<string>;
-  /** {@link CHECK_COMMAND}'s output on this machine. */
-  local(): Promise<string>;
+  /** {@link CHECK_COMMAND}'s output on this machine, or {@link STANDBY_CHECK_COMMAND}'s. */
+  local(standby?: boolean): Promise<string>;
   /** A file of the checkout, by its path from the repository's root; `undefined` when absent. */
   repoFile(path: string): Promise<string | undefined>;
   sleep(ms: number): Promise<void>;
@@ -161,8 +169,8 @@ export function tlsDaysLeft(hostname: string, timeoutMs: number): Promise<number
 /** The server's answer over SSH with the check key, from key files in `RUNNER_TEMP` removed afterwards. */
 export function sshRead(server: ServerReach, key: string): Promise<string>;
 
-/** {@link CHECK_COMMAND} on this machine. */
-export function localRead(): Promise<string>;
+/** {@link CHECK_COMMAND} on this machine, or {@link STANDBY_CHECK_COMMAND}. */
+export function localRead(standby?: boolean): Promise<string>;
 
 /**
  * The check key's forced command on each server (a copy of `CHECK_KEY_COMMAND` in
@@ -170,6 +178,14 @@ export function localRead(): Promise<string>;
  * `scheduled <app> at|id|after|running` lines, never the log's text. Read-only.
  */
 export const CHECK_COMMAND: string;
+
+/** {@link CHECK_COMMAND} on a server of an app with a PostgreSQL standby (feature 100). */
+export const STANDBY_CHECK_COMMAND: string;
+
+/** What is wrong with a PostgreSQL standby, in the scheduled check's and `advise`'s words. */
+export const STANDBY_ALERTS: Readonly<
+  Record<"stopped" | "unreserved" | "lost", { readonly title: string; readonly what: string }>
+>;
 
 /** Why the last scheduled drill failed, by its result. */
 export const DRILL_FAILURES: Readonly<Record<"not-restored" | "unhealthy" | "failed", string>>;
@@ -196,6 +212,7 @@ export const DRILL_HINT: string;
 export const CERTIFICATE_HINT: string;
 export const CONTROLLER_HINT: string;
 export const CRYPT_HINT: string;
+export const STANDBY_HINT: string;
 
 /** Parsed `scheduled <app> crypt ...` state from {@link CHECK_COMMAND}'s output. */
 export function parseCryptState(

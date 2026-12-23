@@ -33,6 +33,7 @@ import {
   DRILLS_CHECK_KEY_COMMAND,
   OLD_CHECK_KEY_LINE_RE,
   SNAPSHOTS_CHECK_KEY_COMMAND,
+  STANDBY_CHECK_KEY_LINE_RE,
 } from "./constants";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
@@ -48,7 +49,7 @@ const REPOSITORY = "acme/shop";
 /** The check key plan of `REPOSITORY` (or another repository) on a server. */
 function checkKeyPlan(
   runAs: "root" | "login",
-  change: { publicKey: string } | "off",
+  change: { publicKey: string; standby?: true } | "off",
   repository = REPOSITORY,
 ) {
   return change === "off"
@@ -188,6 +189,42 @@ describe("check-key", () => {
       expect(old.test(oldLine)).toBe(true);
       expect(old.test(oldLine.replace("$(stat", "X(stat"))).toBe(false);
     }
+  });
+
+  it("reads a PostgreSQL standby only when asked, in a line inspection and the deploy-key step know", async () => {
+    const check = ed25519PublicKey();
+    const line = checkKeyLine(check, REPOSITORY, undefined, true);
+    expect(line).not.toBe(checkKeyLine(check, REPOSITORY));
+    expect(line.split('"')).toHaveLength(3);
+    for (const root of [undefined, "/mnt/files"]) {
+      const [plain, standby] = [false, true].map((on) => checkKeyLine(check, REPOSITORY, root, on));
+      expect(new RegExp(CHECK_KEY_LINE_RE).test(standby as string)).toBe(true);
+      expect(new RegExp(STANDBY_CHECK_KEY_LINE_RE).test(standby as string)).toBe(true);
+      expect(new RegExp(STANDBY_CHECK_KEY_LINE_RE).test(plain as string)).toBe(false);
+      expect(new RegExp(OLD_CHECK_KEY_LINE_RE).test(standby as string)).toBe(false);
+    }
+    // Any other statement than OpsCrew's is not its line.
+    expect(new RegExp(CHECK_KEY_LINE_RE).test(line.replace("SELECT 1,", "SELECT 9,"))).toBe(false);
+
+    // The plan without a standby is the one it was, and with one the step writes that line.
+    const plain = checkKeyPlan("root", { publicKey: check });
+    expect(JSON.stringify(plain)).not.toContain("standby");
+    const fake = await ownServer();
+    await applyApproved(fake, plain);
+    expect((await inspectHost(fake)).deployUser).not.toHaveProperty("standbyCheckKeys");
+    const withStandby = checkKeyPlan("root", { publicKey: check, standby: true });
+    expect(withStandby.steps[0]?.reason).toContain("PostgreSQL primary with a standby");
+    await applyApproved(fake, withStandby);
+    expect(fake.users.get("deploy")?.keys).toEqual([DEPLOY_KEY, line]);
+    const facts = await inspectHost(fake);
+    expect(facts.deployUser).toMatchObject({
+      keys: [DEPLOY_KEY],
+      checkKeys: ["acme/shop"],
+      standbyCheckKeys: ["acme/shop"],
+    });
+    const rotated = DEPLOY_KEY.replace("FAKEFAKEFAKE", "ROTATEDROTAT");
+    await provision(fake, desiredFor(fake, { deploy: { user: "deploy", publicKey: rotated } }));
+    expect(fake.users.get("deploy")?.keys).toEqual([rotated, line]);
   });
 
   it("is removed alone by its undo, and by the last app's teardown (its own repository's only)", async () => {

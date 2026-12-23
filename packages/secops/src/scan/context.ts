@@ -38,29 +38,34 @@ async function insideGitCheckout(dir: string): Promise<boolean> {
 
 /**
  * Paths tracked by git under `root`, relative to `root` (`git ls-files -z` run in `root`, which
- * also works when `root` is a subfolder of the repository), or `undefined` when no `.git` entry
- * exists in `root` or above it, git is not installed or the command fails.
+ * also works when `root` is a subfolder of the repository), those of its submodules included, or
+ * `undefined` when no `.git` entry exists in `root` or above it, git is not installed or the
+ * command fails.
  */
 async function readGitTracked(
   root: string,
   runner: CommandRunner,
 ): Promise<ReadonlySet<string> | undefined> {
   if (!(await insideGitCheckout(root))) return undefined;
-  try {
-    const result = await runner.run("git", ["ls-files", "-z"], {
-      cwd: root,
-      timeoutMs: GIT_TIMEOUT_MS,
-    });
-    if (result.exitCode !== 0 || result.timedOut) return undefined;
-    return new Set(
-      result.stdout
-        .split("\0")
-        .map((file) => file.replace(/\\/g, "/"))
-        .filter((file) => file !== ""),
-    );
-  } catch {
-    return undefined;
+  // Without its submodules where git can't read one, or is too old to list them.
+  for (const args of [
+    ["ls-files", "-z", "--recurse-submodules"],
+    ["ls-files", "-z"],
+  ]) {
+    try {
+      const result = await runner.run("git", args, { cwd: root, timeoutMs: GIT_TIMEOUT_MS });
+      if (result.exitCode !== 0 || result.timedOut) continue;
+      return new Set(
+        result.stdout
+          .split("\0")
+          .map((file) => file.replace(/\\/g, "/"))
+          .filter((file) => file !== ""),
+      );
+    } catch {
+      return undefined;
+    }
   }
+  return undefined;
 }
 
 /** Absolute path for a repo-relative path; rejects paths that escape `root`. */

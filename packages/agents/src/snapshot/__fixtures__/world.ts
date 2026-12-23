@@ -104,6 +104,8 @@ export function splitStagingPlan(): DeployPlan {
 /** The fake deploy workflow's runs: none by default. */
 export function fakeRuns(runs: { status: string; htmlUrl: string }[] = []) {
   return {
+    // Nothing pauses the deploys.
+    getRepoVariable: async () => undefined,
     listWorkflowRuns: async () =>
       runs.map((run, index) => ({
         id: index + 1,

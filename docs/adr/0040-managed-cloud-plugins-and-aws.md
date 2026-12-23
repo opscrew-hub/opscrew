@@ -37,7 +37,7 @@ At the same time, **Constitution I and IV remain non-negotiable**: all approval 
   - Overrides work identically via interactive `opscrew design`, `opscrew design --set <component>.<field>=<value>`, or hand-editing `opscrew/plan.yaml` (re-validated, re-priced, diff shown before apply).
   - Guardrails are **on by default**: private database subnets (`publicly_accessible = false`), encryption at rest (KMS/AES-256), automated backups + PITR, S3 Block Public Access + CloudFront OAC, least-privilege IAM roles, explicit CloudWatch log retention (`14` or `30` days), and zero ACM Private CA. Relaxing any guardrail requires an explicit `exceptions[]` entry naming the guardrail and a plain-English reason — never silent.
 - **D7: Compute chosen per use case (no App Runner default).**
-  - `ec2-compose`: EC2 (`t4g.*`) + Docker Compose; plugs into the VPS/Compose seam and enables `opscrew retarget --to aws`.
+  - `ec2-compose`: EC2 (`t4g.*`) + Docker Compose; plugs into the VPS/Compose seam. (Corrected 2026-12-23: `opscrew retarget` to or from a cloud is not built and refuses, #531.)
   - `lightsail-containers`: flat-rate `$7–$10/mo` for lean single-container stateless web apps with built-in HTTPS endpoint and zero ALB/NAT/IPv4 surprises.
   - `ecs-fargate`: default for `balanced` and `production-ha` (web + workers, rolling zero-downtime deploys, private VPC networking, IAM task roles; uses ECS Express Mode where a single stateless web service fits, or standard ECS Service + shared ALB when pairing web + workers).
   - `ecs-ec2`: large steady workloads or GPU instances.

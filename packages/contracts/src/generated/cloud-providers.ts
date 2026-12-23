@@ -51,8 +51,7 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
       sourceFiltering: false,
     },
     controllerToken: {
-      isolation: "project",
-      envVar: "OPSCREW_CONTROLLER_HCLOUD_TOKEN",
+      envVars: ["OPSCREW_CONTROLLER_HCLOUD_TOKEN"],
     },
     volume: {
       minGb: 10,

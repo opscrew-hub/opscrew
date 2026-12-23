@@ -591,7 +591,8 @@ After a promotion, the line names the old primary's server instead, for example
   applied.
 - **The slot's state**, PostgreSQL's own word for how safe the kept changes are: `reserved` and
   `extended` are fine; `unreserved` means the primary keeps more than the limit for the standby and
-  may soon drop changes it still needs; `lost` means it has dropped them.
+  may soon drop changes it still needs; `lost` means it has dropped them. A slot that is gone counts
+  as `lost`.
 - **`npx opscrew advise`** warns at `unreserved`, with how much the primary can still write before
   the standby is lost, and asks you to check that the standby's server is on. A standby that
   connects again catches up by itself. At `lost` it explains that the standby must be copied again
@@ -823,13 +824,17 @@ standby is: writes the standby hasn't received yet don't reach the new primary. 
 written to the audit log:
 
 1. **The app's deploys pause**, so a deploy from the old files can't point the app back at the old
-   primary.
+   primary. The app is also held on its servers until the end, so no restore, `opscrew start` or
+   autoscaler touches it meanwhile; it counts as stopped on purpose in that time.
 2. **The old primary is stopped** (fenced): its database and pooler stop, and Docker won't start
    them again after a reboot. Two primaries never take writes at once.
 3. **The standby is promoted**, and OpsCrew checks that it takes a write.
 4. **The app is pointed at it**: its env files are rewritten on every server that runs it, and the
    app's processes restart, with the pooler beside the new primary.
-5. **The health route is checked.**
+5. **The health route is checked.** An app you had stopped with `npx opscrew stop` stays stopped:
+   its processes are created again on the new files without being started, and nothing is checked.
+   A single service you had stopped with `npx opscrew stop --service <name>` starts again, as it
+   does at each deploy.
 6. **`opscrew/plan.yaml` is rewritten:** the database's `server` is the former standby's server,
    `replica.server` the old primary's, and `deployment.replicas` says the old primary is stopped.
 
@@ -838,17 +843,47 @@ for a second typed name, the old server's, to confirm it is off: turn it off fir
 provider's console. In a script that is `--confirm-off <the old server>`. A database that comes
 back on that server later is stopped by the next deploy, since its folder holds no standby copy.
 
-If a step fails, the run stops, says what it did and prints the command that resumes it.
-`opscrew/plan.yaml` changes only at the end.
+If a step fails, the run stops and says what it did. Before the old primary is stopped, it also ends
+the hold and the pause that it began, so everything is as it was. After that, both stay, and the
+same command goes on from there. `opscrew/plan.yaml` changes only at the end. When it can see that
+another run went on with the same promotion meanwhile, or can't tell, it leaves both to that run.
+
+**With several databases**, you can promote a second one before the first one's pull request is
+merged, for example when a dead server held both. The first promotion's pause stays as it is, also
+when the second one fails or is ended: the deploys resume once the deploy branch has every service
+on the server it runs on now.
+
+**To end a promotion that was interrupted** (Ctrl-C, or this computer went off) without promoting,
+run `npx opscrew db promote` again and don't approve its plan. While the old primary still runs as
+before, OpsCrew then asks whether to end that promotion: it removes the hold and resumes the
+deploys, and starts or stops nothing. If a server restarted meanwhile, the app may be down
+(encrypted data opens, but the hold keeps the app stopped): OpsCrew then tells you to run
+`npx opscrew start`. In a script, `--approve` with the ending's own hash, which a
+run without `--approve` shows, does the same. Once OpsCrew began to stop the old primary, only
+finishing the promotion ends it.
+
+- A server that doesn't answer then keeps its hold. OpsCrew names it: once it answers, run the
+  command again the same way.
+- When OpsCrew can't offer to end the pause, the plan says why and how to end it by hand. One that
+  OpsCrew 0.2.17 or earlier wrote doesn't name its database, so it always takes that way.
+
+The command reads the standby first, so the standby must answer. If its server or its database is
+gone for good, the old primary still runs and you never confirmed to a run that the old server was
+off, end the interrupted promotion by hand: as the deploy user, remove `.snapshots/.held` in the
+app's folder on each of its servers (check that its first line begins with `promotion`), and
+`.stopped` on the app's own server when it names `promotion-`. Then remove the environment from the
+repository variable `OPSCREW_DEPLOY_PAUSED`.
 
 From [Claude Code](mcp-clients.md), the tool `opscrew_db_promote` returns the plan and its hash
 first, changing nothing. Called again with that hash as `planHash`, it promotes only after you
-type the server name, or both names, in its dialogs; a plan that changed since is refused. The
+type the server name, or both names, in its dialogs; a plan that changed since is refused. When you
+don't approve it and an earlier run was interrupted, a second dialog asks whether to end that. The
 rebuild has no tool: run it in your terminal.
 
 #### After a promotion
 
-The deploys stay paused until the deploy branch holds the promoted `opscrew/plan.yaml`:
+The deploys stay paused until the deploy branch holds the promoted `opscrew/plan.yaml`, with every
+service it lists on the same server as in this computer's:
 
 1. Run `npx opscrew provision`. It publishes the rewritten files in a pull request.
 2. Merge the pull request.
@@ -861,11 +896,23 @@ deploy files from before the promotion.
 Provision refuses an `opscrew/plan.yaml` that doesn't record the promotion, since its files would
 point the app back at the old primary:
 
-- **If the promotion stopped part way**, run `npx opscrew db promote` to finish it.
+- **If the promotion stopped part way**, run `npx opscrew db promote` to finish it, or to
+  [end it](#switching-to-the-standby) while the old primary still runs.
 - **If it finished**, on this computer or another, pull the latest file (`git pull`), then run
   `npx opscrew provision` again.
 
-Then `npx opscrew db replica rebuild` makes the old primary the standby again.
+Then `npx opscrew db replica rebuild` makes the old primary the standby again. It is refused until
+the deploys have resumed, since it replaces the record that provision knows the promotion by.
+
+**While the app moves to [another Cloudflare account](cloudflare-move.md)**, provision waits for that
+move:
+
+- **Before its switch**, run `npx opscrew cloudflare move --abort`, then the steps above, then start
+  the move again. The switch is refused until the deploys have resumed.
+- **Once the switch has begun**, OpsCrew can't publish the promotion yet. The app runs on the new
+  primary, its deploys stay paused, and the move's finish stops where it needs a deploy. Don't end the
+  pause by hand: a deploy of the branch's old files can start the old primary again. So while the old
+  primary still runs, finish the move first and promote after it.
 
 #### When the app's own server held the primary
 
@@ -876,6 +923,17 @@ server until you move it**: run `npx opscrew retarget` next (see
 [Moving your app somewhere else](retarget.md)). The plan allows it, since the old primary on the
 app's server is recorded as stopped, and the app gets the database's new address on its new
 server.
+
+The promotion's pause still stops the new server's first deploy, and `npx opscrew provision`, which
+normally ends it, needs the server that is gone. So `retarget` creates the server, stores the deploy
+secrets and stops there. End the pause by hand:
+
+1. Check that the deploy branch holds this computer's `opscrew/plan.yaml` and deployment files.
+   Commit and push them if no pull request from `retarget` did. A deploy of the old files would start
+   an empty database on the new server and point the app at it.
+2. Remove the environment (`<app>/<environment>`) from the repository variable
+   `OPSCREW_DEPLOY_PAUSED` (GitHub → Settings → Secrets and variables → Actions → Variables).
+3. Run `npx opscrew retarget` again.
 
 ### Copying the standby again
 
@@ -901,6 +959,13 @@ checks the database there, before any approval: it must be stopped, or a standby
 answers as a primary is refused, since your `opscrew/plan.yaml` may be out of date (`git pull`
 brings the latest). Then it stops the database there again if it is an old primary, empties its
 data folder, copies the primary, waits for it to stream and records it.
+
+A server that was off when the promotion ended, the old primary's or another of the app's, may still
+be held by that promotion, so deploys, restores and `opscrew start` refuse there. The rebuild after a
+promotion ends that hold on each of the app's servers, after it made sure the old database is
+stopped; its plan says so. A hold of anything else stays. For a server that doesn't answer then, run
+`npx opscrew db promote` once it does and don't approve its plan: OpsCrew asks whether to end the
+hold.
 
 After a promotion away from the app's own server, the rebuild makes the app's server the standby:
 `replica.server` is then `app`, which `opscrew/plan.yaml` allows only after such a promotion.

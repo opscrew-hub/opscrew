@@ -14,6 +14,7 @@ import type { ProvisionServices } from "../provision/types";
 import {
   clearDeployPause,
   deployPauseOf,
+  pauseForWindow,
   pinnedText,
   promoteWindowText,
   rotationWindowText,
@@ -27,7 +28,8 @@ type GitHub = Pick<GitHubSetup, "api" | "owner" | "repo">;
 /**
  * Runs `window` with the app's deploys paused: the variable set, then a wait for the deploys that
  * run, and the variable cleared however `window` ends (a failure to clear it is a warning saying
- * how to clear it by hand). `command` holds the pause (`opscrew retarget` in a move between
+ * how to clear it by hand); the pause of a database's promotion stays as it is ({@link pauseForWindow}).
+ * `command` holds the pause (`opscrew retarget` in a move between
  * targets, else `opscrew provision`): a deploy that still runs says to run it again.
  */
 export async function withDeploysPaused<T>(
@@ -38,10 +40,7 @@ export async function withDeploysPaused<T>(
   command: string,
   window: () => Promise<T>,
 ): Promise<T> {
-  await setDeployPause(deps, github, plan, {
-    reason: "move",
-    since: deps.clock.now().toISOString(),
-  });
+  await pauseForWindow(deps, github, plan, deps.clock.now().toISOString());
   try {
     await waitForDeploys(deps, github, plan, services, {
       outcome: "the maintenance window did not start. Nothing was changed on the servers.",

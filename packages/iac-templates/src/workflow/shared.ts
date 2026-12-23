@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
 import { posix } from "node:path";
-import { OpsCrewError } from "@opscrew/core";
+import { APP_MARKERS, moveWaitingTest, OpsCrewError } from "@opscrew/core";
 import {
   APP_SERVER,
   canaryEnabled,
@@ -840,7 +840,7 @@ export const RELEASE_LOG = "release.log";
  * {@link MOVE_COPIED}, and the start script deploys the app on that data. The move removes it once
  * the app answers there.
  */
-export const MOVE_WAITING = ".move.waiting";
+export const MOVE_WAITING = APP_MARKERS.move.file;
 
 /** What {@link MOVE_WAITING} says once the move copied the app's data. */
 export const MOVE_COPIED = "copied";
@@ -851,7 +851,7 @@ export const MOVE_COPIED = "copied";
  * `game-agent.ts` (`gameAgentUploadLines`) so both branches cannot drift. Contains no single
  * quotes so it embeds safely inside SSH single-quoted commands.
  */
-export const MOVE_HELD_TEST = `[ -f ${MOVE_WAITING} ] && [ "$(cat ${MOVE_WAITING})" != ${MOVE_COPIED} ]`;
+export const MOVE_HELD_TEST = moveWaitingTest();
 
 /**
  * Stable comment sentinel emitted inside the deploy-time move-hold block for Docker game workflows

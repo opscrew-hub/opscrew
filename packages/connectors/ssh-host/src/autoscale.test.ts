@@ -30,6 +30,7 @@ import { inspectHost } from "./inspect";
 import { planHost, planTeardown, planUndo } from "./plan";
 import type { DesiredWebAutoscale as DesiredAutoscale } from "./types";
 
+const APP_IMAGE = `ghcr.io/acme/shop@sha256:${"7".repeat(64)}`;
 const NODE_IMAGE = `node:24-alpine@sha256:${"1".repeat(64)}`;
 const COPY_KEY_SHA = "e".repeat(64);
 const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyForWeb2";
@@ -128,6 +129,8 @@ interface CopyFixtureState {
   memoryPercent: number | null;
   unreachable?: boolean;
   healthy?: boolean;
+  /** How its copy command ends for a start and a stop: 75 while something else is at work there. */
+  exitCode?: number;
 }
 
 interface AutoscaleFixtureOptions {
@@ -141,6 +144,12 @@ interface AutoscaleFixtureOptions {
   state?: Record<string, unknown> | null;
   lockHeld?: boolean;
   paused?: boolean;
+  /** What the first line of `.snapshots/.held` says; "" for a restore. */
+  held?: string;
+  /** A move's marker (`.move.waiting`). */
+  move?: string;
+  /** `container`: a canary runs. `proxy`: only kamal-proxy still has one. */
+  canary?: "container" | "proxy";
   stopped?: boolean;
   cryptLocked?: boolean;
   tamperRecipe?: boolean;
@@ -196,6 +205,12 @@ async function runAutoscaleFixture(opts: AutoscaleFixtureOptions = {}) {
   if (opts.paused) {
     writeFileSync(join(ctrlDir, "paused"), "paused\n", "utf8");
   }
+  writeFileSync(join(appDir, ".env"), `APP_IMAGE=${APP_IMAGE}\nOTHER=1\n`, "utf8");
+  if (opts.held !== undefined) {
+    mkdirSync(join(appDir, ".snapshots"), { recursive: true });
+    writeFileSync(join(appDir, ".snapshots/.held"), opts.held, "utf8");
+  }
+  if (opts.move !== undefined) writeFileSync(join(appDir, ".move.waiting"), opts.move, "utf8");
   if (opts.stopped) {
     writeFileSync(
       join(appDir, ".stopped"),
@@ -323,8 +338,7 @@ esac`,
     case "$cmd" in
       status) printf '%s\\n' '${statusJson}' ;;
       stats) printf '%s\\n' '${statsJson}' ;;
-      start) printf '{"ok":true,"action":"start"}\\n' ;;
-      stop) printf '{"ok":true,"action":"stop"}\\n' ;;
+      'start ${APP_IMAGE}' | stop) exit ${state.exitCode ?? 0} ;;
       *) exit 2 ;;
     esac
     ;;`;
@@ -340,7 +354,7 @@ cmd=""
 for a in "$@"; do
   case "$a" in
     deploy@*) target="$a" ;;
-    stats|start|stop|status) cmd="$a" ;;
+    stats|start*|stop|status) cmd="$a" ;;
   esac
 done
 case "$target" in
@@ -367,8 +381,17 @@ esac`,
     binDir,
     "docker",
     `case "$1" in
-  compose|ps)
+  compose)
     echo 'primary-cid-1'
+    ;;
+  ps)
+    case "$*" in
+      *service=canary*) ${opts.canary === "container" ? "echo canary-1" : ":"} ;;
+      *service=app-proxy*) echo proxy-1 ;;
+    esac
+    ;;
+  exec)
+    echo '{"shop": {"targets": ["app-1:3000"], "rollout": {"enabled": ${opts.canary === "proxy"}, "targets": []}}}'
     ;;
   stats)
     echo '${statsOut}'
@@ -666,7 +689,7 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
     expect(res.actions[0]?.copies).toEqual(["web-2"]);
 
     // Verify exact scale-out order: ssh start -> curl health -> start.sh upstreams
-    const startIdx = res.events.findIndex((e) => e === "ssh:deploy@10.99.0.12:start");
+    const startIdx = res.events.indexOf(`ssh:deploy@10.99.0.12:start ${APP_IMAGE}`);
     const curlIdx = res.events.findIndex((e) =>
       e.startsWith("curl:http://10.99.0.12:18090/healthz"),
     );
@@ -859,6 +882,104 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
     expect(res.state).toBeNull();
   });
 
+  it.each<[string, AutoscaleFixtureOptions]>([
+    ["a restore holds the app", { held: "" }],
+    ["a rotation holds it", { held: `rotation ${"a".repeat(64)}\n` }],
+    ["a promotion holds it", { held: "promotion p1\n" }],
+    ["a move has not copied its data yet", { move: "switching\n" }],
+    ["its deploys are paused", { paused: true }],
+    ["a canary runs", { canary: "container" }],
+    ["kamal-proxy still sends requests to a canary", { canary: "proxy" }],
+  ])("changes nothing while %s", async (_what, opts) => {
+    const res = await runAutoscaleFixture({ ...opts, primaryCpuPercent: 95, activeCopies: [] });
+    expect({ ...res, ctrlDir: "", root: "", stdout: "" }).toEqual({
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+      actions: [],
+      state: null,
+      activeCopies: [],
+      events: [],
+      ctrlDir: "",
+      root: "",
+    });
+  });
+
+  it("leaves a copy where a deploy or a hold is at work, without an alert or a cooldown", async () => {
+    const nowSec = 1_760_000_600;
+    const hotSince = (nowSec - 240) * 1000;
+    const out = await runAutoscaleFixture({
+      nowSec,
+      primaryCpuPercent: 85,
+      activeCopies: [],
+      copies: { "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, exitCode: 75 } },
+      state: { cpuHotSinceMs: hotSince },
+    });
+    expect([out.exitCode, out.stderr, out.actions, out.activeCopies]).toEqual([0, "", [], []]);
+    expect(out.events).toContain(`ssh:deploy@10.99.0.12:start ${APP_IMAGE}`);
+    expect(out.events.some((e) => e.startsWith("start.sh:"))).toBe(false);
+    // The next run asks again at once: the load still counts from where it began.
+    expect(out.state).toMatchObject({ cpuHotSinceMs: hotSince });
+    expect(out.state).not.toHaveProperty("lastScaleAtMs");
+    expect(out.state).not.toHaveProperty("lease");
+
+    const lastScaleAtMs = (nowSec - 4000) * 1000;
+    const down: AutoscaleFixtureOptions = {
+      nowSec,
+      primaryCpuPercent: 10,
+      activeCopies: ["web-2"],
+      copies: { "10.99.0.12": { running: true, cpuPercent: 12, memoryPercent: 18, exitCode: 75 } },
+      state: { cpuCoolSinceMs: hotSince, lastScaleAtMs },
+    };
+    const back = await runAutoscaleFixture(down);
+    expect([back.exitCode, back.stderr, back.actions]).toEqual([0, "", []]);
+    expect(back.activeCopies).toEqual(["web-2"]);
+    expect(back.events.filter((e) => e.startsWith("start.sh:"))).toEqual([
+      "start.sh:upstreams:locked=1:active=",
+      "start.sh:upstreams:locked=1:active=web-2",
+    ]);
+    expect(back.state).toMatchObject({ cpuCoolSinceMs: hotSince, lastScaleAtMs });
+    expect(back.state).not.toHaveProperty("lease");
+  });
+
+  it("alerts when a copy without figures holds back a scale-out for the whole cooldown", async () => {
+    const nowSec = 1_760_000_600;
+    const three: DesiredAutoscale = {
+      ...BASE_DESIRED,
+      statelessCopies: ["web-2", "web-3"],
+      maxCopies: 3,
+      copies: [
+        { name: "web-2", address: "10.99.0.12", sshPort: 22 },
+        { name: "web-3", address: "10.99.0.13", sshPort: 22 },
+      ],
+    };
+    const run = (primaryCpuPercent: number, state: Record<string, unknown>) =>
+      runAutoscaleFixture({
+        desired: three,
+        nowSec,
+        primaryCpuPercent,
+        activeCopies: ["web-2"],
+        copies: {
+          "10.99.0.12": { running: true, cpuPercent: null, memoryPercent: null },
+          "10.99.0.13": { running: false, cpuPercent: 0, memoryPercent: 0 },
+        },
+        state,
+      });
+    const first = await run(95, {});
+    expect([first.exitCode, first.stderr, first.actions]).toEqual([0, "", []]);
+    expect(first.state).toMatchObject({ noFiguresSinceMs: nowSec * 1000 });
+
+    const later = await run(95, { noFiguresSinceMs: (nowSec - 300) * 1000 });
+    expect(later.actions).toMatchObject([{ action: "refused-state", alertOwner: true }]);
+    expect(later.actions[0]?.reason).toBe(
+      "No CPU or memory figures come from web-2, so the web copies can't scale out. Check that the app's container runs there, then its Docker.",
+    );
+    // Without load it holds nothing back, and the time starts anew.
+    const calm = await run(40, { noFiguresSinceMs: (nowSec - 300) * 1000 });
+    expect(calm.actions).toEqual([]);
+    expect(calm.state).not.toHaveProperty("noFiguresSinceMs");
+  });
+
   it("honors live lease left by another run and proceeds once lease expires", async () => {
     const nowSec = 1_760_000_600;
     const liveLease = await runAutoscaleFixture({
@@ -959,13 +1080,15 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
       writeFileSync(f, "stub\n", "utf8");
     }
 
+    writeFileSync(join(appDir, ".env"), `APP_IMAGE=${APP_IMAGE}\n`, "utf8");
     writeShim(binDir, "systemctl", "exit 0");
+    writeShim(binDir, "flock", "exit 0");
     writeShim(
       binDir,
       "ssh",
       `target=""; cmd=""
 for a in "$@"; do
-  case "$a" in deploy@*) target="$a" ;; start) cmd="$a" ;; esac
+  case "$a" in deploy@*) target="$a" ;; start*) cmd="$a" ;; esac
 done
 printf 'ssh:%s:%s\\n' "$target" "$cmd" >> '${toPosixPath(logPath)}'`,
     );
@@ -1005,7 +1128,7 @@ printf 'ssh:%s:%s\\n' "$target" "$cmd" >> '${toPosixPath(logPath)}'`,
     // crash-loop.sh still exists, so shared controller-decision.mjs MUST be kept!
     expect(existsSync(bundleFile)).toBe(true);
     const log = readFileSync(logPath, "utf8").trim().split("\n");
-    expect(log).toEqual(["ssh:deploy@10.99.0.12:start", "start.sh:upstreams"]);
+    expect(log).toEqual([`ssh:deploy@10.99.0.12:start ${APP_IMAGE}`, "start.sh:upstreams"]);
   });
 
   it("asks every copy, not only the first: ssh never reads the list of them", async () => {
@@ -1149,7 +1272,7 @@ printf 'ssh:%s:%s\\n' "$target" "$cmd" >> '${toPosixPath(logPath)}'`,
     expect(scaleOut.actions[0]?.action).toBe("scale-out");
     expect(scaleOut.state?.lease).toBeUndefined();
     const ensureIdx = scaleOut.events.indexOf("pool:ensure:shop:web-2:wg=10.99.0.12");
-    const startIdx = scaleOut.events.indexOf("ssh:deploy@10.99.0.12:start");
+    const startIdx = scaleOut.events.indexOf(`ssh:deploy@10.99.0.12:start ${APP_IMAGE}`);
     const curlIdx = scaleOut.events.findIndex((e) =>
       e.startsWith("curl:http://10.99.0.12:18090/healthz"),
     );
