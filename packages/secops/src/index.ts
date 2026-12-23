@@ -66,6 +66,11 @@ export {
   type TcpConnect,
 } from "./hardening";
 export {
+  checkJsRuntimeConfig,
+  type JsRuntimeConfigInput,
+  scanJsImage,
+} from "./js-runtime";
+export {
   checkPhpRuntimeConfig,
   type PhpRuntimeConfigInput,
   type PhpRuntimeFile,
