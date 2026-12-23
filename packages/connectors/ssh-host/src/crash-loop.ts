@@ -345,6 +345,21 @@ resolve_alert() {
   rm -f "$ALERTED_FILE"
 }
 
+# recipe_is_back: closes the alert about a changed recipe or program, once both match again. After a
+# rollback, or while deploys are paused, it waits for \`rollback --resume\`.
+recipe_is_back() {
+  if [ "$(json_str_of action "$(newest_action)")" = "recipe-changed" ] && [ "$(json_bool_of disarmed "$(cat "$STATE_FILE" 2>/dev/null || true)")" != "true" ] && ! deploys_paused "$APP_DIR"; then
+    EARLIER=$(tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"crash-loop"' | grep -v '"action":"recipe-changed"' | tail -n 1 || true)
+    if [ "$(json_bool_of alertOwner "$EARLIER")" = "true" ]; then
+      # An alert from before is still open: its line comes last again, as it was.
+      printf '%s\\n' "$EARLIER" >> "$ACTIONS_LOG"
+      rm -f "$ALERTED_FILE"
+    else
+      resolve_alert "The recipe and the decision program match the approved hashes again."
+    fi
+  fi
+}
+
 # write_paused <fromDigest> <toDigest> <reason>
 write_paused() {
   _wp_from=$(json_clean "$1")
@@ -479,17 +494,7 @@ fi
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
 
-# The approved recipe and program are back. After a rollback the alert waits for \`rollback --resume\`.
-if [ "$(json_str_of action "$(newest_action)")" = "recipe-changed" ] && [ "$(json_bool_of disarmed "$(cat "$STATE_FILE" 2>/dev/null || true)")" != "true" ] && ! deploys_paused "$APP_DIR"; then
-  EARLIER=$(tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"crash-loop"' | grep -v '"action":"recipe-changed"' | tail -n 1 || true)
-  if [ "$(json_bool_of alertOwner "$EARLIER")" = "true" ]; then
-    # An alert from before is still open: its line comes last again, as it was.
-    printf '%s\\n' "$EARLIER" >> "$ACTIONS_LOG"
-    rm -f "$ALERTED_FILE"
-  else
-    resolve_alert "The recipe and the decision program match the approved hashes again."
-  fi
-fi
+recipe_is_back
 
 # Skip silently while a restore, a rotation, a move or a promotion changes the app's data, the app
 # is stopped on purpose (079), its encrypted data is locked (081) or a canary runs (ADR 0042 D6).
