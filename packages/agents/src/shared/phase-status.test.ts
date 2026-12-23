@@ -44,9 +44,10 @@ describe("supplyChainLines", () => {
     ]);
   });
 
-  it("offers deploy tags only on GitHub", () => {
+  it("offers signing and deploy tags only on GitHub", () => {
     const plan = testPlan();
     const lines = supplyChainLines({ ...plan, cicd: { ...plan.cicd, provider: "gitea-actions" } });
+    expect(lines[0]).toBe("Image signing: off. It works only for a repository on GitHub.");
     expect(lines[1]).toBe("Deploy tags: off. They work only for a repository on GitHub.");
   });
 

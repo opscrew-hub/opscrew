@@ -49,11 +49,14 @@ export function buildStatusLines(
 export function supplyChainLines(plan: Pick<DeployPlan, "supplyChain" | "cicd">): string[] {
   const { deployTags, imageRetention } = plan.cicd;
   const publicLog = signingPublicLog(undefined);
+  const onGitHub = plan.cicd.provider === "github-actions";
   return [
-    plan.supplyChain.sign
-      ? `Image signing: on. Each image gets a keyless cosign signature. ${publicLog}`
-      : `Image signing: off (the default). Set supplyChain.sign: true in opscrew/plan.yaml to sign each image with cosign. ${publicLog}`,
-    plan.cicd.provider !== "github-actions"
+    !onGitHub
+      ? "Image signing: off. It works only for a repository on GitHub."
+      : plan.supplyChain.sign
+        ? `Image signing: on. Each image gets a keyless cosign signature. ${publicLog}`
+        : `Image signing: off (the default). Set supplyChain.sign: true in opscrew/plan.yaml to sign each image with cosign. ${publicLog}`,
+    !onGitHub
       ? "Deploy tags: off. They work only for a repository on GitHub."
       : deployTags.enabled
         ? `Deploy tags: on. Each healthy deploy tags its commit deploy-<UTC time>${deployTags.release ? " and gets a GitHub Release naming the image digest" : ""}.`

@@ -4,6 +4,7 @@ import { ACTIONS, TOOLS } from "../pins";
 import type { RenderContext } from "../types";
 import { buildJob } from "./build";
 import { changesJob } from "./changes";
+import { escapeRegex, forgeHosts, onForge } from "./forgejo-gitea";
 import { pausedJob, unpaused } from "./pause";
 import { retentionScript } from "./retention";
 import {
@@ -88,9 +89,102 @@ function signJob(): string[] {
 /** jq's filter for every `runDetails.builder.id` in the provenance, at any depth (per platform). */
 const BUILDER_ID_FILTER = ".. | .runDetails?.builder?.id? // empty";
 
+/** The parts of the provenance check that depend on the platform the workflow runs on. */
+interface RunSource {
+  /** How to start the workflow with the right image, in the refusals of an input. */
+  start: { fill: string; choose: string; versions: string };
+  /** The server's address as a bash pattern, and what a run of it is called. */
+  server: string;
+  run: string;
+  /** The step's variable that holds the job's token. */
+  token: string;
+  /**
+   * Reads the run `$run_id` into `event`, `head_repo`, `branch` and `commit` (and, where images
+   * are signed, `workflow`), or stops.
+   */
+  record: string[];
+  /** The step's outputs beside `image` and `tag`. */
+  outputs: string[];
+}
+
+const GITHUB_RUNS: RunSource = {
+  start: {
+    fill: "Start this workflow with \\`opscrew promote\\` or \\`opscrew rollback\\`, which fill it in.",
+    choose:
+      "Start this workflow with \\`opscrew promote\\` or \\`opscrew rollback\\`, which choose an image that is there.",
+    versions:
+      "\\`opscrew rollback --list\\` shows the versions to roll back to, and \\`opscrew promote\\` takes the image another environment runs.",
+  },
+  server: "https://github\\.com",
+  run: "GitHub Actions run, so OpsCrew cannot tell where it was built.",
+  token: "GH_TOKEN",
+  record: [
+    ...refuse(
+      '! record="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq \'"\\(.event) \\(.head_repository.full_name) \\(.head_branch) \\(.head_sha) \\(.path)"\')"',
+      "GitHub shows no run $run_id in this repository, which the image's provenance names as its build. OpsCrew deploys a digest only when this repository built it.",
+    ),
+    'read -r event head_repo branch commit workflow <<< "$record"',
+  ],
+  outputs: ['  echo "identity=https://github.com/$GITHUB_REPOSITORY/$workflow@refs/heads/$branch"'],
+};
+
+/**
+ * What each instance's run record (`GET /api/v1/repos/{owner}/{repo}/actions/runs/{id}`, where the
+ * id is `GITHUB_RUN_ID`) holds of a run, as jq reads it: the event, the repository, the commit and
+ * the ref's branch. Forgejo's `event` is empty for a run started by hand, so its `trigger_event`
+ * counts, and the ref is in the event's own payload; Gitea leaves `head_branch` out for a tag.
+ * `since` is the first version with this endpoint.
+ */
+const FORGE_RUNS = {
+  "forgejo-actions": {
+    name: "Forgejo",
+    since: "12.0",
+    fields:
+      '.trigger_event, .repository.full_name, .commit_sha, (.event_payload | fromjson | .ref // "" | if startswith("refs/heads/") then .[11:] else "(no branch)" end)',
+  },
+  "gitea-actions": {
+    name: "Gitea",
+    since: "1.25",
+    fields: '.event, .repository.full_name, .head_sha, (.head_branch // "(no branch)")',
+  },
+} as const;
+
+/**
+ * Forgejo's and Gitea's {@link RunSource}: the plan's own instance. Its API gets the job's token in
+ * a header from standard input, and no redirect is followed.
+ */
+function forgeRuns(plan: DeployPlan): RunSource {
+  const { name, since, fields } = FORGE_RUNS[plan.cicd.provider as keyof typeof FORGE_RUNS];
+  const { host } = forgeHosts(plan);
+  const start =
+    "Start this workflow with the digest and the commit tag of an image in this repository's packages.";
+  return {
+    start: {
+      fill: start,
+      choose: start,
+      versions: "Start this workflow with an image that still has its commit tag.",
+    },
+    server: `https://${escapeRegex(host)}`,
+    run: `Actions run of https://${host}, so OpsCrew cannot tell where it was built. If the runner that built it reaches the instance at another address, register it with https://${host}, then build again.`,
+    token: "JOB_TOKEN",
+    record: [
+      ...refuse(
+        `! record="$(printf 'Authorization: token %s\\n' "$JOB_TOKEN" | curl -q -fsS --proto '=https' --max-time 60 -H @- "https://${host}/api/v1/repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | jq -er '[${fields}] | select(all(.[]; type == "string" and . != "")) | join(" ")')"`,
+        `${host} gave no full record of the run $run_id in this repository, which the image's provenance names as its build. OpsCrew reads it from the instance's API, which needs ${name} ${since} or later: update the instance if it is older. OpsCrew deploys a digest only when this repository built it.`,
+      ),
+      'read -r event head_repo commit branch <<< "$record"',
+    ],
+    outputs: [],
+  };
+}
+
+/** Where the plan's workflow reads the run that built an image. */
+const runSource = (plan: DeployPlan): RunSource => (onForge(plan) ? forgeRuns(plan) : GITHUB_RUNS);
+
 /**
  * The provenance check of the digest a promotion or a rollback gives (`$DIGEST`): the image's SLSA
- * provenance (`docker buildx imagetools inspect`) must name exactly one GitHub Actions run, as
+ * provenance (`docker buildx imagetools inspect`) must name exactly one Actions run of the
+ * platform the workflow runs on ({@link RunSource}: GitHub, or the Forgejo or Gitea instance), as
  * buildx records it in `runDetails.builder.id`; that run must be this repository's, its API record
  * must show a `push`, or a run started by hand (`workflow_dispatch`, ADR 0023 D1), of this
  * repository's own commits on the branch that builds the environment's images (`$BUILD_BRANCH`:
@@ -100,26 +194,26 @@ const BUILDER_ID_FILTER = ".. | .runDetails?.builder?.id? // empty";
  * source may itself be promoted from another); in an environment that follows a branch, a dispatch
  * without one (a move's, {@link DEPLOYS_DIGEST}) takes its build's commit, in its own form. The
  * image is the app's ({@link imageSubpath}).
- * Outputs `image`, `tag` (`<name>:<commit tag>`) and `identity`, the signing identity of the run's
- * workflow on that branch.
+ * Outputs `image`, `tag` (`<name>:<commit tag>`) and, on GitHub, `identity`, the signing identity of
+ * the run's workflow on that branch.
  */
-const provenanceCheck = (plan: DeployPlan) => [
+const provenanceCheck = (plan: DeployPlan, source: RunSource) => [
   "set -euo pipefail",
   ...refuse(
     '[[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]',
-    "The digest input is not an image digest (sha256: and 64 hexadecimal digits). Start this workflow with \\`opscrew promote\\` or \\`opscrew rollback\\`, which fill it in.",
+    `The digest input is not an image digest (sha256: and 64 hexadecimal digits). ${source.start.fill}`,
   ),
   `name="ghcr.io/\${GITHUB_REPOSITORY,,}${imageSubpath(plan)}"`,
   'image="$name@$DIGEST"',
   ...refuse(
     '! provenance="$(docker buildx imagetools inspect "$image" --format \'{{json .Provenance}}\')"',
-    "GitHub Container Registry has no image $image. Start this workflow with \\`opscrew promote\\` or \\`opscrew rollback\\`, which choose an image that is there.",
+    `GitHub Container Registry has no image $image. ${source.start.choose}`,
   ),
   "# buildx names the run that built the image in runDetails.builder.id (per platform).",
   `mapfile -t runs < <(jq -r '${BUILDER_ID_FILTER}' <<< "$provenance" | sort -u)`,
   ...refuse(
-    '[[ "${#runs[@]}" -ne 1 || ! "${runs[0]}" =~ ^https://github\\.com/([^/]+/[^/]+)/actions/runs/([0-9]+)/attempts/[0-9]+$ ]]',
-    "The image's build provenance does not name one GitHub Actions run, so OpsCrew cannot tell where it was built. OpsCrew deploys a digest only when this repository's deploy workflow built it.",
+    `[[ "\${#runs[@]}" -ne 1 || ! "\${runs[0]}" =~ ^${source.server}/([^/]+/[^/]+)/actions/runs/([0-9]+)/attempts/[0-9]+$ ]]`,
+    `The image's build provenance does not name one ${source.run} OpsCrew deploys a digest only when this repository's deploy workflow built it.`,
   ),
   'built_in="${BASH_REMATCH[1]}"',
   'run_id="${BASH_REMATCH[2]}"',
@@ -127,19 +221,19 @@ const provenanceCheck = (plan: DeployPlan) => [
     '[[ "${built_in,,}" != "${GITHUB_REPOSITORY,,}" ]]',
     "The image was built by a run of $built_in, not of this repository ($GITHUB_REPOSITORY). OpsCrew deploys a digest only when this repository built it.",
   ),
-  ...refuse(
-    '! record="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq \'"\\(.event) \\(.head_repository.full_name) \\(.head_branch) \\(.head_sha) \\(.path)"\')"',
-    "GitHub shows no run $run_id in this repository, which the image's provenance names as its build. OpsCrew deploys a digest only when this repository built it.",
-  ),
-  'read -r event head_repo branch commit workflow <<< "$record"',
+  ...source.record,
   ...(promoted(plan)
     ? []
     : [
         "# A move's deploy gives the digest alone: the image's commit tag is its build's.",
         `if [[ -z "$TAG" ]]; then TAG="${environmentTag("$commit", environmentName(plan))}"; fi`,
       ]),
-  "# The run's path can end with @<ref>, which the signing identity carries separately.",
-  'workflow="${workflow%%@*}"',
+  ...(source.outputs.length > 0
+    ? [
+        "# The run's path can end with @<ref>, which the signing identity carries separately.",
+        'workflow="${workflow%%@*}"',
+      ]
+    : []),
   "# A fork's pull request runs in this repository too, with its own branch name: only a push, or a",
   "# run started by hand, which takes write access (ADR 0023 D1), counts.",
   ...refuse(
@@ -157,16 +251,16 @@ const provenanceCheck = (plan: DeployPlan) => [
   "# prod's build tags its commit, another environment's <commit>-<env>.",
   ...refuse(
     '[[ "$TAG" != "$commit" && ! "$TAG" =~ ^$commit-[a-z][a-z0-9-]*$ ]]',
-    "The tag input is not a commit tag of the image's build ($commit, or $commit-<environment>). Start this workflow with \\`opscrew promote\\` or \\`opscrew rollback\\`, which fill it in.",
+    `The tag input is not a commit tag of the image's build ($commit, or $commit-<environment>). ${source.start.fill}`,
   ),
   ...refuse(
     '[[ "$(docker buildx imagetools inspect "$name:$TAG" --format \'{{.Manifest.Digest}}\')" != "$DIGEST" ]]',
-    "The image is not the one tagged with its build's commit ($TAG): a later build of that commit replaced the tag, or the image was pushed another way. \\`opscrew rollback --list\\` shows the versions to roll back to, and \\`opscrew promote\\` takes the image another environment runs.",
+    `The image is not the one tagged with its build's commit ($TAG): a later build of that commit replaced the tag, or the image was pushed another way. ${source.start.versions}`,
   ),
   "{",
   '  echo "image=$image"',
   '  echo "tag=$name:$TAG"',
-  '  echo "identity=https://github.com/$GITHUB_REPOSITORY/$workflow@refs/heads/$branch"',
+  ...source.outputs,
   '} >> "$GITHUB_OUTPUT"',
   'echo "Deploying \\`$image\\`, built by run $run_id from \\`$commit\\` on \\`$branch\\`." >> "$GITHUB_STEP_SUMMARY"',
 ];
@@ -178,12 +272,13 @@ const provenanceCheck = (plan: DeployPlan) => [
  * reuses the running image ({@link GIVES_DIGEST}), runs instead of the build. The
  * digest's provenance check ({@link provenanceCheck}) is against the branch that builds the
  * environment's images (its own `cicd.branch`, or a promoted one's {@link builderBranchOf}) and,
- * with `supplyChain.sign`, its cosign signature by the build run's workflow. Its outputs `image`
- * and `tag` stand for the build job's.
+ * with `supplyChain.sign` on GitHub, its cosign signature by the build run's workflow. Its outputs
+ * `image` and `tag` stand for the build job's.
  */
 function verifyJob(plan: DeployPlan, ctx: Pick<RenderContext, "builderBranch">): string[] {
   const promotion = promoted(plan);
   const branch = promotion ? builderBranchOf(plan, ctx) : plan.cicd.branch;
+  const source = runSource(plan);
   // A values-only rollout's digest comes from `changes`, which every other dispatch skips: hence
   // its own status check.
   return job({
@@ -204,9 +299,9 @@ function verifyJob(plan: DeployPlan, ctx: Pick<RenderContext, "builderBranch">):
       `    DIGEST: ${promotion ? `\${{ inputs.${ROLLBACK_INPUTS.digest} }}` : DIGEST_TO_VERIFY}`,
       `    TAG: \${{ inputs.${ROLLBACK_INPUTS.tag} }}`,
       `    BUILD_BRANCH: ${JSON.stringify(branch)}`,
-      "    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-      ...run(provenanceCheck(plan)),
-      ...(plan.supplyChain.sign
+      `    ${source.token}: \${{ secrets.GITHUB_TOKEN }}`,
+      ...run(provenanceCheck(plan, source)),
+      ...(plan.supplyChain.sign && !onForge(plan)
         ? [
             ...INSTALL_COSIGN,
             "- name: Check the image's signature",
@@ -427,14 +522,14 @@ function retentionJob(plan: DeployPlan): string[] {
  * retention off it still deletes intermediate images and pull requests' old ones) and the
  * environment's image labels ({@link labelJob}). A promoted environment builds nothing, so it only
  * labels: the workflow of the environment that builds signs, tags and prunes. A rollback dispatch
- * builds nothing either, so it too only labels. The deploy tag's and retention's jobs work only on
- * GitHub, so Forgejo's and Gitea's workflows have neither.
+ * builds nothing either, so it too only labels. The signing, deploy tag's and retention's jobs work
+ * only on GitHub, so Forgejo's and Gitea's workflows have none of them.
  */
 export function afterDeployJobs(plan: DeployPlan): string[] {
   if (promoted(plan)) return ["", ...labelJob(plan)];
   const onGitHub = plan.cicd.provider === "github-actions";
   return [
-    ...(plan.supplyChain.sign ? ["", ...signJob()] : []),
+    ...(onGitHub && plan.supplyChain.sign ? ["", ...signJob()] : []),
     ...(onGitHub && plan.cicd.deployTags.enabled ? ["", ...deployTagsJob(plan)] : []),
     ...(onGitHub ? ["", ...retentionJob(plan)] : []),
     "",

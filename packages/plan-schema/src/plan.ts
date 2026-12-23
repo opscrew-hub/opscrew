@@ -3402,8 +3402,8 @@ const DeployPlanFieldsSchema = z.strictObject({
   supplyChain: z
     .strictObject({
       /**
-       * Keyless cosign signature of the image. For a private repository, its name and workflow
-       * path become public in the transparency log.
+       * Keyless cosign signature of the image, on GitHub. For a private repository, its name and
+       * workflow path become public in the transparency log.
        */
       sign: z.boolean().default(false),
     })
@@ -3873,8 +3873,8 @@ const AZURE_PIPELINES_REGISTRY_HOSTS = {
  * CI/CD providers target only cloud VPS and own-server deployments until other targets have
  * matching pipelines. `cicd.skipPaths` needs a push path filter: none on GitLab, Azure or
  * Bitbucket pipelines, or in a managed cloud service's deploy workflow (one rule for every managed
- * cloud target, an ec2-compose host included). `cicd.deployTags` is refused on Forgejo and Gitea:
- * its job works only on GitHub.
+ * cloud target, an ec2-compose host included). `cicd.deployTags`, `supplyChain.sign` and previews
+ * are refused on Forgejo and Gitea: their jobs work only on GitHub.
  */
 function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider, registry } = plan.cicd;
@@ -3931,16 +3931,28 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       });
     }
   }
-  if (
-    plan.cicd.deployTags.enabled &&
-    (provider === "forgejo-actions" || provider === "gitea-actions")
-  ) {
+  if (provider === "forgejo-actions" || provider === "gitea-actions") {
     const name = { "forgejo-actions": "Forgejo", "gitea-actions": "Gitea" }[provider];
-    ctx.addIssue({
-      code: "custom",
-      path: ["cicd", "deployTags", "enabled"],
-      message: `must be false with cicd.provider "${provider}": the job that tags deploys works only on GitHub, not on ${name}; set cicd.deployTags.enabled to false`,
-    });
+    const issue = (path: string[], message: string) =>
+      ctx.addIssue({ code: "custom", path, message });
+    if (plan.cicd.deployTags.enabled) {
+      issue(
+        ["cicd", "deployTags", "enabled"],
+        `must be false with cicd.provider "${provider}": the job that tags deploys works only on GitHub, not on ${name}; set cicd.deployTags.enabled to false`,
+      );
+    }
+    if (plan.supplyChain.sign) {
+      issue(
+        ["supplyChain", "sign"],
+        `must be false with cicd.provider "${provider}": images are signed with the identity GitHub gives a workflow, which ${name} has no equivalent of here; set supplyChain.sign to false`,
+      );
+    }
+    if (plan.environment?.previews !== undefined) {
+      issue(
+        ["environment", "previews"],
+        `can't be used with cicd.provider "${provider}" yet: the preview workflow works only on GitHub and GitLab, not on ${name}; remove environment.previews`,
+      );
+    }
   }
   if (isManagedCloudTarget(plan.target) && skips) {
     ctx.addIssue({

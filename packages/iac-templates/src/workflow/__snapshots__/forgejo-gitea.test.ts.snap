@@ -317,23 +317,23 @@ jobs:
           DIGEST: \${{ inputs.digest || needs.changes.outputs.digest }}
           TAG: \${{ inputs.tag }}
           BUILD_BRANCH: "main"
-          GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          JOB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::The digest input is not an image digest (sha256: and 64 hexadecimal digits). Start this workflow with \\\`opscrew promote\\\` or \\\`opscrew rollback\\\`, which fill it in."
+            echo "::error::The digest input is not an image digest (sha256: and 64 hexadecimal digits). Start this workflow with the digest and the commit tag of an image in this repository's packages."
             exit 1
           fi
           name="codeberg.org/\${GITHUB_REPOSITORY,,}"
           image="$name@$DIGEST"
           if ! provenance="$(docker buildx imagetools inspect "$image" --format '{{json .Provenance}}')"; then
-            echo "::error::Forgejo Container Registry has no image $image. Start this workflow with \\\`opscrew promote\\\` or \\\`opscrew rollback\\\`, which choose an image that is there."
+            echo "::error::Forgejo Container Registry has no image $image. Start this workflow with the digest and the commit tag of an image in this repository's packages."
             exit 1
           fi
           # buildx names the run that built the image in runDetails.builder.id (per platform).
           mapfile -t runs < <(jq -r '.. | .runDetails?.builder?.id? // empty' <<< "$provenance" | sort -u)
           if [[ "\${#runs[@]}" -ne 1 || ! "\${runs[0]}" =~ ^https://codeberg\\.org/([^/]+/[^/]+)/actions/runs/([0-9]+)/attempts/[0-9]+$ ]]; then
-            echo "::error::The image's build provenance does not name one GitHub Actions run, so OpsCrew cannot tell where it was built. OpsCrew deploys a digest only when this repository's deploy workflow built it."
+            echo "::error::The image's build provenance does not name one Actions run of https://codeberg.org, so OpsCrew cannot tell where it was built. If the runner that built it reaches the instance at another address, register it with https://codeberg.org, then build again. OpsCrew deploys a digest only when this repository's deploy workflow built it."
             exit 1
           fi
           built_in="\${BASH_REMATCH[1]}"
@@ -342,15 +342,13 @@ jobs:
             echo "::error::The image was built by a run of $built_in, not of this repository ($GITHUB_REPOSITORY). OpsCrew deploys a digest only when this repository built it."
             exit 1
           fi
-          if ! record="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '"\\(.event) \\(.head_repository.full_name) \\(.head_branch) \\(.head_sha) \\(.path)"')"; then
-            echo "::error::GitHub shows no run $run_id in this repository, which the image's provenance names as its build. OpsCrew deploys a digest only when this repository built it."
+          if ! record="$(printf 'Authorization: token %s\\n' "$JOB_TOKEN" | curl -q -fsS --proto '=https' --max-time 60 -H @- "https://codeberg.org/api/v1/repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | jq -er '[.trigger_event, .repository.full_name, .commit_sha, (.event_payload | fromjson | .ref // "" | if startswith("refs/heads/") then .[11:] else "(no branch)" end)] | select(all(.[]; type == "string" and . != "")) | join(" ")')"; then
+            echo "::error::codeberg.org gave no full record of the run $run_id in this repository, which the image's provenance names as its build. OpsCrew reads it from the instance's API, which needs Forgejo 12.0 or later: update the instance if it is older. OpsCrew deploys a digest only when this repository built it."
             exit 1
           fi
-          read -r event head_repo branch commit workflow <<< "$record"
+          read -r event head_repo commit branch <<< "$record"
           # A move's deploy gives the digest alone: the image's commit tag is its build's.
           if [[ -z "$TAG" ]]; then TAG="$commit"; fi
-          # The run's path can end with @<ref>, which the signing identity carries separately.
-          workflow="\${workflow%%@*}"
           # A fork's pull request runs in this repository too, with its own branch name: only a push, or a
           # run started by hand, which takes write access (ADR 0023 D1), counts.
           if [[ "$event" != "push" && "$event" != "workflow_dispatch" ]]; then
@@ -367,17 +365,16 @@ jobs:
           fi
           # prod's build tags its commit, another environment's <commit>-<env>.
           if [[ "$TAG" != "$commit" && ! "$TAG" =~ ^$commit-[a-z][a-z0-9-]*$ ]]; then
-            echo "::error::The tag input is not a commit tag of the image's build ($commit, or $commit-<environment>). Start this workflow with \\\`opscrew promote\\\` or \\\`opscrew rollback\\\`, which fill it in."
+            echo "::error::The tag input is not a commit tag of the image's build ($commit, or $commit-<environment>). Start this workflow with the digest and the commit tag of an image in this repository's packages."
             exit 1
           fi
           if [[ "$(docker buildx imagetools inspect "$name:$TAG" --format '{{.Manifest.Digest}}')" != "$DIGEST" ]]; then
-            echo "::error::The image is not the one tagged with its build's commit ($TAG): a later build of that commit replaced the tag, or the image was pushed another way. \\\`opscrew rollback --list\\\` shows the versions to roll back to, and \\\`opscrew promote\\\` takes the image another environment runs."
+            echo "::error::The image is not the one tagged with its build's commit ($TAG): a later build of that commit replaced the tag, or the image was pushed another way. Start this workflow with an image that still has its commit tag."
             exit 1
           fi
           {
             echo "image=$image"
             echo "tag=$name:$TAG"
-            echo "identity=https://codeberg.org/$GITHUB_REPOSITORY/$workflow@refs/heads/$branch"
           } >> "$GITHUB_OUTPUT"
           echo "Deploying \\\`$image\\\`, built by run $run_id from \\\`$commit\\\` on \\\`$branch\\\`." >> "$GITHUB_STEP_SUMMARY"
 
@@ -2294,23 +2291,23 @@ jobs:
           DIGEST: \${{ inputs.digest || needs.changes.outputs.digest }}
           TAG: \${{ inputs.tag }}
           BUILD_BRANCH: "main"
-          GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          JOB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::The digest input is not an image digest (sha256: and 64 hexadecimal digits). Start this workflow with \\\`opscrew promote\\\` or \\\`opscrew rollback\\\`, which fill it in."
+            echo "::error::The digest input is not an image digest (sha256: and 64 hexadecimal digits). Start this workflow with the digest and the commit tag of an image in this repository's packages."
             exit 1
           fi
           name="gitea.example.internal/\${GITHUB_REPOSITORY,,}"
           image="$name@$DIGEST"
           if ! provenance="$(docker buildx imagetools inspect "$image" --format '{{json .Provenance}}')"; then
-            echo "::error::Gitea Container Registry has no image $image. Start this workflow with \\\`opscrew promote\\\` or \\\`opscrew rollback\\\`, which choose an image that is there."
+            echo "::error::Gitea Container Registry has no image $image. Start this workflow with the digest and the commit tag of an image in this repository's packages."
             exit 1
           fi
           # buildx names the run that built the image in runDetails.builder.id (per platform).
           mapfile -t runs < <(jq -r '.. | .runDetails?.builder?.id? // empty' <<< "$provenance" | sort -u)
           if [[ "\${#runs[@]}" -ne 1 || ! "\${runs[0]}" =~ ^https://gitea\\.example\\.internal/([^/]+/[^/]+)/actions/runs/([0-9]+)/attempts/[0-9]+$ ]]; then
-            echo "::error::The image's build provenance does not name one GitHub Actions run, so OpsCrew cannot tell where it was built. OpsCrew deploys a digest only when this repository's deploy workflow built it."
+            echo "::error::The image's build provenance does not name one Actions run of https://gitea.example.internal, so OpsCrew cannot tell where it was built. If the runner that built it reaches the instance at another address, register it with https://gitea.example.internal, then build again. OpsCrew deploys a digest only when this repository's deploy workflow built it."
             exit 1
           fi
           built_in="\${BASH_REMATCH[1]}"
@@ -2319,15 +2316,13 @@ jobs:
             echo "::error::The image was built by a run of $built_in, not of this repository ($GITHUB_REPOSITORY). OpsCrew deploys a digest only when this repository built it."
             exit 1
           fi
-          if ! record="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '"\\(.event) \\(.head_repository.full_name) \\(.head_branch) \\(.head_sha) \\(.path)"')"; then
-            echo "::error::GitHub shows no run $run_id in this repository, which the image's provenance names as its build. OpsCrew deploys a digest only when this repository built it."
+          if ! record="$(printf 'Authorization: token %s\\n' "$JOB_TOKEN" | curl -q -fsS --proto '=https' --max-time 60 -H @- "https://gitea.example.internal/api/v1/repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | jq -er '[.event, .repository.full_name, .head_sha, (.head_branch // "(no branch)")] | select(all(.[]; type == "string" and . != "")) | join(" ")')"; then
+            echo "::error::gitea.example.internal gave no full record of the run $run_id in this repository, which the image's provenance names as its build. OpsCrew reads it from the instance's API, which needs Gitea 1.25 or later: update the instance if it is older. OpsCrew deploys a digest only when this repository built it."
             exit 1
           fi
-          read -r event head_repo branch commit workflow <<< "$record"
+          read -r event head_repo commit branch <<< "$record"
           # A move's deploy gives the digest alone: the image's commit tag is its build's.
           if [[ -z "$TAG" ]]; then TAG="$commit"; fi
-          # The run's path can end with @<ref>, which the signing identity carries separately.
-          workflow="\${workflow%%@*}"
           # A fork's pull request runs in this repository too, with its own branch name: only a push, or a
           # run started by hand, which takes write access (ADR 0023 D1), counts.
           if [[ "$event" != "push" && "$event" != "workflow_dispatch" ]]; then
@@ -2344,17 +2339,16 @@ jobs:
           fi
           # prod's build tags its commit, another environment's <commit>-<env>.
           if [[ "$TAG" != "$commit" && ! "$TAG" =~ ^$commit-[a-z][a-z0-9-]*$ ]]; then
-            echo "::error::The tag input is not a commit tag of the image's build ($commit, or $commit-<environment>). Start this workflow with \\\`opscrew promote\\\` or \\\`opscrew rollback\\\`, which fill it in."
+            echo "::error::The tag input is not a commit tag of the image's build ($commit, or $commit-<environment>). Start this workflow with the digest and the commit tag of an image in this repository's packages."
             exit 1
           fi
           if [[ "$(docker buildx imagetools inspect "$name:$TAG" --format '{{.Manifest.Digest}}')" != "$DIGEST" ]]; then
-            echo "::error::The image is not the one tagged with its build's commit ($TAG): a later build of that commit replaced the tag, or the image was pushed another way. \\\`opscrew rollback --list\\\` shows the versions to roll back to, and \\\`opscrew promote\\\` takes the image another environment runs."
+            echo "::error::The image is not the one tagged with its build's commit ($TAG): a later build of that commit replaced the tag, or the image was pushed another way. Start this workflow with an image that still has its commit tag."
             exit 1
           fi
           {
             echo "image=$image"
             echo "tag=$name:$TAG"
-            echo "identity=https://gitea.example.internal/$GITHUB_REPOSITORY/$workflow@refs/heads/$branch"
           } >> "$GITHUB_OUTPUT"
           echo "Deploying \\\`$image\\\`, built by run $run_id from \\\`$commit\\\` on \\\`$branch\\\`." >> "$GITHUB_STEP_SUMMARY"
 

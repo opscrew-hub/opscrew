@@ -123,6 +123,41 @@ describe("CI/CD provider and registry validation (042)", () => {
     }
   });
 
+  it("refuses signing and previews on Forgejo and Gitea, whose workflows have neither", async () => {
+    const prod = parseArtifact("plan", await readFile(PLAN_FIXTURE, "utf8"), "fixture");
+    const { previews } = previewPlanOf(prod).environment ?? {};
+    expect(previews).toBeDefined();
+    const issues = (provider: string, more: Record<string, unknown>) =>
+      (
+        DeployPlanSchema.safeParse(basePlan({ cicd: { provider, branch: "main" }, ...more })).error
+          ?.issues ?? []
+      ).map((i) => ({ path: i.path.join("."), message: i.message }));
+    for (const [provider, name] of [
+      ["forgejo-actions", "Forgejo"],
+      ["gitea-actions", "Gitea"],
+    ] as const) {
+      expect(issues(provider, { supplyChain: { sign: true } }), provider).toEqual([
+        {
+          path: "supplyChain.sign",
+          message: `must be false with cicd.provider "${provider}": images are signed with the identity GitHub gives a workflow, which ${name} has no equivalent of here; set supplyChain.sign to false`,
+        },
+      ]);
+      expect(issues(provider, { supplyChain: { sign: false } }), provider).toEqual([]);
+      const { workflowPath: _path, registry: _registry, ...cicd } = prod.cicd;
+      const preview = DeployPlanSchema.safeParse({
+        ...previewPlanOf(prod),
+        cicd: { ...cicd, provider },
+      });
+      expect(preview.error?.issues.map((i) => [i.path.join("."), i.message])).toEqual([
+        [
+          "environment.previews",
+          `can't be used with cicd.provider "${provider}" yet: the preview workflow works only on GitHub and GitLab, not on ${name}; remove environment.previews`,
+        ],
+      ]);
+    }
+    expect(issues("github-actions", { supplyChain: { sign: true } })).toEqual([]);
+  });
+
   it("refuses non-VPS targets with gitlab-ci, forgejo-actions, and gitea-actions", () => {
     const cases: Array<Record<string, unknown>> = [
       {

@@ -60,7 +60,7 @@ describe("Forgejo and Gitea Actions workflows (Feature 043)", () => {
     expect(rendered.content).toContain(
       "REGISTRY_TOKEN: ${{ secrets.OPSCREW_REGISTRY_TOKEN || secrets.GITHUB_TOKEN }}",
     );
-    expect(rendered.content).toContain("identity=https://codeberg.org/$GITHUB_REPOSITORY/");
+    expect(rendered.content).toContain('"https://codeberg.org/api/v1/repos/$GITHUB_REPOSITORY/');
     expect(rendered.content).not.toContain("https://github.com/$GITHUB_REPOSITORY");
     expect(rendered.content).not.toContain("ghcr.io");
     expect(rendered.content).not.toContain("ubuntu-24.04-arm");
@@ -87,7 +87,7 @@ describe("Forgejo and Gitea Actions workflows (Feature 043)", () => {
       "REGISTRY_TOKEN: ${{ secrets.OPSCREW_REGISTRY_TOKEN || secrets.GITHUB_TOKEN }}",
     );
     expect(rendered.content).toContain(
-      "identity=https://gitea.example.internal/$GITHUB_REPOSITORY/",
+      '"https://gitea.example.internal/api/v1/repos/$GITHUB_REPOSITORY/',
     );
     expect(rendered.content).toContain("runs-on: opscrew-shop-prod");
     expect(rendered.content).not.toContain("[self-hosted,");
