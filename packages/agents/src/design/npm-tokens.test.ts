@@ -109,6 +109,24 @@ describe("imageNpmTokens", () => {
     }
     expect(await imageNpmTokens(await repo({ "a.js": "" }), NODE, build("node"))).toBeUndefined();
   });
+
+  it("looks in the folder Railpack and Buildpacks build from: a workspace member's is the root", async () => {
+    const member = { ...NODE, monorepo: true, appDir: "apps/web" };
+    const alone = { ...member, monorepo: false };
+    const root = await repo({ ".npmrc": NPMRC, "apps/web/package.json": "{}" });
+    const both = await repo({ ".npmrc": NPMRC, "apps/web/.npmrc": NPMRC });
+    for (const builder of ["railpack", "buildpacks"] as const) {
+      const at = (dir: string, facts: ProjectFacts) =>
+        imageNpmTokens(dir, facts, build("node", { builder }));
+      expect(await at(root, member), builder).toEqual({ use: "copied", files: [".npmrc"] });
+      expect(await at(both, member), builder).toEqual({
+        use: "copied",
+        files: [".npmrc", "apps/web/.npmrc"],
+      });
+      expect(await at(root, alone), builder).toBeUndefined();
+      expect(await at(both, alone), builder).toEqual({ use: "copied", files: ["apps/web/.npmrc"] });
+    }
+  });
 });
 
 describe("emptiesNpmTokens", () => {

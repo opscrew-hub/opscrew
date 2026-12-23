@@ -16,7 +16,7 @@ import {
   npmTokenVariable,
   yarnDocument,
 } from "@opscrew/secops";
-import { appDirOf } from "./code-changes";
+import { appDirOf, buildContextFor } from "./code-changes";
 
 /** The folders the walk leaves out: no image is given Git's data, nor the installed packages. */
 const LEFT_OUT = new Set([".git", "node_modules"]);
@@ -88,11 +88,18 @@ export async function imageNpmTokens(
 ): Promise<ImageNpmTokens | undefined> {
   const use = useOf(facts, build);
   if (use === undefined) return undefined;
-  // The JavaScript images copy the whole repository; the others only the app's folder.
+  // The JavaScript images copy the whole repository, Railpack's and Buildpacks' the folder they
+  // build from, and the others only the app's folder.
   const whole =
     build?.jsRuntime !== undefined ||
     (use === "emptied" && (build?.runtime.language ?? "node") === "node");
-  const files = await npmTokenFiles(root, whole ? "." : appDirOf(facts));
+  const folder =
+    use === "copied" && build !== undefined
+      ? buildContextFor(facts, build.builder)
+      : whole
+        ? "."
+        : appDirOf(facts);
+  const files = await npmTokenFiles(root, folder);
   return files.length === 0 ? undefined : { files, use };
 }
 
