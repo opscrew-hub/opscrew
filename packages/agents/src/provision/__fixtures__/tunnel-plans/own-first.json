@@ -1,0 +1,95 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.13.1",
+  "variables": {
+    "access_applications": {"value":true},
+    "app_name": {"value":"shop"},
+    "cloudflare_account_id": {"value":"fedcba9876543210fedcba9876543210"},
+    "cloudflare_zone_id": {"value":"0123456789abcdef0123456789abcdef"},
+    "domain": {"value":"shop.example.com"},
+    "protected_route_records": {"value":true},
+    "ssh_hostname": {"value":"ssh-shop.example.com"},
+    "ssh_port": {"value":22}
+  },
+  "planned_values": {
+    "root_module": {
+      "child_modules": [
+        {
+          "address": "module.access",
+          "resources": [
+            {"address":"module.access.cloudflare_zero_trust_access_application.ssh[0]","mode":"managed","type":"cloudflare_zero_trust_access_application","name":"ssh","index":0,"values":{"account_id":"fedcba9876543210fedcba9876543210","allow_authenticate_via_warp":null,"allow_iframe":null,"allowed_idps":null,"app_launcher_logo_url":null,"app_launcher_visible":false,"auto_redirect_to_identity":null,"bg_color":null,"cors_headers":null,"custom_deny_message":null,"custom_deny_url":null,"custom_non_identity_deny_url":null,"custom_pages":null,"destinations":[{"cidr":null,"hostname":null,"l4_protocol":null,"mcp_server_id":null,"overrides":null,"port_range":null,"type":"public","uri":"ssh-shop.example.com","vnet_id":null,"worker_id":null}],"domain":"ssh-shop.example.com","enable_binding_cookie":null,"footer_links":null,"header_bg_color":null,"http_only_cookie_attribute":true,"landing_page_design":null,"logo_url":null,"mfa_config":null,"name":"OpsCrew SSH (shop)","oauth_configuration":null,"options_preflight_bypass":null,"path_cookie_attribute":null,"policies":[{"connection_rules":null,"decision":null,"exclude":null,"include":null,"mfa_config":null,"name":null,"precedence":1,"require":null,"session_duration":null}],"read_service_tokens_from_header":null,"saas_app":null,"same_site_cookie_attribute":null,"scim_config":null,"service_auth_401_redirect":true,"session_duration":"24h","skip_app_launcher_login_page":null,"skip_interstitial":null,"tags":null,"target_criteria":null,"type":"self_hosted","zone_id":null},"sensitive_values":{"destinations":[{}],"policies":[{}],"self_hosted_domains":[]}},
+            {"address":"module.access.cloudflare_zero_trust_access_policy.ssh[0]","mode":"managed","type":"cloudflare_zero_trust_access_policy","name":"ssh","index":0,"values":{"account_id":"fedcba9876543210fedcba9876543210","approval_groups":null,"approval_required":null,"connection_rules":null,"decision":"non_identity","exclude":null,"include":[{"any_valid_service_token":null,"auth_context":null,"auth_method":null,"azure_ad":null,"certificate":null,"cloudflare_account_member":null,"common_name":null,"device_posture":null,"email":null,"email_domain":null,"email_list":null,"everyone":null,"external_evaluation":null,"geo":null,"github_organization":null,"group":null,"gsuite":null,"ip":null,"ip_list":null,"linked_app_token":null,"login_method":null,"oidc":null,"okta":null,"saml":null,"service_token":{},"service_token_tag":null,"user_risk_score":null}],"isolation_required":null,"mfa_config":null,"name":"OpsCrew deploy (shop)","policy_resolution_account_id":null,"purpose_justification_prompt":null,"purpose_justification_required":null,"require":null,"session_duration":null},"sensitive_values":{"include":[{"service_token":{}}]}},
+            {"address":"module.access.cloudflare_zero_trust_access_service_token.ssh[0]","mode":"managed","type":"cloudflare_zero_trust_access_service_token","name":"ssh","index":0,"values":{"account_id":"fedcba9876543210fedcba9876543210","client_secret_version":1,"duration":"forever","name":"OpsCrew deploy (shop)","previous_client_secret_expires_at":null,"tags":null,"zone_id":null},"sensitive_values":{"client_secret":true}}
+          ]
+        },
+        {
+          "address": "module.tunnel",
+          "resources": [
+            {"address":"module.tunnel.cloudflare_dns_record.route[\"shop.example.com\"]","mode":"managed","type":"cloudflare_dns_record","name":"route","index":"shop.example.com","values":{"comment":"Managed by OpsCrew","data":null,"include_shadow_metadata":false,"name":"shop.example.com","priority":null,"private_routing":null,"proxied":true,"ttl":1,"type":"CNAME","zone_id":"0123456789abcdef0123456789abcdef"},"sensitive_values":{"settings":{},"tags":[]}},
+            {"address":"module.tunnel.cloudflare_dns_record.route[\"ssh-shop.example.com\"]","mode":"managed","type":"cloudflare_dns_record","name":"route","index":"ssh-shop.example.com","values":{"comment":"Managed by OpsCrew","data":null,"include_shadow_metadata":false,"name":"ssh-shop.example.com","priority":null,"private_routing":null,"proxied":true,"ttl":1,"type":"CNAME","zone_id":"0123456789abcdef0123456789abcdef"},"sensitive_values":{"settings":{},"tags":[]}},
+            {"address":"module.tunnel.cloudflare_zero_trust_tunnel_cloudflared.this","mode":"managed","type":"cloudflare_zero_trust_tunnel_cloudflared","name":"this","values":{"account_id":"fedcba9876543210fedcba9876543210","config_src":"cloudflare","name":"opscrew-shop","tunnel_secret":null},"sensitive_values":{"connections":[],"tunnel_secret":true}},
+            {"address":"module.tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.this","mode":"managed","type":"cloudflare_zero_trust_tunnel_cloudflared_config","name":"this","values":{"account_id":"fedcba9876543210fedcba9876543210","config":{"ingress":[{"hostname":"shop.example.com","origin_request":null,"path":null,"service":"http://localhost:18080"},{"hostname":"ssh-shop.example.com","origin_request":null,"path":null,"service":"ssh://localhost:22"},{"hostname":null,"origin_request":null,"path":null,"service":"http_status:404"}],"origin_request":null}},"sensitive_values":{"config":{"ingress":[{},{},{}]}}}
+          ]
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {"address":"module.access.cloudflare_zero_trust_access_application.ssh[0]","module_address":"module.access","mode":"managed","type":"cloudflare_zero_trust_access_application","name":"ssh","change":{"actions":["create"],"after_unknown":{"aud":true,"destinations":[{}],"id":true,"policies":[{"id":true}],"self_hosted_domains":true}}},
+    {"address":"module.access.cloudflare_zero_trust_access_policy.ssh[0]","module_address":"module.access","mode":"managed","type":"cloudflare_zero_trust_access_policy","name":"ssh","change":{"actions":["create"],"after_unknown":{"created_at":true,"id":true,"include":[{"service_token":{"token_id":true}}],"reusable":true,"updated_at":true}}},
+    {"address":"module.access.cloudflare_zero_trust_access_service_token.ssh[0]","module_address":"module.access","mode":"managed","type":"cloudflare_zero_trust_access_service_token","name":"ssh","change":{"actions":["create"],"after_unknown":{"client_id":true,"client_secret":true,"enabled":true,"expires_at":true,"id":true,"leak_report_url":true,"leak_reported_at":true,"leak_reporter":true}}},
+    {"address":"module.tunnel.cloudflare_dns_record.route[\"shop.example.com\"]","module_address":"module.tunnel","mode":"managed","type":"cloudflare_dns_record","name":"route","change":{"actions":["create"],"after_unknown":{"comment_modified_on":true,"content":true,"created_on":true,"id":true,"meta":true,"modified_on":true,"proxiable":true,"settings":true,"tags":true,"tags_modified_on":true}}},
+    {"address":"module.tunnel.cloudflare_dns_record.route[\"ssh-shop.example.com\"]","module_address":"module.tunnel","mode":"managed","type":"cloudflare_dns_record","name":"route","change":{"actions":["create"],"after_unknown":{"comment_modified_on":true,"content":true,"created_on":true,"id":true,"meta":true,"modified_on":true,"proxiable":true,"settings":true,"tags":true,"tags_modified_on":true}}},
+    {"address":"module.tunnel.cloudflare_zero_trust_tunnel_cloudflared.this","module_address":"module.tunnel","mode":"managed","type":"cloudflare_zero_trust_tunnel_cloudflared","name":"this","change":{"actions":["create"],"after_unknown":{"account_tag":true,"connections":true,"conns_active_at":true,"conns_inactive_at":true,"created_at":true,"deleted_at":true,"id":true,"metadata":true,"remote_config":true,"status":true,"tun_type":true}}},
+    {"address":"module.tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.this","module_address":"module.tunnel","mode":"managed","type":"cloudflare_zero_trust_tunnel_cloudflared_config","name":"this","change":{"actions":["create"],"after_unknown":{"config":{"ingress":[{},{},{}]},"created_at":true,"id":true,"source":true,"tunnel_id":true,"version":true}}}
+  ],
+  "configuration": {
+    "root_module": {
+      "module_calls": {
+        "access": {
+          "source": "../modules/cloudflare-access",
+          "expressions": {
+            "account_id": {"references":["var.cloudflare_account_id"]},
+            "app_name": {"references":["var.app_name"]},
+            "applications": {"references":["var.access_applications"]},
+            "service_hostname": {"references":["var.ssh_hostname"]}
+          },
+          "module": {
+            "resources": [
+              {"address":"cloudflare_zero_trust_access_application.ssh","mode":"managed","type":"cloudflare_zero_trust_access_application","name":"ssh","expressions":{"account_id":{"references":["var.account_id"]},"app_launcher_visible":{"constant_value":false},"destinations":{"references":["var.service_hostname"]},"domain":{"references":["var.service_hostname"]},"name":{"references":["var.service_label","var.app_name"]},"policies":{"references":["cloudflare_zero_trust_access_policy.ssh[0].id","cloudflare_zero_trust_access_policy.ssh[0]","cloudflare_zero_trust_access_policy.ssh"]},"service_auth_401_redirect":{"constant_value":true},"session_duration":{"constant_value":"24h"},"type":{"constant_value":"self_hosted"}}},
+              {"address":"cloudflare_zero_trust_access_policy.ssh","mode":"managed","type":"cloudflare_zero_trust_access_policy","name":"ssh","expressions":{"account_id":{"references":["var.account_id"]},"decision":{"constant_value":"non_identity"},"include":{"references":["cloudflare_zero_trust_access_service_token.ssh[0].id","cloudflare_zero_trust_access_service_token.ssh[0]","cloudflare_zero_trust_access_service_token.ssh"]},"name":{"references":["var.app_name"]}}},
+              {"address":"cloudflare_zero_trust_access_service_token.ssh","mode":"managed","type":"cloudflare_zero_trust_access_service_token","name":"ssh","expressions":{"account_id":{"references":["var.account_id"]},"duration":{"constant_value":"forever"},"name":{"references":["var.app_name"]}}}
+            ]
+          }
+        },
+        "tunnel": {
+          "source": "../modules/cloudflare-tunnel",
+          "expressions": {
+            "account_id": {"references":["var.cloudflare_account_id"]},
+            "name": {"references":["var.app_name"]},
+            "protected_records": {"references":["var.protected_route_records"]},
+            "routes": {"references":["var.domain","var.ssh_hostname","var.ssh_port"]},
+            "zone_id": {"references":["var.cloudflare_zone_id"]}
+          },
+          "module": {
+            "resources": [
+              {"address":"cloudflare_dns_record.route","mode":"managed","type":"cloudflare_dns_record","name":"route","expressions":{"comment":{"constant_value":"Managed by OpsCrew"},"content":{"references":["cloudflare_zero_trust_tunnel_cloudflared.this.id","cloudflare_zero_trust_tunnel_cloudflared.this"]},"name":{"references":["each.value"]},"proxied":{"constant_value":true},"ttl":{"constant_value":1},"type":{"constant_value":"CNAME"},"zone_id":{"references":["var.zone_id"]}}},
+              {"address":"cloudflare_zero_trust_tunnel_cloudflared.this","mode":"managed","type":"cloudflare_zero_trust_tunnel_cloudflared","name":"this","expressions":{"account_id":{"references":["var.account_id"]},"config_src":{"constant_value":"cloudflare"},"name":{"references":["var.name"]}}},
+              {"address":"cloudflare_zero_trust_tunnel_cloudflared_config.this","mode":"managed","type":"cloudflare_zero_trust_tunnel_cloudflared_config","name":"this","expressions":{"account_id":{"references":["var.account_id"]},"config":{"references":["var.routes"]},"tunnel_id":{"references":["cloudflare_zero_trust_tunnel_cloudflared.this.id","cloudflare_zero_trust_tunnel_cloudflared.this"]}}}
+            ]
+          }
+        }
+      },
+      "variables": {
+        "access_applications": {},
+        "app_name": {},
+        "cloudflare_account_id": {},
+        "cloudflare_zone_id": {},
+        "domain": {},
+        "protected_route_records": {},
+        "ssh_hostname": {},
+        "ssh_port": {}
+      }
+    }
+  }
+}
