@@ -101,7 +101,7 @@ import { readStorageRemovalContext } from "../destroy/servers";
 import { createDnssrvClient } from "../dnssrv/client";
 import { dnssrvRecordsPlan, preflightDnssrv, syncDnssrvRecords } from "../dnssrv/records";
 import { mailDnsPlanFile } from "../domain/mail-dns";
-import { builderBranch, workflowBranch } from "../environments/branches";
+import { builderBranch, followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts } from "../environments/shared-parts";
@@ -1152,10 +1152,12 @@ async function provisionFlow(
             tls,
             previews
               ? undefined
-              : {
-                  workflow: posix.basename(plan.cicd.workflowPath),
-                  branch: workflowBranch(plan, repoCoords.defaultBranch),
-                },
+              : followsBranch(plan)
+                ? {
+                    workflow: posix.basename(plan.cicd.workflowPath),
+                    branch: workflowBranch(plan, repoCoords.defaultBranch),
+                  }
+                : { promoted: deps.paths.environment },
           ),
         }
       : {}),
@@ -3119,7 +3121,12 @@ async function provisionFlow(
   }
   // The environment is set up again: a pause of its check (a move's window, a teardown) ends.
   if (github !== undefined) await resumeCheck(deps, github, plan, { command, phase });
-  if (renewed && secretsStored && ctx.originTls !== undefined && github !== undefined) {
+  // Nothing starts a promotion for the user, so it is said until the server has the certificate.
+  const certificateWaits =
+    renewed ||
+    (!followsBranch(plan) &&
+      serverNeedsCertificate(await readCloudflareRecord(deps.paths), served?.served));
+  if (certificateWaits && secretsStored && ctx.originTls !== undefined && github !== undefined) {
     // No deploy starts while a service moves: its window decides when the app's server changes.
     if (plan.move !== undefined && plan.move.step !== "switched") {
       deps.reporter.info(
