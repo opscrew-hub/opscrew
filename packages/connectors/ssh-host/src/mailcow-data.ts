@@ -320,6 +320,7 @@ export function mailcowBackupScript(app: string, hostname: string): string {
     }),
     `${MAILCOW_SCRIPT_FUNCTIONS}
 ${DATA_FUNCTIONS}
+${ARCHIVE_CHECKS}
 folder=\${1:-}
 case "$folder" in ''|.*|*[!0-9A-Za-z.]*) fail "OpsCrew's copy of mailcow needs the snapshot's folder." ;; esac
 target="$SNAPSHOTS/$folder"
@@ -372,6 +373,16 @@ left=$({ unsafe "$work/database" "$DATABASE_VALUE"; unsafe "$work/wanted" "$SAFE
 ) < "$work/found" > "$work/files" || fail "OpsCrew could not list the files you added to mailcow, so it copied nothing."
 tar -C "$MAILCOW_DIR" --hard-dereference --null --no-recursion -T "$work/files" -cf "$settings/files.tar" 2>>"$LOG" ||
   fail "OpsCrew could not copy the files you added to mailcow. See $LOG."
+# mailcow runs meanwhile, and a container could put a link in a folder's place after the files were
+# listed, which would bring a file of the server from elsewhere into the snapshot. One that also
+# puts the folder back before this check goes unseen.
+plain_files "$settings/files.tar" ||
+  fail "A file you added to mailcow became a link or a folder while OpsCrew copied it, so it took no snapshot. Take it again."
+install -d -m 0700 "$work/new"
+tar -C "$work/new" -xf "$settings/files.tar" 2>>"$LOG" ||
+  fail "OpsCrew could not check its copy of the files you added to mailcow, so it took no snapshot. Check the free disk space. See $LOG."
+plain_folders ||
+  fail "$(stray) became a link or a file while OpsCrew copied what is in it, so it took no snapshot. Put a plain folder in its place, then take the snapshot again."
 # A file that changes while it is read is mail that arrives: tar's code 1.
 run_tool backup 1 all
 tool_done "$SETS" || fail "mailcow's own backup failed: $why. See $LOG."
