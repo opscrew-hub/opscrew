@@ -424,6 +424,42 @@ export async function clearDeployPause(
   return true;
 }
 
+/** What each pause is for, and what ends it. */
+const PAUSED_FOR: Record<DeployPause["reason"], [what: string, end: string]> = {
+  move: ["a move's maintenance window", "Let that move finish"],
+  promote: [
+    "a database's promotion",
+    "`opscrew provision` ends that pause once the promotion's files are published, and it waits for a move: undo the move first",
+  ],
+  rotation: ["a credential rotation", "Finish or undo it with `opscrew rotate`"],
+  rollback: ["a rollback", "End it with `opscrew rollback --resume`"],
+  "postgres-rebuild": ["PostgreSQL maintenance", "Finish it with `opscrew provision`"],
+};
+
+/**
+ * Refuses a run of the plan's deploy workflow whose deploy job the pause skips: GitHub counts such
+ * a run as a success, so the caller would record a deploy that never happened. Asked before the
+ * run is dispatched, and after it succeeded (`ran`), for a pause that came meanwhile. With
+ * `digest`, a run that names its image, which only PostgreSQL maintenance stops.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, its message ending with `unchanged`, its hint with
+ * `next`.
+ */
+export async function requireDeploysRun(
+  github: Repo<"getRepoVariable">,
+  plan: DeployPlan,
+  o: { digest?: boolean; ran?: boolean; unchanged?: string; next: string },
+): Promise<void> {
+  if (o.digest === true && postgresPauseVariable(plan) === undefined) return;
+  const pause = await deployPauseOf(github, plan);
+  if (pause === undefined || (o.digest === true && pause.reason !== "postgres-rebuild")) return;
+  const [what, end] = PAUSED_FOR[pause.reason];
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since} for ${what}, so the deploy workflow ${o.ran === true ? "may have skipped its deploy, and OpsCrew doesn't count it as done" : "would skip its deploy, and OpsCrew didn't start it"}.${o.unchanged === undefined ? "" : ` ${o.unchanged}`}`,
+    { hint: `${end}. ${o.next}` },
+  );
+}
+
 /** A run of the environment's deploy workflow that is queued or in progress, by its link. */
 export async function runningDeploy(
   github: Repo<"listWorkflowRuns">,
