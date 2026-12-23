@@ -420,6 +420,16 @@ export function createdCopies(plan: AppCopyFields): AppCopy[] {
   return appCopies(plan).filter((copy) => copy.created);
 }
 
+/** The servers that may run `service` (`app`, or a worker's name): `app`, then its other copies'. */
+export function serversRunning(plan: AppCopyFields, service: string): string[] {
+  return [
+    APP_SERVER,
+    ...appCopies(plan)
+      .filter((copy) => copy.services.includes(service))
+      .map((copy) => copy.server),
+  ];
+}
+
 /**
  * The servers of `servers[]` that run a copy of the web process or an enabled worker, web copies
  * first (033): those the deploy workflow reaches. The pool's are not among them; whoever stops,

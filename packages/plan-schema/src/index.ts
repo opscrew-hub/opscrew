@@ -202,6 +202,7 @@ export {
   replicasOn,
   SERVER_ADDRESS_RANGE,
   serverOfService,
+  serversRunning,
   servicesOn,
   TAILSCALE_INTERFACE,
   WIREGUARD_FIRST_PORT,

@@ -217,7 +217,8 @@ export const WorkerAutoscalePolicySchema = z
     poolMode: z
       .enum(AUTOSCALE_POOL_MODES)
       .default("kept")
-      .refine((mode) => mode !== "on-demand", {
+      // `boolean`, or the refusal would leave "kept" as the only type (T10008 removes it).
+      .refine((mode): boolean => mode !== "on-demand", {
         message:
           'can\'t be "on-demand" for workers yet: use "kept", with copies on servers from servers[]',
       }),

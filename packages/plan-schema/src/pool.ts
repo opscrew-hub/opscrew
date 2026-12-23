@@ -144,7 +144,8 @@ export function poolMonthlyMost(plan: PoolFields, runs?: string): Money | undefi
 }
 
 /** What {@link poolIssues} reads of a plan. */
-export type PoolCheckFields = AppCopyFields & {
+export type PoolCheckFields = Omit<AppCopyFields, "scaling"> & {
+  readonly target?: { readonly provider: string; readonly access?: string } | undefined;
   readonly servers?: readonly { readonly name: string }[] | undefined;
   readonly network?: Network | undefined;
   readonly storage?:
@@ -206,6 +207,13 @@ export function poolIssues(plan: PoolCheckFields): PoolIssue[] {
   }
   const refusal = poolProviderRefusal(pool.provider);
   if (refusal !== undefined) issue([...at, "provider"], refusal);
+
+  if (plan.target?.provider === "own" && plan.target.access === "tunnel") {
+    issue(
+      at,
+      'is refused with target.access: "tunnel": a server OpsCrew creates opens the private network\'s connection to the app\'s server, which has no public address to reach; use target.access: "public", or poolMode: "kept"',
+    );
+  }
 
   const services = [...new Set(created.flatMap((copy) => copy.services))];
   checkSizes(pool, services, issue);

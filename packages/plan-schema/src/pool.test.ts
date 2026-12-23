@@ -212,6 +212,13 @@ describe("scaling.pool (feature 100)", () => {
     );
   });
 
+  it("refuses an app's server that a created one can't reach", async () => {
+    const target = { provider: "own", mode: "vps-compose", arch: "amd64", access: "tunnel" };
+    expect((await refusals({ plan: { target } })).join("\n")).toMatch(
+      /scaling\.pool is refused with target\.access: "tunnel"/,
+    );
+  });
+
   it("refuses a name that is a device's", async () => {
     const slots = POOL.slots.map((s) => (s.name === "job-2" ? { ...s, name: "laptop" } : s));
     const workers = [{ ...WORKERS.workers[0], copies: ["laptop"] }];
