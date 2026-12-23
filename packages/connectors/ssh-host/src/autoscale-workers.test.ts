@@ -972,6 +972,10 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
         "edge upstreams",
       ]);
       expect(fleet.active()).toBeUndefined();
+      // The server agent's container mounts the folder until the next deploy.
+      expect(readdirSync(join(fleet.ctrl, "active-workers"))).toEqual([]);
+      expect(apply(undefined, 'if [ "$SHARED" = yes ]; then')).toEqual(["edge upstreams"]);
+      expect(readdirSync(join(fleet.ctrl, "active-workers"))).toEqual([]);
 
       const install = INSTALL_WRITES;
       stopped();
@@ -1335,6 +1339,48 @@ mkdir -p "$R/apps/shop/.snapshots"; : > "$R/apps/shop/.snapshots/.held"`,
         stderr: "",
       });
       expect(existsSync(join(fleet.ctrl, "autoscale.json"))).toBe(false);
+    },
+    SLOW,
+  );
+
+  it(
+    "counts as removed with the lists' folder empty, or gone as an earlier version left it",
+    async () => {
+      const fleet = await Fleet.create(workersOnly());
+      fleet.shim("systemctl", "exit 1");
+      const [step] = planAutoscale({
+        app: "shop",
+        remove: true,
+        facts: parseAutoscaleFacts(
+          `version ${AUTOSCALE_WORKERS_SCRIPT_VERSION}\napp shop\napp shop recipe 644 root ${"9".repeat(64)}`,
+        ),
+      }).steps;
+      if (step === undefined) throw new Error("no step");
+      const scripts = autoscaleStepScripts({ ...step, params: { ...step.params, shared: false } });
+      const path = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+      const run = (script: string) => {
+        expect(script).toContain(path);
+        const res = spawnSync("sh", ["-s"], {
+          input: script
+            .replaceAll("'/srv/apps", `'${posix(join(fleet.root, "apps"))}`)
+            .replace(path, `PATH='${posix(join(fleet.root, "bin"))}':/usr/bin:/bin`),
+          encoding: "utf8",
+        });
+        return `${res.status} ${res.stdout}${res.stderr}`.trim();
+      };
+      const folder = join(fleet.ctrl, "active-workers");
+      for (const file of ["autoscale.json", "autoscale.state.json", "active-copies"]) {
+        rmSync(join(fleet.ctrl, file), { force: true });
+      }
+      rmSync(folder, { recursive: true, force: true });
+      expect(run(scripts.check)).toBe("0 state=in-place");
+      expect(run(scripts.verify)).toBe("0");
+      mkdirSync(folder);
+      expect(run(scripts.check)).toBe("0 state=in-place");
+      expect(run(scripts.verify)).toBe("0");
+      writeFileSync(join(folder, "mailer"), "");
+      expect(run(scripts.check)).toBe("0 state=change");
+      expect(run(scripts.verify)).toBe("5 active-workers for shop still holds a worker's list.");
     },
     SLOW,
   );
