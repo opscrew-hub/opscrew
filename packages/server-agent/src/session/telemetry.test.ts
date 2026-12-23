@@ -140,7 +140,7 @@ async function until(check: () => boolean): Promise<void> {
     () => {
       if (!check()) throw new Error("not yet");
     },
-    { timeout: 3000, interval: 5 },
+    { timeout: 15_000, interval: 5 },
   );
 }
 
@@ -332,7 +332,8 @@ describe("deploy_telemetry", () => {
     expect(second).toBe(`${"z".repeat(LIMITS.outputBytes - appSecret.length + 4)}\n`);
     expectNoLeak(h);
     h.close();
-  });
+    // 300 KiB masked line by line, which took over 3 seconds once on a busy runner.
+  }, 30_000);
 });
 
 describe("splitOutput", () => {

@@ -140,8 +140,8 @@ The host plan lists these steps, and only the ones that are not in place yet are
   When the server already runs containers OpsCrew did not create, OpsCrew leaves Docker's daemon
   settings alone, so your containers keep behaving as before; OpsCrew's own services set their log
   rotation and no-new-privileges themselves.
-- **A `deploy` user** with the project's deploy key and access to Docker. GitHub Actions deploys
-  as this user. It has no password.
+- **A `deploy` user** with the project's deploy key and access to Docker. GitHub Actions, or
+  your Git host's pipeline, deploys as this user. It has no password.
 - **SSH hardening** in `/etc/ssh/sshd_config.d/10-opscrew.conf`, checked with `sshd -t` before
   SSH reloads:
   - password logins are turned off, unless other users on the server still log in with a password

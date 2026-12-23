@@ -14,6 +14,7 @@ import type {
   ScanContext,
   Scanner,
 } from "@opscrew/contracts";
+import { NodeCommandRunner } from "@opscrew/core";
 import { expandFakeSecrets, materializeFixture } from "@opscrew/core/testing";
 import { expect } from "vitest";
 import { createScanContext } from "./context";
@@ -80,6 +81,29 @@ export async function materialize(name: string): Promise<MaterializedFixture> {
 export const failingRunner: CommandRunner = {
   run: async () => ({ exitCode: 127, stdout: "", stderr: "not found" }),
 };
+
+/**
+ * Real git, isolated from the environment: no inherited `GIT_*` variables (as set inside git
+ * hooks) and no repository above `root`, a temporary folder.
+ */
+export function isolatedGit(root: string): CommandRunner {
+  const runner = new NodeCommandRunner();
+  const env: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!/^GIT_/i.test(key)) env[key] = value;
+  }
+  env.GIT_CEILING_DIRECTORIES = path.dirname(root);
+  return { run: (command, args, options) => runner.run(command, args, { ...options, env }) };
+}
+
+/** Runs each of `commands` with {@link isolatedGit} in `cwd`, as a test's author. */
+export async function gitIn(root: string, cwd: string, ...commands: string[][]): Promise<void> {
+  const as = ["-c", "user.name=OpsCrew Test", "-c", "user.email=test@opscrew.invalid"];
+  for (const args of commands) {
+    const result = await isolatedGit(root).run("git", [...as, ...args], { cwd, timeoutMs: 30_000 });
+    if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  }
+}
 
 /** Runner that answers `git ls-files -z` with `tracked` and records every call. */
 export function gitRunner(tracked: readonly string[]): CommandRunner & {

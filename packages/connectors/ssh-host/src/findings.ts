@@ -432,9 +432,9 @@ export function hostFindings(command: string) {
       message: `Port ${TUNNEL_APP_PORT}, where the app listens on the server itself for the Cloudflare Tunnel, is already taken by ${listText(what)}.`,
       hint: `Stop what uses port ${TUNNEL_APP_PORT}, or serve the app directly on ports 80 and 443 instead of through the tunnel, ${rerun}.`,
     }),
-    sshdNotLocal: (addresses: readonly string[]): HostFinding => ({
+    sshdNotLocal: (addresses: readonly string[], pipeline: string): HostFinding => ({
       code: "sshd-not-local",
-      message: `SSH listens only on ${listText(addresses)}, but the Cloudflare Tunnel reaches SSH on the server itself (localhost) so that GitHub Actions can deploy.`,
+      message: `SSH listens only on ${listText(addresses)}, but the Cloudflare Tunnel reaches SSH on the server itself (localhost) so that ${pipeline} can deploy.`,
       hint: `Let sshd also listen on 127.0.0.1 (or on all addresses) with a ListenAddress line in your SSH configuration, ${rerun}.`,
     }),
     sshForwardingOff: (setting: string): HostFinding => ({

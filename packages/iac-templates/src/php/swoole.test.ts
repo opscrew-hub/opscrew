@@ -430,6 +430,27 @@ function swoolePlan(
   return { ...plan, app } as unknown as DeployPlan;
 }
 
+describe("a package registry's token in the app's npm settings", () => {
+  it("is there for the front end's build and taken out of the /app the Swoole image gets", () => {
+    const facts: ProjectFacts = {
+      ...FACTS,
+      packageManager: "npm",
+      build: { buildCommand: "npm run build" },
+    };
+    for (const phpSwooleExtension of ["swoole", "openswoole"] as const) {
+      const build = { phpVersion: "8.4", phpSwooleExtension } as const;
+      const plain = render({ build, facts }).dockerfile;
+      const { dockerfile } = render({ build, facts, npmTokenFiles: [".npmrc", "web/.yarnrc.yml"] });
+      const step = dockerfile.indexOf("RUN node - '/app/.npmrc' '/app/web/.yarnrc.yml' <<'EOF'");
+      expect(step).toBeGreaterThan(dockerfile.indexOf("npm run build"));
+      expect(dockerfile.indexOf("COPY --from=assets /app /app")).toBeGreaterThan(step);
+      // Without such a file the image keeps its bytes.
+      expect(plain).not.toContain("registry's token");
+      expect(render({ build, facts, npmTokenFiles: [] }).dockerfile).toBe(plain);
+    }
+  });
+});
+
 describe("the drain and stop grace on a server", () => {
   it("gives Docker's stop grace 10 seconds over max_wait_time, the drain", () => {
     for (const [build, deploy] of [

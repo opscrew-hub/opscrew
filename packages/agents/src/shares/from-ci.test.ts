@@ -22,12 +22,13 @@ import { runInterview } from "../interview/run";
 import { BEFORE, firstServer, SharedServer } from "../provision/__fixtures__/second-app";
 import { type OwnServerConnection, readOwnServer } from "../shared";
 import { ensureDeployKey, generateEd25519KeyPair } from "../shared/ssh-keys";
-import { ED25519_FINGERPRINT, type ScriptedRunner, SERVER_IPV4 } from "../testing";
+import { ED25519_FINGERPRINT, FakeGitPlatform, type ScriptedRunner, SERVER_IPV4 } from "../testing";
 import {
   ANSWERS,
   designFirst,
   designSecond,
   destroyServices,
+  type ElsewhereProject,
   type FirstProject,
   firstProject,
   joinServices,
@@ -130,11 +131,11 @@ interface Requested {
   request: JoinRequest;
 }
 
-async function requested(): Promise<Requested> {
+async function requested(on: ElsewhereProject = {}): Promise<Requested> {
   const server = new SharedServer(firstServer());
   const first = await firstProject();
   const home = await mkdtemp(join(tmpdir(), "opscrew-landing-home-"));
-  const second = await secondProject(server, home);
+  const second = await secondProject(server, home, on);
   // 1. The first app's project exports the facts, to a file outside both repositories.
   const facts = await exportFacts(first.deps);
   const carried = await mkdtemp(join(tmpdir(), "opscrew-carried-"));
@@ -169,8 +170,8 @@ interface FactsFlow extends Requested {
   tried: string[];
 }
 
-async function factsFlow(): Promise<FactsFlow> {
-  const done = await requested();
+async function factsFlow(on: ElsewhereProject = {}): Promise<FactsFlow> {
+  const done = await requested(on);
   const { server, first, second, request } = done;
   // 4. The first app's runs: the plan run shows the hash, a person types it in for the apply run.
   const services = joinServices(server);
@@ -508,5 +509,99 @@ describe("a second app set up from CI, in two project folders that share no OpsC
       'The firewall of "shop"\'s server may still let 2466/udp and 2467/udp in.',
     );
     expect((await designFirst(first, server)).target).not.toHaveProperty("sharedPorts");
+  });
+});
+
+describe("a second app whose Azure DevOps project and repository have a space in their names (102)", () => {
+  it("joins, provisions, and joins again from a clone over SSH, its address the same throughout", async () => {
+    const token = fakeSecret("generic-password", "azure-origin");
+    const registryToken = fakeSecret("generic-password", "registry");
+    const flow = await factsFlow({
+      origin: `https://ana:${token}@dev.azure.com/example/My%20Project/_git/My%20Repo`,
+      env: { OPSCREW_REGISTRY_USER: "landing", OPSCREW_REGISTRY_TOKEN: registryToken },
+      cicd: { provider: "azure-pipelines", registry: "acr", registryHost: "landing.azurecr.io" },
+      gitPlatform: azurePlatform(),
+    });
+    const { first, second, server, request } = flow;
+    const repository = "https://dev.azure.com/example/My%20Project/My%20Repo";
+    expect(request.repository).toBe(repository);
+    expect(flow.joined).toEqual([...BEFORE, `${request.publicKey} opscrew-join landing`]);
+    const recorded = () => server.facts.apps.map((app) => app.record?.repository);
+    expect(recorded()).toEqual([repository]);
+
+    const ssh = "git@ssh.dev.azure.com:v3/example/My%20Project/My%20Repo";
+    await second.git("remote", "set-url", "origin", ssh);
+    const again = await inSecondProject(first, () => joinRequest(second.deps));
+    expect(again.repository).toBe(repository);
+    const services = joinServices(server);
+    const planned = await joinPhase(first.deps, again, { planOnly: true, services });
+    first.typed.hash = planned.hash;
+    await joinPhase(first.deps, again, { services });
+    expect(recorded()).toEqual([repository]);
+
+    for (const text of [
+      JSON.stringify([request, again]),
+      JSON.stringify(server.applies.map((apply) => apply.plan)),
+      JSON.stringify(server.facts),
+      ...Object.values(await told(flow)),
+      await committed(second),
+    ]) {
+      expect(text).not.toContain(token);
+      expect(text).not.toContain(registryToken);
+    }
+  });
+});
+
+/** Azure DevOps, with what a provision asks of it alone. */
+function azurePlatform(): FakeGitPlatform {
+  return Object.assign(new FakeGitPlatform(), {
+    ensurePipeline: async () => undefined,
+    restrictPipelineVariables: async () => undefined,
+  });
+}
+
+describe("a second app whose repository is on the user's own Git host, on a port (102)", () => {
+  const HOST = "git.example.com:8443";
+  const token = fakeSecret("forgejo-token");
+
+  it("joins, provisions, joins again with another key and leaves, its record the same repository throughout", async () => {
+    const flow = await factsFlow({
+      origin: `https://ana:${token}@${HOST}/Example/Landing.git`,
+      env: { FORGEJO_HOST: HOST },
+      cicd: { provider: "forgejo-actions", registry: "forgejo-registry", host: HOST },
+      gitPlatform: new FakeGitPlatform(),
+    });
+    const { first, second, server, request } = flow;
+    const repository = `https://${HOST}/Example/Landing`;
+    expect(request.repository).toBe(repository);
+    expect(flow.joined).toEqual([...BEFORE, `${request.publicKey} opscrew-join landing`]);
+    const recorded = () => server.facts.apps.map((app) => app.record?.repository);
+    expect(recorded()).toEqual([repository]);
+
+    // Asked for again after its own provision, from a clone that spells origin otherwise.
+    await second.git("remote", "set-url", "origin", `ssh://git@git.example.com:22/example/landing`);
+    const again = await inSecondProject(first, () => joinRequest(second.deps));
+    expect(again.repository).toBe(`https://${HOST}/example/landing`);
+    const [type, key] = generateEd25519KeyPair("another-computer").publicKeyOpenSsh.split(" ");
+    const moved = { ...again, publicKey: `${type} ${key}` };
+    const services = joinServices(server);
+    const planned = await joinPhase(first.deps, moved, { planOnly: true, services });
+    first.typed.hash = planned.hash;
+    expect((await joinPhase(first.deps, moved, { services })).applied).toBe(true);
+    expect(server.facts.deployUser?.keys).toEqual([
+      ...BEFORE,
+      `${moved.publicKey} opscrew-join landing`,
+    ]);
+    expect(recorded()).toEqual([repository]);
+
+    // The token in origin is nowhere: not in the request, a plan, an approval or an audit entry.
+    const texts: Record<string, string> = {
+      "the join requests": JSON.stringify([request, again]),
+      "the host plans": JSON.stringify(server.applies.map((apply) => apply.plan)),
+      "the server": JSON.stringify(server.facts),
+      ...(await told(flow)),
+      "the second app's commits": await committed(second),
+    };
+    for (const [where, text] of Object.entries(texts)) expect(text, where).not.toContain(token);
   });
 });

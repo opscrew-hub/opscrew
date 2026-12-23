@@ -144,6 +144,16 @@ describe("renderPhpRoadRunnerImage", () => {
     }
   });
 
+  it("stops the build of a Laravel app without laravel/octane, whose worker it starts", () => {
+    const check = "RUN [ -f /app/vendor/bin/roadrunner-worker ]";
+    const final = finalStage(render().dockerfile);
+    const at = final.findIndex((line) => line.startsWith(check));
+    expect(final[at]).toMatch(/composer require laravel\/octane.*exit 1/);
+    expect(at).toBeGreaterThan(final.indexOf("COPY --from=build /app /app"));
+    // An app with its own worker has no Octane.
+    expect(standalone().dockerfile).not.toContain("laravel/octane");
+  });
+
   it("copies OpsCrew's files after the app's, so its config replaces an .rr.yaml the app has", () => {
     const final = finalStage(render().dockerfile);
     const app = final.indexOf("COPY --from=build /app /app");
@@ -513,6 +523,26 @@ describe("renderPhpRoadRunnerImage", () => {
         ).toThrow(/The app's \.rr\.yaml/);
       }
     });
+  });
+});
+
+describe("a package registry's token in the app's npm settings", () => {
+  it("is there for the front end's build and taken out of the /app the RoadRunner image gets", () => {
+    const facts: ProjectFacts = {
+      ...FACTS,
+      packageManager: "npm",
+      build: { buildCommand: "npm run build" },
+    };
+    for (const image of [render, standalone]) {
+      const plain = image({ facts }).dockerfile;
+      const { dockerfile } = image({ facts, npmTokenFiles: [".npmrc", "web/.yarnrc.yml"] });
+      const step = dockerfile.indexOf("RUN node - '/app/.npmrc' '/app/web/.yarnrc.yml' <<'EOF'");
+      expect(step).toBeGreaterThan(dockerfile.indexOf("npm run build"));
+      expect(dockerfile.indexOf("COPY --from=assets /app /app")).toBeGreaterThan(step);
+      // Without such a file the image keeps its bytes.
+      expect(plain).not.toContain("registry's token");
+      expect(image({ facts, npmTokenFiles: [] }).dockerfile).toBe(plain);
+    }
   });
 });
 

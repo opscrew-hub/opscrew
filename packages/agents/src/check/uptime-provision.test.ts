@@ -230,6 +230,18 @@ describe.skipIf(!findExecutable("git"))("provision with the Cloudflare uptime Wo
       label: "acme/My Project/web (shop, prod)",
     },
     {
+      what: "with a space in its name too, over SSH",
+      url: "git@ssh.dev.azure.com:v3/acme/My%20Project/My%20Repo",
+      cicd: {
+        provider: "azure-pipelines",
+        registry: "acr",
+        registryHost: "acmeshop.azurecr.io",
+        branch: "main",
+      },
+      id: "acme.2FMy.20Project/My.20Repo/shop/prod",
+      label: "acme/My Project/My Repo (shop, prod)",
+    },
+    {
       what: "in a GitLab subgroup",
       url: "git@gitlab.com:group/sub/web.git",
       cicd: { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" },

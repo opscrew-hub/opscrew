@@ -167,8 +167,12 @@ describe("onDemandRules", () => {
       kind: "manual",
       text: expect.stringContaining("take `web2` out of `app.servers` and `servers`"),
     });
-    for (const policy of ["autoscale", "workerAutoscale"]) {
-      const scaled = { ...two, scaling: { [policy]: { poolMode: "on-demand" } } } as unknown;
+    const poolMode = "on-demand";
+    for (const scaling of [
+      { autoscale: { poolMode, statelessCopies: ["web3"] } },
+      { workerAutoscale: { poolMode, workers: [{ worker: "mailer", copies: ["mailer2"] }] } },
+    ]) {
+      const scaled = { ...two, scaling } as unknown;
       expect(onDemand(await readings({ plan: scaled as DeployPlan }))).toEqual([]);
     }
     // Not beside the advice to take one of them away.
