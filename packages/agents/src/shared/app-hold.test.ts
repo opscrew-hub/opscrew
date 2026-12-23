@@ -7,7 +7,14 @@ import { describe, expect, it } from "vitest";
 import type { MoveShell } from "../move/shells";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import { testPlan } from "../testing";
-import { HeldByOtherError, type Holder, holdsApp, releaseHold, takeHold } from "./app-hold";
+import {
+  HeldByOtherError,
+  type Holder,
+  heldSince,
+  releaseHold,
+  stoppedBy,
+  takeHold,
+} from "./app-hold";
 
 const AT = "2026-12-23T10:00:00.000Z";
 const LATER = "2026-12-23T11:00:00.000Z";
@@ -63,8 +70,8 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
     );
     expect(s.held()).toBe(`promotion db:${AT}\n`);
     // Only the hold this run took goes when it asks for that one.
-    expect(await holdsApp(s.shell, plan, promotion)).toBe(true);
-    expect(await holdsApp(s.shell, plan, { ...promotion, what: "db2" })).toBe(false);
+    expect(await heldSince(s.shell, plan, promotion)).toBe(AT);
+    expect(await heldSince(s.shell, plan, { ...promotion, what: "db2" })).toBeUndefined();
     await releaseHold(deps, s.shell, plan, promotion, { since: LATER });
     expect(s.held()).toBe(`promotion db:${AT}\n`);
     await releaseHold(deps, s.shell, plan, promotion);
@@ -117,6 +124,30 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
     await takeHold(deps, s.shell, plan, move, { since: AT, flags: "", stopped: true });
     await releaseHold(deps, s.shell, plan, move, { runs: true });
     expect(s.read(".stopped")).toBe(own);
+  });
+
+  it("leaves the marker with a hold that began at another time", async () => {
+    const s = server();
+    await takeHold(deps, s.shell, plan, promotion, { since: LATER, flags: "", stopped: true });
+    await releaseHold(deps, s.shell, plan, promotion, { since: AT, runs: true });
+    expect(s.held()).toBe(`promotion db:${LATER}\n`);
+    expect(s.read(".stopped")).toContain('"promotion-db"');
+    await releaseHold(deps, s.shell, plan, promotion, { since: LATER, runs: true });
+    expect(s.held()).toBeUndefined();
+    expect(s.read(".stopped")).toBeUndefined();
+  });
+
+  it("marks the app as stopped for a database with a long name, too", async () => {
+    const long = (end: string): Holder => ({ ...promotion, what: `${"d".repeat(62)}${end}` });
+    const s = server();
+    await takeHold(deps, s.shell, plan, long("a"), { since: AT, flags: "", stopped: true });
+    const { runId } = JSON.parse(s.read(".stopped") ?? "");
+    expect(runId).toBe(stoppedBy(long("a")));
+    expect(runId.length).toBeLessThanOrEqual(64);
+    expect(runId).not.toBe(stoppedBy(long("b")));
+    await releaseHold(deps, s.shell, plan, long("a"), { runs: true });
+    expect(s.held()).toBeUndefined();
+    expect(s.read(".stopped")).toBeUndefined();
   });
 
   it("starts services under the hold, names those that don't start, and ends it all the same", async () => {

@@ -229,6 +229,24 @@ describe("opscrew_db_promote", () => {
     expect(shown.elicited).toEqual([]);
   });
 
+  it("reports an ending as one, whichever hash the call names", async () => {
+    // The plan changed since; the hash given is the ending's own.
+    const h = await connect([PROMOTE], [true], END);
+    const result = await h.call({ planHash: OTHER });
+    expect(result.isError, textOf(result)).toBeFalsy();
+    expect(h.elicited).toHaveLength(1);
+    expect(h.elicited[0]).toContain(END.title);
+    expect(textOf(result)).toContain("Nothing was promoted.");
+    expect(textOf(result)).not.toContain("Promoted the standby");
+    expect(dataOf(result)).toMatchObject({ ended: true });
+    expect(h.runs.map((run) => run.promoted)).toEqual([false]);
+
+    // A changed plan is refused without a dialog, the ending with it.
+    const changed = await connect([PROMOTE], [true], END);
+    expect((await changed.call({ planHash: "e".repeat(64) })).isError).toBe(true);
+    expect(changed.elicited).toEqual([]);
+  });
+
   it("refuses without a dialog when the plan's hash is no longer the one the user reviewed", async () => {
     const h = await connect([PROMOTE], ["standby"]);
     const result = await h.call({ planHash: OTHER });

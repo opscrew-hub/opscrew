@@ -18,6 +18,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { stringify } from "yaml";
 import { appEnvText } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { updateServerAddresses } from "../shared/server-record";
@@ -327,7 +328,8 @@ describe("opscrew db promote when the app's own server failed with the primary o
 });
 
 describe("opscrew db promote's hold of the app (100)", () => {
-  const HELD = "promotion db:2026-10-11T12:00:00.000Z";
+  const HELD_AT = "2026-10-11T12:00:00.000Z";
+  const HELD = `promotion db:${HELD_AT}`;
   const holds = (w: SwitchWorld) => [
     w.state.app.held.line,
     w.state.standby.held.line,
@@ -407,7 +409,8 @@ describe("opscrew db promote's hold of the app (100)", () => {
     }
   });
 
-  const EARLIER = "promotion db:2026-10-11T10:00:00.000Z";
+  const EARLIER_AT = "2026-10-11T10:00:00.000Z";
+  const EARLIER = `promotion db:${EARLIER_AT}`;
   /** What a run that was stopped (Ctrl-C) after it held the app left: the holds and the pause. */
   async function stoppedWorld() {
     const w = await switchWorld();
@@ -417,7 +420,7 @@ describe("opscrew db promote's hold of the app (100)", () => {
     w.github.variables.set(
       DEPLOY_PAUSED_VARIABLE,
       JSON.stringify({
-        "shop/prod": { reason: "promote", since: "2026-10-11T10:00:00.000Z" },
+        "shop/prod": { reason: "promote", since: EARLIER_AT, db: "db" },
         "blog/prod": { reason: "move", since: "2026-10-11T09:00:00.000Z" },
       }),
     );
@@ -425,48 +428,123 @@ describe("opscrew db promote's hold of the app (100)", () => {
   }
   const paused = (w: SwitchWorld) =>
     Object.keys(JSON.parse(w.github.variables.get(DEPLOY_PAUSED_VARIABLE) ?? "{}"));
+  /** The environment's own entry. */
+  const pauseOf = (w: SwitchWorld) =>
+    JSON.parse(w.github.variables.get(DEPLOY_PAUSED_VARIABLE) ?? "{}")["shop/prod"];
 
-  it("puts everything back when it stops before the fence, an earlier run's hold too", async () => {
+  it("puts back what it held when it stops before the fence, never what an earlier run left", async () => {
     const w = await stoppedWorld();
     w.state.data.held.line = "";
     const error = await failure(promoteReplica(w.deps, { services: w.services }));
-    expect(holds(w)).toEqual([undefined, undefined, ""]);
-    expect(w.state.app.held.stopped).toBeUndefined();
-    expect(paused(w)).toEqual(["blog/prod"]);
+    // Only the user ends an earlier run's: that run may still be at work.
+    expect(holds(w)).toEqual([EARLIER, EARLIER, ""]);
+    expect(w.state.app.held.stopped).toContain("promotion-db");
+    expect(pauseOf(w)).toEqual({ reason: "promote", since: EARLIER_AT, db: "db" });
     expect(error.message).toContain("A restore holds the app on server data. Nothing was changed.");
-    expect(error.message).toContain("What an earlier run held or paused is ended too.");
-    expect(error.message).not.toContain("stays held");
+    expect(error.message).toContain(
+      "What an earlier run held or paused stays: run the command again and don't approve its plan to end that without promoting.",
+    );
 
-    // The holds of servers it had not come to, too: here a deploy still runs.
-    const waiting = await stoppedWorld();
-    waiting.github.listWorkflowRuns = async () => {
-      throw new OpsCrewError("COMMAND_FAILED", "GitHub does not answer");
-    };
-    await failure(promoteReplica(waiting.deps, { services: waiting.services }));
-    expect(waiting.log).not.toContain("data: hold");
-    expect(holds(waiting)).toEqual([undefined, undefined, undefined]);
-    expect(paused(waiting)).toEqual(["blog/prod"]);
+    // The holds this run took go: here on the server the earlier one had not come to.
+    const more = await stoppedWorld();
+    more.state.standby.held.line = undefined;
+    more.state.data.held.line = "";
+    await failure(promoteReplica(more.deps, { services: more.services }));
+    expect(more.log).toContain("standby: hold");
+    expect(holds(more)).toEqual([EARLIER, undefined, ""]);
   });
 
-  it("resumes the deploys when it stops before the fence, unless main has the database elsewhere", async () => {
+  it("resumes the deploys it paused when it stops before the fence, unless main has the database elsewhere", async () => {
     const w = await switchWorld();
     w.state.data.held.line = "";
     await failure(promoteReplica(w.deps, { services: w.services }));
     expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBeUndefined();
 
     // A finished promotion that was never published, and a rebuild since: the pause must stay.
-    const other = await stoppedWorld();
+    const other = await switchWorld();
     other.state.data.held.line = "";
     Object.assign(other.github, {
       fileText: async () => "services:\n  - name: db\n    server: standby\n",
     });
     await failure(promoteReplica(other.deps, { services: other.services }));
-    expect(paused(other)).toEqual(["shop/prod", "blog/prod"].reverse());
-    expect(other.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toContain(
-      "2026-10-11T10:00:00.000Z",
+    expect(pauseOf(other)).toMatchObject({ reason: "promote", db: "db" });
+    expect(other.deps.reporter.text()).toContain(
+      "The deploys of shop/prod stay paused: main doesn't have",
     );
-    expect(other.deps.reporter.text()).toContain("The deploys of shop/prod stay paused");
+    expect(other.deps.reporter.text()).toContain("remove shop/prod from the repository variable");
     expect(holds(other)).toEqual([undefined, undefined, ""]);
+  });
+
+  it("takes nothing back when another run went on with the promotion meanwhile", async () => {
+    // Before it held anything, and with its holds taken.
+    const early = await switchWorld();
+    early.github.listWorkflowRuns = async () => {
+      early.state.data.restartOff = true;
+      throw new OpsCrewError("COMMAND_FAILED", "GitHub does not answer");
+    };
+    await failure(promoteReplica(early.deps, { services: early.services }));
+    expect(pauseOf(early)).toMatchObject({ reason: "promote", db: "db" });
+
+    const late = await switchWorld();
+    late.state.data.held.line = "";
+    const run = late.servers.data.run.bind(late.servers.data);
+    late.servers.data.run = async (command, options) => {
+      if (options?.input?.includes("take the app's hold")) late.state.standby.inRecovery = false;
+      return run(command, options);
+    };
+    const error = await failure(promoteReplica(late.deps, { services: late.services }));
+    expect(holds(late)).toEqual([HELD, HELD, ""]);
+    expect(pauseOf(late)).toMatchObject({ reason: "promote", db: "db" });
+    expect(late.deps.reporter.text()).toContain(
+      "OpsCrew leaves this run's hold and pause as they are",
+    );
+    expect(error.message).toContain("The app stays held until the promotion ends");
+  });
+
+  it("holds the app itself, and pauses the deploys, once the run that did ends", async () => {
+    const w = await stoppedWorld();
+    const run = w.servers.app.run.bind(w.servers.app);
+    let ended = false;
+    w.servers.app.run = async (command, options) => {
+      const answer = await run(command, options);
+      if (!ended && `${options?.input ?? ""}${command}`.includes("app-control.read")) {
+        ended = true;
+        w.state.app.held.line = undefined;
+        w.github.variables.delete(DEPLOY_PAUSED_VARIABLE);
+      }
+      return answer;
+    };
+    await promoteReplica(w.deps, { services: w.services });
+    expect(w.log.indexOf("app: hold")).toBeGreaterThanOrEqual(0);
+    expect(w.log.indexOf("app: hold")).toBeLessThan(w.log.indexOf("data: fence"));
+    expect(w.log.indexOf("github: pause")).toBeLessThan(w.log.indexOf("data: fence"));
+    expect(pauseOf(w)).toEqual({ reason: "promote", since: HELD_AT, db: "db" });
+
+    // A pause that went while the app was switched is set again before the holds go.
+    const late = await switchWorld();
+    const restart = late.servers.app.run.bind(late.servers.app);
+    late.servers.app.run = async (command, options) => {
+      if (command.includes("--force-recreate app")) {
+        late.github.variables.delete(DEPLOY_PAUSED_VARIABLE);
+      }
+      return restart(command, options);
+    };
+    await promoteReplica(late.deps, { services: late.services });
+    expect(pauseOf(late)).toEqual({ reason: "promote", since: HELD_AT, db: "db" });
+    expect(late.log.lastIndexOf("github: pause")).toBeLessThan(late.log.indexOf("data: release"));
+  });
+
+  it("records a fence that is no older than the pause it leaves, so provision can end it", async () => {
+    const w = await switchWorld();
+    const since = "2026-10-11T12:30:00.000Z";
+    w.github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({ "shop/prod": { reason: "promote", since, db: "db" } }),
+    );
+    const plan = await promoteReplica(w.deps, { services: w.services });
+    expect(pauseOf(w)).toEqual({ reason: "promote", since, db: "db" });
+    expect(plan.deployment.replicas?.db?.fencedAt).toBe(since);
+    expect((await planOnDisk(w)).deployment.replicas?.db?.fencedAt).toBe(since);
   });
 
   it("offers to end what an earlier run left when its plan is not approved", async () => {
@@ -510,6 +588,81 @@ describe("opscrew db promote's hold of the app (100)", () => {
     expect(error.message).toContain("no longer runs as before");
     expect(holds(w)).toEqual([EARLIER, EARLIER, undefined]);
     expect(paused(w)).toContain("shop/prod");
+  });
+
+  it("ends nothing when the standby, a hold or the pause changed while it asked", async () => {
+    const LATER_AT = "2026-10-11T11:30:00.000Z";
+    for (const change of [
+      (w: SwitchWorld) => {
+        w.state.standby.inRecovery = false;
+      },
+      (w: SwitchWorld) => {
+        w.state.standby.held.line = `promotion db:${LATER_AT}`;
+      },
+      (w: SwitchWorld) => {
+        w.github.variables.set(
+          DEPLOY_PAUSED_VARIABLE,
+          JSON.stringify({ "shop/prod": { reason: "promote", since: LATER_AT, db: "db" } }),
+        );
+      },
+    ]) {
+      const w = await stoppedWorld();
+      let left = "";
+      answering(w, (request) => {
+        if (request.confirmPhrase !== undefined) return false;
+        change(w);
+        left = JSON.stringify([holds(w), pauseOf(w)]);
+        return true;
+      });
+      const error = await failure(promoteReplica(w.deps, { services: w.services }));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(JSON.stringify([holds(w), pauseOf(w)])).toBe(left);
+      expect(w.log).toEqual([]);
+    }
+  });
+
+  it("binds the ending to the pause and the holds it ends", async () => {
+    const hashes: (string | undefined)[] = [];
+    for (const change of [
+      () => undefined,
+      (w: SwitchWorld) => {
+        w.github.variables.set(
+          DEPLOY_PAUSED_VARIABLE,
+          JSON.stringify({
+            "shop/prod": { reason: "promote", since: "2026-10-11T10:00:01.000Z", db: "db" },
+          }),
+        );
+      },
+      (w: SwitchWorld) => {
+        w.state.app.held.line = "promotion db:2026-10-11T10:00:01.000Z";
+      },
+    ]) {
+      const w = await stoppedWorld();
+      change(w);
+      answering(w, () => false);
+      await failure(promoteReplica(w.deps, { services: w.services }));
+      hashes.push(w.handler.requests[1]?.planHash);
+    }
+    expect(hashes).not.toContain(undefined);
+    expect(new Set(hashes).size).toBe(3);
+  });
+
+  it("says to start the app when it doesn't run once the promotion is ended", async () => {
+    const start = "start it with `npx opscrew start`";
+    const runs = await stoppedWorld();
+    answering(runs, (request) => request.confirmPhrase === undefined);
+    await promoteReplica(runs.deps, { services: runs.services });
+    expect(runs.deps.reporter.text()).not.toContain(start);
+
+    // A server that restarted meanwhile: an encrypted app's data opens, and the hold keeps it down.
+    const down = await stoppedWorld();
+    down.servers.app.running.delete("app");
+    answering(down, (request) => request.confirmPhrase === undefined);
+    await promoteReplica(down.deps, { services: down.services });
+    expect(down.deps.reporter.text()).toContain(
+      "shop does not run on the app's server: start it with `npx opscrew start`.",
+    );
   });
 
   it("changes nothing without either approval, and names both hashes for a script", async () => {
@@ -793,6 +946,155 @@ describe("opscrew db promote's hold of the app (100)", () => {
     await promoteReplica(w.deps, { services: w.services });
     expect(w.log.indexOf("w-2: hold")).toBeLessThan(w.log.indexOf("w-2: restart mailer"));
     expect([...holds(w), w.web2.held.line, w.w2.held.line]).toEqual(Array(5).fill(undefined));
+  });
+});
+
+describe("opscrew db promote with two databases (100)", () => {
+  const FIRST_AT = "2026-10-11T11:00:00.000Z";
+  const FIRST = { reason: "promote", since: FIRST_AT, db: "db" };
+
+  /**
+   * `db` was promoted to `standby` and its pull request is not merged: this computer's plan has it
+   * there, main's still on `data`, and the deploys wait (`pause`, unless `null`). `db2` runs on `data`, its standby
+   * on `standby`.
+   */
+  async function twoDatabases(pause: object | null = FIRST) {
+    const w = await switchWorld();
+    const db = dbOf(w.plan);
+    const standby = { server: "standby", major: 17 };
+    const main = DeployPlanSchema.parse({
+      ...w.plan,
+      services: [...w.plan.services, { ...db, name: "db2" }],
+      deployment: {
+        ...w.plan.deployment,
+        placement: { db: "data", db2: "data" },
+        replicas: { db: standby, db2: standby },
+      },
+    });
+    const plan = DeployPlanSchema.parse({
+      ...main,
+      services: main.services.map((s) =>
+        s.name === "db" ? { ...s, server: "standby", replica: { server: "data" } } : s,
+      ),
+      deployment: {
+        ...main.deployment,
+        placement: { db: "standby", db2: "data" },
+        replicas: { db: { server: "data", major: 17, fencedAt: FIRST_AT }, db2: standby },
+      },
+    });
+    await writeArtifact("plan", w.deps.paths.files.plan, plan);
+    await writeFile(
+      generatedValuesFile(w.deps),
+      JSON.stringify({
+        dbPassword: w.secrets.db.password,
+        services: { db: w.secrets.db, db2: w.secrets.db },
+      }),
+    );
+    if (pause !== null) {
+      w.github.variables.set(DEPLOY_PAUSED_VARIABLE, JSON.stringify({ "shop/prod": pause }));
+    }
+    Object.assign(w.github, { fileText: async () => stringify(main) });
+    return { ...w, plan, main };
+  }
+  const pauseOf = (w: SwitchWorld) =>
+    JSON.parse(w.github.variables.get(DEPLOY_PAUSED_VARIABLE) ?? "{}")["shop/prod"];
+  const promoteDb2 = (w: SwitchWorld) =>
+    promoteReplica(w.deps, { db: "db2", services: w.services });
+
+  it("keeps the first one's pause when the second is not approved, or ended", async () => {
+    const declined = await twoDatabases();
+    declined.answers.approve = false;
+    await failure(promoteDb2(declined));
+    expect(declined.handler.requests).toHaveLength(1);
+    expect(declined.handler.requests[0]?.details).toContain(
+      `The app's deploys are paused already, since ${FIRST_AT} for the promotion of db`,
+    );
+    expect(pauseOf(declined)).toEqual(FIRST);
+
+    const ended = await twoDatabases();
+    ended.state.app.held.line = "promotion db2:2026-10-11T11:30:00.000Z";
+    answering(ended, (request) => request.confirmPhrase === undefined);
+    await promoteDb2(ended);
+    expect(ended.state.app.held.line).toBeUndefined();
+    expect(pauseOf(ended)).toEqual(FIRST);
+    expect(ended.deps.reporter.text()).toContain(
+      "The deploys of shop/prod stay paused, as they are since 2026-10-11T11:00:00.000Z for the promotion of db",
+    );
+  });
+
+  it("keeps the first one's pause when the second fails before its fence", async () => {
+    const w = await twoDatabases();
+    w.state.data.held.line = "";
+    await failure(promoteDb2(w));
+    expect(pauseOf(w)).toEqual(FIRST);
+    expect(w.log).not.toContain("github: pause");
+    expect([w.state.app.held.line, w.state.standby.held.line]).toEqual([undefined, undefined]);
+
+    // Its own pause, too, while main has the first database on its old server.
+    const alone = await twoDatabases(null);
+    alone.state.data.held.line = "";
+    await failure(promoteDb2(alone));
+    expect(pauseOf(alone)).toMatchObject({ reason: "promote", db: "db2" });
+    expect(alone.deps.reporter.text()).toContain("main doesn't have db on the same server");
+  });
+
+  it("keeps the first one's pause when the second is promoted too", async () => {
+    const w = await twoDatabases();
+    const plan = await promoteDb2(w);
+    expect(pauseOf(w)).toEqual(FIRST);
+    expect(w.log).not.toContain("github: pause");
+    expect(plan.services.filter((s) => s.server === "standby").map((s) => s.name)).toEqual(
+      expect.arrayContaining(["db", "db2"]),
+    );
+  });
+
+  it("counts a pause without a name as someone else's", async () => {
+    const old = { reason: "promote", since: FIRST_AT };
+    const failed = await twoDatabases(old);
+    failed.state.data.held.line = "";
+    await failure(promoteDb2(failed));
+    expect(pauseOf(failed)).toEqual(old);
+    expect(failed.deps.reporter.text()).toContain("The deploys of shop/prod stay paused");
+    expect(failed.deps.reporter.text()).toContain("remove shop/prod from the repository variable");
+
+    // Even of the only database, whose earlier run may have written it: nothing is offered for it.
+    const one = await switchWorld();
+    one.github.variables.set(DEPLOY_PAUSED_VARIABLE, JSON.stringify({ "shop/prod": old }));
+    one.answers.approve = false;
+    await failure(promoteReplica(one.deps, { services: one.services }));
+    expect(one.handler.requests).toHaveLength(1);
+    expect(pauseOf(one)).toEqual(old);
+
+    const done = await twoDatabases(old);
+    await promoteDb2(done);
+    expect(pauseOf(done)).toEqual(old);
+  });
+
+  it("keeps its own pause while another database's standby takes writes, promoted elsewhere", async () => {
+    const w = await twoDatabases(null);
+    // This computer's plan is main's: it knows of no promotion of db.
+    await writeArtifact("plan", w.deps.paths.files.plan, w.main);
+    w.state.data.held.line = "";
+    const run = w.servers.standby.run.bind(w.servers.standby);
+    w.servers.standby.run = async (command, options) =>
+      options?.input?.includes("pg_last_xact_replay_timestamp") && !/\bdb2\b/.test(command)
+        ? {
+            exitCode: 0,
+            stdout: `f\0${1_791_720_000}\n==opscrew-replica:recovery\n`,
+            stderr: "",
+          }
+        : run(command, options);
+    await failure(promoteDb2(w));
+    expect(pauseOf(w)).toMatchObject({ reason: "promote", db: "db2" });
+    expect(w.deps.reporter.text()).toContain("db on server standby takes writes");
+  });
+
+  it("says that a service stopped on its own is started again", async () => {
+    const w = await switchWorld();
+    await promoteReplica(w.deps, { services: w.services });
+    expect(w.handler.requests[0]?.details).toContain(
+      "A single service you stopped (`npx opscrew stop --service <name>`) is started again, as a deploy does.",
+    );
   });
 });
 

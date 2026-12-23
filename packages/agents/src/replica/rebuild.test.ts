@@ -202,7 +202,13 @@ describe("opscrew db replica rebuild", () => {
       "server data holds db's old primary, stopped since a promotion (2026-10-11T11:00:00.000Z)",
     );
     expect(request?.details).toContain("copy its folder first, as the guide shows");
-    expect(w.log).toEqual(["data: fence", "data: release", "data: clear"]);
+    expect(w.log).toEqual([
+      "data: fence",
+      "data: release",
+      "standby: release",
+      "app: release",
+      "data: clear",
+    ]);
     const data = w.servers.data.calls.map((c) => c.command);
     expect(data.findIndex((c) => c.includes("-delete"))).toBeLessThan(
       data.findIndex((c) => c.includes("pg_basebackup")),
@@ -218,7 +224,7 @@ describe("opscrew db replica rebuild", () => {
     w.state.data.held.stopped = '{"stoppedAt":"2026-10-11T11:00:00Z","runId":"promotion-db"}';
     await rebuildReplica(w.deps, { services: w.services });
     expect(w.handler.requests[0]?.details).toContain(
-      "If that promotion still holds the app on server data (.snapshots/.held in its folder begins with promotion db: when the server was off as it ended), OpsCrew ends that hold. Any other hold stays.",
+      "If that promotion still holds the app on server data, server standby or the app's server (.snapshots/.held in its folder begins with promotion db: when a server was off as it ended), OpsCrew ends that hold. Any other hold stays.",
     );
     expect(w.state.data.held.line).toBeUndefined();
     expect(w.state.data.held.stopped).toBeUndefined();
@@ -232,6 +238,27 @@ describe("opscrew db replica rebuild", () => {
       await rebuildReplica(other.deps, { services: other.services });
       expect(other.state.data.held.line).toBe(line);
     }
+  });
+
+  it("ends its promotion's hold on every server, and goes on without one that is silent", async () => {
+    const HELD = "promotion db:2026-10-11T11:00:00.000Z";
+    const w = await promotedWorld();
+    w.state.standby.held.line = HELD;
+    w.state.app.held.line = HELD;
+    w.state.app.held.stopped = '{"stoppedAt":"2026-10-11T11:00:00Z","runId":"promotion-db"}';
+    await rebuildReplica(w.deps, { services: w.services });
+    expect([w.state.standby.held.line, w.state.app.held.line]).toEqual([undefined, undefined]);
+    expect(w.state.app.held.stopped).toBeUndefined();
+
+    const silent = await promotedWorld();
+    silent.state.app.held.line = HELD;
+    silent.state.app.unreachable = true;
+    const plan = await rebuildReplica(silent.deps, { services: silent.services });
+    expect(plan.deployment.replicas?.db?.fencedAt).toBeUndefined();
+    expect(silent.state.app.held.line).toBe(HELD);
+    expect(silent.deps.reporter.text()).toContain(
+      "Could not end the hold of the app on the app's server",
+    );
   });
 
   it("says nothing of a hold for a standby that was no primary", async () => {

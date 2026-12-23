@@ -149,6 +149,9 @@ describe("unlockData (T8115, SC-8105)", () => {
     expect(req.details).toContain(s.dataKey.keyId);
     expect(req.details).toContain(BOOT_A);
     expect(req.details).not.toContain(s.dataKey.key);
+    expect(req.details).toContain(
+      "unless a restore, a rotation, a move or a promotion holds the app.",
+    );
 
     const unlockCall = s.calls.find((c) => c.command === unlockCommand("shop", "user"));
     expect(unlockCall?.input).toBe(`${s.dataKey.key}\n`);

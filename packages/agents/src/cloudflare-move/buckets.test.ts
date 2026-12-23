@@ -513,6 +513,20 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       );
     });
 
+    it("doesn't start while a database's promotion is being published, whose pause it would end", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND });
+      const promoted = JSON.stringify({
+        "shop/prod": { reason: "promote", since: "2026-10-11T11:00:00.000Z", db: "db" },
+      });
+      w.github.variables.set(DEPLOY_PAUSED_VARIABLE, promoted);
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toContain("opscrew provision");
+      expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(promoted);
+      expect(w.trail).toEqual([]);
+    });
+
     it("says after a refused window that the copies stopped by hand stay stopped", async () => {
       const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "worker" });
       w.copies.clear();
