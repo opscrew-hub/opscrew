@@ -21,9 +21,7 @@ import { describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { appEnvText } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
-import { updateServerAddresses } from "../shared/server-record";
-import { appEnvOf, dbOf, type SwitchWorld, switchWorld, teach } from "./__fixtures__/switch";
-import { FakeDatabaseServer } from "./__fixtures__/world";
+import { appEnvOf, dbOf, type SwitchWorld, scaledWorld, switchWorld } from "./__fixtures__/switch";
 import { promoteReplica } from "./promote";
 import { chooseReplica } from "./rebuild";
 
@@ -858,92 +856,6 @@ describe("opscrew db promote's hold of the app (100)", () => {
     }
     expect(w.log.filter((step) => /restart app/.test(step))).toEqual([]);
   });
-
-  /** With a copy of the web process on `web-2` and one of `mailer` on `w-2`, both scaled. */
-  async function scaledWorld() {
-    const w = await switchWorld();
-    const { network, servers = [] } = w.plan;
-    const target = servers[0]?.target;
-    if (network === undefined || target === undefined) throw new Error("no network");
-    const names = ["web-2", "w-2"];
-    const hosts = ["192.0.2.71", "192.0.2.72"];
-    const member = (name: string, at: number) => ({
-      name,
-      address: (network.range ?? "").replace(/\.0\/\d+$/, `.${200 + at}`),
-      port: 51820,
-      publicKey: `${"XY"[at]?.repeat(42)}A=`,
-    });
-    const share = { amount: 10, currency: "EUR" };
-    const plan = DeployPlanSchema.parse({
-      ...w.plan,
-      app: { ...w.plan.app, servers: ["web-2"] },
-      servers: [...servers, ...names.map((name) => ({ name, target }))],
-      network: { ...network, members: [...network.members, ...names.map(member)] },
-      processes: {
-        ...w.plan.processes,
-        workers: [
-          {
-            name: "mailer",
-            command: "node worker.js",
-            enabled: true,
-            source: "user",
-            servers: ["w-2"],
-          },
-        ],
-      },
-      scaling: {
-        loadBalancer: { kind: "edge" },
-        autoscale: {
-          app: w.plan.app.name,
-          environment: "prod",
-          statelessCopies: ["web-2"],
-          minCopies: 1,
-          maxCopies: 2,
-          triggers: [{ metric: "cpu_percent", scaleOutAbove: 70, scaleInBelow: 25 }],
-          monthlyBudgetCap: share,
-        },
-        workerAutoscale: {
-          monthlyBudgetCap: share,
-          workers: [
-            {
-              worker: "mailer",
-              copies: ["w-2"],
-              minCopies: 0,
-              maxCopies: 2,
-              backlog: {
-                command: "node queue.js",
-                unit: "jobs",
-                scaleOutAbove: 100,
-                scaleInBelow: 5,
-              },
-              monthlyShare: share,
-              allowScaleInRemoval: true,
-            },
-          ],
-        },
-      },
-    });
-    await writeArtifact("plan", w.deps.paths.files.plan, plan);
-    await updateServerAddresses(w.deps.paths, (current) => ({
-      ...current,
-      servers: {
-        ...current.servers,
-        ...Object.fromEntries(names.map((name, i) => [name, { ipv4: hosts[i] ?? "" }])),
-      },
-    }));
-    const copies = hosts.map((host) => new FakeDatabaseServer(host));
-    const [web2, w2] = copies.map((server, i) => {
-      const state = teach(server, names[i] ?? "", w.log);
-      state.files.set("app.env", w.state.app.files.get("app.env") ?? "");
-      return state;
-    });
-    if (web2 === undefined || w2 === undefined) throw new Error("no copies");
-    const known = w.services.remote;
-    if (known === undefined) throw new Error("no servers");
-    const remote: typeof known = (host, ...rest) =>
-      copies.find((server) => server.host === host) ?? known(host, ...rest);
-    return { ...w, services: { ...w.services, remote }, web2, w2 };
-  }
 
   it("creates the copies the autoscaler has stopped again without starting them", async () => {
     const w = await scaledWorld();
