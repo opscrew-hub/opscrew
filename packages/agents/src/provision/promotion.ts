@@ -24,6 +24,7 @@ import {
   copyServerEnvSecrets,
   DEPLOY_PAUSED_VARIABLE,
   DEPLOY_SECRETS,
+  previousValueVariables,
   providerBucket,
   RELEASE_DB_ENV,
   type RenderedFile,
@@ -59,10 +60,12 @@ import {
   copyServerAppEnv,
   readDotenvLine,
   registerAppValues,
+  serviceFilledNames,
   storageVariableKind,
 } from "../shared/app-env";
 import { deployPauseOf, readableDeployPause } from "../shared/deploy-pause";
 import { reasonOf } from "../shared/errors";
+import { linksServer, STORAGE_SERVER_NAMES } from "../storage-server/values";
 import { readAppValues, recordAppEnvText } from "../values/record";
 import { type GitHubSetup, setupGitHub } from "./credentials";
 import { cloudflareMoveNext } from "./guard";
@@ -92,19 +95,20 @@ const FILES = "the promotion's files";
 /**
  * The refusal of a plan that doesn't record the promotion the deploys are paused for (one that
  * stopped part way, or another computer's checkout from before it): its files would point the app
- * back at the old primary. `rerun` is the command that goes on, `flags` its environment's.
+ * back at the old primary. `rerun` is the command that goes on, `flags` its environment's, `defaultBranch` the
+ * repository's.
  */
 export function promotionNotRecorded(
   plan: DeployPlan,
   pause: PromotePause,
-  o: { rerun: string; flags: string },
+  o: { rerun: string; flags: string; defaultBranch: string },
 ): OpsCrewError {
   const { db, since } = pause;
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     `The deploys of ${checkEnvironmentKey(plan)} are paused since ${since} for a database's promotion, and this computer's ${planFile(plan)} does not record it (no deployment.replicas entry fenced since then): its files would point the app back at the old primary. Nothing was changed.`,
     {
-      hint: `If the promotion stopped part way, run \`${PROMOTE_COMMAND}${db === undefined ? "" : ` ${db}`}${o.flags}\` to finish ${db === undefined ? "it" : "or end it (it says why when it can't end it)"}. If it finished, on this computer or another, pull the latest ${planFile(plan)} (\`git pull\`), then run \`${o.rerun}\` again.${db === undefined ? ` The pause doesn't name its database (OpsCrew 0.2.17 or earlier wrote it), so OpsCrew can't end it without a promotion: if none is under way or finished, and ${plan.cicd.branch} holds this computer's files, remove ${pauseByHand(plan)}.` : ""}`,
+      hint: `If the promotion stopped part way, run \`${PROMOTE_COMMAND}${db === undefined ? "" : ` ${db}`}${o.flags}\` to finish ${db === undefined ? "it" : "or end it (it says why when it can't end it)"}. If it finished, on this computer or another, pull the latest ${planFile(plan)} (\`git pull\`), then run \`${o.rerun}\` again.${db === undefined ? ` The pause doesn't name its database (OpsCrew 0.2.17 or earlier wrote it), so OpsCrew can't end it without a promotion: if none is under way or finished, and ${workflowBranch(plan, o.defaultBranch)} holds this computer's files, remove ${pauseByHand(plan)}.` : ""}`,
     },
   );
 }
@@ -228,8 +232,10 @@ interface SecretChange {
   set: ChangedSecret[];
   /** The app's settings among them, for OpsCrew's record of the app's values. */
   appEnv?: string;
-  /** Settings this computer recorded with another value than the server has. */
+  /** The user's own values this computer recorded with another value than the server has. */
   recorded: string[];
+  /** Values on the server that neither the plan nor this computer's record has: left out. */
+  removed: string[];
   hash: string;
 }
 
@@ -274,11 +280,33 @@ function envValues(text: string): Map<string, string> {
 }
 
 /**
+ * Whose the app's settings are: `mine`, the names of the user's own values in `plan`, and `filled`,
+ * whether OpsCrew fills a name in itself (a service's, a bucket's or the storage server's settings,
+ * a rotated secret's previous values).
+ */
+function ownValues(plan: DeployPlan): { mine: string[]; filled: (name: string) => boolean } {
+  const names = new Set<string>([
+    ...serviceFilledNames(plan),
+    ...previousValueVariables(plan),
+    ...(linksServer(plan) === undefined ? [] : STORAGE_SERVER_NAMES),
+  ]);
+  // The move changes a bucket's settings, and the record doesn't hold its key.
+  const bucket = providerBucket(plan) !== undefined;
+  const filled = (name: string) =>
+    names.has(name) || (bucket && storageVariableKind(name) !== undefined);
+  const mine = plan.app.env.flatMap(({ name, source }) =>
+    source === "user" && !filled(name) ? [name] : [],
+  );
+  return { mine, filled };
+}
+
+/**
  * The deploy secrets the promotion changes, for every server that runs the app: the ones whose env
  * file `opscrew db promote` rewrites there (no service's own env file names another service). The
- * app's other settings are those its server runs with, or this computer's record where it has
- * another value: one changed since the last deploy. A bucket's settings are always the server's,
- * since the move changes them and the record doesn't hold its key.
+ * app's other settings are those its server runs with; the user's own ({@link ownValues}) are this
+ * computer's record's where it has another value, since `opscrew values set` changes them there, and
+ * go once neither the plan nor the record has them, as after `opscrew values unset`. What OpsCrew
+ * fills in or generated is always the server's: another computer may have changed it since.
  */
 async function changedSecrets(run: Run): Promise<SecretChange> {
   const { deps, plan, before, github } = run;
@@ -289,20 +317,32 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
   );
   const own = switches.find(({ server }) => server === APP_SERVER)?.files ?? [];
   const recorded: string[] = [];
+  const removed: string[] = [];
   let appEnv: string | undefined;
   const values = new Map<string, string>();
   if (files.some(({ file }) => file === "app.env")) {
     const changes = own.find(({ file }) => file === "app.env")?.changes ?? new Map();
     appEnv = withEnvChanges(await serverAppEnv(run), changes);
     for (const [name, value] of envValues(appEnv)) values.set(name, value);
-    const bucket = providerBucket(plan) !== undefined;
-    for (const [name, value] of Object.entries((await readAppValues(deps))?.app ?? {})) {
-      if (changes.has(name) || values.get(name) === value) continue;
-      if (bucket && storageVariableKind(name) !== undefined) continue;
+    // Before any is left out: none may be shown.
+    registerAppValues(deps, plan, values);
+    const record = (await readAppValues(deps))?.app ?? {};
+    const { mine, filled } = ownValues(plan);
+    for (const name of mine) {
+      const value = record[name];
+      if (value === undefined || changes.has(name) || values.get(name) === value) continue;
       values.set(name, value);
       recorded.push(name);
     }
-    if (recorded.length > 0) appEnv = appEnvText(Object.fromEntries(values));
+    const planned = new Set(plan.app.env.map((variable) => variable.name));
+    for (const name of [...values.keys()]) {
+      if (planned.has(name) || filled(name) || changes.has(name) || Object.hasOwn(record, name)) {
+        continue;
+      }
+      values.delete(name);
+      removed.push(name);
+    }
+    if (recorded.length + removed.length > 0) appEnv = appEnvText(Object.fromEntries(values));
     registerAppValues(deps, plan, values);
   }
   const app = Object.fromEntries(values);
@@ -334,6 +374,7 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
     set,
     ...(own.some(({ file }) => file === "app.env") && appEnv !== undefined ? { appEnv } : {}),
     recorded,
+    removed,
     hash: sha256Hex(
       canonicalJson({
         action: "promotion",
@@ -358,7 +399,12 @@ function secretsText(run: Run, change: SecretChange): { title: string; details: 
       ...(change.recorded.length === 0
         ? []
         : [
-            `This computer has another value than the server for ${listText(change.recorded)}, and OpsCrew stores this computer's (changed here since the last deploy). If the server's is newer, run this on the computer that set it.`,
+            `This computer's value replaces the server's for ${listText(change.recorded)}: they differ, and OpsCrew can't tell which is newer. If the server's is, run this on the computer that set it.`,
+          ]),
+      ...(change.removed.length === 0
+        ? []
+        : [
+            `${listText(change.removed)} ${change.removed.length === 1 ? "is" : "are"} on the server, but neither in the plan nor in this computer's record of the app's values, so OpsCrew leaves ${change.removed.length === 1 ? "it" : "them"} out: the app no longer has ${change.removed.length === 1 ? "it" : "them"} from the next deploy on. If the app needs ${change.removed.length === 1 ? "it" : "them"}, refuse this and run it on the computer that set ${change.removed.length === 1 ? "it" : "them"}, or pull the latest plan first.`,
           ]),
       `Hash: ${change.hash}`,
     ].join("\n"),
@@ -477,7 +523,8 @@ function waitingText(run: Run, why: string): string {
  * the module's comment), for `opscrew provision`; `undefined` when the deploys are not paused for
  * one, so provision waits for the move as always. With `planOnly` it shows the files, the change
  * of the secrets with its hash and what is left, and changes nothing; with `push: false` it only
- * commits, and with `secrets: false` it stores nothing: the pause stays then.
+ * commits: the pause stays then. With `secrets: false` it stores nothing, so the pause stays unless
+ * an earlier run stored this change already.
  * @throws OpsCrewError `PHASE_PRECONDITION` for a plan that doesn't record the promotion, and
  * `COMMAND_FAILED` when the app's server can't be read (nothing is changed either way);
  * `APPROVAL_REFUSED` when an approval is not given, saying what stayed.
@@ -512,7 +559,11 @@ export async function publishPromotionDuringMove(
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const rerun = `opscrew provision${flags}`;
   if (!promotionRecorded(replicas, pause.since)) {
-    throw promotionNotRecorded(plan, pause, { rerun, flags });
+    throw promotionNotRecorded(plan, pause, {
+      rerun,
+      flags,
+      defaultBranch: github.defaultBranch,
+    });
   }
   const { before, names } = beforePromotion(plan, pause.since);
   const run: Run = {
@@ -560,7 +611,7 @@ export async function publishPromotionDuringMove(
         }),
     promotion: { ...secretsHash, resumed },
   });
-  if (options.secrets === false) {
+  if (options.secrets === false && !(await secretsStored(run, change))) {
     deps.reporter.warn(
       waitingText(
         run,

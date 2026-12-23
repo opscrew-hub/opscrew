@@ -1051,7 +1051,11 @@ async function provisionFlow(
   // 19.): a plan that doesn't record it (a promotion that stopped part way, or another computer's
   // checkout from before it) would point the app back at the old primary.
   if (paused?.reason === "promote" && !promotionRecorded(plan.deployment.replicas, paused.since)) {
-    throw promotionNotRecorded(plan, paused, { rerun, flags });
+    throw promotionNotRecorded(plan, paused, {
+      rerun,
+      flags,
+      defaultBranch: repoCoords.defaultBranch,
+    });
   }
   // A credential rotation's pause holds the deploys until it ends; a move's window would end it.
   if (paused?.reason === "rotation" && plan.move !== undefined) {

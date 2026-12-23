@@ -41,7 +41,11 @@ export async function promotionToEnd(
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const again = `${RUN_COMMAND}${flags}`;
   if (!promotionRecorded(replicas, pause.since)) {
-    throw promotionNotRecorded(plan, pause, { rerun: again, flags });
+    throw promotionNotRecorded(plan, pause, {
+      rerun: again,
+      flags,
+      defaultBranch: github.defaultBranch,
+    });
   }
   // A plan keeps only stopped old primaries during a move, so no standby is read through this.
   const { merged, why } = await promotionOnBranch(github, plan, pause.since, (server) =>
