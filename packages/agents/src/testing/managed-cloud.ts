@@ -7,6 +7,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   IacEngine,
+  ManagedCloudAppServices,
   ManagedCloudConnector,
   ManagedCloudProviderId,
   PlanSummary,
@@ -29,6 +30,7 @@ import { runAzureProvision } from "../azure/provision";
 import { runGcpDesign } from "../gcp/design";
 import { loadGcpPlugin } from "../gcp/loader";
 import { runGcpProvision } from "../gcp/provision";
+import type { ProvisionServices } from "../provision/types";
 import { createTestPhaseDeps, type TestPhaseDeps, type TestPhaseDepsOptions } from "./deps";
 
 /** The managed clouds, for a test per cloud. */
@@ -213,6 +215,26 @@ export function withAppSecret(plan: DeployPlan): DeployPlan {
   return { ...plan, app: { ...plan.app, env: [...env, secret] } };
 }
 
+/** `opscrew provision` of `plan` on `id` as the command runs it: it gathers the app's values. */
+export function provisionWithValues(
+  id: ManagedCloudProviderId,
+  deps: TestPhaseDeps,
+  input: {
+    plan: DeployPlan;
+    engine: IacEngine;
+    planOnly?: boolean;
+    services?: Pick<ProvisionServices, "askEnv" | "askEnvBatch">;
+  },
+) {
+  const { services = {}, ...rest } = input;
+  const options = { ...rest, githubRepo: "acme/shop", valueServices: services };
+  return id === "aws"
+    ? runAwsProvision(deps, options)
+    : id === "azure"
+      ? runAzureProvision(deps, options)
+      : runGcpProvision(deps, options);
+}
+
 /** `opscrew provision` of `plan` on `id`, with the values it writes to the cloud's store. */
 export async function provisionManagedCloud(
   id: ManagedCloudProviderId,
@@ -253,6 +275,10 @@ export interface ManagedCloudProjectOptions extends TestPhaseDepsOptions {
   cloud?: Partial<ManagedCloudConnector>;
   /** The engine's outputs. */
   outputs?: Record<string, unknown>;
+  /** The database and cache the cloud's package connects the app to. */
+  appServices?: ManagedCloudAppServices;
+  /** What `opscrew analyze` found, over the test's app. */
+  facts?: Partial<Architecture["facts"]>;
   /** False: designed, never provisioned. */
   deployed?: false;
 }
@@ -275,9 +301,12 @@ export async function managedCloudProject(
   id: ManagedCloudProviderId,
   options: ManagedCloudProjectOptions = {},
 ): Promise<ManagedCloudProject> {
-  const { setFlags, edit, cloud: answers, outputs, deployed, ...rest } = options;
+  const { setFlags, edit, cloud: answers, outputs, deployed, appServices, facts, ...rest } = options;
   const deps = await createTestPhaseDeps(rest);
-  await writeArtifact("architecture", deps.paths.files.architecture, ARCHITECTURE);
+  await writeArtifact("architecture", deps.paths.files.architecture, {
+    ...ARCHITECTURE,
+    facts: { ...ARCHITECTURE.facts, ...facts },
+  });
   await writeArtifact("requirements", deps.paths.files.requirements, {
     ...REQUIREMENTS,
     provider: id,
@@ -292,6 +321,7 @@ export async function managedCloudProject(
         : await loadGcpPlugin(deps, loaded);
   registerBundledManagedProvider({
     ...plugin,
+    ...(appServices === undefined ? {} : { appServices: () => appServices }),
     createConnector: ({ env }) => {
       cloud.envs.push(env);
       return cloud;

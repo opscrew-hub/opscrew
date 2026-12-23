@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { forbiddenFetch, ScriptedRunner } from "@opscrew/agents/testing";
+import { forbiddenFetch, managedCloudProject, ScriptedRunner } from "@opscrew/agents/testing";
 import { materializeFixture } from "@opscrew/core/testing";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -214,6 +214,30 @@ describe("opscrew_design_options tax wording", () => {
     );
     expect(heading).toContain("Deployment options on Contabo");
     expect(heading).toContain("prices from a dated price list; estimates");
+  });
+});
+
+describe("the design tools for AWS, Azure and Google Cloud (#540)", () => {
+  it.each([
+    ["aws", "AWS"],
+    ["azure", "Azure"],
+    ["gcp", "Google Cloud"],
+  ] as const)("offers %s with its price, naming no server", async (provider, name) => {
+    // Registers the cloud's package, as the CLI's bundle does.
+    await managedCloudProject(provider);
+    const call = await connect();
+    const saved = await call("opscrew_save_requirements", {
+      answers: { ...ANSWERS, budgetMonthly: "$80", provider },
+    });
+    expect(textOf(saved)).toContain(`Cloud provider: ${name}`);
+    const result = await call("opscrew_design_options");
+    expect(result.isError, textOf(result)).toBeFalsy();
+    expect(textOf(result)).toContain(`Deployment options on ${name} (budget `);
+    expect(textOf(result)).not.toContain("Server:");
+    const selected = await call("opscrew_select_design", { optionId: `${provider}-balanced` });
+    expect(selected.isError, textOf(selected)).toBeFalsy();
+    const plan = await readArtifact("plan", path.join(lastRoot, "opscrew", "plan.yaml"));
+    expect(plan.target.provider).toBe(provider);
   });
 });
 

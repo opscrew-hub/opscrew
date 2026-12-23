@@ -433,27 +433,6 @@ describe("design's notes on a PHP runtime on a managed cloud (T8309)", () => {
     }
   });
 
-  it("says plainly that the user supplies Symfony's DEFAULT_URI without a domain", () => {
-    const symfony = { frameworks: [{ name: "symfony", path: "." }] };
-    const input = {
-      cloud: "gcp",
-      compute: "cloud-run",
-      build: undefined,
-      facts: symfony,
-      file: FILE,
-    } as const;
-    expect(managedPhpNotes(input).warnings).toEqual([
-      "You supply DEFAULT_URI, the app's address Symfony's router reads: OpsCrew fills it only from a domain, and on Cloud Run the service's URL is known only once it runs. Give the app a domain in `opscrew interview` and run `opscrew design` again, and OpsCrew fills DEFAULT_URI and APP_ENV=prod. Or, after the first deploy, give DEFAULT_URI that URL as one of the app's secrets: set secret: true on DEFAULT_URI in app.env of opscrew/plan.yaml, set DEFAULT_URI to the URL in the environment you run `npx opscrew provision` from, and run it again.",
-    ]);
-    // Azure takes no value from you for the app, so a domain is the way there.
-    expect(
-      managedPhpNotes({ ...input, cloud: "azure", compute: "container-apps" }).warnings,
-    ).toEqual([
-      "You supply DEFAULT_URI, the app's address Symfony's router reads: OpsCrew fills it only from a domain, and on Container Apps the service's URL is known only once it runs. Give the app a domain in `opscrew interview` and run `opscrew design` again, and OpsCrew fills DEFAULT_URI and APP_ENV=prod. OpsCrew passes no value of yours to an app on Azure, so the domain is the way to set it there.",
-    ]);
-    expect(managedPhpNotes({ ...input, domain: "shop.example.com" }).warnings).toEqual([]);
-  });
-
   it("refuses a classic WordPress site's uploads once analyze names it WordPress (T8304g review)", async () => {
     const root = await mkdtemp(join(tmpdir(), "opscrew-managed-wp-"));
     try {
@@ -483,12 +462,9 @@ describe("Symfony's APP_ENV and DEFAULT_URI on a managed cloud (T8311 review)", 
   const symfony = { frameworks: [{ name: "symfony", path: "." }] };
   const derived = (name: string) => ({ name, secret: false, source: "derived" as const });
 
-  it("with a domain derives both, replacing the user's secret DEFAULT_URI (B1)", () => {
+  it("derives both, replacing the user's own DEFAULT_URI (B1), with a domain or without one (#540)", () => {
     const env = managedSymfonyEnv({
-      cloud: "aws",
-      compute: "ecs-fargate",
       facts: symfony,
-      domain: "shop.example.com",
       env: [
         { name: "DEFAULT_URI", secret: true, source: "user" },
         { name: "MAILER_DSN", secret: true, source: "user" },
@@ -501,30 +477,9 @@ describe("Symfony's APP_ENV and DEFAULT_URI on a managed cloud (T8311 review)", 
     ]);
   });
 
-  it("drops the derived ones off an env compute, without a domain, or for another app (B2)", () => {
-    const earlier = [derived("APP_ENV"), derived("DEFAULT_URI"), derived("OTHER")];
-    const kept = [derived("OTHER")];
-    const cases: [string, typeof symfony | { frameworks: [] }, string | undefined][] = [
-      ["ec2-compose", symfony, "shop.example.com"],
-      ["ecs-fargate", symfony, undefined],
-      ["ecs-fargate", { frameworks: [] }, "shop.example.com"],
-    ];
-    for (const [compute, facts, domain] of cases) {
-      expect(managedSymfonyEnv({ cloud: "aws", compute, facts, domain, env: earlier })).toEqual(
-        kept,
-      );
-    }
-    // The user's own entries stay.
-    const own = [{ name: "DEFAULT_URI", secret: true, source: "user" as const }];
-    expect(
-      managedSymfonyEnv({
-        cloud: "gcp",
-        compute: "cloud-run",
-        facts: symfony,
-        domain: undefined,
-        env: own,
-      }),
-    ).toEqual(own);
+  it("leaves another app's variables as they are", () => {
+    const env = [derived("APP_ENV"), derived("OTHER")];
+    expect(managedSymfonyEnv({ facts: { frameworks: [] }, env })).toEqual(env);
   });
 });
 

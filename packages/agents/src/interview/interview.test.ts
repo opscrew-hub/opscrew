@@ -1167,7 +1167,6 @@ describe("apps without a web process (068 T6807)", () => {
     const questions = buildQuestions(workerFacts, undefined, [], {
       serverless: ["cloudflare-workers", "github-pages"],
       hosting: true,
-      managedProviders: ["aws", "azure", "gcp"],
     });
     expect(ids(questions)).not.toContain("domain");
     expect(ids(questions)).not.toContain("dnsProvider");
@@ -1206,7 +1205,6 @@ describe("apps without a web process (068 T6807)", () => {
       noWeb: true,
       serverless: ["cloudflare-workers"],
       hosting: true,
-      managedProviders: ["aws"],
     });
     expect(ids(questions)).not.toContain("domain");
     expect(ids(questions)).not.toContain("dnsProvider");
@@ -1220,17 +1218,46 @@ describe("apps without a web process (068 T6807)", () => {
     const web = buildQuestions(facts(), undefined, [], {
       serverless: ["cloudflare-workers"],
       hosting: true,
-      managedProviders: ["aws"],
     });
     expect(ids(web)).toContain("domain");
     expect(ids(web)).toContain("dnsProvider");
     const provider = web.find((q) => q.id === "provider");
     expect(provider?.options?.map((o) => o.value)).toContain("portainer");
     expect(provider?.options?.map((o) => o.value)).toContain("localhost");
-    expect(provider?.options?.map((o) => o.value)).toContain("aws");
     expect(provider?.options?.map((o) => o.value)).toContain("cloudflare-workers");
     expect(provider?.options?.map((o) => o.value)).toContain("hosting");
     expect(provider?.help).toBeUndefined();
+  });
+});
+
+describe("AWS, Azure and Google Cloud in the interview (#540)", () => {
+  const managed = ["aws", "azure", "gcp"];
+
+  it("offers them to every app with a web process, right after the servers to rent", () => {
+    const provider = buildQuestions(facts(), undefined).find((q) => q.id === "provider");
+    const values = provider?.options?.map((o) => o.value) ?? [];
+    const servers = CLOUD_PROVIDERS.map(({ id }) => id as string);
+    expect(values.slice(0, servers.length + 3)).toEqual([...servers, ...managed]);
+    // Never the default, and nothing to install first.
+    expect(managed).not.toContain(provider?.default);
+    for (const option of provider?.options?.filter((o) => managed.includes(o.value)) ?? []) {
+      expect(option.hint).toContain("usually costs more than a server");
+      expect(option.hint).not.toMatch(/plugin/);
+    }
+  });
+
+  it("never offers them to a mail server", () => {
+    const questions = buildQuestions(facts(), undefined, [], { noWeb: true, mailServer: true });
+    const provider = questions.find((q) => q.id === "provider");
+    expect(provider?.options?.filter((o) => managed.includes(o.value))).toEqual([]);
+  });
+
+  it.each(managed)("saves %s as the app's provider", async (provider) => {
+    const deps = await createTestPhaseDeps({ root: await project("static-vite") });
+    const { requirements } = await runInterview(deps, {
+      answers: { ...BASE_ANSWERS, provider },
+    });
+    expect(requirements.provider).toBe(provider);
   });
 });
 
