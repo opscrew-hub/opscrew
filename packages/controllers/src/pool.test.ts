@@ -28,6 +28,7 @@ describe("the pool's files", () => {
       { name: "web-2", word: "used" as const },
       { name: "web-3", word: "failed" as const, id: "fr-par-1%2F12" },
       { name: "w-2", word: "new" as const },
+      { name: "w-3", word: "gone" as const },
     ];
     expect(parsePoolWanted(poolWantedText(names))?.names).toEqual(
       new Map(names.map((item) => [item.name, item])),
@@ -464,6 +465,28 @@ describe("a provider that can't be trusted", () => {
     expect(world.took()).toEqual([]);
     expect(world.state("web-2")).toBe("down");
     expect(world.troubles).toEqual(["down:web-2"]);
+  });
+
+  it("keeps a server that comes back after the controller saw it gone, and makes none for it", async () => {
+    const world = await ready(new World(), "web-2");
+    world.serving.add("web-2");
+    const [server] = world.servers();
+    world.resources = [];
+    await world.minutes(1);
+    expect(world.state("web-2")).toBe("waiting");
+    world.want({ name: "web-2", word: "gone" });
+    await world.minutes(4);
+    // The controller waits for something else now, so its word stays through the end of the hour.
+    world.resources = [server as never];
+    await world.minutes(65);
+    expect(world.took()).toEqual([]);
+    expect(world.state("web-2")).toBe("ready");
+    // Gone for good: nothing asks for another.
+    world.resources = [];
+    world.serving.clear();
+    await world.minutes(130);
+    expect(world.took()).toEqual([]);
+    expect(world.state("web-2")).toBe("none");
   });
 
   it("leaves two servers of one name alone while it is wanted", async () => {

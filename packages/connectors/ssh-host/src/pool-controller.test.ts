@@ -127,7 +127,7 @@ fi`,
       .map((line) => JSON.parse(line) as Record<string, unknown>);
   }
   /** The action, and whether it is an alert, of each line of the log. */
-  get said(): unknown[] {
+  get said(): [unknown, boolean][] {
     return this.actions.map((a) => [a.action, a.alertOwner === true]);
   }
   /** The word in the run's mark. */
@@ -419,7 +419,7 @@ globalThis.fetch = async (url) => { process.stderr.write(String(url)); return ne
     expect(app.read("calls")).toContain("https://");
     expect(app.get("pool.slots")).toBe(NEW_POOL_SLOTS);
     expect(app.get("pool.trouble")).toMatch(
-      /^\d+ list refused-state The pool's servers at hetzner /,
+      /^\d+ list refused-state The pool's servers at Hetzner Cloud /,
     );
     expect(app.mark).toBe("refused");
   }, 60_000);
