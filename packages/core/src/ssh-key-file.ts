@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
 import { mkdir, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import path from "node:path";
-import { OpsCrewError } from "./errors";
+import { isUserFacingError, OpsCrewError } from "./errors";
 import { restrictPrivateKeyPermissions } from "./key-permissions";
 import { isPpk, openSshFromPpk } from "./ppk";
 import type { Redactor } from "./redact";
@@ -24,12 +25,71 @@ export interface OpenSshKeyFile {
   file: string;
   /** `text` (OpenSSH's messages) with the user's path wherever it names the converted file. */
   named(text: string): string;
-  /** Removes the converted file. The user's own file always stays. */
+  /**
+   * Removes the converted file, and never fails: one that can't be removed yet goes with the next
+   * conversion or when this process ends. The user's own file always stays.
+   */
   remove(): Promise<void>;
 }
 
-/** The converted files this process is using. */
-const inUse = new Set<string>();
+/**
+ * The converted files of this process that are still on disk, and whether each is in use: one that
+ * isn't couldn't be removed yet.
+ */
+const converted = new Map<string, boolean>();
+
+/** Removes every converted file of this process, as it ends. */
+function removeAll(): void {
+  for (const file of converted.keys()) {
+    try {
+      rmSync(file, { force: true, maxRetries: 3, retryDelay: 50 });
+    } catch {
+      // The next run's sweep removes it.
+    }
+  }
+}
+
+/**
+ * Removes the files when a signal is about to end the process, then lets it end as it would have.
+ * With another listener the signal isn't the end: that listener stops the work, which removes its
+ * own file, or ends the process.
+ */
+function onSignal(signal: NodeJS.Signals): void {
+  if (process.listenerCount(signal) > 1) return;
+  removeAll();
+  stopListening();
+  // On Windows a process can't send itself these signals: this is Ctrl+C's own exit code there.
+  if (process.platform === "win32") process.exit(0xc000013a);
+  process.kill(process.pid, signal);
+}
+
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+function stopListening(): void {
+  process.off("exit", removeAll);
+  for (const signal of SIGNALS) process.off(signal, onSignal);
+}
+
+/** Notes a converted file, and listens for the process's end from the first one on. */
+function track(file: string): void {
+  if (converted.size === 0) {
+    process.on("exit", removeAll);
+    // First in line, so that it counts a listener that removes itself when it hears the signal.
+    for (const signal of SIGNALS) process.prependListener(signal, onSignal);
+  }
+  converted.set(file, true);
+}
+
+/** Removes a converted file of this process; with the last one, it stops listening. */
+async function discard(file: string): Promise<void> {
+  converted.set(file, false);
+  try {
+    await removeFile(file);
+  } catch {
+    return;
+  }
+  if (converted.delete(file) && converted.size === 0) stopListening();
+}
 
 function isProcessRunning(pid: number): boolean {
   try {
@@ -41,8 +101,19 @@ function isProcessRunning(pid: number): boolean {
   }
 }
 
-/** The content of `keyFile` when it is PuTTY's; undefined for any other file, or one that can't be read. */
-async function readPpk(keyFile: string): Promise<Buffer | undefined> {
+/**
+ * Whether `text`, given where a key file's path belongs, is a private key itself (OpenSSH's, PEM or
+ * PuTTY's). Never show such a text.
+ */
+export function looksLikePrivateKey(text: string): boolean {
+  return /-----BEGIN|PRIVATE KEY|PuTTY-User-Key-File-/.test(text);
+}
+
+/**
+ * The content of `keyFile` when it is PuTTY's; undefined for any other file, of which only the first
+ * bytes are read, or one that can't be read.
+ */
+export async function readPpkFile(keyFile: string): Promise<Buffer | undefined> {
   // OpenSSH expands `~/` in `-i` itself.
   const file = /^~[\\/]/.test(keyFile) ? path.join(homedir(), keyFile.slice(2)) : keyFile;
   try {
@@ -60,14 +131,37 @@ async function readPpk(keyFile: string): Promise<Buffer | undefined> {
   return readFile(file);
 }
 
-/** Removes the converted files whose process no longer runs (a killed run's). */
+/** This computer's name, with only characters every file system takes. */
+const hostTag = () =>
+  hostname()
+    .replace(/[^A-Za-z0-9_-]/g, "_")
+    .slice(0, 63);
+
+/** `<pid>.<host>.<random>`, or an earlier version's `<pid>-<random>`. */
+const CONVERTED_NAME = /^(\d+)(?:-|\.([A-Za-z0-9_-]+)\.)/;
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Removes the converted files whose process no longer runs (a killed run's), and this process's own
+ * that couldn't be removed before. Another computer may share the folder (this one's dev
+ * container), and its process ids mean nothing here: its files go only when they are older than a
+ * day.
+ */
 async function sweep(folder: string, isRunning: (pid: number) => boolean): Promise<void> {
+  for (const [file, used] of converted) if (!used) await discard(file);
+  const here = hostTag();
   for (const name of await readdir(folder)) {
-    const pid = Number(/^(\d+)-/.exec(name)?.[1]);
+    const [, id, host = here] = CONVERTED_NAME.exec(name) ?? [];
     const file = path.join(folder, name);
-    if (!Number.isInteger(pid) || inUse.has(file)) continue;
-    // A file with this process's own id that it isn't using is an earlier process's.
-    if (pid !== process.pid && isRunning(pid)) continue;
+    if (id === undefined || converted.has(file)) continue;
+    if (host !== here) {
+      const made = await stat(file).catch(() => undefined);
+      if (made === undefined || Date.now() - made.mtimeMs < DAY_MS) continue;
+    } else if (Number(id) !== process.pid && isRunning(Number(id))) {
+      // A file with this process's own id that it isn't using is an earlier process's.
+      continue;
+    }
     // Another run may be removing it too; one that can't be removed now is tried again next time.
     await removeFile(file).catch(() => undefined);
   }
@@ -75,6 +169,15 @@ async function sweep(folder: string, isRunning: (pid: number) => boolean): Promi
 
 /** Windows can keep a file open a moment after the process that read it ends. */
 const removeFile = (file: string) => rm(file, { force: true, maxRetries: 10, retryDelay: 100 });
+
+/** Makes `folder`, readable only by the user. On Windows a mode does nothing, so it gets an ACL. */
+async function makeFolder(folder: string, deps: SshKeyFileDeps): Promise<void> {
+  const made = await mkdir(folder, { recursive: true, mode: 0o700 });
+  // Each file in it is made owner-only and checked itself, also where the folder can't be.
+  if (made !== undefined && process.platform === "win32") {
+    await (deps.restrict ?? restrictPrivateKeyPermissions)(folder);
+  }
+}
 
 /** Whether `file` was made owner-only. A file system without modes accepts `chmod` and ignores it. */
 async function makeOwnerOnly(file: string, deps: SshKeyFileDeps): Promise<boolean> {
@@ -85,34 +188,27 @@ async function makeOwnerOnly(file: string, deps: SshKeyFileDeps): Promise<boolea
 /**
  * `keyFile` as OpenSSH reads it. A PuTTY key file (`.ppk`) is converted into a file in
  * `<homeDir>/tmp-keys/`, created empty, made owner-only and only then filled; the caller must
- * `remove` it when the process that uses it ends. Any other file is given back as it is. Prefer
- * {@link withOpenSshKeyFile}, which removes it itself.
+ * `remove` it when the process that uses it ends. When this process ends first (`process.exit`, or a
+ * signal nobody else listens for), the file is removed then. Any other file is given back as it is.
+ * Prefer {@link withOpenSshKeyFile}, which removes it itself.
  * @throws OpsCrewError `INVALID_INPUT` for a PuTTY file OpsCrew can't use (`openSshFromPpk`), and
- * `PHASE_PRECONDITION` when the converted file can't be made owner-only.
+ * `PHASE_PRECONDITION` when the converted file can't be written or made owner-only.
  */
 export async function openSshKeyFile(
   keyFile: string,
   deps: SshKeyFileDeps,
 ): Promise<OpenSshKeyFile> {
-  const ppk = await readPpk(keyFile);
+  const ppk = await readPpkFile(keyFile);
   if (ppk === undefined) {
     return { file: keyFile, named: (text) => text, remove: async () => {} };
   }
   const key = openSshFromPpk(ppk, keyFile, deps.redactor);
   const folder = path.join(deps.homeDir, "tmp-keys");
-  await mkdir(folder, { recursive: true, mode: 0o700 });
-  await sweep(folder, deps.isRunning ?? isProcessRunning);
-
-  const file = path.join(folder, `${process.pid}-${randomUUID()}`);
-  const remove = async () => {
-    try {
-      await removeFile(file);
-    } finally {
-      inUse.delete(file);
-    }
-  };
-  inUse.add(file);
+  const file = path.join(folder, `${process.pid}.${hostTag()}.${randomUUID()}`);
   try {
+    await makeFolder(folder, deps);
+    await sweep(folder, deps.isRunning ?? isProcessRunning);
+    track(file);
     await writeFile(file, "", { mode: 0o600, flag: "wx" });
     if (!(await makeOwnerOnly(file, deps))) {
       throw new OpsCrewError(
@@ -126,17 +222,26 @@ export async function openSshKeyFile(
         },
       );
     }
-    await writeFile(file, key);
+    // `r+` never makes the file again when the process's end has just removed it.
+    await writeFile(file, key, { flag: "r+" });
   } catch (error) {
-    await remove();
-    throw error;
+    if (converted.has(file)) await discard(file);
+    if (isUserFacingError(error)) throw error;
+    const { code } = error as NodeJS.ErrnoException;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew couldn't write its temporary copy of the key ${keyFile} in its folder ${folder}${code === undefined ? "" : ` (${code})`}, so it didn't use the key.`,
+      {
+        hint: `Check that you may write in ${deps.homeDir} and that its disk has space (or point OPSCREW_HOME at another folder), then try again.`,
+      },
+    );
   }
   // OpenSSH doubles the backslashes of a Windows path in its messages.
   const spellings = [file.replaceAll("\\", "\\\\"), file];
   return {
     file,
     named: (text) => spellings.reduce((out, name) => out.replaceAll(name, () => keyFile), text),
-    remove,
+    remove: () => discard(file),
   };
 }
 
