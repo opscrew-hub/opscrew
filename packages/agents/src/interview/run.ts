@@ -675,7 +675,8 @@ export async function runInterview(
       shares = await answersToSharedServer(currentSplit, serverContext);
       if (mail !== undefined && shares !== undefined) {
         requireMailServerAlone({
-          shares: shares.app ?? basename(shares.root),
+          shares:
+            "facts" in shares ? shares.facts.plan.app.name : (shares.app ?? basename(shares.root)),
           apps: [],
           name: undefined,
           swarm: false,
