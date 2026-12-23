@@ -1,11 +1,13 @@
 /**
  * Feature 083's PHP images in adapt (T8309): the Dockerfile OpsCrew writes for the plan's PHP
- * runtime (`php-fpm`, `frankenphp-octane`) with its build context's `.dockerignore`, and the
- * changes adapt proposes, and never makes, to the app's own PHP settings files (`config/octane.php`
- * for Swoole, a WordPress site's `wp-config.php` or Bedrock's `config/application.php`).
+ * runtime (`php-fpm`, `frankenphp-octane`, `swoole`, `roadrunner`) with its build context's
+ * `.dockerignore`, and the changes adapt proposes, and never makes, to the app's own PHP settings
+ * files (`config/octane.php` for Swoole, a WordPress site's `wp-config.php` or Bedrock's
+ * `config/application.php`).
  */
 import { readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
+import type { CommandRunner } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
 import { detectPhpNeeds, type PhpRuntimeSignals, SAFE_TRUSTED_PROXY_CIDRS } from "@opscrew/detect";
 import {
@@ -16,13 +18,18 @@ import {
   type PhpWordPressSite,
   phpBuildStages,
   phpFpmSymfonyStages,
+  phpRequestTimeoutSeconds,
   type RenderedFile,
   type ResolveImageDigest,
   renderFrankenPhpOctaneImage,
   renderPhpFpmImage,
+  renderPhpRoadRunnerImage,
+  renderPhpSwooleImage,
   stopGraceSecondsOf,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, type ProjectFacts, targetArch } from "@opscrew/plan-schema";
+import { untrackedFiles } from "@opscrew/secops";
+import { z } from "zod";
 import { phpRuntimeSignals } from "../analyze/php";
 import { appDirOf, under } from "../design/code-changes";
 import { managedStopGraceSeconds } from "../design/managed-php";
@@ -96,6 +103,66 @@ async function wordpressSite(
   return { ...site, files };
 }
 
+/** The part of composer.lock the RoadRunner image reads: the packages a production install gets. */
+const LockedPackagesSchema = z.object({
+  packages: z.array(z.object({ name: z.string(), version: z.string() })),
+});
+
+/** RoadRunner's PHP packages, by Composer name. */
+const ROADRUNNER_PACKAGE = /^(?:spiral\/roadrunner-|roadrunner\/)/;
+
+/**
+ * What the app has for RoadRunner, as its renderer takes it: the text of its own `.rr.yaml`, the
+ * versions of RoadRunner's PHP packages composer.lock locks (none without one OpsCrew can read),
+ * and whether its folder has an `rr` binary. One git doesn't track doesn't count: Octane's
+ * installer downloads it and lists it in `.gitignore`, so no image built from the repository has it.
+ */
+async function roadRunnerApp(
+  root: string,
+  dir: string,
+  signals: PhpRuntimeSignals,
+  runner: CommandRunner | undefined,
+) {
+  const read = (path: string) => readFile(join(root, path), "utf8").catch(() => undefined);
+  const { binary, config } = signals.roadrunner;
+  const text = config === undefined ? undefined : await read(config);
+  const rr = under(dir, "rr");
+  const untracked = binary && runner !== undefined ? await untrackedFiles(runner, root, [rr]) : [];
+  return {
+    ...(text === undefined ? {} : { config: text }),
+    binary: binary && !untracked.includes(rr),
+    packages: roadRunnerPackages(await read(under(dir, "composer.lock"))),
+  };
+}
+
+/** The packages of {@link ROADRUNNER_PACKAGE} in a composer.lock's text, by name. */
+function roadRunnerPackages(lock: string | undefined): Record<string, string> {
+  if (lock === undefined) return {};
+  let json: unknown;
+  try {
+    json = JSON.parse(lock);
+  } catch {
+    return {};
+  }
+  const parsed = LockedPackagesSchema.safeParse(json);
+  if (!parsed.success) return {};
+  return Object.fromEntries(
+    parsed.data.packages
+      .filter(({ name }) => ROADRUNNER_PACKAGE.test(name))
+      .map(({ name, version }) => [name, version]),
+  );
+}
+
+/**
+ * How long Swoole and RoadRunner let the requests in flight run on when they stop: the plan's
+ * drain (`drainSecondsOf`), and on a managed cloud, which has no drain of OpsCrew's and gives its
+ * own time to stop, the request timeout design bounded to it.
+ */
+const drainOf = (plan: DeployPlan): number =>
+  managedStopGraceSeconds(plan) === undefined
+    ? drainSecondsOf(plan)
+    : (phpRequestTimeoutSeconds(plan) ?? drainSecondsOf(plan));
+
 /**
  * The Dockerfile OpsCrew writes for the plan's PHP runtime, in the app's folder, and the build
  * context's `.dockerignore` (its PHP block: the build installs `vendor/` itself). PHP-FPM gets
@@ -104,18 +171,21 @@ async function wordpressSite(
  * the proxies nginx trusts, and the plan's stop grace: on a managed cloud its compute's
  * (`managedStopGraceSeconds`: ECS Fargate's 120 seconds, Container Apps' 30, Cloud Run's 10), so
  * PHP-FPM's supervisor finishes its ordered shutdown before the platform kills the container;
- * else `stopGraceSecondsOf`. Octane on FrankenPHP its own. The image is built for the target's
+ * else `stopGraceSecondsOf`. Octane on FrankenPHP gets its own; Swoole and RoadRunner their drain
+ * ({@link drainOf}), and RoadRunner what the app has for it ({@link roadRunnerApp}, which asks git
+ * through `runner`). The image is built for the target's
  * architecture (`targetArch`: on ECS Fargate arm64 unless the plan sets x86_64, as the AWS deploy
  * builds it). Undefined for any other build.
  * @throws OpsCrewError `INVALID_INPUT` with the renderer's plain message when the image can't be
- * rendered safely (a runtime this release doesn't build, an extension without a pin, a WordPress
- * layout it can't serve, the shared check's `high` findings).
+ * rendered safely (an extension without a pin, a WordPress layout it can't serve, the shared
+ * check's `high` findings).
  */
 export async function renderPhpImage(
   root: string,
   facts: ProjectFacts,
   plan: DeployPlan,
   resolveImageDigest?: ResolveImageDigest,
+  runner?: CommandRunner,
 ): Promise<PhpImageFiles | undefined> {
   const build = phpRuntimeBuild(plan);
   if (build === undefined) return undefined;
@@ -146,10 +216,33 @@ export async function renderPhpImage(
         warnings: image.warnings.map(findingText),
       };
     }
+    const ignore = dockerignore(facts, true, undefined, undefined, undefined, found?.files);
     if (build.runtime !== "php-fpm") {
-      throw new Error(
-        `OpsCrew doesn't build the "${build.runtime}" runtime's image in this release: set app.build.phpRuntime to "php-fpm" or "frankenphp-octane".`,
-      );
+      const shared = {
+        build,
+        arch,
+        facts,
+        extensions,
+        drainSeconds: drainOf(plan),
+        ...digest,
+        ...tokens,
+      };
+      const image =
+        build.runtime === "swoole"
+          ? renderPhpSwooleImage(shared)
+          : renderPhpRoadRunnerImage({
+              ...shared,
+              // The plan's checks let only these two choose it (PHP_RUNTIME_MATRIX).
+              framework: framework === "laravel" ? "laravel" : "php",
+              roadrunner: await roadRunnerApp(root, dir, signals, runner),
+            });
+      return {
+        files: [
+          { path: under(dir, "Dockerfile"), content: image.dockerfile, kind: "docker" },
+          { path: ".dockerignore", content: ignore, kind: "docker" },
+        ],
+        warnings: image.warnings.map(findingText),
+      };
     }
     const composer = await exists(join(root, under(dir, "composer.json")));
     const appStages: PhpAppStages =
@@ -190,7 +283,6 @@ export async function renderPhpImage(
       appStages,
       ...(site === undefined ? {} : { wordpress: site }),
     });
-    const ignore = dockerignore(facts, true, undefined, undefined, undefined, found?.files);
     return {
       files: [
         { path: under(dir, "Dockerfile"), content: image.dockerfile, kind: "docker" },
@@ -236,7 +328,7 @@ export async function phpSettingsProposals(
   plan: DeployPlan,
 ): Promise<string[]> {
   if (!rendersPhpImage(plan)) return [];
-  const runtime = plan.app.build?.phpRuntime as string | undefined;
+  const runtime = plan.app.build?.phpRuntime;
   const framework = phpFrameworkOf(facts);
   const signals = await phpRuntimeSignals(root, facts.appDir);
   const texts = await readPhpSiteTexts(root, signals);
@@ -254,9 +346,9 @@ export async function phpSettingsProposals(
       new RegExp(`['"]${option}['"]\\s*=>`).test(octane),
     );
     if (own.length > 0) {
-      const drain = drainSecondsOf(plan);
+      const drain = drainOf(plan);
       proposals.push(
-        `Proposed, not made: ${octanePath} sets Swoole's ${own.join(" and ")}, which win over the ${drain}-second drain OpsCrew sets, so a deploy may cut requests in flight short. Remove ${own.length === 1 ? "it" : "them"} from swoole.options, or set:`,
+        `Proposed, not made: ${octanePath} sets Swoole's ${own.join(" and ")}, which ${own.length === 1 ? "wins" : "win"} over the ${drain}-second drain OpsCrew sets, so a deploy may cut requests in flight short. Remove ${own.length === 1 ? "it" : "them"} from swoole.options, or set:`,
         `  'max_wait_time' => ${drain},`,
         "  'reload_async' => false,",
       );

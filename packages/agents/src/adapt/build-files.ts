@@ -106,6 +106,9 @@ export function compiledDockerAssetOptions(
   };
 }
 
+/** What {@link renderDockerFiles} uses: `runner` asks git which files the repository has. */
+type DockerFileDeps = Pick<PhaseDeps, "fetch"> & Partial<Pick<PhaseDeps, "runner">>;
+
 /**
  * `Dockerfile` (with `options.dockerfile`), `.dockerignore` and `.env.example` for the plan's app
  * (`renderDockerAssets`). A runtime image OpsCrew has no pin for (a declared non-default version)
@@ -120,7 +123,7 @@ export function compiledDockerAssetOptions(
  * ({@link imageNpmTokens}).
  */
 export async function renderDockerFiles(
-  deps: Pick<PhaseDeps, "fetch">,
+  deps: DockerFileDeps,
   facts: ProjectFacts,
   plan: DeployPlan,
   {
@@ -238,19 +241,20 @@ async function lookUpDigests(
  * `.env.example`, with the digests of the images it has no pin for, and its check's warnings.
  */
 async function renderPhpDockerFiles(
-  deps: Pick<PhaseDeps, "fetch">,
+  deps: DockerFileDeps,
   root: string,
   facts: ProjectFacts,
   plan: DeployPlan,
   warn: (text: string) => void,
 ): Promise<RenderedFile[]> {
   const unpinned = new Set<string>();
-  await renderPhpImage(root, facts, plan, (ref) => {
+  const findUnpinned = (ref: string) => {
     unpinned.add(ref);
     return undefined;
-  });
+  };
+  await renderPhpImage(root, facts, plan, findUnpinned, deps.runner);
   const digests = await lookUpDigests(deps, unpinned, warn);
-  const image = await renderPhpImage(root, facts, plan, (ref) => digests.get(ref));
+  const image = await renderPhpImage(root, facts, plan, (ref) => digests.get(ref), deps.runner);
   if (image === undefined) return [];
   for (const warning of image.warnings) warn(warning);
   const web = requireWebProcess(plan, "the Dockerfile template");

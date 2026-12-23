@@ -1,9 +1,9 @@
 /**
  * Feature 083's capability matrix for PHP runtimes on managed clouds (T8304g): which managed
- * compute runs a PHP runtime OpsCrew configures, how long it lets a container drain after SIGTERM, how long it lets a request run, and where it keeps files. Design
- * refuses, before it writes anything, a PHP runtime on a compute without a row (fail closed), an
- * app whose data or files the compute would lose, and a `phpRequestTimeoutSeconds` longer than the
- * compute lets a request run.
+ * compute runs a PHP runtime OpsCrew configures, how long it lets a container drain after SIGTERM,
+ * how long it lets a request run, and where it keeps files. Design refuses, before it writes
+ * anything, a PHP runtime on a compute without a row (fail closed), an app whose data or files the
+ * compute would lose, and a `phpRequestTimeoutSeconds` longer than the compute lets a request run.
  */
 import { listText, OpsCrewError } from "@opscrew/core";
 import { detectPhpNeeds } from "@opscrew/detect";
@@ -148,18 +148,34 @@ function fieldsText(input: ManagedPhpInput, fields: readonly PhpBuildField[]): s
   return set.length > 0 && declared.length > 1 ? parts.join(", and ") : listText(parts);
 }
 
-/** PHP-FPM's supervisor's kill margin: it kills what still runs 2 seconds before the grace ends. */
-const SUPERVISOR_MARGIN_SECONDS = 2;
+/**
+ * The seconds of the stop grace a runtime needs besides the requests in flight: PHP-FPM's
+ * supervisor kills what still runs 2 seconds before the grace ends, and Swoole's and RoadRunner's
+ * servers take up to as long to stop once their workers are done (T8303b, T8307 and T8308's
+ * container tests).
+ */
+const STOP_MARGIN_SECONDS = 2;
+
+/** The runtimes that need {@link STOP_MARGIN_SECONDS}, by name in a sentence. */
+const STOP_MARGIN_TITLES: Partial<Record<string, string>> = {
+  "php-fpm": "PHP-FPM's supervisor",
+  swoole: "Swoole",
+  roadrunner: "RoadRunner",
+};
+
+/** `build`'s runtime in a sentence, when it needs {@link STOP_MARGIN_SECONDS}. */
+const stopMarginTitle = (build: ManagedPhpInput["build"]): string | undefined =>
+  STOP_MARGIN_TITLES[String(build?.phpRuntime)];
 
 /**
  * The longest OpsCrew's default lets a request run on `row`: its request timeout, else its stop
- * grace, less PHP-FPM's supervisor's margin for PHP-FPM.
+ * grace, less the runtime's own margin ({@link STOP_MARGIN_SECONDS}).
  */
 function defaultBound(row: ManagedPhpCapability, build: ManagedPhpInput["build"]): number {
   if (row.requestTimeoutSeconds !== undefined) return row.requestTimeoutSeconds;
-  return build?.phpRuntime === "php-fpm"
-    ? row.stopGraceSeconds - SUPERVISOR_MARGIN_SECONDS
-    : row.stopGraceSeconds;
+  return stopMarginTitle(build) === undefined
+    ? row.stopGraceSeconds
+    : row.stopGraceSeconds - STOP_MARGIN_SECONDS;
 }
 
 /** The longest a PHP request may run on a managed compute. */
@@ -173,10 +189,9 @@ export interface ManagedPhpRequestTimeout {
 /**
  * Checks a PHP runtime's build against the managed compute it would run on and returns the longest
  * a request may run there: `phpRequestTimeoutSeconds`, or 60 seconds bounded by the compute (its
- * request timeout when it has one in {@link MANAGED_PHP_TARGETS}, else its stop grace, less
- * PHP-FPM's supervisor's 2-second margin for PHP-FPM). Undefined
- * when the build sets no PHP field, or only `phpRuntime: "frankenphp"` (the same as leaving it
- * out).
+ * request timeout when it has one in {@link MANAGED_PHP_TARGETS}, else its stop grace, less the 2
+ * seconds PHP-FPM, Swoole and RoadRunner need). Undefined when the build sets no PHP field, or only
+ * `phpRuntime: "frankenphp"` (the same as leaving it out).
  * @throws OpsCrewError `PHASE_PRECONDITION` (nothing written) when the compute has no row in
  * {@link MANAGED_PHP_TARGETS}, when the app keeps SQLite or, without object storage, files the
  * compute would lose, or when `phpRequestTimeoutSeconds` is longer than that bound.
@@ -249,9 +264,9 @@ export interface ManagedPhpNotesInput extends ManagedPhpInput {
 /**
  * A managed design's PHP checks (T8309): {@link requireManagedPhpTarget}, then design's notes on
  * them: the request timeout the compute lowered the 60-second default to, with the figures; for
- * PHP-FPM a stop grace shorter than the user's request timeout plus its supervisor's 2-second
- * margin (a request in flight is then cut off when the app is replaced); and for Symfony without a domain,
- * that the user supplies `DEFAULT_URI`.
+ * PHP-FPM, Swoole and RoadRunner a stop grace shorter than the user's request timeout plus the 2
+ * seconds they need (a request in flight is then cut off when the app is replaced); and for Symfony
+ * without a domain, that the user supplies `DEFAULT_URI`.
  * @throws OpsCrewError as {@link requireManagedPhpTarget} does.
  */
 export function managedPhpNotes(input: ManagedPhpNotesInput): {
@@ -270,27 +285,35 @@ export function managedPhpNotes(input: ManagedPhpNotesInput): {
     const where = whereOf(input);
     const bound = row.requestTimeoutSeconds ?? row.stopGraceSeconds;
     if (timeout.lowered) {
-      const fpm =
-        defaultBound(row, input.build) < bound
-          ? `, and PHP-FPM's supervisor stops its workers ${SUPERVISOR_MARGIN_SECONDS} seconds before that`
-          : "";
+      const title = stopMarginTitle(input.build);
+      const margin =
+        title === undefined
+          ? ""
+          : input.build?.phpRuntime === "php-fpm"
+            ? `, and ${title} stops its workers ${STOP_MARGIN_SECONDS} seconds before that`
+            : `, and ${title} takes up to ${STOP_MARGIN_SECONDS} seconds of that to stop`;
       const why =
         row.requestTimeoutSeconds === undefined
-          ? `${row.title} gives a stopping container at most ${bound} seconds to finish its requests${fpm}`
+          ? `${row.title} gives a stopping container at most ${bound} seconds to finish its requests${margin}`
           : `${row.title} ends a request after ${bound} seconds, the service's request timeout`;
       lines.push(
         `PHP requests may run at most ${timeout.timeoutSeconds} seconds here, not the 60-second default: ${why}. To choose another limit, set app.build.phpRequestTimeoutSeconds in ${input.file}, or --set build.phpRequestTimeoutSeconds=<seconds> (${timeout.timeoutSeconds} or less).`,
       );
     }
-    const wanted = timeout.timeoutSeconds + SUPERVISOR_MARGIN_SECONDS;
+    const wanted = timeout.timeoutSeconds + STOP_MARGIN_SECONDS;
+    const title = stopMarginTitle(input.build);
     if (
-      input.build?.phpRuntime === "php-fpm" &&
+      title !== undefined &&
       row.requestTimeoutSeconds === undefined &&
       wanted > row.stopGraceSeconds
     ) {
-      const most = row.stopGraceSeconds - SUPERVISOR_MARGIN_SECONDS;
+      const most = row.stopGraceSeconds - STOP_MARGIN_SECONDS;
+      const margin =
+        input.build?.phpRuntime === "php-fpm"
+          ? `its ${STOP_MARGIN_SECONDS}-second margin`
+          : `up to ${STOP_MARGIN_SECONDS} seconds to stop`;
       warnings.push(
-        `${row.title} stops a container at most ${row.stopGraceSeconds} seconds after SIGTERM, less than the ${wanted} seconds PHP-FPM's supervisor needs (the ${timeout.timeoutSeconds}-second request timeout of ${where("phpRequestTimeoutSeconds")} and its ${SUPERVISOR_MARGIN_SECONDS}-second margin): a request still running ${most} seconds after the app is replaced or scaled in is cut off. To avoid it, lower ${where("phpRequestTimeoutSeconds")} to ${most}.`,
+        `${row.title} stops a container at most ${row.stopGraceSeconds} seconds after SIGTERM, less than the ${wanted} seconds ${title} needs (the ${timeout.timeoutSeconds}-second request timeout of ${where("phpRequestTimeoutSeconds")} and ${margin}): a request still running ${most} seconds after the app is replaced or scaled in is cut off. To avoid it, lower ${where("phpRequestTimeoutSeconds")} to ${most}.`,
       );
     }
   }

@@ -3,7 +3,8 @@
  * the server OpsCrew created for the first app, so the second app can log in there with its own
  * deploy key. Written in the second app's project, read by the join in the first app's. Not
  * secret and no address: the second app's name, environment and repository, the public half of
- * its deploy key, and the first app it asks to join.
+ * its deploy key, and the first app it asks to join. The repository may be on any Git platform
+ * OpsCrew knows (feature 102).
  */
 import { resolve } from "node:path";
 import type { RunReportJoinRequest } from "@opscrew/contracts";
@@ -11,7 +12,8 @@ import { type ProjectPaths, writeFileAtomic } from "@opscrew/core";
 import { readArtifact, readOptionalArtifact } from "@opscrew/plan-schema";
 import { appNameFor } from "../design/components";
 import { refusedBeforeChange } from "../previews/host";
-import { gitClient, githubCoordinates } from "../shared/github";
+import { knownPlace, repositoryName } from "../runners/repository";
+import { requireGitPlatformRemote } from "../shared/git-platform";
 import { ensureDeployKey } from "../shared/ssh-keys";
 import { type FirstAppDeps, firstAppView } from "./first-app";
 import { isOutsideRepository } from "./outside-repository";
@@ -23,7 +25,8 @@ export type JoinRequest = RunReportJoinRequest;
 /**
  * The join request of this project's app and environment (`deps.paths`), which knows the first
  * app by the server's facts or its folder (`own.shares`). Every refusal comes before any change:
- * no `own.shares`, a first app {@link firstAppView} refuses, no GitHub remote named `origin`.
+ * no `own.shares`, a first app {@link firstAppView} refuses, no remote named `origin` on a Git
+ * platform OpsCrew knows, or one whose address a request can't name.
  * Then makes the app's deploy key once (`ensureDeployKey`; a second run reuses it) and returns
  * its public half, type and key only.
  * @throws OpsCrewError `PHASE_PRECONDITION`.
@@ -41,15 +44,14 @@ export async function joinRequest(deps: FirstAppDeps): Promise<JoinRequest> {
   const first = await firstAppView(deps, ref);
   const which = "facts" in ref ? ref.facts : ref;
   const app = await appName(paths);
-  // As the host record names the repository (`repositoryUrl`), as `owner/repo`.
-  const { owner, repo } = await githubCoordinates(gitClient(deps));
+  const repository = await requestRepository(deps);
   const [type, key] = (await ensureDeployKey(paths, deps.redactor)).publicKeyOpenSsh.split(" ");
   return {
     schemaVersion: 1,
     kind: "opscrew-join-request",
     app,
     environment: paths.environment,
-    repository: `${owner}/${repo}`,
+    repository,
     publicKey: `${type} ${key}`,
     first: {
       ...(which.app === undefined ? {} : { app: which.app }),
@@ -57,6 +59,17 @@ export async function joinRequest(deps: FirstAppDeps): Promise<JoinRequest> {
       name: first.plan.app.name,
     },
   };
+}
+
+/**
+ * This project's repository as its join request names it: `owner/repo` on GitHub, elsewhere the
+ * `https://` address its host record gets too (`repositoryUrl`). `origin`'s user name and password
+ * are never part of it, and a refusal doesn't repeat `origin`, which may hold a token.
+ * @throws OpsCrewError `PHASE_PRECONDITION`.
+ */
+async function requestRepository(deps: FirstAppDeps): Promise<string> {
+  // Without a remote OpsCrew knows, the second one refuses, naming every platform.
+  return repositoryName((await knownPlace(deps)) ?? (await requireGitPlatformRemote(deps)));
 }
 
 /**

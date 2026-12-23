@@ -2,26 +2,12 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { CommandRunner } from "@opscrew/contracts";
-import { findExecutable, NodeCommandRunner } from "@opscrew/core";
+import { findExecutable } from "@opscrew/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createScanContext } from "./context";
-import { failingRunner, gitRunner, noFetch } from "./test-utils";
+import { failingRunner, gitRunner, isolatedGit, noFetch } from "./test-utils";
 
 const GIT = findExecutable("git");
-
-/**
- * Real git, isolated from the environment: no inherited `GIT_*` variables (as set inside git
- * hooks) and no repository above the temporary folder.
- */
-function isolatedGit(): CommandRunner {
-  const runner = new NodeCommandRunner();
-  const env: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (!/^GIT_/i.test(key)) env[key] = value;
-  }
-  env.GIT_CEILING_DIRECTORIES = path.dirname(root);
-  return { run: (command, args, options) => runner.run(command, args, { ...options, env }) };
-}
 
 let root: string;
 beforeEach(async () => {
@@ -101,7 +87,7 @@ describe("createScanContext", () => {
       await mkdir(app, { recursive: true });
       await writeFile(path.join(app, ".env"), "API_TOKEN=committed-by-mistake\n");
       await writeFile(path.join(app, "index.js"), "console.log(1);\n");
-      const runner = isolatedGit();
+      const runner = isolatedGit(root);
       const git = async (...args: string[]) => {
         const result = await runner.run(
           GIT ?? "git",
@@ -123,7 +109,7 @@ describe("createScanContext", () => {
     const context = await createScanContext(root, {
       offline: true,
       fetch: noFetch,
-      runner: isolatedGit(),
+      runner: isolatedGit(root),
     });
     // The temp folder is not inside a repository (git exits non-zero).
     expect(context.gitTracked).toBeUndefined();

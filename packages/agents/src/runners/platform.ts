@@ -6,7 +6,7 @@
  */
 import type { ApplyOptions, DesiredPlatformRunner } from "@opscrew/connector-ssh-host";
 import type { GitPlatformClient, GitPlatformRunnerInfo, PhaseName } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, repositoryAddress } from "@opscrew/core";
 import { PLATFORM_RUNNERS, type PlatformRunnerPin, runnerLabel } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -159,7 +159,7 @@ export function platformServerRunner(
 
 /** `https://<host>/<path>`, the repository a runner serves. */
 export function platformRepositoryUrl({ remote }: Pick<PlatformPlace, "remote">): string {
-  return `https://${remote.host}/${remote.fullPath}`;
+  return repositoryAddress(remote.host, remote.fullPath);
 }
 
 /**

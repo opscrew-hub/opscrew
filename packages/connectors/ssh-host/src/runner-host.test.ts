@@ -94,6 +94,21 @@ const theirFinding = (app: string, command: string, url = THEIRS.url) => ({
 });
 
 describe("a runner machine's host plan", () => {
+  it("names the pipeline of a repository elsewhere, and is to the byte as before on GitHub", async () => {
+    expect(hostPlanHash(await machinePlan(machine()))).toBe(
+      "25695b975faad62637ff63e65ec9f031d13c47c7fe89831cca4e57d226785022",
+    );
+    const elsewhere = planRunnerHost(
+      await inspectHost(machine()),
+      { repositoryUrl: "https://dev.azure.com/acme/My%20Project/My%20Repo", runners: [] },
+      ADD,
+    );
+    expect(elsewhere.steps.find((step) => step.id === "deploy-user")?.reason).toBe(
+      "The repository's pipeline deploys as this non-root user; it gets no password and joins the docker group.",
+    );
+    expect(JSON.stringify(elsewhere)).not.toMatch(/github/i);
+  });
+
   it("holds Docker, the deploy user and one runner per environment, and nothing that hardens the machine", async () => {
     const fake = machine();
     const plan = await machinePlan(fake, [envRunner("staging"), envRunner("preview")]);

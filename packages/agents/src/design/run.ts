@@ -93,7 +93,11 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
-import { checkCompiledRuntimeConfig, checkElixirRuntimeConfig } from "@opscrew/secops";
+import {
+  checkCompiledRuntimeConfig,
+  checkElixirRuntimeConfig,
+  untrackedFiles,
+} from "@opscrew/secops";
 import {
   compiledDockerAssetOptions,
   compiledRuntimeDockerfileOf,
@@ -276,7 +280,7 @@ import {
   requireMailServerProvider,
   requireMailServerSize,
 } from "./mail-server";
-import { checkNpmTokens, imageNpmTokens, NPM_TOKEN_FORM, untrackedFiles } from "./npm-tokens";
+import { checkNpmTokens, imageNpmTokens, NPM_TOKEN_FORM } from "./npm-tokens";
 import { buildDesignOptionSet, lowHeadroomText, minimumMonthlyCost } from "./options";
 import {
   buildOwnServerOption,

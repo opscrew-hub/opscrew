@@ -255,7 +255,7 @@
             "phpRuntime": {
               "description": "The runtime that serves the PHP app; left out, \"frankenphp\".",
               "type": "string",
-              "enum": ["frankenphp", "frankenphp-octane", "php-fpm"]
+              "enum": ["frankenphp", "frankenphp-octane", "php-fpm", "swoole", "roadrunner"]
             },
             "phpSwooleExtension": {
               "description": "With phpRuntime \"swoole\": \"swoole\" or \"openswoole\".",

@@ -6,14 +6,13 @@ import { dirname, join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
 import type { AppBuild, ProjectFacts } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
-import { makeFacts, ScriptedRunner } from "../testing";
+import { makeFacts } from "../testing";
 import {
   checkNpmTokens,
   emptiesNpmTokens,
   type ImageNpmTokens,
   imageNpmTokens,
   npmTokenFiles,
-  untrackedFiles,
 } from "./npm-tokens";
 
 const TOKEN = fakeSecret("generic-password", "npm");
@@ -127,29 +126,6 @@ describe("imageNpmTokens", () => {
       expect(await at(root, alone), builder).toBeUndefined();
       expect(await at(both, alone), builder).toEqual({ use: "copied", files: ["apps/web/.npmrc"] });
     }
-  });
-});
-
-describe("untrackedFiles", () => {
-  const files = [".npmrc", "my app/.npmrc"];
-  const asked = async (result: { exitCode?: number; stdout: string }) => {
-    const runner = new ScriptedRunner(() => ({ exitCode: 0, stderr: "", ...result }));
-    return { found: await untrackedFiles(runner, "/repo", files), calls: runner.calls };
-  };
-
-  it("names those git doesn't track, by their whole path", async () => {
-    const { found, calls } = await asked({ stdout: "my app/.npmrc\0" });
-    expect(found).toEqual(["my app/.npmrc"]);
-    expect(calls.map(({ args }) => args)).toEqual([
-      ["-C", "/repo", "--literal-pathspecs", "ls-files", "--others", "-z", "--", ...files],
-    ]);
-  });
-
-  it("names none when git can't say, and doesn't ask it about no file", async () => {
-    expect((await asked({ exitCode: 128, stdout: "my app/.npmrc\0" })).found).toEqual([]);
-    const runner = new ScriptedRunner();
-    expect(await untrackedFiles(runner, "/repo", [])).toEqual([]);
-    expect(runner.calls).toEqual([]);
   });
 });
 

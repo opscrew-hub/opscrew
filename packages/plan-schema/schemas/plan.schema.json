@@ -421,7 +421,7 @@
             },
             "phpRuntime": {
               "type": "string",
-              "enum": ["frankenphp", "frankenphp-octane", "php-fpm"]
+              "enum": ["frankenphp", "frankenphp-octane", "php-fpm", "swoole", "roadrunner"]
             },
             "phpSwooleExtension": {
               "type": "string",
@@ -7477,7 +7477,7 @@
                 },
                 "phpRuntime": {
                   "type": "string",
-                  "enum": ["frankenphp", "frankenphp-octane", "php-fpm"]
+                  "enum": ["frankenphp", "frankenphp-octane", "php-fpm", "swoole", "roadrunner"]
                 },
                 "phpSwooleExtension": {
                   "type": "string",
