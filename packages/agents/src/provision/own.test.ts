@@ -1625,6 +1625,9 @@ describe.skipIf(!findExecutable("git"))("a deploy key's rotation on a server the
         headSha: "abc1234def",
       };
     }
+    async runAttemptJobs() {
+      return [{ name: "Deploy to the server", conclusion: "success" }];
+    }
   }
 
   it("keeps both deploy keys through the setup host plan, then the new one only", async () => {

@@ -13,6 +13,7 @@ import { portainerTarget } from "../providers";
 import { PORTAINER_VERSION_PATH } from "../runtime/services";
 import type { RenderContext, RenderedFile } from "../types";
 import { buildReads } from "./build";
+import { deployJobName } from "./deploy-job";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { pushPaths } from "./paths";
 import {
@@ -412,7 +413,7 @@ export function renderPortainerWorkflow(
     "",
     ...deployJob(
       plan,
-      "Deploy to Portainer",
+      deployJobName(plan),
       ["contents: write"],
       "${{ steps.write.outputs.previous_image }}",
       steps,

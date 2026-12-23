@@ -1,6 +1,8 @@
 import { OpsCrewError } from "@opscrew/core";
 import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { onWorkflowBranch } from "../environments/branches";
 import { createTestPhaseDeps, testPlan } from "../testing";
 import { runDeployWorkflow } from "./site-steps";
 import { dispatchAndWaitDeployWorkflow } from "./steps";
@@ -198,16 +200,20 @@ describe("a deploy the pause skips", () => {
     // Every run of a promoted environment names its image, so the pause skips it there too.
     const promoted = workflowApi();
     promoted.pause.now = PAUSED;
-    const refused = run(
+    const kept: DeployPlan = {
+      ...plan,
+      environment: { deploySource: { from: "promote", source: "dev" }, runner: "github" },
+      cicd: { ...plan.cicd, branch: "release" },
+    };
+    const refused = await run(
       "server",
       promoted,
       { digest: `sha256:${"e".repeat(64)}` },
-      {
-        ...plan,
-        environment: { deploySource: { from: "promote", source: "dev" }, runner: "github" },
-      },
-    );
-    await expect(refused).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+      onWorkflowBranch(kept, "trunk"),
+    ).catch((e: unknown) => e);
+    expect(refused).toMatchObject({ code: "PHASE_PRECONDITION" });
+    // Its files are on the default branch, never on the branch its plan only keeps.
+    expect((refused as OpsCrewError).hint).toContain("once trunk holds this computer's");
     expect(promoted.calls).toEqual([]);
   });
 });
