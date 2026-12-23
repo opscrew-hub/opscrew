@@ -30,6 +30,7 @@ import {
 import {
   checkGameControlRequires,
   checkGameRcon,
+  checkGameRconRuntime,
   checkGameRuntime,
   checkLinuxGsmPortGrants,
   GameServerAgentSchema,
@@ -478,6 +479,7 @@ export const DeclaredAppSchema = z
       .superRefine((game, ctx) => {
         checkGameRuntime(game, ctx);
         checkGameRcon(game, ctx);
+        checkGameRconRuntime(game, ctx, ["rcon"]);
         checkLinuxGsmPortGrants(
           game.linuxgsm,
           game.agent !== undefined && "writableConfigs" in game.agent
@@ -506,15 +508,27 @@ export const DeclaredAppSchema = z
                 'the native action agent uses tmux. Set the console to "linuxgsm" and remove RCON settings.',
             });
           }
-          if ("controls" in game.agent) {
+          if ("allowedActions" in game.agent) {
             // Design gives a declared native agent the linuxgsm console.
+            const effective =
+              agentConsole ??
+              game.console ??
+              (game.runtime === "linuxgsm" ? "linuxgsm" : undefined);
+            checkGameRconRuntime(
+              {
+                runtime: game.runtime,
+                linuxgsm: game.linuxgsm,
+                console: effective,
+                rcon: game.agent.rcon,
+              },
+              ctx,
+              ["agent", "rcon"],
+            );
             checkGameControlRequires(
               {
                 runtime: game.runtime ?? "docker",
-                console:
-                  agentConsole ??
-                  game.console ??
-                  (game.runtime === "linuxgsm" ? "linuxgsm" : undefined),
+                console: effective,
+                dialect: game.agent.rcon?.dialect,
                 controls: game.agent.controls,
               },
               ctx,

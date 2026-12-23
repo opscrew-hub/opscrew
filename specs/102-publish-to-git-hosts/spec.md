@@ -58,8 +58,9 @@ step, and its deploys can run on the user's own server there, without a GitHub a
   never stored by OpsCrew or shown, as with GitHub's.
 - **FR-10215 (outside code):** a repository that isn't private is refused. Forgejo and Gitea have no
   setting OpsCrew could read to confirm that an outsider's change can't start a job (research 4),
-  and one rule for the three hosts is easier to trust. The guide says that people with read access
-  can still propose changes whose jobs run after an approval.
+  and one rule for the three hosts is easier to trust. The guide says
+  plainly who can still start a job there: on GitLab whoever can push to a protected branch, on
+  Forgejo and Gitea whoever can push any branch, and which outside changes run without an approval.
 - **FR-10216 (removal and rerun):** changing the choice, or `destroy`, removes the service, its
   registration and its folder. A failed install is finished or undone by the next run. A runner
   removed on the host is registered again.

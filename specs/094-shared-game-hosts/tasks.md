@@ -363,7 +363,7 @@ n). **Issue:** opened by the lead from this spec.
       them;
     - **the first app's provision** refuses before any infrastructure change when an active
       record's port is missing from `sharedPorts`, naming the app, the ports and the command.
-      When the server can't be reached, it refuses unless `--skip-other-apps-check`;
+      When the server can't be reached, it refuses or warns as FR-9427 says (amended 2026-12-23);
     - `requireServerFit` counts a native game's memory (T9409) and refuses on disk;
     - the second app's `opscrew destroy` removes its native game and its own ufw rules, and nothing
       of the first app's (fake host);

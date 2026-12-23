@@ -50,11 +50,17 @@ the program ADR 0042 already installs, so there is no `research.md`.
    with the existing notice. Canary and rollback treat an inactive worker the same way.
 8. **`minCopies: 0`** stops the copy on `app` too. The backlog command still runs, since it starts a
    container of its own.
-9. **On demand:** a worker's copy joins as a web copy does (ADR 0042, version 2): the same pool
-   root, token, static WireGuard peer and image transfer. Its server runs no web container and no
-   proxy, and opens no port. The pool root gets a server type per name, for workers that need
-   another size than the web copies.
-10. **The database's connections:** FR-10022's check counts every worker at its most copies.
+   Starting the first copy ignores a cooldown that a stop left, so a job waits for one
+   reading. A failed start still counts.
+9. **On demand:** ADR 0042's amendment of 2026-12-23. A worker's created server runs that worker
+   and nothing else: no web container, no proxy, no open port. The pool's entry gives its size.
+10. **The database's connections:** design checks PostgreSQL behind PgBouncer, with the plan's
+    `poolSize` or the default. It counts one direct connection for each worker container at its
+    most copies, and says so. It checks no other database.
+11. **Moves:** a server move, a service's move and a bucket's window refuse while the app has copies
+    on other servers, as a restore does. Stopping the copies itself is later work.
+12. **One hold, the copy's lock and the run line:** points 1 to 3 of that amendment, for the web,
+    worker and crash-loop scripts alike.
 
 ## Constitution check
 
@@ -67,5 +73,6 @@ the program ADR 0042 already installs, so there is no `research.md`.
 
 ## Order
 
-T10001 stands alone. Then one feature pull request with T10003 to T10007 for kept servers, and a
-second with T10008 for servers on demand, since it changes the pool root and spends money.
+T10001 stands alone. Then one feature pull request with T10003 to T10007 for kept servers. The
+architecture review of 2026-12-23 added T10013 to T10016, which also fix released behaviour, and
+replaced T10008's design with T10017 to T10021. T10012 comes last.

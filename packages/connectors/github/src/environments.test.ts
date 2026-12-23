@@ -219,6 +219,30 @@ describe("addDeploymentBranch and account", () => {
     expect(error.code).toBe("PROVIDER_ERROR");
   });
 
+  it("deletes the branch's policy by its id, and nothing when GitHub has no policy of that name", async () => {
+    const LISTED = {
+      body: {
+        total_count: 2,
+        branch_policies: [
+          { id: 7, name: "main", type: "branch" },
+          { id: 8, name: "develop", type: "branch" },
+        ],
+      },
+    };
+    const { fetch, calls } = fakeFetch({
+      [`GET ${POLICIES}`]: [LISTED, LISTED],
+      [`DELETE ${POLICIES}/8`]: { status: 204 },
+    });
+    const github = client(fetch);
+    await github.deleteDeploymentBranch("acme", "shop", "staging", "develop");
+    await github.deleteDeploymentBranch("acme", "shop", "staging", "release");
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      `GET ${POLICIES}?per_page=100`,
+      `DELETE ${POLICIES}/8`,
+      `GET ${POLICIES}?per_page=100`,
+    ]);
+  });
+
   it("names Administration on a 403, without the token", async () => {
     const { fetch } = fakeFetch({ [`POST ${POLICIES}`]: NO_ADMIN });
     const error = await failure(
