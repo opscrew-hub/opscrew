@@ -509,7 +509,11 @@ describe.skipIf(!findExecutable("git"))("provision's switch of an existing datab
   it("leaves the switch, unasked, in a run that doesn't store the app's secrets, and offers it again", async () => {
     const s = await project(planWith(SEPARATE), BEFORE_047);
     const change = loginsSwitch(planWith(SEPARATE), BEFORE_047, "prod");
-    const left = await runProvision(s.deps, { services: s.services, secrets: false });
+    const left = await runProvision(s.deps, {
+      services: s.services,
+      secrets: false,
+      push: false,
+    });
     expect(s.handler.requests.map((request) => request.planHash)).not.toContain(change?.hash);
     expect(left.later?.join("\n")).toContain(
       "The switch of db to separate logins isn't made: it needs the app's secrets, which this run doesn't store. `opscrew provision` in a terminal shows it",

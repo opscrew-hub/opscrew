@@ -217,8 +217,11 @@ export async function postgresLoginsStep(
   o: {
     command: string;
     planOnly?: boolean | undefined;
-    /** The run doesn't store the app's secrets, so it can't switch: nothing is asked. */
-    withoutSecrets?: boolean;
+    /**
+     * The command that stores the app's secrets, for a run that doesn't: it can't switch, so
+     * nothing is asked.
+     */
+    storedBy?: string;
   },
 ): Promise<LoginsSwitch | undefined> {
   if (!plan.services.some((service) => service.kind === "postgres")) return undefined;
@@ -237,8 +240,8 @@ export async function postgresLoginsStep(
     );
     return change;
   }
-  if (o.withoutSecrets === true) {
-    deps.reporter.warn(loginsWaitText(change, o.command));
+  if (o.storedBy !== undefined) {
+    deps.reporter.warn(loginsWaitText(change, o.storedBy));
     return change;
   }
   await requestApproval(deps, {

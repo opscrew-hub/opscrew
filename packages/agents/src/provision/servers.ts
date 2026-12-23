@@ -49,6 +49,7 @@ import {
   type OwnServerRun,
   removeExtraOwnServer,
 } from "./own";
+import { follows } from "./plan-steps";
 import type { ServerReach } from "./secrets";
 import type { ProvisionServices, SavedPlan } from "./types";
 

@@ -273,14 +273,14 @@ describe.skipIf(!findExecutable("git"))("Bunny.net end-to-end provision and dest
     expect(bunny.getHeaderUpserts()).toBe(0);
     expect(handler.requests.map((request) => request.kind)).toEqual(["repo-write"]);
 
-    await runProvision(deps, { services });
+    await runProvision(deps, { services, push: false });
     expect(bunny.getHeaderUpserts()).toBe(1);
     expect(handler.requests.filter((request) => request.planHash === hash)).toHaveLength(1);
 
     // Applied: nothing waits, and the hash given again doesn't stop a retry.
     const again = await runProvision(deps, { services, planOnly: true });
     expect(again.originHeaderPlanHash).toBeUndefined();
-    await runProvision(deps, { services, approveHashes: [hash] });
+    await runProvision(deps, { services, push: false, approveHashes: [hash] });
     expect(bunny.getHeaderUpserts()).toBe(1);
     await expect(
       runProvision(deps, { services, approveHashes: ["b".repeat(64)] }),

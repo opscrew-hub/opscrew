@@ -33,6 +33,7 @@ async function server(plan: DeployPlan, state: ServerState = {}) {
   const ran: string[] = [];
   const answer = (text: string): string => {
     if (/opscrew-host: privilege\b/.test(text)) return "docker\n";
+    if (text.includes("opscrew-host: record.read")) return "";
     const direction = /opscrew-host: crypt-move-inventory-(in|out)/.exec(text)?.[1];
     if (direction !== undefined) {
       const paths = ["/srv/data/shop/db", "/srv/crypt/shop/data/db"];

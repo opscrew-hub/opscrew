@@ -3609,10 +3609,11 @@ async function loginsFirst(
   // The switch gives the database new passwords, which on a server only a run that stores the
   // deploy secrets hands to the app.
   const stores = options.secrets !== false || !loginsNeedSecrets(plan);
+  const storing = `opscrew provision${flags}`;
   const change = await postgresLoginsStep(deps, plan, {
     command,
     planOnly: options.planOnly,
-    ...(stores ? {} : { withoutSecrets: true }),
+    ...(stores ? {} : { storedBy: storing }),
   });
   if (change === undefined) return { options };
   const { approveHashes } = options;
@@ -3628,7 +3629,7 @@ async function loginsFirst(
     ...(options.planOnly === true
       ? { switchHash: change.hash }
       : !stores
-        ? { waits: loginsWaitText(change, command) }
+        ? { waits: loginsWaitText(change, storing) }
         : { beforeSwitch: () => switchSnapshot(deps, plan, change, { command, snapshot }) }),
   };
 }

@@ -261,6 +261,10 @@ describe.skipIf(!findExecutable("git"))(
       expect(printed).not.toContain(values.ORIGIN_TLS_KEY as string);
 
       // 6. Nothing left: a plan-only run shows no plan for the client certificate.
+      const branch = await project.git(project.root, "rev-parse", "--abbrev-ref", "HEAD");
+      await project.git(project.root, "checkout", "-q", "main");
+      await project.git(project.root, "merge", "-q", "--no-edit", branch);
+      await project.git(project.root, "push", "-q", "origin", "main");
       const steady = new FakeEngine({ changes: [], outputs: engine.outputs });
       steady.applied.push(...engine.applied);
       const later: ProvisionServices = { ...services, engine: async () => steady };
