@@ -29,10 +29,12 @@ secret is written to your repository, logs, or audit trail.
 
 ```bash
 export FORGEJO_TOKEN="<your-token>"
-# Optional for custom domains that do not contain "forgejo":
+# For your own Forgejo, whatever its hostname:
 export FORGEJO_HOST="git.example.com"
 npx opscrew init
 ```
+
+OpsCrew uses `FORGEJO_TOKEN` only for `codeberg.org` and the host in `FORGEJO_HOST`.
 
 ## Deploy workflow & secrets
 

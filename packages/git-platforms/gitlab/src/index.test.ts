@@ -1,3 +1,7 @@
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { CommandOptions } from "@opscrew/contracts";
 import { fakeFetch, fakeSecret, fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -6,6 +10,7 @@ import {
   gitlabContainerImage,
   isGitLabMaskable,
   parseGitLabRemote,
+  resolveGitLabToken,
 } from "./index";
 
 describe("@opscrew/git-gitlab remote & image parsing", () => {
@@ -65,11 +70,122 @@ describe("@opscrew/git-gitlab remote & image parsing", () => {
   });
 });
 
+describe("resolveGitLabToken", () => {
+  const cloud = fakeSecret("gitlab-token", "glab-cloud");
+  const own = fakeSecret("gitlab-token", "glab-own");
+  const heading = (host: string) => `\u001b[1m${host}\u001b[m\n`;
+
+  /** `glab auth status` printing `output`, and what it was asked. */
+  async function withGlab(output: string, host: string | undefined, env = {}) {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-glab-"));
+    try {
+      for (const name of ["glab", "glab.exe"]) {
+        await writeFile(join(dir, name), "");
+        await chmod(join(dir, name), 0o755);
+      }
+      const asked: { args: readonly string[]; env: CommandOptions["env"] }[] = [];
+      const token = await resolveGitLabToken(
+        { PATH: dir, PATHEXT: ".EXE", ...env },
+        {
+          run: async (_, args, options) => {
+            asked.push({ args, env: options?.env });
+            return { exitCode: 0, stdout: "", stderr: output };
+          },
+        },
+        host,
+      );
+      return { token, asked };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("takes the token glab keeps for the host, in either wording, and asks for that host", async () => {
+    const both = `${heading("gitlab.com")}  ✓ Logged in to gitlab.com as ana\n  ✓ Token: ${cloud}\n${heading("git.example.com")}  ✓ Token found in configuration file (plaintext): ${own}\n`;
+    const { token, asked } = await withGlab(both, "git.example.com", {
+      OAUTH_TOKEN: cloud,
+    });
+    expect(token).toBe(own);
+    expect(asked[0]?.args).toEqual(["auth", "status", "--hostname", "git.example.com", "-t"]);
+    // glab would give the environment's token for every host.
+    expect(asked[0]?.env?.OAUTH_TOKEN).toBeUndefined();
+    expect((await withGlab(both, undefined)).token).toBe(cloud);
+  });
+
+  it("takes no other host's token, and none that is hidden", async () => {
+    const other = `${heading("gitlab.com")}  ✓ Token: ${cloud}\n`;
+    expect((await withGlab(other, "gitlab.example.com")).token).toBeUndefined();
+    expect((await withGlab(`  ✓ Token: ${cloud}\n`, "gitlab.com")).token).toBeUndefined();
+    const hidden = `${heading("gitlab.com")}  ✓ Token: **************************\n`;
+    expect((await withGlab(hidden, "gitlab.com")).token).toBeUndefined();
+  });
+
+  it("gives GITLAB_TOKEN only for gitlab.com and the user's own host", async () => {
+    const runner = { run: () => Promise.reject(new Error("not asked")) };
+    const env = { GITLAB_TOKEN: cloud };
+    expect(await resolveGitLabToken(env, runner, "gitlab.com")).toBe(cloud);
+    await expect(resolveGitLabToken(env, runner, "gitlab.example.com")).rejects.toMatchObject({
+      code: "CREDENTIALS_MISSING",
+      hint: expect.stringContaining("GITLAB_HOST=gitlab.example.com"),
+    });
+    const named = { ...env, GITLAB_HOST: "gitlab.example.com" };
+    expect(await resolveGitLabToken(named, runner, "gitlab.example.com")).toBe(cloud);
+  });
+});
+
 describe("GitLabClient REST API v4", () => {
   const token = fakeSecret("gitlab-token", "gitlab-client-test");
   const parsedRemote = parseGitLabRemote("https://gitlab.com/acme/sub/shop.git");
   if (!parsedRemote) throw new Error("expected GitLab remote");
   const remote = parsedRemote;
+
+  it("follows a redirect only within its own host", async () => {
+    const base = "https://gitlab.com/api/v4";
+    const moved = (location: string) => ({ status: 301, body: {}, headers: { location } });
+    const within = fakeFetch(
+      {
+        "GET /projects/acme%2Fsub%2Fshop": moved("/api/v4/projects/42"),
+        "GET /projects/42": {
+          body: { id: 42, path_with_namespace: "acme/sub/shop", web_url: "https://gitlab.com/x" },
+        },
+      },
+      { base },
+    );
+    const info = await new GitLabClient({ token, fetch: within.fetch }).getRepo(remote);
+    expect(info.id).toBe(42);
+
+    for (const location of [
+      "https://other.example.com/api/v4/projects/42",
+      "http://gitlab.com/api/v4/projects/42",
+      "https://gitlab.com:8443/api/v4/projects/42",
+    ]) {
+      const away = fakeFetch({ "GET /projects/": moved(location) }, { base });
+      await expect(
+        new GitLabClient({ token, fetch: away.fetch }).getRepo(remote),
+      ).rejects.toMatchObject({
+        code: "PROVIDER_ERROR",
+        message: expect.stringContaining("answered with a redirect"),
+      });
+      expect(away.calls).toHaveLength(1);
+    }
+
+    const write = fakeFetch({ "PUT /projects/": moved("/api/v4/projects/42") }, { base });
+    await expect(
+      new GitLabClient({ token, fetch: write.fetch }).restrictPipelineVariables(remote),
+    ).rejects.toMatchObject({ code: "PROVIDER_ERROR" });
+    expect(write.calls).toHaveLength(1);
+  });
+
+  it("sends nothing to a host other than its own", async () => {
+    const none = fakeFetch({});
+    await expect(
+      new GitLabClient({ token, fetch: none.fetch }).getRepo({
+        ...remote,
+        host: "gitlab.example.com",
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(none.calls).toEqual([]);
+  });
 
   it("lets no one override the project's variables with pipeline variables, or says plainly what it needs", async () => {
     const path = "PUT /projects/acme%2Fsub%2Fshop";

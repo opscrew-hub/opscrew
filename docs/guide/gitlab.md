@@ -19,8 +19,8 @@ store deploy secrets as **GitLab CI/CD variables** scoped to the app's environme
     the container registry);
   - `create_runner` scope as well when OpsCrew installs a runner on your server or runner machine,
     with a role that may manage the project's runners (Owner is always enough).
-- For a self-managed host whose hostname does not contain `gitlab`, set `GITLAB_HOST=<your-host>`
-  (or `OPSCREW_GIT_PLATFORM=gitlab`).
+- For a self-managed GitLab, set `GITLAB_HOST=<your-host>`. OpsCrew uses `GITLAB_TOKEN` only for
+  `gitlab.com` and that host. A `glab` login is used only for the host it was made for.
 
 Run `npx opscrew init` in your repository to verify that OpsCrew detects your GitLab remote and
 token.

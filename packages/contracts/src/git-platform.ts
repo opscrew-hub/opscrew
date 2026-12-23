@@ -257,10 +257,17 @@ export interface GitPlatformDefinition {
     appKey?: string,
     registryHost?: string,
   ): string;
-  /** Resolves an API token from `env` or the platform's CLI if installed. */
+  /**
+   * The API token for `host` (absent: {@link defaultHost}) from `env` or the platform's CLI if
+   * installed. Each token goes only to its own host: one the CLI keeps for another host is never
+   * given, and one in `env` only for the default host or the host the user set in
+   * `<PLATFORM>_HOST`.
+   * @throws OpsCrewError `CREDENTIALS_MISSING` when `env` has a token and `host` is neither.
+   */
   resolveToken(
     env: Record<string, string | undefined>,
     runner: CommandRunner,
+    host?: string,
   ): Promise<string | undefined>;
   /** Builds the connector (credential verifier + platform client). */
   createConnector(deps: GitPlatformConnectorDeps): GitPlatformConnector;

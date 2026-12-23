@@ -328,5 +328,10 @@ describe("publishProject", () => {
     });
     await expect(publishProject(deps, { to: "gitlab" })).rejects.toThrow();
     expect(new Set(asked)).toEqual(new Set(["git.example.com"]));
+    // A host the user typed is one they said the token is for.
+    asked.length = 0;
+    const host = "git.example.org";
+    await expect(publishProject(deps, { to: "gitlab", host })).rejects.toThrow();
+    expect(new Set(asked)).toEqual(new Set([host]));
   });
 });

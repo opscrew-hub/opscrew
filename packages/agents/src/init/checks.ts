@@ -559,7 +559,13 @@ async function checkGitPlatformToken(
   remote: GitPlatformRemote,
 ): Promise<CheckResult> {
   const { host } = remote;
-  const token = await platform.resolveToken(deps.env, deps.runner);
+  let token: string | undefined;
+  try {
+    token = await platform.resolveToken(deps.env, deps.runner, host);
+  } catch (error) {
+    if (!(error instanceof OpsCrewError)) throw error;
+    return { status: "fail", message: error.message, ...(error.hint && { fix: error.hint }) };
+  }
   if (!token) {
     return {
       status: "fail",

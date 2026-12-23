@@ -61,6 +61,8 @@ const CreatedRunnerSchema = z.looseObject({
   token: z.string().min(1),
 });
 
+const MAX_REDIRECTS = 5;
+
 /** GitLab's largest page. */
 const RUNNER_PAGE = 100;
 
@@ -154,12 +156,44 @@ export class GitLabClient implements GitPlatformClient {
     return encodeURIComponent(remote.fullPath);
   }
 
+  /**
+   * Sends one request. `fetch` alone would follow a redirect to another host with GitLab's own
+   * token header, so only a read's redirects within the same origin are followed.
+   */
+  async #send(url: string, init: RequestInit, what: string): Promise<Response> {
+    let at = url;
+    for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
+      const response = await this.#fetch(at, { ...init, redirect: "manual" });
+      const location = response.headers.get("location");
+      if (response.status < 300 || response.status > 399 || location === null) return response;
+      const next = URL.canParse(location, at) ? new URL(location, at) : undefined;
+      if (init.method !== "GET" || next?.origin !== new URL(url).origin) {
+        throw new OpsCrewError(
+          "PROVIDER_ERROR",
+          `GitLab could not ${what}: ${new URL(url).host} answered with a redirect${next === undefined ? "" : ` to ${next.host}`}, which OpsCrew doesn't follow.`,
+          {
+            hint: "If your GitLab or the project has moved, give your Git remote its new address (`git remote set-url`), then run the command again.",
+          },
+        );
+      }
+      at = next.href;
+    }
+    throw new OpsCrewError("PROVIDER_ERROR", `GitLab could not ${what}: too many redirects.`);
+  }
+
   async #request(
     method: string,
     path: string,
     what: string,
     options: { host?: string; body?: unknown; ok?: readonly number[] } = {},
   ): Promise<{ status: number; json: unknown }> {
+    if (options.host !== undefined && options.host !== this.#defaultHost) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The GitLab client is configured for ${this.#defaultHost}, not ${options.host}.`,
+        { hint: `Set GITLAB_HOST=${options.host} and a token of that GitLab, then try again.` },
+      );
+    }
     const url = `${this.#base(options.host)}${path}`;
     const headers: Record<string, string> = {
       "PRIVATE-TOKEN": this.#token,
@@ -171,7 +205,7 @@ export class GitLabClient implements GitPlatformClient {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(options.body);
     }
-    const response = await this.#fetch(url, init);
+    const response = await this.#send(url, init, what);
     const text = await response.text();
     let json: unknown;
     if (text.length > 0) {

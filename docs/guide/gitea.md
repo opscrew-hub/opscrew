@@ -31,10 +31,12 @@ self-hosted Gitea instances — through the same plan-and-approval safety model 
 
 ```bash
 export GITEA_TOKEN="<your-token>"
-# Optional for custom domains that do not contain "gitea":
+# For your own Gitea, whatever its hostname:
 export GITEA_HOST="git.example.com"
 npx opscrew init
 ```
+
+OpsCrew uses `GITEA_TOKEN` only for `gitea.com` and the host in `GITEA_HOST`.
 
 ## Deploy workflow & secrets
 

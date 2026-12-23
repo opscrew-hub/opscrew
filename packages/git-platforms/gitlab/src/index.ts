@@ -6,7 +6,7 @@ import {
   type GitPlatformConnectorDeps,
   type GitPlatformDefinition,
 } from "@opscrew/contracts";
-import { errorText, findExecutable, Redactor, TOKEN_PATTERNS } from "@opscrew/core";
+import { envTokenFor, errorText, findExecutable, Redactor, TOKEN_PATTERNS } from "@opscrew/core";
 import { GitLabClient } from "./client";
 import { gitlabContainerImage, normalizeGitLabHost, parseGitLabRemote } from "./remote";
 
@@ -19,23 +19,50 @@ export const GITLAB_TOKEN_PERMISSIONS = [
   "create_runner (only when installing a self-hosted GitLab Runner on your server)",
 ] as const;
 
+/** The variables `glab` takes a token from, for whichever host it is asked about. */
+const GLAB_TOKEN_VARIABLES = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"];
+
 /**
- * GitLab token from `GITLAB_TOKEN`, `GL_TOKEN`, or the GitLab CLI (`glab auth status -t`), in order.
+ * The token under `host`'s own heading in what `glab auth status --show-token` prints: a line per
+ * host, then its details indented, such as `Token: <token>` or `Token found in <place>: <token>`.
+ */
+function glabTokenOf(output: string, host: string): string | undefined {
+  let heading = "";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: glab colours the headings.
+  for (const line of output.replace(/\u001b\[[0-9;]*m/g, "").split(/\r?\n/)) {
+    if (/^\S/.test(line)) heading = line.trim().toLowerCase();
+    if (heading !== host) continue;
+    const token = /^\s.*\bToken(?: found in [^:]*)?:\s*(\S+)\s*$/.exec(line)?.[1];
+    if (token !== undefined && !/^\*+$/.test(token)) return token;
+  }
+  return undefined;
+}
+
+/**
+ * GitLab token for `host` (`gitlab.com` when absent) from `GITLAB_TOKEN`, `GL_TOKEN`, or the GitLab
+ * CLI's login to that host (`glab auth status`), in order.
  */
 export async function resolveGitLabToken(
   env: Record<string, string | undefined>,
   runner: CommandRunner,
+  host?: string,
 ): Promise<string | undefined> {
-  const fromEnv = env.GITLAB_TOKEN?.trim() || env.GL_TOKEN?.trim();
-  if (fromEnv) return fromEnv;
+  const target = normalizeGitLabHost(host) ?? "gitlab.com";
+  const fromEnv = envTokenFor(
+    env,
+    ["GITLAB_TOKEN", "GL_TOKEN"],
+    { displayName: "GitLab", defaultHost: "gitlab.com", hostVariable: "GITLAB_HOST" },
+    target,
+  );
+  if (fromEnv !== undefined) return fromEnv;
   const glab = findExecutable("glab", env);
   if (!glab) return undefined;
   try {
-    const result = await runner.run(glab, ["auth", "status", "-t"], { timeoutMs: 15_000 });
-    const combined = `${result.stdout}\n${result.stderr}`;
-    const match = /Token:\s*(\S+)/i.exec(combined);
-    const token = match?.[1]?.trim();
-    return token && token.length > 0 && !/^\*+$/.test(token) ? token : undefined;
+    const result = await runner.run(glab, ["auth", "status", "--hostname", target, "-t"], {
+      env: { ...env, ...Object.fromEntries(GLAB_TOKEN_VARIABLES.map((name) => [name, undefined])) },
+      timeoutMs: 15_000,
+    });
+    return glabTokenOf(`${result.stdout}\n${result.stderr}`, target);
   } catch {
     return undefined;
   }

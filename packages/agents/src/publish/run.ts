@@ -26,7 +26,7 @@ import {
   sha256Hex,
 } from "@opscrew/core";
 import { parseGitRemote } from "@opscrew/detect";
-import { detectGitPlatform, GIT_PLATFORMS, gitPlatform } from "@opscrew/git-platforms";
+import { GIT_PLATFORMS, gitPlatform } from "@opscrew/git-platforms";
 import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { continued } from "../shared/errors";
@@ -135,16 +135,23 @@ function platformToPublishTo(deps: PhaseDeps, id: string): GitPlatformDefinition
   );
 }
 
-/** The platform's host to use, as `host` or `host:port`. */
-function hostFor(deps: PhaseDeps, platform: GitPlatformDefinition, given?: string): string {
-  // A token of a self-hosted platform must not go to the public one, so its host setting counts.
-  const setting = deps.env[`${platform.id.toUpperCase()}_HOST`];
-  const raw = given ?? (setting?.trim() ? setting : platform.defaultHost);
-  const host = raw
+/** The variable that names the user's own host of `platform`. */
+const hostVariable = (platform: GitPlatformDefinition) => `${platform.id.toUpperCase()}_HOST`;
+
+/** `raw` without `https://` and a closing slash, in lower case. */
+const bareHost = (raw: string) =>
+  raw
     .trim()
     .replace(/^https:\/\//i, "")
     .replace(/\/+$/, "")
     .toLowerCase();
+
+/** The platform's host to use, as `host` or `host:port`. */
+function hostFor(deps: PhaseDeps, platform: GitPlatformDefinition, given?: string): string {
+  // A token of a self-hosted platform must not go to the public one, so its host setting counts.
+  const setting = deps.env[hostVariable(platform)];
+  const raw = given ?? (setting?.trim() ? setting : platform.defaultHost);
+  const host = bareHost(raw);
   if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/.test(host)) {
     throw refused(
       `"${shownPath(raw)}" is not a host OpsCrew can publish to: it needs a name such as git.example.com, reached over https.`,
@@ -202,7 +209,12 @@ async function openTarget(deps: PhaseDeps, options: PublishOptions): Promise<Tar
   // Refuses an address the platform doesn't have before the token goes anywhere.
   remoteFor(given ?? "owner");
 
-  const token = await platform.resolveToken(deps.env, deps.runner);
+  // The user named this host, with --host or the platform's setting, so the token is for it.
+  const token = await platform.resolveToken(
+    { ...deps.env, [hostVariable(platform)]: host },
+    deps.runner,
+    host,
+  );
   const variable = platform.credentials.envVars[0] ?? "";
   if (token === undefined || token.trim() === "") {
     throw new OpsCrewError(
@@ -549,15 +561,17 @@ async function nextStepsOf(
   plan: Plan,
   usesLfs: boolean,
 ): Promise<string[]> {
-  const { platform, url, remote } = target;
+  const { platform, remote } = target;
   const { branch } = plan.contents;
-  const recognised = detectGitPlatform(url, deps.env)?.platform.id === platform.id;
+  const setting = hostVariable(platform);
+  const known =
+    remote.host === platform.defaultHost || bareHost(deps.env[setting] ?? "") === remote.host;
   const { phases } = await deps.state.read();
   return [
-    ...(recognised
+    ...(known
       ? []
       : [
-          `set OPSCREW_GIT_PLATFORM=${platform.id} in your environment, so OpsCrew knows ${remote.host} is ${platform.displayName}.`,
+          `set ${setting}=${remote.host} in your environment, so OpsCrew knows it is your ${platform.displayName} and uses your token there.`,
         ]),
     ...(usesLfs
       ? [`run \`git lfs push origin ${branch}\` to send the files kept in Git LFS.`]

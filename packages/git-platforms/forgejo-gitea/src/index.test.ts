@@ -103,6 +103,27 @@ describe("parseForgejoRemote & parseGiteaRemote", () => {
   });
 });
 
+describe("the environment's tokens", () => {
+  it("go only to the public host and the user's own", async () => {
+    const runner = { run: () => Promise.reject(new Error("not asked")) };
+    for (const [definition, id, publicHost] of [
+      [forgejoDefinition, "FORGEJO", "codeberg.org"],
+      [giteaDefinition, "GITEA", "gitea.com"],
+    ] as const) {
+      const token = fakeSecret("forgejo-token", id);
+      const env = { [`${id}_TOKEN`]: token };
+      const own = `${id.toLowerCase()}.example.com`;
+      expect(await definition.resolveToken(env, runner, publicHost)).toBe(token);
+      await expect(definition.resolveToken(env, runner, own)).rejects.toMatchObject({
+        code: "CREDENTIALS_MISSING",
+        hint: expect.stringContaining(`set ${id}_HOST=${own}`),
+      });
+      const named = { ...env, [`${id}_HOST`]: own };
+      expect(await definition.resolveToken(named, runner, own)).toBe(token);
+    }
+  });
+});
+
 describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
   const forgejoToken = fakeSecret("forgejo-token");
   const giteaToken = fakeSecret("gitea-token");

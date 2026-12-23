@@ -9,7 +9,8 @@ import { errorText, findExecutable, Redactor } from "@opscrew/core";
 import { GITHUB_TOKEN_PERMISSIONS, GitHubClient } from "./github";
 
 /**
- * GitHub token from `GITHUB_TOKEN`, `GH_TOKEN`, or the GitHub CLI (`gh auth token`), in that order.
+ * GitHub token from `GITHUB_TOKEN`, `GH_TOKEN`, or the GitHub CLI's login to github.com
+ * (`gh auth token`), in that order.
  */
 export async function resolveGitHubToken(
   env: Record<string, string | undefined>,
@@ -20,7 +21,9 @@ export async function resolveGitHubToken(
   const gh = findExecutable("gh", env);
   if (!gh) return undefined;
   try {
-    const result = await runner.run(gh, ["auth", "token"], { timeoutMs: 15_000 });
+    const result = await runner.run(gh, ["auth", "token", "--hostname", "github.com"], {
+      timeoutMs: 15_000,
+    });
     const token = result.stdout.trim();
     return result.exitCode === 0 && token.length > 0 ? token : undefined;
   } catch {
