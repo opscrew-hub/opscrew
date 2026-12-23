@@ -1,0 +1,62 @@
+# The game agents' controls and RCON in real containers (feature 091, T9116): the Docker agent and
+# the native one against a synthetic game server, on a runner with Docker.
+#
+# The test, `packages/iac-templates/src/runtime/game-rcon.docker.test.ts`, skips unless
+# OPSCREW_DOCKER_TESTS=1, which this job sets.
+name: Game agents
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - packages/server-agent/src/game-controls/**
+      - packages/server-agent/src/game-rcon/**
+      - packages/server-agent/src/generated/game-controls.ts
+      - packages/iac-templates/src/runtime/*game*
+      - packages/iac-templates/src/runtime/__fixtures__/game-rcon-*
+      - packages/connectors/ssh-host/src/native-game-agent.ts
+      - packages/plan-schema/src/game-server.ts
+      - packages/iac-templates/src/pins.ts
+      - .github/workflows/game-agents.yml
+  pull_request:
+    # Drafts run nothing: a pull request is tested once it is marked ready, then on each push.
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - packages/server-agent/src/game-controls/**
+      - packages/server-agent/src/game-rcon/**
+      - packages/server-agent/src/generated/game-controls.ts
+      - packages/iac-templates/src/runtime/*game*
+      - packages/iac-templates/src/runtime/__fixtures__/game-rcon-*
+      - packages/connectors/ssh-host/src/native-game-agent.ts
+      - packages/plan-schema/src/game-server.ts
+      - packages/iac-templates/src/pins.ts
+      - .github/workflows/game-agents.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: game-agents-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  containers:
+    name: Game controls and RCON in containers
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The game agents' container test
+        env:
+          OPSCREW_DOCKER_TESTS: "1"
+        run: pnpm --filter @opscrew/iac-templates exec vitest run src/runtime/game-rcon.docker.test.ts --maxWorkers=2

@@ -47,9 +47,29 @@ const typedConfigSchema = z.strictObject({
   requireStopped: z.boolean().optional(),
 });
 
+/**
+ * RCON and the controls of version 3 bounds (feature 091). The plan's schema checked them and the
+ * agent checks them again. The game's config file is a fixed name of its LinuxGSM server.
+ */
+const rconSchema = z.strictObject({
+  port: z.int().min(1).max(65535),
+  passwordVar: z.string().min(1),
+  protocol: z.literal("bercon"),
+  dialect: z.literal("arma-reforger"),
+  configFile: z.literal("armarserver_config.json"),
+  permission: z.enum(["monitor", "admin"]),
+});
+const controlSchema = z.strictObject({
+  id: z.string().regex(/^[a-z][a-z0-9-]{1,31}\.[a-z][a-z0-9-]{1,31}$/),
+  version: z.int().min(1).max(999),
+  handler: z.string().min(1).max(64),
+  requires: z.record(z.string(), z.string()).optional(),
+  params: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+});
+
 const boundsSchema = z
   .object({
-    schemaVersion: z.union([z.literal(1), z.literal(2)]),
+    schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]),
     app: AppNameSchema,
     service: z.string(),
     environment: z.string().min(1),
@@ -100,17 +120,37 @@ const boundsSchema = z
     query: z
       .strictObject({ protocol: z.enum(["a2s"]), port: z.int().min(1).max(65535) })
       .optional(),
+    // Feature 091: RCON on the loopback address and the controls, from the agent's own process.
+    rcon: rconSchema.optional(),
+    controls: z.array(controlSchema).max(32).optional(),
   })
-  // The agent's script loads only its own version: 2 with a typed entry, 1 without (plan.md D8).
-  .refine(
-    (bounds) =>
-      (bounds.schemaVersion === 2) ===
-      (bounds.writableConfigs ?? []).some((entry) => "fields" in entry),
-    {
-      path: ["schemaVersion"],
-      message: "must be 2 with a typed writableConfigs entry and 1 without",
-    },
-  );
+  // The agent's script loads only its own version: 3 with RCON or controls (feature 091), else 2
+  // with a typed entry, 1 without (089's plan.md D8).
+  .superRefine((bounds, ctx) => {
+    const typed = (bounds.writableConfigs ?? []).some((entry) => "fields" in entry);
+    const controls = bounds.rcon !== undefined || bounds.controls !== undefined;
+    if (bounds.schemaVersion !== (controls ? 3 : typed ? 2 : 1)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["schemaVersion"],
+        message: controls
+          ? "must be 3 with rcon or controls"
+          : "must be 2 with a typed writableConfigs entry and 1 without",
+      });
+    }
+    // The helper that writes RCON's settings into the game's config comes, with its sudo rule, only
+    // with these actions: RCON adds no rule of its own.
+    const helper = ["config-edit", "world-backup"].some((action) =>
+      (bounds.allowedActions as string[]).includes(action),
+    );
+    if (bounds.rcon !== undefined && !helper) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["rcon"],
+        message: "needs config-edit or world-backup in allowedActions",
+      });
+    }
+  });
 
 /** The bounds, or a plain error naming what doesn't fit. */
 function parseBounds(boundsJson: string) {
@@ -380,7 +420,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
     unitSha256: sha256Hex(files.AGENT_UNIT_PATH),
     installationSha256: fingerprint,
   };
-  return { entries, params, backup, update };
+  return { entries, params, backup, update, rcon: bounds.rcon !== undefined };
 }
 
 /**
@@ -448,6 +488,9 @@ export const nativeAgentProbe = `${probe}
 if [ -e "$AGENT_UNIT_PATH" ] || [ -L "$AGENT_UNIT_PATH" ] || [ -e "$AGENT_JS" ] || [ -e "$AGENT_TAIL" ] || { [ -n "$SCRIPT_PATH" ] && [ -e "$AGENT_BOUNDS" ]; }; then
   echo native_agent=present
   echo "native_agent_sha256=$(agent_fingerprint)"
+fi
+if [ -f "$AGENT_UNIT_PATH" ] && [ -f "$AGENT_BOUNDS" ] && [ ! -L "$AGENT_BOUNDS" ] && grep -Eq '"rcon"[[:space:]]*:' "$AGENT_BOUNDS"; then
+  echo native_agent_rcon=yes
 fi`;
 
 function safePaths(): string {
@@ -516,6 +559,25 @@ agent_absent || fail "The native game agent or its credentials remain on this se
   };
 }
 
+/**
+ * Without RCON in the bounds, takes an earlier plan's RCON password out of the agent's credentials
+ * file, as the deploy user who owns it: an agent without RCON refuses the line, and would stay
+ * offline until the next deploy wrote the file again. A file without the line stays as it is.
+ */
+const DROP_RCON_PASSWORD = `runuser -u deploy -- sh -c '
+  set -eu
+  umask 077
+  cd "$1"
+  [ -f game-agent.env ] && [ ! -L game-agent.env ] || exit 0
+  grep -q "^OPSCREW_GAME_RCON_PASSWORD=" game-agent.env || exit 0
+  tmp=$(mktemp ./.game-agent.env.XXXXXX)
+  trap "rm -f \\"$tmp\\"" EXIT
+  sed "/^OPSCREW_GAME_RCON_PASSWORD=/d" game-agent.env > "$tmp"
+  chmod 600 "$tmp"
+  mv -fT "$tmp" game-agent.env
+' sh "$AGENT_APP_DIR" </dev/null || fail "The RCON password of an earlier plan could not be taken out of the game agent's credentials file."
+`;
+
 export function nativeAgentScripts(step: HostStep): StepScripts {
   if (step.params.remove === true) return removal(step);
   const input = z
@@ -526,7 +588,7 @@ export function nativeAgentScripts(step: HostStep): StepScripts {
       boundsJson: z.string(),
     })
     .parse(step.params);
-  const { entries, params, backup, update } = content(input.app, input.serverScript, input);
+  const { entries, params, backup, update, rcon } = content(input.app, input.serverScript, input);
   if (canonicalJson(params) !== canonicalJson(step.params)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -578,7 +640,7 @@ agent_file() {
   trap - EXIT
 }
 ${entries.map(({ key, mode, sha }) => `agent_file "$${key}" ${mode} ${sha}`).join("\n")}
-systemctl daemon-reload
+${rcon ? "" : DROP_RCON_PASSWORD}systemctl daemon-reload
 systemctl enable "$AGENT_UNIT"
 systemctl start "$AGENT_UNIT"`,
     ),

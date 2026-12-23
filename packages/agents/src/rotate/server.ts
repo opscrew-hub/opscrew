@@ -17,6 +17,7 @@ import {
   DEPLOY_SECRETS,
   hasLogin,
   hasWorkerDbEnv,
+  nativeRconVariable,
   processServices,
   RELEASE_DB_ENV,
   ROTATE_APPROVAL_FILE,
@@ -788,18 +789,28 @@ export async function rotateServices(
   options: RotateServicesOptions,
 ): Promise<ServicesRotation> {
   requireNoCloudflareMove(plan);
-  const { root, environment, app } = deps.paths;
-  const flags = await commandFlags(root, environment, app);
+  const { root, environment, app: key } = deps.paths;
+  const flags = await commandFlags(root, environment, key);
   const serviceNames = names.filter((name) => !isAppName(name));
   const appNames = names.filter(isAppName);
   const services = serviceNames.length === 0 ? [] : namedServices(plan, serviceNames, flags);
+  const app = appNames.length === 0 ? [] : await appSecretNames(deps, plan, appNames);
+  // Its agent's deploy step reads it from a secret of its own, which this rotation doesn't set.
+  const rcon = nativeRconVariable(plan);
+  if (rcon !== undefined && app.includes(`app:${rcon}`)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${rcon}, RCON's password of a LinuxGSM game on the server, rotates on its own. Nothing was changed.`,
+      { hint: `Run \`opscrew rotate app:${rcon}${flags}\`, then the others by their names.` },
+    );
+  }
   const { values: _values, ...rotation } = await runRotation(
     deps,
     plan,
     {
       services,
       grants: [],
-      ...(appNames.length === 0 ? {} : { app: await appSecretNames(deps, plan, appNames) }),
+      ...(app.length === 0 ? {} : { app }),
     },
     flags,
     options,

@@ -98,6 +98,26 @@ export async function committedHasLinuxGsm(
 }
 
 /**
+ * What stays when `plan` drops the RCON that the agent on the server has (`current`), and its own
+ * agent has no controls mode left to empty the password in the game's config (feature 091, spec
+ * FR-9113): shown with the approval, never part of the host plan or its hash. `undefined` in every
+ * other case.
+ */
+export function droppedRconNote(
+  plan: DeployPlan,
+  current: Pick<LinuxGsmFacts, "nativeAgentRcon">,
+): string | undefined {
+  if (current.nativeAgentRcon !== true) return undefined;
+  const agent = gameServerAgentOf(plan);
+  if (linuxGsmOf(plan) === undefined || agent?.rcon !== undefined) return undefined;
+  const empties =
+    agent?.controls !== undefined &&
+    agent.allowedActions.some((action) => action === "config-edit" || action === "world-backup");
+  if (empties) return undefined;
+  return `Note: this plan no longer has gameServer.agent.rcon. OpsCrew takes the RCON password out of the agent's credentials file, but the game's own config keeps RCON on the loopback address with its last password. To turn RCON off in the game too, stop the game, set password inside rcon to "" in ${linuxGsmHomeDir(plan.app.name)}/serverfiles/armarserver_config.json, and start the game. Or keep an empty controls list (controls: []) with world-backup or config-edit in the plan, and the agent does it.`;
+}
+
+/**
  * Plain-English summary note shown when switching a game server from native LinuxGSM to Docker
  * through `opscrew provision` (FR-9271, plan.md D12). Shown to the owner in the summary /
  * approval text only; never part of any host or IaC plan or its hash.
@@ -286,11 +306,13 @@ async function applyLinuxGsmOnRemote(
   const title = enabled
     ? `Install bare-metal LinuxGSM runtime (${lgsm.serverScript} via ${unit})`
     : `Remove bare-metal LinuxGSM runtime (${unit})`;
-  const note = enabled
-    ? gameAgentApprovalNote(plan)
-    : input.skipNativeToDockerNote === true
-      ? undefined
-      : nativeToDockerWorldNote(plan, commandFlagsFrom(input.command));
+  const notes = (
+    enabled
+      ? [gameAgentApprovalNote(plan), droppedRconNote(plan, current)]
+      : input.skipNativeToDockerNote === true
+        ? []
+        : [nativeToDockerWorldNote(plan, commandFlagsFrom(input.command))]
+  ).filter((note) => note !== undefined);
 
   return approveAndApplyHostPlan(deps, {
     plan: hostPlan,
@@ -300,7 +322,7 @@ async function applyLinuxGsmOnRemote(
     // The step changes ufw only for the game's own ports, never SSH or its rule: no login check.
     verifyLogin: async () => true,
     title,
-    ...(note === undefined ? {} : { intro: [note] }),
+    ...(notes.length === 0 ? {} : { intro: notes }),
     server: "the server",
     planOf: "the bare-metal LinuxGSM runtime",
     upToDate: enabled

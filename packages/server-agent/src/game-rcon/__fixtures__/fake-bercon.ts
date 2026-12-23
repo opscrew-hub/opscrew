@@ -28,6 +28,8 @@ export interface FakeBerconScript {
   readonly command?: (datagram: SentDatagram, index: number) => readonly FakeOut[];
   /** The error the socket's `send` reports for a datagram, after the fake recorded it. */
   readonly sendError?: (datagram: SentDatagram) => Error | undefined;
+  /** `@logout`'s `send` never calls back. */
+  readonly logoutHangs?: boolean;
 }
 
 /** An error as Node's dgram reports it, with a message of the test's. */
@@ -66,7 +68,9 @@ class FakeUdpSocket implements RconUdpSocket {
       datagram.seq === undefined ? datagram.kind : `${datagram.kind} ${datagram.seq}`,
     );
     const error = this.server.script.sendError?.(datagram);
-    queueMicrotask(() => callback(error ?? null));
+    if (datagram.kind !== "logout" || !this.server.script.logoutHangs) {
+      queueMicrotask(() => callback(error ?? null));
+    }
     this.answer(datagram);
   }
 
