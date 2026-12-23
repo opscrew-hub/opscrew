@@ -12,6 +12,7 @@ import {
   copyControlKeyLine,
   copyControlPublicKeySha256,
   type HostPlan,
+  parseAutoscaleFacts,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
 import { tempDir } from "@opscrew/core/testing";
@@ -220,7 +221,11 @@ describe("the worker recipe", () => {
 });
 
 describe("installing it", () => {
-  const install = async (plan: DeployPlan, workflow = `${ACTIVE_WORKERS_NOTICE_PREFIX}\n`) => {
+  const install = async (
+    plan: DeployPlan,
+    workflow = `${ACTIVE_WORKERS_NOTICE_PREFIX}\n`,
+    o: { installed?: boolean; decline?: string } = {},
+  ) => {
     const project = await createProject();
     write(project.root, plan.cicd.workflowPath, workflow);
     const requests: ApprovalRequest[] = [];
@@ -228,6 +233,7 @@ describe("installing it", () => {
       root: project.root,
       approvalHandler: new ScriptedApprovalHandler((req) => {
         requests.push(req);
+        if (o.decline !== undefined && req.title.includes(o.decline)) return { approved: false };
         return {
           approved: true,
           ...(req.confirmPhrase !== undefined ? { confirmation: req.confirmPhrase } : {}),
@@ -236,7 +242,7 @@ describe("installing it", () => {
     });
     const plans: HostPlan[] = [];
     const inspected: string[] = [];
-    await applyAutoscaleController(deps, {
+    const outcome = applyAutoscaleController(deps, {
       plan,
       services: {},
       phase: "provision",
@@ -244,7 +250,16 @@ describe("installing it", () => {
       host: {
         appRemote: async () => NOOP_REMOTE,
         copyRemote: async () => NOOP_REMOTE,
-        inspectApp: async () => ({ ...CLEAN }),
+        inspectApp: async () => ({
+          ...CLEAN,
+          ...(o.installed === true
+            ? {
+                autoscaleFacts: parseAutoscaleFacts(
+                  `version 5\napp shop\napp shop recipe 644 root ${"9".repeat(64)}`,
+                ),
+              }
+            : {}),
+        }),
         inspectCopy: async (_remote, _app, server) => {
           inspected.push(server);
           return { ...CLEAN };
@@ -253,10 +268,16 @@ describe("installing it", () => {
         apply: async (_remote, p) => {
           plans.push(p);
           const notes = p.steps[0]?.id === "autoscale" ? ["Worker x wasn't started."] : [];
-          return { applied: p.steps.map((s) => s.id), skipped: [], notes };
+          const dropped = p.steps[0]?.id === "copy-control" ? { droppedWorkers: ["mailer"] } : {};
+          return { applied: p.steps.map((s) => s.id), skipped: [], notes, ...dropped };
         },
       },
     });
+    const error = await outcome.then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    if (error !== undefined && o.decline === undefined) throw error;
     return { plans, requests, inspected, said: deps.reporter.text() };
   };
 
@@ -270,15 +291,41 @@ describe("installing it", () => {
     expect((await install(workersPlan({ scaleIn: true }))).requests[1]?.allowDestroy).toBe(true);
   });
 
-  it("has a worker scaled elsewhere stopped where the key changes, and passes on what was left", async () => {
+  it("hands every step where the plan has its workers, and passes on what was left", async () => {
     const { plans, said } = await install(workersPlan({ web: true }), BOTH_NOTICES);
     expect(plans.map((p) => p.steps[0]?.params)).toMatchObject([
-      { stopWorkers: "mailer" },
-      { workers: "mailer" },
-      { planServers: "web-2 w-2" },
+      { planWorkers: "" },
+      { workers: "mailer", planWorkers: "mailer" },
+      { planServers: "web-2 w-2", planWorkers: "mailer:w-2 reports:" },
     ]);
-    expect(plans[1]?.steps[0]?.params).not.toHaveProperty("stopWorkers");
     expect(said).toContain("Worker x wasn't started.");
+    expect(said).not.toContain("scale until");
+
+    // Without the autoscaler, with w-2 taken off the worker, and with the worker turned off.
+    const plan = workersPlan();
+    const [mailer, reports] = plan.processes.workers;
+    if (mailer === undefined || reports === undefined) throw new Error("no worker");
+    const removal = async (workers: typeof plan.processes.workers) => {
+      const next = { ...plan, scaling: undefined, processes: { ...plan.processes, workers } };
+      const res = await install(next as DeployPlan, "", { installed: true });
+      return res.plans.map((p) => p.steps[0]?.params);
+    };
+    expect(await removal([{ ...mailer, servers: undefined }, reports])).toMatchObject([
+      { remove: true, planServers: "w-2", planWorkers: "mailer: reports:" },
+    ]);
+    expect(await removal([{ ...mailer, enabled: false }, reports])).toMatchObject([
+      { remove: true, planWorkers: "reports:" },
+    ]);
+  });
+
+  it("says which worker doesn't scale when the keys changed and the controller's plan is declined", async () => {
+    const { plans, said } = await install(workersPlan(), undefined, {
+      decline: "bounded autoscaling controller",
+    });
+    expect(plans.map((p) => p.steps[0]?.id)).toEqual(["copy-control"]);
+    expect(said).toContain(
+      "so mailer doesn't scale until `opscrew provision` finishes: run it again.",
+    );
   });
 
   it("keeps the web copy's key line as it was beside a worker's", () => {

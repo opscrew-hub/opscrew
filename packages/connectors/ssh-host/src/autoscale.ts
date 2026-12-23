@@ -56,6 +56,7 @@ import {
   HOST_PLAN_SCHEMA_VERSION,
   type HostPlan,
   type HostStep,
+  type PlanCopies,
   ServerNameSchema,
   Sha256Schema,
 } from "./types";
@@ -1151,6 +1152,43 @@ export async function inspectAutoscale(
   return parseAutoscaleFacts(res.stdout);
 }
 
+/**
+ * `PlanCopies` as a step carries it: the extra servers, space-separated, and per worker
+ * `<worker>:<server>,<server>`. Both or neither.
+ */
+const PLAN_COPIES_PARAMS = {
+  planServers: z
+    .string()
+    .regex(/^([a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*)?$/)
+    .optional(),
+  planWorkers: z
+    .string()
+    .regex(/^([a-z][a-z0-9-]*:[a-z0-9,-]*( [a-z][a-z0-9-]*:[a-z0-9,-]*)*)?$/)
+    .optional(),
+};
+
+function planCopiesParams(copies: PlanCopies | undefined) {
+  if (copies === undefined) return {};
+  return {
+    planServers: copies.servers.join(" "),
+    planWorkers: Object.entries(copies.workers)
+      .map(([worker, servers]) => `${worker}:${servers.join(",")}`)
+      .join(" "),
+  };
+}
+
+/** The same for a step's scripts. */
+function planCopiesScriptParams(p: {
+  planServers?: string | undefined;
+  planWorkers?: string | undefined;
+}) {
+  return {
+    PLAN_KNOWN: p.planWorkers === undefined ? "no" : "yes",
+    PLAN_SERVERS: p.planServers ?? "",
+    PLAN_WORKERS: p.planWorkers ?? "",
+  };
+}
+
 /** Validated install step params of a controller that scales the web copies. */
 const WebInstallParamsSchema = z.strictObject({
   app: AppNameSchema,
@@ -1186,11 +1224,7 @@ const WebInstallParamsSchema = z.strictObject({
   recipeSha256: Sha256Schema,
   /** The desired `workers` section as JSON (feature 100). */
   workersJson: z.string().min(2).optional(),
-  /** The plan's extra servers, space-separated (`DesiredAutoscale.planServers`). */
-  planServers: z
-    .string()
-    .regex(/^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*$/)
-    .optional(),
+  ...PLAN_COPIES_PARAMS,
 });
 
 /** Validated `autoscale` install step params (every bound hashed into `hostPlanHash`, ADR 0042 D10). */
@@ -1213,6 +1247,7 @@ export const AutoscaleInstallParamsSchema = z.union([
     timerSha256: true,
     recipeSha256: true,
     planServers: true,
+    planWorkers: true,
   }).extend({ workersJson: z.string().min(2) }),
 ]);
 
@@ -1220,6 +1255,7 @@ export const AutoscaleRemoveParamsSchema = z.strictObject({
   remove: z.literal(true),
   apps: z.string(),
   shared: z.boolean(),
+  ...PLAN_COPIES_PARAMS,
 });
 
 function fileOk(
@@ -1313,6 +1349,7 @@ export function autoscaleStep(
   facts: AutoscaleFacts | undefined,
   app: string,
   desired: DesiredAutoscale | undefined,
+  planCopies?: PlanCopies,
 ): HostStep | undefined {
   if (desired === undefined) {
     if (!hasInstalledAutoscale(facts, app)) return undefined;
@@ -1323,11 +1360,12 @@ export function autoscaleStep(
       scope: "app",
       state: "change",
       reason:
-        "scaling.autoscale is not enabled in the plan; stops and removes the autoscaling timer, drop-ins, recipe, and state (keeping actions.log), starts any stopped copies, and restores all copies to the front upstreams.",
+        "scaling.autoscale is not enabled in the plan; stops and removes the autoscaling timer, drop-ins, recipe, and state (keeping actions.log), starts any stopped copies that the plan still has, stops a worker's copy where it no longer has one, and restores all web copies to the front upstreams.",
       params: {
         remove: true,
         apps: app,
         shared: otherApps.length === 0,
+        ...planCopiesParams(planCopies),
       },
     };
   }
@@ -1386,9 +1424,7 @@ export function autoscaleStep(
     timerSha256: hashes.timer,
     recipeSha256,
     ...(parsed.workers !== undefined ? { workersJson: workersStepParam(parsed.workers) } : {}),
-    ...(parsed.workers !== undefined && (parsed.planServers ?? []).length > 0
-      ? { planServers: parsed.planServers?.join(" ") }
-      : {}),
+    ...planCopiesParams(parsed.planCopies),
   };
 
   if (
@@ -1437,7 +1473,7 @@ export function autoscaleStep(
               : []),
           ].join(" and ")}.${
             parsed.workers !== undefined && inst !== undefined
-              ? " A worker's copy on a server that it no longer uses stops after its current job; the stopped copies of a worker that is no longer scaled start again."
+              ? " A worker's copy on a server where the plan no longer has it stops after its current job; the other stopped copies of a worker that is no longer scaled start again."
               : ""
           }`,
     params,
@@ -1476,6 +1512,8 @@ export interface PlanAutoscaleOptions {
   desired?: DesiredAutoscale | undefined;
   remove?: boolean | undefined;
   facts?: AutoscaleFacts | undefined;
+  /** Where the plan has its workers, for a removal (an install has it in `desired`). */
+  planCopies?: PlanCopies | undefined;
 }
 
 /** Builds a standalone hash-bindable {@link HostPlan} installing, updating, or removing `autoscale`. */
@@ -1485,6 +1523,7 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
     options.facts,
     options.app,
     options.remove === true ? undefined : options.desired,
+    options.planCopies,
   );
   return {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,
@@ -1514,25 +1553,51 @@ const WEB_COPY_NAMES_AWK = `
  *   from then on starts them itself; each start holds the app's start lock, and a worker stays as
  *   it is while a deploy has the lock, the app is stopped, its data is locked, or a restore, a
  *   rotation or a move holds it.
- * - `stop_left_copies <app> <new recipe>`: a worker's copy on a server that it no longer uses is
- *   stopped. Fails, with the reason in LEFT_WHY, when a server of the plan didn't take the stop.
+ * - `stop_left_copies <app> [<new recipe>]`: a worker's copy on a server where the plan no longer has
+ *   it is stopped. Fails, with the reason in LEFT_WHY, when a server of the plan didn't take the
+ *   stop.
  *
- * `autoscale.note=` lines tell the user what was left as it is (`ApplyResult.notes`).
+ * `opscrew.note=` lines tell the user what was left as it is (`ApplyResult.notes`).
  */
-const RESTORE_SCALED_FN = `${APP_HELD_FNS}note() { printf 'autoscale.note=%s\\n' "$1"; }
+const RESTORE_SCALED_FN = `${APP_HELD_FNS}note() { printf 'opscrew.note=%s\\n' "$1"; }
 worker_names() { awk '${WORKERS_TABLE_AWK}' "$1" | cut -d ' ' -f 1; }
 scales_worker() { worker_names "$1" | grep -qxF "$2"; }
 worker_servers() { # recipe, worker; its copy servers, without app
   awk '${WORKERS_TABLE_AWK}' "$1" | TARGET="$2" awk '$1 == ENVIRON["TARGET"] { n = split($10, s, ","); for (i = 1; i <= n; i++) if (s[i] != "app") print s[i]; exit }'
 }
 controls_server() { # recipe, server
+  if [ -z "$1" ]; then return 1; fi
   { awk '${WORKER_SERVERS_AWK}' "$1" | cut -d ' ' -f 1; awk '${WEB_COPY_NAMES_AWK}' "$1"; } | grep -qxF "$2"
 }
-left_copies() { # new recipe; "worker/server" for each server that a worker in both recipes loses
+has_worker() { # worker; false once it left the plan or is turned off
+  if [ "$PLAN_KNOWN" != yes ]; then return 0; fi
+  case " $PLAN_WORKERS" in *" $1:"*) return 0 ;; *) return 1 ;; esac
+}
+has_copy() { # worker, server, [new recipe]; true where the plan has the worker, scaled or not
+  if [ "$PLAN_KNOWN" = yes ]; then
+    for _hc in $PLAN_WORKERS; do
+      if [ "\${_hc%%:*}" = "$1" ]; then case ",\${_hc#*:}," in *",$2,"*) return 0 ;; esac; fi
+    done
+    return 1
+  fi
+  if [ -z "\${3:-}" ] || ! scales_worker "$3" "$1"; then return 0; fi
+  worker_servers "$3" "$1" | grep -qxF "$2"
+}
+left_copies() { # [new recipe]; "worker/server" for each copy of the installed recipe that the plan no longer has
+  if [ ! -f "$recipe" ] || [ -L "$recipe" ]; then return 0; fi
   for _lc_w in $(worker_names "$recipe"); do
-    if ! scales_worker "$1" "$_lc_w"; then continue; fi
     for _lc_s in $(worker_servers "$recipe" "$_lc_w"); do
-      if ! worker_servers "$1" "$_lc_w" | grep -qxF "$_lc_s"; then echo "$_lc_w/$_lc_s"; fi
+      if ! has_copy "$_lc_w" "$_lc_s" "\${1:-}"; then echo "$_lc_w/$_lc_s"; fi
+    done
+  done
+}
+rekeyed_workers() { # new recipe; those with a copy that the controller's key can't reach any more
+  for _rk_w in $(worker_names "$recipe"); do
+    for _rk_s in $(worker_servers "$recipe" "$_rk_w"); do
+      if controls_server "$1" "$_rk_s" && ! worker_servers "$1" "$_rk_w" | grep -qxF "$_rk_s"; then
+        echo "$_rk_w"
+        break
+      fi
     done
   done
 }
@@ -1546,13 +1611,14 @@ use_recipe() {
 BUSY_WAITS=12
 LOCK_WAIT=30
 SILENT_SERVERS=""
-worker_command() { # server, command; ssh's or the copy command's exit code
+worker_command() { # server, command; ssh's or the copy command's exit code, and in WC_OUT what it said
+  WC_OUT=""
   case "$SILENT_SERVERS " in *" $1 "*) return 255 ;; esac
   _wc_at=$(awk '${WORKER_SERVERS_AWK}' "$recipe" | TARGET="$1" awk '$1 == ENVIRON["TARGET"] { print $3 " " $2; exit }')
   _wc_try=1
   while :; do
     _wc_code=0
-    timeout 30 ssh -n -i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$kh" -o ConnectTimeout=10 -p "\${_wc_at% *}" "deploy@\${_wc_at#* }" "$2" >/dev/null 2>&1 || _wc_code=$?
+    WC_OUT=$(timeout 30 ssh -n -i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$kh" -o ConnectTimeout=10 -p "\${_wc_at% *}" "deploy@\${_wc_at#* }" "$2" 2>&1) || _wc_code=$?
     if [ "$_wc_code" != ${COPY_CONTROL_BUSY_EXIT} ] || [ "$_wc_try" -ge 6 ] || [ "$BUSY_WAITS" -le 0 ]; then break; fi
     _wc_try=$((_wc_try + 1)) BUSY_WAITS=$((BUSY_WAITS - 1))
     sleep 5
@@ -1560,7 +1626,11 @@ worker_command() { # server, command; ssh's or the copy command's exit code
   case "$_wc_code" in 124 | 255) SILENT_SERVERS="$SILENT_SERVERS $1" ;; esac
   return "$_wc_code"
 }
+# The key's own answer to a worker it doesn't name. Exit code 2 alone says nothing: a shell that can't
+# write a file ends with it too.
+key_refused() { printf '%s\\n' "$WC_OUT" | grep -qxE 'opscrew-copy-control: refused (worker|command)'; }
 why_not() { # exit code of worker_command
+  if key_refused; then echo "the controller's key there no longer names it"; return 0; fi
   case "$1" in
     ${COPY_CONTROL_BUSY_EXIT}) echo "a deploy, a restore or a rotation is at work there" ;;
     124 | 255) echo "the server doesn't answer" ;;
@@ -1581,6 +1651,7 @@ start_on_app() { # app, worker; ${COPY_CONTROL_BUSY_EXIT}: a deploy has the lock
   ) 9< "$_sa_lock"
 }
 restore_worker() { # app, worker
+  if ! has_worker "$2"; then return 0; fi
   _rw_code=0
   start_on_app "$1" "$2" || _rw_code=$?
   case "$_rw_code" in
@@ -1595,6 +1666,7 @@ restore_worker() { # app, worker
     *) note "Worker $2 is no longer scaled, but its copy on app didn't start. The next deploy starts it." ;;
   esac
   for _rw_s in $(worker_servers "$recipe" "$2"); do
+    if ! has_copy "$2" "$_rw_s"; then continue; fi
     _rw_code=0
     worker_command "$_rw_s" "worker-start $2" || _rw_code=$?
     if [ "$_rw_code" != 0 ]; then
@@ -1602,22 +1674,38 @@ restore_worker() { # app, worker
     fi
   done
 }
-stop_left_copies() { # app, new recipe
-  for _sl in $(left_copies "$2"); do
+still_runs() { # server, worker; after its stop: says so while the copy ends its job
+  for _sr_try in 1 2 3; do
+    _sr_code=0
+    worker_command "$1" "worker-status $2" || _sr_code=$?
+    if [ "$_sr_code" = 0 ]; then case "$WC_OUT" in *'"running":0,'*) return 0 ;; esac; fi
+    if [ "$_sr_try" -lt 3 ]; then sleep 2; fi
+  done
+  note "Worker $2 still finishes its current job on $1, where the plan no longer has it, then it stops. Wait for that before you restore a snapshot."
+}
+stop_left_copies() { # app, [new recipe]
+  for _sl in $(left_copies "\${2:-}"); do
     _sl_w=\${_sl%/*} _sl_s=\${_sl#*/} _sl_code=0
+    _sl_by_hand="docker compose -p $1 -f $APPS_DIR/$1/compose.yaml stop $_sl_w"
     # A server the new recipe gives to something else had its key line changed before this step, and
     # that change stopped the copy: the controller's key can't any more.
-    if ! controls_server "$2" "$_sl_s"; then
+    if ! controls_server "\${2:-}" "$_sl_s"; then
       worker_command "$_sl_s" "worker-stop $_sl_w" || _sl_code=$?
-      if [ "$_sl_code" = 2 ]; then
-        note "Worker $_sl_w has no copy on $_sl_s in this plan, and the controller's key can't stop it there. If one still runs, stop it on that server: docker compose -p $1 -f $APPS_DIR/$1/compose.yaml stop $_sl_w"
-      elif [ "$_sl_code" != 0 ]; then
-        case " $PLAN_SERVERS " in
-          "  " | *" $_sl_s "*)
-            LEFT_WHY="Worker $_sl_w has no copy on $_sl_s in this plan, but the one that runs there couldn't be stopped: $(why_not "$_sl_code"). The controller goes on with its earlier recipe"
+      if [ "$_sl_code" = 0 ]; then
+        still_runs "$_sl_s" "$_sl_w"
+      elif key_refused; then
+        note "The plan has no copy of worker $_sl_w on $_sl_s, and the controller's key can't stop one there. If it still runs, stop it on that server: $_sl_by_hand"
+      else
+        case "$PLAN_KNOWN $PLAN_SERVERS " in
+          "no "* | *" $_sl_s "*)
+            LEFT_WHY="The plan has no copy of worker $_sl_w on $_sl_s, but the one there couldn't be stopped: $(why_not "$_sl_code"). The controller goes on with its earlier recipe"
+            if [ -n "\${2:-}" ]; then
+              _sl_not=$(rekeyed_workers "$2" | tr '\\n' ' ')
+              if [ -n "$_sl_not" ]; then LEFT_WHY="$LEFT_WHY, but doesn't scale these until this command finishes: \${_sl_not% }"; fi
+            fi
             return 1 ;;
         esac
-        note "Worker $_sl_w had a copy on $_sl_s, which left the plan, and it wasn't stopped: $(why_not "$_sl_code"). If that server still exists, stop it there: docker compose -p $1 -f $APPS_DIR/$1/compose.yaml stop $_sl_w"
+        note "Worker $_sl_w had a copy on $_sl_s, which left the plan, and it wasn't stopped: $(why_not "$_sl_code"). If that server still exists, stop it there: $_sl_by_hand"
       fi
     fi
     _sl_list="$ctrl/active-workers/$_sl_w"
@@ -1691,6 +1779,7 @@ export function autoscaleStepScripts(step: HostStep): StepScripts {
       CRASH_LOOP_SCRIPT,
       SERVICE_UNIT: AUTOSCALE_SERVICE_UNIT,
       TIMER_UNIT: AUTOSCALE_TIMER_UNIT,
+      ...planCopiesScriptParams(parsed.data),
     };
     return {
       check: buildScript(
@@ -1712,7 +1801,19 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
       apply: buildScript(
         "autoscale.remove.apply",
         scriptParams,
-        `${RESTORE_SCALED_FN}for a in $APPS; do
+        `${FAIL_FN}${RESTORE_SCALED_FN}for a in $APPS; do
+  use_recipe "$a"
+  if [ -d "$ctrl" ] && [ ! -L "$ctrl" ] && [ -n "$(left_copies)" ]; then
+    # Before anything goes, so the next run finds the same recipe and tries again.
+    timer_was=stopped
+    if systemctl is-active --quiet "opscrew-autoscale@$a.timer" 2>/dev/null; then timer_was=active; fi
+    systemctl stop "opscrew-autoscale@$a.timer" 2>/dev/null || true
+    systemctl stop "opscrew-autoscale@$a.service" 2>/dev/null || true
+    if ! stop_left_copies "$a"; then
+      if [ "$timer_was" = active ]; then systemctl start "opscrew-autoscale@$a.timer" 2>/dev/null || true; fi
+      fail "$LEFT_WHY"
+    fi
+  fi
   systemctl disable --now --quiet "opscrew-autoscale@$a.timer" 2>/dev/null || true
   systemctl stop "opscrew-autoscale@$a.service" 2>/dev/null || true
   rm -rf "/etc/systemd/system/opscrew-autoscale@$a.service.d" "/etc/systemd/system/opscrew-autoscale@$a.timer.d"
@@ -1849,7 +1950,7 @@ fi`,
     KNOWN_HOSTS_SHA: p.knownHostsSha256 ?? "",
     TIMER_NAME: autoscaleTimer(p.app),
     SERVICE_NAME: `opscrew-autoscale@${p.app}.service`,
-    PLAN_SERVERS: p.planServers ?? "",
+    ...planCopiesScriptParams(p),
     SCALES_WEB: scalesWeb(desiredObj) ? "yes" : "no",
     SCALES_WORKERS: workers ? "yes" : "no",
     NODE_IMAGE: p.nodeImage,
@@ -1946,7 +2047,7 @@ fi
 install -d -m 0755 -o root -g root "$LIB_DIR" "$DROPIN_DIR" "$TIMER_DROPIN_DIR"
 install -d -m 0750 -o ${AUTOSCALE_USER} -g ${AUTOSCALE_USER} "$APP_DIR" "$CTRL_DIR"
 # What the installed recipe scaled and the new one doesn't runs everywhere again; a worker's copy on
-# a server that it no longer uses stops, before the recipe that would let it go.
+# a server where the plan no longer has it stops, before the recipe that would let it go.
 if [ -f "$RECIPE_FILE" ] && [ ! -L "$RECIPE_FILE" ]; then
   drop_web=no
   drop_workers=no
@@ -1955,16 +2056,12 @@ if [ -f "$RECIPE_FILE" ] && [ ! -L "$RECIPE_FILE" ]; then
   if [ "$SCALES_WEB" = no ] && grep -q '^  "policy": {$' "$RECIPE_FILE"; then drop_web=yes; fi
   new_recipe=''
   if grep -q '^  "workers": {$' "$RECIPE_FILE"; then
-    if [ "$SCALES_WORKERS" = no ]; then
-      drop_workers=yes
-    else
-      new_recipe=$(mktemp)
-      printf '%s' "$RECIPE_B64" | base64 -d > "$new_recipe"
-      for old_worker in $(worker_names "$RECIPE_FILE"); do
-        if ! scales_worker "$new_recipe" "$old_worker"; then drop_workers=yes; fi
-      done
-      left=$(left_copies "$new_recipe")
-    fi
+    new_recipe=$(mktemp)
+    printf '%s' "$RECIPE_B64" | base64 -d > "$new_recipe"
+    for old_worker in $(worker_names "$RECIPE_FILE"); do
+      if ! scales_worker "$new_recipe" "$old_worker"; then drop_workers=yes; fi
+    done
+    left=$(left_copies "$new_recipe")
   fi
   if [ "$drop_web$drop_workers$left" != nono ]; then
     timer_was=stopped
@@ -1977,7 +2074,9 @@ if [ -f "$RECIPE_FILE" ] && [ ! -L "$RECIPE_FILE" ]; then
       if [ "$timer_was" = active ]; then systemctl start "$TIMER_NAME" 2>/dev/null || true; fi
       fail "$LEFT_WHY"
     fi
-    restore_scaled "$APP" "$drop_web" "$drop_workers" "$new_recipe"
+    scaled_now=$new_recipe
+    if [ "$SCALES_WORKERS" = no ]; then scaled_now=''; fi
+    restore_scaled "$APP" "$drop_web" "$drop_workers" "$scaled_now"
   fi
   if [ -n "$new_recipe" ]; then rm -f "$new_recipe"; fi
 fi

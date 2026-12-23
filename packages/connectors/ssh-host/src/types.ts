@@ -492,6 +492,18 @@ export const DesiredWorkerScalingSchema = z.strictObject({
 export type DesiredWorkerScaling = z.infer<typeof DesiredWorkerScalingSchema>;
 
 /**
+ * Where the plan has its workers, scaled or not: its extra servers, and per enabled worker those
+ * its copies run on (`app` is every worker's). A controller that is installed or removed stops a
+ * worker's copy that an earlier recipe has anywhere else, and starts none there. A server that left
+ * the plan is asked too, but may be gone. Absent: the installed recipe's servers all count.
+ */
+export const PlanCopiesSchema = z.strictObject({
+  servers: z.array(ServerNameSchema),
+  workers: z.record(z.string().regex(/^[a-z][a-z0-9-]*$/), z.array(ServerNameSchema)),
+});
+export type PlanCopies = z.infer<typeof PlanCopiesSchema>;
+
+/**
  * Desired bounded autoscaling controller on the app's primary server (`DesiredHost.autoscale`,
  * ADR 0042 Follow-up PR 6). Every bound, price table and date is hashed into `hostPlanHash`.
  */
@@ -561,12 +573,7 @@ const WebAutoscaleSchema = z.strictObject({
     message: "must be a pinned image digest (<repo>@sha256:<64 hex>)",
   }),
   workers: DesiredWorkerScalingSchema.optional(),
-  /**
-   * The plan's extra servers. A worker's copy on one that it no longer uses must be stopped before
-   * the new recipe is in place; a server that left the plan is asked too, but may be gone. Absent:
-   * every server the installed recipe names counts as one of the plan's.
-   */
-  planServers: z.array(ServerNameSchema).optional(),
+  planCopies: PlanCopiesSchema.optional(),
 });
 
 /** The controller of an app that scales only its workers: no web copy, no edge (feature 100). */
@@ -576,7 +583,7 @@ const WorkersOnlyAutoscaleSchema = WebAutoscaleSchema.pick({
   copyKeySha256: true,
   timerIntervalSec: true,
   nodeImage: true,
-  planServers: true,
+  planCopies: true,
 }).extend({ workers: DesiredWorkerScalingSchema });
 
 export const DesiredAutoscaleSchema = z.union([WebAutoscaleSchema, WorkersOnlyAutoscaleSchema]);
@@ -818,6 +825,8 @@ export const DesiredHostSchema = z
      * neither installs, changes nor removes it.
      */
     autoscaleApart: z.boolean().optional(),
+    /** What a removal of the controller goes by: see {@link PlanCopiesSchema}. */
+    planCopies: PlanCopiesSchema.optional(),
     /** A server at home (see {@link HomeModeSchema}), kept in the app's record. */
     home: HomeModeSchema.optional(),
     /**
@@ -1049,6 +1058,8 @@ export interface ApplyResult {
   stillRegistered?: string[];
   /** What a step did not do on the server, in words for the user. Absent when there is nothing. */
   notes?: string[];
+  /** The scaled workers a `copy-control` step's key line no longer allows. Absent when none. */
+  droppedWorkers?: string[];
   /**
    * Base64-encoded LUKS2 header backup emitted by a `data-crypt` step (feature 081, FR-8124),
    * for the caller to age-encrypt locally. Absent when no `data-crypt` step applied.

@@ -25,12 +25,13 @@ import {
   type HostPlan,
   inspectAutoscale,
   normalizeCopyControlPublicKey,
+  type PlanCopies,
   planAutoscale,
   planCopyControl,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { type ControllerInstallFacts, controllerInstallIssues } from "@opscrew/controllers";
-import { OpsCrewError, readTextIfExists, sha256Hex } from "@opscrew/core";
+import { listText, OpsCrewError, readTextIfExists, sha256Hex } from "@opscrew/core";
 import {
   ACTIVE_COPIES_NOTICE_PREFIX,
   ACTIVE_WORKERS_NOTICE_PREFIX,
@@ -324,6 +325,18 @@ export function controlledCopies(
   ];
 }
 
+/** Where `plan` has its workers, scaled or not, for a controller that is installed or removed. */
+export function planCopiesOf(plan: Pick<DeployPlan, "servers" | "processes">): PlanCopies {
+  return {
+    servers: (plan.servers ?? []).map((server) => server.name),
+    workers: Object.fromEntries(
+      plan.processes.workers
+        .filter((worker) => worker.enabled)
+        .map((worker) => [worker.name, [...(worker.servers ?? [])]]),
+    ),
+  };
+}
+
 /**
  * Converts `plan.scaling.autoscale` + WireGuard copy addresses + pinned host keys into
  * {@link DesiredAutoscale} for `planAutoscale` / `planHost`.
@@ -366,9 +379,7 @@ export function desiredAutoscaleOf(
     copyKeySha256: options.copyKeySha256,
     timerIntervalSec: options.timerIntervalSec ?? AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
     nodeImage: options.nodeImage ?? IMAGES.nodeAlpine.ref,
-    ...(workerPolicy !== undefined
-      ? { planServers: (plan.servers ?? []).map((server) => server.name) }
-      : {}),
+    planCopies: planCopiesOf(plan),
   };
   const workers =
     workerPolicy === undefined
@@ -748,6 +759,7 @@ export async function applyAutoscaleController(
       app: plan.app.name,
       remove: true,
       facts: appCtx.autoscaleFacts,
+      planCopies: planCopiesOf(plan),
     });
     const outcome = await approveAndApplyHostPlan(deps, {
       plan: removePlan,
@@ -831,19 +843,28 @@ export async function applyAutoscaleController(
   const copyKey = await ensureKey(appRemote, plan.app.name);
 
   // Install `opscrew-copy-control` + forced-command key on every copy server; a worker's names
-  // the only workers the key can control there. A scaled worker the new key line no longer names
-  // is stopped there first: afterwards the controller has no way to.
-  const scaled = (workerPolicy?.workers ?? []).map((entry) => entry.worker);
+  // the only workers the key can control there. A worker that the key line named until now and the
+  // plan no longer has there is stopped first: afterwards the controller has no way to.
+  const planned = Object.entries(planCopiesOf(plan).workers);
+  // Once a server's key changed, the earlier controller can't reach every copy of those workers.
+  const stillEarlier = (error: unknown): never => {
+    const dropped = [...new Set(outcomes.flatMap((outcome) => outcome.droppedWorkers ?? []))];
+    if (dropped.length > 0) {
+      deps.reporter.warn(
+        `The servers' keys already follow the new plan, so ${listText(dropped)} ${dropped.length === 1 ? "doesn't" : "don't"} scale until \`${input.command}\` finishes: run it again.`,
+      );
+    }
+    throw error;
+  };
   for (const { name: copyServer, workers } of copies) {
     const copyRemote = copyRemotes.get(copyServer);
     if (copyRemote === undefined) continue;
-    const elsewhere = scaled.filter((worker) => workers?.includes(worker) !== true);
     const copyPlan: HostPlan = planCopyControl({
       app: plan.app.name,
       enabled: true,
       publicKey: copyKey.publicKey,
       ...(workers !== undefined ? { workers } : {}),
-      ...(elsewhere.length > 0 ? { stopWorkers: elsewhere } : {}),
+      planWorkers: planned.filter(([, on]) => on.includes(copyServer)).map(([name]) => name),
     });
     const copyOutcome = await approveAndApplyHostPlan(deps, {
       plan: copyPlan,
@@ -859,7 +880,7 @@ export async function applyAutoscaleController(
       ...(input.planOnly === true ? { planOnly: true } : {}),
       secrets: async () => ({}),
       applying: `Installing copy-control on server "${copyServer}"`,
-    });
+    }).catch(stillEarlier);
     outcomes.push(copyOutcome);
   }
 
@@ -902,7 +923,7 @@ export async function applyAutoscaleController(
     ...(input.planOnly === true ? { planOnly: true } : {}),
     secrets: async () => ({}),
     applying: `Installing bounded autoscaling controller for "${plan.app.name}"`,
-  });
+  }).catch(stillEarlier);
   if (autoscaleOutcome.applied || hostPlan.steps.every((step) => step.state === "in-place")) {
     const recipeSha256 = sha256Hex(autoscaleRecipeText(plan.app.name, desired));
     await recordApprovedControllerHash(deps.paths, "autoscale", recipeSha256);

@@ -570,15 +570,12 @@ export interface DesiredCopyControlInput {
   /** The only workers the key may start and stop there (feature 100); absent on a web copy. */
   workers?: readonly string[] | undefined;
   /**
-   * Workers scaled on other servers only: one of them that the key line controlled here until now
-   * is stopped before the line changes, since no controller could stop it afterwards.
+   * The workers the plan has there, scaled or not. Any other one that the key line named until now
+   * is stopped before the line changes, since no controller could stop it afterwards. Absent: none
+   * is stopped.
    */
-  stopWorkers?: readonly string[] | undefined;
+  planWorkers?: readonly string[] | undefined;
 }
-
-const WorkerNamesParamSchema = z
-  .string()
-  .refine((names) => WorkerNamesSchema.safeParse(names.split(",")).success);
 
 /** Validated `copy-control` install step parameters (all bound into `hostPlanHash`). */
 const CopyControlInstallParamsSchema = z
@@ -589,8 +586,15 @@ const CopyControlInstallParamsSchema = z
     publicKey: BarePublicKeySchema,
     publicKeySha256: Sha256Schema,
     /** Comma-separated, as in the key line: a step's parameters are plain values. */
-    workers: WorkerNamesParamSchema.optional(),
-    stopWorkers: WorkerNamesParamSchema.optional(),
+    workers: z
+      .string()
+      .refine((names) => WorkerNamesSchema.safeParse(names.split(",")).success)
+      .optional(),
+    /** Comma-separated too; empty when the plan has no worker there. */
+    planWorkers: z
+      .string()
+      .regex(/^([a-z][a-z0-9-]*(,[a-z][a-z0-9-]*)*)?$/)
+      .optional(),
   })
   .refine((p) => sha256Hex(p.publicKey) === p.publicKeySha256, {
     path: ["publicKeySha256"],
@@ -808,7 +812,7 @@ export function buildCopyControlStep(
     publicKey: bare,
     publicKeySha256,
     ...(workers === undefined ? {} : { workers: workers.join(",") }),
-    ...(desired.stopWorkers === undefined ? {} : { stopWorkers: desired.stopWorkers.join(",") }),
+    ...(desired.planWorkers === undefined ? {} : { planWorkers: desired.planWorkers.join(",") }),
   });
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -856,9 +860,10 @@ export function buildCopyControlStep(
         : `Install copy-control command (v${parsed.data.scriptVersion}) and forced key for "${app}"`,
       state: inPlace ? "in-place" : "change",
       scope: "app",
-      ...(desired.stopWorkers !== undefined && !inPlace
+      ...(desired.planWorkers !== undefined && !inPlace
         ? {
-            reason: `A copy left here of ${desired.stopWorkers.join(" or ")}, which this plan scales on other servers only, stops after its current job.`,
+            reason:
+              "A copy that an earlier plan scaled here, of a worker that this plan no longer has on this server, stops after its current job.",
           }
         : {}),
       params: parsed.data,
@@ -876,8 +881,8 @@ export type PlanCopyControlOptions =
       scriptSha256?: string | undefined;
       /** The only workers the key may start and stop there (feature 100). */
       workers?: readonly string[] | undefined;
-      /** Workers that may no longer run there ({@link DesiredCopyControlInput.stopWorkers}). */
-      stopWorkers?: readonly string[] | undefined;
+      /** The workers the plan has there ({@link DesiredCopyControlInput.planWorkers}). */
+      planWorkers?: readonly string[] | undefined;
       facts?:
         | Pick<HostFacts, "apps" | "deployUser" | "copyControl" | "previews" | "runners">
         | undefined;
@@ -933,7 +938,7 @@ export function planCopyControl(options: PlanCopyControlOptions): HostPlan {
       scriptVersion: options.scriptVersion,
       scriptSha256: options.scriptSha256,
       workers: options.workers,
-      stopWorkers: options.stopWorkers,
+      planWorkers: options.planWorkers,
     },
     options.facts,
     options.otherApps ?? [],
@@ -1070,7 +1075,9 @@ fi`,
     KEY_BLOB: keyBlob,
     LINE: keyLine,
     APP: parsed.data.app,
-    STOP_WORKERS: parsed.data.stopWorkers ?? "",
+    WORKERS: parsed.data.workers ?? "",
+    PLAN_WORKERS: parsed.data.planWorkers ?? "",
+    PLAN_KNOWN: parsed.data.planWorkers === undefined ? "no" : "yes",
   };
   const helpers = `${APT_FUNCTIONS}
 keys_file() { printf '%s/.ssh/authorized_keys' "$(getent passwd "$USER_NAME" | cut -d: -f6)"; }
@@ -1138,7 +1145,8 @@ fi
 {
   if [ -n "$others" ]; then printf '%s\\n' "$others"; fi
   printf '%s\\n' "$LINE"
-} | write_file "$k" 0600 "$USER_NAME:$USER_NAME"`,
+} | write_file "$k" 0600 "$USER_NAME:$USER_NAME"
+${CHECK_LEFT_COPIES}`,
     ),
     verify: buildScript(
       "copy-control.install.verify",
@@ -1163,43 +1171,75 @@ fi`,
 }
 
 /**
- * Before the key line changes: each worker in STOP_WORKERS that the line allowed until now is
- * stopped with the command installed here, as the controller would. Nothing is changed when one
- * can't be, so the next run finds the same line and tries again.
+ * Before the key line changes: each worker that the line named until now, and that the plan no
+ * longer has here (not in PLAN_WORKERS), is stopped with the command installed here, as the
+ * controller would. Nothing is changed when one can't be, so the next run finds the same line and
+ * tries again.
  */
 const STOP_LEFT_COPIES = `worker_runs() {
   ids=$(docker ps -q --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False 2>/dev/null) || return 0
   [ -n "$ids" ]
 }
-copy_command() { # the names the key had, command
-  if command -v runuser >/dev/null 2>&1; then
-    runuser -u "$USER_NAME" -- env SSH_ORIGINAL_COMMAND="$2" sh "$SCRIPT_PATH" "$APP" --workers "$1" >/dev/null 2>&1 </dev/null
-  else
-    SSH_ORIGINAL_COMMAND="$2" sh "$SCRIPT_PATH" "$APP" --workers "$1" >/dev/null 2>&1 </dev/null
-  fi
-}
 had=''
-if [ -n "$STOP_WORKERS" ] && [ -f "$h/.ssh/authorized_keys" ] && [ ! -L "$h/.ssh/authorized_keys" ]; then
+if [ -f "$h/.ssh/authorized_keys" ] && [ ! -L "$h/.ssh/authorized_keys" ]; then
   had=$(grep -E "$KEY_RE" "$h/.ssh/authorized_keys" | sed -n 's/^.* --workers \\([a-z0-9,-]*\\)".*$/\\1/p' | head -n 1)
 fi
-for w in $(printf '%s' "$had" | tr ',' ' '); do
-  case ",$STOP_WORKERS," in *",$w,"*) ;; *) continue ;; esac
+# The command that goes with the line in place: another one may replace it below.
+had_command=''
+if [ -n "$had" ] && [ -f "$SCRIPT_PATH" ]; then had_command=$(cat "$SCRIPT_PATH"); fi
+stop_worker() { # worker; the copy command's exit code
   tries=0
   while :; do
     code=0
-    copy_command "$had" "worker-stop $w" || code=$?
+    if command -v runuser >/dev/null 2>&1; then
+      runuser -u "$USER_NAME" -- env SSH_ORIGINAL_COMMAND="worker-stop $1" sh -c "$had_command" "$SCRIPT_PATH" "$APP" --workers "$had" >/dev/null 2>&1 </dev/null || code=$?
+    else
+      SSH_ORIGINAL_COMMAND="worker-stop $1" sh -c "$had_command" "$SCRIPT_PATH" "$APP" --workers "$had" >/dev/null 2>&1 </dev/null || code=$?
+    fi
     tries=$((tries + 1))
-    if [ "$code" != ${COPY_CONTROL_BUSY_EXIT} ] || [ "$tries" -ge 6 ]; then break; fi
+    if [ "$code" != ${COPY_CONTROL_BUSY_EXIT} ] || [ "$tries" -ge 6 ]; then return "$code"; fi
     sleep 5
   done
+}
+dropped=''
+stopped=''
+for w in $(printf '%s' "$had" | tr ',' ' '); do
+  case ",$WORKERS," in *",$w,"*) continue ;; esac
+  dropped="$dropped $w"
+  if [ "$PLAN_KNOWN" = no ]; then continue; fi
+  case ",$PLAN_WORKERS," in *",$w,"*) continue ;; esac
+  code=1
+  if [ -n "$had_command" ]; then code=0; stop_worker "$w" || code=$?; fi
   if [ "$code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
-    fail "Worker \\"$w\\" has no copy on this server in this plan, but a deploy, a restore or a rotation is at work here, so its copy could not be stopped and nothing was changed. Wait until that is over."
+    fail "This plan has no copy of worker \\"$w\\" on this server, but a deploy, a restore or a rotation is at work here, so the copy could not be stopped and nothing was changed. Wait until that is over."
   fi
   if [ "$code" != 0 ] && worker_runs "$w"; then
-    fail "Worker \\"$w\\" has no copy on this server in this plan, but the copy that runs here could not be stopped, so nothing was changed. Stop it on this server: docker compose -p $APP -f /srv/apps/$APP/compose.yaml stop $w"
+    fail "This plan has no copy of worker \\"$w\\" on this server, but the one that runs here could not be stopped, so nothing was changed. Stop it on this server: docker compose -p $APP -f /srv/apps/$APP/compose.yaml stop $w"
   fi
+  if [ "$code" = 0 ]; then stopped="$stopped $w"; fi
 done
 `;
+
+/**
+ * After the key line changed: the earlier controller or a deploy may have started a copy again
+ * between its stop and the change, and only a deploy still can. So each gets its stop once more,
+ * and a copy that isn't on its way out is named: the next run finds the new line and won't ask.
+ */
+const CHECK_LEFT_COPIES = `for w in $dropped; do echo "copy-control.dropped=$w"; done
+for w in $stopped; do
+  code=0
+  stop_worker "$w" || code=$?
+  for _ in 1 2 3; do
+    if ! worker_runs "$w"; then break; fi
+    sleep 2
+  done
+  if ! worker_runs "$w"; then continue; fi
+  if [ "$code" = 0 ] && [ -f "/srv/apps/$APP/${COPY_CONTROL_IDLE_WORKERS_REL}/$w" ]; then
+    echo "opscrew.note=Worker $w still finishes its current job on a server that this plan no longer has it on, then it stops. Wait for that before you restore a snapshot."
+  else
+    echo "opscrew.note=This plan has no copy of worker $w on one of its earlier servers, but one was started again there and couldn't be stopped. Stop it on that server: docker compose -p $APP -f /srv/apps/$APP/compose.yaml stop $w"
+  fi
+done`;
 
 /**
  * Renders the POSIX `sh` serial crash-loop rollback coordinator helper for multi-copy apps

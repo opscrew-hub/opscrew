@@ -232,6 +232,8 @@ export interface HostPlanOutcome extends HostChangeResult {
   steps: readonly string[];
   /** The apps whose runner was removed while GitHub kept its registration (`ApplyResult`). */
   stillRegistered?: readonly string[];
+  /** The scaled workers a `copy-control` step's key line no longer allows (`ApplyResult`). */
+  droppedWorkers?: readonly string[];
   /** Base64 LUKS2 header backup emitted by a `data-crypt` step (`ApplyResult`). */
   cryptHeaderBackup?: string;
 }
@@ -379,6 +381,7 @@ export async function applyApprovedHostPlan(
       now: () => deps.clock.now(),
     });
   } catch (error) {
+    if (error instanceof HostApplyError) for (const note of error.notes) deps.reporter.warn(note);
     const done =
       error instanceof HostApplyError
         ? error.applied.filter((id) => changeIds.includes(id))
@@ -403,6 +406,7 @@ export async function applyApprovedHostPlan(
     approval,
     steps: result.applied,
     ...(result.stillRegistered !== undefined ? { stillRegistered: result.stillRegistered } : {}),
+    ...(result.droppedWorkers !== undefined ? { droppedWorkers: result.droppedWorkers } : {}),
     ...(result.cryptHeaderBackup !== undefined
       ? { cryptHeaderBackup: result.cryptHeaderBackup }
       : {}),

@@ -259,7 +259,7 @@ describe.skipIf(!BASH_AVAILABLE)("a worker this server no longer has", () => {
   const KEYS = "/home/deploy/.ssh/authorized_keys";
 
   /** The key line allows mailer and reports; the plan now has only `workers` here. */
-  function rekey(harness: ShellHarness, workers: string[] | undefined, stopWorkers?: string[]) {
+  function rekey(harness: ShellHarness, workers: string[] | undefined, planWorkers?: string[]) {
     harness.write(KEYS, `${copyControlKeyLine(KEY, "shop", ["mailer", "reports"])}\n`);
     harness.stub("getent", `echo "deploy:x:1000:1000::${harness.posix("/home/deploy")}:/bin/sh"`);
     harness.stub("runuser", 'shift 3; exec "$@"');
@@ -268,7 +268,7 @@ describe.skipIf(!BASH_AVAILABLE)("a worker this server no longer has", () => {
       enabled: true,
       publicKey: KEY,
       workers,
-      stopWorkers,
+      planWorkers,
     }).steps;
     if (step === undefined) throw new Error("no step");
     const dir = "SCRIPT_DIR='/usr/local/sbin'";
@@ -279,10 +279,18 @@ describe.skipIf(!BASH_AVAILABLE)("a worker this server no longer has", () => {
   }
 
   it("is stopped with the old key line's command before the line changes", async () => {
-    for (const workers of [["reports"], undefined]) {
+    // A worker that left the plan, that is on other servers only, or whose server is a web copy now.
+    for (const [workers, planWorkers] of [
+      [["reports"], ["reports"]],
+      [undefined, []],
+    ] as const) {
       const harness = harnessForTest();
       copyServer(harness);
-      expect(rekey(harness, workers, ["mailer"])()).toMatchObject({ status: 0, stderr: "" });
+      const res = rekey(harness, workers && [...workers], [...planWorkers])();
+      expect(res).toMatchObject({ status: 0, stderr: "" });
+      expect(res.stdout).toContain("copy-control.dropped=mailer\n");
+      // The fake's container goes on after its stop: on its way out, so only that is said.
+      expect(res.stdout).toMatch(/^opscrew\.note=Worker mailer still finishes its current job/m);
       expect(harness.exists(IDLE)).toBe(true);
       expect(await until(harness, "/state/compose.log")).toMatch(/ stop mailer image=\n$/);
       expect(harness.read(KEYS)).not.toContain("mailer");
@@ -292,7 +300,7 @@ describe.skipIf(!BASH_AVAILABLE)("a worker this server no longer has", () => {
   it("keeps the line, so the next run tries again, when a deploy is at work or the stop fails", () => {
     const harness = harnessForTest();
     copyServer(harness);
-    const apply = rekey(harness, ["reports"], ["mailer"]);
+    const apply = rekey(harness, ["reports"], ["reports"]);
     const before = harness.read(KEYS);
     harness.stub("flock", "exit 1", { log: false });
     const busy = apply();
@@ -310,10 +318,35 @@ describe.skipIf(!BASH_AVAILABLE)("a worker this server no longer has", () => {
     expect(harness.read(KEYS)).toContain("--workers reports");
   });
 
+  it("gets its stop once more after the change, and is named when it was started in between", () => {
+    const harness = harnessForTest();
+    copyServer(harness);
+    // The earlier controller's start comes right before the line changes.
+    harness.stub("base64", `rm -f '${harness.posix(IDLE)}'; exec /usr/bin/base64 "$@"`);
+    const again = rekey(harness, ["reports"], ["reports"])();
+    expect(again).toMatchObject({ status: 0, stderr: "" });
+    expect(harness.exists(IDLE)).toBe(true);
+    expect(again.stdout).toContain("still finishes its current job");
+
+    const other = harnessForTest();
+    copyServer(other);
+    other.stub("flock", '[ ! -f "$S/deploying" ]', { log: false });
+    other.stub(
+      "base64",
+      `rm -f '${other.posix(IDLE)}'; : > "$S/deploying"; exec /usr/bin/base64 "$@"`,
+    );
+    const lost = rekey(other, ["reports"], ["reports"])();
+    expect(lost.status).toBe(0);
+    expect(lost.stdout).toMatch(
+      /^opscrew\.note=.*started again there.*compose\.yaml stop mailer$/m,
+    );
+  });
+
   it("goes on running when the plan just stops scaling it", () => {
     const harness = harnessForTest();
     copyServer(harness);
-    expect(rekey(harness, ["reports"])().status).toBe(0);
+    const res = rekey(harness, ["reports"], ["mailer", "reports"])();
+    expect(res).toMatchObject({ status: 0, stdout: "copy-control.dropped=mailer\n" });
     expect(harness.exists(IDLE)).toBe(false);
     expect(harness.read(KEYS)).toContain("--workers reports");
   });
@@ -352,10 +385,10 @@ describe("the copy-control step with workers", () => {
       enabled: true,
       publicKey: KEY,
       workers: ["reports"],
-      stopWorkers: ["mailer"],
+      planWorkers: ["reports"],
     }).steps;
-    expect(moved?.params).toMatchObject({ workers: "reports", stopWorkers: "mailer" });
-    expect(moved?.reason).toContain("A copy left here of mailer");
+    expect(moved?.params).toMatchObject({ workers: "reports", planWorkers: "reports" });
+    expect(moved?.reason).toContain("of a worker that this plan no longer has on this server");
     const line = copyControlKeyLine(KEY, "shop", ["mailer", "reports"]);
     expect(line).toMatch(/^restrict,command="[^"]+ shop --workers mailer,reports" ssh-ed25519 /);
     expect(line).toMatch(new RegExp(COPY_CONTROL_KEY_LINE_RE));

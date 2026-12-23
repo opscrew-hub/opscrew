@@ -421,6 +421,8 @@ interface Context {
   stillRegistered: string[];
   /** What the steps said they did not do (`ApplyResult.notes`). */
   notes: string[];
+  /** See `ApplyResult.droppedWorkers`. */
+  droppedWorkers: string[];
   /** Base64 LUKS2 header backup captured from a `data-crypt` step, when applied. */
   cryptHeaderBackup: string | undefined;
   /** The add-on removals whose check found a history (`data/`) that stays on the server. */
@@ -480,8 +482,10 @@ async function runOk(
   call: Call,
   timeoutMs: number,
   doing: string,
+  answered?: (result: CommandResult) => void,
 ): Promise<CommandResult> {
   const result = await run(ctx, call, timeoutMs, doing);
+  answered?.(result);
   if (result.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -824,15 +828,25 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
   if (scripts.deadMan !== undefined) {
     await guardedApply(ctx, step, scripts, scripts.deadMan, input);
   } else {
-    const result = await runOk(ctx, own(scripts.apply, input), scripts.timeoutMs, scripts.doing);
+    const result = await runOk(
+      ctx,
+      own(scripts.apply, input),
+      scripts.timeoutMs,
+      scripts.doing,
+      // Also when it fails: what it did before that stays done.
+      ({ stdout }) => {
+        if (step.id !== "autoscale" && step.id !== "copy-control") return;
+        for (const [, note = ""] of stdout.matchAll(/^opscrew\.note=(.+)\n/gm)) {
+          ctx.notes.push(ctx.redactor.redact(note));
+        }
+        for (const [, worker = ""] of stdout.matchAll(/^copy-control\.dropped=([a-z0-9-]+)\n/gm)) {
+          ctx.droppedWorkers.push(worker);
+        }
+      },
+    );
     // A runner's removal says whether GitHub unregistered it.
     if (scripts.runnerToken === "remove" && /^runner\.unregistered=false$/m.test(result.stdout)) {
       ctx.stillRegistered.push(String(step.params.app));
-    }
-    if (step.id === "autoscale") {
-      for (const [, note = ""] of result.stdout.matchAll(/^autoscale\.note=(.+)$/gm)) {
-        ctx.notes.push(ctx.redactor.redact(note));
-      }
     }
     if (step.id === "data-crypt") {
       const header = parseCryptHeaderBackup(result.stdout);
@@ -907,16 +921,19 @@ const ClaimSchema = z
  */
 export class HostApplyError extends OpsCrewError {
   readonly applied: HostStepId[];
+  /** What the steps, the failed one included, said they left undone (`ApplyResult.notes`). */
+  readonly notes: readonly string[];
 
   constructor(
     code: OpsCrewError["code"],
     message: string,
     applied: HostStepId[],
-    options?: { hint?: string; cause?: unknown },
+    options?: { hint?: string; cause?: unknown; notes?: readonly string[] },
   ) {
     super(code, message, options);
     this.name = "HostApplyError";
     this.applied = applied;
+    this.notes = options?.notes ?? [];
   }
 }
 
@@ -924,11 +941,16 @@ export class HostApplyError extends OpsCrewError {
  * The error of a failed step as a {@link HostApplyError} with the steps applied before it. Its
  * cause is the failed command's (never set for a command that carried a secret on stdin).
  */
-function failure(error: unknown, applied: readonly HostStepId[]): HostApplyError {
+function failure(
+  error: unknown,
+  applied: readonly HostStepId[],
+  notes: readonly string[],
+): HostApplyError {
   if (error instanceof OpsCrewError) {
     return new HostApplyError(error.code, error.message, [...applied], {
       ...(error.hint !== undefined && { hint: error.hint }),
       cause: error.cause,
+      notes,
     });
   }
   return new HostApplyError(
@@ -1063,6 +1085,7 @@ export async function applyHostPlan(
     recorder: null,
     stillRegistered: [],
     notes: [],
+    droppedWorkers: [],
     cryptHeaderBackup: undefined,
     historyKept: new Set(),
     version: opts.version ?? HOST_ADAPTER_VERSION,
@@ -1195,15 +1218,16 @@ export async function applyHostPlan(
       }
       if (network !== undefined && removal) await ctx.recorder?.setNetwork(network, null);
     } catch (error) {
-      throw failure(error, applied);
+      throw failure(error, applied, ctx.notes);
     }
   }
-  const { stillRegistered, notes, cryptHeaderBackup } = ctx;
+  const { stillRegistered, notes, droppedWorkers, cryptHeaderBackup } = ctx;
   return {
     applied,
     skipped,
     ...(stillRegistered.length > 0 ? { stillRegistered } : {}),
     ...(notes.length > 0 ? { notes } : {}),
+    ...(droppedWorkers.length > 0 ? { droppedWorkers } : {}),
     ...(cryptHeaderBackup !== undefined ? { cryptHeaderBackup } : {}),
   };
 }

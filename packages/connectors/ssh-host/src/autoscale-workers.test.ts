@@ -35,6 +35,7 @@ import {
   DesiredAutoscaleSchema,
   type DesiredWebAutoscale,
   DesiredWorkerScalingSchema,
+  type PlanCopies,
 } from "./types";
 
 const NODE_IMAGE = `node:24-alpine@sha256:${"1".repeat(64)}`;
@@ -272,13 +273,15 @@ case "$cmd" in worker-start* | worker-stop*)
     exit 75
   fi ;;
 esac
-case "$cmd" in worker-stop*) if [ -f "$R/refuse-$s" ]; then exit 2; fi ;; esac
+case "$cmd" in worker-st[ao][rp]*) if [ -f "$R/refuse-$s" ]; then cat "$R/refuse-$s" >&2; exit 2; fi ;; esac
 case "$cmd" in
   worker-status*)
     if [ -f "$R/on/$s/$w" ]; then read -r up code < "$R/on/$s/$w"; else up=0 code=null; fi
     printf '{"app":"shop","worker":"%s","containers":1,"running":%s,"exitCode":%s}\\n' "$w" "$up" "$code" ;;
   worker-start*) echo "start $s $w" >> "$R/events"; mkdir -p "$R/on/$s"; echo "1 0" > "$R/on/$s/$w" ;;
-  worker-stop*) echo "stop $s $w" >> "$R/events" ;;
+  worker-stop*)
+    echo "stop $s $w" >> "$R/events"
+    if [ -f "$R/stops-at-once" ]; then echo "0 0" > "$R/on/$s/$w"; fi ;;
   *) exit 2 ;;
 esac`,
     );
@@ -419,19 +422,26 @@ describe("the install step with workers", () => {
     const fake = new FakeHost();
     await provision(fake);
     const run = fake.run.bind(fake);
+    let exitCode = 0;
     fake.run = async (command, options) => {
       const script = /# opscrew-host: (autoscale\.install\.\w+)/.exec(command)?.[1];
       if (script === undefined) return run(command, options);
       const stdout = script.endsWith("check")
         ? "state=change\n"
         : script.endsWith("apply")
-          ? "autoscale.note=Worker x wasn't started.\nother\n"
+          ? "opscrew.note=Worker x wasn't started.\nother\n"
           : "";
-      return { stdout, stderr: "", exitCode: 0 };
+      return { stdout, stderr: "", exitCode: script.endsWith("apply") ? exitCode : 0 };
     };
     const plan = planAutoscale({ app: "shop", desired: workersOnly() });
     expect(await applyApproved(fake, plan)).toMatchObject({
       applied: ["autoscale"],
+      notes: ["Worker x wasn't started."],
+    });
+    // Also when a later part of the same step fails.
+    exitCode = 1;
+    await expect(applyApproved(fake, plan)).rejects.toMatchObject({
+      name: "HostApplyError",
       notes: ["Worker x wasn't started."],
     });
   });
@@ -458,6 +468,7 @@ function applyPart(
   desired: DesiredAutoscale | undefined,
   until: string,
   expectStatus = 0,
+  planCopies?: PlanCopies,
 ): { events: string[]; notes: string[]; stderr: string } {
   fleet.shim(
     "systemctl",
@@ -467,6 +478,7 @@ function applyPart(
     app: "shop",
     desired,
     remove: desired === undefined,
+    planCopies,
     facts: parseAutoscaleFacts(
       `version ${AUTOSCALE_WORKERS_SCRIPT_VERSION}\napp shop\napp shop recipe 644 root ${"9".repeat(64)}`,
     ),
@@ -498,7 +510,7 @@ function applyPart(
   });
   return {
     events: fleet.events.slice(before),
-    notes: [...res.stdout.matchAll(/^autoscale\.note=(.+)$/gm)].map((match) => match[1] ?? ""),
+    notes: [...res.stdout.matchAll(/^opscrew\.note=(.+)$/gm)].map((match) => match[1] ?? ""),
     stderr: res.stderr,
   };
 }
@@ -1075,8 +1087,11 @@ mkdir -p "$R/apps/shop/.snapshots"; : > "$R/apps/shop/.snapshots/.held"`,
       const entries = (mailer: string[], reports: string[]) =>
         workersOnly([{ copies: mailer }, { worker: "reports", copies: reports }]);
       const fleet = await Fleet.create(entries(["w-2", "w-3"], ["r-2"]));
-      const kept = ["w-2", "w-3", "r-2"];
-      const next = { ...entries(["w-3"], ["r-2"]), planServers: kept };
+      fleet.write("stops-at-once", "");
+      const servers = ["w-2", "w-3", "r-2"];
+      const workers = { mailer: ["w-3"], reports: ["r-2"] };
+      const next = { ...entries(["w-3"], ["r-2"]), planCopies: { servers, workers } };
+      fleet.set("w-2", "mailer", 1);
       const list = "apps/shop/.controllers/active-workers/mailer";
       const listed = () => fleet.write(list, "app\nw-2\nw-3\n");
       listed();
@@ -1097,20 +1112,33 @@ mkdir -p "$R/apps/shop/.snapshots"; : > "$R/apps/shop/.snapshots/.held"`,
         fleet.write("systemctl", "");
         const failed = applyPart(fleet, next, INSTALL_WRITES, 1);
         expect(failed.stderr).toContain(
-          `Worker mailer has no copy on w-2 in this plan, but the one that runs there couldn't be stopped: ${why}.`,
+          `The plan has no copy of worker mailer on w-2, but the one there couldn't be stopped: ${why}. The controller goes on with its earlier recipe`,
         );
         expect(failed.events).not.toContain("stop w-2 mailer");
         expect(fleet.active()).toEqual(["app", "w-2", "w-3"]);
         expect(fleet.read("systemctl")).toMatch(/\nstart opscrew-autoscale@shop\.timer\n$/);
         // One that left the plan may be gone: said, and it holds nothing up.
-        const gone = applyPart(fleet, { ...next, planServers: ["w-3", "r-2"] }, INSTALL_WRITES);
+        const gone = applyPart(
+          fleet,
+          { ...next, planCopies: { servers: ["w-3", "r-2"], workers } },
+          INSTALL_WRITES,
+        );
         expect(gone.notes).toHaveLength(1);
         expect(gone.notes[0]).toContain(`which left the plan, and it wasn't stopped: ${why}.`);
         rmSync(join(fleet.root, file));
       }
 
+      // Exit code 2 without the key's own refusal, such as a shell that can't write the marker.
+      listed();
+      fleet.write("refuse-w-2", "sh: 1: cannot create .start.lock: Read-only file system\n");
+      const broken = applyPart(fleet, next, INSTALL_WRITES, 1);
+      expect(broken.stderr).toContain("couldn't be stopped: its copy command failed.");
+      expect(fleet.active()).toEqual(["app", "w-2", "w-3"]);
+      fleet.write("refuse-w-2", "opscrew-copy-control: refused symlink\n");
+      applyPart(fleet, next, INSTALL_WRITES, 1);
+
       // A key there that no longer names the worker: said, with how to stop it by hand.
-      fleet.write("refuse-w-2", "");
+      fleet.write("refuse-w-2", "opscrew-copy-control: refused worker\n");
       const refused = applyPart(fleet, next, INSTALL_WRITES);
       expect(refused.notes).toHaveLength(1);
       expect(refused.notes[0]).toMatch(/docker compose -p shop -f \S+compose\.yaml stop mailer$/);
@@ -1118,13 +1146,156 @@ mkdir -p "$R/apps/shop/.snapshots"; : > "$R/apps/shop/.snapshots/.held"`,
 
       // Given to another scaled worker: its key line's own step stopped the copy before this one.
       listed();
-      const given = { ...entries(["w-3"], ["r-2", "w-2"]), planServers: kept };
+      const given = {
+        ...entries(["w-3"], ["r-2", "w-2"]),
+        planCopies: { servers, workers: { ...workers, reports: ["r-2", "w-2"] } },
+      };
       expect(applyPart(fleet, given, INSTALL_WRITES)).toEqual({
         events: [],
         notes: [],
         stderr: "",
       });
       expect(fleet.active()).toEqual(["app", "w-3"]);
+
+      // When that edit then fails on another server, the earlier recipe can't scale mailer.
+      const both = await Fleet.create(
+        workersOnly([{ copies: ["w-2", "w-3"] }, { worker: "reports", copies: ["r-2", "r-3"] }]),
+      );
+      both.write("silent-r-3", "");
+      const half = {
+        ...entries(["w-3"], ["r-2", "w-2"]),
+        planCopies: {
+          servers: [...servers, "r-3"],
+          workers: { mailer: ["w-3"], reports: ["r-2", "w-2"] },
+        },
+      };
+      expect(applyPart(both, half, INSTALL_WRITES, 1).stderr).toContain(
+        "The controller goes on with its earlier recipe, but doesn't scale these until this command finishes: mailer",
+      );
+    },
+    SLOW,
+  );
+
+  it(
+    "leaves a worker running exactly where the plan still has it, when it is no longer scaled",
+    async () => {
+      const servers = ["w-2", "w-3", "r-2"];
+      const removed = 'if [ "$SHARED" = yes ]; then';
+      const cases: {
+        name: string;
+        mailer?: string[];
+        next?: DesiredAutoscale;
+        /** The servers where mailer runs afterwards: the plan's, but for a key that changed before. */
+        started: string[];
+        stopped: string[];
+      }[] = [
+        // The autoscaler goes and w-2 leaves the worker's servers in one edit.
+        { name: "off w-2", mailer: ["w-3"], started: ["app", "w-3"], stopped: ["w-2"] },
+        { name: "one server", mailer: [], started: ["app"], stopped: ["w-2", "w-3"] },
+        {
+          name: "still everywhere",
+          mailer: ["w-2", "w-3"],
+          started: ["app", "w-2", "w-3"],
+          stopped: [],
+        },
+        // Deleted, or turned off.
+        { name: "gone", started: [], stopped: ["w-2", "w-3"] },
+        {
+          name: "gone, another scales",
+          next: workersOnly([{ worker: "reports", copies: ["r-2"] }]),
+          started: [],
+          stopped: ["w-2", "w-3"],
+        },
+        // w-2 goes to another scaled worker: its key line's own step stopped mailer there.
+        {
+          name: "w-2 given away",
+          mailer: ["w-3"],
+          next: workersOnly([{ worker: "reports", copies: ["r-2", "w-2"] }]),
+          started: ["app", "w-3"],
+          stopped: [],
+        },
+        // The controller goes on for the web copies only.
+        { name: "web only", mailer: ["w-3"], next: WEB, started: ["app", "w-3"], stopped: ["w-2"] },
+      ];
+      for (const parked of [true, false]) {
+        for (const { name, mailer, next, started, stopped } of cases) {
+          const fleet = await Fleet.create(
+            workersOnly([{ copies: ["w-2", "w-3"] }, { worker: "reports", copies: ["r-2"] }]),
+          );
+          fleet.write("stops-at-once", "");
+          for (const server of ["app", "w-2", "w-3"]) {
+            fleet.set(server, "mailer", parked ? 0 : 1);
+          }
+          fleet.write(
+            "apps/shop/.controllers/active-workers/mailer",
+            parked ? "" : "app\nw-2\nw-3\n",
+          );
+          const reports = name === "w-2 given away" ? ["r-2", "w-2"] : ["r-2"];
+          const planCopies = {
+            servers,
+            workers: { ...(mailer === undefined ? {} : { mailer }), reports },
+          };
+          const res = applyPart(
+            fleet,
+            next && DesiredAutoscaleSchema.parse({ ...next, planCopies }),
+            next === undefined ? removed : INSTALL_WRITES,
+            0,
+            planCopies,
+          );
+          const of = (verb: string) =>
+            res.events
+              .filter((e) => e.startsWith(`${verb} `) && e.endsWith(" mailer"))
+              .map((e) => e.split(" ")[1]);
+          expect({
+            name,
+            parked,
+            started: of("start"),
+            stopped: of("stop"),
+            notes: res.notes,
+          }).toEqual({
+            name,
+            parked,
+            started,
+            stopped,
+            notes: [],
+          });
+          // `opscrew restore` goes by the plan: nothing else runs on another server.
+          for (const server of ["w-2", "w-3"]) {
+            if (mailer?.includes(server) || name === "w-2 given away") continue;
+            expect([name, server, fleet.read(`on/${server}/mailer`)]).toEqual([
+              name,
+              server,
+              "0 0\n",
+            ]);
+          }
+        }
+      }
+    },
+    SLOW,
+  );
+
+  it(
+    "keeps the controller when a copy that the plan dropped can't be stopped, and says when one still works",
+    async () => {
+      const fleet = await Fleet.create(workersOnly());
+      fleet.set("app", "mailer", 1);
+      fleet.set("w-2", "mailer", 1);
+      fleet.write("timer-active", "");
+      fleet.write("silent-w-2", "");
+      const planCopies = { servers: ["w-2"], workers: { mailer: [] } };
+      const until = 'if [ "$SHARED" = yes ]; then';
+      const failed = applyPart(fleet, undefined, until, 1, planCopies);
+      expect(failed.stderr).toContain("The plan has no copy of worker mailer on w-2");
+      expect(failed.events).toEqual([]);
+      expect(fleet.read("systemctl")).toMatch(/\nstart opscrew-autoscale@shop\.timer\n$/);
+      expect(fleet.read("systemctl")).not.toContain("disable");
+      expect(existsSync(join(fleet.ctrl, "autoscale.json"))).toBe(true);
+
+      rmSync(join(fleet.root, "silent-w-2"));
+      const busy = applyPart(fleet, undefined, until, 0, planCopies);
+      expect(busy.events).toEqual(["stop w-2 mailer", "sleep 2", "sleep 2", "start app mailer"]);
+      expect(busy.notes).toHaveLength(1);
+      expect(busy.notes[0]).toContain("still finishes its current job on w-2");
     },
     SLOW,
   );

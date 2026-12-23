@@ -823,6 +823,8 @@ export {
   type HostStep,
   type HostStepId,
   MAX_SSH_SOURCES,
+  type PlanCopies,
+  PlanCopiesSchema,
   UPTIME_REPORT_NAME_MAX,
 } from "./types";
 export {

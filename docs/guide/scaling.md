@@ -559,15 +559,17 @@ copies, the controller's key can only read, start and stop the workers named for
 Turning it on or changing it asks for the same approval as web autoscaling. `npx opscrew status`
 shows, per worker, where its copies run, which one is finishing its job, and the last reading.
 Removing `scaling.workerAutoscale` (or one worker from it) and running `npx opscrew provision`
-starts every copy again on each server that answers; one that doesn't starts its copy at the next
-deploy, and so does a worker that a deploy was holding up. The command names each. While the app is
-stopped or held by a restore, the copies start with the app.
+starts every copy that the plan still has again, on each server that answers; one that doesn't
+starts its copy at the next deploy, and so does a worker that a deploy was holding up. The command
+names each. While the app is stopped or held by a restore, the copies start with the app.
 
-Taking one server off a scaled worker's `copies` stops the worker's copy there, after its current
-job, before the new bounds are in place. If that server doesn't answer, or a deploy is at work on it,
-the command stops and says so, and the controller goes on with its earlier bounds: run it again. A
-server that you took out of the plan altogether holds nothing up; the command says when a copy may
-still run there.
+Taking a server off a scaled worker, or removing the worker or turning it off, stops its copy there
+after its current job, also when you stop scaling it in the same edit. This comes before the new
+bounds are in place or the controller goes. The command says when a copy is still busy: let it finish
+before you restore a snapshot. If that server doesn't answer, or a deploy is at work on it, the
+command stops and says so, and the controller goes on with its earlier bounds, or names the workers
+that don't scale meanwhile: run it again. A server that you took out of the plan altogether holds
+nothing up; the command says when a copy may still run there.
 
 ## On-demand cloud pool autoscaling (version 2)
 
