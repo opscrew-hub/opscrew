@@ -84,7 +84,17 @@ export interface FakeAutoscaler {
   /** Its scaled workers, as its state file holds them. */
   workers?: Record<string, unknown>[];
   /** Lines of its action log, oldest first. */
-  actions?: { time: string; action: string; reason?: string; copies?: string[] }[];
+  actions?: {
+    time: string;
+    action: string;
+    reason?: string;
+    copies?: string[];
+    /** The worker the line is about; absent: the web copies. */
+    worker?: string;
+    alertOwner?: boolean;
+  }[];
+  /** False: no recipe is installed (never approved, or removed). */
+  installed?: false;
   /** When the last copy started or stopped. */
   lastScaleAt?: string;
   /** When its recipe was installed; absent: the server doesn't say. */
@@ -107,7 +117,7 @@ export function autoscalerOutput(o: FakeAutoscaler = {}): string {
     mark("present"),
     mark("crash-loop-hash"),
     mark("autoscale-hash"),
-    "a".repeat(64),
+    ...(o.installed === false ? [] : ["a".repeat(64)]),
     mark("crash-loop-state"),
     mark("autoscale-state"),
     JSON.stringify(state),
@@ -126,7 +136,8 @@ export function autoscalerOutput(o: FakeAutoscaler = {}): string {
         action: a.action,
         reason: a.reason ?? "For a reason.",
         ...(a.copies === undefined ? {} : { copies: a.copies }),
-        holder: "app:1",
+        ...(a.alertOwner === undefined ? {} : { alertOwner: a.alertOwner }),
+        holder: a.worker === undefined ? "app-1" : `app-1:${a.worker}`,
       }),
     ),
     ...(o.installedAt === undefined

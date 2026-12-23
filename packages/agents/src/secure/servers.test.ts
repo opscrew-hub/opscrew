@@ -67,6 +67,8 @@ describe("servers on demand (100)", () => {
         typeof onDemandServersNote
       >[0];
     expect(onDemandServersNote({})).toEqual([]);
+    const workers = { scaling: { workerAutoscale: { poolMode: "on-demand" } } } as unknown;
+    expect(onDemandServersNote(workers as ReturnType<typeof scaling>)).toHaveLength(1);
     expect(onDemandServersNote(scaling("kept"))).toEqual([]);
     expect(onDemandServersNote(scaling("on-demand"))).toEqual([
       expect.objectContaining({

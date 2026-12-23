@@ -856,5 +856,7 @@ describe("renderCheck with a PostgreSQL standby (feature 100)", () => {
     expect(environment(plan)).not.toHaveProperty("onDemand");
     expect(environment(scaling("kept"))).not.toHaveProperty("onDemand");
     expect(environment(scaling("on-demand")).onDemand).toBe(true);
+    const workers = { ...plan, scaling: { workerAutoscale: { poolMode: "on-demand" } } } as unknown;
+    expect(environment(workers as DeployPlan).onDemand).toBe(true);
   });
 });

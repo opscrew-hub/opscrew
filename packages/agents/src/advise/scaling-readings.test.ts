@@ -81,6 +81,37 @@ describe("refusingSince", () => {
     expect(refusingSince([...refusals, entry(0, "scale-out")], NOW)).toBeUndefined();
     expect(refusingSince([], NOW)).toBeUndefined();
   });
+
+  it("counts a worker's refusal, logged once, from its own line while it is the open alert", () => {
+    const of = (worker: string, ...given: Parameters<typeof entry>) => ({
+      ...entry(...given),
+      holder: `run-1:${worker}`,
+    });
+    const FAILED = 'Worker "jobs" on web2 stopped right after its start.';
+    const refused = of("jobs", 180, "refused-state", FAILED);
+    expect(refusingSince([of("jobs", 600, "scale-out"), refused], NOW)).toEqual({
+      since: ago(180),
+      reason: FAILED,
+      worker: "jobs",
+    });
+    // Said again after another worker's line: still the first one's time and reason.
+    const again = of(
+      "jobs",
+      5,
+      "refused-state",
+      'Worker "jobs" is still held back, as said before.',
+    );
+    expect(refusingSince([refused, of("mail", 6, "scale-out"), again], NOW)).toEqual({
+      since: ago(180),
+      reason: FAILED,
+      worker: "jobs",
+    });
+    // Over once it can be scaled again, or did.
+    expect(refusingSince([refused, of("jobs", 1, "resumed")], NOW)).toBeUndefined();
+    expect(refusingSince([refused, of("jobs", 9, "resumed"), of("jobs", 2)], NOW)?.since).toBe(
+      ago(2),
+    );
+  });
 });
 
 describe("advise's reads of autoscaling and the canary", () => {

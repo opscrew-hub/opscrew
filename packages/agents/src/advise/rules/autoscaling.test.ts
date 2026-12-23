@@ -137,6 +137,47 @@ describe("autoscalingRules", () => {
     expect(found(reading({ workers: [{ ...jobs, silent: "web2" }] }))).toEqual([]);
   });
 
+  it("says when it has been at its most since it was installed, never to lower the trigger", () => {
+    const full = {
+      activeCopies: ["web2", "web3"],
+      workers: [{ worker: "jobs", activeCopies: ["app", "web2"] }],
+    };
+    for (const days of [2, 9]) {
+      const proposals = found(reading(full, { installedAt: afterAt(-days) }));
+      expect(ids(proposals)).toEqual([
+        "size.app.autoscale-at-most",
+        "size.app.worker-jobs-autoscale-at-most",
+      ]);
+      expect(texts(proposals[0])).toContain(`[for ${days * 24} hours]`);
+      expect(JSON.stringify(proposals)).not.toContain("lower the trigger");
+    }
+    expect(found(reading(full, { installedAt: afterAt(-0.5) }))).toEqual([]);
+    expect(found(reading(full))).toEqual([]);
+  });
+
+  it("names no server that is kept, nor its price, for workers on demand either", () => {
+    const plan = scaledPlan();
+    const { autoscale: _web, ...scaling } = plan.scaling ?? {};
+    const pool = {
+      ...plan,
+      app: { ...plan.app, servers: undefined },
+      scaling: {
+        ...scaling,
+        workerAutoscale: { ...scaling.workerAutoscale, poolMode: "on-demand" },
+      },
+    } as unknown as DeployPlan;
+    const idle = { workers: [{ worker: "jobs", activeCopies: ["app"] }] };
+    const [never] = found(reading(idle, { installedAt: afterAt(-9) }), pool);
+    expect(never?.id).toBe("size.app.worker-jobs-autoscale-never-scaled");
+    expect(texts(never)).not.toContain("You pay for");
+    const full = {
+      workers: [{ worker: "jobs", activeCopies: ["app", "web2"], lastScaleAt: afterAt(-3) }],
+    };
+    const [most] = found(reading(full), pool);
+    expect(most?.id).toBe("size.app.worker-jobs-autoscale-at-most");
+    expect(texts(most)).not.toContain("one more costs");
+  });
+
   it("says when autoscaling never scaled in a week", () => {
     const idle = { activeCopies: [], workers: [{ worker: "jobs", activeCopies: ["app"] }] };
     const proposals = found(reading(idle, { installedAt: afterAt(-9) }));
@@ -173,6 +214,20 @@ describe("autoscalingRules", () => {
     expect(found(reading({}, { refusing: { ...refusing, since: afterAt(-0.5 / 24) } }))).toEqual(
       [],
     );
+  });
+
+  it("names the worker whose copies it refuses to change", () => {
+    const refusing = {
+      since: afterAt(-3),
+      reason: 'Worker "jobs" on web2 stopped right after its start.',
+      worker: "jobs",
+    };
+    const [refused] = found(reading({}, { refusing }));
+    expect(refused).toMatchObject({
+      id: "reliability.app.worker-jobs-autoscale-refusing",
+      title: "Fix what stops the autoscaling of worker jobs: it keeps refusing to act",
+    });
+    expect(texts(refused)).toContain("so its copies stay as they are whatever the load");
   });
 
   it("says when a canary has been left running", () => {

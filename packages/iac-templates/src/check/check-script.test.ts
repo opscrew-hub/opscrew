@@ -1487,9 +1487,9 @@ describe("a PostgreSQL standby (feature 100)", () => {
     expect(issue?.body).toContain("npx opscrew status");
     // Another standby's or slot's lines are not this one's.
     w.disks.get = () =>
-      `${df(40)}${standbyLines("connected other", "slot opscrew_other lost", "read")}`;
+      `${df(40)}${standbyLines("connected other", "slot opscrew_other lost", "slot opscrew_standby reserved", "read")}`;
     await run(env(), w.io());
-    expect(w.open()).toHaveLength(1);
+    expect(w.open().map((open) => open.title)).toEqual([issue?.title]);
     w.disks.get = () => `${df(40)}${WELL}`;
     await run(env(), w.io());
     expect(w.open()).toEqual([]);
@@ -1508,6 +1508,18 @@ describe("a PostgreSQL standby (feature 100)", () => {
     expect(w.sshCalls).toHaveLength(1);
     expect(w.open()[0]?.title).toContain(STANDBY_ALERTS[status].title);
     expect(w.open()[0]?.body).toContain(`${STANDBY_ALERTS[status].what}.`);
+  });
+
+  it("takes a slot that is gone as lost, as `status` does, and one not in use yet as neither", async () => {
+    for (const lines of [["read"], ["connected standby", "read"]]) {
+      const w = world(standbyLines(...lines));
+      await run(env(), w.io());
+      expect(w.sshCalls).toHaveLength(1);
+      expect(w.open()[0]?.title).toContain(STANDBY_ALERTS.lost.title);
+    }
+    const w = world(standbyLines("connected standby", "slot opscrew_standby ", "read"));
+    await run(env(), w.io());
+    expect(w.open()).toEqual([]);
   });
 
   it("knows nothing without its lines (an older key, or a database that didn't answer): no issue opens or closes", async () => {
@@ -1578,6 +1590,7 @@ describe("a PostgreSQL standby (feature 100)", () => {
         await write("apps/shop/services/cache/other.conf", "x\n");
         await write("apps/blog/services/db/pg_hba.conf", "# a standby itself\n");
         await write("apps/plain/.env", "x\n");
+        await write("apps/shop/services/-dash/pg_hba.conf", "# no service name\n");
         // A stand-in for docker: each app's primary, and what psql prints for the three queries.
         await write(
           "bin/docker",
@@ -1610,7 +1623,51 @@ describe("a PostgreSQL standby (feature 100)", () => {
         for (const call of calls) {
           expect(call).toContain("default_transaction_read_only=on");
           expect(call).not.toMatch(/INSERT|UPDATE|DELETE|ALTER|DROP|CREATE/);
+          expect(call).not.toContain("-dash");
         }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!inShell("timeout"))(
+    "keeps the disk's result when every database hangs: one limit over all of them, below the check's 60 seconds",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "opscrew-check-hang-"));
+      try {
+        for (const db of ["a", "b", "c", "d"]) {
+          await mkdir(join(dir, "apps/shop/services", db), { recursive: true });
+          await writeFile(join(dir, "apps/shop/services", db, "pg_hba.conf"), "x\n");
+        }
+        await mkdir(join(dir, "bin"));
+        const program = (name: string, ...lines: string[]) =>
+          writeFile(join(dir, "bin", name), ["#!/bin/sh", ...lines, ""].join("\n"), {
+            mode: 0o755,
+          });
+        // Each hang takes its whole limit, on a clock that only those move.
+        await writeFile(join(dir, "clock"), "1000");
+        await program("docker", "exit 0");
+        await program("date", 'cat "$(dirname "$0")/../clock"');
+        await program(
+          "timeout",
+          'while [ "$1" = -s ]; do shift 2; done',
+          'c="$(dirname "$0")/../clock"; n=$(cat "$c"); echo $((n + $1)) > "$c"',
+          "exit 124",
+        );
+        const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
+          encoding: "utf8",
+        }).stdout.trim();
+        const command = `PATH=${root}/bin:$PATH; ${STANDBY_CHECK_COMMAND.replaceAll("/srv/apps", `${root}/apps`)}`;
+        const result = spawnSync("sh", ["-c", command], { encoding: "utf8" });
+        expect(result.status, result.stderr).toBe(0);
+        // What the disk check reads comes first.
+        expect(result.stdout.split("\n")[0]).toContain("Filesystem");
+        expect(result.stdout).not.toContain(" standby ");
+        // The login over SSH may take 20 of the 60 seconds.
+        const spent = Number((await readFile(join(dir, "clock"), "utf8")).trim()) - 1000;
+        expect(spent).toBeGreaterThan(0);
+        expect(spent).toBeLessThanOrEqual(30);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

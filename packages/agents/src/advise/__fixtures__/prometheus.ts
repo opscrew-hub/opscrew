@@ -19,6 +19,8 @@ export type Figure =
   | "containerP95"
   | "containerMax"
   | "containerLimit"
+  | "containerDays"
+  | "shrunk"
   | "restarts"
   | "oomKills";
 
@@ -53,6 +55,9 @@ export function settledQueries(app: string, env: string, web = ["app"]): Record<
     containerP95: `quantile_over_time(0.95, (max by (${BY}, service) (container_memory_working_set_bytes{${SEL}}))[14d:5m])`,
     containerMax: `max by (${BY}, service) (max_over_time(container_memory_working_set_bytes{${SEL}}[14d]))`,
     containerLimit: `max by (${BY}, service) (container_spec_memory_limit_bytes{${SEL}} > 0)`,
+    containerDays: `max by (${BY}, service) ((time() - min_over_time(timestamp(container_memory_working_set_bytes{${SEL}})[14d:1h])) / 86400)`,
+    // The servers that had more memory or CPUs in the window than now.
+    shrunk: `max by (${BY}) (max_over_time(node_memory_MemTotal_bytes{${SEL}}[14d])) > 1.1 * max by (${BY}) (node_memory_MemTotal_bytes{${SEL}}) or max by (${BY}) (max_over_time((count by (${BY}) (node_cpu_seconds_total{${SEL},mode="idle"}))[14d:1h])) > count by (${BY}) (node_cpu_seconds_total{${SEL},mode="idle"})`,
     restarts: `sum by (${BY}, service) (changes(container_start_time_seconds{${SEL}}[14d]))`,
     oomKills: `sum by (${BY}, service) (increase(container_oom_events_total{${SEL}}[14d]))`,
   };

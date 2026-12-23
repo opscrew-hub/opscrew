@@ -5,73 +5,31 @@
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testPlan } from "../../testing";
-import type { Readings, ServerHistory } from "../types";
 import {
+  figures,
   hetznerPrices,
   history,
   ids,
+  onServers,
   reading,
   readingsOf,
   server,
   texts,
   validated,
+  withServers,
   withServerType,
   withWorker,
 } from "./__fixtures__/rule-readings";
-import { growthRules, withGrowthChoice } from "./growth";
+import { capacityRules } from "./capacity";
+import { growthRules } from "./growth";
 import { scalingRules } from "./scaling";
 import { sizeRules } from "./size";
 
 const one = testPlan({ deployed: true });
 const growth = validated(growthRules);
 const scaling = validated(scalingRules);
-/** Size, scale-out and growth, compared as `runAdvise` does. */
-const compared = validated((readings) =>
-  withGrowthChoice(readings, [
-    ...sizeRules(readings),
-    ...scalingRules(readings),
-    ...growthRules(readings),
-  ]),
-);
-
-/** `plan` with extra Hetzner servers in nbg1, and the web process on each of `web`. */
-function withServers(plan: DeployPlan, names: string[], web: string[] = names): DeployPlan {
-  return {
-    ...plan,
-    app: { ...plan.app, ...(web.length === 0 ? {} : { servers: web }) },
-    servers: names.map((name) => ({
-      name,
-      target: {
-        provider: "hetzner",
-        mode: "vps-compose",
-        location: "nbg1",
-        serverType: "cx23",
-        backups: false,
-      },
-    })),
-  } as DeployPlan;
-}
-
-/** `plan`'s worker `jobs` on `servers` too. */
-function onServers(plan: DeployPlan, servers: string[]): DeployPlan {
-  return {
-    ...plan,
-    processes: {
-      ...plan.processes,
-      workers: plan.processes.workers.map((w) => ({ ...w, servers })),
-    },
-  };
-}
-
-/** Each server of `figures` with its history. */
-function figures(byName: Record<string, Partial<ServerHistory>>): Readings["servers"] {
-  return Object.fromEntries(
-    Object.entries(byName).map(([name, past]) => [
-      name,
-      server(reading({ cpus: 2 }), history(past)),
-    ]),
-  );
-}
+/** Size, scale-out and growth, decided and compared as `runAdvise` does. */
+const compared = validated(capacityRules);
 
 const BUSY = { loadOverCpus: 0.35, cpuP95: 0.95 };
 
@@ -189,7 +147,7 @@ describe("the workers fill the server", () => {
     expect(blocked?.price).toBeUndefined();
   });
 
-  it("never proposes a second copy of a worker that must run alone", () => {
+  it("proposes no copy of anything when a worker that must run alone fills it", () => {
     const alone = {
       ...worker,
       processes: {
@@ -197,9 +155,13 @@ describe("the workers fill the server", () => {
         workers: worker.processes.workers.map((w) => ({ ...w, single: true })),
       },
     };
-    expect(
-      ids(scaling(readingsOf(alone, { servers: figures({ app: { ...BUSY, containers } }) }))),
-    ).toEqual(["size.app.scale-out"]);
+    const readings = readingsOf(alone, { servers: figures({ app: { ...BUSY, containers } }) });
+    expect(scaling(readings)).toEqual([]);
+    const [larger, ...rest] = compared(readings);
+    expect([larger?.id, ids(rest)]).toEqual(["size.app.larger", []]);
+    expect(texts(larger)).toContain(
+      "Worker jobs is what fills it, and it must run as one copy (`single: true`), so another server can't take a part of its work [65%]",
+    );
   });
 });
 

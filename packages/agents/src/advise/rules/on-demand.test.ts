@@ -8,7 +8,7 @@ import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { makeRequirements, testPlan } from "../../testing";
 import { createsOnDemand } from "../on-demand";
-import type { Readings, ServerHistory } from "../types";
+import type { Proposal, Readings, ServerHistory } from "../types";
 import {
   digitaloceanTable,
   hetznerTable,
@@ -167,7 +167,12 @@ describe("onDemandRules", () => {
       kind: "manual",
       text: expect.stringContaining("take `web2` out of `app.servers` and `servers`"),
     });
-    const scaled = { ...two, scaling: { autoscale: { poolMode: "on-demand" } } } as unknown;
-    expect(onDemand(await readings({ plan: scaled as DeployPlan }))).toEqual([]);
+    for (const policy of ["autoscale", "workerAutoscale"]) {
+      const scaled = { ...two, scaling: { [policy]: { poolMode: "on-demand" } } } as unknown;
+      expect(onDemand(await readings({ plan: scaled as DeployPlan }))).toEqual([]);
+    }
+    // Not beside the advice to take one of them away.
+    const fewer = { id: "cost.app.one-fewer-copy" } as Proposal;
+    expect(onDemandRules(await readings({ plan: two }), [fewer])).toEqual([]);
   });
 });

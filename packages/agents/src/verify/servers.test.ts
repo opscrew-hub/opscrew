@@ -154,6 +154,8 @@ const DIGEST = (letter: string) => `ghcr.io/example/shop@sha256:${letter.repeat(
 async function scaledWorld(o: {
   /** The running services on `data` beside its database and proxy. */
   running?: string[];
+  /** The running services on `app`: its web process and worker, unless said. */
+  appRunning?: string[];
   /** What the autoscaler's files say; `error`: the command fails; absent: no state there. */
   autoscaler?: FakeAutoscaler | "error";
   /** The release each server's `.env` names. */
@@ -196,6 +198,7 @@ async function scaledWorld(o: {
   const app = w.servers[APP_HOST];
   const data = w.servers[DATA_HOST];
   if (app === undefined || data === undefined) throw new Error("no servers");
+  app.ports = (o.appRunning ?? ["app", "jobs"]).map((service) => `${service}|\n`).join("");
   data.ports = [
     `db|${w.prefix}.2:5432->5432/tcp`,
     `app-proxy|${w.prefix}.2:18090->80/tcp`,
@@ -276,8 +279,8 @@ describe("verify's checks of copies autoscaling starts and stops (100)", () => {
   });
 
   it("says it can't tell when the autoscaler's state can't be read", async () => {
-    for (const autoscaler of ["error", undefined, {}] as const) {
-      const w = await scaledWorld(autoscaler === undefined ? {} : { autoscaler });
+    for (const autoscaler of ["error", {}] as const) {
+      const w = await scaledWorld({ autoscaler });
       for (const id of ["server-data-web-copy", "server-data-worker-jobs"]) {
         expect(w.check(id)).toMatchObject({
           status: "warn",
@@ -285,6 +288,105 @@ describe("verify's checks of copies autoscaling starts and stops (100)", () => {
         });
       }
     }
+  });
+
+  it("fails a copy that doesn't run while no recipe is installed: every copy must run then", async () => {
+    // Never approved, and removed after it left its state.
+    const removed = { installed: false, active: [], workers: jobs(["app"]) } as const;
+    for (const autoscaler of [undefined, removed] as const) {
+      const w = await scaledWorld(
+        autoscaler === undefined
+          ? {}
+          : { autoscaler: { ...autoscaler, active: [...autoscaler.active] } },
+      );
+      for (const id of ["server-data-web-copy", "server-data-worker-jobs"]) {
+        expect(w.check(id)).toMatchObject({
+          status: "fail",
+          message: expect.stringContaining(
+            "Autoscaling isn't installed on server app, so every copy must run",
+          ),
+          remediation: expect.stringContaining("opscrew provision"),
+        });
+      }
+    }
+  });
+
+  it("never passes a copy autoscaling tried to start and couldn't: it quotes the open alert", async () => {
+    const alert = (worker: string | undefined, reason: string) => ({
+      time: "2026-10-28T10:00:00Z",
+      action: "refused-state",
+      reason,
+      alertOwner: true,
+      ...(worker === undefined ? {} : { worker }),
+    });
+    const REASON = "Copy data did not pass health check after start.";
+    const web = await scaledWorld({
+      autoscaler: { active: [], workers: jobs(["app"]), actions: [alert(undefined, REASON)] },
+    });
+    expect(web.check("server-data-web-copy")).toMatchObject({
+      status: "warn",
+      message: expect.stringContaining(REASON),
+    });
+    const CRASHED = 'Worker "jobs" on data stopped right after its start.';
+    const worker = await scaledWorld({
+      autoscaler: { active: [], workers: jobs(["app"]), actions: [alert("jobs", CRASHED)] },
+    });
+    expect(worker.check("server-data-worker-jobs")).toMatchObject({
+      status: "warn",
+      message: expect.stringContaining(CRASHED),
+    });
+    // Also for a copy it wants to run, while enough others do.
+    const wanted = await scaledWorld({
+      autoscaler: {
+        active: ["data"],
+        workers: jobs(["app", "data"]),
+        actions: [alert(undefined, REASON)],
+      },
+      appRunning: ["app", "jobs"],
+    });
+    expect(wanted.check("server-data-web-copy")?.status).toBe("warn");
+  });
+
+  it("fails with an open alert when fewer copies run than the recipe's least", async () => {
+    const actions = [
+      {
+        time: "2026-10-28T10:00:00Z",
+        action: "refused-state",
+        reason: "Starting copy data failed.",
+        alertOwner: true,
+      },
+    ];
+    const w = await scaledWorld({
+      minCopies: 2,
+      autoscaler: { active: [], workers: jobs(["app"]), actions },
+      appRunning: ["app", "jobs"],
+    });
+    expect(w.check("server-data-web-copy")).toMatchObject({
+      status: "fail",
+      message: expect.stringContaining("Starting copy data failed."),
+    });
+    expect(w.check("server-data-worker-jobs")?.status).toBe("warn");
+  });
+
+  it("warns of a worker's copy that stopped by itself, with no alert", async () => {
+    const started = {
+      time: "2026-10-28T10:00:00Z",
+      action: "scale-out",
+      copies: ["app", "data"],
+      worker: "jobs",
+    };
+    const gone = await scaledWorld({
+      autoscaler: { active: [], workers: jobs(["app"]), actions: [started] },
+    });
+    expect(gone.check("server-data-worker-jobs")).toMatchObject({
+      status: "warn",
+      message: expect.stringContaining("autoscaling started it and never stopped it"),
+    });
+    const stopped = { ...started, action: "scale-in", copies: ["app"] };
+    const asked = await scaledWorld({
+      autoscaler: { active: [], workers: jobs(["app"]), actions: [started, stopped] },
+    });
+    expect(asked.check("server-data-worker-jobs")?.status).toBe("pass");
   });
 
   it("names a copy on another release than app, and one it can't compare", async () => {

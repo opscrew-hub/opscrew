@@ -115,6 +115,7 @@ const APP: ServerHistory = {
   containers: [
     {
       service: "web",
+      days: 14,
       cpuP95: 0.9,
       memoryP95: 471859200,
       memoryMax: 524288000,
@@ -124,6 +125,7 @@ const APP: ServerHistory = {
     },
     {
       service: "worker",
+      days: 14,
       cpuP95: 0.4,
       memoryP95: 201326592,
       memoryMax: 267386880,
@@ -141,6 +143,7 @@ const DATA: ServerHistory = {
   containers: [
     {
       service: "db",
+      days: 5,
       cpuP95: 0.1,
       memoryP95: 268435456,
       memoryMax: 314572800,
@@ -158,6 +161,7 @@ const MONITORING: ServerHistory = {
   containers: [
     {
       service: "prometheus",
+      days: 14,
       cpuP95: 0.05,
       memoryP95: 67108864,
       memoryMax: 100663296,
@@ -239,6 +243,110 @@ describe("readHistory", () => {
     expectNoLeak(r.staging, history);
   });
 
+  describe("whether the window has today's copies, for a proposal that takes something away", () => {
+    /** Prod with its web process on `data` too, and worker `jobs` on `app` and `data`. */
+    const several = (plan: DeployPlan): DeployPlan => ({
+      ...plan,
+      app: { ...plan.app, servers: ["data"] },
+      processes: {
+        ...plan.processes,
+        workers: [
+          {
+            name: "jobs",
+            command: "node worker.js",
+            source: "user",
+            count: 1,
+            single: false,
+            stopGraceSeconds: 30,
+            memoryMb: 256,
+            enabled: true,
+            servers: ["data"],
+          },
+        ],
+      },
+    });
+    const AT = NOW.getTime() / 1000;
+    /** One figure of each copy: `[server, service, value]`. */
+    const series = (figure: Answer, rows: [string, string, string][]): Answer => ({
+      ...figure,
+      data: {
+        ...figure.data,
+        result: rows.map(([server, service, value]) => ({
+          metric: { ...PROD, server, service },
+          value: [AT, value],
+        })),
+      },
+    });
+    const COPIES: [string, string, string][] = [
+      ["app", "app", "14"],
+      ["data", "app", "14"],
+      ["app", "jobs", "14"],
+      ["data", "jobs", "14"],
+    ];
+    async function unsettled(change: Partial<Record<Figure, Answer | string | undefined>> = {}) {
+      const r = await repository();
+      const answers = await recorded();
+      const stack = fakeStack(IPS.monitoring, PROD, {
+        ...answers,
+        containerMax: series(answers.containerMax, COPIES),
+        containerDays: series(answers.containerDays, COPIES),
+        ...change,
+      });
+      const history = await readHistory(r.prod, several(r.owner), { remote: stack.remote });
+      return [history?.app?.unsettled, history?.data?.unsettled, history?.monitoring?.unsettled];
+    }
+
+    it("is settled with the same copies all along", async () => {
+      expect(await unsettled()).toEqual([undefined, undefined, undefined]);
+    });
+
+    it("isn't while it holds the figures of a server that no longer has a copy", async () => {
+      const answers = await recorded();
+      // web3 is gone from the plan; the stack's server is still there, without its old copy.
+      for (const server of ["web3", "monitoring"]) {
+        const containerMax = series(answers.containerMax, [...COPIES, [server, "app", "1"]]);
+        const [app, data, monitoring] = await unsettled({ containerMax });
+        expect(app).toBe(`server ${server} had a copy of app in these days`);
+        expect(data).toBe(app);
+        expect(monitoring).toBeUndefined();
+      }
+      // Another container's name is no copy.
+      const other = series(answers.containerMax, [...COPIES, ["web3", "caddy", "1"]]);
+      expect(await unsettled({ containerMax: other })).toEqual([undefined, undefined, undefined]);
+    });
+
+    it("isn't for a copy that started a few days ago, or that has no figures", async () => {
+      const answers = await recorded();
+      const young = COPIES.map(([server, service]): [string, string, string] => [
+        server,
+        service,
+        server === "data" && service === "jobs" ? "3" : "14",
+      ]);
+      for (const rows of [young, COPIES.slice(0, 3)]) {
+        const [app, data] = await unsettled({ containerDays: series(answers.containerDays, rows) });
+        expect(app).toBe("the copy of jobs on server data has less than 7 days of figures");
+        expect(data).toBe(app);
+      }
+    });
+
+    it("isn't for a server that was larger, whose figures stopped, or on a query that failed", async () => {
+      const answers = await recorded();
+      const shrunk = series(answers.shrunk, [["data", "", "8"]]);
+      expect(await unsettled({ shrunk })).toEqual([
+        undefined,
+        "it had more CPUs or memory in these days",
+        undefined,
+      ]);
+      const stopped = await unsettled({ figures: without(answers.figures, "data") });
+      expect(stopped).toEqual([undefined, "its figures stopped", undefined]);
+      for (const figure of ["figures", "containerMax", "containerDays", "shrunk"] as const) {
+        expect(await unsettled({ [figure]: undefined })).toEqual(
+          Array(3).fill("whether it has the same copies as today is not known"),
+        );
+      }
+    });
+  });
+
   it("lists each query that failed as not read, and reads the rest", async () => {
     const r = await repository();
     const answers = await recorded();
@@ -257,6 +365,7 @@ describe("readHistory", () => {
     const strip = ({ cpuP95: _c, containers, ...rest }: ServerHistory): ServerHistory => ({
       ...rest,
       containers: containers.map(({ limit: _l, restarts: _r, ...c }) => c),
+      unsettled: "whether it has the same copies as today is not known",
       notRead: [
         "whether its figures still arrive: Prometheus did not answer the query",
         "its CPU p95: Prometheus did not answer the query",
@@ -304,16 +413,19 @@ describe("readHistory", () => {
       app: {
         ...app,
         containers: noLimits(app.containers),
+        unsettled: "its figures stopped",
         notRead: ["its figures stopped at 2026-11-04T11:40:00.000Z"],
       },
       data: {
         ...DATA,
         containers: noLimits(DATA.containers),
+        unsettled: "its figures stopped",
         notRead: ["its figures: none arrived in the last 5 minutes"],
       },
       monitoring: {
         days: 0,
         containers: [],
+        unsettled: "its figures stopped",
         notRead: ["its figures: none arrived in the last 5 minutes"],
       },
     });

@@ -294,9 +294,19 @@ describe("databaseRules: a standby's slot (057)", () => {
   const replicaRules = (replicas: ReplicaReading[], flags = "") =>
     rules(readingsOf(testPlan(), { replicas, flags }));
 
-  it("proposes nothing at reserved or extended, nor without a slot", () => {
+  it("proposes nothing at reserved or extended", () => {
     expect(replicaRules([replica("reserved", 8 * GB), replica("extended", -1)])).toEqual([]);
-    expect(replicaRules([{ ...replica("reserved"), slot: undefined }])).toEqual([]);
+  });
+
+  it("takes a slot that is gone as lost, as status does: nothing catches up by itself", () => {
+    for (const state of ["notConnected", "streaming"] as const) {
+      const proposals = replicaRules([{ ...replica("reserved"), state, slot: undefined }]);
+      expect(ids(proposals)).toEqual(["db.data.replica-lost"]);
+      expect(proposals[0]?.apply).toEqual({
+        kind: "command",
+        command: "npx opscrew db replica rebuild",
+      });
+    }
   });
 
   it("says a standby that isn't connected stopped, in the scheduled check's words", () => {
