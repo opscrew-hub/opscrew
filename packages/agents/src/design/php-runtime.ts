@@ -36,6 +36,7 @@ import {
   type PhpFramework,
   type PhpRuntime,
   type ProjectFacts,
+  phpBuildIssues,
 } from "@opscrew/plan-schema";
 import { sharedDesired } from "../provision/shared-cloudflare";
 
@@ -319,6 +320,10 @@ export function designPhpBuild(input: PhpBuildInput): PhpBuildDesign {
         );
       }
       builder = "generated-dockerfile";
+      // What plan.yaml kept that this runtime can't have, as the plan's own rule says (Swoole's
+      // extension and task workers after a move to another runtime), goes with the old runtime.
+      const refused = phpBuildIssues({ ...settings, builder }, runtime).map(({ path }) => path);
+      drop(refused.filter(planOnly));
       reason = `phpRuntime "${runtime}" (${where("phpRuntime")}) runs in the Dockerfile OpsCrew writes for it: ${RUNTIME_TITLES[runtime as PhpRuntime]}, as a non-root user.`;
     } else if (builder === "generated-dockerfile") {
       refuse(
