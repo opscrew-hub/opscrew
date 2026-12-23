@@ -1006,7 +1006,7 @@ describe("ensurePipeline", () => {
   it("refuses a repository whose name a pipeline folder can't hold, before any request", async () => {
     const names = ["we\\b", "we/b", "we:b", "we*b", "we?b", 'we"b', "we<b", "we>b", "we;b", "we|b"];
     for (const name of [...names, "we\u0001b"]) {
-      const odd = remoteOf(`https://dev.azure.com/acme/Shop/_git/${encodeURIComponent(name)}`);
+      const odd = { ...remote, repo: name, fullPath: `${remote.owner}/${name}` };
       const { api, client } = setup({ remote: odd });
       const error = await caught(
         client.ensurePipeline(odd, {

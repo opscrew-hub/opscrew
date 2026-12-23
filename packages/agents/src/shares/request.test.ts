@@ -263,6 +263,8 @@ describe("joinRequest with origin on any Git host (102)", () => {
     ["a token after its path", `https://gitlab.com/example/inventory?private_token=${token}`],
     ["a token after GitHub's path", `https://github.com/example/inventory?token=${token}`],
     ["a password with an @ in it", `https://ana:x@${token}@my.gitlab.com/example/inventory.git`],
+    ["an escaped backslash in a name", "https://dev.azure.com/example/web/_git/inventory%5Cx"],
+    ["an escaped line break in a name", "https://dev.azure.com/example/web/_git/inventory%0Ax"],
     ["an escaped quote in a name", "https://dev.azure.com/example/web/_git/inventory%27"],
     ["an escaped percent sign", "https://dev.azure.com/example/My%2520Project/_git/inventory"],
     ["brackets in a name", "https://dev.azure.com/example/web%20(old)/_git/inventory"],

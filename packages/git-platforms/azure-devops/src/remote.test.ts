@@ -84,8 +84,8 @@ describe("parseAzureDevOpsRemote", () => {
     }
   });
 
-  it("is undefined when an escape hides a slash, a backslash or a control character", () => {
-    for (const hidden of ["%2F", "%2f", "%5C", "%00", "%0A", "%0d", "%1B", "%7F", "%C2%85"]) {
+  it("is undefined when an escape hides a slash, which would name another project", () => {
+    for (const hidden of ["%2F", "%2f"]) {
       for (const url of [
         `https://dev.azure.com/acme/My${hidden}Project/_git/web`,
         `https://dev.azure.com/acme/Shop/_git/we${hidden}b`,
