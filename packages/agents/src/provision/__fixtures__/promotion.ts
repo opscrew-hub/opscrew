@@ -9,6 +9,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../../context";
 import { appEnvOf, scaledWorld, switchWorld } from "../../replica/__fixtures__/switch";
 import { promoteReplica } from "../../replica/promote";
 import { appEnvText, writeRenderedFiles } from "../../shared";
@@ -26,8 +27,9 @@ export const RANGE = "192.0.2.0/24";
  * (`step`), as its last provision left it: the files committed and on `main`, the deploy secrets
  * on GitHub. `scaled` adds copies on other servers, `pooled` a pooler and separate logins,
  * `second` another database (`db2`, `REPORTS_URL`) with its standby on the same two servers.
- * `values` are further settings the app runs with, `env` further variables of the plan, and
- * `change` the last word on the plan.
+ * `values` are further settings the app runs with, `env` further variables of the plan, `change`
+ * the last word on the plan, and `generated` further values of the generated ones' file, with
+ * `prepare` writing what else this computer holds before the files are rendered.
  */
 export async function movingWorld(
   o: {
@@ -39,6 +41,8 @@ export async function movingWorld(
     values?: Record<string, string>;
     env?: DeployPlan["app"]["env"];
     change?: (plan: DeployPlan) => DeployPlan;
+    generated?: Record<string, unknown>;
+    prepare?: (deps: PhaseDeps) => Promise<void>;
   } = {},
 ) {
   const w = o.scaled === true ? await scaledWorld() : await switchWorld();
@@ -98,8 +102,9 @@ export async function movingWorld(
   const services = { db: passwords, ...(o.second === true ? { db2: passwords } : {}) };
   await writeFile(
     generatedValuesFile(w.deps),
-    JSON.stringify({ dbPassword: services.db.password, services }),
+    JSON.stringify({ ...o.generated, dbPassword: services.db.password, services }),
   );
+  await o.prepare?.(w.deps);
   const secret = (_service: PlanService, name: string) => services.db[name as "password"] ?? "";
   const env = appEnvOf(plan, services, o.values);
   w.state.app.files.set("app.env", env);
