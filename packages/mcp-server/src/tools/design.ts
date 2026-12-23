@@ -483,14 +483,18 @@ export function registerDesignTools(
             ? []
             : ["", "Warnings:", ...result.warnings.map((warning) => `- ${warning}`)]),
           "",
-          plan.codeChanges.length === 0
-            ? "The app needs no code changes."
-            : `Code changes the app needs (${pending.length} pending):`,
+          plan.mailServer !== undefined
+            ? "A mail server needs no code changes."
+            : plan.codeChanges.length === 0
+              ? "The app needs no code changes."
+              : `Code changes the app needs (${pending.length} pending):`,
           ...plan.codeChanges.map(
             (change) => `- [${change.status}] ${change.kind} (${change.path}): ${change.reason}`,
           ),
           "",
-          "Next: apply the pending code changes (opscrew-adapt skill) and let the user review and commit them. Nothing has been created in the cloud.",
+          plan.mailServer !== undefined
+            ? "Next: let the user review and commit the plan, then call opscrew_plan. Nothing has been created and no server was changed."
+            : "Next: apply the pending code changes (opscrew-adapt skill) and let the user review and commit them. Nothing has been created in the cloud.",
         ].join("\n");
         return {
           text,

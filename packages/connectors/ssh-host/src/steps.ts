@@ -158,6 +158,8 @@ import { giteaStepScripts } from "./gitea";
 import { GrantParamsSchema, grantEngine } from "./grant";
 import { headscaleStepScripts } from "./headscale";
 import { linuxGsmStepScripts } from "./linuxgsm";
+import { mailcowStepScripts } from "./mailcow";
+import { mailcowDataStepScripts } from "./mailcow-data";
 import { nativeAgentScripts } from "./native-game-agent";
 import {
   DOCKER_POOLS,
@@ -3355,6 +3357,7 @@ export function appRecord(input: {
   home?: HomeMode | undefined;
   second?: SecondAppRecord | undefined;
   publicPorts?: readonly string[] | undefined;
+  mailServer?: true | undefined;
   /** A native game's LinuxGSM ports that aren't public; absent when none. */
   loopbackPorts?: readonly string[] | undefined;
   /** `false` for an app that serves no web; absent for one that does (its record is unchanged). */
@@ -3377,6 +3380,7 @@ export function appRecord(input: {
     ...(input.home === undefined ? {} : { home: { ipv4: input.home.ipv4 } }),
     ...secondAppFields(input.second),
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
+    ...(input.mailServer === true ? { mailServer: true } : {}),
     ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
     ...(input.web === false ? { web: false as const } : {}),
   };
@@ -3444,6 +3448,8 @@ const AppRecordParams = z
     homeIpv4: z.boolean().optional(),
     /** Plan-declared extra public ports (`<port>/<tcp|udp>`, feature 067); absent when none. */
     publicPorts: words(ServerFirewallPublicPortSchema).optional(),
+    /** The app is a mail server, alone on its server; absent for every other app. */
+    mailServer: z.literal(true).optional(),
     /** A native game's LinuxGSM ports that aren't public (feature 094); absent when none. */
     loopbackPorts: words(ServerFirewallPublicPortSchema).optional(),
     /** `false`: the app serves no web (feature 094); absent: it does. */
@@ -4439,13 +4445,17 @@ fi`,
       timeoutMs: 2 * MINUTE,
     });
   }
-  const { publicKey, storageRoot } = params(
+  const { publicKey, storageRoot, standby } = params(
     step,
-    z.object({ publicKey: BareKeySchema, storageRoot: StorageRootSchema.optional() }),
+    z.object({
+      publicKey: BareKeySchema,
+      storageRoot: StorageRootSchema.optional(),
+      standby: z.literal(true).optional(),
+    }),
   );
   return scripts({
     name: "check-key",
-    params: { ...shared, LINE: checkKeyLine(publicKey, p.repository, storageRoot) },
+    params: { ...shared, LINE: checkKeyLine(publicKey, p.repository, storageRoot, standby) },
     helpers: KEY_HELPERS,
     verify: `  k=$(keys_file)
   [ -f "$k" ] && [ ! -L "$k" ] || return 1
@@ -6318,6 +6328,13 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
     }
     case "linuxgsm":
       return linuxGsmStepScripts(step);
+    case "mailcow-install":
+    case "mailcow-admin":
+    case "mailcow-open":
+      return mailcowStepScripts(step);
+    case "mailcow-snapshots":
+    case "mailcow-restore":
+      return mailcowDataStepScripts(step);
     case "copy-control":
       return copyControlStepScripts(step);
     case "crash-loop":

@@ -421,7 +421,7 @@
             },
             "phpRuntime": {
               "type": "string",
-              "enum": ["frankenphp", "frankenphp-octane", "php-fpm"]
+              "enum": ["frankenphp", "frankenphp-octane", "php-fpm", "swoole", "roadrunner"]
             },
             "phpSwooleExtension": {
               "type": "string",
@@ -2277,6 +2277,100 @@
             }
           },
           "required": ["monthlyBudgetCap", "workers"],
+          "additionalProperties": false
+        },
+        "pool": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "enum": [
+                "hetzner",
+                "digitalocean",
+                "contabo",
+                "ovhcloud",
+                "kamatera",
+                "linode",
+                "vultr",
+                "scaleway",
+                "upcloud",
+                "ionos",
+                "netcup",
+                "proxmox",
+                "ovhcloudvps"
+              ]
+            },
+            "location": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(\\/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
+            },
+            "sizes": {
+              "maxItems": 11,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "runs": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]*$"
+                  },
+                  "serverType": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(\\/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
+                  },
+                  "hourlyPrice": {
+                    "type": "object",
+                    "properties": {
+                      "amount": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "currency": {
+                        "type": "string",
+                        "enum": ["EUR", "USD"]
+                      },
+                      "asOf": {
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                      }
+                    },
+                    "required": ["amount", "currency", "asOf"],
+                    "additionalProperties": false
+                  }
+                },
+                "required": ["runs", "serverType", "hourlyPrice"],
+                "additionalProperties": false
+              }
+            },
+            "slots": {
+              "maxItems": 98,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,14}$"
+                  },
+                  "address": {
+                    "type": "string",
+                    "format": "ipv4",
+                    "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$"
+                  },
+                  "publicKey": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$"
+                  }
+                },
+                "required": ["name", "address"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["provider", "location", "sizes", "slots"],
           "additionalProperties": false
         }
       },
@@ -6322,6 +6416,32 @@
       },
       "additionalProperties": false
     },
+    "mailServer": {
+      "type": "object",
+      "properties": {
+        "runtime": {
+          "type": "string",
+          "const": "mailcow",
+          "description": "The mail server: mailcow, on a server of its own."
+        },
+        "hostname": {
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$",
+          "description": "The mail server's own name, under the mail domain, such as mail.example.com: its web page, its certificate and its MX record."
+        },
+        "domain": {
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$",
+          "description": "The first mail domain, the part after @ in its addresses, such as example.com; others are added on mailcow's own web page."
+        },
+        "timezone": {
+          "type": "string",
+          "description": "The server's time zone, such as Europe/Berlin."
+        }
+      },
+      "required": ["runtime", "hostname", "domain", "timezone"],
+      "additionalProperties": false
+    },
     "observability": {
       "type": "object",
       "properties": {
@@ -7357,7 +7477,7 @@
                 },
                 "phpRuntime": {
                   "type": "string",
-                  "enum": ["frankenphp", "frankenphp-octane", "php-fpm"]
+                  "enum": ["frankenphp", "frankenphp-octane", "php-fpm", "swoole", "roadrunner"]
                 },
                 "phpSwooleExtension": {
                   "type": "string",

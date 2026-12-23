@@ -3,6 +3,7 @@ import { listText, plural } from "@opscrew/core";
 import {
   CONNECTOR_MEMORY_MB,
   DRAGONFLY_MIN_VCPUS,
+  EDGE_PROXIES,
   type EdgeProxy,
   edgeMemoryMb,
   KAMAL_PROXY_MEMORY_MB,
@@ -18,11 +19,12 @@ import type {
   ServiceKind,
   UserScale,
 } from "@opscrew/plan-schema";
-import { DATABASE_KINDS, serviceOf } from "@opscrew/plan-schema";
+import { DATABASE_KINDS, MAIL_SERVER_NEEDS, serviceOf } from "@opscrew/plan-schema";
 import { DEFAULT_CLOUD_PROVIDER, providerProfile } from "../providers";
 import { AGENT_TOTAL_MEMORY_MB } from "../provision/agent";
 import { appMemoryMb, type MemoryLimit, memoryHeadroom, SYSTEM_RESERVE_MB } from "../shared/memory";
 import { type Components, designComponents } from "./components";
+import { MAIL_SERVER_DISK_GB } from "./mail-server";
 
 /** A server type design can choose: x86, available and not deprecated. */
 export function usableOffer(offer: ComputeOffer): boolean {
@@ -103,6 +105,7 @@ export function withSharedPreviews(sizing: Sizing, previews: MemoryLimit): Sizin
  * Redis`.
  */
 export function containersText(sizing: Pick<Sizing, "components">): string {
+  if (sizing.components.mailServer) return "mailcow";
   const { processes, services } = sizing.components;
   const workers = processes.workers.filter((worker) => worker.enabled).length;
   const names = new Set(
@@ -122,6 +125,13 @@ export function containersText(sizing: Pick<Sizing, "components">): string {
     ...(processes.cron.some((job) => job.enabled) ? ["its cron jobs"] : []),
     ...names,
   ]);
+}
+
+/** How the server runs {@link containersText}: `running the app with Docker Compose behind Caddy`. */
+export function runningText(sizing: Pick<Sizing, "components" | "edge">): string {
+  return sizing.components.mailServer
+    ? "running mailcow, a mail server with a web server of its own"
+    : `running ${containersText(sizing)} with Docker Compose behind ${EDGE_PROXIES[sizing.edge].label}`;
 }
 
 /**
@@ -414,6 +424,20 @@ export function sizeFor(
   extraDiskGb = 0,
 ): Sizing {
   const { services } = components;
+  // mailcow's own needs, whatever the number of visitors, and no proxy of OpsCrew's (FR-10303).
+  if (components.mailServer) {
+    return {
+      vcpus: 1,
+      memoryGb: MAIL_SERVER_NEEDS.memoryMb / 1024,
+      diskGb: MAIL_SERVER_DISK_GB,
+      limitsMb: components.app.memoryMb,
+      edge,
+      edgeMb: 0,
+      components,
+      services: [],
+      externalServices: [],
+    };
+  }
   const postgres = serviceOf(components, "postgres") !== undefined;
   const dragonfly = serviceOf(components, "dragonfly") !== undefined;
   const redis =

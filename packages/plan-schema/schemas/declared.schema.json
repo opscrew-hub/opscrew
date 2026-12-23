@@ -255,7 +255,7 @@
             "phpRuntime": {
               "description": "The runtime that serves the PHP app; left out, \"frankenphp\".",
               "type": "string",
-              "enum": ["frankenphp", "frankenphp-octane", "php-fpm"]
+              "enum": ["frankenphp", "frankenphp-octane", "php-fpm", "swoole", "roadrunner"]
             },
             "phpSwooleExtension": {
               "description": "With phpRuntime \"swoole\": \"swoole\" or \"openswoole\".",
@@ -2487,6 +2487,33 @@
           "additionalProperties": false
         }
       },
+      "additionalProperties": false
+    },
+    "mailServer": {
+      "description": "The app is a mail server (mailcow) on a server of its own; nothing else is declared beside it.",
+      "type": "object",
+      "properties": {
+        "runtime": {
+          "type": "string",
+          "const": "mailcow",
+          "description": "The mail server: mailcow, on a server of its own."
+        },
+        "hostname": {
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$",
+          "description": "The mail server's own name, under the mail domain, such as mail.example.com: its web page, its certificate and its MX record."
+        },
+        "domain": {
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$",
+          "description": "The first mail domain, the part after @ in its addresses, such as example.com; others are added on mailcow's own web page."
+        },
+        "timezone": {
+          "type": "string",
+          "description": "The server's time zone, such as Europe/Berlin."
+        }
+      },
+      "required": ["runtime", "hostname", "domain", "timezone"],
       "additionalProperties": false
     },
     "createdAt": {

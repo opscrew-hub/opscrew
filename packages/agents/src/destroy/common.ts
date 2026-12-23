@@ -227,9 +227,12 @@ export async function checkCloudflare(
   return true;
 }
 
-/** True for a repository on GitHub, whose access the teardown checks. */
-export function onGitHub(plan: Pick<DeployPlan, "cicd">): boolean {
-  return plan.cicd.provider === "github-actions";
+/**
+ * True for a repository on GitHub, whose access the teardown checks; not for a mail server, which
+ * has no deploy workflow, so GitHub holds nothing of it.
+ */
+export function onGitHub(plan: Pick<DeployPlan, "cicd" | "mailServer">): boolean {
+  return plan.mailServer === undefined && plan.cicd.provider === "github-actions";
 }
 
 /** {@link PlatformLeft} of `plan`'s repository, from origin and this computer's record. */
@@ -256,13 +259,15 @@ async function leftOnPlatform(deps: PhaseDeps, plan: DeployPlan): Promise<Platfo
 /**
  * 2. GitHub repository and token for the secret cleanup; optional, so a problem becomes the reason
  * the teardown cannot remove the deploy secrets, said as a warning. For a repository on another
- * platform GitHub is not looked at: "What remains" names what is left there.
+ * platform GitHub is not looked at: "What remains" names what is left there. Empty for a mail
+ * server, of which no platform holds anything.
  */
 export async function resolveGitHub(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: DestroyServices,
 ): Promise<GitHubTarget> {
+  if (plan.mailServer !== undefined) return {};
   if (!onGitHub(plan)) {
     return { elsewhere: await leftOnPlatform(deps, plan) };
   }

@@ -129,6 +129,32 @@ describe("buildCreatedServerOption", () => {
     expect(warnings).toEqual([]);
   });
 
+  it("takes a size with a mail server's memory and disk, and refuses when there is none (103)", async () => {
+    const mail = (catalog: ComputeCatalog) =>
+      buildCreatedServerOption({
+        provider: creator,
+        facts: makeFacts(),
+        requirements: createdRequirements(),
+        catalog,
+        access: "public",
+        components: {
+          app: { memoryMb: 5760 },
+          processes: { workers: [], cron: [] },
+          services: [],
+          externalServices: [],
+          mailServer: true,
+        },
+      });
+    const { option } = await mail(ladder());
+    expect(option.target.memoryGb).toBeGreaterThanOrEqual(6);
+    expect(option.target.diskGb).toBeGreaterThanOrEqual(40);
+    expect(option.summary).toContain("running mailcow");
+    const small = (await rungs()).filter((offer) => offer.memoryGb < 6);
+    await expect(mail({ ...ladder(), listOffers: async () => small })).rejects.toThrow(
+      /size has the 6 GB of memory and 40 GB of disk a mail server needs/,
+    );
+  });
+
   it("is unpriced: no price, as it uses the user's own hardware", async () => {
     const { option } = await buildCreatedServerOption({
       provider: creator,
@@ -648,15 +674,48 @@ describe("a server the user orders, which OpsCrew adopts (ADR 0029, D14)", () =>
       `A ${definition.serverNoun} you order${definition.texts.design.titleSuffix}`,
     );
     expect(design.option.cost).toMatchObject({
-      monthly: fitting?.monthly,
+      monthly: { amount: 9.18, currency: "EUR" },
       source: fitting?.source,
-      breakdown: [{ provider: adopter, monthly: fitting?.monthly, billing: "monthly" }],
+      breakdown: [
+        { provider: adopter, monthly: fitting?.monthly, billing: "monthly" },
+        // The address is billed beside the plan, once for the server.
+        {
+          item: "Primary IPv4 address",
+          provider: adopter,
+          monthly: { amount: 0.5, currency: "EUR" },
+          billing: "monthly",
+        },
+      ],
     });
+    expect(design.option.cost.breakdown).toHaveLength(2);
+    expect(design.priceNote).toContain(
+      "€9.18 a month with its public IPv4 address (€8.68 + €0.50), excl. VAT.",
+    );
     expect(design.priceNote).toContain(`You order the ${definition.serverNoun} in`);
     expect(design.option.summary).toContain(design.priceNote);
     expect(design.option.summary).not.toContain(CREATED_SERVER_PRICE_NOTE);
-    // The provider's one-time setup fee is said beside the monthly price, never counted in it.
-    expect(fitting?.setupFee).toBeDefined();
+    expect(design.priceNote).not.toContain("setup fee");
+  });
+
+  it("says an offer's one-time setup fee beside the monthly price, never counted in it", async () => {
+    const base = catalog();
+    const withFee: ComputeCatalog = {
+      provider: adopter,
+      listOffers: async (at) =>
+        (await base.listOffers(at)).map((offer) => ({
+          ...offer,
+          setupFee: { amount: 4.2, currency: "EUR" },
+        })),
+      extras: (at) => base.extras(at),
+    };
+    const design = await buildCreatedServerOption({
+      provider: adopter,
+      facts: makeFacts(),
+      requirements: adoptedRequirements(),
+      catalog: withFee,
+      access: "public",
+    });
+    expect(design.option.cost.monthly).toEqual({ amount: 9.18, currency: "EUR" });
     expect(design.priceNote).toMatch(
       /\. Plus a one-time setup fee of .+ when the server is created, not part of the monthly price\.$/,
     );

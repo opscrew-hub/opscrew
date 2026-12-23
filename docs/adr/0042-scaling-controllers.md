@@ -728,7 +728,8 @@ Version 2 shipped in 0.2.17 as code and a guide section, but no command installs
 record of the created servers is on `app`: losing a file there deletes servers that serve, or
 leaves servers that cost money and that nothing knows. This replaces points 3 and 4 of version 2,
 the state, mesh and image of D3, and point 7 of the workers' amendment. Points 1, 2 and 5 stay, as
-changed here. Creating servers through the provider's API is no longer a rejected alternative:
+changed here: `probeControllerToken` is now `ServerPoolApi.probe`, which a connector gives through
+`serverPool`, and a provider's `envVar` is now `envVars`, since some need several values. Creating servers through the provider's API is no longer a rejected alternative:
 with the pool's state on `app`, `provision` didn't know those servers either.
 
 1. **One hold.** `.snapshots/.held` says who holds the app: empty for a restore, else
@@ -764,7 +765,9 @@ with the pool's state on `app`, `provision` didn't know those servers either.
    Until then it is a spare that the next scale-out takes first.
 7. **The most it can cost** is checked at install: the environment's fixed cost, plus each slot's
    hourly price for 744 hours. A monthly maximum belongs to one server, so a slot that gets new
-   ones can pass it. Before each create, where the provider's API gives the price, the program
+   ones can pass it. Where started hours are billed whole, a slot waits for its last server's paid
+   hour to end before it gets another. The cap is in the currency of the pool's prices; the approval
+   names the exchange rate used for the rest of the environment. Before each create, where the provider's API gives the price, the program
    refuses one it can't read or that is above the approved one.
 8. **The pool names its own provider, location and server types.** They need not be the app's.
 9. **Network:** each slot is a member of the app's own network from the install, with a key made on

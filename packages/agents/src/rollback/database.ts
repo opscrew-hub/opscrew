@@ -8,7 +8,7 @@
 import { chmod, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CommandResult } from "@opscrew/contracts";
-import { listText, OpsCrewError, upperFirst } from "@opscrew/core";
+import { HOLD_FILE, listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import {
   appDir,
   DATABASE_CHANGED,
@@ -25,7 +25,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
-  appCopyServers,
+  appCopies,
   type DeployPlan,
   hasRemoteAppCopies,
   keepSnapshotsOf,
@@ -43,7 +43,10 @@ import { appFolder } from "../localhost/services";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../shared/approvals";
 import { serverWords } from "../shared/server-address";
+import { requireNoFinishingCopies } from "../snapshot/finishing-copies";
 import { rotatedLogins } from "../snapshot/generations";
+import { serverHost } from "../snapshot/hosts";
+import { refuseOtherHold } from "../snapshot/other-hold";
 import { type About, aboutOf } from "../snapshot/store";
 import { serverShell } from "../status/servers";
 import type { RollbackServices } from "./index";
@@ -456,7 +459,9 @@ function notOffered(
  * 3. it takes `--database`, refusing a choice not offered with its reason (`PHASE_PRECONDITION`,
  *    nothing changed); else, with several offers, asks `chooseDatabase`; else the default: the
  *    snapshot on an environment other than prod, when the environment takes snapshots, keep
- *    otherwise.
+ *    otherwise. The snapshot is refused while something else than a restore holds the app
+ *    ({@link refuseOtherHold}) or a copy of the app on another server still finishes its job,
+ *    before the approval and again before `leave` leaves its own.
  *
  * When this computer cannot reach the app's server (no address or login here, or no answer), it
  * offers only keep and says why, and the rollback goes on through GitHub as without snapshots; an
@@ -537,7 +542,7 @@ export async function databaseStep(
     return keep();
   }
   if (hasRemoteAppCopies(plan)) {
-    const copies = listText(appCopyServers(plan));
+    const copies = listText(appCopies(plan).map((copy) => copy.server));
     keepOnly(
       (choice) =>
         `${environment} runs app copies on ${copies}, which would keep serving and writing to the database while OpsCrew ${choice === "snapshot" ? "restores a snapshot" : "runs down migrations"}. Scale back to one server before rolling back the database, or run with \`--database keep\`.`,
@@ -654,6 +659,25 @@ export async function databaseStep(
   const kept = await keptQueues(run, held);
   // Keeping every part the snapshot holds changes no data: the database stays as it is.
   if (kept.length > 0 && keepsEverything(abouts.values(), kept)) return keep(read);
+  /**
+   * The snapshot waits, as a restore does, for a rotation, a move or a promotion that holds the app,
+   * and for a copy on another server that may still write to the data ({@link requireNoFinishingCopies}).
+   */
+  const requireFree = async () => {
+    if (choice !== "snapshot") return;
+    refuseOtherHold((await folder.read([HOLD_FILE]))?.get(HOLD_FILE), run.flags);
+    if (plan.target.provider === "localhost") return;
+    const { remote } = run.services;
+    const restore = {
+      deps,
+      plan,
+      environment,
+      flags: run.flags,
+      services: remote === undefined ? {} : { remote },
+    };
+    await requireNoFinishingCopies(restore, await serverHost(restore, APP_SERVER));
+  };
+  await requireFree();
   const binding: DatabaseBinding = {
     ...read,
     choice,
@@ -693,6 +717,8 @@ export async function databaseStep(
     record,
     outcome: databaseOutcome(record, plan, input.words),
     leave: async () => {
+      // Again after the approval and the wait for running deploys.
+      await requireFree();
       const expiry = Math.floor(deps.clock.now().getTime() / 1000) + APPROVAL_SECONDS;
       const line = rollbackApprovalLine(hex, choice, expiry, kept);
       try {

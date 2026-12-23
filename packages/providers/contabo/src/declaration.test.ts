@@ -12,6 +12,13 @@ describe("Contabo's declaration", () => {
       defaultImage: "d64d5c6c-9dda-4e38-8174-0ee282474d8a",
       credentials: { envPrefixes: ["CNTB", "CONTABO"], redaction: [] },
       agentPolicy: { commands: ["cntb"], configDirs: [] },
+      outgoingMail: {
+        port25: "open",
+        page: "https://help.contabo.com/en/support/solutions/articles/103000280507-is-there-a-limit-to-how-many-emails-can-be-sent-from-my-server-",
+        requires: "Contabo limits a server to about 25 mails a minute.",
+        reverseDns:
+          "Set it to the mail server's name on the server's IP address, through the provider's console or API.",
+      },
     });
   });
 

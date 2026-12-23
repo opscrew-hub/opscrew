@@ -4,16 +4,17 @@
  * while the data is copied, and those writes would be lost. So a server's move (`retarget`), a
  * service's move and the bucket's window of a move to another Cloudflare account refuse while the
  * plan has such copies ({@link requireNoCopiesElsewhere}), and again at the window while one still
- * runs ({@link requireCopiesStopped}): a plan already scaled back may not be deployed yet. A server
+ * runs ({@link requireCopiesStopped}), but for those the autoscaler runs where the window stops them
+ * itself (a Cloudflare move's, under its hold): a plan already scaled back may not be deployed yet. A server
  * taken out of the plan that provision has not removed yet stops a move too
  * ({@link requireNoRemovedServers}), since OpsCrew can't look at it without its place in the plan.
  */
 import { join } from "node:path";
-import { autoscaleTimer } from "@opscrew/connector-ssh-host";
 import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { appDir } from "@opscrew/iac-templates";
 import {
-  appCopyServers,
+  appCopies,
+  createdCopies,
   type DeployPlan,
   ghcrImageFor,
   hasRemoteAppCopies,
@@ -24,7 +25,14 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { removedOwnServers } from "../provision/servers";
 import type { ProvisionServices } from "../provision/types";
-import { githubCoordinates, readServerAddresses, requireGitRepo, serverWords } from "../shared";
+import {
+  githubCoordinates,
+  ON_DEMAND_FIELDS,
+  readServerAddresses,
+  requireGitRepo,
+  requireNoCreatedCopies,
+  serverWords,
+} from "../shared";
 import { extraServers } from "../shared/servers";
 import { confirmedContainers, moveShell, type RunningContainer } from "./shells";
 
@@ -47,6 +55,8 @@ export interface MoveWords {
 export interface WindowWords extends Pick<MoveWords, "again" | "abort"> {
   /** Provision waits for this move, and it can't be undone any more. */
   noWayBack?: boolean;
+  /** The window stops the copies the autoscaler runs ({@link scaledCopies}) itself, later. */
+  stopsScaled?: boolean;
 }
 
 /** What is true when a window is refused before it stops anything. */
@@ -64,6 +74,11 @@ async function placeOf(
   };
 }
 
+/** Every server with a copy of the app ({@link appCopies}), as messages name it. */
+export function copyWords(plan: DeployPlan): string[] {
+  return appCopies(plan).map((copy) => serverWords(copy.server));
+}
+
 /**
  * Stops while `plan` runs the app's web process or a worker on other servers, naming them and how
  * to scale back. Reads only local files.
@@ -77,10 +92,11 @@ export async function requireNoCopiesElsewhere(
   if (!hasRemoteAppCopies(plan)) return;
   const { flags, file } = await placeOf(deps);
   const { abort } = words;
-  const scaleBack = `cale back to one server: in ${file}, remove app.servers, each worker's servers, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run \`opscrew design${flags}\`, then \`opscrew provision${flags}\`, merge its pull request and wait for the deploy to succeed. Then run \`${abort?.restart ?? words.again}\` again; add the copies back after the move.`;
+  const created = createdCopies(plan).length === 0 ? "" : ", scaling.pool";
+  const scaleBack = `cale back to one server: in ${file}, remove app.servers, each worker's servers${created}, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run \`opscrew design${flags}\`, then \`opscrew provision${flags}\`, merge its pull request and wait for the deploy to succeed. Then run \`${abort?.restart ?? words.again}\` again; add the copies back after the move.`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${plan.app.name} also runs on ${listText(appCopyServers(plan).map(serverWords))}, and ${words.what} stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. ${words.ending ?? "Nothing was changed."}`,
+    `${plan.app.name} also runs on ${listText(copyWords(plan))}, and ${words.what} stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. ${words.ending ?? "Nothing was changed."}`,
     {
       hint:
         abort === undefined
@@ -173,6 +189,15 @@ export async function runningCopies(
   services: Pick<ProvisionServices, "remote">,
   words: WindowWords,
 ): Promise<RunningCopy[]> {
+  // A move refuses such a plan before it starts, so this is one changed since.
+  if (createdCopies(plan).length > 0) {
+    await requireNoCreatedCopies(deps, plan, {
+      why: "it can't tell whether a copy there would keep writing while the data is copied",
+      again: words.again,
+      hint: (file) =>
+        `No move starts with such copies, so they are in the plan since. Take ${ON_DEMAND_FIELDS} out of ${file} again. If \`opscrew provision\` already ran with them, check in the provider's console that none of their servers is left. Then run \`${words.again}\` again.`,
+    });
+  }
   await requireNoRemovedServers(deps, plan, { ...words, ending: NO_WINDOW });
   const names = new Set(["app", ...plan.processes.workers.map((worker) => worker.name)]);
   const others = new Set(plan.services.flatMap((service) => [service.name, poolerName(service)]));
@@ -225,14 +250,34 @@ function byHand(plan: DeployPlan, copies: readonly RunningCopy[], verb: "stop" |
 }
 
 /**
- * The command that stops or starts the timer of the controller that starts copies by itself (of
- * the web process, workers or both), when the plan has one; it would start a copy the user stopped
- * again within a minute.
+ * The copies the autoscaler starts and stops by itself, by server: `scaling.autoscale`'s web copies
+ * and each scaled worker's.
  */
-function controllerCommand(plan: DeployPlan, verb: "stop" | "start"): string | undefined {
-  const { autoscale, workerAutoscale } = plan.scaling ?? {};
-  if (autoscale === undefined && workerAutoscale === undefined) return undefined;
-  return `\`sudo systemctl ${verb} ${autoscaleTimer(plan.app.name)}\``;
+export function scaledCopies(plan: DeployPlan): RunningCopy[] {
+  const web = plan.scaling?.autoscale?.statelessCopies ?? [];
+  const workers = plan.scaling?.workerAutoscale?.workers ?? [];
+  return extraServers(plan)
+    .map((server) => ({
+      server,
+      services: [
+        ...(web.includes(server) ? ["app"] : []),
+        ...workers.filter(({ copies }) => copies.includes(server)).map(({ worker }) => worker),
+      ],
+    }))
+    .filter((copy) => copy.services.length > 0);
+}
+
+/** `copies` without those the autoscaler starts and stops by itself. */
+function byHandOnly(plan: DeployPlan, copies: readonly RunningCopy[]): RunningCopy[] {
+  const scaled = scaledCopies(plan);
+  return copies
+    .map(({ server, services }) => ({
+      server,
+      services: services.filter(
+        (name) => !scaled.some((copy) => copy.server === server && copy.services.includes(name)),
+      ),
+    }))
+    .filter((copy) => copy.services.length > 0);
 }
 
 /** Copies by server, as a message lists them. */
@@ -244,15 +289,16 @@ function whereText(copies: readonly RunningCopy[]): string {
 
 /** How to stop `copies` that still run at a move's window. */
 function stopHint(plan: DeployPlan, copies: readonly RunningCopy[], again: string): string {
-  const stop = byHand(plan, copies, "stop");
   if (!hasRemoteAppCopies(plan)) {
-    return `If the deploy that removes them has not run yet, merge its pull request and wait for it to succeed. Otherwise stop them by hand, as deploy: ${stop}. Then run \`${again}\` again.`;
+    return `If the deploy that removes them has not run yet, merge its pull request and wait for it to succeed. Otherwise stop them by hand, as deploy: ${byHand(plan, copies, "stop")}. Then run \`${again}\` again.`;
+  }
+  const others = byHandOnly(plan, copies);
+  // The window stops the autoscaler's own copies, and holds it so it starts none.
+  if (others.length === 0) {
+    return `Something other than OpsCrew started them. Run \`${again}\` again: it stops the copies that scale by themselves.`;
   }
   // A plan that still has the copies starts them again with its next deploy.
-  const timer = controllerCommand(plan, "stop");
-  return timer === undefined
-    ? `As deploy, stop them for the move: ${stop}. Then run \`${again}\` again. The deploy it runs starts them again.`
-    : `First stop the controller that starts copies by itself, as an administrator on the app's server: ${timer}. Then, as deploy, stop the copies for the move: ${stop}. Then run \`${again}\` again. The deploy it runs starts the copies again; once the move is finished, start the controller again: ${controllerCommand(plan, "start")}.`;
+  return `As deploy, stop them for the move: ${byHand(plan, others, "stop")}. Then run \`${again}\` again. The deploy it runs starts them again.`;
 }
 
 /** The stop for `copies` that still run at a move's window, with how to stop them. */
@@ -279,7 +325,8 @@ export async function requireCopiesStopped(
   words: WindowWords,
   copied = false,
 ): Promise<void> {
-  const copies = await runningCopies(deps, plan, services, words);
+  const running = await runningCopies(deps, plan, services, words);
+  const copies = words.stopsScaled === true ? byHandOnly(plan, running) : running;
   if (copies.length === 0) return;
   if (!copied) throw copiesStillRun(plan, copies, words.again);
   throw new OpsCrewError(
@@ -291,21 +338,17 @@ export async function requireCopiesStopped(
 
 /**
  * After a window that did not finish: that copies the user stopped by hand stay stopped until the
- * next deploy, with the commands that start them now. `undefined` for a plan without copies.
+ * next deploy, with the commands that start them now. `undefined` for a plan without copies, or
+ * with none but the autoscaler's, which the window stops and starts itself.
  */
 export function stoppedCopiesNote(plan: DeployPlan): string | undefined {
-  if (!hasRemoteAppCopies(plan)) return undefined;
-  const copies = appCopyServers(plan).map((server) => ({
-    server,
-    services: [
-      ...(plan.app.servers?.includes(server) === true ? ["app"] : []),
-      ...plan.processes.workers
-        .filter((worker) => worker.enabled !== false && worker.servers?.includes(server) === true)
-        .map((worker) => worker.name),
-    ],
-  }));
-  const timer = controllerCommand(plan, "start");
-  return `Copies you stopped by hand on other servers stay stopped until the finish deploys the app. To start them sooner, as deploy: ${byHand(plan, copies, "start")}.${timer === undefined ? "" : ` Start the controller again too, as an administrator on the app's server: ${timer}.`}`;
+  // Nobody stops a created copy by hand.
+  const copies = byHandOnly(
+    plan,
+    appCopies(plan).filter((copy) => !copy.created),
+  );
+  if (copies.length === 0) return undefined;
+  return `Copies you stopped by hand on other servers stay stopped until the finish deploys the app. To start them sooner, as deploy: ${byHand(plan, copies, "start")}.`;
 }
 
 /**
@@ -314,5 +357,5 @@ export function stoppedCopiesNote(plan: DeployPlan): string | undefined {
  */
 export function lostWritesNote(plan: DeployPlan, fresh: string): string | undefined {
   if (!hasRemoteAppCopies(plan)) return undefined;
-  return `If ${plan.app.name} also ran on ${listText(appCopyServers(plan).map(serverWords))} while the app's data was copied, what those copies wrote during the maintenance window may be missing on ${fresh}.`;
+  return `If ${plan.app.name} also ran on ${listText(copyWords(plan))} while the app's data was copied, what those copies wrote during the maintenance window may be missing on ${fresh}.`;
 }

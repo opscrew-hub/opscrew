@@ -75,12 +75,14 @@ export interface FakeHost {
   database?: Partial<Record<DatabaseQuery, DatabaseAnswer>>;
   /** psql's answer to the replication reading (057, its script on stdin); absent: psql fails. */
   replica?: string;
+  /** Any other command's answer; absent or undefined: it exits 1. */
+  other?: (command: string, input: string | undefined) => string | undefined;
 }
 
 /**
  * The servers by address: each answers the figures command, `secure`'s host checks (healthy unless
  * `checks` say), Prometheus's queries and advise's database queries (a quiet PostgreSQL unless
- * `database` says); any other command exits 1. An address not in `hosts` is
+ * `database` says); any other command as `other` says, else it exits 1. An address not in `hosts` is
  * out of reach, with ssh's message naming it.
  */
 export function fakeServers(hosts: Record<string, FakeHost>) {
@@ -117,7 +119,10 @@ export function fakeServers(hosts: Record<string, FakeHost>) {
         if (answer instanceof Error) throw answer;
         return { exitCode: check.id === "ufw" && answer !== "" ? 1 : 0, stdout: answer, stderr: "" };
       }
-      return { exitCode: 1, stdout: "", stderr: "" };
+      const other = fake.other?.(command, input);
+      return other === undefined
+        ? { exitCode: 1, stdout: "", stderr: "" }
+        : { exitCode: 0, stdout: other, stderr: "" };
     },
   });
   return { remote, commands };

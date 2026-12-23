@@ -23,6 +23,7 @@ import {
   projectLines,
   readProjectFiles,
   recordDomain,
+  requireMailDomain,
 } from "./project";
 import {
   applyAutoRenew,
@@ -96,9 +97,15 @@ export async function buyDomain(
     throw localhostNotSupported("`opscrew domain buy`");
   }
   if (files.plan !== undefined) requireNoMoveInProgress(files.plan);
-
   const recordFile = purchaseRecordPath(deps.paths);
   const record = await readPurchaseRecord(recordFile);
+  if (options.forgetPendingPurchase !== true) {
+    const started =
+      record?.domain === domain
+        ? startedEarlier(record, recordFile, registrarDashboard(record.registrar, deps.env))
+        : undefined;
+    requireMailDomain(files, domain, "opscrew domain buy", started);
+  }
   const command = buyCommandOf(domain, registrarId);
   if (options.forgetPendingPurchase === true && record === undefined) {
     throw new OpsCrewError(
@@ -151,6 +158,14 @@ export async function buyDomain(
     autoRenew: options.autoRenew,
     account: options.account,
   });
+}
+
+/**
+ * What to do with a purchase of `record.domain` that started before the project became a mail
+ * server for another domain: it can't be recorded here, and its note stops every other purchase.
+ */
+function startedEarlier(record: PurchaseRecord, recordFile: string, dashboard: string): string {
+  return `An earlier run started the purchase of ${record.domain}. When ${dashboard} lists it, run \`${buyCommandOf(record.domain, record.registrar)}\` in the repository of the app it is for: that sets it up and does not buy it again. Then delete ${recordFile}, OpsCrew's note about it here, so that this project can buy another domain. If it is not listed and you were not charged for it, run \`opscrew domain buy ${record.domain} --forget-pending-purchase\` instead.`;
 }
 
 /** The flow of the registrar a purchase is made with. */

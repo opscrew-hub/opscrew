@@ -60,7 +60,7 @@
     are unknown to it.
   - **Effort:** medium.
 
-- [ ] T10010 Verify, advise and the scheduled check know the scaling setups (after T10009, for
+- [x] T10010 Verify, advise and the scheduled check know the scaling setups (after T10009, for
   0.2.18; the founder, 2026-12-23: the released ones included)
   - **Owns:** `packages/agents/src/{verify,advise,secure}/**`,
     `packages/iac-templates/src/check/**`, `packages/iac-templates/check/**`, their tests, and
@@ -108,7 +108,7 @@
   - **Accept:** decision 11. Nothing changes before the refusal, which says how to scale back. After
     a move, the scheduled check's secret names every server.
   - **Effort:** medium.
-- [ ] T10014 One hold and the copy's lock (after Wave 1)
+- [x] T10014 One hold and the copy's lock (after Wave 1)
   - **Owns:** `packages/core/src/holds.ts`,
     `packages/connectors/ssh-host/src/{autoscale,autoscale-workers,crash-loop,copy-control,app-control}.ts`,
     `packages/agents/src/{app-control,replica,rotate,snapshot}/**`,
@@ -126,6 +126,22 @@
   - **Accept also (#520):** the window of `opscrew cloudflare move --finish` holds the controllers, so no
     autoscaler starts a copy while a bucket is copied. Without it, a copy that starts and ends between
     the window's looks isn't seen. The hold ends with the window, also when it rolls back.
+  - **Effort:** high.
+- [ ] T10022 Publish a promotion made during a Cloudflare move (after T10014)
+  - **Owns:** a new module in `packages/agents/src/provision/`, its call in `run.ts`, the texts in
+    `packages/agents/src/{cloudflare-move,replica}/**`, `docs/guide/{cloudflare-move,databases}.md`
+  - **Accept:** from #529's review. When the primary's server is lost after the switch of
+    `opscrew cloudflare move`, `db promote` works, but neither `provision` nor `move --finish` can go
+    on, so the deploys stay paused. `opscrew provision` then does only this, in this order: it
+    publishes the promoted files after their approval, with no call to Cloudflare or a server
+    provider; it stores every deploy secret the promotion changed, for every server, after a
+    `github-secrets` approval; and it lets the deploys go on. Without the second step the next deploy
+    writes the old primary's address back. `--plan-only` shows the same, a run that stops at any step
+    goes on when run again, and `move --finish` works afterwards.
+    Also `opscrew retarget` after the app's own server was lost with the primary on it: today it
+    creates the server, then refuses its first deploy because of the promotion's pause, which the
+    guide ends by hand. It ends that pause itself after the same checks as provision, or refuses
+    before it creates or stores anything.
   - **Effort:** high.
 - [ ] T10015 A controller that doesn't run is seen (after T10014)
   - **Owns:** the controllers' scripts for the run line, `packages/agents/src/status/controllers.ts`,
@@ -145,30 +161,62 @@
 
 ## Wave 2: servers on demand
 
-- [ ] T10017 (shared: plan-schema, contracts) The pool in the plan (after T10016)
+- [x] T10017 (shared: plan-schema, contracts) The pool in the plan (after T10016)
   - **Accept:** the amendment's points 7 to 9 and 12: provider, location and sizes, slots in the
     network, the most it can cost, and one function for all copies, which each command there uses.
     Pool copies are in neither `app.servers` nor `servers` today, so T10013's refusal of a move and
     `opscrew restore`'s check must use that function too.
   - **Effort:** high.
-- [ ] T10018 Hetzner's calls and probe (after T10017)
+- [x] T10018 Hetzner's calls and probe (after T10017)
   - **Accept:** list, create, delete, price and probe as one contract in `packages/contracts`. Points 5
-    and 13, DNS zones and Storage Boxes included. The OpenTofu pool root, its script and its
-    passphrase are removed.
+    and 13, DNS zones and Storage Boxes included. The OpenTofu pool root, its script, its
+    passphrase and its own addresses (`infra/pool.ts`) are removed.
   - **Effort:** high.
 - [ ] T10019 The pool program (after T10018)
   - **Accept:** points 4 to 7 against a fake provider: a lost answer, a failed create, a failed
     delete, an outage, a wrong clock, every file on `app` lost, and a price that rose.
+    Where started hours are billed whole, a slot gets no new server before the hour paid for its
+    last one has ended; without that record it waits a full hour. Otherwise a slot that is replaced
+    every 56 minutes pays about 797 hours a month, not the approved 744.
+    What the controller expects to spend is the environment's fixed cost plus the created copies,
+    rounded to cents. Today it counts `app`'s own server at the pool's price, so it can refuse a
+    copy that was approved. A pool whose cap equals the most that design quotes starts every copy.
+    The kept controller's calls to the removed `autoscale-pool-action.sh` are replaced, and `stop`'s
+    guard reads this program's own record instead of `.controllers/pool/.provisioned-copies`, which
+    nothing writes since T10018.
+    From T10018's review: a created server that isn't ready after a set time is deleted (a failed
+    first start leaves it off for good), and a price in another currency than the approved one is
+    refused, as the pool's project can belong to another account than `HCLOUD_TOKEN`'s. A create
+    that is refused, say for a size out of stock, waits longer before each next try.
   - **Effort:** xhigh.
 - [ ] T10020 A created copy (after T10019)
   - **Accept:** points 10 and 11. A deploy during a create, and a rotation, end with every copy on
-    the right release and settings.
+    the right release and settings. From #533's review, each of these reaches created copies, or
+    says why it needn't: `desiredAutoscaleOf`, `controlledCopies`, the edge's upstreams, a canary,
+    `rollback`, `values set` and deploy secrets.
+    - `opscrew db promote` works with created copies, also while the old primary's server is down:
+      that is when it is needed. T10017 refuses it and names `provision`, which must reach that
+      server.
+    - After `opscrew rotate deploy-key`, no created copy accepts the old key: it is replaced, or
+      the rotation refuses until it can be.
   - **Effort:** xhigh.
 - [ ] T10021 Removal, `destroy`, `status` and `drift` (after T10019)
   - **Accept:** points 15 and 16. A deletion that fails keeps the token and names what remains.
+    `verify`, `secure`, `logs` and the resource figures count created copies, or say that they
+    don't. The file that 0.2.17's `opscrew rotate controller-token` could write
+    (`/etc/opscrew/controllers/<app>/controller-token`) is deleted. From #533's review: the plan alone can't say that a created server is gone.
+    - A slot leaves the plan, and the pool's provider or location changes, only after the old list
+      is empty. Else the old provider's server bills on where no list is read, and two servers can
+      share a key and an address.
+    - Until then a record on this computer makes restore, promotion, rotation, `stop` and moves
+      refuse, also when the pool is already out of the plan and `provision` didn't run or failed.
+    - From T10018's review: `status` calls an outage at the provider an isolation alert. A probe
+      that couldn't be read is a note there, as in `drift`.
   - **Effort:** high.
 - [ ] T10008 Web and worker servers on demand (after T10017 to T10021)
-  - **Accept:** decision 9, FR-10010 and point 14. `on-demand` is accepted. The live test at
+  - **Accept:** decision 9, FR-10010 and point 14. `on-demand` is accepted. The rehearsal also catches
+    a read-only token, which the probe can't see at Hetzner, and `docs/guide/hetzner.md` says that
+    OpsCrew also reaches `api.hetzner.com`. The live test at
     Hetzner comes after the release (the founder, 2026-12-23): its steps and cost are in the pull
     request, and `docs/e2e-coverage.md` says "Not tested live". Until then the rehearsal (point 14)
     proves on each user's own account that a server can be made and deleted.

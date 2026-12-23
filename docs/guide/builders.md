@@ -25,8 +25,8 @@ this order:
 The same project always gets the same builder, and running design again with nothing changed
 changes nothing.
 
-A PHP app can also be served by Laravel Octane on FrankenPHP or by PHP-FPM behind nginx, in an
-image built from a Dockerfile OpsCrew writes for it. OpsCrew proposes that and never switches by
+A PHP app can also be served by Laravel Octane (on FrankenPHP, Swoole or RoadRunner), by PHP-FPM
+behind nginx or by RoadRunner, in an image built from a Dockerfile OpsCrew writes for it. OpsCrew proposes that and never switches by
 itself: see [PHP runtimes](php-runtimes.md).
 
 A Python app can also be served by a server you choose (Gunicorn, Uvicorn, Granian, Hypercorn or

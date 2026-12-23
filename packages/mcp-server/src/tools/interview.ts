@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import {
   ADVANCED_QUESTION_IDS,
   appDetectOptions,
+  asksDataCriticality,
   buildComponentQuestions,
   buildPortainerQuestions,
   buildQuestions,
@@ -29,11 +30,11 @@ import {
   readServerAddresses,
   repositoryPrivate,
   requestedProvider,
+  requireMailServerAvailable,
   resolveChosenProvider,
   runInterview,
   serverlessTargetsFor,
   skippedQuestionIdsForProvider,
-  storesData,
   withDeclaredFacts,
   withPlanSettings,
 } from "@opscrew/agents";
@@ -312,12 +313,16 @@ async function loadInterviewContext(phase: PhaseDeps, appKey: string | undefined
       ? undefined
       : (await appsOf(paths.root)).find((one) => one.key === appKey)?.dir;
   const { facts: detectedFacts, source } = await loadFacts(paths, appDir);
-  const facts = withDeclaredFacts(detectedFacts, await readDeclared(paths.files));
+  const declared = await readDeclared(paths.files);
+  requireMailServerAvailable(declared);
+  const facts = withDeclaredFacts(detectedFacts, declared);
   const previous = await loadPrevious(paths);
   // In a repository with several deployable folders, the first app's first question is
   // which one to deploy; a further app's folder is its record's.
   const { appCandidates } =
-    appKey === undefined ? await detectProjectDetails(paths.root) : { appCandidates: [] };
+    appKey === undefined && declared?.mailServer === undefined
+      ? await detectProjectDetails(paths.root)
+      : { appCandidates: [] };
   // The provider default follows the token that is set, as in `opscrew init`/`interview`.
   const inferredProvider = providerFromTokens(env);
   // The signing question says what signing makes public for this repository.
@@ -341,6 +346,7 @@ async function loadInterviewContext(phase: PhaseDeps, appKey: string | undefined
     ...(hosting !== undefined ? { hosting: true } : {}),
     ...(isPrivate !== undefined ? { repositoryPrivate: isPrivate } : {}),
     ...(serverless.length > 0 ? { serverless } : {}),
+    ...(declared?.mailServer === undefined ? {} : { mailServer: true }),
   };
   const allQuestions = buildQuestions(facts, previous, appCandidates, context);
   return {
@@ -440,11 +446,13 @@ export function registerInterviewTools(
         // How OpsCrew reached the user's own server or Portainer before (the defaults), if known.
         const recorded = await readServerAddresses(paths).catch(() => undefined);
         const server = recorded?.own;
+        const mail = context.mailServer === true;
         const showOwnServer = provider === undefined || provider === "own";
-        const showEncrypt = includeAdvanced && (provider === undefined || onOneServer(provider));
-        const showPortainer = provider === undefined || provider === "portainer";
+        const showEncrypt =
+          !mail && includeAdvanced && (provider === undefined || onOneServer(provider));
+        const showPortainer = !mail && (provider === undefined || provider === "portainer");
         const showHosting =
-          hosting !== undefined && (provider === undefined || provider === "hosting");
+          !mail && hosting !== undefined && (provider === undefined || provider === "hosting");
         // The follow-ups for a server the user already has (asked only when provider is "own").
         // Default mode asks only the 3 essential server.* prompts (host, user, key).
         const serverQuestions = !showOwnServer
@@ -476,10 +484,11 @@ export function registerInterviewTools(
             });
         const advancedItems = [
           "uptime",
-          ...(storesData(facts) ? ["backups/data criticality"] : []),
-          "image signing",
-          "deploy tags",
-          ...(provider === undefined || onOneServer(provider) ? ["data encryption"] : []),
+          ...(asksDataCriticality(facts, context) ? ["backups/data criticality"] : []),
+          ...(mail ? [] : ["image signing", "deploy tags"]),
+          ...(!mail && (provider === undefined || onOneServer(provider))
+            ? ["data encryption"]
+            : []),
           ...(showOwnServer
             ? [
                 "advanced server connection options (SSH port, home server, Cloudflare tunnel/proxy, sharing another app's server)",

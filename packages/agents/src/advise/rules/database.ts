@@ -6,6 +6,7 @@
  * read in full that may miss an index (named, never an index to apply).
  */
 import { plural } from "@opscrew/core";
+import { STANDBY_ALERTS } from "@opscrew/iac-templates";
 import { REBUILD_COMMAND } from "../../replica/commands";
 import { sizeText } from "../../retarget/texts";
 import { databaseWords, STATEMENT_TIMEOUT_MS } from "../database";
@@ -325,22 +326,24 @@ function indexProposals(db: DatabaseReading): Proposal[] {
 /**
  * A standby's slot (057, plan.md design 6.): at `unreserved` the primary keeps more changes for the
  * standby than its limit allows and may drop the ones it still needs, so a warning with the bytes
- * left (`safe_wal_size`) and what to check; at `lost` it dropped them, so the standby must be
- * copied again. Nothing at `reserved` or `extended`.
+ * left (`safe_wal_size`) and what to check; at `lost` it dropped them, or it has no such slot,
+ * so the standby must be copied again. With a slot in order, a standby that isn't connected to its primary. Nothing for a
+ * connected one at `reserved` or `extended`. The scheduled check says the same ({@link STANDBY_ALERTS}).
  */
 function replicaFindings(replica: ReplicaReading, flags: string): Proposal[] {
-  const status = replica.slot?.walStatus;
+  // Without its slot the primary keeps nothing for it: `status` and the scheduled check say so too.
+  const status = replica.slot === undefined ? "lost" : replica.slot.walStatus;
   const words = databaseWords(replica.server, replica.service);
   if (status === "unreserved") {
     const left = replica.slot?.safeWalBytes ?? 0;
     return [
       {
         ...finding(replica, "replica-unreserved", "now"),
-        title: `Check the standby (server ${replica.standby}) of ${words}: it is falling too far behind`,
+        title: `Check the standby (server ${replica.standby}) of ${words}: it ${STANDBY_ALERTS.unreserved.title}`,
         reasons: [
           measured(
             replica,
-            "The standby is so far behind that the primary keeps more changes for it than the replica's limit (`maxSlotWalKeepGb`) and may soon drop changes it still needs. Then the standby can no longer catch up",
+            STANDBY_ALERTS.unreserved.what,
             left > 0
               ? `${sizeText(left)} can still be written before that`
               : "the primary's next checkpoint may drop them",
@@ -358,13 +361,21 @@ function replicaFindings(replica: ReplicaReading, flags: string): Proposal[] {
       {
         ...finding(replica, "replica-lost", "soon"),
         title: `Copy the standby (server ${replica.standby}) of ${words} again`,
-        reasons: [
-          measured(
-            replica,
-            "The primary no longer keeps the changes the standby needs, so the standby can no longer catch up and must be copied again. The primary itself keeps running",
-          ),
-        ],
+        reasons: [measured(replica, STANDBY_ALERTS.lost.what)],
         apply: { kind: "command", command: `${REBUILD_COMMAND}${flags}` },
+      },
+    ];
+  }
+  if (replica.state === "notConnected") {
+    return [
+      {
+        ...finding(replica, "replica-stopped", "soon"),
+        title: `Check the standby (server ${replica.standby}) of ${words}: it ${STANDBY_ALERTS.stopped.title}`,
+        reasons: [measured(replica, STANDBY_ALERTS.stopped.what)],
+        apply: {
+          kind: "manual",
+          text: `Check that server ${replica.standby} is on and that its database runs (\`opscrew status${flags}\` shows the replica's state). A standby that connects again catches up by itself`,
+        },
       },
     ];
   }

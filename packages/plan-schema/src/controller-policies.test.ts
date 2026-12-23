@@ -499,14 +499,37 @@ describe("058 controller policy schemas (plan-schema)", () => {
     }
   });
 
-  it("validates on-demand cloud pools against provider controllerToken declaration and probe (ADR 0042 v2)", async () => {
+  it("validates on-demand cloud pools against the pool's provider and its token's probe (ADR 0042 v2)", async () => {
     const base = await basePlan();
-    const onDemandPlan = DeployPlanSchema.parse({
-      ...base,
-      services: [],
-      scaling: { loadBalancer: { kind: "edge", policy: "least_conn" } },
-      observability: { ...base.observability, check: { enabled: true } },
-    });
+    // Written over the parsed plan: a plan refuses the pool until on-demand is built (T10008).
+    const onDemandPlan = {
+      ...DeployPlanSchema.parse({
+        ...base,
+        services: [],
+        scaling: { loadBalancer: { kind: "edge", policy: "least_conn" } },
+        network: networkFor([]),
+        observability: { ...base.observability, check: { enabled: true } },
+      }),
+      scaling: {
+        loadBalancer: { kind: "edge" as const, policy: "least_conn" as const },
+        pool: {
+          provider: "hetzner" as const,
+          location: "fsn1",
+          sizes: [
+            {
+              runs: "app",
+              serverType: "cx22",
+              hourlyPrice: {
+                amount: 0.008,
+                currency: "EUR" as const,
+                asOf: "2026-12-23T10:00:00Z",
+              },
+            },
+          ],
+          slots: ["pool-1", "pool-2"].map((name, i) => ({ name, address: `10.200.4.${i + 20}` })),
+        },
+      },
+    };
     const planWithServer = DeployPlanSchema.parse({
       ...base,
       app: { ...base.app, servers: ["web-2"] },
@@ -556,24 +579,36 @@ describe("058 controller policy schemas (plan-schema)", () => {
         autoscale: onDemandPolicy,
         fullPoolMonthlyCost: { amount: 12, currency: "EUR" },
       }).join(" "),
-    ).toContain("probeControllerToken");
+    ).toContain("nothing else");
 
-    // Refuses a provider that does not declare controllerToken
-    const nonPoolPlan = {
-      ...onDemandPlan,
-      target: {
-        ...onDemandPlan.target,
-        provider: "contabo" as const,
-      },
-    } as unknown as typeof onDemandPlan;
-    expect(
-      controllerInstallIssues(nonPoolPlan, {
-        ...CLEAN_ISOLATION,
-        autoscale: onDemandPolicy,
-        controllerTokenProbed: true,
-        fullPoolMonthlyCost: { amount: 12, currency: "EUR" },
-      }).join(" "),
-    ).toContain("controllerToken");
+    // The pool's provider counts, not the app's (amendment of 2026-12-23, point 8)
+    const onContabo = (part: "target" | "pool") =>
+      ({
+        ...onDemandPlan,
+        ...(part === "target"
+          ? { target: { ...onDemandPlan.target, provider: "contabo" } }
+          : {
+              scaling: {
+                ...onDemandPlan.scaling,
+                pool: { ...onDemandPlan.scaling.pool, provider: "contabo" },
+              },
+            }),
+      }) as unknown as typeof onDemandPlan;
+    const facts = {
+      ...CLEAN_ISOLATION,
+      autoscale: onDemandPolicy,
+      controllerTokenProbed: true,
+      fullPoolMonthlyCost: { amount: 12, currency: "EUR" as const },
+    };
+    expect(controllerInstallIssues(onContabo("target"), facts)).toEqual([]);
+    expect(controllerInstallIssues(onContabo("pool"), facts).join(" ")).toContain(
+      'scaling.pool.provider can\'t be "contabo"',
+    );
+
+    // Refuses a plan without the pool's fields
+    expect(controllerInstallIssues({ ...onDemandPlan, scaling: {} }, facts).join(" ")).toContain(
+      "scaling.pool is required",
+    );
 
     // Refuses copy name colliding with persistent plan.servers
     expect(
@@ -583,7 +618,7 @@ describe("058 controller policy schemas (plan-schema)", () => {
         controllerTokenProbed: true,
         fullPoolMonthlyCost: { amount: 12, currency: "EUR" },
       }).join(" "),
-    ).toContain("already declared in plan.servers");
+    ).toContain("already in servers");
 
     // Refuses billing: "kept" on an on-demand pool
     expect(

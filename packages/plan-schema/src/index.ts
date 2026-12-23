@@ -152,6 +152,8 @@ export {
   JsRuntimeSchema,
 } from "./js-runtime";
 export { ENABLED_JS_RUNTIMES } from "./js-runtime-gate";
+export * from "./mail-server";
+export { mailServerEnabled } from "./mail-server-gate";
 export {
   MIGRATION_TOOLS,
   type Migrations,
@@ -168,9 +170,14 @@ export {
   type PhpFramework,
   type PhpRuntime,
   PhpRuntimeSchema,
+  phpBuildIssues,
 } from "./php-runtime";
 export {
+  type AppCopy,
+  type AppCopyFields,
+  appCopies,
   appCopyServers,
+  createdCopies,
   DeviceNameSchema,
   GRANTABLE_KINDS,
   hasRemoteAppCopies,
@@ -196,7 +203,9 @@ export {
   type ReplicaRecord,
   ReplicaRecordSchema,
   replicasOn,
+  SERVER_ADDRESS_RANGE,
   serverOfService,
+  serversRunning,
   servicesOn,
   TAILSCALE_INTERFACE,
   WIREGUARD_FIRST_PORT,
@@ -205,8 +214,10 @@ export {
   workerServers,
 } from "./placement";
 export * from "./plan";
+export * from "./pool";
 export {
   allPublicPortsOf,
+  firewallPortsOf,
   formatPublicPort,
   hasMailPublicPorts,
   MAIL_PUBLIC_PORTS,

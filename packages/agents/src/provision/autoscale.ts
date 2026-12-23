@@ -17,6 +17,7 @@ import {
   type AutoscaleFacts,
   applyHostPlan,
   autoscaleRecipeText,
+  COPY_CONTROL_KEY_COMMENT,
   COPY_CONTROL_PRIVATE_KEY_REL,
   copyControlPublicKeySha256,
   type DesiredAutoscale,
@@ -41,11 +42,18 @@ import {
   shellQuote,
   workflowStepPaths,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, onOneServer, workflowPathFor } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  onOneServer,
+  poolMonthlyMost,
+  poolServers,
+  workflowPathFor,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { convertMoney, roundCents } from "../design/cost";
+import { convertedNote, convertMoney, convertMoneyUp, roundCents } from "../design/cost";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
-import { loginShell } from "../shared/servers";
+import { extraServers, loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
 import {
   clearApprovedControllerHash,
@@ -115,10 +123,12 @@ export function knownHostLineForAddress(
 
 /**
  * Builds the dated pricing table and full-pool monthly cost figure required by ADR 0042 D8 &
- * decided point 3 from `plan.cost` (converted into `policy.monthlyBudgetCap.currency`).
+ * decided point 3 from `plan.cost` (converted into `policy.monthlyBudgetCap.currency`). For copies
+ * on demand the figure is the most the environment can cost (amendment of 2026-12-23, point 7), and
+ * a copy costs what the dearest web server of the pool does in a whole month.
  */
 export function autoscalePricingOf(
-  plan: Pick<DeployPlan, "target" | "servers" | "cost" | "scaling">,
+  plan: Pick<DeployPlan, "app" | "processes" | "target" | "servers" | "cost" | "scaling">,
   nowIso?: string,
 ): {
   pricing: DesiredWebAutoscale["pricing"];
@@ -129,6 +139,7 @@ export function autoscalePricingOf(
     throw new OpsCrewError("INVALID_INPUT", "Plan has no scaling.autoscale policy.");
   }
   const currency = policy.monthlyBudgetCap.currency;
+  if (policy.poolMode === "on-demand") return onDemandPricingOf(plan, currency, nowIso);
   const provider = plan.target.provider;
   const serverType =
     provider === "own"
@@ -186,18 +197,62 @@ export function autoscalePricingOf(
 }
 
 /**
+ * {@link autoscalePricingOf} for web copies on demand. The controller counts `app` as one of the
+ * copies, so its share comes off the fixed cost.
+ */
+function onDemandPricingOf(
+  plan: Pick<DeployPlan, "app" | "processes" | "cost" | "scaling">,
+  currency: "EUR" | "USD",
+  nowIso?: string,
+): ReturnType<typeof autoscalePricingOf> {
+  const web = poolServers(plan).filter((server) => server.runs === APP_SERVER);
+  const pool = plan.scaling?.pool;
+  const [first] = web;
+  const most = poolMonthlyMost(plan, APP_SERVER);
+  if (pool === undefined || first === undefined || most === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The plan has no prices for the servers scaling.autoscale creates on demand. Nothing was changed.",
+      { hint: "Run `opscrew design`, which adds them, then try again." },
+    );
+  }
+  // Every web server has the same type.
+  const each = { amount: most.amount / web.length, currency: most.currency };
+  const unitMonthlyCost = convertMoneyUp(each, currency).amount;
+  const { amount, asOf } = poolCostOf(plan, currency, nowIso);
+  return {
+    pricing: {
+      billing: "per-copy",
+      provider: pool.provider,
+      serverType: first.serverType,
+      unitMonthlyCost,
+      fixedMonthlyCost: roundCents(Math.max(0, amount - unitMonthlyCost * (1 + web.length))),
+      currency,
+      asOf: [asOf, first.hourlyPrice.asOf.slice(0, 10)].sort()[0] ?? asOf,
+    },
+    fullPoolMonthlyCost: { amount, currency },
+  };
+}
+
+/**
  * Each scaled worker's copy servers' monthly cost, in the cap's currency, from the plan's own
- * per-server cost lines (100, plan decision 3): 0 for a server the user already pays for. A worker
- * with a cloud server the plan has no price for is left out, which the install check refuses.
+ * per-server cost lines (100, plan decision 3): 0 for a server the user already pays for, and the
+ * most its servers on demand can cost. A worker with a server the plan has no price for is left
+ * out, which the install check refuses.
  */
 export function workerMonthlyCostsOf(
-  plan: Pick<DeployPlan, "servers" | "cost" | "scaling">,
+  plan: Pick<DeployPlan, "app" | "processes" | "servers" | "cost" | "scaling">,
 ): Record<string, number> {
   const policy = plan.scaling?.workerAutoscale;
   if (policy === undefined) return {};
   const { currency } = policy.monthlyBudgetCap;
   const costs: Record<string, number> = {};
   for (const { worker, copies } of policy.workers) {
+    if (policy.poolMode === "on-demand") {
+      const most = poolMonthlyMost(plan, worker);
+      if (most !== undefined) costs[worker] = convertMoneyUp(most, currency).amount;
+      continue;
+    }
     let total = 0;
     for (const name of copies) {
       if (plan.servers?.find((s) => s.name === name)?.target.provider === "own") continue;
@@ -210,19 +265,33 @@ export function workerMonthlyCostsOf(
   return costs;
 }
 
-/** The whole environment's monthly cost in `currency`, and the date of its prices. */
+/**
+ * The whole environment's monthly cost in `currency`, with the most its servers on demand can cost,
+ * and the date of its prices.
+ */
 function poolCostOf(
-  plan: Pick<DeployPlan, "cost">,
+  plan: Pick<DeployPlan, "app" | "processes" | "cost" | "scaling">,
   currency: "EUR" | "USD",
   nowIso?: string,
 ): { amount: number; asOf: string } {
   const monthly = plan.cost?.monthly;
+  const most = poolMonthlyMost(plan);
+  const onDemand = most === undefined ? 0 : convertMoneyUp(most, currency).amount;
+  // The most copies on demand can cost is rounded up; a kept pool's cost to the nearest cent.
+  const convert = most === undefined ? convertMoney : convertMoneyUp;
   return {
     amount: roundCents(
-      Math.max(0, monthly === undefined ? 0 : convertMoney(monthly, currency).amount),
+      Math.max(0, monthly === undefined ? 0 : convert(monthly, currency).amount) + onDemand,
     ),
     asOf: (plan.cost?.asOf ?? nowIso ?? new Date().toISOString()).slice(0, 10),
   };
+}
+
+/** What an approval of copies on demand adds when the fixed cost is in another currency. */
+function convertedCostNote(plan: Pick<DeployPlan, "cost">, currency: "EUR" | "USD"): string {
+  const monthly = plan.cost?.monthly;
+  if (monthly === undefined || monthly.currency === currency) return "";
+  return `; what always runs is ${convertedNote(monthly)}`;
 }
 
 /** What the approval says about the workers the controller scales (feature 100). */
@@ -246,7 +315,9 @@ function workerApprovalDetails(
           : `, each copy ${count} containers (count: ${count}), so ${w.minCopies * count} to ${w.maxCopies * count} in all`;
       return `Worker "${worker}" of ${plan.app.name}: minCopies=${w.minCopies}, maxCopies=${w.maxCopies}${each}, copies on [${[APP_SERVER, ...w.copies].join(", ")}] in this order, backlog in ${backlog.unit} (more above ${backlog.scaleOutAbove}, fewer below ${backlog.scaleInBelow}, for ${backlog.sustainedSeconds}s), cooldownSeconds=${w.cooldownSeconds}s, monthlyShare=${w.monthlyShare.amount} ${w.monthlyShare.currency}/mo (its copy servers cost ${cost === undefined ? "an unknown amount" : `${cost.toFixed(2)} ${currency}`}), allowScaleInRemoval=${w.allowScaleInRemoval}. Backlog command, at most ${backlog.timeoutSeconds}s every ${interval}s: ${backlog.command}`;
     }),
-    `Workers' monthlyBudgetCap=${amount} ${currency}/mo; the environment costs ${total.amount.toFixed(2)} ${currency}/mo as of ${total.asOf}, whether a worker's copy runs or not: every server stays yours, so scaling workers saves no money.`,
+    policy.poolMode === "on-demand"
+      ? `Workers' monthlyBudgetCap=${amount} ${currency}/mo; the environment costs at most ${total.amount.toFixed(2)} ${currency}/mo as of ${total.asOf}, with every server on demand running the whole month${convertedCostNote(plan, currency)}.`
+      : `Workers' monthlyBudgetCap=${amount} ${currency}/mo; the environment costs ${total.amount.toFixed(2)} ${currency}/mo as of ${total.asOf}, whether a worker's copy runs or not: every server stays yours, so scaling workers saves no money.`,
     `A backlog command runs on server "${APP_SERVER}" in a container of its worker's own service, with that worker's image, values, network and memory limit. Whoever can change the app's image can change what the command does. OpsCrew keeps nothing it prints but one number.`,
     "A worker that is stopped gets its own stop signal and grace period to finish its job, and nothing else changes for it until it has stopped.",
     ...policy.workers
@@ -293,7 +364,7 @@ export function autoscaleApprovalDetails(
   const priceSummary =
     pricing.billing === "kept"
       ? `kept pool ${pricing.monthlyTotal.toFixed(2)} ${pricing.currency}/mo (${pricing.provider}/${pricing.serverType}, as of ${pricing.asOf})`
-      : `${pricing.unitMonthlyCost.toFixed(2)} ${pricing.currency}/copy/mo + ${pricing.fixedMonthlyCost.toFixed(2)} fixed (${pricing.provider}/${pricing.serverType}, as of ${pricing.asOf})`;
+      : `${pricing.unitMonthlyCost.toFixed(2)} ${pricing.currency}/copy/mo + ${pricing.fixedMonthlyCost.toFixed(2)} fixed (${pricing.provider}/${pricing.serverType}, as of ${pricing.asOf})${policy.poolMode === "on-demand" ? convertedCostNote(plan, pricing.currency) : ""}`;
   const lines = [
     AUTOSCALE_CREDENTIAL_DISCLOSURE,
     ...(policy.billing === "kept" ? [AUTOSCALE_V1_NO_SAVINGS_NOTICE] : []),
@@ -660,6 +731,86 @@ export function buildCopyKeyMisplacedProbeCommand(): string {
   return `sh -c ${shellQuote(body)}`;
 }
 
+/** Read-only: whether `app`'s server has the controller's key, which stays there once it was made. */
+function buildCopyKeyMadeProbeCommand(app: string): string {
+  const key = shellQuote(`/srv/apps/${app}/${COPY_CONTROL_PRIVATE_KEY_REL}`);
+  return `sh -c ${shellQuote(`if [ -f ${key} ]; then echo copy_key_made:yes; else echo copy_key_made:no; fi`)}`;
+}
+
+/**
+ * Read-only: the apps whose copy-control key line a server has, one `copy_key:<app>` line each,
+ * then `copy_keys:read`. A file that can't be read fails: it says nothing about the key.
+ */
+export function buildCopyKeysProbeCommand(): string {
+  const body = [
+    "set -eu",
+    'h="$(getent passwd deploy | cut -d: -f6)" || h=',
+    'ak="$h/.ssh/authorized_keys"',
+    'if [ -n "$h" ] && [ -e "$ak" ]; then',
+    '  keys="$(cat "$ak")"',
+    `  printf '%s\\n' "$keys" | sed -n 's/^.*[[:space:]]${COPY_CONTROL_KEY_COMMENT}\\([a-z0-9][a-z0-9-]*\\)$/copy_key:\\1/p'`,
+    "fi",
+    "echo copy_keys:read",
+  ].join("\n");
+  return `sh -c ${shellQuote(body)}`;
+}
+
+/**
+ * Takes the controller's key line off every server that runs no copies any more (T10014). Call it
+ * only once the controller's new recipe is in place, or no controller is: until then the installed
+ * one may still have a copy there to stop. A failure is said and never stops the run: the next
+ * provision looks at every server again, so nothing has to be remembered.
+ */
+async function removeLeftCopyKeys(
+  deps: PhaseDeps,
+  input: Parameters<typeof applyAutoscaleController>[1],
+  copyShell: (server: string) => Promise<RemoteExec>,
+  apply: HostAdapterApi["apply"],
+): Promise<HostPlanOutcome[]> {
+  const { app } = input.plan;
+  const controlled = new Set(controlledCopies(input.plan).map((copy) => copy.name));
+  const outcomes: HostPlanOutcome[] = [];
+  for (const server of extraServers(input.plan).filter((name) => !controlled.has(name))) {
+    try {
+      const remote = await copyShell(server);
+      const probe = await remote.run(buildCopyKeysProbeCommand(), { timeoutMs: 30_000 });
+      if (probe.exitCode !== 0 || !/^copy_keys:read$/m.test(probe.stdout)) {
+        throw new Error(`its SSH keys could not be read (exit ${probe.exitCode})`);
+      }
+      const keys = [...probe.stdout.matchAll(/^copy_key:(.+)$/gm)].map((match) => match[1]);
+      if (!keys.includes(app.name)) continue;
+      outcomes.push(
+        await approveAndApplyHostPlan(deps, {
+          plan: planCopyControl({
+            app: app.name,
+            enabled: false,
+            currentPresent: true,
+            // The command stays while another app's key runs it.
+            removeScript: keys.every((name) => name === app.name),
+          }),
+          remote,
+          apply,
+          verifyLogin: async () => true,
+          title: `Remove the autoscaling controller's key from server "${server}", which no longer runs copies of "${app.name}" that scale`,
+          server: `server "${server}"`,
+          planOf: `copy-control on "${server}"`,
+          upToDate: `Server "${server}" has no copy-control key for "${app.name}".`,
+          command: input.command,
+          phase: input.phase,
+          ...(input.planOnly === true ? { planOnly: true } : {}),
+          secrets: async () => ({}),
+          applying: `Removing the autoscaling controller's key from server "${server}"`,
+        }),
+      );
+    } catch (error) {
+      deps.reporter.warn(
+        `Server "${server}" may still accept the autoscaling controller's key, which can only start, stop and read this app's copies there, and which nothing uses any more: ${deps.redactor.redact(error instanceof Error ? error.message : String(error))}. \`${input.command}\` tries again at its next run.`,
+      );
+    }
+  }
+  return outcomes;
+}
+
 async function defaultInspectServerContext(
   remote: RemoteExec,
   app: string,
@@ -717,7 +868,9 @@ export async function applyAutoscaleController(
     enabled ||
     input.host?.inspectApp !== undefined ||
     (input.hadAutoscale ?? (await hadAutoscaleController(deps)));
-  if (!enabled && !hadAutoscale) return [];
+  // A server can still have the controller's key from an earlier run or version, in an app with
+  // extra servers.
+  if (!enabled && !hadAutoscale && extraServers(plan).length === 0) return [];
 
   if (enabled) {
     await requireDeployWorkflowSupportsAutoscale(deps.paths.root, plan, deps.runner);
@@ -727,6 +880,12 @@ export async function applyAutoscaleController(
     input.host?.appRemote !== undefined
       ? await input.host.appRemote()
       : await deployShell(deps, plan, input.services);
+  if (!hadAutoscale) {
+    const made = await appRemote?.run(buildCopyKeyMadeProbeCommand(plan.app.name), {
+      timeoutMs: 15_000,
+    });
+    if (made === undefined || !/^copy_key_made:yes$/m.test(made.stdout)) return [];
+  }
   if (appRemote === undefined) {
     if (input.planOnly === true) {
       deps.reporter.info(
@@ -758,6 +917,11 @@ export async function applyAutoscaleController(
   const baseApply = input.host?.apply ?? input.services.own?.host?.apply ?? applyHostPlan;
   const phrase = autoscaleConfirmPhrase(plan);
   const outcomes: HostPlanOutcome[] = [];
+  const apply: HostAdapterApi["apply"] = (r, p, opts) => baseApply(r, p, { ...opts, rootImage });
+  const copyShell = async (server: string) =>
+    input.host?.copyRemote !== undefined
+      ? await input.host.copyRemote(server)
+      : (await loginShell(deps, plan, server, input.services)).remote;
 
   if (!enabled) {
     const installed = appCtx.autoscaleFacts?.instances.some(
@@ -768,7 +932,7 @@ export async function applyAutoscaleController(
     if (!installed) {
       // Nothing to remove: forget the recorded recipe, so later runs don't look for it again.
       if (input.planOnly !== true) await clearApprovedControllerHash(deps.paths, "autoscale");
-      return [];
+      return removeLeftCopyKeys(deps, input, copyShell, apply);
     }
     const removePlan = planAutoscale({
       app: plan.app.name,
@@ -779,7 +943,7 @@ export async function applyAutoscaleController(
     const outcome = await approveAndApplyHostPlan(deps, {
       plan: removePlan,
       remote: appRemote,
-      apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
+      apply,
       verifyLogin: async () => true,
       title: `Remove bounded autoscaling controller for "${plan.app.name}"`,
       server: "the app server",
@@ -797,6 +961,9 @@ export async function applyAutoscaleController(
       await clearApprovedControllerHash(deps.paths, "autoscale");
     }
     outcomes.push(outcome);
+    if (outcome.applied || input.planOnly === true) {
+      outcomes.push(...(await removeLeftCopyKeys(deps, input, copyShell, apply)));
+    }
     return outcomes;
   }
 
@@ -809,10 +976,7 @@ export async function applyAutoscaleController(
   let copyKeyMisplaced = appCtx.copyKeyMisplaced;
 
   for (const { name: copyServer } of copies) {
-    const copyRemote =
-      input.host?.copyRemote !== undefined
-        ? await input.host.copyRemote(copyServer)
-        : (await loginShell(deps, plan, copyServer, input.services)).remote;
+    const copyRemote = await copyShell(copyServer);
     copyRemotes.set(copyServer, copyRemote);
 
     const extra = plan.servers?.find((s) => s.name === copyServer);
@@ -884,7 +1048,7 @@ export async function applyAutoscaleController(
     const copyOutcome = await approveAndApplyHostPlan(deps, {
       plan: copyPlan,
       remote: copyRemote,
-      apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
+      apply,
       verifyLogin: async () => true,
       title: `Install copy-control command on server "${copyServer}" for "${plan.app.name}"`,
       server: `server "${copyServer}"`,
@@ -923,7 +1087,7 @@ export async function applyAutoscaleController(
   const autoscaleOutcome = await approveAndApplyHostPlan(deps, {
     plan: hostPlan,
     remote: appRemote,
-    apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
+    apply,
     verifyLogin: async () => true,
     title: `Install bounded autoscaling controller for "${plan.app.name}"`,
     server: "the app server",
@@ -939,13 +1103,15 @@ export async function applyAutoscaleController(
     secrets: async () => ({}),
     applying: `Installing bounded autoscaling controller for "${plan.app.name}"`,
   }).catch(stillEarlier);
-  if (
-    input.planOnly !== true &&
-    (autoscaleOutcome.applied || hostPlan.steps.every((step) => step.state === "in-place"))
-  ) {
+  const inPlace =
+    autoscaleOutcome.applied || hostPlan.steps.every((step) => step.state === "in-place");
+  if (inPlace && input.planOnly !== true) {
     const recipeSha256 = sha256Hex(autoscaleRecipeText(plan.app.name, desired));
     await recordApprovedControllerHash(deps.paths, "autoscale", recipeSha256);
   }
   outcomes.push(autoscaleOutcome);
+  if (inPlace || input.planOnly === true) {
+    outcomes.push(...(await removeLeftCopyKeys(deps, input, copyShell, apply)));
+  }
   return outcomes;
 }

@@ -64,6 +64,7 @@ import {
   trackedFiles,
   writeRenderedFiles,
 } from "../shared";
+import { requireDeploysRun } from "../shared/deploy-pause";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { runningVersions, versionBuild } from "../status/site";
 import { planBounded, planThenApply } from "./plans";
@@ -438,7 +439,7 @@ export interface DeployRunTexts {
 export async function runDeployWorkflow(
   deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor">,
   github: {
-    api: Pick<RetargetGitHubApi, "dispatchWorkflow" | "waitForWorkflowRun">;
+    api: Pick<RetargetGitHubApi, "dispatchWorkflow" | "waitForWorkflowRun" | "getRepoVariable">;
     owner: string;
     repo: string;
   },
@@ -451,6 +452,11 @@ export async function runDeployWorkflow(
   const ref = plan.cicd.branch;
   const unchanged = texts.unchanged === undefined ? "" : ` ${texts.unchanged}`;
   const environment = texts.environment;
+  const paused = {
+    ...(texts.unchanged === undefined ? {} : { unchanged: texts.unchanged }),
+    next: texts.failedHint,
+  };
+  await requireDeploysRun(github, plan, paused);
   deps.reporter.step(`Running the deploy workflow (${workflowFile} on ${ref}) ${texts.purpose}`);
   let run: Awaited<ReturnType<RetargetGitHubApi["waitForWorkflowRun"]>>;
   try {
@@ -502,6 +508,7 @@ export async function runDeployWorkflow(
       { hint: texts.unsuccessfulHint },
     );
   }
+  await requireDeploysRun(github, plan, { ...paused, ran: true });
   deps.reporter.success(`The deploy workflow succeeded (${run.htmlUrl}).`);
   return run.id;
 }

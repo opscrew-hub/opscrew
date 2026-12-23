@@ -21,5 +21,12 @@
     "minGb": 5,
     "maxGb": 15000,
     "resize": "unknown"
+  },
+  "outgoingMail": {
+    "port25": "on-request",
+    "page": "https://www.scaleway.com/en/docs/instances/how-to/send-emails-from-your-instance/",
+    "requires": "Ports 25, 465 and 587 are closed until SMTP is enabled on the server's security group, which may need a validated account.",
+    "reverseDns": "Set it to the mail server's name on the server's IP address, through the provider's console or API.",
+    "reverseDnsPage": "https://www.scaleway.com/en/docs/instances/how-to/configure-reverse-dns/"
   }
 }

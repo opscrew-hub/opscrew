@@ -21,6 +21,12 @@ describe("LinodeCatalog and StaticLinodeCatalog", () => {
         disk: 51200,
         price: { hourly: 0.018, monthly: 12 },
         region_prices: [{ id: "br-gru", hourly: 0.025, monthly: 16.8 }],
+        addons: {
+          backups: {
+            price: { hourly: 0.004, monthly: 2.5 },
+            region_prices: [{ id: "br-gru", hourly: 0.005, monthly: 3.5 }],
+          },
+        },
       },
       {
         id: "g6-dedicated-2",
@@ -30,6 +36,12 @@ describe("LinodeCatalog and StaticLinodeCatalog", () => {
         memory: 4096,
         disk: 81920,
         price: { hourly: 0.054, monthly: 36 },
+        addons: {
+          backups: {
+            price: { hourly: 0.008, monthly: 5 },
+            region_prices: [{ id: "br-gru", hourly: 0.01, monthly: null }],
+          },
+        },
       },
       // Real Akamai Cloud hourly-only GPU plan (skipped class, monthly: null must not break page).
       {
@@ -138,6 +150,13 @@ describe("LinodeCatalog and StaticLinodeCatalog", () => {
       available: false,
     });
 
+    // Each plan's own backup price; none where the API gives none.
+    expect(usEast.map((o) => o.backupsMonthly)).toEqual([
+      { amount: 2.5, currency: "USD" },
+      { amount: 5, currency: "USD" },
+      undefined,
+    ]);
+
     // Regional overrides apply cleanly, including hourly-only overrides (0.098 * 730 = 71.54).
     const gruOffers = await catalog.listOffers("br-gru");
     expect(gruOffers.find((o) => o.id === "g6-standard-1")?.monthly).toEqual({
@@ -149,6 +168,13 @@ describe("LinodeCatalog and StaticLinodeCatalog", () => {
       monthly: { amount: 71.54, currency: "USD" },
       available: true,
     });
+
+    // The region's backup price, and never the base one where the region's is null.
+    expect(gruOffers.find((o) => o.id === "g6-standard-1")?.backupsMonthly).toEqual({
+      amount: 3.5,
+      currency: "USD",
+    });
+    expect(gruOffers.find((o) => o.id === "g6-dedicated-2")?.backupsMonthly).toBeUndefined();
 
     // Unknown regions return an empty offer list rather than synthetic available offers.
     expect(await catalog.listOffers("unknown-region")).toEqual([]);
@@ -175,6 +201,16 @@ describe("LinodeCatalog and StaticLinodeCatalog", () => {
     const offers = await catalog.listOffers("se-sto");
     expect(offers.length).toBeGreaterThanOrEqual(5);
     expect(offers.every((o) => o.location === "se-sto" && o.source === "static")).toBe(true);
+    expect(offers.map((o) => [o.id, o.backupsMonthly?.amount])).toEqual([
+      ["g6-nanode-1", 2],
+      ["g6-standard-1", 2.5],
+      ["g6-standard-2", 5],
+      ["g6-standard-4", 10],
+      ["g6-standard-6", 20],
+      ["g6-dedicated-2", 5],
+      ["g6-dedicated-4", 10],
+      ["g6-dedicated-8", 20],
+    ]);
     expect(await catalog.listOffers("nonexistent")).toEqual([]);
   });
 });

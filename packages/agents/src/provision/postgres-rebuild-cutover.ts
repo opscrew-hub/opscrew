@@ -1,4 +1,4 @@
-import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import { HELD_MESSAGE, holdTest, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { appDir, IMAGES, shellQuote } from "@opscrew/iac-templates";
 import { postgresGenerationFolder } from "@opscrew/plan-schema";
 import { type RebuildInput, rebuildPaths } from "./postgres-rebuild";
@@ -72,6 +72,7 @@ export function cutoverScript(
     `cd ${shellQuote(appDir(plan))}`,
     "exec 7>.start.lock",
     "flock -n 7 || { echo 'Another operation owns the application lock.' >&2; exit 1; }",
+    `if ${holdTest()}; then echo ${shellQuote(HELD_MESSAGE)} >&2; exit 1; fi`,
     `test "$(sha256sum .opscrew-postgres-release.json | cut -d ' ' -f 1)" = ${shellQuote(checkpoint.record)}`,
     `journal=${shellQuote(journal)}; work=${shellQuote(work)}; result=${shellQuote(generation)}; original=${shellQuote(paths.source)}`,
     ...(config

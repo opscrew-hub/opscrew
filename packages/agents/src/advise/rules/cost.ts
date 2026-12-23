@@ -30,6 +30,7 @@ import { cancelTerm } from "../../destroy/texts";
 import { providerProfile, VPS_PROVIDERS } from "../../providers";
 import { hasExtraServers } from "../../shared/servers";
 import type { Proposal, ProposalPrice, Readings, Reason } from "../types";
+import { capacityRules } from "./capacity";
 import {
   type CloudServer,
   cloudServers,
@@ -38,6 +39,7 @@ import {
   orderPageReasons,
   otherTypes,
   PLAN,
+  type PricedCost,
   type PricedServer,
   priceChange,
   priceSource,
@@ -47,10 +49,9 @@ import {
   typeChange,
   withoutStop,
 } from "./shared";
-import { sizeRules } from "./size";
 
 /** Prices compared across currencies, at design's fixed rate. */
-const EXCHANGE_RATE: Reason = { text: withoutStop(EXCHANGE_RATE_NOTE), basis: PLAN };
+export const EXCHANGE_RATE: Reason = { text: withoutStop(EXCHANGE_RATE_NOTE), basis: PLAN };
 
 /** A cheaper type where `server` runs with at least its CPUs, memory and disk (US5-2). */
 function cheaperType(server: PricedServer): Proposal[] {
@@ -84,7 +85,7 @@ function cheaperType(server: PricedServer): Proposal[] {
 const MOST_VAT_PERCENT = 27;
 
 /** A move to another provider saves at least one part in this many of the server's price (10%). */
-const MOVE_SAVING_PARTS = 10;
+export const MOVE_SAVING_PARTS = 10;
 
 /** A move to another provider pays its setup fee back within this many months. */
 const SETUP_FEE_MONTHS = 3;
@@ -93,7 +94,7 @@ const SETUP_FEE_MONTHS = 3;
  * The app's server at `other` in `region`, with at least its CPUs, memory and disk, priced with
  * `backups`: the cheapest type at each of the region's locations, then the cheapest of those.
  */
-function cheapestAt(
+export function cheapestAt(
   readings: Readings,
   app: PricedServer,
   other: CloudProvider,
@@ -159,7 +160,7 @@ function vatFactor(vat: ProposalPrice["includesVat"]): number {
 }
 
 /** The monthly saving of `price` that holds whatever VAT the user pays ({@link vatFactor}). */
-function fairSaving(price: ProposalPrice): number {
+export function fairSaving(price: ProposalPrice): number {
   return roundCents(price.before - price.after * vatFactor(price.includesVat));
 }
 
@@ -185,17 +186,17 @@ function worthMoving(before: CostEstimate, offer: ComputeOffer, saving: number):
   return cents(saving) * MOVE_SAVING_PARTS >= cents(before.monthly.amount) && covered;
 }
 
-/** `€5.50 (incl. VAT, estimate as of 2026-11-11)`: a side's price, its VAT and where it is from. */
-function sideText(cost: CostEstimate): string {
+/** `€6.40 (excl. VAT, estimate as of 2026-12-23)`: a side's price, its VAT and where it is from. */
+export function sideText(cost: CostEstimate): string {
   const vat = taxLabel(cost.monthly.currency, cost.pricesIncludeVat);
   return `${formatMoney(cost.monthly)} (${vat}, ${priceLabel(cost)})`;
 }
 
 /** What a move from `here` to `there` says of VAT when only one side's price includes it. */
-function vatReasons(
+export function vatReasons(
   names: { here: string; there: string },
-  before: CostEstimate,
-  after: CostEstimate,
+  before: PricedCost,
+  after: PricedCost,
 ): Reason[] {
   const { here, there } = names;
   if (before.pricesIncludeVat === after.pricesIncludeVat) return [];
@@ -416,7 +417,9 @@ function overBudget(
     if (price === undefined) return [];
     // From the server's cost in the total: a move's price can leave out backups the new provider
     // doesn't offer, and the total goes without them too.
-    const now = byName.get(proposal.server ?? "")?.monthly.amount ?? price.before;
+    // A copy less is priced with every server of its process.
+    const own = proposal.id.endsWith("one-fewer-copy") ? undefined : proposal.server;
+    const now = byName.get(own ?? "")?.monthly.amount ?? price.before;
     const saving = roundCents(now - price.before + fairSaving(price));
     if (saving <= 0) return [];
     const saved = convertMoney({ amount: saving, currency: price.currency }, budget.currency);
@@ -469,15 +472,19 @@ function overBudget(
 /**
  * The cost proposals (US5): over budget, a cheaper type, the other provider. Only servers OpsCrew
  * created are priced: none for the user's own server, a Portainer, this computer, Cloudflare's
- * hosting or GitHub Pages. A server the size rules already move to another type gets no cheaper
- * type from here.
+ * hosting or GitHub Pages. A server the capacity rules already move to another type or take away
+ * gets no cheaper type from here.
  */
 export function costRules(readings: Readings): Proposal[] {
   if (isServerlessProvider(readings.plan.target.provider)) return [];
-  const size = sizeRules(readings);
-  // The size rules price only a change of type (`typeChange`), also one by a move to a new server.
+  // What changes a server's type (only that has a price in the size rules) or takes one away.
+  const capacity = capacityRules(readings).filter(
+    ({ id, server, category }) =>
+      category === "cost" ||
+      ["larger", "smaller", "disk"].some((what) => id === `size.${server}.${what}`),
+  );
   const resized = new Set(
-    size.flatMap((p) => (p.price !== undefined && p.server !== undefined ? [p.server] : [])),
+    capacity.flatMap((p) => (p.price !== undefined && p.server !== undefined ? [p.server] : [])),
   );
   const servers = cloudServers(readings);
   const priced = servers.filter(isPriced);
@@ -486,5 +493,9 @@ export function costRules(readings: Readings): Proposal[] {
     readings,
     priced.find((s) => s.name === APP_SERVER),
   );
-  return [...overBudget(readings, servers, [...size, ...cheaper, ...moves]), ...cheaper, ...moves];
+  return [
+    ...overBudget(readings, servers, [...capacity, ...cheaper, ...moves]),
+    ...cheaper,
+    ...moves,
+  ];
 }

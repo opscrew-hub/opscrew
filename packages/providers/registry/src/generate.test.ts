@@ -342,6 +342,47 @@ describe("collectDeclarations", () => {
       });
     });
 
+    describe("outgoing mail (103)", () => {
+      const MAIL = {
+        port25: "on-request",
+        page: "https://docs.example.com/smtp",
+        requires: "Ask its support to open port 25.",
+        reverseDns: "Set it on the server's page.",
+        reverseDnsPage: "https://docs.example.com/rdns",
+      };
+      const withMail = (outgoingMail: Json) =>
+        copyFixture({ declaration: (d) => ({ ...d, outgoingMail }) });
+
+      it.each([
+        ["without its page", { port25: "open" }, "outgoingMail has no page"],
+        ["with another state", { ...MAIL, port25: "closed" }, "outgoingMail.port25 must be"],
+        ["with a page that isn't https", { ...MAIL, page: "docs" }, "outgoingMail.page must be"],
+        ["with half a sentence", { ...MAIL, reverseDns: "a\nb" }, "outgoingMail.reverseDns must"],
+        [
+          "on request, without what is asked",
+          { port25: "on-request", page: MAIL.page },
+          "outgoingMail.requires must say",
+        ],
+      ])("%s", (_what, mail, problem) => {
+        const message = refusal([withMail(mail)]);
+        expect(message).toContain(problem);
+        expect(message).toContain("Fix:");
+      });
+
+      it("is copied into a list of its own, which the declarations' readers don't bundle", async () => {
+        const declarations = collectDeclarations([withMail(MAIL)]);
+        expect(declarations[0]?.outgoingMail).toEqual(MAIL);
+        const list = await loadContractsList("outgoing-mail", renderContractsList(declarations));
+        expect(list.CLOUD_PROVIDER_OUTGOING_MAIL).toEqual({ fixturecloud: MAIL });
+        expect(list.CLOUD_PROVIDER_DECLARATIONS[0]).not.toHaveProperty("outgoingMail");
+        const without = await loadContractsList(
+          "no-outgoing-mail",
+          renderContractsList(collectDeclarations([FIXTURE])),
+        );
+        expect(without.CLOUD_PROVIDER_OUTGOING_MAIL).toEqual({});
+      });
+    });
+
     it("a declaration.json that isn't JSON", () => {
       const dir = copyFixture({});
       writeFileSync(join(dir, "declaration.json"), "{ id: fixturecloud }");
@@ -458,6 +499,7 @@ async function loadContractsList(name: string, text: string) {
   return (await import(pathToFileURL(file).href)) as {
     CLOUD_PROVIDER_IDS: readonly string[];
     CLOUD_PROVIDER_DECLARATIONS: readonly BuiltDeclaration[];
+    CLOUD_PROVIDER_OUTGOING_MAIL: Readonly<Record<string, unknown>>;
   };
 }
 

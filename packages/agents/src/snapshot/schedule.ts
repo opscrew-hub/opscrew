@@ -5,12 +5,14 @@
  * plan.md 19., research R28): scheduled restore drills (`snapshots.drills.schedule`), which need
  * the snapshot schedule. Only the plan changes here.
  */
+
 import { listText, OpsCrewError } from "@opscrew/core";
 import { drillSlotText, snapshotParts } from "@opscrew/iac-templates";
 import { type DeployPlan, isHostingTarget, snapshotScheduleOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { planFile } from "../runners/words";
+import { refuseMailDrill } from "../shared/mail-server";
 import { drillCommandText } from "./drill-core";
 import { dataServers } from "./hosts";
 import { type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
@@ -224,6 +226,7 @@ export async function snapshotDrillScheduleOn(
 ): Promise<SnapshotSettingChange> {
   const run = await snapshotRun(deps);
   const { plan } = run;
+  refuseMailDrill(plan, `opscrew snapshot drill schedule on${run.flags}`, run.flags);
   if (onPanelAccount(run)) return drillScheduleOnAccount(run, options);
   if (snapshotTarget(run) === "computer") {
     throw new OpsCrewError(

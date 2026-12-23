@@ -407,9 +407,9 @@ export interface DeployedPlan {
 /**
  * The plan for `opscrew status` and `opscrew destroy`: they show and remove what runs, so web
  * copies on demand, which earlier versions accepted and never installed, must not stop them. That
- * `scaling.autoscale` is left out and `notice` says so. Every other problem is refused as
- * {@link readArtifact} refuses it, and so is a plan a newer OpsCrew wrote, which may have such
- * servers.
+ * `scaling.autoscale` and its `scaling.pool` are left out and `notice` says so. Every other
+ * problem is refused as {@link readArtifact} refuses it, and so is a plan a newer OpsCrew wrote,
+ * which may have such servers.
  * @throws ArtifactError as {@link readArtifact} does.
  */
 export async function readDeployedPlan(
@@ -428,7 +428,7 @@ export async function readDeployedPlan(
     const data = decode("plan", normalizeText(text), file) as Record<string, unknown>;
     if (newerPlanVersion(data, options) !== undefined) throw error;
     const { scaling, ...others } = data;
-    const { autoscale: _autoscale, ...kept } = scaling as Record<string, unknown>;
+    const { autoscale: _autoscale, pool: _pool, ...kept } = scaling as Record<string, unknown>;
     const rest = Object.keys(kept).length === 0 ? others : { ...others, scaling: kept };
     return {
       plan: validate("plan", rest, file, options),

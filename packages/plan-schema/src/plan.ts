@@ -76,6 +76,7 @@ import { HeadscaleSchema, headscaleOf } from "./headscale";
 import { checkHealthCheck, HealthCheckSchema } from "./health-check";
 import { checkHome } from "./home";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
+import { checkMailServer, MailServerSchema } from "./mail-server";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
@@ -87,6 +88,7 @@ import {
   ReplicaRecordSchema,
   targetName,
 } from "./placement";
+import { PoolSchema, poolIssues } from "./pool";
 import {
   checkPublicPorts,
   checkSharedPorts,
@@ -163,6 +165,11 @@ export const ScalingSchema = z.strictObject({
    * within its own counts, cooldown and `monthlyShare`, and all within the environment's cap.
    */
   workerAutoscale: WorkerAutoscalePolicySchema.optional(),
+  /**
+   * Where the copies of a policy with `poolMode: "on-demand"` get their servers (feature 100):
+   * provider, location, server types with their approved prices, and places on the network.
+   */
+  pool: PoolSchema.optional(),
 });
 export type Scaling = z.output<typeof ScalingSchema>;
 
@@ -3431,6 +3438,8 @@ const DeployPlanFieldsSchema = z.strictObject({
   headscale: HeadscaleSchema.optional(),
   /** Bounded game-server action agent settings; absent means off (ADR 0043, issue #162). */
   gameServer: GameServerSchema.optional(),
+  /** The app is a mail server, on a server of its own; absent means it isn't (feature 103). */
+  mailServer: MailServerSchema.optional(),
   /** The scheduled check and the Beszel and Grafana Cloud add-ons; absent (or a part absent) is off. */
   observability: ObservabilitySchema.optional(),
   /**
@@ -3713,6 +3722,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkGitea(plan, ctx);
   checkHeadscale(plan, ctx);
   checkGameServer(plan, ctx);
+  checkMailServer(plan, ctx);
   checkAppCapAdd(plan, ctx);
   checkBuildSecrets(plan, ctx);
   checkObservability(plan, ctx);
@@ -3727,6 +3737,9 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
         message,
       });
     }
+  }
+  for (const { path, message } of poolIssues(plan)) {
+    ctx.addIssue({ code: "custom", path, message });
   }
   checkCicd(plan, ctx);
   checkDatabaseRollback(plan, ctx);

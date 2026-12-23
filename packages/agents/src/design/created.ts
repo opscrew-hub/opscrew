@@ -1,10 +1,9 @@
-import type { ComputeCatalog, ComputeOffer } from "@opscrew/contracts";
+import type { ComputeCatalog, ComputeOffer, ProviderExtras } from "@opscrew/contracts";
 import { formatMoney, lowerFirst, OpsCrewError, taxLabel, toPosixRelative } from "@opscrew/core";
 import type { EdgeProxy } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
   type CostEstimate,
-  CostEstimateSchema,
   type DeployPlan,
   DeployPlanSchema,
   likelyCloudflareZone,
@@ -21,15 +20,16 @@ import { requireNoSharedPreviews } from "../previews/host";
 import { vpsConnector } from "../providers";
 import { adoptsServers, readCreatedServer } from "../shared/server-record";
 import type { Components, DesignedComponents } from "./components";
-import { setupFeeTerm } from "./cost";
+import { costFor, setupFeeTerm } from "./cost";
 import type { HomeDesign } from "./home";
+import { noMailServerSize } from "./mail-server";
 import {
   CREATED_SERVER_PRICE_NOTE,
   noServerCost,
-  OWN_SERVER_BACKUPS_NOTE,
   type OwnServerDesign,
   type OwnServerOptionInput,
   type OwnServerServing,
+  ownBackupsNote,
   ownServerOption,
   servingAccess,
 } from "./own";
@@ -132,12 +132,14 @@ function orderedLocation(
 
 /**
  * What a server the user orders at `definition` costs there (`server` at `location`, its monthly
- * price billed by the provider), and how design says so, with its one-time setup fee beside the
- * monthly price. A custom size the catalogue doesn't list has no price OpsCrew knows.
+ * price billed by the provider, with its public IPv4 address where `extras` prices that apart, as
+ * netcup does), and how design says so, with its one-time setup fee beside the monthly price. A
+ * custom size the catalogue doesn't list has no price OpsCrew knows.
  */
 function orderedPrice(
   definition: ReturnType<typeof cloudProvider>,
   server: ComputeOffer,
+  extras: ProviderExtras,
   custom: boolean,
   location: string,
   adopted: boolean,
@@ -158,25 +160,28 @@ function orderedPrice(
         : `No price: OpsCrew has no price for this size; ${displayName} bills the ${serverNoun} there.`,
     };
   }
-  const price = `${formatMoney(server.monthly)} a month, ${taxLabel(server.monthly.currency, server.pricesIncludeVat)}`;
+  const cost = costFor(server, extras, { backups: false });
+  const [serverLine, ...others] = cost.breakdown;
+  if (serverLine === undefined) throw new Error("A server's cost has a line for the server.");
+  const address =
+    extras.ipv4Monthly === undefined
+      ? ""
+      : ` with its public IPv4 address (${formatMoney(server.monthly)} + ${formatMoney(extras.ipv4Monthly)})`;
+  const price = `${formatMoney(cost.monthly)} a month${address}, ${taxLabel(cost.monthly.currency, server.pricesIncludeVat)}`;
   const fee = setupFeeTerm(server);
   return {
-    cost: CostEstimateSchema.parse({
-      monthly: server.monthly,
+    cost: {
+      ...cost,
       breakdown: [
         {
+          ...serverLine,
           item: adopted
             ? `The ${serverNoun} ${server.id} you order at ${displayName} in ${where}`
             : `The ${serverNoun} ${server.id} on ${displayName} in ${where}`,
-          provider: definition.id,
-          monthly: server.monthly,
-          billing: "monthly",
         },
+        ...others,
       ],
-      pricesIncludeVat: server.pricesIncludeVat,
-      source: server.source,
-      asOf: server.asOf,
-    }),
+    },
     priceNote: adopted
       ? `You order the ${serverNoun} in ${displayName}'s portal, in ${where}, and ${displayName} bills it: ${price}.${fee === undefined ? "" : ` ${fee}`}`
       : `OpsCrew orders the ${serverNoun} at ${displayName} in ${where}, and ${displayName} bills it: ${price}.${fee === undefined ? "" : ` ${fee}`}`,
@@ -251,13 +256,33 @@ export async function buildCreatedServerOption(
       `No ${noun} size has the ${sizing.vcpus} vCPU, ${memory} GB memory and ${sizing.diskGb} GB disk this app needs, so OpsCrew plans the largest, ${largest.id} (${largest.vcpus} vCPU, ${largest.memoryGb} GB memory, ${largest.diskGb} GB disk). For a bigger one, set target.created.serverType in opscrew/plan.yaml to a custom size (${definition.terraform.descriptions.serverType}) and run \`opscrew design\` again.`,
     );
   }
+  if (
+    sizing.components.mailServer &&
+    offers.some(({ id }) => id === server?.id) &&
+    !meets(server, sizing)
+  ) {
+    const noun = `${definition.displayName} ${definition.serverNoun} size`;
+    throw keep === undefined
+      ? noMailServerSize(`No ${noun} has`)
+      : noMailServerSize(
+          `The ${noun} ${keep} in opscrew/plan.yaml doesn't have`,
+          "Set target.created.serverType there to a bigger size",
+        );
+  }
   const serverType = server.id;
   const custom = !offers.some((offer) => offer.id === serverType);
   const { serverNoun, texts } = definition;
   const ordered =
     location === undefined
       ? undefined
-      : orderedPrice(definition, server, custom, location, adopted);
+      : orderedPrice(
+          definition,
+          server,
+          await input.catalog.extras(location),
+          custom,
+          location,
+          adopted,
+        );
   const own = ownServerOption(input, server, {
     title:
       ordered === undefined || !adopted
@@ -348,7 +373,7 @@ export async function priceCreated(deps: PhaseDeps, input: CreatedPricing): Prom
       `${option.title} (${option.id}): ${lowerFirst(design.priceNote)} — recommended`,
     ),
   );
-  deps.reporter.info(OWN_SERVER_BACKUPS_NOTE);
+  deps.reporter.info(ownBackupsNote(input.components));
   input.appWarnings();
   return {
     options: [option],

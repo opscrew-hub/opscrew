@@ -2,7 +2,8 @@ import { readFile, rm } from "node:fs/promises";
 import { hostPlanHash, keyFingerprint } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
 import { ApprovalGate, MemoryApprovalStore, type OpsCrewError } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { fakeSecret } from "@opscrew/core/testing";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { BEFORE, firstServer, SharedServer } from "../provision/__fixtures__/second-app";
 import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
@@ -11,12 +12,13 @@ import {
   movingPlan,
   ownRunner,
   ScriptedApprovalHandler,
-  type ScriptedRunner,
+  ScriptedRunner,
   SERVER_IPV4,
   sharedServerProject,
   type TestPhaseDeps,
   testPlan,
 } from "../testing";
+import { exportFacts } from "./facts";
 import { type JoinServices, joinPhase, readJoinRequest } from "./join";
 import type { JoinRequest } from "./request";
 
@@ -245,6 +247,59 @@ describe("joinPhase", () => {
   });
 });
 
+describe("joinPhase for a repository on another Git host (102)", () => {
+  const repository = "https://git.example.com:8443/example/games/inventory";
+
+  it("names its address in the plan, the approval, the audit entry and the output", async () => {
+    const s = await firstProject();
+    const request = joinRequestOf({ repository });
+    const outcome = await joinPhase(s.deps, request, { services: s.services });
+    expect(outcome.applied).toBe(true);
+    const [asked] = s.handler.requests;
+    expect(asked?.title).toContain(`"inventory" from ${repository}`);
+    expect(asked?.details).toContain(repository);
+    expect(asked?.details).not.toContain("GitHub");
+    expect(s.deps.reporter.text()).toContain(repository);
+    const entry = s.deps.audit.entries.find((e) => e.action === "host join");
+    expect(entry?.detail).toContain(`from ${repository}`);
+    expect(s.host.facts.deployUser?.keys).toEqual([...BEFORE, lineOf(request)]);
+  });
+
+  it("lets a second app on GitHub join a first app on GitLab, whose own origin holds a token", async () => {
+    const token = fakeSecret("gitlab-token");
+    const base = testPlan({ deployed: true, domain: "shop.example.com" });
+    const s = await firstProject(
+      () => true,
+      DeployPlanSchema.parse({
+        ...base,
+        cicd: { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" },
+      }),
+    );
+    const { runner } = s.deps;
+    s.deps.runner = new ScriptedRunner(async (command, args, options) =>
+      command === "git" && args.includes("get-url")
+        ? {
+            exitCode: 0,
+            stdout: `https://oauth2:${token}@gitlab.com/example/shop.git\n`,
+            stderr: "",
+          }
+        : runner.run(command, args, options),
+    );
+    const facts = await exportFacts(s.deps);
+    expect(facts.plan.cicd.provider).toBe("gitlab-ci");
+    const request = joinRequestOf();
+    expect((await joinPhase(s.deps, request, { services: s.services })).applied).toBe(true);
+    expect(s.host.facts.deployUser?.keys).toEqual([...BEFORE, lineOf(request)]);
+    const said = JSON.stringify([
+      facts,
+      s.handler.requests,
+      s.deps.audit.entries,
+      s.deps.reporter.text(),
+    ]);
+    expect(said).not.toContain(token);
+  });
+});
+
 describe("readJoinRequest", () => {
   const SOURCE = "inventory.join.json";
   const request = joinRequestOf();
@@ -261,6 +316,39 @@ describe("readJoinRequest", () => {
 
   it("reads a request as `opscrew shares request` writes it", () => {
     expect(readJoinRequest(`${JSON.stringify(request, null, 2)}\n`, SOURCE)).toEqual(request);
+  });
+
+  it("reads a request written before other Git hosts were taken, and one from such a host", () => {
+    const old = `{
+  "schemaVersion": 1,
+  "kind": "opscrew-join-request",
+  "app": "inventory",
+  "environment": "prod",
+  "repository": "example/inventory",
+  "publicKey": "${request.publicKey}",
+  "first": {
+    "environment": "prod",
+    "name": "shop"
+  }
+}
+`;
+    expect(readJoinRequest(old, SOURCE)).toEqual(request);
+    const elsewhere = { ...request, repository: "https://gitlab.com/example/games/inventory" };
+    expect(readJoinRequest(JSON.stringify(elsewhere), SOURCE)).toEqual(elsewhere);
+  });
+
+  it("refuses a repository's address with a token in it, and never repeats the address", () => {
+    const token = fakeSecret("gitlab-token");
+    for (const repository of [
+      `https://oauth2:${token}@gitlab.com/example/inventory`,
+      `https://gitlab.com/example/inventory?private_token=${token}`,
+    ]) {
+      const error = refused(JSON.stringify({ ...request, repository }));
+      expect(error.code).toBe("INVALID_INPUT");
+      expect(error.message).toContain("repository: must be owner/repo on GitHub");
+      expect(error.message).toMatch(/Nothing was changed\.$/);
+      expect(`${error.message}${error.hint}`).not.toContain(token);
+    }
   });
 
   it.each([

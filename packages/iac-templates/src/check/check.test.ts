@@ -813,3 +813,50 @@ describe("checkHosts", () => {
     }
   });
 });
+
+describe("renderCheck with a PostgreSQL standby (feature 100)", () => {
+  /** `db` on server `data` with its standby on the app's server, recorded as `record`. */
+  const replicated = (record?: { fencedAt?: string }): DeployPlan => {
+    const base = splitPlan();
+    const recorded = { db: { server: "app", major: 17, ...record } };
+    return withCheck({
+      ...base,
+      services: base.services.map((service) =>
+        service.name === "db" ? { ...service, replica: { server: "app" } } : service,
+      ),
+      deployment: {
+        ...base.deployment,
+        ...(record === undefined ? {} : { replicas: recorded }),
+      },
+    } as DeployPlan);
+  };
+  const environment = (plan: DeployPlan) =>
+    configOf(renderCheck({ plans: [plan], repo: PUBLIC })).environments[0];
+
+  it("lists the standby with its primary's server once it streams, never a fenced one", () => {
+    expect(environment(replicated({})).standbys).toEqual([
+      {
+        app: "shop",
+        server: "hetzner-shop-data",
+        service: "db",
+        standby: "app",
+        slot: "opscrew_app",
+      },
+    ]);
+    expect(environment(replicated({ fencedAt: "2026-12-02T10:00:00.000Z" }))).not.toHaveProperty(
+      "standbys",
+    );
+    expect(environment(withCheck(splitPlan()))).not.toHaveProperty("standbys");
+  });
+
+  it("marks an environment whose autoscaling creates servers, and no other", () => {
+    const plan = withCheck(testPlan({ domain: "shop.example.com" }));
+    const scaling = (poolMode: string) =>
+      ({ ...plan, scaling: { autoscale: { poolMode } } }) as unknown as DeployPlan;
+    expect(environment(plan)).not.toHaveProperty("onDemand");
+    expect(environment(scaling("kept"))).not.toHaveProperty("onDemand");
+    expect(environment(scaling("on-demand")).onDemand).toBe(true);
+    const workers = { ...plan, scaling: { workerAutoscale: { poolMode: "on-demand" } } } as unknown;
+    expect(environment(workers as DeployPlan).onDemand).toBe(true);
+  });
+});

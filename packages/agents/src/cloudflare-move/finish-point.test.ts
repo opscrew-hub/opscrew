@@ -1,5 +1,9 @@
 import { findExecutable, OpsCrewError } from "@opscrew/core";
-import { PORTAINER_OFFSITE_VARIABLES, PORTAINER_STACK_VARIABLES } from "@opscrew/iac-templates";
+import {
+  DEPLOY_PAUSED_VARIABLE,
+  PORTAINER_OFFSITE_VARIABLES,
+  PORTAINER_STACK_VARIABLES,
+} from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import { r2Endpoint } from "../shared";
 import { appEnvText } from "../shared/app-env";
@@ -62,6 +66,35 @@ describe.skipIf(!findExecutable("git"))("pointAtB on a server", () => {
     expect(w.handler.requests).toHaveLength(1);
     expect(w.github.dispatches).toHaveLength(1);
     expect(w.leaks()).toBe(false);
+  });
+
+  it("never counts a deploy the pause would skip as done, and writes nothing for a promotion's", async () => {
+    const since = "2026-11-20T11:00:00.000Z";
+    const w = await serverPointWorld();
+    const point = await pointAtB(w.session, w.environment);
+    await point.approve();
+    await point.secrets();
+    w.github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({ "shop/prod": { reason: "rotation", since, hash: "a".repeat(64) } }),
+    );
+    await expect(point.deploy()).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(w.github.dispatches).toEqual([]);
+    expect((await pointAtB(w.session, w.environment)).done).toBe(false);
+    w.github.variables.delete(DEPLOY_PAUSED_VARIABLE);
+    await point.deploy();
+    expect(w.github.dispatches).toHaveLength(1);
+    expect((await pointAtB(w.session, w.environment)).done).toBe(true);
+
+    const promoted = await serverPointWorld();
+    const waits = await pointAtB(promoted.session, promoted.environment);
+    promoted.github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({ "shop/prod": { reason: "promote", since, db: "db" } }),
+    );
+    await expect(waits.approve()).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(promoted.handler.requests).toEqual([]);
+    expect(promoted.github.secrets.size).toBe(0);
   });
 
   it("keeps OpsCrew's record of the app's values with the settings it stores (048)", async () => {

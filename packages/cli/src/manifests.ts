@@ -6,7 +6,8 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import type { ProviderCredentials } from "@opscrew/contracts";
+import { CLOUD_PROVIDER_OUTGOING_MAIL, type ProviderCredentials } from "@opscrew/contracts";
+import { PECL_EXTENSIONS } from "@opscrew/iac-templates";
 import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import {
   antigravityEntry,
@@ -222,7 +223,28 @@ function guideClouds(keep: (provider: CloudProvider) => boolean): string {
   );
 }
 
-/** Each generated Markdown block's text, from the registry (ADR 0041 D9). */
+/** A mail server's outgoing port 25 at each provider, as its declaration says it. */
+const PORT_25 = {
+  open: "Open",
+  "on-request": "On request",
+  blocked: "Closed",
+  unknown: "Not documented",
+} as const;
+
+/** The mail server page's row on `provider`: outgoing port 25, what it asks, and reverse DNS. */
+function outgoingMailRow({ id, displayName }: CloudProvider): string {
+  const mail = CLOUD_PROVIDER_OUTGOING_MAIL[id];
+  const name = `[${displayName}](${id}.md)`;
+  if (mail === undefined)
+    return `| ${name} | OpsCrew doesn't know: ask the provider | Ask the provider |`;
+  const reverse =
+    mail.reverseDns === undefined
+      ? "Ask the provider"
+      : `${mail.reverseDns}${mail.reverseDnsPage === undefined ? "" : ` ([its page](${mail.reverseDnsPage}))`}`;
+  return `| ${name} | [${PORT_25[mail.port25]}](${mail.page}).${mail.requires === undefined ? "" : ` ${mail.requires}`} | ${reverse} |`;
+}
+
+/** Each generated Markdown block's text, from the registry (ADR 0041 D9) and the pins. */
 const BLOCKS = {
   /** The guide index's links to each provider's page. */
   "guide-links": () =>
@@ -249,6 +271,13 @@ const BLOCKS = {
         ({ id, credentials }) => `| \`${id}\` | ${readFrom(credentials)} |`,
       ),
     ].join("\n"),
+  /** Outgoing mail and reverse DNS at each provider, for a mail server. */
+  "outgoing-mail-table": () =>
+    [
+      "| Provider | Outgoing port 25 | Reverse DNS |",
+      "|---|---|---|",
+      ...CLOUD_PROVIDERS.map(outgoingMailRow),
+    ].join("\n"),
   /** The cloud providers `opscrew retarget --to` takes: the cloud targets (ADR 0029, D15). */
   "retarget-ids": () => CLOUD_TARGET_PROVIDERS.map(({ id }) => `\`${id}\``).join(", "),
   /** The providers whose prices OpsCrew reads live with their token (`texts.design.livePricesVar`). */
@@ -266,6 +295,9 @@ const BLOCKS = {
   /** The providers that delete a server's whole-server snapshots with the server. */
   "server-bound-snapshot-clouds": () =>
     guideClouds((p) => !p.offering.serverSnapshotsOutliveServer),
+  /** The releases of Swoole and OpenSwoole the PHP image installs, from the pins. */
+  "swoole-versions": () =>
+    `Swoole ${PECL_EXTENSIONS.swoole.version} or OpenSwoole ${PECL_EXTENSIONS.openswoole.version}`,
 } satisfies Record<string, () => string>;
 
 /** The names of the generated Markdown blocks. */

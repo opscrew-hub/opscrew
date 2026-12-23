@@ -61,6 +61,7 @@ import { bucketKey, lastBackupsCopy, moveBuckets, type PointAtB } from "./bucket
 import { serverWords } from "./connector";
 import { SEALED, type StoredSecret, secretPlace, storeSecrets } from "./deploy-secrets";
 import { moveFolder } from "./paths";
+import { requireNoPromotion } from "./promotion";
 import { accountWords, appWords, bug, environmentDeps, MOVE_PHASE } from "./texts";
 import type { MoveEnvironment, MoveSession, MoveSide, StepStop } from "./types";
 
@@ -365,6 +366,7 @@ function changeHash(
  */
 async function runDeploy(session: MoveSession, environment: MoveEnvironment): Promise<void> {
   const { command } = session;
+  await requireNoPromotion(session, environment, true);
   const github = { ...session.github, api: session.githubApi };
   await runDeployWorkflow(
     environmentDeps(session, environment),
@@ -408,6 +410,7 @@ async function serverPointAtB(
     ...(applied?.sha256 === hash ? {} : { asks: { hash, details: `${title}\n${details}` } }),
     approve: async () => {
       if ((await readApplied(environment))?.sha256 === hash) return;
+      await requireNoPromotion(session, environment);
       await requestApproval(deps, {
         kind: "github-secrets",
         title,

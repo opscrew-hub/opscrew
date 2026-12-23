@@ -10,12 +10,12 @@
  * - `/etc/sudoers.d/opscrew-crypt-<app>` (four fixed-argument command lines);
  * - SHA-256 helpers for hash-bound host plans.
  */
-import { sha256Hex } from "@opscrew/core";
+import { describeHold, HOLD_FILE, holdLine, holdTest, parseHold, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR, OPSCREW_DIR } from "./constants";
 
 /** Script and unit format version: a step never silently replaces a newer copy on the server. */
-export const CRYPT_SCRIPT_VERSION = 1;
+export const CRYPT_SCRIPT_VERSION = 2;
 
 /** Parent directory of every encrypted environment's mount point (`/srv/crypt/<app>`). */
 export const CRYPT_DIR = "/srv/crypt";
@@ -261,9 +261,26 @@ case "$cfg_backing" in
 esac
 `.trim();
 
+/** What the unlock script says after who holds the app, when it opened the data and started nothing. */
+export const UNLOCKED_BUT_HELD = " holds the app, so nothing was started.";
+
+/** The sh `case` arms that print who holds the app, from the first line of {@link HOLD_FILE}. */
+const HOLDER_ARMS = (
+  [
+    ["'' | restore", ""],
+    ["'rotation '*", "rotation x"],
+    ["'move '*", holdLine("move", "x")],
+    ["'promotion '*", holdLine("promotion", "x")],
+    ["*", "x"],
+  ] as const
+)
+  .map(([pattern, line]) => `    ${pattern}) echo "${describeHold(parseHold(line)).who}" ;;`)
+  .join("\n");
+
 /**
  * Renders `/usr/local/sbin/opscrew-unlock <app> <check|deploy|user>` (POSIX `sh`, `set -eu`,
- * never `set -x`). Passes standard input straight through to `cryptsetup open --key-file=-`
+ * never `set -x`). While something holds the app ({@link holdTest}), it opens the data, starts
+ * nothing and says who holds it: the hold's end starts the app. Passes standard input straight through to `cryptsetup open --key-file=-`
  * without ever reading or storing the key in the script.
  */
 export function renderUnlockScript(): string {
@@ -271,7 +288,7 @@ export function renderUnlockScript(): string {
 # opscrew-unlock version ${CRYPT_SCRIPT_VERSION}
 # Managed by OpsCrew: opens one app's LUKS2 data container with the key on standard input,
 # mounts it at ${CRYPT_DIR}/<app>, verifies its marker, writes ${UNLOCKED_DIR}/<app>, starts
-# opscrew-crypt-<app>.service unless ${STOPPED_MARKER} exists, and records one log line.
+# opscrew-crypt-<app>.service unless ${STOPPED_MARKER} or ${HOLD_FILE} exists, and records one log line.
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -299,6 +316,15 @@ log_outcome() {
   (umask 022 && printf '%s %s %s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SOURCE" "$1" >> "$LOG_FILE")
 }
 
+holder() {
+  case "$(head -n 1 "$APP_DIR/${HOLD_FILE}" 2>/dev/null || true)" in
+${HOLDER_ARMS}
+  esac
+}
+say_held() {
+  echo "The encrypted data of $APP is unlocked. $(holder)${UNLOCKED_BUT_HELD} Finish or undo it, which starts the app again. If that finds a database that isn't running, start only that one first: as the deploy user, run docker compose start <its service> in $APP_DIR."
+}
+
 mkdir -p "${CRYPT_RUN_DIR}" "${UNLOCKED_DIR}"
 exec 9>"${CRYPT_RUN_DIR}/crypt-$APP.lock"
 if ! flock -w 120 9; then
@@ -308,7 +334,9 @@ fi
 
 if [ -f "$UNLOCKED_FILE" ] && [ -e "$MAPPER_DEV" ] && mountpoint -q "$MNT"; then
   cat >/dev/null
-  if [ ! -f "$STOPPED_FILE" ] && ! systemctl is-active --quiet "$UNIT"; then
+  if ${holdTest("$APP_DIR")}; then
+    say_held
+  elif [ ! -f "$STOPPED_FILE" ] && ! systemctl is-active --quiet "$UNIT"; then
     systemctl start "$UNIT" >/dev/null 2>&1 || true
   fi
   log_outcome already
@@ -371,7 +399,9 @@ if [ "$marker" != "$EXPECTED_MARKER" ]; then
 fi
 
 (umask 022 && printf '%s %s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SOURCE" > "$UNLOCKED_FILE")
-if [ ! -f "$STOPPED_FILE" ]; then
+if ${holdTest("$APP_DIR")}; then
+  say_held
+elif [ ! -f "$STOPPED_FILE" ]; then
   if ! systemctl start "$UNIT"; then
     log_outcome failed
     exit 1

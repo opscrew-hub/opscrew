@@ -145,6 +145,14 @@ const PatternSchema = z
     }
   });
 
+const HttpsPageSchema = z
+  .string()
+  .regex(/^https:\/\/[^\s`]+$/, "must be the https address of the provider's page");
+/** One sentence shown to the user as written. */
+const SentenceSchema = z
+  .string()
+  .regex(/^[^\n`]+\.$/, "must be one plain sentence that ends with a full stop");
+
 /**
  * `declaration.json` (ADR 0041, D1 and D13): `CloudProviderDeclaration` with unknown fields
  * refused at every level, each pattern built. Its fields are in the contract's order, which the
@@ -198,8 +206,9 @@ const DeclarationSchema = z.strictObject({
     .optional(),
   controllerToken: z
     .strictObject({
-      isolation: z.enum(["project"]),
-      envVar: z.string().regex(PREFIX, "must be an upper-case environment variable name"),
+      envVars: z
+        .array(z.string().regex(PREFIX, "must be an upper-case environment variable name"))
+        .min(1, "must name at least one variable"),
     })
     .optional(),
   volume: z
@@ -213,6 +222,21 @@ const DeclarationSchema = z.strictObject({
     .refine((volume) => volume.maxGb >= volume.minGb, {
       path: ["maxGb"],
       message: "must be at least minGb",
+    })
+    .optional(),
+  outgoingMail: z
+    .strictObject({
+      port25: z.enum(["open", "on-request", "blocked", "unknown"], {
+        error: 'must be "open", "on-request", "blocked" or "unknown"',
+      }),
+      page: HttpsPageSchema,
+      requires: SentenceSchema.optional(),
+      reverseDns: SentenceSchema.optional(),
+      reverseDnsPage: HttpsPageSchema.optional(),
+    })
+    .refine((mail) => mail.port25 !== "on-request" || mail.requires !== undefined, {
+      path: ["requires"],
+      message: "must say what the provider asks for before it opens port 25",
     })
     .optional(),
 });
@@ -405,12 +429,22 @@ function literal(value: unknown, indent: string): string {
   return `{\n${entries.join("\n")}\n${indent}}`;
 }
 
-/** `packages/contracts/src/generated/cloud-providers.ts`: the ids and a copy of the declarations. */
+/**
+ * `packages/contracts/src/generated/cloud-providers.ts`: the ids and a copy of the declarations.
+ * `outgoingMail` is a list of its own: the declarations are bundled into programs that run on
+ * servers, which would otherwise carry a mail server's texts they never use (103).
+ */
 export function renderContractsList(declarations: readonly BuiltDeclaration[]): string {
-  const list = inOrder(declarations);
+  const ordered = inOrder(declarations);
+  const list = ordered.map(({ outgoingMail: _mail, ...declaration }) => declaration);
+  const mail = Object.fromEntries(
+    ordered.flatMap(({ id, outgoingMail }) =>
+      outgoingMail === undefined ? [] : [[id, outgoingMail]],
+    ),
+  );
   return [
     ...HEADER,
-    'import type { CloudProviderDeclaration } from "../provider";',
+    'import type { CloudProviderDeclaration, ProviderOutgoingMailDeclaration } from "../provider";',
     "",
     "/** The built-in cloud server providers' ids, in their order. */",
     "export const CLOUD_PROVIDER_IDS = [",
@@ -421,9 +455,17 @@ export function renderContractsList(declarations: readonly BuiltDeclaration[]): 
     "export type CloudProviderId = (typeof CLOUD_PROVIDER_IDS)[number];",
     "",
     "/** A plain-data copy of each built-in cloud server provider's declaration, in order. */",
-    "export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<RegExp> & {",
+    "export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<",
+    "  CloudProviderDeclaration<RegExp>,",
+    '  "outgoingMail"',
+    "> & {",
     "  readonly id: CloudProviderId;",
     `})[] = ${literal(list, "")};`,
+    "",
+    "/** What each provider's pages say about mail leaving its servers (feature 103), by id. */",
+    "export const CLOUD_PROVIDER_OUTGOING_MAIL: Readonly<",
+    "  Partial<Record<string, ProviderOutgoingMailDeclaration>>",
+    `> = ${Object.keys(mail).length === 0 ? "{}" : literal(mail, "")};`,
     "",
   ].join("\n");
 }

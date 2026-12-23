@@ -46,6 +46,7 @@ import {
   testKeyPair,
   testPlan,
 } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import { deviceConfigFile } from "../vpn/devices";
 import type { VpnServices } from "../vpn/servers";
 import { rotateDevice, rotateNetwork } from "./network";
@@ -717,5 +718,19 @@ describe("opscrew rotate grant:<device>/<service>", () => {
     expect(error.code).toBe("INVALID_INPUT");
     expect(error.message).toContain("phone");
     expect(w.handler.requests).toEqual([]);
+  });
+});
+
+describe("the network's keys with servers created on demand (100, T10017)", () => {
+  it("stay as they are", async () => {
+    const { plan, privateKeys } = networked(splitPlan());
+    const w = await world({ plan, privateKeys });
+    const error = await failure(
+      rotateNetwork(w.deps, withCreatedCopies(plan), { services: w.services }),
+    );
+    expect(error.message).toContain("copies there would lose their connection");
+    expect(error.hint).toContain("then run `opscrew rotate network` again");
+    expect(w.handler.requests).toEqual([]);
+    expect(w.applies).toEqual([]);
   });
 });

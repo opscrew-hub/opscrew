@@ -352,7 +352,9 @@ export function removeHostKeys(
  * cache, keeps nothing on disk), the SQLite database and the app's kept folder (`the app's kept
  * folder storage/`). Empty when none keeps any.
  */
-export function serverData(plan: Pick<DeployPlan, "services" | "storage">): string[] {
+export function serverData(
+  plan: Pick<DeployPlan, "services" | "storage"> & Pick<Partial<DeployPlan>, "mailServer">,
+): string[] {
   const items = plan.services
     .filter((service) => service.enabled)
     .filter((service) => !("mode" in service.options && service.options.mode === "cache"))
@@ -365,6 +367,9 @@ export function serverData(plan: Pick<DeployPlan, "services" | "storage">): stri
   if (plan.storage?.sqlite !== undefined) items.push("the SQLite database");
   const files = plan.storage?.files;
   if (files !== undefined) items.push(`the app's kept folder ${files.dir}/`);
+  if (plan.mailServer !== undefined) {
+    items.push("all the mail, mailboxes and settings of the mail server");
+  }
   return [...new Set(items)];
 }
 
@@ -376,14 +381,19 @@ export function serverData(plan: Pick<DeployPlan, "services" | "storage">): stri
  * (default `plan.target`; during a move the old server's is `plan.retarget.from.target`).
  */
 export function dataWarning(
-  plan: Pick<DeployPlan, "services" | "storage" | "target">,
+  plan: Pick<DeployPlan, "services" | "storage" | "target"> &
+    Pick<Partial<DeployPlan>, "mailServer">,
   serverDeleted: boolean,
   target: Pick<CloudDeployTarget, "provider" | "backups"> = cloudTarget(plan.target),
 ): string | undefined {
   if (!serverDeleted) return undefined;
   const texts = destroyTexts(target.provider);
   // The services on the app's server only: the extra servers' are said in their own lines.
-  const lost = serverData({ services: servicesOn(plan, APP_SERVER), storage: plan.storage });
+  const lost = serverData({
+    services: servicesOn(plan, APP_SERVER),
+    storage: plan.storage,
+    mailServer: plan.mailServer,
+  });
   lost.push(`any files the app stored on the ${texts.noun}`);
   if (target.backups && texts.deletedBackups) lost.push(texts.deletedBackups);
   const deleted =

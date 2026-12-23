@@ -9,6 +9,7 @@ import type {
 } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { fakeSecret, fakeToken } from "@opscrew/core/testing";
+import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
   type DeployPlan,
@@ -532,6 +533,88 @@ describe("opscrew restore --server", () => {
     expect(hashes).toHaveLength(4);
     expect(new Set(hashes).size).toBe(4);
     expect(hashes).not.toContain(sha256Hex(""));
+  });
+
+  it("rebuilds nothing while a move or a promotion pauses the deploys", async () => {
+    for (const [reason, what, risk] of [
+      ["move", "a move", "a deploy can then start the app in the middle of the move"],
+      ["promote", "a database's promotion", "can start the database's old primary again"],
+    ] as const) {
+      const world = await keyedWorld(stagingPlan([]));
+      const provider = fakeServerApi();
+      const github = {
+        ...world.services.github,
+        getRepoVariable: async (_owner: string, _repo: string, name: string) =>
+          name === DEPLOY_PAUSED_VARIABLE
+            ? JSON.stringify({ "shop/staging": { reason, since: "2026-11-07T11:00:00.000Z" } })
+            : undefined,
+      } as unknown as ServerSnapshotServices["github"];
+      const error = await failure(
+        restoreServerSnapshot(world.deps, "770011", {
+          services: services(world, provider.api, { github }),
+        }),
+      );
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain(
+        `The deploys of shop/staging are paused since 2026-11-07T11:00:00.000Z for ${what}`,
+      );
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toContain("remove shop/staging from OPSCREW_DEPLOY_PAUSED");
+      expect(error.hint).toContain(risk);
+      expect(world.handler.requests).toEqual([]);
+      expect(provider.events).toEqual([]);
+    }
+  });
+
+  it("rebuilds nothing while something else holds the app, before the approval or since", async () => {
+    const HELD = {
+      exitCode: 0,
+      stdout: "held promotion db:2026-11-07T11:00:00.000Z\n",
+      stderr: "",
+    };
+    const reads = (command: string) => command.includes(".snapshots/.held");
+    const world = await keyedWorld(stagingPlan([]));
+    const app = world.servers.app as FakeSnapshotServer;
+    app.answer = (command) => (reads(command) ? HELD : undefined);
+    const provider = fakeServerApi();
+    const error = await failure(
+      restoreServerSnapshot(world.deps, "770011", { services: services(world, provider.api) }),
+    );
+    expect(error.message).toContain("A database promotion holds the app. Nothing was changed.");
+    expect(error.hint).toContain("opscrew db promote");
+    expect(world.handler.requests).toEqual([]);
+
+    let held = false;
+    const later = await keyedWorld(stagingPlan([]), {
+      answer: () => {
+        held = true;
+        return true;
+      },
+    });
+    (later.servers.app as FakeSnapshotServer).answer = (command) =>
+      held && reads(command) ? HELD : undefined;
+    const since = await failure(
+      restoreServerSnapshot(later.deps, "770011", { services: services(later, provider.api) }),
+    );
+    expect(since.message).toContain("A database promotion holds the app.");
+    expect(later.handler.requests).toHaveLength(1);
+    expect(provider.events).toEqual([]);
+  });
+
+  it("restores a dead server all the same, saying that its hold couldn't be read", async () => {
+    const world = await keyedWorld(stagingPlan([]));
+    world.deps.fetch = health([200]).fetch;
+    (world.servers.app as FakeSnapshotServer).answer = () => ({
+      exitCode: 255,
+      stdout: "",
+      stderr: "ssh: connect to host: timed out",
+    });
+    const provider = fakeServerApi();
+    await restoreServerSnapshot(world.deps, "770011", { services: services(world, provider.api) });
+    expect(provider.events).toEqual(["rebuild 42 770011"]);
+    const text = world.deps.reporter.text();
+    const said = "OpsCrew could not read on the app's server whether something else holds the app";
+    expect(text.split(said)).toHaveLength(2);
   });
 
   it("needs the provider's token, as taking one does", async () => {

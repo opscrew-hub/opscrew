@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PECL_EXTENSIONS } from "@opscrew/iac-templates";
 import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import {
@@ -95,12 +96,13 @@ describe("fillBlocks", () => {
 });
 
 describe("the generated blocks", () => {
-  it("are the five ADR 0041 D9 names, then the capability lists", () => {
+  it("are the five ADR 0041 D9 names, the outgoing mail table, the capability lists, then the pinned versions", () => {
     expect([...BLOCK_NAMES]).toEqual([
       "guide-links",
       "readme-clouds",
       "codex-env-vars",
       "rotation-table",
+      "outgoing-mail-table",
       "retarget-ids",
       "live-price-clouds",
       "no-price-api-clouds",
@@ -109,7 +111,18 @@ describe("the generated blocks", () => {
       "per-gb-snapshot-clouds",
       "included-snapshot-clouds",
       "server-bound-snapshot-clouds",
+      "swoole-versions",
     ]);
+  });
+
+  it("say of every provider whether outgoing port 25 is open, or that it isn't known (103)", () => {
+    const rows = renderBlock("outgoing-mail-table").split("\n").slice(2);
+    expect(rows).toHaveLength(CLOUD_PROVIDERS.length);
+    for (const row of rows) {
+      expect(row).toMatch(
+        /\| (?:\[(?:Open|On request|Closed|Not documented)\]\(https:|OpsCrew doesn't know)/,
+      );
+    }
   });
 
   it("name the providers with each capability, linked to their guide pages", () => {
@@ -138,6 +151,13 @@ describe("the generated blocks", () => {
     expect(names("no-price-api-clouds")).toContain("contabo");
     expect(renderBlock("resize-clouds")).toMatch(
       /^\[Hetzner Cloud\]\(hetzner\.md\), .+ and \[[^\]]+\]\([a-z]+\.md\)$/,
+    );
+  });
+
+  it("names the Swoole versions OpsCrew's image installs, from the pins", () => {
+    const { swoole, openswoole } = PECL_EXTENSIONS;
+    expect(renderBlock("swoole-versions")).toBe(
+      `Swoole ${swoole.version} or OpenSwoole ${openswoole.version}`,
     );
   });
 

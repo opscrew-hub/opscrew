@@ -8,7 +8,12 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
 import { portainerHostname, renderPortainerCompose, usesTunnel } from "@opscrew/iac-templates";
-import { type DeployPlan, isServerlessProvider, readArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isServerlessProvider,
+  MAIL_SERVER_ALONE,
+  readArtifact,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { refusedBeforeChange, requireNoNetworkBesidePreviews } from "../previews/host";
@@ -28,6 +33,7 @@ import {
   localhostNotSupported,
   serverlessNoPortainer,
 } from "../shared";
+import { refuseMailServer } from "../shared/mail-server";
 import { runPhase } from "../shared/phase-status";
 import type { HostChangeResult } from "../shared/tunnel-connections";
 import { requireNoOtherApps } from "../shares/guard";
@@ -555,6 +561,12 @@ async function enable(deps: PhaseDeps, options: PortainerEnableOptions): Promise
   if (before.target.provider === "localhost") {
     throw localhostNotSupported("`opscrew portainer enable`");
   }
+  refuseMailServer(
+    before,
+    "opscrew portainer enable",
+    MAIL_SERVER_ALONE,
+    "Turn it on from the repository of another app, on that app's server.",
+  );
   if (isServerlessProvider(before.target.provider)) {
     throw serverlessNoPortainer("`opscrew portainer enable`", before.target.provider);
   }
@@ -607,6 +619,12 @@ async function disable(
   if (before.target.provider === "localhost") {
     throw localhostNotSupported("`opscrew portainer disable`");
   }
+  refuseMailServer(
+    before,
+    "opscrew portainer disable",
+    "OpsCrew never puts Portainer on one",
+    "There is nothing to turn off.",
+  );
   if (isServerlessProvider(before.target.provider)) {
     throw serverlessNoPortainer("`opscrew portainer disable`", before.target.provider);
   }

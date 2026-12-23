@@ -1250,6 +1250,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         for (const [key, value] of Object.entries(node)) {
           // Feature 098: the plan's `designOption`, which the declared app names only to refuse it.
           if (key === "designOption" && "schemaVersion" in node) continue;
+          // Feature 103: the app as a mail server, in the plan and in the declared app.
+          if (key === "mailServer" && "schemaVersion" in node) continue;
           const linuxGsmField = linuxGsmProperties ? linuxGsmFields[key] : undefined;
           if (linuxGsmField !== undefined) {
             linuxGsmField.push(value);
@@ -1289,6 +1291,15 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             out[key] = { ...(legacyOnly(value) as object), enum: [] };
             continue;
           }
+          // Feature 083: Swoole and RoadRunner, which its release gate opened.
+          if (key === "phpRuntime" && buildProperties) {
+            const runtime = value as { enum: string[] };
+            out[key] = {
+              ...(legacyOnly(value) as object),
+              enum: runtime.enum.filter((name) => name !== "swoole" && name !== "roadrunner"),
+            };
+            continue;
+          }
           // Feature 086: the health probes of Bun's and Deno's images, which hold no `node`.
           if (key === "probe" && buildProperties) {
             const probe = value as { enum: string[] };
@@ -1308,8 +1319,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           }
           // Feature 100: PgBouncer's optional limits beside `pooler`.
           if ("pooler" in node && (key === "poolSize" || key === "maxClients")) continue;
-          // Feature 100: `scaling.workerAutoscale` beside `scaling.autoscale`.
-          if ("autoscale" in node && key === "workerAutoscale") continue;
+          // Feature 100: `scaling.workerAutoscale` and `scaling.pool` beside `scaling.autoscale`.
+          if ("autoscale" in node && (key === "workerAutoscale" || key === "pool")) continue;
           // Feature 100: a metric the autoscaler never measured is gone.
           if (key === "metric" && "scaleOutAbove" in node) {
             const metric = value as { enum: string[] };

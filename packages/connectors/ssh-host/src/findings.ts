@@ -81,6 +81,7 @@ export function claimFindings(
     hostnames: readonly string[];
     home?: HomeMode | undefined;
     publicPorts?: readonly string[] | undefined;
+    mailServer?: true | undefined;
     linuxGsmPorts?: readonly string[] | undefined;
     web?: false | undefined;
   },
@@ -93,6 +94,11 @@ export function claimFindings(
     found.push(findings.appNameTaken(claim.app, named.projectId, named.state === "data-kept"));
   }
   const others = otherActiveApps(apps, claim.app);
+  if (claim.mailServer === true && others[0] !== undefined) {
+    found.push(findings.mailServerNotAlone(others.map((record) => record.app)));
+  }
+  const mail = others.find((record) => record.mailServer === true);
+  if (mail !== undefined) found.push(findings.mailServerHere(mail.app));
   const wanted = new Set(claim.hostnames);
   const wantedPorts = new Set([...(claim.publicPorts ?? []), ...(claim.linuxGsmPorts ?? [])]);
   for (const other of others) {
@@ -321,6 +327,16 @@ export function hostFindings(command: string) {
       message: `The OpsCrew app "${app}" on this server already serves ${listText(hostnames)}, and a hostname belongs to one app.`,
       hint: `Use other hostnames for this app (opscrew interview), or remove "${app}" first with opscrew destroy in its project, ${rerun}.`,
     }),
+    mailServerNotAlone: (apps: readonly string[]): HostFinding => ({
+      code: "mail-server-not-alone",
+      message: `This server already runs ${listText(apps.map((app) => `"${app}"`))}, and a mail server needs a server of its own, because three of mailcow's containers can control the whole server.`,
+      hint: `Choose a server nothing else runs on in \`opscrew interview\`, ${rerun}.`,
+    }),
+    mailServerHere: (app: string): HostFinding => ({
+      code: "mail-server-here",
+      message: `This server is the mail server "${app}", which needs it to itself: three of mailcow's containers can control the whole server.`,
+      hint: `Choose another server for this app in \`opscrew interview\`, ${rerun}.`,
+    }),
     publicPortTaken: (app: string, ports: readonly string[]): HostFinding => ({
       code: "public-port-conflict",
       message: `The OpsCrew app "${app}" on this server already uses public ${ports.length === 1 ? "port" : "ports"} ${listText(ports)}, and a public host port belongs to one app.`,
@@ -432,9 +448,9 @@ export function hostFindings(command: string) {
       message: `Port ${TUNNEL_APP_PORT}, where the app listens on the server itself for the Cloudflare Tunnel, is already taken by ${listText(what)}.`,
       hint: `Stop what uses port ${TUNNEL_APP_PORT}, or serve the app directly on ports 80 and 443 instead of through the tunnel, ${rerun}.`,
     }),
-    sshdNotLocal: (addresses: readonly string[]): HostFinding => ({
+    sshdNotLocal: (addresses: readonly string[], pipeline: string): HostFinding => ({
       code: "sshd-not-local",
-      message: `SSH listens only on ${listText(addresses)}, but the Cloudflare Tunnel reaches SSH on the server itself (localhost) so that GitHub Actions can deploy.`,
+      message: `SSH listens only on ${listText(addresses)}, but the Cloudflare Tunnel reaches SSH on the server itself (localhost) so that ${pipeline} can deploy.`,
       hint: `Let sshd also listen on 127.0.0.1 (or on all addresses) with a ListenAddress line in your SSH configuration, ${rerun}.`,
     }),
     sshForwardingOff: (setting: string): HostFinding => ({

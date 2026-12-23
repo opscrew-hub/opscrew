@@ -13,6 +13,7 @@ import { requireNoMoveInProgress } from "../provision/guard";
 import { runPhaseFlow } from "../provision/run";
 import type { ProvisionOptions, ProvisionResult } from "../provision/types";
 import { hasDeployment, hidesServerAddress, writePlan } from "../shared";
+import { refuseMailServer } from "../shared/mail-server";
 
 export interface DnsOptions extends ProvisionOptions {
   /** New or changed domain, for example `app.example.com`. Defaults to the plan's domain. */
@@ -29,6 +30,12 @@ export interface DnsOptions extends ProvisionOptions {
 export async function runDns(deps: PhaseDeps, options: DnsOptions = {}): Promise<ProvisionResult> {
   const { domain: requested, ...rest } = options;
   let plan = await readArtifact("plan", deps.paths.files.plan);
+  refuseMailServer(
+    plan,
+    "opscrew dns",
+    "`opscrew provision` manages its DNS records with the server",
+    `Run \`opscrew provision\`. When ${plan.mailServer?.domain} is not on Cloudflare yet, \`opscrew domain connect <domain>\`, with the domain that holds ${plan.mailServer?.domain}, moves it there first.`,
+  );
   if (webProcessOf(plan) === undefined) {
     const planPath = toPosixRelative(deps.paths.root, deps.paths.files.plan);
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);

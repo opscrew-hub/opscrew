@@ -11,6 +11,7 @@
 import type { Currency } from "./common";
 import type { VpsConnector } from "./connector";
 import type { FetchLike } from "./io";
+import type { ServerPoolApi, ServerPoolOptions } from "./server-pool";
 
 /** The contract version this OpsCrew reads; a definition of another version is refused. */
 export const CLOUD_PROVIDER_CONTRACT_VERSION = 1;
@@ -320,14 +321,6 @@ export interface ProviderTerraform {
    * its expression reads the project from its root variable (ADR 0029, D11).
    */
   importId?(serverId: string): string;
-  /**
-   * Optional HCL resource block renderer for an on-demand autoscaling cloud pool root
-   * (`infra/pool`, ADR 0042 v2). Required by `@opscrew/providers` whenever `declaration.json`
-   * declares `controllerToken`. Must define `resource "<serverResourceType>" "copy"` iterated
-   * over `var.active_copies` and tag every created resource with `managed-by=opscrew` and
-   * `opscrew-pool=<app>`.
-   */
-  poolResourcesHcl?(input: { app: string; environment: string; wgPort: number }): string;
 }
 
 /**
@@ -671,12 +664,33 @@ export interface ProviderVolumeDeclaration {
   resize: "online" | "stopped" | "unknown";
 }
 
-/** Optional scoped controller-token capability for on-demand autoscaling pools (ADR 0042 D5). */
+/**
+ * That the provider can hold a credential to one app's pool of created servers (ADR 0042 D5), so a
+ * controller on the app's server may have it. The definition's `serverPool` uses it.
+ */
 export interface ProviderControllerTokenDeclaration {
-  /** How the provider isolates the controller token (one dedicated project holding only the pool). */
-  isolation: "project";
-  /** Environment variable supplying the pool controller token at provision/rotate time. */
-  envVar: string;
+  /** The variables that hold the credential, all of them needed. None is OpsCrew's own. */
+  envVars: readonly string[];
+}
+
+/**
+ * What a provider's own pages say about mail leaving its servers (feature 103), for a mail server.
+ * It is only said to the user before they approve; nothing in the provider's account is changed.
+ */
+export interface ProviderOutgoingMailDeclaration {
+  /**
+   * Outgoing port 25: `open`; `on-request`, closed until the provider opens it, or for some
+   * accounts; `blocked`, with no documented way to open it; `unknown`, not documented.
+   */
+  port25: "open" | "on-request" | "blocked" | "unknown";
+  /** The provider's page on it. */
+  page: string;
+  /** What the provider asks for, or its limits, as one sentence. */
+  requires?: string;
+  /** How a server's reverse DNS is set there, as one sentence; absent when not documented. */
+  reverseDns?: string;
+  /** The provider's page on reverse DNS. */
+  reverseDnsPage?: string;
 }
 
 /**
@@ -721,10 +735,12 @@ export interface CloudProviderDeclaration<Pattern = RegExpJson> {
   };
   /** Optional managed cloud load balancer capability (Feature 058 Wave A); absent if unsupported. */
   loadBalancer?: ProviderLoadBalancerDeclaration;
-  /** Optional scoped controller-token capability for on-demand pools (ADR 0042 v2); absent if unsupported. */
+  /** Its credential for servers created on demand (ADR 0042); absent if it has none. */
   controllerToken?: ProviderControllerTokenDeclaration;
   /** Optional attached block storage for a created storage server (ADR 0029, D16). */
   volume?: ProviderVolumeDeclaration;
+  /** Optional facts on outgoing mail and reverse DNS (feature 103); absent means unknown. */
+  outgoingMail?: ProviderOutgoingMailDeclaration;
 }
 
 /**
@@ -784,6 +800,12 @@ export interface CloudProviderDefinition {
   credentials: ProviderCredentials;
   /** The provider's connector: credentials, price catalogue and server API. */
   connector(deps: ProviderConnectorDeps): VpsConnector;
+  /**
+   * The servers a controller may create and delete here, with the pool's own credential (ADR 0042);
+   * present exactly when `declaration.json` declares `controllerToken`.
+   * @throws OpsCrewError `CREDENTIALS_MISSING` when a declared variable is not in `credentials`.
+   */
+  serverPool?(options: ServerPoolOptions): ServerPoolApi;
   regions: ProviderRegions;
   offering: ProviderOffering;
   terraform: ProviderTerraform;

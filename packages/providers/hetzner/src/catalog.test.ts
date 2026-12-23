@@ -12,11 +12,11 @@ import {
 
 const NOW = new Date("2026-10-11T12:00:00.000Z");
 
-function liveCatalog() {
+function liveCatalog(pricing = fixture("pricing.json")) {
   const fake = hetznerFetch({
     "/server_types?page=1": { body: fixture("server-types-page1.json") },
     "/server_types?page=2": { body: fixture("server-types-page2.json") },
-    "/pricing": { body: fixture("pricing.json") },
+    "/pricing": { body: pricing },
   });
   const client = new HetznerClient({
     token: fakeSecret("hcloud-token"),
@@ -57,6 +57,17 @@ describe("HetznerCatalog (live)", () => {
       amount: 0.0312,
       currency: "EUR",
     });
+  });
+
+  it("prices servers in the account's currency, as it prices their addresses", async () => {
+    const { pricing } = fixture("pricing.json") as { pricing: Record<string, unknown> };
+    const { catalog } = liveCatalog({ pricing: { ...pricing, currency: "USD" } });
+    const offers = await catalog.listOffers();
+    expect(offers).not.toHaveLength(0);
+    for (const offer of offers) {
+      expect([offer.monthly.currency, offer.hourly?.currency ?? "USD"]).toEqual(["USD", "USD"]);
+    }
+    expect((await catalog.extras("fsn1")).ipv4Hourly?.currency).toBe("USD");
   });
 
   it("derives availability from the type's locations (missing list → available)", async () => {

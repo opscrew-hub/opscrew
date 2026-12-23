@@ -8,7 +8,7 @@ import { listText, OpsCrewError } from "@opscrew/core";
 import { KAMAL_PROXY_MEMORY_MB, managedLoadBalancerCost } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
-  appCopyServers,
+  appCopies,
   type CostEstimate,
   CostEstimateSchema,
   type DeployPlan,
@@ -20,8 +20,7 @@ import {
   type ProjectFacts,
   poolerLimits,
   postgresPooler,
-  webServers,
-  workerServers,
+  serversRunning,
 } from "@opscrew/plan-schema";
 import { providerProfile } from "../providers";
 import type { MemoryLimit } from "../shared/memory";
@@ -29,26 +28,26 @@ import { convertedNote, convertMoney, roundCents } from "./cost";
 import { estimateHop, type ServerPlace } from "./delay";
 import { loginsVersion } from "./postgres-logins";
 
+/** What a list of the app's copies is made from: `scaling` adds those the pool creates (100). */
+type CopyFields = Pick<DeployPlan, "app" | "processes"> & Partial<Pick<DeployPlan, "scaling">>;
+
 /**
- * Memory limits of the web and worker copies placed on extra server `serverName` (feature 033):
- * the web process plus `app-proxy` (32 MB) when `app.servers` names it, and each enabled worker's
- * `memoryMb * count` when `worker.servers` names it. Empty on the front app server (`app`), whose
- * own limits are already counted by `appMemoryLimits`.
+ * Memory limits of the web and worker copies placed on extra server `serverName` (feature 033), or
+ * on a server the pool creates (100): the web process plus `app-proxy` (32 MB) when it runs a web
+ * copy, and each enabled worker's `memoryMb * count` when it runs that worker. Empty on the front
+ * app server (`app`), whose own limits are already counted by `appMemoryLimits`.
  */
-export function copyServerLimits(
-  plan: Pick<DeployPlan, "app" | "processes">,
-  serverName: string,
-): MemoryLimit[] {
-  if (serverName === APP_SERVER) return [];
+export function copyServerLimits(plan: CopyFields, serverName: string): MemoryLimit[] {
+  const runs = appCopies(plan).find((copy) => copy.server === serverName)?.services ?? [];
   const limits: MemoryLimit[] = [];
-  if ((plan.app.servers ?? []).includes(serverName)) {
+  if (runs.includes(APP_SERVER)) {
     limits.push(
       { name: "the web process", memoryMb: plan.app.memoryMb },
       { name: "app-proxy", memoryMb: KAMAL_PROXY_MEMORY_MB },
     );
   }
   for (const worker of plan.processes.workers) {
-    if (!worker.enabled || !(worker.servers ?? []).includes(serverName)) continue;
+    if (!worker.enabled || !runs.includes(worker.name)) continue;
     limits.push({
       name: worker.count > 1 ? `worker ${worker.name} (×${worker.count})` : `worker ${worker.name}`,
       memoryMb: worker.memoryMb * worker.count,
@@ -63,13 +62,13 @@ export function copyServerLimits(
  * 033). Hard blockers (`storage.sqlite`, `storage.files`) are refused by `DeployPlanSchema`.
  */
 export function statelessReadinessWarnings(
-  plan: Pick<DeployPlan, "app">,
+  plan: Pick<DeployPlan, "app"> & Partial<Pick<DeployPlan, "scaling">>,
   facts: Pick<ProjectFacts, "statelessIssues"> | undefined,
 ): string[] {
-  if ((plan.app.servers?.length ?? 0) === 0) return [];
+  const count = serversRunning(plan, APP_SERVER).length;
+  if (count === 1) return [];
   const issues = facts?.statelessIssues ?? [];
   if (issues.length === 0) return [];
-  const count = webServers(plan).length;
   return issues.map((issue) => {
     const label = issue.kind === "local-sessions" ? "local sessions" : "local file uploads";
     const where = issue.file === undefined ? "" : ` in ${issue.file}`;
@@ -86,14 +85,15 @@ export interface PgBouncerScalingResult {
 
 /**
  * Recommends and enables PgBouncer (`options.pooler: "pgbouncer"`, with `options.logins:
- * "separate"`) on enabled self-hosted PostgreSQL services when `webServers(plan).length > 1`
- * (feature 033, 050). When PostgreSQL is older than 15 or an already-deployed database does not
- * use `logins: "separate"`, leaves the service untouched and emits a plain-English warning instead.
+ * "separate"`) on enabled self-hosted PostgreSQL services when the app has copies on other servers,
+ * kept or created (feature 033, 050, 100). When PostgreSQL is older than 15 or an already-deployed
+ * database does not use `logins: "separate"`, leaves the service untouched and emits a
+ * plain-English warning instead.
  */
 export function pgBouncerScaling(plan: DeployPlan, deployed = false): PgBouncerScalingResult {
-  const copyCount = appCopyServers(plan).length;
+  const copyCount = appCopies(plan).length;
   if (copyCount === 0) return { plan, lines: [], warnings: [] };
-  const webCount = webServers(plan).length;
+  const webCount = serversRunning(plan, APP_SERVER).length;
   const serverLabel =
     webCount > 1 ? `${webCount} web servers` : `${1 + copyCount} app/worker servers`;
   const lines: string[] = [];
@@ -172,7 +172,7 @@ export function checkPoolSize(
     .map((worker) => ({
       name: worker.name,
       count: worker.count,
-      servers: workerServers(worker).length,
+      servers: serversRunning(plan, worker.name).length,
     }));
   const workerCount = workers.reduce((sum, { count, servers }) => sum + count * servers, 0);
   const { max, reserved } = POSTGRES_CONNECTIONS;
@@ -226,16 +226,11 @@ function isCrossPlace(a: ServerPlace, b: ServerPlace): boolean {
   return a.location !== b.location;
 }
 
-/** Plain-English list of web/worker copies running on extra server `copyName`. */
-function copyRoles(plan: Pick<DeployPlan, "app" | "processes">, copyName: string): string {
-  const roles: string[] = [];
-  if ((plan.app.servers ?? []).includes(copyName)) roles.push("the web process");
-  for (const worker of plan.processes.workers) {
-    if (worker.enabled && (worker.servers ?? []).includes(copyName)) {
-      roles.push(`worker ${worker.name}`);
-    }
-  }
-  return listText(roles);
+/** Plain-English list of the web and worker copies on a server ({@link appCopies}). */
+function copyRoles(services: readonly string[]): string {
+  return listText(
+    services.map((name) => (name === APP_SERVER ? "the web process" : `worker ${name}`)),
+  );
 }
 
 /**
@@ -244,7 +239,8 @@ function copyRoles(plan: Pick<DeployPlan, "app" | "processes">, copyName: string
  * web or worker copy server (feature 033).
  */
 export function copyLatencyWarnings(
-  plan: Pick<DeployPlan, "target" | "app" | "processes" | "services" | "servers">,
+  plan: Pick<DeployPlan, "target" | "app" | "processes" | "services" | "servers"> &
+    Partial<Pick<DeployPlan, "scaling">>,
 ): string[] {
   if (!hasRemoteAppCopies(plan)) return [];
   const enabled = plan.services.filter((service) => service.enabled);
@@ -262,11 +258,13 @@ export function copyLatencyWarnings(
     name === APP_SERVER ? plan.target : plan.servers?.find((s) => s.name === name)?.target;
 
   const warnings: string[] = [];
-  for (const copyName of appCopyServers(plan)) {
+  const pool = plan.scaling?.pool;
+  for (const { server: copyName, services, created } of appCopies(plan)) {
     const copyTarget = targetOf(copyName);
-    if (copyTarget === undefined) continue;
-    const copyPlace = placeOfTarget(copyTarget);
-    const roles = copyRoles(plan, copyName);
+    const copyPlace =
+      copyTarget !== undefined ? placeOfTarget(copyTarget) : created ? pool : undefined;
+    if (copyPlace === undefined) continue;
+    const roles = copyRoles(services);
 
     for (const [serviceServer, svcs] of byServer) {
       if (serviceServer === copyName) continue;
@@ -392,7 +390,7 @@ export function autoscaleDesignLines(
     ...(workers.length === 0
       ? []
       : [
-          "Scaling workers saves no money: every server stays yours and billed whether a worker's copy runs there or not. Each backlog command runs in a container of its worker's own image on server app, so whoever can change the image can change what it does.",
+          `${plan.scaling?.workerAutoscale?.poolMode === "on-demand" ? "" : "Scaling workers saves no money: every server stays yours and billed whether a worker's copy runs there or not. "}Each backlog command runs in a container of its worker's own image on server app, so whoever can change the image can change what it does.`,
           workerConnectionsLine(plan.services ?? []),
         ]),
   ];

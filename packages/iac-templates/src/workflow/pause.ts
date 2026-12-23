@@ -29,7 +29,7 @@ function pausedTest(plan: DeployPlan): string {
 }
 
 /** True when a database of the plan has a standby (057), which `opscrew db promote` pauses for. */
-function hasStandby(plan: DeployPlan): boolean {
+export function hasStandby(plan: DeployPlan): boolean {
   return plan.services.some((service) => service.enabled && postgresReplica(service) !== undefined);
 }
 

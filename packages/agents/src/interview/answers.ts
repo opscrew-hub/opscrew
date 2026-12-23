@@ -289,6 +289,7 @@ export function answersToRequirements(
 
   const context: InterviewContext =
     options.inferredProvider !== undefined ? { inferredProvider: options.inferredProvider } : {};
+  if (options.mailServer === true) context.mailServer = true;
   const inferred: Partial<Record<QuestionId, unknown>> =
     options.facts !== undefined ? inferredAnswers(options.facts, context) : {};
   // The provider is always recorded: previous answer, else the token inference, else Hetzner.
@@ -423,6 +424,8 @@ export function answersToRequirements(
       chosen !== "portainer" &&
       chosen !== "hosting" &&
       !isServerlessProvider(chosen) &&
+      // A mail server's records are never proxied.
+      options.mailServer !== true &&
       dnsProvider === "cloudflare" &&
       domain !== undefined
         ? deepDomainProblem(

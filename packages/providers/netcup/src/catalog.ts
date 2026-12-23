@@ -1,6 +1,11 @@
 import type { ComputeCatalog, ComputeOffer, ProviderExtras } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { listNetcupStaticOffers, NETCUP_PRICES_AS_OF, type NetcupLocation } from "./static-prices";
+import {
+  listNetcupStaticOffers,
+  NETCUP_IPV4_MONTHLY_EUR,
+  NETCUP_PRICES_AS_OF,
+  type NetcupLocation,
+} from "./static-prices";
 
 const NETCUP_LOCATIONS: readonly NetcupLocation[] = ["NUE", "VIE", "AMS", "MNZ", "SIN", "EU"];
 
@@ -33,11 +38,10 @@ export class StaticNetcupCatalog implements ComputeCatalog {
       available: offer.available,
       source: offer.source,
       asOf: offer.asOf,
-      ...(offer.setupFee !== undefined && { setupFee: offer.setupFee }),
     }));
   }
 
-  /** Snapshots included per plan; no provider auto-backups; IPv4 & /64 IPv6 included in the price. */
+  /** The public IPv4 address, billed beside the plan; snapshots included; no provider backups. */
   async extras(location: string): Promise<ProviderExtras> {
     if (!NETCUP_LOCATIONS.includes(location as NetcupLocation)) {
       throw new OpsCrewError("INVALID_INPUT", `Unknown netcup location: ${location}.`, {
@@ -45,6 +49,7 @@ export class StaticNetcupCatalog implements ComputeCatalog {
       });
     }
     return {
+      ipv4Monthly: { amount: NETCUP_IPV4_MONTHLY_EUR, currency: "EUR" },
       snapshotsIncluded: true,
       pricesIncludeVat: false,
       source: "static",

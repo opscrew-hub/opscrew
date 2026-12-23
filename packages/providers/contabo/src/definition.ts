@@ -350,7 +350,7 @@ export const definition: BuiltInCloudProviderDefinition = {
   samples: {
     location: "EU",
     serverType: "V153",
-    monthly: 5.5,
+    monthly: 6.4,
     pricesIncludeVat: false,
     server: { id: "202611001", status: "running" },
     newServer: { id: "202611002", ipv4: "198.51.100.40", ipv6: "2001:db8:40::1" },

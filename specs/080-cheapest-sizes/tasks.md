@@ -62,7 +62,7 @@ after T8001. T8006 after T8002–T8005. T8007 last.
       deployed Cube goes through the existing "can't change its size" path.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-ionos`, then
     `node scripts/provider-fixture-smoke.mjs`.
-- [ ] **T8004** Contabo's and Hetzner's prices (design 7, FR-8007) (`Effort: medium`)
+- [x] **T8004** Contabo's and Hetzner's prices (design 7, FR-8007) (`Effort: medium`)
   - **Owns:** `packages/providers/contabo/src/static-prices.ts`,
     `packages/providers/hetzner/src/**` (catalogue and prices) and their tests;
     `specs/080-cheapest-sizes/research.md` is the lead's, so report the IPv4 finding instead of
@@ -73,8 +73,8 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     **Contabo (the lead, 2026-12-12):** its page shows only the first-24-months prices, so the
     monthly-term prices and Cloud VPS 4's setup fee are re-read at a checkout before the release
     (the lead), and the table changes only then.
-  - **Status (2026-12-12):** Hetzner's part merged in #329; T8004 stays open for Contabo's
-    checkout re-read.
+  - **Status:** Hetzner's part merged in #329. Contabo's prices were re-read on 2026-12-23: all
+    four had risen, and its location fee outside the EU was missing (research.md, "Contabo").
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-contabo --filter=@opscrew/provider-hetzner`.
 - [x] **T8005** OVHcloud VPS (design 6, FR-8006) (`Effort: xhigh`)
   - **Owns:** the new `packages/providers/ovhcloudvps/**` (design 6, revised 2026-12-13: its own
