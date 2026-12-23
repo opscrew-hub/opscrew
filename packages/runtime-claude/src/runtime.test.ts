@@ -1,4 +1,6 @@
-import { resolve } from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import {
   AbortError,
   type HookJSONOutput,
@@ -528,6 +530,96 @@ describe("ClaudeAgentRuntime tool gating", () => {
     });
     // unchanged output is left alone (no identity rewrite)
     expect(outcomes[1]?.post).toEqual({});
+  });
+
+  describe("a key in a part of a file or of a command's output", () => {
+    const key = fakeSecret("private-key-pem", "native").split("\n");
+    const body = key.slice(1, -1);
+    const updated = (outcome: ToolOutcome | undefined) =>
+      (outcome?.post as { hookSpecificOutput?: { updatedToolOutput?: unknown } })
+        ?.hookSpecificOutput?.updatedToolOutput;
+    const allow = { policy: stubPolicy({ decision: "allow" }) };
+
+    it("masks a read that starts inside the key and keeps the file's line count", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "opscrew-claude-read-"));
+      try {
+        const file = join(dir, "app.txt");
+        const lines = ["one", ...key, "after", ""];
+        await writeFile(file, lines.join("\r\n"));
+        const step = (startLine: number, numLines: number): Step => ({
+          tool: "Read",
+          input: { file_path: file, offset: startLine, limit: numLines },
+          response: {
+            type: "text",
+            file: {
+              filePath: file,
+              content: lines.slice(startLine - 1, startLine - 1 + numLines).join("\n"),
+              numLines,
+              startLine,
+              totalLines: lines.length,
+            },
+          },
+        });
+        const { runtime, outcomes } = setup(
+          [init(), step(6, 2), step(key.length + 1, 2), step(1, 5), success()],
+          allow,
+        );
+        await runtime.runPhase(request());
+        const mark = "[REDACTED:pem-private-key]";
+        expect(updated(outcomes[0])).toMatchObject({
+          file: { content: `${mark}\n${mark}`, startLine: 6, numLines: 2 },
+        });
+        expect(updated(outcomes[1])).toMatchObject({ file: { content: `${mark}\nafter` } });
+        expect(updated(outcomes[2])).toMatchObject({
+          file: { content: ["one", mark, mark, mark, mark].join("\n") },
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("masks a key's lines in a read whose file can't be read again, a search, a patch and command output", async () => {
+      const read = {
+        type: "text",
+        file: {
+          filePath: resolve(ROOT, "gone"),
+          content: body.slice(2, 4).join("\n"),
+          startLine: 4,
+        },
+      };
+      const responses: Array<[string, unknown]> = [
+        ["Read", read],
+        ["Grep", { mode: "content", filenames: [], content: `app.txt:5:${body[3]}` }],
+        [
+          "Edit",
+          {
+            structuredPatch: [{ oldStart: 4, lines: [` ${body[4]}`, `-${body[5]}`, "+after it"] }],
+          },
+        ],
+        ["Bash", { stdout: `${body[6]}\n${body[7]}\nafter it`, stderr: "" }],
+      ];
+      const { runtime, outcomes } = setup(
+        [
+          init(),
+          ...responses.map(([tool, response]) => ({ tool, input: {}, response })),
+          success(),
+        ],
+        allow,
+      );
+      await runtime.runPhase(request());
+      for (const outcome of outcomes) {
+        const text = JSON.stringify(updated(outcome));
+        expect(text).toContain("[REDACTED:");
+        expect(body.filter((line) => text.includes(line))).toEqual([]);
+      }
+      expect(updated(outcomes[2])).toMatchObject({
+        structuredPatch: [
+          {
+            lines: [" [REDACTED:private-key-line]", "-[REDACTED:private-key-line]", "+after it"],
+          },
+        ],
+      });
+    });
   });
 
   it("redacts before shortening audit targets, so a cut never leaves part of a secret", async () => {
