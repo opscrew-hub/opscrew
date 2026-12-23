@@ -71,11 +71,15 @@ export async function requireNoOtherChange(
       pause.reason === "move"
         ? "Let the move finish"
         : `Finish the promotion with \`opscrew db promote${flags}\`, then run \`opscrew provision${flags}\``;
+    const risk =
+      pause.reason === "move"
+        ? "a deploy can then start the app in the middle of the move, before all its data is copied"
+        : `until ${plan.cicd.branch} holds the promoted files, a deploy can start the database's old primary again`;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The deploys of ${key} are paused since ${pause.since} for ${what}, so OpsCrew does not restore a server from an older snapshot now. ${NOTHING_CHANGED}`,
       {
-        hint: `${end}, then run \`${o.again}\` again. If that can't end any more, for example because this server is gone, remove ${key} from ${DEPLOY_PAUSED_VARIABLE} in the repository's Settings → Secrets and variables → Actions → Variables first.`,
+        hint: `${end}, then run \`${o.again}\` again. If that can't end any more, for example because this server is gone, remove ${key} from ${DEPLOY_PAUSED_VARIABLE} in the repository's Settings → Secrets and variables → Actions → Variables first: ${risk}.`,
       },
     );
   }
