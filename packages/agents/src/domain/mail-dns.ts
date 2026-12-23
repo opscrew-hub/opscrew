@@ -323,7 +323,7 @@ export interface MailDnsRequest {
 }
 
 /** The parts of SPF records that OpsCrew added for the mail server, by what it kept of them. */
-function ownSpfParts(replaced: readonly ReplacedRecord[], name: string): string[] {
+export function ownSpfParts(replaced: readonly ReplacedRecord[], name: string): string[] {
   const parts = (text: string) => text.split(/\s+/).filter((part) => /^(?:ip4|ip6|a):/.test(part));
   return replaced
     .filter((record) => record.role === "SPF" && record.name === name)

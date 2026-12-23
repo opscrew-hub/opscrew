@@ -25,11 +25,12 @@ import {
   isNewSpf,
   mailDnsPlanFile,
   mailDnsRecords,
+  ownSpfParts,
   type ReplacedRecord,
   readReplacedRecords,
   replacedText,
 } from "../domain/mail-dns";
-import { isSpf, type SpfServer, spfAnswer } from "../domain/mail-spf";
+import { isSpf, type SpfServer, spfAnswer, spfPartsNaming } from "../domain/mail-spf";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import type { ProvisionServices } from "../provision/types";
 import { requestApproval } from "../shared/approvals";
@@ -61,13 +62,21 @@ export interface MailDnsRemoval {
   left: string[];
 }
 
-/** What a record was before the mail server's took its place, and how to put it back. */
-function putBackText(record: ReplacedRecord): string {
+/** What to take out of an SPF record: `parts` by their text, else the mail server in words. */
+const partsText = (parts: readonly string[]) =>
+  parts.length === 0 ? "this mail server" : listText(parts.map((part) => `\`${part}\``));
+
+/**
+ * What a record was before the mail server's took its place, and how to put it back. Of an SPF
+ * record only what OpsCrew added is named, never its earlier text: other senders added since would
+ * be lost with it.
+ */
+function putBackText(record: ReplacedRecord, replaced: readonly ReplacedRecord[]): string {
   const { role, name } = record;
   const was = replacedText(record);
   const on = record.at.slice(0, 10);
   if (role === "SPF") {
-    return `The SPF record at ${name} was \`${record.was[0]?.content ?? ""}\` until ${on}, when OpsCrew added the mail server to it. OpsCrew doesn't put it back: once nothing sends through the mail server, set the record to that text again where the DNS of the domain is.`;
+    return `OpsCrew added the mail server to your SPF record at ${name} on ${on}, and doesn't put it back. Once nothing sends through the mail server, take ${partsText(ownSpfParts(replaced, name))} out of it where the DNS of the domain is, and leave the rest: it names what else sends for the domain.`;
   }
   return `${role === "MX" ? "Mail for the domain went elsewhere" : `The ${role} record was another`} until ${on}: ${was}. OpsCrew doesn't put ${record.was.length > 1 ? "those records" : "that record"} back: ${role === "MX" ? "to have mail arrive there again" : "if you still need it"}, create ${record.was.length > 1 ? "them" : "it"} again where the DNS of the domain is, without a proxy.`;
 }
@@ -105,11 +114,11 @@ async function readRecords(
         else if (replaced.some(({ role }) => role === "SPF")) continue;
         else if (managed) {
           left.push(
-            `The DNS record ${line(item)}, which was changed since OpsCrew wrote it: take this mail server out of it on Cloudflare, or delete it if nothing sends mail for the domain any more.`,
+            `The DNS record ${line(item)}, which was changed since OpsCrew wrote it: take ${partsText(spfPartsNaming(content, server))} out of it on Cloudflare, or delete it if nothing sends mail for the domain any more.`,
           );
         } else if (spfAnswer(content, server, true) === "yes") {
           left.push(
-            `The DNS record ${line(item)}, which OpsCrew didn't make (it may have added the mail server's addresses to it): take the mail server out of it on Cloudflare if nothing else needs that.`,
+            `The DNS record ${line(item)}, which OpsCrew didn't make (it may have added the mail server's addresses to it): take ${partsText(spfPartsNaming(content, server))} out of it on Cloudflare if nothing else needs that.`,
           );
         }
         continue;
@@ -148,7 +157,7 @@ export async function planMailDnsRemoval(
     if (!isUserFacingError(error)) throw error;
     deps.reporter.warn(error.message);
   }
-  const before = replaced.map(putBackText);
+  const before = replaced.map((record) => putBackText(record, replaced));
   const nothing = before.length > 0 ? { before, left: [] } : undefined;
   if (plan.dns.provider !== "cloudflare") return nothing;
   try {

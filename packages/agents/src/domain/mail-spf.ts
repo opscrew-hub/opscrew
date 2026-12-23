@@ -95,6 +95,15 @@ export function spfAnswer(text: string, server: SpfServer, mx: boolean): SpfAnsw
   return answers.includes("no") ? "no" : answers.includes("unknown") ? "unknown" : "yes";
 }
 
+/** The parts of the SPF record `text` that name `server`, as the record has them. */
+export function spfPartsNaming(text: string, server: SpfServer): string[] {
+  return termsOf(text).filter(
+    (term) =>
+      !/^[-+~?]?all$/i.test(term) &&
+      addressesOf(server).some((ip) => answerFor([term], server, ip, true) === "yes"),
+  );
+}
+
 /** What names `server` in an SPF record: its addresses, or its name while they aren't known. */
 export function spfPartsOf(server: SpfServer): string[] {
   return addressesOf(server).map((ip) =>
