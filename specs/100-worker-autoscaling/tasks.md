@@ -60,7 +60,7 @@
     are unknown to it.
   - **Effort:** medium.
 
-- [ ] T10010 Verify, advise and the scheduled check know the scaling setups (after T10009, for
+- [x] T10010 Verify, advise and the scheduled check know the scaling setups (after T10009, for
   0.2.18; the founder, 2026-12-23: the released ones included)
   - **Owns:** `packages/agents/src/{verify,advise,secure}/**`,
     `packages/iac-templates/src/check/**`, `packages/iac-templates/check/**`, their tests, and
@@ -108,7 +108,7 @@
   - **Accept:** decision 11. Nothing changes before the refusal, which says how to scale back. After
     a move, the scheduled check's secret names every server.
   - **Effort:** medium.
-- [ ] T10014 One hold and the copy's lock (after Wave 1)
+- [x] T10014 One hold and the copy's lock (after Wave 1)
   - **Owns:** `packages/core/src/holds.ts`,
     `packages/connectors/ssh-host/src/{autoscale,autoscale-workers,crash-loop,copy-control,app-control}.ts`,
     `packages/agents/src/{app-control,replica,rotate,snapshot}/**`,
