@@ -367,7 +367,7 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       await markWindow(w.deps, "pointingAt");
       const error = await caught(bucketWindow(w.session, w.environment, stepOne(w, "deploy")));
       expect(error.message).toBe(
-        "Pointing shop (prod) at the new Cloudflare account failed again: The deploy step failed. Its bucket's last changes are in the new account and its settings point there, so OpsCrew does not go back: the app runs on the new account's settings, or is down until its deploy succeeds.",
+        "Pointing shop (prod) at the new Cloudflare account failed again: The deploy step failed. Its bucket's last changes are in the new account and its settings point there, so OpsCrew does not go back: the app runs on the new account's settings, or is down until its deploy succeeds. Don't start it with `opscrew start` until then: it would run on the old settings.",
       );
       expect(error.hint).toBe(`Then run \`${FINISH_COMMAND}\` again: it completes the switch.`);
       expect(w.trail).toEqual(["secrets", "deploy"]);
@@ -382,7 +382,7 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
         w.trail.length = 0;
         const error = await caught(bucketWindow(w.session, w.environment, stepOne(w, "deploy")));
         expect(error.message).toBe(
-          "Pointing shop (prod) at the new Cloudflare account failed: The deploy step failed. Its bucket's last changes are in the new account and its settings point there, so OpsCrew does not go back: the app runs on the new account's settings, or is down until its deploy succeeds.",
+          "Pointing shop (prod) at the new Cloudflare account failed: The deploy step failed. Its bucket's last changes are in the new account and its settings point there, so OpsCrew does not go back: the app runs on the new account's settings, or is down until its deploy succeeds. Don't start it with `opscrew start` until then: it would run on the old settings.",
         );
         expect(error.hint).toBe(`Then run \`${FINISH_COMMAND}\` again: it completes the switch.`);
         expect(w.trail).toEqual([
