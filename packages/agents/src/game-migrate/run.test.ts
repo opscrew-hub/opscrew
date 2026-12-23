@@ -2259,6 +2259,30 @@ describe("091: RCON's password on a move to native", () => {
     expect(atProposal).toEqual([password, password]);
   });
 
+  it("with --plan-only after the cutover, says what is left and changes nothing", async () => {
+    const { h, api, atProposal, options } = await setup();
+    expect((await runGameMigration(h.deps, options())).outcome).toBe("cut-over");
+    api.secrets.clear();
+    const before = {
+      plan: await readFile(h.deps.paths.files.plan, "utf8"),
+      applied: h.server.appliedPlans.length,
+      proposals: atProposal.length,
+      audited: h.deps.audit.entries.filter((entry) => entry.kind === "secret-set").length,
+    };
+    const preview = await runGameMigration(h.deps, options({ planOnly: true }));
+    expect(preview).toMatchObject({ outcome: "plan-only", step: "cut-over", plans: [] });
+    expect(preview.proposal).toBeUndefined();
+    expect(preview.next.join("\n")).toContain(`to set the secret ${SECRET} before it`);
+    expect(preview.next.join("\n")).toContain("opscrew game migrate --finish");
+    expect(api.secrets.size).toBe(0);
+    expect({
+      plan: await readFile(h.deps.paths.files.plan, "utf8"),
+      applied: h.server.appliedPlans.length,
+      proposals: atProposal.length,
+      audited: h.deps.audit.entries.filter((entry) => entry.kind === "secret-set").length,
+    }).toEqual(before);
+  });
+
   it("changes nothing on the server without GitHub's access, or with a password the agent can't take", async () => {
     const { h, options, api } = await setup();
     await writeFile(

@@ -49,6 +49,7 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
 import {
   appDir,
+  GAME_RCON_PASSWORD_SECRET,
   gameAgentBoundsHash,
   hasRemoteServices,
   IMAGES,
@@ -1995,6 +1996,22 @@ export async function runGameMigration(
             files: serverState.sizes.carriedFiles,
           }
         : undefined);
+    if (options.planOnly === true) {
+      const opens = `Run \`${MIGRATE_COMMAND}\` without \`--plan-only\` to open the pull request with the native deploy files if it isn't open or merged yet${rconSecret ? `, and to set the secret ${GAME_RCON_PASSWORD_SECRET} before it` : ""}.`;
+      return {
+        outcome: "plan-only",
+        done: true,
+        step: "cut-over",
+        migrationId: recorded.id,
+        plans: [],
+        ...(archive !== undefined ? { archive } : {}),
+        next: [
+          "The migration is already cut over, so there is no plan to show, and nothing was changed.",
+          ...(toRuntime === "linuxgsm" ? [opens] : []),
+          `${toRuntime === "linuxgsm" ? "Then run" : "Run"} \`${FINISH_COMMAND}\` to delete the old runtime's data and backup, or \`${ABORT_COMMAND}\` to go back.`,
+        ],
+      };
+    }
     if (recorded.step !== "cut-over" && archive !== undefined) {
       await writePlan(
         deps,
