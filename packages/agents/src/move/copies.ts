@@ -107,8 +107,18 @@ export async function removedServers(
 }
 
 /**
+ * What to do (`then`) about `servers` that no longer exist. Afterwards OpsCrew no longer looks at
+ * them, so the user makes sure first.
+ */
+function whenGone(servers: readonly string[], then: string): string {
+  const one = servers.length === 1;
+  return `If ${listText(servers.map(serverWords))} no longer ${one ? "exists" : "exist"}, first check in the provider's console that ${one ? "it is" : "they are"} deleted or lost for good, not just turned off or unreachable: OpsCrew won't look there any more, and what a copy there still writes would be lost. Only then ${then}`;
+}
+
+/**
  * Stops while a server taken out of `plan` has not been removed by provision yet: a copy may still
- * run there, and nothing in the plan says so. Reads only local files.
+ * run there, and nothing in the plan says so. Provision can't log in to a server of the user's own
+ * that no longer exists, so the hint says how to go on without it. Reads only local files.
  * @throws OpsCrewError `PHASE_PRECONDITION`.
  */
 export async function requireNoRemovedServers(
@@ -121,6 +131,11 @@ export async function requireNoRemovedServers(
   const { flags, file, record } = await placeOf(deps);
   const servers = listText(removed.map(serverWords));
   const { abort } = words;
+  const own = removedOwnServers(plan, await readServerAddresses(deps.paths));
+  const gone =
+    own.length === 0
+      ? ""
+      : ` ${whenGone(own, `remove ${listText(own)} under ownServers in ${record} instead, and run \`${words.again}\` again.`)}`;
   const provision = `\`opscrew provision${flags}\`: it takes the app off ${servers}. Then run \`${abort?.restart ?? words.again}\` again.`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
@@ -128,10 +143,10 @@ export async function requireNoRemovedServers(
     {
       hint:
         words.noWayBack === true
-          ? `\`opscrew provision${flags}\` waits for this move, so put ${servers} back in ${file} as before, with what ran there and its network member. Then run \`${words.again}\` again: OpsCrew looks at what runs there. Take it out again after the move. Only if ${servers} no longer ${removed.length === 1 ? "exists" : "exist"} (deleted or lost for good, not just turned off or unreachable), remove ${listText(removed)} under servers and ownServers in ${record} instead, then run \`${words.again}\` again.`
+          ? `\`opscrew provision${flags}\` waits for this move, so put ${servers} back in ${file} as before, with what ran there and its network member. Then run \`${words.again}\` again: OpsCrew looks at what runs there. Take it out again after the move. ${whenGone(removed, `remove ${listText(removed)} under servers and ownServers in ${record} instead, and run \`${words.again}\` again.`)}`
           : abort !== undefined
-            ? `Run \`${abort.command}\` first, then ${provision}`
-            : `Run ${provision}`,
+            ? `Run \`${abort.command}\` first, then ${provision}${gone}`
+            : `Run ${provision}${gone}`,
     },
   );
 }
@@ -168,7 +183,10 @@ export async function runningCopies(
       shell,
       plan,
       words.again,
-      `Only if ${serverWords(server)} no longer exists (deleted or lost for good, not just turned off or unreachable), take it out of ${file} (servers, each servers list that names it and network.members) and remove ${server} under servers and ownServers in ${record}. Then run \`${words.again}\` again.`,
+      whenGone(
+        [server],
+        `take it out of ${file} (servers, each servers list that names it, scaling.autoscale.statelessCopies and network.members) and remove ${server} under servers and ownServers in ${record}. Then run \`${words.again}\` again.`,
+      ),
     );
     if (image === undefined && running.some((one) => !names.has(one.service))) {
       const { owner, repo } = await githubCoordinates(await requireGitRepo(deps));

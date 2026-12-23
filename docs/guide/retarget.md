@@ -238,7 +238,8 @@ doesn't copy again.
 **In the window,** after your approval (which lists each step and each piece of data with its
 size):
 
-1. The app's deploys and the scheduled check pause.
+1. The app's deploys pause. Once none runs, and no copy of the app runs on another server, the
+   scheduled check pauses too, if it is on. A window that stops before this leaves the check on.
 2. The app, its workers and cron jobs stop on the old side, and PostgreSQL is dumped.
 3. The services stop cleanly on the old side, and the app and services stop on the new side.
 4. A bucket that moves gets its last copy.
@@ -259,7 +260,8 @@ If anything fails, the window rolls back: the data written on the new side is em
 deploys there go back to bringing up only the image and the services, the old side's services and
 app start again, and nothing has switched. Your visitors are served by the old side, and the next
 run copies that data again while the app serves, then repeats the window. If the DNS switch
-fails, the same happens. Finishing or aborting the move resumes the scheduled check.
+fails, the same happens. The scheduled check stays paused, also after a window that rolled back,
+until you finish or abort the move.
 
 Without data to copy (none, or a database hosted elsewhere) and without a bucket that moves, there
 is no window: the old side serves until the switch.

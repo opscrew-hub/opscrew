@@ -25,6 +25,7 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { changeCheckPause } from "../check/pause";
+import { checksInActions } from "../check/settings";
 import { failureReason } from "../destroy/deletion";
 import { commandFlags } from "../environments/choice";
 import { requireCopiesStopped } from "../move/copies";
@@ -81,6 +82,7 @@ import {
   abortWords,
   approveCommand,
   downtimeUntilDnsChange,
+  FINISH_COMMAND,
   MAINTENANCE_WINDOW_TITLE,
   type MoveSizes,
   manualSwitchDowntime,
@@ -691,7 +693,8 @@ async function preCopiedInThisMove(session: MoveBase): Promise<boolean> {
  * → the data copied while the old side serves ({@link preCopy}, once per move: a run stopped at
  * the window's approval doesn't copy again; the databases by their dumps; the app checked there,
  * then stopped again) → the window's minutes and one `remote-exec` approval
- * listing both sides' steps (scripts need `allowDowntime`) → the scheduled check paused →
+ * listing both sides' steps (scripts need `allowDowntime`) → the deploys paused, none running and
+ * no copy of the app on another server → the scheduled check paused (until the finish or abort) →
  * `oldAppStoppedAt` → the old app stops → Postgres is dumped into the dump volume while it still
  * runs → the old services stop → the new app and services stop → what changed in each mount since
  * the first copy is copied with the carrier ({@link copyMount}: the digests must match; a MySQL's
@@ -828,16 +831,6 @@ export async function maintenanceWindow(
     );
   }
 
-  // The scheduled check opens no issue while the app is offline for the window.
-  if ((await changeCheckPause(deps, session.github, plan, "retarget", "retarget")) === "refused") {
-    throw new OpsCrewError(
-      "APPROVAL_REFUSED",
-      `The scheduled check was not paused, so it would open an issue while the app is offline for the copy. Nothing was changed; the app on ${oldWords} keeps running.`,
-      {
-        hint: `Run \`${RUN_COMMAND}\` again and approve the pause, or \`${ABORT_COMMAND}\` to undo the move.`,
-      },
-    );
-  }
   const docker = { old: await old.docker(session), fresh: await fresh.docker(session) };
   const clean = await withoutAddresses(session);
   try {
@@ -845,6 +838,19 @@ export async function maintenanceWindow(
     await withDeploysPaused(deps, session.github, plan, session.services, RUN_COMMAND, async () => {
       // Again with the deploys paused: one that ended since may have started a copy.
       await requireCopiesStopped(deps, plan, session.services, words);
+      // The scheduled check opens no issue while the app is offline for the window. Paused last: a
+      // window that never opens leaves it on.
+      if (
+        (await changeCheckPause(deps, session.github, plan, "retarget", "retarget")) === "refused"
+      ) {
+        throw new OpsCrewError(
+          "APPROVAL_REFUSED",
+          `The scheduled check was not paused, so it would open an issue while the app is offline for the copy. Nothing was changed; the app on ${oldWords} keeps running.`,
+          {
+            hint: `Run \`${RUN_COMMAND}\` again and approve the pause, or \`${ABORT_COMMAND}\` to undo the move.`,
+          },
+        );
+      }
       await runWindow(session, { old, fresh, docker, window, minutes, logins, sync, clean });
     });
   } finally {
@@ -1373,9 +1379,12 @@ async function rollBackWindow(
       ...(failed.hint !== undefined ? { hint: clean(failed.hint) } : {}),
     });
   }
+  const check = checksInActions(plan)
+    ? `. The scheduled check stays paused until \`${FINISH_COMMAND}\` or \`${ABORT_COMMAND}\`.`
+    : ", and nothing else changed.";
   return new OpsCrewError(
     codeOf(cause),
-    `The maintenance window failed: ${reason}. The app on ${oldWords} runs again with its data unchanged, and nothing else changed.`,
+    `The maintenance window failed: ${reason}. The app on ${oldWords} runs again with its data unchanged${check}`,
     {
       hint: clean(
         `${hintOf(cause)}Then run \`${RUN_COMMAND}\` again (it repeats the maintenance window), or \`${ABORT_COMMAND}\` to undo the move.`,
