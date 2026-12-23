@@ -501,6 +501,15 @@ until then the old one keeps running.
   whether the installed recipe hash matches your locally approved hash, and recent actions from
   `.controllers/actions.log`. Alerts from `refused-budget`, `refused-state`, or `recipe-changed`
   surface through your scheduled check or uptime report path.
+- **When an alert closes:** a later run closes it once nothing is wrong and no scaling is due, for web
+  copies and [workers](#workers-that-scale-on-their-queue) alike. After a copy that failed to start,
+  that is when the next attempt works or the load (a worker's queue) has dropped. While a copy that
+  should be off still runs, the alert stays open. A web copy that started but doesn't answer its
+  health check, or that the reverse proxy couldn't be told about, is stopped again until the next
+  attempt. Before it closes a web copy's alert, the controller updates the reverse proxy once more; if
+  that fails, the alert stays open and the update is tried again after `cooldownSeconds`.
+  `npx opscrew provision` closes the alert about a changed recipe, and the one about a worker or web
+  copies that you stopped scaling.
 
 ## Workers that scale on their queue
 

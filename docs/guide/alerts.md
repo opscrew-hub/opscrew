@@ -128,8 +128,13 @@ what failed, and what to run to see more (`npx opscrew status`, `npx opscrew log
 
 - **While the problem lasts,** later runs add nothing to the issue.
 - **When what fails changes,** for example a timeout that becomes a 502, the check adds one comment
-  and updates the title.
+  and updates the title. While encrypted data can't be unlocked, the issue keeps saying "unlock
+  failed", and says "stayed locked" again only after a run in which the unlock job didn't fail. An
+  eyes reaction that comes and goes on that issue is how the check keeps count.
 - **When the check passes again,** it closes the issue with how long the problem lasted.
+- **An alert of the crash-loop rollback or the autoscaler** closes once the controller, or you, dealt
+  with it: see [the rollback's](rollback.md#alerts-and-alert-delay) and
+  [the autoscaler's](scaling.md#bounded-autoscaling-version-1-kept-server-pool).
 - **A check that is no longer in `check.json`** gets its open issue closed with that reason.
 
 GitHub tells everyone watching the repository about a new issue, by email too, depending on each
