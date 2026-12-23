@@ -153,7 +153,6 @@ describe("where the line is", () => {
     expect(condition(SAY)).toBe(
       "steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true' && inputs.mode != 'canary'",
     );
-    expect(condition(SAY)).toBe(condition("Check that the app is healthy"));
   });
 
   it("is a step of its own after the health check, which an app in a move skips", () => {
@@ -348,10 +347,12 @@ case "$*" in
   *) cat > /dev/null ;;
 esac`,
     });
-    const step = deploy(plan).find(({ id }) => id === "start");
-    const run = bash(step?.run ?? "exit 9", {
+    const script = deploy(plan).find(({ id }) => id === "start")?.run ?? "exit 9";
+    // The registry the step's own check of the image takes.
+    const registry = /"\$IMAGE" =~ \^([^/]+)\//.exec(script)?.[1]?.replaceAll("\\", "");
+    const run = bash(script, {
       HOST: "h",
-      IMAGE,
+      IMAGE: IMAGE.replace("ghcr.io", registry ?? "none"),
       TAG: "t",
       MODE: "deploy",
       REGISTRY_TOKEN: "t",
@@ -378,8 +379,8 @@ esac`,
   });
 
   it("says nothing when the start failed", () => {
-    const run = start(on(testPlan()), MOVE_COPIED_NOTICE, 1);
-    expect(run.status, run.output).toBe(1);
+    const run = start(on(testPlan()), MOVE_COPIED_NOTICE, 7);
+    expect(run.status, run.output).toBe(7);
     expect(run.lines).toEqual([]);
   });
 

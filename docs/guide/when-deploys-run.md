@@ -196,10 +196,11 @@ opscrew-deployed: prod none held
 - **The second form** means the run put nothing live, and why: `waiting` (a move holds the app),
   `paused` (deploys are paused) or `held` (a restore, a credential rotation or a database promotion
   holds the app). A deploy that a hold refuses fails, and still prints this form.
-- **During a move** to another server (`opscrew retarget`), every run says `waiting`, also the one
-  that starts the app on its copied data: the move checks the app itself and can still go back. The
-  first deploy after the move is the first run that names the version. A Docker game server is
-  started and checked in the run itself, so on copied data its run names the version.
+- **During a move** to another server (`opscrew retarget`), the runs the move starts say `waiting`,
+  also the one that starts the app on its copied data: the move checks the app itself and can still
+  go back. The first deploy after the move is the first run that names the version. An app without a
+  web process, such as a Docker game server, is started and checked in the run itself, so its run on
+  the copied data names the version.
 - **An app that runs on several servers** gets the line once for each of them. A copy that the
   autoscaler keeps stopped counts too: it has the new version for when it starts.
 - **No line** comes from a run that skipped its deploy, from a canary's start, or from a deploy that

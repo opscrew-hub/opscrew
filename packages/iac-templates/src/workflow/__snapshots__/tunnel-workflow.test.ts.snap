@@ -222,7 +222,7 @@ jobs:
           VALUES_ONLY: \${{ inputs.values_only && needs.changes.outputs.digest || '' }}
         run: |
           set -euo pipefail
-          printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY" || true
           field() { jq -r --arg key "$KEY" --arg field "$1" '.[$key][$field] // empty' <<< "$PAUSED"; }
           since="$(field since)"
           if [[ "$(field reason)" == rollback ]]; then
@@ -501,7 +501,7 @@ jobs:
           hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/shop/.snapshots/.held ]; then echo held $(cat /srv/apps/shop/.snapshots/.held); fi')"
           if [[ "$hold" == held* ]]; then
             case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
-            case "$hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac | tee -a "$GITHUB_STEP_SUMMARY"
+            case "$hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac | tee -a "$GITHUB_STEP_SUMMARY" || true
             exit 1
           fi
           if [[ "\${MODE:-deploy}" != rollback ]]; then
@@ -552,7 +552,7 @@ jobs:
                 fi
                 if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                 printf '::error::Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
-                printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY"
+                printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY" || true
                 exit 1
                 ;;
             esac
@@ -1798,7 +1798,10 @@ jobs:
           grep -xF -e 'opscrew-deployed: prod none waiting' -e 'opscrew-deployed: prod none paused' -e 'opscrew-deployed: prod none held' "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY" || true
           if (( failed )); then exit "$failed"; fi
           if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
-          if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
+          if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then
+            echo "moved=true" >> "$GITHUB_OUTPUT"
+            printf '%s\\n' 'opscrew-deployed: prod none waiting' | tee -a "$GITHUB_STEP_SUMMARY" || true
+          fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again."
       - id: health
         name: Check that the app is healthy
@@ -1817,7 +1820,7 @@ jobs:
           echo "::error::The new version did not answer at $URL."
           exit 1
       - name: Say what was deployed
-        if: steps.start.outputs.waiting != 'true'
+        if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'
         env:
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
           TAG: \${{ needs.build.outputs.tag || needs.verify.outputs.tag }}
@@ -1829,7 +1832,7 @@ jobs:
           if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then commit=-; fi
           digest="\${IMAGE##*@}"
           if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then digest=-; fi
-          printf '%s\\n' "opscrew-deployed: prod $commit $digest" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '%s\\n' "opscrew-deployed: prod $commit $digest" | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Say what the rollback went back to
         if: inputs.rollback
         env:
