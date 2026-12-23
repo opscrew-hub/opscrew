@@ -18,6 +18,8 @@ import { dirname, join } from "node:path";
 const MOVED = [
   "/etc/opscrew",
   "/etc/ssh",
+  "/etc/sudoers.d",
+  "/etc/sudoers.d",
   "/etc/docker",
   "/etc/fail2ban",
   "/etc/apt",

@@ -460,15 +460,20 @@ export function cryptUnitSha256(app: string): string {
 /**
  * Renders `/etc/sudoers.d/opscrew-crypt-<app>` (design 5, SC-8103): disables sudo I/O logging for
  * the unlock script so keys on stdin are never logged, followed by exactly four fixed-argument
- * command lines for `deployUser`, checked with `visudo -cf` before installation.
+ * command lines for `deployUser`, checked with `visudo -cf` before installation. `sudoRs`: for
+ * Ubuntu 26.04's sudo-rs, which never logs what a command reads or writes and refuses a file with
+ * those settings, so they are left out.
  */
-export function renderCryptSudoers(app: string, deployUser: string): string {
+export function renderCryptSudoers(
+  app: string,
+  deployUser: string,
+  options: { sudoRs?: boolean } = {},
+): string {
   const name = checkApp(app);
   const user = CryptDeployUserSchema.parse(deployUser);
   return `# Managed by OpsCrew: bounded unlock and header-backup commands for ${name}.
 # Checked with visudo -cf before installation; removed when encryption is turned off.
-Defaults!${UNLOCK_SCRIPT} !log_input, !log_output
-${user} ALL=(root) NOPASSWD: ${UNLOCK_SCRIPT} ${name} check
+${options.sudoRs === true ? "" : `Defaults!${UNLOCK_SCRIPT} !log_input, !log_output\n`}${user} ALL=(root) NOPASSWD: ${UNLOCK_SCRIPT} ${name} check
 ${user} ALL=(root) NOPASSWD: ${UNLOCK_SCRIPT} ${name} deploy
 ${user} ALL=(root) NOPASSWD: ${UNLOCK_SCRIPT} ${name} user
 ${user} ALL=(root) NOPASSWD: ${HEADER_SCRIPT} ${name}

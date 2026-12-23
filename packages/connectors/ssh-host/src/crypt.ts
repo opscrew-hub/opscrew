@@ -398,6 +398,12 @@ export function planDataCrypt(facts: CryptFacts, input: DataCryptInput): HostPla
 
 const FAIL_FN = `fail() { echo "opscrew: $1" >&2; exit "\${2:-1}"; }\n`;
 
+/** Whether the server's sudo is sudo-rs (Ubuntu 26.04's default), which its `visudo` names. */
+const SUDO_RS_FN = `is_sudo_rs() {
+  case "$(visudo --version 2>/dev/null | head -n 1)" in visudo-rs*) return 0 ;; esac
+  return 1
+}`;
+
 /** Shell snippet checking whether swap device `$1` is safe (`/dev/zram*` or random-key dm-crypt). */
 export const SWAP_SAFE_FN = `swap_is_safe() {
   _sw="$1"
@@ -535,6 +541,7 @@ export function dataCryptStepScripts(step: HostStep): StepScripts {
   const unitText = renderCryptUnit(p.app);
   const configText = renderCryptConfig(configInput);
   const sudoersText = renderCryptSudoers(p.app, p.deployUser);
+  const sudoersRsText = renderCryptSudoers(p.app, p.deployUser, { sudoRs: true });
   const tmpfilesText = `${CRYPT_TMPFILES_LINE}\n`;
 
   // Verify params hashes match freshly rendered files before building scripts.
@@ -595,10 +602,12 @@ export function dataCryptStepScripts(step: HostStep): StepScripts {
     UNIT_SHA: p.unitSha256,
     CONFIG_SHA: p.configSha256,
     SUDOERS_SHA: p.sudoersSha256,
+    SUDOERS_RS_SHA: sha256Hex(sudoersRsText),
     TMPFILES_SHA: p.tmpfilesSha256,
   };
 
   const verifyBody = `${SWAP_SAFE_FN}
+${SUDO_RS_FN}
 file_sha() { sha256sum "$1" 2>/dev/null | cut -d ' ' -f 1; }
 mountpoint -q "$MOUNT_POINT" || return 1
 [ -e "$MAPPER_DEV" ] || return 1
@@ -610,7 +619,9 @@ for _d in ${CRYPT_SUBDIRS.join(" ")}; do [ -d "$MOUNT_POINT/$_d" ] || return 1; 
 [ "$(file_sha "$HEADER_PATH")" = "$HEADER_SHA" ] || return 1
 [ "$(file_sha "$UNIT_PATH")" = "$UNIT_SHA" ] || return 1
 [ "$(file_sha "$CONFIG_PATH")" = "$CONFIG_SHA" ] || return 1
-[ "$(file_sha "$SUDOERS_PATH")" = "$SUDOERS_SHA" ] || return 1
+_ssha=$SUDOERS_SHA
+if is_sudo_rs; then _ssha=$SUDOERS_RS_SHA; fi
+[ "$(file_sha "$SUDOERS_PATH")" = "$_ssha" ] || return 1
 [ "$(file_sha "$TMPFILES_PATH")" = "$TMPFILES_SHA" ] || return 1
 if systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null; then return 1; fi
 if [ "$SERVER_KIND" = "created" ]; then
@@ -631,6 +642,7 @@ _fsbytes=$(dumpe2fs -h "$MAPPER_DEV" 2>/dev/null | awk -F: '/^Block count:/ { c 
 [ $((_mbytes - _fsbytes)) -le "$SLACK" ]`;
 
   const applyBody = `${FAIL_FN}${SWAP_SAFE_FN}
+${SUDO_RS_FN}
 # 1. Read the key once from stdin (never written to disk, argv, env or logs) and verify keyId.
 _KEY=''
 IFS= read -r _KEY || true
@@ -922,6 +934,16 @@ printf '%s' "$_P_SUDOERS" | base64 -d > "$_stmp" || { rm -f "$_stmp"; fail "Coul
 if [ "$(sha256sum "$_stmp" | cut -d ' ' -f 1)" != "$SUDOERS_SHA" ]; then
   rm -f "$_stmp"
   fail "SHA-256 mismatch while installing $SUDOERS_PATH." 2
+fi
+if is_sudo_rs; then
+  # The same rules without sudo's I/O logging settings, which sudo-rs has no logging for and refuses.
+  _rstmp=$(mktemp "$_sdir/.opscrew-crypt-sudoers.XXXXXX")
+  grep -v '^Defaults!' "$_stmp" > "$_rstmp" || true
+  mv -f "$_rstmp" "$_stmp"
+  if [ "$(sha256sum "$_stmp" | cut -d ' ' -f 1)" != "$SUDOERS_RS_SHA" ]; then
+    rm -f "$_stmp"
+    fail "SHA-256 mismatch while installing $SUDOERS_PATH." 2
+  fi
 fi
 chmod 0440 "$_stmp"
 chown 0:0 "$_stmp" 2>/dev/null || true
