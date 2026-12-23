@@ -213,8 +213,15 @@ export class SiteGitHub extends FakeGitHub implements RetargetGitHubApi {
     this.inputs.push(inputs);
     return super.dispatchWorkflow(owner, repo, workflowFile, ref, inputs, onAccepted);
   }
+  /** The run's deploy job was skipped by a pause the environment's variable doesn't show. */
+  skipsDeploy = false;
   async deleteBranch() {
     return "absent" as const;
+  }
+  async runAttemptJobs() {
+    const skipped =
+      this.skipsDeploy || this.promoted?.skips(this.variables, this.inputs.at(-1)) === true;
+    return [{ name: "Deploy to the server", conclusion: skipped ? "skipped" : "success" }];
   }
   async waitForWorkflowRun(_owner: string, _repo: string, options: { runId: number }) {
     const skipped = this.promoted?.skips(this.variables, this.inputs.at(-1)) === true;

@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { HostPlan, StorageFacts } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
+import type { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { copyServerEnvSecrets } from "@opscrew/iac-templates";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
@@ -17,7 +18,7 @@ import { FILES_HOST, FILES_KNOWN_HOSTS, linksPlan } from "../storage-server/__fi
 import { ensureStorageValues } from "../storage-server/values";
 import { createTestPhaseDeps } from "../testing/deps";
 import { withCreatedCopies } from "../testing/on-demand";
-import { PromotedWorkflow } from "../testing/registry";
+import { DEPLOY_PAUSES, PromotedWorkflow } from "../testing/registry";
 import { SiteGitHub } from "../testing/site-move";
 import { withBucket } from "../testing/storage";
 import { readAppValues, writeAppValues } from "../values/record";
@@ -340,6 +341,8 @@ describe("rotateStorageLinks (T7613)", () => {
           url: "https://github.com/acme/shop/actions/runs/42",
           updatedAt: "2026-12-11T15:00:01.000Z",
         }),
+        getRepoVariable: async () => undefined,
+        runAttemptJobs: async () => [{ name: "Deploy to the server", conclusion: "success" }],
       },
     } as unknown as Parameters<typeof pushStorageEnvAndRedeploy>[2];
 
@@ -440,6 +443,8 @@ describe("rotateStorageLinks (T7613)", () => {
           url: "https://github.com/acme/shop/actions/runs/99",
           updatedAt: "2026-12-11T15:00:01.000Z",
         }),
+        getRepoVariable: async () => undefined,
+        runAttemptJobs: async () => [{ name: "Deploy to the server", conclusion: "success" }],
       },
     } as unknown as Parameters<typeof pushStorageEnvAndRedeploy>[2];
 
@@ -536,6 +541,87 @@ describe("rotateStorageLinks (T7613)", () => {
     expect(github.dispatches).toEqual([{ workflowFile: "opscrew-deploy.yml", ref: "main" }]);
     expect(github.inputs).toEqual([{ digest: running, tag: `${commit}-staging` }]);
     expect(github.secrets.get("OPSCREW_APP_ENV")).toContain("STORAGE_SIGNING_KEY_ID=k2");
+  });
+
+  it("stores nothing while the deploys are paused, and takes no skipped deploy for the app's", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...linksPlan(),
+      deployment: { lastApplyAt: "2026-10-12T08:00:00.000Z" },
+    });
+    const deps = await createTestPhaseDeps();
+    await writeAppValues(deps, plan, { app: { STORAGE_SIGNING_KEY_ID: "k1" }, build: {} });
+    const github = new SiteGitHub();
+    const push = () =>
+      pushStorageEnvAndRedeploy(
+        deps,
+        plan,
+        { api: github, owner: "acme", repo: "shop", defaultBranch: "main" },
+        { STORAGE_SIGNING_KEY_ID: "k2" },
+        { command: "opscrew rotate storage-links", detail: "rotate storage-links (k2)" },
+      );
+    for (const [entry, command] of DEPLOY_PAUSES) {
+      github.variables.set("OPSCREW_DEPLOY_PAUSED", JSON.stringify({ "shop/prod": entry }));
+      const refused = await push().catch((error: unknown) => error as OpsCrewError);
+      expect(refused).toMatchObject({ code: "PHASE_PRECONDITION" });
+      const { message, hint } = refused as OpsCrewError;
+      expect(`${message} ${hint}`).toContain(command);
+      expect(hint).toContain("`opscrew rotate storage-links`");
+    }
+    expect(github.secrets.size).toBe(0);
+    expect(github.dispatches).toEqual([]);
+
+    // A pause that came after the check: GitHub calls the run a success.
+    github.variables.clear();
+    github.skipsDeploy = true;
+    await expect(push()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/skipped its deploy job .*the old one still works/),
+      hint: expect.stringContaining("`opscrew rotate storage-links`"),
+    });
+    github.skipsDeploy = false;
+    expect(await push()).toEqual(deps.clock.now());
+  });
+
+  it("asks about the deploys before either key is staged, and no more once the deploy is done", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = linksPlan();
+    await ensureStorageValues(deps, deterministicRandom(0x11));
+    const paused = async () => {
+      throw new Error("the deploys are paused");
+    };
+    const deploy = async () => {
+      throw new Error("deployed");
+    };
+    for (const planOnly of [false, true]) {
+      await expect(
+        rotateStorageLinks(deps, plan, { planOnly, checkDeploys: paused, deploy }),
+      ).rejects.toThrow("the deploys are paused");
+      await expect(
+        rotateStorageSftp(deps, plan, { services: {}, planOnly, checkDeploys: paused, deploy }),
+      ).rejects.toThrow("the deploys are paused");
+    }
+    for (const file of [nextStorageLinksFile(deps), nextStorageSftpFile(deps)]) {
+      await expect(readFile(file, "utf8")).rejects.toThrow();
+    }
+    // A run that stopped after its deploy only has the old key to retire.
+    await writeFile(
+      nextStorageLinksFile(deps),
+      JSON.stringify({
+        key: 2,
+        secret: "2".repeat(64),
+        previousKey: 1,
+        previousSecret: "1".repeat(64),
+        expiring: [],
+        step: "deployed",
+        until: 1_800_000_000,
+      }),
+    );
+    const done = await rotateStorageLinks(deps, plan, {
+      planOnly: true,
+      checkDeploys: paused,
+      deploy,
+    });
+    expect(done.keyId).toBe("k2");
   });
 
   it("readPendingStorageRotation ignores staged-only files and refuses mid-rotation past staged (F6, R4)", async () => {

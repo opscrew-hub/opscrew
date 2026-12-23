@@ -199,6 +199,8 @@ function makeFakeGitHub(events: string[]) {
       taggedDigest: async () => undefined,
       imageFacts: async () => undefined,
       runArtifacts: async () => [],
+      getRepoVariable: async () => undefined,
+      runAttemptJobs: async () => [],
     },
   };
 }

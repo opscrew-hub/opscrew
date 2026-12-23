@@ -17,6 +17,8 @@ import { generatedValuesFile } from "../shared/app-secrets";
 import { everythingShown } from "../snapshot/__fixtures__/world";
 import {
   createTestPhaseDeps,
+  DEPLOY_PAUSES,
+  FakeDeployPause,
   FakeImageRegistry,
   imageReads,
   PromotedWorkflow,
@@ -35,7 +37,8 @@ const hex = () => randomBytes(32).toString("hex");
 const RUN_URL = "https://github.com/acme/docs/actions/runs/9";
 
 /** The repository: its secrets and the deploy runs it was asked to start. */
-class FakeGitHub {
+class FakeGitHub extends FakeDeployPause {
+  override deployJob = "Deploy to Cloudflare";
   readonly secrets = new Map<string, string>();
   readonly log: string[] = [];
   /** The inputs of each run started, in order. */
@@ -304,6 +307,48 @@ describe("rotateSiteAppSecrets", () => {
     expect(k.github.secrets.has("OPSCREW_ENV_APP_PREVIOUS_KEYS")).toBe(false);
   });
 
+  it.each(DEPLOY_PAUSES)(
+    "keeps and changes nothing while the deploys are paused: %o",
+    async (entry, command) => {
+      const w = await world();
+      w.github.pause(`${w.plan.app.name}/prod`, entry);
+      const error = await failure(w.run(["app:SESSION_SECRET"]));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(`${error.message} ${error.hint}`).toContain(command);
+      expect(error.hint).toContain("`opscrew rotate app:SESSION_SECRET`");
+      expect(await exists(pendingRotationFile(w.deps))).toBe(false);
+      expect(w.handler.requests).toEqual([]);
+      expect(w.github.log).toEqual([]);
+    },
+  );
+
+  it("isn't done, nor undone, by a run whose deploy job a pause skipped", async () => {
+    const w = await world();
+    w.github.skipsDeploy = true;
+    const error = await failure(w.run(["app:SESSION_SECRET"]));
+    expect(error.message).toContain(`skipped its deploy job (${RUN_URL})`);
+    expect(error.message).toContain("The old and the new values stay on this computer");
+    expect(error.hint).toContain("`opscrew rotate app:SESSION_SECRET --undo`");
+    expect(await generatedEnv(w.deps)).toEqual(w.old);
+    await failure(w.run(["app:SESSION_SECRET"], true));
+    expect(await exists(pendingRotationFile(w.deps))).toBe(true);
+
+    // An undo is refused by a pause it can read, too, naming itself.
+    w.github.pause(`${w.plan.app.name}/prod`, DEPLOY_PAUSES[0]?.[0]);
+    const dispatches = w.github.inputs.length;
+    expect((await failure(w.run(["app:SESSION_SECRET"], true))).hint).toContain(
+      "`opscrew rotate app:SESSION_SECRET --undo`",
+    );
+    expect(w.github.inputs).toHaveLength(dispatches);
+
+    w.github.pause(`${w.plan.app.name}/prod`);
+    w.github.skipsDeploy = false;
+    await w.run(["app:SESSION_SECRET"], true);
+    expect(w.github.secrets.get("OPSCREW_ENV_SESSION_SECRET")).toBe(w.old.SESSION_SECRET);
+    expect(await exists(pendingRotationFile(w.deps))).toBe(false);
+  });
+
   it("refuses a service's name, and a promoted environment whose workflow reads none of its own values", async () => {
     const w = await world();
     const named = await failure(w.run(["db"]));
@@ -409,6 +454,7 @@ describe("a native game's RCON password (feature 091)", () => {
   it("replaces the agent's own deploy secret, deploys, and says to restart the game; nobody is logged out", async () => {
     const password = hex();
     const w = await world(native(), { RCON_PASSWORD: password });
+    w.github.deployJob = "Check the LinuxGSM service";
     expect(rotatesNativeRcon(w.plan, [NAME])).toBe(true);
     const result = await w.run([NAME]);
 
@@ -435,6 +481,7 @@ describe("a native game's RCON password (feature 091)", () => {
   it("puts the old password back with --undo after a failed deploy", async () => {
     const password = hex();
     const w = await world(native(), { RCON_PASSWORD: password });
+    w.github.deployJob = "Check the LinuxGSM service";
     w.github.conclusion = "failure";
     await failure(w.run([NAME]));
     expect(w.github.secrets.get("OPSCREW_GAME_RCON_PASSWORD")).not.toBe(password);

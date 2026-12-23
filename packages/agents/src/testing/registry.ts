@@ -1,4 +1,5 @@
 import type { ImageFacts, RunArtifact, WorkflowRunSource } from "@opscrew/connector-github";
+import { OpsCrewError } from "@opscrew/core";
 import { DEPLOY_PAUSED_VARIABLE, environmentTag } from "@opscrew/iac-templates";
 
 /** One build of an image: its run and commit, and what the run built it from and for. */
@@ -100,3 +101,56 @@ export class PromotedWorkflow {
     return paused[this.environment] !== undefined;
   }
 }
+
+/**
+ * GitHub's side of the deploys' pause, for a fake of GitHub: the repository's variables, and the
+ * jobs of a finished run, whose deploy job `deployJob` was skipped when `skipsDeploy` says so.
+ */
+export class FakeDeployPause {
+  readonly variables = new Map<string, string>();
+  /** The token may not read the variables (it lacks Variables: read). */
+  hidesVariables = false;
+  /** The deploy job's name in the workflow. */
+  deployJob = "Deploy to the server";
+  skipsDeploy = false;
+
+  /** Pauses the deploys of `environment` (`shop/prod`) with `entry`; resumes them without one. */
+  pause(environment: string, entry?: Record<string, unknown>): void {
+    if (entry === undefined) this.variables.delete(DEPLOY_PAUSED_VARIABLE);
+    else this.variables.set(DEPLOY_PAUSED_VARIABLE, JSON.stringify({ [environment]: entry }));
+  }
+  async getRepoVariable(_owner: string, _repo: string, name: string) {
+    if (this.hidesVariables) {
+      throw new OpsCrewError("CREDENTIALS_INVALID", "GitHub refused to read the variable.");
+    }
+    return this.variables.get(name);
+  }
+  async runAttemptJobs(_owner: string, _repo: string, _runId: number, _attempt: number) {
+    return [
+      { name: this.deployJob, conclusion: this.skipsDeploy ? "skipped" : "success" },
+      { name: "Report the deploy pause", conclusion: this.skipsDeploy ? "success" : "skipped" },
+    ];
+  }
+}
+
+/** Every reason that can pause an environment's deploys, with the command its refusal names. */
+export const DEPLOY_PAUSES: readonly (readonly [
+  entry: Record<string, unknown> & { reason: string },
+  command: string,
+])[] = [
+  [
+    {
+      reason: "rollback",
+      since: "2026-10-12T09:00:00.000Z",
+      image: `sha256:${"a".repeat(64)}`,
+      commit: "b".repeat(40),
+    },
+    "opscrew rollback",
+  ],
+  [{ reason: "promote", since: "2026-10-12T09:00:00.000Z", db: "db" }, "opscrew provision"],
+  [
+    { reason: "rotation", since: "2026-10-12T09:00:00.000Z", hash: "c".repeat(64) },
+    "opscrew rotate",
+  ],
+  [{ reason: "move", since: "2026-10-12T09:00:00.000Z" }, "OPSCREW_DEPLOY_PAUSED"],
+];
