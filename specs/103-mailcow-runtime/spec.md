@@ -33,9 +33,13 @@ installer. So OpsCrew runs that installer, as it does LinuxGSM's (082), on a ded
   one no longer works. If either step fails, the web ports stay closed and the run says so.
 - **FR-10307 (ports):** the provider's or the server's firewall opens only mailcow's documented
   ports. SSH stays as hardened as on any server.
-- **FR-10308 (DNS):** one approved plan sets A and AAAA, MX, autodiscover and autoconfig, SPF and
-  DMARC, and after the install DKIM. Records are never proxied. An existing MX or SPF record is
-  shown with what would replace it, and is changed only when the user approves that by name.
+- **FR-10308 (DNS):** A and AAAA come with the server's plan. After the install, one approved mail
+  DNS plan sets MX, autodiscover, autoconfig, SPF, DMARC and DKIM together, because mailcow makes the
+  DKIM key. Records are never proxied. An existing MX or SPF record is shown with what would replace
+  it, and is changed only when the user approves that by name; each has its own plan. The old value
+  is kept on the user's computer and shown again when the app is destroyed. A new DMARC record says
+  `p=none` when the domain already had an SPF record or an MX (something else may send mail for it),
+  otherwise `p=quarantine`.
 - **FR-10309 (sending mail):** before the approval it says what the provider requires for outgoing
   port 25 and for reverse DNS, as far as that is documented. After the install `verify` tests both
   and says what is missing. A blocked port 25 is a warning: receiving works without it.
