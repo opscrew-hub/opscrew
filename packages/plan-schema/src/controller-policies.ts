@@ -5,7 +5,7 @@
  * (`scaling.autoscale`) are attached to `DeployPlanSchema` alongside their host-plan installers
  * (ADR 0042 D12).
  */
-import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
+import { listText } from "@opscrew/core";
 import { z } from "zod";
 import { hasCompanions } from "./companions";
 import { APP_SERVER, ServerNameSchema } from "./components";
@@ -13,6 +13,7 @@ import { CommandLineSchema, onOneServer } from "./enums";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
 import { replicasOn, servicesOn } from "./placement";
 import type { DeployPlan } from "./plan";
+import { poolIssues } from "./pool";
 import { storageVolumesOf } from "./storage-volumes";
 
 /** Conservative default cooldown (seconds) between scaling actions. */
@@ -262,10 +263,15 @@ export interface WorkerAutoscaleIssue {
   message: string;
 }
 
+/** Why a server of the web pool can't hold a worker's copies too. */
+const twoPools = (server: string, worker: string) =>
+  `"${server}" is one of scaling.autoscale.statelessCopies: a server serves one pool only; give worker "${worker}" its own server`;
+
 /**
  * Checks `scaling.workerAutoscale` against the plan it is in: every worker exists, may run more
- * than once and runs on exactly the servers the recipe names; no server serves two pools or holds
- * state; the cap and pool mode are the web autoscaler's when both are set.
+ * than once and runs on exactly the servers the recipe names, or on none when the pool creates
+ * them; no server serves two pools or holds state; the cap and pool mode are the web autoscaler's
+ * when both are set.
  */
 export function workerAutoscaleIssues(
   policy: WorkerAutoscalePolicy,
@@ -359,6 +365,24 @@ export function workerAutoscaleIssues(
       continue;
     }
     const runsOn = new Set(worker.servers ?? []);
+    if (policy.poolMode === "on-demand") {
+      if (runsOn.size > 0) {
+        issue(
+          ["workers", i, "copies"],
+          `are created on demand, but worker "${worker.name}" also runs on ${listText([...runsOn])}, outside the approved counts: remove servers from the worker, or use poolMode: "kept"`,
+        );
+      }
+      for (const server of entry.copies) {
+        if ((plan.servers ?? []).some((s) => s.name === server)) {
+          issue(
+            ["workers", i, "copies"],
+            `"${server}" is already in servers: the pool creates and deletes its own servers; give this copy a name servers doesn't have`,
+          );
+        }
+        if (webPool.has(server)) issue(["workers", i, "copies"], twoPools(server, worker.name));
+      }
+      continue;
+    }
     for (const server of entry.copies) {
       if (!runsOn.has(server)) {
         issue(
@@ -368,10 +392,7 @@ export function workerAutoscaleIssues(
         continue;
       }
       if (webPool.has(server)) {
-        issue(
-          ["workers", i, "copies"],
-          `"${server}" is one of scaling.autoscale.statelessCopies: a server serves one pool only; give worker "${worker.name}" its own server`,
-        );
+        issue(["workers", i, "copies"], twoPools(server, worker.name));
       }
       const stateful = [
         ...servicesOn(plan, server).map((s) => s.name),
@@ -449,7 +470,7 @@ export function checkAutoscalePolicyForPlan(
     for (const server of parsed.data.statelessCopies) {
       if (persistentServers.has(server)) {
         issues.push(
-          `statelessCopies: "${server}" is already declared in plan.servers; on-demand pool copies are managed exclusively by the pool OpenTofu root (ADR 0042 D3)`,
+          `statelessCopies: "${server}" is already in servers: the pool creates and deletes its own servers; give this copy a name servers doesn't have`,
         );
       }
       const hostedServices = servicesOn(plan, server);
@@ -526,12 +547,13 @@ export interface ControllerInstallFacts {
   /**
    * Monthly total of the whole kept pool (every server in the environment, running or not), in the
    * policy's currency (0 for own servers already paid for), checked against `monthlyBudgetCap` (D8).
-   * For `poolMode: "on-demand"`, represents the minimum baseline monthly cost (`minCopies`).
+   * For `poolMode: "on-demand"`, the most it can cost: the environment's fixed cost plus every
+   * slot's hourly price for the whole month (`poolMonthlyMost`; amendment of 2026-12-23, point 7).
    */
   fullPoolMonthlyCost?: { amount: number; currency: "EUR" | "USD" };
   /**
    * True only after the provider's read-only `probeControllerToken` confirmed the pool token is
-   * isolated to this app's pool (required when `autoscale.poolMode === "on-demand"`, ADR 0042 D5).
+   * isolated to this app's pool (required with `poolMode: "on-demand"`, ADR 0042 D5).
    */
   controllerTokenProbed?: boolean;
 }
@@ -562,6 +584,27 @@ function fullPoolCostIssues(
   return [];
 }
 
+/** Refusals of a pool that creates servers: its own rules in the plan, and its token's probe. */
+function poolInstallIssues(
+  plan: Parameters<typeof controllerInstallIssues>[0],
+  facts: ControllerInstallFacts,
+): string[] {
+  const issues = poolIssues({
+    ...plan,
+    scaling: {
+      ...plan.scaling,
+      autoscale: AutoscalePolicySchema.optional().safeParse(facts.autoscale).data,
+      workerAutoscale: WorkerAutoscalePolicySchema.optional().safeParse(facts.workerAutoscale).data,
+    },
+  }).map((i) => `${i.path.join(".")} ${i.message}`);
+  if (facts.controllerTokenProbed !== true) {
+    issues.push(
+      "On-demand cloud pool installation requires probeControllerToken to verify the controller token is isolated to this app's pool (Constitution Principle I, ADR 0042 D5).",
+    );
+  }
+  return issues;
+}
+
 /**
  * Checks every ADR 0042 version 1 install precondition for a plan and its inspected facts:
  * - target kind (single/multi-server Linux targets only; home server allows crash-loop only);
@@ -590,7 +633,7 @@ export function controllerInstallIssues(
     | "observability"
     | "scaling"
   > &
-    Partial<Pick<DeployPlan, "processes" | "gameServer" | "companions">>,
+    Partial<Pick<DeployPlan, "processes" | "gameServer" | "companions" | "network">>,
   facts: ControllerInstallFacts,
 ): string[] {
   if (
@@ -719,17 +762,7 @@ export function controllerInstallIssues(
         );
       }
       if (policy.poolMode === "on-demand") {
-        const decl = CLOUD_PROVIDER_DECLARATIONS.find((p) => p.id === plan.target.provider);
-        if (decl?.controllerToken === undefined) {
-          issues.push(
-            `Provider "${plan.target.provider}" does not declare a scoped controllerToken capability for on-demand autoscaling pools; use poolMode: "kept" instead.`,
-          );
-        }
-        if (facts.controllerTokenProbed !== true) {
-          issues.push(
-            "On-demand cloud pool installation requires probeControllerToken to verify the controller token is isolated to this app's pool (Constitution Principle I, ADR 0042 D5).",
-          );
-        }
+        issues.push(...poolInstallIssues(plan, facts));
       }
       issues.push(...fullPoolCostIssues(policy.monthlyBudgetCap, facts.fullPoolMonthlyCost));
     }
@@ -753,6 +786,7 @@ export function controllerInstallIssues(
         ),
       );
       if (facts.autoscale === undefined) {
+        if (policy.poolMode === "on-demand") issues.push(...poolInstallIssues(plan, facts));
         issues.push(...fullPoolCostIssues(cap, facts.fullPoolMonthlyCost));
       }
       for (const entry of policy.workers) {

@@ -798,6 +798,10 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
         "scaling.autoscale.poolMode",
         'can\'t be "on-demand" yet: OpsCrew can\'t create servers for web copies. Use "kept", with statelessCopies on servers from app.servers, or remove scaling.autoscale',
       ],
+      [
+        "scaling.pool",
+        'is required with poolMode: "on-demand": name the provider and the location of the servers to create, then run opscrew design, which adds their sizes, prices and addresses',
+      ],
     ]);
 
     expect(() =>
