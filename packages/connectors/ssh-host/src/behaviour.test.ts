@@ -1197,6 +1197,20 @@ esac`,
       );
     });
 
+    it("holds a second app's repository address with its escapes unchanged", () => {
+      const repository = "https://dev.azure.com/acme/My%20Project/Caf%C3%A9%20Shop";
+      const h = harness();
+      h.stub("docker", DOCKER);
+      h.write("/state/active.docker", "");
+      const second = { ...params(false), shares: "inventory", repository };
+      const { apply, verify } = scriptsFor("setup", "app-record", second);
+      const run = h.run(apply);
+      expect(run.status, run.stderr).toBe(0);
+      expect(JSON.parse(h.read(RECORD) ?? "null")).toMatchObject({ repository });
+      const verified = h.run(verify);
+      expect(verified.status, verified.stderr).toBe(0);
+    });
+
     it("is not written while Docker is stopped (its containers cannot be seen)", () => {
       const h = harness();
       h.stub("docker", DOCKER);

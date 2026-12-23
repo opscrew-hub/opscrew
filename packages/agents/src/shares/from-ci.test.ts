@@ -512,6 +512,54 @@ describe("a second app set up from CI, in two project folders that share no OpsC
   });
 });
 
+describe("a second app whose Azure DevOps project and repository have a space in their names (102)", () => {
+  it("joins, provisions, and joins again from a clone over SSH, its address the same throughout", async () => {
+    const token = fakeSecret("generic-password", "azure-origin");
+    const registryToken = fakeSecret("generic-password", "registry");
+    const flow = await factsFlow({
+      origin: `https://ana:${token}@dev.azure.com/example/My%20Project/_git/My%20Repo`,
+      env: { OPSCREW_REGISTRY_USER: "landing", OPSCREW_REGISTRY_TOKEN: registryToken },
+      cicd: { provider: "azure-pipelines", registry: "acr", registryHost: "landing.azurecr.io" },
+      gitPlatform: azurePlatform(),
+    });
+    const { first, second, server, request } = flow;
+    const repository = "https://dev.azure.com/example/My%20Project/My%20Repo";
+    expect(request.repository).toBe(repository);
+    expect(flow.joined).toEqual([...BEFORE, `${request.publicKey} opscrew-join landing`]);
+    const recorded = () => server.facts.apps.map((app) => app.record?.repository);
+    expect(recorded()).toEqual([repository]);
+
+    const ssh = "git@ssh.dev.azure.com:v3/example/My%20Project/My%20Repo";
+    await second.git("remote", "set-url", "origin", ssh);
+    const again = await inSecondProject(first, () => joinRequest(second.deps));
+    expect(again.repository).toBe(repository);
+    const services = joinServices(server);
+    const planned = await joinPhase(first.deps, again, { planOnly: true, services });
+    first.typed.hash = planned.hash;
+    await joinPhase(first.deps, again, { services });
+    expect(recorded()).toEqual([repository]);
+
+    for (const text of [
+      JSON.stringify([request, again]),
+      JSON.stringify(server.applies.map((apply) => apply.plan)),
+      JSON.stringify(server.facts),
+      ...Object.values(await told(flow)),
+      await committed(second),
+    ]) {
+      expect(text).not.toContain(token);
+      expect(text).not.toContain(registryToken);
+    }
+  });
+});
+
+/** Azure DevOps, with what a provision asks of it alone. */
+function azurePlatform(): FakeGitPlatform {
+  return Object.assign(new FakeGitPlatform(), {
+    ensurePipeline: async () => undefined,
+    restrictPipelineVariables: async () => undefined,
+  });
+}
+
 describe("a second app whose repository is on the user's own Git host, on a port (102)", () => {
   const HOST = "git.example.com:8443";
   const token = fakeSecret("forgejo-token");

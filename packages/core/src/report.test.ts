@@ -258,6 +258,7 @@ describe("report.json v1 (Feature 041)", () => {
       "https://codeberg.org/octo-org/second-game",
       "https://git.example.com:8443/Octo-Org/second_game.v2",
       "https://dev.azure.com/octo-org/web/second-game",
+      "https://dev.azure.com/octo-org/My%20Project/My%20Repo",
     ])("takes a join request from %s", (repository) => {
       const request = { ...joinRequest, repository };
       const report = RunReportSchema.parse(sampleReport({ joinRequest: request }));
@@ -277,6 +278,9 @@ describe("report.json v1 (Feature 041)", () => {
       ["http", "http://gitlab.com/octo-org/second-game"],
       ["shell characters", "https://gitlab.com/octo-org/$(id)"],
       ["a line break at its end", "https://gitlab.com/octo-org/second-game\n"],
+      ["a space", "https://dev.azure.com/octo-org/My Project/second-game"],
+      ["an escaped slash", "https://dev.azure.com/octo-org/web%2Fsecond-game/x"],
+      ["GitHub's address, escaped", "https://github.com/octo-org/second%20game"],
       ["GitHub's address, not owner/repo", "https://github.com/octo-org/second-game"],
       ["GitHub's address with a port", "https://github.com:443/octo-org/second-game"],
     ])("refuses a join request's repository with %s, and never repeats it", (_name, repository) => {

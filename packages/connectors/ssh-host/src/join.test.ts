@@ -251,6 +251,7 @@ const ELSEWHERE = [
   "https://git.example.com:8443/Acme/Shop",
   "https://bitbucket.org/acme/shop",
   "https://dev.azure.com/acme/web/shop",
+  "https://dev.azure.com/acme/My%20Project/Caf%C3%A9%20Shop",
 ];
 
 /** An `ssh-ed25519` public key that is the same in every run. */
@@ -332,6 +333,10 @@ describe("planJoin for a repository on another Git host (102)", () => {
     ["a line break", "https://gitlab.com/acme/shop\nx"],
     ["a line break at its end", "https://gitlab.com/acme/shop\n"],
     ["a space", "https://gitlab.com/acme/my shop"],
+    ["an escaped slash", "https://dev.azure.com/acme/web%2Fshop/x"],
+    ["an escaped quote", "https://dev.azure.com/acme/web/shop%27"],
+    ["an escaped line break", "https://dev.azure.com/acme/web/shop%0A"],
+    ["an escape in lower-case hex", "https://dev.azure.com/acme/web/caf%c3%a9"],
     ["GitHub's address, not owner/repo", "https://github.com/acme/shop"],
   ])(
     "refuses a repository with %s before any plan, and never repeats it",

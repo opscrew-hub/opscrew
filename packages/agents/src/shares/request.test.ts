@@ -222,6 +222,26 @@ describe("joinRequest with origin on any Git host (102)", () => {
       `https://ana:${token}@dev.azure.com/example/web/_git/inventory`,
       {},
     ],
+    [
+      "https://dev.azure.com/example/My%20Project/My%20Repo",
+      `https://ana:${token}@dev.azure.com/example/My%20Project/_git/My%20Repo`,
+      {},
+    ],
+    [
+      "https://dev.azure.com/example/My%20Project/My%20Repo",
+      "git@ssh.dev.azure.com:v3/example/My%20Project/My%20Repo",
+      {},
+    ],
+    [
+      "https://dev.azure.com/example/web/Caf%C3%A9",
+      "https://example.visualstudio.com/web/_git/Caf%C3%A9",
+      {},
+    ],
+    [
+      "https://dev.azure.com/example/web/Caf%C3%A9",
+      "git@ssh.dev.azure.com:v3/example/web/Caf%c3%a9",
+      {},
+    ],
   ])("names it %s, as its provision records it", async (repository, origin, env) => {
     const project = await sharedServerProject();
     await withFacts(project);
@@ -243,7 +263,10 @@ describe("joinRequest with origin on any Git host (102)", () => {
     ["a token after its path", `https://gitlab.com/example/inventory?private_token=${token}`],
     ["a token after GitHub's path", `https://github.com/example/inventory?token=${token}`],
     ["a password with an @ in it", `https://ana:x@${token}@my.gitlab.com/example/inventory.git`],
-    ["a space in a name", "https://dev.azure.com/example/My%20Project/_git/inventory"],
+    ["an escaped quote in a name", "https://dev.azure.com/example/web/_git/inventory%27"],
+    ["an escaped percent sign", "https://dev.azure.com/example/My%2520Project/_git/inventory"],
+    ["brackets in a name", "https://dev.azure.com/example/web%20(old)/_git/inventory"],
+    ["a space at a name's end", "https://dev.azure.com/example/web%20/_git/inventory"],
   ])(
     "refuses an origin with %s, before making the deploy key, and never repeats it",
     async (_, origin) => {

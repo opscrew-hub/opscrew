@@ -71,6 +71,32 @@ describe("parseAzureDevOpsRemote", () => {
     );
   });
 
+  it("keeps spaces and letters outside ASCII in repository names, whatever the escapes' case", () => {
+    for (const url of [
+      "https://acme@dev.azure.com/acme/My%20Project/_git/Caf%C3%A9%20Shop",
+      "https://acme.visualstudio.com/My%20Project/_git/Caf%c3%a9%20Shop",
+      "git@ssh.dev.azure.com:v3/acme/My%20Project/Caf%c3%a9%20Shop",
+      "ssh://git@ssh.dev.azure.com/v3/acme/My%20Project/Caf%C3%A9%20Shop",
+    ]) {
+      expect(parseAzureDevOpsRemote(url), url).toEqual(
+        services("acme/My Project", "Caf\u00e9 Shop"),
+      );
+    }
+  });
+
+  it("is undefined when an escape hides a slash, a backslash or a control character", () => {
+    for (const hidden of ["%2F", "%2f", "%5C", "%00", "%0A", "%0d", "%1B", "%7F", "%C2%85"]) {
+      for (const url of [
+        `https://dev.azure.com/acme/My${hidden}Project/_git/web`,
+        `https://dev.azure.com/acme/Shop/_git/we${hidden}b`,
+        `git@ssh.dev.azure.com:v3/acme/Shop/we${hidden}b`,
+        `https://tfs.corp.example/Coll${hidden}x/Shop/_git/web`,
+      ]) {
+        expect(parseAzureDevOpsRemote(url), url).toBeUndefined();
+      }
+    }
+  });
+
   it("reads the short /_git/{project} form as the repository named like its project", () => {
     expect(parseAzureDevOpsRemote("https://dev.azure.com/acme/_git/Shop")).toEqual(
       services("acme/Shop", "Shop"),

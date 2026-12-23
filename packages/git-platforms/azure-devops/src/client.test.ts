@@ -123,6 +123,12 @@ describe("AzureDevOpsClient requests", () => {
     expect(api.calls[0]?.url).toBe(
       "https://tfs.corp.example/tfs/DefaultCollection/My%20Shop/_apis/git/repositories/web?api-version=7.1",
     );
+    const both = remoteOf("git@ssh.dev.azure.com:v3/acme/My%20Project/Caf%c3%a9%20Shop");
+    const spaced = setup({ remote: both, project: "My Project" });
+    await spaced.client.getRepo(both).catch(() => undefined);
+    expect(spaced.api.calls[0]?.url).toBe(
+      "https://dev.azure.com/acme/My%20Project/_apis/git/repositories/Caf%C3%A9%20Shop?api-version=7.1",
+    );
     const plain = remoteOf("https://tfs.corp.example/Coll/Shop/_git/web");
     const other = setup({ remote: plain, base: "https://tfs.corp.example/Coll" });
     await other.client.getRepo(plain);
