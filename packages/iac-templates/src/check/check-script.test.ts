@@ -14,6 +14,8 @@ import {
   run,
   type ServerEntry,
   type ServerReach,
+  STANDBY_ALERTS,
+  STANDBY_CHECK_COMMAND,
   scheduledFailed,
   scheduledLog,
   sshRead,
@@ -111,6 +113,8 @@ class World {
   certDays = new Map<string, number | Error>();
   disks = new Map<string, string | Error>();
   localDisk = "";
+  /** For each read on the server's own runner, whether it asked for the standby too. */
+  localStandby: boolean[] = [];
   posts: { headers: Record<string, string>; body: string }[] = [];
   logs: string[] = [];
   summaries: string[] = [];
@@ -168,7 +172,10 @@ class World {
         if (disk instanceof Error) throw disk;
         return disk;
       },
-      local: async () => this.localDisk,
+      local: async (standby) => {
+        this.localStandby.push(standby === true);
+        return this.localDisk;
+      },
       repoFile: async (path) => this.files.get(path),
       sleep: async (ms) => {
         this.sleeps.push(ms);
@@ -1429,6 +1436,186 @@ describe("scaling controller alerts", () => {
     );
     expect(w.texts().join("\n")).not.toContain(SECRETS.inBody);
   });
+});
+
+/** The lines STANDBY_CHECK_COMMAND adds about example-app's database `db`. */
+function standbyLines(...said: string[]): string {
+  return said.map((line) => `scheduled example-app standby db ${line}\n`).join("");
+}
+
+describe("a PostgreSQL standby (feature 100)", () => {
+  const STANDBY = {
+    app: "example-app",
+    server: "hetzner-example-app",
+    service: "db",
+    standby: "standby",
+    slot: "opscrew_standby",
+  };
+  const ON: CheckEnvironment = { ...PROD, standbys: [STANDBY] };
+  const WELL = standbyLines("connected standby", "slot opscrew_standby reserved", "read");
+
+  function world(...answers: string[]): World {
+    const w = new World();
+    w.config = config({ environments: [ON] });
+    let at = 0;
+    const get = w.disks.get.bind(w.disks);
+    w.disks.get = (host) =>
+      host === SERVER_HOST && answers.length > 0
+        ? `${df(40)}${answers[Math.min(at++, answers.length - 1)]}`
+        : get(host);
+    return w;
+  }
+
+  it("passes a connected one, read once with the disk", async () => {
+    const w = world(WELL);
+    expect(await run(env(), w.io())).toBe(0);
+    expect(w.open()).toEqual([]);
+    expect(w.sshCalls).toHaveLength(1);
+    expect(w.logs).toContain("hetzner-example-app: the standby of PostgreSQL db is connected.");
+  });
+
+  it("alerts on one that stays disconnected over every try, and closes the issue once it is back", async () => {
+    const w = world(standbyLines("slot opscrew_standby reserved", "read"));
+    await run(env(), w.io());
+    expect(w.sshCalls).toHaveLength(3);
+    const [issue] = w.open();
+    expect(issue?.title).toBe(
+      `OpsCrew check: example-app (prod) standby (server standby) of PostgreSQL db ${STANDBY_ALERTS.stopped.title}`,
+    );
+    expect(issue?.body).toContain("<!-- opscrew-check:example-app/prod/standby/db -->");
+    expect(issue?.body).toContain(`${STANDBY_ALERTS.stopped.what}.`);
+    expect(issue?.body).toContain("npx opscrew status");
+    // Another standby's or slot's lines are not this one's.
+    w.disks.get = () =>
+      `${df(40)}${standbyLines("connected other", "slot opscrew_other lost", "read")}`;
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+    w.disks.get = () => `${df(40)}${WELL}`;
+    await run(env(), w.io());
+    expect(w.open()).toEqual([]);
+  });
+
+  it("says nothing of one that is back at the next try", async () => {
+    const w = world(standbyLines("slot opscrew_standby reserved", "read"), WELL);
+    await run(env(), w.io());
+    expect(w.sshCalls).toHaveLength(2);
+    expect(w.open()).toEqual([]);
+  });
+
+  it.each(["unreserved", "lost"] as const)("alerts at once on a slot at %s", async (status) => {
+    const w = world(standbyLines(`slot opscrew_standby ${status}`, "read"));
+    await run(env(), w.io());
+    expect(w.sshCalls).toHaveLength(1);
+    expect(w.open()[0]?.title).toContain(STANDBY_ALERTS[status].title);
+    expect(w.open()[0]?.body).toContain(`${STANDBY_ALERTS[status].what}.`);
+  });
+
+  it("knows nothing without its lines (an older key, or a database that didn't answer): no issue opens or closes", async () => {
+    for (const answer of ["", standbyLines("slot opscrew_standby lost")]) {
+      const w = world(answer);
+      await run(env(), w.io());
+      expect(w.open()).toEqual([]);
+      expect(w.logs.join("\n")).toContain(
+        "::warning::The server hetzner-example-app said nothing about the standby of PostgreSQL db, so it is not known how it does.",
+      );
+    }
+    const w = world(standbyLines("slot opscrew_standby lost", "read"));
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+    w.disks.get = () => df(40);
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+  });
+
+  it("doesn't check it while the app is stopped on purpose or its data is locked", async () => {
+    for (const line of [
+      "scheduled example-app stopped 2026-10-28T10:15:00Z\n",
+      "scheduled example-app crypt locked\n",
+    ]) {
+      const w = world(`${line}${standbyLines("read")}`);
+      await run(env(), w.io());
+      expect(w.open().filter((issue) => issue.title.includes("standby"))).toEqual([]);
+    }
+  });
+
+  it("asks the server's own runner for the standby too, in that runner's job only", async () => {
+    const w = new World();
+    const server: CheckEnvironment["server"] = { id: "own-example-app", via: "own-runner" };
+    w.config = config({
+      environments: [{ ...PROD, server, standbys: [{ ...STANDBY, server: "own-example-app" }] }],
+    });
+    w.localDisk = `${df(40)}${standbyLines("slot opscrew_standby lost", "read")}`;
+    await run(env(), w.io());
+    expect(w.open()).toEqual([]);
+    await run(env(), w.io(["--only", "disk:own-example-app"]));
+    expect(w.open()[0]?.title).toContain("must be copied again");
+    expect(w.localStandby).toEqual([true]);
+    w.config = config({ environments: [{ ...PROD, server }] });
+    await run(env(), w.io(["--only", "disk:own-example-app"]));
+    expect(w.localStandby).toEqual([true, false]);
+  });
+
+  it("says that the servers autoscaling creates are not read", async () => {
+    const w = new World();
+    w.config = config({ environments: [{ ...PROD, onDemand: true }] });
+    await run(env(), w.io());
+    expect(w.logs).toContain(
+      "example-app (prod): the disks of the servers autoscaling creates are not checked: autoscaling deletes each one and makes a new one instead.",
+    );
+    expect(w.open()).toEqual([]);
+  });
+
+  it.skipIf(!inShell("timeout"))(
+    "is read by the server's shell with fixed SELECTs, printing only names and states",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "opscrew-check-standby-"));
+      try {
+        const write = async (path: string, text: string) => {
+          await mkdir(join(dir, path, ".."), { recursive: true });
+          await writeFile(join(dir, path), text);
+        };
+        await write("apps/shop/services/db/pg_hba.conf", "# replication\n");
+        await write("apps/shop/services/cache/other.conf", "x\n");
+        await write("apps/blog/services/db/pg_hba.conf", "# a standby itself\n");
+        await write("apps/plain/.env", "x\n");
+        // A stand-in for docker: each app's primary, and what psql prints for the three queries.
+        await write(
+          "bin/docker",
+          [
+            "#!/bin/sh",
+            'printf "%s\\n" "$*" >> "$(dirname "$0")/calls"',
+            'case "$3" in',
+            `shop) printf '1|standby|streaming\\n1|Odd name;|streaming\\n2|opscrew_standby|reserved\\n2|x|${SECRETS.inBody}\\n3|f|0\\n';;`,
+            "blog) printf '3|t|0\\n';;",
+            "esac",
+            "",
+          ].join("\n"),
+        );
+        spawnSync("chmod", ["+x", join(dir, "bin/docker")]);
+        const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
+          encoding: "utf8",
+        }).stdout.trim();
+        expect(STANDBY_CHECK_COMMAND).not.toContain('"');
+        const command = `PATH=${root}/bin:$PATH; ${STANDBY_CHECK_COMMAND.replaceAll("/srv/apps", `${root}/apps`)}`;
+        const result = spawnSync("sh", ["-c", command], { encoding: "utf8" });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.split("\n").filter((line) => line.includes(" standby "))).toEqual([
+          "scheduled shop standby db connected standby",
+          "scheduled shop standby db slot opscrew_standby reserved",
+          "scheduled shop standby db read",
+        ]);
+        expect(result.stdout).not.toContain(SECRETS.inBody);
+        const calls = (await readFile(join(dir, "bin/calls"), "utf8")).trim().split("\n");
+        expect(calls).toHaveLength(2);
+        for (const call of calls) {
+          expect(call).toContain("default_transaction_read_only=on");
+          expect(call).not.toMatch(/INSERT|UPDATE|DELETE|ALTER|DROP|CREATE/);
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 /** True when `program` runs in sh here. */

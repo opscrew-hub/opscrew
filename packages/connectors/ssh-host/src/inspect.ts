@@ -45,6 +45,7 @@ import {
   SECRET_RUNTIME_FILES,
   SHARED_DIRS,
   SSHD_DROP_IN,
+  STANDBY_CHECK_KEY_LINE_RE,
   SYSCTL_FILE,
   snapshotScheduleTag,
   TUNNELS_DIR,
@@ -1183,6 +1184,12 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
     .map(({ name, running }) => ({ name, running }));
   const deployKeys = linesOf(ok(sections, "deploy-keys")).filter((line) => !line.startsWith("#"));
   const checkLine = new RegExp(CHECK_KEY_LINE_RE);
+  /** The repositories of the check keys in `form`, from their comments. */
+  const checkRepositories = (form: RegExp) =>
+    deployKeys
+      .filter((line) => form.test(line))
+      .map((line) => line.slice(line.lastIndexOf(CHECK_KEY_COMMENT) + CHECK_KEY_COMMENT.length));
+  const standbyCheckKeys = checkRepositories(new RegExp(STANDBY_CHECK_KEY_LINE_RE));
   const oldCheckLine = new RegExp(OLD_CHECK_KEY_LINE_RE);
   const previewLine = new RegExp(PREVIEW_KEY_LINE_RE);
   const copyControlLine = new RegExp(COPY_CONTROL_KEY_LINE_RE);
@@ -1294,11 +1301,8 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
                 !copyControlLine.test(line) &&
                 !unlockLine.test(line),
             ),
-            checkKeys: deployKeys
-              .filter((line) => checkLine.test(line))
-              .map((line) =>
-                line.slice(line.lastIndexOf(CHECK_KEY_COMMENT) + CHECK_KEY_COMMENT.length),
-              ),
+            checkKeys: checkRepositories(checkLine),
+            ...(standbyCheckKeys.length === 0 ? {} : { standbyCheckKeys }),
             previewKeys: deployKeys.filter((line) => previewLine.test(line)),
             copyControlKeys: deployKeys.filter((line) => copyControlLine.test(line)),
           }

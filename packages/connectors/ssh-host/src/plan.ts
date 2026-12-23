@@ -4836,6 +4836,8 @@ const AddonEnableSchemas = {
   "check-key": z.strictObject({
     publicKey: PublicKeyLineSchema,
     storageRoot: StorageRootSchema.optional(),
+    /** The app has a PostgreSQL standby: the key's command reads it too. */
+    standby: z.literal(true).optional(),
   }),
   "unlock-key": z.strictObject({ publicKey: PublicKeyLineSchema }),
   beszel: z.discriminatedUnion("mode", [

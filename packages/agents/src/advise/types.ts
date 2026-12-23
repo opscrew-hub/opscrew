@@ -6,7 +6,7 @@ import type { DependabotAlerts, DependabotPull, IssueDates } from "@opscrew/conn
 import type { CheckResult, ComputeOffer, ProviderExtras, ProviderId } from "@opscrew/contracts";
 import type { DeployPlan, ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { z } from "zod";
-import type { SlotReading } from "../replica/readings";
+import type { ReplicationState, SlotReading } from "../replica/readings";
 import type { Credential } from "../rotate/inventory";
 import type { EmailDnsReading } from "../secure/email-dns";
 import type { ResourceReading } from "../status";
@@ -275,6 +275,8 @@ export interface ReplicaReading {
   standby: string;
   /** When it was read (ISO 8601). */
   at: string;
+  /** The standby's state at the primary; `notConnected` when none is connected. */
+  state: ReplicationState | "notConnected";
   /** OpsCrew's slot for the standby; absent when the primary has none. */
   slot?: SlotReading;
 }

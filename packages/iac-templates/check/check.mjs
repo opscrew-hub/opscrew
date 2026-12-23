@@ -9,6 +9,7 @@
 //   disk:<server id>`);
 // - with scheduled snapshots on, whether the last one of each app on each server with its data
 //   failed, or its copy off the server did, which the same command reads with the disk;
+// - with a PostgreSQL standby, whether it is connected to its primary and can still catch up;
 // - with the credentials' ages on, each credential the committed rotation record
 //   (opscrew/credentials.yaml, names and dates only) dates more than the plan's age ago.
 //
@@ -125,6 +126,55 @@ export const CHECK_COMMAND = [
   CRYPT_READ,
   "done",
 ].join(" ");
+
+/**
+ * What an app with a PostgreSQL standby adds before the loop's end: a copy of `STANDBY_READ` in
+ * OpsCrew's `@opscrew/connector-ssh-host`. For each such database, `scheduled <app> standby <db>`,
+ * then `connected <standby>`, `slot <slot> <wal_status>` and, when all of it was read, `read`.
+ */
+const STANDBY_READ = [
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "for f in ${d}services/*/pg_hba.conf; do",
+  "test -f $f || continue;",
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "s=${f%/*}; s=${s##*/};",
+  "case $s in *[!a-z0-9-]*) continue;; esac;",
+  "timeout 20 docker compose -p $a exec -T -e PGOPTIONS='-c statement_timeout=5000 -c default_transaction_read_only=on' $s",
+  "psql -X -q -At -v ON_ERROR_STOP=1 -U app -d app",
+  "-c 'SELECT 1, application_name, state FROM pg_stat_replication'",
+  "-c 'SELECT 2, slot_name, wal_status FROM pg_replication_slots'",
+  "-c 'SELECT 3, pg_is_in_recovery(), 0'",
+  "</dev/null 2>/dev/null | sed -nE",
+  "'s/^1\\|([a-z][a-z0-9-]*)\\|([a-z]+)$/scheduled '$a' standby '$s' connected \\1/p;",
+  "s/^2\\|([a-z0-9_]+)\\|([a-z]+)$/scheduled '$a' standby '$s' slot \\1 \\2/p;",
+  "s/^3\\|f\\|0$/scheduled '$a' standby '$s' read/p';",
+  "done;",
+].join(" ");
+
+/** {@link CHECK_COMMAND} on a server of an app with a PostgreSQL standby. */
+export const STANDBY_CHECK_COMMAND = `${CHECK_COMMAND.slice(0, -"done".length)}${STANDBY_READ} done`;
+
+/**
+ * What is wrong with a PostgreSQL standby, as its primary tells it (`stopped`: none is connected;
+ * else the slot's `wal_status`), in the words `opscrew advise` uses too. Without a closing full stop.
+ */
+export const STANDBY_ALERTS = {
+  stopped: {
+    title: "is not connected to its primary",
+    what: "No standby is connected to the primary, so the changes made now are on one server only: if that server is lost, they are lost with it",
+  },
+  unreserved: {
+    title: "is falling too far behind",
+    what: "The standby is so far behind that the primary keeps more changes for it than the replica's limit (`maxSlotWalKeepGb`) and may soon drop changes it still needs. Then the standby can no longer catch up",
+  },
+  lost: {
+    title: "must be copied again",
+    what: "The primary no longer keeps the changes the standby needs, so the standby can no longer catch up and must be copied again. The primary itself keeps running",
+  },
+};
+
+export const STANDBY_HINT =
+  "To see its state, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. Check that the standby's server is on and that its database runs: a standby that connects again catches up by itself. One that must be copied again needs `npx opscrew db replica rebuild`.";
 
 /** The answer's line on the latest unresolved controller alert: time, controller and action. */
 const CONTROLLER_LINE =
@@ -258,10 +308,22 @@ export async function run(env, io) {
 
   /** Each server's answer to CHECK_COMMAND, read once for its disk and its snapshots. */
   const reads = new Map();
+  /** The servers of an app with a PostgreSQL standby, whose command reads it too. */
+  const standbys = new Set(
+    config.environments.flatMap((each) => (each.standbys ?? []).map(({ server }) => server)),
+  );
+  const readAgain = (server) => readServer(server, env, io, standbys.has(server.id));
   const read = (server) => {
-    if (!reads.has(server.id)) reads.set(server.id, readServer(server, env, io));
+    if (!reads.has(server.id)) reads.set(server.id, readAgain(server));
     return reads.get(server.id);
   };
+  if (only === undefined) {
+    for (const { key } of config.environments.filter((each) => each.onDemand === true)) {
+      io.log(
+        `${appLabel(key)}: the disks of the servers autoscaling creates are not checked: autoscaling deletes each one and makes a new one instead.`,
+      );
+    }
+  }
   /** @type {Map<string, Failure | null>} a failure, null for a pass; absent when unknown */
   const results = new Map();
   /** Environments whose encrypted data was observed locked on this run (for `unlock-<env>` jobs). */
@@ -272,7 +334,15 @@ export async function run(env, io) {
     checks
       .filter((check) => paused[check.environment.key] === undefined)
       .map(async (check) => {
-        const result = await runCheck(check, config, read, io, lockedEnvs, lockedSnapshots);
+        const result = await runCheck(
+          check,
+          config,
+          read,
+          io,
+          lockedEnvs,
+          lockedSnapshots,
+          readAgain,
+        );
         if (result !== undefined) results.set(check.key, result);
       }),
   );
@@ -558,6 +628,17 @@ function checksOf(environment, servers, records) {
       app: environment.crypt.app,
     });
   }
+  for (const standby of environment.standbys ?? []) {
+    const server = servers.get(standby.server);
+    if (server === undefined) continue;
+    checks.push({
+      key: `${environment.key}/standby/${standby.service}`,
+      kind: "standby",
+      environment,
+      server,
+      standby,
+    });
+  }
   for (const [name, date] of records.get(environment.key) ?? []) {
     checks.push({
       key: `${environment.key}/credential/${name}`,
@@ -596,6 +677,7 @@ function describe(key) {
   // A credential's name can hold a slash (`grant:laptop/cache`).
   const target = rest.join("/");
   if (kind === "credential") return `${appLabel(key)}, the age of the credential ${target}`;
+  if (kind === "standby") return `${appLabel(key)}, the standby of PostgreSQL ${target}`;
   const what =
     {
       https: "HTTPS",
@@ -610,7 +692,7 @@ function describe(key) {
 }
 
 /** @returns {Promise<Failure | null | undefined>} */
-function runCheck(check, config, read, io, lockedEnvs, lockedSnapshots) {
+function runCheck(check, config, read, io, lockedEnvs, lockedSnapshots, readAgain) {
   const { thresholds } = config;
   if (check.kind === "https") return checkHttps(check, thresholds, read, io);
   if (check.kind === "certificate") return checkCertificate(check, thresholds, io);
@@ -620,6 +702,7 @@ function runCheck(check, config, read, io, lockedEnvs, lockedSnapshots) {
   if (check.kind === "crypt") {
     return checkCrypt(check, config.intervalMinutes, read, io, lockedEnvs);
   }
+  if (check.kind === "standby") return checkStandby(check, thresholds, read, readAgain, io);
   if (check.kind === "credential") return checkCredential(check, io);
   return checkDisk(check, thresholds, read, io);
 }
@@ -898,11 +981,12 @@ async function checkCertificate(check, t, io) {
 
 /**
  * The server's answer to CHECK_COMMAND: over SSH with the check key, or here on the server's own
- * runner. `undefined` when it can't be read, which is logged.
+ * runner (with `standby`, STANDBY_CHECK_COMMAND, which the key of such a server runs).
+ * `undefined` when it can't be read, which is logged.
  */
-async function readServer(server, env, io) {
+async function readServer(server, env, io, standby) {
   try {
-    if (server.via === "own-runner") return await io.local();
+    if (server.via === "own-runner") return await io.local(standby);
     const name = server.name ?? "app";
     const reach = parseEntries(env[server.secret]).find((entry) => entry.id === name);
     const key = env.OPSCREW_CHECK_SSH_KEY;
@@ -1197,6 +1281,74 @@ async function checkCrypt(check, intervalMinutes, read, io, lockedEnvs) {
     };
   }
   return undefined;
+}
+
+/**
+ * What the primary of a PostgreSQL standby says of it, from the `scheduled <app> standby <db>`
+ * lines of its answer: `read` when it was read in full, `connected` when the standby is connected
+ * and `slot`, its slot's `wal_status`. Undefined without those lines.
+ */
+function standbyState(output, app, { service, standby, slot }) {
+  const prefix = `scheduled ${app} standby ${service} `;
+  const lines = output
+    .split("\n")
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => line.slice(prefix.length).trim());
+  if (!lines.includes("read")) return undefined;
+  return {
+    connected: lines.includes(`connected ${standby}`),
+    slot: lines.find((line) => line.startsWith(`slot ${slot} `))?.slice(`slot ${slot} `.length),
+  };
+}
+
+/**
+ * The app's PostgreSQL standby, as its primary tells it: a failure when the primary dropped changes
+ * it needs, may soon, or has no standby connected in any of `tries` reads (a restart takes
+ * seconds). Unknown when the answer has no line on it: the server's check key is an older
+ * OpsCrew's, the database didn't answer, or the app's data is locked.
+ */
+async function checkStandby(check, t, read, readAgain, io) {
+  const { server, standby, environment } = check;
+  const { app, service } = standby;
+  let state;
+  for (let attempt = 1; attempt <= t.tries; attempt++) {
+    if (attempt > 1) await io.sleep(t.retrySeconds * 1000);
+    const output = await (attempt === 1 ? read(server) : readAgain(server));
+    if (output === undefined) return undefined;
+    if (parseCryptState(output, app)?.state === "locked") {
+      io.log(`${server.id}: ${app}'s standby: locked (the encrypted data is locked).`);
+      return undefined;
+    }
+    if (appStoppedSince(output, app) !== undefined) {
+      io.log(`${server.id}: ${app} is stopped on purpose, so its standby is not checked.`);
+      return undefined;
+    }
+    state = standbyState(output, app, standby);
+    if (state === undefined) {
+      io.log(
+        `::warning::The server ${server.id} said nothing about the standby of PostgreSQL ${service}, so it is not known how it does. Either the database didn't answer (\`npx opscrew status\` shows its state), or the server was set up before the scheduled check read standbys: \`npx opscrew provision\` gives the app's server and the servers you own the new key line; another server OpsCrew created gets it when it is created again.`,
+      );
+      return undefined;
+    }
+    if (state.connected || state.slot === "lost" || state.slot === "unreserved") break;
+  }
+  const alert =
+    STANDBY_ALERTS[
+      state.slot === "lost" || state.slot === "unreserved"
+        ? state.slot
+        : state.connected
+          ? ""
+          : "stopped"
+    ];
+  if (alert === undefined) {
+    io.log(`${server.id}: the standby of PostgreSQL ${service} is connected.`);
+    return null;
+  }
+  return {
+    title: `OpsCrew check: ${appLabel(environment.key)} standby (server ${standby.standby}) of PostgreSQL ${service} ${alert.title}`,
+    what: `${alert.what}.`,
+    hint: STANDBY_HINT,
+  };
 }
 
 /** Line written to `.snapshots/scheduled.log` when a scheduled snapshot skips a stopped app. */
@@ -1597,8 +1749,8 @@ export async function sshRead(server, key) {
  * CHECK_COMMAND on this machine: the server's own runner, which runs as the deploy user, whose
  * scheduled snapshots' logs are.
  */
-export function localRead() {
-  return exec("sh", ["-c", CHECK_COMMAND]);
+export function localRead(standby = false) {
+  return exec("sh", ["-c", standby ? STANDBY_CHECK_COMMAND : CHECK_COMMAND]);
 }
 
 /** Runs a program and resolves its output; a failure carries only its exit code. */

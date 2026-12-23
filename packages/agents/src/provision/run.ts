@@ -74,7 +74,7 @@ import {
   storeEc2ComposeDeploySecrets,
 } from "../aws/server";
 import { runAzureProvision } from "../azure";
-import { hasCheckKey } from "../check/host";
+import { hasCheckKey, listsCheckKey } from "../check/host";
 import type { CheckKey } from "../check/key";
 import {
   type CheckServer,
@@ -515,7 +515,6 @@ async function checkKeyServer(
 ): Promise<Omit<CheckServer, "reach"> | undefined> {
   const { ownRun, services, repository } = input;
   if (ownRun !== undefined) {
-    const known = ownRun.facts.deployUser?.checkKeys ?? [];
     const adapter = services.own?.host;
     return {
       remote: ownRun.session.remote,
@@ -524,7 +523,7 @@ async function checkKeyServer(
         adapter === undefined
           ? applyHostPlan
           : (remote, hostPlan, options) => adapter.apply(remote, hostPlan, options),
-      hasKey: async () => known.some((name) => name.toLowerCase() === repository.toLowerCase()),
+      hasKey: async () => listsCheckKey(ownRun.facts.deployUser, repository, input.plan),
     };
   }
   const remote = await deployShell(deps, input.plan, services);
@@ -537,7 +536,8 @@ async function checkKeyServer(
       adapter === undefined
         ? applyHostPlan
         : (shell, hostPlan, options) => adapter.apply(shell, hostPlan, options),
-    hasKey: async () => input.created || hasCheckKey(deps, remote, input.key, repository),
+    hasKey: async () =>
+      input.created || hasCheckKey(deps, remote, input.key, repository, input.plan),
   };
 }
 

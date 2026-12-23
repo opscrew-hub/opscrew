@@ -328,12 +328,13 @@ async function readReplicas(
           deps,
           `the replication state of ${databaseWords(server, service.name)}`,
           async () => {
-            const { slot } = await readReplica(deps, plan, service, services);
+            const { slot, standby } = await readReplica(deps, plan, service, services);
             return {
               server,
               service: service.name,
               standby: service.replica?.server ?? APP_SERVER,
               at: deps.clock.now().toISOString(),
+              state: standby.state,
               ...(slot === undefined ? {} : { slot }),
             };
           },

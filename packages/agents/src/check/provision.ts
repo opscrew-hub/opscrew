@@ -12,7 +12,7 @@ import { trackedFiles } from "../shared/github";
 import type { HostAdapterApi, HostPlanOutcome } from "../shared/host-plan";
 import { extraCloudServers, hasExtraServers } from "../shared/servers";
 import { checkFiles, otherPlans } from "./files";
-import { addCheckKey } from "./host";
+import { addCheckKey, keyReadsStandby } from "./host";
 import { type CheckKey, ensureCheckKey, readCheckKey } from "./key";
 import { changeCheckPause } from "./pause";
 import { type CheckServerReach, storeCheckSecrets } from "./secrets";
@@ -112,7 +112,9 @@ export async function renderedCheckKeyLine(
   const key = create
     ? await ensureCheckKey(deps.paths, deps.redactor)
     : await readCheckKey(deps.paths, deps.redactor);
-  return key === undefined ? undefined : checkKeyLine(key.publicKeyOpenSsh, repository);
+  return key === undefined
+    ? undefined
+    : checkKeyLine(key.publicKeyOpenSsh, repository, undefined, keyReadsStandby(plan));
 }
 
 /** The server whose disk the check reads, and how OpsCrew changes it. */

@@ -2,11 +2,14 @@
 import { createHash } from "node:crypto";
 import { OpsCrewError } from "@opscrew/core";
 import {
+  APP_SERVER,
   credentialMaxAgeDaysOf,
   DATA_KEY_ENV_VAR,
   type DeployPlan,
   isHostingTarget,
   isServerlessTarget,
+  postgresReplica,
+  replicaSlot,
   snapshotScheduleOf,
 } from "@opscrew/plan-schema";
 import type {
@@ -40,6 +43,8 @@ export {
   CHECK_COMMAND,
   CONTROLLER_ALERTS,
   parseCryptState,
+  STANDBY_ALERTS,
+  STANDBY_CHECK_COMMAND,
   scheduledFailed,
   scheduledLog,
 } from "../../check/check.mjs";
@@ -142,7 +147,8 @@ export function checkServerSecret(servers: readonly ServerEntry[]): string {
  *   an environment, which reads its disk over SSH from that runner;
  * - `opscrew/check/check.json`: each environment's hostnames, health path and server, by id and
  *   the name of the secret with its address, never an address, and with scheduled snapshots on,
- *   the app's folder and the servers with its data, and with `check.credentials` on, the app's
+ *   the app's folder and the servers with its data, each PostgreSQL standby that streams with its
+ *   primary's server, and with `check.credentials` on, the app's
  *   rotation record (checked out with the check's folder), the environment's name in it and
  *   `credentials.maxAgeDays`;
  * - `opscrew/check/check.mjs`, the same in every repository.
@@ -204,6 +210,7 @@ export function renderCheck(input: {
     const extras = extraServersOf(plan);
     const snapshots = scheduledSnapshots(plan, app, extras);
     const controller = controllerCheckOf(plan, app, input.controllers?.[key]);
+    const standbys = standbysOf(plan, app, extras);
     const crypt =
       plan.dataEncryption !== undefined && app !== undefined
         ? { app: plan.app.name, server: app.id }
@@ -222,6 +229,8 @@ export function renderCheck(input: {
         ...(snapshots === undefined ? {} : { snapshots }),
         ...(controller === undefined ? {} : { controller }),
         ...(crypt === undefined ? {} : { crypt }),
+        ...(standbys.length === 0 ? {} : { standbys }),
+        ...(plan.scaling?.autoscale?.poolMode === "on-demand" ? { onDemand: true as const } : {}),
         ...(plan.observability?.check?.credentials === true
           ? { credentials: credentialsOf(plan, input.credentials?.[key]) }
           : {}),
@@ -391,6 +400,34 @@ function controllerCheckOf(
     scaling?.autoscale !== undefined ||
     scaling?.workerAutoscale !== undefined;
   return active ? { app: plan.app.name, server: app.id } : undefined;
+}
+
+/**
+ * The PostgreSQL standbys of `plan` that were copied and stream (recorded, not fenced), each with
+ * the server of its primary, when the check reads that one: what the primary says of it is checked.
+ */
+function standbysOf(
+  plan: DeployPlan,
+  app: CheckServer | undefined,
+  extras: readonly CheckServer[],
+): NonNullable<CheckEnvironment["standbys"]> {
+  return plan.services.flatMap((service) => {
+    const replica = service.enabled ? postgresReplica(service) : undefined;
+    const record = plan.deployment.replicas?.[service.name];
+    if (replica === undefined || record === undefined || record.fencedAt !== undefined) return [];
+    const on = service.server ?? APP_SERVER;
+    const primary = on === APP_SERVER ? app : extras.find((extra) => extra.name === on);
+    if (primary === undefined) return [];
+    return [
+      {
+        app: plan.app.name,
+        server: primary.id,
+        service: service.name,
+        standby: replica.server,
+        slot: replicaSlot(service),
+      },
+    ];
+  });
 }
 
 /**

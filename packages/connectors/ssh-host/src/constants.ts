@@ -436,6 +436,34 @@ const CRYPT_READ =
   "if test -d $d.crypt; then if test -f /run/opscrew/unlocked/$a; then echo scheduled $a crypt unlocked $(stat -c %Y /run/opscrew/unlocked/$a 2>/dev/null || echo 0); else echo scheduled $a crypt locked; echo scheduled $a crypt boot $(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0); fi; fi;";
 
 /**
+ * The part only a server of an app with a PostgreSQL standby (057) gets ({@link checkKeyCommand}'s
+ * `standby`, feature 100): for each service of the app with a standby (`services/<db>/pg_hba.conf`
+ * in its folder), two fixed `SELECT`s in the database's container, read-only and bounded, printed as
+ * `scheduled <app> standby <db> connected <standby>` for each standby connected, `… slot <slot>
+ * <wal_status>` for each slot and, when all of it was read on a primary, `… read`. Nothing when
+ * the database didn't answer, or is itself a standby: the check then says it doesn't know. Only
+ * names and states in these forms are printed. Without `"`, as it sits inside `command="..."`.
+ */
+const STANDBY_READ = [
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "for f in ${d}services/*/pg_hba.conf; do",
+  "test -f $f || continue;",
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "s=${f%/*}; s=${s##*/};",
+  "case $s in *[!a-z0-9-]*) continue;; esac;",
+  "timeout 20 docker compose -p $a exec -T -e PGOPTIONS='-c statement_timeout=5000 -c default_transaction_read_only=on' $s",
+  "psql -X -q -At -v ON_ERROR_STOP=1 -U app -d app",
+  "-c 'SELECT 1, application_name, state FROM pg_stat_replication'",
+  "-c 'SELECT 2, slot_name, wal_status FROM pg_replication_slots'",
+  "-c 'SELECT 3, pg_is_in_recovery(), 0'",
+  "</dev/null 2>/dev/null | sed -nE",
+  "'s/^1\\|([a-z][a-z0-9-]*)\\|([a-z]+)$/scheduled '$a' standby '$s' connected \\1/p;",
+  "s/^2\\|([a-z0-9_]+)\\|([a-z]+)$/scheduled '$a' standby '$s' slot \\1 \\2/p;",
+  "s/^3\\|f\\|0$/scheduled '$a' standby '$s' read/p';",
+  "done;",
+].join(" ");
+
+/**
  * The only command the check's key can run (OpenSSH's forced command), whatever the client asks.
  * It only reads, and it is one line with no `"`, as it sits inside `command="..."`. In the C
  * locale (any byte is text to grep), it prints
@@ -475,7 +503,8 @@ const STOPPED_CHECK_KEY_TAIL = [
   "done",
 ].join(" ");
 
-const CHECK_KEY_TAIL = [
+/** The end of {@link checkKeyCommand}, up to the loop's `done`. */
+const CHECK_KEY_LOOP = [
   "echo scheduled &&",
   `for d in ${APPS_DIR}/*/; do`,
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
@@ -486,8 +515,9 @@ const CHECK_KEY_TAIL = [
   CONTROLLER_READ,
   STOPPED_READ,
   CRYPT_READ,
-  "done",
 ].join(" ");
+
+const CHECK_KEY_TAIL = `${CHECK_KEY_LOOP} done`;
 
 /** The check key's command before it read encrypted data lock state (feature 079). */
 export const STOPPED_CHECK_KEY_COMMAND = `export LC_ALL=C; df -P -B1 / && ${STOPPED_CHECK_KEY_TAIL}`;
@@ -525,11 +555,13 @@ export const STORAGE_CHECK_PREFIX = "export LC_ALL=C; df -P -B1 / && (test -d ";
 
 /**
  * Renders the forced check-key command for a server, measuring `/` and `storageRoot` when present
- * (defaults to `/srv/storage`; on an own storage server, its validated `storage.dir`, L1).
+ * (defaults to `/srv/storage`; on an own storage server, its validated `storage.dir`, L1). With
+ * `standby` it also reads the app's PostgreSQL standby ({@link STANDBY_READ}); without, it is the
+ * command every other server has.
  */
-export function checkKeyCommand(storageRoot = "/srv/storage"): string {
+export function checkKeyCommand(storageRoot = "/srv/storage", standby = false): string {
   const root = StorageRootSchema.parse(storageRoot);
-  return `${STORAGE_CHECK_PREFIX}${root} && df -P -B1 ${root} | tail -n 1 || true) && ${CHECK_KEY_TAIL}`;
+  return `${STORAGE_CHECK_PREFIX}${root} && df -P -B1 ${root} | tail -n 1 || true) && ${standby ? `${CHECK_KEY_LOOP} ${STANDBY_READ} done` : CHECK_KEY_TAIL}`;
 }
 
 export const CHECK_KEY_COMMAND = checkKeyCommand("/srv/storage");
@@ -569,8 +601,13 @@ export const DRILLS_CHECK_KEY_COMMAND = [
  * settings: `restrict` turns off terminals and forwarding, and the forced command runs only
  * {@link checkKeyCommand}. `publicKey` is `<type> <base64>`, `repository` is `owner/repo`.
  */
-export function checkKeyLine(publicKey: string, repository: string, storageRoot?: string): string {
-  return `restrict,command="${checkKeyCommand(storageRoot)}" ${publicKey} ${checkKeyComment(repository)}`;
+export function checkKeyLine(
+  publicKey: string,
+  repository: string,
+  storageRoot?: string,
+  standby = false,
+): string {
+  return `restrict,command="${checkKeyCommand(storageRoot, standby)}" ${publicKey} ${checkKeyComment(repository)}`;
 }
 
 /**
@@ -590,7 +627,14 @@ function literalRe(text: string): string {
  * {@link STORAGE_ROOT_ERE} rather than tied together. A line with an older OpsCrew's command
  * ({@link OLD_CHECK_KEY_LINE_RE}) is no check key, so the check-key step writes the line again.
  */
-export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe(STORAGE_CHECK_PREFIX)}${STORAGE_ROOT_ERE}${literalRe(" && df -P -B1 ")}${STORAGE_ROOT_ERE}${literalRe(" | tail -n 1 || true) && ")}${literalRe(CHECK_KEY_TAIL)}" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
+export const CHECK_KEY_LINE_RE = checkKeyLineRe(`(${literalRe(`${STANDBY_READ} `)})?`);
+
+/** {@link CHECK_KEY_LINE_RE} for a line whose command also reads a PostgreSQL standby. */
+export const STANDBY_CHECK_KEY_LINE_RE = checkKeyLineRe(literalRe(`${STANDBY_READ} `));
+
+function checkKeyLineRe(standby: string): string {
+  return `^restrict,command="${literalRe(STORAGE_CHECK_PREFIX)}${STORAGE_ROOT_ERE}${literalRe(" && df -P -B1 ")}${STORAGE_ROOT_ERE}${literalRe(" | tail -n 1 || true) && ")}${literalRe(`${CHECK_KEY_LOOP} `)}${standby}done" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
+}
 
 /**
  * ERE (and JavaScript RegExp) for an older OpsCrew's check key line, which ran only `df`, read

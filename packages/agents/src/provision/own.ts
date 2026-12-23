@@ -52,6 +52,7 @@ import {
   evaluateCompanionPolicies,
   evaluateGameServerPolicies,
 } from "@opscrew/secops";
+import { keyReadsStandby, listsCheckKey } from "../check/host";
 import type { CheckKey } from "../check/key";
 import type { PhaseDeps } from "../context";
 import { sharedAccessWarning } from "../design/own";
@@ -1844,8 +1845,7 @@ export async function addExtraServerCheckKey(
   },
 ): Promise<HostPlanOutcome | undefined> {
   const { repository } = input;
-  const known = run.facts.deployUser?.checkKeys ?? [];
-  if (known.some((name) => name.toLowerCase() === repository.toLowerCase())) return undefined;
+  if (listsCheckKey(run.facts.deployUser, repository, input.plan)) return undefined;
   const server = `server ${run.name}`;
   const storageRoot = storageFolder(input.plan, run.name)?.root;
   return approveAndApplyHostPlan(deps, {
@@ -1856,6 +1856,7 @@ export async function addExtraServerCheckKey(
       enable: {
         publicKey: input.key.publicKeyOpenSsh,
         ...(storageRoot === undefined ? {} : { storageRoot }),
+        ...(keyReadsStandby(input.plan) ? { standby: true as const } : {}),
       },
     }),
     remote: run.session.remote,

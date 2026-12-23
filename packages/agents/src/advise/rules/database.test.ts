@@ -3,6 +3,7 @@
  * Reliability finding with `now`/`soon`, its figures and the time of the one reading; the index
  * proposals name a table and a statement, never a column, and never apply anything.
  */
+import { STANDBY_ALERTS } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import type { WalStatus } from "../../replica/readings";
 import { testPlan } from "../../testing";
@@ -283,6 +284,7 @@ describe("databaseRules: a standby's slot (057)", () => {
     service: "db",
     standby: "standby",
     at: AT,
+    state: "streaming",
     slot: {
       active: walStatus !== "lost",
       walStatus,
@@ -295,6 +297,35 @@ describe("databaseRules: a standby's slot (057)", () => {
   it("proposes nothing at reserved or extended, nor without a slot", () => {
     expect(replicaRules([replica("reserved", 8 * GB), replica("extended", -1)])).toEqual([]);
     expect(replicaRules([{ ...replica("reserved"), slot: undefined }])).toEqual([]);
+  });
+
+  it("says a standby that isn't connected stopped, in the scheduled check's words", () => {
+    const stopped = { ...replica("reserved", 8 * GB), state: "notConnected" as const };
+    expect(replicaRules([stopped], " --env staging")).toEqual([
+      {
+        id: "db.data.replica-stopped",
+        category: "reliability",
+        urgency: "soon",
+        server: "data",
+        title:
+          "Check the standby (server standby) of PostgreSQL db on server data: it is not connected to its primary",
+        reasons: [
+          {
+            text: STANDBY_ALERTS.stopped.what,
+            figure: ONCE,
+            basis: { kind: "one-reading", at: AT },
+          },
+        ],
+        apply: {
+          kind: "manual",
+          text: "Check that server standby is on and that its database runs (`opscrew status --env staging` shows the replica's state). A standby that connects again catches up by itself",
+        },
+      },
+    ]);
+    // Its slot tells more: one finding, not two.
+    expect(ids(replicaRules([{ ...replica("lost"), state: "notConnected" }]))).toEqual([
+      "db.data.replica-lost",
+    ]);
   });
 
   it("warns at unreserved with the bytes left and what to check", () => {
