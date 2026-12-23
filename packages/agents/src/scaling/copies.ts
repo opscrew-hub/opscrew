@@ -42,22 +42,9 @@ export interface AutoscalerLog {
 }
 
 /**
- * The autoscaler's state, read over `docker`, a shell on the app's server that reaches Docker
- * (`serverShell`); nothing is copied into the audit log (`status` does that). `undefined` when the
- * plan scales nothing, or when the server holds no state of it yet.
- * @throws OpsCrewError when the server can't be read.
- */
-export async function readAutoscaler(
-  deps: Pick<PhaseDeps, "clock">,
-  plan: DeployPlan,
-  docker: RemoteExec,
-): Promise<ControllerStateSummary | undefined> {
-  if (!planScalesCopies(plan)) return undefined;
-  return (await readAutoscalerLog(deps, plan, docker)).controller;
-}
-
-/**
- * {@link readAutoscaler}'s state with the actions in its log and when its recipe was installed.
+ * The autoscaler's state, the actions in its log and when its recipe was installed, read over
+ * `docker`, a shell on the app's server that reaches Docker (`serverShell`); nothing is copied into
+ * the audit log (`status` does that).
  * @throws OpsCrewError when the server can't be read.
  */
 export async function readAutoscalerLog(
@@ -100,34 +87,63 @@ export function scaledCopies(plan: Pick<DeployPlan, "scaling">): Map<string, rea
   return copies;
 }
 
-/**
- * What the autoscaler wants of a copy: `run`, `stopped` (kept so on purpose), `unknown` when its
- * state couldn't be read, `not-scaled` when it doesn't decide about this copy.
- */
-export type CopyIntent = "run" | "stopped" | "unknown" | "not-scaled";
+/** The worker a line of the autoscaler's log is about; undefined for the web copies. */
+export function workerOf(entry: Pick<ControllerActionEntry, "holder">): string | undefined {
+  // The controller's own name holds no `:`; a worker's line adds `:<worker>`.
+  return /:([a-z][a-z0-9-]{0,63})$/.exec(entry.holder)?.[1];
+}
 
-/** What `autoscaler`'s state says about the copy of `process` (`app` or a worker) on `server`. */
+/**
+ * What the autoscaler wants of a copy: `run`, `stopped` (kept so on purpose), `unknown` when it
+ * hasn't reported the copy or wasn't read, `gone` for a worker's copy that stopped without its asking,
+ * `not-installed` without a recipe on the server (never approved, or removed), when nothing may
+ * stop a copy, and `not-scaled` when it doesn't decide about this copy.
+ */
+export type CopyIntent = "run" | "stopped" | "unknown" | "gone" | "not-installed" | "not-scaled";
+
+/** What `log` (undefined: not read) says about the copy of `process` (`app` or a worker) on `server`. */
 export function copyIntent(
   plan: Pick<DeployPlan, "scaling">,
-  autoscaler: ControllerStateSummary | undefined,
+  log: AutoscalerLog | undefined,
   process: string,
   server: string,
 ): CopyIntent {
   const holders = scaledCopies(plan).get(process);
   if (holders === undefined || !holders.includes(server)) return "not-scaled";
+  if (log === undefined) return "unknown";
+  const { controller, entries, installedAt } = log;
+  if (controller?.installedRecipeHash === undefined && installedAt === undefined) {
+    return "not-installed";
+  }
   if (process === "app") {
     const policy = plan.scaling?.autoscale;
-    const active = autoscaler?.activeCopies;
+    const active = controller?.activeCopies;
     if (policy === undefined || active === undefined) return "unknown";
     return intentOf(server, policy.statelessCopies, active, policy.minCopies - 1);
   }
   const policy = plan.scaling?.workerAutoscale?.workers.find((w) => w.worker === process);
-  const state = autoscaler?.workers?.find((w) => w.worker === process);
+  const state = controller?.workers?.find((w) => w.worker === process);
   if (policy === undefined || state === undefined) return "unknown";
   // A copy that got its stop finishes its job, then stays stopped.
   if (state.draining === server) return "stopped";
   if (state.silent === server) return "unknown";
-  return intentOf(server, [APP_SERVER, ...policy.copies], state.activeCopies, policy.minCopies);
+  const intent = intentOf(
+    server,
+    [APP_SERVER, ...policy.copies],
+    state.activeCopies,
+    policy.minCopies,
+  );
+  // Its state lists what runs; the worker's last line, what it left running.
+  const last = entries.findLast((entry) => workerOf(entry) === process);
+  return intent === "stopped" && last?.copies?.includes(server) ? "gone" : intent;
+}
+
+/** The least copies of `process` the recipe keeps running, the one on `app` included. */
+export function leastCopies(plan: Pick<DeployPlan, "scaling">, process: string): number {
+  const { autoscale, workerAutoscale } = plan.scaling ?? {};
+  const policy =
+    process === "app" ? autoscale : workerAutoscale?.workers.find((w) => w.worker === process);
+  return policy?.minCopies ?? 0;
 }
 
 /** `run` for a server in `active`, and for the first ones it lacks to reach `least` copies. */

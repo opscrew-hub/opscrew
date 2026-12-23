@@ -6,14 +6,17 @@
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError } from "@opscrew/core";
 import { publishedOnNetwork } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, webServers, workerServers } from "@opscrew/plan-schema";
+import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import type { ReadNetworkServices } from "../network";
 import {
+  type AutoscalerLog,
   copyIntent,
+  leastCopies,
   otherReleaseText,
   planScalesCopies,
-  readAutoscaler,
+  readAutoscalerLog,
   readRelease,
   releaseServers,
   SAME_RELEASE_STEP,
@@ -21,7 +24,13 @@ import {
 import { checkResult } from "../shared";
 import { appServers } from "../shared/servers";
 import { handshakeText, notReadText, serviceWords } from "../status/network";
-import { isPublished, readLinks, readServerContainers, serverShell } from "../status/servers";
+import {
+  isPublished,
+  readLinks,
+  readServerContainers,
+  type ServerContainers,
+  serverShell,
+} from "../status/servers";
 
 /**
  * The checks of every server of a plan with a private network; none without one. `remote` and
@@ -38,17 +47,28 @@ export async function serverChecks(
   const { flag } = options;
   const checks: CheckResult[] = [];
   // The autoscaler starts and stops the copies it scales (100): its own state says which must run.
-  let autoscaler: Awaited<ReturnType<typeof readAutoscaler>>;
+  let autoscaler: AutoscalerLog | undefined;
   let autoscalerError: string | undefined;
   if (planScalesCopies(plan)) {
     try {
       const { docker } = await serverShell(deps, plan, APP_SERVER, options);
-      autoscaler = await readAutoscaler(deps, plan, docker);
+      autoscaler = await readAutoscalerLog(deps, plan, docker);
     } catch (error) {
       if (!isUserFacingError(error)) throw error;
       autoscalerError = errorText(error);
     }
   }
+  /** The services that run on each server; a server that didn't answer has none. */
+  const running = new Map<string, ReadonlySet<string>>();
+  /** True when fewer copies of `service` run than the recipe's least; a silent server's may run. */
+  const tooFew = (service: string) => {
+    const servers =
+      service === APP_SERVER
+        ? webServers(plan)
+        : plan.processes.workers.filter((w) => w.name === service).flatMap(workerServers);
+    const up = servers.filter((name) => running.get(name)?.has(service) ?? true);
+    return up.length < leastCopies(plan, service);
+  };
   const copyCheck = (
     ids: { id: string; title: string },
     copy: { server: string; service: string; subject: string; stoppedEffect: string; up: boolean },
@@ -59,6 +79,26 @@ export async function serverChecks(
       return checkResult(id, title, "high", "pass", `${subject} is running on server ${server}.`);
     }
     const intent = copyIntent(plan, autoscaler, service, server);
+    const alert = autoscaler?.controller?.openAlert;
+    const scaled = intent !== "not-scaled" && intent !== "not-installed";
+    if (scaled && (alert !== undefined || intent === "gone")) {
+      const why =
+        alert === undefined
+          ? "autoscaling started it and never stopped it, so it stopped by itself."
+          : `autoscaling has an open alert since ${formatUtc(alert.time)}: "${deps.redactor.redact(alert.reason)}"`;
+      const least = leastCopies(plan, service);
+      const few = tooFew(service);
+      return checkResult(
+        id,
+        title,
+        "high",
+        few ? "fail" : "warn",
+        `${subject} is not running on server ${server}, and ${why}${few ? ` Fewer copies run than the ${least} the recipe keeps at least.` : ""}`,
+        {
+          remediation: `Look at \`opscrew status${flag}\` and \`opscrew logs${flag}\` for why the copy doesn't run, then run \`opscrew verify${flag}\` again.`,
+        },
+      );
+    }
     if (intent === "stopped") {
       return checkResult(
         id,
@@ -85,41 +125,46 @@ export async function serverChecks(
       title,
       "high",
       "fail",
-      `${subject} is not running on server ${server}${intent === "run" ? ", although autoscaling wants it to run" : ""}${copy.stoppedEffect}.`,
+      `${subject} is not running on server ${server}${intent === "run" ? ", although autoscaling wants it to run" : ""}${copy.stoppedEffect}.${intent === "not-installed" ? " Autoscaling isn't installed on server app, so every copy must run." : ""}`,
       {
-        remediation: `Run the deploy workflow (or check \`opscrew logs${flag}\` and \`opscrew status${flag}\`), then run \`opscrew verify${flag}\` again.`,
+        remediation: `${intent === "not-installed" ? `Run \`opscrew provision${flag}\` and approve the autoscaling to install it, or run` : "Run"} the deploy workflow (or check \`opscrew logs${flag}\` and \`opscrew status${flag}\`), then run \`opscrew verify${flag}\` again.`,
       },
     );
   };
   const withRelease = releaseServers(plan);
   const releases = new Map<string, string | undefined>();
   const unreachable = new Set<string>();
+  /** Each server's containers, all of them read before a copy is judged; else why they weren't. */
+  const reads = new Map<string, ServerContainers | { error: string }>();
   for (const server of appServers(plan)) {
     deps.reporter.step(`Checking server ${server} over SSH (read-only)`);
+    try {
+      const { docker } = await serverShell(deps, plan, server, options);
+      const read = await readServerContainers(docker, plan.app.name);
+      if (withRelease.length > 0 && [APP_SERVER, ...withRelease].includes(server)) {
+        releases.set(server, await readRelease(docker, plan));
+      }
+      running.set(server, read.services);
+      reads.set(server, read);
+    } catch (error) {
+      if (!isUserFacingError(error)) throw error;
+      unreachable.add(server);
+      reads.set(server, { error: errorText(error) });
+    }
+  }
+  for (const [server, read] of reads) {
     const reachable = {
       id: `server-${server}-reachable`,
       title: `Server ${server} answers over SSH`,
     };
-    let published: Awaited<ReturnType<typeof readServerContainers>>["published"];
-    let runningServices: Set<string>;
-    try {
-      const { docker } = await serverShell(deps, plan, server, options);
-      const read = await readServerContainers(docker, plan.app.name);
-      published = read.published;
-      runningServices = read.services;
-      if (withRelease.length > 0 && [APP_SERVER, ...withRelease].includes(server)) {
-        releases.set(server, await readRelease(docker, plan));
-      }
-    } catch (error) {
-      if (!isUserFacingError(error)) throw error;
-      unreachable.add(server);
+    if ("error" in read) {
       checks.push(
         checkResult(
           reachable.id,
           reachable.title,
           "high",
           "fail",
-          `OpsCrew could not read server ${server} over SSH. ${errorText(error)}`,
+          `OpsCrew could not read server ${server} over SSH. ${read.error}`,
           {
             remediation: `Check that server ${server} is on and that this computer reaches it over SSH (\`opscrew status${flag}\` reads every server), then run \`opscrew verify${flag}\` again.`,
           },
@@ -127,6 +172,7 @@ export async function serverChecks(
       );
       continue;
     }
+    const { published, services: runningServices } = read;
     checks.push(
       checkResult(reachable.id, reachable.title, "high", "pass", `Server ${server} answers.`),
     );
