@@ -162,6 +162,64 @@ describe("a removal needs a full window with today's copies", () => {
   });
 });
 
+describe("nothing goes while what it would move is in trouble", () => {
+  const two = allOf(withServers(one, ["web2"]), "mid");
+  const removals = (plan: DeployPlan, servers: Parameters<typeof figures>[0], cpus = 4) =>
+    ids(capacity(readingsOf(plan, { servers: figures(servers, cpus), prices: [LINE] }))).filter(
+      (id) => id.includes("fewer") || id.includes("smaller"),
+    );
+  /** The web process of an idle server, killed for memory 9 times. */
+  const killed = {
+    ...IDLE,
+    containers: [{ service: "app", memoryMax: 512 * MB, limit: 512 * MB, oomKills: 9 }],
+  };
+
+  it("keeps both servers when the web process was killed for memory on one of them", () => {
+    for (const servers of [
+      { app: killed, web2: IDLE },
+      { app: IDLE, web2: killed },
+    ]) {
+      expect(removals(two, servers)).toEqual([]);
+      // The larger servers would take a smaller type, not a copy less.
+      expect(removals(allOf(two, "big"), servers, 8)).toEqual([]);
+    }
+    expect(
+      ids(
+        capacity(
+          readingsOf(two, {
+            servers: figures({ app: killed, web2: IDLE }, 4),
+            prices: [LINE],
+          }),
+        ),
+      ),
+    ).toEqual(["size.app.app-limit"]);
+  });
+
+  it("keeps them while the web process is at its limit, keeps restarting or a disk fills", () => {
+    const web = (o: object) => ({ ...IDLE, containers: [{ service: "app", ...o }] });
+    for (const past of [
+      web({ memoryMax: 510 * MB, limit: 512 * MB }),
+      web({ oomKills: 1 }),
+      web({ restarts: 5 }),
+      { ...IDLE, diskFullInDays: 5 },
+    ]) {
+      expect(removals(two, { app: IDLE, web2: past })).toEqual([]);
+      expect(removals(allOf(two, "big"), { app: IDLE, web2: past }, 8)).toEqual([]);
+    }
+  });
+
+  it("takes a worker's copy away while only another process is in trouble", () => {
+    const plan = allOf(
+      onServers(withWorker(withServers(one, ["jobs2"], []), "jobs", 256), ["jobs2"]),
+      "mid",
+    );
+    const web = { ...IDLE, containers: [{ service: "app", restarts: 5 }] };
+    expect(removals(plan, { app: web, jobs2: IDLE })).toEqual([
+      "cost.app.worker-jobs-one-fewer-copy",
+    ]);
+  });
+});
+
 describe("one server more for one load", () => {
   /** Worker jobs on app and jobs2, both servers full of it. */
   const several = onServers(

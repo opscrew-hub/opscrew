@@ -114,6 +114,22 @@ describe("refusingSince", () => {
   });
 });
 
+describe("a refusal of a worker the plan no longer scales", () => {
+  it("is none of advise's: it would never end", async () => {
+    const w = await world({
+      autoscaler: {
+        active: ["web2"],
+        installedAt: ago(20_000),
+        actions: [{ time: ago(600), action: "refused-state", reason: "gone", worker: "mail" }],
+      },
+    });
+    const { readings } = await readAdvice(w.deps, w.plan, "", w.options);
+    expect(readings.autoscaler).toBeDefined();
+    expect(readings.autoscaler).not.toHaveProperty("refusing");
+    expect(readings.autoscaler?.controller).not.toHaveProperty("openAlert");
+  });
+});
+
 describe("advise's reads of autoscaling and the canary", () => {
   it("reads neither for a plan without them", async () => {
     const w = await world({ plan: base });
