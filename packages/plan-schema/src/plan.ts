@@ -71,6 +71,7 @@ import { HeadscaleSchema, headscaleOf } from "./headscale";
 import { checkHealthCheck, HealthCheckSchema } from "./health-check";
 import { checkHome } from "./home";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
+import { checkMailServer, MailServerSchema } from "./mail-server";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
@@ -3416,6 +3417,8 @@ const DeployPlanFieldsSchema = z.strictObject({
   headscale: HeadscaleSchema.optional(),
   /** Bounded game-server action agent settings; absent means off (ADR 0043, issue #162). */
   gameServer: GameServerSchema.optional(),
+  /** The app is a mail server, on a server of its own; absent means it isn't (feature 103). */
+  mailServer: MailServerSchema.optional(),
   /** The scheduled check and the Beszel and Grafana Cloud add-ons; absent (or a part absent) is off. */
   observability: ObservabilitySchema.optional(),
   /**
@@ -3698,6 +3701,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkGitea(plan, ctx);
   checkHeadscale(plan, ctx);
   checkGameServer(plan, ctx);
+  checkMailServer(plan, ctx);
   checkAppCapAdd(plan, ctx);
   checkBuildSecrets(plan, ctx);
   checkObservability(plan, ctx);

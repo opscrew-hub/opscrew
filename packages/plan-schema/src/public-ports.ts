@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { APP_SERVER } from "./components";
 import { isManagedCloudProvider, onOneServer, PortSchema } from "./enums";
+import { MAIL_SERVER_PORTS } from "./mail-server";
 import { AppNameSchema } from "./names";
 import { targetName } from "./placement";
 
@@ -108,7 +109,7 @@ export function publicPortsOf(plan: {
 
 /**
  * Returns every public port declared across `app.publicPorts` and enabled `companions[].publicPorts`
- * (FR-7002), feeding universally into firewall modules and SecOps checks without hardcoding providers.
+ * (FR-7002), or for a mail server its own ({@link MAIL_SERVER_PORTS}, FR-10307), feeding universally into firewall modules and SecOps checks without hardcoding providers.
  */
 export function allPublicPortsOf(plan: {
   readonly app: { readonly publicPorts?: readonly PublicPort[] | undefined };
@@ -118,7 +119,9 @@ export function allPublicPortsOf(plan: {
         readonly publicPorts?: readonly PublicPort[] | undefined;
       }[]
     | undefined;
+  readonly mailServer?: unknown;
 }): readonly PublicPort[] {
+  if (plan.mailServer !== undefined) return MAIL_SERVER_PORTS;
   const appPorts = plan.app.publicPorts ?? [];
   const companionPorts = (plan.companions ?? []).flatMap((companion) =>
     companion.enabled ? (companion.publicPorts ?? []) : [],
@@ -189,6 +192,7 @@ interface ServerPortsPlanFields {
     readonly provider: string;
     readonly sharedPorts?: readonly SharedPort[] | undefined;
   };
+  readonly mailServer?: unknown;
 }
 
 /**

@@ -145,6 +145,14 @@ const PatternSchema = z
     }
   });
 
+const HttpsPageSchema = z
+  .string()
+  .regex(/^https:\/\/[^\s`]+$/, "must be the https address of the provider's page");
+/** One sentence shown to the user as written. */
+const SentenceSchema = z
+  .string()
+  .regex(/^[^\n`]+\.$/, "must be one plain sentence that ends with a full stop");
+
 /**
  * `declaration.json` (ADR 0041, D1 and D13): `CloudProviderDeclaration` with unknown fields
  * refused at every level, each pattern built. Its fields are in the contract's order, which the
@@ -213,6 +221,21 @@ const DeclarationSchema = z.strictObject({
     .refine((volume) => volume.maxGb >= volume.minGb, {
       path: ["maxGb"],
       message: "must be at least minGb",
+    })
+    .optional(),
+  outgoingMail: z
+    .strictObject({
+      port25: z.enum(["open", "on-request", "blocked", "unknown"], {
+        error: 'must be "open", "on-request", "blocked" or "unknown"',
+      }),
+      page: HttpsPageSchema,
+      requires: SentenceSchema.optional(),
+      reverseDns: SentenceSchema.optional(),
+      reverseDnsPage: HttpsPageSchema.optional(),
+    })
+    .refine((mail) => mail.port25 !== "on-request" || mail.requires !== undefined, {
+      path: ["requires"],
+      message: "must say what the provider asks for before it opens port 25",
     })
     .optional(),
 });

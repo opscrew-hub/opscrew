@@ -20,6 +20,7 @@ import { evaluateAzurePlanPolicies } from "./azure";
 import { evaluateCompanionPolicies } from "./companions";
 import { evaluateGameServerPolicies } from "./game-server";
 import { evaluateGcpPlanPolicies } from "./gcp";
+import { evaluateMailServerPolicies } from "./mail-server";
 
 const OPEN_TO_ALL = new Set(["0.0.0.0/0", "::/0"]);
 const PUBLIC_TCP_PORTS = new Set(["22", "80", "443"]);
@@ -985,6 +986,7 @@ export function evaluatePlanPolicies(
     }
   }
   results.push(...evaluateGameServerPolicies(deployPlan));
+  results.push(...evaluateMailServerPolicies(deployPlan));
   results.push(...evaluateCompanionPolicies(deployPlan));
   results.push(...environmentProtectionPolicies(resources, deployPlan, planJson));
   return results;
