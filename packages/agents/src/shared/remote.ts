@@ -4,7 +4,7 @@ import type {
   RemoteExec,
   RemoteRunOptions,
 } from "@opscrew/contracts";
-import { realSleep } from "@opscrew/core";
+import { realSleep, type SshKeyFileDeps, withOpenSshKeyFile } from "@opscrew/core";
 
 export interface SshRemoteExecOptions {
   host: string;
@@ -15,6 +15,11 @@ export interface SshRemoteExecOptions {
    * `-i`, so a key the agent holds, even one with a passphrase, is used as is).
    */
   keyFile?: string;
+  /**
+   * For a key file the user gave, which may be PuTTY's (`.ppk`): what converting it for each ssh
+   * run needs (`withOpenSshKeyFile`). Absent for the keys OpsCrew made, passed as they are.
+   */
+  userKey?: SshKeyFileDeps;
   knownHostsFile: string;
   runner: CommandRunner;
   port?: number;
@@ -57,7 +62,7 @@ function connectionNeverOpened(result: CommandResult): boolean {
  * pinned host key, no prompts. Options a caller does not set add no arguments, so the deploy
  * user's connections stay exactly as they were.
  */
-export function sshArgs(options: Omit<SshRemoteExecOptions, "runner">): string[] {
+export function sshArgs(options: Omit<SshRemoteExecOptions, "runner" | "userKey">): string[] {
   const identity =
     options.keyFile === undefined ? [] : ["-i", options.keyFile, "-o", "IdentitiesOnly=yes"];
   const fresh = options.fresh === true ? ["-o", "ControlMaster=no", "-o", "ControlPath=none"] : [];
@@ -112,16 +117,27 @@ export class SshRemoteExec implements RemoteExec {
    * try's answer is returned.
    */
   async run(command: string, options: RemoteRunOptions = {}): Promise<CommandResult> {
-    const { runner, sleep = realSleep, ...rest } = this.#options;
+    const { runner, userKey, sleep = realSleep, ...rest } = this.#options;
     const { onLine, signal } = options;
     const sent = remoteInvocation(command, options.input);
-    const once = () =>
-      runner.run("ssh", [...sshArgs(rest), sent.command], {
+    const ssh = (login: typeof rest, named = (text: string) => text) =>
+      runner.run("ssh", [...sshArgs(login), sent.command], {
         timeoutMs: options.timeoutMs ?? 60_000,
         ...(sent.input === undefined ? {} : { input: sent.input }),
-        ...(onLine === undefined ? {} : { onLine: (line, stream) => onLine(stream, line) }),
+        ...(onLine === undefined
+          ? {}
+          : {
+              onLine: (line, stream) => onLine(stream, stream === "stderr" ? named(line) : line),
+            }),
         ...(signal === undefined ? {} : { signal }),
       });
+    const once = () =>
+      rest.keyFile === undefined || userKey === undefined
+        ? ssh(rest)
+        : withOpenSshKeyFile(rest.keyFile, userKey, async (keyFile, named) => {
+            const result = await ssh({ ...rest, keyFile }, named);
+            return { ...result, stderr: named(result.stderr) };
+          });
     let result = await once();
     for (let tries = 1; tries < CONNECT_TRIES && connectionNeverOpened(result); tries++) {
       if (signal?.aborted === true) break;

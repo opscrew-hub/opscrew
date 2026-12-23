@@ -1,8 +1,10 @@
 // Feature 027 (T2714): the SFTP connector's batch files, against the fake host.
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { OpsCrewError } from "@opscrew/core";
+import type { CommandRunner } from "@opscrew/contracts";
+import { OpsCrewError, Redactor } from "@opscrew/core";
+import { fakePpk, tempDir } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { parseListing, quote } from "./batch";
 import { batchWords, FakeSftpHost } from "./fake";
@@ -46,6 +48,53 @@ function tar(
   blocks.push(Buffer.alloc(1024));
   return new Uint8Array(Buffer.concat(blocks));
 }
+
+describe("a PuTTY key file (feature 099)", () => {
+  async function ppkSetup(ppk: ReturnType<typeof fakePpk>) {
+    const homeDir = await tempDir("opscrew-sftp-ppk-");
+    const keyFile = join(homeDir, "host.ppk");
+    await writeFile(keyFile, ppk.text);
+    const host = new FakeSftpHost();
+    const redactor = new Redactor();
+    const keys: string[] = [];
+    const runner: CommandRunner = {
+      async run(command, args, options) {
+        const key = args[args.indexOf("-i") + 1] as string;
+        const text = await readFile(key, "utf8");
+        expect(text).toContain("BEGIN OPENSSH PRIVATE KEY");
+        expect(redactor.redact(text)).not.toContain(text.split("\n")[2]);
+        keys.push(key);
+        return host.run(command, args, options);
+      },
+    };
+    const files = new SftpFiles({ ...LOGIN, keyFile }, { runner, redactor, homeDir });
+    return { host, files, keys, keyFile, folder: join(homeDir, "tmp-keys") };
+  }
+
+  it("is converted for each sftp run and gone after it, also when the run fails", async () => {
+    const s = await ppkSetup(fakePpk({ type: "ssh-rsa", version: 2 }));
+    await s.files.writeFile("a.txt", Buffer.from("a"), 0o644);
+    expect(await s.files.readFile("a.txt")).toBe("a");
+    expect(new Set(s.keys).size).toBe(2);
+    for (const key of s.keys) expect(key.startsWith(s.folder)).toBe(true);
+    expect(await readdir(s.folder)).toEqual([]);
+
+    s.host.connectionFailure = { exitCode: 255, stderr: "web@h: Permission denied (publickey).\n" };
+    const error = await s.files.readFile("a.txt").catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ message: expect.stringContaining(s.keyFile) });
+    expect(String(error)).not.toContain("tmp-keys");
+    expect(await readdir(s.folder)).toEqual([]);
+  });
+
+  it("with a passphrase is refused before anything is sent", async () => {
+    const s = await ppkSetup(fakePpk({ encryption: "aes256-cbc" }));
+    await expect(s.files.list(".")).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("has a passphrase"),
+    });
+    expect(s.host.runs).toEqual([]);
+  });
+});
 
 describe("batch lines", () => {
   it("quotes every path so sftp reads it back whole, its patterns literal", () => {

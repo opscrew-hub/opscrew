@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { access, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import type { CommandResult } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakePpk, fakeSecret } from "@opscrew/core/testing";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
@@ -637,11 +637,56 @@ describe("connectOwnServer's test login", () => {
   });
 });
 
+describe("a PuTTY key file as the admin login's key (feature 099)", () => {
+  async function ppkSetup(ppk: ReturnType<typeof fakePpk>) {
+    const s = await connectSetup({
+      own: { host: OWN_IPV4, port: 22, user: "root", agent: false, keyPath: "~/.ssh/server.ppk" },
+      interactive: true,
+    });
+    await writeFile(await placeholderKey(s.deps.env.HOME as string, "server.ppk"), ppk.text);
+    return s;
+  }
+
+  it("logs in with a converted key, which no record, log or message names", async () => {
+    const s = await ppkSetup(fakePpk());
+    const session = await connectOwnServer(s.deps);
+    expect(
+      await ownServerLoginCheck(s.deps, session, { homeDir: s.deps.env.HOME as string })(),
+    ).toBe(true);
+    const converted = join(s.deps.paths.homeDir, "tmp-keys");
+    const keys = s.runner.calls
+      .filter((call) => call.command === "ssh")
+      .map((call) => call.args[call.args.indexOf("-i") + 1] ?? "");
+    expect(keys.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const key of keys) expect(key.startsWith(converted)).toBe(true);
+    expect(await readdir(converted)).toEqual([]);
+    expect((await readOwnServer(s.deps.paths))?.keyPath).toBe("~/.ssh/server.ppk");
+    const said = [
+      s.deps.reporter.text(),
+      JSON.stringify(s.deps.audit.entries),
+      JSON.stringify(s.handler.requests),
+      await readFile(serverAddressesFile(s.deps.paths), "utf8"),
+    ].join("\n");
+    expect(said).not.toContain("tmp-keys");
+  });
+
+  it("says that an encrypted one has a passphrase, not that the server can't be reached", async () => {
+    const s = await ppkSetup(fakePpk({ encryption: "aes256-cbc" }));
+    await expect(connectOwnServer(s.deps)).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("has a passphrase"),
+      hint: expect.stringContaining("`agent`"),
+    });
+    expect(s.runner.calls.filter((call) => call.command === "ssh")).toEqual([]);
+  });
+});
+
 describe("ownServerLoginCheck", () => {
   it("opens NEW connections as deploy (deploy key) and as the admin login", async () => {
     const runner = new ScriptedRunner(() => ({ exitCode: 0, stdout: "", stderr: "" }));
     const check = ownServerLoginCheck(
-      { runner, env: {} },
+      { ...(await createTestPhaseDeps({ runner })), env: {} },
       {
         connection: { host: OWN_IPV4, port: 2222, user: "root", agent: true, hostKey: "x" },
         knownHostsFile: "kh",
@@ -667,7 +712,7 @@ describe("ownServerLoginCheck", () => {
   it("checks only the admin login without a deploy key (a runner machine)", async () => {
     const runner = new ScriptedRunner(() => ({ exitCode: 0, stdout: "", stderr: "" }));
     const check = ownServerLoginCheck(
-      { runner, env: {} },
+      { ...(await createTestPhaseDeps({ runner })), env: {} },
       {
         connection: { host: OWN_IPV4, port: 22, user: "ana", agent: true, hostKey: "x" },
         knownHostsFile: "kh",
@@ -685,7 +730,7 @@ describe("ownServerLoginCheck", () => {
       stderr: "",
     }));
     const check = ownServerLoginCheck(
-      { runner, env: {} },
+      { ...(await createTestPhaseDeps({ runner })), env: {} },
       {
         connection: { host: OWN_IPV4, port: 22, user: "root", agent: true, hostKey: "x" },
         knownHostsFile: "kh",

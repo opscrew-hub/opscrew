@@ -81,7 +81,7 @@ export function requireSftpLogin(env: PhaseDeps["env"]): SftpEnvLogin {
 function connector(deps: SftpDeps, login: SftpEnvLogin, port: number) {
   return new SftpFiles(
     { ...login, port, knownHostsFile: deps.paths.files.knownHosts },
-    { runner: deps.runner, redactor: deps.redactor },
+    { runner: deps.runner, redactor: deps.redactor, homeDir: deps.paths.homeDir },
   );
 }
 

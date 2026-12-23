@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { HostFactsSchema, type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
 import type { IacEngine, IacInitOptions, IacRunOptions } from "@opscrew/contracts";
 import { orText } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakePpk, fakeSecret } from "@opscrew/core/testing";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
@@ -808,6 +808,15 @@ describe("serverAddress and serverRemote for each of the app's servers", () => {
     await remote.run("true");
     expect(lastLogin(own.runner)).toMatchObject({ target: `admin@${DATA_IPV4}`, port: "2222" });
     expect(lastLogin(own.runner).key).toMatch(/[\\/]\.ssh[\\/]id_ed25519$/);
+  });
+
+  it("converts a server's PuTTY key file for its login (099)", async () => {
+    const { plan, deps, runner } = await splitWorld({ data: "own" });
+    deps.env.HOME = join(deps.paths.root, "home");
+    await mkdir(join(deps.env.HOME, ".ssh"), { recursive: true });
+    await writeFile(join(deps.env.HOME, ".ssh", "id_ed25519"), fakePpk().text);
+    await (await serverRemote(deps, plan, "data")).run("true");
+    expect(lastLogin(runner).key).toContain(join(deps.paths.homeDir, "tmp-keys"));
   });
 
   it("connects to the private address once public SSH is closed, with the host key pinned there too", async () => {
