@@ -17,6 +17,7 @@
  * With `OPSCREW_POOL` unset in root's drop-in, as for another app on the same server, every copy's
  * server is one that stays.
  */
+import { controllerRunFile } from "./controller-run";
 import { COPY_CONTROL_BUSY_EXIT } from "./copy-control";
 import { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-controller";
 
@@ -176,6 +177,11 @@ if [ "$POOL" = yes ]; then
     exit 0
   fi
   if ! read_slots; then
+    # Right after the install the program hasn't run yet: nothing is wrong.
+    if [ "$(awk 'NR == 1 { print $2 }' "$CTRL_DIR/${controllerRunFile("pool")}" 2>/dev/null)" = new ]; then
+      RUN=busy
+      exit 0
+    fi
     # Its own program alerts when it can't write it.
     append_action "refused-state" "The record of the servers on demand (.controllers/${POOL_SLOTS_FILE}) is missing or damaged, so nothing changes until opscrew-pool@$APP has written it again." "" false "$EXPECTED_RECIPE_SHA"
     exit 0
