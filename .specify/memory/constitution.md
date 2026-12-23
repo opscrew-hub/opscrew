@@ -56,6 +56,9 @@ governs every specification, plan, task and line of code in this repository.
   retried decisions. It MUST refuse to scale out if it cannot establish that the resulting
   cost fits the cap, and MUST drain a copy before removing it. Permission to remove a copy or
   its dedicated server requires the destructive approval above when installing the recipe.
+  A background worker's copies are stateless copies here, unless the worker must run once, and
+  the length of its queue, read by a command the recipe names, is a metric trigger. A reading that
+  fails MUST change nothing.
 - A project owner MAY approve a crash-loop rollback for one app and environment by the hash of
   its plan. The plan MUST specify the restart threshold, post-deploy observation window and how
   to identify the previous known-good application release. If a release passes its initial
@@ -265,4 +268,4 @@ human sees and approves every change.
 - Every plan includes a Constitution Check; violations are either fixed or justified in the plan's
   Complexity Tracking table. Every reviewer pass checks constitution compliance.
 
-**Version**: 1.17.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-17
+**Version**: 1.17.1 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-23

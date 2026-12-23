@@ -20,4 +20,4 @@
 
 - [ ] **T8606** Add JS/TS runtime SecOps checks (Deno `--allow-all`/`-A`, uncached runtime imports, `NODE_ENV`) in `packages/secops` + unit tests
 - [ ] **T8607** Wire `jsRuntime` proposal-with-plan-diff and `--set build.jsRuntime=...` in `packages/agents`, and write `docs/guide/js-runtimes.md`
-  - Accept also (Wave 1 report, 2026-12-23): design refuses a framework outside `JS_RUNTIME_MATRIX` for the chosen runtime, and a static site, with a message naming the runtimes that fit; it reads Elysia, Oak and Fresh from `detectJsRuntime`, since `detectProject` does not list them.
+  - Accept also (Wave 1 report, 2026-12-23): design refuses a framework outside `JS_RUNTIME_MATRIX` for the chosen runtime, and a static site, with a message naming the runtimes that fit; it reads Elysia, Oak and Fresh from `detectJsRuntime`, since `detectProject` does not list them. A Next.js app with `engines.bun` is detected as Bun and must be refused there, with a test.
