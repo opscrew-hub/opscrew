@@ -40,6 +40,7 @@ one for its kept folder:
 | The [game-server agent's](game-server-agent.md) world backups (`game-backups/<backupLimits.dir>`, when the agent keeps them) | The folder as it is, in one archive (`game-backups.tar`), while the game runs |
 | Every other service with data: RabbitMQ, NATS, Kafka, Redpanda, OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse, Neo4j, Garage | That service alone stops, its files are copied, and it starts again |
 | A [storage server](object-storage.md) (`sftp-links` or `s3`) | For `sftp-links`, `<root>/<app>/files` is copied into `storage-files.tar` by a container as root (keeping owners and modes, never copying `links.keys`), while the server runs; for `s3`, Garage's object count and size are recorded, then Garage stops alone for its copy and starts again |
+| A [mail server](mail-server.md#snapshots) | mailcow's own backup of everything, while it runs, with its settings and the files you added; restored only as a whole, and never drilled |
 | Encrypted data LUKS2 header (`crypt-header`, when [encryption at rest](encryption-at-rest.md) is on) | Read-only header backup (`opscrew-crypt-header`), gzipped and carried off-site with the snapshot; never applied automatically by `opscrew restore` |
 
 A snapshot's id is the UTC time it was taken, for example `20261106T190000Z`. It records the
@@ -143,7 +144,9 @@ npx opscrew restore 20261106T190000Z --only db
 A restore puts the snapshot's data back exactly as it was and keeps the version that runs. While
 it runs, the app's requests wait and the app stops until its data is back:
 
-1. OpsCrew reads the snapshot and checks it, before any change (see below).
+1. OpsCrew reads the snapshot and checks it, before any change (see below). While a credential
+   rotation, a move or a database promotion holds the app, it refuses and names the command that
+   ends that first.
 2. It asks you to approve the restore, like a [destroy](environments.md#removing-an-environment):
    it says what is lost, everything written since the snapshot, and you type the app's name
    (`shop-staging` for staging, `shop` for prod).
@@ -387,7 +390,10 @@ npx opscrew restore --server <id>                  # rebuild the server from it
 - **Restoring rebuilds the server in place** from the snapshot: its disk is replaced, so everything
   written since, the app's data, version and settings included, is lost for good. Its addresses
   and firewall stay. You type the server's name to approve it (in a script, see
-  [In a script](#in-a-script)).
+  [In a script](#in-a-script)). It is refused while a move or a database promotion pauses the app's
+  deploys, and while a rotation, a move or a promotion holds the app on that server or the app's
+  own; a server that no longer answers is restored all the same, with a warning that OpsCrew
+  couldn't look there.
   At Hetzner, OpsCrew lifts the server's delete and rebuild protection for the rebuild and sets it
   again right after, whether the rebuild succeeds or fails. Then it checks that the app answers,
   as `opscrew verify` does. The next `opscrew provision` doesn't replace the rebuilt server.
@@ -612,7 +618,7 @@ OpsCrew never deletes the bucket or its copies: not `offsite off`, not `destroy`
 `destroy --delete-data`. Only a [move to another Cloudflare account](cloudflare-move.md#r2-buckets)
 deletes an R2 bucket of the copies, after you type its name: at its finish, the old account's,
 once its copies are in the new one; at an abort, the one the move made in the new account.
-Deleting it is otherwise yours to do:
+Deleting it is otherwise yours to do. `destroy` lists it under "What remains":
 
 1. Run `npx opscrew snapshot offsite off` and `npx opscrew provision`, so no more copies are
    uploaded. The copies left expire after `--days`, except on Spaces, where they stay until you

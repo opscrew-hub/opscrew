@@ -189,6 +189,21 @@ describe("the listing", () => {
     expect(entry?.offsite).toBe(false);
   });
 
+  it("names no version for a mail server's snapshot, which has none", () => {
+    const [line] = snapshotListLines([
+      {
+        id: ID,
+        kind: "scheduled",
+        taken: "2026-11-06T19:00:00Z",
+        version: "",
+        services: [{ name: "mailcow-settings", kind: "mailcow", state: "copied", size: 10 }],
+        where: "on the app's server",
+        offsite: false,
+      },
+    ]);
+    expect(line).not.toContain("version");
+  });
+
   it("prints one line per snapshot", () => {
     expect(snapshotListLines([])).toEqual(["No snapshots yet: `opscrew snapshot` takes one."]);
     expect(

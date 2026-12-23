@@ -31,6 +31,7 @@ import type {
 import { type ProjectPaths, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CliServices } from "../deps";
 import { DeployRunner, deployProject } from "../ui/__fixtures__/deploy";
@@ -345,5 +346,41 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
     expect(
       await readFile(path.join(project.root, "opscrew", "credentials.yaml"), "utf8"),
     ).toContain("state-passphrase:");
+  });
+});
+
+describe("a mail server's passwords (103)", () => {
+  it("are not rotated: the command says how to change them in mailcow", async () => {
+    const close = setMailServerEnabledForTests(true);
+    try {
+      const { healthPath: _path, port: _port, ...app } = testPlan().app;
+      const base = testPlan({ domain: "mail.example.com", deployed: true });
+      const { p } = await setup(
+        DeployPlanSchema.parse({
+          ...base,
+          app: { ...app, name: "post", env: [], healthCheck: { kind: "process" } },
+          services: [],
+          codeChanges: [],
+          deploy: { strategy: "recreate" },
+          security: { ...base.security, httpAllowedFrom: "any" },
+          dns: { ...base.dns, domain: "mail.example.com", zone: "example.com", proxied: false },
+          mailServer: {
+            runtime: "mailcow",
+            hostname: "mail.example.com",
+            domain: "example.com",
+            timezone: "Europe/Berlin",
+          },
+        }),
+      );
+      const approvals = new ApproveAll();
+      const { ctx } = context(p, { approvals });
+      const code = await run(ctx, "rotate", "mailcow");
+      expect(code).not.toBe(0);
+      expect(ctx.errors).toContain("OpsCrew doesn't rotate mailcow's passwords");
+      expect(ctx.errors).toContain("https://mail.example.com/admin");
+      expect(approvals.requests).toEqual([]);
+    } finally {
+      close();
+    }
   });
 });

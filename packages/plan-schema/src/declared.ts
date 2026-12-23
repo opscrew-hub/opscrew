@@ -41,6 +41,7 @@ import {
 } from "./game-server";
 import { HealthCheckSchema } from "./health-check";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
+import { MailServerSchema } from "./mail-server";
 import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
@@ -548,6 +549,9 @@ export const DeclaredAppSchema = z
       .describe(
         "The game server's runtime, native action agent and console settings, copied into opscrew/plan.yaml's gameServer during design.",
       ),
+    mailServer: MailServerSchema.optional().describe(
+      "The app is a mail server (mailcow) on a server of its own; nothing else is declared beside it.",
+    ),
     ...byDesign(
       "createdAt",
       "updatedAt",
@@ -582,6 +586,19 @@ export const DeclaredAppSchema = z
     ),
   })
   .superRefine((declared, ctx) => {
+    if (declared.mailServer !== undefined) {
+      const { schemaVersion: _version, mailServer: _mail, ...beside } = declared;
+      for (const [field, value] of Object.entries(beside)) {
+        if (value === undefined) continue;
+        ctx.addIssue({
+          code: "custom",
+          path: [field],
+          message:
+            "can't go with mailServer: mailcow brings everything it runs, and OpsCrew neither builds nor runs anything beside it; remove it",
+        });
+      }
+      return;
+    }
     checkDeclaredStorageOverlap(declared.storage, ctx);
     checkDeclaredCompanions(declared, ctx);
     if (declared.services !== undefined) {

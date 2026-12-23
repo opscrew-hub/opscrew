@@ -11,6 +11,8 @@ import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
 import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import type { MoveShell } from "../move/shells";
+import { branchPlanText, whyStayPaused } from "../replica/stay-paused";
 import { planFile } from "../runners/words";
 import {
   type PlanApproval,
@@ -397,21 +399,11 @@ export function promotionRecorded(
 }
 
 /**
- * True when `opscrew/plan.yaml` on the deploys' branch, read through GitHub's API, records the
- * promotion `pause` paused the deploys for ({@link promotionRecorded}); false while it doesn't
- * (the pull request isn't merged), or when GitHub can't send it.
+ * True when `text`, the plan on the deploys' branch, records the promotion `pause` paused the
+ * deploys for ({@link promotionRecorded}); false while it doesn't (the pull request isn't merged),
+ * or when GitHub can't send it.
  */
-async function branchHoldsPromotion(
-  github: GitHubSetup,
-  plan: DeployPlan,
-  pause: DeployPause,
-): Promise<boolean> {
-  const text = await github.api.fileText?.(
-    github.owner,
-    github.repo,
-    planFile(plan),
-    plan.cicd.branch,
-  );
+function branchHoldsPromotion(text: string | undefined, pause: DeployPause): boolean {
   if (text === undefined) return false;
   const parsed = RecordedFencesSchema.safeParse(parseYaml(text));
   return parsed.success && promotionRecorded(parsed.data.deployment?.replicas, pause.since);
@@ -419,8 +411,9 @@ async function branchHoldsPromotion(
 
 /**
  * Resumes the deploys a database's promotion paused (`pause`, read before the run; 057 plan 19.)
- * once the deploys' branch holds the promoted `opscrew/plan.yaml` ({@link branchHoldsPromotion}),
- * then starts the deploy workflow there (as `opscrew rollback --resume --deploy` does), each
+ * once the deploys' branch holds the promoted `opscrew/plan.yaml` ({@link branchHoldsPromotion})
+ * and no deploy from there can start another promoted database's old primary ({@link whyStayPaused},
+ * which reaches the standbys through `shell`), then starts the deploy workflow there (as `opscrew rollback --resume --deploy` does), each
  * audited; until then the pause stays, and one line says to merge the pull request and run
  * `again`. A move's, a rotation's or a rollback's pause stays for its own command to end. A
  * failure is a warning saying how to go on by hand.
@@ -431,14 +424,18 @@ export async function resumePromotedDeploys(
   plan: DeployPlan,
   pause: DeployPause | undefined,
   again: string,
+  shell: (server: string) => Promise<MoveShell>,
 ): Promise<void> {
   if (pause?.reason !== "promote") return;
   const key = checkEnvironmentKey(plan);
   const branch = plan.cicd.branch;
   const file = planFile(plan);
   let merged: boolean;
+  let why: string | undefined;
   try {
-    merged = await branchHoldsPromotion(github, plan, pause);
+    const text = await branchPlanText(github, plan);
+    merged = branchHoldsPromotion(text, pause);
+    if (merged) why = await whyStayPaused(plan, text, { shell });
   } catch (error) {
     deps.reporter.warn(
       deps.redactor.redact(
@@ -453,8 +450,24 @@ export async function resumePromotedDeploys(
     );
     return;
   }
+  if (why !== undefined) {
+    deps.reporter.warn(
+      deps.redactor.redact(
+        `The deploys of ${key} stay paused: ${why}, so a deploy from there could point the app at a database's old primary. ${
+          why.startsWith(branch)
+            ? "Merge the pull request"
+            : `Pull the latest ${file} (\`git pull\`), or check that database's servers`
+        }, then run \`${again}\` again (it resumes the deploys).${
+          why.startsWith(branch)
+            ? ""
+            : ` If no other computer promoted it, you can also remove ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (Settings → Secrets and variables → Actions → Variables).`
+        }`,
+      ),
+    );
+    return;
+  }
   try {
-    if (!(await clearDeployPause(deps, github, plan, "promote"))) return;
+    if (!(await clearDeployPause(deps, github, plan, "promote", pause.since))) return;
   } catch (error) {
     deps.reporter.warn(
       `OpsCrew could not resume the deploys of ${key} (${failureReason(error)}). Remove ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (Settings → Secrets and variables → Actions → Variables), or the deploys stay paused.`,

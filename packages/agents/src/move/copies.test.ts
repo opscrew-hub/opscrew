@@ -135,7 +135,7 @@ describe("a worker whose copies scale on its queue", () => {
         ...plan.processes,
         workers: [{ name: "mailer", command: "node mailer.js", source: "user", servers: ["data"] }],
       },
-      scaling: { workerAutoscale: {} },
+      scaling: { workerAutoscale: { workers: [{ worker: "mailer", copies: ["data"] }] } },
     }) as unknown as DeployPlan;
 
   it("counts a copy the controller started, not one it stopped", async () => {
@@ -149,40 +149,55 @@ describe("a worker whose copies scale on its queue", () => {
     expect(await runningCopies(w.deps, scaled(w.plan), w.services, words)).toEqual([]);
   });
 
-  it("stops the controller's timer first, and says how to start it again", async () => {
+  it("is the window's to stop, never the user's", async () => {
     const w = await moveWorld({ step: "deployed" });
+    const plan = scaled(w.plan);
     w.servers.data.running.add("mailer");
-    await expect(
-      requireCopiesStopped(w.deps, scaled(w.plan), w.services, words),
-    ).rejects.toMatchObject({
-      hint: "First stop the controller that starts copies by itself, as an administrator on the app's server: `sudo systemctl stop opscrew-autoscale@shop.timer`. Then, as deploy, stop the copies for the move: on server data, run `cd /srv/apps/shop && docker compose stop mailer`. Then run `opscrew cloudflare move --finish` again. The deploy it runs starts the copies again; once the move is finished, start the controller again: `sudo systemctl start opscrew-autoscale@shop.timer`.",
+    await requireCopiesStopped(w.deps, plan, w.services, { ...words, stopsScaled: true });
+    // Once the window stopped it, whatever runs counts.
+    await expect(requireCopiesStopped(w.deps, plan, w.services, words)).rejects.toMatchObject({
+      message: expect.stringContaining("shop still runs on other servers (mailer on server data)"),
+      hint: "Something other than OpsCrew started them. Run `opscrew cloudflare move --finish` again: it stops the copies that scale by themselves.",
     });
-    expect(stoppedCopiesNote(scaled(w.plan))).toContain(
-      "Start the controller again too, as an administrator on the app's server: `sudo systemctl start opscrew-autoscale@shop.timer`.",
-    );
+    expect(stoppedCopiesNote(plan)).toBeUndefined();
+    // The autoscaler doesn't touch this one.
+    w.servers.data.running.add("blog");
+    w.servers.data.images.set("blog", "sha256:0123456789abcdef");
+    await expect(
+      requireCopiesStopped(w.deps, plan, w.services, { ...words, stopsScaled: true }),
+    ).rejects.toMatchObject({
+      hint: "As deploy, stop them for the move: on server data, run `cd /srv/apps/shop && docker compose stop blog`. Then run `opscrew cloudflare move --finish` again. The deploy it runs starts them again.",
+    });
   });
 });
 
-describe("the by-hand stop with automatic scaling", () => {
+describe("a web copy that scales by itself", () => {
   /** A copy on `data`, which `scaling.autoscale` starts by itself. */
   const scaled = (plan: DeployPlan) =>
     ({
       ...plan,
       app: { ...plan.app, servers: ["data"] },
-      scaling: { autoscale: {} },
+      scaling: { autoscale: { statelessCopies: ["data"] } },
     }) as unknown as DeployPlan;
 
-  it("stops the controller's timer first, and says how to start it again", async () => {
+  it("is the window's to stop, never the user's", async () => {
     const w = await moveWorld({ step: "deployed" });
+    const plan = scaled(w.plan);
     w.servers.data.running.add("app");
-    await expect(
-      requireCopiesStopped(w.deps, scaled(w.plan), w.services, words),
-    ).rejects.toMatchObject({
-      hint: "First stop the controller that starts copies by itself, as an administrator on the app's server: `sudo systemctl stop opscrew-autoscale@shop.timer`. Then, as deploy, stop the copies for the move: on server data, run `cd /srv/apps/shop && docker compose stop app`. Then run `opscrew cloudflare move --finish` again. The deploy it runs starts the copies again; once the move is finished, start the controller again: `sudo systemctl start opscrew-autoscale@shop.timer`.",
+    await requireCopiesStopped(w.deps, plan, w.services, { ...words, stopsScaled: true });
+    // Once the window stopped it, whatever runs counts.
+    await expect(requireCopiesStopped(w.deps, plan, w.services, words)).rejects.toMatchObject({
+      message: expect.stringContaining("shop still runs on other servers (app on server data)"),
+      hint: "Something other than OpsCrew started them. Run `opscrew cloudflare move --finish` again: it stops the copies that scale by themselves.",
     });
-    expect(stoppedCopiesNote(scaled(w.plan))).toContain(
-      "Start the controller again too, as an administrator on the app's server: `sudo systemctl start opscrew-autoscale@shop.timer`.",
-    );
-    expect(stoppedCopiesNote(w.plan)).toBeUndefined();
+    expect(stoppedCopiesNote(plan)).toBeUndefined();
+    // The autoscaler doesn't touch this one.
+    w.servers.data.running.add("blog");
+    w.servers.data.images.set("blog", "sha256:0123456789abcdef");
+    await expect(
+      requireCopiesStopped(w.deps, plan, w.services, { ...words, stopsScaled: true }),
+    ).rejects.toMatchObject({
+      hint: "As deploy, stop them for the move: on server data, run `cd /srv/apps/shop && docker compose stop blog`. Then run `opscrew cloudflare move --finish` again. The deploy it runs starts them again.",
+    });
   });
 });

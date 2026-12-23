@@ -44,6 +44,8 @@ const HOME_FILES = [
   "preview_key.pub",
   "beszel_secrets.json",
   "gitea_secrets.json",
+  // mailcow's database, Redis and API secrets and its admin password (feature 103).
+  "mailcow_secrets.json",
   "grafana_cloud_token",
   // The uptime Worker's report key (feature 046), which the entry's secret and the servers hold.
   "uptime_report_key",
@@ -189,12 +191,15 @@ function generatedLeaves(text: string | undefined): Map<string, string> {
 /** The copy's path of self-hosted Gitea's secrets, registered one by one with the redactor. */
 const GITEA_SECRETS = "home/gitea_secrets.json";
 
+/** The copy's path of a mail server's secrets, registered one by one with the redactor. */
+const MAILCOW_SECRETS = "home/mailcow_secrets.json";
+
 /**
  * Registers every value inside `files`' generated values with the redactor, each by itself, and
  * each entry of an app's previous-value variable on its own too (`previousEntries`), under the
  * label provision gives them (`app-env`); and the app's recorded values (`registerNamedValues`,
  * which leaves `publicNames` readable: the plan's non-secret mapped service variables); and
- * self-hosted Gitea's secrets when present.
+ * self-hosted Gitea's and a mail server's secrets when present.
  */
 export function registerGeneratedValues(
   redactor: Redactor,
@@ -216,6 +221,9 @@ export function registerGeneratedValues(
   }
   for (const [, value] of generatedLeaves(files[GITEA_SECRETS])) {
     redactor.addLiteral(value, "gitea-secret");
+  }
+  for (const [, value] of generatedLeaves(files[MAILCOW_SECRETS])) {
+    redactor.addLiteral(value, "mailcow-secret");
   }
   const dataKey = files["home/OPSCREW_DATA_KEY"]?.trim();
   if (dataKey !== undefined && dataKey !== "") {

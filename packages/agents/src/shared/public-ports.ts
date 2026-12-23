@@ -30,9 +30,11 @@ function describePublicPort(entry: PublicPort): string {
 
 /**
  * Plain-English warnings and operational guidance for `app.publicPorts` shown during `provision`,
- * `status`, and `verify`. Empty when the plan declares no public ports.
+ * `status`, and `verify`. Empty when the plan declares no public ports, and for a mail server.
  */
 export function publicPortsWarnings(plan: DeployPlan): string[] {
+  // A mail server's own texts say what its mail needs, and its DNS is never proxied.
+  if (plan.mailServer !== undefined) return [];
   const ports = allPublicPortsOf(plan);
   if (ports.length === 0) return [];
   const field = publicPortsOf(plan).length > 0 ? "app.publicPorts" : "companions[].publicPorts";
@@ -105,7 +107,7 @@ export async function publicPortsVerifyChecks(
     );
   }
 
-  if (hasMailPublicPorts(plan)) {
+  if (hasMailPublicPorts(plan) && plan.mailServer === undefined) {
     checks.push(
       checkResult(
         "public-ports-mail-ptr",
@@ -161,7 +163,10 @@ export async function publicPortsVerifyChecks(
             "fail",
             `Port ${entry.port}/tcp did not accept a TCP connection.`,
             {
-              remediation: `Check that the app container is running and listening on port ${entry.containerPort ?? entry.port}/tcp, and that the server firewall allows ${entry.port}/tcp.`,
+              remediation:
+                plan.mailServer !== undefined
+                  ? `Look at mailcow's containers with \`opscrew status\`, and check that your provider's firewall allows ${entry.port}/tcp.`
+                  : `Check that the app container is running and listening on port ${entry.containerPort ?? entry.port}/tcp, and that the server firewall allows ${entry.port}/tcp.`,
             },
           ),
         );

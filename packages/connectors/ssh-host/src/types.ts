@@ -72,6 +72,11 @@ export const HOST_STEP_IDS = [
   "game-agent",
   "game-migrate",
   "linuxgsm",
+  "mailcow-install",
+  "mailcow-admin",
+  "mailcow-open",
+  "mailcow-snapshots",
+  "mailcow-restore",
   "copy-control",
   "crash-loop",
   "autoscale",
@@ -785,6 +790,11 @@ export const DesiredHostSchema = z
     /** The desired game runs under OpsCrew's native LinuxGSM service. */
     linuxGsm: z.literal(true).optional(),
     /**
+     * The app is a mail server (feature 103), set up by its own host plan (`planMailcow`): it needs
+     * the server to itself, and ufw stays as it is, since mailcow manages the firewall's rules.
+     */
+    mailServer: z.literal(true).optional(),
+    /**
      * Plan-declared extra public TCP/UDP ports (`app.publicPorts`, feature 067) to open in ufw
      * as `<port>/<tcp|udp>` (marked with `opscrew-public-port`). Absent: none.
      */
@@ -1093,20 +1103,10 @@ export interface ApplySecrets {
    */
   tailscaleAuthKey?: string;
   /**
-   * Scoped cloud controller token for an on-demand autoscaling pool (`autoscale-pool`, ADR 0042 v2):
-   * delivered only on stdin, verified against `controllerTokenSha256`, stored root-owned `0600`.
+   * The credential of an on-demand pool (`autoscale-pool`), as `poolCredentialText` writes it:
+   * delivered only on stdin and checked against the plan's `controllerTokenSha256`.
    */
   controllerToken?: string;
-  /**
-   * Dedicated OpenTofu state encryption passphrase for the on-demand pool root (`autoscale-pool`,
-   * ADR 0042 v2): never shared with the main root, delivered only on stdin, stored root-owned `0600`.
-   */
-  poolStatePassphrase?: string;
-  /**
-   * Pre-assigned static WireGuard private keys JSON for on-demand pool slots (`autoscale-pool`,
-   * ADR 0042 v2): base64-encoded on stdin, verified against `poolWgKeysSha256`, stored root-owned `0600`.
-   */
-  poolWireguardKeys?: string;
   /**
    * Host-scoped OpsCrew Managed DNS ACME DNS-01 token (`dnssrv-acme-tls`, #203): `dnssrv_acme_*`,
    * delivered only on stdin, verified against `tokenSha256`, and stored strictly in root-owned
@@ -1119,6 +1119,21 @@ export interface ApplySecrets {
    * never in the plan, logs or server disk.
    */
   cryptDataKey?: string;
+  /**
+   * mailcow's database, database root and Redis passwords and its API key (`mailcow-install`,
+   * feature 103), each 20 to 128 letters and digits: its installer writes them unquoted.
+   */
+  mailcowDbPassword?: string;
+  mailcowDbRootPassword?: string;
+  mailcowRedisPassword?: string;
+  mailcowApiKey?: string;
+  /** The password that replaces mailcow's published admin password (`mailcow-admin`), as those. */
+  mailcowAdminPassword?: string;
+  /**
+   * The off-server copy's settings and key (`mailcow-snapshots`), `offsite.env` as a deploy writes
+   * it: lines of `NAME=value`.
+   */
+  mailcowOffsiteEnv?: string;
 }
 
 export type SecretName = keyof ApplySecrets;

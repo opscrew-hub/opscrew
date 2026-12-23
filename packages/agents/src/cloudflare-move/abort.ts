@@ -181,7 +181,10 @@ async function confirmDelegation(session: MoveSession): Promise<void> {
  * nameservers, or the registry published a DS record when the move started and publishes none now.
  * Read-only.
  */
-async function switchBegun(session: MoveSession, move: CloudflareMove): Promise<SwitchReading> {
+export async function switchBegun(
+  session: MoveSession,
+  move: CloudflareMove,
+): Promise<SwitchReading> {
   const { zone } = session;
   const { a, b } = session.accounts;
   const aName = accountName(a);

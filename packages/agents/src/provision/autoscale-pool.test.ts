@@ -1,224 +1,160 @@
-import {
-  type ApplyOptions,
-  AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
-  type HostPlan,
-  hostPlanHash,
-} from "@opscrew/connector-ssh-host";
-import type { ApprovalRequest, ControllerTokenProbeResult, VpsConnector } from "@opscrew/contracts";
-import { AutoscalePolicySchema, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type ApplyOptions, type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
+import type {
+  ApprovalRequest,
+  PoolProbeResult,
+  RemoteExec,
+  ServerPoolApi,
+} from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { CONTROLLERS_MARK, controllerStatusReport } from "../status/controllers";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
-import {
-  applyCloudAutoscalePool,
-  destroyCloudAutoscalePool,
-  reprobeAutoscalePoolToken,
-  rotateAutoscaleControllerToken,
-} from "./autoscale-pool";
+import { withCreatedCopies } from "../testing/on-demand";
+import { reprobeAutoscalePoolToken, rotateAutoscaleControllerToken } from "./autoscale-pool";
 
-const PROV_TOKEN = ["hcloud", "prov", "0123456789abcdef0123456789abcdef"].join("_");
-const POOL_TOKEN = ["hcloud", "pool", "fedcba9876543210fedcba9876543210"].join("_");
-const POOL_TOKEN_2 = ["hcloud", "pool", "11223344556677889900aabbccddeeff"].join("_");
+const OWN_TOKEN = fakeSecret("hcloud-token", "own");
+const POOL_TOKEN = fakeSecret("hcloud-token", "pool");
+const ENV = { HCLOUD_TOKEN: OWN_TOKEN, OPSCREW_CONTROLLER_HCLOUD_TOKEN: POOL_TOKEN };
 
-/** A plan with a pool on demand, which the plan's schema refuses until T10008 (feature 100). */
-function onDemandPlan(): DeployPlan {
-  const base = DeployPlanSchema.parse({ ...testPlan(), services: [] });
-  return {
-    ...base,
-    scaling: {
-      loadBalancer: { kind: "edge", policy: "least_conn" },
-      autoscale: AutoscalePolicySchema.parse({
-        app: base.app.name,
-        environment: "prod",
-        poolMode: "on-demand",
-        billing: "per-copy",
-        statelessCopies: ["pool-1", "pool-2"],
-        minCopies: 1,
-        maxCopies: 3,
-        triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 25 }],
-        monthlyBudgetCap: { amount: 40, currency: "EUR" },
-        allowScaleInRemoval: true,
-      }),
+/** The app at another provider than its pool: only the pool's counts. */
+function planWithPool() {
+  const plan = withCreatedCopies(testPlan());
+  return { ...plan, target: { ...plan.target, provider: "contabo" } } as typeof plan;
+}
+
+/** A pool whose probe answers `result`, or fails with it. */
+function fakePool(result: PoolProbeResult | Error) {
+  const probed: Readonly<Record<string, string | undefined>>[] = [];
+  const unused = async () => {
+    throw new Error("not called here");
+  };
+  const pool: ServerPoolApi = {
+    list: unused,
+    create: unused,
+    delete: unused,
+    hourlyPrice: unused,
+    probe: async (provisioning) => {
+      probed.push(provisioning);
+      if (result instanceof Error) throw result;
+      return result;
     },
   };
+  return { pool, probed };
 }
 
-function fakeConnector(result: ControllerTokenProbeResult): VpsConnector {
-  return {
-    id: "hetzner",
-    displayName: "Hetzner Cloud",
-    configured: true,
-    credentials: { envVars: ["HCLOUD_TOKEN"], description: "", scopes: [], createUrl: "" },
-    verifyCredentials: async () => ({ ok: true, message: "ok" }),
-    catalog: () => ({
-      provider: "hetzner",
-      listOffers: async () => [],
-      extras: async () => ({
-        pricesIncludeVat: false,
-        source: "static",
-        asOf: "2026-12-06T00:00:00Z",
-      }),
-    }),
-    servers: undefined,
-    probeControllerToken: async () => result,
-  };
-}
+const remote: RemoteExec = {
+  host: "203.0.113.10",
+  run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+};
 
-describe("on-demand cloud pool provisioning, rotation, and teardown (ADR 0042 v2, #194)", () => {
-  it("probes token, generates dedicated passphrase & static WireGuard peers, and applies hash-approved pool plan", async () => {
+describe("rotateAutoscaleControllerToken", () => {
+  async function rotate(result: PoolProbeResult | Error, env: Record<string, string> = ENV) {
     const requests: ApprovalRequest[] = [];
+    const applies: { plan: HostPlan; options: ApplyOptions }[] = [];
     const deps = await createTestPhaseDeps({
-      env: {
-        HCLOUD_TOKEN: PROV_TOKEN,
-        OPSCREW_CONTROLLER_HCLOUD_TOKEN: POOL_TOKEN,
-      },
-      approvalHandler: new ScriptedApprovalHandler((req) => {
-        requests.push(req);
+      env,
+      approvalHandler: new ScriptedApprovalHandler((request) => {
+        requests.push(request);
         return true;
       }),
     });
-    const plan = onDemandPlan();
-    const applies: Array<{ plan: HostPlan; options: ApplyOptions }> = [];
-
-    const { outcome, publicPeers } = await applyCloudAutoscalePool(deps, plan, {
-      remote: { host: "203.0.113.10", run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
-      command: "opscrew provision",
-      phase: "provision",
-      connector: fakeConnector({ ok: true, foreignResources: [] }),
-      apply: async (_remote, hostPlan, opts) => {
-        expect(opts.approvedHash).toBe(hostPlanHash(hostPlan));
-        applies.push({ plan: hostPlan, options: opts });
-        return { applied: hostPlan.steps.map((s) => s.id), skipped: [] };
-      },
-    });
-
-    expect(outcome.applied).toBe(true);
-    expect(publicPeers).toHaveLength(2);
-    expect(publicPeers[0]?.wgIp).toBe("10.88.0.50");
-    expect(publicPeers[1]?.wgIp).toBe("10.88.0.51");
-
-    expect(applies).toHaveLength(1);
-    const applied = applies[0];
-    expect(applied?.plan.steps[0]?.id).toBe("autoscale-pool");
-    expect(JSON.stringify(applied?.plan)).not.toContain(POOL_TOKEN);
-    expect(applied?.options.secrets?.controllerToken).toBe(POOL_TOKEN);
-    expect(applied?.options.secrets?.poolStatePassphrase).toMatch(/^[0-9a-f]{64}$/);
-    expect(applied?.options.secrets?.poolWireguardKeys).toContain("10.88.0.50");
-
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.details).toContain(AUTOSCALE_V2_CREDENTIAL_DISCLOSURE);
-    expect(requests[0]?.details).not.toContain(POOL_TOKEN);
-  });
-
-  it("refuses install when probeControllerToken reports foreign resources or missing token", async () => {
-    const plan = onDemandPlan();
-    const depsMissing = await createTestPhaseDeps({ env: { HCLOUD_TOKEN: PROV_TOKEN } });
-    await expect(
-      applyCloudAutoscalePool(depsMissing, plan, {
-        remote: {
-          host: "203.0.113.10",
-          run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-        },
-        command: "opscrew provision",
-        phase: "provision",
-        connector: fakeConnector({ ok: true, foreignResources: [] }),
-      }),
-    ).rejects.toThrow(/OPSCREW_CONTROLLER_HCLOUD_TOKEN is missing/);
-
-    const depsForeign = await createTestPhaseDeps({
-      env: {
-        HCLOUD_TOKEN: PROV_TOKEN,
-        OPSCREW_CONTROLLER_HCLOUD_TOKEN: POOL_TOKEN,
-      },
-    });
-    await expect(
-      applyCloudAutoscalePool(depsForeign, plan, {
-        remote: {
-          host: "203.0.113.10",
-          run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-        },
-        command: "opscrew provision",
-        phase: "provision",
-        connector: fakeConnector({
-          ok: false,
-          reason: 'Token sees foreign server "prod-db" (id 42).',
-          foreignResources: [{ kind: "server", id: "42", name: "prod-db" }],
-        }),
-      }),
-    ).rejects.toThrow(/prod-db/);
-  });
-
-  it("rotates controller token after probing and destroys pool before teardown", async () => {
-    const deps = await createTestPhaseDeps({
-      env: {
-        HCLOUD_TOKEN: PROV_TOKEN,
-        OPSCREW_CONTROLLER_HCLOUD_TOKEN: POOL_TOKEN_2,
-      },
-      approvalHandler: new ScriptedApprovalHandler(() => true),
-    });
-    const plan = onDemandPlan();
-    const applies: Array<{ plan: HostPlan; options: ApplyOptions }> = [];
-    const fakeApply = async (_remote: unknown, hostPlan: HostPlan, opts: ApplyOptions) => {
-      applies.push({ plan: hostPlan, options: opts });
-      return { applied: hostPlan.steps.map((s) => s.id), skipped: [] };
-    };
-
-    const rotated = await rotateAutoscaleControllerToken(deps, plan, {
-      remote: { host: "203.0.113.10", run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
+    const { pool, probed } = fakePool(result);
+    const outcome = rotateAutoscaleControllerToken(deps, planWithPool(), {
       command: "opscrew rotate controller-token",
       phase: "provision",
-      connector: fakeConnector({ ok: true, foreignResources: [] }),
-      apply: fakeApply,
-    });
-    expect(rotated.outcome.applied).toBe(true);
-    expect(applies[0]?.plan.steps[0]?.params.rotateTokenOnly).toBe(true);
-    expect(applies[0]?.options.secrets?.controllerToken).toBe(POOL_TOKEN_2);
-
-    const destroyed = await destroyCloudAutoscalePool(deps, plan, {
-      remote: { host: "203.0.113.10", run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
-      command: "opscrew destroy",
-      phase: "provision",
-      apply: fakeApply,
-    });
-    expect(destroyed.applied).toBe(true);
-    expect(applies[1]?.plan.steps[0]?.params.remove).toBe(true);
-    expect(applies[1]?.plan.deleteData).toBe(true);
-  });
-
-  it("re-probes controller token isolation in status/drift and surfaces foreign resources as alerts without leaking tokens", async () => {
-    const plan = onDemandPlan();
-
-    // 1. Token absent locally -> skipped cleanly with plain-English reason
-    const depsNoToken = await createTestPhaseDeps({ env: { HCLOUD_TOKEN: PROV_TOKEN } });
-    const skipped = await reprobeAutoscalePoolToken(depsNoToken, plan, {
-      connector: fakeConnector({ ok: true, foreignResources: [] }),
-    });
-    expect(skipped?.status).toBe("skipped");
-    expect(skipped?.status === "skipped" ? skipped.reason : "").toContain(
-      "OPSCREW_CONTROLLER_HCLOUD_TOKEN",
-    );
-
-    // 2. Foreign floating IP added to pool project later -> reprobe fails and status surfaces poolIsolationAlert
-    const depsForeign = await createTestPhaseDeps({
-      env: {
-        HCLOUD_TOKEN: PROV_TOKEN,
-        OPSCREW_CONTROLLER_HCLOUD_TOKEN: POOL_TOKEN,
+      remote,
+      pool,
+      apply: async (_remote, plan, options) => {
+        applies.push({ plan, options });
+        return { applied: plan.steps.map((step) => step.id), skipped: [] };
       },
     });
-    const foreignConnector = fakeConnector({
-      ok: false,
-      reason: `Token ${POOL_TOKEN} sees foreign floating-ip "teammate-fip" (id 77).`,
-      foreignResources: [{ kind: "floating-ip", id: "77", name: "teammate-fip" }],
-    });
-    const failed = await reprobeAutoscalePoolToken(depsForeign, plan, {
-      connector: foreignConnector,
-    });
-    expect(failed?.status).toBe("failed");
-    if (failed?.status === "failed") {
-      expect(failed.detail).toContain("teammate-fip");
-      expect(failed.detail).not.toContain(POOL_TOKEN);
-    }
+    return { outcome, requests, applies, probed };
+  }
 
+  it("puts the checked token on app by its variable's name, through an approved plan", async () => {
+    const { outcome, requests, applies, probed } = await rotate({ ok: true });
+    expect((await outcome).applied).toBe(true);
+    expect(probed).toEqual([{ HCLOUD_TOKEN: OWN_TOKEN }]);
+    const [applied] = applies;
+    if (applied === undefined) throw new Error("nothing was applied");
+    expect(applied.options.approvedHash).toBe(hostPlanHash(applied.plan));
+    expect(JSON.parse(applied.options.secrets?.controllerToken ?? "")).toEqual({
+      OPSCREW_CONTROLLER_HCLOUD_TOKEN: POOL_TOKEN,
+    });
+    expect(JSON.stringify([applied.plan, requests])).not.toContain(POOL_TOKEN);
+    expect(requests.map((request) => request.details).join("")).toContain(
+      "beyond your monthlyBudgetCap",
+    );
+  });
+
+  it("changes nothing when the token reaches more than the pool, or can't be checked", async () => {
+    const refused = await rotate({ ok: false, reason: `Token ${POOL_TOKEN} reads the server db.` });
+    const error = await refused.outcome.then(
+      () => undefined,
+      (e: unknown) => e as OpsCrewError,
+    );
+    expect(error?.message).toContain("reads the server db");
+    expect(error?.message).not.toContain(POOL_TOKEN);
+    expect(refused.applies).toEqual([]);
+
+    const unknown = await rotate(new OpsCrewError("PROVIDER_ERROR", "HTTP 503"));
+    await expect(unknown.outcome).rejects.toThrow("HTTP 503");
+    expect(unknown.applies).toEqual([]);
+  });
+
+  it("names the variable that is missing", async () => {
+    const { outcome, probed } = await rotate({ ok: true }, { HCLOUD_TOKEN: OWN_TOKEN });
+    await expect(outcome).rejects.toMatchObject({
+      code: "CREDENTIALS_MISSING",
+      hint: expect.stringContaining("OPSCREW_CONTROLLER_HCLOUD_TOKEN"),
+    });
+    expect(probed).toEqual([]);
+  });
+
+  it("says that an app without a pool has no such token", async () => {
+    const deps = await createTestPhaseDeps({ env: ENV });
+    await expect(
+      rotateAutoscaleControllerToken(deps, testPlan(), {
+        command: "opscrew rotate controller-token",
+        phase: "provision",
+        remote,
+      }),
+    ).rejects.toThrow("no pool of servers on demand");
+  });
+});
+
+describe("reprobeAutoscalePoolToken", () => {
+  it("asks nothing for an app without a pool", async () => {
+    const deps = await createTestPhaseDeps({ env: ENV });
+    const { pool, probed } = fakePool({ ok: true });
+    expect(await reprobeAutoscalePoolToken(deps, testPlan(), { pool })).toBeUndefined();
+    expect(probed).toEqual([]);
+  });
+
+  it("says what it found, or why it could not look", async () => {
+    const deps = await createTestPhaseDeps({ env: ENV });
+    const check = (result: PoolProbeResult | Error) =>
+      reprobeAutoscalePoolToken(deps, planWithPool(), { pool: fakePool(result).pool });
+    expect(await check({ ok: true })).toEqual({ status: "ok" });
+    expect(await check({ ok: false, reason: `${POOL_TOKEN} reads db` })).toEqual({
+      status: "failed",
+      detail: expect.not.stringContaining(POOL_TOKEN),
+    });
+    expect(await check(new OpsCrewError("PROVIDER_ERROR", "HTTP 503"))).toEqual({
+      status: "error",
+      detail: expect.stringContaining("Hetzner Cloud: HTTP 503"),
+    });
+    const without = await createTestPhaseDeps({ env: { HCLOUD_TOKEN: OWN_TOKEN } });
+    expect(await reprobeAutoscalePoolToken(without, planWithPool())).toEqual({
+      status: "skipped",
+      reason: expect.stringContaining("OPSCREW_CONTROLLER_HCLOUD_TOKEN"),
+    });
+  });
+
+  it("shows in status what the token reaches besides the pool", async () => {
+    const deps = await createTestPhaseDeps({ env: ENV });
     const statusOut = [
       `${CONTROLLERS_MARK}present`,
       `${CONTROLLERS_MARK}crash-loop-hash`,
@@ -240,13 +176,15 @@ describe("on-demand cloud pool provisioning, rotation, and teardown (ADR 0042 v2
       "",
     ].join("\n");
 
-    const statusReport = await controllerStatusReport(depsForeign, plan, statusOut, {
-      connector: foreignConnector,
-    });
-    expect(statusReport.controllers?.poolIsolationAlert).toContain("teammate-fip");
-    expect(statusReport.controllers?.poolIsolationAlert).not.toContain(POOL_TOKEN);
-    expect(statusReport.lines.join("\n")).toContain("Pool token isolation alert:");
-    expect(statusReport.lines.join("\n")).toContain("opscrew rotate");
-    expect(statusReport.lines.join("\n")).not.toContain(POOL_TOKEN);
+    const { lines, controllers } = await controllerStatusReport(
+      deps,
+      withCreatedCopies(testPlan()),
+      statusOut,
+      { pool: fakePool({ ok: false, reason: `${POOL_TOKEN} reads the volume old.` }).pool },
+    );
+    expect(controllers?.poolIsolationAlert).toContain("reads the volume old");
+    expect(lines.join("\n")).toContain("Pool token isolation alert:");
+    expect(lines.join("\n")).toContain("opscrew rotate");
+    expect(JSON.stringify([lines, controllers])).not.toContain(POOL_TOKEN);
   });
 });

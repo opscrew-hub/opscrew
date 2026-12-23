@@ -87,15 +87,7 @@ describe("validateCloudProvider", () => {
         },
       }),
     ).toContain("controllerToken requires immediate deletion");
-    expect(
-      failure({
-        ...hetzner,
-        connector: (deps: Parameters<typeof hetzner.connector>[0]) => {
-          const { probeControllerToken: _omit, ...rest } = hetzner.connector(deps);
-          return rest;
-        },
-      }),
-    ).toContain("probeControllerToken");
+    expect(failure({ ...hetzner, serverPool: undefined })).toContain("serverPool");
   });
 
   it("accepts both first-boot kinds, and refuses any other", () => {

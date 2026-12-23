@@ -21,7 +21,7 @@ import {
 } from "../drift/__fixtures__/portainer-project";
 import { NODE_ID, type SwarmPortainer, swarmPlan } from "../portainer/__fixtures__/swarm";
 import { readSwarmDataNode } from "../portainer/swarm";
-import { STORAGE_KEY_VARS, storageStateFile } from "../provision/storage";
+import { backupsStateFile, STORAGE_KEY_VARS, storageStateFile } from "../provision/storage";
 import { readPortainerConnection } from "../shared";
 import {
   deleteTunnelIn,
@@ -510,8 +510,20 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for the user's Portaine
     expect((await readPortainerConnection(s.deps.paths))?.created.volumes).toEqual(
       expect.arrayContaining(volumes),
     );
+    await mkdir(dirname(backupsStateFile(s.deps.paths)), { recursive: true });
+    await writeFile(
+      backupsStateFile(s.deps.paths),
+      JSON.stringify({
+        resources: [
+          { type: "aws_s3_bucket", instances: [{ attributes: { bucket: "shop-prod-backups" } }] },
+        ],
+      }),
+    );
     const kept = await destroy(s);
     expect(s.fake.volumes.map((volume) => volume.Name)).toContain("opscrew-shop_snapshots");
+    expect(kept.remaining.join("\n")).toContain(
+      "The bucket shop-prod-backups on Hetzner Object Storage (fsn1) with the off-server copies",
+    );
     expect(s.deps.reporter.text()).toContain(
       "opscrew-shop_snapshots) is kept. opscrew-shop_snapshots holds the app's snapshots. opscrew-shop_snapshot_tools holds the off-server copy's tools.",
     );

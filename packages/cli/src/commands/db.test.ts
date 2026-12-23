@@ -278,6 +278,34 @@ describe("opscrew db promote", () => {
     ]);
   });
 
+  it("ends what an earlier run left in a script with --approve and that plan's own hash", async () => {
+    const end: ApprovalRequest = {
+      kind: "remote-exec",
+      title: "End the promotion of db that stopped part way, without promoting it",
+      details: `Ending hash: ${OTHER}`,
+      planHash: OTHER,
+    };
+    const decisions: boolean[] = [];
+    fake.answers.promoteReplica = async (deps) => {
+      const promotion = await deps.approvals.request(PROMOTE);
+      if (promotion.approved) return {};
+      const decision = await deps.approvals.request(end);
+      decisions.push(decision.approved);
+      if (!decision.approved) throw refusedError(PROMOTE, promotion.reason);
+      return {};
+    };
+    const base = ["db", "promote", "--env", "staging"];
+    const ctx = await setup();
+    expect(await run(ctx, ...base, "--approve", OTHER), ctx.errors).toBe(0);
+    expect(ctx.output).toContain(`✓ ${end.title} (approved with --approve)`);
+    // Any other hash, and a run without one, only shows it.
+    expect(await run(ctx, ...base, "--approve", HASH)).toBe(1);
+    expect(await run(ctx, ...base)).toBe(1);
+    expect(ctx.output).toContain(`Ending hash: ${OTHER}`);
+    expect(await run(ctx, ...base, "--plan-only"), ctx.errors).toBe(0);
+    expect(decisions).toEqual([true, false, false, false]);
+  });
+
   it("asks a terminal, which types each name", async () => {
     const ctx = await setup({ interactive: true });
     const asked: (string | undefined)[] = [];

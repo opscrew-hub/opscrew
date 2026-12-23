@@ -48,6 +48,36 @@ import { ownServerHardening } from "./own";
 import { serverFirewallCheck } from "./server-firewall";
 import { serverServiceChecks, servicePorts } from "./services";
 
+/** mailcow manages the server's firewall rules itself and does not work beside ufw (103). */
+function besideMailcow(check: HostCheck): HostCheck {
+  if (check.id !== "ufw") return check;
+  const title = "ufw is off beside mailcow";
+  return {
+    ...check,
+    title,
+    evaluate: (result) =>
+      result.exitCode === 0
+        ? checkResult(
+            check.id,
+            title,
+            check.severity,
+            "fail",
+            "ufw is on, and mailcow does not work beside it.",
+            {
+              remediation:
+                "Turn it off on the server with `sudo ufw disable`; a firewall of your provider can stay.",
+            },
+          )
+        : checkResult(
+            check.id,
+            title,
+            check.severity,
+            "pass",
+            "ufw is off: mailcow manages the server's firewall rules itself.",
+          ),
+  };
+}
+
 /**
  * `secure`'s host checks on server `server` of `plan`: the hardening checks (on a server the user
  * owns, with what its last setup accepts, `hardening`), on a server whose provider has no cloud
@@ -69,12 +99,14 @@ export function hostChecksFor(
           .filter((entry) => entry.protocol === "tcp")
           .map((entry) => entry.port)
       : [];
-  return [
-    ...(hardening === undefined
+  const hardeningChecks =
+    hardening === undefined
       ? cloudHostChecks(publicTcpPorts)
       : ownServerHostChecks(
           publicTcpPorts.length > 0 ? { ...hardening, publicTcpPorts } : hardening,
-        )),
+        );
+  return [
+    ...(plan.mailServer === undefined ? hardeningChecks : hardeningChecks.map(besideMailcow)),
     ...(firewall === undefined ? [] : [firewall]),
     ...(plan.environment?.previews === undefined ? serverServiceChecks(plan, server) : []),
   ];

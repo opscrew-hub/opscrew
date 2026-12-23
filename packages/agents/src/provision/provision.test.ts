@@ -266,9 +266,15 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     });
   }
 
-  /** A plan file whose database `db` was promoted at `fencedAt` (only the fields read here). */
-  const promotedPlanText = (fencedAt: string) =>
-    `deployment:\n  replicas:\n    db:\n      server: data\n      major: 17\n      fencedAt: "${fencedAt}"\n`;
+  /** A plan file whose database `db` was promoted at `fencedAt`, each service where it is here. */
+  const promotedPlanText = (fencedAt: string, servers: Record<string, string> = {}) =>
+    JSON.stringify({
+      services: testPlan().services.map(({ name, server }) => ({
+        name,
+        server: servers[name] ?? server,
+      })),
+      deployment: { replicas: { db: { server: "data", major: 17, fencedAt } } },
+    });
 
   it("resumes the deploys a database's promotion paused once main holds the promoted plan, and deploys", async () => {
     const { deps, github, services } = await setup({
@@ -324,6 +330,26 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     expect(deps.reporter.text()).not.toContain("The deploys of shop/prod resume");
   });
 
+  it("keeps them paused while main has a second promoted database on its old server", async () => {
+    const { deps, github, services } = await setup({
+      plan: promotedLocally("2026-10-11T11:00:00.000Z"),
+    });
+    const promoted = JSON.stringify({
+      "shop/prod": { reason: "promote", since: "2026-10-11T11:00:00.000Z", db: "db" },
+    });
+    github.variables.set(DEPLOY_PAUSED_VARIABLE, promoted);
+    const name = testPlan().services[0]?.name ?? "";
+    withBranchPlan(github, promotedPlanText("2026-10-11T11:00:00.000Z", { [name]: "elsewhere" }));
+
+    await runProvision(deps, { services });
+
+    expect(github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(promoted);
+    expect(github.dispatches).toEqual([]);
+    expect(deps.reporter.text()).toContain(
+      `The deploys of shop/prod stay paused: main doesn't have ${name} on the same server as this computer's opscrew/plan.yaml, so a deploy from there could point the app at a database's old primary. Merge the pull request, then run \`opscrew provision\` again (it resumes the deploys).`,
+    );
+  });
+
   it("keeps the deploys a promotion paused when the files were not pushed", async () => {
     const { deps, github, services } = await setup({
       plan: promotedLocally("2026-10-11T11:00:00.000Z"),
@@ -355,7 +381,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
         code: "PHASE_PRECONDITION",
         message:
           "The deploys of shop/prod are paused since 2026-10-11T11:00:00.000Z for a database's promotion, and this computer's opscrew/plan.yaml does not record it (no deployment.replicas entry fenced since then): its files would point the app back at the old primary. Nothing was changed.",
-        hint: "If the promotion stopped part way, run `npx opscrew db promote` to finish it. If it finished, on this computer or another, pull the latest opscrew/plan.yaml (`git pull`), then run `opscrew provision` again.",
+        hint: "If the promotion stopped part way, run `npx opscrew db promote` to finish it. If it finished, on this computer or another, pull the latest opscrew/plan.yaml (`git pull`), then run `opscrew provision` again. The pause doesn't name its database (OpsCrew 0.2.17 or earlier wrote it), so OpsCrew can't end it without a promotion: if none is under way or finished, and main holds this computer's files, remove shop/prod from the repository variable OPSCREW_DEPLOY_PAUSED (Settings → Secrets and variables → Actions → Variables).",
       });
       expect(handler.requests).toEqual([]);
       expect(engine.calls).toEqual([]);

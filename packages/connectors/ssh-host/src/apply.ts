@@ -106,7 +106,31 @@ interface SecretCheck<K extends SecretName> {
   hint?: string;
 }
 
+/** One of mailcow's passwords, or its API key: letters and digits only (`ApplySecrets`). */
+function mailcowSecret(label: string, needs: string): SecretCheck<`mailcow${string}` & SecretName> {
+  return {
+    label,
+    needs,
+    valid: (value) => /^[A-Za-z0-9]{20,128}$/.test(value),
+    invalid: `${needs.charAt(0).toUpperCase()}${needs.slice(1)} must be 20 to 128 letters and digits.`,
+  };
+}
+
 const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
+  mailcowDbPassword: mailcowSecret("mailcow-db-password", "mailcow's database password"),
+  mailcowDbRootPassword: mailcowSecret(
+    "mailcow-db-root-password",
+    "mailcow's database root password",
+  ),
+  mailcowRedisPassword: mailcowSecret("mailcow-redis-password", "mailcow's Redis password"),
+  mailcowApiKey: mailcowSecret("mailcow-api-key", "mailcow's API key"),
+  mailcowAdminPassword: mailcowSecret("mailcow-admin-password", "mailcow's admin password"),
+  mailcowOffsiteEnv: {
+    label: "offsite-key",
+    needs: "the key of the off-server copy",
+    valid: isPreviewValues,
+    invalid: "The off-server copy's settings must be lines of NAME=value, each name once.",
+  },
   tunnelToken: {
     label: "tunnel-token",
     needs: "the tunnel token",
@@ -246,32 +270,11 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
   },
   controllerToken: {
     label: "controller-token",
-    needs: "the scoped cloud pool controller token",
-    valid: (value) => /^[\x21-\x7e]{16,512}$/.test(value),
+    needs: "the on-demand pool's credential",
+    valid: (value) =>
+      value.length <= 8_192 && !/[\r\n\0]/.test(value) && poolCredentialValues(value).length > 0,
     invalid:
-      "The cloud pool controller token must be 16 to 512 printable characters without spaces.",
-    hint: "Create a dedicated project-scoped cloud token holding only this app's pool and export it before retrying.",
-  },
-  poolStatePassphrase: {
-    label: "pool-state-passphrase",
-    needs: "the on-demand pool OpenTofu state encryption passphrase",
-    valid: (value) => /^[\x21-\x7e]{16,256}$/.test(value),
-    invalid:
-      "The pool state encryption passphrase must be 16 to 256 printable characters without spaces.",
-  },
-  poolWireguardKeys: {
-    label: "pool-wireguard-keys",
-    needs: "the on-demand pool static WireGuard keys JSON",
-    valid: (value) => {
-      if (value.length === 0 || value.length > 65_536 || value.includes("\0")) return false;
-      try {
-        const parsed = JSON.parse(value);
-        return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
-      } catch {
-        return false;
-      }
-    },
-    invalid: "The pool WireGuard keys payload must be a valid JSON object.",
+      "The on-demand pool's credential must be one line of JSON with a text for each variable.",
   },
   dnssrvAcmeToken: {
     label: "dnssrv-acme-token",
@@ -327,11 +330,15 @@ function checkSecret<K extends SecretName>(
     }
     if (
       name === "previewValues" ||
+      name === "mailcowOffsiteEnv" ||
       name === "giteaEnv" ||
       name === "giteaPostgresEnv" ||
       name === "giteaBootstrapEnv"
     ) {
       for (const text of previewValueTexts(value)) redactor.addLiteral(text, check.label);
+    }
+    if (name === "controllerToken") {
+      for (const text of poolCredentialValues(value)) redactor.addLiteral(text, check.label);
     }
   } else if (name === "wireguardPresharedKeys") {
     const map = value as Record<string, string>;
@@ -355,6 +362,16 @@ function checkSecret<K extends SecretName>(
       check.invalid,
       check.hint === undefined ? {} : { hint: check.hint },
     );
+  }
+}
+
+/** The values in a pool's credential (`poolCredentialText`); none when it isn't one. */
+function poolCredentialValues(text: string): string[] {
+  try {
+    const values: unknown = Object.values(JSON.parse(text));
+    return z.array(z.string().min(1)).parse(values);
+  } catch {
+    return [];
   }
 }
 
@@ -393,11 +410,11 @@ export function stdinOf(names: readonly SecretName[], secrets: ApplySecrets): st
     const value = secrets[name] ?? "";
     return name === "beszelHubKey" ||
       name === "previewValues" ||
+      name === "mailcowOffsiteEnv" ||
       name === "previewBasicAuth" ||
       name === "giteaEnv" ||
       name === "giteaPostgresEnv" ||
-      name === "giteaBootstrapEnv" ||
-      name === "poolWireguardKeys"
+      name === "giteaBootstrapEnv"
       ? b64(value)
       : value;
   });
@@ -953,6 +970,7 @@ const ClaimSchema = z
     hostnames: spaceList,
     homeIpv4: z.boolean().optional(),
     publicPorts: spaceList.optional(),
+    mailServer: z.literal(true).optional(),
     loopbackPorts: spaceList.optional(),
     web: z.literal(false).optional(),
   })

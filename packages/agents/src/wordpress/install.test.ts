@@ -518,7 +518,9 @@ describe("installWordPress", () => {
   it("refuses while a deploy holds the app, or when the app isn't running", async () => {
     for (const [server, message] of [
       [{ installed: false, locked: true }, /changing the app right now/],
-      [{ installed: false, held: "restore" }, /restore holds the app/],
+      [{ installed: false, held: "restore" }, /A restore holds the app/],
+      [{ installed: false, held: "move m1" }, /A move of the app holds the app/],
+      [{ installed: false, held: "promotion db:1" }, /A database promotion holds the app/],
       [
         {
           installed: false,

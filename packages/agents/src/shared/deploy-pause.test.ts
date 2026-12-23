@@ -137,6 +137,20 @@ describe("the deploy pause", () => {
     expect(w.variableNow()).toBe(`{${STAGING}}`);
   });
 
+  it("names a promotion's database, and clears only the entry begun when it is told", async () => {
+    const w = await world(`{${STAGING}}`);
+    const entry = { reason: "promote", since: SINCE, db: "db" } as const;
+    await setDeployPause(w.deps, w.github, w.plan, entry);
+    expect(w.variableNow()).toBe(
+      `{${STAGING},"shop/prod":{"reason":"promote","since":"${SINCE}","db":"db"}}`,
+    );
+    expect(await deployPauseOf(w.github, w.plan)).toEqual(entry);
+    const other = "2026-10-11T00:00:00.000Z";
+    expect(await clearDeployPause(w.deps, w.github, w.plan, "promote", other)).toBe(false);
+    expect(await clearDeployPause(w.deps, w.github, w.plan, "promote", SINCE)).toBe(true);
+    expect(w.variableNow()).toBe(`{${STAGING}}`);
+  });
+
   it("reads no entry when the variable or the key is not there", async () => {
     expect(await deployPauseOf((await world()).github, testPlan())).toBeUndefined();
     expect(await deployPauseOf((await world(`{${STAGING}}`)).github, testPlan())).toBeUndefined();

@@ -19,6 +19,7 @@ import {
 import {
   type CredentialEntry,
   type DeployPlan,
+  type MailServer,
   monitoringOf,
   type PlanService,
 } from "@opscrew/plan-schema";
@@ -26,6 +27,7 @@ import type { PhaseDeps } from "../context";
 import { UPDATER_TOKEN_VAR } from "../home/token";
 import { credentialVars, providerProfile, VPS_PROVIDERS } from "../providers";
 import { DATA_KEY_SECRET_NAME, UNLOCK_SSH_KEY_SECRET_NAME } from "../provision/data-encryption";
+import { mailcowSecretsFile } from "../provision/mailcow-secrets";
 import { copyPath } from "../secrets/files";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
@@ -90,6 +92,17 @@ export interface Credential {
 }
 
 const MODE_COST: Readonly<Record<RotationMode, number>> = { dual: 0, swap: 1, restart: 2 };
+
+/** How `opscrew rotate` lists a mail server's passwords, which mailcow alone changes. */
+const MAILCOW_CREDENTIAL = "mailcow";
+
+/** What to do instead of a rotation of mailcow's passwords (feature 103). */
+export function mailcowPasswordsText(
+  paths: Pick<PhaseDeps["paths"], "projectHomeDir">,
+  mail: Pick<MailServer, "hostname">,
+): string {
+  return `OpsCrew doesn't rotate mailcow's passwords. Change the admin password on mailcow's own page, https://${mail.hostname}/admin. OpsCrew's copy in ${mailcowSecretsFile(paths)} then no longer works, and nothing else needs it: provision, verify and status go on and only say so. Keep the new password yourself, or put it in that file as adminPassword (20 to 128 letters and digits). mailcow's database and Redis passwords and its API key are in its own mailcow.conf on the server; change them there as mailcow's documentation says, and OpsCrew reads the API key from there.`;
+}
 
 /**
  * A service's credential: all its generated secrets under its plan name, with the sentence that a
@@ -518,6 +531,14 @@ export async function credentialInventory(
         "Adds a new LUKS2 key slot, saves it to your recovery copy and GitHub environment, removes the old slot, and backs up the header; the app keeps running. Backups and provider snapshots made before this rotation still open with the old key; the volume key itself doesn't change.",
     });
   }
+  if (plan.mailServer !== undefined && plan.deployment.lastApplyAt !== undefined) {
+    made.push({
+      name: MAILCOW_CREDENTIAL,
+      kind: "add-on",
+      rotation: { mode: "none" },
+      changes: mailcowPasswordsText(paths, plan.mailServer),
+    });
+  }
   if (await exists(join(paths.root, copyPath(paths)))) {
     made.push({
       name: "recovery-key",
@@ -685,7 +706,9 @@ export function credentialListLines(
           `The credentials OpsCrew made for ${where.app} in ${where.environment} (\`${where.opscrew} rotate <name>${where.flag}\` rotates one):`,
           ...made.flatMap((c) =>
             c.rotation.mode === "none"
-              ? [`- ${c.name}: ${rotationText(c.rotation)}. ${c.changes}`]
+              ? c.name === MAILCOW_CREDENTIAL
+                ? [`- ${c.name}: ${c.changes}`]
+                : [`- ${c.name}: ${rotationText(c.rotation)}. ${c.changes}`]
               : [
                   `- ${c.name}: ${rotationText(c.rotation)}; ${dateText(c.date, now)}.`,
                   `  ${c.changes}`,

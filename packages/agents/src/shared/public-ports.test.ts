@@ -1,5 +1,7 @@
 import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
+import { mailPlan } from "../provision/__fixtures__/mail-server";
 import {
   publicPortsStatusLines,
   publicPortsVerifyChecks,
@@ -180,5 +182,20 @@ describe("publicPorts warnings, status lines, and verify checks (feature 067)", 
     );
     expect(checks.find((c) => c.id === "public-port-587-tcp")?.status).toBe("pass");
     expect(checks.find((c) => c.id === "public-port-25-tcp")?.status).toBe("warn");
+  });
+});
+
+describe("a mail server's ports (103)", () => {
+  it("are listed without advice about companions, which it has none of", () => {
+    const close = setMailServerEnabledForTests(true);
+    try {
+      const plan = mailPlan();
+      expect(publicPortsWarnings(plan)).toEqual([]);
+      const lines = publicPortsStatusLines(plan).join("\n");
+      expect(lines).toContain("25/tcp");
+      expect(lines).not.toContain("companions");
+    } finally {
+      close();
+    }
   });
 });

@@ -50,6 +50,7 @@ import {
   storageLoginValue,
   storageVariableKind,
 } from "../shared/app-env";
+import { refuseMailServer } from "../shared/mail-server";
 import { writePlanIfChanged } from "../shared/plan-file";
 import { hasDeployment } from "../shared/server-address";
 import { bucketKeyVariable, type RecordedValues, readAppValues, writeAppValues } from "./record";
@@ -121,6 +122,12 @@ export async function checkValueChange(
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const provision = `opscrew provision${flags}`;
+  refuseMailServer(
+    plan,
+    `opscrew values ${names.unset.length > 0 ? "unset" : "set"}`,
+    "OpsCrew gives mailcow no values of yours",
+    "Change mailcow's settings on its own web page.",
+  );
 
   const where = elsewhere(plan);
   if (where !== undefined) {

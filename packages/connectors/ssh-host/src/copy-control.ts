@@ -6,17 +6,14 @@
  *   `/usr/local/sbin/opscrew-copy-control` (`root:root`, `0755`) on each copy server in
  *   `app.servers` (outside `app`). Bound via `restrict,command="/usr/local/sbin/opscrew-copy-control <app>"`
  *   in the deploy user's `authorized_keys`, parsing `SSH_ORIGINAL_COMMAND` with zero `eval` and a
- *   strict allowlist (`status`, `stats`, `start`, `stop`, `rollback <digest>`).
+ *   strict allowlist (`status`, `stats`, `start <image>`, `stop`). A start and a stop take the
+ *   server's deploy lock, and answer {@link COPY_CONTROL_BUSY_EXIT} while a deploy or a hold has it.
  * - {@link buildCopyControlStep} / {@link planCopyControl} / {@link copyControlStepScripts}:
  *   hash-approved `copy-control` host step that installs, updates, and removes the script and its
  *   forced-command `authorized_keys` line while enforcing ADR 0042 D4 isolation (`otherApps` empty
  *   and public key never placed outside this app's copies or without its forced command).
- * - {@link renderSerialCopyRollbackScript}: POSIX `sh` multi-copy crash-loop rollback coordinator
- *   (ADR 0042 D7 steps 1–2): removes crashing copies from `app`'s front upstreams first, rolls
- *   `app` locally with `OPSCREW_CONTROLLER_ROLLBACK=1`, then rolls each copy in `app.servers`
- *   serially over SSH with the copy-control key, stopping and recording failure on any error.
  */
-import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import { holdTest, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { appDirs } from "./constants";
 import { type HostFacts, otherActiveApps } from "./facts";
@@ -33,10 +30,10 @@ import {
 } from "./types";
 
 /** Current version of the `opscrew-copy-control` script (line 2 comment). */
-export const COPY_CONTROL_VERSION = 1;
+export const COPY_CONTROL_VERSION = 3;
 
 /** The version installed on a server whose key line names workers (feature 100). */
-export const COPY_CONTROL_WORKERS_VERSION = 2;
+export const COPY_CONTROL_WORKERS_VERSION = 4;
 
 /**
  * In an app's folder on a copy server: an empty file per worker the controller stopped there. A
@@ -186,20 +183,6 @@ export const CopyControlWorkerStatusSchema = z.strictObject({
 });
 export type CopyControlWorkerStatus = z.infer<typeof CopyControlWorkerStatusSchema>;
 
-/** Parsed JSON result emitted by {@link renderSerialCopyRollbackScript}. */
-export const SerialCopyRollbackResultSchema = z.strictObject({
-  ok: z.boolean(),
-  app: AppNameSchema,
-  digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
-  removedCrashing: z.array(z.string()),
-  rolledCopies: z.array(z.string()),
-  failedCopy: z.string().nullable(),
-  failedExitCode: z.number().int().nonnegative(),
-  skippedCopies: z.array(z.string()),
-  reason: z.string().nullable(),
-});
-export type SerialCopyRollbackResult = z.infer<typeof SerialCopyRollbackResultSchema>;
-
 const WORKERS_HEADER = `# A key line with "--workers <a>,<b>" accepts only: worker-status, worker-start and worker-stop,
 # each with one of those workers' names, and none of the commands above.
 `;
@@ -230,13 +213,26 @@ if [ -n "$WORKERS" ]; then
 fi
 `;
 
-/** `worker-start` and `worker-stop` end with this code when something else is at work there. */
+/** A start and a stop end with this code when a deploy or a hold is at work there. */
 export const COPY_CONTROL_BUSY_EXIT = 75;
 
 /**
- * Runs a worker command and ends. A start and a stop hold the server's deploy lock while they
- * work, and change nothing when a deploy, a restore or a rotation has it: a deploy watches the
- * workers it started, and one stopped under it would read as a crash. The stop is Docker's own
+ * Takes the server's deploy lock for a start or a stop, which change nothing while a deploy has it
+ * or something holds the app: a deploy watches the containers it started, and one stopped under it
+ * would read as a crash. `$1` is what the answer says besides the app.
+ */
+const TAKE_LOCK = `take_lock() {
+  if [ -L "$APP_DIR/.start.lock" ] || [ -L "$APP_DIR/.snapshots" ]; then refuse symlink 2; fi
+  exec 9>"$APP_DIR/.start.lock"
+  if ! flock -n 9 || ${holdTest("$APP_DIR")}; then
+    printf '{"app":"%s",%s"action":"busy"}\\n' "$APP" "$1"
+    exit ${COPY_CONTROL_BUSY_EXIT}
+  fi
+}
+`;
+
+/**
+ * Runs a worker command and ends. A start and a stop take the lock first ({@link TAKE_LOCK}). The stop is Docker's own
  * with the worker's grace period, and goes on after the answer without the lock: a long job never
  * holds the controller, or a deploy that waits for it. A container keeps its own grace period, so
  * `docker stop` waits as long as Compose does.
@@ -247,14 +243,7 @@ const WORKERS_RUN = `if [ -n "$worker" ]; then
     refuse symlink 2
   fi
   case "$SSH_ORIGINAL_COMMAND" in
-    "worker-start "* | "worker-stop "*)
-      if [ -L "$APP_DIR/.start.lock" ] || [ -L "$APP_DIR/.snapshots" ]; then refuse symlink 2; fi
-      exec 9>"$APP_DIR/.start.lock"
-      if ! flock -n 9 || [ -e "$APP_DIR/.snapshots/.held" ]; then
-        printf '{"app":"%s","worker":"%s","action":"busy"}\\n' "$APP" "$worker"
-        exit ${COPY_CONTROL_BUSY_EXIT}
-      fi
-      ;;
+    "worker-start "* | "worker-stop "*) take_lock "\\"worker\\":\\"$worker\\"," ;;
   esac
   case "$SSH_ORIGINAL_COMMAND" in
     "worker-status "*)
@@ -323,13 +312,13 @@ fi
  * Accepts ONLY `SSH_ORIGINAL_COMMAND` matching:
  * - `status`
  * - `stats`
- * - `start`
+ * - `start <image>@sha256:<64hex>`: the release `app` runs. Another than the last deploy left here
+ *   (`.env`) is refused, so a copy never serves an older or a newer version than `app`.
  * - `stop`
- * - `rollback <digest>` (`sha256:<64hex>` or `<image>@sha256:<64hex>` matching `.env.previous`)
  *
  * With `workers` (feature 100, version {@link COPY_CONTROL_WORKERS_VERSION}) a key line that names
  * workers accepts ONLY `worker-status`, `worker-start` and `worker-stop`, each with one of those
- * names; without the option the text is version 1's, byte for byte.
+ * names; without the option the text is version {@link COPY_CONTROL_VERSION}'s.
  */
 export function renderCopyControlScript(o: { workers?: boolean } = {}): string {
   const w = o.workers === true;
@@ -337,7 +326,7 @@ export function renderCopyControlScript(o: { workers?: boolean } = {}): string {
 # opscrew-copy-control version ${w ? COPY_CONTROL_WORKERS_VERSION : COPY_CONTROL_VERSION}
 # Managed by OpsCrew (ADR 0042 D4/D6): forced SSH command on copy servers.
 # Bound per app via authorized_keys: restrict,command="${COPY_CONTROL_SCRIPT} <app>".
-# Accepts only: status, stats, start, stop, rollback <digest>.
+# Accepts only: status, stats, start <image>@sha256:<digest>, stop.
 ${w ? WORKERS_HEADER : ""}# Never touches volumes, databases, or any other app.
 set -euf
 umask 022
@@ -396,8 +385,8 @@ fi
 
 cmd="$1"
 ${w ? WORKERS_COMMAND : ""}case "$cmd $#" in
-  "status 1" | "stats 1" | "start 1" | "stop 1" | "rollback 2") ;;
-  "status "* | "stats "* | "start "* | "stop "* | "rollback "*) refuse args 2 ;;
+  "status 1" | "stats 1" | "start 2" | "stop 1") ;;
+  "status "* | "stats "* | "start "* | "stop "*) refuse args 2 ;;
   *) refuse command 2 ;;
 esac
 
@@ -433,6 +422,7 @@ compose() {
   docker compose -p "$APP" -f "$COMPOSE_FILE" "$@"
 }
 
+${TAKE_LOCK}
 cd "$APP_DIR"
 
 ${w ? WORKERS_RUN : ""}case "$cmd" in
@@ -488,6 +478,8 @@ ${w ? WORKERS_RUN : ""}case "$cmd" in
     ;;
 
   start)
+    if ! valid_image_ref "$2"; then refuse image 2; fi
+    take_lock ""
     if [ -L "$APP_DIR/.env" ] || [ ! -f "$APP_DIR/.env" ]; then
       refuse env-missing 3
     fi
@@ -495,60 +487,21 @@ ${w ? WORKERS_RUN : ""}case "$cmd" in
     if ! valid_image_ref "$env_image"; then
       refuse env-invalid 3
     fi
+    # The controller names the release app runs. A copy that missed a deploy has another one here.
+    if [ "$2" != "$env_image" ]; then
+      refuse release 3
+    fi
     if ! docker image inspect "$env_image" >/dev/null 2>&1; then
       refuse image-missing 3
     fi
-    APP_IMAGE="$env_image" compose up -d --no-deps --pull never app >/dev/null
+    APP_IMAGE="$env_image" compose up -d --no-deps --pull never app >/dev/null 9>&-
     printf '{"app":"%s","action":"start","image":"%s"}\\n' "$APP" "$env_image"
     ;;
 
   stop)
-    compose stop app >/dev/null
+    take_lock ""
+    compose stop app >/dev/null 9>&-
     printf '{"app":"%s","action":"stop"}\\n' "$APP"
-    ;;
-
-  rollback)
-    req="$2"
-    req_full=""
-    req_digest=""
-    case "$req" in
-      sha256:*)
-        hex="\${req#sha256:}"
-        if ! valid_hex64 "$hex"; then refuse digest 2; fi
-        req_digest="sha256:$hex"
-        ;;
-      *@sha256:*)
-        if ! valid_image_ref "$req"; then refuse digest 2; fi
-        req_full="$req"
-        req_digest="sha256:\${req##*@sha256:}"
-        ;;
-      *)
-        refuse digest 2
-        ;;
-    esac
-    if [ -L "$APP_DIR/.env.previous" ] || [ ! -f "$APP_DIR/.env.previous" ]; then
-      refuse no-previous 2
-    fi
-    prev_image=$(sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env.previous" | head -n 1)
-    if ! valid_image_ref "$prev_image"; then
-      refuse invalid-previous 2
-    fi
-    prev_digest="sha256:\${prev_image##*@sha256:}"
-    if [ "$req_digest" != "$prev_digest" ]; then
-      refuse digest-mismatch 2
-    fi
-    if [ -n "$req_full" ] && [ "$req_full" != "$prev_image" ]; then
-      refuse digest-mismatch 2
-    fi
-    if ! docker image inspect "$prev_image" >/dev/null 2>&1; then
-      refuse image-missing 3
-    fi
-    start_script="$APP_DIR/.controllers/start.sh"
-    if [ -L "$APP_DIR/.controllers" ] || [ -L "$start_script" ] || [ ! -f "$start_script" ]; then
-      refuse start-script-missing 3
-    fi
-    OPSCREW_CONTROLLER_ROLLBACK=1 sh "$start_script" "$prev_image" rollback >&2
-    printf '{"app":"%s","action":"rollback","image":"%s","digest":"%s"}\\n' "$APP" "$prev_image" "$prev_digest"
     ;;
 esac
 `;
@@ -1240,340 +1193,3 @@ for w in $stopped; do
     echo "opscrew.note=This plan has no copy of worker $w on one of its earlier servers, but one was started again there and couldn't be stopped. Stop it on that server: docker compose -p $APP -f /srv/apps/$APP/compose.yaml stop $w"
   fi
 done`;
-
-/**
- * Renders the POSIX `sh` serial crash-loop rollback coordinator helper for multi-copy apps
- * (ADR 0042 D7 steps 1–2).
- *
- * Invocation:
- *   `sh <helper> <app> <digest-or-image> [restart-threshold]`
- *
- * Expects on `app` under `/srv/apps/<app>`:
- * - `.env.previous` with `APP_IMAGE=<image>@sha256:<64hex>`
- * - `.controllers/start.sh` (supports `upstreams` and `<image> rollback`)
- * - `.controllers/copies.tsv` (optional; lines of `<copy_name> <ssh_host> <ssh_port>` in `app.servers` order)
- * - `.controllers/active-copies` (optional; one active copy name per line)
- * - `.controllers/copy-control.key` (mode `0600`, deploy user) & `.controllers/copy-control.known_hosts`
- *
- * Behaviour:
- * 1. Checks each copy's restart count over SSH (`status`) — plus optional `CRASHING_COPIES` — and
- *    removes any crashing copy (`restarts >= threshold`) from `.controllers/active-copies`, then
- *    runs `.controllers/start.sh upstreams` FIRST so healthy copies keep serving.
- * 2. Runs local rollback on `app`: `OPSCREW_CONTROLLER_ROLLBACK=1 sh .controllers/start.sh <image> rollback`.
- * 3. Rolls each copy in `copies.tsv` SERIALLY, one at a time, over SSH with the copy-control key
- *    (`rollback <image>`), stopping immediately and recording failure to
- *    `.controllers/last-copy-rollback.json` if any copy fails or is unreachable.
- * 4. If all copies succeed and any crashing copy was removed in step 1, restores those copies into
- *    `.controllers/active-copies` and runs `.controllers/start.sh upstreams`.
- */
-export function renderSerialCopyRollbackScript(): string {
-  return `#!/bin/sh
-# opscrew-serial-copy-rollback version ${COPY_CONTROL_VERSION}
-# Managed by OpsCrew (ADR 0042 D7): serial crash-loop rollback across app and its copies.
-set -euf
-umask 022
-LC_ALL=C
-export LC_ALL
-trap "" PIPE
-
-fail_msg() {
-  printf 'opscrew-copy-rollback: %s\\n' "$1" >&2
-  exit "\${2:-2}"
-}
-
-if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-  fail_msg "usage: <app> <digest-or-image> [restart-threshold]" 2
-fi
-
-APP="$1"
-TARGET_ARG="$2"
-THRESHOLD="\${3:-3}"
-
-case "$APP" in
-  "" | -* | *[!a-z0-9-]*) fail_msg "invalid app name" 2 ;;
-esac
-if [ "\${#APP}" -gt 41 ]; then fail_msg "invalid app name" 2; fi
-
-case "$THRESHOLD" in
-  "" | 0 | *[!0-9]*) fail_msg "invalid restart threshold" 2 ;;
-esac
-
-valid_hex64() {
-  case "$1" in
-    "" | *[!0-9a-f]*) return 1 ;;
-  esac
-  [ "\${#1}" -eq 64 ]
-}
-
-valid_image_ref() {
-  case "$1" in
-    *@sha256:*)
-      _repo="\${1%@sha256:*}"
-      _hex="\${1##*@sha256:}"
-      ;;
-    *) return 1 ;;
-  esac
-  case "$_repo" in
-    "" | /* | */ | :* | *: | *//* | *..* | *[!a-z0-9._/:-]*) return 1 ;;
-  esac
-  valid_hex64 "$_hex"
-}
-
-req_full=""
-req_digest=""
-case "$TARGET_ARG" in
-  sha256:*)
-    hex="\${TARGET_ARG#sha256:}"
-    if ! valid_hex64 "$hex"; then fail_msg "invalid target digest" 2; fi
-    req_digest="sha256:$hex"
-    ;;
-  *@sha256:*)
-    if ! valid_image_ref "$TARGET_ARG"; then fail_msg "invalid target image" 2; fi
-    req_full="$TARGET_ARG"
-    req_digest="sha256:\${TARGET_ARG##*@sha256:}"
-    ;;
-  *)
-    fail_msg "invalid target digest" 2
-    ;;
-esac
-
-APPS_DIR="/srv/apps"
-APP_DIR="$APPS_DIR/$APP"
-CTRL_DIR="$APP_DIR/.controllers"
-START_SCRIPT="$CTRL_DIR/start.sh"
-COPIES_FILE="$CTRL_DIR/copies.tsv"
-ACTIVE_FILE="$CTRL_DIR/active-copies"
-KEY_FILE="$CTRL_DIR/copy-control.key"
-KNOWN_HOSTS="$CTRL_DIR/copy-control.known_hosts"
-RESULT_FILE="$CTRL_DIR/last-copy-rollback.json"
-
-if [ -L "$APP_DIR" ] || [ ! -d "$APP_DIR" ]; then fail_msg "missing app folder" 2; fi
-if [ -L "$CTRL_DIR" ] || [ ! -d "$CTRL_DIR" ]; then fail_msg "missing .controllers folder" 2; fi
-if [ -L "$START_SCRIPT" ] || [ ! -f "$START_SCRIPT" ]; then fail_msg "missing .controllers/start.sh" 3; fi
-if [ -L "$APP_DIR/.env.previous" ] || [ ! -f "$APP_DIR/.env.previous" ]; then fail_msg "missing .env.previous" 2; fi
-
-prev_image=$(sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env.previous" | head -n 1)
-if ! valid_image_ref "$prev_image"; then fail_msg "invalid .env.previous APP_IMAGE" 2; fi
-prev_digest="sha256:\${prev_image##*@sha256:}"
-if [ "$req_digest" != "$prev_digest" ]; then fail_msg "digest does not match .env.previous" 2; fi
-if [ -n "$req_full" ] && [ "$req_full" != "$prev_image" ]; then fail_msg "image does not match .env.previous" 2; fi
-
-if ! docker image inspect "$prev_image" >/dev/null 2>&1; then
-  fail_msg "previous image is not present locally on app" 3
-fi
-
-json_array() {
-  _out=""
-  for _item in $1; do
-    if [ -n "$_out" ]; then _out="$_out,"; fi
-    _out="$_out\\"$_item\\""
-  done
-  printf '[%s]' "$_out"
-}
-
-emit_result() {
-  _ok="$1"
-  _failed_copy="$2"
-  _failed_code="$3"
-  _reason="\${4:-null}"
-  _removed_json=$(json_array "$removed_crashing")
-  _rolled_json=$(json_array "$rolled_copies")
-  _skipped_json=$(json_array "$skipped_copies")
-  if [ "$_failed_copy" = "null" ]; then
-    _fc="null"
-  else
-    _fc="\\"$_failed_copy\\""
-  fi
-  if [ "$_reason" = "null" ]; then
-    _rj="null"
-  else
-    _rj="\\"$_reason\\""
-  fi
-  _payload=$(printf '{"ok":%s,"app":"%s","digest":"%s","removedCrashing":%s,"rolledCopies":%s,"failedCopy":%s,"failedExitCode":%s,"skippedCopies":%s,"reason":%s}' \\
-    "$_ok" "$APP" "$prev_digest" "$_removed_json" "$_rolled_json" "$_fc" "$_failed_code" "$_skipped_json" "$_rj")
-  _tmp="$RESULT_FILE.tmp.$$"
-  printf '%s\\n' "$_payload" > "$_tmp"
-  mv -f "$_tmp" "$RESULT_FILE"
-  printf '%s\\n' "$_payload"
-}
-
-# Parse and validate copies.tsv (if present; space- or tab-separated: <name> <host> <port>).
-copy_names=""
-if [ -f "$COPIES_FILE" ] && [ ! -L "$COPIES_FILE" ]; then
-  while read -r c_name c_host c_port _extra || [ -n "$c_name" ]; do
-    case "$c_name" in "" | \\#*) continue ;; esac
-    case "$c_name" in *[!a-z0-9-]* | -* | [0-9]*) fail_msg "invalid copy name in copies.tsv" 2 ;; esac
-    case "$c_host" in "" | -* | *[!a-zA-Z0-9._:-]*) fail_msg "invalid copy host in copies.tsv" 2 ;; esac
-    case "$c_port" in "" | 0* | *[!0-9]*) fail_msg "invalid copy port in copies.tsv" 2 ;; esac
-    if [ "$c_port" -lt 1 ] || [ "$c_port" -gt 65535 ]; then fail_msg "invalid copy port in copies.tsv" 2; fi
-    copy_names="\${copy_names:+$copy_names }$c_name"
-  done < "$COPIES_FILE"
-fi
-
-if [ -n "$copy_names" ]; then
-  if [ -L "$KEY_FILE" ] || [ ! -f "$KEY_FILE" ]; then fail_msg "missing copy-control private key" 3; fi
-  if [ -L "$KNOWN_HOSTS" ] || [ ! -f "$KNOWN_HOSTS" ]; then fail_msg "missing copy-control known_hosts" 3; fi
-fi
-
-copy_ssh() {
-  _host="$1"
-  _port="$2"
-  _cmd="$3"
-  ssh -n -i "$KEY_FILE" \\
-    -o BatchMode=yes \\
-    -o IdentitiesOnly=yes \\
-    -o StrictHostKeyChecking=yes \\
-    -o UserKnownHostsFile="$KNOWN_HOSTS" \\
-    -o ConnectTimeout=10 \\
-    -p "$_port" \\
-    "deploy@$_host" \\
-    "$_cmd" < /dev/null
-}
-
-in_list() {
-  case " $2 " in
-    *" $1 "*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-removed_crashing=""
-rolled_copies=""
-skipped_copies=""
-
-# Step 1 (ADR 0042 D7 & D6): inspect every copy's status; refuse before local rollback if any copy
-# is unreachable (never treat an unreachable copy as healthy), and drain any crashing copy whose
-# container crossed the threshold from app's front upstreams FIRST so healthy copies keep serving.
-crashing_candidates=""
-if [ -n "$copy_names" ]; then
-  status_fail_copy=""
-  status_fail_code=0
-  while read -r c_name c_host c_port _extra || [ -n "$c_name" ]; do
-    case "$c_name" in "" | \\#*) continue ;; esac
-    is_crashing=no
-    if [ -n "\${CRASHING_COPIES:-}" ] && in_list "$c_name" "$CRASHING_COPIES"; then
-      is_crashing=yes
-    else
-      st_rc=0
-      st_out=$(copy_ssh "$c_host" "$c_port" "status" 2>/dev/null) || st_rc=$?
-      if [ "$st_rc" -ne 0 ]; then
-        status_fail_copy="$c_name"
-        status_fail_code="$st_rc"
-        break
-      fi
-      rst=$(printf '%s' "$st_out" | sed -n 's/.*"restarts":\\([0-9][0-9]*\\).*/\\1/p' | head -n 1)
-      if [ -z "$rst" ]; then
-        status_fail_copy="$c_name"
-        status_fail_code=3
-        break
-      fi
-      if [ "$rst" -ge "$THRESHOLD" ]; then
-        is_crashing=yes
-      fi
-    fi
-    if [ "$is_crashing" = yes ]; then
-      crashing_candidates="\${crashing_candidates:+$crashing_candidates }$c_name"
-    fi
-  done < "$COPIES_FILE"
-
-  if [ -n "$status_fail_copy" ]; then
-    skipped_copies="$copy_names"
-    emit_result false "$status_fail_copy" "$status_fail_code" "unreachable"
-    exit 4
-  fi
-
-  if [ -n "$crashing_candidates" ]; then
-    if [ -L "$ACTIVE_FILE" ] || [ ! -f "$ACTIVE_FILE" ]; then
-      skipped_copies="$copy_names"
-      emit_result false "upstreams" 3 "active-copies-missing"
-      exit 4
-    fi
-    bak_active="$ACTIVE_FILE.bak.$$"
-    tmp_active="$ACTIVE_FILE.tmp.$$"
-    cp "$ACTIVE_FILE" "$bak_active"
-    : > "$tmp_active"
-    while IFS= read -r line || [ -n "$line" ]; do
-      [ -n "$line" ] || continue
-      if ! in_list "$line" "$crashing_candidates"; then
-        printf '%s\\n' "$line" >> "$tmp_active"
-      fi
-    done < "$ACTIVE_FILE"
-    mv -f "$tmp_active" "$ACTIVE_FILE"
-    up_rc=0
-    (cd "$APP_DIR" && sh "$START_SCRIPT" upstreams) >&2 || up_rc=$?
-    if [ "$up_rc" -ne 0 ]; then
-      mv -f "$bak_active" "$ACTIVE_FILE"
-      skipped_copies="$copy_names"
-      emit_result false "upstreams" "$up_rc" "upstreams-reload-failed"
-      exit 4
-    fi
-    rm -f "$bak_active"
-    removed_crashing="$crashing_candidates"
-  fi
-fi
-
-# Step 2 (ADR 0042 D7): run local rollback on app with OPSCREW_CONTROLLER_ROLLBACK=1.
-local_rc=0
-(cd "$APP_DIR" && OPSCREW_CONTROLLER_ROLLBACK=1 sh "$START_SCRIPT" "$prev_image" rollback) >&2 || local_rc=$?
-if [ "$local_rc" -ne 0 ]; then
-  skipped_copies="$copy_names"
-  emit_result false "app" "$local_rc" "local-rollback-failed"
-  exit 4
-fi
-
-# Step 3 (ADR 0042 D7): roll each copy in app.servers serially, one at a time, stopping and
-# recording failure if any copy fails or is unreachable.
-if [ -n "$copy_names" ]; then
-  failed_copy=""
-  failed_code=0
-  while read -r c_name c_host c_port _extra || [ -n "$c_name" ]; do
-    case "$c_name" in "" | \\#*) continue ;; esac
-    if [ -n "$failed_copy" ]; then
-      skipped_copies="\${skipped_copies:+$skipped_copies }$c_name"
-      continue
-    fi
-    rc=0
-    copy_ssh "$c_host" "$c_port" "rollback $prev_image" >&2 || rc=$?
-    if [ "$rc" -ne 0 ]; then
-      failed_copy="$c_name"
-      failed_code="$rc"
-    else
-      rolled_copies="\${rolled_copies:+$rolled_copies }$c_name"
-    fi
-  done < "$COPIES_FILE"
-
-  if [ -n "$failed_copy" ]; then
-    emit_result false "$failed_copy" "$failed_code" "copy-rollback-failed"
-    exit 4
-  fi
-
-  # All copies rolled back cleanly: put any temporarily drained crashing copies back in upstreams.
-  if [ -n "$removed_crashing" ]; then
-    if [ -L "$ACTIVE_FILE" ] || [ ! -f "$ACTIVE_FILE" ]; then
-      emit_result false "upstreams" 3 "active-copies-missing"
-      exit 4
-    fi
-    bak_active="$ACTIVE_FILE.bak.$$"
-    tmp_active="$ACTIVE_FILE.tmp.$$"
-    cp "$ACTIVE_FILE" "$bak_active"
-    cp "$ACTIVE_FILE" "$tmp_active"
-    for c_name in $removed_crashing; do
-      if ! grep -qxF -- "$c_name" "$tmp_active" 2>/dev/null; then
-        printf '%s\\n' "$c_name" >> "$tmp_active"
-      fi
-    done
-    mv -f "$tmp_active" "$ACTIVE_FILE"
-    restore_rc=0
-    (cd "$APP_DIR" && sh "$START_SCRIPT" upstreams) >&2 || restore_rc=$?
-    if [ "$restore_rc" -ne 0 ]; then
-      mv -f "$bak_active" "$ACTIVE_FILE"
-      emit_result false "upstreams" "$restore_rc" "upstreams-restore-failed"
-      exit 4
-    fi
-    rm -f "$bak_active"
-  fi
-fi
-
-emit_result true null 0 null
-`;
-}

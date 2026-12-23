@@ -20,12 +20,17 @@
     "sourceFiltering": false
   },
   "controllerToken": {
-    "isolation": "project",
-    "envVar": "OPSCREW_CONTROLLER_HCLOUD_TOKEN"
+    "envVars": ["OPSCREW_CONTROLLER_HCLOUD_TOKEN"]
   },
   "volume": {
     "minGb": 10,
     "maxGb": 10240,
     "resize": "online"
+  },
+  "outgoingMail": {
+    "port25": "on-request",
+    "page": "https://docs.hetzner.com/cloud/servers/faq/",
+    "requires": "Ports 25 and 465 are closed; after one month and a paid first invoice you can ask for them to be opened with a limit request, which is decided case by case.",
+    "reverseDns": "Set it to the mail server's name on the server's IP address, through the provider's console or API."
   }
 }

@@ -3,13 +3,16 @@
  * through the access `status` already uses, each line masked by the redactor with the app's known
  * values registered first.
  */
+
 import { type ContainerLogLine, sinceAfter } from "@opscrew/connector-portainer";
+import { MAILCOW_DIR } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, isManagedCloudTarget, isServerlessProvider } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { hostingLogs } from "../hosting/logs";
 import { registerAppSecrets } from "../shared/app-secrets";
+import { refuseMailServer } from "../shared/mail-server";
 import { isCloudHost } from "../shared/managed-cloud";
 import { hasExtraServers } from "../shared/servers";
 import { cloudLogs } from "./cloud";
@@ -99,6 +102,12 @@ export async function readLogs(
   plan: DeployPlan,
   options: LogOptions = {},
 ): Promise<LogRead> {
+  refuseMailServer(
+    plan,
+    "opscrew logs",
+    "OpsCrew doesn't read mailcow's logs yet",
+    `Read them in mailcow's admin pages, or on the server with \`cd ${MAILCOW_DIR} && docker compose logs --tail 200\`.`,
+  );
   await registerAppSecrets(deps, plan);
   const tail = options.tail ?? DEFAULT_TAIL;
   if (!Number.isSafeInteger(tail) || tail <= 0) {

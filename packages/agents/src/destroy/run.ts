@@ -25,6 +25,7 @@ import { requireNoSharedPreviews } from "../previews/host";
 import { planProvider, providerProfile } from "../providers";
 import { checkProvider, providerBucket } from "../provision";
 import { requireNoCloudflareMove } from "../provision/guard";
+import { removeMailcowSecrets } from "../provision/mailcow-secrets";
 import { placeWords } from "../retarget/sides";
 import {
   deleteRegistrations,
@@ -47,6 +48,7 @@ import {
   waitForTunnelToClose,
 } from "../shared/tunnel-connections";
 import { requireNoOtherApps } from "../shares/guard";
+import { offsiteCopiesLeft } from "../snapshot/offsite";
 import {
   cancelDates,
   cancelFailedHint,
@@ -106,6 +108,7 @@ import {
   snapshotKeptNote,
 } from "./deletion";
 import { removeDeploymentRecords } from "./dnssrv";
+import { mailDnsRemovalText, planMailDnsRemoval, removeMailDns, withoutMailDns } from "./mail-dns";
 import { leaveSharedMonitoring, requireNoMonitoringSenders } from "./monitoring";
 import { destroyOwnServer, offsiteCopiesStay } from "./own";
 import { destroyOwnSwarm } from "./own-swarm";
@@ -601,9 +604,15 @@ function remainingAfterDestroy(input: {
     }),
     ...(bucket !== undefined ? [bucket] : []),
     ...deploySecretsLeft(github, { plan, removed: input.secretsRemoved }),
-    containerImagesLeft(github, plan),
-    ...zeroTrustLeft(plan),
-    `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${texts.noun} from these files.`,
+    ...(plan.mailServer !== undefined
+      ? [
+          `The deployment files in the repository (${files.folder}/): \`${files.provision}\` creates a new ${texts.noun} from them.`,
+        ]
+      : [
+          containerImagesLeft(github, plan),
+          ...zeroTrustLeft(plan),
+          `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${texts.noun} from these files.`,
+        ]),
     "The project's SSH deploy key on this computer, kept so a new deployment can reuse it.",
   ];
 }
@@ -853,6 +862,9 @@ async function destroyDeployment(
   } else {
     deps.reporter.info("The infrastructure is already deleted; OpsCrew finishes the cleanup.");
   }
+  const mailDns = await planMailDnsRemoval(deps, plan, services, address);
+  const mailDnsText = mailDnsRemovalText(mailDns);
+  if (mailDnsText !== undefined) deps.reporter.info(mailDnsText);
   const { recordedSizes, offsiteCopyDates } = await readStorageRemovalContext(deps, plan, services);
   const servers = serverLines(plan, snapshots, {
     changes: preview.changes,
@@ -945,10 +957,14 @@ async function destroyDeployment(
   let current = plan;
   let ownApprovals: ApprovalRecord[] = [];
   let monitoringApprovals: ApprovalRecord[] = [];
+  let mailDnsApproval: ApprovalRecord | undefined;
+  let serverGone = false;
   try {
     // Another environment's monitoring server this one sends to: left first, over its
     // owner's login, while nothing is deleted yet.
     monitoringApprovals = await leaveSharedMonitoring(deps, plan, services);
+    // A mail server's own records first: they lead to the server.
+    mailDnsApproval = await removeMailDns(deps, mailDns, command);
 
     if (bucket?.bucket.provider === "r2") bucketDeleted = await deleteBucket(bucket);
 
@@ -981,6 +997,7 @@ async function destroyDeployment(
       addresses: preview.addresses,
       serverIds,
     });
+    serverGone = true;
     if (bucket !== undefined && bucket.bucket.provider !== "r2") {
       bucketDeleted = await deleteBucket(bucket, {
         ...(services.sleep ? { sleep: services.sleep } : {}),
@@ -994,6 +1011,8 @@ async function destroyDeployment(
       deleteData: options.deleteData === true,
       services,
     });
+  } catch (error) {
+    throw mailDnsApproval !== undefined && !serverGone ? withoutMailDns(deps, error) : error;
   } finally {
     if (bucket !== undefined) await discardBucketDeletion(bucket);
   }
@@ -1017,6 +1036,7 @@ async function destroyDeployment(
   const approvals = [
     ...machines.map((outcome) => outcome.approval),
     ...monitoringApprovals,
+    mailDnsApproval,
     ...ownApprovals,
     bucketDeleted?.approval,
     protection.approval,
@@ -1028,6 +1048,8 @@ async function destroyDeployment(
     summary: "infrastructure destroyed",
     forgetAddress: true,
   });
+  // The mail server is gone with its mail, so its passwords open nothing any more.
+  if (plan.mailServer !== undefined) await removeMailcowSecrets(deps.paths);
   await removeSnapshotRecord(deps, "destroy");
   // 8b. OpsCrew Managed DNS (#187): the records OpsCrew wrote, now that the server is gone, through
   // their own removal plan. A refusal or failure leaves them listed: the teardown stands.
@@ -1061,7 +1083,8 @@ async function destroyDeployment(
   // The extra servers' snapshots and kept backups, each by its name at the provider.
   remaining.push(...extraServersRemaining(plan, snapshotIds, earlier, snapshots));
   remaining.push(...bucketStillListed(bucketDeleted));
-  remaining.push(...dnsLeft);
+  remaining.push(...(await offsiteCopiesLeft(deps, plan, async () => engine)));
+  remaining.push(...dnsLeft, ...(mailDns?.before ?? []), ...(mailDns?.left ?? []));
   // The cancelled servers, billed until their contracts end.
   remaining.unshift(...(cancelled ?? []));
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));

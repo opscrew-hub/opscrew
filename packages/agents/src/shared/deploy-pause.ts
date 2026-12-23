@@ -19,6 +19,7 @@ import {
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { followsBranch } from "../environments/branches";
 import type { ProvisionServices } from "../provision/types";
 import { readPendingRotation, rotateCommand } from "../rotate/values-pending";
 import { codeOf } from "./errors";
@@ -27,7 +28,12 @@ import { pollUntil } from "./wait";
 /** An environment's entry in `OPSCREW_DEPLOY_PAUSED`. It holds no secret. */
 export type DeployPause =
   | { reason: "move"; since: string }
-  | { reason: "promote"; since: string }
+  | {
+      reason: "promote";
+      since: string;
+      /** The database promoted; absent in an entry of OpsCrew 0.2.17 or earlier. */
+      db?: string;
+    }
   | { reason: "postgres-rebuild"; since: string; hash: string }
   | {
       reason: "rotation";
@@ -51,7 +57,7 @@ export type DeployPause =
 /** An environment's entry in `OPSCREW_DEPLOY_PAUSED`, as OpsCrew reads it. */
 export const DeployPauseSchema: z.ZodType<DeployPause> = z.discriminatedUnion("reason", [
   z.object({ reason: z.literal("move"), since: z.string() }),
-  z.object({ reason: z.literal("promote"), since: z.string() }),
+  z.object({ reason: z.literal("promote"), since: z.string(), db: z.string().optional() }),
   z.object({
     reason: z.literal("postgres-rebuild"),
     since: z.string(),
@@ -147,8 +153,11 @@ async function readPauses(
 
 /** The entry as OpsCrew writes it, its keys always in this order. */
 function stored(entry: DeployPause): DeployPause {
-  if (entry.reason === "move" || entry.reason === "promote")
-    return { reason: entry.reason, since: entry.since };
+  if (entry.reason === "move") return { reason: entry.reason, since: entry.since };
+  if (entry.reason === "promote") {
+    const { since, db } = entry;
+    return { reason: "promote", since, ...(db !== undefined ? { db } : {}) };
+  }
   if (entry.reason === "postgres-rebuild")
     return { reason: entry.reason, since: entry.since, hash: entry.hash };
   if (entry.reason === "rotation") {
@@ -353,6 +362,21 @@ export async function setDeployPause(
 }
 
 /**
+ * Pauses the plan's environment's deploys for a move's window (`move`), unless a database's
+ * promotion pauses them already: that entry stays through the window and after it, since only the
+ * promoted plan on the deploys' branch may end it.
+ */
+export async function pauseForWindow(
+  deps: Deps,
+  github: Writable,
+  plan: DeployPlan,
+  since: string,
+): Promise<void> {
+  if ((await deployPauseOf(github, plan))?.reason === "promote") return;
+  await setDeployPause(deps, github, plan, { reason: "move", since });
+}
+
+/**
  * Puts back the entry {@link setDeployPause} replaced, or removes the environment's entry when it
  * replaced none; audited. Nothing changes when there is no entry to remove.
  */
@@ -369,8 +393,9 @@ export async function restoreDeployPause(
 }
 
 /**
- * Removes the environment's entry when it is of `reason`, never another reason's; audited.
- * Returns whether it removed one.
+ * Removes the environment's entry when it is of `reason`, never another reason's, and with
+ * `expected` only the one with that hash (one without a hash: begun then); audited. Returns whether
+ * it removed one.
  * @throws OpsCrewError `INVALID_INPUT` when the variable is not OpsCrew's JSON (nothing changes).
  */
 export async function clearDeployPause(
@@ -378,26 +403,75 @@ export async function clearDeployPause(
   github: Writable,
   plan: DeployPlan,
   reason: DeployPause["reason"],
-  expectedHash?: string,
+  expected?: string,
 ): Promise<boolean> {
   const { all, own } = await readPauses(github, plan);
-  if (reason === "postgres-rebuild" && expectedHash) {
+  if (reason === "postgres-rebuild" && expected) {
     const key = postgresPauseVariable(plan),
       owner = await postgresOwner(github, plan);
-    if (!key || owner?.hash !== expectedHash) return false;
-    if (own?.reason === reason && own.hash === expectedHash)
+    if (!key || owner?.hash !== expected) return false;
+    if (own?.reason === reason && own.hash === expected)
       await writePause(deps, github, plan, all, undefined, reason);
-    if ((await postgresOwner(github, plan))?.hash !== expectedHash) return false;
+    if ((await postgresOwner(github, plan))?.hash !== expected) return false;
     await github.api.deleteRepoVariable(github.owner, github.repo, key);
     return true;
   }
   if (
     own?.reason !== reason ||
-    (expectedHash !== undefined && (!("hash" in own) || own.hash !== expectedHash))
+    (expected !== undefined && ("hash" in own ? own.hash : own.since) !== expected)
   )
     return false;
   await writePause(deps, github, plan, all, undefined, reason);
   return true;
+}
+
+/** What each pause of `plan`'s environment is for, and what ends it. */
+function pausedFor(
+  plan: DeployPlan,
+  reason: DeployPause["reason"],
+): readonly [what: string, end: string] {
+  const byHand = `remove ${checkEnvironmentKey(plan)} from the repository variable ${DEPLOY_PAUSED_VARIABLE}`;
+  switch (reason) {
+    case "move":
+      return ["a move's maintenance window", `Let that move finish; if none runs, ${byHand}`];
+    case "promote":
+      return [
+        "a database's promotion",
+        `\`opscrew provision\` ends that pause once the promotion's files are published, and it waits for a move: undo the move first. When the app's old server is gone for good, so that there is nothing to go back to: once ${plan.cicd.branch} holds this computer's opscrew/plan.yaml and deployment files (commit and push them if no pull request of the move did), ${byHand}`,
+      ];
+    case "rotation":
+      return ["a credential rotation", "Finish or undo it with `opscrew rotate`"];
+    case "rollback":
+      return ["a rollback", "End it with `opscrew rollback --resume`"];
+    case "postgres-rebuild":
+      return ["PostgreSQL maintenance", "Finish it with `opscrew provision`"];
+  }
+}
+
+/**
+ * Refuses a run of the plan's deploy workflow whose deploy job the pause skips: GitHub counts such
+ * a run as a success, so the caller would record a deploy that never happened. Asked before the
+ * run is dispatched, and after it succeeded (`ran`), for a pause that came meanwhile. With
+ * `digest`, a run that names its image, which only PostgreSQL maintenance stops, except in a
+ * promoted environment: its every run names one, so each pause skips it too.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, its message ending with `unchanged`, its hint with
+ * `next`.
+ */
+export async function requireDeploysRun(
+  github: Repo<"getRepoVariable">,
+  plan: DeployPlan,
+  o: { digest?: boolean; ran?: boolean; unchanged?: string; next: string },
+): Promise<void> {
+  const exempt = o.digest === true && followsBranch(plan);
+  if (exempt && postgresPauseVariable(plan) === undefined) return;
+  const pause = await deployPauseOf(github, plan);
+  if (pause === undefined || (exempt && pause.reason !== "postgres-rebuild")) return;
+  const [what, end] = pausedFor(plan, pause.reason);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since} for ${what}, so the deploy workflow ${o.ran === true ? "may have skipped its deploy, and OpsCrew doesn't count it as done" : "would skip its deploy, and OpsCrew didn't start it"}.${o.unchanged === undefined ? "" : ` ${o.unchanged}`}`,
+    { hint: `${end}. ${o.next}` },
+  );
 }
 
 /** A run of the environment's deploy workflow that is queued or in progress, by its link. */

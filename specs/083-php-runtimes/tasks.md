@@ -105,7 +105,7 @@
 
 ## Turning on Swoole and RoadRunner
 
-- [ ] **T8311** Turn on `swoole` and `roadrunner` *(after #521 merges; for 0.2.18)*
+- [x] **T8316** Turn on `swoole` and `roadrunner` *(after #521 merges; for 0.2.18; built as "T8311" in #535, an ID already taken above)*
   - The release condition above is met: on 2026-12-23 both images' container tests passed on native
     `amd64` and `arm64` runners (`PHP runtimes` run 51386780368).
   - Owns: `packages/plan-schema/src/php-runtime.ts` and the generated schemas,

@@ -5,7 +5,7 @@ import type { CommandRunner } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createScanContext } from "./context";
-import { failingRunner, gitRunner, isolatedGit, noFetch } from "./test-utils";
+import { failingRunner, gitIn, gitRunner, isolatedGit, noFetch } from "./test-utils";
 
 const GIT = findExecutable("git");
 
@@ -52,7 +52,7 @@ describe("createScanContext", () => {
     const runner = gitRunner(["src/a.ts", "README.md", "ignored.txt"]);
     const context = await createScanContext(root, { offline: true, fetch: noFetch, runner });
     expect(runner.calls).toEqual([
-      { command: "git", args: ["ls-files", "-z"], cwd: path.resolve(root) },
+      { command: "git", args: ["ls-files", "-z", "--recurse-submodules"], cwd: path.resolve(root) },
     ]);
     expect([...(context.gitTracked ?? [])].sort()).toEqual([
       "README.md",
@@ -68,7 +68,7 @@ describe("createScanContext", () => {
     const runner = gitRunner(["a.ts"]);
     const context = await createScanContext(sub, { offline: true, fetch: noFetch, runner });
     expect(runner.calls).toEqual([
-      { command: "git", args: ["ls-files", "-z"], cwd: path.resolve(sub) },
+      { command: "git", args: ["ls-files", "-z", "--recurse-submodules"], cwd: path.resolve(sub) },
     ]);
     expect([...(context.gitTracked ?? [])]).toEqual(["a.ts"]);
   });
@@ -101,6 +101,46 @@ describe("createScanContext", () => {
       await git("commit", "-q", "-m", "initial");
       const context = await createScanContext(app, { offline: true, fetch: noFetch, runner });
       expect([...(context.gitTracked ?? [])].sort()).toEqual([".env", "index.js"]);
+    },
+    60_000,
+  );
+
+  it.skipIf(GIT === undefined)(
+    "sees what a submodule committed, and the rest when git can't list submodules",
+    async () => {
+      const library = path.join(root, "library");
+      await mkdir(library);
+      await writeFile(path.join(library, ".env"), "API_TOKEN=committed-by-mistake\n");
+      await gitIn(root, library, ["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "initial"]);
+      const app = path.join(root, "app");
+      await mkdir(app);
+      await writeFile(path.join(app, "index.js"), "console.log(1);\n");
+      await gitIn(
+        root,
+        app,
+        ["init", "-q"],
+        ["-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "lib"],
+        ["add", "-A"],
+        ["commit", "-q", "-m", "initial"],
+      );
+      await writeFile(path.join(app, "lib", "local.txt"), "not committed\n");
+      const runner = isolatedGit(root);
+      const tracked = async (use: CommandRunner) => {
+        const context = await createScanContext(app, {
+          offline: true,
+          fetch: noFetch,
+          runner: use,
+        });
+        return [...(context.gitTracked ?? [])].sort();
+      };
+      expect(await tracked(runner)).toEqual([".gitmodules", "index.js", "lib/.env"]);
+      const old: CommandRunner = {
+        run: async (command, args, options) =>
+          args.includes("--recurse-submodules")
+            ? { exitCode: 129, stdout: "", stderr: "error: unknown option" }
+            : runner.run(command, args, options),
+      };
+      expect(await tracked(old)).toEqual([".gitmodules", "index.js", "lib"]);
     },
     60_000,
   );

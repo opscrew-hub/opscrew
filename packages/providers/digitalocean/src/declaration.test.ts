@@ -48,6 +48,15 @@ describe("DigitalOcean's declaration", () => {
         maxGb: 16384,
         resize: "unknown",
       },
+      outgoingMail: {
+        port25: "blocked",
+        page: "https://docs.digitalocean.com/support/why-is-smtp-blocked/",
+        requires: "Ports 25, 465 and 587 are closed on every Droplet.",
+        reverseDns:
+          "It follows the Droplet's name when that is a full host name, so rename the Droplet to the mail server's name.",
+        reverseDnsPage:
+          "https://docs.digitalocean.com/products/networking/dns/how-to/manage-records/",
+      },
     });
     expect(definition.offering.loadBalancer).toEqual({
       pricesAsOf: STATIC_LB_PRICES_AS_OF,

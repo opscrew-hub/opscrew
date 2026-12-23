@@ -204,6 +204,18 @@ export function fence(target: ReplicaDatabase & { pooler: boolean }): ServerComm
 }
 
 /**
+ * On the old primary, read-only: the restart policy of the database's container, which
+ * {@link fence} sets to `no` first. Fails without a container.
+ * @throws OpsCrewError `INVALID_INPUT` on a name that fails its check.
+ */
+export function restartPolicy(target: ReplicaDatabase): ServerCommand {
+  checkDatabase(target);
+  return {
+    command: `${inAppFolder(target.app)} && docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$(docker compose ps -aq ${shellQuote(target.db)})"`,
+  };
+}
+
+/**
  * On the standby: `pg_promote` waiting up to 60 seconds, then fails unless the database left
  * recovery ({@link NOT_IN_RECOVERY_CHECK}). On a database not in recovery it fails too.
  * @throws OpsCrewError `INVALID_INPUT` on a name that fails its check.
