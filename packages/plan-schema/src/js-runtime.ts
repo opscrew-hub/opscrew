@@ -46,7 +46,7 @@ const FORBIDDEN_PERMISSION = /^(all|ffi|run|sys)(?:=|$)/;
  */
 const DenoPermissionSchema = z
   .string()
-  .regex(/^(net|env|read|write)(=[A-Za-z0-9_.,:/-]+)?$/, {
+  .regex(/^(net|env|read|write)(=[A-Za-z0-9_.:/-]+(?:,[A-Za-z0-9_.:/-]+)*)?$/, {
     error: (issue) => {
       const forbidden = FORBIDDEN_PERMISSION.exec(String(issue.input))?.[1];
       return forbidden === undefined
@@ -150,7 +150,7 @@ export type JsBuildView = {
  * The issues with a build's JavaScript fields, at most one per field: a field on another language's
  * build or on an image OpsCrew doesn't write the Dockerfile of, and `denoPermissions` with another
  * runtime than Deno. In the `plan`, `denoPermissions` needs `jsRuntime`; in the `declared` build,
- * design fills it in, and a rule on a field not known is skipped.
+ * design fills it in once the release takes Deno, and a rule on a field not known is skipped.
  */
 export function jsBuildIssues(
   build: JsBuildView,
@@ -192,8 +192,11 @@ function fieldIssue(
   if (jsRuntime !== undefined) {
     return `is only for jsRuntime "deno", not "${jsRuntime}", which has no such permissions; remove it`;
   }
-  if (stage === "declared") return undefined;
-  return ENABLED_JS_RUNTIMES.includes("deno")
-    ? 'needs app.build.jsRuntime "deno"; set it, or remove this field'
-    : 'needs app.build.jsRuntime "deno", which is not available in this release yet; remove this field, and the app builds as it does today';
+  if (ENABLED_JS_RUNTIMES.includes("deno")) {
+    // Design may still choose Deno for a declared app.
+    return stage === "declared"
+      ? undefined
+      : 'needs app.build.jsRuntime "deno"; set it, or remove this field';
+  }
+  return 'needs app.build.jsRuntime "deno", which is not available in this release yet; remove this field, and the app builds as it does today';
 }

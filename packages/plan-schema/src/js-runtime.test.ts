@@ -68,14 +68,15 @@ describe("the release gate, as shipped", () => {
     }
   });
 
-  it("refuses denoPermissions in the plan, which need Deno", () => {
-    expect(issuesOf(generated({ denoPermissions: ["net"] }))).toEqual([
-      {
-        path: "denoPermissions",
-        message:
-          'needs app.build.jsRuntime "deno", which is not available in this release yet; remove this field, and the app builds as it does today',
-      },
-    ]);
+  it("refuses denoPermissions, which need Deno, in the plan and the declared app", () => {
+    const message =
+      'needs app.build.jsRuntime "deno", which is not available in this release yet; remove this field, and the app builds as it does today';
+    const fields = { denoPermissions: ["net"] };
+    expect(issuesOf(generated(fields))).toEqual([{ path: "denoPermissions", message }]);
+    expect(issuesOf(declared(fields))).toEqual([{ path: "app.build.denoPermissions", message }]);
+    const restore = setEnabledJsRuntimesForTests(["node", "bun"]);
+    expect(issuesOf(declared(fields))).toEqual([{ path: "app.build.denoPermissions", message }]);
+    restore();
   });
 
   it("publishes no runtime in the JSON schemas, and the permissions' grammar", async () => {
@@ -206,6 +207,10 @@ describe("with every runtime let through the gate", () => {
     for (const entry of [
       "",
       "net=",
+      "net=,",
+      "net=a,",
+      "read=/a,,/b",
+      "env=,A",
       "Net",
       "hrtime",
       "import",
