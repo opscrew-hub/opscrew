@@ -389,7 +389,7 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
 
   let poolServers: AppControlFacts["poolServers"] = [];
   if (sections.POOL_COPIES[0]?.trim() === "present") {
-    const record = parsePoolSlots(`${sections.POOL_COPIES.slice(1).join("\\n")}\\n`);
+    const record = parsePoolSlots(`${sections.POOL_COPIES.slice(1).join("\n")}\n`);
     // Of the others, no copy runs there: they have no server, a new one, or one whose copy has stopped.
     poolServers =
       record?.slots.filter((s) => ["ready", "down"].includes(s.state)).map((s) => s.name) ??

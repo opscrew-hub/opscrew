@@ -222,7 +222,8 @@ export class World {
 
   /** The keys of what the last run found wrong or unfinished. */
   get troubles(): string[] {
-    return [...(this.last?.troubles.map((t) => t.key) ?? []), ...(this.last?.still ?? [])].sort();
+    const { troubles = [], still = [] } = this.last ?? {};
+    return [...new Set([...troubles.map((t) => t.key), ...still])].sort();
   }
 
   /** The calls since the last look, without the lists. */
