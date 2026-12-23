@@ -80,6 +80,8 @@ const TOKEN_RE = /^[A-Za-z0-9+/=_.-]{16,8192}$/;
 const PASSWORD_RE = /^[\x20-\x7e]{12,128}$/;
 /** GitHub's runner registration and remove tokens (29 upper-case letters and digits today). */
 const RUNNER_TOKEN_RE = /^[A-Za-z0-9_-]{16,512}$/;
+/** A Git platform's runner token: GitLab's has dots too (`glrt-….01.…`). */
+const PLATFORM_TOKEN_RE = /^[A-Za-z0-9._-]{16,512}$/;
 
 const PREVIEW_BASIC_AUTH_RE =
   /^@opscrew_basic_auth \{\n\tnot path (\/[A-Za-z0-9._~/-]*(?: \/[A-Za-z0-9._~/-]*)*)\n\}\nbasic_auth @opscrew_basic_auth bcrypt "([^"\\\r\n]{1,64})" \{\n\t([A-Za-z0-9._-]{1,64}) (\S+)\n\}\n?$/;
@@ -440,6 +442,7 @@ interface Context {
   redactor: Redactor;
   secrets: ApplySecrets;
   runnerToken: ApplyOptions["runnerToken"];
+  platformRunner: ApplyOptions["platformRunner"];
   verifyLogin: () => Promise<boolean>;
   deadManSeconds: number;
   recorder: Recorder | null;
@@ -831,6 +834,30 @@ async function fetchRunnerToken(ctx: Context, kind: "registration" | "remove"): 
   return token;
 }
 
+/**
+ * What a `platform-runner` step's script reads from stdin: the platform registers the runner now,
+ * and each secret goes to the redactor before anything else sees it.
+ */
+async function registerPlatformRunner(
+  ctx: Context,
+  { call: _, ...runner }: Extract<StepScripts["platformRunner"], { call: "register" }>,
+): Promise<string> {
+  if (ctx.platformRunner === undefined) throw new Error("checked before any change");
+  const { token, id, uuid } = await ctx.platformRunner.register(runner);
+  ctx.redactor.addLiteral(token, "runner-token");
+  if (
+    !PLATFORM_TOKEN_RE.test(token) ||
+    (uuid !== undefined && !/^[A-Za-z0-9-]{8,64}$/.test(uuid))
+  ) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "The runner token from your Git host does not look like one, so OpsCrew did not send it to the server.",
+      { hint: `Run ${ctx.command} again for a fresh token.` },
+    );
+  }
+  return `${token}\n${id ?? ""}\n${uuid ?? ""}\n`;
+}
+
 /** Runs one change step; false when the server shows it is already in place. */
 async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Promise<boolean> {
   const own = (script: string, input?: string) =>
@@ -845,12 +872,27 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
   if (scripts.preApply !== undefined) {
     await runOk(ctx, wrap(ctx, step, scripts.preApply), scripts.timeoutMs, scripts.doing);
   }
+  if (scripts.download !== undefined) {
+    await runOk(ctx, own(scripts.download), scripts.timeoutMs, scripts.doing);
+  }
+  if (scripts.platformRunner?.call === "remove") {
+    const { call: _, ...runner } = scripts.platformRunner;
+    await ctx.platformRunner?.remove(runner);
+  }
   const secrets =
-    scripts.runnerToken !== undefined
-      ? `${await fetchRunnerToken(ctx, scripts.runnerToken)}\n`
-      : scripts.secrets
-        ? stdinOf(scripts.secrets.names, ctx.secrets)
-        : undefined;
+    scripts.platformRunner?.call === "register"
+      ? await registerPlatformRunner(ctx, scripts.platformRunner).catch(async (error: unknown) => {
+          if (scripts.discard !== undefined) {
+            // The refusal is what the user needs to read, whether or not this works.
+            await send(ctx, own(scripts.discard), 60_000).catch(() => undefined);
+          }
+          throw error;
+        })
+      : scripts.runnerToken !== undefined
+        ? `${await fetchRunnerToken(ctx, scripts.runnerToken)}\n`
+        : scripts.secrets
+          ? stdinOf(scripts.secrets.names, ctx.secrets)
+          : undefined;
   // The plan's text too large for the script follows the secrets (the monitoring stack's files).
   const input = scripts.payload === undefined ? secrets : `${secrets ?? ""}${scripts.payload}`;
   if (scripts.deadMan !== undefined) {
@@ -1113,6 +1155,12 @@ export async function applyHostPlan(
         "Supply it at apply time; it is never part of the plan.",
       );
     }
+    if (scripts.platformRunner !== undefined && opts.platformRunner === undefined) {
+      throw refuse(
+        "Applying this plan needs your Git host's API for its runner, and no way to reach it was supplied.",
+        "Supply it at apply time; it is never part of the plan.",
+      );
+    }
   }
 
   const ctx: Context = {
@@ -1123,6 +1171,7 @@ export async function applyHostPlan(
     redactor,
     secrets,
     runnerToken: opts.runnerToken,
+    platformRunner: opts.platformRunner,
     verifyLogin: opts.verifyLogin,
     deadManSeconds,
     recorder: null,

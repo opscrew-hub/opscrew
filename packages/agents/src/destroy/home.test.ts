@@ -416,6 +416,16 @@ describe.skipIf(!findExecutable("git"))(
       expect(await removeUnusedOutsideCheck(s.deps, switched)).toEqual([]);
     });
 
+    it("goes from a repository that isn't on GitHub, where nothing starts it", async () => {
+      const cicd = { provider: "gitea-actions", registry: "gitea-registry", branch: "main" };
+      const home = DeployPlanSchema.parse({ ...deployed(ownPlan()), cicd });
+      const s = await repository(home);
+      expect(await removeUnusedOutsideCheck(s.deps, home)).toEqual([OUTSIDE_CHECK_PATH]);
+      expect(s.deps.reporter.text()).toContain(
+        "The outside check works only for a repository on GitHub so far, so the pull request removes its workflow.",
+      );
+    });
+
     it("a switch keeps it while another environment of the repository is at home", async () => {
       const home = deployed(ownPlan());
       const s = await repository(home);

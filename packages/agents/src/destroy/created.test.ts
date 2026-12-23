@@ -9,12 +9,13 @@ import type {
   ResourceChange,
   ServerSnapshotApi,
 } from "@opscrew/contracts";
-import { findExecutable } from "@opscrew/core";
-import type { CloudProvider } from "@opscrew/plan-schema";
+import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { type CloudProvider, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it, vi } from "vitest";
 import { createdPlan } from "../design/created";
 import { runProvision } from "../provision/run";
+import { serverRunnerName } from "../runners";
 import { readCreatedServer, readOwnServer, recordCreatedServer } from "../shared/server-record";
 import {
   createProject,
@@ -23,10 +24,12 @@ import {
   FakeFirewalls,
   FakeGitHub,
   FakeHostServer,
+  FakeRunnerGitHub,
   fakeSharedCloudflare,
   fakeWantedFirewall,
   freshFacts,
   hostKeyBlob,
+  listedRunner,
   OWN_IPV4,
   OwnEngine,
   ownCloudflare,
@@ -353,6 +356,31 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy of an own server OpsCre
     const again = p.deps.reporter.text().slice(said);
     expect(again).not.toContain("the login to your server");
     expect(again).not.toContain("Connecting to your server");
+  });
+
+  it("deletes the registration the deleted VM's runner left, and goes on when it cannot", async () => {
+    const p = await provisioned((request) => request.kind !== "github-secrets");
+    await expect(destroy(p).run).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    await writeArtifact("plan", p.deps.paths.files.plan, {
+      ...(await readArtifact("plan", p.deps.paths.files.plan)),
+      environment: { runner: "server", deploySource: { from: "main" } },
+    });
+    const name = serverRunnerName(p.plan, OWN_IPV4);
+    const runnerGitHub = new FakeRunnerGitHub();
+    const other = listedRunner(2, "0123abcd-shop-prod", "opscrew-shop-prod");
+    runnerGitHub.runners = [listedRunner(1, name, "opscrew-shop-prod"), other];
+    vi.spyOn(runnerGitHub, "deleteRunner").mockRejectedValueOnce(
+      new OpsCrewError("PROVIDER_ERROR", "GitHub answered 500."),
+    );
+    p.services.runnerGitHub = runnerGitHub;
+    // The secrets are refused again: the run got past the runner, with a warning.
+    await expect(destroy(p).run).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(p.deps.reporter.text()).toContain(
+      `If the repository's runner settings still list ${name}, delete it there: its server is gone.`,
+    );
+    p.answer(() => true);
+    await destroy(p).run;
+    expect(runnerGitHub.runners).toEqual([other]);
   });
 
   it("says in the pull request that OpsCrew creates the VM and destroy deletes it", async () => {

@@ -84,6 +84,44 @@ describe("the Azure DevOps definition", () => {
     );
     expect(await definition.resolveToken({ AZURE_DEVOPS_TOKEN: "  " }, noRunner)).toBe(undefined);
   });
+
+  it("gives AZURE_DEVOPS_TOKEN only for Services and the user's own server", async () => {
+    const env = { AZURE_DEVOPS_TOKEN: token };
+    for (const url of [
+      "https://dev.azure.com/acme/Shop/_git/web",
+      "https://acme.visualstudio.com/Shop/_git/web",
+      "git@ssh.dev.azure.com:v3/acme/Shop/web",
+      "ssh://git@vs-ssh.visualstudio.com/v3/acme/Shop/web",
+    ]) {
+      expect(await definition.resolveToken(env, noRunner, remoteOf(url).host), url).toBe(token);
+    }
+    for (const url of [
+      "https://tfs.corp.example/tfs/DefaultCollection/Shop/_git/web",
+      "https://dev.azure.com.example.org/acme/Shop/_git/web",
+      "https://visualstudio.com/acme/Shop/_git/web",
+      "https://acmevisualstudio.com/acme/Shop/_git/web",
+      "ssh://tfs.corp.example:22/DefaultCollection/Shop/_git/web",
+    ]) {
+      const { host } = remoteOf(url);
+      await expect(definition.resolveToken(env, noRunner, host), url).rejects.toMatchObject({
+        code: "CREDENTIALS_MISSING",
+        message: expect.not.stringContaining(token),
+        hint: expect.stringContaining(`set AZURE_DEVOPS_HOST=${host}`),
+      });
+      const named = { ...env, AZURE_DEVOPS_HOST: `https://${host}/` };
+      expect(await definition.resolveToken(named, noRunner, host), url).toBe(token);
+    }
+  });
+
+  it("takes a server's https port from AZURE_DEVOPS_HOST for an SSH remote", async () => {
+    const env = { AZURE_DEVOPS_TOKEN: token, AZURE_DEVOPS_HOST: "tfs.corp.example:8443" };
+    const remote = parseAzureDevOpsRemote(
+      "ssh://tfs.corp.example:22/DefaultCollection/Shop/_git/web",
+      env,
+    );
+    expect(remote?.host).toBe("tfs.corp.example:8443");
+    expect(await definition.resolveToken(env, noRunner, remote?.host)).toBe(token);
+  });
 });
 
 describe("the Azure DevOps connector", () => {

@@ -3,6 +3,7 @@ import {
   ensureStateDir,
   errorMessage,
   exists,
+  listText,
   type ProjectPaths,
   toPosixRelative,
 } from "@opscrew/core";
@@ -42,6 +43,7 @@ import {
   hidePortainerAddress,
   type OwnServerConnection,
   type OwnShares,
+  platformBesideGitHub,
   readAdoptedServer,
   readCreatedServer,
   readOwnServer,
@@ -303,6 +305,15 @@ async function appCandidatesFor(deps: PhaseDeps, facts: ProjectFacts): Promise<s
   }
 }
 
+/** What `answers` turn on that OpsCrew does only for a repository on GitHub, in words. */
+function gitHubOnlyAnswers({ signImages, deployTags }: InterviewAnswers): string[] {
+  const on = (value: unknown) => !isBlank(value) && !/^(?:false|no?|off)$/i.test(String(value));
+  return [
+    ...(on(signImages) ? ["signing images"] : []),
+    ...(on(deployTags) ? ["tagging deploys"] : []),
+  ];
+}
+
 /**
  * The previous answers with what a readable `opscrew/plan.yaml` sets: the plan's bucket, always,
  * since design never moves it for an answer (`objectStorage` its provider, and
@@ -505,7 +516,9 @@ export async function runInterview(
     const serverless = noWeb
       ? []
       : await serverlessTargetsFor(paths.root, facts, previous?.keepExternalServices ?? {}, noWeb);
+    const platform = await platformBesideGitHub(deps, previousPlan);
     const context: InterviewContext = {
+      ...(platform !== undefined ? { platform } : {}),
       ...(inferredProvider !== undefined ? { inferredProvider } : {}),
       ...(!noWeb && hostingReach(deps.env) !== undefined ? { hosting: true } : {}),
       ...(options.repositoryPrivate !== undefined
@@ -618,7 +631,11 @@ export async function runInterview(
         },
       );
       // A further app is the one in its record's folder (`opscrew app add`).
-      return recorded === undefined ? parsed : { ...parsed, appDir: recorded };
+      const full = recorded === undefined ? parsed : { ...parsed, appDir: recorded };
+      if (platform === undefined) return full;
+      // OpsCrew signs images and tags deploys only on GitHub: neither answer is kept here.
+      const { signImages: _signImages, deployTags: _deployTags, ...rest } = full;
+      return rest;
     };
     // The budget waits for the server's answers, which may name another app's server (whose
     // reference an earlier interview may have kept): it is checked once they are known.
@@ -630,6 +647,12 @@ export async function runInterview(
       // unless a terminal asks it later.
       if (askBudget === undefined) parse({}, false);
       throw error;
+    }
+    const ignored = platform === undefined ? [] : gitHubOnlyAnswers(answered);
+    if (ignored.length > 0) {
+      reporter.warn(
+        `Left out of your answers: ${listText(ignored)}. OpsCrew does that only for a repository on GitHub so far, and this one is on ${platform}.`,
+      );
     }
     skipped = skippedQuestionIdsForProvider(requirements.provider);
     // Asked once the provider and region are known: a hosted service's question names the price

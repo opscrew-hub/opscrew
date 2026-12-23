@@ -10,6 +10,7 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { requireNoGameMigration } from "../game-migrate";
 import { FINISH_COMMAND, MOVE_COMMAND } from "../move/window";
+import { requireOnGitHub } from "../promote/platforms";
 import { githubRepository, NOTHING_CHANGED, type PromoteRepository } from "../promote/shared";
 import { moveInProgress } from "../provision/guard";
 import { hasDeployment } from "../shared";
@@ -45,7 +46,8 @@ export function rollbackRepository(
 /**
  * The run of `options` on the environment `deps` belong to: its plan, and the command the hints
  * name.
- * @throws OpsCrewError `PHASE_PRECONDITION` for a preview environment, `INVALID_INPUT` for
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a preview environment and for a repository that isn't
+ * on GitHub (`requireOnGitHub`), `INVALID_INPUT` for
  * `allowOldSecrets` anywhere but Cloudflare's hosting and for a site's `--database snapshot` or
  * `migrations`.
  */
@@ -69,6 +71,7 @@ export async function rollbackRun(deps: PhaseDeps, options: RollbackOptions): Pr
       },
     );
   }
+  requireOnGitHub(plan, "rollback");
   if (
     options.database !== undefined &&
     options.database !== "keep" &&

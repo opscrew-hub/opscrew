@@ -4,6 +4,7 @@ import { type DeployPlan, type Previews, previewWorkflowPathFor } from "@opscrew
 import { ACTIONS } from "../pins";
 import type { RenderContext, RenderedFile } from "../types";
 import { buildJob, buildReads } from "./build";
+import { onForge } from "./forgejo-gitea";
 import { checkSshPort, sshKeySetup, sshOptsLine } from "./index";
 import { pushPaths } from "./paths";
 import { previewImagesScript } from "./preview-images";
@@ -486,10 +487,18 @@ function skippedJob(): string[] {
  *   runner for an arm64 server).
  * - The comment's text comes only from the server's answer's state and detail, through a fixed
  *   table; never container output or a value.
- * @throws OpsCrewError `INTERNAL` for a plan without previews; Error for an invalid `ctx.sshPort`.
+ * @throws OpsCrewError `INTERNAL` for a plan without previews, `INVALID_INPUT` for one on Forgejo or
+ * Gitea, which have no such workflow; Error for an invalid `ctx.sshPort`.
  */
 export function renderPreviewWorkflow(plan: DeployPlan, ctx: RenderContext): RenderedFile {
   const previews = previewsOf(plan);
+  if (onForge(plan)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "OpsCrew's previews work only for a repository on GitHub or GitLab, not on Forgejo or Gitea yet.",
+      { hint: "Remove environment.previews from the environment's plan." },
+    );
+  }
   checkSshPort(ctx.sshPort);
   const path = previewWorkflowPath(plan);
   const key = plan.app.key;

@@ -32,7 +32,9 @@ the organisation (or collection), project and repository, and checks the token.
 
 Create a personal access token in Azure DevOps under **User settings > Personal access tokens >
 New Token** (`https://dev.azure.com/<organisation>/_usersSettings/tokens`), and set it as
-`AZURE_DEVOPS_TOKEN`. OpsCrew sends it only to Azure DevOps's API.
+`AZURE_DEVOPS_TOKEN`. OpsCrew uses it only for Azure DevOps Services and the server in
+`AZURE_DEVOPS_HOST`: for your own Azure DevOps Server, set that too, with the port if its `https://`
+address has one (`AZURE_DEVOPS_HOST=tfs.example.com:8443`).
 
 - **Organisation:** choose your repository's organisation, not **All accessible organizations**.
   Microsoft is retiring tokens valid in every organisation (global PATs): its token page gives
@@ -101,6 +103,10 @@ Once it is linked, private projects get one free hosted parallel job: 1,800 minu
 most 60 minutes a run. Without one, your runs wait as queued and nothing deploys. Buying a hosted
 parallel job also works: it has no monthly limit, and a run may take up to 360 minutes.
 
+Those agents are x86-64. The image is built for the server's CPU type, so for an ARM server name a
+pool of ARM agents in `cicd.pool`. The build checks its agent first and stops when the types
+differ, saying what to change.
+
 ## What provision changes in Azure DevOps
 
 `opscrew provision` shows one approval listing the deploy secrets' names (never their values), the
@@ -166,9 +172,10 @@ after each:
 ## Azure DevOps Server
 
 - **An agent pool of yours.** Server has no Microsoft-hosted agents, so name a pool you already run
-  in `cicd.pool`. Its agents need Linux, Docker and an SSH client. Provision stops before any change
-  when a plan on Server has no `cicd.pool`. OpsCrew registers no agent. On Services, `cicd.pool` is
-  optional and replaces the hosted agents.
+  in `cicd.pool`. Its agents need Linux, Docker, an SSH client and the server's CPU type, which
+  the build checks first. Provision stops before any change when a plan on Server has no
+  `cicd.pool`. OpsCrew registers no agent. On Services, `cicd.pool` is optional and replaces the
+  hosted agents.
 - **HTTPS only.** OpsCrew talks to Server over `https://` alone. An SSH `origin` works: OpsCrew uses
   the same host over HTTPS for the API.
 - **A current release.** OpsCrew needs Azure DevOps Server's pipeline environments API: the release
@@ -198,11 +205,21 @@ the part from `sha256:` is the digest. Your registry also shows the digest of th
 The rollback deploys that image with the deploy's own switch, without the release command, and
 keeps the database as it is. It stops before anything changes when `rollback_to` is no image digest,
 when the server already runs that image, or when the registry no longer keeps it. `opscrew rollback`
-doesn't start this pipeline in this release, as on GitLab: roll back from Azure DevOps or the
-dashboard.
+doesn't start this pipeline in this release, as on GitLab: it stops before anything happens and
+names the pipeline and its parameters. Roll back from Azure DevOps or the dashboard.
 
 ## What this release doesn't do
 
+- **What works only on GitHub:**
+  - `supplyChain.sign` and `cicd.deployTags` do nothing. The interview doesn't offer them, and
+    design, provision and status warn when a plan has one on.
+  - The [scheduled check](alerts.md) isn't added to your repository, and design, provision and
+    status say so. With the app's DNS on Cloudflare,
+    [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
+    checks the app instead.
+  - `opscrew promote` stops before anything happens: this pipeline promotes no image.
+  - `opscrew verify` skips the check from outside a [server at home](home-hosting.md) and says how to
+    check with your phone.
 - **No previews.** Azure Repos pipelines can't start on a pull request from the pipeline file (that
   needs a branch policy), so `environment.previews` is refused.
 - **No agents on your server.** Azure DevOps has no short-lived agent registration token, so OpsCrew

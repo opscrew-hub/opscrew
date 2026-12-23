@@ -55,13 +55,15 @@ import { destroyDataEncryptionLines } from "../provision/data-encryption";
 import { removeMailcowSecrets } from "../provision/mailcow-secrets";
 import { connectSecondApp, secondAppAdapter, sharesOf } from "../provision/own";
 import {
+  deleteRegistrations,
   lazyRepository,
   planWhere,
   type RunnerRepository,
   removeKeptRegistrations,
   removeMachineRunners,
   requireIdleRunners,
-  runnerTokens,
+  runnerCalls,
+  serverRunnerName,
 } from "../runners";
 import {
   adapterBlocked,
@@ -116,6 +118,7 @@ import {
   deploySecretsLeft,
   type GitHubTarget,
   nothingDeployed,
+  onGitHub,
   pauseCheckForTeardown,
   previewCloudflareRemoval,
   type RemovalServerWords,
@@ -218,7 +221,7 @@ export interface OwnHost {
   session: OwnServerSession;
   apply: HostAdapterApi["apply"];
   verifyLogin: () => Promise<boolean>;
-  /** The project's GitHub repository, for a runner's remove token and registration (read when needed). */
+  /** The project's repository, for a runner's remove token and registration (read when needed). */
   repository: () => Promise<RunnerRepository>;
 }
 
@@ -495,7 +498,10 @@ export async function applyHostPlanApproved(
     refused: { message: request.refused, hint: SHOWS_PLAN_AGAIN },
     auditAs: `host ${plan.purpose}`,
     secrets: async () => ({}),
-    runnerToken: runnerTokens(deps, host.repository),
+    ...runnerCalls(deps, host.repository, {
+      phase: "provision",
+      own: { plan: request.deployPlan, host: host.session.connection.host },
+    }),
   });
   if (outcome.stillRegistered !== undefined) {
     await removeKeptRegistrations(deps, host.repository, request.deployPlan, {
@@ -918,21 +924,24 @@ export async function destroyOwnServer(
   // 2. Credentials: the extra servers' providers too, whose servers the teardown deletes
   const cloudflare = removeApp && stateHere && plan.dns.provider === "cloudflare";
   const clouds = removeApp && stateHere ? extraCloudProviders(given) : [];
+  const access = [
+    ...clouds.map((cloud) => `your ${providerProfile(cloud).displayName} access`),
+    ...(cloudflare ? ["your Cloudflare access"] : []),
+    ...(onGitHub(plan) ? ["GitHub access"] : []),
+  ];
   deps.reporter.step(
     gone
-      ? `Checking ${listText([...clouds.map((cloud) => `your ${providerProfile(cloud).displayName} access`), ...(cloudflare ? ["your Cloudflare access"] : []), "GitHub access"])}`
-      : `Checking the login to your server${clouds.map((cloud) => `, your ${providerProfile(cloud).displayName} access`).join("")}${cloudflare ? ", your Cloudflare access" : ""}${removeApp && plan.mailServer === undefined ? " and GitHub access" : ""}`,
+      ? `Checking ${access.length === 0 ? "what this computer recorded" : listText(access)}`
+      : `Checking the login to your server${clouds.map((cloud) => `, your ${providerProfile(cloud).displayName} access`).join("")}${cloudflare ? ", your Cloudflare access" : ""}${removeApp && onGitHub(plan) ? " and GitHub access" : ""}`,
   );
   if (!gone) await checkProvider(deps, "own", services);
   for (const cloud of clouds) await checkProvider(deps, cloud, services);
   if (cloudflare) await checkCloudflare(deps, plan, services);
-  const github: GitHubTarget =
-    // A mail server has no deploy workflow, so GitHub holds nothing of it.
-    removeApp && plan.mailServer === undefined ? await resolveGitHub(deps, services) : {};
+  const github: GitHubTarget = removeApp ? await resolveGitHub(deps, plan, services) : {};
   // The host plans never touch a runner another repository registered on the server. Without a
   // GitHub remote named origin the repository is unknown: they leave every runner, and say so.
   const repository = await project(deps);
-  const runnerRepo = lazyRepository(deps, services.runnerGitHub);
+  const runnerRepo = lazyRepository(deps, services);
   // The server's runner, which GitHub does not delete while it runs a job: checked before anything
   // changes.
   if (
@@ -1290,6 +1299,31 @@ export async function destroyOwnServer(
         throw error;
       })
     : [];
+  // An earlier run deleted the server and its runner with it: only the registration can be left.
+  if (
+    removeApp &&
+    gone &&
+    plan.environment?.runner === "server" &&
+    repository.repositoryUrl !== undefined
+  ) {
+    const address = (await readServerAddresses(deps.paths)).own?.host;
+    if (address !== undefined) {
+      const name = serverRunnerName(plan, address);
+      try {
+        await deleteRegistrations(deps, await runnerRepo(), plan, {
+          phase: "provision",
+          name,
+          command,
+        });
+      } catch (error) {
+        // The runner itself is gone: its listing is no reason to stop the rest of the removal.
+        if (!(error instanceof OpsCrewError)) throw error;
+        deps.reporter.warn(
+          `${error.message} If the repository's runner settings still list ${name}, delete it there: its server is gone.`,
+        );
+      }
+    }
+  }
   // Another environment's monitoring server this one sends to: left over its owner's login,
   // while nothing is deleted yet.
   const monitoringApprovals = removeApp

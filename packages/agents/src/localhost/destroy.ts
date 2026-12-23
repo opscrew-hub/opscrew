@@ -197,7 +197,9 @@ export async function destroyLocalhost(
   if (first.plan.items.length === 0 && !hasDeployment(plan)) throw nothingDeployed(plan);
   // Only a provision with the local runner stored deploy secrets at GitHub (its record names them).
   const stored = (await readSecretsRecord(deps)) !== undefined;
-  const github: GitHubTarget = stored ? await resolveGitHub(deps, options.services ?? {}) : {};
+  const github: GitHubTarget = stored
+    ? await resolveGitHub(deps, plan, options.services ?? {})
+    : {};
   await saveLocalPlan(deps.paths, first.plan, first.hash);
   const details = [
     describeLocalPlan(first.plan, first.hash),

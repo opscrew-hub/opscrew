@@ -39,7 +39,7 @@ import { renderSftpWorkflow, SFTP_DEPLOY_SECRETS } from "../hosting/sftp-workflo
 import { RELEASE_SIGNING_KEY_SECRET, renderHostingWorkflow } from "../hosting/workflow";
 import { usesManagedLoadBalancer } from "../load-balancer";
 import { ACTIONS, type PinArch, TOOLS, toolDownloadUrl } from "../pins";
-import { usesCloudflare, usesSharedOriginHeader } from "../predicates";
+import { usesSharedOriginHeader } from "../predicates";
 import { previousValueVariables } from "../previous-values";
 import {
   AWS_CLOUDFRONT_ORIGIN_HEADER,
@@ -55,7 +55,7 @@ import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
 import { artefactsFolder, runtimeDir } from "../runtime-dir";
 import { siteEnvSecret } from "../serverless/site";
-import { homeMode, sshHostname, tunnelMode } from "../tunnel";
+import { sshHostname, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { agentUploadEnv, agentUploadLines, WITH_RUN_ID } from "./agent";
 import { REGISTRY_USER_SECRET, renderAzurePipeline } from "./azure-pipelines";
@@ -116,6 +116,7 @@ import {
   hasReleaseDbEnv,
   hasWorkerDbEnv,
   healthPath,
+  homeDnsOnly,
   imageOutput,
   job,
   modeEnv,
@@ -204,7 +205,12 @@ export {
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
 export { maskFileScript } from "./env-files";
-export { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
+export {
+  FORGE_REGISTRY_TOKEN_SECRET,
+  forgeHosts,
+  onForge,
+  renderForgejoOrGiteaWorkflow,
+} from "./forgejo-gitea";
 export { PAGES_PUBLISH_JOB, renderGithubPagesWorkflow } from "./github-pages";
 export { gitlabEnvironmentName, renderGitLabPipeline } from "./gitlab";
 export { serverDeployCondition } from "./jobs";
@@ -383,11 +389,6 @@ function edgeServesTls(plan: DeployPlan, tunnelHost: string | undefined): boolea
 export interface LocalEdge {
   hostname: string;
   port: number;
-}
-
-/** True for a DNS-only app on a server at home: its health check reaches the edge directly. */
-function homeDnsOnly(plan: DeployPlan): boolean {
-  return homeMode(plan) && !(usesCloudflare(plan) && plan.dns.proxied);
 }
 
 /** Sets `edge` to the `HOST` deploy secret, an IPv6 address in brackets as curl's `--resolve` takes it. */

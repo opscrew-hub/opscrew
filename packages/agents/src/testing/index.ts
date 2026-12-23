@@ -21,6 +21,7 @@ export * from "./network";
 export * from "./other-apps";
 export * from "./own";
 export * from "./pages";
+export * from "./platform-runners";
 export * from "./portainer";
 export * from "./previews";
 export * from "./provider-backups";

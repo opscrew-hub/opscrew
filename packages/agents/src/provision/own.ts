@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { CloudflareClient, cloudflareConnector } from "@opscrew/connector-cloudflare";
 import {
+  type AnyRunner,
   type DesiredHost,
-  type DesiredRunner,
   type HostFacts,
   type HostPlan,
   inspectHost,
@@ -64,7 +64,7 @@ import {
   readHomeNetwork,
   sshSourcesUnknown,
 } from "../home/network";
-import { carrierNatWarning } from "../home/texts";
+import { carrierNatWarning, outsideCheckByHand } from "../home/texts";
 import { checkUpdaterToken, UPDATER_TOKEN_VAR } from "../home/token";
 import { serverNetworkInputs } from "../network";
 import {
@@ -74,7 +74,8 @@ import {
   type RunnerRepository,
   removeKeptRegistrations,
   repositoryUrl,
-  runnerTokens,
+  runnerCalls,
+  runnerPlace,
 } from "../runners";
 import {
   addressFromOutputs,
@@ -82,8 +83,6 @@ import {
   approveAndApplyHostPlan,
   committedText,
   ensureSecretFile,
-  gitClient,
-  githubCoordinates,
   type HostAdapterApi,
   type HostPlanOutcome,
   knownHostsName,
@@ -198,11 +197,11 @@ export interface OwnServerRun {
   /** Opens new SSH connections as the deploy user and the admin login (see `ownServerLoginCheck`). */
   verifyLogin: () => Promise<boolean>;
   /**
-   * The app's GitHub Actions runner (`environment.runner: server`), in every host plan of the run;
+   * The app's self-hosted runner (`environment.runner: server`), in every host plan of the run;
    * absent, a runner the app has on the server is removed.
    */
-  runner?: DesiredRunner;
-  /** The project's GitHub repository, for the runner's tokens and registrations (read when needed). */
+  runner?: AnyRunner;
+  /** The project's repository, for the runner's tokens and registrations (read when needed). */
   repository: () => Promise<RunnerRepository>;
   /**
    * A second app (`target.shares`): the first app whose server OpsCrew created, as its folder on
@@ -638,7 +637,7 @@ async function hostLogin(
   return {
     app: input.plan.app.name,
     projectId: deps.paths.projectId,
-    repositoryUrl: repositoryUrl(await githubCoordinates(gitClient(deps))),
+    repositoryUrl: repositoryUrl(await runnerPlace(deps)),
     admin: {
       user: run.facts.user || connection.user,
       isRoot: run.facts.privilege === "root",
@@ -775,7 +774,7 @@ export async function prepareOwnServer(
       command: "opscrew provision",
     });
   }
-  const repo = lazyRepository(deps, input.services.runnerGitHub);
+  const repo = lazyRepository(deps, input.services);
   // The server's runner, after the repository's check (a public one needs its own approval).
   const runner =
     plan.environment?.runner === "server"
@@ -1093,6 +1092,7 @@ export function homeProvisionLines(plan: DeployPlan, home: OwnHomeRun | undefine
     sshFrom: home.sshFrom,
   });
   const router = homeForwards(forwards);
+  const byHand = outsideCheckByHand(plan);
   const settings = (forwards.ipv4 && !forwards.noNat) || forwards.aaaa;
   const when = proxied
     ? "so Cloudflare reaches your server"
@@ -1101,7 +1101,9 @@ export function homeProvisionLines(plan: DeployPlan, home: OwnHomeRun | undefine
     ...(settings
       ? [`Your router's settings (${when}):`, ...router.map((line) => `  ${line}`)]
       : router),
-    "Merge, then run `npx opscrew verify`, which checks from outside your home.",
+    byHand === undefined
+      ? "Merge, then run `npx opscrew verify`, which checks from outside your home."
+      : `Merge, then check from outside your home. ${byHand}`,
   ];
 }
 
@@ -1545,7 +1547,10 @@ export async function applyOwnHostPlan(
         ...(previewValues !== undefined ? { previewValues } : {}),
       };
     },
-    runnerToken: runnerTokens(deps, run.repository),
+    ...runnerCalls(deps, run.repository, {
+      phase: input.phase,
+      own: { plan: input.plan, host: run.session.connection.host },
+    }),
     applying:
       shares === undefined
         ? `Preparing your server (${changes}; installing Docker can take a few minutes)`
@@ -1936,7 +1941,7 @@ export async function removeExtraOwnServer(
 ): Promise<HostPlanOutcome[]> {
   const { plan, name, command } = input;
   const run = await connectExtraOwnServer(deps, input);
-  const repository = repositoryUrl(await githubCoordinates(gitClient(deps)));
+  const repository = repositoryUrl(await runnerPlace(deps));
   const apply = (hostPlan: HostPlan, title: string) =>
     approveAndApplyHostPlan(deps, {
       plan: hostPlan,

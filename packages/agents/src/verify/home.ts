@@ -25,6 +25,7 @@ import type { PhaseDeps } from "../context";
 import { type HomeForwardsInput, homeForwardsInput } from "../home/forwards";
 import { type OutsideCheckResult, outsideCheckLines, runOutsideCheck } from "../home/outside-check";
 import { AWAY_FROM_HOME, readHomeServer } from "../home/server";
+import { outsideCheckByHand } from "../home/texts";
 import { UPDATER_TOKEN_VAR } from "../home/token";
 import type { OwnServerServices } from "../provision/types";
 import { checkResult } from "../shared";
@@ -340,6 +341,8 @@ async function outsideCheck(
   if (found.flat().length === 0) {
     return skip(`Skipped: ${host} has no A or AAAA record yet, so there is nothing to reach.`);
   }
+  const byHand = outsideCheckByHand(plan);
+  if (byHand !== undefined) return skip(`Skipped: ${byHand}`);
   const { client, repo } = input.github;
   if (client === undefined || repo === undefined) {
     return skip(
@@ -422,7 +425,7 @@ export async function homeChecks(
   const server = "facts" in read ? read : undefined;
   if (server === undefined) {
     deps.reporter.info(
-      `${upperFirst(AWAY_FROM_HOME)}, so the updater's state and the power supply weren't checked (skipped). The outside check runs from GitHub's machines.`,
+      `${upperFirst(AWAY_FROM_HOME)}, so the updater's state and the power supply weren't checked (skipped).${outsideCheckByHand(plan) === undefined ? " The outside check runs from GitHub's machines." : ""}`,
     );
   }
   let checks = [...input.checks];

@@ -1,4 +1,5 @@
 import type { GitPlatformRemote } from "@opscrew/contracts";
+import { webHostOf } from "@opscrew/core";
 
 /** Normalizes a host value from env (strips scheme, trailing slash, and lower-cases). */
 export function normalizeGitLabHost(raw: string | undefined): string | undefined {
@@ -11,20 +12,29 @@ export function normalizeGitLabHost(raw: string | undefined): string | undefined
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function splitGenericGitUrl(url: string): { host: string; fullPath: string } | undefined {
+/**
+ * An address's host and path, with the port GitLab's https address has: the origin's own when that
+ * is https, otherwise the one in `setting` (`GITLAB_HOST`) for the same host.
+ */
+function splitGenericGitUrl(
+  url: string,
+  setting?: string,
+): { host: string; fullPath: string } | undefined {
   const trimmed = url.trim();
   const schemeMatch =
-    /^(?:https?|ssh):\/\/(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?\/(.+?)(?:\.git)?\/?$/i.exec(trimmed);
+    /^(https?|ssh):\/\/(?:[^@/\s]+@)?([^:/\s]+)(:\d+)?\/(.+?)(?:\.git)?\/?$/i.exec(trimmed);
   if (schemeMatch) {
+    const [, scheme = "", hostname = "", port = "", path = ""] = schemeMatch;
+    const https = scheme.toLowerCase() === "https";
     return {
-      host: (schemeMatch[1] as string).toLowerCase(),
-      fullPath: (schemeMatch[2] as string).replace(/^\/+/, "").replace(/\/+$/, ""),
+      host: https ? `${hostname}${port}`.toLowerCase() : webHostOf(hostname.toLowerCase(), setting),
+      fullPath: path.replace(/^\/+/, "").replace(/\/+$/, ""),
     };
   }
   const scpMatch = /^(?:[^@:\s]+@)?([a-z0-9.-]+):([^/\s].*?)(?:\.git)?\/?$/i.exec(trimmed);
   if (scpMatch) {
     return {
-      host: (scpMatch[1] as string).toLowerCase(),
+      host: webHostOf((scpMatch[1] as string).toLowerCase(), setting),
       fullPath: (scpMatch[2] as string).replace(/^\/+/, "").replace(/\/+$/, ""),
     };
   }
@@ -32,11 +42,12 @@ function splitGenericGitUrl(url: string): { host: string; fullPath: string } | u
 }
 
 function isGitLabHost(host: string, env?: Record<string, string | undefined>): boolean {
-  if (host === "gitlab.com") return true;
+  const hostname = host.replace(/:\d+$/, "");
+  if (hostname === "gitlab.com") return true;
   if (env?.OPSCREW_GIT_PLATFORM?.trim().toLowerCase() === "gitlab") return true;
   const configured = normalizeGitLabHost(env?.GITLAB_HOST);
-  if (configured !== undefined && host === configured) return true;
-  return /(?:^|\.)gitlab(?:\.|$)/i.test(host);
+  if (configured !== undefined && (host === configured || hostname === configured)) return true;
+  return /(?:^|\.)gitlab(?:\.|$)/i.test(hostname);
 }
 
 /**
@@ -47,7 +58,7 @@ export function parseGitLabRemote(
   url: string,
   env?: Record<string, string | undefined>,
 ): GitPlatformRemote | undefined {
-  const split = splitGenericGitUrl(url);
+  const split = splitGenericGitUrl(url, env?.GITLAB_HOST);
   if (!split) return undefined;
   if (!isGitLabHost(split.host, env)) return undefined;
   const segments = split.fullPath.split("/").filter(Boolean);
@@ -75,7 +86,9 @@ export function gitlabContainerImage(
 ): string {
   const host =
     registryHost?.trim() ||
-    (remote.host === "gitlab.com" ? "registry.gitlab.com" : `registry.${remote.host}`);
+    (remote.host === "gitlab.com"
+      ? "registry.gitlab.com"
+      : `registry.${remote.host.replace(/:\d+$/, "")}`);
   const suffix = appKey === undefined ? "" : `/${appKey}`;
   return `${host}/${remote.fullPath}${suffix}`.toLowerCase();
 }

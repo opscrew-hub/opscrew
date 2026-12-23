@@ -180,6 +180,16 @@ describe("homeStatusLines", () => {
     expect(lines.join("\n")).not.toContain(HOME_IPV4);
   });
 
+  it("says how to check from outside by hand for a repository that isn't on GitHub", () => {
+    const cicd = { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" };
+    const plan = DeployPlanSchema.parse({ ...homePlan(), cicd });
+    const input = { plan, home: { sshFrom: SSH_FROM }, now: NOW, flags: "" };
+    const outside = homeStatusLines({ ...input, read: { facts: homeFacts() } }).at(-1);
+    expect(outside).toContain("Outside      not checked. OpsCrew's check from outside your home");
+    expect(outside).toContain("Open https://shop.example.com on a phone with Wi-Fi turned off");
+    expect(outside).not.toContain("opscrew verify");
+  });
+
   it("DNS only: the addresses the updater sees, which are public in DNS anyway", () => {
     const state = updaterState({
       seen: { ipv4: HOME_IPV4, ipv6: HOME_IPV6 },

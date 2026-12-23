@@ -71,15 +71,8 @@ import {
 } from "../provision/own";
 import { readRequirements, recordedEdge, siteContext } from "../provision/render";
 import type { CloudflareApi } from "../provision/types";
-import { type CloudRunnerServices, cloudRunnerPlan, serverRunner } from "../runners";
-import {
-  committedText,
-  gitClient,
-  githubCoordinates,
-  lastHostSetup,
-  passwordLoginChoice,
-  readDeployPublicKey,
-} from "../shared";
+import { type CloudRunnerServices, cloudRunnerPlan, runnerPlace, serverRunner } from "../runners";
+import { committedText, lastHostSetup, passwordLoginChoice, readDeployPublicKey } from "../shared";
 import { connectAndInspectOwnServer, type OwnServerSession } from "../shared/own-server";
 import {
   type AppContainer,
@@ -145,6 +138,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "data-crypt": "The encrypted data container (LUKS2, mount, scripts and unit)",
   storage: "The storage server's SFTP login and storage edge",
   "github-runner": "The GitHub Actions runner",
+  "platform-runner": "The self-hosted runner",
   edge: "The shared edge (/srv/edge)",
   "tunnel-connector": "Cloudflare Tunnel connector",
   portainer: "Portainer",
@@ -907,6 +901,7 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
       ];
     // T1511 adds the runner's drift.
     case "github-runner":
+    case "platform-runner":
       return [];
     // Only in a teardown: never in the setup plan drift compares with.
     case "edge":
@@ -1228,7 +1223,7 @@ export async function ownHostDrift(
       ? serverRunner(
           plan,
           { arch: target.arch, host: session.connection.host },
-          await githubCoordinates(gitClient(deps)),
+          await runnerPlace(deps),
         )
       : undefined;
   const home = homeMode(plan)
@@ -1359,9 +1354,7 @@ export async function cloudRunnerDrift(
   const cannot = "OpsCrew could not compare the server's runner.";
   try {
     // The repository as provision registers the runner with (the repository's check is provision's).
-    const planned = await cloudRunnerPlan(deps, plan, services, () =>
-      githubCoordinates(gitClient(deps)),
-    );
+    const planned = await cloudRunnerPlan(deps, plan, services, () => runnerPlace(deps));
     if (planned === undefined) {
       notes.push(
         `${cannot} This computer does not know the server's address or has no deploy key; run \`opscrew drift\` on the computer that created the server.`,

@@ -6,7 +6,7 @@ import type { PhaseDeps } from "../context";
 import { githubClientFromToken } from "../shared/github";
 import { reportDesignLines } from "./reports";
 import { WEBHOOK_NAMES } from "./secrets";
-import { type CheckSettings, usesUptimeWorker } from "./settings";
+import { type CheckSettings, checkLeftOut, usesUptimeWorker } from "./settings";
 
 /** What design reads of the repository for the check: GitHub's answers (a client or a fake). */
 export type CheckRepositoryApi = Pick<GitHubClient, "getRepo" | "includedMinutes">;
@@ -97,7 +97,8 @@ function noDiskReason(plan: DeployPlan): string | undefined {
  * the repository's plan (free in a public repository); with warnings when a set interval passes
  * 750 minutes a month on GitHub Free (or an unknown plan) and when the repository's issues are off.
  * With the Cloudflare uptime Worker: no Actions minutes, its 40-hostname cap, and what the servers
- * check and report, or leave to the Actions check (`reportDesignLines`).
+ * check and report, or leave to the Actions check (`reportDesignLines`). For a repository that isn't
+ * on GitHub, only the warning that the Actions check doesn't run there ({@link checkLeftOut}).
  */
 export function checkDesignText(
   plan: DeployPlan,
@@ -130,6 +131,8 @@ export function checkDesignText(
       warnings: [],
     };
   }
+  const leftOut = checkLeftOut(plan);
+  if (leftOut !== undefined) return { lines: [], warnings: [leftOut] };
   const isPublic = repository.public === true;
   const interval = checkInterval(settings, isPublic);
   const noDisk = noDiskReason(plan);

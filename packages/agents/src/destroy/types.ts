@@ -60,6 +60,7 @@ export interface DestroyServices
     | "provider"
     | "sharedCloudflare"
     | "runnerGitHub"
+    | "gitPlatform"
     | "runnerMachine"
     | "remote"
     | "serverHost"

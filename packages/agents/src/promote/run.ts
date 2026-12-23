@@ -38,6 +38,7 @@ import {
   imageFactsOf,
   imageReference,
 } from "./image";
+import { requireOnGitHub } from "./platforms";
 import {
   clearPendingPromotion,
   PENDING_PROMOTION_FILE,
@@ -288,6 +289,10 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
         hint: "Push to a pull request to update its preview; `opscrew preview list` shows them.",
       },
     );
+  }
+  // Off GitHub, before anything else; what deploys on each push gets its own refusal below.
+  if (plan.environment?.deploySource.from === "promote") {
+    requireOnGitHub(plan, requested === undefined ? "promotion" : "rollback");
   }
   if (
     options.allowOldSecrets !== undefined &&

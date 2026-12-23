@@ -81,14 +81,16 @@ export function generatedWorkflowPaths(plan: DeployPlan, deployWorkflowText?: st
   if (plan.environment?.previews !== undefined) {
     candidates.add(previewWorkflowPath(plan));
   }
+  const onGitHub = plan.cicd.provider === "github-actions";
   if (
+    onGitHub &&
     plan.observability?.check?.enabled === true &&
     plan.observability.check.runner !== "cloudflare"
   ) {
     candidates.add(`.github/workflows/${CHECK_WORKFLOW_FILE}`);
     candidates.add(CHECK_SCRIPT_PATH);
   }
-  if (homeMode(plan)) {
+  if (onGitHub && homeMode(plan)) {
     candidates.add(`.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}`);
   }
   if (deployWorkflowText !== undefined) {

@@ -645,6 +645,16 @@ describe("a server at home's parts of provision", () => {
     expect(homeProvisionLines(ownPlan(), HOME_RUN)).toEqual([]);
   });
 
+  it("says how to check from outside by hand for a repository that isn't on GitHub", () => {
+    const cicd = { provider: "forgejo-actions", registry: "forgejo-registry", branch: "main" };
+    const last = homeProvisionLines(DeployPlanSchema.parse({ ...homePlan(), cicd }), HOME_RUN).at(
+      -1,
+    );
+    expect(last).toMatch(/^Merge, then check from outside your home\. /);
+    expect(last).toContain("on a phone with Wi-Fi turned off");
+    expect(last).not.toContain("opscrew verify");
+  });
+
   it("names the forwards, SSH's sources and the IPv6 rule with DNS only", () => {
     expect(homeProvisionLines(homePlan({ proxied: false }), HOME_RUN)).toEqual([
       "Your router's settings (set them before you merge: the first deploy fetches its certificate through them):",

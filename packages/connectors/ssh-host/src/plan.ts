@@ -159,6 +159,7 @@ import {
   ufwRuleCovers,
   WEB_FILTER_PORTS,
 } from "./parse";
+import { PLATFORM_RUNNER_KINDS } from "./platform-runner";
 import { PINNED_IMAGE_RE } from "./privilege";
 import {
   networkSshRule,
@@ -224,15 +225,17 @@ import {
 } from "./tailscale";
 import {
   type AccessMode,
+  type AnyRunner,
+  AnyRunnerSchema,
   AppNameSchema,
   type DesiredDrills,
   DesiredDrillsSchema,
   type DesiredHost,
   DesiredHostSchema,
+  type DesiredPlatformRunner,
   type DesiredRunner,
   type DesiredRunnerHost,
   DesiredRunnerHostSchema,
-  DesiredRunnerSchema,
   DesiredUptimeReportSchema,
   EnvNameSchema,
   HOST_PLAN_SCHEMA_VERSION,
@@ -328,6 +331,7 @@ const APP_STEPS: ReadonlySet<HostStepId> = new Set([
   "data-volume",
   "storage",
   "github-runner",
+  "platform-runner",
   "tunnel-connector",
   "network",
   "network-filter",
@@ -533,6 +537,13 @@ const TITLES = {
   removePortainerData: "Remove Portainer and its data",
   removeRunner: (app: string) => `Remove the GitHub Actions runner of "${app}"`,
 };
+
+/** "GitHub Actions" or "GitLab": whose runner it is, in titles and reasons. */
+function runnerKind(runner: { platform?: DesiredPlatformRunner["platform"] | undefined }): string {
+  return runner.platform === undefined
+    ? "GitHub Actions"
+    : PLATFORM_RUNNER_KINDS[runner.platform].name;
+}
 
 /** What a runner's removal does, in a plan's details. */
 function runnerRemoval(app: string): string {
@@ -1889,9 +1900,71 @@ function atLeast(version: string, pinned: string): boolean {
   return true;
 }
 
+/** What another platform's runner install does, in a plan's details ({@link runnerInstall}). */
+function platformRunnerInstall(app: string, runner: DesiredPlatformRunner, runAs: RunAs): string {
+  const { name } = PLATFORM_RUNNER_KINDS[runner.platform];
+  const first =
+    runAs === "root"
+      ? "As root, installs git, curl, xz and the SSH client where they are missing, lets deploy's services run without a login (loginctl enable-linger deploy), and restarts deploy's systemd user manager, and with it deploy's services, if it started before deploy joined the docker group. Then, as deploy, it downloads"
+      : "As deploy (the server's first boot lets deploy's services run without a login), it downloads";
+  const node =
+    runner.node === undefined
+      ? ""
+      : ` and Node.js ${runner.node.version} (SHA-256 ${runner.node.sha256}), which only the runner's jobs use`;
+  return `${first} ${runner.url}, checked against the SHA-256 ${runner.sha256},${node} to ${runnerDir(app)}, registers it on ${name} as ${runner.name} for ${runner.repositoryUrl} alone, with a token ${name} makes while this plan is applied (never part of this plan), and runs it as deploy's systemd user service ${runnerUnit(app)} in the docker group (sg docker). It takes only jobs with the label ${runner.label}, which then run directly on this server, and ${name} never connects to it. The runner does not update itself: a newer OpsCrew installs its newer version.`;
+}
+
+/** What another platform's runner removal does, in a plan's details ({@link runnerRemoval}). */
+function platformRunnerRemoval(app: string, found: RunnerFact): string {
+  return `OpsCrew deletes its registration through ${runnerKind(found)}'s API; then, as deploy, it stops and disables its service ${runnerUnit(app)} and deletes ${runnerDir(app)}.`;
+}
+
+/**
+ * The step that removes the runner `found` in its folder, GitHub's or another platform's; `why`
+ * goes before what it does, `extra` into its parameters.
+ */
+function runnerRemovalStep(
+  found: RunnerFact,
+  extra: HostStep["params"],
+  why = "",
+  scope?: HostStep["scope"],
+): HostStep {
+  const { app, platform, id } = found;
+  if (platform === undefined) {
+    return step(
+      "github-runner",
+      TITLES.removeRunner(app),
+      "change",
+      { app, remove: true, ...extra },
+      `${why}${runnerRemoval(app)}`,
+      scope,
+    );
+  }
+  return step(
+    "platform-runner",
+    `Remove the ${runnerKind(found)} runner of "${app}"`,
+    "change",
+    { app, remove: true, platform, ...(id === undefined ? {} : { id }), ...extra },
+    `${why}${platformRunnerRemoval(app, found)}`,
+    scope,
+  );
+}
+
+/** The Git host was asked, and lists no runner of this name with the id kept on the server. */
+function delisted(found: RunnerFact, runner: AnyRunner): boolean {
+  if (runner.platform === undefined || runner.listedIds === undefined) return false;
+  return found.id === undefined
+    ? runner.listedIds.length === 0
+    : !runner.listedIds.includes(found.id);
+}
+
 /** Why the app's registered runner, as inspection found it, is not the planned one. */
-function runnerDifferences(found: RunnerFact, runner: DesiredRunner): string[] {
+function runnerDifferences(found: RunnerFact, runner: AnyRunner): string[] {
   const why: string[] = [];
+  if (runner.platform !== undefined && found.platform !== runner.platform) {
+    why.push(`it is ${runnerKind(found)}'s, not ${runnerKind(runner)}'s`);
+  }
+  if (delisted(found, runner)) why.push(`${runnerKind(runner)} no longer lists it`);
   if (found.version === null || !atLeast(found.version, runner.version)) {
     why.push(`it is at ${found.version ?? "an unknown version"}, older than ${runner.version}`);
   }
@@ -1908,6 +1981,12 @@ function runnerDifferences(found: RunnerFact, runner: DesiredRunner): string[] {
   return why;
 }
 
+/** The runner's step on a server nothing can be planned for. */
+function blockedRunnerStep(runner: AnyRunner, reason: string): HostStep {
+  const id = runner.platform === undefined ? "github-runner" : "platform-runner";
+  return step(id, `Install the ${runnerKind(runner)} runner`, "blocked", {}, reason);
+}
+
 /**
  * The app's GitHub Actions runner (`runner: server`): installed when the caller passes one, and
  * removed when it does not and the app has one (its deploy job runs elsewhere now).
@@ -1919,19 +1998,17 @@ function runnerDifferences(found: RunnerFact, runner: DesiredRunner): string[] {
 function runnerStep(
   facts: Pick<HostFacts, "arch" | "runners">,
   app: string,
-  runner: DesiredRunner | undefined,
+  runner: AnyRunner | undefined,
   runAs: RunAs,
 ): HostStep | undefined {
   const found = runnerOf(facts, app);
   const login: HostStep["params"] = runAs === "login" ? { runAs } : {};
   if (runner === undefined) {
     if (found === undefined) return undefined;
-    return step(
-      "github-runner",
-      TITLES.removeRunner(app),
-      "change",
-      { app, remove: true, ...login },
-      `The deploy job no longer runs on this server's runner. ${runnerRemoval(app)}`,
+    return runnerRemovalStep(
+      found,
+      login,
+      "The deploy job no longer runs on this server's runner. ",
     );
   }
   const asset = facts.arch === "arm64" ? "linux-arm64" : "linux-x64";
@@ -1942,6 +2019,9 @@ function runnerStep(
       { hint: `Plan again with the runner's ${asset} archive.` },
     );
   }
+  if (runner.platform !== undefined) {
+    return platformRunnerStep(found, app, runner, runAs);
+  }
   const archive = `actions-runner-${runner.asset}-${runner.version}.tar.gz`;
   if (!runner.url.endsWith(`/v${runner.version}/${archive}`)) {
     throw new OpsCrewError(
@@ -1950,7 +2030,8 @@ function runnerStep(
       { hint: "Plan again with the pinned runner's URL." },
     );
   }
-  const params = { app, user: "deploy", ...login, ...runner };
+  const { platform: _, ...pinned } = runner;
+  const params = { app, user: "deploy", ...login, ...pinned };
   const title = `Install the GitHub Actions runner ${runner.version} for "${app}", run as deploy, with the label ${runner.label}`;
   const why = found?.registered ? runnerDifferences(found, runner) : [];
   if (found?.registered && why.length === 0) {
@@ -1975,9 +2056,53 @@ function runnerStep(
   );
 }
 
+/** {@link runnerStep} for another Git platform's runner (step `platform-runner`). */
+function platformRunnerStep(
+  found: RunnerFact | undefined,
+  app: string,
+  runner: DesiredPlatformRunner,
+  runAs: RunAs,
+): HostStep {
+  const { node, listedIds: _, ...pinned } = runner;
+  const params: HostStep["params"] = {
+    app,
+    user: "deploy",
+    ...(runAs === "login" ? { runAs } : {}),
+    ...pinned,
+    ...(node === undefined
+      ? {}
+      : { nodeVersion: node.version, nodeUrl: node.url, nodeSha256: node.sha256 }),
+  };
+  const kind = runnerKind(runner);
+  const title = `Install the ${kind} runner ${runner.version} for "${app}", run as deploy, with the label ${runner.label}`;
+  const why = found?.registered ? runnerDifferences(found, runner) : [];
+  if (found?.registered && why.length === 0) {
+    const reason = `Already registered and running (version ${found.version}).`;
+    return step("platform-runner", title, "in-place", params, reason);
+  }
+  const again =
+    why.length === 0
+      ? ""
+      : `The runner on this server is not the planned one (${listText(why)}), so OpsCrew installs it again, registers it again in its place and restarts its service. `;
+  return step(
+    "platform-runner",
+    title,
+    "change",
+    {
+      ...params,
+      // The registration it replaces, and an install although everything on the server is in place.
+      ...(found?.id !== undefined && found.platform === runner.platform ? { id: found.id } : {}),
+      ...(found?.registered && delisted(found, runner) ? { rewrite: true } : {}),
+    },
+    `${again}${platformRunnerInstall(app, runner, runAs)}`,
+  );
+}
+
 /** OpsCrew made `/srv/runners` on this server: its host record says it was absent before. */
 function runnersDirMade(facts: HostFacts): boolean {
-  return setupEntry(facts, "github-runner")?.previous.runners === "absent";
+  return (["github-runner", "platform-runner"] as const).some(
+    (id) => setupEntry(facts, id)?.previous.runners === "absent",
+  );
 }
 
 /**
@@ -1991,9 +2116,11 @@ function ownedRunner(
   repository: string,
 ): HostStep {
   const app = String(item.params.app);
-  const theirs = runnerOf(facts, app)?.repositoryUrl ?? null;
-  if (theirs === null || sameRepository(theirs, repository)) return item;
-  found.push(findings.runnerOtherRepository(app, theirs));
+  const there = runnerOf(facts, app);
+  const theirs = there?.repositoryUrl ?? null;
+  if (there === undefined || theirs === null || sameRepository(theirs, repository)) return item;
+  const kind = there.platform === undefined ? undefined : runnerKind(there);
+  found.push(findings.runnerOtherRepository(app, theirs, kind));
   return {
     ...item,
     state: "blocked",
@@ -2006,7 +2133,18 @@ function ownedRunner(
  * GitHub remote named origin): it may be another repository's. The step changes nothing
  * (`keep`); its reason is the note that says what to do.
  */
-function keptRunner(app: string, command: string, scope: HostStep["scope"]): HostStep {
+function keptRunner(found: RunnerFact, command: string, scope: HostStep["scope"]): HostStep {
+  const { app } = found;
+  if (found.platform !== undefined) {
+    return step(
+      "platform-runner",
+      `Leave the ${runnerKind(found)} runner of "${app}" on this server`,
+      "in-place",
+      { app, keep: true },
+      `This project has no origin remote OpsCrew can read, so it cannot tell which repository the runner in ${runnerDir(app)} belongs to, and leaves it there. Delete it in the repository's list of runners and delete ${runnerDir(app)}, or add the origin remote and run ${command} again.`,
+      scope,
+    );
+  }
   return step(
     "github-runner",
     `Leave the GitHub Actions runner of "${app}" on this server`,
@@ -2026,7 +2164,7 @@ function keptRunner(app: string, command: string, scope: HostStep["scope"]): Hos
 function ownRunnerStep(
   ctx: MachineContext,
   app: string,
-  runner: DesiredRunner | undefined,
+  runner: AnyRunner | undefined,
   repository: string,
 ): HostStep | undefined {
   const { facts, found, findings } = ctx;
@@ -2044,7 +2182,12 @@ function ownRunnerStep(
   const free =
     dir === undefined || dir.kind === "absent" || (dir.kind === "dir" && dir.owner === "deploy");
   if (item.state !== "change" || free) return item;
-  found.push(findings.runnersDirTaken(dir.kind === "dir" ? dir.owner : undefined));
+  found.push(
+    findings.runnersDirTaken(
+      dir.kind === "dir" ? dir.owner : undefined,
+      runner === undefined ? undefined : runnerKind(runner),
+    ),
+  );
   return { ...item, state: "blocked", reason: `${RUNNERS_DIR} is not the deploy user's folder.` };
 }
 
@@ -2271,9 +2414,7 @@ function allBlocked(desired: DesiredHost): HostStep[] {
         ]
       : []),
   ];
-  if (desired.runner !== undefined) {
-    steps.push(step("github-runner", "Install the GitHub Actions runner", "blocked", {}, reason));
-  }
+  if (desired.runner !== undefined) steps.push(blockedRunnerStep(desired.runner, reason));
   if (desired.tunnel !== undefined) {
     steps.push(step("tunnel-connector", TITLES.tunnel, "blocked", {}, reason));
   }
@@ -2610,9 +2751,7 @@ function secondAppBlocked(desired: DesiredHost): HostStep[] {
           ),
         ]
       : []),
-    ...(desired.runner !== undefined
-      ? [step("github-runner", "Install the GitHub Actions runner", "blocked", {}, reason)]
-      : []),
+    ...(desired.runner !== undefined ? [blockedRunnerStep(desired.runner, reason)] : []),
   ];
 }
 
@@ -2874,20 +3013,16 @@ export function planTeardown(
   const steps: HostStep[] = [];
 
   // The runner goes first, so no deploy job runs while the app is removed.
-  if (runnerOf(f, app) !== undefined) {
+  const runner = runnerOf(f, app);
+  if (runner !== undefined) {
     steps.push(
       repository === undefined
-        ? keptRunner(app, command, "app")
+        ? keptRunner(runner, command, "app")
         : ownedRunner(
             { facts: f, found, findings },
-            step(
-              "github-runner",
-              TITLES.removeRunner(app),
-              "change",
-              image === undefined
-                ? { app, remove: true, removeParent: runnersDirMade(f) }
-                : { app, remove: true, runAs: "login" },
-              runnerRemoval(app),
+            runnerRemovalStep(
+              runner,
+              image === undefined ? { removeParent: runnersDirMade(f) } : { runAs: "login" },
             ),
             repository,
           ),
@@ -3305,21 +3440,16 @@ export function planUndo(
   // repository unknown, each runner stays and is named.
   const runners = f.runners.map((runner) =>
     repository === undefined
-      ? keptRunner(runner.app, command, "shared")
+      ? keptRunner(runner, command, "shared")
       : ownedRunner(
           { facts: f, found, findings },
-          step(
-            "github-runner",
-            TITLES.removeRunner(runner.app),
-            "change",
-            { app: runner.app, remove: true, removeParent: runnersDirMade(f) },
-            runnerRemoval(runner.app),
-            "shared",
-          ),
+          runnerRemovalStep(runner, { removeParent: runnersDirMade(f) }, "", "shared"),
           repository,
         ),
   );
-  if (repository === undefined || entry("github-runner")) steps.push(...runners);
+  if (repository === undefined || entry("github-runner") || entry("platform-runner")) {
+    steps.push(...runners);
+  }
   const runtime = entry("runtime-dirs");
   if (runtime) {
     const created: string[] = SHARED_DIRS.filter(
@@ -3458,7 +3588,7 @@ export function planUndo(
       kept.length > 0
         ? step(
             "deploy-user",
-            "Keep the deploy user OpsCrew created: the GitHub Actions runners left on this server run as it",
+            `Keep the deploy user OpsCrew created: the ${f.runners.every((runner) => runner.platform === undefined) ? "GitHub Actions runners" : "runners"} left on this server run as it`,
             "in-place",
             { keep: true },
             `The ${kept.length === 1 ? "runner" : "runners"} of ${listText(kept)} ${kept.length === 1 ? "runs" : "run"} as deploy, so the user stays while ${kept.length === 1 ? "it is" : "they are"} there.`,
@@ -5023,10 +5153,11 @@ export function planAddon<K extends AddonPlanKind>(
  *   and template units, with `curl` and `openssl` when the server lacks them. The plan names the
  *   report key by its SHA-256 only (`enable.keySha256`); the key itself is supplied at apply as
  *   `ApplySecrets.uptimeReportKey` and reaches the server on standard input. In place when the
- *   facts show all of it as planned.
- * - `disable`: the removal of the entry's instance (its timer, config, key and state), and of the
- *   script and units when no other instance is left; in place when the facts show no such
- *   instance.
+ *   facts show all of it as planned. An instance of the same app for another entry (the
+ *   repository had another owner or name) goes in a second step.
+ * - `disable`: the removal of the app's instance (its timer, config, key and state), the entry's or
+ *   one for the repository's earlier address, and of the script and units when no other app's is
+ *   left; in place when the facts show none.
  *
  * The step runs as root everywhere: on a server OpsCrew created, through Docker (apply with
  * `rootImage`). Apply it with `applyHostPlan` like any host plan.
@@ -5036,6 +5167,8 @@ export function planUptimeReport(options: {
   facts: UptimeReportFacts;
   enable?: z.input<typeof DesiredUptimeReportSchema>;
   disable?: { entry: string };
+  /** `enable`'s entry as the plan's words name it (default: as it is). */
+  name?: string;
 }): HostPlan {
   const { app, enable, disable } = options;
   if ((enable === undefined) === (disable === undefined)) {
@@ -5049,6 +5182,7 @@ export function planUptimeReport(options: {
     "Inspect the server again with OpsCrew before planning.",
   );
   let item: HostStep;
+  let former: string[] = [];
   if (enable !== undefined) {
     const report = parseInput(
       DesiredUptimeReportSchema,
@@ -5056,7 +5190,10 @@ export function planUptimeReport(options: {
       "The uptime report's settings are not valid",
       "Make the plan again with OpsCrew; if this keeps happening, report it.",
     );
-    item = uptimeReportStep(facts, app, report);
+    item = uptimeReportStep(facts, app, report, options.name);
+    former = facts.instances
+      .filter((found) => found.app === app && found.instance !== uptimeReportInstance(report.entry))
+      .map((found) => found.instance);
   } else {
     const entry = parseInput(
       DesiredUptimeReportSchema.shape.entry,
@@ -5065,21 +5202,30 @@ export function planUptimeReport(options: {
       "Make the plan again with OpsCrew; if this keeps happening, report it.",
     );
     const instance = uptimeReportInstance(entry);
-    const others = facts.instances.filter((found) => found.instance !== instance);
-    item = uptimeReportRemoval([instance], others.length === 0, "app");
-    if (others.length === facts.instances.length) {
-      item = { ...item, state: "in-place", reason: "Not on this server." };
-    }
+    const own = facts.instances.filter((found) => found.app === app).map((found) => found.instance);
+    item =
+      own.length > 0
+        ? uptimeReportRemoval(
+            own,
+            own.length === facts.instances.length,
+            "app",
+            !own.includes(instance),
+          )
+        : {
+            ...uptimeReportRemoval([instance], facts.instances.length === 0, "app"),
+            state: "in-place",
+            reason: "Not on this server.",
+          };
   }
   const plan: HostPlan = {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,
     purpose: "setup",
     app,
-    steps: [item],
+    steps: [item, ...(former.length > 0 ? [uptimeReportRemoval(former, false, "app", true)] : [])],
     findings: [],
   };
   // Validate now so bad settings fail before anything is approved.
-  stepScripts(plan, item);
+  for (const step of plan.steps) stepScripts(plan, step);
   return plan;
 }
 
@@ -5483,7 +5629,7 @@ export function planRunner(
   facts: RunnerFacts,
   input: {
     app: string;
-    runner?: DesiredRunner;
+    runner?: AnyRunner;
     drills?: DesiredDrills;
     drillsStorageRoot?: string;
     drillImage: string;
@@ -5491,8 +5637,7 @@ export function planRunner(
 ): HostPlan {
   const f = RunnerFactsSchema.safeParse(facts);
   const app = AppNameSchema.safeParse(input.app);
-  const runner =
-    input.runner === undefined ? undefined : DesiredRunnerSchema.safeParse(input.runner);
+  const runner = input.runner === undefined ? undefined : AnyRunnerSchema.safeParse(input.runner);
   const drills =
     input.drills === undefined ? undefined : DesiredDrillsSchema.safeParse(input.drills);
   const storageRootValid =

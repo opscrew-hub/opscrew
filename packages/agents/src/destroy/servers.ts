@@ -6,7 +6,6 @@
  * private network and its filter, then OpsCrew's setup), through host plans approved by hash.
  */
 import { join } from "node:path";
-import { parseGitHubRepo } from "@opscrew/connector-github";
 import {
   appDirs,
   type HostFacts,
@@ -33,8 +32,8 @@ import { readStorageServers, removeStorageServerRecord } from "../design/storage
 import { publicSshHostPlan } from "../network";
 import { providerProfile } from "../providers";
 import { deletedStorageVolumes, storageVolumeName } from "../provision/servers";
-import { repositoryUrl } from "../runners";
-import { gitClient, type HostAdapterApi, withApprovals, writePlan } from "../shared";
+import { knownPlace, repositoryUrl } from "../runners";
+import { type HostAdapterApi, withApprovals, writePlan } from "../shared";
 import {
   approveAndApplyHostPlan,
   boundHostAdapter,
@@ -736,12 +735,12 @@ export async function reopenPublicSsh(
 }
 
 /**
- * The project's repository (its GitHub remote `origin`), so the host plans never touch another
+ * The project's repository (its remote `origin`), so the host plans never touch another
  * repository's runner; none without such a remote (they then leave every runner, and say so).
  */
 export async function project(deps: PhaseDeps): Promise<{ repositoryUrl?: string }> {
-  const remote = parseGitHubRepo((await gitClient(deps).remoteUrl("origin")) ?? "");
-  return remote === undefined ? {} : { repositoryUrl: repositoryUrl(remote) };
+  const place = await knownPlace(deps);
+  return place === undefined ? {} : { repositoryUrl: repositoryUrl(place) };
 }
 
 /**

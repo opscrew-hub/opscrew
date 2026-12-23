@@ -494,7 +494,7 @@ export async function destroyPortainer(
   );
   const token = requirePortainerToken(deps);
   if (cloudflare) await checkCloudflare(deps, plan, services);
-  const github: GitHubTarget = removeApp ? await resolveGitHub(deps, services) : {};
+  const github: GitHubTarget = removeApp ? await resolveGitHub(deps, plan, services) : {};
 
   // 3. Connect (pinned certificate) and inspect (read-only)
   const { client, facts } = await inspectRecordedPortainer(deps, {

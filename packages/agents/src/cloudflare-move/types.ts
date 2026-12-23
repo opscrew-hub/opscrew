@@ -44,6 +44,7 @@ export interface MoveServices
     | "askEnvBatch"
     // The server's GitHub Actions runner in a home server's host plan (the finish's updater).
     | "runnerGitHub"
+    | "gitPlatform"
     | "sleep"
     | "now"
   > {

@@ -52,7 +52,7 @@ const SERVER_ID = /^[A-Za-z0-9_-]+$/;
 
 const UptimeEntrySchema = z.looseObject({
   version: z.literal(1),
-  /** `owner/repo`. */
+  /** `owner/repo`, as {@link uptimeRepository} writes it. */
   repository: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
   app: z.string().min(1),
   environment: z.string().min(1),
@@ -154,13 +154,63 @@ export function uptimeSecretName(id: string): string {
   return `HOOK_${sha256Hex(id).slice(0, 16)}`;
 }
 
+/** An owner and a repository the Worker, its reports and the servers' script take as they are. */
+const PLAIN_REPOSITORY = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+/** A byte as {@link uptimeRepository} writes it: no GitHub owner has a dot. */
+const ENCODED_BYTE = /\.([0-9A-F]{2})/g;
+
+/**
+ * A repository (`<owner>/<repo>`) as entries and their ids hold it: always one slash, with letters,
+ * digits, `.`, `_` and `-` only, which is all that the Worker and the servers' script take. Every
+ * GitHub repository stays as it is. An owner with slashes or spaces (Azure DevOps'
+ * `<organization>/<project>`, a GitLab subgroup) is percent-encoded with `.` for `%`:
+ * `acme/My Project/web` is `acme.2FMy.20Project/web`. {@link uptimeLabel} reads it back.
+ */
+export function uptimeRepository(repository: string): string {
+  const slash = repository.lastIndexOf("/");
+  const owner = repository.slice(0, slash);
+  if (PLAIN_REPOSITORY.test(repository) && owner.search(ENCODED_BYTE) === -1) return repository;
+  return `${encodeSegment(owner)}/${encodeSegment(repository.slice(slash + 1))}`;
+}
+
+function encodeSegment(text: string): string {
+  return encodeURIComponent(text)
+    .replace(/[.!~*'()]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+    .replaceAll("%", ".");
+}
+
+function decodeSegment(text: string): string {
+  try {
+    return decodeURIComponent(text.replace(ENCODED_BYTE, "%$1"));
+  } catch {
+    return text; // Not one OpsCrew encoded.
+  }
+}
+
+/** An id's parts, with the owner and the repository under their own names. */
+function nameParts(id: string): string[] {
+  const parts = id.split("/");
+  const encoded = (parts[0] ?? "").search(ENCODED_BYTE) !== -1;
+  return encoded ? [...parts.slice(0, 2).map(decodeSegment), ...parts.slice(2)] : parts;
+}
+
+/** An entry's id with the repository under its own name: `acme/My Project/web/shop/prod`. */
+export function uptimeName(id: string): string {
+  return nameParts(id).join("/");
+}
+
+/** The id in an entry's key. */
+function idOf(key: string): string {
+  return key.slice(ENTRY_PREFIX.length);
+}
+
 /**
  * An entry's id (`<owner>/<repo>/<app>/<env>`, or its key) in words: `owner/repo (env)`, with the
- * app when it is not the repository's name.
+ * app when it is not the repository's name, and the repository under its own name
+ * ({@link uptimeRepository}).
  */
 export function uptimeLabel(idOrKey: string): string {
-  const id = idOrKey.startsWith(ENTRY_PREFIX) ? idOrKey.slice(ENTRY_PREFIX.length) : idOrKey;
-  const parts = id.split("/");
+  const parts = nameParts(idOrKey.startsWith(ENTRY_PREFIX) ? idOf(idOrKey) : idOrKey);
   const [owner, repo] = parts;
   const environment = parts.at(-1);
   const app = parts.slice(2, -1).join("/");
@@ -199,6 +249,13 @@ export interface UptimeDesired {
   id: string;
   /** Absent: remove this environment's entry (a destroy, or the runner back to `actions`). */
   entry?: UptimeEntry;
+  /**
+   * The entry this computer recorded for the environment, when the repository doesn't name it now
+   * (it had another owner or name), and the hostnames the environment checks: it goes with its
+   * secret in the same plan while it checks one of them. Otherwise another app may have it now, so
+   * it stays (`UptimePlan.kept`). Of one already gone, the leftover secret goes.
+   */
+  former?: { id: string; hostnames: readonly string[] };
   /** Only from destroy: may delete the Worker and the namespace when no other entry is left. */
   destroy?: true;
   /** The secret's value (JSON with the webhook's address), when given this run. Never hashed. */
@@ -247,6 +304,8 @@ export interface UptimePlan {
   expect: { others: string[]; sha256: string | null; namespaceId: string | null };
   /** Any finding means the plan cannot be applied. */
   findings: UptimeFinding[];
+  /** The recorded entry (`desired.former`) that stays, and the hostnames it checks. */
+  kept?: { key: string; hostnames: string[] };
   /** It deletes the Worker or the namespace: only with `desired.destroy`. */
   destroys: boolean;
   /**
@@ -435,6 +494,21 @@ function keepSince(entry: UptimeEntry, stored: UptimeEntry | undefined): UptimeE
   };
 }
 
+/** True when `entry` checks one of `hostnames`. */
+function checksOneOf(entry: UptimeEntry, hostnames: readonly string[]): boolean {
+  return entry.hosts.some(({ hostname }) => hostnames.includes(hostname));
+}
+
+/** The removal of the entry `id` and its secret, each when the account has it. */
+function removalOf(facts: UptimeFacts, id: string): UptimeChange[] {
+  const key = uptimeEntryKey(id);
+  const secret = uptimeSecretName(id);
+  return [
+    ...(facts.entries[key] !== undefined ? [{ kind: "delete-entry" as const, key }] : []),
+    ...(facts.secrets?.includes(secret) ? [{ kind: "delete-secret" as const, name: secret }] : []),
+  ];
+}
+
 /**
  * Pure: the changes, blocking findings and the plan's SHA-256 (`plan.hash`). Only the live test
  * passes `liveTest`, which allows the entry's `heartbeatMinutes`.
@@ -447,8 +521,21 @@ export function planUptime(
   checkDesired(desired);
   const key = uptimeEntryKey(desired.id);
   const secret = uptimeSecretName(desired.id);
+  // An entry to write under the same id is this environment's own.
+  const recorded =
+    desired.entry !== undefined && desired.former?.id === desired.id ? undefined : desired.former;
+  const recordedKey = recorded === undefined ? undefined : uptimeEntryKey(recorded.id);
+  const found = recordedKey === undefined ? undefined : facts.entries[recordedKey];
+  const kept =
+    recordedKey !== undefined &&
+    found !== undefined &&
+    !checksOneOf(found, recorded?.hostnames ?? [])
+      ? { key: recordedKey, hostnames: found.hosts.map((h) => h.hostname) }
+      : undefined;
+  const former = kept === undefined ? recorded?.id : undefined;
+  const own = [key, recordedKey].filter((k) => k !== kept?.key);
   const others = Object.keys(facts.entries)
-    .filter((k) => k !== key)
+    .filter((k) => !own.includes(k))
     .sort();
   const expect = { others, sha256: facts.sha256, namespaceId: facts.namespaceId };
   const changes: UptimeChange[] = [];
@@ -473,6 +560,8 @@ export function planUptime(
     for (const report of reportsOf(facts.reports, desired.id)) {
       if (!listed.has(report)) changes.push({ kind: "delete-report", key: report });
     }
+    // Last, so the environment is checked all the time.
+    if (former !== undefined) changes.push(...removalOf(facts, former));
     if (facts.accountSubdomain === null) {
       findings.push({
         code: "workers-dev-missing",
@@ -493,8 +582,8 @@ export function planUptime(
       findings.push(tooManyHostnames(counted, entry.hosts.length));
     }
   } else {
-    if (facts.entries[key] !== undefined) changes.push({ kind: "delete-entry", key });
-    if (facts.secrets?.includes(secret)) changes.push({ kind: "delete-secret", name: secret });
+    if (kept?.key !== key) changes.push(...removalOf(facts, desired.id));
+    if (former !== undefined && former !== desired.id) changes.push(...removalOf(facts, former));
     // Only a destroy that leaves no entry deletes the shared pieces; provision never does.
     if (desired.destroy === true && others.length === 0) {
       if (facts.secrets !== null) changes.push({ kind: "delete-script" });
@@ -507,6 +596,7 @@ export function planUptime(
     changes,
     expect,
     findings,
+    ...(kept === undefined ? {} : { kept }),
     destroys: changes.some((c) => c.kind === "delete-script" || c.kind === "delete-namespace"),
     reportUrl:
       facts.accountSubdomain === null
@@ -576,8 +666,13 @@ function changeText(change: UptimeChange, plan: UptimePlan): string {
       return `Write the entry of ${label}: check ${listText(change.entry.hosts.map((h) => `${h.hostname}${h.healthPath}`))} and post to ${WEBHOOKS[change.entry.webhook]}${serversText(change.entry)}.`;
     case "delete-report":
       return `Delete the last report of the server ${change.key.slice(uptimeReportKey(plan.id, "").length)}, which no longer reports for ${label}.`;
-    case "delete-entry":
-      return `Delete the entry of ${label}, what the Worker keeps for it and its servers' last reports.`;
+    case "delete-entry": {
+      const earlier =
+        change.key === uptimeEntryKey(plan.id)
+          ? ""
+          : " (this environment's entry under the repository's earlier address)";
+      return `Delete the entry of ${uptimeLabel(change.key)}${earlier}, what the Worker keeps for it and its servers' last reports.`;
+    }
     case "delete-secret":
       return `Delete the Worker secret ${change.name}.`;
     case "delete-script":
@@ -585,6 +680,17 @@ function changeText(change: UptimeChange, plan: UptimePlan): string {
     case "delete-namespace":
       return `Delete the Workers KV namespace ${NAMESPACE}.`;
   }
+}
+
+/**
+ * Why the entry this computer recorded for the environment stays (`plan.kept`), and how to delete it
+ * by hand if it is the environment's own after all; `undefined` when none stays.
+ */
+export function uptimeKeptNote(plan: UptimePlan): string | undefined {
+  if (plan.kept === undefined) return undefined;
+  const { key, hostnames } = plan.kept;
+  const id = idOf(key);
+  return `The entry of ${uptimeLabel(key)}, which this computer recorded for this environment, stays: it checks ${listText(hostnames)}, none of this environment's hostnames, so another app may use it now. OpsCrew forgets it with this run. If it is this environment's old entry (its domain changed too), delete it in the Cloudflare dashboard: in Storage & Databases → Workers KV → ${NAMESPACE}, every key with ${id} in its name, and in the settings of the Worker ${WORKER}, the secret ${uptimeSecretName(id)}.`;
 }
 
 /**
@@ -598,8 +704,10 @@ export function describeUptimePlan(plan: UptimePlan): string {
   for (const finding of plan.findings) {
     lines.push(`  ! ${finding.message}`, `      ${finding.hint}`);
   }
+  const kept = uptimeKeptNote(plan);
   if (plan.expect.others.length > 0) {
     lines.push(`Keeps the entries of: ${plan.expect.others.map(uptimeLabel).join(", ")}.`);
+    if (kept !== undefined) lines.push(kept);
   } else if (!plan.destroys && plan.changes.some((c) => c.kind === "delete-entry")) {
     lines.push(
       `The Worker ${WORKER}, its trigger and the KV namespace ${NAMESPACE} stay, with no entry: they cost nothing, the next app reuses them, and the last app's destroy removes them.`,
@@ -611,10 +719,16 @@ export function describeUptimePlan(plan: UptimePlan): string {
 
 // --- Apply ---------------------------------------------------------------------------------------
 
-/** What the apply reads again, in the plan's terms: `own` is the environment's key. */
-function expectOf(read: SharedRead, own: string): UptimePlan["expect"] {
+/** The environment's own keys in the plan: its entry's, and the earlier one the plan removes. */
+function ownKeys(plan: UptimePlan): string[] {
+  const removed = plan.changes.flatMap((c) => (c.kind === "delete-entry" ? [c.key] : []));
+  return [uptimeEntryKey(plan.id), ...removed].filter((k) => !plan.expect.others.includes(k));
+}
+
+/** What the apply reads again, in the plan's terms: `own` are the environment's keys. */
+function expectOf(read: SharedRead, own: readonly string[]): UptimePlan["expect"] {
   return {
-    others: read.keys.filter((k) => k !== own),
+    others: read.keys.filter((k) => !own.includes(k)),
     sha256: read.sha256,
     namespaceId: read.namespaceId,
   };
@@ -644,6 +758,26 @@ function staleReason(
   return words.length > 0 ? listText(words) : undefined;
 }
 
+/**
+ * Why the recorded entry the plan deletes is no longer this environment's: since the plan, another
+ * app wrote its own there (undefined: it still checks one of the environment's hostnames, or none
+ * is deleted).
+ */
+async function takenReason(
+  client: CloudflareClient,
+  plan: UptimePlan,
+  { former }: UptimeDesired,
+): Promise<string | undefined> {
+  if (former === undefined || plan.expect.namespaceId === null) return undefined;
+  const key = uptimeEntryKey(former.id);
+  if (!plan.changes.some((c) => c.kind === "delete-entry" && c.key === key)) return undefined;
+  const text = await client.getKv(plan.accountId, plan.expect.namespaceId, key);
+  if (text === undefined) return undefined;
+  return checksOneOf(readValue(UptimeEntrySchema, text, key), former.hostnames)
+    ? undefined
+    : `the entry of ${uptimeLabel(key)} checks other hostnames now`;
+}
+
 /** The given script, secret and id are the plan's; a deleting plan comes only from a destroy. */
 function checkGiven(plan: UptimePlan, desired: UptimeDesired): void {
   const mismatch = (what: string) =>
@@ -653,7 +787,11 @@ function checkGiven(plan: UptimePlan, desired: UptimeDesired): void {
   if (desired.id !== plan.id) {
     throw mismatch(`This uptime plan is for ${plan.id}, not ${desired.id}`);
   }
+  const given = [desired.id, desired.former?.id].flatMap((id) => (id ? [uptimeEntryKey(id)] : []));
   for (const change of plan.changes) {
+    if (change.kind === "delete-entry" && !given.includes(change.key)) {
+      throw mismatch(`This uptime plan deletes the entry of ${uptimeLabel(change.key)}`);
+    }
     if (change.kind === "upload-script" && sha256Hex(desired.script.content) !== change.sha256) {
       throw mismatch("The Worker's script given is not the one this uptime plan uploads");
     }
@@ -692,8 +830,8 @@ async function createNamespace(client: CloudflareClient, accountId: string): Pro
  * Applies an approved plan, in its order: throws OpsCrewError PLAN_HASH_MISMATCH when
  * `approvedHash` differs or the script, secret or id given is not the plan's, PHASE_PRECONDITION
  * when the plan has findings or the account changed since the plan (nothing written), and
- * UptimeApplyError {applied} when a change fails part-way or, at the end, the environment's entry
- * or secret is missing. Every write is sent once. Just before deleting the Worker or the
+ * UptimeApplyError {applied} when a change fails part-way or, before an earlier entry goes and at
+ * the end, the environment's entry or secret is missing. Every write is sent once. Just before deleting the Worker or the
  * namespace, the entries are listed again: with another one there, both stay, and `notes` says so.
  */
 export async function applyUptime(
@@ -718,8 +856,10 @@ export async function applyUptime(
   }
   checkGiven(plan, desired);
   const { accountId } = plan;
-  const own = uptimeEntryKey(plan.id);
-  const reason = staleReason(plan.expect, expectOf(await readShared(client, accountId), own));
+  const own = ownKeys(plan);
+  const reason =
+    staleReason(plan.expect, expectOf(await readShared(client, accountId), own)) ??
+    (await takenReason(client, plan, desired));
   if (reason !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -734,6 +874,7 @@ export async function applyUptime(
   const notes: string[] = [];
   let namespaceId = plan.expect.namespaceId;
   let keep: boolean | undefined;
+  let written = false;
   const ns = () => namespaceId as string;
   try {
     for (const change of plan.changes) {
@@ -780,13 +921,19 @@ export async function applyUptime(
           await client.deleteKv(accountId, ns(), change.key);
           break;
         case "delete-entry": {
+          // The earlier entry goes only once the new one is there with its secret.
+          if (desired.entry !== undefined && !written) {
+            await checkWritten(client, plan, ns());
+            written = true;
+          }
           // Listed now, so a report written since the plan goes too. The reports and the state
           // first: a stop before the entry goes leaves it, so the next plan deletes them all.
-          const listed = await client.listKvKeys(accountId, ns(), uptimeReportKey(plan.id, ""));
-          for (const report of reportsOf(listed, plan.id)) {
+          const id = idOf(change.key);
+          const listed = await client.listKvKeys(accountId, ns(), uptimeReportKey(id, ""));
+          for (const report of reportsOf(listed, id)) {
             await client.deleteKv(accountId, ns(), report);
           }
-          await client.deleteKv(accountId, ns(), uptimeStateKey(plan.id));
+          await client.deleteKv(accountId, ns(), uptimeStateKey(id));
           await client.deleteKv(accountId, ns(), change.key);
           break;
         }
@@ -817,7 +964,7 @@ export async function applyUptime(
 async function keptFor(
   client: CloudflareClient,
   accountId: string,
-  own: string,
+  own: readonly string[],
   notes: string[],
 ): Promise<boolean> {
   const { others } = expectOf(await readShared(client, accountId), own);

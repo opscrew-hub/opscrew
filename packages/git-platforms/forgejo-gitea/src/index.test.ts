@@ -89,6 +89,42 @@ describe("parseForgejoRemote & parseGiteaRemote", () => {
     );
   });
 
+  it("gives an http:// origin the https port of the user's setting, never its own port", () => {
+    for (const [parse, variable] of [
+      [parseForgejoRemote, "FORGEJO_HOST"],
+      [parseGiteaRemote, "GITEA_HOST"],
+    ] as const) {
+      const url = "http://git.example.com:8080/team/app.git";
+      expect(parse(url, { [variable]: "https://git.example.com:3000/" })?.host).toBe(
+        "git.example.com:3000",
+      );
+      expect(parse(url, { [variable]: "git.example.com" })).toMatchObject({
+        host: "git.example.com",
+        fullPath: "team/app",
+      });
+      // An https origin keeps the port it has.
+      expect(
+        parse("https://Git.Example.com:3443/team/app.git", { [variable]: "git.example.com" })?.host,
+      ).toBe("git.example.com:3443");
+    }
+  });
+
+  it("gives an SSH remote the https port of the user's setting for the same host", () => {
+    for (const [parse, variable] of [
+      [parseForgejoRemote, "FORGEJO_HOST"],
+      [parseGiteaRemote, "GITEA_HOST"],
+    ] as const) {
+      const env = { [variable]: "https://git.example.com:3000/" };
+      for (const url of [
+        "git@git.example.com:team/app.git",
+        "ssh://git@git.example.com:2222/team/app.git",
+      ]) {
+        expect(parse(url, env)?.host, url).toBe("git.example.com:3000");
+      }
+      expect(parse("git@other.example.com:team/app.git", env)).toBeUndefined();
+    }
+  });
+
   it("formats container image names for default and custom registry hosts", () => {
     expect(forgeContainerImage({ host: "codeberg.org", fullPath: "Alice/Demo" })).toBe(
       "codeberg.org/alice/demo",
@@ -103,19 +139,43 @@ describe("parseForgejoRemote & parseGiteaRemote", () => {
   });
 });
 
+describe("the environment's tokens", () => {
+  it("go only to the public host and the user's own", async () => {
+    const runner = { run: () => Promise.reject(new Error("not asked")) };
+    for (const [definition, id, publicHost] of [
+      [forgejoDefinition, "FORGEJO", "codeberg.org"],
+      [giteaDefinition, "GITEA", "gitea.com"],
+    ] as const) {
+      const token = fakeSecret("forgejo-token", id);
+      const env = { [`${id}_TOKEN`]: token };
+      const own = `${id.toLowerCase()}.example.com`;
+      expect(await definition.resolveToken(env, runner, publicHost)).toBe(token);
+      await expect(definition.resolveToken(env, runner, own)).rejects.toMatchObject({
+        code: "CREDENTIALS_MISSING",
+        hint: expect.stringContaining(`set ${id}_HOST=${own}`),
+      });
+      const named = { ...env, [`${id}_HOST`]: own };
+      expect(await definition.resolveToken(named, runner, own)).toBe(token);
+    }
+  });
+});
+
 describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
   const forgejoToken = fakeSecret("forgejo-token");
   const giteaToken = fakeSecret("gitea-token");
 
-  it("handles Forgejo GET registration-token, dispatch return_run_info, and ActionRun fields", async () => {
+  it("registers a Forgejo runner through the API, and handles dispatch return_run_info, and ActionRun fields", async () => {
     const remote = parseForgejoRemote("https://codeberg.org/alice/demo.git");
     if (!remote) throw new Error("expected Forgejo remote");
     const { fetch, requests } = makeFakeFetch((req) => {
       if (req.method === "GET" && req.url.endsWith("/api/v1/user")) {
         return { status: 200, body: { login: "alice" } };
       }
-      if (req.method === "GET" && req.url.endsWith("/actions/runners/registration-token")) {
-        return { status: 200, body: { token: "fj-reg-token" } };
+      if (req.method === "POST" && req.url.endsWith("/repos/alice/demo/actions/runners")) {
+        return { status: 201, body: { id: 8, uuid: "runner-uuid", token: "fj-runner-token" } };
+      }
+      if (req.method === "GET" && req.url.endsWith("/api/v1/version")) {
+        return { status: 200, body: { version: "15.0.4+gitea-1.22.0" } };
       }
       if (
         req.method === "POST" &&
@@ -164,11 +224,15 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
     const envCap = await client.environmentCapability(remote);
     expect(envCap.available).toBe(false);
 
-    const reg = await client.createRunnerToken(remote);
-    expect(reg.token).toBe("fj-reg-token");
-    expect(
-      requests.find((r) => r.url.endsWith("/actions/runners/registration-token"))?.method,
-    ).toBe("GET");
+    expect(await client.createRunnerToken(remote, { description: "demo-prod" })).toEqual({
+      token: "fj-runner-token",
+      runnerId: 8,
+      runnerUuid: "runner-uuid",
+    });
+    expect(requests.find((r) => r.url.endsWith("/actions/runners"))?.body).toMatchObject({
+      name: "demo-prod",
+    });
+    expect(await client.hostVersion?.(remote)).toBe("15.0.4+gitea-1.22.0");
 
     await expect(client.triggerPipeline(remote, { ref: "main" })).rejects.toThrow(
       /workflowFile is required/,
@@ -241,15 +305,13 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
         };
       }
       if (req.method === "GET" && req.url.includes("/actions/runners")) {
-        return {
-          status: 200,
-          body: {
-            total_count: 1,
-            runners: [
-              { id: 5, name: "srv-1", status: "idle", busy: false, labels: ["opscrew-app-prod"] },
-            ],
-          },
-        };
+        const runners = {
+          "1": [
+            { id: 5, name: "srv-1", status: "idle", busy: false, labels: ["opscrew-app-prod"] },
+          ],
+          "2": [{ id: 6, name: "srv-2", status: "offline", busy: false, labels: [] }],
+        }[new URL(req.url).searchParams.get("page") ?? ""];
+        return { status: 200, body: { total_count: 2, runners: runners ?? [] } };
       }
       return { status: 404 };
     });
@@ -284,6 +346,7 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
     const runners = await client.listRunners(remote);
     expect(runners).toEqual([
       { id: 5, name: "srv-1", online: true, busy: false, labels: ["opscrew-app-prod"] },
+      { id: 6, name: "srv-2", online: false, busy: false, labels: [] },
     ]);
   });
 

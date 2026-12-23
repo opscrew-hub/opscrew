@@ -49,13 +49,22 @@ export function buildStatusLines(
 export function supplyChainLines(plan: Pick<DeployPlan, "supplyChain" | "cicd">): string[] {
   const { deployTags, imageRetention } = plan.cicd;
   const publicLog = signingPublicLog(undefined);
+  const onGitHub = plan.cicd.provider === "github-actions";
   return [
-    plan.supplyChain.sign
-      ? `Image signing: on. Each image gets a keyless cosign signature. ${publicLog}`
-      : `Image signing: off (the default). Set supplyChain.sign: true in opscrew/plan.yaml to sign each image with cosign. ${publicLog}`,
-    deployTags.enabled
-      ? `Deploy tags: on. Each healthy deploy tags its commit deploy-<UTC time>${deployTags.release ? " and gets a GitHub Release naming the image digest" : ""}.`
-      : "Deploy tags: off (the default). Set cicd.deployTags.enabled: true in opscrew/plan.yaml to tag each healthy deploy.",
+    !onGitHub
+      ? plan.supplyChain.sign
+        ? "Image signing: NOT done, although supplyChain.sign is true. It works only for a repository on GitHub."
+        : "Image signing: off. It works only for a repository on GitHub."
+      : plan.supplyChain.sign
+        ? `Image signing: on. Each image gets a keyless cosign signature. ${publicLog}`
+        : `Image signing: off (the default). Set supplyChain.sign: true in opscrew/plan.yaml to sign each image with cosign. ${publicLog}`,
+    !onGitHub
+      ? deployTags.enabled
+        ? "Deploy tags: not made, although cicd.deployTags.enabled is true. They work only for a repository on GitHub."
+        : "Deploy tags: off. They work only for a repository on GitHub."
+      : deployTags.enabled
+        ? `Deploy tags: on. Each healthy deploy tags its commit deploy-<UTC time>${deployTags.release ? " and gets a GitHub Release naming the image digest" : ""}.`
+        : "Deploy tags: off (the default). Set cicd.deployTags.enabled: true in opscrew/plan.yaml to tag each healthy deploy.",
     imageRetention.enabled
       ? `Image retention: keeps the newest ${imageRetention.keep} deployed images in GitHub's container registry, never the running or the previous one (cicd.imageRetention in opscrew/plan.yaml).`
       : "Image retention: off. Every deployed image stays in GitHub's container registry (cicd.imageRetention in opscrew/plan.yaml).",

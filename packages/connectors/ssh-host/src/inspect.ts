@@ -73,6 +73,7 @@ import {
   type HostFacts,
   HostFactsSchema,
   HostRecordSchema,
+  type RunnerFact,
   type RunnerFacts,
   RunnerFactsSchema,
   type UptimeReportFacts,
@@ -161,6 +162,7 @@ import {
 
 export { privilegeProbeScript, probePrivilege };
 
+import { PLATFORM_RUNNERS_LOOP, parsePlatformRunners } from "./platform-runner";
 import { asDeployUser, asLogin, asRoot, buildScript } from "./shell";
 import {
   SSH_FIREWALL_FUNCTIONS,
@@ -470,10 +472,11 @@ done`;
  * deploy (a server OpsCrew created). Not yet checked on a real server (spike item 4): `.runner`,
  * and that `--version` prints only the version.
  */
-const RUNNERS_SNIPPET = `${APP_NAME_FN}
+const RUNNERS_HEAD = `${APP_NAME_FN}
 if [ "$(id -u)" = 0 ]; then as_deploy() { runuser -u deploy -- "$@"; }; else as_deploy() { "$@"; }; fi
 uid=$(id -u deploy 2>/dev/null) || uid=''
-units="$(getent passwd deploy | cut -d: -f6)/.config/systemd/user"
+units="$(getent passwd deploy | cut -d: -f6)/.config/systemd/user"`;
+const RUNNERS_SNIPPET = `${RUNNERS_HEAD}
 if [ -n "$uid" ] && [ -d "${RUNNERS_DIR}" ] && [ ! -L "${RUNNERS_DIR}" ]; then
   for d in "${RUNNERS_DIR}"/*; do
     app_name "\${d##*/}" || continue
@@ -884,6 +887,7 @@ export const INSPECT_SECTIONS: readonly (readonly [string, string])[] = [
   ["addons", ADDONS_SNIPPET],
   ["monitoring", MONITORING_SNIPPET],
   ["runners", RUNNERS_SNIPPET],
+  ["platform-runners", `${RUNNERS_HEAD}\n${PLATFORM_RUNNERS_LOOP}`],
   ["previews", PREVIEWS_SNIPPET],
   ["snapshot-schedules", SNAPSHOT_SCHEDULES_SNIPPET],
   ["snapshot-dirs", SNAPSHOT_DIRS_SNIPPET],
@@ -979,7 +983,9 @@ export function inspectScript(): string {
  * the server's first boot made `/srv/runners` deploy's and lets deploy linger.
  */
 const RUNNER_SECTIONS = [
-  ...INSPECT_SECTIONS.filter(([name]) => ["dpkg-arch", "runners", "drills"].includes(name)),
+  ...INSPECT_SECTIONS.filter(([name]) =>
+    ["dpkg-arch", "runners", "platform-runners", "drills"].includes(name),
+  ),
   [
     "runners-prepared",
     `[ -d "${RUNNERS_DIR}" ] && [ ! -L "${RUNNERS_DIR}" ] && [ -w "${RUNNERS_DIR}" ] && [ -e /var/lib/systemd/linger/deploy ]`,
@@ -1030,6 +1036,14 @@ function section(sections: Map<string, Section>, name: string): Section {
 function ok(sections: Map<string, Section>, name: string): string {
   const found = section(sections, name);
   return found.exit === 0 ? found.text : "";
+}
+
+/** Every app's runner: another platform's where its folder says so, GitHub's otherwise. */
+function allRunners(sections: Map<string, Section>): RunnerFact[] {
+  const others = parsePlatformRunners(section(sections, "platform-runners").text);
+  return parseRunners(section(sections, "runners").text).map(
+    (runner) => others.find((other) => other.app === runner.app) ?? runner,
+  );
 }
 
 /** Whether `/etc/docker/daemon.json` is absent, OpsCrew's settings (as JSON), or the user's. */
@@ -1338,7 +1352,7 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
         }
       : {}),
     ...(monitoring.alloy === undefined ? {} : { alloy: monitoring.alloy }),
-    runners: parseRunners(text("runners")),
+    runners: allRunners(sections),
     previews: parsePreviews(text("previews")),
     snapshotSchedules: parseAppNames(text("snapshot-schedules")),
     snapshotDirs: parseAppNames(text("snapshot-dirs")),
@@ -1542,7 +1556,7 @@ export async function inspectRunners(remote: RemoteExec): Promise<RunnerFacts> {
   const sections = splitSections(result.stdout);
   const parsed = RunnerFactsSchema.safeParse({
     arch: ok(sections, "dpkg-arch").trim(),
-    runners: parseRunners(section(sections, "runners").text),
+    runners: allRunners(sections),
     drills: parseDrills(section(sections, "drills").text),
     prepared: section(sections, "runners-prepared").exit === 0,
   });

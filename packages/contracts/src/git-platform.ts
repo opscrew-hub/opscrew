@@ -122,16 +122,26 @@ export interface GitPlatformRunnerInfo {
 
 /** Result of creating a runner registration / authentication token on the platform. */
 export interface GitPlatformRunnerToken {
-  /** Short-lived registration token (GitHub) or `glrt-` authentication token (GitLab). */
+  /** Registration token (GitHub, Gitea) or the runner's own token (GitLab's `glrt-`, Forgejo). */
   token: string;
-  /** Runner id when created up-front (GitLab `POST /user/runners`). */
+  /** Runner id when created up-front (GitLab `POST /user/runners`, Forgejo `POST .../actions/runners`). */
   runnerId?: number;
+  /** The name Forgejo knows the runner by when it connects. */
+  runnerUuid?: string;
 }
 
 /** Unified platform API implemented by each git platform package. */
 export interface GitPlatformClient {
   whoAmI(): Promise<string>;
   getRepo(remote: GitPlatformRemote): Promise<GitPlatformRepoInfo>;
+  /**
+   * Creates an empty repository, always private and without a first commit, for the token's user
+   * or the organisation or group `owner` (feature 102). Absent where OpsCrew can't publish to the
+   * platform; a platform with it also has {@link repositoryIsEmpty}.
+   */
+  createRepository?(input: { owner?: string; name: string }): Promise<GitPlatformRepoInfo>;
+  /** Whether the repository has no commits; undefined when the token sees no such repository. */
+  repositoryIsEmpty?(remote: GitPlatformRemote): Promise<boolean | undefined>;
 
   findOpenChangeRequest(
     remote: GitPlatformRemote,
@@ -197,6 +207,9 @@ export interface GitPlatformClient {
   getPipelineRun(remote: GitPlatformRemote, runId: number): Promise<GitPlatformPipelineRun>;
   retryPipelineRun(remote: GitPlatformRemote, runId: number): Promise<void>;
 
+  /** The version of the instance `remote` is on, where a runner OpsCrew installs needs a minimum one. */
+  hostVersion?(remote: GitPlatformRemote): Promise<string>;
+  /** Every runner registered for this repository, and no shared one. */
   listRunners(remote: GitPlatformRemote): Promise<GitPlatformRunnerInfo[]>;
   createRunnerToken(
     remote: GitPlatformRemote,
@@ -244,10 +257,17 @@ export interface GitPlatformDefinition {
     appKey?: string,
     registryHost?: string,
   ): string;
-  /** Resolves an API token from `env` or the platform's CLI if installed. */
+  /**
+   * The API token for `host` (absent: {@link defaultHost}) from `env` or the platform's CLI if
+   * installed. Each token goes only to its own host: one the CLI keeps for another host is never
+   * given, and one in `env` only for the default host or the host the user set in
+   * `<PLATFORM>_HOST`.
+   * @throws OpsCrewError `CREDENTIALS_MISSING` when `env` has a token and `host` is neither.
+   */
   resolveToken(
     env: Record<string, string | undefined>,
     runner: CommandRunner,
+    host?: string,
   ): Promise<string | undefined>;
   /** Builds the connector (credential verifier + platform client). */
   createConnector(deps: GitPlatformConnectorDeps): GitPlatformConnector;

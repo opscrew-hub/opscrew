@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
-import { exists, lowerFirst, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
+import { exists, listText, lowerFirst, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
 import { cloudTarget, runnerLabel } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -29,6 +29,7 @@ import { removeMailcowSecrets } from "../provision/mailcow-secrets";
 import { placeWords } from "../retarget/sides";
 import {
   deleteRegistrations,
+  plannedWording,
   planWhere,
   removeMachineRunners,
   requireIdleRunners,
@@ -79,6 +80,7 @@ import {
   deploySecretsLeft,
   type GitHubTarget,
   nothingDeployed,
+  onGitHub,
   pauseCheckForTeardown,
   recordTeardown,
   removeDeploySecrets,
@@ -724,7 +726,7 @@ async function destroyDeployment(
   // 2. Credentials
   const usesCloudflare = plan.dns.provider === "cloudflare";
   deps.reporter.step(
-    `Checking your ${profile.displayName}${plan.mailServer !== undefined ? (usesCloudflare ? " and Cloudflare" : "") : `${usesCloudflare ? ", Cloudflare" : ""} and GitHub`} access`,
+    `Checking your ${listText([profile.displayName, ...(usesCloudflare ? ["Cloudflare"] : []), ...(onGitHub(plan) ? ["GitHub"] : [])])} access`,
   );
   await checkProvider(deps, provider, services);
   // The extra servers at another provider are deleted too: that provider's token as well.
@@ -733,17 +735,15 @@ async function destroyDeployment(
     await checkProvider(deps, cloud, services);
   }
   await checkCloudflare(deps, plan, services);
-  // A mail server has no deploy workflow, so GitHub holds nothing of it.
-  const github = plan.mailServer === undefined ? await resolveGitHub(deps, services) : {};
-  // The server's runner: its registration is deleted through GitHub's API before the server, so
+  const github = await resolveGitHub(deps, plan, services);
+  // The server's runner: its registration is deleted through its Git platform's API before the server, so
   // a missing token, or a runner GitHub would not delete because it runs a job, stops here, before
   // anything changes.
   const { flag } = await planWhere(deps.paths.root, plan);
   const command = `opscrew destroy${flag}`;
+  const words = plannedWording(plan);
   const runnerRepo =
-    plan.environment?.runner === "server"
-      ? await runnerRepository(deps, services.runnerGitHub)
-      : undefined;
+    plan.environment?.runner === "server" ? await runnerRepository(deps, services) : undefined;
   if (runnerRepo !== undefined) await requireIdleRunners(runnerRepo, plan, command);
 
   // 3. Engine, state encryption, init
@@ -799,7 +799,7 @@ async function destroyDeployment(
     // Without the address OpsCrew cannot tell this server's runner from another's: never by the
     // label alone, so none is deleted.
     deps.reporter.warn(
-      `OpsCrew does not know the server's address on this computer, so it cannot tell which registration at GitHub is this server's runner and deletes none. Once the server is gone, remove the offline runner with the label ${runnerLabel(plan)} under the repository's Settings → Actions → Runners.`,
+      `OpsCrew does not know the server's address on this computer, so it cannot tell which registration at ${words.name} is this server's runner and deletes none. Once the server is gone, remove the offline runner with the label ${runnerLabel(plan)} ${words.settings}.`,
     );
   } else if (runnerRepo !== undefined && address !== undefined) {
     // This server's runner only: its exact name (from the login's host) and the environment's label.
@@ -811,7 +811,7 @@ async function destroyDeployment(
       });
       if (deleted > 0) {
         deps.reporter.info(
-          "Deleted the server's runner at GitHub; the runner itself goes with the server.",
+          `Deleted the server's runner at ${words.name}; the runner itself goes with the server.`,
         );
       }
     };

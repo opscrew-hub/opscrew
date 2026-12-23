@@ -39,10 +39,11 @@ import type { MoveEnvironment, MoveSession, StepStop } from "./types";
  * B's client for Cloudflare's IP ranges (read without a token).
  */
 function ownServices(session: MoveSession): ProvisionServices {
-  const { own, runnerGitHub, sleep, now } = session.services;
+  const { own, runnerGitHub, gitPlatform, sleep, now } = session.services;
   return {
     ...(own === undefined ? {} : { own }),
     ...(runnerGitHub === undefined ? {} : { runnerGitHub }),
+    ...(gitPlatform === undefined ? {} : { gitPlatform }),
     ...(sleep === undefined ? {} : { sleep }),
     ...(now === undefined ? {} : { now }),
     cloudflare: session.accounts.b.client,

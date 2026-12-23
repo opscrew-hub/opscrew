@@ -2,6 +2,7 @@ import type { CloudflareClient } from "@opscrew/connector-cloudflare";
 import { readNetworkFilter } from "@opscrew/connector-ssh-host";
 import type {
   CheckResult,
+  GitPlatformClient,
   PolicyResult,
   RemoteExec,
   Scanner,
@@ -144,6 +145,8 @@ export interface RunSecureOptions {
   localhost?: LocalhostServices;
   /** GitHub's runner API for a self-hosted runner (default: the client of the user's token). */
   runnerGitHub?: RunnerGitHubApi;
+  /** The Git platform's API for a self-hosted runner elsewhere (default: the user's token). */
+  gitPlatform?: GitPlatformClient | null;
   /** The shell on an extra server, by its address (default: `serverRemote`). */
   serverRemote?: (host: string) => RemoteExec;
   /** Reads the private network's filter on a server (feature 018); none: not checked. */
@@ -709,7 +712,7 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
       ...(options.offline !== undefined ? { offline: options.offline } : {}),
     })),
     // A self-hosted runner: online, current, and never open to outside contributors (FR-1530).
-    ...(await runnerChecks(deps, plan, options.runnerGitHub)),
+    ...(await runnerChecks(deps, plan, options)),
     // The private network's grants and public SSH (feature 018).
     ...networkListing(plan),
   ];

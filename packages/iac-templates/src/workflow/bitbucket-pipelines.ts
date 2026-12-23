@@ -10,7 +10,7 @@ import { REGISTRY_USER_SECRET } from "./azure-pipelines";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gitlabEnvironmentName } from "./gitlab";
 import { dockerBuildLines, GUARD_FUNCTIONS, labelLines, serverSteps } from "./pipeline-shell";
-import { deploySecretName, environmentName, environmentTag, healthPath } from "./shared";
+import { cpuCheck, deploySecretName, environmentName, environmentTag, healthPath } from "./shared";
 import { templateOf } from "./template";
 
 /** Bitbucket Packages native container registry hostname (Standard/Premium monthly plans). */
@@ -153,6 +153,11 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     services: ["docker"],
     script: [
       "set -eu",
+      cpuCheck(
+        plan,
+        () =>
+          "Bitbucket's own runners build it, so deploy to a server with this runner's CPU type, or from a repository on another Git host.",
+      ),
       dockerConfig,
       ...registrySetup,
       ...guards('safe_word BITBUCKET_COMMIT "$BITBUCKET_COMMIT"'),

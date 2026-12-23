@@ -188,6 +188,7 @@ import {
 } from "../shared";
 import { recordGeneratedEntries } from "../shared/app-secrets";
 import { reasonOf } from "../shared/errors";
+import { gitHubOnlySettingWarnings, withInstanceHost } from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
 import type { OwnServerSession } from "../shared/own-server";
 import { requireSecondAppFits } from "../shared/own-server-design";
@@ -2466,18 +2467,22 @@ async function design(
   const added = fromSource?.added ?? ownAdded;
   // The scheduled check: on for prod and off elsewhere, unless the plan already says; the
   // snapshots: the previous plan's, else proposed on an own server or Portainer (FR-2410).
-  const kept = withCaddyMemory(
-    withDesignedSnapshots(
-      withDesignedCheck(
-        name === "prod" && source === undefined
-          ? own
-          : environmentPlan(shared, source, keep, paths),
-        name,
+  // Forgejo's or Gitea's workflow names its instance: the one origin is on.
+  const kept = await withInstanceHost(
+    deps,
+    withCaddyMemory(
+      withDesignedSnapshots(
+        withDesignedCheck(
+          name === "prod" && source === undefined
+            ? own
+            : environmentPlan(shared, source, keep, paths),
+          name,
+        ),
+        previous,
+        requirements,
       ),
-      previous,
-      requirements,
+      caddyMb,
     ),
-    caddyMb,
   );
   // The services placed on other servers, those servers, the private network and a move (018).
   // Neither a server-less site nor a hosting account has a server: no proxy of OpsCrew's runs.
@@ -2979,6 +2984,7 @@ async function design(
   if (migrations?.warning) warn(migrations.text);
   else if (migrations !== undefined) reporter.info(say(migrations.text));
   for (const line of supplyLines) reporter.info(line);
+  for (const warning of gitHubOnlySettingWarnings(plan)) warn(warning);
   // vercel.json's routing rules become the app's additions for the server's proxy (FR-1446).
   const additions =
     noServer || noWeb !== undefined
@@ -3177,13 +3183,17 @@ function environmentNames(
   platform: DeployPlan | undefined,
 ): DeployPlan {
   const app = `${baseApp ?? plan.app.name}-${name}`;
+  const onGitHub = (platform ?? plan).cicd.provider === "github-actions";
   const cicd = {
     ...plan.cicd,
     ...(platform === undefined ? {} : gitPlatformOf(platform)),
     ...(platform?.cicd.skipPaths === undefined ? {} : { skipPaths: platform.cicd.skipPaths }),
+    // Images are signed and deploys tagged only on GitHub.
+    ...(onGitHub ? {} : { deployTags: { enabled: false, release: false } }),
   };
   return {
     ...plan,
+    ...(onGitHub ? {} : { supplyChain: { ...plan.supplyChain, sign: false } }),
     environment: EnvironmentSchema.parse({
       ...(options.environment ?? { deploySource: { from: "main" } }),
       name,
@@ -4142,8 +4152,11 @@ function keepPlanSettings(
     zone !== undefined &&
     fresh.dns.provider === "cloudflare" &&
     (fresh.dns.domain === zone || (fresh.dns.domain ?? "").endsWith(`.${zone}`));
-  // The interview's answers on signing and deploy tags replace plan.yaml's only when newer.
-  const answeredLater = Date.parse(requirements.answeredAt) > Date.parse(previous.updatedAt);
+  // The interview's answers on signing and deploy tags replace plan.yaml's only when newer, and
+  // only on GitHub, where OpsCrew does both.
+  const onGitHub = previous.cicd.provider === "github-actions";
+  const answeredLater =
+    onGitHub && Date.parse(requirements.answeredAt) > Date.parse(previous.updatedAt);
   // The skip list is the environment's own: prod's copy goes only into a new environment's plan.
   const { skipPaths: _prodSkipPaths, ...freshCicd } = fresh.cicd;
   const filledBefore = serviceFilledNames(previous);
