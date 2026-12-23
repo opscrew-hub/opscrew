@@ -61,7 +61,20 @@ export function shallowest(files: readonly string[], name: string): string | und
 /** Removes `//` and `/* *\/` comments and trailing commas from JSON-with-comments text. */
 export function stripJsonComments(text: string): string {
   let out = "";
+  // A comma outside a string and the white space after it, until what follows shows if it trails.
+  let comma = "";
   let inString = false;
+  const emit = (char: string) => {
+    if (char === ",") {
+      out += comma;
+      comma = char;
+    } else if (comma !== "" && /\s/.test(char)) {
+      comma += char;
+    } else {
+      out += (char === "}" || char === "]" ? comma.slice(1) : comma) + char;
+      comma = "";
+    }
+  };
   for (let i = 0; i < text.length; i++) {
     const char = text[i] as string;
     const next = text[i + 1];
@@ -75,22 +88,22 @@ export function stripJsonComments(text: string): string {
       }
     } else if (char === '"') {
       inString = true;
-      out += char;
+      emit(char);
     } else if (char === "/" && next === "/") {
       while (i < text.length && text[i] !== "\n") i++;
-      out += "\n";
+      emit("\n");
     } else if (char === "/" && next === "*") {
       i += 2;
       while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
       i++;
     } else {
-      out += char;
+      emit(char);
     }
   }
-  return out.replace(/,(\s*[}\]])/g, "$1");
+  return out + comma;
 }
 
-/** Parses JSON-with-comments (tsconfig.json); `undefined` when invalid. */
+/** Parses JSON-with-comments (tsconfig.json, deno.json); `undefined` when invalid. */
 export function parseJsonc(text: string | undefined): unknown {
   return text === undefined ? undefined : parseJson(stripJsonComments(text));
 }

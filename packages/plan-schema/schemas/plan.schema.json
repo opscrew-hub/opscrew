@@ -557,6 +557,17 @@
             "otpVersion": {
               "type": "string",
               "enum": ["26", "27", "28"]
+            },
+            "jsRuntime": {
+              "type": "string",
+              "enum": []
+            },
+            "denoPermissions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(net|env|read|write)(=[A-Za-z0-9_.:/-]+(?:,[A-Za-z0-9_.:/-]+)*)?$"
+              }
             }
           },
           "required": ["builder", "chosen", "reason", "runtime", "probe"],
@@ -7323,6 +7334,17 @@
                 "otpVersion": {
                   "type": "string",
                   "enum": ["26", "27", "28"]
+                },
+                "jsRuntime": {
+                  "type": "string",
+                  "enum": []
+                },
+                "denoPermissions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(net|env|read|write)(=[A-Za-z0-9_.:/-]+(?:,[A-Za-z0-9_.:/-]+)*)?$"
+                  }
                 }
               },
               "required": ["builder", "chosen", "reason", "runtime", "probe"],

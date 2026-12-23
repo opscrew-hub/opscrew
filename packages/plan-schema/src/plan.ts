@@ -70,6 +70,7 @@ import { GiteaSchema, giteaOf } from "./gitea";
 import { HeadscaleSchema, headscaleOf } from "./headscale";
 import { checkHealthCheck, HealthCheckSchema } from "./health-check";
 import { checkHome } from "./home";
+import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
@@ -2570,6 +2571,8 @@ export const AppBuildSchema = z
     ...COMPILED_BUILD_FIELDS,
     /** Feature 087's Elixir runtime version pins: see {@link ELIXIR_BUILD_FIELDS}. */
     ...ELIXIR_BUILD_FIELDS,
+    /** Feature 086's JavaScript runtime and Deno's permissions: see {@link JS_BUILD_FIELDS}. */
+    ...JS_BUILD_FIELDS,
   })
   .superRefine((build, ctx) => {
     for (const field of ["webRoot", "phpExtensions"] as const) {
@@ -2606,6 +2609,9 @@ export const AppBuildSchema = z
       ctx.addIssue({ code: "custom", path: [path], message });
     }
     for (const { path, message } of elixirBuildIssues(build)) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of jsBuildIssues(build, "plan")) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });
