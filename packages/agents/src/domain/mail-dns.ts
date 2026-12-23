@@ -611,7 +611,9 @@ export async function syncMailDns(
         ? []
         : [
             `OpsCrew didn't make the record that is there now. ${REPLACED[change.role]}`,
-            "OpsCrew keeps the old value on this computer and shows it again when you destroy the mail server.",
+            change.role === "SPF"
+              ? "OpsCrew keeps the old value on this computer. When you destroy the mail server, it names what to take out of the record again."
+              : "OpsCrew keeps the old value on this computer and shows it again when you destroy the mail server.",
           ]),
       ...(own && plans.softSpf === true ? [softSpfText(mail.domain)] : []),
       ...(own && plans.dmarc !== undefined ? [dmarcText(plans.dmarc, mail.domain)] : []),
