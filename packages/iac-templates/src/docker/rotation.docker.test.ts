@@ -183,6 +183,19 @@ class Project {
   }
 
   /**
+   * The container's processes that ended and that nothing collected (state `Z`), after five more
+   * health checks. Each one counts towards the server's limit on processes for as long as the
+   * container runs.
+   */
+  deadAfterChecks(): string[] {
+    for (const _ of [1, 2, 3, 4, 5]) expect(this.checkHealth()).toBe(0);
+    const found = this.ok(
+      'for f in /proc/[0-9]*/stat; do read -r s 2> /dev/null < "$f" || continue; case "${s##*) }" in Z*) echo "${s%%)*})" ;; esac; done',
+    );
+    return found === "" ? [] : found.split("\n");
+  }
+
+  /**
    * `docker restart` of the container (created from the env file it had), until Docker says it is
    * healthy again; then its health check passes now too.
    */
@@ -637,9 +650,12 @@ describe.skipIf(reason !== undefined)(
       });
       await withProject(project, async () => {
         await withNodeDrivers(project, async (login) => {
-          // No driver logged in before: the health check's own login is the only one.
+          // No driver logged in before: only the container itself did.
           expect(login("mysql2-now", "app", old)).toMatchObject({ ok: true });
           expect(login("mariadb", "app", old)).toMatchObject({ ok: true });
+          // The start's background shell at most, once: the health checks leave nothing.
+          const dead = project.deadAfterChecks();
+          expect.soft(dead.length, dead.join(", ")).toBeLessThanOrEqual(1);
 
           // A login nobody used yet shows what the app's would meet: refused by the drivers that
           // don't fetch the key, until one that does has logged in with it.
@@ -672,6 +688,7 @@ describe.skipIf(reason !== undefined)(
           };
           restarted(old);
 
+          // The health check's own login: the start's one is gone from the cache too.
           project.ok(`mysql -u root -e "FLUSH PRIVILEGES"`, { MYSQL_PWD: rootPassword });
           expect(project.checkHealth()).toBe(0);
           expect(login("mysql2-now", "app", old)).toMatchObject({ ok: true });
@@ -687,6 +704,13 @@ describe.skipIf(reason !== undefined)(
           expect(login("mysql2-before", "app", next)).toMatchObject({ ok: false });
           restarted(old);
           project.run(rotation.begin(project.ctx), old, next);
+          expect(login("mysql2-now", "app", old)).toMatchObject({ ok: true });
+          expect(login("mysql2-now", "app", next)).toMatchObject({ ok: true });
+          // MySQL restarts while the rotation waits: the app may run on either password.
+          restarted(old);
+          expect(login("mysql2-now", "app", next)).toMatchObject({ ok: true });
+          project.ok(`mysql -u root -e "FLUSH PRIVILEGES"`, { MYSQL_PWD: rootPassword });
+          expect(project.checkHealth()).toBe(0);
           expect(login("mysql2-now", "app", old)).toMatchObject({ ok: true });
           expect(login("mysql2-now", "app", next)).toMatchObject({ ok: true });
           project.run(rotation.finish(project.ctx), old, next);
@@ -720,6 +744,7 @@ describe.skipIf(reason !== undefined)(
           for (const driver of ["mysql2-now", "mariadb", "mysql2-before"] as const) {
             expect(login(driver, "app", password), driver).toMatchObject({ ok: true });
           }
+          expect(project.deadAfterChecks()).toEqual([]);
         });
       });
     });
