@@ -382,7 +382,7 @@ STATE_DAMAGED=no
 if [ -f "$STATE_FILE" ] && ! awk '${STATE_FILE_AWK}' "$STATE_FILE"; then
   # Nothing in it counts. Each worker waits its cooldown from now, as after a change.
   STATE_DAMAGED=yes
-  PREV_LAST_SCALE_MS="" PREV_LEASE_HOLDER="" PREV_LEASE_EXPIRES_MS="" PREV_UNREACHABLE_MS=""
+  PREV_LAST_SCALE_MS="" PREV_LEASE_HOLDER="" PREV_LEASE_EXPIRES_MS="" PREV_UNREACHABLE_MS="" UPSTREAMS_TRIED_MS=""
   PREV_CPU_HOT_MS="" PREV_CPU_COOL_MS="" PREV_MEM_HOT_MS="" PREV_MEM_COOL_MS=""
   if [ "$WEB" = yes ]; then PREV_LAST_SCALE_MS=$NOW_MS; fi
   WORKER_STATES=$(for _sd_w in $WORKER_NAMES; do printf '{"worker":"%s","activeCopies":[],"scaledAtMs":%s}\\n' "$_sd_w" "$NOW_MS"; done)
@@ -540,7 +540,7 @@ refuse_worker() {
 }
 
 # A server where a deploy, a restore or a rotation is at work changed nothing: the worker's record goes
-# back to what it was, and the next run asks again.
+# back to what it was, and the next run asks again. What was refused before is so still.
 keep_worker() { K_ACTIVE=$S_ACTIVE K_DRAIN=$S_DRAIN K_DRAIN_SINCE=$S_DRAIN_SINCE K_SCALED=$S_SCALED K_LAST=$S_LAST K_SIDE=$S_SIDE K_SINCE=$S_SINCE; }
 back_worker() { S_ACTIVE=$K_ACTIVE S_DRAIN=$K_DRAIN S_DRAIN_SINCE=$K_DRAIN_SINCE S_SCALED=$K_SCALED S_LAST=$K_LAST S_SIDE=$K_SIDE S_SINCE=$K_SINCE; }
 
@@ -559,7 +559,7 @@ start_worker() { # server, reason
   else
     _sw_code=0
     worker_ssh "$1" "worker-start $W" >/dev/null 2>&1 || _sw_code=$?
-    if [ "$_sw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then back_worker; return 0; fi
+    if [ "$_sw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then back_worker; S_REFUSED=$_d_was; return 0; fi
     if [ "$_sw_code" != 0 ]; then refuse_worker "Starting worker \\"$W\\" on $1 failed."; return 0; fi
   fi
   sleep 5
@@ -596,6 +596,7 @@ stop_worker() { # server, reason
     worker_log scale-in "\${2:-Stopping worker $W on $1.}" false
   elif [ "$_pw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
     back_worker
+    S_REFUSED=$_d_was
     write_active_workers "$W" "$(told "$S_ACTIVE")"
   else
     # Nothing says the server took it: the next run sends it again.
