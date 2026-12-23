@@ -38,6 +38,7 @@ import {
   orderPageReasons,
   otherTypes,
   PLAN,
+  type PricedCost,
   type PricedServer,
   priceChange,
   priceSource,
@@ -50,7 +51,7 @@ import {
 import { sizeRules } from "./size";
 
 /** Prices compared across currencies, at design's fixed rate. */
-const EXCHANGE_RATE: Reason = { text: withoutStop(EXCHANGE_RATE_NOTE), basis: PLAN };
+export const EXCHANGE_RATE: Reason = { text: withoutStop(EXCHANGE_RATE_NOTE), basis: PLAN };
 
 /** A cheaper type where `server` runs with at least its CPUs, memory and disk (US5-2). */
 function cheaperType(server: PricedServer): Proposal[] {
@@ -84,7 +85,7 @@ function cheaperType(server: PricedServer): Proposal[] {
 const MOST_VAT_PERCENT = 27;
 
 /** A move to another provider saves at least one part in this many of the server's price (10%). */
-const MOVE_SAVING_PARTS = 10;
+export const MOVE_SAVING_PARTS = 10;
 
 /** A move to another provider pays its setup fee back within this many months. */
 const SETUP_FEE_MONTHS = 3;
@@ -93,7 +94,7 @@ const SETUP_FEE_MONTHS = 3;
  * The app's server at `other` in `region`, with at least its CPUs, memory and disk, priced with
  * `backups`: the cheapest type at each of the region's locations, then the cheapest of those.
  */
-function cheapestAt(
+export function cheapestAt(
   readings: Readings,
   app: PricedServer,
   other: CloudProvider,
@@ -159,7 +160,7 @@ function vatFactor(vat: ProposalPrice["includesVat"]): number {
 }
 
 /** The monthly saving of `price` that holds whatever VAT the user pays ({@link vatFactor}). */
-function fairSaving(price: ProposalPrice): number {
+export function fairSaving(price: ProposalPrice): number {
   return roundCents(price.before - price.after * vatFactor(price.includesVat));
 }
 
@@ -186,16 +187,16 @@ function worthMoving(before: CostEstimate, offer: ComputeOffer, saving: number):
 }
 
 /** `€5.50 (incl. VAT, estimate as of 2026-11-11)`: a side's price, its VAT and where it is from. */
-function sideText(cost: CostEstimate): string {
+export function sideText(cost: CostEstimate): string {
   const vat = taxLabel(cost.monthly.currency, cost.pricesIncludeVat);
   return `${formatMoney(cost.monthly)} (${vat}, ${priceLabel(cost)})`;
 }
 
 /** What a move from `here` to `there` says of VAT when only one side's price includes it. */
-function vatReasons(
+export function vatReasons(
   names: { here: string; there: string },
-  before: CostEstimate,
-  after: CostEstimate,
+  before: PricedCost,
+  after: PricedCost,
 ): Reason[] {
   const { here, there } = names;
   if (before.pricesIncludeVat === after.pricesIncludeVat) return [];

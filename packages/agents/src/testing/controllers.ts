@@ -87,6 +87,10 @@ export interface FakeAutoscaler {
   actions?: { time: string; action: string; reason?: string; copies?: string[] }[];
   /** When the last copy started or stopped. */
   lastScaleAt?: string;
+  /** When its recipe was installed; absent: the server doesn't say. */
+  installedAt?: string;
+  /** Parts of its recipe. */
+  recipe?: Record<string, unknown>;
 }
 
 /** What the fixed controllers command prints on a server with an autoscaler. */
@@ -108,6 +112,7 @@ export function autoscalerOutput(o: FakeAutoscaler = {}): string {
     mark("autoscale-state"),
     JSON.stringify(state),
     mark("autoscale-recipe"),
+    ...(o.recipe === undefined ? [] : [JSON.stringify(o.recipe)]),
     mark("paused-present"),
     mark("paused"),
     mark("active-copies"),
@@ -124,6 +129,9 @@ export function autoscalerOutput(o: FakeAutoscaler = {}): string {
         holder: "app:1",
       }),
     ),
+    ...(o.installedAt === undefined
+      ? []
+      : [mark("installed"), String(Date.parse(o.installedAt) / 1000)]),
     "",
   ].join("\n");
 }

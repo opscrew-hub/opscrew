@@ -12,6 +12,7 @@ import type { ProvisionServices } from "../provision/types";
 import { shortDigest } from "../rollback/versions";
 import {
   CONTROLLERS_MARK,
+  type ControllerActionEntry,
   type ControllerStateSummary,
   controllersCommand,
   parseControllersOutput,
@@ -21,6 +22,23 @@ import { serverShell } from "../status/servers";
 /** Whether `plan` lets a controller start and stop copies. */
 export function planScalesCopies(plan: Pick<DeployPlan, "scaling">): boolean {
   return plan.scaling?.autoscale !== undefined || plan.scaling?.workerAutoscale !== undefined;
+}
+
+/** The mark before the time the recipe was installed, after {@link controllersCommand}'s output. */
+const INSTALLED_MARK = `${CONTROLLERS_MARK}installed`;
+
+/** {@link controllersCommand}, then when the autoscaler's recipe was written (Unix seconds). */
+function autoscalerCommand(plan: DeployPlan): string {
+  return `${controllersCommand(plan)}; echo '${INSTALLED_MARK}'; stat -c %Y .controllers/autoscale.json 2> /dev/null; true`;
+}
+
+/** What {@link readAutoscalerLog} reads. */
+export interface AutoscalerLog {
+  controller?: ControllerStateSummary;
+  /** Its actions, oldest first (the log's last lines). */
+  entries: ControllerActionEntry[];
+  /** When its recipe was installed (ISO 8601). */
+  installedAt?: string;
 }
 
 /**
@@ -35,7 +53,19 @@ export async function readAutoscaler(
   docker: RemoteExec,
 ): Promise<ControllerStateSummary | undefined> {
   if (!planScalesCopies(plan)) return undefined;
-  const result = await docker.run(controllersCommand(plan), { timeoutMs: 30_000 });
+  return (await readAutoscalerLog(deps, plan, docker)).controller;
+}
+
+/**
+ * {@link readAutoscaler}'s state with the actions in its log and when its recipe was installed.
+ * @throws OpsCrewError when the server can't be read.
+ */
+export async function readAutoscalerLog(
+  deps: Pick<PhaseDeps, "clock">,
+  plan: DeployPlan,
+  docker: RemoteExec,
+): Promise<AutoscalerLog> {
+  const result = await docker.run(autoscalerCommand(plan), { timeoutMs: 30_000 });
   if (result.exitCode !== 0 || !result.stdout.includes(CONTROLLERS_MARK)) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -43,9 +73,19 @@ export async function readAutoscaler(
       { hint: "Check that the server is on and reachable over SSH, then try again." },
     );
   }
-  return parseControllersOutput(result.stdout, {
+  const [state = "", installed = ""] = result.stdout.split(INSTALLED_MARK);
+  const { controllers, entries } = parseControllersOutput(state, {
     nowMs: deps.clock.now().getTime(),
-  }).controllers.find((c) => c.controller === "autoscale");
+  });
+  const controller = controllers.find((c) => c.controller === "autoscale");
+  const seconds = /^\s*(\d{1,11})\s*$/.exec(installed)?.[1];
+  return {
+    ...(controller === undefined ? {} : { controller }),
+    entries: entries.filter((entry) => entry.controller === "autoscale"),
+    ...(seconds === undefined
+      ? {}
+      : { installedAt: new Date(Number(seconds) * 1000).toISOString() }),
+  };
 }
 
 /** The servers that hold a copy the autoscaler may stop, by process: the web process is `app`. */

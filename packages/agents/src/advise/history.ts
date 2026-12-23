@@ -3,7 +3,7 @@
  * through one fixed read-only command, with the queries the spike settled (research R5, S2).
  */
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, monitoringOf } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, monitoringOf, webServers } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import {
@@ -20,9 +20,11 @@ import {
 } from "../monitoring/status";
 import { appServers } from "../shared/servers";
 import { serverShell } from "../status/servers";
+import { ON_DEMAND_BUILT } from "./on-demand";
 import { type ServerHistory, THRESHOLDS } from "./types";
 
 type ServerFigure = Exclude<keyof ServerHistory, "containers" | "notRead">;
+type PoolFigure = "extraCopyHours" | "extraCopyDays";
 type ContainerFigure = Exclude<keyof ServerHistory["containers"][number], "service">;
 
 /** One query: its section in the command's output, what it reads in words, and its text. */
@@ -37,7 +39,7 @@ const WINDOW = `${THRESHOLDS.historyDays}d`;
 const P = THRESHOLDS.percentile;
 
 /** Each server's figures, by the plan's labels `sel` (`app="…",env="…"`). */
-const SERVER_QUERIES: Record<ServerFigure, Query> = {
+const SERVER_QUERIES: Record<Exclude<ServerFigure, PoolFigure>, Query> = {
   days: {
     section: "days",
     words: "how far back its figures go",
@@ -70,8 +72,43 @@ const SERVER_QUERIES: Record<ServerFigure, Query> = {
   },
 };
 
+/**
+ * What an autoscaling pool would have done for the web process: at each moment, the copies its
+ * servers' load needed beside the first one, counted in whole hours as an hour that started is
+ * billed, and the days that had such an hour. One figure for the environment, given to `app`.
+ */
+function poolQueries(plan: DeployPlan): Record<PoolFigure, Query> {
+  const servers = webServers(plan);
+  const most = Math.max(2, servers.length);
+  const extra = (sel: string, copies: number) => {
+    const on = `${sel},server=~"${servers.join("|")}"`;
+    return `clamp(ceil(sum by (app, env) (node_load15{${on}}) / avg by (app, env) (count by (${BY}) (node_cpu_seconds_total{${on},mode="idle"}))), 1, ${copies}) - 1`;
+  };
+  const ofApp = (query: string) => `label_replace(${query}, "server", "${APP_SERVER}", "", "")`;
+  return {
+    extraCopyHours: {
+      section: "extracopyhours",
+      words: "the hours its load needed more than one server",
+      query: (sel) =>
+        ofApp(`sum_over_time((max_over_time((${extra(sel, most)})[1h:5m]))[${WINDOW}:1h])`),
+    },
+    extraCopyDays: {
+      section: "extracopydays",
+      words: "the days its load needed more than one server",
+      query: (sel) =>
+        ofApp(`sum_over_time((max_over_time((${extra(sel, 2)})[1d:5m]))[${WINDOW}:1d])`),
+    },
+  };
+}
+
 /** Each container's figures, by its Compose service; restarts per container, so not deploys. */
 const CONTAINER_QUERIES: Record<ContainerFigure, Query> = {
+  cpuP95: {
+    section: "containercpu",
+    words: "its containers' CPU p95",
+    query: (sel) =>
+      `quantile_over_time(${P}, (sum by (${BY}, service) (rate(container_cpu_usage_seconds_total{${sel}}[5m])))[${WINDOW}:5m])`,
+  },
   memoryP95: {
     section: "containermemory",
     words: "its containers' memory p95",
@@ -112,10 +149,10 @@ function ask(section: string, query: string): string[] {
  * The read-only command: each server's newest figures, then each query. Only the plan's `app`
  * and `env` labels vary; the queries are URL-encoded.
  */
-function historyCommand(sel: string): string {
+function historyCommand(sel: string, servers: readonly Query[]): string {
   return [
     ...ask("figures", FIGURES_QUERY),
-    ...[...Object.values(SERVER_QUERIES), ...Object.values(CONTAINER_QUERIES)].flatMap((q) =>
+    ...[...servers, ...Object.values(CONTAINER_QUERIES)].flatMap((q) =>
       ask(q.section, q.query(sel)),
     ),
     "true",
@@ -157,6 +194,7 @@ const failed = (words: string) => `${words}: Prometheus did not answer the query
  * address; every answer parsed with zod. Never fatal for a query: what one did not answer is
  * absent and listed in `notRead`, and a server without figures has `days` 0. A server whose
  * figures stopped (none in the last 5 minutes) is listed too, without its limits and disk trend.
+ * The hours a pool would have run its servers are read only with `onDemand`.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the server's login is not on this computer,
  * `COMMAND_FAILED` when the stack's server could not be reached (advise says it in its own words).
  */
@@ -164,6 +202,7 @@ export async function readHistory(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: MonitoringStatusServices = {},
+  onDemand: boolean = ON_DEMAND_BUILT,
 ): Promise<Record<string, ServerHistory> | undefined> {
   if (monitoringOf(plan) === undefined) return undefined;
   const stack = await monitoringStack(deps, plan);
@@ -172,9 +211,14 @@ export async function readHistory(
     `Reading ${THRESHOLDS.historyDays} days of figures from the monitoring stack on server ${stack.server} (read-only)`,
   );
   const labels = { app: plan.app.name, env: envLabel(plan) };
-  const result = await docker.run(historyCommand(`app="${labels.app}",env="${labels.env}"`), {
-    timeoutMs: 30_000,
-  });
+  const serverQueries: Record<string, Query> = {
+    ...SERVER_QUERIES,
+    ...(onDemand ? poolQueries(plan) : {}),
+  };
+  const result = await docker.run(
+    historyCommand(`app="${labels.app}",env="${labels.env}"`, Object.values(serverQueries)),
+    { timeoutMs: 30_000 },
+  );
   if (result.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -214,7 +258,7 @@ export async function readHistory(
     }
   }
 
-  for (const [name, q] of Object.entries(SERVER_QUERIES) as [ServerFigure, Query][]) {
+  for (const [name, q] of Object.entries(serverQueries) as [ServerFigure, Query][]) {
     const answered = samples(read[q.section], ServerAnswerSchema);
     if (answered === undefined) everyServer(failed(q.words));
     for (const { labels: series, value } of answered ?? []) {

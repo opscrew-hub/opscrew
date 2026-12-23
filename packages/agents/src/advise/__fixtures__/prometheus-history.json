@@ -123,5 +123,35 @@
         { "metric": { "app": "shop", "env": "prod", "server": "monitoring", "service": "prometheus" }, "value": [1793793600, "0"] }
       ]
     }
+  },
+  "containerCpu": {
+    "status": "success",
+    "data": {
+      "resultType": "vector",
+      "result": [
+        { "metric": { "app": "shop", "env": "prod", "server": "app", "service": "web" }, "value": [1793793600, "0.9"] },
+        { "metric": { "app": "shop", "env": "prod", "server": "app", "service": "worker" }, "value": [1793793600, "0.4"] },
+        { "metric": { "app": "shop", "env": "prod", "server": "data", "service": "db" }, "value": [1793793600, "0.1"] },
+        { "metric": { "app": "shop", "env": "prod", "server": "monitoring", "service": "prometheus" }, "value": [1793793600, "0.05"] }
+      ]
+    }
+  },
+  "extraCopyHours": {
+    "status": "success",
+    "data": {
+      "resultType": "vector",
+      "result": [
+        { "metric": { "app": "shop", "env": "prod", "server": "app" }, "value": [1793793600, "56"] }
+      ]
+    }
+  },
+  "extraCopyDays": {
+    "status": "success",
+    "data": {
+      "resultType": "vector",
+      "result": [
+        { "metric": { "app": "shop", "env": "prod", "server": "app" }, "value": [1793793600, "10"] }
+      ]
+    }
   }
 }

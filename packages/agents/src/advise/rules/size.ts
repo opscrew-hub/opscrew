@@ -23,6 +23,7 @@ import {
   monitoringLimits,
   serverEdgeMemoryMb,
 } from "../../shared/memory";
+import { scaledCopies } from "../../scaling/copies";
 import { appImageRepository } from "../../status/resources";
 import {
   type Basis,
@@ -549,7 +550,8 @@ function holdsContainers(
  * reading, FR-2106): cheaper, with no more CPUs or memory and fewer of one, at least the current
  * disk (neither provider shrinks one), room for the p95 CPU and memory with `shrinkHeadroom` to
  * spare, and for the plan's containers ({@link holdsContainers}); of those, the closest to the
- * current type.
+ * current type. Never for a server with a copy autoscaling starts and stops: its low use says
+ * nothing about the size the copy needs while it runs.
  */
 function smallerRule(
   readings: Readings,
@@ -557,6 +559,9 @@ function smallerRule(
   history: ServerHistory,
 ): Proposal | undefined {
   const { cpuP95, memoryP95, days } = history;
+  // A server with a copy autoscaling may stop is idle on purpose for a part of the history.
+  const idle = [...scaledCopies(readings.plan).values()].some((on) => on.includes(priced.name));
+  if (idle) return undefined;
   if (days < THRESHOLDS.minHistoryDaysToShrink || cpuP95 === undefined || memoryP95 === undefined) {
     return undefined;
   }

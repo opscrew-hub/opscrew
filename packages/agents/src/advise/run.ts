@@ -10,9 +10,12 @@ import { moveInProgress } from "../provision/guard";
 import { hasDeployment, serverWords } from "../shared";
 import { targetOf } from "../shared/servers";
 import { type ReadingsOptions, readAdvice } from "./readings";
+import { autoscalingRules } from "./rules/autoscaling";
 import { componentRules } from "./rules/components";
 import { costRules } from "./rules/cost";
 import { databaseRules } from "./rules/database";
+import { growthRules, withGrowthChoice } from "./rules/growth";
+import { onDemandRules } from "./rules/on-demand";
 import { reliabilityRules } from "./rules/reliability";
 import { scalingRules } from "./rules/scaling";
 import { PLAN } from "./rules/shared";
@@ -34,8 +37,10 @@ export type { ReadingsOptions as RunAdviseOptions };
 const RULES = [
   sizeRules,
   scalingRules,
+  growthRules,
   costRules,
   reliabilityRules,
+  autoscalingRules,
   databaseRules,
   upkeepRules,
   componentRules,
@@ -207,7 +212,11 @@ export async function adviseWithFlags(
     );
   }
   const { readings, checked } = await readAdvice(deps, plan, flags, options);
-  const proposals = RULES.flatMap((rule) => rule(readings)).map((proposal) =>
+  const found = RULES.flatMap((rule) => rule(readings));
+  const proposals = [
+    ...withGrowthChoice(readings, found),
+    ...onDemandRules(readings, found),
+  ].map((proposal) =>
     proposal.apply.kind === "plan" && planHolds(plan, proposal.apply.change)
       ? alreadyInPlan(proposal, flags)
       : proposal,

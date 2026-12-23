@@ -1,0 +1,246 @@
+/**
+ * Advise's rules on what the scaling controllers and a canary left on the app's server (feature
+ * 100, T10010): autoscaling at its most copies, never used or refusing for long, and a canary that
+ * nobody promoted or aborted. Read-only.
+ */
+import { plural } from "@opscrew/core";
+import { APP_SERVER, canaryEnabled } from "@opscrew/plan-schema";
+import { formatUtc } from "@opscrew/secops";
+import {
+  type AutoscalerReading,
+  type Basis,
+  type Proposal,
+  type Readings,
+  THRESHOLDS,
+} from "../types";
+import { type CopyGroup, copyGroups, oneMoreServer } from "./copies";
+import { PLAN, withoutStop } from "./shared";
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** One process autoscaling starts and stops copies of, with its policy and state in one shape. */
+interface Scaled {
+  group: CopyGroup;
+  /** Where its policy is in the plan. */
+  where: string;
+  /** The copies that run, the one on `app` included; undefined when its state doesn't say. */
+  running: number | undefined;
+  most: number;
+  /** What starts a copy: `cpu_percent above 70`. */
+  triggers: string;
+  /** False when its recipe never lets it stop a copy. */
+  stops: boolean;
+  lastScaleAt?: string;
+}
+
+/** Each process the plan's autoscaling scales, as the autoscaler's state has it. */
+function scaledProcesses({ plan }: Readings, { controller }: AutoscalerReading): Scaled[] {
+  const { autoscale, workerAutoscale } = plan.scaling ?? {};
+  return copyGroups(plan).flatMap((group): Scaled[] => {
+    if (group.process === APP_SERVER) {
+      if (autoscale === undefined) return [];
+      const active = controller?.activeCopies;
+      return [
+        {
+          group,
+          where: "scaling.autoscale",
+          running: active === undefined ? undefined : 1 + active.length,
+          most: autoscale.maxCopies,
+          triggers: autoscale.triggers
+            .map((t) => `${t.metric} above ${t.scaleOutAbove}`)
+            .join(" or "),
+          stops: autoscale.allowScaleInRemoval,
+          ...(controller?.lastScaleAt === undefined ? {} : { lastScaleAt: controller.lastScaleAt }),
+        },
+      ];
+    }
+    const policy = workerAutoscale?.workers.find((w) => w.worker === group.process);
+    if (policy === undefined) return [];
+    const state = controller?.workers?.find((w) => w.worker === group.process);
+    return [
+      {
+        group,
+        where: "scaling.workerAutoscale",
+        // A copy whose server doesn't answer may run or not.
+        running:
+          state === undefined || state.silent !== undefined ? undefined : state.activeCopies.length,
+        most: policy.maxCopies,
+        triggers: `a backlog above ${plural(policy.backlog.scaleOutAbove, policy.backlog.unit.replace(/s$/, ""))}`,
+        stops: policy.allowScaleInRemoval,
+        ...(state?.lastScaleAt === undefined ? {} : { lastScaleAt: state.lastScaleAt }),
+      },
+    ];
+  });
+}
+
+/** `<category>.app.autoscale-<what>`, or `<category>.app.worker-<name>-autoscale-<what>`. */
+function idOf(category: "size" | "reliability", { process }: CopyGroup, what: string): string {
+  const of = process === APP_SERVER ? "" : `worker-${process}-`;
+  return `${category}.${APP_SERVER}.${of}autoscale-${what}`;
+}
+
+/** Autoscaling has run every copy it may for `autoscaleAtMostHours`: it can't give more room. */
+function atMost(readings: Readings, reading: AutoscalerReading, scaled: Scaled): Proposal[] {
+  const { group, running, most, lastScaleAt, stops, where, triggers } = scaled;
+  if (running === undefined || running < most || lastScaleAt === undefined) return [];
+  const hours = (Date.parse(reading.at) - Date.parse(lastScaleAt)) / HOUR_MS;
+  if (hours < THRESHOLDS.autoscaleAtMostHours) return [];
+  const { flags, plan } = readings;
+  const basis: Basis = { kind: "one-reading", at: reading.at };
+  const kept = plan.scaling?.autoscale?.poolMode !== "on-demand";
+  const more = kept && stops ? oneMoreServer(readings, group) : { reasons: [] };
+  return [
+    {
+      id: idOf("size", group, "at-most"),
+      category: "size",
+      urgency: stops ? "soon" : "when-convenient",
+      server: APP_SERVER,
+      title: stops
+        ? `Let autoscaling run more than ${most} copies of ${group.words}`
+        : `Let autoscaling stop copies of ${group.words} again`,
+      reasons: [
+        {
+          text: `Autoscaling runs every copy of ${group.words} it may (${most}), and hasn't stopped one since ${formatUtc(lastScaleAt)}`,
+          figure: `for ${plural(Math.floor(hours), "hour")}`,
+          basis,
+        },
+        stops
+          ? {
+              text: `So the load never fell far enough to stop one (it starts one at ${triggers}), and when it rises further autoscaling can do no more`,
+              basis: PLAN,
+            }
+          : {
+              text: `The recipe never lets it stop a copy (\`allowScaleInRemoval: false\` in \`${where}\`), so it stays at its most from the first busy moment on, and this says nothing about the load now`,
+              basis: PLAN,
+            },
+        ...more.reasons,
+      ],
+      ...("price" in more && more.price !== undefined ? { price: more.price } : {}),
+      apply: {
+        kind: "manual",
+        text: stops
+          ? `Add a server for the copy, raise \`maxCopies\` and, if the price needs it, \`monthlyBudgetCap\` in \`${where}\` of opscrew/plan.yaml, then run \`opscrew design${flags}\` and \`opscrew provision${flags}\``
+          : `Set \`allowScaleInRemoval: true\` in \`${where}\` of opscrew/plan.yaml, then run \`opscrew provision${flags}\`; if the app needs more copies than these, raise \`maxCopies\` too`,
+      },
+    },
+  ];
+}
+
+/** Autoscaling on for `autoscaleUnusedDays` with the same recipe, and it never changed a copy. */
+function neverScaled(readings: Readings, reading: AutoscalerReading, scaled: Scaled): Proposal[] {
+  const { group, running, most, lastScaleAt, where, triggers } = scaled;
+  const { installedAt } = reading;
+  if (running === undefined || lastScaleAt !== undefined || installedAt === undefined) return [];
+  const days = (Date.parse(reading.at) - Date.parse(installedAt)) / DAY_MS;
+  if (days < THRESHOLDS.autoscaleUnusedDays) return [];
+  const { flags, plan } = readings;
+  const idle = most - running;
+  const kept = plan.scaling?.autoscale?.poolMode !== "on-demand";
+  return [
+    {
+      id: idOf("size", group, "never-scaled"),
+      category: "size",
+      urgency: "when-convenient",
+      server: APP_SERVER,
+      title: `Check the autoscaling of ${group.words}: it has never started or stopped a copy`,
+      reasons: [
+        {
+          text: `Autoscaling has been on with these settings since ${formatUtc(installedAt)}, and the copies that run are the ones it began with`,
+          figure: plural(Math.floor(days), "day"),
+          basis: { kind: "one-reading", at: reading.at },
+        },
+        {
+          text: `Either the app never needed another copy, or its trigger (${triggers}) is one the app never reaches`,
+          basis: PLAN,
+        },
+        ...(idle > 0 && kept
+          ? [
+              {
+                text: `You pay for ${idle === 1 ? "the server kept for a copy" : `the ${idle} servers kept for copies`} that never ran`,
+                basis: PLAN,
+              },
+            ]
+          : []),
+      ],
+      apply: {
+        kind: "manual",
+        text: `If the app was slow in that time, lower the trigger in \`${where}\` of opscrew/plan.yaml; if it wasn't, remove the autoscaling with the servers it doesn't use. Then run \`opscrew design${flags}\` and \`opscrew provision${flags}\``,
+      },
+    },
+  ];
+}
+
+/** Autoscaling whose every run has refused to act for `autoscaleRefusingMinutes`. */
+function refusing(readings: Readings, reading: AutoscalerReading): Proposal[] {
+  const { refusing: since } = reading;
+  if (since === undefined) return [];
+  const minutes = (Date.parse(reading.at) - Date.parse(since.since)) / 60_000;
+  if (minutes < THRESHOLDS.autoscaleRefusingMinutes) return [];
+  const basis: Basis = { kind: "one-reading", at: reading.at };
+  return [
+    {
+      id: `reliability.${APP_SERVER}.autoscale-refusing`,
+      category: "reliability",
+      urgency: "soon",
+      server: APP_SERVER,
+      title: "Fix what stops autoscaling: it keeps refusing to act",
+      reasons: [
+        {
+          text: `The autoscaler has refused to start or stop a copy, time after time, since at least ${formatUtc(since.since)}, so the app's copies stay as they are whatever the load`,
+          figure:
+            minutes < 120
+              ? `for ${plural(Math.floor(minutes), "minute")} or more`
+              : `for ${plural(Math.floor(minutes / 60), "hour")} or more`,
+          basis,
+        },
+        { text: `It says: ${withoutStop(since.reason)}`, basis },
+      ],
+      apply: { kind: "command", command: `opscrew status${readings.flags}` },
+    },
+  ];
+}
+
+/** A canary that has taken its share of the visitors for `canaryDays`. */
+function canaryLeft({ canary, plan, flags }: Readings): Proposal[] {
+  if (canary === undefined || !canaryEnabled(plan)) return [];
+  const days = (Date.parse(canary.at) - Date.parse(canary.startedAt)) / DAY_MS;
+  if (days < THRESHOLDS.canaryDays) return [];
+  return [
+    {
+      id: `reliability.${APP_SERVER}.canary-left-running`,
+      category: "reliability",
+      urgency: "soon",
+      server: APP_SERVER,
+      title: "Decide on the canary release: it has been left running",
+      reasons: [
+        {
+          text: `A canary has run beside the release since ${formatUtc(canary.startedAt)}, so your visitors get two versions of the app, ${canary.percent}% of them the canary's`,
+          figure: plural(Math.floor(days), "day"),
+          basis: { kind: "one-reading", at: canary.at },
+        },
+      ],
+      apply: {
+        kind: "manual",
+        text: `Give it to everyone with \`opscrew canary promote${flags}\`, or take it away with \`opscrew canary abort${flags}\`; \`opscrew canary status${flags}\` shows it`,
+      },
+    },
+  ];
+}
+
+/** What the autoscaler and a canary left to look at; nothing for an app without either. */
+export function autoscalingRules(readings: Readings): Proposal[] {
+  const { autoscaler } = readings;
+  const found: Proposal[] = [];
+  if (autoscaler !== undefined) {
+    // A disarmed autoscaler does nothing: its alert says so, and its counts mean nothing.
+    if (autoscaler.controller?.armed === true) {
+      for (const scaled of scaledProcesses(readings, autoscaler)) {
+        found.push(...atMost(readings, autoscaler, scaled));
+        found.push(...neverScaled(readings, autoscaler, scaled));
+      }
+    }
+    found.push(...refusing(readings, autoscaler));
+  }
+  return [...found, ...canaryLeft(readings)];
+}

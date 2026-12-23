@@ -69,8 +69,8 @@ if [ "$1" = "inspect" ]; then
     "{{.State.Running}}") echo "$running" ;;
     "{{.Config.Image}}") echo "$image" ;;
     "{{.Name}}") echo "$name" ;;
-    "{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}")
-      echo "$running|$image|$restarts|$name" ;;
+    "{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}|{{.Created}}")
+      echo "$running|$image|$restarts|$name|2026-12-01T10:00:00.123456789Z" ;;
     *) echo "$name" ;;
   esac
   exit 0

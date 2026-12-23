@@ -13,6 +13,9 @@ export type Figure =
   | "memoryP95"
   | "loadOverCpus"
   | "diskFullInDays"
+  | "extraCopyHours"
+  | "extraCopyDays"
+  | "containerCpu"
   | "containerP95"
   | "containerMax"
   | "containerLimit"
@@ -29,9 +32,12 @@ export interface Answer {
 const RECORDED = { app: "shop", env: "prod" };
 
 /** The queries of research R5 (S2), as written, for one app and environment; then status's. */
-export function settledQueries(app: string, env: string): Record<Figure, string> {
+export function settledQueries(app: string, env: string, web = ["app"]): Record<Figure, string> {
   const SEL = `app="${app}",env="${env}"`;
   const BY = "app, env, server";
+  const WEB = `${SEL},server=~"${web.join("|")}"`;
+  const extra = (most: number) =>
+    `clamp(ceil(sum by (app, env) (node_load15{${WEB}}) / avg by (app, env) (count by (${BY}) (node_cpu_seconds_total{${WEB},mode="idle"}))), 1, ${most}) - 1`;
   return {
     // Each server's newest figures, as `opscrew status` asks: every app's.
     figures: "max by (app, env, server) (timestamp(node_load1))",
@@ -40,6 +46,10 @@ export function settledQueries(app: string, env: string): Record<Figure, string>
     memoryP95: `quantile_over_time(0.95, (1 - max by (${BY}) (node_memory_MemAvailable_bytes{${SEL}}) / max by (${BY}) (node_memory_MemTotal_bytes{${SEL}}))[14d:5m])`,
     loadOverCpus: `avg_over_time((max by (${BY}) (node_load15{${SEL}}) > bool on (${BY}) count by (${BY}) (node_cpu_seconds_total{${SEL},mode="idle"}))[14d:5m])`,
     diskFullInDays: `max by (${BY}) (node_filesystem_avail_bytes{${SEL},mountpoint="/"}) / max by (${BY}) (-deriv(node_filesystem_avail_bytes{${SEL},mountpoint="/"}[7d]) > 0) / 86400`,
+    // Asked only where servers on demand can be proposed.
+    extraCopyHours: `label_replace(sum_over_time((max_over_time((${extra(Math.max(2, web.length))})[1h:5m]))[14d:1h]), "server", "app", "", "")`,
+    extraCopyDays: `label_replace(sum_over_time((max_over_time((${extra(2)})[1d:5m]))[14d:1d]), "server", "app", "", "")`,
+    containerCpu: `quantile_over_time(0.95, (sum by (${BY}, service) (rate(container_cpu_usage_seconds_total{${SEL}}[5m])))[14d:5m])`,
     containerP95: `quantile_over_time(0.95, (max by (${BY}, service) (container_memory_working_set_bytes{${SEL}}))[14d:5m])`,
     containerMax: `max by (${BY}, service) (max_over_time(container_memory_working_set_bytes{${SEL}}[14d]))`,
     containerLimit: `max by (${BY}, service) (container_spec_memory_limit_bytes{${SEL}} > 0)`,

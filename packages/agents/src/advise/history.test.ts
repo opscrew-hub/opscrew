@@ -115,6 +115,7 @@ const APP: ServerHistory = {
   containers: [
     {
       service: "web",
+      cpuP95: 0.9,
       memoryP95: 471859200,
       memoryMax: 524288000,
       limit: 805306368,
@@ -123,6 +124,7 @@ const APP: ServerHistory = {
     },
     {
       service: "worker",
+      cpuP95: 0.4,
       memoryP95: 201326592,
       memoryMax: 267386880,
       limit: 268435456,
@@ -139,6 +141,7 @@ const DATA: ServerHistory = {
   containers: [
     {
       service: "db",
+      cpuP95: 0.1,
       memoryP95: 268435456,
       memoryMax: 314572800,
       limit: 536870912,
@@ -155,6 +158,7 @@ const MONITORING: ServerHistory = {
   containers: [
     {
       service: "prometheus",
+      cpuP95: 0.05,
       memoryP95: 67108864,
       memoryMax: 100663296,
       limit: 201326592,
@@ -180,8 +184,10 @@ describe("readHistory", () => {
     const history = await readHistory(r.prod, r.owner, { remote: stack.remote });
     expect(stack.commands).toHaveLength(1);
     expect(stack.commands[0]?.host).toBe(IPS.monitoring);
-    for (const query of Object.values(settledQueries("shop", "prod"))) {
-      expect(stack.commands[0]?.command).toContain(encodeURIComponent(query));
+    for (const [figure, query] of Object.entries(settledQueries("shop", "prod"))) {
+      // The hours a pool would have run its servers are asked only where one can be proposed.
+      const asked = stack.commands[0]?.command.includes(encodeURIComponent(query));
+      expect(asked, figure).toBe(!figure.startsWith("extraCopy"));
     }
     expect(history).toEqual({ app: APP, data: DATA, monitoring: MONITORING });
     expect(r.prod.audit.entries).toEqual([
@@ -192,6 +198,14 @@ describe("readHistory", () => {
       }),
     ]);
     expectNoLeak(r.prod, history);
+  });
+
+  it("reads the hours a second web server was needed, where servers on demand can be proposed", async () => {
+    const r = await repository();
+    const stack = fakeStack(IPS.monitoring, PROD, await recorded());
+    const history = await readHistory(r.prod, r.owner, { remote: stack.remote }, true);
+    expect(history?.app).toEqual({ ...APP, extraCopyHours: 56, extraCopyDays: 10 });
+    expect(history?.data).toEqual(DATA);
   });
 
   it("a sender reads its own servers' figures on its owner's stack, with the owner's login", async () => {
