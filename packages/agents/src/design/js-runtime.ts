@@ -31,7 +31,7 @@ import {
 import { frameworkName } from "../analyze/names";
 import { BUILDER_NAMES } from "./builder";
 import { appDirOf, under } from "./code-changes";
-import { npmTokenFiles } from "./ruby-runtime";
+import { npmTokenFiles } from "./npm-tokens";
 
 /** The JavaScript runtime fields of `app.build`, any of them set. */
 export type JsSettings = Partial<Pick<AppBuild, JsBuildField>>;
@@ -584,7 +584,7 @@ export async function readJsApp(root: string, facts: ProjectFacts): Promise<JsAp
   const signals = await detectJsRuntime(root, facts.appDir);
   const { files } = await listProjectFiles(root);
   // The image copies the whole repository, not only the app's folder.
-  const tokens = await npmTokenFiles(root, files);
+  const tokens = await npmTokenFiles(root);
   const locks = { bun: ["bun.lock", "bun.lockb"], deno: ["deno.lock"] };
   const folders = [appDirOf(facts), "."];
   return {

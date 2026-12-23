@@ -10,13 +10,8 @@
  * `python-runtime.ts`, with the builder's switch of feature 083's `php-runtime.ts`.
  */
 import { join } from "node:path";
-import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
-import {
-  detectRubyRuntime,
-  isInDir,
-  listProjectFiles,
-  type RubyRuntimeSignals,
-} from "@opscrew/detect";
+import { listText, OpsCrewError } from "@opscrew/core";
+import { detectRubyRuntime, type RubyRuntimeSignals } from "@opscrew/detect";
 import { quotedOr, type RubyBuiltApp, rubySizing } from "@opscrew/iac-templates";
 import {
   type AppBuild,
@@ -32,7 +27,6 @@ import {
   type RubyFramework,
   type RubyRuntime,
 } from "@opscrew/plan-schema";
-import { holdsNpmToken, isNpmSettingsFile } from "@opscrew/secops";
 import { BUILDER_NAMES } from "./builder";
 import { appDirOf } from "./code-changes";
 
@@ -581,24 +575,6 @@ export function rubyDockerfileWarning(
 }
 
 /**
- * The npm, Yarn and Bun settings files among `files` that hold a package registry's token in their
- * text, in `folder` (default the repository's root) or below it: the part an image copies.
- */
-export async function npmTokenFiles(
-  root: string,
-  files: readonly string[],
-  folder = ".",
-): Promise<string[]> {
-  const found: string[] = [];
-  for (const file of files) {
-    if (!isNpmSettingsFile(file) || !isInDir(folder, file)) continue;
-    const text = await readTextIfExists(join(root, ...file.split("/"))).catch(() => undefined);
-    if (text !== undefined && holdsNpmToken(file, text)) found.push(file);
-  }
-  return found.sort();
-}
-
-/**
  * What the Dockerfile for a Ruby runtime is rendered of (`renderDockerAssets`' `rubyApp`), for the
  * repository at `root`: detection's signals (`known` when the caller has them) and the files its
  * `.dockerignore` keeps a registry's token out of the image with.
@@ -609,8 +585,7 @@ export async function rubyBuiltApp(
   known?: RubyRuntimeSignals,
 ): Promise<RubyBuiltApp> {
   const signals = known ?? (await detectRubyRuntime(root, facts.appDir));
-  const { files } = await listProjectFiles(root);
-  const tokens = await npmTokenFiles(root, files, appDirOf(facts));
+  const tokens = await npmTokenFiles(root, appDirOf(facts));
   return {
     framework: rubyFrameworkOf(facts, signals),
     bootsnap: signals.bootsnap,

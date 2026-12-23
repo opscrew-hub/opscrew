@@ -1,6 +1,5 @@
 import { join, posix } from "node:path";
 import { exists } from "@opscrew/core";
-import { listProjectFiles } from "@opscrew/detect";
 import {
   type CompiledRuntimeLanguage,
   type DockerAssetOptions,
@@ -32,8 +31,9 @@ import { BUILDER_NAMES } from "../design/builder";
 import { appDirOf, under } from "../design/code-changes";
 import { isCompiledLanguage } from "../design/compiled-runtime";
 import { readJsApp } from "../design/js-runtime";
+import { npmTokenFiles } from "../design/npm-tokens";
 import { type PythonSources, pythonServedApp } from "../design/python-runtime";
-import { npmTokenFiles, rubyBuiltApp } from "../design/ruby-runtime";
+import { rubyBuiltApp } from "../design/ruby-runtime";
 import { renderPhpImage, rendersPhpImage } from "./php-image";
 
 /**
@@ -225,7 +225,7 @@ export async function nodeImageTokenFiles(
   }
   const stack = detectStack(facts);
   if (stack !== "node-server" && stack !== "next-standalone") return [];
-  return npmTokenFiles(root, (await listProjectFiles(root)).files);
+  return npmTokenFiles(root);
 }
 
 /**

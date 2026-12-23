@@ -280,6 +280,10 @@ describe("design: JavaScript runtimes (086)", () => {
         ".npmrc": `//npm.example.com/:_authToken=${token}\n`,
         "apps/api/bunfig.toml": `[install.scopes]\nacme = { url = "https://npm.example.com", token = "${token}" }\n`,
         "packages/ui/.yarnrc.yml": `npmAuthToken: ${token}\n`,
+        // Git tracks a file it was told of before .gitignore named it.
+        ".gitignore": "legacy\n",
+        "legacy/.npmrc": `//npm.example.com/:_authToken=${token}\n`,
+        "packages/build/.npmrc": `//npm.example.com/:_authToken=${token}\n`,
         // Names the variable, so it stays in the image.
         "packages/db/bunfig.toml":
           '[install]\nregistry = { url = "https://npm.example.com", token = "$NPM_TOKEN" }\n',
@@ -292,9 +296,15 @@ describe("design: JavaScript runtimes (086)", () => {
     }
     expect(output).not.toContain(token);
     const ignore = (await rendered(deps, facts, plan))(".dockerignore").split("\n");
-    expect(ignore).toEqual(
-      expect.arrayContaining([".npmrc", "apps/api/bunfig.toml", "packages/ui/.yarnrc.yml"]),
-    );
+    for (const path of [
+      ".npmrc",
+      "apps/api/bunfig.toml",
+      "packages/ui/.yarnrc.yml",
+      "legacy/.npmrc",
+      "packages/build/.npmrc",
+    ]) {
+      expect(ignore).toContain(path);
+    }
     expect(ignore.filter((line) => line.includes("packages/db"))).toEqual([]);
   });
 
