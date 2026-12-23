@@ -672,7 +672,7 @@ function opOf(command: string): string {
   if (command.endsWith(`copied > /srv/apps/${APP}/.move.waiting`)) return "mark copied";
   if (command === `rm -f /srv/apps/${APP}/.move.waiting`) return "remove marker";
   if (command.includes("printf 'image=%s")) return "deployed?";
-  if (command.endsWith("docker compose ps --status running --services")) return "services up?";
+  if (command.includes("docker compose ps --status running --services")) return "services up?";
   return command;
 }
 

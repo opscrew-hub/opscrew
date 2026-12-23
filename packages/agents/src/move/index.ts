@@ -33,7 +33,7 @@ export async function requireMovable(
   plan: DeployPlan,
 ): Promise<void> {
   if (plan.move?.step !== "started") return;
-  await requireNoCopiesElsewhere(deps, plan, moveWords(plan.move));
+  await requireNoCopiesElsewhere(deps, plan, await moveWords(deps, plan.move));
 }
 
 /**

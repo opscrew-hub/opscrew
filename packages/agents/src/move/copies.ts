@@ -13,7 +13,7 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import type { ProvisionServices } from "../provision/types";
 import { serverWords } from "../shared";
-import { moveShell, runningServices } from "./shells";
+import { confirmedServices, moveShell } from "./shells";
 
 /** How a refusal names the move. */
 export interface MoveWords {
@@ -47,7 +47,7 @@ export async function requireNoCopiesElsewhere(
       hint:
         words.abort === undefined
           ? `S${scaleBack}`
-          : `Run \`${words.abort}\` first (\`opscrew provision\` waits for the move in progress), then s${scaleBack}`,
+          : `Run \`${words.abort}\` first (\`opscrew provision${flags}\` waits for the move in progress), then s${scaleBack}`,
     },
   );
 }
@@ -61,7 +61,8 @@ export interface RunningCopy {
 /**
  * The app's web process and workers that run on its other servers now, whatever the plan says
  * (read-only, over SSH as deploy); none, without a connection, for an app on one server.
- * @throws OpsCrewError when a server can't be reached: what runs there is not known then.
+ * @throws OpsCrewError when a server can't be reached or its Docker answers with an error: what
+ * runs there is not known then.
  */
 export async function runningCopies(
   deps: PhaseDeps,
@@ -73,7 +74,7 @@ export async function runningCopies(
   const copies: RunningCopy[] = [];
   for (const { name: server } of plan.servers ?? []) {
     const shell = await moveShell(deps, plan, services, server);
-    const running = (await runningServices(shell, plan, again)).filter((name) => names.has(name));
+    const running = (await confirmedServices(shell, plan, again)).filter((name) => names.has(name));
     if (running.length > 0) copies.push({ server, services: running });
   }
   return copies;

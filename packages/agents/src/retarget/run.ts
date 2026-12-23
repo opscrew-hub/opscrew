@@ -96,19 +96,21 @@ async function continueMove(
     await recoverInterruptedWindow(base);
     current = base.plan;
   }
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
   // The app serves on the old side, with nothing of a window left: the move goes no further while
   // the app has copies on other servers (100, decision 11), and an abort undoes it.
   if (stepBefore(move.step, "migrated")) {
     await requireNoCopiesElsewhere(deps, current, {
       what: MOVE_WHAT,
-      again: RUN_COMMAND,
-      abort: ABORT_COMMAND,
+      again: `${RUN_COMMAND}${flags}`,
+      abort: `${ABORT_COMMAND}${flags}`,
     });
   } else if (move.step === "migrated" && hasRemoteAppCopies(current)) {
     // Copied by a version without that refusal, with the app stopped: refusing would only keep it
     // offline. The switch still asks, and an abort goes back to the old side's data.
     deps.reporter.warn(
-      `The app's data was copied while ${plan.app.name} also ran on ${listText(appCopyServers(current).map(serverWords))}, so what those copies wrote during the maintenance window may be missing on ${sideWords(current.target, "new")}. The old side still has it: run \`${ABORT_COMMAND}\` to go back there, before the switch. After the switch the move can't be aborted.`,
+      `The app's data was copied while ${plan.app.name} also ran on ${listText(appCopyServers(current).map(serverWords))}, so what those copies wrote during the maintenance window may be missing on ${sideWords(current.target, "new")}. The old side still has it: run \`${ABORT_COMMAND}${flags}\` to go back there, before the switch. After the switch the move can't be aborted.`,
     );
   }
   return openSession(deps, current, {

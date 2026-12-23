@@ -64,7 +64,7 @@ export class FakeServer implements RemoteExec {
     this.calls.push(command);
     if (this.fail?.test(command)) return broken("something broke");
     const match = (re: RegExp) => re.exec(command)?.[1] ?? undefined;
-    if (command.endsWith("docker compose ps --status running --services")) {
+    if (command.includes("docker compose ps --status running --services")) {
       return ok([...this.running].map((name) => `${name}\n`).join(""));
     }
     if (command === "cat /srv/apps/shop/app.env") {

@@ -3,7 +3,8 @@
  * stops the app on its own server only, so the move refuses at its start and at its window, and a
  * move already in progress can still be aborted, or finished once its data was copied.
  */
-import { appendFile } from "node:fs/promises";
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import {
   type DeployPlan,
@@ -208,5 +209,44 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other s
       expect.objectContaining({ id: "app", host: OLD_IPV4 }),
       expect.objectContaining(data),
     ]);
+  });
+
+  it.each([
+    [1, "OpsCrew could not see what of shop runs on server data"],
+    [255, "OpsCrew could not reach server data over SSH"],
+  ])("does not start the window when server data answers with exit code %i", async (code, says) => {
+    const h = await splitHarness();
+    h.hosts.fail = (ip, op) =>
+      ip === DATA_IP && op === "services up?"
+        ? { exitCode: code, stdout: "", stderr: "" }
+        : undefined;
+    const error = await caught(run(h));
+    expect(error).toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining(says),
+      hint: expect.stringContaining("run `opscrew retarget` again."),
+    });
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    expect((await moveOnDisk(h))?.oldAppStoppedAt).toBeUndefined();
+
+    h.hosts.fail = undefined;
+    expect(await run(h)).toMatchObject({ step: "switched" });
+  });
+
+  it("names the environment in its commands when the app has several", async () => {
+    const h = await splitHarness();
+    crashAfter(h, "deployed");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    await addCopies(h);
+    const staging = join(h.paths.artefactsDir, "environments", "staging");
+    await mkdir(staging, { recursive: true });
+    // JSON is YAML too.
+    const other = JSON.stringify({ ...h.plan, environment: { name: "staging" } });
+    await writeFile(join(staging, "plan.yaml"), other);
+    const { hint } = await caught(run(h));
+    expect(hint).toContain(
+      "Run `opscrew retarget --abort --env prod` first (`opscrew provision --env prod` waits for the move in progress)",
+    );
+    expect(hint).toContain("Then run `opscrew retarget --env prod` again;");
   });
 });

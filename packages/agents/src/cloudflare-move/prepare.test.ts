@@ -236,6 +236,29 @@ describe.skipIf(!findExecutable("git"))("prepareMove", () => {
     },
   );
 
+  it("with a move recorded, names the abort first, and each command for the app", async () => {
+    const w = await prepareWorld("cloud", { secondApp: true });
+    expect(await w.run({ interactive: false })).toMatchObject({ step: "started", done: false });
+    await writeArtifact("plan", w.deps.paths.files.plan, withCopies(await w.planNow(), "web"));
+    const refused = await w.run({ to: null }).catch((error) => error);
+    expect(refused).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(refused.message).toContain("shop also runs on server web-2");
+    expect(refused.hint).toContain(
+      "Run `opscrew cloudflare move --abort --app .` first (`opscrew provision --app .` waits for the move in progress), then scale back",
+    );
+    expect(refused.hint).toContain("Then run `opscrew cloudflare move --app .` again;");
+    expect(w.done()).toEqual([]);
+  });
+
+  it("does not refuse an environment prepared already: the finish looks at what runs", async () => {
+    const w = await prepareWorld("cloud");
+    await w.run();
+    const before = w.done();
+    await writeArtifact("plan", w.deps.paths.files.plan, withCopies(await w.planNow(), "web"));
+    expect(await w.run()).toMatchObject({ step: "prepared", done: true });
+    expect(w.done()).toEqual(before);
+  });
+
   it("prepares an app with copies on other servers and no bucket on R2", async () => {
     const w = await prepareWorld("proxied");
     await writeArtifact("plan", w.deps.paths.files.plan, withCopies(await w.planNow(), "web"));

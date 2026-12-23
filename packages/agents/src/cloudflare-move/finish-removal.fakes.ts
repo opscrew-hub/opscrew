@@ -151,6 +151,8 @@ interface Start {
   r2?: FakeR2;
   /** What runs on the extra server. */
   copies?: Set<string>;
+  /** Docker on the extra server answers with an error while `on`. */
+  dockerFailure?: { on: boolean };
 }
 
 /** The harness with buckets (bucketWorld's) and New's zone, made with New's token. */
@@ -165,7 +167,14 @@ async function withBuckets(
     ...(copies === undefined ? {} : { copies }),
   });
   await w.session.accounts.b.client.createZone(w.fresh, ZONE);
-  return { h: w, services: w.session.services, leaks: w.leaks, r2: w.r2, copies: w.copies };
+  return {
+    h: w,
+    services: w.session.services,
+    leaks: w.leaks,
+    r2: w.r2,
+    copies: w.copies,
+    dockerFailure: w.dockerFailure,
+  };
 }
 
 /** The harness without buckets, with New's zone pending. */
@@ -329,6 +338,7 @@ export async function finishWorld(target: FinishTarget, o: FinishWorldOptions = 
     bZone,
     r2: start.r2,
     copies: start.copies,
+    dockerFailure: start.dockerFailure,
     rootOf,
     seedRemoval,
     seedShadow,

@@ -20,6 +20,7 @@ import { type DeployPlan, type Move, postgresLogins, webProcessOf } from "@opscr
 import { type CheckPauseTarget, changeCheckPause } from "../check/pause";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
+import { commandFlags } from "../environments/choice";
 import { type GitHubSetup, setupGitHub } from "../provision/credentials";
 import type { ProvisionServices } from "../provision/types";
 import {
@@ -50,18 +51,19 @@ import {
 } from "./app-env";
 import { type MoveWords, requireCopiesStopped, requireNoCopiesElsewhere } from "./copies";
 import { withDeploysPaused } from "./deploys";
-import { type MoveShell, runningServices } from "./shells";
+import { confirmedServices, type MoveShell, runningServices } from "./shells";
 
 /** The command that continues a move. */
 export const MOVE_COMMAND = "opscrew provision";
 /** The command that deletes a moved service's old copy once the app runs on the new one. */
 export const FINISH_COMMAND = "opscrew provision --finish-move";
 
-/** How a refusal names `move`. */
-export function moveWords(move: Move): MoveWords {
+/** How a refusal names `move`, with the command for this app and environment. */
+export async function moveWords(deps: Pick<PhaseDeps, "paths">, move: Move): Promise<MoveWords> {
+  const { root, environment, app } = deps.paths;
   return {
     what: `moving ${move.service} to ${serverWords(move.to)}`,
-    again: MOVE_COMMAND,
+    again: `${MOVE_COMMAND}${await commandFlags(root, environment, app)}`,
   };
 }
 
@@ -180,8 +182,9 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
     await audited(deps, "start app", app.name, "the app runs again on the old copy");
   }
   // The app runs on the old copy here, with nothing copied yet.
-  await requireNoCopiesElsewhere(deps, plan, moveWords(move));
-  await requireCopiesStopped(deps, plan, run.services, MOVE_COMMAND);
+  const words = await moveWords(deps, move);
+  await requireNoCopiesElsewhere(deps, plan, words);
+  await requireCopiesStopped(deps, plan, run.services, words.again);
   const copies = move.copy === "dump";
   let size = 0;
   if (copies) {
@@ -204,7 +207,7 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
       if (copies) await copyDatabase(sized, ops, size);
       if (changes) {
         // Whatever started the app meanwhile wrote to the old copy after its dump.
-        if ((await runningServices(app, plan)).includes("app")) {
+        if ((await confirmedServices(app, plan, words.again)).includes("app")) {
           throw new OpsCrewError(
             "COMMAND_FAILED",
             `${plan.app.name} started again on the app's server during the window, so its writes since may be missing from the copy`,

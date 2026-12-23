@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { canonicalJson, findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { DEPLOY_PAUSED_VARIABLE, IMAGES } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
@@ -486,6 +488,25 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
         expect(w.trail).toContain("rclone sync");
       },
     );
+
+    it("stops nothing when Docker on the other server answers with an error", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "web" });
+      w.copies.clear();
+      w.dockerFailure.on = true;
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.code).toBe("COMMAND_FAILED");
+      expect(error.message).toContain("could not see what of shop runs on server web-2");
+      expect(w.trail).toEqual(["rclone size"]);
+      expect(await windowOf(w)).toBeUndefined();
+      expect(w.paused()).toEqual({ deploys: false, check: false });
+    });
+
+    it("names the app in the command to run again when the repository has several", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "web" });
+      await mkdir(join(w.deps.paths.root, "opscrew", "apps", "blog"), { recursive: true });
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.hint).toContain("Then run `opscrew cloudflare move --finish --app .` again.");
+    });
 
     it("with a copy elsewhere, a stopped window starts the app on A before it refuses, and a pointed one goes forward", async () => {
       const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "web" });

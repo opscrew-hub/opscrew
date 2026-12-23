@@ -47,6 +47,7 @@ import { checkAfterSwap } from "./shadow-plans";
 import { aSharedRecordPath, bSharedRecordPath, pendingStop, planBShared } from "./shared";
 import {
   ABORT_COMMAND,
+  appCommand,
   appWords,
   bug,
   environmentDeps,
@@ -165,9 +166,10 @@ async function requireNoCopyWrites(run: Run, environment: MoveEnvironment): Prom
   const deps = environmentDeps(session, environment);
   const { window } = await readAppProgress(deps.paths);
   if (window?.environment === environment.environment && window.pointingAt !== undefined) return;
-  const copies = await runningCopies(deps, plan, session.services, session.command);
+  const again = await appCommand(session, session.command);
+  const copies = await runningCopies(deps, plan, session.services, again);
   if (copies.length === 0 || (await steps.pointAtB(session, environment)).pointing) return;
-  throw copiesStillRun(plan, copies, session.command);
+  throw copiesStillRun(plan, copies, again);
 }
 
 /**

@@ -68,7 +68,15 @@ import {
   recordWindowStop,
   writePending,
 } from "./progress";
-import { accountName, appWords, environmentDeps, MOVE_PHASE, moveAudit, refusal } from "./texts";
+import {
+  accountName,
+  appCommand,
+  appWords,
+  environmentDeps,
+  MOVE_PHASE,
+  moveAudit,
+  refusal,
+} from "./texts";
 import type { MoveBucketSize, MoveEnvironment, MoveSession, MoveSide, StepStop } from "./types";
 
 const MINUTE = 60_000;
@@ -815,7 +823,12 @@ export async function bucketWindow(
       hint: `Let it end (https://github.com/${github.owner}/${github.repo}/actions), then run \`${session.command}\` again.`,
     });
     // Looked at with the deploys paused: a deploy starts again what the user stopped there.
-    await requireCopiesStopped(deps, plan, session.services, session.command);
+    await requireCopiesStopped(
+      deps,
+      plan,
+      session.services,
+      await appCommand(session, session.command),
+    );
     // The scheduled check opens no issue while the app is offline for the window.
     await changeCheckPause(deps, github, plan, "retarget", MOVE_PHASE, approval);
     await recordWindowStop(deps, environment.environment);

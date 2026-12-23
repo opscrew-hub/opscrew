@@ -314,6 +314,8 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
   /** Every command run on the app's server, and its standard input. */
   const commands: { host: string; command: string; input: string }[] = [];
   let stopFailure = false;
+  /** Docker on the extra server answers with an error. */
+  const dockerFailure = { on: false };
   /** The services that run on the extra server. */
   const copies = new Set(o.copies === undefined ? [] : [o.copies === "web" ? "app" : "worker"]);
   const remote = (host: string): RemoteExec => ({
@@ -324,7 +326,9 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
         const args = /exec rclone --config \/tmp\/r\.conf (.*)'$/.exec(command)?.[1] ?? "";
         return r2.run("ssh", args.split(" "), options?.input ?? "");
       }
-      if (host === COPY_HOST && command.endsWith("docker compose ps --status running --services")) {
+      if (host === COPY_HOST && command.includes("docker compose ps --status running --services")) {
+        if (dockerFailure.on)
+          return { exitCode: 1, stdout: "", stderr: "Cannot connect to Docker" };
         return { exitCode: 0, stdout: [...copies].map((name) => `${name}\n`).join(""), stderr: "" };
       }
       const compose = /^cd \/srv\/apps\/shop && docker compose (stop|up -d) (.+)$/.exec(command);
@@ -429,6 +433,7 @@ export async function bucketWorld(target: "cloud" | "portainer", o: BucketWorldO
     trail,
     commands,
     copies,
+    dockerFailure,
     docker,
     containers,
     clock,

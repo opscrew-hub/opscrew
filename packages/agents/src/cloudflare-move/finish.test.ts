@@ -518,6 +518,23 @@ describe.skipIf(!findExecutable("git"))("finishMove", () => {
     },
   );
 
+  it("goes on with copies running when its own window already points at B's bucket", async () => {
+    const w = await world("cloud", { buckets: true, copies: "web" });
+    await recordWindowStop(w.deps, "prod");
+    await markWindow(w.deps, "pointingAt");
+    expect(await finish(w)).toMatchObject({ done: true });
+  });
+
+  it("refuses when Docker on the other server can't say what runs there", async () => {
+    const w = await world("cloud", { buckets: true, copies: "web" });
+    if (w.dockerFailure === undefined) throw new Error("the world has buckets");
+    w.dockerFailure.on = true;
+    const error = await caught(finish(w));
+    expect(error.message).toContain("could not see what of shop runs on server web-2");
+    expect(trail).toEqual(["recover prod"]);
+    expect(w.handler.requests).toEqual([]);
+  });
+
   it("goes on with copies running once the app reads B's bucket: no window is left", async () => {
     const w = await world("cloud", { buckets: true, copies: "web" });
     point = { done: false, pointing: true };

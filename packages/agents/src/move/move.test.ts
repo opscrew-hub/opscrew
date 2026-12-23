@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { agentReload, CHECK_PAUSED_VARIABLE, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import {
   ADDON_MEMORY_DEFAULTS,
@@ -930,5 +932,53 @@ describe("a service's move while the app has copies on other servers (100, decis
     expect((await runMove(w.deps, { plan: w.plan, services: w.services })).move?.step).toBe(
       "switched",
     );
+  });
+
+  it.each([
+    [1, "OpsCrew could not see what of shop runs on server data"],
+    [255, "OpsCrew could not reach server data over SSH"],
+  ])("does not start the window when server data answers with exit code %i", async (code, says) => {
+    const w = await moveWorld({ step: "deployed" });
+    const run = w.servers.data.run.bind(w.servers.data);
+    w.servers.data.run = async (command, options) =>
+      command.includes("docker ps --filter")
+        ? { exitCode: code, stdout: "", stderr: "" }
+        : run(command, options);
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining(says),
+    });
+    expect(w.handler.requests).toEqual([]);
+    backOnOldCopy(w);
+  });
+
+  it("goes back to the old copy when Docker can't say the app is still stopped in the window", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.app.fail = /docker ps --filter/;
+    const error = await runMove(w.deps, { plan: w.plan, services: w.services }).catch(
+      (e: unknown) => e,
+    );
+    expect(String(error)).toContain("could not see what of shop runs on");
+    expect((await planOnDisk(w)).move?.step).toBe("deployed");
+    backOnOldCopy(w);
+  });
+
+  it("names the environment in its commands when the app has several", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    const staging = join(w.deps.paths.artefactsDir, "environments", "staging");
+    await mkdir(staging, { recursive: true });
+    // JSON is YAML too.
+    const other = JSON.stringify({ ...w.plan, environment: { name: "staging" } });
+    await writeFile(join(staging, "plan.yaml"), other);
+    const plan = withCopy(w.plan, "web");
+    await expect(runMove(w.deps, { plan, services: w.services })).rejects.toMatchObject({
+      hint: expect.stringMatching(
+        /`opscrew design --env prod`, then `opscrew provision --env prod`, .* Then run `opscrew provision --env prod` again;/,
+      ),
+    });
+    w.servers.data.running.add("app");
+    await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+      hint: expect.stringContaining("Then run `opscrew provision --env prod` again."),
+    });
   });
 });

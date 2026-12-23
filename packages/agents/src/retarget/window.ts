@@ -713,10 +713,11 @@ export async function maintenanceWindow(
   const { deps, plan } = session;
   // Before any command reaches a side: the window replaces the new side's data.
   assertDistinctServers(session.servers, session.command);
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   await requireNoCopiesElsewhere(deps, plan, {
     what: MOVE_WHAT,
-    again: RUN_COMMAND,
-    abort: ABORT_COMMAND,
+    again: `${RUN_COMMAND}${flags}`,
+    abort: `${ABORT_COMMAND}${flags}`,
   });
   const old = moveSide(session, "old");
   const fresh = moveSide(session, "new");
@@ -741,7 +742,6 @@ export async function maintenanceWindow(
   // A credential rotation's pause holds the deploys until it ends; the move's would end it.
   const paused = await deployPauseOf(session.github, plan);
   if (paused?.reason === "rotation") {
-    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     throw await rotationPauseRefusal(deps, {
       environment: checkEnvironmentKey(plan),
       pause: paused,
@@ -755,7 +755,7 @@ export async function maintenanceWindow(
     return "done";
   }
   // A plan scaled back without a deploy leaves its copies running: found before any copy.
-  await requireCopiesStopped(deps, plan, session.services, RUN_COMMAND);
+  await requireCopiesStopped(deps, plan, session.services, `${RUN_COMMAND}${flags}`);
   // The database's logins and the buckets' keys, before anything is asked or changed.
   const db = window.postgres;
   const logins =

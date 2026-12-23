@@ -1,11 +1,15 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
+import type { CommandResult } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import { hostPlanFile, keepServerSetup, updateServerAddresses, writeKnownHost } from "../shared";
-import { createTestPhaseDeps, HOST_KEY, ScriptedRunner, testKeyMaker } from "../testing";
-import { moveShell } from "./shells";
+import { createTestPhaseDeps, HOST_KEY, ScriptedRunner, testKeyMaker, testPlan } from "../testing";
+import { confirmedServices, moveShell, runningServices } from "./shells";
 
 const DATA_IPV4 = "203.0.113.20";
 
@@ -80,6 +84,110 @@ describe("moveShell", () => {
     await expect(shell.remote.run("true")).rejects.toMatchObject({
       code: "COMMAND_FAILED",
       message: expect.stringContaining("this computer's tunnel (device laptop) looks down"),
+    });
+  });
+});
+
+describe("confirmedServices", () => {
+  const plan = testPlan();
+  const answering = (result: Partial<CommandResult>) => ({
+    name: "data",
+    port: 22,
+    remote: {
+      host: DATA_IPV4,
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "", ...result }),
+    },
+  });
+
+  it("names each service once, and none only when Docker says so", async () => {
+    const both = answering({ stdout: "app\ncache\napp\r\ncache\n" });
+    expect(await confirmedServices(both, plan, "opscrew retarget")).toEqual(["app", "cache"]);
+    expect(await confirmedServices(answering({}), plan, "opscrew retarget")).toEqual([]);
+  });
+
+  it.each([{ exitCode: 255 }, { exitCode: 0, timedOut: true }])(
+    "stops when the server does not answer (%o)",
+    async (result) => {
+      await expect(
+        confirmedServices(answering(result), plan, "opscrew retarget --env prod"),
+      ).rejects.toMatchObject({
+        code: "COMMAND_FAILED",
+        message: "OpsCrew could not reach server data over SSH to see what runs there.",
+        hint: "Check that it is on and reachable, then run `opscrew retarget --env prod` again.",
+      });
+    },
+  );
+
+  it("stops when Docker answers with an error, which runningServices reads as nothing", async () => {
+    const failing = answering({ exitCode: 1, stdout: "app\n" });
+    await expect(confirmedServices(failing, plan, "opscrew retarget")).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+      message:
+        "OpsCrew could not see what of shop runs on server data: Docker there answered with an error (exit code 1), so OpsCrew goes no further.",
+      hint: "On server data, run `docker ps` and, in /srv/apps/shop, `docker compose ps` as deploy to see why, fix that, then run `opscrew retarget` again.",
+    });
+    expect(await runningServices(failing, plan)).toEqual([]);
+  });
+
+  // The command itself, in a real shell with a stand-in `docker`.
+  describe.skipIf(process.platform === "win32")("on the server", () => {
+    async function onServer(o: { compose?: string; ps: string; file: boolean; folder?: boolean }) {
+      const root = await mkdtemp(join(tmpdir(), "opscrew-shells-"));
+      try {
+        const dir = join(root, "shop");
+        if (o.folder !== false) await mkdir(dir);
+        if (o.file) await writeFile(join(dir, "compose.yaml"), "services: {}\n");
+        await writeFile(
+          join(root, "docker"),
+          `#!/bin/sh\nif [ "$1" = compose ]; then ${o.compose ?? "echo 'no compose' >&2; exit 9"}; else ${o.ps}; fi\n`,
+        );
+        await chmod(join(root, "docker"), 0o755);
+        const shell = {
+          name: "data",
+          port: 22,
+          remote: {
+            host: DATA_IPV4,
+            run: (command: string) =>
+              new Promise<CommandResult>((resolve) => {
+                execFile(
+                  "sh",
+                  ["-c", command.replaceAll("/srv/apps/shop", dir)],
+                  { env: { ...process.env, PATH: `${root}:${process.env.PATH ?? ""}` } },
+                  (error, stdout, stderr) =>
+                    resolve({ exitCode: error === null ? 0 : Number(error.code), stdout, stderr }),
+                );
+              }),
+          },
+        };
+        return await confirmedServices(shell, plan, "opscrew retarget");
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+
+    it("counts nothing where the app's folder or its compose file isn't there", async () => {
+      expect(await onServer({ folder: false, file: false, ps: "exit 0" })).toEqual([]);
+      expect(await onServer({ file: false, ps: "exit 0" })).toEqual([]);
+    });
+
+    it("finds containers a folder without its compose file hides", async () => {
+      expect(await onServer({ file: false, ps: "echo app" })).toEqual(["app"]);
+      expect(await onServer({ folder: false, file: false, ps: "echo app" })).toEqual(["app"]);
+    });
+
+    it("joins both answers, and stops when either is an error", async () => {
+      expect(await onServer({ file: true, compose: "echo app", ps: "echo worker" })).toEqual([
+        "app",
+        "worker",
+      ]);
+      const stop = { code: "COMMAND_FAILED", message: expect.stringContaining("could not see") };
+      await expect(
+        onServer({ file: true, compose: "echo app; exit 1", ps: "exit 0" }),
+      ).rejects.toMatchObject(stop);
+      await expect(onServer({ file: true, compose: "exit 0", ps: "exit 1" })).rejects.toMatchObject(
+        stop,
+      );
+      await expect(onServer({ file: false, ps: "exit 1" })).rejects.toMatchObject(stop);
     });
   });
 });

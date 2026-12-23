@@ -112,6 +112,18 @@ describe("the guard before clearing", () => {
     expect(w.log).toEqual(["standby: clear"]);
   });
 
+  it("deletes nothing when Docker there can't say whether the database runs", async () => {
+    const w = await switchWorld();
+    w.state.standby.inRecovery = false;
+    w.servers.standby.fail = /docker ps --filter/;
+    const error = await failure(rebuildReplica(w.deps, { services: w.services }));
+    expect(error.code).toBe("COMMAND_FAILED");
+    expect(error.message).toContain("could not see what of shop runs on server standby");
+    expect(error.hint).toContain("then run `npx opscrew db replica rebuild` again.");
+    expect(w.handler.requests).toEqual([]);
+    expect(w.log).toEqual([]);
+  });
+
   it("clears a standby provision never recorded (a failed first copy) behind the typed name", async () => {
     const w = await switchWorld();
     const { replicas: _none, ...deployment } = w.plan.deployment;

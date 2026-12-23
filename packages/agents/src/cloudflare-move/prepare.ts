@@ -37,6 +37,7 @@ import { confirmMoveStart, moveSummary } from "./summary";
 import {
   ABORT_COMMAND,
   accountWords,
+  appCommand,
   bug,
   environmentDeps,
   FINISH_COMMAND,
@@ -176,8 +177,10 @@ async function requireNoBucketCopies(session: MoveSession): Promise<void> {
     if (!moveBuckets(environment.plan).some((bucket) => bucket.root === "storage")) continue;
     await requireNoCopiesElsewhere(environmentDeps(session, environment), environment.plan, {
       what: "the window that moves its R2 bucket to another Cloudflare account",
-      again: MOVE_COMMAND,
-      ...(environment.plan.cloudflareMove === undefined ? {} : { abort: ABORT_COMMAND }),
+      again: await appCommand(session, MOVE_COMMAND),
+      ...(environment.plan.cloudflareMove === undefined
+        ? {}
+        : { abort: await appCommand(session, ABORT_COMMAND) }),
     });
   }
 }
