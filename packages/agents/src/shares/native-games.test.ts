@@ -700,7 +700,13 @@ describe.skipIf(!findExecutable("git"))(
       const { plan } = await runDesign(deps, { ownServer });
       const { branch } = plan.cicd;
       const cicd = { provider: "gitlab-ci", registry: "gitlab-registry", branch };
-      await writeArtifact("plan", paths.files.plan, DeployPlanSchema.parse({ ...plan, cicd }));
+      // The game's agent needs GitHub Actions, so a game on another platform runs without it.
+      const gameServer = { ...plan.gameServer, agent: undefined };
+      await writeArtifact(
+        "plan",
+        paths.files.plan,
+        DeployPlanSchema.parse({ ...plan, cicd, gameServer }),
+      );
       const gitPlatform = Object.assign(new FakeGitPlatform(), {
         restrictPipelineVariables: async () => undefined,
       }).client;

@@ -318,7 +318,7 @@ describe("readJoinRequest", () => {
     expect(readJoinRequest(`${JSON.stringify(request, null, 2)}\n`, SOURCE)).toEqual(request);
   });
 
-  it("reads a request OpsCrew 0.2.17 wrote, and one from another Git host", () => {
+  it("reads a request written before other Git hosts were taken, and one from such a host", () => {
     const old = `{
   "schemaVersion": 1,
   "kind": "opscrew-join-request",

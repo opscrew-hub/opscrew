@@ -265,7 +265,7 @@ function fixedKey(byte: number): string {
 }
 
 describe("planJoin for a repository on another Git host (102)", () => {
-  it("plans a request between two GitHub apps as OpsCrew 0.2.17 did, with the same hash", async () => {
+  it("plans a request between two GitHub apps to the byte as before, with the same hash", async () => {
     const firstKey = `${fixedKey(1)} opscrew-deploy@inventory-0123456789ab`;
     const found = await facts(createdServer([firstKey]));
     const hostPlan = planJoin(found, request({ publicKey: fixedKey(2) }), FIRST, firstKey);
