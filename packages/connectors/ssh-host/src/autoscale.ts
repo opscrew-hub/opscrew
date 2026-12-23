@@ -40,7 +40,8 @@ import {
   controllerRunFile,
   controllerRunFns,
   newRunMark,
-  REFUSAL_REPEAT_SEC,
+  refusalFns,
+  SEE_WAITS_FN,
 } from "./controller-run";
 import {
   COPY_CONTROL_BUSY_EXIT,
@@ -428,44 +429,11 @@ append_action() {
   log_action "$@"
 }
 
-# ALERTED_FILE holds a line "<when it was logged> <run> <refusal>" for each refusal that lasts.
-RUN_ID="$NOW_SEC.$$"
-said_lately() { # refusal, alertOwner; false when it is to be logged now
-  if [ ! -d "$CTRL_DIR" ] || [ -L "$CTRL_DIR" ] || [ -L "$ALERTED_FILE" ]; then return 1; fi
-  _sl_closed=no
-  if [ "$2" = true ]; then
-    # The newest line of actions.log says whether an alert is open (ADR 0042 D9): keep this one open.
-    case "$(tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"autoscale"' | tail -n 1)" in *'"alertOwner":true'*) ;; *) _sl_closed=yes ;; esac
-  fi
-  if [ -f "$ALERTED_FILE" ]; then _sl_from=$ALERTED_FILE; else _sl_from=/dev/null; fi
-  _sl_tmp=$(mktemp "$CTRL_DIR/.alerted.XXXXXX") || return 1
-  _sl_said=0
-  # Names in quotes, such as a lease's holder, differ from run to run.
-  KEY=$(printf '%s' "$1" | tr '\\r\\n' '  ' | sed 's/"[^"]*"/""/g') awk -v now="$NOW_SEC" -v run="$RUN_ID" -v closed="$_sl_closed" '
-    { key = $0; sub(/^[^ ]* [^ ]* /, "", key) }
-    key != ENVIRON["KEY"] { print; next }
-    closed == "no" && $1 ~ /^[0-9]+$/ && $1 + 0 <= now + 0 && now - $1 < ${REFUSAL_REPEAT_SEC} { at = $1 }
-    END { print (at == "" ? now : at) " " run " " ENVIRON["KEY"]; exit (at == "") }
-  ' "$_sl_from" > "$_sl_tmp" || _sl_said=1
-  chmod 0640 "$_sl_tmp" 2>/dev/null || true
-  mv -f "$_sl_tmp" "$ALERTED_FILE"
-  return "$_sl_said"
-}
-
-${controllerRunFns("autoscale")}
+${refusalFns("autoscale")}
+${controllerRunFns("autoscale")}${SEE_WAITS_FN}
 _copies_tmp=""
 end_run() { # exit code
-  # A refusal this run didn't meet has ended. A run that waited or failed can't tell.
-  if [ -s "$ALERTED_FILE" ] && [ ! -L "$ALERTED_FILE" ]; then
-    case "$RUN:$1" in
-      ok:0 | refused:*)
-        _er_tmp=$(mktemp "$CTRL_DIR/.alerted.XXXXXX")
-        awk -v run="$RUN_ID" '$2 == run' "$ALERTED_FILE" > "$_er_tmp"
-        chmod 0640 "$_er_tmp"
-        mv -f "$_er_tmp" "$ALERTED_FILE"
-        ;;
-    esac
-  fi
+  forget_refusals "$1"
   mark_run "$1"
   rm -f ${w ? '"$BACKLOG_FILE" "$BACKLOG_FILE.code" "$BACKLOG_FILE.run" ' : ""}"$_copies_tmp"
 }

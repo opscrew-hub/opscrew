@@ -26,6 +26,7 @@ import {
   controllerRunFns,
   newRunMark,
   REFUSAL_REPEAT_SEC,
+  SEE_WAITS_FN,
 } from "./controller-run";
 import { type CrashLoopFacts, CrashLoopFactsSchema, type HostFacts } from "./facts";
 import { type HostPrivilege, PINNED_IMAGE_RE, readAsRoot } from "./privilege";
@@ -260,7 +261,7 @@ case "$NOW_SEC" in ''|*[!0-9]*) echo "crash-loop: date -u +%s failed" >&2; exit 
 NOW_MS="\${NOW_SEC}000"
 
 ${APP_WAITS_FNS}
-${controllerRunFns("crash-loop")}
+${controllerRunFns("crash-loop")}${SEE_WAITS_FN}
 # json_clean <text>: strip characters that could break single-line JSON strings.
 json_clean() {
   printf '%s' "$1" | tr '\\r\\n\\t' '   ' | tr -d '"\\\\'

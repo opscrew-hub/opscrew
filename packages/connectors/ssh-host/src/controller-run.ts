@@ -33,17 +33,19 @@ export const CONTROLLER_RUN_RESULTS = [
 /** A refusal that lasts is logged again after this many seconds. */
 export const REFUSAL_REPEAT_SEC = 3600;
 
+/** The programs on `app` that leave one: `pool` makes and deletes the servers on demand (T10019). */
+export type ControllerName = "crash-loop" | "autoscale" | "pool";
+
 /** The controller's mark, in the app's `.controllers` folder. */
-export function controllerRunFile(controller: "crash-loop" | "autoscale"): string {
+export function controllerRunFile(controller: ControllerName): string {
   return `${controller}.run`;
 }
 
 /**
- * Shell functions of a controller's script. It needs `CTRL_DIR`, `APP_DIR` and `APP`, sets `RUN` to a
- * word of {@link CONTROLLER_RUN_RESULTS}, and calls `mark_run $?` when it ends. `see_waits` needs
- * `APP_WAITS_FNS`; paused deploys come last, as each controller treats them its own way.
+ * Shell function of a controller's script. It needs `CTRL_DIR`, sets `RUN` to a word of
+ * {@link CONTROLLER_RUN_RESULTS}, and calls `mark_run $?` when it ends.
  */
-export function controllerRunFns(controller: "crash-loop" | "autoscale"): string {
+export function controllerRunFns(controller: ControllerName): string {
   return `# Every run leaves a mark, "<time> <result> <since>": the scheduled check and \`opscrew status\` read it.
 RUN=ok
 RUN_FILE="$CTRL_DIR/${controllerRunFile(controller)}"
@@ -56,13 +58,62 @@ mark_run() {
   _mr_tmp=$(mktemp "$CTRL_DIR/.run.XXXXXX") || return 0
   printf '%s %s %s\\n' "$_mr_now" "$RUN" "\${_mr_since:-$_mr_now}" > "$_mr_tmp" && chmod 0640 "$_mr_tmp" && mv -f "$_mr_tmp" "$RUN_FILE" || rm -f "$_mr_tmp"
 }
-# see_waits: true, with why in RUN, while nothing may touch the app's containers.
+`;
+}
+
+/**
+ * Shell function of a controller that touches the app's containers. It needs `APP_WAITS_FNS`,
+ * `APP_DIR` and `APP`; paused deploys come last, as each controller treats them its own way.
+ */
+export const SEE_WAITS_FN = `# see_waits: true, with why in RUN, while nothing may touch the app's containers.
 see_waits() {
   if app_stopped "$APP_DIR"; then RUN=stopped
   elif app_held "$APP_DIR"; then RUN=held
   elif data_locked "$APP_DIR" "$APP"; then RUN=locked
   elif canary_runs "$APP"; then RUN=canary
   else return 1
+  fi
+}
+`;
+
+/**
+ * Shell functions that say a refusal when it starts and then once an hour while it lasts. They need
+ * `CTRL_DIR`, `ACTIONS_LOG`, `ALERTED_FILE`, `NOW_SEC` and `RUN`.
+ */
+export function refusalFns(controller: "autoscale" | "pool"): string {
+  return `# ALERTED_FILE holds a line "<when it was logged> <run> <refusal>" for each refusal that lasts.
+RUN_ID="$NOW_SEC.$$"
+# The newest line of actions.log says whether an alert is open (ADR 0042 D9).
+alert_open() { case "$(tail -n 200 "$ACTIONS_LOG" 2>/dev/null | grep '"controller":"${controller}"' | tail -n 1)" in *'"alertOwner":true'*) return 0 ;; *) return 1 ;; esac; }
+said_lately() { # refusal, alertOwner; false when it is to be logged now
+  if [ ! -d "$CTRL_DIR" ] || [ -L "$CTRL_DIR" ] || [ -L "$ALERTED_FILE" ]; then return 1; fi
+  _sl_closed=no
+  # An alert that lasts stays open, so it is said again after another line.
+  if [ "$2" = true ] && ! alert_open; then _sl_closed=yes; fi
+  if [ -f "$ALERTED_FILE" ]; then _sl_from=$ALERTED_FILE; else _sl_from=/dev/null; fi
+  _sl_tmp=$(mktemp "$CTRL_DIR/.alerted.XXXXXX") || return 1
+  _sl_said=0
+  # Names in quotes, such as a lease's holder, differ from run to run.
+  KEY=$(printf '%s' "$1" | tr '\\r\\n' '  ' | sed 's/"[^"]*"/""/g') awk -v now="$NOW_SEC" -v run="$RUN_ID" -v closed="$_sl_closed" '
+    { key = $0; sub(/^[^ ]* [^ ]* /, "", key) }
+    key != ENVIRON["KEY"] { print; next }
+    closed == "no" && $1 ~ /^[0-9]+$/ && $1 + 0 <= now + 0 && now - $1 < ${REFUSAL_REPEAT_SEC} { at = $1 }
+    END { print (at == "" ? now : at) " " run " " ENVIRON["KEY"]; exit (at == "") }
+  ' "$_sl_from" > "$_sl_tmp" || _sl_said=1
+  chmod 0640 "$_sl_tmp" 2>/dev/null || true
+  mv -f "$_sl_tmp" "$ALERTED_FILE"
+  return "$_sl_said"
+}
+forget_refusals() { # exit code; a refusal this run didn't meet has ended, but a run that waited or failed can't tell
+  if [ -s "$ALERTED_FILE" ] && [ ! -L "$ALERTED_FILE" ]; then
+    case "$RUN:$1" in
+      ok:0 | refused:*)
+        _fr_tmp=$(mktemp "$CTRL_DIR/.alerted.XXXXXX")
+        awk -v run="$RUN_ID" '$2 == run' "$ALERTED_FILE" > "$_fr_tmp"
+        chmod 0640 "$_fr_tmp"
+        mv -f "$_fr_tmp" "$ALERTED_FILE"
+        ;;
+    esac
   fi
 }
 `;
