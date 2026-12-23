@@ -6,6 +6,7 @@ import { FakeHost } from "./__fixtures__/fake-host";
 import { applyApproved, desiredFor, ed25519PublicKey, provision } from "./__fixtures__/helpers";
 import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
 import {
+  COPY_CONTROL_BUSY_EXIT,
   COPY_CONTROL_KEY_LINE_RE,
   COPY_CONTROL_SCRIPT,
   COPY_CONTROL_VERSION,
@@ -20,8 +21,6 @@ import {
   copyControlStepScripts,
   planCopyControl,
   renderCopyControlScript,
-  renderSerialCopyRollbackScript,
-  SerialCopyRollbackResultSchema,
 } from "./copy-control";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
@@ -37,7 +36,7 @@ const OTHER_DIGEST = `sha256:${"c".repeat(64)}`;
 const PREV_IMAGE = `ghcr.io/acme/shop@${PREV_DIGEST}`;
 const CURR_IMAGE = `ghcr.io/acme/shop@${CURR_DIGEST}`;
 const OTHER_IMAGE = `ghcr.io/acme/shop@${OTHER_DIGEST}`;
-const EVIL_IMAGE_SAME_DIGEST = `evil.example.com/bad/app@${PREV_DIGEST}`;
+const EVIL_IMAGE_SAME_DIGEST = `evil.example.com/bad/app@${CURR_DIGEST}`;
 
 /** Runs a rooted POSIX `sh` script with explicit env and positional args under `ShellHarness`. */
 function runSh(
@@ -77,7 +76,7 @@ function runSh(
   return { status: res.status, stdout: res.stdout, stderr: res.stderr };
 }
 
-/** Creates a fixture copy-server app directory with fake `docker` and `.controllers/start.sh`. */
+/** Creates a fixture copy-server app directory with fake `docker` and `flock`. */
 function setupCopyFixture(
   harness: ShellHarness,
   app = "shop",
@@ -86,8 +85,6 @@ function setupCopyFixture(
     stats?: { cpu: string; mem: string };
     presentImages?: readonly string[];
     envImage?: string;
-    previousImage?: string;
-    includeStartScript?: boolean;
   } = {},
 ) {
   const scriptPath = COPY_CONTROL_SCRIPT;
@@ -101,26 +98,6 @@ function setupCopyFixture(
     harness.write(`${appDir}/.env`, `APP_IMAGE=${options.envImage}\n`);
   } else {
     harness.write(`${appDir}/.env`, `APP_IMAGE=${CURR_IMAGE}\n`);
-  }
-  if (options.previousImage !== undefined) {
-    harness.write(`${appDir}/.env.previous`, `APP_IMAGE=${options.previousImage}\n`);
-  } else {
-    harness.write(`${appDir}/.env.previous`, `APP_IMAGE=${PREV_IMAGE}\n`);
-  }
-
-  if (options.includeStartScript !== false) {
-    harness.write(
-      `${appDir}/.controllers/start.sh`,
-      `#!/bin/sh
-set -eu
-printf 'start.sh app=%s rollback_env=%s arg1=%s arg2=%s\\n' ${JSON.stringify(app)} "\${OPSCREW_CONTROLLER_ROLLBACK:-}" "\${1:-}" "\${2:-}" >> '${harness.root}/start.log'
-if [ -f '${harness.root}/state/start-fail' ]; then
-  echo "simulated start.sh failure" >&2
-  exit 7
-fi
-`,
-    );
-    chmodSync(harness.native(`${appDir}/.controllers/start.sh`), 0o755);
   }
 
   // Record present images & container state in $S for fake docker.
@@ -137,6 +114,7 @@ fi
   const st = options.stats ?? { cpu: "42.50%", mem: "61.25%" };
   harness.write(`/state/stats-${app}`, `${st.cpu} ${st.mem}\n`);
 
+  harness.stub("flock", '[ ! -f "$S/deploying" ]', { log: false });
   harness.stub(
     "docker",
     `case "$1" in
@@ -218,7 +196,7 @@ esac`,
 
 describe("opscrew-copy-control forced-command script (ADR 0042 D4/D6)", () => {
   it("passes POSIX sh -n, uses zero eval, and contains no bashisms", () => {
-    const scripts = [renderCopyControlScript(), renderSerialCopyRollbackScript()];
+    const scripts = [renderCopyControlScript(), renderCopyControlScript({ workers: true })];
     const key = ed25519PublicKey();
     const installPlan = planCopyControl({ app: "shop", enabled: true, publicKey: key });
     const removePlan = planCopyControl({ app: "shop", enabled: false });
@@ -248,105 +226,75 @@ describe("opscrew-copy-control forced-command script (ADR 0042 D4/D6)", () => {
     }
   });
 
-  it.skipIf(!BASH_AVAILABLE)(
-    "executes status, stats, start, stop, and valid rollback matching .env.previous in real POSIX sh",
-    () => {
-      const harness = new ShellHarness();
-      try {
-        setupCopyFixture(harness, "shop", {
-          containerState: { running: true, status: "running", restarts: 4 },
-          stats: { cpu: "37.8%", mem: "52.1%" },
-        });
+  it.skipIf(!BASH_AVAILABLE)("executes status, stats, start and stop in real POSIX sh", () => {
+    const harness = new ShellHarness();
+    try {
+      setupCopyFixture(harness, "shop", {
+        containerState: { running: true, status: "running", restarts: 4 },
+        stats: { cpu: "37.8%", mem: "52.1%" },
+      });
 
-        // 1. status
-        const statusRes = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
-          SSH_ORIGINAL_COMMAND: "status",
-        });
-        expect(statusRes.status, statusRes.stderr).toBe(0);
-        expect(CopyControlStatusSchema.parse(JSON.parse(statusRes.stdout))).toEqual({
-          app: "shop",
-          running: true,
-          status: "running",
-          restarts: 4,
-        });
+      // 1. status
+      const statusRes = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
+        SSH_ORIGINAL_COMMAND: "status",
+      });
+      expect(statusRes.status, statusRes.stderr).toBe(0);
+      expect(CopyControlStatusSchema.parse(JSON.parse(statusRes.stdout))).toEqual({
+        app: "shop",
+        running: true,
+        status: "running",
+        restarts: 4,
+      });
 
-        // 2. stats
-        const statsRes = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
-          SSH_ORIGINAL_COMMAND: "stats",
-        });
-        expect(statsRes.status, statsRes.stderr).toBe(0);
-        expect(CopyControlStatsSchema.parse(JSON.parse(statsRes.stdout))).toEqual({
-          app: "shop",
-          running: true,
-          cpuPercent: 37.8,
-          memoryPercent: 52.1,
-        });
+      // 2. stats
+      const statsRes = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
+        SSH_ORIGINAL_COMMAND: "stats",
+      });
+      expect(statsRes.status, statsRes.stderr).toBe(0);
+      expect(CopyControlStatsSchema.parse(JSON.parse(statsRes.stdout))).toEqual({
+        app: "shop",
+        running: true,
+        cpuPercent: 37.8,
+        memoryPercent: 52.1,
+      });
 
-        // 3. stop (stops ONLY app service, never volumes/DB)
-        const stopRes = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
-          SSH_ORIGINAL_COMMAND: "stop",
-        });
-        expect(stopRes.status, stopRes.stderr).toBe(0);
-        expect(JSON.parse(stopRes.stdout)).toEqual({ app: "shop", action: "stop" });
-        expect(harness.read("/state/docker-actions.log")).toContain("stop proj=shop args=stop app");
+      // 3. stop (stops ONLY app service, never volumes/DB)
+      const stopRes = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
+        SSH_ORIGINAL_COMMAND: "stop",
+      });
+      expect(stopRes.status, stopRes.stderr).toBe(0);
+      expect(JSON.parse(stopRes.stdout)).toEqual({ app: "shop", action: "stop" });
+      expect(harness.read("/state/docker-actions.log")).toContain("stop proj=shop args=stop app");
 
-        // stats when stopped reports running: false, null metrics
-        const stoppedStats = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
-          SSH_ORIGINAL_COMMAND: "stats",
-        });
-        expect(stoppedStats.status).toBe(0);
-        expect(CopyControlStatsSchema.parse(JSON.parse(stoppedStats.stdout))).toEqual({
-          app: "shop",
-          running: false,
-          cpuPercent: null,
-          memoryPercent: null,
-        });
+      // stats when stopped reports running: false, null metrics
+      const stoppedStats = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
+        SSH_ORIGINAL_COMMAND: "stats",
+      });
+      expect(stoppedStats.status).toBe(0);
+      expect(CopyControlStatsSchema.parse(JSON.parse(stoppedStats.stdout))).toEqual({
+        app: "shop",
+        running: false,
+        cpuPercent: null,
+        memoryPercent: null,
+      });
 
-        // 4. start (starts ONLY app service using APP_IMAGE from copy's .env)
-        const startRes = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
-          SSH_ORIGINAL_COMMAND: "start",
-        });
-        expect(startRes.status, startRes.stderr).toBe(0);
-        expect(JSON.parse(startRes.stdout)).toEqual({
-          app: "shop",
-          action: "start",
-          image: CURR_IMAGE,
-        });
-        expect(harness.read("/state/docker-actions.log")).toContain(
-          `up proj=shop img=${CURR_IMAGE} args=up -d --no-deps --pull never app`,
-        );
-
-        // 5a. valid rollback with bare sha256:<hex64> matching .env.previous
-        const rbBare = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
-          SSH_ORIGINAL_COMMAND: `rollback ${PREV_DIGEST}`,
-        });
-        expect(rbBare.status, rbBare.stderr).toBe(0);
-        expect(JSON.parse(rbBare.stdout)).toEqual({
-          app: "shop",
-          action: "rollback",
-          image: PREV_IMAGE,
-          digest: PREV_DIGEST,
-        });
-        expect(harness.read("/start.log")).toContain(
-          `start.sh app=shop rollback_env=1 arg1=${PREV_IMAGE} arg2=rollback`,
-        );
-
-        // 5b. valid rollback with full <image>@sha256:<hex64> matching .env.previous
-        const rbFull = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
-          SSH_ORIGINAL_COMMAND: `rollback ${PREV_IMAGE}`,
-        });
-        expect(rbFull.status, rbFull.stderr).toBe(0);
-        expect(JSON.parse(rbFull.stdout)).toEqual({
-          app: "shop",
-          action: "rollback",
-          image: PREV_IMAGE,
-          digest: PREV_DIGEST,
-        });
-      } finally {
-        harness.dispose();
-      }
-    },
-  );
+      // 4. start (starts ONLY app service using APP_IMAGE from copy's .env)
+      const startRes = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
+        SSH_ORIGINAL_COMMAND: `start ${CURR_IMAGE}`,
+      });
+      expect(startRes.status, startRes.stderr).toBe(0);
+      expect(JSON.parse(startRes.stdout)).toEqual({
+        app: "shop",
+        action: "start",
+        image: CURR_IMAGE,
+      });
+      expect(harness.read("/state/docker-actions.log")).toContain(
+        `up proj=shop img=${CURR_IMAGE} args=up -d --no-deps --pull never app`,
+      );
+    } finally {
+      harness.dispose();
+    }
+  });
 
   it.skipIf(!BASH_AVAILABLE)(
     "strictly refuses another app, another digest, path traversal, shell injection, unknown commands, and missing local image",
@@ -392,18 +340,6 @@ describe("opscrew-copy-control forced-command script (ADR 0042 D4/D6)", () => {
             expectRe: /refused args/,
           },
           {
-            label: "extra arg on rollback",
-            args: ["shop"],
-            cmd: `rollback ${PREV_DIGEST} extra`,
-            expectRe: /refused request/,
-          },
-          {
-            label: "missing digest on rollback",
-            args: ["shop"],
-            cmd: "rollback",
-            expectRe: /refused args/,
-          },
-          {
             label: "shell injection ; id",
             args: ["shop"],
             cmd: "status; id",
@@ -418,7 +354,7 @@ describe("opscrew-copy-control forced-command script (ADR 0042 D4/D6)", () => {
           {
             label: "shell injection backticks",
             args: ["shop"],
-            cmd: "rollback `id`",
+            cmd: "start `id`",
             expectRe: /refused request/,
           },
           {
@@ -436,7 +372,7 @@ describe("opscrew-copy-control forced-command script (ADR 0042 D4/D6)", () => {
           {
             label: "path traversal in command",
             args: ["shop"],
-            cmd: "rollback ../billing",
+            cmd: "start ../billing",
             expectRe: /refused request/,
           },
           {
@@ -458,28 +394,46 @@ describe("opscrew-copy-control forced-command script (ADR 0042 D4/D6)", () => {
             expectRe: /refused args/,
           },
           {
-            label: "another digest (not .env.previous)",
+            label: "a rollback, which only a deploy or app's own controller does",
             args: ["shop"],
-            cmd: `rollback ${OTHER_DIGEST}`,
-            expectRe: /refused digest-mismatch/,
+            cmd: `rollback ${PREV_DIGEST}`,
+            expectRe: /refused command/,
           },
           {
-            label: "another full image (not .env.previous)",
+            label: "a start that names no release",
             args: ["shop"],
-            cmd: `rollback ${OTHER_IMAGE}`,
-            expectRe: /refused digest-mismatch/,
+            cmd: "start",
+            expectRe: /refused args/,
           },
           {
-            label: "different repo with same digest",
+            label: "a release by its tag",
             args: ["shop"],
-            cmd: `rollback ${EVIL_IMAGE_SAME_DIGEST}`,
-            expectRe: /refused digest-mismatch/,
+            cmd: "start ghcr.io/acme/shop:latest",
+            expectRe: /refused image/,
           },
           {
-            label: "malformed short digest",
+            label: "a digest alone",
             args: ["shop"],
-            cmd: "rollback sha256:deadbeef",
-            expectRe: /refused digest/,
+            cmd: `start ${CURR_DIGEST}`,
+            expectRe: /refused image/,
+          },
+          {
+            label: "the release before",
+            args: ["shop"],
+            cmd: `start ${PREV_IMAGE}`,
+            expectRe: /refused release/,
+          },
+          {
+            label: "a release never deployed here",
+            args: ["shop"],
+            cmd: `start ${OTHER_IMAGE}`,
+            expectRe: /refused release/,
+          },
+          {
+            label: "another repository with the same digest",
+            args: ["shop"],
+            cmd: `start ${EVIL_IMAGE_SAME_DIGEST}`,
+            expectRe: /refused release/,
           },
           {
             label: "non-existent app folder",
@@ -497,20 +451,12 @@ describe("opscrew-copy-control forced-command script (ADR 0042 D4/D6)", () => {
           expect(res.stderr, tc.label).toMatch(tc.expectRe);
         }
 
-        // Verify start.sh was NEVER executed by any refusal above.
-        expect(harness.read("/start.log")).toBeUndefined();
+        // No refusal above changed a container.
         expect(harness.read("/state/docker-actions.log")).toBeUndefined();
 
-        // Missing local image for rollback & start
         harness.write("/state/present-images", "\n");
-        const missingRb = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
-          SSH_ORIGINAL_COMMAND: `rollback ${PREV_DIGEST}`,
-        });
-        expect(missingRb.status).toBe(3);
-        expect(missingRb.stderr).toMatch(/refused image-missing/);
-
         const missingStart = runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], {
-          SSH_ORIGINAL_COMMAND: "start",
+          SSH_ORIGINAL_COMMAND: `start ${CURR_IMAGE}`,
         });
         expect(missingStart.status).toBe(3);
         expect(missingStart.stderr).toMatch(/refused image-missing/);
@@ -519,6 +465,35 @@ describe("opscrew-copy-control forced-command script (ADR 0042 D4/D6)", () => {
       }
     },
   );
+});
+
+describe.skipIf(!BASH_AVAILABLE)("a web copy while something else is at work there", () => {
+  it.each([`start ${CURR_IMAGE}`, "stop"])("answers busy to %s and changes nothing", (command) => {
+    const harness = new ShellHarness();
+    try {
+      setupCopyFixture(harness, "shop");
+      const run = (request: string) =>
+        runSh(harness, COPY_CONTROL_SCRIPT, ["shop"], { SSH_ORIGINAL_COMMAND: request });
+      const busy = {
+        status: COPY_CONTROL_BUSY_EXIT,
+        stdout: '{"app":"shop","action":"busy"}\n',
+        stderr: "",
+      };
+      harness.write("/state/deploying", "");
+      expect(run(command)).toEqual(busy);
+      // Reading never waits for a deploy.
+      expect(run("status").status).toBe(0);
+      expect(run("stats").status).toBe(0);
+      harness.stub("flock", "exit 0", { log: false });
+      for (const hold of ["", `rotation ${"a".repeat(64)}\n`, "promotion p1\n"]) {
+        harness.write("/srv/apps/shop/.snapshots/.held", hold);
+        expect(run(command)).toEqual(busy);
+      }
+      expect(harness.read("/state/docker-actions.log")).toBeUndefined();
+    } finally {
+      harness.dispose();
+    }
+  });
 });
 
 describe("copy-control host step, inspection, and D4 isolation (ADR 0042 D4/D10)", () => {
@@ -811,414 +786,4 @@ describe("copy-control host step, inspection, and D4 isolation (ADR 0042 D4/D10)
       /already appears on another line/i,
     );
   });
-});
-
-describe("serial crash-loop rollback across copies (ADR 0042 D7)", () => {
-  /** Sets up `app` + fake `ssh` backed by real `opscrew-copy-control` against fake copy state. */
-  function setupSerialRollbackFixture(
-    harness: ShellHarness,
-    options: {
-      copies: readonly {
-        name: string;
-        host: string;
-        port: number;
-        restarts: number;
-        statusExit?: number;
-        rollbackExit?: number;
-      }[];
-      activeCopies?: readonly string[] | undefined;
-      upstreamsFail?: boolean;
-      localRollbackFail?: boolean;
-    },
-  ) {
-    const helperPath = "/usr/local/sbin/opscrew-serial-copy-rollback";
-    harness.write(helperPath, harness.rooted(renderSerialCopyRollbackScript()));
-    chmodSync(harness.native(helperPath), 0o755);
-
-    const appDir = "/srv/apps/shop";
-    harness.write(`${appDir}/.env`, `APP_IMAGE=${CURR_IMAGE}\n`);
-    harness.write(`${appDir}/.env.previous`, `APP_IMAGE=${PREV_IMAGE}\n`);
-    harness.write(`${appDir}/.controllers/copy-control.key`, "FAKE-PRIVATE-KEY-FOR-TEST\n");
-    harness.write(
-      `${appDir}/.controllers/copy-control.known_hosts`,
-      "10.200.4.2 ssh-ed25519 AAAA\n",
-    );
-    harness.write(
-      `${appDir}/.controllers/copies.tsv`,
-      `${options.copies.map((c) => `${c.name} ${c.host} ${c.port}`).join("\n")}\n`,
-    );
-    if (options.activeCopies !== undefined) {
-      harness.write(`${appDir}/.controllers/active-copies`, `${options.activeCopies.join("\n")}\n`);
-    }
-
-    harness.write(
-      `${appDir}/.controllers/start.sh`,
-      `#!/bin/sh
-set -eu
-if [ "\${1:-}" = "upstreams" ]; then
-  active=$(tr '\\n' ',' < '${harness.posix(`${appDir}/.controllers/active-copies`)}' | sed 's/,$//')
-  printf 'upstreams active=%s\\n' "$active" >> '${harness.root}/timeline.log'
-  if [ -f '${harness.root}/state/upstreams-fail' ]; then
-    echo "upstreams reload failed" >&2
-    exit 9
-  fi
-  exit 0
-fi
-printf 'local-rollback env=%s image=%s mode=%s\\n' "\${OPSCREW_CONTROLLER_ROLLBACK:-}" "\${1:-}" "\${2:-}" >> '${harness.root}/timeline.log'
-if [ -f '${harness.root}/state/local-fail' ]; then
-  echo "local rollback failed" >&2
-  exit 6
-fi
-`,
-    );
-    chmodSync(harness.native(`${appDir}/.controllers/start.sh`), 0o755);
-
-    if (options.upstreamsFail) {
-      harness.write("/state/upstreams-fail", "1\n");
-    }
-    if (options.localRollbackFail) {
-      harness.write("/state/local-fail", "1\n");
-    }
-
-    // Present image on `app` for `docker image inspect`
-    harness.write("/state/present-images", `${CURR_IMAGE}\n${PREV_IMAGE}\n`);
-    harness.stub(
-      "docker",
-      `if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
-  grep -qxF -- "$3" "$S/present-images"
-  exit $?
-fi
-exit 0`,
-    );
-
-    // Store per-copy mock state for fake ssh
-    for (const c of options.copies) {
-      harness.write(`/state/copy-${c.host}-name`, `${c.name}\n`);
-      harness.write(`/state/copy-${c.host}-restarts`, `${c.restarts}\n`);
-      if (c.statusExit !== undefined) {
-        harness.write(`/state/copy-${c.host}-status-fail`, `${c.statusExit}\n`);
-      }
-      if (c.rollbackExit !== undefined) {
-        harness.write(`/state/copy-${c.host}-fail`, `${c.rollbackExit}\n`);
-      }
-    }
-
-    // Fake ssh that records exact serial call ordering and enforces -i / BatchMode / StrictHostKeyChecking
-    harness.stub(
-      "ssh",
-      `target=""
-cmd=""
-key=""
-prev=""
-for a do
-  if [ "$prev" = "-i" ]; then key="$a"; prev=""; continue; fi
-  if [ -n "$prev" ]; then prev=""; continue; fi
-  case "$a" in
-    -i|-p|-o) prev="$a" ;;
-    -*) ;;
-    *)
-      if [ -z "$target" ]; then target="$a"
-      elif [ -z "$cmd" ]; then cmd="$a"
-      else cmd="$cmd $a"
-      fi
-      ;;
-  esac
-done
-host="\${target#deploy@}"
-name=$(cat "$S/copy-$host-name" 2>/dev/null || echo "$host")
-case "$cmd" in
-  status)
-    printf 'ssh-status copy=%s key=%s\\n' "$name" "$key" >> '${harness.root}/timeline.log'
-    if [ -f "$S/copy-$host-status-fail" ]; then
-      code=$(cat "$S/copy-$host-status-fail")
-      exit "$code"
-    fi
-    rst=$(cat "$S/copy-$host-restarts" 2>/dev/null || echo 0)
-    printf '{"app":"shop","running":true,"status":"running","restarts":%s}\\n' "$rst"
-    exit 0
-    ;;
-  rollback\\ *)
-    # Detect concurrency if a lock marker already exists
-    if [ -f "$S/copy-in-flight" ]; then
-      echo "CONCURRENT_COPY_ROLLBACK_DETECTED" >> '${harness.root}/timeline.log'
-      exit 99
-    fi
-    echo "$name" > "$S/copy-in-flight"
-    printf 'ssh-rollback-start copy=%s cmd=%s\\n' "$name" "$cmd" >> '${harness.root}/timeline.log'
-    if [ -f "$S/copy-$host-fail" ]; then
-      code=$(cat "$S/copy-$host-fail")
-      rm -f "$S/copy-in-flight"
-      printf 'ssh-rollback-fail copy=%s code=%s\\n' "$name" "$code" >> '${harness.root}/timeline.log'
-      exit "$code"
-    fi
-    rm -f "$S/copy-in-flight"
-    printf 'ssh-rollback-done copy=%s\\n' "$name" >> '${harness.root}/timeline.log'
-    exit 0
-    ;;
-  *)
-    echo "unexpected ssh command: $cmd" >&2
-    exit 2
-    ;;
-esac`,
-    );
-
-    return { helperPath, appDir };
-  }
-
-  it.skipIf(!BASH_AVAILABLE)(
-    "removes crashing copy from front upstreams first, rolls app locally, then rolls copies serially one at a time",
-    () => {
-      const harness = new ShellHarness();
-      try {
-        const { helperPath, appDir } = setupSerialRollbackFixture(harness, {
-          copies: [
-            { name: "web-2", host: "10.200.4.2", port: 22, restarts: 5 },
-            { name: "web-3", host: "10.200.4.3", port: 22, restarts: 0 },
-          ],
-          activeCopies: ["web-2", "web-3"],
-        });
-
-        const res = runSh(harness, helperPath, ["shop", PREV_DIGEST, "3"]);
-        expect(res.status, res.stderr).toBe(0);
-        const parsed = SerialCopyRollbackResultSchema.parse(JSON.parse(res.stdout));
-        expect(parsed).toEqual({
-          ok: true,
-          app: "shop",
-          digest: PREV_DIGEST,
-          removedCrashing: ["web-2"],
-          rolledCopies: ["web-2", "web-3"],
-          failedCopy: null,
-          failedExitCode: 0,
-          skippedCopies: [],
-          reason: null,
-        });
-
-        // Verify persisted result file matches stdout
-        const saved = harness.read(`${appDir}/.controllers/last-copy-rollback.json`);
-        expect(saved).toBeDefined();
-        expect(JSON.parse(saved ?? "{}")).toEqual(parsed);
-
-        // Verify exact execution order:
-        // 1. status checks -> remove crashing web-2 from upstreams (leaving healthy web-3 serving)
-        // 2. local rollback on app with OPSCREW_CONTROLLER_ROLLBACK=1
-        // 3. web-2 rollback completes BEFORE web-3 starts (strictly serial)
-        // 4. web-2 restored to upstreams after all copies succeed
-        const timeline = (harness.read("/timeline.log") ?? "").trim().split("\n");
-        expect(timeline).toEqual([
-          `ssh-status copy=web-2 key=${harness.posix(`${appDir}/.controllers/copy-control.key`)}`,
-          `ssh-status copy=web-3 key=${harness.posix(`${appDir}/.controllers/copy-control.key`)}`,
-          "upstreams active=web-3",
-          `local-rollback env=1 image=${PREV_IMAGE} mode=rollback`,
-          `ssh-rollback-start copy=web-2 cmd=rollback ${PREV_IMAGE}`,
-          "ssh-rollback-done copy=web-2",
-          `ssh-rollback-start copy=web-3 cmd=rollback ${PREV_IMAGE}`,
-          "ssh-rollback-done copy=web-3",
-          "upstreams active=web-3,web-2",
-        ]);
-      } finally {
-        harness.dispose();
-      }
-    },
-  );
-
-  it.skipIf(!BASH_AVAILABLE)(
-    "stops immediately and records failure when a copy is unreachable or fails, leaving remaining copies untouched",
-    () => {
-      const harness = new ShellHarness();
-      try {
-        const { helperPath, appDir } = setupSerialRollbackFixture(harness, {
-          copies: [
-            { name: "web-2", host: "10.200.4.2", port: 22, restarts: 4, rollbackExit: 255 },
-            { name: "web-3", host: "10.200.4.3", port: 22, restarts: 0 },
-          ],
-          activeCopies: ["web-2", "web-3"],
-        });
-
-        const res = runSh(harness, helperPath, ["shop", PREV_IMAGE, "3"]);
-        expect(res.status).toBe(4);
-        const parsed = SerialCopyRollbackResultSchema.parse(JSON.parse(res.stdout));
-        expect(parsed).toEqual({
-          ok: false,
-          app: "shop",
-          digest: PREV_DIGEST,
-          removedCrashing: ["web-2"],
-          rolledCopies: [],
-          failedCopy: "web-2",
-          failedExitCode: 255,
-          skippedCopies: ["web-3"],
-          reason: "copy-rollback-failed",
-        });
-
-        // Crashing web-2 stays OUT of active-copies; web-3 was never rolled after web-2 failed.
-        expect((harness.read(`${appDir}/.controllers/active-copies`) ?? "").trim()).toBe("web-3");
-        const timeline = (harness.read("/timeline.log") ?? "").trim().split("\n");
-        expect(timeline).not.toContain(`ssh-rollback-start copy=web-3 cmd=rollback ${PREV_IMAGE}`);
-        expect(timeline).toContain("ssh-rollback-fail copy=web-2 code=255");
-      } finally {
-        harness.dispose();
-      }
-    },
-  );
-
-  it.skipIf(!BASH_AVAILABLE)(
-    "stops before touching any copy when local rollback on app fails",
-    () => {
-      const harness = new ShellHarness();
-      try {
-        const { helperPath } = setupSerialRollbackFixture(harness, {
-          copies: [
-            { name: "web-2", host: "10.200.4.2", port: 22, restarts: 0 },
-            { name: "web-3", host: "10.200.4.3", port: 22, restarts: 0 },
-          ],
-          activeCopies: ["web-2", "web-3"],
-          localRollbackFail: true,
-        });
-
-        const res = runSh(harness, helperPath, ["shop", PREV_DIGEST, "3"]);
-        expect(res.status).toBe(4);
-        const parsed = SerialCopyRollbackResultSchema.parse(JSON.parse(res.stdout));
-        expect(parsed).toEqual({
-          ok: false,
-          app: "shop",
-          digest: PREV_DIGEST,
-          removedCrashing: [],
-          rolledCopies: [],
-          failedCopy: "app",
-          failedExitCode: 6,
-          skippedCopies: ["web-2", "web-3"],
-          reason: "local-rollback-failed",
-        });
-
-        const timeline = (harness.read("/timeline.log") ?? "").trim().split("\n");
-        expect(timeline.some((line) => line.startsWith("ssh-rollback-"))).toBe(false);
-      } finally {
-        harness.dispose();
-      }
-    },
-  );
-
-  it.skipIf(!BASH_AVAILABLE)(
-    "fails closed before local rollback when active-copies is missing while crashing copies need draining",
-    () => {
-      const harness = new ShellHarness();
-      try {
-        const { helperPath, appDir } = setupSerialRollbackFixture(harness, {
-          copies: [
-            { name: "web-2", host: "10.200.4.2", port: 22, restarts: 5 },
-            { name: "web-3", host: "10.200.4.3", port: 22, restarts: 0 },
-          ],
-          activeCopies: undefined,
-        });
-
-        const res = runSh(harness, helperPath, ["shop", PREV_DIGEST, "3"]);
-        expect(res.status).toBe(4);
-        const parsed = SerialCopyRollbackResultSchema.parse(JSON.parse(res.stdout));
-        expect(parsed).toEqual({
-          ok: false,
-          app: "shop",
-          digest: PREV_DIGEST,
-          removedCrashing: [],
-          rolledCopies: [],
-          failedCopy: "upstreams",
-          failedExitCode: 3,
-          skippedCopies: ["web-2", "web-3"],
-          reason: "active-copies-missing",
-        });
-
-        expect(
-          JSON.parse(harness.read(`${appDir}/.controllers/last-copy-rollback.json`) ?? "{}"),
-        ).toEqual(parsed);
-        const timeline = (harness.read("/timeline.log") ?? "").trim().split("\n");
-        expect(timeline.some((line) => line.startsWith("local-rollback"))).toBe(false);
-        expect(timeline.some((line) => line.startsWith("ssh-rollback-"))).toBe(false);
-      } finally {
-        harness.dispose();
-      }
-    },
-  );
-
-  it.skipIf(!BASH_AVAILABLE)(
-    "fails closed before local rollback when start.sh upstreams fails while draining crashing copies",
-    () => {
-      const harness = new ShellHarness();
-      try {
-        const { helperPath, appDir } = setupSerialRollbackFixture(harness, {
-          copies: [
-            { name: "web-2", host: "10.200.4.2", port: 22, restarts: 5 },
-            { name: "web-3", host: "10.200.4.3", port: 22, restarts: 0 },
-          ],
-          activeCopies: ["web-2", "web-3"],
-          upstreamsFail: true,
-        });
-
-        const res = runSh(harness, helperPath, ["shop", PREV_DIGEST, "3"]);
-        expect(res.status).toBe(4);
-        const parsed = SerialCopyRollbackResultSchema.parse(JSON.parse(res.stdout));
-        expect(parsed).toEqual({
-          ok: false,
-          app: "shop",
-          digest: PREV_DIGEST,
-          removedCrashing: [],
-          rolledCopies: [],
-          failedCopy: "upstreams",
-          failedExitCode: 9,
-          skippedCopies: ["web-2", "web-3"],
-          reason: "upstreams-reload-failed",
-        });
-
-        // Original active-copies is restored on drain reload failure and no rollback ran.
-        expect((harness.read(`${appDir}/.controllers/active-copies`) ?? "").trim()).toBe(
-          "web-2\nweb-3",
-        );
-        expect(
-          JSON.parse(harness.read(`${appDir}/.controllers/last-copy-rollback.json`) ?? "{}"),
-        ).toEqual(parsed);
-        const timeline = (harness.read("/timeline.log") ?? "").trim().split("\n");
-        expect(timeline.some((line) => line.startsWith("local-rollback"))).toBe(false);
-        expect(timeline.some((line) => line.startsWith("ssh-rollback-"))).toBe(false);
-      } finally {
-        harness.dispose();
-      }
-    },
-  );
-
-  it.skipIf(!BASH_AVAILABLE)(
-    "refuses before local rollback when a copy is unreachable during status inspection",
-    () => {
-      const harness = new ShellHarness();
-      try {
-        const { helperPath, appDir } = setupSerialRollbackFixture(harness, {
-          copies: [
-            { name: "web-2", host: "10.200.4.2", port: 22, restarts: 0, statusExit: 255 },
-            { name: "web-3", host: "10.200.4.3", port: 22, restarts: 0 },
-          ],
-          activeCopies: ["web-2", "web-3"],
-        });
-
-        const res = runSh(harness, helperPath, ["shop", PREV_DIGEST, "3"]);
-        expect(res.status).toBe(4);
-        const parsed = SerialCopyRollbackResultSchema.parse(JSON.parse(res.stdout));
-        expect(parsed).toEqual({
-          ok: false,
-          app: "shop",
-          digest: PREV_DIGEST,
-          removedCrashing: [],
-          rolledCopies: [],
-          failedCopy: "web-2",
-          failedExitCode: 255,
-          skippedCopies: ["web-2", "web-3"],
-          reason: "unreachable",
-        });
-
-        expect(
-          JSON.parse(harness.read(`${appDir}/.controllers/last-copy-rollback.json`) ?? "{}"),
-        ).toEqual(parsed);
-        const timeline = (harness.read("/timeline.log") ?? "").trim().split("\n");
-        expect(timeline.some((line) => line.startsWith("local-rollback"))).toBe(false);
-        expect(timeline.some((line) => line.startsWith("ssh-rollback-"))).toBe(false);
-      } finally {
-        harness.dispose();
-      }
-    },
-  );
 });

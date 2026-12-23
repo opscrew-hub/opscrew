@@ -212,7 +212,8 @@ Give `GITHUB_TOKEN` (or `GH_TOKEN`) a fine-grained token for your app's reposito
 - Issues: Read, only with the [scheduled check](alerts.md#the-github-token) (`opscrew status`
   reads its open alerts)
 - Variables: Read and write, for the scheduled check (OpsCrew pauses it while it moves or removes
-  an app), for moving an app to another target, and for [`opscrew rollback`](rollback.md) (it
+  an app), for moving an app to another target or to
+  [another Cloudflare account](cloudflare-move.md), and for [`opscrew rollback`](rollback.md) (it
   pauses an environment's deploys after a rollback)
 - [Dependabot](https://docs.github.com/en/code-security/dependabot) alerts: Read (optional, for [`opscrew advise`](advise.md#the-permissions-it-uses))
 - Checks: Read (optional, for test-gated [`opscrew promote`](previews.md#gating-opscrew-promote-on-passing-checks))

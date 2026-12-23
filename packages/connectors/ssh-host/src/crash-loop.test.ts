@@ -110,6 +110,8 @@ interface FixtureRunOptions {
   imagePresent?: boolean;
   lockHeld?: boolean;
   canaryRunning?: boolean;
+  /** Files in the app's folder, by path: a hold, paused deploys. */
+  files?: Record<string, string>;
   stopped?: boolean;
   cryptLocked?: boolean;
   tamperRecipe?: boolean;
@@ -180,6 +182,10 @@ async function runCrashLoopFixture(opts: FixtureRunOptions = {}) {
     writeFileSync(join(appDir, ".release.previous"), `${JSON.stringify(prev)}\n`, "utf8");
   }
 
+  for (const [path, text] of Object.entries(opts.files ?? {})) {
+    mkdirSync(join(appDir, path, ".."), { recursive: true });
+    writeFileSync(join(appDir, path), text, "utf8");
+  }
   if (opts.stopped) {
     writeFileSync(
       join(appDir, ".stopped"),
@@ -756,6 +762,44 @@ describe.runIf(SH_AVAILABLE)(
       expect(cryptLocked.actions).toEqual([]);
       expect(cryptLocked.paused).toBeUndefined();
       expect(cryptLocked.state).toBeUndefined();
+
+      // Someone's hold, a move before its data came, and deploys paused by hand.
+      for (const [path, text] of [
+        [".snapshots/.held", ""],
+        [".snapshots/.held", `rotation ${"a".repeat(64)}\n`],
+        [".snapshots/.held", "promotion p1\n"],
+        [".move.waiting", "switching\n"],
+        [".controllers/paused", "{}\n"],
+      ] as const) {
+        const res = await runCrashLoopFixture({ files: { [path]: text }, restartCount: 5 });
+        expect([path, text, res.status, res.startCalls, res.actions, res.state]).toEqual([
+          path,
+          text,
+          0,
+          [],
+          [],
+          undefined,
+        ]);
+        expect(res.dockerCalls.filter((c) => c.startsWith("run "))).toEqual([]);
+      }
+    });
+
+    it("still alerts after its own rollback paused deploys and disarmed it, but not while the app is held", async () => {
+      const state = {
+        disarmed: true,
+        disarmedReason: "earlier rollback",
+        rolledBackReleases: [PREVIOUS_DIGEST],
+      };
+      const paused = { ".controllers/paused": "{}\n" };
+      const alerted = await runCrashLoopFixture({ files: paused, restartCount: 5, state });
+      expect(alerted.startCalls).toEqual([]);
+      expect(alerted.actions).toMatchObject([{ action: "disarmed", alertOwner: true }]);
+      const held = await runCrashLoopFixture({
+        files: { ...paused, ".snapshots/.held": "promotion p1\n" },
+        restartCount: 5,
+        state,
+      });
+      expect(held.actions).toEqual([]);
     });
 
     it("ignores restarts from stopped containers belonging to an older release image", async () => {

@@ -4,6 +4,7 @@
  * `clearStandby`, the copy and the wait, and the record written without `fencedAt`.
  */
 import { OpsCrewError } from "@opscrew/core";
+import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -202,7 +203,13 @@ describe("opscrew db replica rebuild", () => {
       "server data holds db's old primary, stopped since a promotion (2026-10-11T11:00:00.000Z)",
     );
     expect(request?.details).toContain("copy its folder first, as the guide shows");
-    expect(w.log).toEqual(["data: fence", "data: clear"]);
+    expect(w.log).toEqual([
+      "data: fence",
+      "data: release",
+      "standby: release",
+      "app: release",
+      "data: clear",
+    ]);
     const data = w.servers.data.calls.map((c) => c.command);
     expect(data.findIndex((c) => c.includes("-delete"))).toBeLessThan(
       data.findIndex((c) => c.includes("pg_basebackup")),
@@ -210,6 +217,102 @@ describe("opscrew db replica rebuild", () => {
     expect(data.find((c) => c.includes("pg_basebackup"))).toContain("-S opscrew_data");
     expect(plan.deployment.replicas).toEqual({ db: { server: "data", major: 17 } });
     expect((await planOnDisk(w)).deployment.replicas).toEqual(plan.deployment.replicas);
+  });
+
+  it("ends the hold its promotion left on an old primary that was off, and no other", async () => {
+    const w = await promotedWorld();
+    w.state.data.held.line = "promotion db:2026-10-11T11:00:00.000Z";
+    w.state.data.held.stopped = '{"stoppedAt":"2026-10-11T11:00:00Z","runId":"promotion-db"}';
+    await rebuildReplica(w.deps, { services: w.services });
+    expect(w.handler.requests[0]?.details).toContain(
+      "If that promotion still holds the app on server data, server standby and the app's server (.snapshots/.held in its folder begins with promotion db: when a server was off as it ended), OpsCrew ends that hold. Any other hold stays.",
+    );
+    expect(w.state.data.held.line).toBeUndefined();
+    expect(w.state.data.held.stopped).toBeUndefined();
+    expect(w.deps.audit.entries.map((e) => e.action)).toContain(
+      "end the hold of the promotion of db",
+    );
+
+    for (const line of ["", "rotation 3f2a", "promotion db2:2026-10-11T11:00:00.000Z"]) {
+      const other = await promotedWorld();
+      other.state.data.held.line = line;
+      await rebuildReplica(other.deps, { services: other.services });
+      expect(other.state.data.held.line).toBe(line);
+    }
+  });
+
+  it("ends its promotion's hold on every server, and goes on without one that is silent", async () => {
+    const HELD = "promotion db:2026-10-11T11:00:00.000Z";
+    const w = await promotedWorld();
+    w.state.standby.held.line = HELD;
+    w.state.app.held.line = HELD;
+    w.state.app.held.stopped = '{"stoppedAt":"2026-10-11T11:00:00Z","runId":"promotion-db"}';
+    await rebuildReplica(w.deps, { services: w.services });
+    expect([w.state.standby.held.line, w.state.app.held.line]).toEqual([undefined, undefined]);
+    expect(w.state.app.held.stopped).toBeUndefined();
+
+    const silent = await promotedWorld();
+    silent.state.app.held.line = HELD;
+    silent.state.app.unreachable = true;
+    const plan = await rebuildReplica(silent.deps, { services: silent.services });
+    expect(plan.deployment.replicas?.db?.fencedAt).toBeUndefined();
+    expect(silent.state.app.held.line).toBe(HELD);
+    expect(silent.deps.reporter.text()).toContain(
+      "Could not end the hold of the app on the app's server",
+    );
+    expect(silent.deps.reporter.text()).toContain(
+      "run `npx opscrew db promote` and don't approve its plan, and OpsCrew asks whether to end that hold.",
+    );
+  });
+
+  it("refuses while its promotion, or one without a name, is not published, and changes nothing", async () => {
+    const since = "2026-10-11T11:00:00.000Z";
+    for (const db of ["db", undefined]) {
+      const w = await promotedWorld();
+      const pause = JSON.stringify({
+        "shop/prod": { reason: "promote", since, ...(db === undefined ? {} : { db }) },
+      });
+      w.github.variables.set(DEPLOY_PAUSED_VARIABLE, pause);
+      const error = await failure(rebuildReplica(w.deps, { services: w.services }));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain(`The deploys of shop/prod are paused since ${since}`);
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toContain("`opscrew provision`");
+      expect(w.handler.requests).toEqual([]);
+      expect(w.log).toEqual([]);
+      expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(pause);
+      expect((await planOnDisk(w)).deployment.replicas?.db?.fencedAt).toBe(since);
+    }
+
+    // No record of a promotion: a standby that is gone can't finish or end one with the command.
+    const begun = await switchWorld();
+    begun.github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({ "shop/prod": { reason: "promote", since, db: "db" } }),
+    );
+    const error = await failure(rebuildReplica(begun.deps, { services: begun.services }));
+    expect(error.hint).toContain("Finish or end the promotion with `npx opscrew db promote db`");
+    expect(error.hint).toContain(
+      "If the standby no longer answers and no promotion finished, end the promotion by hand",
+    );
+    expect(begun.log).toEqual([]);
+
+    const other = await promotedWorld();
+    other.github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({ "shop/prod": { reason: "promote", since, db: "db2" } }),
+    );
+    await rebuildReplica(other.deps, { services: other.services });
+    expect(other.log).toContain("data: clear");
+  });
+
+  it("says nothing of a hold for a standby that was no primary", async () => {
+    const w = await switchWorld();
+    w.servers.data.slot = { active: false, walStatus: "lost" };
+    w.servers.data.seen = "notConnected";
+    await rebuildReplica(w.deps, { services: w.services });
+    expect(w.handler.requests[0]?.details).not.toContain("holds the app");
+    expect(w.log).toEqual(["standby: clear"]);
   });
 
   it("changes nothing when the approval is refused", async () => {

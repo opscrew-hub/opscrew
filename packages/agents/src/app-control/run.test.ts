@@ -837,7 +837,7 @@ describe("controlApp on servers and localhost (T7903)", () => {
     ).rejects.toThrow(/changing the app on server app right now/);
 
     const held = makeFakeHostFactory({
-      [SERVER_IPV4]: { containers: baseContainers, held: "restore 20261211T100000Z" },
+      [SERVER_IPV4]: { containers: baseContainers, held: "restore" },
     });
     await expect(
       controlApp(world.deps, {
@@ -845,6 +845,19 @@ describe("controlApp on servers and localhost (T7903)", () => {
         services: { remote: held.remote, github: world.services.github },
       }),
     ).rejects.toThrow(/A restore holds the app on server app/);
+
+    const promotion = makeFakeHostFactory({
+      [SERVER_IPV4]: { containers: baseContainers, held: "promotion 2026-12-23T10:00:00.000Z" },
+    });
+    await expect(
+      controlApp(world.deps, {
+        verb: "start",
+        services: { remote: promotion.remote, github: world.services.github },
+      }),
+    ).rejects.toMatchObject({
+      message: "A database promotion holds the app on server app. Nothing was changed.",
+      hint: "Run the same `opscrew db promote` again: it finishes the promotion, or ends it without promoting while the old primary still runs. On a server that was off when the promotion ended, `opscrew db replica rebuild` ends it. Then try again.",
+    });
 
     const unreachable = makeFakeHostFactory({
       [SERVER_IPV4]: { containers: [], unreachable: true },
@@ -966,7 +979,7 @@ describe("controlApp on servers and localhost (T7903)", () => {
       servers: { ...(cur.servers ?? {}), copy1: { ipv4: COPY1_IPV4 } },
     }));
 
-    const fake = makeFakeHostFactory({
+    const servers: Record<string, FakeServerState> = {
       [COPY1_IPV4]: {
         containers: [
           {
@@ -977,6 +990,7 @@ describe("controlApp on servers and localhost (T7903)", () => {
             image: "sha256:111111111111",
           },
         ],
+        failApplyExit: 78,
       },
       [SERVER_IPV4]: {
         containers: [
@@ -987,8 +1001,14 @@ describe("controlApp on servers and localhost (T7903)", () => {
             startedAt: "2026-12-11T08:00:00Z",
             image: "sha256:111111111111",
           },
+          {
+            id: "dddddddddddd444444444444",
+            service: "cache",
+            state: "running",
+            startedAt: "2026-12-11T08:00:00Z",
+            image: "sha256:444444444444",
+          },
         ],
-        failApplyExit: 78,
       },
       [DATA_IPV4]: {
         containers: [
@@ -1001,7 +1021,8 @@ describe("controlApp on servers and localhost (T7903)", () => {
           },
         ],
       },
-    });
+    };
+    const fake = makeFakeHostFactory(servers);
 
     await expect(
       controlApp(world.deps, {
@@ -1012,8 +1033,38 @@ describe("controlApp on servers and localhost (T7903)", () => {
           github: world.services.github,
         },
       }),
-    ).rejects.toThrow(/Already changed: copy1\. Not yet changed: app and data\./);
+    ).rejects.toThrow(
+      /Already changed: app\. Not yet changed: copy1, the rest of app,? and data\./,
+    );
     expect(fake.executed.some((e) => e.host === DATA_IPV4 && e.kind === "apply")).toBe(false);
+    // The app's marker is there already, so no controller starts the copy or another one.
+    expect(servers[SERVER_IPV4]?.marker).toBeDefined();
+
+    // Again: app's processes, the copy, and only then the services its work may need.
+    const copy = servers[COPY1_IPV4];
+    if (copy === undefined) throw new Error("no copy");
+    copy.failApplyExit = undefined;
+    const before = fake.executed.length;
+    await controlApp(world.deps, {
+      verb: "stop",
+      services: {
+        remote: fake.remote,
+        otherApps: otherAppsStub(fake.remote),
+        github: world.services.github,
+      },
+    });
+    const applied = fake.executed
+      .slice(before)
+      .filter((e) => e.kind === "apply")
+      .map((e) => [e.host, /docker compose stop [^>]*/.exec(e.command)?.[0].trim()]);
+    expect(applied.map(([host]) => host)).toEqual([
+      SERVER_IPV4,
+      COPY1_IPV4,
+      SERVER_IPV4,
+      DATA_IPV4,
+    ]);
+    expect(applied[0]?.[1]).not.toContain("'cache'");
+    expect(applied[2]?.[1]).toContain("'cache'");
   });
 
   it("includes marker state in the hash so marker-only stop/start replays fail with PLAN_HASH_MISMATCH (L3) and avoids duplicated read error prefix (N1)", async () => {

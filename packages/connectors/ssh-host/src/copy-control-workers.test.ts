@@ -2,7 +2,6 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { sha256Hex } from "@opscrew/core";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
 import { applyApproved, desiredFor, ed25519PublicKey, provision } from "./__fixtures__/helpers";
@@ -29,11 +28,8 @@ const IMAGE = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
 const IDLE = `/srv/apps/shop/${COPY_CONTROL_IDLE_WORKERS_REL}/mailer`;
 
 describe("a plan without scaled workers", () => {
-  it("installs the same script and key line as before, byte for byte", () => {
-    // Version 1's hash before feature 100.
-    expect(sha256Hex(renderCopyControlScript())).toBe(
-      "5f57add1a3a376d8426809043d0a819c13f97281d2de889e8905ad64916f1e6c",
-    );
+  it("installs a script without worker commands, and the same key line as before", () => {
+    expect(renderCopyControlScript()).not.toContain("worker-");
     const key = ed25519PublicKey();
     const bare = key.split(" ").slice(0, 2).join(" ");
     expect(copyControlKeyLine(key, "shop")).toBe(
@@ -243,7 +239,7 @@ describe.skipIf(!BASH_AVAILABLE)("a worker command while something else is at wo
         "docker",
         `case "$*" in
   *" up "*) if /usr/bin/flock -n '${lock}' true; then echo free; else echo held; fi > "$S/up" ;;
-  *" stop "*) sleep 1; if /usr/bin/flock -n '${lock}' true; then echo free; else echo held; fi > "$S/.stop"; mv "$S/.stop" "$S/stop" ;;
+  *" stop "*) if /usr/bin/flock -w 10 '${lock}' true; then echo free; else echo held; fi > "$S/.stop"; mv "$S/.stop" "$S/stop" ;;
 esac`,
       );
       expect(run("worker-start mailer").status).toBe(0);

@@ -117,6 +117,7 @@ export {
   autoscaleTimerDropInPath,
   autoscaleTimerDropInText,
   autoscaleUndoStep,
+  FINISHING_COPIES_REL,
   inspectAutoscale,
   type PlanAutoscaleOptions,
   parseAutoscaleFacts,
@@ -246,9 +247,6 @@ export {
   type PlanCopyControlOptions,
   planCopyControl,
   renderCopyControlScript,
-  renderSerialCopyRollbackScript,
-  type SerialCopyRollbackResult,
-  SerialCopyRollbackResultSchema,
 } from "./copy-control";
 export {
   CONTROLLER_DECISION_BUNDLE,
@@ -385,6 +383,7 @@ export {
   renderHeaderScript,
   renderUnlockScript,
   UNLOCK_SCRIPT,
+  UNLOCKED_BUT_HELD,
   UNLOCKED_DIR,
   unlockScriptSha256,
 } from "./crypt-files";

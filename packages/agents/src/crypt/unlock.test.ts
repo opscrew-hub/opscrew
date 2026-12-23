@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { cryptKeyId } from "@opscrew/connector-ssh-host";
+import { cryptKeyId, UNLOCKED_BUT_HELD } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -50,6 +50,8 @@ async function setupUnlock(options: {
   lastLogLine?: string;
   approve?: boolean;
   hasKey?: boolean;
+  /** What holds the app: the script then starts nothing. */
+  held?: string;
 }) {
   const dataKey = fakeDataKey();
   const handler = new ScriptedApprovalHandler(() => options.approve !== false);
@@ -91,9 +93,12 @@ async function setupUnlock(options: {
       if (command === unlockCommand(plan.app.name, "user")) {
         return {
           exitCode: options.unlockExitCode ?? 0,
-          stdout: "",
+          stdout: options.held === undefined ? "" : `Unlocked. Who${UNLOCKED_BUT_HELD}\n`,
           stderr: options.unlockStderr ?? "",
         };
+      }
+      if (command.includes(".snapshots/.held")) {
+        return { exitCode: 0, stdout: `${options.held}\n`, stderr: "" };
       }
       if (command.includes("tail -n 1")) {
         return {
@@ -144,6 +149,9 @@ describe("unlockData (T8115, SC-8105)", () => {
     expect(req.details).toContain(s.dataKey.keyId);
     expect(req.details).toContain(BOOT_A);
     expect(req.details).not.toContain(s.dataKey.key);
+    expect(req.details).toContain(
+      "unless a restore, a rotation, a move or a promotion holds the app.",
+    );
 
     const unlockCall = s.calls.find((c) => c.command === unlockCommand("shop", "user"));
     expect(unlockCall?.input).toBe(`${s.dataKey.key}\n`);
@@ -198,6 +206,19 @@ describe("unlockData (T8115, SC-8105)", () => {
     expect(result.alreadyUnlocked).toBe(false);
     const entry = s.deps.audit.entries.find((e) => e.action === "unlock encrypted data (user)");
     expect(entry?.detail).toContain("outcome=already");
+  });
+
+  it("says what holds the app, how that ends, and that nothing was started", async () => {
+    const s = await setupUnlock({ held: `rotation ${"ab".repeat(32)}` });
+    const result = await unlockData(s.deps, { services: s.services });
+    expect(result).toMatchObject({ outcome: "unlocked", held: true });
+    const text = s.deps.reporter.text();
+    expect(text).toContain(
+      "is unlocked. A credential rotation holds the app, so nothing was started.",
+    );
+    expect(text).toContain("opscrew rotate --undo");
+    expect(text).toContain("docker compose start <its service>");
+    expect(text).not.toContain("and started the app");
   });
 
   it("respects .stopped marker and states the app stays stopped", async () => {

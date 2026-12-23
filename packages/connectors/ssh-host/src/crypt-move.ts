@@ -13,7 +13,14 @@
  *   `allowDestroy` (for out), and Compose digest before running on the server.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { canonicalJson, isPlanHash, OpsCrewError, sha256Hex } from "@opscrew/core";
+import {
+  canonicalJson,
+  HELD_MESSAGE,
+  holdTest,
+  isPlanHash,
+  OpsCrewError,
+  sha256Hex,
+} from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR, DATA_DIR } from "./constants";
 import {
@@ -248,6 +255,7 @@ IFS= read -r _COMPOSE_B64 || true
 mkdir -p "$APP_DIR"
 exec 7>"$APP_DIR/.start.lock"
 flock -w 120 7 || fail "Could not acquire $APP_DIR/.start.lock within 120 seconds."
+if ${holdTest("$APP_DIR")}; then fail "${HELD_MESSAGE}"; fi
 
 mountpoint -q "$MOUNT_POINT" || fail "$MOUNT_POINT is not mounted; unlock the encrypted container first."
 [ -f "$MOUNT_POINT/${CRYPT_MARKER_FILE}" ] && [ "$(head -c 256 "$MOUNT_POINT/${CRYPT_MARKER_FILE}" | head -n 1)" = "$MARKER" ] || fail "$MOUNT_POINT does not hold the expected OpsCrew marker ($MARKER)."
@@ -376,6 +384,7 @@ IFS= read -r _COMPOSE_B64 || true
 mkdir -p "$APP_DIR"
 exec 7>"$APP_DIR/.start.lock"
 flock -w 120 7 || fail "Could not acquire $APP_DIR/.start.lock within 120 seconds."
+if ${holdTest("$APP_DIR")}; then fail "${HELD_MESSAGE}"; fi
 
 mountpoint -q "$MOUNT_POINT" || fail "$MOUNT_POINT is not mounted; unlock the encrypted container before turning encryption off."
 

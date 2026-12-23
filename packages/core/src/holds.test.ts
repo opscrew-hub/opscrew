@@ -1,0 +1,148 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  APP_MARKERS,
+  APP_WAITS_FNS,
+  type AppMarker,
+  describeHold,
+  HOLD_FILE,
+  holdLine,
+  holdTest,
+  moveWaitingTest,
+  parseHold,
+} from "./holds";
+
+const posix = (path: string) => path.replace(/\\/g, "/").replace(/^([A-Za-z]):/, "/$1");
+const HASH = "ab".repeat(32);
+
+let root = "";
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "opscrew-holds-"));
+  mkdirSync(join(root, "app"));
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+function put(file: string, text = ""): void {
+  const path = join(root, "app", file);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+/** Runs `test` in the app's folder with the functions and `docker` answering `docker`. */
+function sh(test: string, docker = ":"): boolean {
+  const script = `set -eu\ndocker() { ${docker}; }\n${APP_WAITS_FNS}\ncd "$APP"\nif ${test}; then exit 0; fi\nexit 9`;
+  const run = spawnSync("sh", ["-c", script], {
+    env: {
+      ...process.env,
+      APP: posix(join(root, "app")),
+      OPSCREW_UNLOCKED_DIR: posix(join(root, "unlocked")),
+    },
+    encoding: "utf8",
+  });
+  expect(run.stderr).toBe("");
+  expect([0, 9]).toContain(run.status);
+  return run.status === 0;
+}
+const WAITS = 'app_waits "$APP" shop';
+
+describe("the markers' table", () => {
+  it("has a test in the controllers' check for each marker that stops them", () => {
+    for (const marker of Object.values<AppMarker>(APP_MARKERS)) {
+      expect(marker.stops).toContain("controllers");
+      if (marker.file !== undefined) expect(APP_WAITS_FNS).toContain(`"$1/${marker.file}"`);
+    }
+    expect(APP_WAITS_FNS).toContain("com.docker.compose.service=canary");
+  });
+
+  it("stops everything on a hold", () => {
+    expect(APP_MARKERS.hold.stops).toEqual([
+      "controllers",
+      "copy-command",
+      "deploys",
+      "app-control",
+    ]);
+  });
+});
+
+describe("the rendered checks", () => {
+  it("write the hold's test the same way, relative or below a folder", () => {
+    expect(holdTest()).toBe("[ -f .snapshots/.held ]");
+    expect(holdTest("$APP_DIR")).toBe('[ -f "$APP_DIR/.snapshots/.held" ]');
+    expect(APP_WAITS_FNS).toContain(holdTest("$1"));
+  });
+
+  it("lets a controller go on when nothing is there", () => {
+    expect(sh(WAITS)).toBe(false);
+  });
+
+  it.each([
+    ["a restore", HOLD_FILE, ""],
+    ["a promotion", HOLD_FILE, "promotion 1\n"],
+    ["a hold it does not know", HOLD_FILE, "somebody else\n"],
+    ["a move whose data is not here yet", ".move.waiting", ""],
+    ["opscrew stop", ".stopped", "{}"],
+    ["paused deploys", ".controllers/paused", "{}"],
+  ])("makes a controller wait for %s", (_what, file, text) => {
+    put(file, text);
+    expect(sh(WAITS)).toBe(true);
+  });
+
+  it("goes on once a move copied the data", () => {
+    put(".move.waiting", "copied\n");
+    expect(sh(WAITS)).toBe(false);
+    expect(sh(moveWaitingTest())).toBe(false);
+  });
+
+  it("waits while the encrypted data is not open", () => {
+    mkdirSync(join(root, "app", ".crypt"));
+    expect(sh(WAITS)).toBe(true);
+    mkdirSync(join(root, "unlocked"));
+    writeFileSync(join(root, "unlocked", "shop"), "");
+    expect(sh(WAITS)).toBe(false);
+  });
+
+  it("reads a canary from its container, and from kamal-proxy once the container is gone", () => {
+    expect(sh(WAITS, 'case "$*" in *service=canary*) echo c1 ;; esac')).toBe(true);
+    const proxy = (list: string) =>
+      `case "$*" in *service=app-proxy*) echo p1 ;; exec*) echo '${list}' ;; esac`;
+    expect(sh(WAITS, proxy('{"a": {"rollout": {"enabled": true, "targets": []}}}'))).toBe(true);
+    expect(sh(WAITS, proxy('{"a": {"rollout": {"targets": ["canary:80"]}}}'))).toBe(true);
+    expect(sh(WAITS, proxy('{"a": {"rollout": {"enabled": false, "targets": []}}}'))).toBe(false);
+    expect(sh(WAITS, proxy('{"a": {}}'))).toBe(false);
+  });
+});
+
+describe("who holds the app", () => {
+  it.each([
+    ["", { by: "restore" }],
+    ["\n", { by: "restore" }],
+    [`rotation ${HASH}\n`, { by: "rotation", id: HASH }],
+    ["move m1", { by: "move", id: "m1" }],
+    ["promotion 2026-12-23T10:00:00.000Z\n", { by: "promotion", id: "2026-12-23T10:00:00.000Z" }],
+    ["promotion", { by: "unknown" }],
+    ["promotion a b", { by: "unknown" }],
+    ["promotion $(id)", { by: "unknown" }],
+  ])("reads %j", (text, hold) => {
+    expect(parseHold(text)).toEqual(hold);
+  });
+
+  it("writes a line it reads back, and no other", () => {
+    expect(parseHold(holdLine("promotion", "p-1"))).toEqual({ by: "promotion", id: "p-1" });
+    expect(() => holdLine("promotion", "a b")).toThrow();
+  });
+
+  it("says how each hold ends", () => {
+    for (const text of ["", `rotation ${HASH}`, "move m1", "promotion p1"]) {
+      const said = describeHold(parseHold(text), " --env staging");
+      expect(said.who).not.toBe("");
+      expect(said.end).toMatch(/`opscrew [a-z ]+.* --env staging`/);
+    }
+    // No command of this version shows it, so none is named.
+    expect(describeHold(parseHold("x")).end).toBe(
+      "Update OpsCrew, then try again: a newer version says what holds the app and how to end it.",
+    );
+  });
+});

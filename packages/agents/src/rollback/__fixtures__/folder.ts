@@ -16,6 +16,8 @@ export class FakeAppFolder {
   readonly commands: string[] = [];
   /** The exit code every command gets instead, without running (a server that fails). */
   failWith: number | undefined;
+  /** Only the commands with this text get {@link failWith}. */
+  failIn = "";
 
   private constructor(
     readonly dir: string,
@@ -39,7 +41,7 @@ export class FakeAppFolder {
         this.commands.push(command);
         const answered = this.answer?.(command);
         if (answered !== undefined) return answered;
-        if (this.failWith !== undefined) {
+        if (this.failWith !== undefined && command.includes(this.failIn)) {
           return { exitCode: this.failWith, stdout: "", stderr: "failed" };
         }
         if (command === removeScript(this.serverDir)) {

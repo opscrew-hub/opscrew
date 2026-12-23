@@ -17,7 +17,7 @@
  *   step passes.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import { HOLD_FILE, holdTest, OpsCrewError, parseHold, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { AUTOSCALE_SCRIPT } from "./autoscale";
 import { APPS_DIR } from "./constants";
@@ -224,8 +224,8 @@ export function renderReadAppControlScript(app: string): string {
     '  printf "%s\\n" "free"',
     "fi",
     'printf "%s\\n" "===HELD==="',
-    'if [ -f "$APP_DIR/.snapshots/.held" ]; then',
-    '  _holder=$(head -c 256 "$APP_DIR/.snapshots/.held" 2>/dev/null | tr "\\r\\n" "  " || true)',
+    `if ${holdTest("$APP_DIR")}; then`,
+    `  _holder=$(head -c 256 "$APP_DIR/${HOLD_FILE}" 2>/dev/null | tr "\\r\\n" "  " || true)`,
     '  printf "held %s\\n" "$_holder"',
     "else",
     '  printf "%s\\n" "none"',
@@ -364,13 +364,8 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
     held = "restore";
   } else if (heldLine.startsWith("held ")) {
     const rest = heldLine.slice("held ".length).trim();
-    if (rest === "") {
-      held = "restore";
-    } else if (/^rotation [0-9a-f]{64}$/.test(rest)) {
-      held = rest;
-    } else {
-      held = "restore";
-    }
+    const { by } = parseHold(rest);
+    held = by === "restore" || by === "unknown" ? by : rest;
   }
 
   const activeHead = sections.ACTIVE_COPIES[0]?.trim() ?? "absent";
@@ -563,7 +558,7 @@ export function renderApplyAppControlScript(input: ApplyAppControlInput): string
     'APP_DIR="$APPS_DIR/$APP"',
     'cd "$APP_DIR"',
     lockLine,
-    "if [ -f .snapshots/.held ]; then exit 76; fi",
+    `if ${holdTest()}; then exit 76; fi`,
     CONTAINER_HELPERS,
     "_actual=$(_list_containers | _sha256_stdin)",
     'if [ "$_actual" != "$EXPECTED" ]; then exit 77; fi',
@@ -603,7 +598,7 @@ export async function applyAppControl(
   if (result.exitCode === 76) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      "A restore or a credential rotation holds the app; nothing else was changed on this server.",
+      "A restore, a credential rotation, a move or a database promotion holds the app; nothing else was changed on this server.",
       { hint: "Finish or undo it first, then try again." },
     );
   }

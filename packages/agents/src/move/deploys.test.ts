@@ -45,6 +45,27 @@ describe("withDeploysPaused", () => {
   }
 });
 
+describe("withDeploysPaused while a database's promotion is being published", () => {
+  it("keeps the promotion's pause, during the window and after it", async () => {
+    const w = await stuckDeploy();
+    w.fake.workflowRuns = [];
+    const promoted = JSON.stringify({
+      "shop/prod": { reason: "promote", since: "2026-10-11T11:00:00.000Z", db: "db" },
+    });
+    w.fake.variables.set(DEPLOY_PAUSED_VARIABLE, promoted);
+    const now = () => w.fake.variables.get(DEPLOY_PAUSED_VARIABLE);
+    await withDeploysPaused(
+      w.deps,
+      w.github,
+      testPlan(),
+      w.services,
+      "opscrew provision",
+      async () => expect(now()).toBe(promoted),
+    );
+    expect(now()).toBe(promoted);
+  });
+});
+
 describe("withDeploysPausedUntilDone", () => {
   const paused = (w: Awaited<ReturnType<typeof stuckDeploy>>) =>
     w.fake.variables.get(DEPLOY_PAUSED_VARIABLE);

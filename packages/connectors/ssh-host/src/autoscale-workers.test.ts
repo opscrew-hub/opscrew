@@ -24,6 +24,7 @@ import {
   autoscaleServiceDropInText,
   autoscaleStep,
   autoscaleStepScripts,
+  FINISHING_COPIES_REL,
   parseAutoscaleFacts,
   planAutoscale,
   renderAutoscaleScript,
@@ -211,7 +212,7 @@ class Fleet {
     this.write("web-2", "false\n");
     this.shim(
       "date",
-      `case "$*" in *+*%s) echo "2026-10-12T10:00:00Z $(cat "$R/now")" ;; *) exec /usr/bin/date "$@" ;; esac`,
+      `case "$*" in "-u +%s") exec /usr/bin/date "$@" ;; *+*%s) echo "2026-10-12T10:00:00Z $(cat "$R/now")" ;; *) exec /usr/bin/date "$@" ;; esac`,
     );
     this.shim("sleep", 'echo "sleep $1" >> "$R/events"');
     this.shim("flock", '[ ! -f "$R/locked" ]');
@@ -259,12 +260,10 @@ if [ -f "$R/silent-$s" ]; then exit 255; fi
 case "$cmd" in
   status) printf '{"app":"shop","running":%s}\\n' "$(cat "$R/web-2")"; exit ;;
   stats) echo '{"app":"shop","running":true,"cpuPercent":50,"memoryPercent":30}'; exit ;;
-  start) echo "start web-2" >> "$R/events"; exit ;;
-  stop) echo "stop web-2" >> "$R/events"; exit ;;
 esac
 w=\${cmd#* }
 # A deploy at work there: "busy-<server>" holds how often it still says so.
-case "$cmd" in worker-start* | worker-stop*)
+case "$cmd" in start* | worker-start* | worker-stop*)
   if [ -f "$R/busy-$s" ]; then
     echo "busy $s" >> "$R/events"
     left=$(cat "$R/busy-$s")
@@ -273,8 +272,10 @@ case "$cmd" in worker-start* | worker-stop*)
     exit 75
   fi ;;
 esac
-case "$cmd" in worker-st[ao][rp]*) if [ -f "$R/refuse-$s" ]; then cat "$R/refuse-$s" >&2; exit 2; fi ;; esac
+case "$cmd" in start* | worker-st[ao][rp]*) if [ -f "$R/refuse-$s" ]; then cat "$R/refuse-$s" >&2; exit 2; fi ;; esac
 case "$cmd" in
+  "start ${IMAGE}") echo "start web-2" >> "$R/events" ;;
+  stop) echo "stop web-2" >> "$R/events" ;;
   worker-status*)
     if [ -f "$R/on/$s/$w" ]; then read -r up code < "$R/on/$s/$w"; else up=0 code=null; fi
     printf '{"app":"shop","worker":"%s","containers":1,"running":%s,"exitCode":%s}\\n' "$w" "$up" "$code" ;;
@@ -331,18 +332,12 @@ esac`,
 }
 
 describe("a plan without scaled workers", () => {
-  it("renders the controller as before but for ssh's -n, and its recipe and drop-in byte for byte", () => {
-    // Hashes from before feature 100; the script's is version 3's.
+  it("renders a controller without any worker's part, and its recipe and drop-in as before, byte for byte", () => {
     const script = renderAutoscaleScript();
     expect(script).toContain(`version ${AUTOSCALE_SCRIPT_VERSION}\n`);
-    expect(
-      sha256Hex(
-        script
-          .replace(`version ${AUTOSCALE_SCRIPT_VERSION}\n`, "version 3\n")
-          .replace(/^ {2}# -n: .*\n/m, "")
-          .replace("  ssh -n -i ", "  ssh -i "),
-      ),
-    ).toBe("4f3e202175a23468879d68cbf7b1167cab91dfac691ddbeb59ffb89aeb9144f9");
+    expect(script).not.toContain("worker-");
+    expect(script).not.toContain("active-workers");
+    // Hashes from before feature 100.
     const before = {
       ...WEB,
       triggers: [
@@ -780,12 +775,13 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
   );
 
   it(
-    "neither reads nor changes anything while a restore, a rotation or a move holds the app, or its data is locked",
+    "neither reads nor changes anything while the app is held, its data is locked or its deploys are paused",
     async () => {
       const holds = [
         { file: "apps/shop/.snapshots/.held", text: "restore\n" },
         { file: "apps/shop/.move.waiting", text: "switching\n" },
         { file: "apps/shop/.crypt/header", text: "x\n" },
+        { file: "apps/shop/.controllers/paused", text: "{}\n" },
       ];
       for (const { file, text } of holds) {
         const fleet = await Fleet.create(workersOnly());
@@ -1008,6 +1004,31 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       expect(fleet.active()).toEqual([]);
       expect(existsSync(join(fleet.ctrl, "active-copies"))).toBe(false);
 
+      // The web copies wait for a deploy and a hold too, and only app's own release starts.
+      const webGone = DesiredAutoscaleSchema.parse({ ...workersOnly(), workers });
+      for (const file of [".snapshots/.held", ".stopped"]) {
+        stopped();
+        fleet.write(`apps/shop/${file}`, "");
+        const { events, notes } = applyPart(fleet, webGone, install);
+        expect([file, events]).toEqual([file, ["edge upstreams"]]);
+        expect(notes).toEqual([
+          "The web copies are no longer scaled, but the app is stopped, locked or held by a restore, a rotation, a move or a promotion, so the stopped ones weren't started. They start with the app or its next deploy.",
+        ]);
+        rmSync(join(fleet.root, "apps/shop", file));
+      }
+      stopped();
+      fleet.write("locked", "");
+      expect(applyPart(fleet, webGone, install).notes).toEqual([
+        "The web copies are no longer scaled, but a deploy or a snapshot is at work, so the stopped ones weren't started. The next deploy starts them.",
+      ]);
+      rmSync(join(fleet.root, "locked"));
+      stopped();
+      fleet.write("refuse-web-2", "opscrew-copy-control: refused release\n");
+      expect(applyPart(fleet, webGone, install).notes).toEqual([
+        "The web copies are no longer scaled, but the one on web-2 wasn't started: it has another release than app. The next deploy starts it.",
+      ]);
+      rmSync(join(fleet.root, "refuse-web-2"));
+
       // A deploy at work on a server: asked again for a while, then left to that deploy.
       const busy = ["busy w-2", "sleep 5"];
       stopped();
@@ -1022,6 +1043,13 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
         ...all.slice(2),
       ]);
       rmSync(join(fleet.root, "busy-w-2"));
+
+      // The waits are counted over the web copies and the workers together: 12 in all.
+      stopped();
+      for (const server of ["web-2", "w-2", "r-2"]) fleet.write(`busy-${server}`, "99\n");
+      const waits = apply(undefined, 'if [ "$SHARED" = yes ]; then');
+      expect(waits.filter((event) => event === "sleep 5")).toHaveLength(12);
+      for (const server of ["web-2", "w-2", "r-2"]) rmSync(join(fleet.root, `busy-${server}`));
 
       // Held, stopped or locked: no worker starts, and without their lists they start with the app.
       for (const file of [".snapshots/.held", ".move.waiting", ".stopped", ".crypt/header"]) {
@@ -1321,6 +1349,13 @@ mkdir -p "$R/apps/shop/.snapshots"; : > "$R/apps/shop/.snapshots/.held"`,
       expect(busy.events).toEqual(["stop w-2 mailer", "sleep 2", "sleep 2", "start app mailer"]);
       expect(busy.notes).toHaveLength(1);
       expect(busy.notes[0]).toContain("still finishes its current job on w-2");
+      expect(busy.notes[0]).toContain("Until then `opscrew restore` refuses.");
+      // For `opscrew restore`: which copy, where, and when Docker ends it at the latest.
+      const finishing = fleet.read(`apps/shop/${FINISHING_COPIES_REL}`);
+      const [, end] = /^mailer w-2 (\d+)\n$/.exec(finishing) ?? [];
+      const left = Number(end) - Date.now() / 1000;
+      expect(left).toBeGreaterThan(0);
+      expect(left).toBeLessThanOrEqual(90);
     },
     SLOW,
   );

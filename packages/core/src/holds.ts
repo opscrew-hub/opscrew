@@ -1,0 +1,210 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell parameter expansion in rendered scripts.
+/**
+ * What stops OpsCrew's own scripts from starting, stopping or deploying an app's containers on a
+ * server (ADR 0042, the "one hold" amendment): the one table of the markers in the app's folder,
+ * and the POSIX sh checks rendered from it. Every script that changes a container runs its check
+ * right after it takes the app's start lock (`.start.lock`).
+ */
+
+/** The file in the app's folder that says who holds the app while its data changes. */
+export const HOLD_FILE = ".snapshots/.held";
+
+/** What OpsCrew's scripts do with an app's containers, as {@link APP_MARKERS} names it. */
+export type MarkerStops =
+  /** The controllers: they start, stop and roll back copies by themselves. */
+  | "controllers"
+  /** The copy command, which starts and stops a copy for `app`'s controller. */
+  | "copy-command"
+  /** The deploy's scripts, an ordinary rollback included. */
+  | "deploys"
+  /** `opscrew start`, `stop` and `restart`. */
+  | "app-control";
+
+/** One marker: how a script finds it in the app's folder, and what waits for it. */
+export interface AppMarker {
+  /** The file, relative to the app's folder; absent for a canary, which is read from its container. */
+  readonly file?: string;
+  /** While it is there: what is going on, in words. */
+  readonly means: string;
+  readonly stops: readonly MarkerStops[];
+}
+
+/** Every marker that stops something, and what it stops. */
+export const APP_MARKERS = {
+  hold: {
+    file: HOLD_FILE,
+    means: "a restore, a rotation, a move or a promotion changes the app's data",
+    stops: ["controllers", "copy-command", "deploys", "app-control"],
+  },
+  move: {
+    file: ".move.waiting",
+    means: "a move has not copied the app's data to this server yet",
+    stops: ["controllers", "deploys"],
+  },
+  stopped: {
+    file: ".stopped",
+    means: "`opscrew stop` stopped the app on purpose",
+    // A deploy starts the app again and removes it.
+    stops: ["controllers"],
+  },
+  locked: {
+    file: ".crypt",
+    means: "the app's encrypted data is not open",
+    stops: ["controllers", "deploys", "app-control"],
+  },
+  paused: {
+    file: ".controllers/paused",
+    means: "deploys are paused after an automatic rollback",
+    stops: ["controllers", "deploys"],
+  },
+  canary: {
+    means: "a canary takes part of the traffic",
+    stops: ["controllers", "deploys"],
+  },
+} as const satisfies Record<string, AppMarker>;
+export type AppMarkerName = keyof typeof APP_MARKERS;
+
+/** What {@link APP_MARKERS}' `move` marker says once the move copied the app's data. */
+const MOVE_COPIED = "copied";
+
+/** Where an open encrypted volume has its marker, by the app's name (a test may name another). */
+const UNLOCKED_DIR_SH = "${OPSCREW_UNLOCKED_DIR:-/run/opscrew/unlocked}";
+
+/** A marker's file in a script: relative to the app's folder, or below `dir`, a sh word's text. */
+function markerPath(file: string, dir: string | undefined): string {
+  return dir === undefined ? file : `"${dir}/${file}"`;
+}
+
+/**
+ * The sh test that the app is held ({@link HOLD_FILE}): the same words in every script, relative
+ * to the app's folder, or below `dir` (`$APP_DIR`).
+ */
+export function holdTest(dir?: string): string {
+  return `[ -f ${markerPath(HOLD_FILE, dir)} ]`;
+}
+
+/** What a script says when it changes nothing because {@link holdTest} is true. */
+export const HELD_MESSAGE =
+  "A restore, a credential rotation, a move or a database promotion holds the app, so nothing was changed. Finish or undo it first, then try again.";
+
+/** The sh test that a move's marker still holds the app, relative to its folder or below `dir`. */
+export function moveWaitingTest(dir?: string): string {
+  const file = markerPath(APP_MARKERS.move.file, dir);
+  return `[ -f ${file} ] && [ "$(cat ${file})" != ${MOVE_COPIED} ]`;
+}
+
+/** The sh test of each marker the controllers wait for; the canary has its own function. */
+const controllerTests = (): Record<Exclude<AppMarkerName, "canary">, string> => ({
+  hold: holdTest("$1"),
+  move: moveWaitingTest("$1"),
+  stopped: `[ -f ${markerPath(APP_MARKERS.stopped.file, "$1")} ]`,
+  locked: `[ -d ${markerPath(APP_MARKERS.locked.file, "$1")} ] && [ ! -f "${UNLOCKED_DIR_SH}/$2" ]`,
+  paused: `[ -f ${markerPath(APP_MARKERS.paused.file, "$1")} ]`,
+});
+
+/**
+ * Shell functions for the controllers, on `$1` (the app's folder) and `$2` (its name):
+ * - `app_held`: a hold or a move's marker is there, so the app's data is changing;
+ * - `data_locked`: its encrypted data is not open;
+ * - `app_stopped`: `opscrew stop` stopped it;
+ * - `deploys_paused`: deploys wait after an automatic rollback;
+ * - `canary_runs` (`$1` is the app's name): a canary's container runs, or kamal-proxy still sends requests to one;
+ * - `app_waits`: any of them, so a controller changes nothing.
+ */
+export const APP_WAITS_FNS = /* @__PURE__ */ appWaitsFns();
+
+/** Made by a function, so a bundle that uses none of it leaves it out. */
+function appWaitsFns(): string {
+  const tests = controllerTests();
+  return `# Who may not touch the app's containers now (OpsCrew's one table of markers, ADR 0042).
+app_held() {
+  ${tests.hold} || { ${tests.move}; }
+}
+data_locked() {
+  ${tests.locked}
+}
+app_stopped() {
+  ${tests.stopped}
+}
+deploys_paused() {
+  ${tests.paused}
+}
+canary_runs() {
+  if [ -n "$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=canary" --filter "status=running" -q 2>/dev/null | head -n 1)" ]; then return 0; fi
+  _cr_proxy=$(docker ps --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=app-proxy" --filter "status=running" -q 2>/dev/null | head -n 1 || true)
+  if [ -z "$_cr_proxy" ]; then return 1; fi
+  _cr_list=$(docker exec "$_cr_proxy" kamal-proxy list --json 2>/dev/null | tr -d ' \\t\\r\\n' || true)
+  case "$_cr_list" in *'"rollout":'*) ;; *) return 1 ;; esac
+  case "\${_cr_list#*'"rollout":'}" in *'"enabled":true'* | *'"targets":["'*) return 0 ;; esac
+  return 1
+}
+app_waits() {
+  app_held "$1" || data_locked "$1" "$2" || app_stopped "$1" || deploys_paused "$1" || canary_runs "$2"
+}
+`;
+}
+
+/** Who holds an app: what the first line of {@link HOLD_FILE} says. */
+export type AppHold =
+  | { by: "restore" }
+  | { by: "rotation" | "move" | "promotion"; id: string }
+  /** Something this version of OpsCrew doesn't know. */
+  | { by: "unknown" };
+
+/** What each holder's id may hold: a plan's hash, a run's id or a time. */
+const HOLD_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+/** The hold that `text`, the contents of {@link HOLD_FILE}, says. An empty file is a restore's. */
+export function parseHold(text: string): AppHold {
+  const line = text.trim();
+  if (line === "" || line === "restore") return { by: "restore" };
+  const [by = "", id = "", ...rest] = line.split(" ");
+  if (
+    (by === "rotation" || by === "move" || by === "promotion") &&
+    rest.length === 0 &&
+    HOLD_ID.test(id)
+  ) {
+    return { by, id };
+  }
+  return { by: "unknown" };
+}
+
+/** What {@link HOLD_FILE} says while a move or a promotion with this id holds the app. */
+export function holdLine(by: "move" | "promotion", id: string): string {
+  if (!HOLD_ID.test(id)) throw new Error("A hold's id has only letters, digits and . _ : -");
+  return `${by} ${id}`;
+}
+
+/**
+ * What `hold` means for the user: who holds the app (the start of a sentence) and the way to end
+ * it, with `flags` (` --env staging`) on every command it names. Every hold has one.
+ */
+export function describeHold(hold: AppHold, flags = ""): { who: string; end: string } {
+  switch (hold.by) {
+    case "restore":
+      return {
+        who: "A restore",
+        end: `Finish it with \`opscrew restore <id>${flags}\`, or run \`sh snapshot.sh resume\` in the app's folder on its server as the deploy user, then try again.`,
+      };
+    case "rotation":
+      return {
+        who: "A credential rotation",
+        end: `Finish it with \`opscrew rotate${flags}\`, or put the old values back with \`opscrew rotate --undo${flags}\`, then try again.`,
+      };
+    case "move":
+      return {
+        who: "A move of the app",
+        end: `Finish or undo the move first (\`opscrew status${flags}\` names its next command), then try again.`,
+      };
+    case "promotion":
+      return {
+        who: "A database promotion",
+        end: `Run the same \`opscrew db promote${flags}\` again: it finishes the promotion, or ends it without promoting while the old primary still runs. On a server that was off when the promotion ended, \`opscrew db replica rebuild${flags}\` ends it. Then try again.`,
+      };
+    default:
+      return {
+        who: "Something this version of OpsCrew doesn't know",
+        end: "Update OpsCrew, then try again: a newer version says what holds the app and how to end it.",
+      };
+  }
+}

@@ -13,6 +13,7 @@ export {
 export {
   isCryptUnlockRequest,
   runUnlockScript,
+  type UnlockHold,
   type UnlockOptions,
   type UnlockOutcome,
   type UnlockResult,

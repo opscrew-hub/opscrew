@@ -136,6 +136,7 @@ import {
 } from "../previews/setup";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { PROMOTE_COMMAND } from "../replica/commands";
+import { pauseByHand } from "../replica/left-over";
 import { readPendingStorageRotation } from "../rotate/storage";
 import { readStrict } from "../rotate/values-pending";
 import {
@@ -1055,7 +1056,7 @@ async function provisionFlow(
       "PHASE_PRECONDITION",
       `The deploys of ${checkEnvironmentKey(plan)} are paused since ${paused.since} for a database's promotion, and this computer's ${planFile(plan)} does not record it (no deployment.replicas entry fenced since then): its files would point the app back at the old primary. Nothing was changed.`,
       {
-        hint: `If the promotion stopped part way, run \`${PROMOTE_COMMAND}${flags}\` to finish it. If it finished, on this computer or another, pull the latest ${planFile(plan)} (\`git pull\`), then run \`${rerun}\` again.`,
+        hint: `If the promotion stopped part way, run \`${PROMOTE_COMMAND}${paused.db === undefined ? "" : ` ${paused.db}`}${flags}\` to finish ${paused.db === undefined ? "it" : "or end it (it says why when it can't end it)"}. If it finished, on this computer or another, pull the latest ${planFile(plan)} (\`git pull\`), then run \`${rerun}\` again.${paused.db === undefined ? ` The pause doesn't name its database (OpsCrew 0.2.17 or earlier wrote it), so OpsCrew can't end it without a promotion: if none is under way or finished, and ${plan.cicd.branch} holds this computer's files, remove ${pauseByHand(plan)}.` : ""}`,
       },
     );
   }
@@ -3115,7 +3116,9 @@ async function provisionFlow(
   // A database's promotion paused the deploys until the branch holds its rewritten plan (057 plan
   // 19.): then they resume, and a deploy starts.
   if (gitPlatform === undefined && github !== undefined) {
-    await resumePromotedDeploys(deps, github as GitHubSetup, plan, paused, rerun);
+    await resumePromotedDeploys(deps, github as GitHubSetup, plan, paused, rerun, (server) =>
+      moveShell(deps, plan, services, server),
+    );
   }
   // The environment is set up again: a pause of its check (a move's window, a teardown) ends.
   if (github !== undefined) await resumeCheck(deps, github, plan, { command, phase });

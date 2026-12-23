@@ -40,6 +40,7 @@ import {
   autoscaleApprovalDetails,
   autoscalePricingOf,
   buildCopyKeyMisplacedProbeCommand,
+  buildCopyKeysProbeCommand,
   committedHasAutoscale,
   controlledCopies,
   desiredAutoscaleOf,
@@ -359,6 +360,132 @@ describe("installing it", () => {
     await requireDeployWorkflowSupportsAutoscale(root, both);
   });
 
+  describe("the controller's key on a server that runs no copies any more (T10014)", () => {
+    /** Provision's step, with the key lines `keys` on each server, in the order things ran. */
+    const provision = async (
+      plan: DeployPlan,
+      keys: Record<string, string[] | "silent">,
+      o: { fail?: (id: string) => boolean; had?: boolean; made?: boolean; planOnly?: boolean } = {},
+    ) => {
+      const project = await createProject();
+      write(project.root, plan.cicd.workflowPath, BOTH_NOTICES);
+      const deps = await createTestPhaseDeps({
+        root: project.root,
+        approvalHandler: new ScriptedApprovalHandler((req) => ({
+          approved: true,
+          ...(req.confirmPhrase !== undefined ? { confirmation: req.confirmPhrase } : {}),
+        })),
+      });
+      const trail: string[] = [];
+      const shell = (server: string): RemoteExec => ({
+        ...NOOP_REMOTE,
+        host: server,
+        run: async (command) => {
+          const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
+          if (command.includes("copy_key_made")) {
+            trail.push("app: key made?");
+            return ok(`copy_key_made:${o.made === false ? "no" : "yes"}\n`);
+          }
+          if (!command.includes("copy_keys:read")) return ok("");
+          const on = keys[server] ?? [];
+          if (on === "silent") return { exitCode: 255, stdout: "", stderr: "" };
+          return ok([...on.map((app) => `copy_key:${app}`), "copy_keys:read", ""].join("\n"));
+        },
+      });
+      const run = applyAutoscaleController(deps, {
+        plan,
+        services: {},
+        phase: "provision",
+        command: "opscrew provision",
+        hadAutoscale: o.had ?? true,
+        ...(o.planOnly === true ? { planOnly: true } : {}),
+        host: {
+          appRemote: async () => shell("app"),
+          copyRemote: async (server) => shell(server),
+          ...(o.had === false
+            ? {}
+            : {
+                inspectApp: async () => ({
+                  ...CLEAN,
+                  autoscaleFacts: parseAutoscaleFacts(
+                    `version 5\napp shop\napp shop recipe 644 root ${"9".repeat(64)}`,
+                  ),
+                }),
+              }),
+          inspectCopy: async () => ({ ...CLEAN }),
+          ensureCopyKey: async () => ({ publicKey: PUB_KEY, sha256: PUB_KEY_SHA }),
+          apply: async (remote, p) => {
+            const [step] = p.steps;
+            const id = `${remote.host}: ${step?.params.remove === true ? "remove " : ""}${step?.id}`;
+            if (o.fail?.(id) === true) throw new Error("the connection was lost");
+            trail.push(step?.params.removeScript === false ? `${id}, command stays` : id);
+            return { applied: p.steps.map((s) => s.id), skipped: [] };
+          },
+        },
+      });
+      const error = await run.then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      return { trail, error, said: deps.reporter.text() };
+    };
+    const both = workersPlan({ web: true });
+    const { scaling } = workersPlan();
+    /** The web process scales no more; its server stays in the plan. */
+    const webLeft = { ...both, scaling } as DeployPlan;
+    const off = { ...both, scaling: undefined } as DeployPlan;
+
+    it("goes once the new recipe is in place, and stays where copies still scale", async () => {
+      const keys = { "web-2": ["shop"], "w-2": ["shop"] };
+      expect((await provision(webLeft, keys)).trail).toEqual([
+        "w-2: copy-control",
+        "app: autoscale",
+        "web-2: remove copy-control",
+      ]);
+      expect((await provision(both, keys)).trail.join()).not.toContain("remove");
+      // Without any controller, every server loses it, and another app's key keeps its command.
+      expect((await provision(off, { ...keys, "w-2": ["blog", "shop"] })).trail).toEqual([
+        "app: remove autoscale",
+        "web-2: remove copy-control",
+        "w-2: remove copy-control, command stays",
+      ]);
+      expect((await provision(webLeft, { "web-2": ["blog"] })).trail).toHaveLength(2);
+    });
+
+    it("stays while the new recipe isn't there, so no controller wants a copy it can't command", async () => {
+      const keys = { "web-2": ["shop"] };
+      for (const plan of [webLeft, off]) {
+        const { trail, error } = await provision(plan, keys, {
+          fail: (id) => id.startsWith("app:"),
+        });
+        expect(error).toBeDefined();
+        expect(trail.join()).not.toContain("remove copy-control");
+      }
+      expect((await provision(webLeft, keys, { planOnly: true })).trail).toEqual([]);
+    });
+
+    it("says a removal that failed, goes on, and tries again at the next run", async () => {
+      const keys = { "web-2": ["shop"], "w-2": ["shop"] };
+      const failed = await provision(off, keys, { fail: (id) => id.startsWith("web-2:") });
+      expect(failed.error).toBeUndefined();
+      expect(failed.trail).toEqual(["app: remove autoscale", "w-2: remove copy-control"]);
+      expect(failed.said).toContain('Server "web-2" may still accept the autoscaling controller');
+      expect(failed.said).toContain("`opscrew provision` tries again at its next run.");
+      const silent = await provision(off, { ...keys, "web-2": "silent" });
+      expect(silent.trail).toEqual(failed.trail);
+      expect(silent.said).toContain("could not be read (exit 255)");
+    });
+
+    it("looks only where a controller's key was ever made, once the plan names no controller", async () => {
+      const keys = { "web-2": ["shop"] };
+      const none = await provision(off, keys, { had: false, made: false });
+      expect(none.trail).toEqual(["app: key made?"]);
+      expect(none.said).toBe("");
+      const single = { ...off, servers: undefined } as DeployPlan;
+      expect((await provision(single, {}, { had: false })).trail).toEqual([]);
+    });
+  });
+
   it("knows a committed plan with only workers, so taking them out removes the controller", async () => {
     const { root } = await createProject();
     write(root, "opscrew/plan.yaml", "scaling:\n  workerAutoscale:\n    workers: []\n");
@@ -373,9 +500,9 @@ describe("installing it", () => {
       p.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`);
     write(home, "bin/getent", `#!/bin/sh\necho 'deploy:x:1000:1000::${posix(home)}:/bin/sh'\n`);
     chmodSync(join(home, "bin/getent"), 0o755);
-    const probe = (lines: string[]) => {
+    const probe = (lines: string[], command = buildCopyKeyMisplacedProbeCommand()) => {
       write(home, ".ssh/authorized_keys", `${lines.join("\n")}\n`);
-      return spawnSync("sh", ["-c", buildCopyKeyMisplacedProbeCommand()], {
+      return spawnSync("sh", ["-c", command], {
         encoding: "utf8",
         env: { ...process.env, PATH: `${posix(join(home, "bin"))}:${process.env.PATH}` },
       }).stdout.trim();
@@ -386,6 +513,16 @@ describe("installing it", () => {
     ];
     expect(probe(own)).toBe("copy_key_misplaced:no");
     expect(probe([...own, PUB_KEY])).toBe("copy_key_misplaced:yes");
+
+    // Whose key lines are there, for the ones that are no longer needed.
+    const others = [`${PUB_KEY} someone@laptop`, "# opscrew-copy-control:shop too"];
+    const keys = (lines: string[]) => probe(lines, buildCopyKeysProbeCommand()).split("\n");
+    expect(keys([...others, copyControlKeyLine(PUB_KEY, "blog"), own[1] ?? ""])).toEqual([
+      "copy_key:blog",
+      "copy_key:shop",
+      "copy_keys:read",
+    ]);
+    expect(keys(others)).toEqual(["copy_keys:read"]);
   }, 120_000);
 });
 

@@ -19,7 +19,7 @@
  * pluggable `wp_new_blog_notification` with one that sends nothing, so no email is attempted.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { holdTest, OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
 import { shellQuote } from "./shell";
@@ -215,10 +215,7 @@ export function renderWordPressScript(
     `APPS_DIR="\${OPSCREW_APPS_DIR:-${APPS_DIR}}"`,
     'cd "$APPS_DIR/$APP"',
     ...(mode === "install"
-      ? [
-          "exec 7> .start.lock; flock -n 7 || exit 75",
-          "if [ -f .snapshots/.held ]; then exit 76; fi",
-        ]
+      ? ["exec 7> .start.lock; flock -n 7 || exit 75", `if ${holdTest()}; then exit 76; fi`]
       : []),
     '_ids=$(docker ps -q --no-trunc --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" --filter "label=com.docker.compose.oneoff=False" --filter status=running)',
     'case " $(printf "%s " $_ids)" in',
