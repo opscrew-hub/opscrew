@@ -24,8 +24,8 @@ const HEADER_BYTES = 7;
 const TYPE_LOGIN = 0x00;
 const TYPE_COMMAND = 0x01;
 const TYPE_MESSAGE = 0x02;
-/** The protocol gives no size limit: the header, the type, a sequence number and 8 KiB of text. */
-const MAX_DATAGRAM_BYTES = HEADER_BYTES + 2 + RCON_LIMITS.maxAnswerBytes;
+/** The protocol gives no size limit: the header, the type, a sequence number and 16 KiB of text. */
+const MAX_DATAGRAM_BYTES = HEADER_BYTES + 2 + RCON_LIMITS.maxAnswerBytes.bercon;
 
 /** A server's datagram whose header, CRC and payload check out. */
 type ServerPacket =
@@ -250,7 +250,7 @@ function runSession(
       if (parts.size < partCount) return;
       const ordered = [...parts.entries()].sort(([a], [b]) => a - b);
       const joined = Buffer.concat(ordered.map(([, part]) => part));
-      if (joined.length > RCON_LIMITS.maxAnswerBytes) return stepDone(received(""));
+      if (joined.length > RCON_LIMITS.maxAnswerBytes.bercon) return stepDone(received(""));
       answered(joined);
     };
     const onServerMessage = (seq: number, text: string) => {

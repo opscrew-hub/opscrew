@@ -9,8 +9,8 @@ import type { RconResult } from "./receipt";
 export const RCON_LIMITS = {
   /** How long the login, and then each command, may wait for its answer. */
   commandTimeoutMs: 5_000,
-  /** The most answer text one command may get, in bytes. */
-  maxAnswerBytes: 8_192,
+  /** The most answer text one command may get, in bytes; a full `bercon` roster passes 8 KiB. */
+  maxAnswerBytes: { source: 8_192, bercon: 16_384 },
   /** The most commands in one session: the reads that resolve a player, then the one that acts. */
   maxSteps: 4,
   /** `bercon`: the most parts a split answer may have. */

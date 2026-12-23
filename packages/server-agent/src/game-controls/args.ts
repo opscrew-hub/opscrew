@@ -34,6 +34,22 @@ export function controlParams(
   );
 }
 
+/**
+ * Checks a control's arguments against its handler's own limits, then against the bounds': the
+ * bounds may only narrow a handler, so a wider limit there never lets a value through.
+ */
+export function checkBoundArgs(
+  handler: ControlHandler,
+  control: { readonly params?: Readonly<Record<string, ControlParam>> },
+  args: unknown,
+): ArgsCheck {
+  if (handler.params !== "any") {
+    const own = checkControlArgs(handler.params, args);
+    if (!own.ok) return own;
+  }
+  return checkControlArgs(controlParams(handler, control), args);
+}
+
 /** Why `value` doesn't fit `param`, or `undefined` when it does. */
 function valueIssue(param: ControlParam, value: unknown): string | undefined {
   switch (param.type) {

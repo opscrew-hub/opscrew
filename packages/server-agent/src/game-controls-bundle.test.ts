@@ -292,6 +292,7 @@ describe("the game controls fragment", () => {
       controlId: "players.kick",
       controlVersion: 1,
       receipt: "acknowledged",
+      note: "The game took the command without saying what it did; read the roster to confirm.",
     });
     expect(audits).toEqual([
       {

@@ -24,7 +24,7 @@ export type RconRefusalCode =
 /** One step's outcome. */
 export interface RconResult {
   readonly receipt: Receipt;
-  /** The answer's text, at most 8 KiB, with `answered` only. Never logged; redacted before it leaves. */
+  /** The answer's text, within the protocol's limit, with `answered` only. Never logged; redacted before it leaves. */
   readonly answer?: string;
   /**
    * With `none` or `unknown`: an adapter's {@link RconRefusalCode}, or the code a step's `check`

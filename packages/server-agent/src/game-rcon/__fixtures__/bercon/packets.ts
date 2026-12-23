@@ -10,8 +10,8 @@ import { crc32 } from "node:zlib";
 /** 'B', 'E', the CRC32 and 0xFF. */
 export const HEADER_BYTES = 7;
 
-/** The most answer text a command may get (8 KiB). */
-export const MAX_ANSWER_BYTES = 8192;
+/** The most answer text a command may get (16 KiB). */
+export const MAX_ANSWER_BYTES = 16_384;
 
 /** A datagram around the given payload: bytes and text (UTF-8), in order. */
 export function datagram(...payload: (number | string | Uint8Array)[]): Uint8Array {
@@ -79,7 +79,7 @@ export function withWrongHeader(bytes: Uint8Array, at: "E" | "FF" = "E"): Uint8A
   return new Uint8Array(copy);
 }
 
-/** An acknowledgement with a body over 8 KiB: a datagram past the bound. */
+/** An acknowledgement with a body over 16 KiB: a datagram past the bound. */
 export const oversizedAck = (seq: number): Uint8Array =>
   ackWith(seq, "a".repeat(MAX_ANSWER_BYTES + 1));
 

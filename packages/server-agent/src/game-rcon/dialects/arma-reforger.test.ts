@@ -26,7 +26,9 @@ import {
   ackWith,
   loginAccepted,
   loginRefused,
+  part,
   serverMessage,
+  withBadCrc,
 } from "../__fixtures__/bercon/packets";
 import { type FakeBerconScript, FakeBerconServer, type FakeOut } from "../__fixtures__/fake-bercon";
 import { RCON_LIMITS, type RconAdapter, type RconStep } from "../adapter";
@@ -46,6 +48,16 @@ const PORT = 19999;
 const { commandTimeoutMs: TIMEOUT, messageWindowMs: WINDOW } = RCON_LIMITS;
 
 const defaultRedact = (text: string): string => text.replaceAll(PASSWORD, "[redacted]");
+/** An acting command the game took without saying what it did. */
+const ROSTER_ACK = {
+  ok: true,
+  receipt: "acknowledged",
+  note: "The game took the command without saying what it did; read the roster to confirm.",
+};
+const BANS_ACK = {
+  ...ROSTER_ACK,
+  note: "The game took the command without saying what it did; read the ban list to confirm.",
+};
 const accept = (): FakeOut[] => [{ datagram: loginAccepted() }];
 const reply = (...datagrams: Uint8Array[]): FakeOut[] => datagrams.map((d) => ({ datagram: d }));
 
@@ -189,6 +201,36 @@ describe("arma-reforger parsers (synthetic R4 fixtures pending T9110)", () => {
       });
     });
 
+    it("keeps U+2028 and U+2029 in a name, and replaces its control characters", () => {
+      const roster = playersAnswer([
+        { playerId: 1, name: "Line\u2028Para\u2029End" },
+        { playerId: 2, name: "Tab\tBell\u0007Nel\u0085" },
+        { playerId: 3, name: "Plain" },
+      ]);
+      expect(parseArmaReforgerPlayers(roster)).toEqual({
+        ok: true,
+        players: [
+          { playerId: 1, name: "Line\u2028Para\u2029End" },
+          { playerId: 2, name: "Tab\uFFFDBell\uFFFDNel\uFFFD" },
+          { playerId: 3, name: "Plain" },
+        ],
+      });
+    });
+
+    it("treats a newline inside a name as ambiguous", () => {
+      expect(
+        parseArmaReforgerPlayers(playersAnswer([{ playerId: 1, name: "Two\nLines" }])),
+      ).toEqual({ ok: false, code: "ambiguous" });
+    });
+
+    it("trims a long run of newlines in linear time", () => {
+      const run = "\n".repeat(RCON_LIMITS.maxAnswerBytes.bercon);
+      const before = performance.now();
+      expect(parseArmaReforgerPlayers(`${PLAYERS_THREE}${run}x`).ok).toBe(false);
+      expect(parseArmaReforgerPlayers(`${PLAYERS_THREE}${run}`).ok).toBe(true);
+      expect(performance.now() - before).toBeLessThan(500);
+    });
+
     it("returns ambiguous on an unknown or malformed answer", () => {
       for (const bad of [
         UNKNOWN_ANSWER,
@@ -235,6 +277,15 @@ describe("arma-reforger parsers (synthetic R4 fixtures pending T9110)", () => {
           { identityId: SYNTHETIC_UUID_4, remaining: "86400s", name: "Griefer Delta" },
           { identityId: SYNTHETIC_UUID_5 },
         ],
+      });
+    });
+
+    it("keeps U+2028 in a banned name, and replaces its control characters", () => {
+      const page = `Ban list (page 1):\n${SYNTHETIC_UUID_1} ; 60s ; A\u2028B\tC`;
+      expect(parseArmaReforgerBans(page, 1)).toEqual({
+        ok: true,
+        page: 1,
+        bans: [{ identityId: SYNTHETIC_UUID_1, remaining: "60s", name: "A\u2028B\uFFFDC" }],
       });
     });
 
@@ -297,6 +348,7 @@ describe("arma-reforger dialect command lines and execution", () => {
     expect(result).toEqual({
       ok: true,
       receipt: "answered",
+      answerLength: PLAYERS_THREE.length,
       players: [
         { playerId: 1, name: "Player Alpha" },
         { playerId: 17, name: "Player [redacted]" },
@@ -321,7 +373,7 @@ describe("arma-reforger dialect command lines and execution", () => {
       { playerId: 17, playerName: "Player [redacted]" },
       { redact: mask },
     );
-    expect(matched.result).toEqual({ ok: true, receipt: "acknowledged" });
+    expect(matched.result).toEqual(ROSTER_ACK);
     expect(matched.fake.commands.map((c) => c.body)).toEqual(["#players", "#kick 17"]);
 
     // Sending the raw unredacted name does not match the redacted name and sends nothing.
@@ -357,6 +409,42 @@ describe("arma-reforger dialect command lines and execution", () => {
     expect(result.players).toHaveLength(3);
   });
 
+  it("players.list reads a full server: 128 players with 20-character names", async () => {
+    const roster = playersAnswer(
+      Array.from({ length: 128 }, (_, index) => ({
+        playerId: index + 1,
+        name: `Player ${index + 1} `.padEnd(20, "x"),
+      })),
+    );
+    expect(Buffer.byteLength(roster)).toBeGreaterThan(RCON_LIMITS.maxAnswerBytes.source);
+    const size = Math.ceil(roster.length / RCON_LIMITS.maxAnswerParts);
+    const answers: ((seq: number) => FakeOut[])[] = [
+      (seq) => reply(ackWith(seq, roster)),
+      (seq) =>
+        reply(
+          ...Array.from({ length: RCON_LIMITS.maxAnswerParts }, (_, index) =>
+            part(
+              seq,
+              RCON_LIMITS.maxAnswerParts,
+              index,
+              roster.slice(index * size, (index + 1) * size),
+            ),
+          ),
+        ),
+      (seq) => reply(ack(seq), serverMessage(0, roster)),
+    ];
+    for (const answer of answers) {
+      const { result } = await runDialect(
+        { login: accept, command: (d) => answer(d.seq ?? 0) },
+        "players.list",
+      );
+      expect(result).toMatchObject({ ok: true, answerLength: roster.length });
+      expect(result.players).toHaveLength(128);
+      // The game agents' bound on one message.
+      expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(65_536);
+    }
+  });
+
   it("players.kick sends #players then #kick <playerId>", async () => {
     const { fake, result } = await runDialect(
       {
@@ -370,7 +458,7 @@ describe("arma-reforger dialect command lines and execution", () => {
       { playerId: 17, playerName: "Player Bravo" },
     );
     expect(fake.commands.map((c) => c.body)).toEqual(["#players", "#kick 17"]);
-    expect(result).toEqual({ ok: true, receipt: "acknowledged" });
+    expect(result).toEqual(ROSTER_ACK);
   });
 
   it("players.ban sends #players then #ban create <playerId> <durationSeconds>", async () => {
@@ -386,7 +474,7 @@ describe("arma-reforger dialect command lines and execution", () => {
       { playerId: 17, playerName: "Player Bravo", durationSeconds: 3600 },
     );
     expect(fake.commands.map((c) => c.body)).toEqual(["#players", "#ban create 17 3600"]);
-    expect(result).toEqual({ ok: true, receipt: "acknowledged" });
+    expect(result).toEqual(ROSTER_ACK);
   });
 
   it("players.ban-permanent sends #players then #ban create <playerId> 0", async () => {
@@ -402,7 +490,7 @@ describe("arma-reforger dialect command lines and execution", () => {
       { playerId: 42, playerName: "Player Charlie" },
     );
     expect(fake.commands.map((c) => c.body)).toEqual(["#players", "#ban create 42 0"]);
-    expect(result).toEqual({ ok: true, receipt: "acknowledged" });
+    expect(result).toEqual(ROSTER_ACK);
   });
 
   it("bans.list sends #ban list <page> and redacts returned names", async () => {
@@ -419,6 +507,7 @@ describe("arma-reforger dialect command lines and execution", () => {
     expect(result).toEqual({
       ok: true,
       receipt: "answered",
+      answerLength: BAN_LIST_PAGE_1.length,
       page: 1,
       bans: [
         { identityId: SYNTHETIC_UUID_1, remaining: "3600s", name: "Griefer [redacted]" },
@@ -448,7 +537,7 @@ describe("arma-reforger dialect command lines and execution", () => {
       "#ban list 3",
       `#ban remove ${SYNTHETIC_UUID_4}`,
     ]);
-    expect(result).toEqual({ ok: true, receipt: "acknowledged" });
+    expect(result).toEqual(BANS_ACK);
   });
 
   it("bans.remove sends the server-listed identityId casing rather than the caller's casing", async () => {
@@ -468,7 +557,7 @@ describe("arma-reforger dialect command lines and execution", () => {
       "bans.remove",
       { identityId: callerUuid, page: 1 },
     );
-    expect(result).toEqual({ ok: true, receipt: "acknowledged" });
+    expect(result).toEqual(BANS_ACK);
     expect(fake.commands.at(-1)?.body).toBe(`#ban remove ${serverUuid}`);
   });
 
@@ -509,7 +598,7 @@ describe("arma-reforger dialect command lines and execution", () => {
     // Read before the ban list, the command still has the caller's casing; sent, the server's.
     expect(beforeReads).toBe(`#ban remove ${callerUuid}`);
     expect(sent).toEqual(["#ban list 1", "#ban list 2", `#ban remove ${serverUuid}`]);
-    expect(result).toEqual({ ok: true, receipt: "acknowledged" });
+    expect(result).toEqual(BANS_ACK);
   });
 
   it("bans.remove succeeds when a ban shifted to a neighbour page", async () => {
@@ -533,7 +622,7 @@ describe("arma-reforger dialect command lines and execution", () => {
       "#ban list 3",
       `#ban remove ${SYNTHETIC_UUID_2}`,
     ]);
-    expect(result).toEqual({ ok: true, receipt: "acknowledged" });
+    expect(result).toEqual(BANS_ACK);
   });
 
   it("bans.remove clamps neighbour pages to 1..40", async () => {
@@ -628,6 +717,7 @@ describe("arma-reforger dialect command lines and execution", () => {
         ok: false,
         receipt: "answered",
         code: "ambiguous",
+        answerLength: rawServerText.length,
       });
       expect(String(result.error)).toContain("sent");
       expect(String(result.error)).toContain("verify");
@@ -753,8 +843,39 @@ describe("arma-reforger resolving (no acting command sent on refusal)", () => {
       "players.kick",
       { playerId: 20, playerName: "Twin Name" },
     );
-    expect(result).toEqual({ ok: true, receipt: "acknowledged" });
+    expect(result).toEqual(ROSTER_ACK);
     expect(fake.commands.map((c) => c.body)).toEqual(["#players", "#kick 20"]);
+  });
+
+  it("two names that read the same once cleaned -> the given id decides", async () => {
+    const roster = playersAnswer([
+      { playerId: 10, name: "Al\tpha" },
+      { playerId: 20, name: "Al\u0007pha" },
+      { playerId: 30, name: "Bravo" },
+    ]);
+    const kick = (args: Record<string, unknown>) =>
+      runDialect(
+        {
+          login: accept,
+          command: (d) =>
+            d.body === "#players" ? reply(ackWith(d.seq ?? 0, roster)) : reply(ack(d.seq ?? 0)),
+        },
+        "players.kick",
+        args,
+      );
+    const second = await kick({ playerId: 20, playerName: "Al\uFFFDpha" });
+    expect(second.result).toEqual(ROSTER_ACK);
+    expect(second.fake.commands.map((c) => c.body)).toEqual(["#players", "#kick 20"]);
+
+    // The name alone never picks a player: another id under it is someone else.
+    for (const [playerId, code] of [
+      [30, "player-changed"],
+      [40, "player-gone"],
+    ] as const) {
+      const other = await kick({ playerId, playerName: "Al\uFFFDpha" });
+      expect(other.result).toMatchObject({ ok: false, receipt: "none", code });
+      expect(other.fake.commands.map((c) => c.body)).toEqual(["#players"]);
+    }
   });
 
   it("unban whose id is on no read page -> ban-gone, fake records no acting command", async () => {
@@ -843,7 +964,12 @@ describe("arma-reforger resolving (no acting command sent on refusal)", () => {
         { playerId: 17, playerName: "Player Bravo" },
         { password: PASSWORD },
       ),
-    ).toMatchObject({ ok: false, receipt: "none", code: "timeout-after-send" });
+    ).toEqual({
+      ok: false,
+      receipt: "none",
+      code: "timeout-after-send",
+      error: "The game didn't answer the roster read, so nothing was changed; try again.",
+    });
   });
 });
 
@@ -879,7 +1005,7 @@ describe("arma-reforger argument validation and receipts", () => {
       "bans.remove",
       { identityId: upper, page: 1 },
     );
-    expect(okUpper.result).toEqual({ ok: true, receipt: "acknowledged" });
+    expect(okUpper.result).toEqual(BANS_ACK);
     // Server listed lowercase SYNTHETIC_UUID_1, so the wire command uses the server-listed casing.
     expect(okUpper.fake.commands.at(-1)?.body).toBe(`#ban remove ${SYNTHETIC_UUID_1}`);
 
@@ -944,8 +1070,80 @@ describe("arma-reforger argument validation and receipts", () => {
       { playerId: 17, playerName: "Player Bravo" },
     );
     expect(result).toMatchObject({ ok: false, receipt: "unknown", code: "timeout-after-send" });
-    expect(String(result.error)).toContain("roster");
+    expect(result.error).toBe("The command was sent and may have run; read the roster first.");
     expect(fake.commands.map((c) => c.body)).toEqual(["#players", "#kick 17"]);
+  });
+
+  it("says a malformed answer to a sent command may have run, whatever its code", async () => {
+    const { result } = await runDialect(
+      {
+        login: accept,
+        command: (d) =>
+          d.body === "#players"
+            ? reply(ackWith(d.seq ?? 0, PLAYERS_THREE))
+            : reply(withBadCrc(ack(d.seq ?? 0))),
+      },
+      "players.ban-permanent",
+      { playerId: 17, playerName: "Player Bravo" },
+    );
+    expect(result).toEqual({
+      ok: false,
+      receipt: "unknown",
+      code: "malformed",
+      error: "The command was sent and may have run; read the roster first.",
+    });
+  });
+
+  it("never says a command was sent when the read before it got no usable answer", async () => {
+    for (const [read, code] of [
+      [() => [], "timeout-after-send"],
+      [(seq: number) => reply(withBadCrc(ack(seq))), "malformed"],
+    ] as const) {
+      for (const [handler, args, kind, lines] of [
+        ["players.kick", { playerId: 17, playerName: "Player Bravo" }, "roster", ["#players"]],
+        ["bans.remove", { identityId: SYNTHETIC_UUID_1, page: 1 }, "ban list", ["#ban list 1"]],
+      ] as const) {
+        const { fake, result } = await runDialect(
+          { login: accept, command: (d) => read(d.seq ?? 0) },
+          handler,
+          args,
+        );
+        expect(result).toEqual({
+          ok: false,
+          receipt: "none",
+          code,
+          error: `The game didn't answer the ${kind} read, so nothing was changed; try again.`,
+        });
+        expect(fake.commands.map((c) => c.body)).toEqual(lines);
+      }
+    }
+  });
+
+  it("names the ban list when an unban may have run", async () => {
+    const { result } = await runDialect(
+      {
+        login: accept,
+        command: (d) => {
+          if (d.body === "#ban list 1") return reply(ackWith(d.seq ?? 0, BAN_LIST_PAGE_1));
+          if (d.body === "#ban list 2") return reply(ackWith(d.seq ?? 0, banListEmpty(2)));
+          return [];
+        },
+      },
+      "bans.remove",
+      { identityId: SYNTHETIC_UUID_1, page: 1 },
+    );
+    expect(result).toMatchObject({ ok: false, receipt: "unknown", code: "timeout-after-send" });
+    expect(result.error).toBe("The command was sent and may have run; read the ban list first.");
+  });
+
+  it("says a roster read that got no answer changed nothing", async () => {
+    const { result } = await runDialect({ login: accept, command: () => [] }, "players.list");
+    expect(result).toEqual({
+      ok: false,
+      receipt: "unknown",
+      code: "timeout-after-send",
+      error: "The game didn't answer the roster read, so nothing was changed; try again.",
+    });
   });
 
   it("reports none receipt on refused login without sending any command", async () => {

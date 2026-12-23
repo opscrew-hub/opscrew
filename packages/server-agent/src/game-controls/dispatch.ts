@@ -4,7 +4,7 @@
  * No imports but types and this folder: this is bundled into the agents' fragment.
  */
 import type { Receipt } from "../game-rcon/receipt";
-import { type ControlArgs, checkControlArgs, controlParams } from "./args";
+import { type ControlArgs, checkBoundArgs, controlParams } from "./args";
 import { type ControlAuditEntry, type ControlAuditFields, controlAuditEntry } from "./audit";
 import {
   CONTROL_ID_RE,
@@ -51,6 +51,8 @@ export type RconControlReply = {
   readonly ok: boolean;
   readonly receipt: Receipt;
   readonly code?: string;
+  /** With `answered`: the answer's length in characters, for the audit entry only. */
+  readonly answerLength?: number;
 } & Readonly<Record<string, unknown>>;
 
 /** The game's RCON, through the plan's dialect. */
@@ -196,7 +198,7 @@ export function createControlDispatcher(
       }
       // 5. The arguments.
       const params = controlParams(handler, control);
-      const checked = checkControlArgs(params, request.args);
+      const checked = checkBoundArgs(handler, control, request.args);
       if (!checked.ok) {
         return refuse("invalid-args", checked.error, { ...named, handler: control.handler });
       }
@@ -211,7 +213,12 @@ export function createControlDispatcher(
         try {
           const reply = await ports.runAction(handler.action as string, checked.args, requestId);
           ports.audit(
-            controlAuditEntry({ requestId, outcome: reply.ok ? "ok" : "failed", ...ran }),
+            controlAuditEntry({
+              requestId,
+              outcome: reply.ok ? "ok" : "failed",
+              ...(!reply.ok && typeof reply.code === "string" ? { code: reply.code } : {}),
+              ...ran,
+            }),
           );
           return { ...reply, requestId, ...named };
         } catch (err) {
@@ -228,24 +235,51 @@ export function createControlDispatcher(
 
       // 6. RCON's state, then the game.
       const rcon = ports.rcon as ControlRconPort;
-      const state = rcon.state();
+      // Neither the audit nor the reply repeats an error's text: it could hold the password.
+      const failed = (receipt: Receipt, error: string): ControlReply => {
+        ports.audit(
+          controlAuditEntry({ requestId, outcome: "failed", code: "failed", receipt, ...ran }),
+        );
+        return { ok: false, requestId, ...named, code: "failed", receipt, error };
+      };
+      let state: RconState;
+      let gameRunning: boolean;
+      try {
+        state = rcon.state();
+        gameRunning = state === "ready" && (await rcon.gameRunning());
+      } catch {
+        return failed(
+          "none",
+          "The agent couldn't check whether the game is running, so nothing was sent; try again.",
+        );
+      }
       if (state !== "ready") {
         const { code, error } = RCON_STATE_REFUSALS[state];
         return refuse(code, error, { ...named, handler: control.handler });
       }
-      if (!(await rcon.gameRunning())) {
+      if (!gameRunning) {
         return refuse("game-stopped", "The game is not running; start it, then try again.", {
           ...named,
           handler: control.handler,
         });
       }
-      const reply = await rcon.run(control.handler, checked.args, requestId);
+      let result: RconControlReply;
+      try {
+        result = await rcon.run(control.handler, checked.args, requestId);
+      } catch {
+        return failed(
+          "unknown",
+          "The control stopped before it finished, and its command may have run; check the game before trying again.",
+        );
+      }
+      const { answerLength, ...reply } = result;
       ports.audit(
         controlAuditEntry({
           requestId,
           outcome: reply.ok ? "ok" : "failed",
           ...(reply.code !== undefined ? { code: reply.code } : {}),
           receipt: reply.receipt,
+          ...(answerLength !== undefined ? { answerLength } : {}),
           ...ran,
         }),
       );

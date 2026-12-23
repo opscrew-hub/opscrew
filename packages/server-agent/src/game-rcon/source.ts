@@ -25,7 +25,7 @@ const LOGIN_ID = 1;
 const FIRST_COMMAND_ID = 2;
 /** Size, id and type after the size field come to 8 bytes; the two NULs to 2 more. */
 const MIN_SIZE = 10;
-const MAX_SIZE = RCON_LIMITS.maxAnswerBytes + MIN_SIZE;
+const MAX_SIZE = RCON_LIMITS.maxAnswerBytes.source + MIN_SIZE;
 
 /** A Source RCON packet: size, id, type, the body and two NULs, little-endian. */
 function packet(id: number, type: number, body: string): Buffer {

@@ -81,6 +81,7 @@ function fake(
         ok: true,
         receipt: "answered" as const,
         answer: ANSWER_TEXT,
+        answerLength: ANSWER_TEXT.length,
         players: [{ playerId: 1, name: "[redacted]" }],
       };
     }),
@@ -343,14 +344,18 @@ describe("running a control", () => {
 
   it("reports a failed action as failed", async () => {
     const f = fake();
-    vi.mocked(f.ports.runAction).mockResolvedValueOnce({ ok: false, status: 500 });
+    vi.mocked(f.ports.runAction).mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      code: "backup-failed",
+    });
     const reply = await createControlDispatcher(
       BOUNDS,
       f.ports,
       HANDLERS,
     )(request("gamesrv.restart-now", 1));
     expect(reply).toMatchObject({ ok: false, controlId: "gamesrv.restart-now", status: 500 });
-    expect(f.audits[0]).toMatchObject({ outcome: "failed" });
+    expect(f.audits[0]).toMatchObject({ outcome: "failed", code: "backup-failed" });
   });
 
   it("answers a thrown action error with failed and frees the slot", async () => {
@@ -406,6 +411,7 @@ describe("running a control", () => {
       controlVersion: 3,
       receipt: "answered",
     });
+    expect(reply).not.toHaveProperty("answerLength");
     expect(f.audits).toEqual([
       {
         requestId: "req-1",
@@ -415,6 +421,7 @@ describe("running a control", () => {
         handler: "players.kick",
         outcome: "ok",
         receipt: "answered",
+        answerLength: ANSWER_TEXT.length,
         args: { playerId: 17, playerName: { length: 11 } },
       },
     ]);
@@ -439,6 +446,67 @@ describe("running a control", () => {
     expect(reply).toMatchObject({ ok: false, code: "player-gone", receipt: "none" });
     expect(f.audits[0]).toMatchObject({ outcome: "failed", code: "player-gone", receipt: "none" });
   });
+});
+
+describe("an exception in the RCON path", () => {
+  const SECRET = "the-password-in-an-error";
+  const kick = request("players.kick", 3, { playerId: 17, playerName: "Some Player" });
+  const cases: [string, (f: Fake) => void, "none" | "unknown", RegExp][] = [
+    [
+      "state() threw",
+      (f) =>
+        vi.mocked(f.rcon.state).mockImplementationOnce(() => {
+          throw new Error(SECRET);
+        }),
+      "none",
+      /nothing was sent/,
+    ],
+    [
+      "gameRunning() threw",
+      (f) => vi.mocked(f.rcon.gameRunning).mockRejectedValueOnce(new Error(SECRET)),
+      "none",
+      /nothing was sent/,
+    ],
+    [
+      "run() threw",
+      (f) => vi.mocked(f.rcon.run).mockRejectedValueOnce(new Error(SECRET)),
+      "unknown",
+      /may have run/,
+    ],
+  ];
+  for (const [name, arrange, receipt, says] of cases) {
+    it(`${name}: a failed audit entry, a reply with ${receipt}, and a free slot`, async () => {
+      const f = fake();
+      arrange(f);
+      const dispatch = createControlDispatcher(BOUNDS, f.ports, HANDLERS);
+      const reply = await dispatch(kick);
+      expect(reply).toEqual({
+        ok: false,
+        requestId: "req-1",
+        controlId: "players.kick",
+        controlVersion: 3,
+        code: "failed",
+        receipt,
+        error: expect.stringMatching(says),
+      });
+      expect(f.audits).toEqual([
+        {
+          requestId: "req-1",
+          action: "control",
+          controlId: "players.kick",
+          controlVersion: 3,
+          handler: "players.kick",
+          outcome: "failed",
+          code: "failed",
+          receipt,
+          args: { playerId: 17, playerName: { length: 11 } },
+        },
+      ]);
+      expect(JSON.stringify([reply, f.audits])).not.toContain(SECRET);
+      expect(f.sent).toEqual([]);
+      expect((await dispatch(kick)).ok).toBe(true);
+    });
+  }
 });
 
 describe("one at a time", () => {

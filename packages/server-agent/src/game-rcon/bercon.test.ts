@@ -358,13 +358,13 @@ describe("berconAdapter", () => {
       expect(results).toEqual([{ receipt: "answered", answer: "one, two" }]);
     });
 
-    it("an answer of exactly 8 KiB: answered", async () => {
+    it("an answer of exactly 16 KiB: answered", async () => {
       const body = "a".repeat(MAX_ANSWER_BYTES);
       const { results } = await run({ login: accept, command: () => reply(ackWith(0, body)) });
       expect(results).toEqual([{ receipt: "answered", answer: body }]);
     });
 
-    it("parts that join to more than 8 KiB: acknowledged, never read", async () => {
+    it("parts that join to more than 16 KiB: acknowledged, never read", async () => {
       const half = "a".repeat(MAX_ANSWER_BYTES / 2);
       const { results } = await run({
         login: accept,

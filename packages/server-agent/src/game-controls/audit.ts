@@ -19,6 +19,8 @@ export interface ControlAuditEntry {
   readonly outcome: ControlOutcome;
   readonly code?: string;
   readonly receipt?: Receipt;
+  /** With an `answered` receipt: the answer's length in characters, never its text. */
+  readonly answerLength?: number;
   /** Values for integers, booleans and enums (so `playerId`); lengths for strings. */
   readonly args?: Readonly<Record<string, ControlArgValueAudit>>;
 }
@@ -35,6 +37,7 @@ export interface ControlAuditFields {
   readonly outcome: ControlOutcome;
   readonly code?: string;
   readonly receipt?: Receipt;
+  readonly answerLength?: number;
   /** The checked arguments, with the parameters they were checked against. */
   readonly args?: ControlArgs;
   readonly params?: Readonly<Record<string, ControlParam>>;
@@ -60,6 +63,7 @@ export function controlAuditEntry(fields: ControlAuditFields): ControlAuditEntry
     outcome: rest.outcome,
     ...(rest.code !== undefined ? { code: rest.code } : {}),
     ...(rest.receipt !== undefined ? { receipt: rest.receipt } : {}),
+    ...(rest.answerLength !== undefined ? { answerLength: rest.answerLength } : {}),
     ...(args !== undefined
       ? {
           args: Object.fromEntries(

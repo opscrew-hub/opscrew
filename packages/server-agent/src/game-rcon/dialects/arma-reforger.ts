@@ -38,7 +38,7 @@ export const ARMA_REFORGER_IDENTITY_ID_PATTERN =
   "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$";
 
 const IDENTITY_ID_RE = new RegExp(ARMA_REFORGER_IDENTITY_ID_PATTERN);
-const CONTROL_CHAR_RE = /\p{Cc}/u;
+const CONTROL_CHARS_RE = /\p{Cc}/gu;
 
 const PLAYER_PARAMS = {
   playerId: { type: "integer", min: 0, max: ARMA_REFORGER_PLAYER_ID_MAX },
@@ -155,18 +155,27 @@ export interface ArmaReforgerDialectOptions {
 
 const PLAYERS_HEADER_RE = /^Players on server:(?:\s*0)?$/;
 const PLAYER_LINE_RE =
-  /^(\d+) ; ([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}) ; (.+)$/;
+  /^(\d+) ; ([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}) ; ([^\n]+)$/;
 
 const BANS_HEADER_RE = /^Ban list \(page (\d+)\):$/;
 const BAN_LINE_RE =
-  /^([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})(?: ; ([^;]+?)(?: ; (.+))?)?$/;
+  /^([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})(?: ; ([^;]+?)(?: ; ([^\n]+))?)?$/;
 
 function splitLines(answer: string): string[] | undefined {
   if (answer.length === 0) return undefined;
-  const normalized = answer.replace(/\r\n/g, "\n").replace(/\n+$/, "");
-  if (normalized.length === 0) return undefined;
-  return normalized.split("\n");
+  const normalized = answer.replace(/\r\n/g, "\n");
+  // A loop: `/\n+$/` takes quadratic time on an answer full of newlines.
+  let end = normalized.length;
+  while (end > 0 && normalized[end - 1] === "\n") end -= 1;
+  if (end === 0) return undefined;
+  return normalized.slice(0, end).split("\n");
 }
+
+/**
+ * A name as the dialect compares and replies with it: each control character becomes U+FFFD, so one
+ * odd name never hides the roster. Two names may then read the same; the `playerId` still decides.
+ */
+const cleanText = (text: string): string => text.replace(CONTROL_CHARS_RE, "\uFFFD");
 
 /**
  * Parses a `#players` answer into `{ playerId, name }` entries (spec FR-9154).
@@ -192,12 +201,11 @@ export function parseArmaReforgerPlayers(answer: string): ParsePlayersResult {
     if (match === null) return { ok: false, code: "ambiguous" };
     const [, rawId, , name] = match;
     if (rawId === undefined || name === undefined) return { ok: false, code: "ambiguous" };
-    if (CONTROL_CHAR_RE.test(name)) return { ok: false, code: "ambiguous" };
     const playerId = Number(rawId);
     if (!Number.isSafeInteger(playerId) || playerId < 0 || playerId > ARMA_REFORGER_PLAYER_ID_MAX) {
       return { ok: false, code: "ambiguous" };
     }
-    players.push({ playerId, name });
+    players.push({ playerId, name: cleanText(name) });
   }
   return { ok: true, players };
 }
@@ -235,16 +243,10 @@ export function parseArmaReforgerBans(answer: string, expectedPage?: number): Pa
     if (identityId === undefined || !IDENTITY_ID_RE.test(identityId)) {
       return { ok: false, code: "ambiguous" };
     }
-    if (
-      (remaining !== undefined && CONTROL_CHAR_RE.test(remaining)) ||
-      (name !== undefined && CONTROL_CHAR_RE.test(name))
-    ) {
-      return { ok: false, code: "ambiguous" };
-    }
     bans.push({
       identityId,
-      ...(remaining !== undefined ? { remaining } : {}),
-      ...(name !== undefined ? { name } : {}),
+      ...(remaining !== undefined ? { remaining: cleanText(remaining) } : {}),
+      ...(name !== undefined ? { name: cleanText(name) } : {}),
     });
   }
   return { ok: true, page, bans };
@@ -255,6 +257,9 @@ const isBansMessage =
   (expectedPage: number) =>
   (message: string): boolean =>
     parseArmaReforgerBans(message, expectedPage).ok;
+
+/** What a handler reads: the roster, or the ban list. */
+type ReadKind = "roster" | "ban list";
 
 function resolvePlayerCheck(
   result: RconResult,
@@ -277,7 +282,8 @@ function resolvePlayerCheck(
   return { stop: false };
 }
 
-function refusalMessage(code: string | undefined, readKind: "roster" | "ban list"): string {
+/** Why a handler didn't succeed when its last command never left (or only read), by code. */
+function refusalMessage(code: string | undefined, readKind: ReadKind): string {
   switch (code) {
     case "player-gone":
       return "That player is no longer on the roster; refresh the roster before trying again.";
@@ -293,25 +299,31 @@ function refusalMessage(code: string | undefined, readKind: "roster" | "ban list
       return "The game did not answer the RCON login in time; check that RCON is enabled and running.";
     case "unreachable":
       return "The agent could not reach the game's RCON port; check that the game is running.";
-    case "timeout-after-send":
-    case "closed-after-send":
-      return `The command was sent, but the game did not confirm it in time; read the ${readKind} before trying again.`;
     default:
-      return `The RCON command did not complete; read the ${readKind} before trying again.`;
+      // The read before the acting command was sent and got no answer to use.
+      return `The game didn't answer the ${readKind} read, so nothing was changed; try again.`;
   }
 }
+
+/** The game took an acting command and said nothing readable: a refusal may still have followed. */
+const acknowledgedNote = (readKind: ReadKind): string =>
+  `The game took the command without saying what it did; read the ${readKind} to confirm.`;
+
+/** An answer's length in characters, for the audit entry (spec FR-9145). */
+const lengthOf = (answer: string): number => [...answer].length;
 
 /**
  * Turns a multi-step session's results into the acting command's reply.
  * Always verifies `results.length === expectedSteps` before reading the final step, surfaces any
  * prior stopping step's code without misreading a read step, and treats only `acknowledged` as
- * confirmed success until T9110 settles exact success reply text shapes.
+ * success, with a note to confirm it, until T9110 settles the replies' shapes. The text of a
+ * failure follows the acting command's receipt first: `none` never says it was sent.
  */
 function resolveActingOutcome(
   expectedSteps: number,
   results: readonly RconResult[],
   stopCode: string | undefined,
-  readKind: "roster" | "ban list",
+  readKind: ReadKind,
 ): RconControlReply {
   if (stopCode !== undefined) {
     return {
@@ -343,7 +355,7 @@ function resolveActingOutcome(
     };
   }
   if (act.receipt === "acknowledged") {
-    return { ok: true, receipt: "acknowledged" };
+    return { ok: true, receipt: "acknowledged", note: acknowledgedNote(readKind) };
   }
   if (act.receipt === "answered") {
     // Until T9110 confirms exact success text shapes, any non-empty body on an acting command
@@ -353,6 +365,7 @@ function resolveActingOutcome(
       receipt: "answered",
       code: "ambiguous",
       error: `The command was sent, but the game returned unrecognized text; verify on the ${readKind} before trying again.`,
+      ...(act.answer !== undefined ? { answerLength: lengthOf(act.answer) } : {}),
     };
   }
   const code = act.code ?? "unreachable";
@@ -360,7 +373,10 @@ function resolveActingOutcome(
     ok: false,
     receipt: act.receipt,
     code,
-    error: refusalMessage(code, readKind),
+    error:
+      act.receipt === "unknown"
+        ? `The command was sent and may have run; read the ${readKind} first.`
+        : refusalMessage(code, readKind),
   };
 }
 
@@ -433,6 +449,7 @@ export function createArmaReforgerDialect({
           return {
             ok: false,
             receipt: "answered",
+            answerLength: lengthOf(res.answer),
             code: "ambiguous",
             error: refusalMessage("ambiguous", "roster"),
           };
@@ -440,6 +457,7 @@ export function createArmaReforgerDialect({
         return {
           ok: true,
           receipt: "answered",
+          answerLength: lengthOf(res.answer),
           players: parsed.players.map((entry) => ({
             playerId: entry.playerId,
             name: redact(entry.name),
@@ -505,6 +523,7 @@ export function createArmaReforgerDialect({
           return {
             ok: false,
             receipt: "answered",
+            answerLength: lengthOf(res.answer),
             code: "ambiguous",
             error: refusalMessage("ambiguous", "ban list"),
           };
@@ -512,6 +531,7 @@ export function createArmaReforgerDialect({
         return {
           ok: true,
           receipt: "answered",
+          answerLength: lengthOf(res.answer),
           page: parsed.page,
           bans: parsed.bans.map((entry) => ({
             identityId: entry.identityId,

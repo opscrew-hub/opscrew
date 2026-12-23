@@ -21,6 +21,7 @@ describe("controlAuditEntry", () => {
         outcome: "failed",
         code: "timeout-after-send",
         receipt: "unknown",
+        answerLength: 12,
       }),
     ).toEqual({
       requestId: "r1",
@@ -31,6 +32,7 @@ describe("controlAuditEntry", () => {
       outcome: "failed",
       code: "timeout-after-send",
       receipt: "unknown",
+      answerLength: 12,
     });
   });
 

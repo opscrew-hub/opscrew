@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkControlArgs, controlParams } from "./args";
+import { checkBoundArgs, checkControlArgs, controlParams } from "./args";
 import { type ControlParam, GAME_CONTROL_HANDLERS } from "./handlers";
 
 const PARAMS: Readonly<Record<string, ControlParam>> = {
@@ -22,6 +22,40 @@ describe("controlParams", () => {
     expect(
       controlParams(stream, { params: { tail: { type: "integer", min: 10, max: 50 } } }),
     ).toEqual({ tail: { type: "integer", min: 10, max: 50 } });
+  });
+});
+
+describe("checkBoundArgs", () => {
+  const stream = GAME_CONTROL_HANDLERS["console-stream"];
+  const tail = (min: number, max: number) =>
+    ({ params: { tail: { type: "integer", min, max } } }) as const;
+
+  it("refuses a value outside the handler's limits, however wide the bounds are", () => {
+    expect(checkBoundArgs(stream, tail(1, 9999), { tail: 501 })).toEqual({
+      ok: false,
+      error: "The argument tail must be from 1 to 500.",
+    });
+    expect(checkBoundArgs(stream, tail(1, 9999), { tail: 500 }).ok).toBe(true);
+  });
+
+  it("refuses a value outside the bounds' narrower limits", () => {
+    expect(checkBoundArgs(stream, tail(10, 50), { tail: 51 }).ok).toBe(false);
+    expect(checkBoundArgs(stream, tail(10, 50), { tail: 50 })).toEqual({
+      ok: true,
+      args: { tail: 50 },
+    });
+  });
+
+  it("refuses every value when the bounds change a parameter's type", () => {
+    const control = { params: { tail: { type: "boolean" } } } as const;
+    expect(checkBoundArgs(stream, control, { tail: 5 }).ok).toBe(false);
+    expect(checkBoundArgs(stream, control, { tail: true }).ok).toBe(false);
+  });
+
+  it("checks test.ping against the control's own parameters", () => {
+    expect(checkBoundArgs(GAME_CONTROL_HANDLERS["test.ping"], { params: PARAMS }, GOOD).ok).toBe(
+      true,
+    );
   });
 });
 
