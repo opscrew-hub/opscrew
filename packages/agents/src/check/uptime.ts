@@ -161,6 +161,8 @@ async function removeUptimeRecord(paths: Pick<ProjectPaths, "stateDir">) {
 /** Where the environment's entry is or goes, and the recorded one that may go in the same plan. */
 interface UptimeTarget extends UptimeRecord {
   former?: { id: string; hostnames: string[] };
+  /** The recorded entry listed a server, whose timer is still there under that entry. */
+  reported?: boolean;
 }
 
 /**
@@ -200,7 +202,7 @@ async function uptimeTarget(
   return {
     accountId: record?.accountId ?? (await zoneAccount(input.client, plan)),
     id,
-    ...(former === undefined ? {} : { former }),
+    ...(former === undefined ? {} : { former, reported: record?.reportUrl !== undefined }),
   };
 }
 
@@ -369,7 +371,8 @@ async function entryWithReports(
  * provision with the Worker chosen) with its servers and its secret when one is given or asked, or
  * the entry's removal (with `destroy`, the Worker's and the namespace's too when no other entry is
  * left). With `reports` (provision), the servers' host step follows the plan: set up where the
- * entry lists a server, removed where the stored entry listed one and the new one lists none.
+ * entry lists a server, removed where the stored entry, or the recorded one, listed one and the
+ * new one lists none.
  */
 async function uptimeStep(
   deps: Pick<PhaseDeps, "paths" | "env" | "interactive" | "reporter" | "redactor" | "clock">,
@@ -420,7 +423,11 @@ async function uptimeStep(
     };
   }
   const plan = planUptime(facts, desired);
-  const listed = (facts.entries[uptimeEntryKey(target.id)]?.servers ?? []).length > 0;
+  const listed =
+    target.reported === true ||
+    [target.id, ...(target.former === undefined ? [] : [target.former.id])].some(
+      (id) => (facts.entries[uptimeEntryKey(id)]?.servers ?? []).length > 0,
+    );
   const reports =
     input.reports === undefined || (report === undefined && !listed)
       ? undefined

@@ -5146,9 +5146,9 @@ export function planAddon<K extends AddonPlanKind>(
  *   `ApplySecrets.uptimeReportKey` and reaches the server on standard input. In place when the
  *   facts show all of it as planned. An instance of the same app for another entry (the
  *   repository had another owner or name) goes in a second step.
- * - `disable`: the removal of the entry's instance (its timer, config, key and state), and of the
- *   script and units when no other instance is left; in place when the facts show no such
- *   instance.
+ * - `disable`: the removal of the app's instance (its timer, config, key and state), the entry's or
+ *   one for the repository's earlier address, and of the script and units when no other app's is
+ *   left; in place when the facts show none.
  *
  * The step runs as root everywhere: on a server OpsCrew created, through Docker (apply with
  * `rootImage`). Apply it with `applyHostPlan` like any host plan.
@@ -5193,11 +5193,15 @@ export function planUptimeReport(options: {
       "Make the plan again with OpsCrew; if this keeps happening, report it.",
     );
     const instance = uptimeReportInstance(entry);
-    const others = facts.instances.filter((found) => found.instance !== instance);
-    item = uptimeReportRemoval([instance], others.length === 0, "app");
-    if (others.length === facts.instances.length) {
-      item = { ...item, state: "in-place", reason: "Not on this server." };
-    }
+    const own = facts.instances.filter((found) => found.app === app).map((found) => found.instance);
+    item =
+      own.length > 0
+        ? uptimeReportRemoval(own, own.length === facts.instances.length, "app")
+        : {
+            ...uptimeReportRemoval([instance], facts.instances.length === 0, "app"),
+            state: "in-place",
+            reason: "Not on this server.",
+          };
   }
   const plan: HostPlan = {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,
