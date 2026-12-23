@@ -26,6 +26,8 @@ export interface PoolInput {
   plan: Pick<DeployPlan, "app" | "processes" | "scaling"> & { cost: Pick<CostEstimate, "monthly"> };
   edited: EditedPool;
   network: Pick<Network, "range" | "members">;
+  /** The network before this design took servers out of it. */
+  before: Pick<Network, "members" | "devices"> | undefined;
   /** What the app's image is built for. */
   architecture: ComputeOffer["architecture"];
   catalogFor: (provider: CloudProvider, location: string) => Promise<ComputeCatalog>;
@@ -116,6 +118,7 @@ export async function designPool(input: PoolInput): Promise<{ pool: Pool; lines:
     network,
     created.map((copy) => copy.server),
     edited.slots ?? [],
+    input.before,
   );
   const pool: Pool = { provider, location, sizes, slots };
   const most = checkPoolCost({ ...plan, scaling: { ...plan.scaling, pool } });
