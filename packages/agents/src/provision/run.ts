@@ -365,7 +365,13 @@ import {
 import { plannedImports } from "./plan-json";
 import { provisionPortainer } from "./portainer-flow";
 import { postgresExtensionsStep } from "./postgres-extensions";
-import { forgetSwitchPasswords, postgresLoginsStep, switchSnapshot } from "./postgres-logins";
+import {
+  forgetSwitchPasswords,
+  loginsNeedSecrets,
+  loginsWaitText,
+  postgresLoginsStep,
+  switchSnapshot,
+} from "./postgres-logins";
 import { activatePostgres } from "./postgres-rebuild-activate";
 import { cancelPostgres } from "./postgres-rebuild-cancel";
 import { hostCheckpoint } from "./postgres-rebuild-checkpoint";
@@ -3590,6 +3596,8 @@ async function loginsFirst(
   switching?: readonly string[];
   /** With `planOnly`: the hash of the switch's plan, to approve too. */
   switchHash?: string;
+  /** The switch this run leaves for one that stores the app's secrets, as a sentence. */
+  waits?: string;
   beforeSwitch?: () => Promise<void>;
   /** A `--plan-only` run that showed a PostgreSQL rebuild's plan (T4508) stops with this. */
   stop?: ProvisionResult;
@@ -3736,7 +3744,14 @@ async function loginsFirst(
       "PHASE_PRECONDITION",
       "No matching PostgreSQL maintenance is pending. Run opscrew_plan again.",
     );
-  const change = await postgresLoginsStep(deps, plan, { command, planOnly: options.planOnly });
+  // The switch gives the database new passwords, which on a server only a run that stores the
+  // deploy secrets hands to the app.
+  const stores = options.secrets !== false || !loginsNeedSecrets(plan);
+  const change = await postgresLoginsStep(deps, plan, {
+    command,
+    planOnly: options.planOnly,
+    ...(stores ? {} : { withoutSecrets: true }),
+  });
   if (change === undefined) return { options };
   const { approveHashes } = options;
   return {
@@ -3750,7 +3765,9 @@ async function loginsFirst(
     switching: change.services,
     ...(options.planOnly === true
       ? { switchHash: change.hash }
-      : { beforeSwitch: () => switchSnapshot(deps, plan, change, { command, snapshot }) }),
+      : !stores
+        ? { waits: loginsWaitText(change, command) }
+        : { beforeSwitch: () => switchSnapshot(deps, plan, change, { command, snapshot }) }),
   };
 }
 
@@ -3779,12 +3796,16 @@ export async function runPhaseFlow(
           result.prUrl ? `deployment files in ${result.prUrl}` : `applied: ${result.applied}`,
         );
       }
-      return logins.switchHash === undefined
-        ? result
-        : { ...result, postgresLoginsPlanHash: logins.switchHash };
+      const whole: ProvisionResult = {
+        ...result,
+        ...(logins.switchHash === undefined ? {} : { postgresLoginsPlanHash: logins.switchHash }),
+        ...(logins.waits === undefined ? {} : { later: [...(result.later ?? []), logins.waits] }),
+      };
+      return whole;
     } finally {
-      // A plan-only run that showed a switch keeps none of the new logins' passwords it rendered.
-      if (options.planOnly === true && logins.switching !== undefined) {
+      // A run that only showed a switch, or left it for another one, keeps none of the new logins'
+      // passwords it rendered: with them, the next run would take the switch for made.
+      if (logins.beforeSwitch === undefined && logins.switching !== undefined) {
         await forgetSwitchPasswords(deps, logins.switching);
       }
     }

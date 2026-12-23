@@ -28,6 +28,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { loginsUpgradeNotice, loginsVersion } from "../design/postgres-logins";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { readStrict } from "../rotate/values-pending";
 import { planFile } from "../runners/words";
 import type { GeneratedValues } from "../shared/app-env";
@@ -175,6 +176,20 @@ export function loginsSwitch(
   return { services, lines, hash };
 }
 
+/**
+ * Whether `plan`'s app gets a switch's new passwords only with the deploy secrets. On this computer,
+ * in Portainer and on a Swarm the run that applies hands them to the app itself.
+ */
+export function loginsNeedSecrets(plan: DeployPlan): boolean {
+  const { provider } = plan.target;
+  return provider !== "localhost" && provider !== "portainer" && !isOwnSwarmPlan(plan);
+}
+
+/** Says that a run that doesn't store the app's secrets leaves the switch, and where it happens. */
+export function loginsWaitText(change: LoginsSwitch, command: string): string {
+  return `The switch of ${listText(change.services)} to separate logins isn't made: it needs the app's secrets, which this run doesn't store. \`${command}\` in a terminal shows it, asks for its approval and makes it. Run that before you merge a pull request of this run.`;
+}
+
 /** The snapshot a switch takes first. */
 export interface LoginsSnapshot {
   /**
@@ -190,7 +205,8 @@ export interface LoginsSnapshot {
  * Provision's step for PostgreSQL's two logins, before anything else changes: the refusals
  * ({@link requireLogins}), the notices ({@link loginsNotices}, {@link poolerNotices}), then a switch's plan
  * ({@link loginsSwitch}). With `planOnly` that plan is shown with its hash and nothing more;
- * otherwise it is approved by its hash (`iac-apply`; `--approve <hash>` in a script). Returns the
+ * otherwise it is approved by its hash (`iac-apply`; `--approve <hash>` in a script), unless the run
+ * doesn't store the app's secrets, which only says that the switch waits. Returns the
  * switch, whose hash no other plan of the run is; its snapshot comes later ({@link switchSnapshot}).
  * @throws OpsCrewError `INVALID_INPUT` for a refusal, `APPROVAL_REFUSED` when the switch is not
  * approved, each with nothing changed.
@@ -198,7 +214,12 @@ export interface LoginsSnapshot {
 export async function postgresLoginsStep(
   deps: Pick<PhaseDeps, "paths" | "reporter" | "approvals">,
   plan: DeployPlan,
-  o: { command: string; planOnly?: boolean | undefined },
+  o: {
+    command: string;
+    planOnly?: boolean | undefined;
+    /** The run doesn't store the app's secrets, so it can't switch: nothing is asked. */
+    withoutSecrets?: boolean;
+  },
 ): Promise<LoginsSwitch | undefined> {
   if (!plan.services.some((service) => service.kind === "postgres")) return undefined;
   const kept = await keptLogins(deps);
@@ -214,6 +235,10 @@ export async function postgresLoginsStep(
     deps.reporter.info(
       `${title}:\n${details}\nIn a script, approve it with --approve ${change.hash}.`,
     );
+    return change;
+  }
+  if (o.withoutSecrets === true) {
+    deps.reporter.warn(loginsWaitText(change, o.command));
     return change;
   }
   await requestApproval(deps, {
