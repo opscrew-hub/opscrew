@@ -56,7 +56,11 @@ case "$1 $2" in
     mkdir -p "$S/volumes/\${name%-vol-1}/_data"
     echo "$S/volumes/\${name%-vol-1}/_data" ;;
   'run '*)
-    case "$*" in *'zstd -tq'*) [ ! -e "$S/damaged" ]; exit ;; esac
+    case "$*" in *'zstd -dcq'*)
+      [ ! -e "$S/damaged" ] || echo damaged
+      cat "$S/unpacked" 2>/dev/null || echo 10240
+      exit ;;
+    esac
     for part; do case "$part" in *:/backup:z) folder=\${part%:/backup:z} ;; esac; done
     for set in vmail crypt redis rspamd postfix mariadb; do
       case "$*" in *"/backup/backup_$set.tar"*) ;; *) continue ;; esac
@@ -238,6 +242,7 @@ export function mailcowServer(h: ShellHarness): void {
     "df",
     'printf \'x\\n/dev/sda 1 1 %s 1%% /\\n\' "$(cat "$S/free" 2>/dev/null || echo 52428800)"',
   );
+  h.stub("du", 'for a; do :; done; printf \'%s\\t%s\\n\' "$(cat "$S/used" 2>/dev/null || echo 4)" "$a"');
   h.stub("uname", "echo x86_64");
   h.stub("systemctl", 'case "$*" in *firewalld*) [ -e "$S/firewalld" ] ;; esac');
   h.stub("systemd-detect-virt", "echo none; exit 1");

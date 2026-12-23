@@ -548,12 +548,24 @@ if [ "$arch" != "$(uname -m)" ]; then
 fi
 image=$(sed -n 's/^DEBIAN_DOCKER_IMAGE="\\([A-Za-z0-9./:_@-]*\\)"$/\\1/p' "$MAILCOW_DIR/helper-scripts/backup_and_restore.sh")
 [ -n "$image" ] || fail "mailcow's own restore is not as OpsCrew knows it, so nothing was changed."
-docker run --rm --network none -v "$from:/snapshot:ro" --entrypoint= "$image" \\
-  sh -c 'for file in /snapshot/mailcow-*.tar.zst; do zstd -tq "$file" || exit 1; done' >>"$LOG" 2>&1 </dev/null ||
-  fail "The snapshot $ID is damaged or could not be checked, so nothing was changed. See $LOG."
+# Each file is unpacked once to nowhere: whether it is whole, and how much it takes.
+sizes=$(docker run --rm --network none -v "$from:/snapshot:ro" --entrypoint= "$image" \\
+  sh -c 'exec 3>&1; for file in /snapshot/mailcow-*.tar.zst; do { zstd -dcq "$file" || echo damaged >&3; } | wc -c; done' 2>>"$LOG" </dev/null) ||
+  sizes=damaged
+case "$sizes" in ''|*[!0-9[:space:]]*) fail "The snapshot $ID is damaged or could not be checked, so nothing was changed. See $LOG." ;; esac
+# A mail takes a little more on the disk than in the archive, and mailcow needs room to work.
+need=$(printf '%s\\n' "$sizes" | awk '{ bytes += $1 } END { printf "%.0f", bytes / 1024 * 1.05 + 1048576 }')
+emptied=0
 for volume in $volumes mysql; do
-  volume_dir "$volume" >/dev/null || fail "mailcow's volume $volume is not where Docker says, so nothing was changed."
+  place=$(volume_dir "$volume") || fail "mailcow's volume $volume is not where Docker says, so nothing was changed."
+  # The search index is built again, so its room isn't free for long.
+  [ "$volume" != vmail-index ] || continue
+  size=$(du -sk "$place" 2>/dev/null | cut -f 1) || size=0
+  emptied=$((emptied + \${size:-0}))
 done
+free=$(df -Pk "$place" | awk 'NR == 2 { print $4 }')
+[ "$((free + emptied))" -gt "$need" ] ||
+  fail "The snapshot $ID needs $((need / 1048576 + 1)) GiB on this server, and with what it replaces gone $(((free + emptied) / 1048576)) GiB is free, so nothing was changed. Delete old snapshots (opscrew snapshot delete) or enlarge the disk."
 folder="$work/out/mailcow-snapshot"
 for set in $SETS; do
   ln "$from/mailcow-$set.tar.zst" "$folder/backup_$set.tar.zst" 2>/dev/null ||

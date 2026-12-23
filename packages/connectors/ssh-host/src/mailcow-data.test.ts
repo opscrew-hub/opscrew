@@ -352,6 +352,17 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     expect(h.exists("/srv/apps/post/.mailcow-restore")).toBe(false);
   }, 180_000);
 
+  it("counts the room of what it replaces as free", () => {
+    withSnapshot();
+    put("free", "1000");
+    put("unpacked", `${5 * 1024 ** 3}`);
+    expect(restore().stderr).toContain("nothing was changed");
+    expect(mails()).toBe("of later");
+    put("used", `${2 * 1024 ** 2}`);
+    ok(restore());
+    expect(mails()).toBe("of the snapshot");
+  }, 120_000);
+
   it("replaces the published password when the snapshot brings it back", () => {
     withSnapshot();
     // As a snapshot of a mailcow whose admin was made again.
@@ -370,6 +381,7 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
 
   it.each<[string, () => void, string]>([
     ["is damaged", () => put("damaged"), "damaged"],
+    ["doesn't fit the disk", () => put("unpacked", `${60 * 1024 ** 3}`), "needs 65 GiB"],
     ["is of a newer mailcow", () => put("older"), "./update.sh"],
     [
       "is of another server",
