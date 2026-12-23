@@ -4986,7 +4986,7 @@
                     "anyOf": [
                       {
                         "type": "string",
-                        "const": "derived"
+                        "enum": ["derived", "agent"]
                       },
                       {
                         "minItems": 1,
@@ -5080,7 +5080,11 @@
                 },
                 "protocol": {
                   "type": "string",
-                  "enum": ["source"]
+                  "enum": ["source", "bercon"]
+                },
+                "dialect": {
+                  "type": "string",
+                  "enum": ["arma-reforger"]
                 }
               },
               "required": ["port", "passwordVar"],
@@ -5334,7 +5338,13 @@
                       "console-stream",
                       "world-backup",
                       "game-update",
-                      "test.ping"
+                      "test.ping",
+                      "players.list",
+                      "players.kick",
+                      "players.ban",
+                      "players.ban-permanent",
+                      "bans.list",
+                      "bans.remove"
                     ]
                   },
                   "requires": {
@@ -5347,6 +5357,10 @@
                       "console": {
                         "type": "string",
                         "enum": ["attach", "linuxgsm", "rcon"]
+                      },
+                      "dialect": {
+                        "type": "string",
+                        "enum": ["arma-reforger"]
                       }
                     },
                     "additionalProperties": false
@@ -5630,7 +5644,7 @@
                             "anyOf": [
                               {
                                 "type": "string",
-                                "const": "derived"
+                                "enum": ["derived", "agent"]
                               },
                               {
                                 "minItems": 1,
@@ -5724,7 +5738,11 @@
                         },
                         "protocol": {
                           "type": "string",
-                          "enum": ["source"]
+                          "enum": ["source", "bercon"]
+                        },
+                        "dialect": {
+                          "type": "string",
+                          "enum": ["arma-reforger"]
                         }
                       },
                       "required": ["port", "passwordVar"],
@@ -5978,7 +5996,13 @@
                               "console-stream",
                               "world-backup",
                               "game-update",
-                              "test.ping"
+                              "test.ping",
+                              "players.list",
+                              "players.kick",
+                              "players.ban",
+                              "players.ban-permanent",
+                              "bans.list",
+                              "bans.remove"
                             ]
                           },
                           "requires": {
@@ -5991,6 +6015,10 @@
                               "console": {
                                 "type": "string",
                                 "enum": ["attach", "linuxgsm", "rcon"]
+                              },
+                              "dialect": {
+                                "type": "string",
+                                "enum": ["arma-reforger"]
                               }
                             },
                             "additionalProperties": false

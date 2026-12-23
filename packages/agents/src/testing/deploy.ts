@@ -700,6 +700,15 @@ export class FakeGitHub implements GitHubApi {
   async listDeploymentBranches(_owner: string, _repo: string, env: string) {
     return this.deploymentBranches.get(env) ?? [];
   }
+  async deleteDeploymentBranch(_owner: string, _repo: string, env: string, branch: string) {
+    const left = (this.deploymentBranches.get(env) ?? []).filter((name) => name !== branch);
+    this.deploymentBranches.set(env, left);
+  }
+  /** The files each branch holds on GitHub, by its name (none by default). */
+  readonly branchFiles = new Map<string, string[]>();
+  async fileSha(_owner: string, _repo: string, path: string, ref: string) {
+    return this.branchFiles.get(ref)?.includes(path) === true ? "f".repeat(40) : undefined;
+  }
   async environmentPublicKey() {
     return { keyId: "env-key-1", key: "dGVzdC1wdWJsaWMta2V5LXRlc3QtcHVibGljLWtleQ==" };
   }
