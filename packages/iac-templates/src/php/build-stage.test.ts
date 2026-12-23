@@ -243,6 +243,18 @@ describe("phpBuildStages: Blade views", () => {
     expect(lines.join("\n")).not.toContain("view:cache");
   });
 
+  it("writes Laravel's package and provider lists even then, since /app is read-only at start", () => {
+    const { stages: lines } = stages({ build: { phpSkipPostAutoloadScripts: true } });
+    const lists = runWith(lines, "RegisterProviders::class");
+    expect(lines.indexOf(lists)).toBeGreaterThan(
+      lines.indexOf(runWith(lines, "composer dump-autoload")),
+    );
+    expect(lists).toMatch(/^RUN mkdir -p bootstrap\/cache && php /);
+    // Neither artisan nor a provider's boot, which the app may have opted out for.
+    expect(lists).not.toMatch(/artisan|BootProviders/);
+    expect(stages().stages.join("\n")).not.toContain("RegisterProviders");
+  });
+
   it("compiles no views for another framework", () => {
     for (const framework of ["symfony", "wordpress", "php"] as const) {
       const all = Object.values(stages({ framework, runtime: "php-fpm" }))

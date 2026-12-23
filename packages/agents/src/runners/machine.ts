@@ -64,6 +64,7 @@ import {
 } from "../shared/own-server";
 import {
   allowRunnerOn,
+  checkedRepositoryUrl,
   deleteRegistrations,
   knownPlace,
   lazyRepository,
@@ -341,11 +342,6 @@ async function connectRecorded(
   });
 }
 
-/** The project's repository, `https://github.com/<owner>/<repo>` or elsewhere (`origin`). */
-async function projectRepositoryUrl(deps: PhaseDeps): Promise<string> {
-  return repositoryUrl(await runnerPlace(deps));
-}
-
 /** A change of a runner machine's hardening (`--harden`, `--no-harden` and `--ssh-from`). */
 export interface RunnerHardeningChange {
   /** The parts to turn on; `firewall` needs `sshFrom`. */
@@ -566,7 +562,7 @@ export async function addRunnerHost(
     sameAddress && earlier.login.hostKey !== undefined
       ? { ...login, hostKey: earlier.login.hostKey }
       : login;
-  const url = await projectRepositoryUrl(deps);
+  const url = checkedRepositoryUrl(await runnerPlace(deps));
   let pinned = known.hostKey;
   const { session, facts } = await connectMachine(
     deps,
@@ -615,7 +611,7 @@ export async function setRunnerHost(
   const record = await requireRunnerHost(deps.paths, input.name);
   const { name } = record;
   const harden = changedHardening(record.harden, input.harden);
-  const url = await projectRepositoryUrl(deps);
+  const url = checkedRepositoryUrl(await runnerPlace(deps));
   const { session, facts } = await connectRecorded(deps, record, {
     services: input.services,
     phase: "provision",
@@ -660,7 +656,7 @@ export async function applyRunnerHost(
   const record = await requireRunnerHost(deps.paths, input.name);
   const { name } = record;
   const place = await runnerPlace(deps);
-  const url = repositoryUrl(place);
+  const url = checkedRepositoryUrl(place);
   const { session, facts } = await connectRecorded(deps, record, {
     services: input.services,
     phase: "provision",
@@ -1129,7 +1125,7 @@ async function removeRunnerFrom(
   const { name } = record;
   const app = plan.app.name;
   const repo = lazyRepository(deps, services);
-  const url = await projectRepositoryUrl(deps);
+  const url = repositoryUrl(await runnerPlace(deps));
   let connected: Awaited<ReturnType<typeof connectRecorded>>;
   try {
     connected = await connectRecorded(deps, record, {

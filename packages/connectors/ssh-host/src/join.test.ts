@@ -5,6 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import type { RunReportJoinRequest } from "@opscrew/contracts";
+import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { deployApp, FakeHost } from "./__fixtures__/fake-host";
 import {
@@ -241,6 +242,115 @@ describe("planJoin", () => {
     ].map((item) => hostPlanHash(planJoin(found, item, FIRST, FIRST_KEY)));
     expect(new Set(hashes).size).toBe(hashes.length);
   });
+});
+
+/** Repositories on other Git hosts, as a join request and the app's record name them. */
+const ELSEWHERE = [
+  "https://gitlab.com/acme/games/shop",
+  "https://codeberg.org/acme/shop",
+  "https://git.example.com:8443/Acme/Shop",
+  "https://bitbucket.org/acme/shop",
+  "https://dev.azure.com/acme/web/shop",
+  "https://dev.azure.com/acme/My%20Project/Caf%C3%A9%20Shop",
+];
+
+/** An `ssh-ed25519` public key that is the same in every run. */
+function fixedKey(byte: number): string {
+  const field = (bytes: Buffer) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(bytes.length);
+    return Buffer.concat([length, bytes]);
+  };
+  const key = [field(Buffer.from("ssh-ed25519")), field(Buffer.alloc(32, byte))];
+  return `ssh-ed25519 ${Buffer.concat(key).toString("base64")}`;
+}
+
+describe("planJoin for a repository on another Git host (102)", () => {
+  it("plans a request between two GitHub apps to the byte as before, with the same hash", async () => {
+    const firstKey = `${fixedKey(1)} opscrew-deploy@inventory-0123456789ab`;
+    const found = await facts(createdServer([firstKey]));
+    const hostPlan = planJoin(found, request({ publicKey: fixedKey(2) }), FIRST, firstKey);
+    expect(hostPlanHash(hostPlan)).toBe(
+      "dde56f8dc4405111fb71ab041010015d123dd6f7c708b1c65017490d0dae43ca",
+    );
+  });
+
+  it.each(ELSEWHERE)("names %s in the plan, and nothing of GitHub", async (repository) => {
+    const fake = createdServer();
+    const hostPlan = planJoin(await facts(fake), request({ repository }), FIRST, FIRST_KEY);
+    expect(codes(hostPlan)).toEqual([]);
+    const { reason = "" } = onlyStep(hostPlan);
+    expect(reason).toContain(`from the repository ${repository} log in`);
+    expect(reason).toContain('The pipeline of its repository deploys "shop"');
+    expect(JSON.stringify(hostPlan)).not.toMatch(/github/i);
+    await apply(fake, hostPlan);
+    expect(keysOf(fake)).toEqual([...FIXTURE, SHOP_LINE]);
+  });
+
+  it.each(ELSEWHERE)("joins %s again: its record is the same repository", async (repository) => {
+    for (const recorded of [repository, repository.toLowerCase()]) {
+      const old = ed25519PublicKey();
+      const fake = createdServer([...FIXTURE, `${old} opscrew-deploy@shop`]);
+      fake.files.set(`${APP_RECORDS_DIR}/shop.json`, shopRecord(old, recorded));
+      const hostPlan = planJoin(await facts(fake), request({ repository }), FIRST, FIRST_KEY);
+      expect(codes(hostPlan)).toEqual([]);
+      await apply(fake, hostPlan);
+      expect(keysOf(fake)).toEqual([...FIXTURE, SHOP_LINE]);
+    }
+  });
+
+  it.each([
+    ["the same path on GitHub", "https://github.com/acme/shop", "https://gitlab.com/acme/shop"],
+    ["the same path on another host", "https://gitlab.com/acme/shop", "acme/shop"],
+    [
+      "another port",
+      "https://git.example.com:8443/acme/shop",
+      "https://git.example.com:9443/acme/shop",
+    ],
+  ])("refuses an app whose record names %s", async (_, recorded, repository) => {
+    const fake = createdServer();
+    fake.files.set(`${APP_RECORDS_DIR}/shop.json`, shopRecord(ed25519PublicKey(), recorded));
+    const hostPlan = planJoin(await facts(fake), request({ repository }), FIRST, FIRST_KEY);
+    expect(codes(hostPlan)).toEqual(["join-app-taken"]);
+    expect(hostPlan.findings[0]?.message).toContain(`"shop" from ${recorded}, and`);
+    expect(hostPlan.findings[0]?.message).toContain(`is from ${repository}.`);
+    await expectRefused(fake, hostPlan);
+  });
+
+  const secret = fakeSecret("gitlab-token");
+  it.each([
+    ["a user and a password", `https://oauth2:${secret}@gitlab.com/acme/shop`],
+    ["a user", `https://${secret}@gitlab.com/acme/shop`],
+    ["a query", `https://gitlab.com/acme/shop?private_token=${secret}`],
+    ["a fragment", `https://gitlab.com/acme/shop#${secret}`],
+    ["no path", "https://gitlab.com"],
+    ["one name for a path", "https://gitlab.com/shop"],
+    ["a path that leaves its folder", "https://gitlab.com/acme/../shop"],
+    ["http", "http://gitlab.com/acme/shop"],
+    ["ssh", "ssh://git@gitlab.com/acme/shop"],
+    ["shell characters", "https://gitlab.com/acme/$(id)"],
+    ["a quote", "https://gitlab.com/acme/shop'"],
+    ["a line break", "https://gitlab.com/acme/shop\nx"],
+    ["a line break at its end", "https://gitlab.com/acme/shop\n"],
+    ["a space", "https://gitlab.com/acme/my shop"],
+    ["an escaped slash", "https://dev.azure.com/acme/web%2Fshop/x"],
+    ["an escaped quote", "https://dev.azure.com/acme/web/shop%27"],
+    ["an escaped line break", "https://dev.azure.com/acme/web/shop%0A"],
+    ["an escape in lower-case hex", "https://dev.azure.com/acme/web/caf%c3%a9"],
+    ["GitHub's address, not owner/repo", "https://github.com/acme/shop"],
+  ])(
+    "refuses a repository with %s before any plan, and never repeats it",
+    async (_, repository) => {
+      const found = await facts(createdServer());
+      const error = thrown(() => planJoin(found, request({ repository }), FIRST, FIRST_KEY));
+      expect(error).toMatchObject({
+        code: "INVALID_INPUT",
+        message: expect.stringContaining("repository"),
+      });
+      expect(String((error as Error).message)).not.toContain(secret);
+      expect(String((error as Error).message)).not.toContain(repository);
+    },
+  );
 });
 
 describe("planJoin's refusals: blocked, nothing applied", () => {

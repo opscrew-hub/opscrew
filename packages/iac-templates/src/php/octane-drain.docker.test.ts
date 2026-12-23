@@ -458,6 +458,8 @@ async function buildContext(dir: string, arch: PinArch): Promise<void> {
         runtime,
         framework: "laravel",
         webCommand: WEB_COMMANDS[target][mode],
+        // octane:start writes Octane's state file, and Octane's Swoole server reads it.
+        stateFile: mode === "octane-start" || runtime === "swoole",
       });
       await writeFile(path.join(spike, `entrypoint-${target}-${mode}.sh`), script);
     }

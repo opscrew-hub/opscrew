@@ -5,7 +5,12 @@
  * `deploy-key` as the login: only that app's own lines change.
  */
 import type { RunReportJoinRequest } from "@opscrew/contracts";
-import { APP_KEY_PATTERN, ENVIRONMENT_NAME_PATTERN, listText } from "@opscrew/core";
+import {
+  APP_KEY_PATTERN,
+  ENVIRONMENT_NAME_PATTERN,
+  JoinRepositorySchema,
+  listText,
+} from "@opscrew/core";
 import { z } from "zod";
 import { keyFingerprint } from "./addons";
 import type { HostFacts } from "./facts";
@@ -18,7 +23,7 @@ import {
   type HostPlan,
   type HostStep,
   PublicKeyLineSchema,
-  RepositoryNameSchema,
+  RepositoryUrlSchema,
   sameRepository,
 } from "./types";
 
@@ -41,13 +46,21 @@ const FirstAppSchema = z.strictObject({
   name: AppNameSchema,
 });
 
+/** The URL an app's record on the server names the request's `repository` by. */
+function recordedUrl(repository: string): string {
+  return repository.startsWith("https://") ? repository : `https://github.com/${repository}`;
+}
+
 /** A join request (data-model.md "Join request"); the key is one line without options. */
 const JoinRequestSchema = z.strictObject({
   schemaVersion: z.literal(1),
   kind: z.literal("opscrew-join-request"),
   app: AppNameSchema,
   environment: z.string().regex(ENVIRONMENT_NAME_PATTERN),
-  repository: RepositoryNameSchema,
+  repository: JoinRepositorySchema.refine(
+    (repository) => RepositoryUrlSchema.safeParse(recordedUrl(repository)).success,
+    { message: "must be a repository the server's record can name" },
+  ),
   publicKey: PublicKeyLineSchema,
   first: FirstAppSchema,
 });
@@ -161,10 +174,8 @@ export function planJoin(
     found.push(findings.appRecordDamaged([r.app]));
   }
   const record = entry?.record ?? undefined;
-  if (
-    record !== undefined &&
-    !sameRepository(record.repository ?? "", `https://github.com/${r.repository}`)
-  ) {
+  const repository = recordedUrl(r.repository);
+  if (record !== undefined && !sameRepository(record.repository ?? "", repository)) {
     found.push(appTaken(r.app, record.repository, r.repository));
   }
   const title = `Authorize the deploy key of "${r.app}" for the deploy user`;
@@ -186,7 +197,7 @@ export function planJoin(
   const replaced = (f.deployUser?.keys ?? []).filter(
     (key) => !key.startsWith("#") && old.has(keyBlob(key)),
   );
-  const authorized = secondAppKeyStep(f, r.app, first.name, [line], drop);
+  const authorized = secondAppKeyStep(f, r.app, first.name, [line], drop, repository);
   // Only a removal with no line of the app's there has no step.
   if (authorized === undefined) throw new Error("A key to add always has a deploy-key step.");
   const intro = `Lets "${r.app}" (its ${r.environment} environment) from the repository ${r.repository} log in to this server as the deploy user with its own key, ${keyFingerprint(line)}.`;

@@ -262,6 +262,18 @@ describe("planHost for a second app", () => {
     expect(stepOf(full, "github-runner").params.runAs).toBe("login");
   });
 
+  it("records an address with escapes unchanged, and finds it again", async () => {
+    const repositoryUrl = "https://dev.azure.com/acme/My%20Project/Caf%C3%A9%20Shop";
+    const fake = createdServer();
+    const hostPlan = plan(await facts(fake), second(fake, { repositoryUrl }));
+    expect(hostPlan.findings).toEqual([]);
+    expect(stepOf(hostPlan, "deploy-key").reason).toContain("The pipeline of its repository");
+    await applyApproved(fake, hostPlan, { rootImage: IMAGE });
+    expect(recordOf(fake, "shop")?.repository).toBe(repositoryUrl);
+    const again = plan(await facts(fake), second(fake, { repositoryUrl }));
+    expect(again.steps.filter((step) => step.state !== "in-place")).toEqual([]);
+  });
+
   it("blocks a login that is root or uses sudo, and one that cannot become root through Docker", async () => {
     const root = new FakeHost();
     const sudo = new FakeHost({ login: "alice" });

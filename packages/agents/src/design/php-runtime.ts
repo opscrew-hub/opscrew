@@ -32,11 +32,11 @@ import {
   type ImageBuilder,
   PHP_BUILD_FIELD_KINDS,
   PHP_RUNTIME_MATRIX,
-  PHP_RUNTIMES,
   type PhpBuildField,
   type PhpFramework,
   type PhpRuntime,
   type ProjectFacts,
+  phpBuildIssues,
 } from "@opscrew/plan-schema";
 import { sharedDesired } from "../provision/shared-cloudflare";
 
@@ -81,7 +81,7 @@ export interface PhpSetFlags {
  * ({@link PHP_SET_FIELDS}; a value of digits is a number) and the rest. A later flag for the same
  * field wins.
  * @throws OpsCrewError `INVALID_INPUT` for a `build.*` flag that names another field, has no value,
- * or gives a value the plan's schema refuses (a runtime this release doesn't take among them).
+ * or gives a value the plan's schema refuses.
  */
 export function phpSetFlags(flags: readonly string[] | undefined): PhpSetFlags {
   const settings: Record<string, unknown> = {};
@@ -112,11 +112,7 @@ export function phpSetFlags(flags: readonly string[] | undefined): PhpSetFlags {
     const value = /^\d+$/.test(raw) ? Number(raw) : raw;
     const parsed = AppBuildSchema.shape[field as PhpBuildField].safeParse(value);
     if (!parsed.success) {
-      // A gated runtime keeps the schema's reason; any other value gets what the field takes.
-      const gated = field === "phpRuntime" && (PHP_RUNTIMES as readonly unknown[]).includes(value);
-      const why = gated
-        ? (parsed.error.issues[0]?.message ?? "is not available in this release yet")
-        : `takes ${SET_VALUES[field as (typeof PHP_SET_FIELDS)[number]]}`;
+      const why = `takes ${SET_VALUES[field as (typeof PHP_SET_FIELDS)[number]]}`;
       throw new OpsCrewError("INVALID_INPUT", `--set ${flag}: build.${field} ${why}.`, {
         hint: `Change the value of --set build.${field}, then run opscrew design again.`,
       });
@@ -265,8 +261,7 @@ export function designPhpBuild(input: PhpBuildInput): PhpBuildDesign {
   }
   const lines: string[] = [];
   const warnings: string[] = [];
-  // Widened: a gated runtime (swoole, roadrunner) reaches here only from a test's plan.
-  const runtime = settings.phpRuntime as PhpRuntime | undefined;
+  const runtime = settings.phpRuntime;
   const refuse = (message: string, hint: string): never => {
     throw new OpsCrewError("INVALID_INPUT", message, { hint });
   };
@@ -315,7 +310,7 @@ export function designPhpBuild(input: PhpBuildInput): PhpBuildDesign {
         const names = listText(tuning.map(where));
         refuse(
           `${names} ${tuning.length === 1 ? "is" : "are"} only for a PHP runtime OpsCrew writes the Dockerfile for, and this app's runtime is standard FrankenPHP (${runtime === undefined ? "app.build.phpRuntime left out" : where("phpRuntime")}), which Railpack builds.`,
-          `Choose one, such as \`${input.command} --set build.phpRuntime=${proposedRuntime(framework)}\`, or remove ${tuning.length === 1 ? "it" : "them"}.`,
+          `Choose one, such as \`${input.command} --set build.phpRuntime=${proposedRuntime(framework, signals)}\`, or remove ${tuning.length === 1 ? "it" : "them"}.`,
         );
       }
       if (input.chosen === "user" && builder !== "generated-dockerfile") {
@@ -325,11 +320,15 @@ export function designPhpBuild(input: PhpBuildInput): PhpBuildDesign {
         );
       }
       builder = "generated-dockerfile";
+      // What plan.yaml kept that this runtime can't have, as the plan's own rule says (Swoole's
+      // extension and task workers after a move to another runtime), goes with the old runtime.
+      const refused = phpBuildIssues({ ...settings, builder }, runtime).map(({ path }) => path);
+      drop(refused.filter(planOnly));
       reason = `phpRuntime "${runtime}" (${where("phpRuntime")}) runs in the Dockerfile OpsCrew writes for it: ${RUNTIME_TITLES[runtime as PhpRuntime]}, as a non-root user.`;
     } else if (builder === "generated-dockerfile") {
       refuse(
         `OpsCrew's Dockerfile for a PHP app serves one of its PHP runtimes, and app.build.phpRuntime ${runtime === undefined ? "is left out" : `(${where("phpRuntime")}) is standard FrankenPHP, which Railpack builds`}.`,
-        `Set ${runtime === undefined ? "one" : "another"}, such as \`${input.command} --set build.phpRuntime=${proposedRuntime(framework)}\`, or set app.build.builder to railpack.`,
+        `Set ${runtime === undefined ? "one" : "another"}, such as \`${input.command} --set build.phpRuntime=${proposedRuntime(framework, signals)}\`, or set app.build.builder to railpack.`,
       );
     }
   }
@@ -338,23 +337,66 @@ export function designPhpBuild(input: PhpBuildInput): PhpBuildDesign {
     const minor = phpMinorOf(settings, signals, where, warnings);
     settings.phpVersion = minor;
     if (runtime === "swoole" && settings.phpSwooleExtension === undefined) {
-      const [only, ...more] = signals.swooleExtensions;
-      if (only !== undefined && more.length === 0) settings.phpSwooleExtension = only;
+      const only = requiredSwooleExtension(signals);
+      if (only !== undefined) settings.phpSwooleExtension = only;
     }
     requireExtensions(minor, runtime as PhpRuntime, settings, input.needs, framework);
     if (runtime === "php-fpm" && framework === "symfony") requireAlpineTailwind(signals);
   }
 
   if (input.recorded !== undefined) lines.push(...changeLines(input.recorded, settings, builder));
+  const extension = settings.phpSwooleExtension ?? "swoole";
+  if (
+    runtime === "swoole" &&
+    builder === "generated-dockerfile" &&
+    (input.recorded?.phpRuntime !== "swoole" ||
+      (input.recorded.phpSwooleExtension ?? "swoole") !== extension)
+  ) {
+    const note = swooleVersionNote(extension, input.needs);
+    if (note !== undefined) lines.push(note);
+  }
   if (runtime === undefined && builder !== "own-dockerfile") {
     lines.push(...proposals(framework, signals, input));
   }
   return { builder, ...(reason === undefined ? {} : { reason }), settings, lines, warnings };
 }
 
-/** The runtime design proposes for `framework` on OpsCrew's Dockerfile. */
-const proposedRuntime = (framework: PhpFramework): PhpRuntime =>
-  framework === "laravel" ? "frankenphp-octane" : "php-fpm";
+/** The runtime each of Laravel Octane's servers is, and the server's name in a sentence. */
+const OCTANE_RUNTIMES = {
+  frankenphp: { runtime: "frankenphp-octane", title: "FrankenPHP" },
+  swoole: { runtime: "swoole", title: "Swoole" },
+  roadrunner: { runtime: "roadrunner", title: "RoadRunner" },
+} as const satisfies Record<string, { runtime: PhpRuntime; title: string }>;
+
+/**
+ * The runtime design proposes for `framework` on OpsCrew's Dockerfile: for Laravel the server its
+ * Octane already uses, else Octane on FrankenPHP.
+ */
+function proposedRuntime(framework: PhpFramework, signals: PhpRuntimeSignals): PhpRuntime {
+  if (framework !== "laravel") return "php-fpm";
+  const server = signals.octane?.server;
+  return server === undefined ? "frankenphp-octane" : OCTANE_RUNTIMES[server].runtime;
+}
+
+/**
+ * The line that names the Swoole release OpsCrew's image installs, for an app whose Composer
+ * packages require it: Composer refuses to install them on a release their constraint leaves out.
+ * Undefined for an app that requires neither extension.
+ */
+function swooleVersionNote(
+  extension: "openswoole" | "swoole",
+  needs: Pick<PhpNeeds, "extensions">,
+): string | undefined {
+  if (!needs.extensions.includes(extension)) return undefined;
+  const title = extension === "openswoole" ? "OpenSwoole" : "Swoole";
+  return `OpsCrew installs ${title} ${PECL_EXTENSIONS[extension].version}: the version the app's Composer packages ask for (ext-${extension}) must allow it, or the image's build fails.`;
+}
+
+/** The one Swoole extension the app's Composer packages require; undefined for none or both. */
+function requiredSwooleExtension(signals: PhpRuntimeSignals) {
+  const [only, ...more] = signals.swooleExtensions;
+  return more.length === 0 ? only : undefined;
+}
 
 /** Refuses `runtime` for a framework its {@link PHP_RUNTIME_MATRIX} row leaves out. */
 function requireFramework(
@@ -423,7 +465,8 @@ const INSTALLER_NAMES: Readonly<Record<string, string>> = { "zend-opcache": "opc
 
 /**
  * Refuses, with how to go on, the app's extensions OpsCrew can't build into PHP `minor`'s image
- * (`phpExtensionProblem`), and the Swoole runtime's own extension when its pin leaves `minor` out.
+ * (`phpExtensionProblem`), the Swoole runtime's own extension when its pin leaves `minor` out, and
+ * there an app that requires the other Swoole extension, or both.
  */
 function requireExtensions(
   minor: PhpMinor,
@@ -452,10 +495,18 @@ function requireExtensions(
   }
   if (runtime === "swoole") {
     const extension = settings.phpSwooleExtension ?? "swoole";
+    const other = extension === "swoole" ? "openswoole" : "swoole";
+    if (needs.extensions.includes(other)) {
+      problems.push(
+        needs.extensions.includes(extension)
+          ? "The app requires both ext-swoole and ext-openswoole, which can't be loaded together: remove one of them from composer.json."
+          : `The app requires the PHP extension ${other} (composer.json's ext-${other}), and app.build.phpSwooleExtension is "${extension}": the two can't be loaded together. Set app.build.phpSwooleExtension to "${other}", or remove ext-${other} from composer.json.`,
+      );
+    }
     const php: readonly string[] = PECL_EXTENSIONS[extension].php;
     if (!php.includes(minor)) {
       problems.push(
-        `OpsCrew has no verified pin of ${extension === "openswoole" ? "OpenSwoole" : "Swoole"} for PHP ${minor} (only ${php.join(", ")}): set app.build.phpVersion to one of those${extension === "openswoole" ? ', or set app.build.phpSwooleExtension to "swoole"' : ""}.`,
+        `OpsCrew has no verified pin of ${extension === "openswoole" ? "OpenSwoole" : "Swoole"} for PHP ${minor} (only ${php.join(", ")}): set app.build.phpVersion to one of those${extension === "openswoole" ? `, or set app.build.phpSwooleExtension to "swoole"${needs.extensions.includes(extension) ? " and remove ext-openswoole from composer.json" : ""}` : ""}.`,
       );
     }
   }
@@ -519,9 +570,9 @@ function changeLines(recorded: AppBuild, settings: PhpSettings, builder: ImageBu
 
 /**
  * Detection's proposals for an app whose build sets no PHP runtime, each with the command that
- * applies it and the plan diff it would make: Octane on FrankenPHP for a Laravel app that uses it,
- * PHP-FPM for WordPress and Symfony, whose settings OpsCrew's image reads from the environment;
- * and a note when the app uses an Octane server this release doesn't run.
+ * applies it and the plan diff it would make: for a Laravel app that uses Octane, the server it
+ * uses (with the Swoole extension it requires); PHP-FPM for WordPress and Symfony, whose settings
+ * OpsCrew's image reads from the environment.
  */
 function proposals(
   framework: PhpFramework,
@@ -531,13 +582,9 @@ function proposals(
   const server = signals.octane?.server;
   let runtime: PhpRuntime | undefined;
   let why: string | undefined;
-  if (framework === "laravel" && server === "frankenphp") {
-    runtime = "frankenphp-octane";
-    why = `The app uses Laravel Octane with FrankenPHP${signals.octane?.config === undefined ? "" : ` (${signals.octane.config})`}: OpsCrew can serve it with Octane's workers, which keep the app booted between requests.`;
-  } else if (framework === "laravel" && (server === "swoole" || server === "roadrunner")) {
-    return [
-      `The app uses Laravel Octane with ${server === "swoole" ? "Swoole" : "RoadRunner"}, which OpsCrew doesn't run in this release yet: Railpack serves it with FrankenPHP, without Octane, until then.`,
-    ];
+  if (framework === "laravel" && server !== undefined) {
+    runtime = OCTANE_RUNTIMES[server].runtime;
+    why = `The app uses Laravel Octane with ${OCTANE_RUNTIMES[server].title}${signals.octane?.config === undefined ? "" : ` (${signals.octane.config})`}: OpsCrew can serve it with Octane's workers, which keep the app booted between requests.`;
   } else if (framework === "wordpress") {
     runtime = "php-fpm";
     why =
@@ -552,13 +599,16 @@ function proposals(
   // build, Symfony's Tailwind binary on PHP-FPM's Alpine image.
   if (!("minor" in signals.phpVersion)) return [];
   const minor = signals.phpVersion.minor as PhpMinor;
+  const extension = runtime === "swoole" ? requiredSwooleExtension(signals) : undefined;
+  const swoole: PhpSettings = extension === undefined ? {} : { phpSwooleExtension: extension };
   try {
-    requireExtensions(minor, runtime, {}, input.needs, framework);
+    requireExtensions(minor, runtime, swoole, input.needs, framework);
     if (runtime === "php-fpm" && framework === "symfony") requireAlpineTailwind(signals);
   } catch (error) {
     if (error instanceof OpsCrewError) return [];
     throw error;
   }
+  const note = extension === undefined ? undefined : swooleVersionNote(extension, input.needs);
   const cron =
     framework === "wordpress" && runtime === "php-fpm"
       ? wordpressCronJob(
@@ -577,10 +627,12 @@ function proposals(
       : [`  app.build.builder: ${input.builder} → generated-dockerfile`]),
     `  + app.build.phpRuntime: ${runtime}`,
     `  + app.build.phpVersion: ${minor}`,
+    ...(extension === undefined ? [] : [`  + app.build.phpSwooleExtension: ${extension}`]),
     ...(siteUrl ? ["  - app.env: WP_SITEURL (the image sets it from WP_HOME)"] : []),
     ...(cron === undefined
       ? []
       : [`  + processes.cron: ${cron.name} (${cron.schedule}: ${cron.command})`]),
+    ...(note === undefined ? [] : [note]),
   ];
 }
 
@@ -649,7 +701,7 @@ export function phpPlanNotes(
   texts: PhpSiteTexts,
 ): { lines: string[]; warnings: string[] } {
   const build = plan.app.build;
-  const runtime = build?.phpRuntime as PhpRuntime | undefined;
+  const runtime = build?.phpRuntime;
   const lines: string[] = [];
   const warnings: string[] = [];
   if (

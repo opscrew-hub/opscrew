@@ -1,4 +1,5 @@
 import { WorkerAutoscalePolicySchema } from "@opscrew/controllers";
+import { isRepositoryAddress } from "@opscrew/core";
 import { z } from "zod";
 import {
   ECDSA_HOST_KEY_TYPES,
@@ -227,13 +228,16 @@ export const GitHubRepositoryUrlSchema = z
     message: "must be https://github.com/<owner>/<repo>",
   });
 
-/** An https URL of a Git host with a repository's path (a GitLab project's groups included). */
+/**
+ * An https URL a self-hosted runner registers with, on a Git host whose names need no escape (a
+ * GitLab project's groups included).
+ */
 const OTHER_REPOSITORY_RE =
   /^https:\/\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::\d{1,5})?(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._-]{1,255}){2,21}$/;
 
 /**
  * The project's repository: `https://github.com/<owner>/<repo>`, or the URL of a repository on
- * another Git host (`https://<host>/<path>`).
+ * another Git host (`https://<host>/<path>`, a space in a name as `%20`: `isRepositoryAddress`).
  */
 export const RepositoryUrlSchema = z
   .string()
@@ -242,7 +246,7 @@ export const RepositoryUrlSchema = z
     (url) =>
       /^https:\/\/github\.com(?:[/:]|$)/i.test(url)
         ? GitHubRepositoryUrlSchema.safeParse(url).success
-        : OTHER_REPOSITORY_RE.test(url),
+        : isRepositoryAddress(url),
     { message: "must be https://github.com/<owner>/<repo>, or https://<host>/<path> elsewhere" },
   );
 
@@ -253,7 +257,10 @@ export const RepositoryNameSchema = z
     message: "must be a GitHub repository as <owner>/<repo>",
   });
 
-/** The two URLs name one repository: owner and repository names ignore case on every platform. */
+/**
+ * The two URLs name one repository: owner and repository names ignore case on every platform, and
+ * so does an escape's hex.
+ */
 export function sameRepository(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }

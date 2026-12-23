@@ -5,6 +5,7 @@
  */
 import { parseGitHubRepo } from "@opscrew/connector-github";
 import type { GitPlatformClient, PhaseName } from "@opscrew/contracts";
+import { JoinRepositorySchema, OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -89,6 +90,32 @@ export function lazyRepository(
 /** `https://<host>/<path>`, which a runner registers with. */
 export function repositoryUrl(place: RunnerPlace): string {
   return isPlatform(place) ? platformRepositoryUrl(place) : github.repositoryUrl(place);
+}
+
+/**
+ * The repository as a join request names it: `owner/repo` on GitHub, elsewhere its `https://`
+ * address. The refusal doesn't repeat `origin`, which may hold a token.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a name no address may hold, before any change.
+ */
+export function repositoryName(place: RunnerPlace): string {
+  const name = isPlatform(place) ? repositoryUrl(place) : `${place.owner}/${place.repo}`;
+  if (JoinRepositorySchema.safeParse(name).success) return name;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "OpsCrew can't use the address of this repository's remote named origin: after the host it may hold only names of letters, digits, spaces, dots, dashes and underscores. Nothing was changed.",
+    {
+      hint: "Point origin at the repository's own address, with nothing after the repository's name (`git remote set-url origin https://<host>/<path>`), and run the command again. If a name in it has another character, rename that project or repository on the Git host first.",
+    },
+  );
+}
+
+/**
+ * {@link repositoryUrl}, for what a server records or a plan names.
+ * @throws OpsCrewError as {@link repositoryName}.
+ */
+export function checkedRepositoryUrl(place: RunnerPlace): string {
+  repositoryName(place);
+  return repositoryUrl(place);
 }
 
 /** The words that name the runner and its Git platform in texts. */

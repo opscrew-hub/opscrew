@@ -155,7 +155,7 @@ async function world(host: Host, plan: DeployPlan) {
     },
   };
   const readPlan = () => readArtifact("plan", deps.paths.files.plan);
-  return { ...project, host, deps, handler, git, machine, services, readPlan };
+  return { ...project, gitIn: project.git, host, deps, handler, git, machine, services, readPlan };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -650,6 +650,29 @@ describe.skipIf(!findExecutable("git"))("the runner on a runner machine", () => 
     await applyMachineRunner(w.deps, { ...RUN, plan: machinePlan, services });
     return { ...w, runnerHost: machine, services };
   }
+
+  it.each([
+    "https://dev.azure.com/acme/My%20Project/_git/My%20Repo",
+    "git@ssh.dev.azure.com:v3/acme/My%20Project/My%20Repo",
+  ])("may be added and set up for %s", async (origin) => {
+    const w = await world("gitlab", machinePlan);
+    await w.gitIn(w.root, "remote", "set-url", "origin", origin);
+    const machine = new FakeRunnerMachine();
+    const services = {
+      host: machine,
+      remote: (connection: { host: string }) => readyRemote(connection.host),
+    };
+    const { plan, hash } = await addRunnerHost(w.deps, {
+      name: "home",
+      ssh: { user: "ana", host: MACHINE_IPV4 },
+      hostKey: HOST_KEY_FINGERPRINT,
+      services,
+    });
+    expect(plan.findings).toEqual([]);
+    expect(JSON.stringify(plan)).not.toMatch(/github/i);
+    await applyRunnerHost(w.deps, { name: "home", approvedHash: hash, services });
+    expect((await readRunnerHost(w.deps.paths, "home"))?.docker).toBe(true);
+  });
 
   it("is installed there, and removed with its registration", async () => {
     const w = await onMachine();

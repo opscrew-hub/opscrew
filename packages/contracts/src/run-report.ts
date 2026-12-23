@@ -96,7 +96,10 @@ export interface RunReportJoinRequest {
   app: string;
   /** The second app's environment. */
   environment: string;
-  /** The second app's repository (`owner/repo`). */
+  /**
+   * The second app's repository: `owner/repo` on GitHub, elsewhere its `https://` address without a
+   * user name, password, query or fragment (`https://gitlab.com/group/project`).
+   */
   repository: string;
   /** The second app's deploy key: `ssh-ed25519 <base64>`, no comment. */
   publicKey: string;
