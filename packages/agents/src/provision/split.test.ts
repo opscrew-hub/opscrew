@@ -27,6 +27,7 @@ import { allocateNetwork, type NetworkHostFacts } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import type { PortainerServices } from "../portainer";
 import { providerProfile } from "../providers";
+import { ownHostPlans } from "../rotate/keys";
 import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
 import { openPublicSsh } from "../secure/public-ssh";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
@@ -37,6 +38,7 @@ import {
   recordOwnServer,
   updateServerAddresses,
 } from "../shared/server-record";
+import { ensureDeployKey } from "../shared/ssh-keys";
 import { writeKnownHost } from "../shared/wait";
 import {
   createProject,
@@ -923,6 +925,29 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
     expect(s.engine.calls).toEqual([]);
   });
 
+  /** MongoDB on `data`, the user's own extra server, with `own` over its facts. */
+  const mongoOnData = async (own: Partial<HostFacts>) => {
+    const base = splitPlan({ data: "own" });
+    const mongo = {
+      ...base,
+      services: [
+        ...base.services,
+        {
+          kind: "mongodb",
+          version: "8.0",
+          memoryMb: 512,
+          reason: "The app uses mongoose.",
+          licence: "SSPL-1.0",
+          server: "data",
+        },
+      ],
+    } as Omit<DeployPlan, "network">;
+    const facts = { data: { udpPortsInUse: [], wireguardInterfaces: [] } };
+    const { network, privateKeys } = allocateNetwork(mongo, facts, testKeyMaker("mongo"));
+    const plan = withNetwork(mongo, network);
+    return { plan, s: await ownExtraSetup(plan, privateKeys, own) };
+  };
+
   it.each<[string, Partial<HostFacts>, string]>([
     [
       "whose CPU lacks AVX",
@@ -937,30 +962,24 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
   ])(
     "stops before any change when MongoDB goes on an extra server %s",
     async (_case, own, message) => {
-      const base = splitPlan({ data: "own" });
-      const mongo = {
-        ...base,
-        services: [
-          ...base.services,
-          {
-            kind: "mongodb",
-            version: "8.0",
-            memoryMb: 512,
-            reason: "The app uses mongoose.",
-            licence: "SSPL-1.0",
-            server: "data",
-          },
-        ],
-      } as Omit<DeployPlan, "network">;
-      const facts = { data: { udpPortsInUse: [], wireguardInterfaces: [] } };
-      const { network, privateKeys } = allocateNetwork(mongo, facts, testKeyMaker("mongo"));
-      const s = await ownExtraSetup(withNetwork(mongo, network), privateKeys, own);
+      const { s } = await mongoOnData(own);
 
       await expect(runProvision(s.deps, { services: s.services })).rejects.toThrow(message);
       expect(s.handler.requests).toEqual([]);
       expect(s.own.applies).toEqual([]);
     },
   );
+
+  it("replaces the deploy key on an extra server whose updated kernel stopped MongoDB", async () => {
+    const { plan, s } = await mongoOnData({ kernel: { release: "6.19.3" } });
+    const deployKey = (await ensureDeployKey(s.deps.paths, s.deps.redactor)).publicKeyOpenSsh;
+    await ownHostPlans(s.deps, plan, "opscrew rotate deploy-key", { provision: s.services })({
+      server: "data",
+      deployKey,
+    });
+    expect(s.own.applies).toHaveLength(1);
+    expect(s.own.facts.deployUser?.keys).toEqual([deployKey]);
+  });
 
   /**
    * The deployed split plan without server `data`, whose state, address, deploy secrets and

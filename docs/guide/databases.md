@@ -1063,12 +1063,17 @@ When the standby runs on a server of `servers`, that server then runs nothing, w
     CPU first and stops with a plain message when AVX is missing.
   - **MongoDB doesn't start on Linux kernels 6.19.0 to 7.0.13**, because of a
     [known problem between the two](https://jira.mongodb.org/browse/SERVER-121912). On a server you
-    own, `npx opscrew provision` checks the kernel first and stops with a plain message.
-    - **To fix it**, update the kernel to 7.0.14 or newer and restart the server.
+    own, `npx opscrew provision` and a move to it check the kernel first and stop with a plain message.
+    - **To fix it**, update the kernel to 7.0.14 or newer and restart the server. The restart stops
+      everything on it for a moment, other apps too.
     - **Ubuntu names its 7.0 kernels `7.0.0-<build>`**, so `uname -r` doesn't tell. The last number
       in `cat /proc/version_signature` does. The generic kernel is fine from `7.0.0-31` on: run
       `sudo apt update && sudo apt full-upgrade`, then restart. Ubuntu 26.04 needs this too when it
       hasn't had its updates.
+    - **On a server OpsCrew created**, the kernel is Ubuntu 24.04's. Its standard one is 6.8, which
+      is fine, but Ubuntu 24.04 also offers 7.0 kernels, and `npx opscrew provision` doesn't check
+      the kernel on most of these servers. If you or your provider's image put a 7.0 kernel there,
+      check it as above.
     - **In your Portainer**, OpsCrew can't see the Docker host's kernel, so check it yourself before
       you deploy an app with MongoDB. MongoDB's log says `MongoDB cannot start` when it refuses.
 - **PostgreSQL and MariaDB** run with their image's defaults.

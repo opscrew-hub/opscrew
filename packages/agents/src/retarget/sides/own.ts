@@ -160,6 +160,7 @@ async function prepare(
     deployKeyFile: session.deployKey.privateKeyFile,
     phase: "retarget",
     command,
+    placesServices: true,
   });
   await requireNoForeignPreviews(deps.paths, plan, run.facts, command);
   // The proxy every OpsCrew app on the server shares: another one is refused while others are there.

@@ -741,6 +741,7 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
         deployKeyFile: s.deps.paths.files.deployKey,
         phase: "provision",
         command: "opscrew provision",
+        placesServices: true,
       }).then(
         () => undefined,
         (e: unknown) => e,
@@ -766,6 +767,7 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
       });
       expect((error as OpsCrewError).hint).toContain("sudo apt update && sudo apt full-upgrade");
       expect((error as OpsCrewError).hint).toContain("7.0.0-31");
+      expect((error as OpsCrewError).hint).toContain("stops everything on the server");
       expect((error as OpsCrewError).hint).toContain("hosted MongoDB such as MongoDB Atlas");
       expect(s.handler.requests).toEqual([]);
       expect(s.host.applies).toHaveLength(0);
@@ -1759,9 +1761,31 @@ describe.skipIf(!findExecutable("git"))("a deploy key's rotation on a server the
     expect(last?.steps.find((step) => step.id === "app-record")?.params.deployKey).toBe(fresh);
   });
 
-  it("goes through the server's setup host plan by default (ownHostPlans)", async () => {
-    const plan = ownPlan({ proxied: false, deployed: true });
-    const s = await setup({ plan });
+  const deployed = ownPlan({ proxied: false, deployed: true });
+  it.each<[string, DeployPlan, HostFacts]>([
+    ["by default (ownHostPlans)", deployed, freshFacts()],
+    [
+      "also where an updated kernel stopped MongoDB",
+      DeployPlanSchema.parse({
+        ...deployed,
+        services: [
+          ...deployed.services,
+          {
+            kind: "mongodb",
+            version: "8.0",
+            memoryMb: 512,
+            reason: "The app uses mongoose.",
+            licence: "SSPL-1.0",
+          },
+        ],
+      }),
+      HostFactsSchema.parse({
+        ...freshFacts(),
+        kernel: { release: "7.0.0-15-generic", upstream: "7.0.6" },
+      }),
+    ],
+  ])("goes through the server's setup host plan %s", async (_case, plan, facts) => {
+    const s = await setup({ plan, facts });
     const old = (await ensureDeployKey(s.deps.paths, s.deps.redactor)).publicKeyOpenSsh;
     // Provision's setup first: the server holds the old key alone, its host key pinned.
     const run = await prepareOwnServer(s.deps, {

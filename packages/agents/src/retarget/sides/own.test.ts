@@ -212,6 +212,34 @@ describe.skipIf(!findExecutable("git"))("a side on a server the user owns", () =
     expect(s.handler.requests.filter((r) => r.kind === "host-apply")).toHaveLength(0);
   });
 
+  it("refuses a new server whose kernel MongoDB does not start on, before any change", async () => {
+    const s = await moving({
+      facts: HostFactsSchema.parse({ ...freshFacts(), kernel: { release: "6.19.3" } }),
+    });
+    const { plan } = s.session;
+    const session = {
+      ...s.session,
+      plan: DeployPlanSchema.parse({
+        ...plan,
+        services: [
+          ...plan.services,
+          {
+            kind: "mongodb",
+            version: "8.0",
+            memoryMb: 512,
+            reason: "The app uses mongoose.",
+            licence: "SSPL-1.0",
+          },
+        ],
+      }),
+    } as MoveSession;
+    await expect(ownSide("new", s.services).prepare(session)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("MongoDB doesn't start on Linux 6.19.0 to 7.0.13"),
+    });
+    expect(s.host.applies).toHaveLength(0);
+  });
+
   it("lists the monitoring stack's volumes only when the server's record says it is the app's", async () => {
     const s = await moving();
     const session = {

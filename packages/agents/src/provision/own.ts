@@ -731,7 +731,7 @@ function requireMongoKernel(
     "PHASE_PRECONDITION",
     `${server === APP_SERVER ? "Your server" : `Server ${server}`} runs the Linux kernel ${version}. MongoDB doesn't start on Linux 6.19.0 to 7.0.13, so the service ${mongo.name} could not start there. Nothing was changed.`,
     {
-      hint: "Update the server's kernel to Linux 7.0.14 or newer and restart the server, then run this again. On Ubuntu: `sudo apt update && sudo apt full-upgrade`, then `sudo reboot` (its generic kernel is fine from 7.0.0-31 on). Or use a hosted MongoDB such as MongoDB Atlas: put its mongodb+srv:// address in the app's settings, then run `opscrew analyze`, `opscrew design` and `opscrew provision` again.",
+      hint: "Update the server's kernel to Linux 7.0.14 or newer and restart the server, then run this again. On Ubuntu: `sudo apt update && sudo apt full-upgrade`, then `sudo reboot` (its generic kernel is fine from 7.0.0-31 on). The restart stops everything on the server for a moment, other apps too. Or use a hosted MongoDB such as MongoDB Atlas: put its mongodb+srv:// address in the app's settings, then run `opscrew analyze`, `opscrew design` and `opscrew provision` again.",
     },
   );
 }
@@ -769,6 +769,12 @@ export async function prepareOwnServer(
     phase: OwnHostPhase;
     /** The command a stop says to run again, for example `opscrew portainer enable`. */
     command: string;
+    /**
+     * This run is about to place the plan's services, so a kernel MongoDB doesn't start on stops it.
+     * Unset where it doesn't (a key's rotation, Portainer's switch): an update of the kernel that
+     * already stopped MongoDB must not keep a leaked key in place.
+     */
+    placesServices?: boolean;
     /** The connection and inspection made earlier in this run ({@link connectForProvision}). */
     inspected?: OwnServerInspection;
     /**
@@ -806,7 +812,7 @@ export async function prepareOwnServer(
     );
   }
   requireMongoAvx(plan, facts);
-  requireMongoKernel(plan, facts);
+  if (input.placesServices === true) requireMongoKernel(plan, facts);
   if (facts.arch === "amd64" || facts.arch === "arm64") {
     requirePostgisArch(servicesOn(plan, APP_SERVER), facts.arch, "your server", {
       unchanged: "Nothing was changed.",
@@ -1787,6 +1793,8 @@ export async function prepareExtraOwnServer(
     passwordLogins?: ProvisionOptions["passwordLogins"];
     phase: OwnHostPhase;
     command: string;
+    /** As {@link prepareOwnServer}'s. */
+    placesServices?: boolean;
   },
 ): Promise<ExtraOwnServerRun> {
   const { plan, name } = input;
@@ -1807,7 +1815,7 @@ export async function prepareExtraOwnServer(
     );
   }
   requireMongoAvx(plan, run.facts, name);
-  requireMongoKernel(plan, run.facts, name);
+  if (input.placesServices === true) requireMongoKernel(plan, run.facts, name);
   if (arch === "amd64" || arch === "arm64") {
     requirePostgisArch(servicesOn(plan, name), arch, `server ${name}`, {
       unchanged: "Nothing was changed.",
