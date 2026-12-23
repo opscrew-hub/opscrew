@@ -4,6 +4,7 @@ import { NodeCommandRunner } from "@opscrew/core";
 import { startStdioServer } from "@opscrew/mcp-server";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
+import { CREDENTIAL_TOKEN_NAMES } from "../credentials-names";
 import { promptsOf, servicesOf } from "../deps";
 import { CliExit } from "../exit";
 import { CLIENT_ID_LABELS, type McpClientsAction, runMcpClients } from "../mcp-clients";
@@ -75,6 +76,9 @@ export function register(program: Command, ctx: CliContext): void {
         version: ctx.version,
         cwd: ctx.cwd,
         env: ctx.env,
+        ...(ctx.credentialsFile === undefined
+          ? {}
+          : { credentials: { file: ctx.credentialsFile, allowed: CREDENTIAL_TOKEN_NAMES } }),
         redactor: ctx.redactor,
         log: (message) => ctx.stderr(`[opscrew mcp] ${message}\n`),
         stdin,
