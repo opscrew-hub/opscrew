@@ -441,7 +441,8 @@ follow. `world-backup` and `game-update` can pin the backup they take:
 - **One backup at a time:** a second backup is refused while one runs. On bare metal that also holds
   when the agent restarts during an update, whose backup goes on without it. A `world-backup` then
   answers that another backup is still running. A `game-update` answers with its general error, and
-  the game starts again if it was running. Try again when the first backup has finished.
+  the game starts again if it was running. Try again when the first backup has finished. After a
+  crash or a restart of the server during a backup, this answer can go on for up to an hour.
 - **It ends by itself,** at `pinnedUntil`, or when a newer pinned backup replaces it. A backup that
   fails leaves the earlier pin in place.
 - **Releasing it early:** `world-backup` with `releasePin` set to the `backupId`, and no other

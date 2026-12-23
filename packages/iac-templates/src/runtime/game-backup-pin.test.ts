@@ -843,6 +843,8 @@ describe("the native data helper beside another one (feature 101)", () => {
     staging(`.pending-${process.pid}-aB3xY9`, HOUR + 1);
     // 0.2.17's folders name no process.
     staging(".pending-aB3xY9", HOUR + 1);
+    // Left before the clock was set back, with a pid that another process has now.
+    staging(`.pending-${process.pid}-aHead1`, -HOUR - 60);
     const kept = [
       ".pending-inUse1",
       ".pending-other",

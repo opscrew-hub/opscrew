@@ -242,6 +242,7 @@ function writeAtomic(target, text, mode) {
 // A copy in progress: .pending-<its helper's pid>-<mkdtemp's suffix>. Before 101 it had no pid.
 const STAGING = /^\.pending-(?:([1-9]\d{0,9})-)?[A-Za-z0-9]{6}$/;
 // A helper is killed after 15 minutes (its timeout), so an older folder's pid is another process's.
+// So is one's from an hour ahead, left before the clock was set back.
 const STAGING_MAX_MS = 3600000;
 const BACKUP_RUNNING = "Another backup is still running. Try again when it has finished.";
 
@@ -264,7 +265,7 @@ function claimBackup(root, own) {
     const folder = path.join(root, entry.name);
     const st = fs.lstatSync(folder, { throwIfNoEntry: false });
     if (!st) continue;
-    if (Date.now() - st.mtimeMs <= STAGING_MAX_MS) {
+    if (Math.abs(Date.now() - st.mtimeMs) <= STAGING_MAX_MS) {
       if (!match[1]) continue;
       if (running(Number(match[1]))) throw new Error(BACKUP_RUNNING);
     }
@@ -276,7 +277,8 @@ function claimBackup(root, own) {
   }
 }
 
-function backup(data, backups, b, updating) {
+// The new backup's id and, with pinSeconds, its pin. An earlier pin goes only once it is complete.
+function backup(data, backups, b, updating, pinSeconds) {
   const limits = b.backupLimits;
   const world = directory(data, b.worldDir);
   requireSafe(path.dirname(data) === path.dirname(backups) && data !== backups);
@@ -311,11 +313,11 @@ function backup(data, backups, b, updating) {
     for (const id of backupsToPrune(root, backupId, limits.maxCount, Date.now())) {
       fs.rmSync(path.join(root, id), { recursive: true });
     }
+    return { backupId, ...(pinSeconds === undefined ? {} : setPin(root, backupId, pinSeconds, Date.now())) };
   } finally {
-    // Only after pruning: until then it keeps other backups out.
+    // Only after pruning and pinning: until then it keeps other backups out.
     fs.rmSync(staging, { recursive: true, force: true });
   }
-  return backupId;
 }
 
 // world-backup with its pin options, and the pin of the backup a game-update has just taken.
@@ -332,16 +334,13 @@ function backupRequest(data, backups, b, input) {
   }
   requireSafe(action === "world-backup");
   if (releasePin !== undefined) return { ok: true, released: dropPin(root(), releasePin, Date.now()) };
-  let backupId;
   try {
-    backupId = backup(data, backups, b, false);
+    return { ok: true, ...backup(data, backups, b, false, pinSeconds) };
   } catch (err) {
     // The one failure the agent passes on.
     if (err.message === BACKUP_RUNNING) return { ok: false, error: BACKUP_RUNNING };
     throw err;
   }
-  // An earlier pin goes only once this backup is complete.
-  return { ok: true, backupId, ...(pinSeconds === undefined ? {} : setPin(root(), backupId, pinSeconds, Date.now())) };
 }
 
 function runData(env, b, mode, input) {
@@ -357,7 +356,7 @@ ${typed ? '    if (input.action === "config-edit" && Object.hasOwn(input, "reque
   const build = buildId(data, b.updateLimits.buildMarkerPath);
   if (mode === "--build-after-update") return { ok: true, buildAfter: build };
   requireSafe(mode === "--backup-before-update");
-  return { ok: true, backupId: backup(data, backups, b, true), buildBefore: build };
+  return { ok: true, ...backup(data, backups, b, true), buildBefore: build };
 }
 
 async function readRequest() {
