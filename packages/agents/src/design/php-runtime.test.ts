@@ -4,7 +4,14 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { PhpRuntimeSignals } from "@opscrew/detect";
-import type { AppBuild, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
+import { PECL_EXTENSIONS } from "@opscrew/iac-templates";
+import {
+  type AppBuild,
+  AppBuildSchema,
+  type DeployPlan,
+  PHP_RUNTIMES,
+  type ProjectFacts,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeFacts, portainerPlan, testPlan } from "../testing";
 import {
@@ -78,6 +85,9 @@ describe("phpSetFlags", () => {
       rest: ["compute.service=ecs-fargate"],
     });
     expect(phpSetFlags(undefined)).toEqual({ settings: {}, rest: [] });
+    for (const phpRuntime of ["swoole", "roadrunner"]) {
+      expect(phpSetFlags([`build.phpRuntime=${phpRuntime}`]).settings).toEqual({ phpRuntime });
+    }
   });
 
   it("refuses another build field, a flag without a value, and a value the plan refuses", () => {
@@ -86,9 +96,6 @@ describe("phpSetFlags", () => {
     );
     expect(refusal(() => phpSetFlags(["build.phpWorkers"]))).toContain(
       "--set build.phpWorkers has no value.",
-    );
-    expect(refusal(() => phpSetFlags(["build.phpRuntime=swoole"]))).toContain(
-      '"swoole" is not available in this release yet',
     );
     expect(refusal(() => phpSetFlags(["build.phpWorkers=0"]))).toBe(
       "--set build.phpWorkers=0: build.phpWorkers takes a whole number from 1 to 256. Change the value of --set build.phpWorkers, then run opscrew design again.",
@@ -103,7 +110,7 @@ describe("phpSetFlags", () => {
       '--set build.phpSwooleExtension=ext: build.phpSwooleExtension takes "swoole" or "openswoole".',
     );
     expect(refusal(() => phpSetFlags(["build.phpRuntime=apache"]))).toContain(
-      '--set build.phpRuntime=apache: build.phpRuntime takes "frankenphp", "frankenphp-octane" or "php-fpm".',
+      '--set build.phpRuntime=apache: build.phpRuntime takes "frankenphp", "frankenphp-octane", "php-fpm", "swoole" or "roadrunner".',
     );
   });
 });
@@ -169,7 +176,7 @@ describe("designPhpBuild", () => {
     ).toBe(
       '--set build.phpRuntime is "frankenphp-octane", which serves only a Laravel app, and this is a WordPress site. Set it to "frankenphp" or "php-fpm", or remove it, then run opscrew design again.',
     );
-    const roadrunner = { phpRuntime: "roadrunner" } as unknown as AppBuild;
+    const roadrunner = { phpRuntime: "roadrunner" } as const;
     expect(refusal(() => designPhpBuild(input({ facts: facts(), set: roadrunner })))).toContain(
       "serves a plain PHP app only with the app's own .rr.yaml, and OpsCrew found none",
     );
@@ -182,6 +189,13 @@ describe("designPhpBuild", () => {
         }),
       ).builder,
     ).toBe("generated-dockerfile");
+    expect(
+      refusal(() =>
+        designPhpBuild(input({ facts: facts("symfony"), set: { phpRuntime: "swoole" } })),
+      ),
+    ).toBe(
+      '--set build.phpRuntime is "swoole", which serves only a Laravel app, and this is a Symfony app. Set it to "frankenphp" or "php-fpm", or remove it, then run opscrew design again.',
+    );
   });
 
   it("refuses Symfony's build warm-up outside Symfony and Laravel's config cache outside Laravel", () => {
@@ -358,10 +372,7 @@ describe("designPhpBuild", () => {
   });
 
   it("refuses OpenSwoole on PHP 8.2, which its pin leaves out, naming Swoole as the way on", () => {
-    const swoole = {
-      phpRuntime: "swoole",
-      phpSwooleExtension: "openswoole",
-    } as unknown as AppBuild;
+    const swoole = { phpRuntime: "swoole", phpSwooleExtension: "openswoole" } as const;
     expect(
       refusal(() =>
         designPhpBuild(
@@ -373,8 +384,123 @@ describe("designPhpBuild", () => {
         ),
       ),
     ).toContain(
-      'OpsCrew has no verified pin of OpenSwoole for PHP 8.2 (only 8.3, 8.4, 8.5): set app.build.phpVersion to one of those, or set app.build.phpSwooleExtension to "swoole".',
+      'OpsCrew has no verified pin of OpenSwoole for PHP 8.2 (only 8.3, 8.4, 8.5): set app.build.phpVersion to one of those, or set app.build.phpSwooleExtension to "swoole" and remove ext-openswoole from composer.json.',
     );
+  });
+
+  it("takes the one Swoole extension the app requires, and refuses to run it on the other", () => {
+    const design = (required: ("openswoole" | "swoole")[], set: PhpBuildInput["set"] = {}) =>
+      designPhpBuild(
+        input({
+          signals: signals({ swooleExtensions: required }),
+          needs: { extensions: required },
+          set: { phpRuntime: "swoole", ...set },
+        }),
+      );
+    expect(design([]).settings).toEqual({ phpRuntime: "swoole", phpVersion: "8.4" });
+    expect(design(["openswoole"]).settings.phpSwooleExtension).toBe("openswoole");
+    const both = (other: string, chosen: string) =>
+      `The app requires the PHP extension ${other} (composer.json's ext-${other}), and app.build.phpSwooleExtension is "${chosen}": the two can't be loaded together. Set app.build.phpSwooleExtension to "${other}", or remove ext-${other} from composer.json.`;
+    expect(refusal(() => design(["openswoole"], { phpSwooleExtension: "swoole" }))).toContain(
+      both("openswoole", "swoole"),
+    );
+    expect(refusal(() => design(["swoole"], { phpSwooleExtension: "openswoole" }))).toContain(
+      both("swoole", "openswoole"),
+    );
+    expect(refusal(() => design(["openswoole", "swoole"]))).toContain(
+      "The app requires both ext-swoole and ext-openswoole, which can't be loaded together: remove one of them from composer.json.",
+    );
+  });
+
+  it("leaves Swoole's own settings behind when the app moves to another runtime", () => {
+    const swoole = recorded({
+      builder: "generated-dockerfile",
+      phpRuntime: "swoole",
+      phpVersion: "8.4",
+      phpSwooleExtension: "openswoole",
+      phpTaskWorkers: 2,
+      phpWorkers: 3,
+    });
+    const app = {
+      signals: signals({ octane: { server: "swoole" }, swooleExtensions: ["openswoole"] }),
+      needs: { extensions: ["openswoole"] },
+      recorded: swoole,
+    } satisfies Partial<PhpBuildInput>;
+    for (const phpRuntime of PHP_RUNTIMES.filter((r) => r !== "swoole")) {
+      // OpsCrew has no openswoole for the other images, so the app stops requiring it.
+      const design = designPhpBuild(
+        input({ ...app, needs: { extensions: [] }, set: { phpRuntime } }),
+      );
+      expect(design.settings, phpRuntime).not.toHaveProperty("phpSwooleExtension");
+      expect(design.settings, phpRuntime).not.toHaveProperty("phpTaskWorkers");
+      expect(design.lines, phpRuntime).toEqual(
+        expect.arrayContaining([
+          "  - app.build.phpSwooleExtension: openswoole",
+          "  - app.build.phpTaskWorkers: 2",
+        ]),
+      );
+      // What the plan's own rule takes, and the settings every other runtime has too stay.
+      expect(
+        AppBuildSchema.safeParse(recorded({ builder: design.builder, ...design.settings })).success,
+        phpRuntime,
+      ).toBe(true);
+      if (phpRuntime !== "frankenphp") expect(design.settings.phpWorkers).toBe(3);
+    }
+    // On Swoole they stay, and one the user gives now with another runtime isn't dropped in
+    // silence: the plan's rule refuses it.
+    expect(designPhpBuild(input(app)).settings).toMatchObject({
+      phpSwooleExtension: "openswoole",
+      phpTaskWorkers: 2,
+    });
+    for (const given of [
+      { set: { phpRuntime: "php-fpm", phpTaskWorkers: 4 } },
+      {
+        set: { phpRuntime: "php-fpm" },
+        declared: { settings: { phpTaskWorkers: 4 }, file: "opscrew/declared.yaml" },
+      },
+    ] satisfies Partial<PhpBuildInput>[]) {
+      const { builder, settings } = designPhpBuild(
+        input({ ...app, needs: { extensions: [] }, ...given }),
+      );
+      expect(settings.phpTaskWorkers).toBe(4);
+      expect(AppBuildSchema.safeParse(recorded({ builder, ...settings })).success).toBe(false);
+    }
+  });
+
+  it("names the Swoole version OpsCrew installs when the app asks for one", () => {
+    const design = (
+      extension: "openswoole" | "swoole",
+      required: ("openswoole" | "swoole")[],
+      o: Partial<PhpBuildInput> = {},
+    ) =>
+      designPhpBuild(
+        input({
+          signals: signals({ octane: { server: "swoole" }, swooleExtensions: required }),
+          needs: { extensions: required },
+          set: { phpRuntime: "swoole", phpSwooleExtension: extension },
+          ...o,
+        }),
+      );
+    for (const [extension, title] of [
+      ["swoole", "Swoole"],
+      ["openswoole", "OpenSwoole"],
+    ] as const) {
+      const note = `OpsCrew installs ${title} ${PECL_EXTENSIONS[extension].version}: the version the app's Composer packages ask for (ext-${extension}) must allow it, or the image's build fails.`;
+      expect(design(extension, [extension]).lines).toContain(note);
+      // With the proposal too, but not on each design after that, nor to an app that asks for none.
+      expect(design(extension, [extension], { set: {} }).lines.at(-1)).toBe(note);
+      const after = design(extension, [extension], {
+        set: {},
+        recorded: recorded({
+          builder: "generated-dockerfile",
+          phpRuntime: "swoole",
+          phpVersion: "8.4",
+          phpSwooleExtension: extension,
+        }),
+      });
+      expect(after.lines).toEqual([]);
+      expect(design(extension, []).lines).toEqual([]);
+    }
   });
 
   it("refuses Symfony's Tailwind binaries PHP-FPM's Alpine image can't run", () => {
@@ -416,11 +542,6 @@ describe("designPhpBuild", () => {
     expect(wordpress.lines[0]).toContain(
       "To do so, run `opscrew design --app blog --set build.phpRuntime=php-fpm`",
     );
-    expect(
-      designPhpBuild(input({ signals: signals({ octane: { server: "swoole" } }) })).lines,
-    ).toEqual([
-      "The app uses Laravel Octane with Swoole, which OpsCrew doesn't run in this release yet: Railpack serves it with FrankenPHP, without Octane, until then.",
-    ]);
     expect(designPhpBuild(input({ facts: facts() })).lines).toEqual([]);
     // WordPress's diff names its settings and cron job changes too.
     const site = designPhpBuild(
@@ -446,6 +567,57 @@ describe("designPhpBuild", () => {
       "  - app.env: WP_SITEURL (the image sets it from WP_HOME)",
       "  + processes.cron: wp-cron (*/5 * * * *: php wp-cron.php)",
     ]);
+  });
+
+  it("proposes the server an Octane app already uses, and leaves its build as it was", () => {
+    for (const [server, title] of [
+      ["swoole", "Swoole"],
+      ["roadrunner", "RoadRunner"],
+    ] as const) {
+      const design = designPhpBuild(
+        input({
+          signals: signals({ octane: { server, config: "config/octane.php" } }),
+          recorded: recorded(),
+        }),
+      );
+      expect(design.builder).toBe("railpack");
+      expect(design.settings).toEqual({});
+      expect(design.warnings).toEqual([]);
+      expect(design.lines).toEqual([
+        `The app uses Laravel Octane with ${title} (config/octane.php): OpsCrew can serve it with Octane's workers, which keep the app booted between requests. To do so, run \`opscrew design --set build.phpRuntime=${server}\`; opscrew/plan.yaml would change:`,
+        "  app.build.builder: railpack → generated-dockerfile",
+        `  + app.build.phpRuntime: ${server}`,
+        "  + app.build.phpVersion: 8.4",
+      ]);
+      // A refusal's example names it too.
+      expect(
+        refusal(() =>
+          designPhpBuild(
+            input({ signals: signals({ octane: { server } }), set: { phpWorkers: 4 } }),
+          ),
+        ),
+      ).toContain(`Choose one, such as \`opscrew design --set build.phpRuntime=${server}\``);
+    }
+    // The extension the app requires is in the diff, as the --set would record it.
+    const openswoole = (minor: string) =>
+      designPhpBuild(
+        input({
+          signals: signals({
+            octane: { server: "swoole" },
+            swooleExtensions: ["openswoole"],
+            phpVersion: { minor, from: "constraint" },
+          }),
+          needs: { extensions: ["openswoole"] },
+        }),
+      ).lines;
+    expect(openswoole("8.4").slice(1, -1)).toEqual([
+      "  app.build.builder: railpack → generated-dockerfile",
+      "  + app.build.phpRuntime: swoole",
+      "  + app.build.phpVersion: 8.4",
+      "  + app.build.phpSwooleExtension: openswoole",
+    ]);
+    // OpenSwoole has no pin for PHP 8.2, so the --set would be refused.
+    expect(openswoole("8.2")).toEqual([]);
   });
 
   it("proposes no runtime the --set would refuse", () => {
@@ -621,9 +793,12 @@ describe("phpPlanNotes", () => {
   });
 
   it("warns of Swoole's wait on a recreate deploy, and of an Octane config without state_file", () => {
-    const swoole = phpPlan({ phpRuntime: "swoole", phpWorkers: 2 } as unknown as AppBuild, {
-      deploy: { ...testPlan().deploy, strategy: "recreate" },
-    });
+    const swoole = phpPlan(
+      { phpRuntime: "swoole", phpWorkers: 2 },
+      {
+        deploy: { ...testPlan().deploy, strategy: "recreate" },
+      },
+    );
     const { warnings } = phpPlanNotes(swoole, facts("laravel"), {
       octaneConfig: "<?php return ['server' => env('OCTANE_SERVER', 'swoole')];",
     });

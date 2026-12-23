@@ -78,7 +78,7 @@ const RUNTIME_ENV = [
 ];
 
 describe("PHP_RUNTIME_MATRIX", () => {
-  it("has a row for every runtime, the gated ones included", () => {
+  it("has a row for every runtime", () => {
     expect(Object.keys(PHP_RUNTIME_MATRIX)).toEqual([...PHP_RUNTIMES]);
   });
 
@@ -153,7 +153,7 @@ describe("phpRuntime × builder", () => {
     ]);
   });
 
-  it("checks the gated runtimes' rows too, so enabling one is only a gate change", () => {
+  it("checks every runtime's row, on every builder", () => {
     for (const runtime of PHP_RUNTIMES) {
       for (const builder of BUILDERS) {
         const issues = phpBuildIssues({ builder, runtime: php, phpRuntime: runtime }, runtime);
@@ -301,30 +301,15 @@ describe("phpSwooleExtension and phpTaskWorkers", () => {
     }
   });
 
-  it("allows both with the gated swoole runtime's row", () => {
-    expect(
-      phpBuildIssues(
-        {
-          builder: "generated-dockerfile",
-          runtime: php,
-          phpRuntime: "swoole",
-          phpSwooleExtension: "openswoole",
-          phpTaskWorkers: 4,
-        },
-        "swoole",
-      ),
-    ).toEqual([]);
-    expect(
-      phpBuildIssues(
-        {
-          builder: "generated-dockerfile",
-          runtime: php,
-          phpRuntime: "roadrunner",
-          phpTaskWorkers: 4,
-        },
-        "roadrunner",
-      ),
-    ).toEqual([{ path: "phpTaskWorkers", message: message("roadrunner") }]);
+  it("allows both with phpRuntime swoole, and neither with roadrunner", () => {
+    const both = { phpSwooleExtension: "openswoole", phpTaskWorkers: 4 };
+    const on = (phpRuntime: string) =>
+      AppBuildSchema.safeParse(buildFor("generated-dockerfile", { phpRuntime, ...both }));
+    expect(on("swoole").success).toBe(true);
+    expect(issuesOf(on("roadrunner"))).toEqual([
+      { path: "phpSwooleExtension", message: message("roadrunner") },
+      { path: "phpTaskWorkers", message: message("roadrunner") },
+    ]);
   });
 });
 

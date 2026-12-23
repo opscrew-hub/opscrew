@@ -5,6 +5,8 @@
 # build and start real images are named `*.docker.test.ts` there (as elsewhere in iac-templates)
 # and skip unless OPSCREW_DOCKER_TESTS=1, which this job sets. Wave 2's renderers (T8305 to T8308)
 # put their smoke tests in that folder; until any exist, the job passes with no tests.
+# `octane-drain.docker.test.ts` compares ways to start Octane's servers, on images of its own, and
+# runs only when asked (`octane_spike`): run it when a pin of a server, PHP or tini changes.
 #
 # Release gate (docs/releasing.md): a release that enables `swoole` or `roadrunner` in
 # ENABLED_PHP_RUNTIMES needs both legs green on the release commit.
@@ -29,6 +31,11 @@ on:
       - examples/laravel-app/**
       - .github/workflows/php-runtimes.yml
   workflow_dispatch:
+    inputs:
+      octane_spike:
+        description: "Also compare the ways to start Octane's servers when a stop finds a request in flight (about 8 minutes more)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -73,3 +80,9 @@ jobs:
         env:
           OPSCREW_DOCKER_TESTS: "1"
         run: pnpm --filter @opscrew/iac-templates exec vitest run --passWithNoTests src/php/
+      - name: Octane's servers stopped with a request in flight
+        if: ${{ inputs.octane_spike }}
+        env:
+          OPSCREW_DOCKER_TESTS: "1"
+          OPSCREW_OCTANE_SPIKE: "1"
+        run: pnpm --filter @opscrew/iac-templates exec vitest run src/php/octane-drain.docker.test.ts
