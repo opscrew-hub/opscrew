@@ -24,6 +24,7 @@ import {
 import { requestApproval } from "../shared/approvals";
 import { changeGenerated } from "../shared/app-secrets";
 import { chooseEngine } from "../shared/engine";
+import { readOwnId } from "../shared/managed-address";
 import {
   managedCloudName,
   notOnManagedCloud,
@@ -43,13 +44,23 @@ import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
 /** The name `opscrew rotate` takes for it. */
 export const CLOUD_DATABASE = "database";
 
-/** The cloud's package, and where the app's values go there, from the infrastructure's outputs. */
-async function cloudStore(
+/** The environment's own Key Vault, which a change goes to whatever the terminal names. */
+export function ownKeyVault(
   deps: PhaseDeps,
   plan: DeployPlan,
-  outputs: Readonly<Record<string, unknown>>,
-  engine: IacEngine,
-) {
+  engine: IacEngine | undefined,
+): Promise<string> {
+  return readOwnId(deps, plan, {
+    output: "key_vault_uri",
+    variable: "AZURE_KEY_VAULT_URL",
+    what: "Key Vault",
+    change: true,
+    engine,
+  });
+}
+
+/** The cloud's package, and where the app's values go there: this environment's own store. */
+async function cloudStore(deps: PhaseDeps, plan: DeployPlan, engine: IacEngine) {
   const { provider, region } = plan.target as { provider: string; region: string };
   if (provider === "aws") {
     const plugin = await loadAwsPlugin(deps, {});
@@ -58,12 +69,9 @@ async function cloudStore(
   }
   if (provider === "azure") {
     const plugin = await loadAzurePlugin(deps, {});
-    const vault = outputs.key_vault_uri;
-    const connector = resolveAzureConnector(
-      plugin,
-      deps,
-      typeof vault === "string" ? { envOverrides: { AZURE_KEY_VAULT_URL: vault } } : {},
-    );
+    const connector = resolveAzureConnector(plugin, deps, {
+      envOverrides: { AZURE_KEY_VAULT_URL: await ownKeyVault(deps, plan, engine) },
+    });
     return { plugin, store: azureValueStore(connector, region) };
   }
   const plugin = await loadGcpPlugin(deps, {});
@@ -87,7 +95,7 @@ export async function rotateCloudDatabase(
   const command = `opscrew rotate ${CLOUD_DATABASE}${options.flags}`;
   const engine = options.engine ?? (await chooseEngine(deps, plan.infra.engine));
   const outputs = await previousOutputs(engine, resolve(root, plan.infra.dir), deps.env);
-  const { plugin, store } = await cloudStore(deps, plan, outputs, engine);
+  const { plugin, store } = await cloudStore(deps, plan, engine);
   const managed = managedAppServices(plugin, plan.target);
   if (managed.database === undefined || store.connector.setDatabasePassword === undefined) {
     throw notOnManagedCloud(

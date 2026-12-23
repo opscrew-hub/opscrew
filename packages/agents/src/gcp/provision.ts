@@ -50,7 +50,7 @@ import {
   requireGcpTarget,
   resolveGcpConnector,
 } from "./loader";
-import { appliedProject, inProject, plannedProject } from "./project";
+import { appliedProject, inProject, plannedProject, requireProject } from "./project";
 
 export interface RunGcpProvisionOptions extends GcpPluginOptions {
   readonly engine: IacEngine;
@@ -280,6 +280,7 @@ export async function runGcpProvision(
     ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
   });
   const planSummary = planned.summary;
+  await requireProject(deps, plan, planSummary.planJson);
 
   const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
   const failures = blockingPolicyFailures(policyResults);

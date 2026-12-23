@@ -31,6 +31,7 @@ import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { managedDeployed } from "../shared/managed-cloud";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import { type GcpPluginOptions, loadGcpPlugin } from "./loader";
@@ -248,6 +249,24 @@ export async function runGcpDesign(
   const own = previous?.target.provider === "gcp" ? previous.target.pins.projectId : undefined;
   if (own !== undefined && finalTarget.pins.projectId === undefined) {
     finalTarget = { ...finalTarget, pins: { ...finalTarget.pins, projectId: own } };
+  }
+  // Before its first provision, the app goes to the project this terminal names.
+  const named = (deps.env.GOOGLE_CLOUD_PROJECT ?? deps.env.GCP_PROJECT_ID)?.trim();
+  if (
+    finalTarget.pins.projectId === undefined &&
+    named &&
+    !(previous !== undefined && (await managedDeployed(deps.paths, previous)))
+  ) {
+    const pinned = GcpTargetSchema.safeParse({
+      ...finalTarget,
+      pins: { ...finalTarget.pins, projectId: named },
+    });
+    if (pinned.success) {
+      finalTarget = pinned.data;
+      lines.push(
+        `The app goes to the Google Cloud project ${named}, which this terminal names. Choose another with \`--set pins.projectId=<project id>\`.`,
+      );
+    }
   }
   const php = managedPhpNotes({
     cloud: "gcp",

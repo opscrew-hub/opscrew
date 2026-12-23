@@ -126,6 +126,29 @@ async function project(id: ManagedCloudProviderId, options: ManagedCloudProjectO
   return { ...made, store, provision, env };
 }
 
+describe("the Google Cloud project of a first provision (#540)", () => {
+  it("is the one the terminal names at the design", async () => {
+    const { plan } = await project("gcp", { env: { GOOGLE_CLOUD_PROJECT: "shop-project" } });
+    expect(plan.target).toMatchObject({ pins: { projectId: "shop-project" } });
+  });
+
+  it("must be named before anything is approved", async () => {
+    const { deps, engine, provision } = await project("gcp");
+    const { plan } = engine;
+    engine.plan = async (...input) => ({
+      ...(await plan(...input)),
+      planJson: { variables: { project_id: { value: "replace-with-gcp-project-id" } } },
+    });
+    await expect(provision()).rejects.toMatchObject({
+      message: expect.stringContaining("names no Google Cloud project"),
+      hint: expect.stringContaining("opscrew design --set pins.projectId=<project id>"),
+    });
+    expect(engine.applied).toBe(0);
+    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+    expect(requests.map(({ kind }) => kind)).not.toContain("iac-apply");
+  });
+});
+
 describe.each(MANAGED_CLOUDS)("an app designed and provisioned on %s (#540)", (id) => {
   it("lists every variable the app reads, and which OpsCrew fills", async () => {
     const { plan } = await project(id);

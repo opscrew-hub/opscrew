@@ -16,7 +16,6 @@ import { commandFlags } from "../environments/choice";
 import { runGcpRotateSecrets } from "../gcp/operations";
 import { recordManagedValues } from "../provision/managed-values";
 import { changeGenerated } from "../shared/app-secrets";
-import { readOwnId } from "../shared/managed-address";
 import {
   isCloudHost,
   managedCloudName,
@@ -27,7 +26,7 @@ import {
 } from "../shared/managed-cloud";
 import { isAppName } from "./app-values";
 import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
-import { CLOUD_DATABASE, rotateCloudDatabase } from "./cloud-database";
+import { CLOUD_DATABASE, ownKeyVault, rotateCloudDatabase } from "./cloud-database";
 
 export interface CloudRotationOptions {
   /** `--undo` and `--drop-previous`, refused: no old value is kept. */
@@ -179,13 +178,7 @@ async function write(
       ...(engine === undefined ? {} : { engine }),
     });
   }
-  const url = await readOwnId(deps, plan, {
-    output: "key_vault_uri",
-    variable: "AZURE_KEY_VAULT_URL",
-    what: "Key Vault",
-    change: true,
-    engine,
-  });
+  const url = await ownKeyVault(deps, plan, engine);
   const secrets = values.map((value) => ({ store: "key-vault" as const, ...value }));
   return runAzureRotateSecrets(
     { ...deps, env: { ...deps.env, AZURE_KEY_VAULT_URL: url } },

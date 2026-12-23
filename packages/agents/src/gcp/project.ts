@@ -57,6 +57,29 @@ export function plannedProject(plan: DeployPlan, planJson: unknown): string | un
   return plan.target.provider === "gcp" ? plan.target.pins.projectId : undefined;
 }
 
+/** What the infrastructure files name while neither the design nor the user gave a project. */
+const NO_PROJECT = "replace-with-gcp-project-id";
+
+/**
+ * Stops a plan that is for no real project: `GOOGLE_CLOUD_PROJECT` reaches only OpsCrew's own calls.
+ * @throws OpsCrewError `PHASE_PRECONDITION`; nothing changed.
+ */
+export async function requireProject(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  planJson: unknown,
+): Promise<void> {
+  if (plannedProject(plan, planJson) !== NO_PROJECT) return;
+  const { root, environment, app } = deps.paths;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The plan names no Google Cloud project for ${environment} of ${plan.app.name}. Nothing was changed.`,
+    {
+      hint: `Run \`opscrew design${await commandFlags(root, environment, app)} --set pins.projectId=<project id>\`, then \`${await provisionCommand(deps)}\` again.`,
+    },
+  );
+}
+
 /** The project an apply's outputs name. */
 export function appliedProject(outputs: Record<string, unknown>): string | undefined {
   const repository = outputs[PROJECT_OUTPUT];
