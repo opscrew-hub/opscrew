@@ -20,6 +20,8 @@ import { evaluateAzurePlanPolicies } from "./azure";
 import { evaluateCompanionPolicies } from "./companions";
 import { evaluateGameServerPolicies } from "./game-server";
 import { evaluateGcpPlanPolicies } from "./gcp";
+import { accessApplicationsHeldBack } from "./plan-json";
+import { evaluateTunnelPolicies } from "./tunnel";
 
 const OPEN_TO_ALL = new Set(["0.0.0.0/0", "::/0"]);
 const PUBLIC_TCP_PORTS = new Set(["22", "80", "443"]);
@@ -285,10 +287,29 @@ export interface ServerFirewallNetworks {
 }
 
 /**
- * Extra context for {@link evaluatePlanPolicies} on providers whose firewall is the server's own
- * (`firewallCheck: "server"`, issue #62).
+ * What a plan is of, which its JSON doesn't say:
+ * - `app-root`: the app's main root (`infra.dir`), kept or created;
+ * - `removal`: a destroy plan (`plan -destroy`) of any root;
+ * - `separate-root`: a root beside the main one, such as a bucket's.
+ */
+export type PlanKind = "app-root" | "removal" | "separate-root";
+
+/**
+ * Extra context for {@link evaluatePlanPolicies}: what the plan is of, and, on providers whose
+ * firewall is the server's own (`firewallCheck: "server"`, issue #62), what the servers run.
  */
 export interface EvaluatePlanPoliciesOptions {
+  /**
+   * What the plan is of (default `app-root`, the strictest). Only the app's main root holds its own
+   * Access application, so only there does `cloudflare-access-applied` run.
+   */
+  planKind?: PlanKind;
+  /**
+   * sshd's port as OpsCrew wrote it into the root's `terraform.tfvars.json`, from its inspection of
+   * the server. The tunnel's SSH route must use it, whatever another variables file gives the plan;
+   * without it the plan's own `ssh_port` counts.
+   */
+  sshPort?: number;
   /**
    * Applied networks read from `/etc/opscrew/firewall-networks.json` over SSH for existing servers,
    * keyed by Terraform resource address (e.g. `module.server.kamatera_server.this`). When present
@@ -904,9 +925,11 @@ function providerPolicies(
 
 /**
  * Policy checks on an engine plan (`show -json`) before the user is asked to approve it. Returns
- * passing and failing results; callers stop on any failed `critical` or `high` result. A Portainer
- * target's root (Cloudflare Tunnels, their routes and Access, no server) is evaluated like any
- * other: the server and firewall policies find nothing to check there.
+ * passing and failing results; callers stop on any failed `critical` or `high` result. A root
+ * with only Cloudflare resources (a server the user owns or a Portainer target, reached through
+ * Cloudflare Tunnels with Access in front) is evaluated like any other: the server and firewall
+ * policies find nothing to check there, and the tunnel policies check its routes and the deploy's
+ * SSH (`./tunnel`).
  */
 export function evaluatePlanPolicies(
   planJson: unknown,
@@ -984,9 +1007,17 @@ export function evaluatePlanPolicies(
       }
     }
   }
+  results.push(...evaluateTunnelPolicies(resources, planJson, deployPlan, options?.sshPort));
   results.push(...evaluateGameServerPolicies(deployPlan));
   results.push(...evaluateCompanionPolicies(deployPlan));
-  results.push(...environmentProtectionPolicies(resources, deployPlan, planJson));
+  results.push(
+    ...environmentProtectionPolicies(
+      resources,
+      deployPlan,
+      planJson,
+      options?.planKind ?? "app-root",
+    ),
+  );
   return results;
 }
 
@@ -998,12 +1029,15 @@ export function evaluatePlanPolicies(
  *   API or mobile clients unless exempted or disabled;
  * - verifies Cloudflare Access plans include an allow policy and self-hosted application covering
  *   the environment's hostnames (accepting held-back Access applications while a Cloudflare
- *   account move sets `access_applications = false` on a pending zone).
+ *   account move sets `access_applications = false` on a pending zone). Only on a plan that keeps
+ *   or creates the app's main root (`planKind`): a removal and a bucket's root hold no Access by
+ *   design, and a plan of the main root without it fails, deleted or never there.
  */
 function environmentProtectionPolicies(
   resources: readonly PlannedResourceJson[],
   deployPlan: DeployPlan,
-  planJson?: unknown,
+  planJson: unknown,
+  planKind: PlanKind,
 ): PolicyResult[] {
   const results: PolicyResult[] = [];
   const { basicAuth, cloudflareAccess } = deployPlan.security;
@@ -1024,7 +1058,7 @@ function environmentProtectionPolicies(
     );
   }
 
-  if (cloudflareAccess !== undefined) {
+  if (cloudflareAccess !== undefined && planKind === "app-root") {
     const expectedHosts =
       deployPlan.environment?.previews !== undefined
         ? [`*.${deployPlan.environment.previews.domain}`]
@@ -1050,12 +1084,8 @@ function environmentProtectionPolicies(
       }
     }
     const missing = expectedHosts.filter((host) => !coveredHosts.has(host));
-    const accessApplicationsHeldBack =
-      isRecord(planJson) &&
-      isRecord(planJson.variables) &&
-      isRecord(planJson.variables.access_applications) &&
-      planJson.variables.access_applications.value === false;
-    const ok = accessApplicationsHeldBack
+    const heldBack = accessApplicationsHeldBack(planJson);
+    const ok = heldBack
       ? allowPolicies.length > 0
       : allowPolicies.length > 0 && apps.length > 0 && missing.length === 0;
     results.push(
@@ -1065,7 +1095,7 @@ function environmentProtectionPolicies(
         "high",
         ok,
         ok
-          ? accessApplicationsHeldBack
+          ? heldBack
             ? `Cloudflare Access allow policy is planned for ${cloudflareAccess.allowedEmails.length} allowed email(s); Access applications are held back (access_applications = false) until the new zone is active.`
             : `Cloudflare Access policy and self-hosted application protect ${listText(expectedHosts)} for ${cloudflareAccess.allowedEmails.length} allowed email(s).`
           : `security.cloudflareAccess is enabled, but the infrastructure plan is missing a Cloudflare Access allow policy or application covering ${listText(missing.length > 0 ? missing : expectedHosts)}. Run \`opscrew provision\` again to render module.access.`,

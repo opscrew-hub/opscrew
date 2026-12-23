@@ -425,50 +425,127 @@ describe("evaluatePlanPolicies on a Portainer target", () => {
       },
     });
 
-  /** `show -json` of a Portainer root: only Cloudflare Tunnels, their routes and Access. */
-  function tunnelPlanJson() {
-    const resource = (module: string, type: string, name: string, values = {}) => ({
-      address: `module.${module}.${type}.${name}`,
+  /**
+   * `show -json` of the Portainer root `redeploy` renders, on a later plan that changes nothing
+   * (every id known): only Cloudflare Tunnels, their routes and Access. The app's tunnel sends its
+   * domain to Caddy; when Cloudflare redeploys, the webhook's tunnel sends the webhook's paths to
+   * Portainer, behind Access that lets in only the deploy's service token.
+   */
+  function tunnelPlanJson(redeploy: "updater" | "cloudflare") {
+    const resource = (
+      module: string,
+      type: string,
+      name: string,
+      key: string,
+      values: Record<string, unknown>,
+    ) => ({
+      address: `module.${module}.${type}.${name}${key}`,
       mode: "managed",
       type,
       name,
       values,
     });
-    return {
-      planned_values: {
-        root_module: {
-          child_modules: [
-            {
-              address: "module.tunnel",
-              resources: [
-                resource("tunnel", "cloudflare_zero_trust_tunnel_cloudflared", "this", {
-                  name: "opscrew-shop",
-                }),
-                resource("tunnel", "cloudflare_dns_record", "route", {
-                  name: "shop.example.com",
-                  type: "CNAME",
-                  proxied: true,
-                }),
-              ],
-            },
-            {
-              address: "module.access",
-              resources: [
-                resource("access", "cloudflare_zero_trust_access_application", "ssh", {
-                  domain: "portainer-shop.example.com",
-                }),
-              ],
-            },
-          ],
-        },
+    const catchAll = {
+      hostname: null,
+      path: null,
+      service: "http_status:404",
+      origin_request: null,
+    };
+    /** OpsCrew's tunnel module at `module.<module>` with one route and that route's record. */
+    const tunnelModule = (
+      module: string,
+      tunnel: { id: string; name: string },
+      route: { hostname: string; path: string | null; service: string; origin_request: unknown },
+    ) => ({
+      address: `module.${module}`,
+      resources: [
+        resource(module, "cloudflare_zero_trust_tunnel_cloudflared", "this", "", {
+          ...tunnel,
+          config_src: "cloudflare",
+        }),
+        resource(module, "cloudflare_zero_trust_tunnel_cloudflared_config", "this", "", {
+          tunnel_id: tunnel.id,
+          config: { ingress: [route, catchAll] },
+        }),
+        resource(module, "cloudflare_dns_record", "route", `["${route.hostname}"]`, {
+          name: route.hostname,
+          type: "CNAME",
+          content: `${tunnel.id}.cfargotunnel.com`,
+          proxied: true,
+        }),
+      ],
+    });
+    const webhook = "portainer-shop.example.com";
+    const origin = "https://nas.home.arpa:9443";
+    const deployAccess = {
+      address: "module.access",
+      resources: [
+        resource("access", "cloudflare_zero_trust_access_service_token", "ssh", "[0]", {
+          id: "token-1",
+          name: "OpsCrew deploy (shop)",
+        }),
+        resource("access", "cloudflare_zero_trust_access_policy", "ssh", "[0]", {
+          id: "policy-1",
+          name: "OpsCrew deploy (shop)",
+          decision: "non_identity",
+          include: [{ service_token: { token_id: "token-1" } }],
+        }),
+        resource("access", "cloudflare_zero_trust_access_application", "ssh", "[0]", {
+          id: "application-1",
+          type: "self_hosted",
+          domain: webhook,
+          destinations: [{ type: "public", uri: webhook }],
+          policies: [{ id: "policy-1", precedence: 1 }],
+        }),
+      ],
+    };
+    const app = tunnelModule(
+      "tunnel",
+      { id: "tunnel-1", name: "opscrew-shop" },
+      {
+        hostname: "shop.example.com",
+        path: null,
+        service: "http://caddy:80",
+        origin_request: null,
       },
-      resource_changes: [],
+    );
+    const modules =
+      redeploy === "updater"
+        ? [app]
+        : [
+            app,
+            tunnelModule(
+              "portainer_tunnel",
+              { id: "tunnel-2", name: "opscrew-shop-portainer" },
+              {
+                hostname: webhook,
+                path: "^/api/stacks/webhooks/",
+                service: origin,
+                origin_request: { no_tls_verify: true },
+              },
+            ),
+            deployAccess,
+          ];
+    return {
+      planned_values: { root_module: { child_modules: modules } },
+      resource_changes: modules.flatMap(({ resources }) =>
+        resources.map(({ address, type }) => ({
+          address,
+          mode: "managed",
+          type,
+          change: { actions: ["no-op"], after_unknown: {} },
+        })),
+      ),
+      variables:
+        redeploy === "updater"
+          ? {}
+          : { portainer_hostname: { value: webhook }, portainer_origin: { value: origin } },
     };
   }
 
   it("evaluates a Portainer root like any tunnel and Access root, without refusing it", () => {
     for (const mode of ["updater", "cloudflare"] as const) {
-      const results = evaluatePlanPolicies(tunnelPlanJson(), portainer(mode));
+      const results = evaluatePlanPolicies(tunnelPlanJson(mode), portainer(mode));
       expect(blockingPolicyFailures(results)).toEqual([]);
       // No server, firewall or backups policy applies: there is no server.
       expect(results.map((r) => r.policyId)).not.toContain("firewall-attached");

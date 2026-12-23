@@ -44,6 +44,7 @@ import {
   PORTAINER_HOST,
   PORTAINER_URL,
   portainerPlan,
+  protectedByAccess,
   ScriptedApprovalHandler,
   type TestPhaseDeps,
   testPlan,
@@ -154,6 +155,8 @@ class CryptEngine implements IacEngine {
       writesFallback?: boolean;
       /** Managed resources changed outside the engine, which each plan reports. */
       drift?: ResourceDrift[];
+      /** What the plans from the second one on report instead. */
+      later?: { drift?: ResourceDrift[]; moves?: ResourceMove[]; planJson?: unknown };
       /** State renames each plan reports. */
       moves?: ResourceMove[];
     } = {},
@@ -214,6 +217,7 @@ class CryptEngine implements IacEngine {
     this.#from.set(sha256(content), await this.stateText());
     await this.#variables.record(dir, sha256(content), options.vars);
     const count = (action: string) => changes.filter((c) => c.action === action).length;
+    const reported = this.#count > 1 ? { ...this.scenario, ...this.scenario.later } : this.scenario;
     return {
       engine: this.info,
       dir,
@@ -228,9 +232,9 @@ class CryptEngine implements IacEngine {
         replace: count("replace"),
       },
       hasDestroy: changes.some((c) => c.action === "delete" || c.action === "replace"),
-      planJson: this.scenario.planJson ?? { resource_changes: [] },
-      ...(this.scenario.drift !== undefined ? { drift: this.scenario.drift } : {}),
-      ...(this.scenario.moves !== undefined ? { moves: this.scenario.moves } : {}),
+      planJson: reported.planJson ?? { resource_changes: [] },
+      ...(reported.drift !== undefined ? { drift: reported.drift } : {}),
+      ...(reported.moves !== undefined ? { moves: reported.moves } : {}),
     };
   }
 
@@ -671,6 +675,18 @@ describe("rotateStatePassphrase", () => {
     await expect(w.engine.stateResources(storage, { env })).resolves.toEqual([]);
   });
 
+  it("rotates a bucket's state of an app behind Access, whose root holds no Access (#492)", async () => {
+    const app = protectedByAccess(testPlan({ deployed: true, domain: "shop.example.com" }));
+    const w = await world(withBucket(app, "r2"));
+    await writeFile(tfstateFile(w.deps.paths), "");
+    const storage = join(w.deps.paths.files.tfstateDir, "storage.tfstate");
+    await writeFile(storage, lockedState("opscrew", w.passphrase));
+    await rotateStatePassphrase(w.deps, w.plan, services(w));
+    expect(await readFile(storage, "utf8")).toBe(
+      lockedState("opscrew_next", await passphraseNow(w)),
+    );
+  });
+
   it("rewrites every state the passphrase encrypts, each by its own approved plan, before the file", async () => {
     const w = await world(withBucket(testPlan({ deployed: true }), "r2"));
     const storage = join(w.deps.paths.files.tfstateDir, "storage.tfstate");
@@ -723,6 +739,28 @@ describe("rotateStatePassphrase", () => {
     expect(await passphraseNow(w)).toBe(kept);
     expect(await readFile(storage, "utf8")).toBe(lockedState("opscrew_next", kept));
     expect(await exists(nextFile(w))).toBe(false);
+  });
+
+  it("never says nothing was changed when the plan of a later state stops (#492)", async () => {
+    const move = { from: "cloudflare_r2_bucket.old", to: "cloudflare_r2_bucket.this" };
+    const moves = [{ ...move, type: "cloudflare_r2_bucket" }];
+    const stopped = async (engine: CryptEngine) => {
+      const w = await world(withBucket(testPlan({ deployed: true }), "r2"), engine);
+      const storage = join(w.deps.paths.files.tfstateDir, "storage.tfstate");
+      await writeFile(storage, lockedState("opscrew", w.passphrase));
+      return { w, error: await failure(rotateStatePassphrase(w.deps, w.plan, services(w))) };
+    };
+    const later = await stopped(new CryptEngine({ later: { moves } }));
+    expect(later.w.engine.applied).toHaveLength(1);
+    expect(later.error.message).toContain(
+      `${move.from} (renamed to ${move.to})), so OpsCrew applied none of it. The states rewritten so far are encrypted with the new passphrase, which stays on this computer beside the current one until every state is.`,
+    );
+    expect(later.error.message).not.toContain("Nothing was changed");
+    // The first one's stop leaves everything as it was.
+    const first = await stopped(new CryptEngine({ moves }));
+    expect(first.w.engine.applied).toEqual([]);
+    expect(first.error.message).toMatch(/ Nothing was changed\.$/);
+    expect(await exists(nextFile(first.w))).toBe(false);
   });
 
   it("refuses without state encryption, with Terraform, and beside a bucket's state the plan no longer has", async () => {
@@ -1041,12 +1079,9 @@ async function tunnelWorld(
   plan: DeployPlan,
   outputs: Record<string, unknown>,
   answer?: ConstructorParameters<typeof ScriptedApprovalHandler>[0],
-  drift?: ResourceDrift[],
+  scenario: ConstructorParameters<typeof CryptEngine>[0] = {},
 ) {
-  const engine = new CryptEngine({
-    stateOutputs: outputs,
-    ...(drift !== undefined ? { drift } : {}),
-  });
+  const engine = new CryptEngine({ stateOutputs: outputs, ...scenario });
   const w = await world(plan, engine, answer);
   w.deps.interactive = true;
   const dir = join(w.deps.paths.root, plan.infra.dir);
@@ -1102,8 +1137,12 @@ describe("rotateTunnelToken", () => {
     );
     expect(refresh).toMatchObject({ kind: "iac-apply" });
     expect(refresh?.allowDestroy).toBeUndefined();
-    expect(w.engine.plans).toEqual([expect.objectContaining({ refreshOnly: true })]);
-    expect(w.engine.plans[0]?.replace).toBeUndefined();
+    // The refresh-only plan is made twice: a try before anything changes, then the one applied.
+    expect(w.engine.plans.map((p) => [p.refreshOnly, p.replace])).toEqual([
+      [true, undefined],
+      [true, undefined],
+    ]);
+    expect(w.engine.applied).toHaveLength(1);
     expect(await recorded(w, "tunnel-token")).toEqual({
       rotatedAt: NOW.toISOString(),
       generation: 2,
@@ -1269,28 +1308,80 @@ describe("rotateTunnelToken", () => {
     expect(script.handler.requests).toEqual([]);
   });
 
-  it("refuses a refresh that would take in changes made outside OpsCrew", async () => {
-    const drifted = {
-      address: 'module.tunnel.cloudflare_dns_record.route["shop.example.com"]',
-      type: "cloudflare_dns_record",
-      name: "route",
-      provider: "registry.opentofu.org/cloudflare/cloudflare",
-      action: "update" as const,
-      attributes: ["content"],
-    };
-    const w = await tunnelWorld(
+  const drifted = {
+    address: 'module.tunnel.cloudflare_dns_record.route["shop.example.com"]',
+    type: "cloudflare_dns_record",
+    name: "route",
+    provider: "registry.opentofu.org/cloudflare/cloudflare",
+    action: "update" as const,
+    attributes: ["content"],
+  };
+  const DRIFTED = `has changes besides the rotation's (${drifted.address} (changed outside OpsCrew)), so OpsCrew applied none of it.`;
+  const onTunnel = (scenario: ConstructorParameters<typeof CryptEngine>[0]) =>
+    tunnelWorld(
       ownPlan({ access: "tunnel", deployed: true }),
       { tunnel_id: "tun-1" },
       undefined,
-      [drifted],
+      scenario,
     );
+
+  it("refuses a refresh that would take in changes made outside OpsCrew, before anything changes", async () => {
+    const w = await onTunnel({ drift: [drifted] });
+    const error = await failure(w.run());
+    expect(error.message).toContain(`${DRIFTED} Nothing was changed.`);
+    expect(error.message).not.toContain("Cloudflare holds the tunnel's new secret");
+    expect(error.hint).toContain("Run `opscrew provision` to review and apply them first");
+    expect(w.handler.requests).toEqual([]);
+    expect(w.cloudflare.calls).toEqual([]);
+    expect(w.engine.applied).toEqual([]);
+    expect(w.restarted).toEqual([]);
+    expect(await savedPlans(w)).toEqual([]);
+  });
+
+  it("stops on the plan's policies before Cloudflare takes a new secret (#492)", async () => {
+    // The tunnel's routes gone from the plan, its record of SSH's hostname kept.
+    const type = "cloudflare_dns_record";
+    const resource = { address: `${type}.ssh`, mode: "managed", type, name: "ssh" };
+    const w = await onTunnel({
+      planJson: {
+        planned_values: {
+          root_module: {
+            resources: [
+              {
+                ...resource,
+                values: { name: "ssh-shop.example.com", type: "A", content: "192.0.2.10" },
+              },
+            ],
+          },
+        },
+        resource_changes: [],
+      },
+    });
+    w.plan = { ...w.plan, dns: { ...w.plan.dns, zone: "example.com" } };
+    const error = await failure(
+      rotateTunnelToken(w.deps, w.plan, {
+        services: { engine: async () => w.engine },
+        connectors: { check: async () => {}, restart: async () => {} },
+        cloudflare: w.cloudflare,
+      }),
+    );
+    expect(error.message).toContain("The rotation's plan fails ");
+    expect(error.message).toMatch(/ Nothing was changed\.$/);
+    expect(error.hint).toContain("ssh-shop.example.com");
+    expect(w.handler.requests).toEqual([]);
+    expect(w.cloudflare.calls).toEqual([]);
+  });
+
+  it("says what holds the new secret when only the second plan stops", async () => {
+    const w = await onTunnel({ later: { drift: [drifted] } });
     const error = await failure(w.run());
     expect(error.message).toContain(
-      `has changes besides the rotation's (${drifted.address} (changed outside OpsCrew)), so OpsCrew applied none of it.`,
+      `${DRIFTED} The infrastructure state still holds the old token. Cloudflare holds the tunnel's new secret;`,
     );
-    expect(error.hint).toContain("Run `opscrew provision` to review and apply them first");
+    expect(error.message).not.toContain("Nothing was changed");
     // Only the rotation's own approval was given: the refresh-only plan was never asked or applied.
     expect(w.handler.requests.map((r) => r.kind)).toEqual(["cloudflare-apply"]);
+    expect(w.cloudflare.calls).toHaveLength(1);
     expect(w.engine.applied).toEqual([]);
     expect(w.restarted).toEqual([]);
   });
@@ -1395,7 +1486,7 @@ describe("rotateTunnelToken on the user's own server", () => {
       "Cloudflare holds the tunnel's new secret; the connectors that run keep the tunnel up with the old token.",
     );
     // The refresh-only plan went through first: provision would hand the new token on as well.
-    expect(w.engine.plans.map((p) => p.refreshOnly)).toEqual([true]);
+    expect(w.engine.plans.map((p) => p.refreshOnly)).toEqual([true, true]);
     expect(w.engine.applied).toHaveLength(1);
     expect(await exists(credentialsRecordFile(w.deps.paths))).toBe(false);
 

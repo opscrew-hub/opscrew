@@ -1,10 +1,11 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
+import { OTHER_ORIGIN_VALUE, PORTAINER_ORIGIN_VALUE, SENSITIVE_VALUE } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, FakeEngine, planJsonFor, testPlan } from "../testing";
 import { planAndApply } from "./plan-apply";
-import { maskBySensitivity, maskSensitivePlanJson, SENSITIVE_VALUE } from "./plan-json";
+import { maskBySensitivity, maskSensitivePlanJson } from "./plan-json";
 
 const SECRET = fakeSecret("cloudflare-token", "plan-json");
 const PASSWORD = fakeSecret("generic-password", "plan-json");
@@ -34,9 +35,16 @@ function secretPlanJson() {
                 values: {
                   name: "OpsCrew deploy (shop)",
                   client_secret: SECRET,
-                  tags: ["a", PASSWORD],
                 },
-                sensitive_values: { client_secret: true, tags: [false, true] },
+                sensitive_values: { client_secret: true },
+              },
+              {
+                address: "module.access.terraform_data.list",
+                mode: "managed",
+                type: "terraform_data",
+                name: "list",
+                values: { input: ["a", PASSWORD] },
+                sensitive_values: { input: [false, true] },
               },
             ],
           },
@@ -121,6 +129,31 @@ describe("maskSensitivePlanJson", () => {
       b: [1, { c: SENSITIVE_VALUE }],
     });
     expect(maskBySensitivity(null, true)).toBeNull();
+  });
+
+  it("tells the Portainer address OpsCrew passed from another one, whatever the plan marks", () => {
+    const origin = "https://192.0.2.44:9443";
+    const plan = (sensitive: boolean) => ({
+      variables: { portainer_origin: { value: origin } },
+      configuration: {
+        root_module: { variables: { portainer_origin: sensitive ? { sensitive } : {} } },
+      },
+    });
+    const value = (sensitive: boolean, passed?: { portainerOrigin: string | undefined }) => {
+      const masked = maskSensitivePlanJson(plan(sensitive), passed);
+      expect(JSON.stringify(masked)).not.toContain(origin);
+      // A masked plan masked again, in any way, keeps its mask.
+      expect(maskSensitivePlanJson(masked)).toEqual(masked);
+      return (masked as ReturnType<typeof plan>).variables.portainer_origin.value;
+    };
+    for (const sensitive of [true, false]) {
+      expect(value(sensitive, { portainerOrigin: origin })).toBe(PORTAINER_ORIGIN_VALUE);
+      expect(value(sensitive, { portainerOrigin: "https://192.0.2.45:9443" })).toBe(
+        OTHER_ORIGIN_VALUE,
+      );
+      expect(value(sensitive, { portainerOrigin: undefined })).toBe(OTHER_ORIGIN_VALUE);
+      expect(value(sensitive)).toBe(SENSITIVE_VALUE);
+    }
   });
 
   it("is what the --plan-only sidecar and the policies see", async () => {

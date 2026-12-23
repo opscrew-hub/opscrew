@@ -237,7 +237,7 @@ export async function portainerProject(o: PortainerProjectOptions = {}) {
         ];
   const engine = new FakeEngine({
     changes,
-    planJson: portainerPlanJson(),
+    planJson: portainerPlanJson(plan),
     outputs: {
       url: "https://shop.example.com",
       tunnel_id: "tunnel-app",

@@ -272,10 +272,11 @@ An owner adds a second native game to their own server, where a first one alread
   - The message names the app and its ports, and the command to run.
   - When the server can't be reached, it refuses unless `--skip-other-apps-check`, but only when
     the plan lists ports in `sharedPorts` and the app was deployed before
-    (`deployment.firstDeployAt`). Otherwise it warns and goes on (amended 2026-12-23): a port the
-    plan never listed was never open, so going on closes nothing, and a refusal would block an
-    ordinary app's provision, one that continues a first provision that stopped, and one that
-    opens SSH again.
+    (`deployment.firstDeployAt`). Otherwise it warns and goes on (amended 2026-12-23), since a refusal
+    would block an ordinary app's provision, one that continues a first provision that stopped,
+    and one that opens SSH again. The ports the plan lists stay open. A `plan.yaml` from before
+    another app joined closes that app's ports, so the warning names each public port the
+    infrastructure plan removes, before the approval.
   - It also refuses when an active record's port is one of the first app's own ports, naming the
     app and the port; so does design.
 - **FR-9428:** A second app's provision ends with the next step: `opscrew design`, then `opscrew
