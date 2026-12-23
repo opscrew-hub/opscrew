@@ -117,6 +117,9 @@
     script. `opscrew stop` stops `app` first. A promotion holds the app and leaves idle copies
     stopped. `renderSerialCopyRollbackScript` and the copy command's `rollback`, which nothing uses, go.
     A copy without figures that blocks a scale-out alerts.
+  - **Accept also (#517's review):** once the new recipe is in place, a server that no longer runs
+    copies loses the controller's key line, web copies included
+    (`planCopyControl({ enabled: false })`). A failed removal is said and tried again.
   - **Effort:** high.
 - [ ] T10015 A controller that doesn't run is seen (after T10014)
   - **Owns:** the controllers' scripts for the run line, `packages/agents/src/status/controllers.ts`,
@@ -139,6 +142,8 @@
 - [ ] T10017 (shared: plan-schema, contracts) The pool in the plan (after T10016)
   - **Accept:** the amendment's points 7 to 9 and 12: provider, location and sizes, slots in the
     network, the most it can cost, and one function for all copies, which each command there uses.
+    Pool copies are in neither `app.servers` nor `servers` today, so T10013's refusal of a move and
+    `opscrew restore`'s check must use that function too.
   - **Effort:** high.
 - [ ] T10018 Hetzner's calls and probe (after T10017)
   - **Accept:** list, create, delete, price and probe as one contract in `packages/contracts`. Points 5
