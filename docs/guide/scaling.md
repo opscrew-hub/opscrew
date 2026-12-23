@@ -186,8 +186,8 @@ Day-to-day commands cover all copy servers automatically:
 - When autoscaling couldn't start a copy or keeps refusing, `verify` warns about each stopped copy
   and quotes what autoscaling wrote.
 - `verify` fails when fewer copies run than the least you set, whatever autoscaling says of them,
-  the copy on `app` included. Only an app you stopped with `npx opscrew stop`, or one held for a
-  snapshot or a move, is exempt.
+  the copy on `app` included. For an app you stopped with `npx opscrew stop`, or one held for a
+  restore, a rotation, a move or a promotion, it only warns: the copies wait with it.
 - A copy on another release than `app` is named by `status` and `verify`: deploy again to bring it
   to the same one.
 - With a [managed load balancer](#managed-cloud-load-balancers-optional-ha), `drift` names each of its
