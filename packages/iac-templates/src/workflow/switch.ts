@@ -3895,7 +3895,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
         'if [ "$MODE" = inactive ]; then',
         `  ${markSwitched(writeEnvFor(plan, server), `echo ${INACTIVE_SWITCH} > ${START_SWITCHED}`)}`,
         "  docker compose up --no-start --no-deps app",
-        ...(scaled ? recordProcesses(workers, scaled).map((line) => `  ${line}`) : []),
+        ...recordProcesses(workers, scaled).map((line) => `  ${line}`),
         ...startProcesses(
           workers,
           [

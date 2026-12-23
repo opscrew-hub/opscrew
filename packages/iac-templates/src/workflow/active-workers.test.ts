@@ -458,6 +458,17 @@ describe.skipIf(!SH_OK)("deploys and the workers the controller stopped", () => 
       expect(existsSync(join(host.app, IDLE_WORKERS_DIR, "mailer"))).toBe(false);
     });
 
+    it("keeps a worker running beside a stopped web copy, through a rollback too", () => {
+      const p = plan({ scaled: false });
+      const host = new Host({ app: exited(), mailer: running(), "app-proxy": running() });
+      expect(host.run(copyServerSwitchCommands(p, "web-2"), [NEW, "inactive"]).status).toBe(0);
+      expect(host.container("mailer")).toBe("running new");
+      const back = host.run(copyServerRollbackCommands(p, "web-2"), [NEW]);
+      expect(back.stdout).toContain("restored");
+      expect(host.container("mailer")).toBe("running old");
+      expect(host.container("app")).toBe("created old");
+    });
+
     it("reads the list beside the web copy's mode, also with a canary's percent", () => {
       for (const canary of [false, true]) {
         const host = new Host({ app: running(), mailer: exited(), "app-proxy": running() });
