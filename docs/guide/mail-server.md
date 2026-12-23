@@ -171,6 +171,10 @@ leaves out: `mailcow.conf` and the files mailcow's documentation has you add, su
   file itself into mailcow's folder instead.
 - It doesn't hold changes you made to mailcow's own files, other than the sender lists its web page
   edits. Make changes in the override files its documentation names instead.
+- A restore can't take back a setting in `mailcow.conf` whose value could run as a command, such as
+  one with a space and no quotes: mailcow's scripts run that file. OpsCrew names those settings when
+  you take the snapshot. Put each value in single quotes, then take another one. For a scheduled
+  snapshot, the restore names them before you approve it.
 - mailcow's backup runs in a helper image that mailcow doesn't pin to a version, so the server uses
   the one mailcow publishes at that moment.
 - **[Restore drills](snapshots.md) are refused,** by hand and on a schedule: mailcow's containers
@@ -187,17 +191,23 @@ A restore replaces everything on the mail server with the snapshot. Mail that ca
 since then is lost, with every mailbox, password and setting changed since. You approve it by
 typing the app's name.
 
+**Restore only snapshots you trust.** A snapshot can hold a `docker-compose.override.yml`, and
+whoever writes that file can start containers with full control of the server. OpsCrew checks that
+it opens no port, not what else it does.
+
 1. OpsCrew checks the snapshot against the mail server: every part is there, it has the same host
    name, and its mailcow is the same release or an older one. A snapshot of a newer mailcow is
    refused until you update the server.
-2. It copies what is there now into a snapshot of its own, named after the one you restore:
+2. It checks on the server that the snapshot is undamaged, holds only what it should and fits on the
+   disk, and that its files go into mailcow's own folder. If not, nothing is changed or copied.
+3. It copies what is there now into a snapshot of its own, named after the one you restore:
    `20261223T100000Zbefore1`. If that copy fails, nothing is changed. It makes no such copy when
    mailcow doesn't run, or after an earlier restore that stopped halfway: there is nothing whole to
    copy then. OpsCrew says so before you approve.
-3. It checks that the snapshot is undamaged, holds only what it should and fits on the disk. If not,
-   nothing is changed. Then it puts every port on the server itself, so nobody reaches the mail server.
-4. It replaces the data and starts mailcow.
-5. It checks again that mailcow refuses its published admin password, and only then opens the ports.
+4. It checks the snapshot again, since the copy takes room too, then puts every port on the server
+   itself, so nobody reaches the mail server, and stops mailcow.
+5. It replaces the data and starts mailcow.
+6. It checks again that mailcow refuses its published admin password, and only then opens the ports.
 
 Other mail servers usually try again for a few days, so mail sent to you meanwhile arrives later.
 
@@ -220,6 +230,9 @@ What to expect after a restore:
   longer works.
 - Mail that waited in the queue when the snapshot was taken is sent again, also if it went out
   since.
+- Settings whose value could run as a command are left out: the server keeps its own, and OpsCrew
+  names them for you to set again. Only one of the four database settings (`DBNAME`, `DBUSER`,
+  `DBPASS` and `DBROOT`) stops the restore, before anything changes.
 - Files you added to mailcow's folder after the snapshot stay.
 - A `docker-compose.override.yml` that would open a port of its own is set aside, as
   `docker-compose.override.yml.restored`.
@@ -251,13 +264,14 @@ npx opscrew destroy
 ```
 
 A server OpsCrew created is deleted with all its mail and snapshots. On your own server the mail
-stays unless you add `--delete-data`. Either way you type the app's name to approve it, and copies
-off the server stay where they are.
+stays unless you add `--delete-data`. Either way you type the app's name to approve it. Copies off
+the server stay where they are: OpsCrew lists them under "What remains", with how to delete them.
 
-It lists the DNS records it removes and the ones it leaves, such as an SPF record you extended. When mailcow's records took the place of
-others, or your SPF record was changed, it prints what they were and how to put them back; it
-doesn't put them back by itself. The old values are kept on the computer that ran provision, so run
-`destroy` there.
+It lists the DNS records it removes and the ones it leaves, such as an SPF record you extended. When
+mailcow's records took the place of others, it prints what they were and how to put them back; it
+doesn't put them back by itself. If OpsCrew added the mail server to your own SPF record, it names
+the parts to take out, so that senders you added since stay. The old values are kept on the computer
+that ran provision, so run `destroy` there.
 
 ## What doesn't work with a mail server
 
