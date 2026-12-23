@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   ensureStateDir,
   errorMessage,
@@ -25,6 +25,7 @@ import { appFlag } from "../apps/choice";
 import { recordedAppDir } from "../apps/record";
 import type { PhaseDeps } from "../context";
 import { readDeclared, withDeclaredFacts } from "../declared";
+import { requireMailServerAlone, requireMailServerAvailable } from "../design/mail-server";
 import { noWebCheckOf } from "../design/plan";
 import { serverlessTargetsFor } from "../design/serverless";
 import { defaultBranchOf, remoteEnvironmentBranches } from "../environments/branches";
@@ -116,6 +117,7 @@ import {
 import {
   ADVANCED_QUESTION_IDS,
   type AdvancedConfirmQuestion,
+  asksDataCriticality,
   buildQuestions,
   customizeAdvancedQuestion,
   defaultAdvancedAnswers,
@@ -124,7 +126,6 @@ import {
   type InterviewAnswers,
   type InterviewContext,
   signingPublicLog,
-  storesData,
 } from "./questions";
 
 export interface InterviewOptions {
@@ -482,6 +483,9 @@ export async function runInterview(
     const recorded = await recordedAppDir(paths);
     const rawFacts = await loadFacts(deps, recorded);
     const declared = await readDeclared(paths.files);
+    requireMailServerAvailable(declared);
+    /** The app is a mail server, whose own name is its domain (feature 103). */
+    const mail = declared?.mailServer;
     const facts = withDeclaredFacts(rawFacts, declared);
     const previousPlan = await readOptionalArtifact("plan", paths.files.plan).catch(
       () => undefined,
@@ -490,7 +494,7 @@ export async function runInterview(
     const explicitWeb =
       !noWeb && (declared?.app?.port !== undefined || declared?.app?.healthPath !== undefined);
     const previous = await loadPrevious(deps);
-    const appCandidates = await appCandidatesFor(deps, facts);
+    const appCandidates = mail === undefined ? await appCandidatesFor(deps, facts) : [];
     const inferredProvider = providerFromTokens(deps.env);
     // Offered where they fit the app, as design will check them.
     const serverless = noWeb
@@ -504,6 +508,7 @@ export async function runInterview(
         : {}),
       ...(serverless.length > 0 ? { serverless } : {}),
       ...(noWeb ? { noWeb: true } : explicitWeb ? { noWeb: false } : {}),
+      ...(mail === undefined ? {} : { mailServer: true }),
     };
     const questions = buildQuestions(facts, previous, appCandidates, context);
     if (previous !== undefined) reporter.info("Your previous answers are pre-filled.");
@@ -514,7 +519,10 @@ export async function runInterview(
             const { domain: _domain, ...rest } = previous;
             return {
               ...rest,
-              dnsProvider: "none" as const,
+              dnsProvider:
+                mail === undefined || previous.dnsProvider === "none"
+                  ? ("none" as const)
+                  : previous.dnsProvider,
               ...(onOneServer(previous.provider)
                 ? {}
                 : { provider: inferredProvider ?? DEFAULT_CLOUD_PROVIDER }),
@@ -551,7 +559,8 @@ export async function runInterview(
           answers = { ...answers, ...(await options.ask(beforeDns)) };
         }
         // For hosting, the hostname comes from `hosting.hostname` later, so DNS is still asked.
-        const askDns = !isBlank(answers.domain) || chosenProvider === "hosting";
+        const askDns =
+          mail !== undefined || !isBlank(answers.domain) || chosenProvider === "hosting";
         if (!askDns && dnsQuestion !== undefined && !Object.hasOwn(answers, "dnsProvider")) {
           answers = { ...answers, dnsProvider: "none" };
         }
@@ -567,7 +576,8 @@ export async function runInterview(
         if (essentialBeforeDns.length > 0) {
           answers = { ...answers, ...(await options.ask(essentialBeforeDns)) };
         }
-        const askDns = !isBlank(answers.domain) || chosenProvider === "hosting";
+        const askDns =
+          mail !== undefined || !isBlank(answers.domain) || chosenProvider === "hosting";
         if (askDns && dnsQuestion !== undefined) {
           answers = { ...answers, ...(await options.ask([dnsQuestion])) };
         } else if (!askDns && dnsQuestion !== undefined && !Object.hasOwn(answers, "dnsProvider")) {
@@ -583,7 +593,13 @@ export async function runInterview(
     const portainerSplit = splitFollowUps(split.rest, "portainer", PORTAINER_FIELDS);
     const hostingSplit = splitFollowUps(portainerSplit.rest, "hosting", HOSTING_FIELDS);
     let componentSplit = splitComponentAnswers(hostingSplit.rest, facts);
-    const answered = componentSplit.rest;
+    const answered =
+      mail === undefined ? componentSplit.rest : { ...componentSplit.rest, domain: mail.hostname };
+    if (mail !== undefined && !isBlank(answers.domain) && answers.domain !== mail.hostname) {
+      reporter.warn(
+        `The answer for domain was ignored: the mail server's name is ${mail.hostname}, from mailServer.hostname in ${toPosixRelative(paths.root, paths.files.declared)}.`,
+      );
+    }
     const parse = (more: InterviewAnswers, noBudget: boolean): Requirements => {
       const parsed = answersToRequirements(
         { ...advancedDefaults, ...answered, ...more },
@@ -652,6 +668,14 @@ export async function runInterview(
       first = undefined;
       ownFirst = undefined;
       shares = await answersToSharedServer(currentSplit, serverContext);
+      if (mail !== undefined && shares !== undefined) {
+        requireMailServerAlone({
+          shares: shares.app ?? basename(shares.root),
+          apps: [],
+          name: undefined,
+          swarm: false,
+        });
+      }
       // On a server of the user's own this app is one more app there, with that server's login
       // (FR-3025), and no reference is kept.
       ownFirst = shares === undefined ? undefined : await ownFirstApp(deps, shares);
@@ -855,9 +879,10 @@ export async function runInterview(
         "The answers about a hosting account (hosting.*) were ignored, because the app does not run on a hosting account.",
       );
     }
-    const encryptQuestion = onOneServer(requirements.provider)
-      ? encryptDataQuestion(previous)
-      : undefined;
+    const encryptQuestion =
+      onOneServer(requirements.provider) && mail === undefined
+        ? encryptDataQuestion(previous)
+        : undefined;
     let extraAnswers: InterviewAnswers = {};
     if (
       advancedMode &&
@@ -890,7 +915,8 @@ export async function runInterview(
           : await options.confirmAdvanced(
               customizeAdvancedQuestion({
                 ownServer: requirements.provider === "own",
-                storesData: storesData(facts),
+                storesData: asksDataCriticality(facts, context),
+                mailServer: mail !== undefined,
                 onOneServer: onOneServer(requirements.provider),
               }),
             );
@@ -1062,7 +1088,7 @@ export async function runInterview(
     reporter.success(`Wrote ${toPosixRelative(paths.root, paths.files.requirements)}.`);
     const publicLog = signingPublicLog(options.repositoryPrivate);
     if (requirements.signImages === true && publicLog !== undefined) reporter.warn(publicLog);
-    reporter.info(IMAGE_RETENTION_NOTE);
+    if (mail === undefined) reporter.info(IMAGE_RETENTION_NOTE);
     const setup = await environmentSetupNote(deps, facts);
     if (setup !== undefined) reporter.info(setup);
     const budget = requirements.budgetMonthly;

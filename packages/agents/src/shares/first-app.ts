@@ -20,6 +20,7 @@ import { appMemoryMb } from "../shared/memory";
 import { hasDeployment, serverAddress } from "../shared/server-address";
 import type { ServerAddress, SharesReference } from "../shared/server-record";
 import { hostKeyFingerprint, keysFor, knownHostsName, type ScannedHostKey } from "../shared/wait";
+import { mailServerAlone } from "./mail-server";
 import { firstAppPaths, readShares } from "./reference";
 
 /** What {@link firstApp} reads with: the second app's paths (for this computer's OpsCrew home). */
@@ -140,6 +141,9 @@ async function sharingProblem(
 ): Promise<string | undefined> {
   if (linuxGsmOf(plan) !== undefined) {
     return `${name} runs a bare-metal LinuxGSM game server, which requires a dedicated server and can't be shared with another app.`;
+  }
+  if (plan.mailServer !== undefined) {
+    return mailServerAlone(name);
   }
   if (plan.environment?.previews !== undefined) {
     return `${name} is a preview environment, whose server runs pull requests' code.`;

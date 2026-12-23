@@ -36,6 +36,7 @@ import { appMemoryLimits, type MemoryLimit, SYSTEM_RESERVE_MB } from "../shared/
 import { backgroundJobLibraries } from "./background-jobs";
 import { runtimeLanguageOf } from "./builder";
 import { convertMoney } from "./cost";
+import { mailServerMemoryText } from "./mail-server";
 import {
   loginsUpgradeNotice,
   loginsVersion,
@@ -68,6 +69,8 @@ export interface Components {
   storage?: NonNullable<DeployPlan["storage"]>;
   /** Services the app keeps using where they are hosted now. */
   externalServices: ServiceKind[];
+  /** The app is a mail server (feature 103), whose containers are mailcow's own. */
+  mailServer?: true;
 }
 
 /** {@link designComponents}'s result. */
@@ -1581,17 +1584,19 @@ export function appNameFor(facts: ProjectFacts): string {
  * (€1.37/month), mysql 512 MB (€1.37/month); OpsCrew's edge and the system 512 MB; 1.0 GB of 2 GB
  * free.` A plan's enabled add-ons (Beszel, Grafana Alloy) count as containers too, and so do
  * `others` (the previews another environment runs there). With `server`, the line names the server
- * (`Memory limits on server app: …`).
+ * (`Memory limits on server app: …`). A mail server's says what mailcow needs instead: OpsCrew sets
+ * no limits on its containers.
  */
 export function memoryText(
   components: Pick<Components, "app" | "processes" | "services"> &
-    Partial<Pick<DeployPlan, "observability">>,
+    Partial<Pick<DeployPlan, "observability">> & { mailServer?: unknown },
   serverMb: number,
   edgeMb: number,
   monthly?: Money,
   server?: string,
   others: readonly MemoryLimit[] = [],
 ): string {
+  if (components.mailServer !== undefined) return mailServerMemoryText(serverMb);
   const shared = { label: "OpsCrew's edge and the system", mb: edgeMb + SYSTEM_RESERVE_MB };
   return limitsText([...appMemoryLimits(components), ...others], shared, serverMb, monthly, server);
 }

@@ -239,15 +239,26 @@ import {
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
 import { keptEdits } from "./kept-edits";
+import {
+  MAIL_SERVER_MEMORY_MB,
+  mailServerLines,
+  refuseMailServerAccess,
+  refuseMailServerPreviews,
+  requireMailServerAlone,
+  requireMailServerAvailable,
+  requireMailServerKept,
+  requireMailServerProvider,
+  requireMailServerSize,
+} from "./mail-server";
 import { buildDesignOptionSet, lowHeadroomText, minimumMonthlyCost } from "./options";
 import {
   buildOwnServerOption,
   hostServerNote,
   mayHavePublicIpv4,
-  OWN_SERVER_BACKUPS_NOTE,
   OWN_SERVER_PRICE_NOTE,
   type OwnServerAccess,
   type OwnServerServing,
+  ownBackupsNote,
   ownServerServing,
   proxyNeedsIpv4Message,
   quotedApps,
@@ -673,6 +684,13 @@ export async function previewDesignOptions(
     );
     if (block !== undefined) warner(deps, warnings)(`${block.message} ${block.hint}`);
   }
+  requireMailServerKept(
+    previous,
+    inputs.declared?.mailServer,
+    toPosixRelative(deps.paths.root, deps.paths.files.plan),
+    previous !== undefined &&
+      liveProvider(previous, await mayHaveResources(deps, previous)) !== undefined,
+  );
   // Every preview runs on the preview server, without placement or monitoring.
   const previews = previous?.environment?.previews;
   const initialBranch = previous?.cicd.branch ?? defaultBranchOf(inputs.facts);
@@ -686,7 +704,9 @@ export async function previewDesignOptions(
       ? undefined
       : toPosixRelative(deps.paths.root, deps.paths.files.declared);
   if (noWeb !== undefined && previews !== undefined) {
-    throw refuseNoWebTarget("Preview environments", declaredPath);
+    throw inputs.declared?.mailServer === undefined
+      ? refuseNoWebTarget("Preview environments", declaredPath)
+      : refuseMailServerPreviews();
   }
   const encryptData = resolveEncryptDataChoice({
     previousPlan: previous,
@@ -695,7 +715,10 @@ export async function previewDesignOptions(
   const preview = await priceOptions(deps, inputs, options.catalog, warnings, options.ownServer, {
     previous,
     shared: source?.plan,
-    agent: await designAgent(deps, previous, inputs.facts.git),
+    // The agent reads an app's containers; a mail server's are mailcow's.
+    agent:
+      inputs.declared?.mailServer === undefined &&
+      (await designAgent(deps, previous, inputs.facts.git)),
     ...(encryptData ? { encryptData: true } : {}),
     ...(noWeb === undefined ? {} : { noWeb }),
     localhost: { services: options.localhost, environment: previous ?? {} },
@@ -774,18 +797,22 @@ async function ownServerAccess(
   requirements: Requirements,
   noWeb?: HealthCheck,
   declaredPath?: string,
+  mail = false,
 ): Promise<OwnServerServing> {
   if (noWeb !== undefined) {
     if (input?.serving === "tunnel" || input?.access === "tunnel") {
+      if (mail) throw refuseMailServerAccess("tunnel");
       throw refuseNoWebTarget("A server behind a Cloudflare Tunnel", declaredPath);
     }
     const recorded = await serverAnswers(deps, requirements);
     if (recorded?.home !== undefined) {
+      if (mail) throw refuseMailServerAccess("home");
       throw refuseNoWebTarget("A server at home", declaredPath);
     }
     const reachable = input?.access === "public" ? true : recorded?.reachable;
     if (reachable === undefined) throw serverUnknown(requirements);
     if (!reachable) {
+      if (mail) throw refuseMailServerAccess("unreachable");
       throw refuseNoWebTarget("A server the internet cannot reach", declaredPath);
     }
     return "dns-only";
@@ -870,7 +897,8 @@ async function priceOwnServer(
     rawDeclared?.app?.healthCheck === undefined
       ? undefined
       : toPosixRelative(deps.paths.root, deps.paths.files.declared);
-  const serving = await ownServerAccess(deps, input, requirements, noWeb, declaredPath);
+  const mail = rawDeclared?.mailServer !== undefined;
+  const serving = await ownServerAccess(deps, input, requirements, noWeb, declaredPath, mail);
   const access = servingAccess(serving);
   const first = input?.shares?.first;
   const sizedFacts = noWeb === undefined ? facts : { ...facts, appKind: "worker" as const };
@@ -904,7 +932,7 @@ async function priceOwnServer(
   if (first !== undefined) {
     deps.reporter.info(say(sharedBackupsNote(first.app.name)));
     warn(sharedAccessWarning(first.app.name));
-  } else if (host === undefined) deps.reporter.info(OWN_SERVER_BACKUPS_NOTE);
+  } else if (host === undefined) deps.reporter.info(ownBackupsNote(onApp));
   appWarnings(sizedFacts, designed.components, warn);
   return {
     options: [option],
@@ -970,10 +998,24 @@ async function readInputs(deps: PhaseDeps, facts?: ProjectFacts): Promise<Design
   deps.reporter.step("Designing deployment options");
   const rawFacts = facts ?? (await readArtifact("architecture", paths.files.architecture)).facts;
   const rawDeclared = await readDeclared(paths.files);
+  requireMailServerAvailable(rawDeclared);
   const answered = await readEnvironmentRequirements(paths);
   // This computer has no region, domain or DNS, whatever prod's answers say.
   const requirements = answered.provider === "localhost" ? onThisComputer(answered) : answered;
   requireLinuxGsmTarget(rawDeclared?.game, requirements.provider);
+  if (rawDeclared?.mailServer !== undefined) {
+    const name = providerName(requirements.provider);
+    requireMailServerProvider(requirements.provider, name.charAt(0).toUpperCase() + name.slice(1));
+    if (requirements.encryptData === true) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "OpsCrew can't encrypt a mail server's data at rest yet. Nothing was written.",
+        {
+          hint: "Remove encryptData from opscrew/requirements.yaml, then run `opscrew design` again.",
+        },
+      );
+    }
+  }
   await requireChosenApp(paths, rawFacts, requirements);
   const file = toPosixRelative(paths.root, paths.files.declared);
   const site = isServerlessProvider(requirements.provider)
@@ -1017,6 +1059,20 @@ async function componentsFor(
   swarm: boolean,
   storageServer: string | undefined,
 ): Promise<Designed> {
+  // mailcow brings everything a mail server runs.
+  if (declared?.mailServer !== undefined) {
+    return {
+      components: {
+        app: { memoryMb: MAIL_SERVER_MEMORY_MB },
+        processes: { workers: [], cron: [] },
+        services: [],
+        externalServices: [],
+        mailServer: true,
+      },
+      lines: [],
+      keptChanges: [],
+    };
+  }
   const designed = designComponents({
     facts,
     requirements,
@@ -1282,6 +1338,7 @@ async function priceOptions(
 ): Promise<PricedPreview> {
   const { previous, shared, placed = {}, monitoring, noWeb, agent } = basis;
   const { facts, requirements } = inputs;
+  const mail = inputs.declared?.mailServer !== undefined;
   if (noWeb !== undefined && !onOneServer(requirements.provider)) {
     const declaredPath =
       inputs.rawDeclared?.app?.healthCheck === undefined
@@ -1299,7 +1356,8 @@ async function priceOptions(
           ...(ownServer?.facts !== undefined ? { ownServer: ownServer.facts } : {}),
         }).catalog())
       : undefined;
-  const vcpus = (await ownCatalog?.listOffers())?.[0]?.vcpus;
+  const ownOffer = (await ownCatalog?.listOffers())?.[0];
+  const vcpus = ownOffer?.vcpus;
   // The interview's answers for the user's Portainer, and whether its environment is a Swarm.
   const portainer =
     requirements.provider === "portainer"
@@ -1311,6 +1369,15 @@ async function priceOptions(
     (ownRecord !== undefined
       ? ownRecord.swarm === true
       : previous?.target.provider === "own" && previous.target.swarm === true);
+  if (mail) {
+    requireMailServerAlone({
+      shares: ownServer?.shares?.first.app.name,
+      apps: requirements.provider === "own" ? (ownServer?.apps ?? []) : [],
+      name: previous?.app.name,
+      swarm: ownSwarm,
+    });
+    if (ownOffer !== undefined) requireMailServerSize(ownOffer);
+  }
   const designed = await componentsFor(
     deps,
     inputs,
@@ -1395,7 +1462,7 @@ async function priceOptions(
       facts,
       requirements,
       provider: requirements.provider,
-      serving: await ownServerAccess(deps, ownServer, requirements, noWeb),
+      serving: await ownServerAccess(deps, ownServer, requirements, noWeb, undefined, mail),
       designed,
       components,
       edge,
@@ -1607,6 +1674,15 @@ async function design(
   ) {
     requireDataEncryptionSupported({ provider: inputs.requirements.provider, services: [] });
   }
+  /** The app is a mail server: nothing of it is built, deployed or run beside it (feature 103). */
+  const mail = inputs.declared?.mailServer;
+  if (mail !== undefined && options.encryptData === true) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew can't encrypt a mail server's data at rest yet. Nothing was written.",
+      { hint: "Run `opscrew design` without encryption." },
+    );
+  }
   const { pick: chooseBy, keptRecorded } = await optionChoice(
     deps,
     options,
@@ -1713,6 +1789,13 @@ async function design(
       ? withStoragePlacement(read.edits)
       : { servers: [], placed: {} };
   requirePlacementTarget(edits, inputs.requirements);
+  requireMailServerKept(
+    previous,
+    mail,
+    toPosixRelative(paths.root, paths.files.plan),
+    previous !== undefined &&
+      liveProvider(previous, await mayHaveResources(deps, previous)) !== undefined,
+  );
   if (previous !== undefined) {
     requireSameProvider(
       previous,
@@ -1742,7 +1825,9 @@ async function design(
     throw refuseNoWebProvider(inputs.requirements.provider, declaredPath);
   }
   if (noWeb !== undefined && previews !== undefined) {
-    throw refuseNoWebTarget("Preview environments", declaredPath);
+    throw inputs.declared?.mailServer === undefined
+      ? refuseNoWebTarget("Preview environments", declaredPath)
+      : refuseMailServerPreviews();
   }
   const encryptData = resolveEncryptDataChoice({
     flag: options.encryptData,
@@ -1781,6 +1866,7 @@ async function design(
       inputs.requirements,
       noWeb,
       declaredPath,
+      mail !== undefined,
     );
     const access = servingAccess(serving);
     if (noWeb === undefined && tunnelNeedsCloudflareDomain(inputs.requirements, access)) {
@@ -1829,7 +1915,9 @@ async function design(
   const planBasis: PlanBasis = {
     previous,
     shared: basis?.plan,
-    agent: await designAgent(deps, previous, inputs.facts.git, options.agentGitHub),
+    agent:
+      mail === undefined &&
+      (await designAgent(deps, previous, inputs.facts.git, options.agentGitHub)),
     ...(encryptData ? { encryptData: true } : {}),
     ...(noWeb === undefined ? {} : { noWeb }),
     ...(sharedPreviews === undefined ? {} : { sharedPreviews }),
@@ -1894,7 +1982,7 @@ async function design(
   let compiledBuiltApps: CompiledBuiltAppPayload | undefined;
   /** A Ruby app's detection signals and what OpsCrew's image for it is built of (feature 085). */
   let ruby: { signals: RubyRuntimeSignals; app: RubyBuiltApp } | undefined;
-  if (serverless === undefined && hosting === undefined) {
+  if (serverless === undefined && hosting === undefined && mail === undefined) {
     const declaredBuilder =
       inputs.declared?.app?.build?.builder === undefined
         ? undefined
@@ -2199,7 +2287,11 @@ async function design(
     inputs.declared,
   );
   const codeChanges =
-    serverless === undefined ? derivedChanges : serverlessCodeChanges(serverless, derivedChanges);
+    mail !== undefined
+      ? []
+      : serverless === undefined
+        ? derivedChanges
+        : serverlessCodeChanges(serverless, derivedChanges);
   const planFor = (planned: Components) => {
     const plan = optionToPlan(chosen, {
       facts,
@@ -2218,6 +2310,7 @@ async function design(
       ...(hosting !== undefined ? { hosting } : {}),
       ...(build !== undefined ? { build } : {}),
       ...(noWeb === undefined ? {} : { noWeb }),
+      ...(mail === undefined ? {} : { mailServer: mail }),
       ...(preview.dataEncryption === undefined ? {} : { dataEncryption: preview.dataEncryption }),
       components: planned,
       placed: edits.placed,
@@ -2426,7 +2519,7 @@ async function design(
       edgeMemoryMb(edgeProxy(plan), caddyMemoryMb(plan)),
       previewHost,
     );
-  } else if (chosen.target.provider === "own") {
+  } else if (chosen.target.provider === "own" && mail === undefined) {
     // On the user's own server, its memory must hold this app next to the other OpsCrew apps,
     // and the previews another environment runs there.
     const ownEdgeMb =
@@ -2709,21 +2802,25 @@ async function design(
               : `${cost}/month${servers.length > 0 ? ` for its ${servers.length + 1} servers` : ""}${inBudget}`;
   reporter.success(
     say(
-      `${plan === whole ? `${planFile} is up to date` : `Wrote ${planFile}`}: ${chosen.title}, ${price}, ${plural(codeChanges.length, "code change")} to make.`,
+      `${plan === whole ? `${planFile} is up to date` : `Wrote ${planFile}`}: ${chosen.title}, ${price}${mail === undefined ? `, ${plural(codeChanges.length, "code change")} to make` : ""}.`,
     ),
   );
   // A server-less site and a hosting account have no server: no image builder or strategy,
   // memory, migrations in a container, image signing or proxy of their own; a server-less site's
   // secrets get warnings of their own (FR-1605).
+  const mailText = mailServerLines(plan);
   const buildLines = (
-    hosting !== undefined
-      ? [hostingDeployLine(hosting.target.panel)]
-      : serverless === undefined
-        ? buildStatusLines(plan, fresh.deploy)
-        : [serverlessDeployLine(serverless.provider)]
+    mail !== undefined
+      ? mailText.lines
+      : hosting !== undefined
+        ? [hostingDeployLine(hosting.target.panel)]
+        : serverless === undefined
+          ? buildStatusLines(plan, fresh.deploy)
+          : [serverlessDeployLine(serverless.provider)]
   ).map(say);
-  const supplyLines = noServer ? [] : supplyChainLines(plan);
+  const supplyLines = noServer || mail !== undefined ? [] : supplyChainLines(plan);
   for (const line of buildLines) reporter.info(line);
+  for (const warning of mailText.warnings) warn(warning);
   if (serverless !== undefined) for (const warning of serverlessSecretWarnings(plan)) warn(warning);
   // The components, with each one's memory on the chosen server (SC-1308); with extra servers,
   // each server's memory follows it in the placement's lines.
@@ -2800,12 +2897,13 @@ async function design(
   const homeLines = (home?.lines ?? []).map(say);
   for (const line of homeLines) reporter.info(line);
   const headroom = memoryHeadroom(serverMb, onAppMb + (sharedPreviews?.memoryMb ?? 0), edgeMb);
-  if (!ownsServer && !noServer && headroom.low) {
+  if (!ownsServer && !noServer && mail === undefined && headroom.low) {
     warn(lowHeadroomText(chosen.target.serverType, headroom.free));
   }
-  const migrations = noServer
-    ? undefined
-    : releaseCommandNote(plan, facts, await appFlag(paths.root, paths.app));
+  const migrations =
+    noServer || mail !== undefined
+      ? undefined
+      : releaseCommandNote(plan, facts, await appFlag(paths.root, paths.app));
   if (migrations?.warning) warn(migrations.text);
   else if (migrations !== undefined) reporter.info(say(migrations.text));
   for (const line of supplyLines) reporter.info(line);
@@ -2823,7 +2921,11 @@ async function design(
     plan.observability?.check?.enabled === true || plan.dataEncryption !== undefined
       ? await readCheckRepository(deps, facts.git, options.github)
       : {};
-  const check = checkDesignText(plan, repoCheckSettings, checkRepo);
+  // The scheduled check reads an app's health path, which a mail server has none of.
+  const check =
+    mail === undefined
+      ? checkDesignText(plan, repoCheckSettings, checkRepo)
+      : { lines: [], warnings: [] };
   const checkLines = check.lines.map(say);
   for (const line of checkLines) reporter.info(line);
   for (const warning of check.warnings) warn(warning);
@@ -2876,11 +2978,13 @@ async function design(
     (env) => env !== name,
   );
   reporter.info(
-    name === "prod" || otherEnvironments.length === 0
-      ? "Next: run `opscrew adapt` to prepare the code in a pull request."
-      : prodPlan !== undefined
-        ? `Next: run \`opscrew provision --env ${name}\`. The code is prod's, which \`opscrew adapt\` prepares.`
-        : `Next: run \`opscrew provision --env ${name}\`. The code is shared across environments, which \`opscrew adapt\` prepares.`,
+    mail !== undefined
+      ? `Next: run \`opscrew provision${flags}\`. There is no code to prepare.`
+      : name === "prod" || otherEnvironments.length === 0
+        ? "Next: run `opscrew adapt` to prepare the code in a pull request."
+        : prodPlan !== undefined
+          ? `Next: run \`opscrew provision --env ${name}\`. The code is prod's, which \`opscrew adapt\` prepares.`
+          : `Next: run \`opscrew provision --env ${name}\`. The code is shared across environments, which \`opscrew adapt\` prepares.`,
   );
   await deps.state.markPhase(
     "design",
@@ -3639,6 +3743,7 @@ function keepPlanSettings(
   const serverless = isServerlessTarget(fresh.target) || isHostingTarget(fresh.target);
   // Design leaves a server it creates behind Cloudflare's proxy; DNS only there is the user's.
   const userProxy =
+    fresh.mailServer === undefined &&
     isCloudServer(fresh.target) &&
     isCloudServer(previous.target) &&
     fresh.dns.provider === "cloudflare" &&

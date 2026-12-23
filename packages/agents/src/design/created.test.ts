@@ -125,6 +125,32 @@ describe("buildCreatedServerOption", () => {
     expect(warnings).toEqual([]);
   });
 
+  it("takes a size with a mail server's memory and disk, and refuses when there is none (103)", async () => {
+    const mail = (catalog: ComputeCatalog) =>
+      buildCreatedServerOption({
+        provider: creator,
+        facts: makeFacts(),
+        requirements: createdRequirements(),
+        catalog,
+        access: "public",
+        components: {
+          app: { memoryMb: 5760 },
+          processes: { workers: [], cron: [] },
+          services: [],
+          externalServices: [],
+          mailServer: true,
+        },
+      });
+    const { option } = await mail(ladder());
+    expect(option.target.memoryGb).toBeGreaterThanOrEqual(6);
+    expect(option.target.diskGb).toBeGreaterThanOrEqual(40);
+    expect(option.summary).toContain("running mailcow");
+    const small = (await rungs()).filter((offer) => offer.memoryGb < 6);
+    await expect(mail({ ...ladder(), listOffers: async () => small })).rejects.toThrow(
+      /size has the 6 GB of memory and 40 GB of disk a mail server needs/,
+    );
+  });
+
   it("is unpriced: no price, as it uses the user's own hardware", async () => {
     const { option } = await buildCreatedServerOption({
       provider: creator,
