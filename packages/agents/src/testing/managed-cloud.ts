@@ -57,6 +57,8 @@ export const CLOUD_FACTS = {
 /** The cloud as its connector reads it, each answer replaced by `overrides`; every call is kept. */
 export interface FakeCloud extends ManagedCloudConnector {
   readonly calls: { method: string; input: unknown }[];
+  /** The environment variables each connector was made with. */
+  readonly envs: Readonly<Record<string, string | undefined>>[];
 }
 
 export function fakeCloud(
@@ -102,7 +104,7 @@ export function fakeCloud(
       },
     ]),
   );
-  return { ...(kept as unknown as ManagedCloudConnector), calls };
+  return { ...(kept as unknown as ManagedCloudConnector), calls, envs: [] };
 }
 
 /** The engine: what its next refresh-only plan (`drift`) and normal plan (`pending`) find. */
@@ -208,7 +210,17 @@ export function withAppSecret(plan: DeployPlan): DeployPlan {
   return { ...plan, app: { ...plan.app, env: [...env, secret] } };
 }
 
-export interface ManagedCloudProjectOptions extends Omit<TestPhaseDepsOptions, "app"> {
+/** The state `opscrew provision` leaves beside the plan's infrastructure files. */
+export async function writeManagedState(
+  deps: Pick<TestPhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "infra">,
+): Promise<void> {
+  const dir = join(deps.paths.root, plan.infra.dir);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "terraform.tfstate"), '{"version":4,"resources":[{}]}\n');
+}
+
+export interface ManagedCloudProjectOptions extends TestPhaseDepsOptions {
   /** The design's `--set` flags. */
   setFlags?: readonly string[];
   /** Changes the plan before its files are rendered. */
@@ -254,7 +266,13 @@ export async function managedCloudProject(
       : id === "azure"
         ? await loadAzurePlugin(deps, loaded)
         : await loadGcpPlugin(deps, loaded);
-  registerBundledManagedProvider({ ...plugin, createConnector: () => cloud });
+  registerBundledManagedProvider({
+    ...plugin,
+    createConnector: ({ env }) => {
+      cloud.envs.push(env);
+      return cloud;
+    },
+  });
   const design = { optionId: `${id}-balanced`, ...(setFlags === undefined ? {} : { setFlags }) };
   const designed =
     id === "aws"
@@ -274,12 +292,11 @@ export async function managedCloudProject(
       : id === "azure"
         ? runAzureProvision(deps, input)
         : runGcpProvision(deps, input));
-    const dir = join(deps.paths.root, plan.infra.dir);
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, "terraform.tfstate"), '{"version":4,"resources":[{}]}\n');
+    await writeManagedState(deps, plan);
   }
   engine.planned.length = 0;
   engine.applied = 0;
   cloud.calls.length = 0;
+  cloud.envs.length = 0;
   return { deps, plan, cloud, engine, services: { engine: async () => engine } };
 }

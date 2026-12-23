@@ -49,6 +49,30 @@ describe.each(MANAGED_CLOUDS)("the commands on %s", (id) => {
     expect(errors).toContain("opscrew snapshot list");
   });
 
+  it.each([
+    ["dns"],
+    ["promote", "--to", "prod"],
+    ["db", "promote"],
+    ["db", "replica", "rebuild"],
+    ["portainer", "enable"],
+    ["values", "unset", "APP_SECRET"],
+    ["unlock"],
+    ["rotate", "deploy-key"],
+  ])("%s %s is refused with what to do instead, never as not deployed", async (...args) => {
+    const { code, errors } = await command(...args);
+    expect(code).not.toBe(0);
+    expect(errors).toContain(`on ${name}. Nothing was changed.`);
+    expect(errors).not.toMatch(/not (deployed|provisioned)|isn't set up|bug/i);
+  });
+
+  it("values list says where the values are, never that provision records them here", async () => {
+    const { code, output } = await command("values", "list");
+    expect(code).toBe(0);
+    expect(output).toContain("APP_SECRET");
+    expect(output).toContain(name);
+    expect(output).not.toContain("Set/unset status is only available");
+  });
+
   it("rotate lists the app's secrets, and needs the app provisioned to write one", async () => {
     const list = await command("rotate");
     expect(list.code).toBe(0);

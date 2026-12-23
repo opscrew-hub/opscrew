@@ -3,10 +3,14 @@
  * entry point: what it reads or changes there, and the plain refusal of what OpsCrew doesn't do.
  * `opscrew drift` has its own file (`drift/cloud.test.ts`).
  */
-import type { ManagedCloudProviderId } from "@opscrew/contracts";
+import type { IacEngine, ManagedCloudProviderId } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { renderAdviceReport, runAdvise } from "./advise";
+import { runAwsProvision } from "./aws/provision";
+import { runAzureProvision } from "./azure/provision";
+import { runGcpProvision } from "./gcp/provision";
 import { type LogOptions, readLogs } from "./logs";
 import { startMove } from "./retarget/start";
 import { rollback } from "./rollback";
@@ -52,6 +56,26 @@ const STORE: Record<ManagedCloudProviderId, { group: string; label: string }> = 
 const asks = (deps: TestPhaseDeps) => (deps.approvalHandler as ScriptedApprovalHandler).requests;
 
 const methods = (calls: readonly { method: string }[]) => calls.map((call) => call.method);
+
+/** Each cloud's design with autoscaling, its most copies and the setting that raises them. */
+const SCALING: Record<
+  ManagedCloudProviderId,
+  { setFlags: readonly string[]; most: number; setting: string }
+> = {
+  aws: {
+    setFlags: [
+      "compute.minCopies=1",
+      "compute.maxCopies=4",
+      "compute.cpuTargetPercent=70",
+      "compute.allowScaleInRemoval=true",
+      "pins.budgetCapUsd=400",
+    ],
+    most: 4,
+    setting: "compute.maxCopies",
+  },
+  azure: { setFlags: [], most: 6, setting: "compute.maxReplicas" },
+  gcp: { setFlags: [], most: 8, setting: "compute.maxInstances" },
+};
 
 describe.each(MANAGED_CLOUDS)("opscrew status on %s", (id) => {
   const { compute, name } = CLOUD_FACTS[id];
@@ -99,6 +123,57 @@ describe.each(MANAGED_CLOUDS)("opscrew status on %s", (id) => {
   });
 });
 
+describe.each(MANAGED_CLOUDS)("a lost connection to %s", (id) => {
+  const { name } = CLOUD_FACTS[id];
+  const lost = async () => {
+    throw new TypeError("fetch failed");
+  };
+
+  it("is one line of status and of advise, never the end of either", async () => {
+    const { deps, plan, services } = await managedCloudProject(id, {
+      setFlags: SCALING[id].setFlags,
+      cloud: { readStatus: lost, readScaling: lost },
+    });
+    const { lines: shown } = await componentStatusReport(deps, plan, { services });
+    const own = shown.filter((line) =>
+      line.startsWith(`OpsCrew could not read the app on ${name}`),
+    );
+    expect(own).toHaveLength(1);
+    expect(own[0]).toContain("fetch failed");
+    expect(own[0]).toContain("Check your connection");
+    const report = await runAdvise(deps, plan);
+    expect(report.notRead.join()).toContain("fetch failed");
+    expect(report.checked.join()).not.toContain("autoscaling");
+  });
+});
+
+describe("opscrew status on ECS with workers", () => {
+  const worker = (name: string, enabled: boolean) => ({
+    name,
+    command: `node ${name}.js`,
+    source: "user" as const,
+    count: 1,
+    single: false,
+    stopGraceSeconds: 30,
+    memoryMb: 256,
+    enabled,
+  });
+
+  it("reads each enabled worker's own service", async () => {
+    const { deps, plan, services, cloud } = await managedCloudProject("aws", {
+      edit: (made) => ({
+        ...made,
+        processes: {
+          ...made.processes,
+          workers: [worker("mail", true), worker("off", false)],
+        },
+      }),
+    });
+    await componentStatusReport(deps, plan, { services });
+    expect(cloud.calls[0]?.input).toMatchObject({ workers: ["mail"] });
+  });
+});
+
 describe("opscrew status on an AWS compute whose state isn't read", () => {
   it("doesn't call it healthy", async () => {
     const { deps, plan, services, cloud } = await managedCloudProject("aws", {
@@ -118,6 +193,67 @@ async function lines(read: Awaited<ReturnType<typeof readLogs>>): Promise<string
   for await (const line of read) all.push(`${line.time} ${line.text}`);
   return all;
 }
+
+describe("a cloud variable of the terminal that differs from the environment's own output", () => {
+  const outputs = {
+    log_analytics_workspace_id: "workspace-1",
+    key_vault_uri: "https://kv-shop.vault.azure.net/",
+    artifact_registry_repository: "europe-west1-docker.pkg.dev/shop-project/images",
+  };
+
+  it("loses to the output, which logs says in one line, and stands in without one", async () => {
+    const env = { AZURE_LOG_ANALYTICS_WORKSPACE_ID: "another-workspace" };
+    const both = await managedCloudProject("azure", { env, outputs });
+    await readLogs(both.deps, both.plan, { services: both.services });
+    expect(both.cloud.calls[0]?.input).toMatchObject({ logGroup: "workspace-1" });
+    const notes = both.deps.reporter.lines.filter((line) =>
+      line.message.includes("AZURE_LOG_ANALYTICS_WORKSPACE_ID"),
+    );
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.message).toContain("another-workspace");
+
+    const alone = await managedCloudProject("azure", { env, outputs: {} });
+    await readLogs(alone.deps, alone.plan, { services: alone.services });
+    expect(alone.cloud.calls[0]?.input).toMatchObject({ logGroup: "another-workspace" });
+    expect(alone.deps.reporter.text()).not.toContain("AZURE_LOG_ANALYTICS_WORKSPACE_ID");
+  });
+
+  it("gives a rotation the environment's own Key Vault, named in the approval and bound to it", async () => {
+    const rotate = async (vault: string) => {
+      const { deps, plan, cloud, engine } = await managedCloudProject("azure", {
+        env: { APP_SECRET: "a-new-value", AZURE_KEY_VAULT_URL: "https://kv-other.vault.azure.net" },
+        outputs: { ...outputs, key_vault_uri: vault },
+        edit: withAppSecret,
+      });
+      const { hash } = await rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine });
+      return { hash, details: asks(deps).at(-1)?.details, env: cloud.envs.at(-1) };
+    };
+    const one = await rotate("https://kv-shop.vault.azure.net/");
+    expect(one.details).toContain("https://kv-shop.vault.azure.net");
+    expect(one.details).not.toContain("kv-other");
+    expect(one.env?.AZURE_KEY_VAULT_URL).toContain("kv-shop");
+    expect((await rotate("https://kv-new.vault.azure.net/")).hash).not.toBe(one.hash);
+  });
+
+  it("gives every Google Cloud command the project of the environment's own resources", async () => {
+    const { deps, plan, cloud, engine, services } = await managedCloudProject("gcp", {
+      env: { APP_SECRET: "a-new-value", GOOGLE_CLOUD_PROJECT: "another-project" },
+      outputs,
+      edit: withAppSecret,
+    });
+    await componentStatusReport(deps, plan, { services });
+    await readLogs(deps, plan, { services });
+    await listSnapshots(deps, { services });
+    await takeSnapshot(deps, { services });
+    await rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine });
+    await runAdvise(deps, plan, { services });
+    expect(cloud.envs.length).toBeGreaterThanOrEqual(6);
+    expect(new Set(cloud.envs.map((env) => env.GOOGLE_CLOUD_PROJECT))).toEqual(
+      new Set(["shop-project"]),
+    );
+    expect(deps.reporter.text()).toContain("another-project");
+  });
+});
 
 describe.each(MANAGED_CLOUDS)("opscrew logs on %s", (id) => {
   const { name } = CLOUD_FACTS[id];
@@ -227,10 +363,58 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ kind: "remote-exec" });
     expect(requests[0]?.details).toContain(taken.id);
-    expect(methods(cloud.calls)).toEqual(["verifyCredentials", "takeSnapshot"]);
-    expect(cloud.calls[1]?.input).toMatchObject({ region, service: database });
+    expect(requests[0]?.details).toContain("account-1");
+    // The account is checked again right before the change.
+    expect(methods(cloud.calls)).toEqual([
+      "verifyCredentials",
+      "verifyCredentials",
+      "takeSnapshot",
+    ]);
+    expect(cloud.calls[2]?.input).toMatchObject({ region, service: database });
     expect(taken.next).toContain("`opscrew snapshot list`");
     expect(taken.next).toContain("restore it in");
+  });
+
+  it("binds the approval to the account and the backup's id", async () => {
+    const hash = async (accountId: string, at: string) => {
+      const { deps } = await managedCloudProject(id, {
+        clock: { now: () => new Date(at) },
+        cloud: { verifyCredentials: async () => ({ ok: true, accountId }) },
+      });
+      await takeSnapshot(deps);
+      return asks(deps).at(-1)?.planHash;
+    };
+    const at = "2026-10-11T12:00:00.000Z";
+    const first = await hash("account-1", at);
+    expect(await hash("account-1", at)).toBe(first);
+    expect(await hash("account-2", at)).not.toBe(first);
+    expect(await hash("account-1", "2026-10-11T13:00:00.000Z")).not.toBe(first);
+  });
+
+  it("takes nothing once the credentials are another account's, or without a known account", async () => {
+    let asked = 0;
+    const changed = await managedCloudProject(id, {
+      cloud: {
+        verifyCredentials: async () => ({
+          ok: true,
+          accountId: asks(changed.deps).length > asked ? "account-2" : "account-1",
+        }),
+      },
+    });
+    asked = asks(changed.deps).length;
+    await expect(takeSnapshot(changed.deps)).rejects.toThrow(/account-2.*account-1/);
+    expect(methods(changed.cloud.calls)).not.toContain("takeSnapshot");
+
+    let known = true;
+    const unknown = await managedCloudProject(id, {
+      cloud: {
+        verifyCredentials: async () => ({ ok: true, ...(known ? { accountId: "account-1" } : {}) }),
+      },
+    });
+    known = false;
+    asked = asks(unknown.deps).length;
+    await expect(takeSnapshot(unknown.deps)).rejects.toMatchObject({ code: "CREDENTIALS_INVALID" });
+    expect(asks(unknown.deps)).toHaveLength(asked);
   });
 
   it("takes nothing when it isn't approved", async () => {
@@ -310,26 +494,6 @@ describe.each(MANAGED_CLOUDS)("opscrew secure on %s", (id) => {
   });
 });
 
-/** Each cloud's design with autoscaling, its most copies and the setting that raises them. */
-const SCALING: Record<
-  ManagedCloudProviderId,
-  { setFlags: readonly string[]; most: number; setting: string }
-> = {
-  aws: {
-    setFlags: [
-      "compute.minCopies=1",
-      "compute.maxCopies=4",
-      "compute.cpuTargetPercent=70",
-      "compute.allowScaleInRemoval=true",
-      "pins.budgetCapUsd=400",
-    ],
-    most: 4,
-    setting: "compute.maxCopies",
-  },
-  azure: { setFlags: [], most: 6, setting: "compute.maxReplicas" },
-  gcp: { setFlags: [], most: 8, setting: "compute.maxInstances" },
-};
-
 describe.each(MANAGED_CLOUDS)("opscrew advise on %s", (id) => {
   const { compute, region } = CLOUD_FACTS[id];
   const { setFlags, most, setting } = SCALING[id];
@@ -381,7 +545,17 @@ describe.each(MANAGED_CLOUDS)("opscrew advise on %s", (id) => {
     }
   });
 
-  it("says when the cloud can't be read, and that nothing is provisioned", async () => {
+  it("doesn't count autoscaling as checked when the cloud found none", async () => {
+    const { deps, plan } = await managedCloudProject(id, {
+      setFlags,
+      cloud: { readScaling: async () => undefined },
+    });
+    const report = await runAdvise(deps, plan);
+    expect(report.checked.join()).not.toContain("autoscaling");
+    expect(report.notRead.join()).toContain("autoscaling");
+  });
+
+  it("says when the cloud can't be read, and that this computer has no state", async () => {
     const refused = await managedCloudProject(id, {
       setFlags,
       cloud: {
@@ -393,7 +567,9 @@ describe.each(MANAGED_CLOUDS)("opscrew advise on %s", (id) => {
     const report = await runAdvise(refused.deps, refused.plan);
     expect(report.notRead.join()).toContain("HTTP 403");
     const none = await managedCloudProject(id, { deployed: false });
-    await expect(runAdvise(none.deps, none.plan)).rejects.toThrow(/is not provisioned/);
+    await expect(runAdvise(none.deps, none.plan)).rejects.toThrow(
+      /This computer holds no state of prod's resources/,
+    );
   });
 });
 
@@ -441,6 +617,32 @@ const SECRET_AT: Record<ManagedCloudProviderId, { store: string; name: string }>
   gcp: { store: "secret-manager", name: "APP_SECRET" },
 };
 
+/** `plan` with `APP_SECRET` and the secrets `more`. */
+function withSecrets(plan: DeployPlan, more: readonly string[]): DeployPlan {
+  const { app, ...rest } = withAppSecret(plan);
+  const added = more.map((name) => ({ name, secret: true, source: "user" as const }));
+  const env = app.env.filter((one) => one.name === "APP_SECRET" || !one.secret);
+  return { ...rest, app: { ...app, env: [...env, ...added] } };
+}
+
+/** The first provision, with values for the two secrets of {@link withSecrets}. */
+async function provisionWithSecrets(
+  id: ManagedCloudProviderId,
+  deps: TestPhaseDeps,
+  input: { plan: DeployPlan; engine: IacEngine; value: string },
+) {
+  const { value, ...rest } = input;
+  const common = { ...rest, githubRepo: "acme/shop" };
+  const values = ["APP_SECRET", "OTHER_KEY"].map((name) => ({ name, value }));
+  if (id === "aws") return runAwsProvision(deps, { ...common, secrets: values });
+  if (id === "azure") {
+    const secrets = values.map((one) => ({ store: "key-vault" as const, ...one }));
+    return runAzureProvision(deps, { ...common, secrets });
+  }
+  const secrets = values.map((one) => ({ store: "secret-manager" as const, ...one }));
+  return runGcpProvision(deps, { ...common, secrets });
+}
+
 describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
   const value = fakeSecret("stripe-live-key", id);
   const outputs = { key_vault_uri: "https://kv-shop.vault.azure.net/" };
@@ -455,12 +657,112 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
     const rotated = await rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine });
     const requests = asks(deps).slice(asked);
     expect(requests.map((r) => [r.kind, r.planHash])).toEqual([["remote-exec", rotated.hash]]);
-    expect(methods(cloud.calls)).toEqual(["verifyCredentials", "writeSecrets"]);
-    expect(cloud.calls[1]?.input).toMatchObject({ secrets: [{ ...SECRET_AT[id], value }] });
+    expect(requests[0]?.details).toContain("account-1");
+    // The account is checked again right before the write.
+    expect(methods(cloud.calls)).toEqual([
+      "verifyCredentials",
+      "verifyCredentials",
+      "writeSecrets",
+    ]);
+    expect(cloud.calls[2]?.input).toMatchObject({ secrets: [{ ...SECRET_AT[id], value }] });
     expect(rotated.next).toContain("push to main");
     expect(cloudRotationLine(plan, "")).toContain("APP_SECRET");
     const shown = `${JSON.stringify(requests)}${JSON.stringify(rotated)}${deps.reporter.text()}${JSON.stringify(deps.audit.entries)}`;
     expect(shown).not.toContain(value);
+  });
+
+  it("reports and records what was written when it stops halfway", async () => {
+    const second = `${value}2`;
+    const { deps, plan, cloud, engine } = await managedCloudProject(id, {
+      outputs,
+      env: { APP_SECRET: value, OTHER_KEY: second },
+      edit: (made) => withSecrets(made, ["OTHER_KEY"]),
+      cloud: {
+        writeSecrets: async ({ secrets }) => {
+          throw Object.assign(new Error(`HTTP 500 for ${secrets[1]?.value}`), {
+            code: "PROVIDER_ERROR",
+            written: [secrets[0]?.name],
+          });
+        },
+      },
+    });
+    const error = await rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET", "app:OTHER_KEY"], {
+      engine,
+    }).then(
+      () => undefined,
+      (reason: unknown) => reason as Error & { hint?: string },
+    );
+    expect(error?.message).toContain("Written: APP_SECRET.");
+    expect(error?.message).toContain("Not confirmed as written: OTHER_KEY.");
+    expect(error?.hint).toContain("opscrew rotate app:APP_SECRET app:OTHER_KEY");
+    expect(error?.hint).toContain("safe");
+    const entry = deps.audit.entries.find((one) => one.kind === "secret-set");
+    expect(entry).toMatchObject({
+      target: asks(deps).at(-1)?.planHash,
+      detail: expect.stringMatching(/^Partial: .*APP_SECRET.*OTHER_KEY/),
+    });
+    const shown = `${error?.message}${error?.hint}${deps.reporter.text()}${JSON.stringify(deps.audit.entries)}`;
+    expect(shown).not.toContain(value);
+    expect(cloud.calls.at(-1)?.method).toBe("writeSecrets");
+  });
+
+  it("reports what provision wrote when its own write stops halfway", async () => {
+    const { deps, plan, engine, cloud } = await managedCloudProject(id, {
+      outputs,
+      deployed: false,
+      edit: (made) => withSecrets(made, ["OTHER_KEY"]),
+      cloud: {
+        writeSecrets: async () => {
+          throw Object.assign(new Error("HTTP 500"), {
+            code: "PROVIDER_ERROR",
+            written: ["first"],
+          });
+        },
+      },
+    });
+    await expect(provisionWithSecrets(id, deps, { plan, engine, value })).rejects.toMatchObject({
+      message: expect.stringMatching(/Written: \w+\. Not confirmed as written: \w+/),
+      hint: expect.stringContaining("`opscrew provision`"),
+    });
+    expect(methods(cloud.calls)).toContain("writeSecrets");
+    expect(deps.audit.entries.filter((entry) => entry.kind === "secret-set")).toEqual([
+      expect.objectContaining({ detail: expect.stringMatching(/^Partial: /) }),
+    ]);
+  });
+
+  it("writes nothing once the credentials are another account's", async () => {
+    let asked = 0;
+    const project = await managedCloudProject(id, {
+      outputs,
+      env: { APP_SECRET: value },
+      edit: withAppSecret,
+      cloud: {
+        verifyCredentials: async () => ({
+          ok: true,
+          accountId: asks(project.deps).length > asked ? "account-2" : "account-1",
+        }),
+      },
+    });
+    const { deps, plan, cloud, engine } = project;
+    asked = asks(deps).length;
+    await expect(rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine })).rejects.toThrow(
+      /account-2.*account-1/,
+    );
+    expect(methods(cloud.calls)).not.toContain("writeSecrets");
+  });
+
+  it("binds the approval to the account", async () => {
+    const hashes: string[] = [];
+    for (const accountId of ["account-1", "account-2"]) {
+      const { deps, plan, engine } = await managedCloudProject(id, {
+        outputs,
+        env: { APP_SECRET: value },
+        edit: withAppSecret,
+        cloud: { verifyCredentials: async () => ({ ok: true, accountId }) },
+      });
+      hashes.push((await rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine })).hash);
+    }
+    expect(new Set(hashes).size).toBe(2);
   });
 
   it("binds the approval to the value", async () => {

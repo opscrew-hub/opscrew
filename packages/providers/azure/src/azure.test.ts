@@ -454,12 +454,188 @@ describe("Azure autoscaling at its most replicas (issue #531)", () => {
     expect(found).toEqual({ atMostSince: "2026-11-27T09:30:00.000Z" });
     expect(urls.at(-1)?.pathname).toMatch(/containerApps\/.+\/Microsoft\.Insights\/metrics$/);
     expect(urls.at(-1)?.searchParams.get("metricnames")).toBe("Replicas");
-    expect(urls.at(-1)?.searchParams.get("$filter")).toBe("Revision eq '*'");
+    expect(urls.at(-1)?.searchParams.get("$filter")).toBe("revisionName eq '*'");
   });
 
   it("claims nothing below the most now or without recent figures, and says when it can't read", async () => {
     expect((await scaling([revision([5, 6, 6])])).found).toEqual({});
     expect((await scaling([revision([undefined, undefined, undefined, 6])])).found).toEqual({});
     await expect(scaling([], 403)).rejects.toThrow(/HTTP 403/);
+  });
+});
+
+/** A connector whose requests `answer` answers, with what was asked and the warnings. */
+function connectorWith(
+  answer: (url: string, method: string) => Response | Promise<Response>,
+  secret?: string,
+) {
+  const asked: { url: string; method: string; body: string }[] = [];
+  const warnings: string[] = [];
+  const connector = createAzureConnector({
+    fetch: async (input, init) => {
+      const [url, method] = [String(input), init?.method ?? "GET"];
+      asked.push({ url, method, body: String(init?.body ?? "") });
+      return answer(url, method);
+    },
+    env: {
+      AZURE_SUBSCRIPTION_ID: "sub-123",
+      AZURE_ACCESS_TOKEN: "tok-arm-test",
+      AZURE_KEY_VAULT_ACCESS_TOKEN: "tok-kv-test",
+      AZURE_LOG_ANALYTICS_ACCESS_TOKEN: "tok-log-test",
+      AZURE_KEY_VAULT_URL: "https://kv-acme-prod.vault.azure.net",
+      // Never read: another environment's names must not reach this one's calls.
+      AZURE_RESOURCE_GROUP: "rg-of-another-app",
+      AZURE_DB_SERVICE: "flexible-mysql",
+    },
+    redactor:
+      secret === undefined
+        ? passThroughRedactor
+        : { ...passThroughRedactor, redact: (text) => text.replaceAll(secret, "[REDACTED]") },
+    sleep: async () => undefined,
+    warn: (message) => warnings.push(message),
+  });
+  return { connector, asked, warnings };
+}
+
+const DATABASE = { region: "westeurope", identifierPrefix: "opscrew-acme-staging-db" };
+
+describe("Azure errors (issue #531, review of #539)", () => {
+  it("redacts what Azure answered before cutting it, so no part of a secret is left", async () => {
+    const secret = "hidden-value-of-the-app";
+    const { connector } = connectorWith(
+      () => new Response(`${"x".repeat(190)}${secret}`, { status: 500 }),
+      secret,
+    );
+    const write = { store: "key-vault" as const, name: "ONE", value: "1" };
+    const take = { region: "westeurope", service: "flexible-postgres", instanceId: "db" };
+    for (const call of [
+      async () => {
+        throw new Error((await connector.verifyCredentials()).error);
+      },
+      () => connector.readLogs({ logGroup: "ws-1", region: "westeurope" }),
+      () => connector.writeSecrets({ region: "westeurope", secrets: [write] }),
+      () => connector.listSnapshots(DATABASE),
+      () => connector.takeSnapshot({ ...take, snapshotId: "one" }),
+    ]) {
+      const error = await call().then(
+        () => undefined,
+        (reason: unknown) => reason as Error,
+      );
+      expect(error?.message).toContain("HTTP 500");
+      expect(error?.message).not.toContain("hidden");
+    }
+  });
+
+  it("says which secrets were written when a write stops halfway, a lost connection included", async () => {
+    const secrets = ["ONE_A", "TWO", "THREE"].map((name) => ({
+      store: "key-vault" as const,
+      name,
+      value: "1",
+    }));
+    for (const stop of [
+      () => new Response("denied", { status: 403 }),
+      () => {
+        throw new TypeError("fetch failed");
+      },
+    ]) {
+      const { connector } = connectorWith((url) =>
+        url.includes("/secrets/TWO") ? stop() : new Response("{}", { status: 200 }),
+      );
+      await expect(connector.writeSecrets({ region: "westeurope", secrets })).rejects.toMatchObject(
+        { code: "COMMAND_FAILED", written: ["ONE-A"] },
+      );
+    }
+  });
+});
+
+describe("Azure backups by engine (issue #531, review of #539)", () => {
+  it.each([
+    ["flexible-postgres", "Microsoft.DBforPostgreSQL", "2024-08-01"],
+    ["flexible-mysql", "Microsoft.DBforMySQL", "2024-12-30"],
+  ])(
+    "lists and takes %s backups with that engine's own API version",
+    async (service, ns, version) => {
+      const { connector, asked } = connectorWith(() => new Response("{}", { status: 200 }));
+      await connector.listSnapshots({ ...DATABASE, service });
+      await connector.takeSnapshot({
+        region: "westeurope",
+        service,
+        instanceId: "opscrew-acme-staging-db",
+        snapshotId: "one",
+      });
+      const server = `https://management.azure.com/subscriptions/sub-123/resourceGroups/rg-opscrew-acme-staging/providers/${ns}/flexibleServers/opscrew-acme-staging-db/backups`;
+      expect(asked.map((call) => call.url)).toEqual([
+        `${server}?api-version=${version}`,
+        `${server}/one?api-version=${version}`,
+      ]);
+      // Neither engine's call takes a body.
+      expect(asked.map((call) => call.body)).toEqual(["", ""]);
+    },
+  );
+
+  it.each([
+    ["flexible-postgres", "2024-08-01", "pointInTimeUTC"],
+    ["flexible-mysql", "2024-12-30", "restorePointInTime"],
+  ])("restores a %s drill with that engine's own field", async (service, version, field) => {
+    const at = "2026-11-27T00:00:00Z";
+    const { connector, asked } = connectorWith((_url, method) =>
+      method === "DELETE"
+        ? new Response("", { status: 404 })
+        : new Response(JSON.stringify({ properties: { state: "Ready" } }), { status: 200 }),
+    );
+    await connector.runRestoreDrill({
+      region: "westeurope",
+      snapshotId: at,
+      service,
+      drillInstanceId: "opscrew-acme-staging-db-drill",
+    });
+    expect(asked[0]?.url).toContain(`api-version=${version}`);
+    expect(JSON.parse(asked[0]?.body ?? "{}")).toMatchObject({
+      properties: {
+        createMode: "PointInTimeRestore",
+        [field]: at,
+        sourceServerResourceId: expect.stringContaining("/resourceGroups/rg-opscrew-acme-staging/"),
+      },
+    });
+  });
+
+  it("knows a MySQL backup of ours by its name", async () => {
+    const backup = (name: string) => ({
+      name,
+      properties: { completedTime: "2026-11-27T00:00:00Z", backupType: "FULL" },
+    });
+    const { connector } = connectorWith(
+      () =>
+        new Response(JSON.stringify({ value: [backup("customer_1_ours"), backup("daily_2")] }), {
+          status: 200,
+        }),
+    );
+    const found = await connector.listSnapshots({ ...DATABASE, service: "flexible-mysql" });
+    expect(found.map((entry) => [entry.id, entry.automatic === true])).toEqual([
+      ["customer_1_ours", false],
+      ["daily_2", true],
+    ]);
+  });
+
+  it("reads every page, never following a link off Azure, and says when it stops", async () => {
+    const page = (name: string, nextLink?: string) =>
+      new Response(JSON.stringify({ value: [{ name }], ...(nextLink ? { nextLink } : {}) }), {
+        status: 200,
+      });
+    const next = "https://management.azure.com/next?api-version=2024-08-01&$skiptoken=2";
+    const two = connectorWith((url) => (url === next ? page("two") : page("one", next)));
+    expect(await two.connector.listSnapshots(DATABASE)).toHaveLength(2);
+    expect(two.warnings).toEqual([]);
+
+    const endless = connectorWith(() => page("again", next));
+    await endless.connector.listSnapshots(DATABASE);
+    expect(endless.asked).toHaveLength(20);
+    expect(endless.warnings).toEqual([expect.stringMatching(/first 20 pages.*may be missing/)]);
+
+    const elsewhere = connectorWith(() => page("one", "https://example.com/next"));
+    await expect(elsewhere.connector.listSnapshots(DATABASE)).rejects.toMatchObject({
+      code: "PROVIDER_ERROR",
+    });
+    expect(elsewhere.asked).toHaveLength(1);
   });
 });
