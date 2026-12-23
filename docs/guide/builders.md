@@ -37,8 +37,8 @@ A Ruby app can also be served by a server you choose (Puma, Puma behind Thruster
 image built from a Dockerfile OpsCrew writes for it. OpsCrew proposes that and never switches by
 itself: see [Ruby runtimes](ruby-runtimes.md).
 
-A JavaScript or TypeScript app will be able to run on Bun, on Deno or in a hardened Node.js image,
-also from a Dockerfile OpsCrew writes. None of the three is available yet: see
+A JavaScript or TypeScript app can also run on Bun, on Deno or in a hardened Node.js image, built
+from a Dockerfile OpsCrew writes for it. OpsCrew proposes that and never switches by itself: see
 [JavaScript runtimes](js-runtimes.md).
 
 ## The comparison behind the order

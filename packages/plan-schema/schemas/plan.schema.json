@@ -560,7 +560,7 @@
             },
             "jsRuntime": {
               "type": "string",
-              "enum": []
+              "enum": ["node", "bun", "deno"]
             },
             "denoPermissions": {
               "type": "array",
@@ -7503,7 +7503,7 @@
                 },
                 "jsRuntime": {
                   "type": "string",
-                  "enum": []
+                  "enum": ["node", "bun", "deno"]
                 },
                 "denoPermissions": {
                   "type": "array",

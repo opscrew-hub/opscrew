@@ -1,12 +1,11 @@
 # JavaScript runtimes: Node.js, Bun and Deno
 
-**No runtime on this page is available yet.** OpsCrew takes a runtime only once its tests have
-passed on amd64 and arm64, and that is still to come for all three. Until then design refuses
-`jsRuntime`, proposes nothing, and builds your app as
-[How OpsCrew builds your app's image](builders.md) describes. The rest of this page says what each
-runtime does once a release takes it.
+Every runtime on this page is available: OpsCrew takes a runtime only once its tests have passed
+on amd64 and arm64, and all three have. A plan without `jsRuntime` is built and served exactly as
+before, as [How OpsCrew builds your app's image](builders.md) describes, until you choose a runtime
+yourself.
 
-A plan without `jsRuntime` is built and served exactly as before, also after that.
+The three are tested as images in Docker so far, not on a live server.
 
 ## The runtimes
 
@@ -26,10 +25,9 @@ This page is about server targets. A design for a managed cloud does not read th
 
 ## Choosing a runtime
 
-OpsCrew never switches the runtime by itself. Once a release takes the runtime your app is written
-for, `npx opscrew design` proposes it, with the command and the lines `opscrew/plan.yaml` would
-change. It proposes none when you chose another builder yourself or the repository has its own
-Dockerfile.
+OpsCrew never switches the runtime by itself. `npx opscrew design` proposes the one your app is
+written for, with the command and the lines `opscrew/plan.yaml` would change. It proposes none when
+you chose another builder yourself or the repository has its own Dockerfile.
 
 ```bash
 npx opscrew design --set build.jsRuntime=bun
@@ -255,8 +253,8 @@ repository, not only the app's own folder. Revoke that token and give the new on
 | `js-runtime/unfrozen-install` | an install that may take other versions than the lockfile's |
 | `js-runtime/node-env` | `NODE_ENV` missing, or not `production`; not asked of an image for development, such as `Dockerfile.dev` |
 
-This works today, whether or not a runtime is available. It reads the Dockerfile only: the flags of
-a task that `deno task` runs are in `deno.json`, where the scan doesn't look.
+It reads the Dockerfile only: the flags of a task that `deno task` runs are in `deno.json`, where the
+scan doesn't look.
 
 ## Changing a setting later
 

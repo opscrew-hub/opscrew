@@ -1,9 +1,15 @@
 // Feature 086 (T8607): `opscrew design` for an app with a JavaScript runtime, and what adapt
-// renders of it. The release's own gate is empty, so each test opens it for itself.
+// renders of it. `open` lets every runtime through the release gate, whatever the release's own
+// holds; the tests that empty it keep what design does for a release that takes none.
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
-import { JS_RUNTIMES, type ProjectFacts, writeArtifact } from "@opscrew/plan-schema";
+import {
+  ENABLED_JS_RUNTIMES,
+  JS_RUNTIMES,
+  type ProjectFacts,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { setEnabledJsRuntimesForTests } from "@opscrew/plan-schema/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderDockerFiles } from "../adapt/build-files";
@@ -183,7 +189,9 @@ describe("design: JavaScript runtimes (086)", () => {
     ["Oak", OAK, "deno"],
     ["Express", EXPRESS, "node"],
   ])("only proposes a runtime for %s, with the plan diff", async (_name, source, runtime) => {
+    restore = setEnabledJsRuntimesForTests([]);
     const closed = await design(await setup(source));
+    restore();
     open();
     const deps = await setup(source);
     const { plan } = await design(deps);
@@ -192,6 +200,25 @@ describe("design: JavaScript runtimes (086)", () => {
     expect(deps.reporter.text()).toContain(`opscrew design --set build.jsRuntime=${runtime}`);
     expect(deps.reporter.text()).toContain(`+ app.build.jsRuntime: ${runtime}`);
   });
+
+  it.each([
+    ["Elysia", ELYSIA, "bun"],
+    ["Oak", OAK, "deno"],
+    ["Express", EXPRESS, "node"],
+  ])(
+    "leaves %s planned before the gate opened as it was, and only proposes",
+    async (_name, source, runtime) => {
+      expect(ENABLED_JS_RUNTIMES).toEqual(JS_RUNTIMES);
+      restore = setEnabledJsRuntimesForTests([]);
+      const deps = await setup(source);
+      const before = await design(deps);
+      restore();
+      restore = undefined;
+      const after = await design(deps);
+      expect(after.plan).toEqual(before.plan);
+      expect(deps.reporter.text()).toContain(`opscrew design --set build.jsRuntime=${runtime}`);
+    },
+  );
 
   it("says nothing and takes no runtime while the release gate is empty", async () => {
     restore = setEnabledJsRuntimesForTests([]);

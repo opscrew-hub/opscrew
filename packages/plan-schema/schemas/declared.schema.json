@@ -424,7 +424,7 @@
             "jsRuntime": {
               "description": "The runtime of the JavaScript app's image; left out, the app builds as it did before.",
               "type": "string",
-              "enum": []
+              "enum": ["node", "bun", "deno"]
             },
             "denoPermissions": {
               "description": "What Deno allows the app: \"net\", \"env\", \"read\" or \"write\", each alone or with a list, such as \"net=0.0.0.0:3000\". Only with jsRuntime \"deno\".",

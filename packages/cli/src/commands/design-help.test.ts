@@ -60,9 +60,10 @@ describe("opscrew design --set's help", () => {
     expect(setHelp()).toContain(`${fields}; e.g. build.rubyRuntime=falcon)`);
   });
 
-  it("names the JavaScript build setting, with no example while no runtime is available (086)", () => {
+  it("names the JavaScript build setting, with a runtime of this release, and no example without one (086)", () => {
     expect(JS_SET_FIELDS).toEqual(["jsRuntime"]);
     const fields = "a JavaScript app's build (build.<setting>=<value>, for build.jsRuntime";
+    expect(setHelp()).toContain(`${fields}; e.g. build.jsRuntime=node)`);
     restore = setEnabledJsRuntimesForTests([]);
     expect(setHelp()).toContain(
       `${fields}, once a JavaScript runtime is available: this release takes none yet)`,
