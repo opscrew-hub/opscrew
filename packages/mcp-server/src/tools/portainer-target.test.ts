@@ -435,6 +435,11 @@ describe("the MCP tools for the user's existing Portainer", () => {
       `Plan of the app's bucket (object storage), with its own hash ${BUCKET_HASH}:`,
     );
     expect(text).toContain("cloudflare_r2_bucket.this");
+    // No policy check covers a bucket's plan: never "0 passed, 0 failed", as if it were clean.
+    expect(text).toContain(
+      "Security policies: no automated policy check covers this plan's resources. Show the user each one above before they approve.",
+    );
+    expect(text).not.toContain("0 passed, 0 failed");
     expect(text).toContain(`call opscrew_apply with storagePlanHash ${BUCKET_HASH}`);
     expect(text).toContain(`opscrew provision --approve ${BUCKET_HASH}`);
     expect(text).toContain(
