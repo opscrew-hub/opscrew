@@ -413,11 +413,7 @@ describe("Google Cloud autoscaling at its most instances (issue #531)", () => {
         return new Response(JSON.stringify({ timeSeries: [{ points }] }), { status });
       },
       env: { GOOGLE_CLOUD_PROJECT: "acme-123", GOOGLE_OAUTH_ACCESS_TOKEN: "ya29.test" },
-      redactor: {
-        redact: (text: string) => text,
-        addLiteral: () => undefined,
-        addPattern: () => undefined,
-      },
+      redactor,
       now: () => new Date(now),
     });
     const found = await connector.readScaling?.({
