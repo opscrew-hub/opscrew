@@ -52,6 +52,7 @@ import {
 import { firstAppPaths } from "../shares/reference";
 import { fakeCloudflare, SERVER_IPV4, testPlan } from "./deploy";
 import { createTestPhaseDeps, ScriptedRunner, type TestPhaseDeps } from "./deps";
+import { applyPlatformRunners } from "./platform-runners";
 import { noProviderSchemas, plainStateResources } from "./state";
 
 /** The user's own server: a documentation address (RFC 5737), public. */
@@ -909,6 +910,10 @@ export class FakeHostServer implements HostAdapterApi {
     if (changes.some((step) => step.id === "sshd" || step.id === "ufw")) {
       record.verified = await options.verifyLogin();
     }
+    this.facts = {
+      ...this.facts,
+      runners: await applyPlatformRunners(this.facts.runners, plan, options),
+    };
     if (plan.purpose === "teardown") this.facts = tornDownFacts(this.facts, plan);
     else if (plan.purpose === "undo") this.facts = undoneFacts(this.facts, plan);
     else if (paramsOf(plan, "app-record") !== undefined) {

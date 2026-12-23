@@ -14,10 +14,12 @@ import { SECRET_FILE_PATTERNS } from "../docker";
 import { supercronicAdd } from "../docker/stacks";
 import { ACTIONS, IMAGES, TOOLS, toolDownloadUrl } from "../pins";
 import { railpackLaravel } from "../railpack-laravel";
+import { onForge } from "./forgejo-gitea";
 import {
   buildArch,
   buildRunner,
   buildsOnRunner,
+  cpuCheck,
   DEPLOY_SECRETS,
   DIGEST_REF_PATTERN,
   DOCKER_CONTEXT_HOST,
@@ -774,7 +776,10 @@ function railpackSteps(plan: DeployPlan): string[] {
   ];
 }
 
-/** Checks the final digest and records `<name>@<digest>` as `ref`, which every deploy uses. */
+/**
+ * Checks the final digest and records `<name>@<digest>` as `ref`, which every deploy uses. On
+ * Forgejo and Gitea, whose older versions show no run summaries, the step's log names it too.
+ */
 function record(plan: DeployPlan): string[] {
   const tag = commitTag(plan, "$GITHUB_SHA");
   return [
@@ -792,6 +797,7 @@ function record(plan: DeployPlan): string[] {
       "fi",
       'echo "ref=$ref" >> "$GITHUB_OUTPUT"',
       `echo "Pushed \\\`$NAME:${tag}\\\` as \\\`$ref\\\`." >> "$GITHUB_STEP_SUMMARY"`,
+      ...(onForge(plan) ? [`echo "Pushed $NAME:${tag} as $ref."`] : []),
     ]),
   ];
 }
@@ -903,6 +909,9 @@ export function buildReads(
  * and Railpack go into the job's temp folder, through Docker off Linux ({@link installTool}). It
  * first moves the Docker settings into the job's temp folder ({@link OWN_DOCKER_CONFIG}), and its
  * checkout keeps the job's token out of the runner's kept workspace.
+ *
+ * On Forgejo and Gitea, whose `ubuntu-latest` runner can have any CPU, it first checks that it is
+ * the server's ({@link cpuCheck}).
  */
 export function buildJob(plan: DeployPlan, condition: string, needs?: string): string[] {
   const builder = plan.app.build?.builder;
@@ -923,6 +932,18 @@ export function buildJob(plan: DeployPlan, condition: string, needs?: string): s
     permissions: ["contents: read", "packages: write"],
     outputs: ["image: ${{ steps.final.outputs.ref }}", "tag: ${{ steps.image.outputs.image }}"],
     steps: [
+      ...(own || plan.cicd.provider === "github-actions"
+        ? []
+        : [
+            "- name: Check the runner's CPU",
+            ...run([
+              cpuCheck(
+                plan,
+                (cpu) =>
+                  `Give the ubuntu-latest label to an ${cpu} runner instead, then run the job again.`,
+              ),
+            ]),
+          ]),
       ...(own ? OWN_DOCKER_CONFIG : []),
       `- uses: ${ACTIONS.checkout}`,
       ...(own ? ["  with:", "    persist-credentials: false"] : []),

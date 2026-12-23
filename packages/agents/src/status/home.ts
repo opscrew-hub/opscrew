@@ -17,6 +17,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { HOME_ADDRESS_LABEL } from "../home/network";
 import { AWAY_FROM_HOME, type HomeServerRead, readHomeServer as readHome } from "../home/server";
+import { outsideCheckByHand } from "../home/texts";
 import { UPDATER_TOKEN_VAR } from "../home/token";
 import type { OwnServerServices } from "../provision/types";
 import type { OwnHome } from "../shared/server-record";
@@ -208,11 +209,12 @@ export interface HomeStatusInput {
 export function homeStatusLines(input: HomeStatusInput): string[] {
   const { plan, home, read, now, flags } = input;
   const check = home?.outsideCheck;
+  const byHand = outsideCheckByHand(plan);
   const updater = plan.dns.provider === "cloudflare";
   if ("away" in read) {
     const last =
       check === undefined
-        ? `No check from outside your home yet: \`opscrew verify${flags}\` runs it.`
+        ? (byHand ?? `No check from outside your home yet: \`opscrew verify${flags}\` runs it.`)
         : `Last outside check: ${outsideCheckText(check, now)}.`;
     return [
       `${upperFirst(AWAY_FROM_HOME)}, so ${updater ? "its updater" : "it"} can't be read from here. ${last}`,
@@ -242,7 +244,9 @@ export function homeStatusLines(input: HomeStatusInput): string[] {
     row(
       "Outside",
       check === undefined
-        ? `not checked yet: \`opscrew verify${flags}\` checks from GitHub's machines`
+        ? byHand === undefined
+          ? `not checked yet: \`opscrew verify${flags}\` checks from GitHub's machines`
+          : `not checked. ${byHand}`
         : `checked ${outsideCheckText(check, now)}`,
     ),
   ];

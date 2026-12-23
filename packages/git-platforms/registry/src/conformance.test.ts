@@ -1,4 +1,5 @@
 import { GIT_PLATFORM_CONTRACT_VERSION } from "@opscrew/contracts";
+import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
@@ -154,6 +155,196 @@ describe("@opscrew/git-platforms registry conformance", () => {
     expect(() => gitPlatform("unknown")).toThrow(/does not support the git platform "unknown"/);
     expect(() => gitPlatformByCicdProvider("unknown-ci")).toThrow(
       /does not recognise the CI\/CD provider "unknown-ci"/,
+    );
+  });
+});
+
+/** Feature 102: what publishing needs of a platform, as each one's API spells it. */
+const PUBLISHING = {
+  github: {
+    base: "https://api.github.com",
+    own: "POST /user/repos",
+    org: "POST /orgs/acme/repos",
+    repo: "/repos/acme/shop",
+    created: {
+      full_name: "acme/shop",
+      private: true,
+      default_branch: "main",
+      html_url: "https://github.com/acme/shop",
+    },
+    body: { name: "shop", private: true, auto_init: false },
+    taken: {
+      status: 422,
+      body: {
+        message: "Repository creation failed.",
+        errors: [{ message: "name already exists on this account" }],
+      },
+    },
+    takenText: /name already exists on this account/,
+    scope: /repo scope/,
+    states: [
+      [{ "/repos/acme/shop": { status: 404, body: {} } }, undefined],
+      [
+        {
+          "/repos/acme/shop": { body: {} },
+          "/repos/acme/shop/commits": {
+            status: 409,
+            body: { message: "Git Repository is empty." },
+          },
+        },
+        true,
+      ],
+      [{ "/repos/acme/shop": { body: {} }, "/repos/acme/shop/commits": { body: [{}] } }, false],
+    ],
+  },
+  gitlab: {
+    base: "https://gitlab.com/api/v4",
+    own: "POST /projects",
+    org: "POST /projects",
+    repo: "/projects/acme%2Fshop",
+    created: {
+      id: 7,
+      path_with_namespace: "acme/shop",
+      visibility: "private",
+      default_branch: null,
+      web_url: "https://gitlab.com/acme/shop",
+    },
+    body: {
+      name: "shop",
+      path: "shop",
+      visibility: "private",
+      initialize_with_readme: false,
+    },
+    orgBody: { namespace_id: 42 },
+    taken: { status: 400, body: { message: { path: ["has already been taken"] } } },
+    takenText: /already taken/,
+    scope: /api scope/,
+    states: undefined,
+  },
+  ...Object.fromEntries(
+    (
+      [
+        ["forgejo", "codeberg.org"],
+        ["gitea", "gitea.com"],
+      ] as const
+    ).map(([id, host]) => [
+      id,
+      {
+        base: `https://${host}/api/v1`,
+        own: "POST /user/repos",
+        org: "POST /orgs/acme/repos",
+        repo: "/repos/acme/shop",
+        created: {
+          id: 7,
+          full_name: "acme/shop",
+          private: true,
+          default_branch: "main",
+          html_url: `https://${host}/acme/shop`,
+        },
+        body: { name: "shop", private: true, auto_init: false },
+        taken: {
+          status: 409,
+          body: { message: "The repository with the same name already exists." },
+        },
+        takenText: /already taken/,
+        scope: /write:user and write:repository/,
+        states: undefined,
+      },
+    ]),
+  ),
+} as const;
+
+describe("publishing to a git platform (feature 102)", () => {
+  const clientOf = (id: string, routes: Parameters<typeof fakeFetch>[0]) => {
+    const spec = PUBLISHING[id as keyof typeof PUBLISHING];
+    const platform = gitPlatform(id);
+    const token = fakeSecret("generic-password", id);
+    const { fetch, calls } = fakeFetch(routes, { base: spec.base });
+    const { client } = platform.createConnector({ token, host: platform.defaultHost, fetch });
+    if (client?.createRepository === undefined || client.repositoryIsEmpty === undefined) {
+      throw new Error(`${id} can't be published to`);
+    }
+    const create = client.createRepository.bind(client);
+    const isEmpty = client.repositoryIsEmpty.bind(client);
+    return { spec, create, isEmpty, calls, token, host: platform.defaultHost };
+  };
+
+  it("has both operations on the four platforms, and neither on the others", () => {
+    for (const platform of GIT_PLATFORMS) {
+      const { client } = platform.createConnector({
+        token: "x",
+        fetch: async () => new Response(),
+      });
+      const both = platform.id in PUBLISHING;
+      expect(client?.createRepository !== undefined, platform.id).toBe(both);
+      expect(client?.repositoryIsEmpty !== undefined, platform.id).toBe(both);
+    }
+  });
+
+  it.each(Object.keys(PUBLISHING))("%s: creates a private, empty repository", async (id) => {
+    const { spec, create, calls } = clientOf(id, {
+      [PUBLISHING[id as keyof typeof PUBLISHING].own]: {
+        status: 201,
+        body: PUBLISHING[id as keyof typeof PUBLISHING].created,
+      },
+      [PUBLISHING[id as keyof typeof PUBLISHING].org]: {
+        status: 201,
+        body: PUBLISHING[id as keyof typeof PUBLISHING].created,
+      },
+      "GET /namespaces/acme": { body: { id: 42 } },
+    });
+    expect(await create({ name: "shop" })).toMatchObject({
+      fullPath: "acme/shop",
+      visibility: "private",
+      private: true,
+    });
+    expect(calls.map((call) => [`${call.method} ${call.path}`, call.body])).toEqual([
+      [spec.own, spec.body],
+    ]);
+    await create({ owner: "acme", name: "shop" });
+    const last = calls.at(-1);
+    expect(`${last?.method} ${last?.path}`).toBe(spec.org);
+    expect(last?.body).toEqual({ ...spec.body, ...("orgBody" in spec ? spec.orgBody : {}) });
+  });
+
+  it.each(Object.keys(PUBLISHING))("%s: says plainly why it created nothing", async (id) => {
+    const { own, taken, takenText, scope } = PUBLISHING[id as keyof typeof PUBLISHING];
+    const refused = clientOf(id, { [own]: [taken, { status: 403, body: { message: "no" } }] });
+    await expect(refused.create({ name: "shop" })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(takenText),
+      hint: expect.stringContaining("--name"),
+    });
+    const error = await refused.create({ name: "shop" }).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "CREDENTIALS_INVALID",
+      hint: expect.stringMatching(scope),
+    });
+    expect(JSON.stringify(error)).not.toContain(refused.token);
+  });
+
+  it.each(Object.keys(PUBLISHING))("%s: tells absent, empty and used apart", async (id) => {
+    const { states, repo, created } = PUBLISHING[id as keyof typeof PUBLISHING];
+    const field = id === "gitlab" ? "empty_repo" : "empty";
+    const cases = states ?? [
+      [{ [repo]: { status: 404, body: {} } }, undefined],
+      [{ [repo]: { body: { ...created, [field]: true } } }, true],
+      [{ [repo]: { body: { ...created, [field]: false } } }, false],
+      [{ [repo]: { body: created } }, false],
+    ];
+    for (const [routes, expected] of cases) {
+      const { isEmpty, host } = clientOf(id, routes as Parameters<typeof fakeFetch>[0]);
+      const remote = { host, owner: "acme", repo: "shop", fullPath: "acme/shop" };
+      expect(await isEmpty(remote)).toBe(expected);
+    }
+  });
+
+  it("names a missing group or organisation", async () => {
+    const gitlab = clientOf("gitlab", { "/namespaces/acme": { status: 404, body: {} } });
+    await expect(gitlab.create({ owner: "acme", name: "shop" })).rejects.toThrow(/no group acme/);
+    const gitea = clientOf("gitea", { "/orgs/acme/repos": { status: 404, body: {} } });
+    await expect(gitea.create({ owner: "acme", name: "shop" })).rejects.toThrow(
+      /no organisation acme/,
     );
   });
 });

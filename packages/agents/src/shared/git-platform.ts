@@ -5,9 +5,16 @@ import type {
   GitPlatformRemote,
 } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
-import { detectGitPlatform, GIT_PLATFORMS } from "@opscrew/git-platforms";
+import {
+  detectGitPlatform,
+  GIT_PLATFORMS,
+  gitPlatformByCicdProvider,
+} from "@opscrew/git-platforms";
+import { forgeHosts, onForge } from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { gitClient } from "./github";
+import { planFile } from "../runners/words";
+import { gitClient, githubCoordinates } from "./github";
 
 type GitPlatformDeps = Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor">;
 
@@ -52,10 +59,131 @@ export async function requireGitPlatformRemote(
   );
 }
 
+/** `owner` and `repo` of `plan`'s repository, from the `origin` remote on the plan's platform. */
+export async function repositoryOf(
+  deps: GitPlatformDeps,
+  plan: Pick<DeployPlan, "cicd">,
+): Promise<{ owner: string; repo: string }> {
+  if (plan.cicd.provider === "github-actions") return githubCoordinates(gitClient(deps));
+  const { remote } = await requireGitPlatformRemote(deps);
+  return { owner: remote.owner, repo: remote.repo };
+}
+
+/** Whether `remote` is on `host`, whose https port an SSH address doesn't give. */
+const isOn = (remote: Pick<GitPlatformRemote, "host">, host: string) =>
+  remote.host === host || remote.host === host.replace(/:\d+$/, "");
+
+/**
+ * Stops (`PHASE_PRECONDITION`, before any change) when a Forgejo or Gitea plan's workflow would use
+ * another instance (`cicd.host`, or without it the platform's public one) than the one `remote` is
+ * on, naming the value to set. The other platforms' pipelines take the host from their own run.
+ */
+function requireInstanceHost(
+  plan: Pick<DeployPlan, "app" | "environment" | "cicd">,
+  remote: Pick<GitPlatformRemote, "host">,
+): void {
+  if (!onForge(plan)) return;
+  const { host } = forgeHosts(plan);
+  if (isOn(remote, host)) return;
+  const names =
+    plan.cicd.host === undefined
+      ? `${planFile(plan)} has no cicd.host, so its workflow would use ${host}`
+      : `cicd.host in ${planFile(plan)} is ${host}`;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The repository's origin is on ${remote.host}, but ${names}. Nothing was changed.`,
+    { hint: `Set cicd.host to ${remote.host} in ${planFile(plan)}, then run the command again.` },
+  );
+}
+
+/**
+ * The platform and the `origin` remote of `plan`'s repository. Stops (`PHASE_PRECONDITION`, before
+ * any change) when origin is on another platform than the plan's, then when it is on another
+ * Forgejo or Gitea instance ({@link requireInstanceHost}).
+ */
+export async function requirePlanRemote(
+  deps: GitPlatformDeps,
+  plan: Pick<DeployPlan, "app" | "environment" | "cicd">,
+): Promise<{ platform: GitPlatformDefinition; remote: GitPlatformRemote }> {
+  const expected = gitPlatformByCicdProvider(plan.cicd.provider);
+  const { platform, remote } = await requireGitPlatformRemote(deps);
+  if (platform.id !== expected.id) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The plan targets ${expected.displayName} (${plan.cicd.provider}), but origin points to ${platform.displayName} (${remote.host}/${remote.fullPath}).`,
+      { hint: expected.texts.remoteFixHint },
+    );
+  }
+  requireInstanceHost(plan, remote);
+  return { platform, remote };
+}
+
+/**
+ * `plan` with `cicd.host` set to the Forgejo or Gitea instance the `origin` remote is on, when that
+ * isn't the platform's public one and the plan names none; otherwise `plan` as it is.
+ */
+export async function withInstanceHost(
+  deps: GitPlatformDeps,
+  plan: DeployPlan,
+): Promise<DeployPlan> {
+  if (!onForge(plan) || plan.cicd.host !== undefined) return plan;
+  const detected = await detectProjectGitPlatform(deps).catch(() => undefined);
+  if (
+    detected === undefined ||
+    detected.platform.cicdProvider !== plan.cicd.provider ||
+    isOn(detected.remote, forgeHosts(plan).host)
+  ) {
+    return plan;
+  }
+  return { ...plan, cicd: { ...plan.cicd, host: detected.remote.host } };
+}
+
+/**
+ * The warnings of a plan for a repository that isn't on GitHub, for the settings OpsCrew does
+ * nothing about there: signing and deploy tags. Forgejo's and Gitea's plans can't have them on.
+ */
+export function gitHubOnlySettingWarnings(
+  plan: Pick<DeployPlan, "app" | "environment" | "cicd" | "supplyChain">,
+): string[] {
+  const { provider, deployTags } = plan.cicd;
+  if (provider === "github-actions") return [];
+  const { displayName } = gitPlatformByCicdProvider(provider);
+  const file = planFile(plan);
+  return [
+    ...(plan.supplyChain.sign
+      ? [
+          `Images are NOT signed, although supplyChain.sign is true in ${file}: OpsCrew signs images only for a repository on GitHub so far, and this one is on ${displayName}. Set supplyChain.sign to false to turn this message off.`,
+        ]
+      : []),
+    ...(deployTags.enabled
+      ? [
+          `Deploys are not tagged, although cicd.deployTags.enabled is true in ${file}: OpsCrew tags deploys only for a repository on GitHub so far, and this one is on ${displayName}. Set cicd.deployTags.enabled to false to turn this message off.`,
+        ]
+      : []),
+  ];
+}
+
+/**
+ * The name of the platform the project deploys from when that isn't GitHub: the plan's, else the
+ * `origin` remote's. `undefined` on GitHub, and while neither says.
+ */
+export async function platformBesideGitHub(
+  deps: GitPlatformDeps,
+  plan: Pick<DeployPlan, "cicd"> | undefined,
+): Promise<string | undefined> {
+  if (plan !== undefined && plan.cicd.provider !== "github-actions") {
+    return gitPlatformByCicdProvider(plan.cicd.provider).displayName;
+  }
+  const detected = await detectProjectGitPlatform(deps).catch(() => undefined);
+  return detected === undefined || detected.platform.cicdProvider === "github-actions"
+    ? undefined
+    : detected.platform.displayName;
+}
+
 /**
  * Builds the platform connector for `platform` (resolving its API token from `deps.env` or the
- * platform CLI; the connector registers the token with `deps.redactor`), for `remote` when known
- * (Azure DevOps checks its token in the remote's organisation).
+ * platform CLI, for that host only; the connector registers it with `deps.redactor`), for `remote`
+ * when known (Azure DevOps checks its token in the remote's organisation).
  */
 export async function gitPlatformConnectorFor(
   deps: Pick<PhaseDeps, "env" | "runner" | "redactor" | "fetch" | "version">,
@@ -63,7 +191,7 @@ export async function gitPlatformConnectorFor(
   host?: string,
   remote?: GitPlatformRemote,
 ): Promise<GitPlatformConnector> {
-  const token = await platform.resolveToken(deps.env, deps.runner);
+  const token = await platform.resolveToken(deps.env, deps.runner, host ?? remote?.host);
   return platform.createConnector({
     token,
     ...(host !== undefined ? { host } : {}),

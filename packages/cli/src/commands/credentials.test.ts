@@ -271,6 +271,7 @@ describe("opscrew credentials list", () => {
     for (const name of CREDENTIAL_TOKEN_NAMES) expect(rows.has(name), name).toBe(true);
     expect(rows.has("OPSCREW_HOME")).toBe(false);
     expect(rows.has("OPSCREW_APP_ENV_FILE")).toBe(false);
+    expect(rows.has("GITLAB_HOST")).toBe(false);
     expect(`${ctx.output}${ctx.errors}`).not.toContain(TOKEN);
     expect(`${ctx.output}${ctx.errors}`).not.toContain(OTHER);
   });

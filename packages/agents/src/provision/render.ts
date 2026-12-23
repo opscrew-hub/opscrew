@@ -3,6 +3,7 @@ import { exists, listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   additionsPath,
   homeMode,
+  onForge,
   type PreviewEnvTemplates,
   type RenderedFile,
   type RenderedFileKind,
@@ -49,6 +50,7 @@ import {
   type ServerAddress,
   serverlessName,
 } from "../shared";
+import { requireGitPlatformRemote, requirePlanRemote } from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord } from "../shared/own-server";
 import { isWordPressSite } from "../shared/wordpress-site";
@@ -156,6 +158,9 @@ export async function deploymentRenderContext(
   },
 ): Promise<RuntimeContext> {
   const { requirements, cloudflare, own, edge } = input;
+  // Every render of a Forgejo or Gitea workflow comes through here: never for another platform or
+  // instance.
+  if (onForge(input.plan)) await requirePlanRemote(deps, input.plan);
   const ownServer = input.plan.target.provider === "own";
   const server = hidesServerAddress(input.plan) || ownServer ? undefined : input.server;
   const others = await otherAppDirs(deps.paths);
@@ -251,7 +256,7 @@ async function ownServerSshPorts(
  * mode, or a Portainer subdomain), the tunnel connector's Compose file
  * (`opscrew/runtime/cloudflared/compose.yaml`, which runs on the server), with origin TLS on a
  * server `pull.pem`, the client certificate (`values`) the site trusts, and on a server at home
- * the outside check's workflow (`renderOutsideCheckWorkflow`), one file every app of the
+ * the outside check's workflow (`renderOutsideCheckWorkflow`, on GitHub), one file every app of the
  * repository at home shares.
  *
  * A preview environment (ADR 0026), rendered with its env templates `previews.templates` (without
@@ -301,7 +306,9 @@ export function deploymentFiles(
   if (ctx.originTls !== undefined && plan.target.provider !== "portainer") {
     files.push(pullPemFile(plan, values));
   }
-  if (homeMode(plan)) files.push(renderOutsideCheckWorkflow());
+  if (homeMode(plan) && plan.cicd.provider === "github-actions") {
+    files.push(renderOutsideCheckWorkflow());
+  }
   return files;
 }
 
@@ -491,7 +498,10 @@ export async function deploymentPreviewContext(
   } = {},
 ) {
   const git = await requireGitRepo(deps);
-  const github = await githubCoordinates(git);
+  const onGitHub = plan.cicd.provider === "github-actions";
+  const github = onGitHub
+    ? await githubCoordinates(git)
+    : (await requireGitPlatformRemote(deps)).remote;
   const cloudflare = await setupCloudflare(deps, plan, options.services ?? {}, {
     foreignRecords: options.foreignRecords ?? "stop",
   });
@@ -502,7 +512,7 @@ export async function deploymentPreviewContext(
     ...(options.createDeployKey !== undefined ? { createDeployKey: options.createDeployKey } : {}),
     agentGitHub: async () => {
       const api = options.services?.github;
-      if (api === null) return undefined;
+      if (api === null || !onGitHub) return undefined;
       const client = api ?? (await githubClientFromToken(deps));
       return client === undefined ? undefined : { api: client, ...github };
     },

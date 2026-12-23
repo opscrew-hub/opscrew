@@ -81,6 +81,16 @@ describe("the deploy-setup pull request of an app at home", () => {
     ]);
   });
 
+  it("leaves the outside check out for a repository that isn't on GitHub", () => {
+    const cicd = { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" };
+    const body = deploySetupPullRequestBody(
+      DeployPlanSchema.parse({ ...homePlan(), cicd }),
+      "1.2.3",
+    );
+    expect(body).not.toContain("opscrew-outside-check.yml");
+    expect(routerLines(body)).not.toEqual([]);
+  });
+
   it("names neither the check nor the router for a server that isn't at home, and the environment in the command", () => {
     const body = deploySetupPullRequestBody(ownPlan(), "1.2.3");
     expect(body).not.toContain("opscrew-outside-check.yml");

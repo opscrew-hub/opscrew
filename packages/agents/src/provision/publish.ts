@@ -257,7 +257,7 @@ export function deploySetupPullRequestBody(
     arrives.promoted
       ? `- \`${plan.cicd.workflowPath}\`: deploys ${arrives.text}, rolling back when the health check fails.`
       : `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to GitHub Container Registry and deploys it on ${arrives.text}, rolling back when the health check fails.`,
-    ...(home ? [outsideCheckLine(flag)] : []),
+    ...(home && plan.cicd.provider === "github-actions" ? [outsideCheckLine(flag)] : []),
     `- \`${file}\`: the deployment plan. The server's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
     ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
     ...dependabotPullRequestLines(options.dependabot),

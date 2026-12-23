@@ -684,6 +684,24 @@ describe("componentStatusReport with the figures", () => {
     expect(flag?.fix).toContain("rollback image");
   });
 
+  it("names the image on origin's own instance for a repository on a self-hosted GitLab (102)", async () => {
+    const base = await serverDeps();
+    const url = "git@gitlab.example.com:team/apps/shop.git\n";
+    const runner = new ScriptedRunner((_command, args) => ({
+      exitCode: 0,
+      stdout: args.includes("get-url") ? url : "true\n",
+      stderr: "",
+    }));
+    const deps = { ...base, runner, env: { ...base.env, GITLAB_HOST: "gitlab.example.com" } };
+    const cicd = { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" };
+    const plan = DeployPlanSchema.parse({ ...withWorker(), cicd });
+    const ssh = shell(serverOutput("x"));
+    const reading = await readResources(deps, plan, { services: { remote: ssh.remote } });
+    expect(reading.flags[0]?.fix).toContain(
+      "`docker images registry.gitlab.example.com/team/apps/shop`",
+    );
+  });
+
   it("matches the exact image repository built by every CI/CD provider and registry pair", () => {
     const base = withWorker();
     const git = { owner: "Acme", repo: "Shop_Web" };
@@ -702,6 +720,8 @@ describe("componentStatusReport with the figures", () => {
       },
     });
     expect(appImageRepository(gitlab, git)).toBe("registry.gitlab.com/acme/shop_web");
+    const selfManaged = { ...gitlab, cicd: { ...gitlab.cicd, host: "gitlab.example.com:8443" } };
+    expect(appImageRepository(selfManaged, git)).toBe("registry.gitlab.example.com/acme/shop_web");
     const gitlabCustom = DeployPlanSchema.parse({
       ...gitlab,
       cicd: { ...gitlab.cicd, registryHost: "registry.example.com" },

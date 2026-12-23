@@ -50,6 +50,11 @@ export interface InterviewContext {
    */
   repositoryPrivate?: boolean;
   /**
+   * The name of the platform the repository is on when that isn't GitHub: the questions about
+   * signing and deploy tags, which work only on GitHub, are then not asked.
+   */
+  platform?: string;
+  /**
    * The server-less targets that fit the app (`serverlessTargetsFor`), which the provider question
    * offers; none without it.
    */
@@ -154,7 +159,8 @@ function candidateHint(facts: ProjectFacts, dir: string): string | undefined {
  * hosting account when the environment reaches one (`context.hosting`, whose follow-ups come from
  * `hostingAnswers`); they ignore the region too. It defaults to the previous answer, then `context.inferredProvider`, then
  * `hetzner`. The last two offer image signing (saying what a private repository makes public,
- * from `context.repositoryPrivate`) and deploy tags, both off by default. The questions about the
+ * from `context.repositoryPrivate`) and deploy tags, both off by default and only for a repository on
+ * GitHub (`context.platform`). The questions about the
  * app's components (its hosted services, its workers' commands) come from
  * `buildComponentQuestions`. Every question is validated with `QuestionSchema`.
  */
@@ -376,6 +382,7 @@ export function buildQuestions(
     );
   }
 
+  if (context.platform !== undefined) return questions.map((q) => QuestionSchema.parse(q));
   const publicLog = signingPublicLog(context.repositoryPrivate);
   questions.push(
     {

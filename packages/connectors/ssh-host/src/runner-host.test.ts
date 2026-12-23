@@ -413,7 +413,7 @@ describe("a runner machine's teardown", () => {
   it("refuses a repository that is not a GitHub repository's URL", async () => {
     const facts = await inspectHost(machine());
     expect(() => planUndo(facts, { repositoryUrl: "acme/shop" }, REMOVE)).toThrow(
-      "The project's repository is not valid (repositoryUrl: must be https://github.com/<owner>/<repo>).",
+      "The project's repository is not valid (repositoryUrl: must be https://github.com/<owner>/<repo>, or https://<host>/<path> elsewhere).",
     );
   });
 });

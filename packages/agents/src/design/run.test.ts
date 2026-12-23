@@ -31,6 +31,7 @@ import {
   makeRequirements,
   nextPostgresFacts,
   offer,
+  ScriptedRunner,
   staticSpaFacts,
   type TestPhaseDeps,
 } from "../testing";
@@ -693,6 +694,93 @@ describe("runDesign", () => {
       pool: "linux-docker",
       workflowPath: ".azure-pipelines/opscrew-deploy-staging.yml",
     });
+  });
+
+  it("fills cicd.host in from the instance origin is on, and leaves Codeberg's out (102)", async () => {
+    const deps = await setup();
+    const designed = (await runDesign(deps, { catalog: euCatalog() })).plan;
+    const again = async (origin: string, cicd: Record<string, unknown> = {}) => {
+      const plan = DeployPlanSchema.parse({
+        ...designed,
+        cicd: {
+          provider: "forgejo-actions",
+          registry: "forgejo-registry",
+          branch: "main",
+          ...cicd,
+        },
+      });
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+      const later = await createTestPhaseDeps({
+        root: deps.paths.root,
+        env: { ...deps.env, FORGEJO_HOST: "git.example.com:3000" },
+        runner: new ScriptedRunner((_command, args) => ({
+          exitCode: 0,
+          stdout: args.includes("get-url") ? `${origin}\n` : "true\n",
+          stderr: "",
+        })),
+      });
+      return { plan, result: (await runDesign(later, { catalog: euCatalog() })).plan };
+    };
+    const own = await again("git@git.example.com:team/shop.git");
+    expect(own.result.cicd).toEqual({ ...own.plan.cicd, host: "git.example.com:3000" });
+    const codeberg = await again("https://codeberg.org/team/shop.git");
+    expect(codeberg.result.cicd).toEqual(codeberg.plan.cicd);
+    // One the user set stays: provision says when it isn't origin's.
+    const kept = await again("git@git.example.com:team/shop.git", { host: "code.example.com" });
+    expect(kept.result.cicd.host).toBe("code.example.com");
+  });
+
+  it("warns that signing and deploy tags do nothing off GitHub, and starts no new environment with them", async () => {
+    const deps = await setup();
+    const designed = (await runDesign(deps, { catalog: euCatalog() })).plan;
+    await writeArtifact(
+      "plan",
+      deps.paths.files.plan,
+      DeployPlanSchema.parse({
+        ...designed,
+        supplyChain: { sign: true },
+        cicd: {
+          provider: "gitlab-ci",
+          registry: "gitlab-registry",
+          branch: "main",
+          deployTags: { enabled: true },
+        },
+      }),
+    );
+    const later = await createTestPhaseDeps({ root: deps.paths.root, env: deps.env });
+    const again = (await runDesign(later, { catalog: euCatalog() })).plan;
+    expect(again.supplyChain.sign).toBe(true);
+    const warnings = later.reporter.lines.filter((l) => l.level === "warn").map((l) => l.message);
+    expect(warnings).toContain(
+      "Images are NOT signed, although supplyChain.sign is true in opscrew/plan.yaml: OpsCrew signs images only for a repository on GitHub so far, and this one is on GitLab. Set supplyChain.sign to false to turn this message off.",
+    );
+    expect(warnings.some((w) => w.startsWith("Deploys are not tagged, although"))).toBe(true);
+    // Answers given later turn neither on: the interview doesn't ask about them there.
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...again,
+      supplyChain: { sign: false },
+      cicd: { ...again.cicd, deployTags: { enabled: false, release: false } },
+    });
+    await writeArtifact(
+      "requirements",
+      deps.paths.files.requirements,
+      makeRequirements({
+        answeredAt: "2026-10-12T07:00:00.000Z",
+        signImages: true,
+        deployTags: "tag",
+      }),
+    );
+    const answered = (await runDesign(later, { catalog: euCatalog() })).plan;
+    expect(answered.supplyChain.sign).toBe(false);
+    expect(answered.cicd.deployTags.enabled).toBe(false);
+    const staging = await createTestPhaseDeps({
+      root: deps.paths.root,
+      env: deps.env,
+      environment: "staging",
+    });
+    const added = (await runDesign(staging, { catalog: euCatalog() })).plan;
+    expect(added.supplyChain.sign).toBe(false);
+    expect(added.cicd.deployTags.enabled).toBe(false);
   });
 
   it("keeps the renewal of a domain OpsCrew bought when it designs again (031 FR-3113)", async () => {

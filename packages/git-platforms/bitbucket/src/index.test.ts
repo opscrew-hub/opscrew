@@ -403,3 +403,43 @@ describe("BitbucketClient REST API 2.0", () => {
     ).toBe(true);
   });
 });
+
+describe("BitbucketClient lists of several pages", () => {
+  const remote = { host: "bitbucket.org", owner: "acme", repo: "shop", fullPath: "acme/shop" };
+  const page = (values: unknown[], next?: string) =>
+    new Response(JSON.stringify({ values, ...(next === undefined ? {} : { next }) }), {
+      status: 200,
+    });
+  const variable = { uuid: "{v1}", key: "OPSCREW_HOST", value: "", secured: true };
+  const client = (next: string) => {
+    const urls: string[] = [];
+    const fetch: typeof globalThis.fetch = async (input) => {
+      urls.push(String(input));
+      return urls.length === 1 ? page([], next) : page([variable]);
+    };
+    return { urls, api: new BitbucketClient({ token: fakeSecret("bitbucket-token"), fetch }) };
+  };
+
+  it("reads the next page at Bitbucket's API", async () => {
+    const next = "https://api.bitbucket.org/2.0/repositories/acme/shop/variables?page=2";
+    const { urls, api } = client(next);
+    expect(await api.secretExists(remote, "OPSCREW_HOST")).toBe(true);
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).toBe(next);
+  });
+
+  it("stops when the next page is anywhere else", async () => {
+    for (const next of [
+      "https://api.example.com/2.0/repositories/acme/shop/variables?page=2",
+      "https://api.bitbucket.org.example.com/2.0/variables?page=2",
+      "http://api.bitbucket.org/2.0/variables?page=2",
+    ]) {
+      const { urls, api } = client(next);
+      await expect(api.secretExists(remote, "OPSCREW_HOST"), next).rejects.toMatchObject({
+        code: "PROVIDER_ERROR",
+        message: expect.stringContaining("its next page isn't at Bitbucket's API"),
+      });
+      expect(urls).toHaveLength(1);
+    }
+  });
+});

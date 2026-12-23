@@ -15,6 +15,7 @@ import {
   createTestPhaseDeps,
   FakeEngine,
   FakeGitHub,
+  FakeGitPlatform,
   fakeCloudflare,
   fakeSharedCloudflare,
   HOST_KEY,
@@ -284,6 +285,44 @@ describe.skipIf(!findExecutable("git"))("provision with the scheduled check", ()
       expect(changed).toContain(`D\t${path}`);
     }
     expect(deps.reporter.text()).toContain("the pull request removes its files");
+  });
+
+  it("removes the check's files once the repository moved off GitHub (102)", async () => {
+    const { deps, handler, services, root, bare, git } = await setup();
+    await runProvision(deps, { services });
+    const paths = [
+      ".github/workflows/opscrew-check.yml",
+      "opscrew/check/check.json",
+      "opscrew/check/check.mjs",
+      // GitHub would still run it in a copy of the repository there.
+      ".github/workflows/opscrew-deploy.yml",
+    ];
+    for (const path of paths) expect(existsSync(join(root, path))).toBe(true);
+    await git(root, "remote", "set-url", "origin", "https://codeberg.org/acme/shop.git");
+    await git(root, "remote", "set-url", "--push", "origin", bare);
+    const cicd = { provider: "forgejo-actions", registry: "forgejo-registry", branch: "main" };
+    await writeArtifact(
+      "plan",
+      deps.paths.files.plan,
+      DeployPlanSchema.parse({ ...(await readArtifact("plan", deps.paths.files.plan)), cicd }),
+    );
+    await runProvision(deps, {
+      services: { ...services, github: null, gitPlatform: new FakeGitPlatform().client },
+    });
+    const changed = await git(root, "log", "-1", "--name-status", "--format=");
+    for (const path of paths) {
+      expect(existsSync(join(root, path))).toBe(false);
+      expect(changed).toContain(`D\t${path}`);
+    }
+    expect(existsSync(join(root, ".forgejo/workflows/opscrew-deploy.yml"))).toBe(true);
+    // The push approval tells what it deletes from what it writes.
+    const push = handler.requests.findLast((request) => request.kind === "git-push");
+    for (const path of paths) expect(push?.details).toContain(`  ${path} (deleted)`);
+    expect(push?.details).toMatch(/^ {2}\.forgejo\/workflows\/opscrew-deploy\.yml$/m);
+    expect(deps.reporter.text()).toContain("the pull request removes its files");
+    expect(deps.reporter.text()).toContain(
+      "The repository is on Forgejo now, so the pull request removes .github/workflows/opscrew-deploy.yml. The old repository on GitHub keeps its workflow and deploy secrets",
+    );
   });
 
   it("--plan-only shows and saves an existing server's check-key host plan, naming its hash", async () => {

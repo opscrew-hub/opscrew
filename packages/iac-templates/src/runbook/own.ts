@@ -372,6 +372,35 @@ function costCell(
 }
 
 /**
+ * How the site is checked from outside the home: by `opscrew verify` on GitHub's machines, or by
+ * hand for a repository that isn't on GitHub, where that check has no workflow.
+ */
+function outsideCheckText(plan: DeployPlan, verify: string): string[] {
+  const proof = "A request from inside your network is not proof: it can pass when";
+  if (plan.cicd.provider !== "github-actions") {
+    return [
+      `OpsCrew's own check from outside your network works only for a repository on GitHub so far, so \`${verify}\` skips it.`,
+      "Open the site on a phone with Wi-Fi turned off, over https:// and over http://. " + proof,
+      "visitors can't get in, or fail when they can. When a port doesn't answer, the cause is a missing forward, your",
+      "provider blocking the port, or a connection without a public IPv4 address. A Cloudflare Tunnel works on any of them.",
+    ];
+  }
+  return [
+    `\`${verify}\` runs \`.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}\` on GitHub's hosted runners, which request the site`,
+    `over HTTP and HTTPS from outside your network. ${proof}`,
+    "visitors can't get in, or fail when they can. When the check fails, it names the port; the cause is a missing",
+    "forward, your provider blocking the port, or a connection without a public IPv4 address, and OpsCrew can't tell",
+    "which. A Cloudflare Tunnel works on any of them.",
+    ...(usesCloudflare(plan) && plan.dns.proxied
+      ? [
+          'Behind the proxy, the HTTP result reads "Cloudflare answered on port 80": it proves the forward on port 80 only',
+          "when the zone sends plain-HTTP requests to the server.",
+        ]
+      : []),
+  ];
+}
+
+/**
  * The home section (FR-2902, R8, R11): the router's forwards, the address updater and what its
  * token can reach, SSH from the home network only, the outside check, and console recovery after
  * the home network is renumbered. It names commands, files and units, never an address: the LAN
@@ -453,17 +482,7 @@ function homeSection(plan: DeployPlan, environments: readonly string[] | undefin
     "",
     "### The outside check",
     "",
-    `\`${verify}\` runs \`.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}\` on GitHub's hosted runners, which request the site`,
-    "over HTTP and HTTPS from outside your network. A request from inside your network is not proof: it can pass when",
-    "visitors can't get in, or fail when they can. When the check fails, it names the port; the cause is a missing",
-    "forward, your provider blocking the port, or a connection without a public IPv4 address, and OpsCrew can't tell",
-    "which. A Cloudflare Tunnel works on any of them.",
-    ...(proxied
-      ? [
-          'Behind the proxy, the HTTP result reads "Cloudflare answered on port 80": it proves the forward on port 80 only',
-          "when the zone sends plain-HTTP requests to the server.",
-        ]
-      : []),
+    ...outsideCheckText(plan, verify),
     "",
     "### If SSH stops answering after your network changed",
     "",

@@ -18,6 +18,7 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import type { HostAdapterApi } from "../shared";
 import { freshFacts } from "./own";
+import { applyPlatformRunners } from "./platform-runners";
 
 /** The machine's address on the user's network (RFC 1918), which no plan or file may hold. */
 export const MACHINE_IPV4 = "192.168.1.30";
@@ -147,6 +148,7 @@ export class FakeRunnerMachine implements HostAdapterApi {
         }
       }
     }
+    f = { ...f, runners: await applyPlatformRunners(f.runners, plan, options) };
     f =
       plan.purpose === "undo"
         ? { ...f, record: null }

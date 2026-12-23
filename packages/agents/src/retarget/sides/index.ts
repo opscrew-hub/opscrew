@@ -62,6 +62,7 @@ export function moveSide(
         {
           ...(services.own !== undefined ? { own: services.own } : {}),
           ...(services.runnerGitHub !== undefined ? { runnerGitHub: services.runnerGitHub } : {}),
+          ...(services.gitPlatform !== undefined ? { gitPlatform: services.gitPlatform } : {}),
         },
         options,
       );

@@ -81,8 +81,11 @@ export {
   type UptimePlan,
   type UptimeState,
   uptimeEntryKey,
+  uptimeKeptNote,
   uptimeLabel,
+  uptimeName,
   uptimeReportKey,
+  uptimeRepository,
   uptimeSecretName,
   uptimeStateKey,
 } from "./uptime";

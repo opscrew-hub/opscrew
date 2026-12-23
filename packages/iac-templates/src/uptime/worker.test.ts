@@ -750,6 +750,25 @@ describe("the Worker's script", () => {
   });
 });
 
+describe("an entry of an Azure DevOps project or a GitLab subgroup (102)", () => {
+  it.each(["acme.2FMy.20Project/web/shop/prod", "group.2Fsub/web/shop/prod"])(
+    "checks %s and takes its server's report",
+    async (id) => {
+      const secret = `HOOK_${createHash("sha256").update(id).digest("hex").slice(0, 16)}`;
+      const repository = id.split("/").slice(0, 2).join("/");
+      const world = new World([id, entry({ repository, secret, servers: [LISTED] })]);
+      world.secrets = { [secret]: JSON.stringify({ url: WEBHOOK, report: reportHex }) };
+      world.answer(503);
+      expect(await world.send(report({ disk: WARN }), { id })).toBe(204);
+      expect(world.posts).toHaveLength(1);
+      expect(world.stored(`report:${id}/${SERVER}`)).toBeDefined();
+      await world.run();
+      expect(world.fetchesOf("shop.example.com")).toBe(1);
+      expect(world.state(id)).toBeDefined();
+    },
+  );
+});
+
 /** A disk at 87%: `warn`. */
 const WARN = { status: "warn", percent: 87, free: 5_368_709_120, total: 42_949_672_960 } as const;
 
