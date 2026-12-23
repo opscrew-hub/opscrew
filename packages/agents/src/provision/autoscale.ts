@@ -222,7 +222,7 @@ function poolCostOf(
 
 /** What the approval says about the workers the controller scales (feature 100). */
 function workerApprovalDetails(
-  plan: Pick<DeployPlan, "app" | "environment" | "servers" | "cost" | "scaling">,
+  plan: Pick<DeployPlan, "app" | "environment" | "servers" | "cost" | "scaling" | "processes">,
   interval: number,
   nowIso?: string,
 ): string[] {
@@ -234,7 +234,12 @@ function workerApprovalDetails(
   return [
     ...policy.workers.map(({ worker, backlog, ...w }) => {
       const cost = costs[worker];
-      return `Worker "${worker}" of ${plan.app.name}: minCopies=${w.minCopies}, maxCopies=${w.maxCopies}, copies on [${[APP_SERVER, ...w.copies].join(", ")}] in this order, backlog in ${backlog.unit} (more above ${backlog.scaleOutAbove}, fewer below ${backlog.scaleInBelow}, for ${backlog.sustainedSeconds}s), cooldownSeconds=${w.cooldownSeconds}s, monthlyShare=${w.monthlyShare.amount} ${w.monthlyShare.currency}/mo (its copy servers cost ${cost === undefined ? "an unknown amount" : `${cost.toFixed(2)} ${currency}`}), allowScaleInRemoval=${w.allowScaleInRemoval}. Backlog command, at most ${backlog.timeoutSeconds}s every ${interval}s: ${backlog.command}`;
+      const count = plan.processes.workers.find((p) => p.name === worker)?.count ?? 1;
+      const each =
+        count === 1
+          ? ""
+          : `, each copy ${count} containers (count: ${count}), so ${w.minCopies * count} to ${w.maxCopies * count} in all`;
+      return `Worker "${worker}" of ${plan.app.name}: minCopies=${w.minCopies}, maxCopies=${w.maxCopies}${each}, copies on [${[APP_SERVER, ...w.copies].join(", ")}] in this order, backlog in ${backlog.unit} (more above ${backlog.scaleOutAbove}, fewer below ${backlog.scaleInBelow}, for ${backlog.sustainedSeconds}s), cooldownSeconds=${w.cooldownSeconds}s, monthlyShare=${w.monthlyShare.amount} ${w.monthlyShare.currency}/mo (its copy servers cost ${cost === undefined ? "an unknown amount" : `${cost.toFixed(2)} ${currency}`}), allowScaleInRemoval=${w.allowScaleInRemoval}. Backlog command, at most ${backlog.timeoutSeconds}s every ${interval}s: ${backlog.command}`;
     }),
     `Workers' monthlyBudgetCap=${amount} ${currency}/mo; the environment costs ${total.amount.toFixed(2)} ${currency}/mo as of ${total.asOf}, whether a worker's copy runs or not: every server stays yours, so scaling workers saves no money.`,
     `A backlog command runs on server "${APP_SERVER}" in a container of its worker's own service, with that worker's image, values, network and memory limit. Whoever can change the app's image can change what the command does. OpsCrew keeps nothing it prints but one number.`,
@@ -254,7 +259,10 @@ function workerApprovalDetails(
  * autoscaling saves no money, and every approved policy bound + dated pricing figure.
  */
 export function autoscaleApprovalDetails(
-  plan: Pick<DeployPlan, "app" | "environment" | "target" | "servers" | "cost" | "scaling">,
+  plan: Pick<
+    DeployPlan,
+    "app" | "environment" | "target" | "servers" | "cost" | "scaling" | "processes"
+  >,
   options: { timerIntervalSec?: number; nowIso?: string } = {},
 ): string[] {
   const policy = plan.scaling?.autoscale;

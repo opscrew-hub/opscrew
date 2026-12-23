@@ -127,6 +127,15 @@ export const WORKER_BACKLOG_UNITS = ["jobs", "seconds"] as const;
 export type WorkerBacklogUnit = (typeof WORKER_BACKLOG_UNITS)[number];
 
 /**
+ * The controller's shell reads a threshold as plain digits: a smaller number is written `1e-7`,
+ * and finer steps than a millionth mean nothing for a queue.
+ */
+const BacklogThresholdSchema = z.number().finite().min(0.000001, {
+  message:
+    "must be at least 0.000001: a backlog is never below 0, so no copy would ever stop; use 1 to scale in on an empty queue",
+});
+
+/**
  * How a worker's backlog is read (feature 100): a command in the worker's own image and
  * environment that prints one non-negative number, and the thresholds that number is held against.
  */
@@ -135,11 +144,8 @@ export const WorkerBacklogSchema = z
     command: CommandLineSchema,
     /** For messages only: the number is compared the same way. */
     unit: z.enum(WORKER_BACKLOG_UNITS),
-    scaleOutAbove: z.number().finite().positive().max(1_000_000_000),
-    scaleInBelow: z.number().finite().positive({
-      message:
-        "must be above 0: a backlog is never below 0, so no copy would ever stop; use 1 to scale in on an empty queue",
-    }),
+    scaleOutAbove: BacklogThresholdSchema.max(1_000_000_000),
+    scaleInBelow: BacklogThresholdSchema,
     /** Seconds the backlog must stay past a threshold before it counts (0 = at once). */
     sustainedSeconds: z.number().int().min(0).max(3600).default(DEFAULT_TRIGGER_SUSTAINED_SECONDS),
     /** Longest the command may run; a slower one is no reading. */

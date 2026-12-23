@@ -198,13 +198,20 @@ describe("the worker recipe", () => {
     const text = autoscaleApprovalDetails(workersPlan({ minCopies: 0, scaleIn: true })).join("\n");
     expect(text).toContain(AUTOSCALE_CREDENTIAL_DISCLOSURE);
     expect(text).toContain('Worker "mailer"');
-    expect(text).toContain("minCopies=0, maxCopies=2, copies on [app, w-2]");
+    expect(text).toContain(
+      "minCopies=0, maxCopies=2, each copy 2 containers (count: 2), so 0 to 4 in all, copies on [app, w-2]",
+    );
     expect(text).toContain(COMMAND);
     expect(text).toContain("Whoever can change the app's image can change what the command does");
     expect(text).toContain("its jobs then wait until the next reading");
     expect(text).toContain("saves no money");
     expect(text).toContain("Destructive scale-in enabled");
     expect(text).not.toContain(AUTOSCALE_V1_NO_SAVINGS_NOTICE);
+    const single = workersPlan();
+    const [mailer, ...others] = single.processes.workers;
+    if (mailer === undefined) throw new Error("no worker");
+    single.processes.workers = [{ ...mailer, count: 1 }, ...others];
+    expect(autoscaleApprovalDetails(single).join("\n")).toContain("maxCopies=2, copies on [");
     const kept = autoscaleApprovalDetails(workersPlan()).join("\n");
     expect(kept).not.toContain("Destructive");
     expect(kept).not.toContain("wait until the next reading");

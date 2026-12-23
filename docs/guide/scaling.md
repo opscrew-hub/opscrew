@@ -557,7 +557,9 @@ copies, the controller's key can only read, start and stop the workers named for
 
 Turning it on or changing it asks for the same approval as web autoscaling. `npx opscrew status`
 shows, per worker, where its copies run, which one is finishing its job, and the last reading.
-Removing `scaling.workerAutoscale` and running `npx opscrew provision` starts every copy again.
+Removing `scaling.workerAutoscale` (or one worker from it) and running `npx opscrew provision`
+starts every copy again on each server that answers; one that doesn't starts its copy at the next
+deploy. While the app is stopped or held by a restore, the copies start with the app.
 
 ## On-demand cloud pool autoscaling (version 2)
 

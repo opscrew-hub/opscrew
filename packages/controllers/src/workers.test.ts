@@ -254,6 +254,14 @@ describe("what never scales a worker", () => {
   });
 });
 
+it("says what to do about a change recorded in the future", () => {
+  expect(run({ states: { mailer: { scaledAtMs: NOW + 1 } } }).decision).toMatchObject({
+    reason: expect.stringMatching(
+      /in the future.*date -u.*delete .controllers\/autoscale.state.json/,
+    ),
+  });
+});
+
 describe("one change per run", () => {
   const busy = {
     mailer: { value: 200, sustainedSeconds: 600 },

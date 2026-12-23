@@ -142,7 +142,7 @@ function evaluateWorker(
     return {
       action: "refused-state",
       worker,
-      reason: `Worker "${worker}"'s last change is recorded in the future.`,
+      reason: `Worker "${worker}"'s last change is recorded in the future, so nothing changes for it. Check the clock of server ${APP_SERVER} (date -u). If it is right, delete .controllers/autoscale.state.json in the app's folder there: the controller writes a new one.`,
     };
   }
   if (state.draining !== undefined) {

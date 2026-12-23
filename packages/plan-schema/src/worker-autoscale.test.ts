@@ -157,7 +157,12 @@ describe("scaling.workerAutoscale (feature 100)", () => {
     ["counts that don't match", entry({ maxCopies: 2 }), /1 \+ the number of copies/],
     ["min not below max", entry({ minCopies: 3 }), /must be greater than minCopies/],
     ["a share in another currency", entry({ monthlyShare: { amount: 1, currency: "USD" } }), /EUR/],
-    ["a scale-in at 0", entry({ backlog: { ...backlog, scaleInBelow: 0 } }), /above 0/],
+    ["a scale-in at 0", entry({ backlog: { ...backlog, scaleInBelow: 0 } }), /use 1 to scale in/],
+    [
+      "a threshold the controller's shell can't read",
+      entry({ backlog: { ...backlog, scaleInBelow: 1e-7 } }),
+      /scaleInBelow: must be at least 0\.000001/,
+    ],
     ["crossed thresholds", entry({ backlog: { ...backlog, scaleInBelow: 100 } }), /lower than/],
     ["a slow command", entry({ backlog: { ...backlog, timeoutSeconds: 31 } }), /timeoutSeconds/],
     ["two lines", entry({ backlog: { ...backlog, command: "a\nb" } }), /single line/],
