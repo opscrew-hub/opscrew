@@ -124,7 +124,7 @@ export const forgejoDefinition: GitPlatformDefinition = {
     changeRequestNoun: "pull request",
     pipelineNoun: "workflow",
     remoteFixHint:
-      "Create the repository on Codeberg or your Forgejo host, run `git remote add origin https://codeberg.org/<owner>/<repo>.git`, push, then run `opscrew init` again.",
+      "Run `opscrew publish --to forgejo` to create a private repository and push to it, or create the repository on Codeberg or your Forgejo host, run `git remote add origin https://codeberg.org/<owner>/<repo>.git`, push, then run `opscrew init` again.",
     tokenFixHint:
       "Set FORGEJO_TOKEN (created at Settings -> Applications with repository and package write scopes).",
   },
@@ -152,7 +152,7 @@ export const giteaDefinition: GitPlatformDefinition = {
     changeRequestNoun: "pull request",
     pipelineNoun: "workflow",
     remoteFixHint:
-      "Create the repository on Gitea (or your self-hosted instance), run `git remote add origin https://gitea.com/<owner>/<repo>.git`, push, then run `opscrew init` again.",
+      "Run `opscrew publish --to gitea` to create a private repository and push to it, or create the repository on Gitea (or your self-hosted instance), run `git remote add origin https://gitea.com/<owner>/<repo>.git`, push, then run `opscrew init` again.",
     tokenFixHint:
       "Set GITEA_TOKEN (created at Settings -> Applications with repository and package write scopes).",
   },

@@ -112,7 +112,7 @@ export const definition: GitPlatformDefinition = {
     changeRequestNoun: "merge request",
     pipelineNoun: "pipeline",
     remoteFixHint:
-      "Create the project on GitLab (or your self-managed host), run `git remote add origin https://gitlab.com/<group>/<project>.git`, push, then run `opscrew init` again.",
+      "Run `opscrew publish --to gitlab` to create a private project and push to it, or create the project on GitLab (or your self-managed host), run `git remote add origin https://gitlab.com/<group>/<project>.git`, push, then run `opscrew init` again.",
     tokenFixHint:
       "Set GITLAB_TOKEN (with `api` scope; add `create_runner` for a self-hosted runner) or run `glab auth login`.",
   },

@@ -31,6 +31,7 @@ const RepoSchema = z.object({
   default_branch: z.string().min(1),
   private: z.boolean(),
   html_url: z.string().min(1),
+  empty: z.boolean().optional(),
 });
 const PullSchema = z.object({
   number: z.number(),
@@ -98,6 +99,17 @@ function normalizeRunStatus(
 
 function repoBase(remote: GitPlatformRemote): string {
   return `/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`;
+}
+
+function toRepoInfo(repo: z.infer<typeof RepoSchema>): GitPlatformRepoInfo {
+  return {
+    id: repo.id,
+    fullPath: repo.full_name,
+    defaultBranch: repo.default_branch,
+    private: repo.private,
+    visibility: repo.private ? "private" : "public",
+    webUrl: repo.html_url,
+  };
 }
 
 function repoWebUrl(remote: GitPlatformRemote): string {
@@ -255,15 +267,54 @@ export class ForgejoGiteaClient implements GitPlatformClient {
   async getRepo(remote: GitPlatformRemote): Promise<GitPlatformRepoInfo> {
     this.assertHost(remote);
     const { data } = await this.request("GET", repoBase(remote));
-    const parsed = this.parsePayload(RepoSchema, data, "repository");
-    return {
-      id: parsed.id,
-      fullPath: parsed.full_name,
-      defaultBranch: parsed.default_branch,
-      private: parsed.private,
-      visibility: parsed.private ? "private" : "public",
-      webUrl: parsed.html_url,
-    };
+    return toRepoInfo(this.parsePayload(RepoSchema, data, "repository"));
+  }
+
+  async createRepository(input: { owner?: string; name: string }): Promise<GitPlatformRepoInfo> {
+    const { owner, name } = input;
+    const label = owner === undefined ? name : `${owner}/${name}`;
+    const { status, data } = await this.request(
+      "POST",
+      owner === undefined ? "/user/repos" : `/orgs/${encodeURIComponent(owner)}/repos`,
+      { name, private: true, auto_init: false },
+      [403, 404, 409],
+    );
+    if (status === 409) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `${this.displayName} could not create the repository ${label}: that name is already taken.`,
+        {
+          hint: "If the repository already exists, give the token access to it; otherwise choose another name with --name. Then run the command again.",
+        },
+      );
+    }
+    if (status === 404) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `${this.displayName} has no organisation ${owner ?? ""} that your token can see, so no repository was created.`,
+        { hint: "Check --owner, then run the command again." },
+      );
+    }
+    if (status === 403) {
+      const scope = owner === undefined ? "write:user" : "write:organization";
+      throw new OpsCrewError(
+        "CREDENTIALS_INVALID",
+        `${this.displayName} refused to create the repository ${label} (HTTP 403).`,
+        {
+          hint: `Give ${this.flavor === "forgejo" ? "FORGEJO_TOKEN" : "GITEA_TOKEN"} the scopes ${scope} and write:repository${owner === undefined ? "" : `, and check that you may create repositories in ${owner}`}. Then run the command again.`,
+        },
+      );
+    }
+    return toRepoInfo(this.parsePayload(RepoSchema, data, "repository"));
+  }
+
+  async repositoryIsEmpty(remote: GitPlatformRemote): Promise<boolean | undefined> {
+    this.assertHost(remote);
+    const { status, data } = await this.request("GET", repoBase(remote), undefined, [404]);
+    // Without the field nothing says it is empty, so it counts as holding commits.
+    return status === 404
+      ? undefined
+      : this.parsePayload(RepoSchema, data, "repository").empty === true;
   }
 
   async findOpenChangeRequest(

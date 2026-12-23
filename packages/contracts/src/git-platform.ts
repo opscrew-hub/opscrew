@@ -132,6 +132,14 @@ export interface GitPlatformRunnerToken {
 export interface GitPlatformClient {
   whoAmI(): Promise<string>;
   getRepo(remote: GitPlatformRemote): Promise<GitPlatformRepoInfo>;
+  /**
+   * Creates an empty repository, always private and without a first commit, for the token's user
+   * or the organisation or group `owner` (feature 102). Absent where OpsCrew can't publish to the
+   * platform; a platform with it also has {@link repositoryIsEmpty}.
+   */
+  createRepository?(input: { owner?: string; name: string }): Promise<GitPlatformRepoInfo>;
+  /** Whether the repository has no commits; undefined when the token sees no such repository. */
+  repositoryIsEmpty?(remote: GitPlatformRemote): Promise<boolean | undefined>;
 
   findOpenChangeRequest(
     remote: GitPlatformRemote,
