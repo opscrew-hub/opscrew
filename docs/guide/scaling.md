@@ -468,6 +468,97 @@ scaling:
   `.controllers/actions.log`. Alerts from `refused-budget`, `refused-state`, or `recipe-changed`
   surface through your scheduled check or uptime report path.
 
+## Workers that scale on their queue
+
+The same controller can start and stop the copies of your [workers](workers-and-cron.md) by how
+many jobs wait (`scaling.workerAutoscale`), with or without web autoscaling. An app that scales
+only its workers needs no second web copy and no load balancer, and the controller never touches
+the reverse proxy.
+
+> **It saves no money:** the servers a worker's copies run on are already in your plan, and you
+> keep paying for them whether a copy runs there or not.
+
+Name the servers in the worker first, then set its bounds:
+
+```yaml
+processes:
+  workers:
+    - name: mailer
+      command: bundle exec sidekiq
+      count: 1
+      memoryMb: 256
+      stopGraceSeconds: 60
+      servers: [w-2, w-3]     # besides app, which always has the first copy
+scaling:
+  workerAutoscale:
+    monthlyBudgetCap: { amount: 50, currency: EUR }
+    workers:
+      - worker: mailer
+        copies: [w-2, w-3]        # after app's own copy, in the order they start
+        minCopies: 1              # 0 also stops the copy on app
+        maxCopies: 3              # app and every server in copies
+        cooldownSeconds: 300
+        backlog:
+          command: bundle exec ruby -rsidekiq/api -e "puts Sidekiq::Queue.new('default').size"
+          unit: jobs
+          scaleOutAbove: 100
+          scaleInBelow: 10
+          sustainedSeconds: 60
+          timeoutSeconds: 15      # 5 to 30
+        monthlyShare: { amount: 20, currency: EUR }
+        allowScaleInRemoval: true # false never stops a copy
+```
+
+A **copy** is the worker on one server, with all of its `count` containers. A server can hold the
+copies of one scaled worker, or web copies that scale, not both.
+
+**The backlog command** prints how much work waits, as one number and nothing else. It runs on
+`app` every 60 seconds in a container of the worker's own service, so it has your app's code, its
+values and its private network. Some more examples, for a queue named `default` or Celery's own:
+
+| Library | Command |
+|---|---|
+| Sidekiq | `bundle exec ruby -rsidekiq/api -e "puts Sidekiq::Queue.new('default').size"` |
+| Celery with Redis | `python -c "import os, redis; print(redis.Redis.from_url(os.environ['REDIS_URL']).llen('celery'))"` |
+| Laravel, with Tinker | `php artisan tinker --execute="echo Queue::size('default');"` |
+
+Try it once by hand before you turn scaling on; your framework may print a log line first, which
+makes the reading invalid.
+
+**What it does and what it enforces:**
+
+- **One change at a time:** one run starts or stops at most one copy, of the web or of a worker.
+  The web goes first; after a web change, the workers do.
+- **A reading that can't be trusted changes nothing:** a command that fails, runs longer than
+  `timeoutSeconds` or prints anything but one number leaves the copies as they are. Once that has
+  lasted longer than the cooldown, you get an alert. What the command printed is never kept, in a
+  log, an alert or anywhere else.
+- **A copy finishes its job before it stops:** the controller sends the worker's own stop signal
+  and leaves. A later run sees it stopped and records how it ended. A job still running after
+  `stopGraceSeconds` is cut off, as in a deploy, and the record says so. Until the copy has
+  stopped, nothing else changes for that worker.
+- **With `minCopies: 0`** the command is still read while no copy runs, and the first waiting job
+  starts one: that job waits for the next reading, up to a minute or a little more. The last copy
+  stops only when the command prints 0.
+- **A server that doesn't answer** stops every change for that worker, and you get an alert once
+  that has lasted longer than the cooldown.
+- **Deploys and rollbacks** keep a stopped copy stopped, with the new version ready for its next
+  start. See [How a deploy updates them](workers-and-cron.md#how-a-deploy-updates-them).
+- **Cost and memory:** a copy starts only while the environment's monthly cost fits
+  `monthlyBudgetCap` and the worker's own servers fit its `monthlyShare`. Design counts one more
+  worker container on `app` for the backlog reading, and checks your database's connections with
+  every worker at its most copies.
+
+**Who can go beyond the bounds:** anyone with root or `docker` group access on these servers, the
+deploy runner included, as for [web autoscaling](#bounded-autoscaling-version-1-kept-server-pool).
+The backlog command runs from your app's image, so whoever can change the image (push to the branch
+that deploys, or to its registry) can change what the command does. On each server of a worker's
+copies, the controller's key can only read, start and stop the workers named for that server.
+
+Turning it on or changing it asks for the same approval as web autoscaling. `npx opscrew status`
+shows, per worker, where its copies run, which one is finishing its job, and the last reading.
+Removing `scaling.workerAutoscale` and running `npx opscrew provision` starts every copy again.
+
 ## On-demand cloud pool autoscaling (version 2)
 
 On cloud server providers whose registry declaration supports a project-isolated controller token

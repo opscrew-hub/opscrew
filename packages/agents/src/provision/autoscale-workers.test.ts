@@ -24,7 +24,9 @@ import {
 } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { autoscaleDesignLines, checkPoolSize } from "../design/scaling";
 import { containerDifferences } from "../drift/host";
+import { appMemoryLimits } from "../shared/memory";
 import {
   CONTROLLERS_MARK,
   controllerStatusLines,
@@ -316,6 +318,50 @@ describe("installing it", () => {
     expect(probe(own)).toBe("copy_key_misplaced:no");
     expect(probe([...own, PUB_KEY])).toBe("copy_key_misplaced:yes");
   }, 120_000);
+});
+
+describe("design", () => {
+  it("counts one more container on app, the largest scaled worker's", () => {
+    const plan = workersPlan();
+    const without = { ...plan, scaling: undefined };
+    const added = appMemoryLimits(plan).filter(
+      (limit) => !appMemoryLimits(without).some((l) => l.name === limit.name),
+    );
+    // `reports` is larger but doesn't scale.
+    expect(added).toEqual([{ name: "the backlog reading", memoryMb: 300 }]);
+  });
+
+  it("says what scaling workers does, costs and who can go beyond it", () => {
+    const text = autoscaleDesignLines(workersPlan({ minCopies: 0 })).join("\n");
+    expect(text).toContain("Worker mailer runs 0 to 2 copies by its backlog in jobs");
+    expect(text).toContain("its jobs wait until the next reading");
+    expect(text).toContain("saves no money");
+    expect(text).toContain("whoever can change the image can change what it does");
+    expect(text).toContain(AUTOSCALE_CREDENTIAL_DISCLOSURE);
+    expect(autoscaleDesignLines(testPlan())).toEqual([]);
+  });
+
+  it("checks the database's connections with every worker at its most copies (FR-10022)", () => {
+    const plan = workersPlan({ minCopies: 0 });
+    const pooled = (poolSize: number) =>
+      ({
+        ...plan,
+        services: [
+          {
+            name: "db",
+            kind: "postgres",
+            enabled: true,
+            version: "17",
+            options: { pooler: "pgbouncer", logins: "separate", poolSize },
+          },
+        ],
+      }) as unknown as DeployPlan;
+    const at = { planFile: "opscrew/plan.yaml", flags: "" };
+    // 97 free, 2 copies of 2 mailer containers and 1 of reports.
+    const free = 97 - 5 - (plan.app.releaseCommand === undefined ? 0 : 1);
+    expect(() => checkPoolSize(pooled(free), at)).not.toThrow();
+    expect(() => checkPoolSize(pooled(free + 1), at)).toThrow(/4 for worker mailer/);
+  });
 });
 
 describe("status and drift", () => {
