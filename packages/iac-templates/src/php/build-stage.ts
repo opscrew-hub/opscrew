@@ -13,7 +13,8 @@
  * environment with no database or cache store to reach, and for Laravel compiles the Blade views
  * into `/app/.laravel-views-prewarm`, which the entrypoint (`phpEntrypointSh`) copies into
  * `/tmp/laravel/views` (with `phpSkipPostAutoloadScripts`, which leaves the app's packages
- * undiscovered, it only makes that folder: the views compile at runtime). For Symfony it compiles
+ * undiscovered, it only makes that folder, so the views compile at runtime, and writes Laravel's
+ * lists of packages and providers itself: {@link LARAVEL_LISTS}). For Symfony it compiles
  * `.env.local.php` for prod, installs the bundles' public assets and, when the plan asks, warms the
  * cache into `/app/.symfony-cache-prewarm` ({@link symfonySteps}). An app with a `build`
  * script in its `package.json` then gets an `assets` stage: the `build` stage with the pinned
@@ -120,6 +121,22 @@ const LARAVEL_STORAGE = [
 ];
 
 /**
+ * Writes `bootstrap/cache/packages.php` and `services.php`, which Laravel writes the first time it
+ * boots without them, and can't in the read-only `/app` of a running container. It loads the
+ * configuration and registers the providers, as Laravel's console kernel does, but never boots
+ * them or runs one of the app's Composer scripts, which `phpSkipPostAutoloadScripts` leaves out.
+ */
+const LARAVEL_LISTS = `RUN mkdir -p bootstrap/cache && php -d display_errors=stderr -r 'require "vendor/autoload.php"; $app = require "bootstrap/app.php"; $app->bootstrapWith([${[
+  "LoadEnvironmentVariables",
+  "LoadConfiguration",
+  "RegisterFacades",
+  "SetRequestForConsole",
+  "RegisterProviders",
+]
+  .map((name) => `Illuminate\\Foundation\\Bootstrap\\${name}::class`)
+  .join(", ")}]);'`;
+
+/**
  * The environment the app's Composer scripts and `view:cache` run in: no database, cache store or
  * session to reach (Laravel 11's `CACHE_STORE` and Laravel 10's `CACHE_DRIVER`). For Symfony, a
  * placeholder `DEFAULT_URI`, which the skeleton's router reads (`%env(DEFAULT_URI)%`) when a
@@ -177,6 +194,8 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
   }
   if (framework === "laravel" && options.build?.phpSkipPostAutoloadScripts === true) {
     stages.push(
+      "# Laravel's lists of packages and providers, which it can't write once /app is read-only.",
+      LARAVEL_LISTS,
       "# Without package:discover the views can't compile here; they compile when first served.",
       "RUN mkdir -p /app/.laravel-views-prewarm",
     );
