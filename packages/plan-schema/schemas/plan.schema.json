@@ -2302,7 +2302,8 @@
             },
             "location": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$"
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(\\/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
             },
             "sizes": {
               "maxItems": 11,
@@ -2316,7 +2317,8 @@
                   },
                   "serverType": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$"
+                    "maxLength": 64,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(\\/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
                   },
                   "hourlyPrice": {
                     "type": "object",

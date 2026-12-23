@@ -26,10 +26,13 @@ export const POOL_HOURS_A_MONTH = 744;
 export const MAX_POOL_SLOTS = SERVER_ADDRESS_RANGE.last - SERVER_ADDRESS_RANGE.first + 1;
 
 /** A location or server type as providers write them: `nbg1`, `de/fra/1`, `STARTER-2xCPU-4GB`. */
-const providerId = (what: string, example: string) =>
-  z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/, {
-    message: `must be the provider's own name of a ${what}, such as ${example}`,
-  });
+const providerId = (what: string, example: string) => {
+  const message = `must be the provider's own name of a ${what}, such as ${example}`;
+  return z
+    .string()
+    .max(64, { message })
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/, { message });
+};
 
 /** What one hour of a created server costs, with its public address and its disk. */
 export const PoolHourlyPriceSchema = z.strictObject({
