@@ -565,6 +565,8 @@ lock
 is_ours && marked installed || fail "mailcow is not set up on this server yet, so nothing was changed. Run opscrew provision first."
 tool_known || fail "mailcow's own restore on this server asks something else than OpsCrew knows, so nothing was changed. Update OpsCrew, then run opscrew restore again."
 from="$SNAPSHOTS/$ID"
+[ -d "$from" ] ||
+  fail "The snapshot $ID is no longer on this server, so nothing was changed. When it was a scheduled one, a newer one took its place meanwhile: opscrew snapshot list shows the others."
 [ -f "$from/about.json" ] && [ "$(printf '%s' "$(cat "$from/about.json")" | sha256sum | cut -d ' ' -f 1)" = "$ABOUT" ] ||
   fail "The snapshot $ID on this server is not the one you approved, so nothing was changed. Run opscrew restore again."
 for file in "$SETTINGS_FILE" $(for set in $SETS; do echo "mailcow-$set.tar.zst"; done); do

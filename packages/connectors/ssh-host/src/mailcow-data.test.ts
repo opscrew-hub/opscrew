@@ -535,6 +535,11 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
       () => h.run(`echo x >> '${STORE}/${ID}/mailcow-vmail.tar.zst'`),
       "mailcow-vmail.tar.zst on this server is not as large",
     ],
+    [
+      "went meanwhile, as an old scheduled one does",
+      () => remove(`${STORE}/${ID}`),
+      "a newer one took its place",
+    ],
     ["lacks a file", () => remove(`${STORE}/${ID}/mailcow-crypt.tar.zst`), "has no mailcow-crypt"],
     [
       "would go through a tool that words a question another way",
