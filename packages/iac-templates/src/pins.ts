@@ -396,6 +396,17 @@ export const IMAGES = {
   ruby40Slim: {
     ref: "ruby:4.0-slim-trixie@sha256:ccc3afdcf3fdf474e7faea6b82ee071e5744c1c045bbf126cc9ecd407f8ce0df",
   },
+  // The 086 JavaScript runtimes (read from Docker Hub 2026-12-23 with `docker buildx imagetools
+  // inspect`; each index lists linux/amd64 and linux/arm64). Both tags name an exact release, so
+  // update-pins refreshes only the digest and a move to a newer Bun or Deno is a change someone makes.
+  /** Bun on Debian slim, the release {@link PACKAGE_MANAGERS} names too. */
+  bunSlim: {
+    ref: "oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4",
+  },
+  /** Only the `/deno` binary, which the image copies onto {@link IMAGES.debianBookwormSlim}. */
+  denoBin: {
+    ref: "denoland/deno:bin-2.9.9@sha256:74bca2de49326b26819757c96ba4f88a1dc38e4e63e02793a34891a5f5e704b9",
+  },
   // The 087 Elixir Mix Release builder and runtime images (read from Docker Hub 2026-12-20; each
   // index lists linux/amd64 and linux/arm64). Builder tags pair every supported ELIXIR_OTP_COMPAT
   // (Elixir minor, Erlang/OTP major) combination on Debian Bookworm slim; Elixir 1.18 + OTP 28

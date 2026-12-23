@@ -242,6 +242,7 @@ describe("Deno", () => {
       version: { version: "2.6.0", file: ".dvmrc" },
       start: { command: "deno run --allow-net main.ts", file: "deno.json" },
       entry: "main.ts",
+      tasks: { start: "deno run --allow-net main.ts" },
     });
   });
 
@@ -259,6 +260,63 @@ describe("Deno", () => {
     expect(found.runtime).toBe("deno");
     expect(found.start).toEqual({ command: "deno task serve", file: "deno.jsonc" });
     expect(found.entry).toBe("src/app.ts");
+  });
+
+  it("tells deno serve from deno run, also behind a task", async () => {
+    const serve = await runtimeOf({
+      "deno.json": json({ tasks: { start: "deno task go", go: "deno serve _fresh/server.js" } }),
+    });
+    expect(serve).toMatchObject({ entry: "_fresh/server.js", serve: true });
+    const run = await runtimeOf({
+      "deno.json": json({ tasks: { start: "deno run -A main.ts", dev: "deno serve main.ts" } }),
+    });
+    expect(run.entry).toBe("main.ts");
+    expect(run.serve).toBeUndefined();
+  });
+
+  it("lists what deno task runs, deno.json's tasks before package.json's scripts", async () => {
+    const start = "deno run main.ts";
+    const found = await runtimeOf({
+      "deno.json": json({ tasks: { start, build: "vite build" } }),
+      "package.json": pkg({ scripts: { build: "tsc", migrate: "deno run db.ts" } }),
+    });
+    expect(found.tasks).toEqual({ start, build: "vite build", migrate: "deno run db.ts" });
+    const bun = await runtimeOf({
+      "package.json": pkg({ scripts: { start: "bun run index.ts", build: "tsc" } }),
+    });
+    expect(bun.runtime).toBe("bun");
+    expect(bun.tasks).toBeUndefined();
+  });
+
+  it("lists the tasks that run before one", async () => {
+    const found = await runtimeOf({
+      "deno.json": json({
+        tasks: {
+          start: { command: "deno run main.ts", dependencies: ["build", "check"] },
+          all: { dependencies: ["start"] },
+          build: "vite build",
+        },
+      }),
+    });
+    expect(found.tasks).toEqual({ start: "deno run main.ts", build: "vite build" });
+    expect(found.taskDependencies).toEqual({ start: ["build", "check"], all: ["start"] });
+  });
+
+  it("names the package that can load pino, from the code's imports", async () => {
+    const logger = async (code: string, imports: object = {}) =>
+      (
+        await runtimeOf({
+          "deno.json": json({ imports }),
+          "main.ts": `${code}\nDeno.serve(app);\n`,
+        })
+      ).logger;
+    expect(await logger('import Fastify from "npm:fastify@5";')).toBe("fastify");
+    expect(await logger('import log from "log";', { log: "npm:pino@^10" })).toBe("pino");
+    expect(await logger('import a from "npm:fastify@5";\nimport b from "npm:pino-http";')).toBe(
+      "pino",
+    );
+    expect(await logger('import type { Logger } from "npm:pino@10";')).toBeUndefined();
+    expect(await logger('import "npm:pino-pretty";\nimport "npm:fastify-plugin";')).toBeUndefined();
   });
 
   it("reads deno.lock alone", async () => {

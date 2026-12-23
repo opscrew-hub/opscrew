@@ -1291,8 +1291,21 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             out[key] = { ...(legacyOnly(value) as object), enum: [] };
             continue;
           }
+          // Feature 086: the health probes of Bun's and Deno's images, which hold no `node`.
+          if (key === "probe" && buildProperties) {
+            const probe = value as { enum: string[] };
+            out[key] = {
+              ...(legacyOnly(value) as object),
+              enum: probe.enum.filter((tool) => tool !== "bun" && tool !== "deno"),
+            };
+            continue;
+          }
           if (key === "description" && typeof value === "string") {
-            out[key] = value.replace("COMPOSER_AUTH, a Ruby app's NPM_TOKEN)", "COMPOSER_AUTH)");
+            // Feature 086 took the secret for a JavaScript runtime too.
+            out[key] = value.replace(
+              "COMPOSER_AUTH, a Ruby or JavaScript app's NPM_TOKEN)",
+              "COMPOSER_AUTH)",
+            );
             continue;
           }
           // Feature 100: PgBouncer's optional limits beside `pooler`.

@@ -32,6 +32,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { buildDesignOptions } from "../design";
 import { appBuildOf, chooseBuilder } from "../design/builder";
+import { jsSettingsOf } from "../design/js-runtime";
 import { buildOwnServerOption, sharedAccessWarning } from "../design/own";
 import { phpSettingsOf } from "../design/php-runtime";
 import { pythonSettingsOf } from "../design/python-runtime";
@@ -386,8 +387,8 @@ async function builderFor(
   }
   for (const warning of choice.warnings) deps.reporter.warn(deps.redactor.redact(warning));
   // As design records it: a plain PHP app's web root, the PHP extensions design found, the own
-  // image's working directory and a PHP, Python or Ruby app's runtime and tuning (083, 084, 085)
-  // stay.
+  // image's working directory and a PHP, Python, Ruby or JavaScript app's runtime and tuning (083,
+  // 084, 085, 086) stay.
   const phpExtensions = plan.app.build?.phpExtensions;
   return appBuildOf(
     {
@@ -396,6 +397,7 @@ async function builderFor(
       php: phpSettingsOf(plan.app.build),
       python: pythonSettingsOf(plan.app.build),
       ruby: rubySettingsOf(plan.app.build),
+      js: jsSettingsOf(plan.app.build),
     },
     facts,
   );
