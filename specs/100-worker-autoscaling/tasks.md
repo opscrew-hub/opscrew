@@ -119,7 +119,10 @@ Today only Hetzner declares `controllerToken`. DigitalOcean, IONOS, Kamatera, Li
   - **Owns:** those packages under `packages/providers/`, their tests, and `docs/guide/scaling.md`
   - **Accept:** ADR 0042 D3 and D5 hold unchanged: `controllerToken`, the token's probe and the
     pool's resources, as Hetzner has them. A token that reaches anything outside its pool is
-    refused. The live test's steps and cost are in the pull request, for the founder to run.
+    refused. The live tests come
+    after the release (the founder, 2026-12-23): their steps and cost are in the pull request, and
+    the guide says which providers haven't been checked live yet. The probe is what protects the
+    user until then, so any answer it doesn't expect stops the install.
   - **Order (research.md):** Scaleway, OVHcloud and UpCloud, which have a boundary inside the user's
     account; then DigitalOcean with a team of its own for the pool, and IONOS with a data centre of
     its own. Linode and Vultr need a second account for the pool: decided after the architecture
