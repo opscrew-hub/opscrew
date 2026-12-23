@@ -454,7 +454,10 @@ restore-drill, certificate-days and credential-age checks need `runner: actions`
   `npx opscrew provision` from the folder that has always deployed the app. Its Cloudflare plan
   writes an entry under the new name and removes the old one with its secret, and the server's plan
   replaces the report. Cloudflare never shows a stored secret, so give the webhook's address again
-  (`OPSCREW_CHECK_WEBHOOK`, or when asked).
+  (`OPSCREW_CHECK_WEBHOOK`, or when asked). The old entry goes only while it checks one of this
+  app's hostnames: another app may have taken the old name since. Otherwise it stays, and the plan
+  names the hostnames it checks and how to delete it by hand. So if the domain changes too, run
+  `npx opscrew provision` once for the new name before you change it.
 
 ### Switching back
 

@@ -24,6 +24,7 @@ import {
   type UptimeEntry,
   type UptimePlan,
   uptimeEntryKey,
+  uptimeKeptNote,
   uptimeLabel,
   uptimeReportKey,
   uptimeRepository,
@@ -157,31 +158,20 @@ async function removeUptimeRecord(paths: Pick<ProjectPaths, "stateDir">) {
   await rm(recordFile(paths), { force: true });
 }
 
-/** Where the environment's entry is or goes, and the earlier one the same plan removes. */
+/** Where the environment's entry is or goes, and the recorded one that may go in the same plan. */
 interface UptimeTarget extends UptimeRecord {
-  former?: string;
+  former?: { id: string; hostnames: string[] };
 }
 
 /**
- * The entry this computer recorded for this app and environment under the repository's earlier
- * owner or name, when `id` is another: only the recorded id, only with the same app and environment.
- */
-function formerEntry(
-  plan: DeployPlan,
-  record: UptimeRecord | undefined,
-  id: string,
-): string | undefined {
-  if (record === undefined || record.id === id) return undefined;
-  return record.id.endsWith(`/${checkEnvironmentKey(plan)}`) ? record.id : undefined;
-}
-
-/**
- * Where the environment's entry is, or goes: while the plan chooses the Worker, its id from
- * `repository` (else the record's) in the recorded account, else the account of the app's zone;
- * otherwise as this computer recorded it. `undefined` when it has none. Stops when the plan
- * chooses the Worker and neither the record nor `repository` names the entry: OpsCrew never
- * passes over an entry it can't find. With another repository than the recorded one, the recorded
- * entry comes too ({@link formerEntry}).
+ * Where the environment's entry is, or goes: its id from `repository` (else the record's) in the
+ * recorded account, else the account of the app's zone. `undefined` when the plan doesn't choose
+ * the Worker and this computer recorded none. Stops when the plan chooses the Worker and neither
+ * the record nor `repository` names the entry: OpsCrew never passes over an entry it can't find.
+ * The recorded entry comes too (`former`, with the plan's hostnames) when `repository` doesn't
+ * confirm it: the repository had another owner or name, or has no remote now. It is this
+ * environment's only while it checks one of those hostnames, since another app may have taken the
+ * repository's old name.
  */
 async function uptimeTarget(
   paths: Pick<ProjectPaths, "stateDir">,
@@ -189,7 +179,8 @@ async function uptimeTarget(
   input: { client: Pick<CloudflareClient, "findZone">; repository: string | undefined },
 ): Promise<UptimeTarget | undefined> {
   const record = await readUptimeRecord(paths);
-  if (!usesUptimeWorker(plan)) return record;
+  const chosen = usesUptimeWorker(plan);
+  if (!chosen && record === undefined) return undefined;
   const id = input.repository === undefined ? record?.id : uptimeId(plan, input.repository);
   if (id === undefined) {
     throw new OpsCrewError(
@@ -200,7 +191,12 @@ async function uptimeTarget(
       },
     );
   }
-  const former = formerEntry(plan, record, id);
+  const former =
+    record !== undefined &&
+    (input.repository === undefined || record.id !== id) &&
+    (!chosen || record.id.endsWith(`/${checkEnvironmentKey(plan)}`))
+      ? { id: record.id, hostnames: checkHosts(plan).map((host) => host.hostname) }
+      : undefined;
   return {
     accountId: record?.accountId ?? (await zoneAccount(input.client, plan)),
     id,
@@ -663,6 +659,8 @@ async function provisionWorker(
         ? "The Cloudflare uptime Worker is already set up for this environment; nothing in Cloudflare changes."
         : "The Cloudflare uptime Worker has no entry of this environment; nothing in Cloudflare changes.",
     );
+    const kept = uptimeKeptNote(step.plan);
+    if (kept !== undefined) deps.reporter.info(kept);
     if (input.planOnly !== true) await recordAfter(deps.paths, step);
     return undefined;
   }
@@ -728,7 +726,11 @@ export async function planUptimeTeardown(
  * entry from the Worker (and the Worker, with the last entry): the uptime plan's words and hash.
  */
 export function uptimeTeardownNote(step: UptimeStep | undefined): string[] {
-  if (step === undefined || step.plan.changes.length === 0) return [];
+  if (step === undefined) return [];
+  if (step.plan.changes.length === 0) {
+    const kept = uptimeKeptNote(step.plan);
+    return kept === undefined ? [] : [kept];
+  }
   const entries = step.plan.changes.flatMap((c) => (c.kind === "delete-entry" ? [c.key] : []));
   const labels = (entries.length === 0 ? [step.plan.id] : entries).map(uptimeLabel);
   return [

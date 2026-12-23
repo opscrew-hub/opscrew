@@ -81,6 +81,7 @@ export {
   type UptimePlan,
   type UptimeState,
   uptimeEntryKey,
+  uptimeKeptNote,
   uptimeLabel,
   uptimeName,
   uptimeReportKey,
