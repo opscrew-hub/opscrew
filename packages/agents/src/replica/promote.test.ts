@@ -322,6 +322,12 @@ describe("opscrew db promote when the app's own server failed with the primary o
       "db runs on server standby now. The app has no server: its own server, where db's old primary ran, is off. Move the app to a new server with `npx opscrew retarget` (https://docs.opscrew.dev/retarget/); it gets db's address on server standby there.",
     );
     expect(text).not.toContain("the app answers there");
+    // Provision needs the server that is gone: the plan goes to the branch by hand, then the move.
+    expect(text).toContain("First commit the rewritten opscrew/plan.yaml and merge it");
+    for (const said of [text, details]) {
+      expect(said).toContain("before its first deploy");
+      expect(said).not.toContain("opscrew provision");
+    }
   });
 });
 
@@ -1067,7 +1073,7 @@ describe("opscrew db promote with two databases (100)", () => {
 describe("opscrew db promote during a move to another Cloudflare account", () => {
   it("says in its approval and at its end what publishes the files then", async () => {
     const said =
-      "example.com is moving to another Cloudflare account, and `opscrew provision` waits for that move. Before its switch, run `opscrew cloudflare move --abort` after this promotion, then `opscrew provision`, then start the move again.";
+      "example.com is moving to another Cloudflare account. Until that move ends, `opscrew provision` publishes only this promotion: its files, the deploy secrets it changes, then the deploys go on.";
     const w = await switchWorld();
     await promoteReplica(w.deps, { services: w.services });
     expect(w.handler.requests[0]?.details).not.toContain("Cloudflare account");
@@ -1091,9 +1097,6 @@ describe("opscrew db promote during a move to another Cloudflare account", () =>
     );
     await promoteReplica(moving.deps, { services: moving.services });
     expect(moving.handler.requests[0]?.details).toContain(said);
-    expect(moving.handler.requests[0]?.details).toContain(
-      "While db still runs on server data, finish the move first.",
-    );
     expect(moving.deps.reporter.text()).toContain(said);
   });
 });

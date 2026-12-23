@@ -437,7 +437,7 @@ function pausedFor(
     case "promote":
       return [
         "a database's promotion",
-        `\`opscrew provision\` ends that pause once the promotion's files are published, and it waits for a move: undo the move first. When the app's old server is gone for good, so that there is nothing to go back to: once ${plan.cicd.branch} holds this computer's opscrew/plan.yaml and deployment files (commit and push them if no pull request of the move did), ${byHand}`,
+        `\`opscrew provision\` ends that pause once the promotion's files are published, also while the app's zone moves to another Cloudflare account. It waits for a move to another server, which ends the pause itself only before its first deploy: undo that move first. When the app's old server is gone for good, so that there is nothing to go back to: once ${plan.cicd.branch} holds this computer's opscrew/plan.yaml and deployment files (commit and push them if no pull request of the move did), ${byHand}`,
       ];
     case "rotation":
       return ["a credential rotation", "Finish or undo it with `opscrew rotate`"];

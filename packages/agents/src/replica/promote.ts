@@ -43,6 +43,7 @@ import { type MoveShell, moveShell } from "../move/shells";
 import { setupGitHub } from "../provision/credentials";
 import { appReadyTimeoutMs, serverOps, waitAppReady } from "../retarget/server-ops";
 import { sizeText } from "../retarget/texts";
+import { planFile } from "../runners/words";
 import {
   hasDeployment,
   requireGitRepo,
@@ -141,15 +142,18 @@ function promotedPlan(
 
 /**
  * What the promotion of `db` says while the app's zone moves to another Cloudflare account:
- * `opscrew provision`, which publishes its files, waits for that move, and a move whose switch is
- * done only goes forward. Nothing without a recorded move.
+ * `opscrew provision` then publishes only the promotion, and needs the app's server for it, as the
+ * move does; without that server (`appServerDown`) only the move's end lets the app go elsewhere.
+ * Nothing without a recorded move.
  */
-function cloudflareMoveNote(plan: DeployPlan, db: string, oldWords: string): string[] {
+function cloudflareMoveNote(plan: DeployPlan, appServerDown: boolean, flags: string): string[] {
   const move = plan.cloudflareMove;
   if (move === undefined) return [];
   const run = `opscrew cloudflare move${plan.app.key === undefined ? "" : ` --app ${plan.app.key}`}`;
   return [
-    `${move.zone} is moving to another Cloudflare account, and \`opscrew provision\` waits for that move. Before its switch, run \`${run} --abort\` after this promotion, then \`opscrew provision\`, then start the move again. Once the switch has begun, OpsCrew can't publish the promotion's files yet: the app runs on ${db}'s new primary, its deploys stay paused, and \`${run} --finish\` stops where it needs a deploy. While ${db} still runs on ${oldWords}, finish the move first.`,
+    appServerDown
+      ? `${move.zone} is moving to another Cloudflare account, and that move and \`opscrew retarget\` wait for each other. Before the zone's switch, run \`${run} --abort\` first, then \`opscrew retarget\`. Once the switch has begun, the move needs the app's own server to finish: get that server running again.`
+      : `${move.zone} is moving to another Cloudflare account. Until that move ends, \`opscrew provision${flags}\` publishes only this promotion: its files, the deploy secrets it changes, then the deploys go on. The move's switch and its finish wait for that.`,
   ];
 }
 
@@ -390,7 +394,7 @@ export async function promoteReplica(
   };
   // Not in the hash: ending an earlier run's hold must not make the reviewed plan another one.
   const { left, kept } = await leftPromotion(deps, position, holder, { servers: held, asBefore });
-  const moving = cloudflareMoveNote(plan, db, oldWords);
+  const moving = cloudflareMoveNote(plan, appServerDown, flags);
   const web = webProcessOf(plan);
   const health =
     web === undefined ? "its process check" : `http://app:${web.port}${web.healthPath}`;
@@ -409,7 +413,7 @@ export async function promoteReplica(
         ]
       : [lagLine(db, standbyReading, probe, oldWords)]),
     pause === undefined
-      ? `The app's deploys are paused (the repository variable ${DEPLOY_PAUSED_VARIABLE}; a deploy started meanwhile skips its deploy job) until the next \`npx opscrew provision\` publishes the new files, and OpsCrew waits until no deploy runs.`
+      ? `The app's deploys are paused (the repository variable ${DEPLOY_PAUSED_VARIABLE}; a deploy started meanwhile skips its deploy job) until ${appServerDown ? `\`${RETARGET_COMMAND}\` moves the app` : "the next `npx opscrew provision` publishes the new files"}, and OpsCrew waits until no deploy runs.`
       : `The app's deploys are paused already, since ${pause.since} for ${pauseOwner(pause)} (the repository variable ${DEPLOY_PAUSED_VARIABLE}), and stay so until \`npx opscrew provision\` finds every rewritten file published. OpsCrew waits until no deploy runs.`,
     ...(kept === undefined ? [] : [kept]),
     `Then the app is held on ${listText(held.map(serverWords))} until the end (${HOLD_FILE} in its folder${appServerDown ? "" : `, and ${STOPPED_MARKER} on the app's server`}), so no restore, start or stop and no autoscaler or crash-loop controller touches it meanwhile. A step that fails before ${db} is stopped ends the hold and the pause this run began; after that, only \`${again}\` ends them.`,
@@ -456,7 +460,9 @@ export async function promoteReplica(
           "If you stopped the app on purpose (`npx opscrew stop`), it stays so: what does not run is created again with --no-start in place of -d, and an app that is stopped gets no health check. A single service you stopped (`npx opscrew stop --service <name>`) is started again, as a deploy does.",
         ]),
     `Then opscrew/plan.yaml is rewritten: ${db}'s server is ${to}, its replica.server ${from}, deployment.replicas.${db} records ${from} as the old primary, stopped (fencedAt), and deployment.placement.${db} is ${to}.`,
-    `Run \`npx opscrew provision\` afterwards: it publishes the files and resumes the deploys. \`${REBUILD_COMMAND}\` then makes ${oldWords} the standby again.`,
+    appServerDown
+      ? `Before that move, merge the rewritten opscrew/plan.yaml into the deploys' branch: they stay paused until the move ends the pause, right before its first deploy. \`${REBUILD_COMMAND}\` afterwards gives ${db} a standby again.`
+      : `Run \`npx opscrew provision\` afterwards: it publishes the files and resumes the deploys. \`${REBUILD_COMMAND}\` then makes ${oldWords} the standby again.`,
     ...moving,
     `If a step fails, OpsCrew stops, says what it did, and \`${again}\` goes on from there; opscrew/plan.yaml changes only at the end.`,
     `Typing ${to} approves it.`,
@@ -816,6 +822,9 @@ export async function promoteReplica(
     deps.reporter.warn(
       `${db} runs on ${newWords} now. The app has no server: its own server, where ${db}'s old primary ran, is off. Move the app to a new server with \`${RETARGET_COMMAND}\` (${RETARGET_GUIDE}); it gets ${db}'s address on ${newWords} there.`,
     );
+    deps.reporter.info(
+      `First commit the rewritten ${planFile(plan)} and merge it into the branch the deploys of ${key} read. They stay paused, so that deploys nothing, and the move ends the pause before its first deploy.`,
+    );
   } else {
     deps.reporter.success(
       `${db} runs on ${newWords} now${answers ? ", and the app answers there" : ""}. Its old primary on ${oldWords} is stopped for good.`,
@@ -825,10 +834,10 @@ export async function promoteReplica(
         `${plan.app.name} stays stopped, as it was before: start it with \`npx opscrew start${flags}\`. It uses ${db} on ${newWords} then.`,
       );
     }
+    deps.reporter.info(
+      `Run \`npx opscrew provision\`: it publishes the rewritten files and resumes the deploys of ${key}, which stay paused until then. Then \`${REBUILD_COMMAND}\` makes ${oldWords} the standby of ${db} again.`,
+    );
   }
-  deps.reporter.info(
-    `Run \`npx opscrew provision\`: it publishes the rewritten files and resumes the deploys of ${key}, which stay paused until then. Then \`${REBUILD_COMMAND}\` makes ${oldWords} the standby of ${db} again.`,
-  );
   for (const line of moving) deps.reporter.warn(line);
   return after;
 }

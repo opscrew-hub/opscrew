@@ -522,9 +522,10 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
       expect(error.code).toBe("PHASE_PRECONDITION");
       expect(error.message).toContain("Nothing was changed.");
-      // The switch is over by the finish, and provision waits for the move: neither is offered.
+      // The switch is over by the finish, so no abort is offered: provision publishes it.
       expect(error.hint).not.toContain("--abort");
-      expect(error.hint).toContain("no command publishes");
+      expect(error.hint).toContain("Run `opscrew provision` (during this move");
+      expect(error.hint).toContain("then run `opscrew cloudflare move --finish` again");
       expect(error.hint).toContain("can start the database's old primary again");
       expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(promoted);
       expect(w.trail).toEqual([]);

@@ -1078,6 +1078,28 @@ describe("the approval dialog's text", () => {
     expect(less).toContain("Monthly cost change: -€4.51");
   });
 });
+describe.skipIf(!findExecutable("git"))("a promotion during a Cloudflare move", () => {
+  it.each(["opscrew_plan", "opscrew_apply"])("%s sends the user to the terminal", async (tool) => {
+    const h = await connect({
+      tools: {
+        runProvision: async (phase) => {
+          phase.reporter.info("The deploys of shop/prod stay paused.");
+          return {
+            applied: false,
+            outputs: {},
+            promotion: { secretsHash: "b8".repeat(32), resumed: false },
+          };
+        },
+      },
+      elicit: () => ({ action: "accept", content: {} }),
+    });
+    const reply = await h.call(tool);
+    expect(textOf(reply)).toContain("The deploys of shop/prod stay paused.");
+    expect(textOf(reply)).toContain("run `npx opscrew provision` in their terminal");
+    expect(textOf(reply)).not.toContain("merge the pull request to deploy");
+    expect(dataOf(reply).promotion).toMatchObject({ resumed: false });
+  });
+});
 const pgHash = "a7".repeat(32);
 describe.skipIf(!findExecutable("git"))("PostgreSQL maintenance through the deploy plugin", () => {
   function maintenance(
