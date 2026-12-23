@@ -13,6 +13,7 @@ import { previewPlan } from "../previews/__fixtures__/plans";
 import { cloudflarePlan, pagesPlan } from "../serverless/__fixtures__/plans";
 import { workflowWithScripts } from "../workflow/__fixtures__/deploy-scripts";
 import { inEnvironment, splitPlan, withProcesses } from "../workflow/__fixtures__/plans";
+import { scalingPlan } from "../workflow/__fixtures__/scaling";
 import { agentFiles, agentUnavailable, offeredServices } from "./agent";
 import { renderCompose, renderRuntimeFiles } from "./index";
 
@@ -184,6 +185,40 @@ describe("with the agent on", () => {
     const created = compose(busyPlan(), "on");
     expect(own.services["opscrew-agent"]).toEqual(created.services["opscrew-agent"]);
     expect(own.services["opscrew-agent-proxy"]).toEqual(created.services["opscrew-agent-proxy"]);
+  });
+});
+
+describe("with autoscaling (feature 100)", () => {
+  const agentOf = (plan: DeployPlan) => compose(plan, "on").services["opscrew-agent"] as Service;
+
+  it("mounts only the workers' lists, read-only, and never lets Docker create the folder", () => {
+    const agent = agentOf(scalingPlan());
+    const plain = agentOf(scalingPlan({ scaled: false }));
+    expect(agent.environment).toEqual({
+      ...plain.environment,
+      OPSCREW_SCALED_SERVICES: "mailer",
+    });
+    expect((agent.volumes ?? []).filter((volume) => !plain.volumes?.includes(volume))).toEqual([
+      {
+        type: "bind",
+        source: "./.controllers/active-workers",
+        target: "/run/opscrew/active-workers",
+        read_only: true,
+        bind: { create_host_path: false },
+      },
+    ]);
+    expect(JSON.stringify(plain)).not.toMatch(/controllers|SCALED/);
+  });
+
+  it("names app, and mounts nothing, when only the web copies scale", () => {
+    const plan = scalingPlan({ scaled: false });
+    const web = {
+      ...plan,
+      scaling: { ...plan.scaling, autoscale: {} },
+    } as unknown as DeployPlan;
+    const agent = agentOf(web);
+    expect(agent.environment?.OPSCREW_SCALED_SERVICES).toBe("app");
+    expect(agent.volumes).toEqual(agentOf(plan).volumes);
   });
 });
 

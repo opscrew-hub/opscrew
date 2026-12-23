@@ -18,7 +18,13 @@ import {
 import { IMAGES } from "../pins";
 import { runtimeDir } from "../runtime-dir";
 import type { RenderContext, RenderedFile } from "../types";
-import { environmentName, planFilePath, processServices } from "../workflow/shared";
+import {
+  ACTIVE_WORKERS_DIR,
+  environmentName,
+  planFilePath,
+  processServices,
+  scaledWorkers,
+} from "../workflow/shared";
 import { memoryLimit } from "./components";
 import { hardened } from "./services";
 
@@ -104,6 +110,32 @@ export function offeredServices(plan: DeployPlan): string[] {
   ];
 }
 
+/**
+ * The offered services that autoscaling adds copies of or stops (feature 100): `app` when the web
+ * copies scale, and each scaled worker.
+ */
+function scaledServices(plan: DeployPlan): string[] {
+  return [...(plan.scaling?.autoscale === undefined ? [] : ["app"]), ...scaledWorkers(plan)];
+}
+
+/**
+ * The agent's mount of {@link ACTIVE_WORKERS_DIR} when a worker scales, read-only: one file per
+ * worker with server names in it, and nothing else of `.controllers`, which holds the copies' SSH key.
+ * Docker must not create it: a folder of root's would lock the controller out. The deploy's upload does.
+ */
+function activeWorkersMount(plan: DeployPlan): object[] {
+  if (scaledWorkers(plan).length === 0) return [];
+  return [
+    {
+      type: "bind",
+      source: `./${ACTIVE_WORKERS_DIR}`,
+      target: "/run/opscrew/active-workers",
+      read_only: true,
+      bind: { create_host_path: false },
+    },
+  ];
+}
+
 /** A Compose variable the deploy writes into `.env`, required. */
 function deployId(name: string): string {
   return `\${${name}:?${name} is not set; deploy with the OpsCrew workflow}`;
@@ -114,8 +146,8 @@ function deployId(name: string): string {
  * proxy's `docker_ro` volume:
  * - the agent, on the pinned Node image as the deploy user, on its own network only, with a
  *   read-only root, no capabilities and 64 MB; it reads `app.env` and each env file of a service on
- *   the app's server (for redaction), the deploy's progress and output, and Docker through the
- *   proxy's socket;
+ *   the app's server (for redaction), the deploy's progress and output, the lists of scaled workers
+ *   that may run ({@link activeWorkersMount}), and Docker through the proxy's socket;
  * - the proxy, the add-ons' read-only Docker proxy with `agent/Caddyfile`, no network and 32 MB.
  */
 export function agentServices(
@@ -127,6 +159,7 @@ export function agentServices(
   volumes: Record<string, object>;
 } {
   const envFiles = ["app.env", ...servicesOn(plan, APP_SERVER).map((s) => `${s.name}.env`)];
+  const scaled = scaledServices(plan);
   const agent = {
     image: IMAGES.nodeAlpine.ref,
     command: ["node", "--max-old-space-size=32", "/agent/agent.mjs"],
@@ -138,6 +171,7 @@ export function agentServices(
       OPSCREW_ENVIRONMENT: environmentName(plan),
       OPSCREW_PROJECT: plan.app.name,
       OPSCREW_SERVICES: offeredServices(plan).join(","),
+      ...(scaled.length > 0 && { OPSCREW_SCALED_SERVICES: scaled.join(",") }),
       OPSCREW_VERSION: opscrewVersion,
       DOCKER_HOST: PROXY_SOCKET,
     },
@@ -146,6 +180,7 @@ export function agentServices(
       ...envFiles.map((file) => `./${file}:${ENV_DIR}/${file}:ro`),
       "./.deploy-progress:/run/opscrew/deploy-progress:ro",
       "./.deploy-output:/run/opscrew/deploy-output:ro",
+      ...activeWorkersMount(plan),
       `${PROXY_VOLUME}:${PROXY_SOCKET_DIR}`,
     ],
     networks: [AGENT_NETWORK],
