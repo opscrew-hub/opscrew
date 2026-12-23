@@ -18,9 +18,7 @@ export {
   requireOwnServerKey,
 } from "../shared/own-server";
 export {
-  type AutoscalePoolProvisionOptions,
-  applyCloudAutoscalePool,
-  destroyCloudAutoscalePool,
+  type PoolCredentialOptions,
   type PoolTokenReprobeResult,
   reprobeAutoscalePoolToken,
   rotateAutoscaleControllerToken,

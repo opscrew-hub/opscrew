@@ -11,6 +11,7 @@ import { HETZNER_CREDENTIALS, hetznerConnector } from "./connector";
 import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
 import { VOLUME_MODULE_FILES } from "./generated/volume-module";
+import { hetznerServerPool } from "./pool";
 import {
   STATIC_BACKUP_PERCENT,
   STATIC_LB_PRICES_AS_OF,
@@ -93,6 +94,7 @@ export const definition: BuiltInCloudProviderDefinition = {
     apiPattern: /api\.hetzner\.cloud|hcloud_|token_readonly/i,
   },
   connector: (deps) => hetznerConnector(deps),
+  serverPool: hetznerServerPool,
   regions: {
     locations: {
       "eu-central": ["nbg1", "fsn1"],
@@ -242,46 +244,6 @@ export const definition: BuiltInCloudProviderDefinition = {
       ],
       sshKeyId: "coalesce(hcloud_ssh_key.deploy.id)",
     },
-    poolResourcesHcl: ({ app, wgPort }) => `resource "hcloud_ssh_key" "pool" {
-  name       = ${JSON.stringify(`${app}-pool-copy-control`)}
-  public_key = var.copy_control_public_key
-  labels     = local.pool_labels
-}
-
-resource "hcloud_firewall" "pool" {
-  name   = ${JSON.stringify(`${app}-pool-fw`)}
-  labels = local.pool_labels
-
-  rule {
-    direction  = "in"
-    protocol   = "udp"
-    port       = ${JSON.stringify(String(wgPort))}
-    source_ips = ["0.0.0.0/0", "::/0"]
-  }
-}
-
-resource "hcloud_server" "copy" {
-  for_each = var.active_copies
-
-  name         = local.pool_slots[each.key].server_name
-  server_type  = var.server_type
-  image        = var.image
-  location     = var.location
-  ssh_keys     = [hcloud_ssh_key.pool.id]
-  firewall_ids = [hcloud_firewall.pool.id]
-  backups      = false
-  labels       = merge(local.pool_labels, { "opscrew-copy" = each.key })
-
-  user_data = templatefile("\${path.module}/cloud-init.yaml.tftpl", {
-    app                     = ${JSON.stringify(app)}
-    copy                    = each.key
-    copy_control_public_key = var.copy_control_public_key
-    wg_ip                   = var.pool_wg_keys[each.key].ip
-    wg_private_key          = var.pool_wg_keys[each.key].private_key
-    primary_wg_public_key   = var.primary_wg_public_key
-    primary_wg_endpoint     = var.primary_wg_endpoint
-  })
-}`,
   },
   texts: {
     resizeOffline:

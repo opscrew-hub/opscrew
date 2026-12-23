@@ -16,6 +16,8 @@ import { z } from "zod";
 
 /** Default Hetzner Cloud API base URL. */
 export const HETZNER_API_URL = "https://api.hetzner.cloud/v1";
+/** The Hetzner API, which takes the same project's tokens: Storage Boxes and Inference Tokens. */
+export const HETZNER_OTHER_API_URL = "https://api.hetzner.com/v1";
 /** Version sent in the `User-Agent` header when the caller does not pass one. */
 const CONNECTOR_VERSION = "0.1.0";
 /** Page size used for paginated list endpoints. */
@@ -30,7 +32,7 @@ export const HETZNER_TOKEN_HINT =
 // --- Response schemas (hcloud-go shapes; unknown fields are kept) ------------------------------
 
 /** Hetzner sends prices as decimal strings; accept numbers too and parse to `number`. */
-const decimal = z.union([z.string(), z.number()]).transform((value, ctx) => {
+export const decimal = z.union([z.string(), z.number()]).transform((value, ctx) => {
   const parsed = typeof value === "number" ? value : Number.parseFloat(value);
   if (!Number.isFinite(parsed)) {
     ctx.addIssue({ code: "custom", message: `Not a decimal number: ${String(value)}` });
@@ -145,15 +147,6 @@ const loadBalancerSchema = z.looseObject({
 });
 export type HetznerLoadBalancer = z.infer<typeof loadBalancerSchema>;
 
-const namedResourceSchema = z.looseObject({
-  id: z.union([z.number(), z.string()]).transform((v) => String(v)),
-  name: z.string().nullable().optional(),
-  description: z.string().nullable().optional(),
-  type: z.string().optional(),
-  labels: z.record(z.string(), z.string()).optional(),
-});
-export type HetznerNamedResource = z.infer<typeof namedResourceSchema>;
-
 const serverSchema = z.looseObject({
   id: z.number(),
   name: z.string(),
@@ -223,15 +216,56 @@ const actionSchema = z.looseObject({
 /** A Hetzner Cloud action (`GET /actions/{id}`). */
 export type HetznerAction = z.infer<typeof actionSchema>;
 
+/** A list's page. Unlike `metaSchema`, it must say whether another page follows. */
+const wholeMetaSchema = z.looseObject({
+  pagination: z.looseObject({
+    next_page: z.number().int().nullable(),
+    total_entries: z.number().int().nullable().optional(),
+  }),
+});
+
 const errorBodySchema = z.looseObject({
   error: z.looseObject({ code: z.string().optional(), message: z.string().optional() }),
 });
+
+/**
+ * A request Hetzner refused, or gave no clear answer to. `status` is what it answered, and is
+ * absent when no answer came or it couldn't be read: a change may then have been made.
+ */
+export class HetznerRequestError extends OpsCrewError {
+  readonly status?: number;
+  /** Hetzner's own code, such as `not_found`. */
+  readonly apiCode?: string;
+
+  constructor(
+    code: OpsCrewError["code"],
+    message: string,
+    options: {
+      hint?: string;
+      cause?: unknown;
+      status?: number | undefined;
+      apiCode?: string | undefined;
+    } = {},
+  ) {
+    super(code, message, options);
+    if (options.status !== undefined) this.status = options.status;
+    if (options.apiCode !== undefined) this.apiCode = options.apiCode;
+  }
+
+  /** True when Hetzner answered that it didn't do it, so nothing was changed. */
+  get refused(): boolean {
+    const { status = 0 } = this;
+    return status >= 400 && status < 500 && status !== 408;
+  }
+}
 
 // --- Client -------------------------------------------------------------------------------------
 
 export interface HetznerClientOptions {
   /** Hetzner Cloud project API token. Only ever sent in the `Authorization` header. */
   token: string;
+  /** What to do when Hetzner rejects the token (default: how to set `HCLOUD_TOKEN`). */
+  tokenHint?: string;
   fetch?: FetchLike;
   baseUrl?: string;
   /** Version used in `User-Agent: opscrew/<version>`. */
@@ -251,12 +285,14 @@ export interface HetznerClientOptions {
  */
 export class HetznerClient {
   readonly #token: string;
+  readonly #tokenHint: string;
   readonly #baseUrl: string;
   readonly #userAgent: string;
   readonly #http: JsonClient;
 
   constructor(options: HetznerClientOptions) {
     this.#token = options.token;
+    this.#tokenHint = options.tokenHint ?? HETZNER_TOKEN_HINT;
     this.#baseUrl = (options.baseUrl ?? HETZNER_API_URL).replace(/\/+$/, "");
     this.#userAgent = `opscrew/${options.version ?? CONNECTOR_VERSION}`;
     this.#http = jsonClient(options, {
@@ -542,54 +578,65 @@ export class HetznerClient {
     return this.#listAll("/certificates", "certificates", certificateSchema, { name });
   }
 
-  /** Lists all volumes visible to this token (`GET /volumes`). Read-only. */
-  listVolumes(): Promise<HetznerNamedResource[]> {
-    return this.#listAll("/volumes", "volumes", namedResourceSchema);
+  /**
+   * Every entry of a list, from every page. Unlike the lists above, an answer that doesn't say
+   * whether another page follows, or that has fewer entries than Hetzner counts, is an error: the
+   * caller takes what is not in the list as gone. So is a count that changes between two pages: an
+   * entry that goes moves the others up, and the next page then leaves one of them out.
+   */
+  async listWhole<T>(
+    path: string,
+    key: string,
+    item: z.ZodType<T>,
+    query: Record<string, string> = {},
+  ): Promise<T[]> {
+    const schema = z.looseObject({ [key]: z.array(item), meta: wholeMetaSchema });
+    const out: T[] = [];
+    let counted: number | null | undefined;
+    for (let page = 1; ; page += 1) {
+      const body = (await this.#request(path, schema, {
+        ...query,
+        page: String(page),
+        per_page: String(PER_PAGE),
+      })) as Record<string, unknown> & { meta: z.infer<typeof wholeMetaSchema> };
+      out.push(...(body[key] as T[]));
+      const { next_page: next, total_entries: total } = body.meta.pagination;
+      if (page > 1 && total !== counted) {
+        throw new HetznerRequestError(
+          "PROVIDER_ERROR",
+          `Hetzner's list ${path} changed while OpsCrew read it.`,
+          { hint: "Try again in a minute." },
+        );
+      }
+      counted = total;
+      if (next === page + 1) continue;
+      if (next !== null || (typeof total === "number" && total !== out.length)) {
+        throw new HetznerRequestError(
+          "PROVIDER_ERROR",
+          `Hetzner's list ${path} is not whole: ${out.length} entries read${typeof total === "number" ? ` of ${total}` : ""}.`,
+          { hint: "It may have changed while it was read: try again in a minute." },
+        );
+      }
+      return out;
+    }
   }
 
-  /** Lists all private networks visible to this token (`GET /networks`). Read-only. */
-  listNetworks(): Promise<HetznerNamedResource[]> {
-    return this.#listAll("/networks", "networks", namedResourceSchema);
+  /** Reads `path` and returns what `schema` keeps of the answer. */
+  read<S extends z.ZodType>(path: string, schema: S): Promise<z.infer<S>> {
+    return this.#request(path, schema);
   }
 
-  /** Lists all firewalls visible to this token (`GET /firewalls`). Read-only. */
-  listFirewalls(): Promise<HetznerNamedResource[]> {
-    return this.#listAll("/firewalls", "firewalls", namedResourceSchema);
+  /**
+   * Creates something (`POST <path>`) and returns what `schema` keeps of the answer. Sent once,
+   * except after a 429: a lost answer throws a {@link HetznerRequestError} that isn't `refused`.
+   */
+  create<S extends z.ZodType>(path: string, body: unknown, schema: S): Promise<z.infer<S>> {
+    return this.#request(path, schema, {}, { method: "POST", body });
   }
 
-  /** Lists all SSH keys visible to this token (`GET /ssh_keys`). Read-only. */
-  listSshKeys(): Promise<HetznerNamedResource[]> {
-    return this.#listAll("/ssh_keys", "ssh_keys", namedResourceSchema);
-  }
-
-  /** Lists all load balancers visible to this token (`GET /load_balancers`). Read-only. */
-  listLoadBalancers(): Promise<HetznerLoadBalancer[]> {
-    return this.#listAll("/load_balancers", "load_balancers", loadBalancerSchema);
-  }
-
-  /** Lists non-system images (`snapshot` or `backup`) visible to this token (`GET /images`). Read-only. */
-  listProjectImages(type: "snapshot" | "backup"): Promise<HetznerNamedResource[]> {
-    return this.#listAll("/images", "images", namedResourceSchema, { type });
-  }
-
-  /** Lists all primary IPs visible to this token (`GET /primary_ips`). Read-only. */
-  listPrimaryIps(): Promise<HetznerNamedResource[]> {
-    return this.#listAll("/primary_ips", "primary_ips", namedResourceSchema);
-  }
-
-  /** Lists all floating IPs visible to this token (`GET /floating_ips`). Read-only. */
-  listFloatingIps(): Promise<HetznerNamedResource[]> {
-    return this.#listAll("/floating_ips", "floating_ips", namedResourceSchema);
-  }
-
-  /** Lists all certificates visible to this token (`GET /certificates`). Read-only. */
-  listCertificates(): Promise<HetznerNamedResource[]> {
-    return this.#listAll("/certificates", "certificates", namedResourceSchema);
-  }
-
-  /** Lists all placement groups visible to this token (`GET /placement_groups`). Read-only. */
-  listPlacementGroups(): Promise<HetznerNamedResource[]> {
-    return this.#listAll("/placement_groups", "placement_groups", namedResourceSchema);
+  /** Deletes something (`DELETE <path>`): an action's answer, or 204, both mean accepted. */
+  async delete(path: string): Promise<void> {
+    await this.#request(path, z.unknown(), {}, { method: "DELETE" });
   }
 
   /** Uploads a custom TLS certificate + private key directly to Hetzner Cloud (never Terraform state). */
@@ -643,13 +690,17 @@ export class HetznerClient {
     });
   }
 
-  async #error(failure: RequestFailure, method: string, path: string): Promise<OpsCrewError> {
+  async #error(
+    failure: RequestFailure,
+    method: string,
+    path: string,
+  ): Promise<HetznerRequestError> {
     switch (failure.kind) {
       case "unreachable": {
         const { timedOut, cause } = failure;
         const within = `did not answer within ${durationText(this.#http.timeoutMs)}`;
         if (!failure.idempotent) {
-          return new OpsCrewError(
+          return new HetznerRequestError(
             "PROVIDER_ERROR",
             timedOut
               ? `The Hetzner Cloud API ${within} (${method} ${path}).`
@@ -661,56 +712,76 @@ export class HetznerClient {
           );
         }
         return timedOut
-          ? new OpsCrewError("PROVIDER_ERROR", `The Hetzner Cloud API ${within} (${path}).`, {
-              hint: "Try again in a few minutes; check https://status.hetzner.com/ if it keeps happening.",
-              cause,
-            })
-          : new OpsCrewError("PROVIDER_ERROR", `Could not reach the Hetzner Cloud API (${path}).`, {
-              hint: CONNECTION_HINT,
-              cause,
-            });
+          ? new HetznerRequestError(
+              "PROVIDER_ERROR",
+              `The Hetzner Cloud API ${within} (${path}).`,
+              {
+                hint: "Try again in a few minutes; check https://status.hetzner.com/ if it keeps happening.",
+                cause,
+              },
+            )
+          : new HetznerRequestError(
+              "PROVIDER_ERROR",
+              `Could not reach the Hetzner Cloud API (${path}).`,
+              {
+                hint: CONNECTION_HINT,
+                cause,
+              },
+            );
       }
       case "invalid-json":
-        return new OpsCrewError("PROVIDER_ERROR", `Hetzner returned invalid JSON for ${path}.`, {
-          cause: failure.cause,
-        });
+        return new HetznerRequestError(
+          "PROVIDER_ERROR",
+          `Hetzner returned invalid JSON for ${path}.`,
+          {
+            cause: failure.cause,
+          },
+        );
       case "unexpected":
-        return new OpsCrewError(
+        return new HetznerRequestError(
           "PROVIDER_ERROR",
           `Hetzner returned an unexpected response for ${path}: ${failure.issues}`,
           { hint: changedApiHint("Hetzner") },
         );
       case "status":
-        return statusError(failure.response, path);
+        return this.#statusError(failure.response, path);
     }
   }
-}
 
-async function statusError(response: Response, path: string): Promise<OpsCrewError> {
-  let apiMessage: string | undefined;
-  let apiCode: string | undefined;
-  try {
-    const parsed = errorBodySchema.safeParse(await response.json());
-    if (parsed.success) ({ message: apiMessage, code: apiCode } = parsed.data.error);
-  } catch {
-    // Body was not JSON; fall back to the status text.
+  async #statusError(response: Response, path: string): Promise<HetznerRequestError> {
+    let apiMessage: string | undefined;
+    let apiCode: string | undefined;
+    try {
+      const parsed = errorBodySchema.safeParse(await response.json());
+      if (parsed.success) ({ message: apiMessage, code: apiCode } = parsed.data.error);
+    } catch {
+      // Body was not JSON; fall back to the status text.
+    }
+    const { status } = response;
+    const answered = { status, ...(apiCode !== undefined && { apiCode }) };
+    const detail = (apiMessage ?? (response.statusText || `HTTP ${status}`)).replaceAll(
+      this.#token,
+      "[REDACTED]",
+    );
+    if (status === 401) {
+      return new HetznerRequestError(
+        "CREDENTIALS_INVALID",
+        `Hetzner rejected the API token: ${detail}`,
+        { hint: this.#tokenHint, ...answered },
+      );
+    }
+    if (status === 429) {
+      return new HetznerRequestError("PROVIDER_ERROR", `Hetzner rate limit reached: ${detail}`, {
+        hint: RATE_LIMIT_HINT,
+        ...answered,
+      });
+    }
+    return new HetznerRequestError(
+      "PROVIDER_ERROR",
+      `Hetzner API request ${path} failed (HTTP ${status}): ${detail}`,
+      { hint: statusHint(status, apiCode), ...answered },
+    );
   }
-  const detail = apiMessage ?? (response.statusText || `HTTP ${response.status}`);
-  if (response.status === 401) {
-    return new OpsCrewError("CREDENTIALS_INVALID", `Hetzner rejected the API token: ${detail}`, {
-      hint: HETZNER_TOKEN_HINT,
-    });
-  }
-  if (response.status === 429) {
-    return new OpsCrewError("PROVIDER_ERROR", `Hetzner rate limit reached: ${detail}`, {
-      hint: RATE_LIMIT_HINT,
-    });
-  }
-  return new OpsCrewError(
-    "PROVIDER_ERROR",
-    `Hetzner API request ${path} failed (HTTP ${response.status}): ${detail}`,
-    { hint: statusHint(response.status, apiCode) },
-  );
 }
 
 /** The next step after Hetzner answered with an error `status` and error `code`. */
@@ -719,6 +790,9 @@ function statusHint(status: number, code: string | undefined): string {
     case 403:
       if (code === "protected") {
         return "Remove its delete protection in the Hetzner Cloud Console first, then try again.";
+      }
+      if (code === "resource_limit_exceeded") {
+        return "Your Hetzner account's limit is reached. Ask for a higher one in the Hetzner Cloud Console (Limits), or delete what you no longer need. Servers and primary IPs each have a limit.";
       }
       return "Check that the token belongs to the right project and has Read & Write permission.";
     case 404:
