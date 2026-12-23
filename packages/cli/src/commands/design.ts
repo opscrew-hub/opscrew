@@ -5,10 +5,16 @@ import {
   type OwnServerDesignInput,
   PHP_SET_FIELDS,
   PYTHON_SET_FIELDS,
+  RUBY_SET_FIELDS,
   readEnvironmentRequirements,
   runDesign,
 } from "@opscrew/agents";
-import { ENABLED_PYTHON_RUNTIMES, type Money, type Requirements } from "@opscrew/plan-schema";
+import {
+  ENABLED_PYTHON_RUNTIMES,
+  ENABLED_RUBY_RUNTIMES,
+  type Money,
+  type Requirements,
+} from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
 import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
@@ -30,8 +36,9 @@ interface DesignFlags {
 }
 
 /**
- * `--set`'s help. Its Python example names a runtime this release takes, and while the release
- * takes none (the Python release gate is empty) it says so instead of an example design refuses.
+ * `--set`'s help. Its Python and Ruby examples name a runtime this release takes, and while the
+ * release takes none (the language's release gate is empty) it says so instead of an example design
+ * refuses.
  */
 function setHelp(): string {
   const fields = PYTHON_SET_FIELDS.map((field) => `build.${field}`).join(", ");
@@ -40,8 +47,14 @@ function setHelp(): string {
     runtime === undefined
       ? `${fields}, once a Python runtime is available: this release takes none yet`
       : `${fields}; e.g. build.pythonRuntime=${runtime}`;
+  const rubyFields = RUBY_SET_FIELDS.map((field) => `build.${field}`).join(", ");
+  const [rubyRuntime] = ENABLED_RUBY_RUNTIMES;
+  const ruby =
+    rubyRuntime === undefined
+      ? `${rubyFields}, once a Ruby runtime is available: this release takes none yet`
+      : `${rubyFields}; e.g. build.rubyRuntime=${rubyRuntime}`;
   const php = `${PHP_SET_FIELDS.map((field) => `build.${field}`).join(", ")}; e.g. build.phpRuntime=php-fpm`;
-  return `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${php}), a Python app's build (build.<setting>=<value>, for ${python}) or a managed-cloud component (e.g. compute.service=ec2-compose)`;
+  return `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${php}), a Python app's build (build.<setting>=<value>, for ${python}), a Ruby app's build (build.<setting>=<value>, for ${ruby}) or a managed-cloud component (e.g. compute.service=ec2-compose)`;
 }
 
 /**

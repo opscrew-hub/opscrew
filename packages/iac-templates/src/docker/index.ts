@@ -370,12 +370,23 @@ const ELIXIR_DOCKERIGNORE = [
   "**/priv/static/assets",
 ];
 
-/** {@link RUBY_DOCKERIGNORE} for an app in folder `dir` of the build context. */
-function rubyDockerignore(dir: string): string[] {
+/** A file's path as a `.dockerignore` line that matches it: `?` for a character with a meaning there. */
+export function ignorePattern(path: string): string {
+  return path.replace(/[*?[\]\\]/g, "?");
+}
+
+/** {@link RUBY_DOCKERIGNORE} and the files with a registry's token, for an app in folder `dir` of the build context. */
+function rubyDockerignore(dir: string, npmTokenFiles: readonly string[]): string[] {
   const at = (path: string) => (dir === "." ? path : `${dir}/${path}`);
   return [
     "# Ruby: the image's build installs the gems and compiles the assets itself.",
     ...RUBY_DOCKERIGNORE.map((path) => (path.startsWith("!") ? `!${at(path.slice(1))}` : at(path))),
+    ...(npmTokenFiles.length === 0
+      ? []
+      : [
+          "# A package registry's token is written in it: read the token from a variable instead.",
+          ...npmTokenFiles.map(ignorePattern),
+        ]),
   ];
 }
 
@@ -478,9 +489,13 @@ export function dockerignore(
   rubyRuntime?: RubyRuntime,
   elixir?: boolean,
   compiledLanguage?: CompiledRuntimeLanguage,
+  npmTokenFiles: readonly string[] = [],
 ): string {
   const php = dockerfile && facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
-  const ruby = dockerfile && rubyRuntime !== undefined ? rubyDockerignore(appDirectory(facts)) : [];
+  const ruby =
+    dockerfile && rubyRuntime !== undefined
+      ? rubyDockerignore(appDirectory(facts), npmTokenFiles)
+      : [];
   const elixirBlock = dockerfile && elixir === true ? ELIXIR_DOCKERIGNORE : [];
   const compiled =
     dockerfile && compiledLanguage !== undefined ? COMPILED_DOCKERIGNORE[compiledLanguage] : [];
@@ -554,6 +569,7 @@ export function renderDockerAssets(
         options.app?.build?.rubyRuntime,
         isElixir,
         compiledLanguage,
+        options.rubyApp?.npmTokenFiles,
       ),
       kind: "docker",
     },

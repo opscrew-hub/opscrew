@@ -1,5 +1,8 @@
-import { PYTHON_SET_FIELDS } from "@opscrew/agents";
-import { setEnabledPythonRuntimesForTests } from "@opscrew/plan-schema/testing";
+import { PYTHON_SET_FIELDS, RUBY_SET_FIELDS } from "@opscrew/agents";
+import {
+  setEnabledPythonRuntimesForTests,
+  setEnabledRubyRuntimesForTests,
+} from "@opscrew/plan-schema/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { createProgram } from "../program";
 import { createTestContext } from "../test-context";
@@ -23,7 +26,7 @@ describe("opscrew design --set's help", () => {
     expect(help).toContain(
       "a Python app's build (build.<setting>=<value>, for build.pythonRuntime, build.pythonWorkers; e.g. build.pythonRuntime=gunicorn)",
     );
-    expect(help).not.toContain("takes none yet");
+    expect(help).not.toContain("once a Python runtime is available");
   });
 
   it("takes its example from the release gate's first runtime", () => {
@@ -40,6 +43,19 @@ describe("opscrew design --set's help", () => {
       "a Python app's build (build.<setting>=<value>, for build.pythonRuntime, build.pythonWorkers, once a Python runtime is available: this release takes none yet)",
     );
     expect(help).not.toContain("build.pythonRuntime=");
+  });
+
+  it("names the Ruby build settings, and gives no example while a release takes no runtime (085)", () => {
+    expect(RUBY_SET_FIELDS).toEqual(["rubyRuntime", "rubyWorkers", "rubyThreads"]);
+    const fields =
+      "a Ruby app's build (build.<setting>=<value>, for build.rubyRuntime, build.rubyWorkers, build.rubyThreads";
+    restore = setEnabledRubyRuntimesForTests([]);
+    expect(setHelp()).toContain(
+      `${fields}, once a Ruby runtime is available: this release takes none yet)`,
+    );
+    restore();
+    restore = setEnabledRubyRuntimesForTests(["falcon"]);
+    expect(setHelp()).toContain(`${fields}; e.g. build.rubyRuntime=falcon)`);
   });
 
   it("names the PHP build settings too, beside the Python ones (083 and 084)", () => {

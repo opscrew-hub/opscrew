@@ -319,6 +319,15 @@ describe("renderDockerAssets with a Ruby runtime", () => {
     ]);
   });
 
+  it("keeps the settings files with a registry's token out of the image, and no other", () => {
+    const lines = dockerignore(facts(), true, "puma", undefined, undefined, [
+      "web/.npmrc",
+      "a[b]/.yarnrc.yml",
+    ]).split("\n");
+    expect(lines).toEqual(expect.arrayContaining(["web/.npmrc", "a?b?/.yarnrc.yml"]));
+    expect(dockerignore(facts(), true, "puma")).not.toMatch(/npmrc|yarnrc/);
+  });
+
   it("leaves .dockerignore as it was for another builder", () => {
     const ruby = dockerignore(facts(), false, "puma");
     expect(ruby).toBe(dockerignore(facts({ languages: ["javascript"] }), false));

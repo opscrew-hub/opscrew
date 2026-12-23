@@ -86,6 +86,12 @@ export interface RubyBuiltApp {
    * which its image variants need.
    */
   activeStorage: boolean;
+  /**
+   * The app's npm and Yarn settings files (`.npmrc`, `.yarnrc.yml`) with a registry token written in
+   * them (secops' `holdsNpmToken`), from the repository root: `.dockerignore` keeps them out of
+   * `/app`. The others stay, since the front end's install reads them.
+   */
+  npmTokenFiles?: readonly string[];
 }
 
 /** A gem the web server's command runs, which the build checks the app's bundle has. */
