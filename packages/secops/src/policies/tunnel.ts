@@ -9,14 +9,16 @@
  *   with its routes kept in Cloudflare (`config_src = "cloudflare"`), and its config names it. Each
  *   tunnel's routes are exactly the ones its root renders for the deploy plan
  *   ({@link expectedTunnelIngress}): hostname, path, service and `origin_request` (only
- *   `no_tls_verify`), in order, then the `http_status:404` catch-all. In the plan JSON OpsCrew
- *   masks, Portainer's address (`portainer_origin`, sensitive) and the webhook route's service
- *   both read {@link SENSITIVE_VALUE}, so that route passes only while the configuration shows
- *   the service comes from `var.portainer_origin` ({@link maskedOriginRendered}). A tunnel config
- *   where OpsCrew renders none, settings for all of a tunnel's routes, any Zero Trust resource but
- *   a tunnel, its config and Access's application, policy and service token (a hostname or
- *   private-network route, a virtual network), and origin rules (a `cloudflare_ruleset` in phase
- *   `http_request_origin`) fail too.
+ *   `no_tls_verify`), in order, then the `http_status:404` catch-all. The plan JSON OpsCrew masks
+ *   holds `PORTAINER_ORIGIN_VALUE` for Portainer's address (`portainer_origin`, sensitive) and for
+ *   a service equal to it, so a route to any other hidden address fails. In a plan saved before
+ *   that, both read {@link SENSITIVE_VALUE}, and the route passes only while the configuration
+ *   shows the service comes from `var.portainer_origin` ({@link maskedOriginRendered}). A tunnel
+ *   without its config (the plan cannot show what Cloudflare does with its live routes), a tunnel
+ *   config where OpsCrew renders none, settings for all of a tunnel's routes, any Zero Trust
+ *   resource but a tunnel, its config and Access's application, policy and service token (a
+ *   hostname or private-network route, a virtual network), and origin rules (a
+ *   `cloudflare_ruleset` in phase `http_request_origin`) fail too.
  * - `tunnel-checkable`: in a tunnel, Access, DNS record or ruleset, a value may be unknown before
  *   apply only where OpsCrew's render leaves it so ({@link UNKNOWN_IDS}): the id of a resource of
  *   its module that the plan creates, or replaces on request (`-replace`, as `opscrew rotate
@@ -43,13 +45,13 @@ import type { PlannedResourceJson, PolicyResult } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import {
+  accessApplicationsHeldBack,
   configResourceExpressions,
   moduleCallExpressions,
-  accessApplicationsHeldBack,
   rootVariable,
+  rootVariableIsFalse,
   SENSITIVE_VALUE,
 } from "./plan-json";
-  rootVariableIsFalse,
 
 const TUNNEL = "cloudflare_zero_trust_tunnel_cloudflared";
 const TUNNEL_CONFIG = "cloudflare_zero_trust_tunnel_cloudflared_config";
@@ -542,8 +544,8 @@ const ORIGIN_VARIABLE = "var.portainer_origin";
  * Portainer's address, as the Portainer root renders it: the config's `config` comes from its
  * module's `routes` alone, and the root passes that module `routes` built from
  * `var.portainer_origin` and `var.portainer_hostname` only (the hostname is checked unmasked). The
- * plan JSON lists an expression's references, not its shape, so a function of
- * `var.portainer_origin` would pass too.
+ * plan JSON lists an expression's references, not its shape, so this alone would pass a function of
+ * `var.portainer_origin`; only plans saved before `PORTAINER_ORIGIN_VALUE` need it.
  */
 function maskedOriginRendered(
   config: PlannedResourceJson,
@@ -593,7 +595,8 @@ function ingressResult(
   }
   const tunnelWide = setKeys(value).filter((key) => key !== "ingress");
   const problems = new Set(tunnelWide.map((key) => `the tunnel-wide ${key}`));
-  // Only the webhook's service comes from a sensitive variable: equal masks prove nothing.
+  // In a plan saved before PORTAINER_ORIGIN_VALUE every hidden value reads the same: equal masks
+  // prove nothing.
   let hidden: string | undefined;
   for (let index = 0; index < Math.max(ingress.length, expected.length); index += 1) {
     const want = expected[index];

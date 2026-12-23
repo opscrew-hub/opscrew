@@ -2,7 +2,7 @@ import type { PolicyResult } from "@opscrew/contracts";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "./plan";
-import { SENSITIVE_VALUE } from "./plan-json";
+import { PORTAINER_ORIGIN_VALUE, SENSITIVE_VALUE } from "./plan-json";
 
 const ACCESS_APPLICATION = "cloudflare_zero_trust_access_application";
 const ACCESS_POLICY = "cloudflare_zero_trust_access_policy";
@@ -833,8 +833,8 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       const WEBHOOK_CONFIG =
         "module.portainer_tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.this";
       /**
-       * Portainer's address (a sensitive variable) and the webhook route's service read
-       * SENSITIVE_VALUE. The webhook tunnel's `config` references `inner`, and the root passes its
+       * A plan saved before the mask told Portainer's address apart: the address (a sensitive
+       * variable) and the webhook route's service both read SENSITIVE_VALUE. The webhook tunnel's `config` references `inner`, and the root passes its
        * module `routes` referencing `routes` (no expression when `undefined`).
        */
       const masked = (routes: string[] | undefined, inner = ["var.routes"]) => {
@@ -859,7 +859,32 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       const webhookIngress = (results: PolicyResult[]) =>
         results.find((r) => r.policyId === "tunnel-ingress" && r.resource === WEBHOOK_CONFIG);
 
-      it("passes it while the configuration builds it from var.portainer_origin", () => {
+      it("passes it as Portainer's own address, and fails any other hidden value", () => {
+        // The engine lists the same references for `replace(var.portainer_origin, …)`, so only the
+        // mask shows that the service is the address itself.
+        const results = (service: string) =>
+          evaluatePlanPolicies(
+            planJson(
+              webhookRoute(portainerResources(), (rule) => ({ ...rule, service })),
+              undefined,
+              {
+                variables: { ...PORTAINER_VARIABLES, portainer_origin: PORTAINER_ORIGIN_VALUE },
+                calls: {
+                  portainer_tunnel: {
+                    routes: { references: ["var.portainer_hostname", "var.portainer_origin"] },
+                  },
+                },
+              },
+            ),
+            portainerPlan(),
+          );
+        expect(blockingPolicyFailures(results(PORTAINER_ORIGIN_VALUE))).toEqual([]);
+        const hidden = webhookIngress(results(SENSITIVE_VALUE));
+        expect(hidden?.passed).toBe(false);
+        expect(hidden?.message).toContain(`at: ${PORTAINER_HOST}.`);
+      });
+
+      it("passes it in an earlier plan while the configuration builds it from var.portainer_origin", () => {
         const results = masked(["var.portainer_hostname", "var.portainer_origin"]);
         expect(webhookIngress(results)?.passed).toBe(true);
         expect(blockingPolicyFailures(results)).toEqual([]);
@@ -1386,6 +1411,7 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
           { access_applications: false },
           { access_applications: false, protected_route_records: true },
           { protected_route_records: false },
+          { access_applications: "true", protected_route_records: "true" },
         ]) {
           const result = only(
             evaluatePlanPolicies(planJson(heldBack(), {}, { variables }), ownPlan()),
@@ -1411,7 +1437,6 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
               ownPlan(),
             ),
             "tunnel-ssh-access",
-          { access_applications: "true", protected_route_records: "true" },
           );
           expect(result.passed, name).toBe(false);
           expect(result.message).toContain("but a wildcard DNS record covers it");

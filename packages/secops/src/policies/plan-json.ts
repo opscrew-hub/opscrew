@@ -8,6 +8,13 @@ import { isRecord } from "@opscrew/core";
 export const SENSITIVE_VALUE = "(sensitive value)";
 
 /**
+ * What it holds in place of the root's sensitive `portainer_origin` (Portainer's address) and of a
+ * planned value equal to it, so that the tunnel checks can tell a route to Portainer from one to
+ * any other hidden address.
+ */
+export const PORTAINER_ORIGIN_VALUE = "(sensitive value of var.portainer_origin)";
+
+/**
  * Every resource's configuration `expressions`, from the plan's `configuration` section (the root
  * module and its module calls), keyed by address without instance keys
  * (`module.access.cloudflare_zero_trust_access_application.ssh`).
@@ -61,13 +68,6 @@ export function rootVariable(planJson: unknown, name: string): unknown {
 }
 
 /**
- * True when the root holds its Access applications back (`access_applications = false`): Cloudflare
- * refuses them on a zone that is not active yet, during a Cloudflare account move.
- */
-export function accessApplicationsHeldBack(planJson: unknown): boolean {
-  return rootVariableIsFalse(planJson, "access_applications");
-}
-/**
  * True when the root's boolean variable `name` is false. The engines write a value from
  * `terraform.tfvars.json` as a boolean and one passed as `-var`, as a Cloudflare move does, as text.
  */
@@ -76,3 +76,10 @@ export function rootVariableIsFalse(planJson: unknown, name: string): boolean {
   return value === false || value === "false";
 }
 
+/**
+ * True when the root holds its Access applications back (`access_applications = false`): Cloudflare
+ * refuses them on a zone that is not active yet, during a Cloudflare account move.
+ */
+export function accessApplicationsHeldBack(planJson: unknown): boolean {
+  return rootVariableIsFalse(planJson, "access_applications");
+}

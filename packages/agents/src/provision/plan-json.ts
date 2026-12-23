@@ -2,11 +2,12 @@
  * The engine's plan JSON (`show -json`) holds every value in clear text, sensitive ones included
  * (tokens, passwords), and only marks which are sensitive. Before OpsCrew keeps it (the
  * `.opscrew/plans/*.tfplan.json` sidecars) or evaluates policies on it, those values are replaced
- * by {@link SENSITIVE_VALUE} and the prior state (all values, unmarked) is dropped.
+ * by {@link SENSITIVE_VALUE} ({@link PORTAINER_ORIGIN_VALUE} for Portainer's address in the planned
+ * values) and the prior state (all values, unmarked) is dropped.
  */
 
 import { isRecord } from "@opscrew/core";
-import { SENSITIVE_VALUE } from "@opscrew/secops";
+import { PORTAINER_ORIGIN_VALUE, SENSITIVE_VALUE } from "@opscrew/secops";
 import { z } from "zod";
 
 type Json = Record<string, unknown>;
@@ -14,17 +15,29 @@ type Json = Record<string, unknown>;
 /**
  * `value` with every part `sensitive` marks replaced: `true` marks the whole value, an array or
  * object marks its elements or keys (the shape of `before_sensitive`, `after_sensitive` and
- * `sensitive_values`). `null` stays `null` (it reveals nothing).
+ * `sensitive_values`). `null` stays `null` (it reveals nothing). A masked value equal to
+ * `portainerOrigin` becomes {@link PORTAINER_ORIGIN_VALUE}.
  */
-export function maskBySensitivity(value: unknown, sensitive: unknown): unknown {
+export function maskBySensitivity(
+  value: unknown,
+  sensitive: unknown,
+  portainerOrigin?: string,
+): unknown {
   if (value === null || value === undefined) return value;
-  if (sensitive === true) return SENSITIVE_VALUE;
+  if (sensitive === true) {
+    return portainerOrigin !== undefined && value === portainerOrigin
+      ? PORTAINER_ORIGIN_VALUE
+      : SENSITIVE_VALUE;
+  }
   if (Array.isArray(sensitive) && Array.isArray(value)) {
-    return value.map((item, i) => maskBySensitivity(item, sensitive[i]));
+    return value.map((item, i) => maskBySensitivity(item, sensitive[i], portainerOrigin));
   }
   if (isRecord(sensitive) && isRecord(value)) {
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, maskBySensitivity(item, sensitive[key])]),
+      Object.entries(value).map(([key, item]) => [
+        key,
+        maskBySensitivity(item, sensitive[key], portainerOrigin),
+      ]),
     );
   }
   return value;
@@ -80,7 +93,7 @@ function maskResourceChanges(list: unknown): unknown {
 }
 
 /** A planned module: its resources' `values` by `sensitive_values`, then its child modules. */
-function maskModule(module: unknown): unknown {
+function maskModule(module: unknown, portainerOrigin?: string): unknown {
   if (!isRecord(module)) return module;
   const out: Json = { ...module };
   if (Array.isArray(module.resources)) {
@@ -89,14 +102,16 @@ function maskModule(module: unknown): unknown {
         ? {
             ...resource,
             values: maskAlways(
-              maskBySensitivity(resource.values, resource.sensitive_values),
+              maskBySensitivity(resource.values, resource.sensitive_values, portainerOrigin),
               resource.type,
             ),
           }
         : resource,
     );
   }
-  if (Array.isArray(module.child_modules)) out.child_modules = module.child_modules.map(maskModule);
+  if (Array.isArray(module.child_modules)) {
+    out.child_modules = module.child_modules.map((child) => maskModule(child, portainerOrigin));
+  }
   return out;
 }
 
@@ -126,8 +141,20 @@ function sensitiveVariables(plan: Json): Set<string> {
 }
 
 /**
+ * The value of the root's sensitive variable `portainer_origin`, or `undefined` when it has none or
+ * the plan was masked before {@link PORTAINER_ORIGIN_VALUE} existed.
+ */
+function portainerOriginOf(plan: Json, secretVariables: ReadonlySet<string>): string | undefined {
+  if (!secretVariables.has("portainer_origin") || !isRecord(plan.variables)) return undefined;
+  const variable = plan.variables.portainer_origin;
+  const value = isRecord(variable) ? variable.value : undefined;
+  return typeof value === "string" && value !== SENSITIVE_VALUE ? value : undefined;
+}
+
+/**
  * The plan JSON without the prior state and with every sensitive value replaced by
- * {@link SENSITIVE_VALUE}, for every provider: resource changes and drift (`before`/`after` by
+ * {@link SENSITIVE_VALUE} (Portainer's address, in the planned resources and the variables, by
+ * {@link PORTAINER_ORIGIN_VALUE}), for every provider: resource changes and drift (`before`/`after` by
  * `before_sensitive`/`after_sensitive`), planned resources (`values` by `sensitive_values`),
  * sensitive outputs, output changes, and the values and defaults of sensitive variables; and,
  * whatever the plan marks, the attributes of {@link ALWAYS_MASKED} (a Cloudflare Tunnel's
@@ -138,13 +165,15 @@ export function maskSensitivePlanJson(planJson: unknown): unknown {
   if (!isRecord(planJson)) return planJson;
   const { prior_state: _prior, ...plan } = planJson;
   const out: Json = { ...plan };
+  const secretVariables = sensitiveVariables(plan);
+  const portainerOrigin = portainerOriginOf(plan, secretVariables);
   if ("resource_changes" in plan) out.resource_changes = maskResourceChanges(plan.resource_changes);
   if ("resource_drift" in plan) out.resource_drift = maskResourceChanges(plan.resource_drift);
   if (isRecord(plan.planned_values)) {
     out.planned_values = {
       ...plan.planned_values,
       ...("root_module" in plan.planned_values
-        ? { root_module: maskModule(plan.planned_values.root_module) }
+        ? { root_module: maskModule(plan.planned_values.root_module, portainerOrigin) }
         : {}),
       ...("outputs" in plan.planned_values
         ? { outputs: maskOutputs(plan.planned_values.outputs) }
@@ -156,13 +185,12 @@ export function maskSensitivePlanJson(planJson: unknown): unknown {
       Object.entries(plan.output_changes).map(([name, change]) => [name, maskChange(change)]),
     );
   }
-  const secretVariables = sensitiveVariables(plan);
   if (secretVariables.size > 0 && isRecord(plan.variables)) {
     out.variables = Object.fromEntries(
       Object.entries(plan.variables).map(([name, variable]) => [
         name,
         secretVariables.has(name) && isRecord(variable) && "value" in variable
-          ? { ...variable, value: maskBySensitivity(variable.value, true) }
+          ? { ...variable, value: maskBySensitivity(variable.value, true, portainerOrigin) }
           : variable,
       ]),
     );
