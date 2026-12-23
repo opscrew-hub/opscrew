@@ -25,6 +25,7 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import { provisionCommand, writeManagedSecrets } from "../shared/managed-cloud";
 import {
   type ManagedDnsRecord,
   type ManagedDnsZone,
@@ -343,19 +344,17 @@ export async function runGcpProvision(
     deps.reporter.step(
       `Writing ${options.secrets.length} secret(s) out-of-band to Google Secret Manager (never stored in Terraform state)`,
     );
-    const secretRes = await connector.writeSecrets({
+    writtenSecretNames = await writeManagedSecrets(deps, {
+      provider: "gcp",
+      connector,
       region: target.region,
-      secrets: options.secrets,
-    });
-    writtenSecretNames = secretRes.written;
-    await deps.audit.append({
-      at: deps.clock.now().toISOString(),
-      kind: "secret-set",
-      actor: "opscrew",
+      store: "Google Cloud's Secret Manager",
+      writes: options.secrets,
+      names: options.secrets.map((secret) => secret.name),
       action: "gcp-secrets-write",
-      target: planSummary.planHash,
-      decision: "allow",
-      detail: `Wrote ${writtenSecretNames.length} secret(s) out-of-band: ${writtenSecretNames.join(", ")}`,
+      hash: planSummary.planHash,
+      detail: (done) => `Wrote ${done.length} secret(s) out-of-band: ${done.join(", ")}`,
+      again: await provisionCommand(deps),
     });
   }
 

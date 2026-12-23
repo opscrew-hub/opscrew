@@ -242,7 +242,7 @@ export async function listSnapshots(
 ): Promise<SnapshotEntry[]> {
   const run = await snapshotRun(deps, options.services);
   hideIdentity(run, options.identity);
-  if (snapshotsAtCloud(run)) return listCloudSnapshots(run);
+  if (snapshotsAtCloud(run)) return listCloudSnapshots(run, options.services);
   const listings = await dataListings(run);
   for (const { where, listing } of listings) {
     if (listing.unreadable === 0) continue;

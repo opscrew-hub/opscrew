@@ -30,12 +30,15 @@ import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
-import { addressUrl, readManagedAddress } from "../shared/managed-address";
+import { addressUrl, ownFirst, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
   requireManagedAccess,
+  requireSameAccount,
+  rotationCommand,
   takeManagedSnapshot,
+  writeManagedSecrets,
 } from "../shared/managed-cloud";
 import { appRecord } from "../shared/managed-dns";
 import {
@@ -113,8 +116,12 @@ export async function runAzureLogs(
   const connector = resolveAzureConnector(plugin, deps, options);
   const workspaceId =
     options.workspaceId ??
-    deps.env.AZURE_LOG_ANALYTICS_WORKSPACE_ID ??
-    (await readManagedAddress(deps, plan, ["log_analytics_workspace_id"], options.engine));
+    ownFirst(
+      deps,
+      await readManagedAddress(deps, plan, ["log_analytics_workspace_id"], options.engine),
+      "AZURE_LOG_ANALYTICS_WORKSPACE_ID",
+      "Log Analytics workspace",
+    );
   if (workspaceId === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -350,6 +357,7 @@ export async function runAzureRestoreDrill(
     const latestList = await connector.listSnapshots({
       region: target.region,
       identifierPrefix: dbId,
+      ...(dbComponent?.service === undefined ? {} : { service: dbComponent.service }),
     });
     const latest = latestList[0];
     if (latest === undefined) {
@@ -416,29 +424,33 @@ export async function runAzureRotateSecrets(
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
 
-  const planHash = await approveManagedRotation(deps, {
+  // Without its address (the connector then refuses the write) there is no vault to name.
+  const vault = deps.env.AZURE_KEY_VAULT_URL?.trim();
+  const store = vault ? `Azure Key Vault (${vault})` : "Azure Key Vault";
+  const { secrets } = options;
+  const { hash: planHash, account } = await approveManagedRotation(deps, {
     plan,
     plugin,
     connector,
     region: target.region,
-    store: "Azure Key Vault",
-    secrets: options.secrets,
+    store,
+    secrets,
   });
-
-  const res = await connector.writeSecrets({
+  await requireSameAccount(deps, plugin, connector, account);
+  const names = secrets.map((secret) => secret.name);
+  const written = await writeManagedSecrets(deps, {
+    provider: "azure",
+    connector,
     region: target.region,
-    secrets: options.secrets,
-  });
-  await deps.audit.append({
-    at: deps.clock.now().toISOString(),
-    kind: "secret-set",
-    actor: "opscrew",
+    store,
+    writes: secrets,
+    names,
     action: "azure-rotate-secrets",
-    target: planHash,
-    decision: "allow",
-    detail: `Rotated ${res.written.length} secret(s) out-of-band: ${res.written.join(", ")}`,
+    hash: planHash,
+    detail: (done) => `Rotated ${done.length} secret(s) out-of-band: ${done.join(", ")}`,
+    again: await rotationCommand(deps, names),
   });
-  return { planHash, written: res.written };
+  return { planHash, written };
 }
 
 export interface AzureAdviceItem {

@@ -13,12 +13,14 @@ import { runAzureRotateSecrets } from "../azure/operations";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { runGcpRotateSecrets } from "../gcp/operations";
-import { readManagedAddress } from "../shared/managed-address";
+import { ownFirst, readManagedAddress } from "../shared/managed-address";
 import {
   isCloudHost,
   managedCloudName,
   managedDeployed,
+  noManagedState,
   notOnManagedCloud,
+  refuseOnCloud,
 } from "../shared/managed-cloud";
 import { isAppName } from "./app-values";
 
@@ -26,7 +28,7 @@ export interface CloudRotationOptions {
   /** `--undo` and `--drop-previous`, refused: no old value is kept. */
   undo?: boolean;
   dropPrevious?: boolean;
-  /** Reads the Key Vault's address from the infrastructure's outputs (a fake in tests). */
+  /** Reads the infrastructure's outputs, such as the Key Vault's address (a fake in tests). */
   engine?: IacEngine;
 }
 
@@ -97,13 +99,7 @@ export async function rotateCloudAppSecrets(
   }
   const variables = chosen(plan, names, cloud, flags);
   if (!(await managedDeployed(deps.paths, plan))) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `This computer holds no state of ${environment}'s resources on ${cloud}, so OpsCrew can't tell whether the secrets exist there. Nothing was changed.`,
-      {
-        hint: `Run \`opscrew provision${flags}\` first, or run the command on the computer that provisioned them.`,
-      },
-    );
+    throw await noManagedState(deps, plan, "OpsCrew can't tell whether the secrets exist there");
   }
   const missing = variables.filter((name) => (deps.env[name] ?? "") === "");
   if (missing.length > 0) {
@@ -139,11 +135,18 @@ async function write(
   if (provider === "aws") return runAwsRotateSecrets(deps, { plan, secrets: values });
   if (provider === "gcp") {
     const secrets = values.map((value) => ({ store: "secret-manager" as const, ...value }));
-    return runGcpRotateSecrets(deps, { plan, secrets });
+    return runGcpRotateSecrets(deps, {
+      plan,
+      secrets,
+      ...(engine === undefined ? {} : { engine }),
+    });
   }
-  const url =
-    deps.env.AZURE_KEY_VAULT_URL ??
-    (await readManagedAddress(deps, plan, ["key_vault_uri"], engine));
+  const url = ownFirst(
+    deps,
+    await readManagedAddress(deps, plan, ["key_vault_uri"], engine),
+    "AZURE_KEY_VAULT_URL",
+    "Key Vault",
+  );
   if (url === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -157,6 +160,26 @@ async function write(
   return runAzureRotateSecrets(
     { ...deps, env: { ...deps.env, AZURE_KEY_VAULT_URL: url } },
     { plan, secrets },
+  );
+}
+
+/**
+ * Stops `opscrew rotate` of a credential OpsCrew doesn't rotate where a cloud runs the app: `kind`
+ * as the command sorts `names`. The app's secrets, the user's tokens and the recovery key go on.
+ */
+export function refuseCloudRotation(
+  plan: DeployPlan,
+  kind: string,
+  names: readonly string[],
+  flags: string,
+): void {
+  if (["services", "token", "recovery-key"].includes(kind)) return;
+  refuseOnCloud(
+    plan,
+    `rotate ${listText(names)}`,
+    isCloudHost(plan)
+      ? `\`opscrew rotate${flags}\` lists what it rotates here. After a leak of the deploy key, remove its line from /home/deploy/.ssh/authorized_keys on the server; deploys stop until a new key is there and in GitHub.`
+      : `\`opscrew rotate${flags}\` lists what it rotates here. GitHub signs in there without a stored key; change a database's password in the cloud's own console.`,
   );
 }
 

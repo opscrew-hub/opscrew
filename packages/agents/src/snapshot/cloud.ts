@@ -15,9 +15,10 @@ import {
   managedCloudName,
   managedDatabase,
   managedDeployed,
+  noManagedState,
 } from "../shared/managed-cloud";
 import type { SnapshotRun } from "./run";
-import type { SnapshotEntry, TakenSnapshot, TakeSnapshotOptions } from "./types";
+import type { SnapshotEntry, SnapshotServices, TakenSnapshot, TakeSnapshotOptions } from "./types";
 
 /** True when `run`'s snapshots are the cloud's own. */
 export function snapshotsAtCloud(run: Pick<SnapshotRun, "plan">): boolean {
@@ -32,7 +33,7 @@ const engineOf = (service: string) => (service.includes("mysql") ? "mysql" : "po
 
 /** @throws OpsCrewError `PHASE_PRECONDITION` when there is no database of the cloud's to read. */
 async function requireDatabase(run: SnapshotRun): Promise<string> {
-  const { deps, plan, environment, flags } = run;
+  const { deps, plan, environment } = run;
   const cloud = managedCloudName(plan.target.provider);
   const database = managedDatabase(plan);
   if (database === undefined) {
@@ -43,19 +44,22 @@ async function requireDatabase(run: SnapshotRun): Promise<string> {
     );
   }
   if (await managedDeployed(deps.paths, plan)) return database;
-  throw new OpsCrewError(
-    "PHASE_PRECONDITION",
-    `This computer holds no state of ${environment}'s resources on ${cloud}, so OpsCrew can't tell whether its database exists. ${NOTHING_CHANGED}`,
-    {
-      hint: `Run \`opscrew provision${flags}\` first, or run the command on the computer that provisioned them.`,
-    },
-  );
+  throw await noManagedState(deps, plan, "OpsCrew can't tell whether its database exists");
 }
 
 const place = (plan: DeployPlan) => `on ${managedCloudName(plan.target.provider)}`;
 
+/** `run`'s plan, and the engine that reads its outputs when `services` has one. */
+async function ownInput({ plan }: SnapshotRun, services: SnapshotServices | undefined) {
+  const engine = await services?.engine?.(plan.infra.engine);
+  return { plan, ...(engine === undefined ? {} : { engine }) };
+}
+
 /** The cloud's backups of the app's database, newest first. */
-export async function listCloudSnapshots(run: SnapshotRun): Promise<SnapshotEntry[]> {
+export async function listCloudSnapshots(
+  run: SnapshotRun,
+  services?: SnapshotServices,
+): Promise<SnapshotEntry[]> {
   const { deps, plan } = run;
   const kind = engineOf(await requireDatabase(run));
   const { provider } = plan.target;
@@ -64,7 +68,7 @@ export async function listCloudSnapshots(run: SnapshotRun): Promise<SnapshotEntr
       ? await runAwsSnapshotList(deps, { plan })
       : provider === "azure"
         ? await runAzureSnapshotList(deps, { plan })
-        : await runGcpSnapshotList(deps, { plan });
+        : await runGcpSnapshotList(deps, await ownInput(run, services));
   return found
     .map(
       ({ id, createdAt, status, sizeGb, automatic }): SnapshotEntry => ({
@@ -101,7 +105,7 @@ export async function takeCloudSnapshot(
       ? await runAwsSnapshotTake(deps, { plan })
       : provider === "azure"
         ? await runAzureSnapshotTake(deps, { plan })
-        : await runGcpSnapshotTake(deps, { plan });
+        : await runGcpSnapshotTake(deps, await ownInput(run, options.services));
   deps.reporter.success(
     `Asked ${managedCloudName(provider)} for the backup ${taken.id} of ${run.environment}'s database. It goes on there until it is done.`,
   );

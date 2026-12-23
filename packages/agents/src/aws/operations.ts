@@ -37,7 +37,10 @@ import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   approveManagedRotation,
   requireManagedAccess,
+  requireSameAccount,
+  rotationCommand,
   takeManagedSnapshot,
+  writeManagedSecrets,
 } from "../shared/managed-cloud";
 import {
   outputsBeforeDestroy,
@@ -117,6 +120,7 @@ export async function runAwsStatus(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
+    workers: awsWorkers(plan).map((worker) => worker.name),
   });
   const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const lines = [
@@ -215,6 +219,7 @@ export async function runAwsVerify(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
+    workers: awsWorkers(plan).map((worker) => worker.name),
   });
   // Only what was read is a check: the login alone says nothing about the compute.
   if (readsCompute(target)) {
@@ -511,33 +516,35 @@ export async function runAwsRotateSecrets(
   const bundled = awsSecretsBundled(target);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
-  const names = options.secrets.map((s) => s.name).sort();
-  const planHash = await approveManagedRotation(deps, {
+  const store = bundled
+    ? `AWS Secrets Manager (${awsSecretBundleName(plan, environment)})`
+    : "AWS SSM Parameter Store";
+  const { hash: planHash, account } = await approveManagedRotation(deps, {
     plan,
     plugin,
     connector,
     region: target.region,
-    store: bundled
-      ? `AWS Secrets Manager (${awsSecretBundleName(plan, environment)})`
-      : "AWS SSM Parameter Store",
+    store,
     secrets: options.secrets,
   });
 
   const current = bundled ? await currentBundle(deps, connector, plan, target.region) : undefined;
-  const res = await connector.writeSecrets({
+  await requireSameAccount(deps, plugin, connector, account);
+  const names = options.secrets.map((secret) => secret.name);
+  const written = await writeManagedSecrets(deps, {
+    provider: "aws",
+    connector,
     region: target.region,
-    secrets: awsSecretWrites(plan, target, environment, options.secrets, current),
-  });
-  await deps.audit.append({
-    at: deps.clock.now().toISOString(),
-    kind: "secret-set",
-    actor: "opscrew",
+    store,
+    writes: awsSecretWrites(plan, target, environment, options.secrets, current),
+    names,
     action: "aws-rotate-secrets",
-    target: planHash,
-    decision: "allow",
-    detail: `Rotated ${names.length} secret(s) out-of-band (${names.join(", ")}) in ${res.written.join(", ")}`,
+    hash: planHash,
+    detail: (done) =>
+      `Rotated ${names.length} secret(s) out-of-band (${[...names].sort().join(", ")}) in ${done.join(", ")}`,
+    again: await rotationCommand(deps, names),
   });
-  return { planHash, written: res.written };
+  return { planHash, written };
 }
 
 /** The Secrets Manager bundle's JSON now, each value hidden from anything OpsCrew prints. */

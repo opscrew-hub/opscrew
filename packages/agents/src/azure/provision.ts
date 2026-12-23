@@ -35,6 +35,7 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import { provisionCommand, writeManagedSecrets } from "../shared/managed-cloud";
 import {
   appRecord,
   type ManagedDnsRecord,
@@ -410,19 +411,17 @@ export async function runAzureProvision(
             envOverrides: { AZURE_KEY_VAULT_URL: kvUri },
           })
         : connector;
-    const secretRes = await secretConnector.writeSecrets({
+    writtenSecretNames = await writeManagedSecrets(deps, {
+      provider: "azure",
+      connector: secretConnector,
       region: target.region,
-      secrets: options.secrets,
-    });
-    writtenSecretNames = secretRes.written;
-    await deps.audit.append({
-      at: deps.clock.now().toISOString(),
-      kind: "secret-set",
-      actor: "opscrew",
+      store: "Azure Key Vault",
+      writes: options.secrets,
+      names: options.secrets.map((secret) => secret.name),
       action: "azure-secrets-write",
-      target: last.planSummary.planHash,
-      decision: "allow",
-      detail: `Wrote ${writtenSecretNames.length} secret(s) out-of-band: ${writtenSecretNames.join(", ")}`,
+      hash: last.planSummary.planHash,
+      detail: (done) => `Wrote ${done.length} secret(s) out-of-band: ${done.join(", ")}`,
+      again: await provisionCommand(deps),
     });
   }
 

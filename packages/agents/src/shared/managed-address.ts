@@ -40,6 +40,28 @@ export async function readManagedAddress(
 }
 
 /**
+ * An id of the environment's own resources: `own`, from its infrastructure's outputs, and the
+ * terminal's `variable` only without one. A variable that names another resource (`what`, such as
+ * `Key Vault`) is said in one line, never used.
+ */
+export function ownFirst(
+  deps: Pick<PhaseDeps, "env" | "reporter" | "paths">,
+  own: string | undefined,
+  variable: string,
+  what: string,
+): string | undefined {
+  const given = deps.env[variable]?.trim() || undefined;
+  if (own === undefined) return given;
+  const plain = (value: string) => value.replace(/\/+$/, "").toLowerCase();
+  if (given !== undefined && plain(given) !== plain(own)) {
+    deps.reporter.info(
+      `${variable} names ${given} in this terminal, but ${deps.paths.environment}'s own ${what} is ${own}: OpsCrew uses its own.`,
+    );
+  }
+  return own;
+}
+
+/**
  * The URL that checks the app at `address`: a URL as it is, an IP over plain HTTP, a host name
  * over `scheme` (HTTP for a load balancer whose certificate is for the domain only).
  */

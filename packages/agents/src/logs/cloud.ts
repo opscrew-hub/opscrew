@@ -57,21 +57,18 @@ export async function cloudLogs(
       ? {}
       : { since: new Date(deps.clock.now().getTime() - parseSince(options.since) * 1000) }),
   };
+  const engine = await options.services?.engine?.(plan.infra.engine);
+  const own = { ...input, ...(engine === undefined ? {} : { engine }) };
   let store: string;
   let read: readonly ManagedCloudLogLine[];
   if (plan.target.provider === "aws") {
     const { logGroup, lines } = await runAwsLogs(deps, input);
     [store, read] = [`CloudWatch Logs (${logGroup})`, lines];
   } else if (plan.target.provider === "azure") {
-    const { workspaceId, lines } = await runAzureLogs(deps, {
-      ...input,
-      ...(options.services?.engine === undefined
-        ? {}
-        : { engine: await options.services.engine(plan.infra.engine) }),
-    });
+    const { workspaceId, lines } = await runAzureLogs(deps, own);
     [store, read] = [`Azure Log Analytics (${workspaceId})`, lines];
   } else {
-    const { serviceName, lines } = await runGcpLogs(deps, input);
+    const { serviceName, lines } = await runGcpLogs(deps, own);
     [store, read] = [`Google Cloud Logging (${serviceName})`, lines];
   }
   const lines = read

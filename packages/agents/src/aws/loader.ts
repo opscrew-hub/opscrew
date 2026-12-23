@@ -57,7 +57,8 @@ export async function loadAwsPlugin(
 /** Creates an injected AWS connector from `plugin` and `deps` (or returns `options.connector`). */
 export function resolveAwsConnector(
   plugin: ManagedCloudProviderDefinition,
-  deps: Pick<PhaseDeps, "fetch" | "env" | "redactor" | "clock">,
+  deps: Pick<PhaseDeps, "fetch" | "env" | "redactor" | "clock"> &
+    Partial<Pick<PhaseDeps, "reporter">>,
   options: AwsPluginOptions = {},
 ): ManagedCloudConnector {
   if (options.connector !== undefined) return options.connector;
@@ -66,6 +67,7 @@ export function resolveAwsConnector(
     env: deps.env,
     redactor: deps.redactor,
     now: () => deps.clock.now(),
+    warn: (message) => deps.reporter?.warn(deps.redactor.redact(message)),
   });
 }
 

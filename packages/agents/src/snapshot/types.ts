@@ -24,6 +24,8 @@ export interface SnapshotServices {
   serverHost?: Pick<NonNullable<ProvisionServices["serverHost"]>, "apply">;
   /** This computer (`target.provider: localhost`). */
   localhost?: LocalhostServices;
+  /** The engine that reads a cloud's outputs (default: OpenTofu or Terraform on this computer). */
+  engine?: ProvisionServices["engine"];
   /** The user's Portainer: its client (default: pinned to the confirmed certificate). */
   portainer?: PortainerServices;
   /**
