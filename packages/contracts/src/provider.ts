@@ -669,8 +669,6 @@ export interface ProviderVolumeDeclaration {
  * controller on the app's server may have it. The definition's `serverPool` uses it.
  */
 export interface ProviderControllerTokenDeclaration {
-  /** What the credential is held to. `project`: the provider binds every token to one project. */
-  isolation: "project";
   /** The variables that hold the credential, all of them needed. None is OpsCrew's own. */
   envVars: readonly string[];
 }

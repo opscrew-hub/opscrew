@@ -48,7 +48,6 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       sourceFiltering: false,
     },
     controllerToken: {
-      isolation: "project",
       envVars: ["OPSCREW_CONTROLLER_HCLOUD_TOKEN"],
     },
     volume: {
