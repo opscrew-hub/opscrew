@@ -84,7 +84,7 @@ n). **Issue:** opened by the lead from this spec.
   - **Depends:** the founder's confirmation of F1. Nothing of this feature merges to `main` before
     it lands. Waves 2 to 4 may build meanwhile.
 
-- [ ] T9402 (lead, shared: plan-schema) `ports`, `portOffset`, `diskGb` and `sharedPorts`
+- [x] T9402 (lead, shared: plan-schema) `ports`, `portOffset`, `diskGb` and `sharedPorts`
   - **Owns:** in `packages/plan-schema`:
     - `src/game-server.ts`: the ports schema, its targets, the checks of FR-9401 to FR-9405 and
       FR-9409;
@@ -138,7 +138,7 @@ n). **Issue:** opened by the lead from this spec.
 
 ## Wave 2: the pieces
 
-- [ ] T9403 [P] Records, claims and the first app's ports on the host
+- [x] T9403 [P] Records, claims and the first app's ports on the host
   - **Owns:** in `packages/connectors/ssh-host/src`:
     - `facts.ts`: the record's `web`;
     - `findings.ts`: `claimFindings`' no-domain rules, the new findings;
@@ -174,7 +174,7 @@ n). **Issue:** opened by the lead from this spec.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-ssh-host`, then `pnpm --filter @opscrew/connector-ssh-host exec vitest run --maxWorkers=2`.
   - **Effort:** high.
 
-- [ ] T9404 [P] The ports helper's renderer
+- [x] T9404 [P] The ports helper's renderer
   - **Owns:** in `packages/iac-templates`: `src/runtime/linuxgsm-ports.ts`, its test, the fixtures
     under `src/runtime/__fixtures__/linuxgsm-ports/`, the export in `src/index.ts`, and the
     helper's entry in `TEMPLATE_REVISIONS`.
@@ -200,7 +200,7 @@ n). **Issue:** opened by the lead from this spec.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates`, then `pnpm --filter @opscrew/iac-templates exec vitest run --maxWorkers=2`.
   - **Effort:** high.
 
-- [ ] T9405 The `linuxgsm` step: ports, ufw on created servers, removal
+- [x] T9405 The `linuxgsm` step: ports, ufw on created servers, removal
   - **Owns:** in `packages/connectors/ssh-host/src`: `linuxgsm.ts`, a new `linuxgsm-ports.ts`,
     their tests, and the fixtures under `__fixtures__/linuxgsm-ports/`.
   - **Reads:** D4, D5, D8, Q4, Q10; spec FR-9414 to FR-9417 and FR-9440; research.md R3, R4, R5.
@@ -235,7 +235,7 @@ n). **Issue:** opened by the lead from this spec.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-ssh-host`, then `pnpm --filter @opscrew/connector-ssh-host exec vitest run --maxWorkers=2`.
   - **Effort:** xhigh.
 
-- [ ] T9406 [P] The firewalls read `serverPublicPortsOf`
+- [x] T9406 [P] The firewalls read `serverPublicPortsOf`
   - **Owns:** the `allPublicPortsOf` call sites for the cloud firewall in
     `packages/iac-templates/src/infra/index.ts` and `src/infra/own.ts`, and their tests;
     `packages/agents/src/secure/server-firewall.ts` and its test.
@@ -249,7 +249,7 @@ n). **Issue:** opened by the lead from this spec.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates --filter=@opscrew/agents`, then `pnpm --filter @opscrew/iac-templates exec vitest run --maxWorkers=2`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/secure`.
   - **Effort:** medium.
 
-- [ ] T9407 [P] SecOps rules
+- [x] T9407 [P] SecOps rules
   - **Owns:** `packages/secops/src/policies/game-server.ts` and its test.
   - **Reads:** spec FR-9443, FR-9409; D2, Q5.
   - **Depends:** T9402.
@@ -263,7 +263,7 @@ n). **Issue:** opened by the lead from this spec.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/secops`, then `pnpm --filter @opscrew/secops exec vitest run --maxWorkers=2`.
   - **Effort:** medium.
 
-- [ ] T9408 [P] The offset picker
+- [x] T9408 [P] The offset picker
   - **Owns:** `packages/agents/src/design/game-ports.ts` and its test.
   - **Reads:** D3; spec FR-9410 to FR-9412; `publicPortHostFindings` in ssh-host's `plan.ts` for
     what counts as taken.
@@ -282,7 +282,7 @@ n). **Issue:** opened by the lead from this spec.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/design/game-ports`.
   - **Effort:** medium.
 
-- [ ] T9409 [P] Capacity
+- [x] T9409 [P] Capacity
   - **Owns:** `packages/agents/src/design/game-capacity.ts` and its test;
     `packages/agents/src/shared/memory.ts` (`appMemoryLimits` for native games,
     `serverEdgeMemoryMb` with no web) and its test.
@@ -306,7 +306,7 @@ n). **Issue:** opened by the lead from this spec.
 
 ## Wave 3: the commands
 
-- [ ] T9410 Shares: native first and second apps, `sharedPorts`
+- [x] T9410 Shares: native first and second apps, `sharedPorts`
   - **Owns:** in `packages/agents/src`: `shares/first-app.ts`, `shares/guard.ts`, a new
     `shares/ports.ts`, `shared/own-server-design.ts`, and their tests.
   - **Reads:** D5, D6, D7, Q3, Q8; spec FR-9426, FR-9431 to FR-9433; ADR 0035.
@@ -326,7 +326,7 @@ n). **Issue:** opened by the lead from this spec.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/shares src/shared`.
   - **Effort:** high.
 
-- [ ] T9411 [P] Design: the shared native game
+- [x] T9411 [P] Design: the shared native game
   - **Owns:** in `packages/agents/src`: `design/run.ts` (the shares refusals near lines 3085 and
     3242, the offset, the fit, the first app's `sharedPorts`, and the summary lines);
     `declared/apply.ts`; their tests.
@@ -349,7 +349,7 @@ n). **Issue:** opened by the lead from this spec.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/design src/declared`.
   - **Effort:** xhigh.
 
-- [ ] T9412 [P] Provision, destroy, status and retarget
+- [x] T9412 [P] Provision, destroy, status and retarget
   - **Owns:** in `packages/agents/src`: `provision/linuxgsm.ts`, `provision/own.ts`,
     `provision/run.ts` (the `sharedPorts` look), `provision/server-fit.ts`, `destroy/own.ts`,
     `status/other-apps.ts`, `retarget/beside.ts`, and their tests.
@@ -375,7 +375,7 @@ n). **Issue:** opened by the lead from this spec.
 
 ## Wave 4: proof, guide and gate
 
-- [ ] T9413 Two games on one server, end to end on the fake host
+- [x] T9413 Two games on one server, end to end on the fake host
   - **Owns:** `packages/agents/src/shares/native-games.test.ts` (new).
   - **Reads:** spec User Stories 1, 2 and 5; SC-9403.
   - **Depends:** T9411, T9412.
@@ -393,7 +393,7 @@ n). **Issue:** opened by the lead from this spec.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/shares/native-games`.
   - **Effort:** high.
 
-- [ ] T9414 [P] The guide
+- [x] T9414 [P] The guide
   - **Owns:** `docs/guide/game-server-agent.md` (a section, "Several games on one server"),
     `docs/guide/shared-server.md`, `docs/guide/several-apps.md`, `docs/guide/public-ports.md`.
   - **Reads:** spec; plan.md D2 to D7 and "Security model".

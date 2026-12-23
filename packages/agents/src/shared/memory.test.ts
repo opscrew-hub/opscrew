@@ -1,12 +1,19 @@
-import { CRON_ROUTE_MEMORY_MB } from "@opscrew/iac-templates";
+import { CADDY_MEMORY_MB, CRON_ROUTE_MEMORY_MB } from "@opscrew/iac-templates";
 import {
   ADDON_MEMORY_DEFAULTS,
   type DeployPlan,
+  GameServerSchema,
   type MonitoringSettings,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ownPlan, testPlan } from "../testing";
-import { appMemoryLimits, appMemoryMb, memoryHeadroom, monitoringLimits } from "./memory";
+import {
+  appMemoryLimits,
+  appMemoryMb,
+  memoryHeadroom,
+  monitoringLimits,
+  serverEdgeMemoryMb,
+} from "./memory";
 
 describe("appMemoryMb", () => {
   it("adds the web process, enabled workers times their copies, enabled services and cron", () => {
@@ -160,5 +167,56 @@ describe("memoryHeadroom", () => {
     expect(memoryHeadroom(2048, 1400, 128)).toMatchObject({ fits: true, low: true });
     expect(memoryHeadroom(2048, 1600, 128)).toMatchObject({ fits: false, low: true });
     expect(memoryHeadroom(256, 0, 128)).toMatchObject({ fits: false });
+  });
+});
+
+describe("a native game's memory (feature 094)", () => {
+  const plan: DeployPlan = { ...ownPlan(), services: [] };
+  const native = (memoryMb?: number, agent = false): DeployPlan => ({
+    ...plan,
+    gameServer: GameServerSchema.parse({
+      runtime: "linuxgsm",
+      linuxgsm: { serverScript: "vhserver", ...(memoryMb === undefined ? {} : { memoryMb }) },
+      ...(agent
+        ? { agent: { enabled: true, console: "linuxgsm", allowedActions: ["status"] } }
+        : {}),
+    }),
+  });
+
+  it("is linuxgsm.memoryMb in place of app.memoryMb, plus 64 MB with its agent", () => {
+    // Plan.md Q6: this changes the memory a native game that sets linuxgsm.memoryMb records, and
+    // so its host plan's hash, once, at its next provision.
+    expect(appMemoryLimits(native(2048))).toEqual([{ name: "the game", memoryMb: 2048 }]);
+    expect(appMemoryLimits(native(2048, true))).toEqual([
+      { name: "the game", memoryMb: 2048 },
+      { name: "the game's agent", memoryMb: 64 },
+    ]);
+    expect(appMemoryMb(native(2048, true))).toBe(2112);
+  });
+
+  it("is counted as before, by app.memoryMb, without linuxgsm.memoryMb", () => {
+    expect(appMemoryLimits(native())).toEqual([{ name: "the app", memoryMb: plan.app.memoryMb }]);
+    expect(appMemoryMb(native(undefined, true))).toBe(plan.app.memoryMb);
+  });
+});
+
+describe("serverEdgeMemoryMb", () => {
+  const web = ownPlan();
+  const noWeb: DeployPlan = {
+    ...web,
+    app: { ...web.app, port: undefined, healthPath: undefined, healthCheck: { kind: "process" } },
+  };
+
+  it("counts no edge for apps that all have no web, alone or sharing the server", () => {
+    expect(serverEdgeMemoryMb(noWeb, false)).toBe(0);
+    expect(serverEdgeMemoryMb(noWeb, true, false)).toBe(0);
+  });
+
+  it("counts the shared edge when this app or another one there serves the web", () => {
+    const shared = serverEdgeMemoryMb(web, true);
+    expect(shared).toBeGreaterThanOrEqual(CADDY_MEMORY_MB);
+    expect(serverEdgeMemoryMb(noWeb, true)).toBe(shared);
+    expect(serverEdgeMemoryMb(noWeb, true, true)).toBe(shared);
+    expect(serverEdgeMemoryMb(web, true, false)).toBe(shared);
   });
 });

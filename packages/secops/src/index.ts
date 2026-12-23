@@ -78,6 +78,7 @@ export {
 } from "./php-runtime";
 export {
   blockingPolicyFailures,
+  closedPublicPorts,
   type DataEncryptionPolicyInput,
   type EvaluatePlanPoliciesOptions,
   type ExistingOwnFirewallServer,

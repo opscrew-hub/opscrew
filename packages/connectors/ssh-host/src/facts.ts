@@ -54,6 +54,18 @@ export const AppRecordSchema = z.object({
   repository: z.string().optional(),
   /** Plan-declared extra public ports (`<port>/<tcp|udp>`, feature 067); absent when none. */
   publicPorts: z.array(z.string()).optional(),
+  /**
+   * A native game's LinuxGSM ports that aren't public (`<port>/<tcp|udp>`, such as its RCON port on
+   * the loopback address), so no other game takes one while this game is stopped (feature 094);
+   * absent when none.
+   */
+  loopbackPorts: z.array(z.string()).optional(),
+  /**
+   * `false`: the app serves no web (a native game, a server with no web), so it holds no port 80
+   * and needs no domain to share the server (feature 094). Absent: it serves the web, as every
+   * record written before 094 reads.
+   */
+  web: z.literal(false).optional(),
 });
 export type AppRecord = z.infer<typeof AppRecordSchema>;
 

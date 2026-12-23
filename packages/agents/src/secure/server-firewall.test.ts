@@ -297,6 +297,36 @@ describe("the server firewall's check", () => {
     expect(without.message).toContain("udp dport 51820 accept");
   });
 
+  it("holds the public ports to the app's, then the other apps' shared ones (feature 094, FR-9425)", () => {
+    const base = plan({ httpAllowedFrom: "any" });
+    const deployPlan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, publicPorts: [{ port: 25565, protocol: "tcp" }] },
+      target: {
+        ...base.target,
+        sharedPorts: [
+          { app: "valheim", port: 2466, protocol: "udp" },
+          { app: "valheim", port: 2467, protocol: "udp" },
+        ],
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+    });
+    const own = { port: 25565, protocol: "tcp" } as const;
+    const shared = [
+      { port: 2466, protocol: "udp" },
+      { port: 2467, protocol: "udp" },
+    ] as const;
+    const rules = { ...OPEN, publicPorts: [own, ...shared] };
+    expect(evaluate(deployPlan, WORLD, answer(listing(rules))).status).toBe("pass");
+    const withoutShared = evaluate(
+      deployPlan,
+      WORLD,
+      answer(listing({ ...OPEN, publicPorts: [own] })),
+    );
+    expect(withoutShared.status).toBe("fail");
+    expect(withoutShared.message).toContain("udp dport 2466 accept");
+  });
+
   it("fails a server without OpsCrew's table, or whose table can't be read", () => {
     const missing = evaluate(
       plan(),
