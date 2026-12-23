@@ -422,7 +422,7 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's host scripts", () => {
     expect(h.exists("/state/exposed")).toBe(false);
     // The page in another language alone would not tell.
     const seen = h.run(
-      `curl --config - https://mail.example.com/admin <<'EOF'\ndata = "login_user=admin&pass_user=wrong"\nEOF`,
+      `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\ncurl --config - https://mail.example.com/admin <<'EOF'\ndata = "login_user=admin&pass_user=wrong"\nEOF`,
     );
     expect(seen.stdout).toContain("Anmeldung");
   }, 60_000);
