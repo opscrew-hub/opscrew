@@ -3,12 +3,19 @@
  * rules and lists their proposals, the most urgent first. It changes nothing.
  */
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, isCloudProvider, monitoringOf } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isCloudProvider,
+  isManagedCloudTarget,
+  monitoringOf,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { moveInProgress } from "../provision/guard";
 import { hasDeployment, serverWords } from "../shared";
+import { managedDeployed } from "../shared/managed-cloud";
 import { targetOf } from "../shared/servers";
+import { cloudAdvice } from "./cloud";
 import { type ReadingsOptions, readAdvice } from "./readings";
 import { autoscalingRules } from "./rules/autoscaling";
 import { capacityRules } from "./rules/capacity";
@@ -167,7 +174,8 @@ function ordered(proposals: Proposal[]): Proposal[] {
  * Reads the environment of `plan` (`readAdvice`), runs the rules and reports their proposals by
  * urgency, then category, with each server's basis, what was read and what couldn't be. A proposal
  * the plan already holds names `opscrew provision`. While a move is in progress, it reports the
- * move and only the proposals that change neither the servers nor the plan. Writes nothing.
+ * move and only the proposals that change neither the servers nor the plan. An app on AWS, Azure or
+ * Google Cloud gets its cloud's advice instead (`cloudAdvice`). Writes nothing.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the environment isn't provisioned.
  */
 export async function runAdvise(
@@ -188,7 +196,9 @@ export async function adviseWithFlags(
   options: ReadingsOptions,
 ): Promise<{ report: AdviceReport; flags: string }> {
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-  if (!hasDeployment(plan)) {
+  // A cloud's deployment is in its engine's state; the plan records no apply of it.
+  const atCloud = isManagedCloudTarget(plan.target);
+  if (!(atCloud ? await managedDeployed(deps.paths, plan) : hasDeployment(plan))) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The ${deps.paths.environment} environment is not provisioned, so advise has nothing to read. Nothing was changed.`,
@@ -206,6 +216,10 @@ export async function adviseWithFlags(
         hint: `Run \`opscrew advise${await commandFlags(deps.paths.root, host, deps.paths.app)}\`.`,
       },
     );
+  }
+  const cloud = await cloudAdvice(deps, plan, flags);
+  if (cloud !== undefined) {
+    return { report: { ...cloud, proposals: ordered(cloud.proposals) }, flags };
   }
   const { readings, checked } = await readAdvice(deps, plan, flags, options);
   const found = RULES.flatMap((rule) => rule(readings));

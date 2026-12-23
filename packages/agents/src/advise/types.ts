@@ -87,6 +87,8 @@ export const ProposalSchema = z.object({
   title: z.string().min(1),
   reasons: z.array(ReasonSchema).min(1),
   price: PriceSchema.optional(),
+  /** Where the price is found, when it changes and advise can't say by how much. */
+  priceNote: z.string().min(1).optional(),
   /** A plan edit, a command to run, or, with nothing to type, what to do by hand. */
   apply: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("plan"), change: PlanChangeSchema }),

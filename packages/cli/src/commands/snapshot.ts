@@ -143,7 +143,8 @@ async function take(ctx: CliContext, flags: TakeFlags): Promise<void> {
     ...(services === undefined ? {} : { services }),
   });
   printNextSteps(ctx, [
-    `\`opscrew snapshot list${flag}\` lists it; \`opscrew restore ${taken.id}${flag}\` puts its data back, after you type the app's name.`,
+    taken.next ??
+      `\`opscrew snapshot list${flag}\` lists it; \`opscrew restore ${taken.id}${flag}\` puts its data back, after you type the app's name.`,
   ]);
 }
 

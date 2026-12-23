@@ -94,6 +94,8 @@ export interface TakenSnapshot {
   where: string;
   /** Each service's part, copied or left out. */
   services: SnapshotService[];
+  /** What comes next, for one a cloud keeps, which OpsCrew doesn't restore. */
+  next?: string;
 }
 
 export interface SnapshotCommandOptions {

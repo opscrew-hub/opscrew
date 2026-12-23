@@ -5,10 +5,30 @@
  */
 import type { ManagedCloudProviderId } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
+import { renderAdviceReport, runAdvise } from "./advise";
 import { type LogOptions, readLogs } from "./logs";
+import { startMove } from "./retarget/start";
+import { rollback } from "./rollback";
+import { runSecure } from "./secure";
 import { imageStatusLines } from "./shared/phase-status";
+import {
+  deleteSnapshot,
+  drillSnapshot,
+  listSnapshots,
+  restoreSnapshot,
+  snapshotDrillScheduleOn,
+  snapshotListLines,
+  snapshotScheduleOn,
+  takeServerSnapshot,
+  takeSnapshot,
+} from "./snapshot";
 import { componentStatusReport, tlsStatusReport } from "./status";
-import { CLOUD_FACTS, MANAGED_CLOUDS, managedCloudProject } from "./testing";
+import {
+  CLOUD_FACTS,
+  MANAGED_CLOUDS,
+  managedCloudProject,
+  ScriptedApprovalHandler,
+} from "./testing";
 
 /** Each cloud's output that holds the app's address. */
 const ADDRESS: Record<ManagedCloudProviderId, string> = {
@@ -156,5 +176,252 @@ describe("opscrew logs on AWS's other computes", () => {
       hint: expect.stringContaining("aws lightsail get-container-log"),
     });
     expect(cloud.calls).toEqual([]);
+  });
+});
+
+/** A snapshot id of the form OpsCrew's own snapshots have. */
+const SNAPSHOT = "20261011T110000Z";
+
+describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
+  const { database, region, name } = CLOUD_FACTS[id];
+
+  it("lists the cloud's backups of the database, the newest first", async () => {
+    const backup = (backupId: string, createdAt: string) => ({
+      id: backupId,
+      service: database,
+      engine: "postgres",
+      createdAt,
+      status: "available",
+    });
+    const { deps, cloud } = await managedCloudProject(id, {
+      cloud: {
+        listSnapshots: async () => [
+          backup("older", "2026-10-09T03:00:00.000Z"),
+          { ...backup("newer", "2026-10-10T03:00:00.000Z"), automatic: true },
+        ],
+      },
+    });
+    const found = await listSnapshots(deps);
+    expect(found.map((entry) => [entry.id, entry.kind])).toEqual([
+      ["newer", "scheduled"],
+      ["older", "manual"],
+    ]);
+    expect(snapshotListLines(found)[0]).toContain(`on ${name}`);
+    expect(methods(cloud.calls)).toEqual(["listSnapshots"]);
+    expect(deps.approvalHandler.requests).toEqual([]);
+  });
+
+  it("takes one only once its hash is approved, and says where it is restored", async () => {
+    const { deps, cloud } = await managedCloudProject(id);
+    const asked = deps.approvalHandler.requests.length;
+    const taken = await takeSnapshot(deps);
+    const requests = deps.approvalHandler.requests.slice(asked);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ kind: "remote-exec" });
+    expect(requests[0]?.details).toContain(taken.id);
+    expect(methods(cloud.calls)).toEqual(["verifyCredentials", "takeSnapshot"]);
+    expect(cloud.calls[1]?.input).toMatchObject({ region, service: database });
+    expect(taken.next).toContain("`opscrew snapshot list`");
+    expect(taken.next).toContain("restore it in");
+  });
+
+  it("takes nothing when it isn't approved", async () => {
+    let approve = true;
+    const { deps, cloud } = await managedCloudProject(id, {
+      approvalHandler: new ScriptedApprovalHandler(() => approve),
+    });
+    approve = false;
+    await expect(takeSnapshot(deps)).rejects.toThrow(/No snapshot was taken/);
+    expect(methods(cloud.calls)).not.toContain("takeSnapshot");
+  });
+
+  it("has nothing to read before the first provision", async () => {
+    const { deps, cloud } = await managedCloudProject(id, { deployed: false });
+    await expect(listSnapshots(deps)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    await expect(takeSnapshot(deps)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(cloud.calls).toEqual([]);
+  });
+
+  it("refuses to restore, delete, drill and schedule plainly, and says where that is done", async () => {
+    const { deps, cloud } = await managedCloudProject(id);
+    const asked = deps.approvalHandler.requests.length;
+    for (const command of [
+      () => restoreSnapshot(deps, SNAPSHOT),
+      () => deleteSnapshot(deps, SNAPSHOT),
+      () => drillSnapshot(deps, undefined),
+      () => snapshotScheduleOn(deps, { every: "daily" }),
+      () => snapshotDrillScheduleOn(deps),
+    ]) {
+      await expect(command()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(`on ${name}. Nothing was changed.`),
+        hint: expect.stringContaining("opscrew snapshot list"),
+      });
+    }
+    await expect(takeServerSnapshot(deps)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(cloud.calls).toEqual([]);
+    expect(deps.approvalHandler.requests.length).toBe(asked);
+  });
+});
+
+describe.each(MANAGED_CLOUDS)("opscrew rollback on %s", (id) => {
+  it("is refused with how to go back instead, reading nothing", async () => {
+    const { deps, cloud } = await managedCloudProject(id);
+    await expect(rollback(deps, {})).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: `OpsCrew can't roll back an app on ${CLOUD_FACTS[id].name}. Nothing was changed.`,
+      hint: expect.stringContaining("git revert"),
+    });
+    expect(cloud.calls).toEqual([]);
+  });
+});
+
+describe.each(MANAGED_CLOUDS)("opscrew retarget from %s", (id) => {
+  it("is refused with how to move instead, changing nothing", async () => {
+    const { deps, plan, cloud } = await managedCloudProject(id);
+    await expect(startMove(deps, plan, {})).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(`to or away from ${CLOUD_FACTS[id].name}`),
+      hint: expect.stringContaining("opscrew destroy"),
+    });
+    expect(cloud.calls).toEqual([]);
+  });
+});
+
+describe.each(MANAGED_CLOUDS)("opscrew secure on %s", (id) => {
+  it("scans the repository and says who runs the servers, never that one is unknown", async () => {
+    const { deps } = await managedCloudProject(id);
+    const { name } = CLOUD_FACTS[id];
+    const { report, hostChecks, probes } = await runSecure(deps, { scanners: [] });
+    expect(report).toContain(`## The site on ${name}`);
+    expect(report).toContain(`${name} runs the app's servers`);
+    expect(report).toContain("`opscrew drift` shows what was changed there since");
+    expect(report).toContain("`opscrew verify` checks that it answers");
+    expect(report).not.toMatch(/address is not known|does not know the server/i);
+    expect([...hostChecks, ...probes]).toEqual([]);
+  });
+});
+
+/** Each cloud's design with autoscaling, its most copies and the setting that raises them. */
+const SCALING: Record<
+  ManagedCloudProviderId,
+  { setFlags: readonly string[]; most: number; setting: string }
+> = {
+  aws: {
+    setFlags: [
+      "compute.minCopies=1",
+      "compute.maxCopies=4",
+      "compute.cpuTargetPercent=70",
+      "compute.allowScaleInRemoval=true",
+      "pins.budgetCapUsd=400",
+    ],
+    most: 4,
+    setting: "compute.maxCopies",
+  },
+  azure: { setFlags: [], most: 6, setting: "compute.maxReplicas" },
+  gcp: { setFlags: [], most: 8, setting: "compute.maxInstances" },
+};
+
+describe.each(MANAGED_CLOUDS)("opscrew advise on %s", (id) => {
+  const { compute, region } = CLOUD_FACTS[id];
+  const { setFlags, most, setting } = SCALING[id];
+  const advise = async (hoursAtMost: number | undefined) => {
+    const project = await managedCloudProject(id, {
+      setFlags,
+      cloud: {
+        readScaling: async () =>
+          hoursAtMost === undefined
+            ? {}
+            : {
+                atMostSince: new Date(
+                  Date.parse("2026-10-11T12:00:00.000Z") - hoursAtMost * 3_600_000,
+                ).toISOString(),
+              },
+      },
+    });
+    const { deps, plan } = project;
+    return { ...project, report: await runAdvise(deps, plan) };
+  };
+
+  it("proposes more copies once autoscaling ran every copy it may for a day", async () => {
+    const { report, cloud } = await advise(30);
+    const found = report.proposals.find((p) => p.id === "size.app.autoscale-at-most");
+    expect(found?.title).toBe(`Let autoscaling run more than ${most} copies of the app`);
+    expect(found?.reasons[0]?.figure).toBe("for 30 hours");
+    expect(found?.apply).toMatchObject({ text: expect.stringContaining(`--set ${setting}=`) });
+    expect(renderAdviceReport(report, "")).toContain("Price: `opscrew design` shows it");
+    expect(cloud.calls).toEqual([
+      {
+        method: "readScaling",
+        input: {
+          appName: "shop-api",
+          environment: "prod",
+          region,
+          computeKind: compute,
+          most,
+        },
+      },
+    ]);
+  });
+
+  it("proposes nothing of it below a day or below the most", async () => {
+    for (const hours of [23, undefined]) {
+      const { report } = await advise(hours);
+      expect(report.proposals.map((p) => p.id)).not.toContain("size.app.autoscale-at-most");
+      expect(report.checked.join()).toContain("autoscaling");
+      expect(report.notRead).toEqual([]);
+    }
+  });
+
+  it("says when the cloud can't be read, and that nothing is provisioned", async () => {
+    const refused = await managedCloudProject(id, {
+      setFlags,
+      cloud: {
+        readScaling: async () => {
+          throw Object.assign(new Error("HTTP 403."), { code: "PROVIDER_ERROR" });
+        },
+      },
+    });
+    const report = await runAdvise(refused.deps, refused.plan);
+    expect(report.notRead.join()).toContain("HTTP 403");
+    const none = await managedCloudProject(id, { deployed: false });
+    await expect(runAdvise(none.deps, none.plan)).rejects.toThrow(/is not provisioned/);
+  });
+});
+
+describe("opscrew advise on AWS with scale-in off", () => {
+  it("proposes to let autoscaling stop copies, not to add more", async () => {
+    const { deps, plan } = await managedCloudProject("aws", {
+      setFlags: SCALING.aws.setFlags.filter((flag) => !flag.includes("allowScaleInRemoval")),
+      cloud: { readScaling: async () => ({ atMostSince: "2026-10-01T00:00:00.000Z" }) },
+    });
+    const { proposals } = await runAdvise(deps, plan);
+    expect(proposals.find((p) => p.id === "size.app.autoscale-at-most")).toMatchObject({
+      title: "Let autoscaling stop copies of the app again",
+      apply: { text: expect.stringContaining("compute.allowScaleInRemoval=true") },
+    });
+  });
+});
+
+describe("opscrew advise with a cloud's own advice on the plan", () => {
+  it("proposes it with its price and the settings that follow it", async () => {
+    const azure = await managedCloudProject("azure", {
+      setFlags: ["pins.noNat=false", "network.natGateway=true"],
+    });
+    const nat = (await runAdvise(azure.deps, azure.plan)).proposals.find(
+      (p) => p.id === "cost.env.avoid-nat-gateway",
+    );
+    expect(nat?.price?.after).toBeLessThan(nat?.price?.before ?? 0);
+    expect(nat?.apply).toMatchObject({
+      text: expect.stringContaining("--set pins.noNat=true --set network.natGateway=false"),
+    });
+
+    const gcp = await managedCloudProject("gcp", { setFlags: ["database.tier=db-f1-micro"] });
+    const sla = (await runAdvise(gcp.deps, gcp.plan)).proposals.find(
+      (p) => p.id === "reliability.env.cloudsql-sla",
+    );
+    expect(sla?.apply).toMatchObject({
+      text: expect.stringContaining("--set database.tier=db-custom-1-3840"),
+    });
   });
 });

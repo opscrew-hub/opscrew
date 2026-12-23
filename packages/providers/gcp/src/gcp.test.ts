@@ -398,3 +398,49 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     expect(failedDrill.cleanedUp).toBe(true);
   });
 });
+
+describe("Google Cloud autoscaling at its most instances (issue #531)", () => {
+  const now = Date.parse("2026-11-27T12:00:00.000Z");
+  const scaling = async (lowest: number[], status = 200) => {
+    const urls: URL[] = [];
+    const connector = createGcpConnector({
+      fetch: async (url) => {
+        urls.push(new URL(String(url)));
+        const points = lowest.map((doubleValue, i) => ({
+          interval: { endTime: new Date(now - i * 3_600_000).toISOString() },
+          value: { doubleValue },
+        }));
+        return new Response(JSON.stringify({ timeSeries: [{ points }] }), { status });
+      },
+      env: { GOOGLE_CLOUD_PROJECT: "acme-123", GOOGLE_OAUTH_ACCESS_TOKEN: "ya29.test" },
+      redactor: {
+        redact: (text: string) => text,
+        addLiteral: () => undefined,
+        addPattern: () => undefined,
+      },
+      now: () => new Date(now),
+    });
+    const found = await connector.readScaling?.({
+      appName: "acme",
+      environment: "prod",
+      region: "europe-west1",
+      computeKind: "cloud-run",
+      most: 8,
+    });
+    return { found, urls };
+  };
+
+  it("counts the unbroken hours a revision had the most, up to now", async () => {
+    const { found, urls } = await scaling([8, 8, 7, 8]);
+    expect(found).toEqual({ atMostSince: "2026-11-27T10:00:00.000Z" });
+    const asked = urls[0]?.searchParams;
+    expect(asked?.get("filter")).toContain("run.googleapis.com/container/instance_count");
+    expect(asked?.get("filter")).toContain('service_name="opscrew-acme-prod"');
+    expect(asked?.get("secondaryAggregation.perSeriesAligner")).toBe("ALIGN_MIN");
+  });
+
+  it("claims nothing below the most now, and says when it can't read", async () => {
+    expect((await scaling([7, 8, 8])).found).toEqual({});
+    await expect(scaling([], 403)).rejects.toThrow(/HTTP 403/);
+  });
+});

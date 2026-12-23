@@ -12,6 +12,7 @@ import type { PhaseDeps } from "../context";
 import { sizeText } from "../retarget/texts";
 import { shortDigest } from "../rollback/versions";
 import { serverWords } from "../shared/server-address";
+import { listCloudSnapshots, snapshotsAtCloud } from "./cloud";
 import { forgetUnneededGenerations } from "./generations";
 import { dataHosts, hostFailure, READ_TIMEOUT_MS, type ScriptHost, scriptCommand } from "./hosts";
 import { type PortainerPlace, portainerListing, portainerPlace } from "./portainer";
@@ -226,7 +227,8 @@ async function readableBucket(
  * data snapshots ({@link dataListings}, {@link mergeListings}), the copies only its off-server
  * bucket holds ({@link bucketEntries}; the bucket is left out with a warning when this computer
  * has no key for it or no rclone) and, on servers OpsCrew created, the providers' whole-server
- * snapshots. A record that does not read as the store's contract is left out with a warning.
+ * snapshots. An app on AWS, Azure or Google Cloud: the cloud's backups of its database
+ * (`listCloudSnapshots`). A record that does not read as the store's contract is left out with a warning.
  * With `forgetUnneeded` (the CLI's), once every snapshot was read (each record, the bucket's with the
  * off-server copy on, and each provider's whole-server snapshots), the earlier generations of
  * values none of them needs are forgotten ({@link forgetUnneededGenerations}).
@@ -239,6 +241,7 @@ export async function listSnapshots(
 ): Promise<SnapshotEntry[]> {
   const run = await snapshotRun(deps, options.services);
   hideIdentity(run, options.identity);
+  if (snapshotsAtCloud(run)) return listCloudSnapshots(run);
   const listings = await dataListings(run);
   for (const { where, listing } of listings) {
     if (listing.unreadable === 0) continue;

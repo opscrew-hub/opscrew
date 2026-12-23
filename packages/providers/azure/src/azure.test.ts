@@ -418,3 +418,48 @@ describe("Azure log lines (issue #531)", () => {
     expect(queries[1]).toContain("| where TimeGenerated >= datetime(2026-11-27T11:00:00.000Z) |");
   });
 });
+
+describe("Azure autoscaling at its most replicas (issue #531)", () => {
+  const now = Date.parse("2026-11-27T12:30:00.000Z");
+  /** A revision's hourly minimums, the newest first. */
+  const revision = (minimums: (number | undefined)[]) => ({
+    data: minimums.map((minimum, i) => ({
+      timeStamp: new Date(now - (i + 1) * 3_600_000).toISOString(),
+      ...(minimum === undefined ? {} : { minimum }),
+    })),
+  });
+  const scaling = async (timeseries: unknown[], status = 200) => {
+    const urls: URL[] = [];
+    const connector = createAzureConnector({
+      fetch: async (url) => {
+        urls.push(new URL(String(url)));
+        return new Response(JSON.stringify({ value: [{ timeseries }] }), { status });
+      },
+      env: { AZURE_SUBSCRIPTION_ID: "sub-123", AZURE_ACCESS_TOKEN: "tok-arm-test" },
+      redactor: passThroughRedactor,
+      now: () => new Date(now),
+    });
+    const found = await connector.readScaling?.({
+      appName: "acme",
+      environment: "prod",
+      region: "westeurope",
+      computeKind: "container-apps",
+      most: 6,
+    });
+    return { found, urls };
+  };
+
+  it("counts the unbroken hours a revision had the most, up to now", async () => {
+    const { found, urls } = await scaling([revision([0, 0, 0]), revision([6, 6, 6, 5, 6])]);
+    expect(found).toEqual({ atMostSince: "2026-11-27T09:30:00.000Z" });
+    expect(urls.at(-1)?.pathname).toMatch(/containerApps\/.+\/Microsoft\.Insights\/metrics$/);
+    expect(urls.at(-1)?.searchParams.get("metricnames")).toBe("Replicas");
+    expect(urls.at(-1)?.searchParams.get("$filter")).toBe("Revision eq '*'");
+  });
+
+  it("claims nothing below the most now or without recent figures, and says when it can't read", async () => {
+    expect((await scaling([revision([5, 6, 6])])).found).toEqual({});
+    expect((await scaling([revision([undefined, undefined, undefined, 6])])).found).toEqual({});
+    await expect(scaling([], 403)).rejects.toThrow(/HTTP 403/);
+  });
+});

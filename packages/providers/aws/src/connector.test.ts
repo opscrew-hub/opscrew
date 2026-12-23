@@ -468,3 +468,79 @@ describe("AWS log lines (issue #531)", () => {
     ]);
   });
 });
+
+describe("AWS autoscaling at its most copies (issue #531)", () => {
+  const seconds = (at: string) => Date.parse(at) / 1000;
+  const scaling = async (input: {
+    running?: number;
+    targets?: unknown[];
+    activities?: unknown[];
+  }) => {
+    const answers: Record<string, unknown> = {
+      DescribeScalableTargets: {
+        ScalableTargets: input.targets ?? [{ CreationTime: seconds("2026-11-01T00:00:00.000Z") }],
+      },
+      DescribeServices: {
+        services: [{ status: "ACTIVE", desiredCount: 4, runningCount: input.running ?? 4 }],
+      },
+      DescribeScalingActivities: { ScalingActivities: input.activities ?? [] },
+    };
+    const asked: { target: string; url: string; body: unknown }[] = [];
+    const connector = createAwsConnector({
+      fetch: async (url, init) => {
+        const target = String(new Headers(init?.headers).get("x-amz-target")).split(".")[1] ?? "";
+        asked.push({ target, url: String(url), body: JSON.parse(String(init?.body)) });
+        return new Response(JSON.stringify(answers[target]), { status: 200 });
+      },
+      env: { AWS_ACCESS_KEY_ID: "test-access-key", AWS_SECRET_ACCESS_KEY: "test-secret-key" },
+      redactor: makeFakeRedactor(),
+      now: () => new Date("2026-11-27T12:00:00.000Z"),
+    });
+    const found = await connector.readScaling?.({
+      appName: "shop",
+      environment: "prod",
+      region: "us-east-1",
+      computeKind: "ecs-fargate",
+      most: 4,
+    });
+    return { found, asked };
+  };
+  const set = (count: number, at: string) => ({
+    StatusCode: "Successful",
+    Description: `Setting desired count to ${count}.`,
+    StartTime: seconds(at),
+    EndTime: seconds(at),
+  });
+
+  it("counts from the change that set the most", async () => {
+    const { found, asked } = await scaling({
+      activities: [set(2, "2026-11-20T00:00:00.000Z"), set(4, "2026-11-25T08:00:00.000Z")],
+    });
+    expect(found).toEqual({ atMostSince: "2026-11-25T08:00:00.000Z" });
+    expect(asked.map((call) => call.target)).toEqual([
+      "DescribeScalableTargets",
+      "DescribeServices",
+      "DescribeScalingActivities",
+    ]);
+    expect(asked[0]?.url).toContain("application-autoscaling.us-east-1.");
+    expect(asked[2]?.body).toEqual({
+      ServiceNamespace: "ecs",
+      ScalableDimension: "ecs:service:DesiredCount",
+      ResourceId: "service/opscrew-shop-prod/opscrew-shop-prod",
+    });
+  });
+
+  it("counts from the recipe's installation without a change, at most the six weeks AWS keeps", async () => {
+    expect((await scaling({})).found).toEqual({ atMostSince: "2026-11-01T00:00:00.000Z" });
+    const old = [{ CreationTime: seconds("2026-01-01T00:00:00.000Z") }];
+    expect((await scaling({ targets: old })).found).toEqual({
+      atMostSince: "2026-10-16T12:00:00.000Z",
+    });
+  });
+
+  it("claims nothing with fewer copies, a count something else set, or no recipe", async () => {
+    expect((await scaling({ running: 3 })).found).toEqual({});
+    expect((await scaling({ activities: [set(2, "2026-11-20T00:00:00.000Z")] })).found).toEqual({});
+    expect((await scaling({ targets: [] })).found).toBeUndefined();
+  });
+});

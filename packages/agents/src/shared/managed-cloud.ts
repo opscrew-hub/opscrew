@@ -8,10 +8,18 @@ import type {
   ManagedCloudConnector,
   ManagedCloudProviderDefinition,
   ManagedCloudProviderId,
+  ManagedCloudSnapshotEntry,
 } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, isManagedCloudProvider, readArtifact } from "@opscrew/plan-schema";
+import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
+import {
+  type DeployPlan,
+  isManagedCloudProvider,
+  isManagedCloudTarget,
+  readArtifact,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
+import { requestApproval } from "./approvals";
 import { stateHoldsNothing } from "./infra-state";
 
 const NAMES: Readonly<Record<ManagedCloudProviderId, string>> = {
@@ -19,6 +27,30 @@ const NAMES: Readonly<Record<ManagedCloudProviderId, string>> = {
   azure: "Azure",
   gcp: "Google Cloud",
 };
+
+/** Where each cloud's console keeps the backups of the databases it runs. */
+export const DATABASE_CONSOLE = {
+  aws: "the RDS console on AWS (Snapshots)",
+  azure: "the Azure portal (the database's Backup and restore page)",
+  gcp: "the Google Cloud console (Cloud SQL, the instance's Backups page)",
+} as const;
+
+/** The databases a cloud runs and backs up whole, by the plan's service name. */
+const DATABASES: ReadonlySet<string> = new Set([
+  "rds-postgres",
+  "rds-mysql",
+  "flexible-postgres",
+  "flexible-mysql",
+  "cloud-sql-postgres",
+  "cloud-sql-mysql",
+]);
+
+/** The plan's database that its cloud runs for it (`rds-postgres`…); `undefined` without one. */
+export function managedDatabase(plan: Pick<DeployPlan, "target">): string | undefined {
+  if (!isManagedCloudTarget(plan.target)) return undefined;
+  const service = plan.target.components.database?.service;
+  return service !== undefined && DATABASES.has(service) ? service : undefined;
+}
 
 /** The cloud's name in prose; `undefined` for a target that isn't a managed cloud. */
 export function managedCloudName(provider: string): string | undefined {
@@ -66,6 +98,78 @@ export async function requireManagedAccess(
     deps.redactor.redact(identity.error ?? `${cloud} credential verification failed.`),
     { hint: plugin.credentials.instructions },
   );
+}
+
+/** A backup of the plan's managed database, and what takes it. */
+export interface ManagedSnapshotTake {
+  plan: DeployPlan;
+  plugin: Pick<ManagedCloudProviderDefinition, "id" | "credentials">;
+  connector: Pick<ManagedCloudConnector, "verifyCredentials" | "takeSnapshot">;
+  region: string;
+  instanceId: string;
+  /** Its id (default: the database's name and the time). */
+  snapshotId?: string;
+}
+
+/**
+ * Takes a backup of the plan's managed database once the user approves it: the approval's hash
+ * binds the cloud, the region and the database. Audited.
+ * @throws OpsCrewError `PHASE_PRECONDITION` without such a database, `CREDENTIALS_INVALID`, and
+ * `APPROVAL_REFUSED` when it is not approved.
+ */
+export async function takeManagedSnapshot(
+  deps: PhaseDeps,
+  input: ManagedSnapshotTake,
+): Promise<ManagedCloudSnapshotEntry> {
+  const { plan, plugin, connector, region, instanceId } = input;
+  const cloud = NAMES[plugin.id];
+  const service = managedDatabase(plan);
+  if (service === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${plan.app.name} has no database that ${cloud} runs for it, so there is nothing to snapshot. Nothing was changed.`,
+    );
+  }
+  await requireManagedAccess(deps, plugin, connector);
+  const stamp = deps.clock
+    .now()
+    .toISOString()
+    .replace(/[-:]|\.\d+/g, "")
+    .toLowerCase();
+  const snapshotId = input.snapshotId ?? `${instanceId}-${stamp}`;
+  const { environment } = deps.paths;
+  const hash = sha256Hex(
+    canonicalJson({
+      action: "take a database snapshot",
+      app: plan.app.name,
+      environment,
+      cloud: plugin.id,
+      region,
+      service,
+      instance: instanceId,
+    }),
+  );
+  await requestApproval(deps, {
+    title: `Take a snapshot of ${plan.app.name}'s database on ${cloud}`,
+    details: `${cloud} backs up the database ${instanceId} (${service}, ${region}) as ${snapshotId}, while it runs. ${cloud} may bill the backup's storage until it is deleted; OpsCrew doesn't delete it.`,
+    hash,
+    refused: {
+      plan: "snapshot",
+      unchanged: "No snapshot was taken.",
+      again: `opscrew snapshot${await commandFlags(deps.paths.root, environment, deps.paths.app)}`,
+    },
+  });
+  await deps.approvals.assertApprovedRemoteExec(hash);
+  const taken = await connector.takeSnapshot({ region, service, instanceId, snapshotId });
+  await deps.audit.append({
+    kind: "provider-call",
+    actor: "opscrew",
+    action: "take a snapshot of the managed database",
+    target: hash,
+    decision: "allow",
+    detail: `${cloud}: ${snapshotId} of ${instanceId} (${service}, ${region})`,
+  });
+  return taken;
 }
 
 /**

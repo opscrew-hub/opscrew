@@ -15,6 +15,7 @@ import { takeHostingSnapshot } from "../hosting/snapshot";
 import { STOP_SECONDS } from "../retarget/sides/types";
 import { MAINTENANCE_WINDOW_TITLE, sizeText } from "../retarget/texts";
 import { serverWords } from "../shared/server-address";
+import { snapshotsAtCloud, takeCloudSnapshot } from "./cloud";
 import { deleteOnHost } from "./delete";
 import { type Disk, diskCommand, lowDisk, readDisk } from "./disk";
 import {
@@ -403,6 +404,7 @@ export async function takeSnapshot(
   const run = await snapshotRun(deps, options.services);
   requireNoGameMigration(run.plan, `opscrew snapshot${run.flags}`, { flags: run.flags });
   if (run.plan.target.provider === "hosting") return takeHostingSnapshot(run, options);
+  if (snapshotsAtCloud(run)) return takeCloudSnapshot(run, options);
   const skip = new Set(options.skip ?? []);
   const places = placesOf(run, skip);
   await requireNoDeployOrMove(run, "take a snapshot");

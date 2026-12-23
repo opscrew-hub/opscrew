@@ -18,8 +18,10 @@ import {
   type DesignOption,
   isCloudProvider,
   isCloudTarget,
+  isManagedCloudProvider,
   isServerlessProvider,
   linuxGsmOf,
+  type ManagedCloudProvider,
   monitoringOf,
   monitoringServerName,
   PHP_RUNTIME_MATRIX,
@@ -60,6 +62,7 @@ import {
   serverAddress,
   setAsideOldConnection,
 } from "../shared";
+import { managedCloudName } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer, ownServerFacts } from "../shared/own-server";
 import { serverWords } from "../shared/server-address";
 import { extraServers, hasExtraServers } from "../shared/servers";
@@ -198,6 +201,18 @@ export function siteServerNoMove(plan: Pick<DeployPlan, "app">): OpsCrewError {
     `Moving ${plan.app.name} between a site host and a server changes the app's whole design, so OpsCrew does not do it as a move. Nothing was changed.`,
     {
       hint: "Run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new target.",
+    },
+  );
+}
+
+/** An app on AWS, Azure or Google Cloud stays there: no move to it or away from it. */
+export function cloudNoMove(provider: ManagedCloudProvider): OpsCrewError {
+  const cloud = managedCloudName(provider);
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `OpsCrew doesn't move an app to or away from ${cloud}: a move runs the app on a second server next to the old one and copies its data, and it can't do that on ${cloud}. Nothing was changed.`,
+    {
+      hint: "Copy the app's data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new target, and put the data back there.",
     },
   );
 }
@@ -1000,15 +1015,7 @@ async function newTargetId(
   const { provider } = await requireRequirements(deps);
   if (provider === "localhost") throw thisComputerNoMove();
   if (provider === "hosting") throw hostingNotAvailable("`opscrew retarget`");
-  if (provider === "aws" || provider === "azure" || provider === "gcp") {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Moving directly to a ${provider.toUpperCase()} managed-services target via \`opscrew retarget\` is not supported on the single-server VPS move path. Nothing was changed.`,
-      {
-        hint: `Run \`opscrew design\` with ${provider.toUpperCase()} or install \`@opscrew/provider-${provider}\` first.`,
-      },
-    );
-  }
+  if (isManagedCloudProvider(provider)) throw cloudNoMove(provider);
   if (isServerlessProvider(provider)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -1048,6 +1055,7 @@ export async function startMove(
   const from = plan.target;
   if (from.provider === "localhost") throw thisComputerNoMove();
   if (isServerlessProvider(from.provider)) throw siteServerNoMove(plan);
+  if (isManagedCloudProvider(from.provider)) throw cloudNoMove(from.provider);
   if (from.provider === "own" && from.home !== undefined) throw homeNoMove();
   if (from.provider === "portainer" && from.swarm === true) throw swarmNoMove(plan, "old");
   // A side over SSH is reached at its public address before it joins the app's private network.

@@ -19,6 +19,7 @@ import type {
   ManagedCloudConnectorDeps,
   ManagedCloudLogLine,
   ManagedCloudRestoreDrillResult,
+  ManagedCloudScalingSummary,
   ManagedCloudSecretWrite,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
@@ -211,6 +212,8 @@ function xmlBlocks(xml: string, tag: string): string[] {
 const LOG_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 /** The most pages one read of the log lines asks for. */
 const MAX_LOG_PAGES = 20;
+/** How long AWS keeps what Application Auto Scaling did: six weeks. */
+const SCALING_KEPT_MS = 42 * 24 * 60 * 60 * 1000;
 
 /** Creates an injectable typed AWS connector implementing {@link ManagedCloudConnector}. */
 export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedCloudConnector & {
@@ -399,6 +402,58 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       };
     },
 
+    async readScaling(input): Promise<ManagedCloudScalingSummary | undefined> {
+      const serviceName = `opscrew-${input.appName}-${input.environment}`;
+      const scaled = {
+        ServiceNamespace: "ecs",
+        ScalableDimension: "ecs:service:DesiredCount",
+      };
+      const resource = `service/${serviceName}/${serviceName}`;
+      const read = (target: string, payload: Record<string, unknown>) =>
+        callJsonApi({
+          service: "application-autoscaling",
+          region: input.region,
+          target: `AnyScaleFrontendService.${target}`,
+          payload,
+        });
+      const found = await read("DescribeScalableTargets", { ...scaled, ResourceIds: [resource] });
+      const recipe = Array.isArray(found.ScalableTargets) ? found.ScalableTargets[0] : undefined;
+      if (!isPlainObject(recipe)) return undefined;
+      const services = await callJsonApi({
+        service: "ecs",
+        region: input.region,
+        target: "AmazonEC2ContainerServiceV20141113.DescribeServices",
+        payload: { cluster: serviceName, services: [serviceName] },
+      });
+      const service = Array.isArray(services.services) ? services.services[0] : undefined;
+      const count = (value: unknown) => (typeof value === "number" ? value : 0);
+      if (
+        !isPlainObject(service) ||
+        Math.min(count(service.desiredCount), count(service.runningCount)) < input.most
+      ) {
+        return {};
+      }
+      // Its changes of the last six weeks, which is as far back as AWS keeps them.
+      const { ScalingActivities: all } = await read("DescribeScalingActivities", {
+        ...scaled,
+        ResourceId: resource,
+      });
+      const last = (Array.isArray(all) ? all : [])
+        .filter(isPlainObject)
+        .filter((a) => a.StatusCode === "Successful" && typeof a.StartTime === "number")
+        .sort((a, b) => count(b.StartTime) - count(a.StartTime))[0];
+      if (last === undefined) {
+        const installed = count(recipe.CreationTime) * 1000;
+        if (installed === 0) return {};
+        const kept = now().getTime() - SCALING_KEPT_MS;
+        return { atMostSince: new Date(Math.max(installed, kept)).toISOString() };
+      }
+      const set = /desired count to (\d+)/i.exec(String(last.Description ?? ""))?.[1];
+      // Something else raised the count since: when is not known.
+      if (set === undefined || Number(set) < input.most) return {};
+      return { atMostSince: new Date(count(last.EndTime ?? last.StartTime) * 1000).toISOString() };
+    },
+
     async readLogs(input): Promise<readonly ManagedCloudLogLine[]> {
       const limit = input.limit ?? 100;
       const since = input.since?.getTime() ?? now().getTime() - LOG_LOOKBACK_MS;
@@ -554,6 +609,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           engine: xmlTag(block, "Engine") ?? "postgres",
           createdAt: xmlTag(block, "SnapshotCreateTime") ?? now().toISOString(),
           status: xmlTag(block, "Status") ?? "available",
+          ...(xmlTag(block, "SnapshotType") === "automated" ? { automatic: true } : {}),
           ...(sizeRaw && /^\d+$/.test(sizeRaw) ? { sizeGb: Number(sizeRaw) } : {}),
         });
       }

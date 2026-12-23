@@ -33,7 +33,7 @@ import type { DriftReport } from "../drift/types";
 import { writePlanIfChanged } from "../shared";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { requireManagedAccess } from "../shared/managed-cloud";
+import { requireManagedAccess, takeManagedSnapshot } from "../shared/managed-cloud";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -341,27 +341,13 @@ export async function runAwsSnapshotTake(
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
-  const dbComponent = target.components.database;
-  if (dbComponent === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `AWS plan for ${plan.app.name} has no managed database component to snapshot.`,
-    );
-  }
-  const stamp = deps.clock
-    .now()
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace(/\.\d+Z$/, "Z")
-    .toLowerCase();
-  const dbId = awsDbIdentifier(plan.app.name, deps.paths.environment);
-  const instanceId = options.instanceId ?? dbId;
-  const snapshotId = options.snapshotId ?? `${dbId}-${stamp}`;
-  return connector.takeSnapshot({
+  return takeManagedSnapshot(deps, {
+    plan,
+    plugin,
+    connector,
     region: target.region,
-    service: dbComponent.service,
-    instanceId,
-    snapshotId,
+    instanceId: options.instanceId ?? awsDbIdentifier(plan.app.name, deps.paths.environment),
+    ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
 }
 

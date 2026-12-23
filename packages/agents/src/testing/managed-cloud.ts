@@ -75,6 +75,7 @@ export function fakeCloud(
       services: [{ name: "postgres", service: database, status: "available" }],
       alarms: [],
     }),
+    readScaling: async () => ({}),
     readLogs: async () => [{ timestamp: AT, stream: "app", message: "ready on 3000" }],
     writeSecrets: async ({ secrets }) => ({ written: secrets.map((s) => s.name) }),
     listSnapshots: async () => [

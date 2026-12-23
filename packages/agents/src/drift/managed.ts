@@ -2,7 +2,7 @@
  * `opscrew drift` on a managed cloud (AWS, Azure, Google Cloud; issue #531): the files OpsCrew
  * renders, the live resources against the state and the state against the code.
  */
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { IacEngine, ManagedCloudRenderedFile, ResourceDrift } from "@opscrew/contracts";
 import { readTextIfExists } from "@opscrew/core";
 import { engineLabel } from "@opscrew/iac-engine";
@@ -134,7 +134,7 @@ async function differingFiles(
   for (const file of rendered) {
     const onDisk = await readTextIfExists(join(root, dir, file.path));
     if (onDisk === file.content) continue;
-    (onDisk === undefined ? files.created : files.changed).push(`${dir}/${file.path}`);
+    (onDisk === undefined ? files.created : files.changed).push(posix.join(dir, file.path));
   }
   return files;
 }

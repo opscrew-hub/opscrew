@@ -31,7 +31,7 @@ import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { requireManagedAccess } from "../shared/managed-cloud";
+import { requireManagedAccess, takeManagedSnapshot } from "../shared/managed-cloud";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -255,25 +255,13 @@ export async function runGcpSnapshotTake(
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
   const connector = resolveGcpConnector(plugin, deps, options);
-  const dbComponent = target.components.database;
-  if (dbComponent === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `GCP plan for ${plan.app.name} has no managed Cloud SQL database component to snapshot.`,
-    );
-  }
-  const stamp = deps.clock
-    .now()
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace(/\.\d+Z$/, "Z")
-    .toLowerCase();
-  const dbId = gcpDbInstanceName(plan.app.name, deps.paths.environment);
-  return connector.takeSnapshot({
+  return takeManagedSnapshot(deps, {
+    plan,
+    plugin,
+    connector,
     region: target.region,
-    service: dbComponent.service,
-    instanceId: options.instanceId ?? dbId,
-    snapshotId: options.snapshotId ?? `${dbId}-${stamp}`,
+    instanceId: options.instanceId ?? gcpDbInstanceName(plan.app.name, deps.paths.environment),
+    ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
 }
 

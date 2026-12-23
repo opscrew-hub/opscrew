@@ -75,7 +75,7 @@ export function requireAwsTarget(plan: DeployPlan): AwsTarget {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `This plan targets ${plan.target.provider}, not AWS.`,
-      { hint: "Run `opscrew interview` and choose AWS, or `opscrew retarget --to aws`." },
+      { hint: "Run `opscrew interview` and choose AWS, then `opscrew design`." },
     );
   }
   return AwsTargetSchema.parse(plan.target);

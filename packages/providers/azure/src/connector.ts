@@ -14,6 +14,7 @@ import type {
   ManagedCloudConnectorDeps,
   ManagedCloudLogLine,
   ManagedCloudRestoreDrillResult,
+  ManagedCloudScalingSummary,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
 } from "@opscrew/contracts";
@@ -124,7 +125,28 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const HOUR_MS = 3_600_000;
+/** How many days back the copies' counts are read. */
+const SCALING_DAYS = 7;
 const DEFAULT_SLEEP = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Since when every hour up to now had at least `most` copies, from each hour's lowest count (any
+ * order); `undefined` when the last hours didn't, or have no figures.
+ */
+function atMostSince(
+  hours: readonly { start: number; lowest: number }[],
+  most: number,
+  at: number,
+): string | undefined {
+  let since: number | undefined;
+  for (const { start, lowest } of [...hours].sort((a, b) => b.start - a.start)) {
+    // The newest hour may be the one before this one: a figure shows minutes late.
+    if ((since ?? at) - start > (since === undefined ? 2 : 1) * HOUR_MS || lowest < most) break;
+    since = start;
+  }
+  return since === undefined ? undefined : new Date(since).toISOString();
+}
 
 export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCloudConnector {
   const now = deps.now ?? (() => new Date());
@@ -339,6 +361,51 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
       };
     },
 
+    async readScaling(input): Promise<ManagedCloudScalingSummary | undefined> {
+      if (input.computeKind !== "container-apps") return undefined;
+      const rg = azureResourceGroupName(input.appName, input.environment);
+      const app = azureAppResourceName(input.appName, input.environment);
+      const end = now();
+      const query = new URLSearchParams({
+        "api-version": "2023-10-01",
+        metricnames: "Replicas",
+        aggregation: "Minimum",
+        interval: "PT1H",
+        timespan: `${new Date(end.getTime() - SCALING_DAYS * 24 * HOUR_MS).toISOString()}/${end.toISOString()}`,
+        // Each revision has its own most.
+        $filter: "Revision eq '*'",
+      });
+      const res = await armRequest(
+        "GET",
+        `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/Microsoft.App/containerApps/${encodeURIComponent(app)}/providers/Microsoft.Insights/metrics?${query}`,
+      );
+      if (res.status < 200 || res.status >= 300) {
+        throw new AzureProviderError(
+          "PROVIDER_ERROR",
+          deps.redactor.redact(
+            `Azure Monitor didn't give the app's replica counts (HTTP ${res.status}): ${res.text.slice(0, 200)}`,
+          ),
+        );
+      }
+      const metric =
+        isObject(res.json) && Array.isArray(res.json.value) ? res.json.value[0] : undefined;
+      const revisions =
+        isObject(metric) && Array.isArray(metric.timeseries) ? metric.timeseries : [];
+      const since = revisions
+        .filter(isObject)
+        .flatMap(({ data }) => {
+          const hours = (Array.isArray(data) ? data : []).filter(isObject).flatMap((point) => {
+            const start = Date.parse(String(point.timeStamp));
+            return typeof point.minimum === "number" && !Number.isNaN(start)
+              ? [{ start, lowest: point.minimum }]
+              : [];
+          });
+          return atMostSince(hours, input.most, end.getTime()) ?? [];
+        })
+        .sort()[0];
+      return since === undefined ? {} : { atMostSince: since };
+    },
+
     async readLogs(input): Promise<readonly ManagedCloudLogLine[]> {
       const { token } = await acquireToken("https://api.loganalytics.io/.default");
       const limit = Math.max(1, Math.min(input.limit ?? 100, 1000));
@@ -461,7 +528,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     },
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
-      const service = deps.env.AZURE_DB_SERVICE ?? "flexible-postgres";
+      const service = input.service ?? deps.env.AZURE_DB_SERVICE ?? "flexible-postgres";
       const providerNs = dbProviderNamespace(service);
       const rg =
         deps.env.AZURE_RESOURCE_GROUP ?? `rg-${input.identifierPrefix.replace(/-db$/, "")}`;
@@ -485,6 +552,10 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
           createdAt:
             typeof props.completedTime === "string" ? props.completedTime : now().toISOString(),
           status: typeof props.backupType === "string" ? props.backupType : "Available",
+          // "Full" (and older "Automatic") is the server's own schedule, "Customer On-Demand" ours.
+          ...(typeof props.backupType === "string" && !/demand/i.test(props.backupType)
+            ? { automatic: true }
+            : {}),
         };
       });
       return snapshots.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
