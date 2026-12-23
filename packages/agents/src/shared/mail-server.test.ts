@@ -120,8 +120,10 @@ describe("commands with nothing to do for a mail server (103)", () => {
   it("`env remove` removes the files of an environment that has no mail server yet", async () => {
     const { root } = await createProject(mailPlan());
     const deps = await createTestPhaseDeps({ root, environment: "staging" });
+    const plan = mailPlan();
     await writeArtifact("plan", deps.paths.files.plan, {
-      ...mailPlan(),
+      ...plan,
+      app: { ...plan.app, name: `${plan.app.name}-staging` },
       environment: { name: "staging" },
     } as DeployPlan);
     expect(await removeEnvironment(deps)).toContain("opscrew/environments/staging");
