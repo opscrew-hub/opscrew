@@ -168,6 +168,7 @@ export {
   type PhpFramework,
   type PhpRuntime,
   PhpRuntimeSchema,
+  phpBuildIssues,
 } from "./php-runtime";
 export {
   type AppCopy,

@@ -19,7 +19,9 @@ that only OpsCrew's pipeline may use, and only from the deploy branch.
   | <span style="white-space: nowrap">Server</span> | `https://<host>/<collection>/<project>/_git/<repository>`, or `https://<host>/tfs/<collection>/...` |
   | <span style="white-space: nowrap">Server, SSH</span> | `ssh://<host>:22/<collection>/<project>/_git/<repository>` |
 
-  A project name with spaces works as it is. A Server remote over `http://` is refused: the token
+  Project and repository names with spaces or letters such as `é` work as they are. On your own
+  server, and for an app that joins another app's server, the names may hold only letters, digits,
+  spaces, dots, dashes and underscores. A Server remote over `http://` is refused: the token
   would cross the network in clear text. Point `origin` at the server's `https://` address.
 - `AZURE_DEVOPS_TOKEN`, a personal access token ([below](#the-token)).
 - A container registry and a token for it ([below](#the-registry)).

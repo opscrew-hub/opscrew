@@ -20,7 +20,7 @@ import {
   type ProjectFacts,
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
-import { makeFacts, testPlan } from "../testing";
+import { makeFacts, ScriptedRunner, testPlan } from "../testing";
 import { renderDockerFiles } from "./build-files";
 import { phpSettingsProposals, renderPhpImage } from "./php-image";
 
@@ -28,14 +28,14 @@ const BEDROCK = fileURLToPath(
   new URL("../../../iac-templates/src/php/__fixtures__/wordpress-bedrock", import.meta.url),
 );
 
-let root: string | undefined;
+const roots: string[] = [];
 afterEach(async () => {
-  if (root !== undefined) await rm(root, { recursive: true, force: true });
-  root = undefined;
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 
 async function repo(files: Record<string, string>, from?: string): Promise<string> {
-  root = await mkdtemp(join(tmpdir(), "opscrew-adapt-php-"));
+  const root = await mkdtemp(join(tmpdir(), "opscrew-adapt-php-"));
+  roots.push(root);
   if (from !== undefined) await cp(from, root, { recursive: true });
   for (const [path, text] of Object.entries(files)) {
     await mkdir(dirname(join(root, path)), { recursive: true });
@@ -55,10 +55,11 @@ const facts = (framework: string | undefined, o: Partial<ProjectFacts> = {}): Pr
     ...o,
   });
 
-function phpPlan(build: Partial<AppBuild>): DeployPlan {
+function phpPlan(build: Partial<AppBuild>, o: Partial<DeployPlan> = {}): DeployPlan {
   const base = testPlan();
   return {
     ...base,
+    ...o,
     app: {
       ...base.app,
       build: {
@@ -78,6 +79,47 @@ const LARAVEL_COMPOSER = JSON.stringify({
   require: { php: "~8.4.0", "laravel/framework": "^12.0", "ext-intl": "*" },
 });
 
+/** A Laravel app with Octane, its composer.lock's packages by name, and `files`. */
+const octaneApp = (locked: Record<string, string>, files: Record<string, string> = {}) =>
+  repo({
+    "composer.json": JSON.stringify({
+      require: { php: "~8.4.0", "laravel/framework": "^12.0", "laravel/octane": "^2.18" },
+    }),
+    "composer.lock": JSON.stringify({
+      packages: Object.entries(locked).map(([name, version]) => ({ name, version })),
+    }),
+    "public/index.php": "<?php\n",
+    ...files,
+  });
+
+/** An app on ECS Fargate or Container Apps, whose stop grace is the platform's. */
+const managedTarget = (provider: "aws" | "azure", config: Record<string, unknown> = {}) => {
+  const compute = (service: string) => ({
+    service,
+    why: "PHP",
+    alternatives: [],
+    monthlyCostUsd: 10,
+    config: provider === "aws" ? config : { minReplicas: 0, maxReplicas: 3 },
+  });
+  return provider === "aws"
+    ? AwsTargetSchema.parse({
+        provider: "aws",
+        mode: "aws-managed",
+        region: "us-east-1",
+        preset: "balanced",
+        compute: "ecs-fargate",
+        components: { compute: compute("ecs-fargate") },
+      })
+    : AzureTargetSchema.parse({
+        provider: "azure",
+        mode: "azure-managed",
+        region: "westeurope",
+        preset: "lean",
+        compute: "container-apps",
+        components: { compute: compute("container-apps") },
+      });
+};
+
 describe("renderPhpImage", () => {
   it("keeps a package registry's token out of the image, with a front end and without", async () => {
     const token = fakeSecret("generic-password", "npm");
@@ -95,7 +137,7 @@ describe("renderPhpImage", () => {
       ...under(path),
       build: { buildCommand: "npm run build" },
     });
-    for (const phpRuntime of ["php-fpm", "frankenphp-octane"] as const) {
+    for (const phpRuntime of ["php-fpm", "frankenphp-octane", "swoole", "roadrunner"] as const) {
       const plan = phpPlan({ phpRuntime });
       const image = async (f: ProjectFacts, root = dir) => {
         const built = await renderPhpImage(root, f, plan);
@@ -148,30 +190,6 @@ describe("renderPhpImage", () => {
 
   it("times PHP-FPM's supervisor to a managed compute's stop grace and builds for its CPU (T8311)", async () => {
     const dir = await repo({ "composer.json": LARAVEL_COMPOSER, "public/index.php": "<?php\n" });
-    const compute = (service: string, config: Record<string, unknown>) => ({
-      service,
-      why: "PHP",
-      alternatives: [],
-      monthlyCostUsd: 10,
-      config,
-    });
-    const fargate = (config: Record<string, unknown> = {}) =>
-      AwsTargetSchema.parse({
-        provider: "aws",
-        mode: "aws-managed",
-        region: "us-east-1",
-        preset: "balanced",
-        compute: "ecs-fargate",
-        components: { compute: compute("ecs-fargate", config) },
-      });
-    const containerApps = AzureTargetSchema.parse({
-      provider: "azure",
-      mode: "azure-managed",
-      region: "westeurope",
-      preset: "lean",
-      compute: "container-apps",
-      components: { compute: compute("container-apps", { minReplicas: 0, maxReplicas: 3 }) },
-    });
     const dockerfileOn = async (target: DeployPlan["target"], timeout: number) => {
       const plan = {
         ...phpPlan({ phpRuntime: "php-fpm", phpRequestTimeoutSeconds: timeout }),
@@ -182,14 +200,16 @@ describe("renderPhpImage", () => {
     };
     // ECS Fargate kills the container 120 seconds after SIGTERM (the web task's stopTimeout), not
     // the 70 a server would give a 60-second timeout; Container Apps 30.
-    const onFargate = await dockerfileOn(fargate(), 60);
+    const onFargate = await dockerfileOn(managedTarget("aws"), 60);
     expect(onFargate).toContain(phpFpmSupervisorSh(120).trimEnd());
     expect(onFargate).not.toContain(phpFpmSupervisorSh(70).trimEnd());
-    expect(await dockerfileOn(containerApps, 28)).toContain(phpFpmSupervisorSh(30).trimEnd());
+    expect(await dockerfileOn(managedTarget("azure"), 28)).toContain(
+      phpFpmSupervisorSh(30).trimEnd(),
+    );
     // Fargate runs arm64 unless compute.architecture says x86_64, as the AWS deploy builds it.
     expect(onFargate).toContain(toolDownloadUrl("tini", "arm64"));
     expect(onFargate).toContain(TOOLS.tini.sha256.arm64);
-    expect(await dockerfileOn(fargate({ architecture: "x86_64" }), 60)).toContain(
+    expect(await dockerfileOn(managedTarget("aws", { architecture: "x86_64" }), 60)).toContain(
       toolDownloadUrl("tini", "amd64"),
     );
   });
@@ -259,6 +279,114 @@ describe("renderPhpImage", () => {
     expect(image?.files[1]?.path).toBe(".dockerignore");
   });
 
+  it("renders Octane on Swoole or OpenSwoole with the plan's drain", async () => {
+    const dir = await octaneApp({ "laravel/octane": "v2.28.0" });
+    const deploy = { ...testPlan().deploy, drainSeconds: 45 };
+    const dockerfileOf = async (build: Partial<AppBuild>, o: Partial<DeployPlan> = {}) => {
+      const plan = phpPlan({ phpRuntime: "swoole", ...build }, { deploy, ...o });
+      const image = await renderPhpImage(dir, facts("laravel"), plan);
+      expect(image?.files.map((f) => f.path)).toEqual(["Dockerfile", ".dockerignore"]);
+      return image?.files[0]?.content ?? "";
+    };
+    const swoole = await dockerfileOf({ phpTaskWorkers: 2, phpMaxRequests: 100 });
+    expect(swoole).toContain(`FROM ${PHP_RUNTIME_IMAGES["8.4"].cliAlpine.ref} AS opscrew-php`);
+    expect(swoole).toContain("docker-php-ext-enable swoole");
+    expect(swoole).toContain("$maxRequests = 100;");
+    // The longer of the drain and the request timeout, 60 seconds when left out.
+    expect(swoole).toContain("'max_wait_time' => 60,");
+    expect(await dockerfileOf({ phpRequestTimeoutSeconds: 20 })).toContain(
+      "'max_wait_time' => 45,",
+    );
+    expect(await dockerfileOf({ phpSwooleExtension: "openswoole" })).toContain(
+      "docker-php-ext-enable openswoole",
+    );
+    // A managed cloud gives its own time to stop, which the request timeout fits in.
+    const onAzure = await dockerfileOf(
+      { phpRequestTimeoutSeconds: 28 },
+      { target: managedTarget("azure") },
+    );
+    expect(onAzure).toContain("'max_wait_time' => 28,");
+    expect(await dockerfileOf({}, { target: managedTarget("aws") })).toContain(
+      toolDownloadUrl("tini", "arm64"),
+    );
+  });
+
+  it("renders Octane on RoadRunner over the app's own .rr.yaml, and warns of packages for another rr", async () => {
+    const dir = await octaneApp(
+      { "laravel/octane": "v2.28.0", "spiral/roadrunner-http": "v2.1.0" },
+      { ".rr.yaml": 'version: "3"\nmetrics:\n  address: 127.0.0.1:2112\n' },
+    );
+    const plan = phpPlan(
+      { phpRuntime: "roadrunner" },
+      { deploy: { ...testPlan().deploy, drainSeconds: 90 } },
+    );
+    const image = await renderPhpImage(dir, facts("laravel"), plan);
+    const dockerfile = image?.files[0]?.content ?? "";
+    expect(dockerfile).toContain(`FROM ${PHP_RUNTIME_IMAGES["8.4"].cliDebian.ref} AS opscrew-php`);
+    expect(dockerfile).toContain("address: 127.0.0.1:2112");
+    expect(dockerfile).toContain("command: php /app/vendor/bin/roadrunner-worker");
+    expect(dockerfile).toContain("destroy_timeout: 90s");
+    expect(image?.warnings).toEqual([
+      expect.stringContaining("spiral/roadrunner-http 2.1.0 is for RoadRunner 2.x (composer.lock)"),
+    ]);
+    const current = await octaneApp({ "spiral/roadrunner-http": "v4.2.3" });
+    expect((await renderPhpImage(current, facts("laravel"), plan))?.warnings).toEqual([]);
+  });
+
+  it("renders a plain PHP app on RoadRunner with its own worker, from the app's folder", async () => {
+    const dir = await repo({
+      "api/composer.json": JSON.stringify({ require: { php: "~8.4.0" } }),
+      "api/composer.lock": JSON.stringify({
+        packages: [{ name: "roadrunner/worker", version: "v3.8.2" }],
+      }),
+      "api/.rr.yaml": 'version: "3"\nserver:\n  command: "php worker.php"\n',
+      "api/worker.php": "<?php\n",
+    });
+    const image = await renderPhpImage(
+      dir,
+      facts(undefined, { appDir: "api" }),
+      phpPlan({ phpRuntime: "roadrunner" }),
+    );
+    expect(image?.files.map((f) => f.path)).toEqual(["api/Dockerfile", ".dockerignore"]);
+    expect(image?.files[0]?.content).toContain('command: "php worker.php"');
+    expect(image?.files[0]?.content).not.toMatch(/artisan|laravel/);
+    expect(image?.warnings).toEqual([]);
+  });
+
+  it("refuses an rr binary the repository has, not one only on this computer", async () => {
+    const dir = await octaneApp({ "spiral/roadrunner-http": "v4.2.3" }, { rr: "\u007fELF" });
+    const plan = phpPlan({ phpRuntime: "roadrunner" });
+    const render = (untracked: string) =>
+      renderPhpImage(
+        dir,
+        facts("laravel"),
+        plan,
+        undefined,
+        new ScriptedRunner(() => ({ exitCode: 0, stdout: untracked, stderr: "" })),
+      );
+    await expect(render("")).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("The repository's own rr binary would run"),
+    });
+    expect((await render("rr\0"))?.files).toHaveLength(2);
+    // Without git to ask, it counts as the repository's.
+    await expect(renderPhpImage(dir, facts("laravel"), plan)).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+    });
+  });
+
+  it("renders nothing for an Octane app that leaves phpRuntime out, whatever its server", async () => {
+    for (const server of ["swoole", "roadrunner"]) {
+      const dir = await octaneApp(
+        { "laravel/octane": "v2.28.0" },
+        { ".env.example": `OCTANE_SERVER=${server}\n` },
+      );
+      const plan = phpPlan({ builder: "railpack", phpVersion: undefined });
+      expect(await renderPhpImage(dir, facts("laravel"), plan)).toBeUndefined();
+      expect(await phpSettingsProposals(dir, facts("laravel"), plan)).toEqual([]);
+    }
+  });
+
   it("renders nothing for Railpack, and refuses an extension OpsCrew can't build", async () => {
     const dir = await repo({
       "composer.json": JSON.stringify({ require: { php: "~8.4.0", "ext-grpc": "*" } }),
@@ -320,15 +448,23 @@ describe("phpSettingsProposals", () => {
       "config/octane.php":
         "<?php\nreturn ['server' => 'swoole', 'swoole' => ['options' => ['max_wait_time' => 3]]];\n",
     });
-    const swoole = phpPlan({ phpRuntime: "swoole" } as unknown as AppBuild);
+    const swoole = phpPlan({ phpRuntime: "swoole" });
     const lines = await phpSettingsProposals(dir, facts("laravel"), swoole);
     expect(lines).toEqual([
       "Proposed, not made: config/octane.php was published before Octane v2.18.0 and has no state_file, so OpsCrew's image doesn't start. Add this line to the array it returns (or publish it again with php artisan vendor:publish --tag=octane-config --force):",
       "  + 'state_file' => env('OCTANE_STATE_FILE', storage_path('logs/octane-server-state.json')),",
-      "Proposed, not made: config/octane.php sets Swoole's max_wait_time, which win over the 60-second drain OpsCrew sets, so a deploy may cut requests in flight short. Remove it from swoole.options, or set:",
+      "Proposed, not made: config/octane.php sets Swoole's max_wait_time, which wins over the 60-second drain OpsCrew sets, so a deploy may cut requests in flight short. Remove it from swoole.options, or set:",
       "  'max_wait_time' => 60,",
       "  'reload_async' => false,",
     ]);
+    // On a managed cloud it names the drain the image gets there.
+    const onAzure = phpPlan(
+      { phpRuntime: "swoole", phpRequestTimeoutSeconds: 28 },
+      { target: managedTarget("azure") },
+    );
+    expect(await phpSettingsProposals(dir, facts("laravel"), onAzure)).toContain(
+      "  'max_wait_time' => 28,",
+    );
     expect(
       await phpSettingsProposals(
         dir,

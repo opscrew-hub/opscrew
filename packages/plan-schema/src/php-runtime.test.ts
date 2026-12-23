@@ -9,8 +9,8 @@ import {
   ENABLED_PHP_RUNTIMES,
   PHP_RUNTIMES,
   parseArtifact,
+  serializeArtifact,
 } from "./index";
-import { PHP_BUILD_FIELDS } from "./php-runtime";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
 const validPlan = async () =>
@@ -30,8 +30,8 @@ function issuesOf(result: { success: boolean; error?: z.ZodError }) {
 }
 
 /**
- * Every field a build with an enabled runtime takes: `phpSwooleExtension` and `phpTaskWorkers` are
- * only for the gated `swoole` runtime (T8302b).
+ * Every field a build on any runtime takes: `phpSwooleExtension` and `phpTaskWorkers` are only for
+ * the `swoole` runtime (T8302b).
  */
 const every = {
   phpRuntime: "frankenphp-octane",
@@ -48,7 +48,7 @@ const every = {
 } as const;
 
 describe("ENABLED_PHP_RUNTIMES", () => {
-  it("lets this release take FrankenPHP, Octane on FrankenPHP and PHP-FPM, not Swoole or RoadRunner", () => {
+  it("lets this release take every runtime OpsCrew knows, Swoole and RoadRunner too", () => {
     expect(PHP_RUNTIMES).toEqual([
       "frankenphp",
       "frankenphp-octane",
@@ -56,8 +56,7 @@ describe("ENABLED_PHP_RUNTIMES", () => {
       "swoole",
       "roadrunner",
     ]);
-    expect(ENABLED_PHP_RUNTIMES).toEqual(["frankenphp", "frankenphp-octane", "php-fpm"]);
-    for (const runtime of ENABLED_PHP_RUNTIMES) expect(PHP_RUNTIMES).toContain(runtime);
+    expect(ENABLED_PHP_RUNTIMES).toEqual(PHP_RUNTIMES);
   });
 
   it("accepts every enabled runtime in the plan's build", () => {
@@ -66,29 +65,30 @@ describe("ENABLED_PHP_RUNTIMES", () => {
     }
   });
 
-  it("refuses a runtime the gate keeps off, saying it is not in this release", () => {
-    for (const phpRuntime of ["swoole", "roadrunner"]) {
-      const [issue, ...rest] = issuesOf(AppBuildSchema.safeParse({ ...build, phpRuntime }));
-      expect(rest).toEqual([]);
-      expect(issue?.path).toBe("phpRuntime");
-      expect(issue?.message).toContain(`"${phpRuntime}" is not available in this release yet`);
-      expect(issue?.message).toContain('"frankenphp", "frankenphp-octane", "php-fpm"');
-    }
+  it("keeps the bytes of a plan that leaves phpRuntime out", async () => {
+    const plan = await validPlan();
+    const parsed = DeployPlanSchema.parse({ ...plan, app: { ...plan.app, build } });
+    const text = serializeArtifact("plan", parsed);
+    expect(text).not.toContain("phpRuntime");
+    expect(serializeArtifact("plan", parseArtifact("plan", text, "plan.yaml"))).toBe(text);
   });
 
   it("refuses an unknown runtime with the ones it can be", () => {
     const [issue] = issuesOf(AppBuildSchema.safeParse({ ...build, phpRuntime: "mod_php" }));
     expect(issue).toEqual({
       path: "phpRuntime",
-      message: 'must be one of "frankenphp", "frankenphp-octane", "php-fpm"',
+      message:
+        'must be one of "frankenphp", "frankenphp-octane", "php-fpm", "swoole", "roadrunner"',
     });
   });
 
-  it("publishes only the enabled runtimes in the JSON schemas", async () => {
+  it("publishes the enabled runtimes in the JSON schemas", async () => {
     for (const file of ["plan.schema.json", "declared.schema.json"]) {
       const text = await readFile(new URL(`../schemas/${file}`, import.meta.url), "utf8");
-      expect(text, file).toContain('"enum": ["frankenphp", "frankenphp-octane", "php-fpm"]');
-      expect(text, file).not.toContain('"roadrunner"');
+      expect(text, file).toContain(
+        '"enum": ["frankenphp", "frankenphp-octane", "php-fpm", "swoole", "roadrunner"]',
+      );
+      expect(text, file).not.toContain('"enum": ["frankenphp", "frankenphp-octane", "php-fpm"]');
     }
   });
 });
@@ -160,23 +160,27 @@ describe("PHP runtime build fields", () => {
       ["phpRequestTimeoutSeconds", 3600],
     ];
     for (const [field, value] of good) {
-      // The swoole-only fields need the gated swoole runtime in a build, so their own schema.
-      const result =
-        field.startsWith("phpSwoole") || field === "phpTaskWorkers"
-          ? PHP_BUILD_FIELDS[field as "phpTaskWorkers"].safeParse(value)
-          : AppBuildSchema.safeParse({ ...build, [field]: value });
+      const swooleOnly = field === "phpSwooleExtension" || field === "phpTaskWorkers";
+      const result = AppBuildSchema.safeParse({
+        ...build,
+        ...(swooleOnly ? { phpRuntime: "swoole" } : {}),
+        [field]: value,
+      });
       expect(result.success, `${field}: ${String(value)}`).toBe(true);
     }
   });
 
-  it("lets the user declare them in opscrew/declared.yaml, under the same gate", () => {
+  it("lets the user declare them in opscrew/declared.yaml", () => {
     const declared = (fields: object) =>
       DeclaredAppSchema.safeParse({ schemaVersion: 1, app: { build: fields } });
     const parsed = DeclaredAppSchema.parse({ schemaVersion: 1, app: { build: every } });
     expect(parsed.app?.build).toEqual(every);
-    const [issue] = issuesOf(declared({ phpRuntime: "swoole" }));
-    expect(issue?.path).toBe("app.build.phpRuntime");
-    expect(issue?.message).toContain('"swoole" is not available in this release yet');
+    for (const phpRuntime of ["swoole", "roadrunner"]) {
+      expect(declared({ phpRuntime }).success, phpRuntime).toBe(true);
+    }
+    expect(issuesOf(declared({ phpRuntime: "mod_php" })).map((i) => i.path)).toEqual([
+      "app.build.phpRuntime",
+    ]);
     expect(issuesOf(declared({ phpVersion: "7.4" })).map((i) => i.path)).toEqual([
       "app.build.phpVersion",
     ]);

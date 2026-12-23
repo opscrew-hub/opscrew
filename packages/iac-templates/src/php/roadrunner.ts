@@ -88,6 +88,8 @@ const PORT = 8080;
 const RPC_LISTEN = "tcp://127.0.0.1:6001";
 /** `octane:start`'s default `--max-requests`. */
 const OCTANE_MAX_REQUESTS = 500;
+/** Octane's RoadRunner worker, which Composer links here. */
+const OCTANE_WORKER = "/app/vendor/bin/roadrunner-worker";
 /** The worker count the entrypoint's sizer exports, which RoadRunner expands in its config. */
 // biome-ignore lint/suspicious/noTemplateCurlyInString: RoadRunner reads the variable.
 const SIZED_WORKERS = "${OPSCREW_PHP_WORKERS}";
@@ -138,6 +140,8 @@ export interface PhpRoadRunnerOptions {
   facts: PhpBuildStagesOptions["facts"];
   /** Finds the digest of a Node.js image OpsCrew has no pin for (the build stage's front end). */
   resolveImageDigest?: PhpBuildStagesOptions["resolveImageDigest"];
+  /** The settings files with a package registry's token, as `PhpBuildStagesOptions` has them. */
+  npmTokenFiles?: PhpBuildStagesOptions["npmTokenFiles"];
   /** The plan's CPU and memory limits, which the sizer reads when the cgroup sets none. */
   planLimits?: PhpLimits;
   /**
@@ -196,6 +200,7 @@ export function renderPhpRoadRunnerImage(options: PhpRoadRunnerOptions): PhpRoad
     ...(options.resolveImageDigest === undefined
       ? {}
       : { resolveImageDigest: options.resolveImageDigest }),
+    ...(options.npmTokenFiles === undefined ? {} : { npmTokenFiles: options.npmTokenFiles }),
   });
   const minor = build.phpVersion;
   const extensions = [...options.extensions, "sockets", ...(octane ? ["pcntl"] : [])];
@@ -222,6 +227,11 @@ export function renderPhpRoadRunnerImage(options: PhpRoadRunnerOptions): PhpRoad
     `COPY --from=${IMAGES.roadrunner.ref} /usr/bin/rr /usr/local/bin/rr`,
     phpMemoryLimitDockerfileEnv(build),
     ...app.app,
+    ...(octane
+      ? [
+          `RUN [ -f ${OCTANE_WORKER} ] || { echo "The app doesn't install laravel/octane, whose RoadRunner worker phpRuntime roadrunner runs: add it (composer require laravel/octane), or choose another phpRuntime." >&2; exit 1; }`,
+        ]
+      : []),
     "# After the app, so OpsCrew's .rr.yaml replaces the app's own; root's, as the rest of /app.",
     `COPY --from=${FILES_STAGE} / /`,
     `EXPOSE ${PORT}`,
@@ -312,7 +322,7 @@ function roadRunnerConfig(options: PhpRoadRunnerOptions, timeout: number): strin
   const maxRequests = build.phpMaxRequests ?? (octane ? OCTANE_MAX_REQUESTS : undefined);
   set("rpc.listen", RPC_LISTEN);
   if (octane) {
-    set("server.command", "php /app/vendor/bin/roadrunner-worker");
+    set("server.command", `php ${OCTANE_WORKER}`);
     set("server.env.APP_BASE_PATH", "/app");
     set("server.env.LARAVEL_OCTANE", "1");
   }

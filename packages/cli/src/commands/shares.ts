@@ -111,8 +111,8 @@ function exportTo(ctx: CliContext, flags: ExportFlags): ExportTo {
   const [repository = "", keyId = "", key = ""] = seal.map(([, value]) => value);
   if (!REPOSITORY.test(repository)) {
     throw refused(
-      `--seal-for takes the second app's repository as owner/repo, and "${repository}" is not one.`,
-      "Pass --seal-for <owner/repo>, for example --seal-for example/inventory, and run again.",
+      "--seal-for takes a repository on GitHub as owner/repo, and what it was given is not one.",
+      "Pass --seal-for <owner/repo>, for example --seal-for example/inventory, and run again. The facts can be sealed only for a repository on GitHub: when the second app's is on another Git host, run `opscrew shares export --out <file>` in a terminal on your computer instead.",
     );
   }
   if (ctx.report === undefined) {

@@ -150,4 +150,5 @@ export { SEVERITY_RANK } from "./scan/finding";
 export { applyIgnores, readScanIgnores } from "./scan/ignore";
 export { runScan } from "./scan/run";
 export { startedCommands } from "./scan/shell-commands";
+export { untrackedFiles } from "./scan/untracked";
 export { defaultScanners } from "./scanners";

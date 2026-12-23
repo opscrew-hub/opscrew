@@ -70,6 +70,7 @@ import { checkUpdaterToken, UPDATER_TOKEN_VAR } from "../home/token";
 import { serverNetworkInputs } from "../network";
 import {
   applyRunnerSettings,
+  checkedRepositoryUrl,
   lazyRepository,
   planServerRunner,
   type RunnerRepository,
@@ -626,7 +627,7 @@ async function hostLogin(
   return {
     app: input.plan.app.name,
     projectId: deps.paths.projectId,
-    repositoryUrl: repositoryUrl(await runnerPlace(deps)),
+    repositoryUrl: checkedRepositoryUrl(await runnerPlace(deps)),
     admin: {
       user: run.facts.user || connection.user,
       isRoot: run.facts.privilege === "root",

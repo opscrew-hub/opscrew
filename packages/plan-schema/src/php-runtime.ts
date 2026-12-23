@@ -1,7 +1,7 @@
 /**
  * Feature 083's PHP runtimes: which runtime serves a PHP app built from a Dockerfile OpsCrew
- * writes, its tuning, and the release gate {@link ENABLED_PHP_RUNTIMES} on which runtimes this
- * release takes. The fields go into `app.build` (and `opscrew/declared.yaml`), so the plan's hash
+ * writes, its tuning, and the gate {@link ENABLED_PHP_RUNTIMES} on which runtimes a plan may
+ * name. The fields go into `app.build` (and `opscrew/declared.yaml`), so the plan's hash
  * covers them.
  */
 import { z } from "zod";
@@ -23,24 +23,23 @@ export const PHP_RUNTIMES = [
 export type PhpRuntime = (typeof PHP_RUNTIMES)[number];
 
 /**
- * The release gate: the {@link PHP_RUNTIMES} this release takes in `app.build.phpRuntime`. A
- * runtime joins it once its smoke tests pass on native amd64 and arm64 runners; `swoole` and
- * `roadrunner` stay off until then.
+ * The release gate: the {@link PHP_RUNTIMES} this release takes in `app.build.phpRuntime`, all of
+ * them since `swoole` and `roadrunner` passed their smoke tests on native amd64 and arm64 runners
+ * (2026-12-23). A runtime that no longer passes them comes out of it (docs/releasing.md).
  */
 export const ENABLED_PHP_RUNTIMES = [
   "frankenphp",
   "frankenphp-octane",
   "php-fpm",
+  "swoole",
+  "roadrunner",
 ] as const satisfies readonly PhpRuntime[];
 
 const quoted = (values: readonly string[]) => values.map((v) => `"${v}"`).join(", ");
 
 /** `app.build.phpRuntime`: one of {@link ENABLED_PHP_RUNTIMES}. */
 export const PhpRuntimeSchema = z.enum(ENABLED_PHP_RUNTIMES, {
-  error: (issue) =>
-    (PHP_RUNTIMES as readonly unknown[]).includes(issue.input)
-      ? `"${String(issue.input)}" is not available in this release yet: its smoke tests have not passed on amd64 and arm64; choose one of ${quoted(ENABLED_PHP_RUNTIMES)}`
-      : `must be one of ${quoted(ENABLED_PHP_RUNTIMES)}`,
+  error: `must be one of ${quoted(ENABLED_PHP_RUNTIMES)}`,
 });
 
 /**
@@ -109,10 +108,10 @@ const DOCKERFILES = ["generated-dockerfile", "own-dockerfile"] as const;
 const EVERY_FRAMEWORK = ["laravel", "symfony", "wordpress", "php"] as const;
 
 /**
- * Which builders build each runtime's image and which frameworks it serves, gated runtimes
- * included, so enabling one is only a change to {@link ENABLED_PHP_RUNTIMES}. The schema checks the
- * builders; the plan has no framework, so design checks the frameworks against detection
- * (RoadRunner serves plain PHP only with the app's own `.rr.yaml`).
+ * Which builders build each runtime's image and which frameworks it serves, for every one of
+ * {@link PHP_RUNTIMES}, so {@link ENABLED_PHP_RUNTIMES} alone decides which a plan may name. The
+ * schema checks the builders; the plan has no framework, so design checks the frameworks against
+ * detection (RoadRunner serves plain PHP only with the app's own `.rr.yaml`).
  */
 export const PHP_RUNTIME_MATRIX = {
   frankenphp: { builders: ["railpack", ...DOCKERFILES], frameworks: EVERY_FRAMEWORK },
