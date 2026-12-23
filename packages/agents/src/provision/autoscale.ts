@@ -366,6 +366,9 @@ export function desiredAutoscaleOf(
     copyKeySha256: options.copyKeySha256,
     timerIntervalSec: options.timerIntervalSec ?? AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
     nodeImage: options.nodeImage ?? IMAGES.nodeAlpine.ref,
+    ...(workerPolicy !== undefined
+      ? { planServers: (plan.servers ?? []).map((server) => server.name) }
+      : {}),
   };
   const workers =
     workerPolicy === undefined
@@ -828,15 +831,19 @@ export async function applyAutoscaleController(
   const copyKey = await ensureKey(appRemote, plan.app.name);
 
   // Install `opscrew-copy-control` + forced-command key on every copy server; a worker's names
-  // the only workers the key can control there.
+  // the only workers the key can control there. A scaled worker the new key line no longer names
+  // is stopped there first: afterwards the controller has no way to.
+  const scaled = (workerPolicy?.workers ?? []).map((entry) => entry.worker);
   for (const { name: copyServer, workers } of copies) {
     const copyRemote = copyRemotes.get(copyServer);
     if (copyRemote === undefined) continue;
+    const elsewhere = scaled.filter((worker) => workers?.includes(worker) !== true);
     const copyPlan: HostPlan = planCopyControl({
       app: plan.app.name,
       enabled: true,
       publicKey: copyKey.publicKey,
       ...(workers !== undefined ? { workers } : {}),
+      ...(elsewhere.length > 0 ? { stopWorkers: elsewhere } : {}),
     });
     const copyOutcome = await approveAndApplyHostPlan(deps, {
       plan: copyPlan,

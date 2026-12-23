@@ -560,7 +560,14 @@ Turning it on or changing it asks for the same approval as web autoscaling. `npx
 shows, per worker, where its copies run, which one is finishing its job, and the last reading.
 Removing `scaling.workerAutoscale` (or one worker from it) and running `npx opscrew provision`
 starts every copy again on each server that answers; one that doesn't starts its copy at the next
-deploy. While the app is stopped or held by a restore, the copies start with the app.
+deploy, and so does a worker that a deploy was holding up. The command names each. While the app is
+stopped or held by a restore, the copies start with the app.
+
+Taking one server off a scaled worker's `copies` stops the worker's copy there, after its current
+job, before the new bounds are in place. If that server doesn't answer, or a deploy is at work on it,
+the command stops and says so, and the controller goes on with its earlier bounds: run it again. A
+server that you took out of the plan altogether holds nothing up; the command says when a copy may
+still run there.
 
 ## On-demand cloud pool autoscaling (version 2)
 

@@ -17,6 +17,7 @@ import {
   copyControlKeyIsolationIssues,
   copyControlKeyLine,
   copyControlScriptSha256,
+  copyControlStepScripts,
   planCopyControl,
   renderCopyControlScript,
 } from "./copy-control";
@@ -253,6 +254,86 @@ esac`,
   );
 });
 
+describe.skipIf(!BASH_AVAILABLE)("a worker this server no longer has", () => {
+  const KEY = ed25519PublicKey();
+  const KEYS = "/home/deploy/.ssh/authorized_keys";
+
+  /** The key line allows mailer and reports; the plan now has only `workers` here. */
+  function rekey(harness: ShellHarness, workers: string[] | undefined, stopWorkers?: string[]) {
+    harness.write(KEYS, `${copyControlKeyLine(KEY, "shop", ["mailer", "reports"])}\n`);
+    harness.stub("getent", `echo "deploy:x:1000:1000::${harness.posix("/home/deploy")}:/bin/sh"`);
+    harness.stub("runuser", 'shift 3; exec "$@"');
+    const [step] = planCopyControl({
+      app: "shop",
+      enabled: true,
+      publicKey: KEY,
+      workers,
+      stopWorkers,
+    }).steps;
+    if (step === undefined) throw new Error("no step");
+    const dir = "SCRIPT_DIR='/usr/local/sbin'";
+    const { apply } = copyControlStepScripts(step);
+    expect(apply).toContain(dir);
+    return () =>
+      harness.run(apply.replace(dir, `SCRIPT_DIR='${harness.posix("/usr/local/sbin")}'`));
+  }
+
+  it("is stopped with the old key line's command before the line changes", async () => {
+    for (const workers of [["reports"], undefined]) {
+      const harness = harnessForTest();
+      copyServer(harness);
+      expect(rekey(harness, workers, ["mailer"])()).toMatchObject({ status: 0, stderr: "" });
+      expect(harness.exists(IDLE)).toBe(true);
+      expect(await until(harness, "/state/compose.log")).toMatch(/ stop mailer image=\n$/);
+      expect(harness.read(KEYS)).not.toContain("mailer");
+    }
+  });
+
+  it("keeps the line, so the next run tries again, when a deploy is at work or the stop fails", () => {
+    const harness = harnessForTest();
+    copyServer(harness);
+    const apply = rekey(harness, ["reports"], ["mailer"]);
+    const before = harness.read(KEYS);
+    harness.stub("flock", "exit 1", { log: false });
+    const busy = apply();
+    expect(busy.status).not.toBe(0);
+    expect(busy.stderr).toMatch(/^opscrew: Worker "mailer" .*a deploy, a restore or a rotation/);
+    harness.stub("flock", "exit 0", { log: false });
+    harness.write(COPY_CONTROL_SCRIPT, "exit 3\n");
+    const failed = apply();
+    expect(failed.status).not.toBe(0);
+    expect(failed.stderr).toContain("compose.yaml stop mailer");
+    expect(harness.read(KEYS)).toBe(before);
+    // Stopped by hand: nothing is left to hold the step up.
+    harness.write("/state/ids", "");
+    expect(apply().status).toBe(0);
+    expect(harness.read(KEYS)).toContain("--workers reports");
+  });
+
+  it("goes on running when the plan just stops scaling it", () => {
+    const harness = harnessForTest();
+    copyServer(harness);
+    expect(rekey(harness, ["reports"])().status).toBe(0);
+    expect(harness.exists(IDLE)).toBe(false);
+    expect(harness.read(KEYS)).toContain("--workers reports");
+  });
+
+  it("stops by its containers once a release's compose.yaml has no such worker", async () => {
+    const harness = harnessForTest();
+    const run = copyServer(harness);
+    harness.stub(
+      "docker",
+      `case "$1" in
+  compose) echo "no such service: mailer" >&2; exit 1 ;;
+  ps) echo c0 ;;
+  stop) echo "$*" > "$S/stopping"; mv "$S/stopping" "$S/stopped" ;;
+esac`,
+    );
+    expect(run("worker-stop mailer").status).toBe(0);
+    expect(await until(harness, "/state/stopped")).toBe("stop c0\n");
+  });
+});
+
 describe("the copy-control step with workers", () => {
   const KEY = ed25519PublicKey();
 
@@ -266,6 +347,15 @@ describe("the copy-control step with workers", () => {
       scriptVersion: COPY_CONTROL_WORKERS_VERSION,
       scriptSha256: copyControlScriptSha256({ workers: true }),
     });
+    const [moved] = planCopyControl({
+      app: "shop",
+      enabled: true,
+      publicKey: KEY,
+      workers: ["reports"],
+      stopWorkers: ["mailer"],
+    }).steps;
+    expect(moved?.params).toMatchObject({ workers: "reports", stopWorkers: "mailer" });
+    expect(moved?.reason).toContain("A copy left here of mailer");
     const line = copyControlKeyLine(KEY, "shop", ["mailer", "reports"]);
     expect(line).toMatch(/^restrict,command="[^"]+ shop --workers mailer,reports" ssh-ed25519 /);
     expect(line).toMatch(new RegExp(COPY_CONTROL_KEY_LINE_RE));

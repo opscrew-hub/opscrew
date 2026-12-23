@@ -238,7 +238,8 @@ export const COPY_CONTROL_BUSY_EXIT = 75;
  * work, and change nothing when a deploy, a restore or a rotation has it: a deploy watches the
  * workers it started, and one stopped under it would read as a crash. The stop is Docker's own
  * with the worker's grace period, and goes on after the answer without the lock: a long job never
- * holds the controller, or a deploy that waits for it.
+ * holds the controller, or a deploy that waits for it. A container keeps its own grace period, so
+ * `docker stop` waits as long as Compose does.
  */
 const WORKERS_RUN = `if [ -n "$worker" ]; then
   IDLE_DIR="$APP_DIR/${COPY_CONTROL_IDLE_WORKERS_REL}"
@@ -299,7 +300,13 @@ const WORKERS_RUN = `if [ -n "$worker" ]; then
       (
         trap "" HUP
         exec 9>&-
-        compose stop "$worker" </dev/null >/dev/null 2>&1 &
+        {
+          # A release that no longer has the worker here left a compose.yaml without it.
+          compose stop "$worker" || {
+            ids=$(docker ps -q --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=$worker" --filter label=com.docker.compose.oneoff=False)
+            [ -z "$ids" ] || docker stop $ids
+          }
+        } </dev/null >/dev/null 2>&1 &
       )
       printf '{"app":"%s","worker":"%s","action":"stop"}\\n' "$APP" "$worker"
       ;;
@@ -562,7 +569,16 @@ export interface DesiredCopyControlInput {
   scriptSha256?: string | undefined;
   /** The only workers the key may start and stop there (feature 100); absent on a web copy. */
   workers?: readonly string[] | undefined;
+  /**
+   * Workers scaled on other servers only: one of them that the key line controlled here until now
+   * is stopped before the line changes, since no controller could stop it afterwards.
+   */
+  stopWorkers?: readonly string[] | undefined;
 }
+
+const WorkerNamesParamSchema = z
+  .string()
+  .refine((names) => WorkerNamesSchema.safeParse(names.split(",")).success);
 
 /** Validated `copy-control` install step parameters (all bound into `hostPlanHash`). */
 const CopyControlInstallParamsSchema = z
@@ -573,10 +589,8 @@ const CopyControlInstallParamsSchema = z
     publicKey: BarePublicKeySchema,
     publicKeySha256: Sha256Schema,
     /** Comma-separated, as in the key line: a step's parameters are plain values. */
-    workers: z
-      .string()
-      .refine((names) => WorkerNamesSchema.safeParse(names.split(",")).success)
-      .optional(),
+    workers: WorkerNamesParamSchema.optional(),
+    stopWorkers: WorkerNamesParamSchema.optional(),
   })
   .refine((p) => sha256Hex(p.publicKey) === p.publicKeySha256, {
     path: ["publicKeySha256"],
@@ -794,6 +808,7 @@ export function buildCopyControlStep(
     publicKey: bare,
     publicKeySha256,
     ...(workers === undefined ? {} : { workers: workers.join(",") }),
+    ...(desired.stopWorkers === undefined ? {} : { stopWorkers: desired.stopWorkers.join(",") }),
   });
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -841,6 +856,11 @@ export function buildCopyControlStep(
         : `Install copy-control command (v${parsed.data.scriptVersion}) and forced key for "${app}"`,
       state: inPlace ? "in-place" : "change",
       scope: "app",
+      ...(desired.stopWorkers !== undefined && !inPlace
+        ? {
+            reason: `A copy left here of ${desired.stopWorkers.join(" or ")}, which this plan scales on other servers only, stops after its current job.`,
+          }
+        : {}),
       params: parsed.data,
     },
     findings: [],
@@ -856,6 +876,8 @@ export type PlanCopyControlOptions =
       scriptSha256?: string | undefined;
       /** The only workers the key may start and stop there (feature 100). */
       workers?: readonly string[] | undefined;
+      /** Workers that may no longer run there ({@link DesiredCopyControlInput.stopWorkers}). */
+      stopWorkers?: readonly string[] | undefined;
       facts?:
         | Pick<HostFacts, "apps" | "deployUser" | "copyControl" | "previews" | "runners">
         | undefined;
@@ -1046,6 +1068,8 @@ fi`,
     KEY_RE: commentRe(copyControlKeyComment(parsed.data.app)),
     KEY_BLOB: keyBlob,
     LINE: keyLine,
+    APP: parsed.data.app,
+    STOP_WORKERS: parsed.data.stopWorkers ?? "",
   };
   const helpers = `${APT_FUNCTIONS}
 keys_file() { printf '%s/.ssh/authorized_keys' "$(getent passwd "$USER_NAME" | cut -d: -f6)"; }
@@ -1091,7 +1115,7 @@ h=$(getent passwd "$USER_NAME" | cut -d: -f6)
 if [ -z "$h" ] || [ "$h" = / ]; then fail "The $USER_NAME user has no home directory."; fi
 if [ -L "$h/.ssh" ]; then fail "$h/.ssh is a symbolic link; OpsCrew does not follow it."; fi
 if [ -L "$SCRIPT_DIR" ] || [ -L "$SCRIPT_PATH" ]; then fail "$SCRIPT_PATH must not be a symbolic link."; fi
-install -d -m 0755 -o root -g root "$SCRIPT_DIR"
+${STOP_LEFT_COPIES}install -d -m 0755 -o root -g root "$SCRIPT_DIR"
 tmp="$SCRIPT_DIR/.opscrew-copy-control.tmp.$$"
 rm -f "$tmp"
 printf '%s' "$SCRIPT_B64" | base64 -d > "$tmp"
@@ -1133,9 +1157,48 @@ if grep -F -- "$KEY_BLOB" "$k" 2>/dev/null | grep -vxF -- "$LINE" >/dev/null 2>&
 fi`,
     ),
     doing: `installing copy-control command and forced key for ${parsed.data.app}`,
-    timeoutMs: 60_000,
+    timeoutMs: 120_000,
   };
 }
+
+/**
+ * Before the key line changes: each worker in STOP_WORKERS that the line allowed until now is
+ * stopped with the command installed here, as the controller would. Nothing is changed when one
+ * can't be, so the next run finds the same line and tries again.
+ */
+const STOP_LEFT_COPIES = `worker_runs() {
+  ids=$(docker ps -q --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False 2>/dev/null) || return 0
+  [ -n "$ids" ]
+}
+copy_command() { # the names the key had, command
+  if command -v runuser >/dev/null 2>&1; then
+    runuser -u "$USER_NAME" -- env SSH_ORIGINAL_COMMAND="$2" sh "$SCRIPT_PATH" "$APP" --workers "$1" >/dev/null 2>&1 </dev/null
+  else
+    SSH_ORIGINAL_COMMAND="$2" sh "$SCRIPT_PATH" "$APP" --workers "$1" >/dev/null 2>&1 </dev/null
+  fi
+}
+had=''
+if [ -n "$STOP_WORKERS" ] && [ -f "$h/.ssh/authorized_keys" ] && [ ! -L "$h/.ssh/authorized_keys" ]; then
+  had=$(grep -E "$KEY_RE" "$h/.ssh/authorized_keys" | sed -n 's/^.* --workers \\([a-z0-9,-]*\\)".*$/\\1/p' | head -n 1)
+fi
+for w in $(printf '%s' "$had" | tr ',' ' '); do
+  case ",$STOP_WORKERS," in *",$w,"*) ;; *) continue ;; esac
+  tries=0
+  while :; do
+    code=0
+    copy_command "$had" "worker-stop $w" || code=$?
+    tries=$((tries + 1))
+    if [ "$code" != ${COPY_CONTROL_BUSY_EXIT} ] || [ "$tries" -ge 6 ]; then break; fi
+    sleep 5
+  done
+  if [ "$code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+    fail "Worker \\"$w\\" has no copy on this server in this plan, but a deploy, a restore or a rotation is at work here, so its copy could not be stopped and nothing was changed. Wait until that is over."
+  fi
+  if [ "$code" != 0 ] && worker_runs "$w"; then
+    fail "Worker \\"$w\\" has no copy on this server in this plan, but the copy that runs here could not be stopped, so nothing was changed. Stop it on this server: docker compose -p $APP -f /srv/apps/$APP/compose.yaml stop $w"
+  fi
+done
+`;
 
 /**
  * Renders the POSIX `sh` serial crash-loop rollback coordinator helper for multi-copy apps

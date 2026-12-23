@@ -419,6 +419,8 @@ interface Context {
   recorder: Recorder | null;
   /** The apps whose runner was removed without GitHub unregistering it. */
   stillRegistered: string[];
+  /** What the steps said they did not do (`ApplyResult.notes`). */
+  notes: string[];
   /** Base64 LUKS2 header backup captured from a `data-crypt` step, when applied. */
   cryptHeaderBackup: string | undefined;
   /** The add-on removals whose check found a history (`data/`) that stays on the server. */
@@ -827,6 +829,11 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
     if (scripts.runnerToken === "remove" && /^runner\.unregistered=false$/m.test(result.stdout)) {
       ctx.stillRegistered.push(String(step.params.app));
     }
+    if (step.id === "autoscale") {
+      for (const [, note = ""] of result.stdout.matchAll(/^autoscale\.note=(.+)$/gm)) {
+        ctx.notes.push(ctx.redactor.redact(note));
+      }
+    }
     if (step.id === "data-crypt") {
       const header = parseCryptHeaderBackup(result.stdout);
       if (header !== undefined) ctx.cryptHeaderBackup = header;
@@ -1055,6 +1062,7 @@ export async function applyHostPlan(
     deadManSeconds,
     recorder: null,
     stillRegistered: [],
+    notes: [],
     cryptHeaderBackup: undefined,
     historyKept: new Set(),
     version: opts.version ?? HOST_ADAPTER_VERSION,
@@ -1190,11 +1198,12 @@ export async function applyHostPlan(
       throw failure(error, applied);
     }
   }
-  const { stillRegistered, cryptHeaderBackup } = ctx;
+  const { stillRegistered, notes, cryptHeaderBackup } = ctx;
   return {
     applied,
     skipped,
     ...(stillRegistered.length > 0 ? { stillRegistered } : {}),
+    ...(notes.length > 0 ? { notes } : {}),
     ...(cryptHeaderBackup !== undefined ? { cryptHeaderBackup } : {}),
   };
 }

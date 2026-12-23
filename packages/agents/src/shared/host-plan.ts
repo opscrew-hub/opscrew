@@ -392,6 +392,7 @@ export async function applyApprovedHostPlan(
     );
     throw error;
   }
+  for (const note of result.notes ?? []) deps.reporter.warn(note);
   for (const id of result.applied) {
     await audit(`${each} ${id}`, "approved", plan.steps.find((item) => item.id === id)?.title);
   }

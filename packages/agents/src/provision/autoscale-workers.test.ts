@@ -57,6 +57,7 @@ const CLEAN = {
   copyKeyMisplaced: false,
   hasAlertPath: true,
 };
+const BOTH_NOTICES = `${ACTIVE_COPIES_NOTICE_PREFIX} ${ACTIVE_WORKERS_NOTICE_PREFIX}\n`;
 const COMMAND = 'node queue.js --size "$QUEUE"';
 
 function workersPlan(
@@ -251,11 +252,12 @@ describe("installing it", () => {
         ensureCopyKey: async () => ({ publicKey: PUB_KEY, sha256: PUB_KEY_SHA }),
         apply: async (_remote, p) => {
           plans.push(p);
-          return { applied: p.steps.map((s) => s.id), skipped: [] };
+          const notes = p.steps[0]?.id === "autoscale" ? ["Worker x wasn't started."] : [];
+          return { applied: p.steps.map((s) => s.id), skipped: [], notes };
         },
       },
     });
-    return { plans, requests, inspected };
+    return { plans, requests, inspected, said: deps.reporter.text() };
   };
 
   it("inspects the worker's servers, limits the key there to the worker, and asks for one approval", async () => {
@@ -266,6 +268,17 @@ describe("installing it", () => {
     expect(requests[1]?.confirmPhrase).toBe("shop-prod");
     expect(requests[1]?.allowDestroy).toBeUndefined();
     expect((await install(workersPlan({ scaleIn: true }))).requests[1]?.allowDestroy).toBe(true);
+  });
+
+  it("has a worker scaled elsewhere stopped where the key changes, and passes on what was left", async () => {
+    const { plans, said } = await install(workersPlan({ web: true }), BOTH_NOTICES);
+    expect(plans.map((p) => p.steps[0]?.params)).toMatchObject([
+      { stopWorkers: "mailer" },
+      { workers: "mailer" },
+      { planServers: "web-2 w-2" },
+    ]);
+    expect(plans[1]?.steps[0]?.params).not.toHaveProperty("stopWorkers");
+    expect(said).toContain("Worker x wasn't started.");
   });
 
   it("keeps the web copy's key line as it was beside a worker's", () => {

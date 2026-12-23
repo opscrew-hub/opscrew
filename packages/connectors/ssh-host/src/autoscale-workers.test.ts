@@ -15,7 +15,8 @@ import { CONTROLLER_DECISION_SCRIPT, CONTROLLER_DECISION_SHA256 } from "@opscrew
 import { sha256Hex } from "@opscrew/core";
 import { fakeSecret, tempDir } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
-import { SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
+import { FakeHost } from "./__fixtures__/fake-host";
+import { applyApproved, provision, SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
 import {
   AUTOSCALE_SCRIPT_VERSION,
   AUTOSCALE_WORKERS_SCRIPT_VERSION,
@@ -271,6 +272,7 @@ case "$cmd" in worker-start* | worker-stop*)
     exit 75
   fi ;;
 esac
+case "$cmd" in worker-stop*) if [ -f "$R/refuse-$s" ]; then exit 2; fi ;; esac
 case "$cmd" in
   worker-status*)
     if [ -f "$R/on/$s/$w" ]; then read -r up code < "$R/on/$s/$w"; else up=0 code=null; fi
@@ -413,6 +415,27 @@ describe("the install step with workers", () => {
     );
   });
 
+  it("hands on what the script says it left undone", async () => {
+    const fake = new FakeHost();
+    await provision(fake);
+    const run = fake.run.bind(fake);
+    fake.run = async (command, options) => {
+      const script = /# opscrew-host: (autoscale\.install\.\w+)/.exec(command)?.[1];
+      if (script === undefined) return run(command, options);
+      const stdout = script.endsWith("check")
+        ? "state=change\n"
+        : script.endsWith("apply")
+          ? "autoscale.note=Worker x wasn't started.\nother\n"
+          : "";
+      return { stdout, stderr: "", exitCode: 0 };
+    };
+    const plan = planAutoscale({ app: "shop", desired: workersOnly() });
+    expect(await applyApproved(fake, plan)).toMatchObject({
+      applied: ["autoscale"],
+      notes: ["Worker x wasn't started."],
+    });
+  });
+
   it("keeps no log of what a backlog command prints", () => {
     const run = workersOf().runs[0];
     if (run === undefined) throw new Error("no run");
@@ -425,6 +448,60 @@ describe("the install step with workers", () => {
 });
 
 const SLOW = 900_000;
+
+/** Where the install step starts to write root-owned files. */
+const INSTALL_WRITES = 'write_b64 "$SCRIPT" 0755';
+
+/** Runs the autoscale step's apply script up to `until`: the part before its root-owned files. */
+function applyPart(
+  fleet: Fleet,
+  desired: DesiredAutoscale | undefined,
+  until: string,
+  expectStatus = 0,
+): { events: string[]; notes: string[]; stderr: string } {
+  fleet.shim(
+    "systemctl",
+    'case "$1" in is-*) [ -f "$R/timer-active" ] ;; *) echo "$*" >> "$R/systemctl" ;; esac',
+  );
+  const [step] = planAutoscale({
+    app: "shop",
+    desired,
+    remove: desired === undefined,
+    facts: parseAutoscaleFacts(
+      `version ${AUTOSCALE_WORKERS_SCRIPT_VERSION}\napp shop\napp shop recipe 644 root ${"9".repeat(64)}`,
+    ),
+  }).steps;
+  if (step === undefined) throw new Error("no step");
+  const script = autoscaleStepScripts(step).apply.replaceAll(
+    "'/srv/apps",
+    `'${posix(join(fleet.root, "apps"))}`,
+  );
+  const end = script.indexOf(until);
+  expect(end).toBeGreaterThan(0);
+  const path = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+  expect(script).toContain(path);
+  const before = fleet.events.length;
+  const recipe = desired && Buffer.from(autoscaleRecipeText("shop", desired)).toString("base64");
+  const res = spawnSync("sh", ["-s"], {
+    input: script
+      .slice(0, end)
+      .replace(path, `PATH='${posix(join(fleet.root, "bin"))}':/usr/bin:/bin`)
+      .replace(/^IFS= read -r RECIPE_B64$/m, `RECIPE_B64='${recipe}'`)
+      .replace(/^IFS= read -r .*$/gm, "")
+      .replace(/^install -d .*$/gm, ""),
+    encoding: "utf8",
+    env: { ...process.env, OPSCREW_UNLOCKED_DIR: posix(join(fleet.root, "unlocked")) },
+  });
+  expect({ status: res.status, stderr: expectStatus === 0 ? res.stderr : "" }).toEqual({
+    status: expectStatus,
+    stderr: "",
+  });
+  return {
+    events: fleet.events.slice(before),
+    notes: [...res.stdout.matchAll(/^autoscale\.note=(.+)$/gm)].map((match) => match[1] ?? ""),
+    stderr: res.stderr,
+  };
+}
 
 describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
   it(
@@ -859,7 +936,6 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
         workers: workersOf([{}, { worker: "reports", copies: ["r-2"] }]),
       });
       fleet.set("app", "mailer", 0);
-      fleet.shim("systemctl", 'case "$1" in is-*) exit 1 ;; *) exit 0 ;; esac');
       const stopped = () => {
         fleet.write("apps/shop/.controllers/active-workers/mailer", "");
         fleet.write("apps/shop/.controllers/active-workers/reports", "");
@@ -869,41 +945,8 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
           autoscaleRecipeText("shop", fleet.desired),
         );
       };
-      const apply = (desired: DesiredAutoscale | undefined, until: string) => {
-        const [step] = planAutoscale({
-          app: "shop",
-          desired,
-          remove: desired === undefined,
-          facts: parseAutoscaleFacts(
-            `version ${AUTOSCALE_WORKERS_SCRIPT_VERSION}\napp shop\napp shop recipe 644 root ${"9".repeat(64)}`,
-          ),
-        }).steps;
-        if (step === undefined) throw new Error("no step");
-        const script = autoscaleStepScripts(step).apply.replaceAll(
-          "'/srv/apps",
-          `'${posix(join(fleet.root, "apps"))}`,
-        );
-        const end = script.indexOf(until);
-        expect(end).toBeGreaterThan(0);
-        const path = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-        expect(script).toContain(path);
-        const before = fleet.events.length;
-        const recipe =
-          desired && Buffer.from(autoscaleRecipeText("shop", desired)).toString("base64");
-        // Only the part that restores: the rest writes root-owned files.
-        const res = spawnSync("sh", ["-s"], {
-          input: script
-            .slice(0, end)
-            .replace(path, `PATH='${posix(join(fleet.root, "bin"))}':/usr/bin:/bin`)
-            .replace(/^IFS= read -r RECIPE_B64$/m, `RECIPE_B64='${recipe}'`)
-            .replace(/^IFS= read -r .*$/gm, "")
-            .replace(/^install -d .*$/gm, ""),
-          encoding: "utf8",
-          env: { ...process.env, OPSCREW_UNLOCKED_DIR: posix(join(fleet.root, "unlocked")) },
-        });
-        expect({ status: res.status, stderr: res.stderr }).toEqual({ status: 0, stderr: "" });
-        return fleet.events.slice(before);
-      };
+      const apply = (desired: DesiredAutoscale | undefined, until: string) =>
+        applyPart(fleet, desired, until).events;
       stopped();
       expect(apply(undefined, 'if [ "$SHARED" = yes ]; then')).toEqual([
         "start web-2",
@@ -915,7 +958,7 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       ]);
       expect(fleet.active()).toBeUndefined();
 
-      const install = 'write_b64 "$SCRIPT" 0755';
+      const install = INSTALL_WRITES;
       stopped();
       const all = [
         "start app mailer",
@@ -955,7 +998,8 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       fleet.write("busy-w-2", "99\n");
       expect(apply(WEB, install)).toEqual([
         all[0],
-        ...Array.from({ length: 6 }, () => busy).flat(),
+        ...Array.from({ length: 5 }, () => busy).flat(),
+        "busy w-2",
         ...all.slice(2),
       ]);
       rmSync(join(fleet.root, "busy-w-2"));
@@ -964,11 +1008,122 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       for (const file of [".snapshots/.held", ".move.waiting", ".stopped", ".crypt/header"]) {
         stopped();
         fleet.write(`apps/shop/${file}`, "x\n");
-        expect([file, apply(WEB, install)]).toEqual([file, []]);
+        const { events, notes } = applyPart(fleet, WEB, install);
+        expect([file, events]).toEqual([file, []]);
+        expect(notes.map((note) => note.split(" ")[1])).toEqual(["mailer", "reports"]);
+        expect(notes[0]).toContain("They start with the app or its next deploy.");
         expect(fleet.active()).toBeUndefined();
         rmSync(join(fleet.root, "apps/shop", file));
         rmSync(join(fleet.root, "apps/shop/.crypt"), { recursive: true, force: true });
       }
+    },
+    SLOW,
+  );
+
+  it(
+    "restores a dropped worker only with the start lock, after its list is gone and the hold is checked again",
+    async () => {
+      const fleet = await Fleet.create({
+        ...WEB,
+        workers: workersOf([{}, { worker: "reports", copies: ["r-2"] }]),
+      });
+      const next = { ...WEB, workers: workersOf() };
+      const list = "apps/shop/.controllers/active-workers/reports";
+      fleet.write(list, "");
+      fleet.write("locked", "");
+      const locked = applyPart(fleet, next, INSTALL_WRITES);
+      expect(locked.events).toEqual([]);
+      expect(locked.notes).toEqual([
+        "Worker reports is no longer scaled, but a deploy or a snapshot is at work, so its stopped copies weren't started. The next deploy starts them.",
+      ]);
+      expect(fleet.active("reports")).toBeUndefined();
+      // Neither the timer nor a run it started goes on meanwhile.
+      expect(fleet.read("systemctl").split("\n")).toEqual([
+        "stop opscrew-autoscale@shop.timer",
+        "stop opscrew-autoscale@shop.service",
+        "",
+      ]);
+      rmSync(join(fleet.root, "locked"));
+
+      // A restore that took hold while this one waited for the lock.
+      fleet.write(list, "");
+      fleet.shim(
+        "flock",
+        `[ ! -f "$R/${list}" ] || echo "listed" >> "$R/events"
+mkdir -p "$R/apps/shop/.snapshots"; : > "$R/apps/shop/.snapshots/.held"`,
+      );
+      const held = applyPart(fleet, next, INSTALL_WRITES);
+      expect(held.events).toEqual([]);
+      expect(held.notes).toHaveLength(1);
+      rmSync(join(fleet.root, "apps/shop/.snapshots"), { recursive: true });
+
+      fleet.shim("flock", 'echo "lock $*" >> "$R/events"');
+      fleet.write("silent-r-2", "");
+      const silent = applyPart(fleet, next, INSTALL_WRITES);
+      expect(silent.events).toEqual(["lock -w 30 9", "start app reports"]);
+      expect(silent.notes).toEqual([
+        "Worker reports is no longer scaled, but its copy on r-2 wasn't started: the server doesn't answer. The next deploy starts it.",
+      ]);
+    },
+    SLOW,
+  );
+
+  it(
+    "stops a worker's copy on a server it no longer uses before the new recipe, or doesn't install",
+    async () => {
+      const entries = (mailer: string[], reports: string[]) =>
+        workersOnly([{ copies: mailer }, { worker: "reports", copies: reports }]);
+      const fleet = await Fleet.create(entries(["w-2", "w-3"], ["r-2"]));
+      const kept = ["w-2", "w-3", "r-2"];
+      const next = { ...entries(["w-3"], ["r-2"]), planServers: kept };
+      const list = "apps/shop/.controllers/active-workers/mailer";
+      const listed = () => fleet.write(list, "app\nw-2\nw-3\n");
+      listed();
+      const done = applyPart(fleet, next, INSTALL_WRITES);
+      expect(done).toEqual({ events: ["stop w-2 mailer"], notes: [], stderr: "" });
+      expect(fleet.active()).toEqual(["app", "w-3"]);
+      expect(fleet.read("systemctl")).toContain("stop opscrew-autoscale@shop.service\n");
+      expect(fleet.read("systemctl")).not.toContain("\nstart ");
+
+      // A busy or silent server of the plan: the step fails, and the earlier controller goes on.
+      fleet.write("timer-active", "");
+      for (const [file, text, why] of [
+        ["silent-w-2", "", "the server doesn't answer"],
+        ["busy-w-2", "99\n", "a deploy, a restore or a rotation is at work there"],
+      ] as const) {
+        listed();
+        fleet.write(file, text);
+        fleet.write("systemctl", "");
+        const failed = applyPart(fleet, next, INSTALL_WRITES, 1);
+        expect(failed.stderr).toContain(
+          `Worker mailer has no copy on w-2 in this plan, but the one that runs there couldn't be stopped: ${why}.`,
+        );
+        expect(failed.events).not.toContain("stop w-2 mailer");
+        expect(fleet.active()).toEqual(["app", "w-2", "w-3"]);
+        expect(fleet.read("systemctl")).toMatch(/\nstart opscrew-autoscale@shop\.timer\n$/);
+        // One that left the plan may be gone: said, and it holds nothing up.
+        const gone = applyPart(fleet, { ...next, planServers: ["w-3", "r-2"] }, INSTALL_WRITES);
+        expect(gone.notes).toHaveLength(1);
+        expect(gone.notes[0]).toContain(`which left the plan, and it wasn't stopped: ${why}.`);
+        rmSync(join(fleet.root, file));
+      }
+
+      // A key there that no longer names the worker: said, with how to stop it by hand.
+      fleet.write("refuse-w-2", "");
+      const refused = applyPart(fleet, next, INSTALL_WRITES);
+      expect(refused.notes).toHaveLength(1);
+      expect(refused.notes[0]).toMatch(/docker compose -p shop -f \S+compose\.yaml stop mailer$/);
+      rmSync(join(fleet.root, "refuse-w-2"));
+
+      // Given to another scaled worker: its key line's own step stopped the copy before this one.
+      listed();
+      const given = { ...entries(["w-3"], ["r-2", "w-2"]), planServers: kept };
+      expect(applyPart(fleet, given, INSTALL_WRITES)).toEqual({
+        events: [],
+        notes: [],
+        stderr: "",
+      });
+      expect(fleet.active()).toEqual(["app", "w-3"]);
     },
     SLOW,
   );

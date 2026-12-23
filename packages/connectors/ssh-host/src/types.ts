@@ -561,6 +561,12 @@ const WebAutoscaleSchema = z.strictObject({
     message: "must be a pinned image digest (<repo>@sha256:<64 hex>)",
   }),
   workers: DesiredWorkerScalingSchema.optional(),
+  /**
+   * The plan's extra servers. A worker's copy on one that it no longer uses must be stopped before
+   * the new recipe is in place; a server that left the plan is asked too, but may be gone. Absent:
+   * every server the installed recipe names counts as one of the plan's.
+   */
+  planServers: z.array(ServerNameSchema).optional(),
 });
 
 /** The controller of an app that scales only its workers: no web copy, no edge (feature 100). */
@@ -570,6 +576,7 @@ const WorkersOnlyAutoscaleSchema = WebAutoscaleSchema.pick({
   copyKeySha256: true,
   timerIntervalSec: true,
   nodeImage: true,
+  planServers: true,
 }).extend({ workers: DesiredWorkerScalingSchema });
 
 export const DesiredAutoscaleSchema = z.union([WebAutoscaleSchema, WorkersOnlyAutoscaleSchema]);
@@ -1040,6 +1047,8 @@ export interface ApplyResult {
    * through GitHub's API. Absent when there are none.
    */
   stillRegistered?: string[];
+  /** What a step did not do on the server, in words for the user. Absent when there is nothing. */
+  notes?: string[];
   /**
    * Base64-encoded LUKS2 header backup emitted by a `data-crypt` step (feature 081, FR-8124),
    * for the caller to age-encrypt locally. Absent when no `data-crypt` step applied.

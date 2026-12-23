@@ -1186,6 +1186,11 @@ const WebInstallParamsSchema = z.strictObject({
   recipeSha256: Sha256Schema,
   /** The desired `workers` section as JSON (feature 100). */
   workersJson: z.string().min(2).optional(),
+  /** The plan's extra servers, space-separated (`DesiredAutoscale.planServers`). */
+  planServers: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*$/)
+    .optional(),
 });
 
 /** Validated `autoscale` install step params (every bound hashed into `hostPlanHash`, ADR 0042 D10). */
@@ -1207,6 +1212,7 @@ export const AutoscaleInstallParamsSchema = z.union([
     serviceSha256: true,
     timerSha256: true,
     recipeSha256: true,
+    planServers: true,
   }).extend({ workersJson: z.string().min(2) }),
 ]);
 
@@ -1380,6 +1386,9 @@ export function autoscaleStep(
     timerSha256: hashes.timer,
     recipeSha256,
     ...(parsed.workers !== undefined ? { workersJson: workersStepParam(parsed.workers) } : {}),
+    ...(parsed.workers !== undefined && (parsed.planServers ?? []).length > 0
+      ? { planServers: parsed.planServers?.join(" ") }
+      : {}),
   };
 
   if (
@@ -1426,7 +1435,11 @@ export function autoscaleStep(
             ...(parsed.workers !== undefined
               ? [`workers [${parsed.workers.policy.workers.map((e) => e.worker).join(", ")}]`]
               : []),
-          ].join(" and ")}.`,
+          ].join(" and ")}.${
+            parsed.workers !== undefined && inst !== undefined
+              ? " A worker's copy on a server that it no longer uses stops after its current job; the stopped copies of a worker that is no longer scaled start again."
+              : ""
+          }`,
     params,
   };
 }
@@ -1484,31 +1497,149 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
 
 const FAIL_FN = `fail() { echo "$1" >&2; exit "\${2:-1}"; }\n`;
 
+/** Prints the names of the recipe's web copies, one per line. */
+const WEB_COPY_NAMES_AWK = `
+  /^  "copies": \\[$/ { c = 1; next }
+  /^  \\]/ { c = 0 }
+  c && /^      "name": / { gsub(/^      "name": "|",?$/, ""); print }
+`;
+
 /**
- * `restore_scaled <app> <web> <workers> [<new recipe>]`: what the installed recipe stopped runs
- * again, the web copies behind the edge as before and each worker on every server of its own. With
- * a new recipe, only the workers it no longer names. Removing the controller runs it, and so does a
- * new recipe that no longer scales the web or a worker. The workers stay as they are while the app
- * is stopped, its data is locked, or a restore, a rotation or a move holds it: without their lists
- * they start with the app.
+ * What a recipe that goes, or one that a new recipe replaces, leaves behind. The caller stops the
+ * timer and a run in progress first, then `use_recipe <app>`.
+ *
+ * - `restore_scaled <app> <web> <workers> [<new recipe>]`: what the installed recipe stopped runs
+ *   again, the web copies behind the edge as before and each worker on every server of its own.
+ *   With a new recipe, only the workers it no longer names. Their lists go first, so any deploy
+ *   from then on starts them itself; each start holds the app's start lock, and a worker stays as
+ *   it is while a deploy has the lock, the app is stopped, its data is locked, or a restore, a
+ *   rotation or a move holds it.
+ * - `stop_left_copies <app> <new recipe>`: a worker's copy on a server that it no longer uses is
+ *   stopped. Fails, with the reason in LEFT_WHY, when a server of the plan didn't take the stop.
+ *
+ * `autoscale.note=` lines tell the user what was left as it is (`ApplyResult.notes`).
  */
-const RESTORE_SCALED_FN = `${APP_HELD_FNS}worker_names() { awk '${WORKERS_TABLE_AWK}' "$1" | cut -d ' ' -f 1; }
+const RESTORE_SCALED_FN = `${APP_HELD_FNS}note() { printf 'autoscale.note=%s\\n' "$1"; }
+worker_names() { awk '${WORKERS_TABLE_AWK}' "$1" | cut -d ' ' -f 1; }
 scales_worker() { worker_names "$1" | grep -qxF "$2"; }
-worker_there() { # ssh port, address, worker
-  # A deploy there answers "busy" (${COPY_CONTROL_BUSY_EXIT}) for as long as it takes; it starts the worker itself after that.
-  for _wt_try in 1 2 3 4 5 6; do
-    _wt_code=0
-    ssh -n -i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$kh" -o ConnectTimeout=10 -p "$1" "deploy@$2" "worker-start $3" >/dev/null 2>&1 || _wt_code=$?
-    [ "$_wt_code" = ${COPY_CONTROL_BUSY_EXIT} ] || return 0
-    sleep 5
+worker_servers() { # recipe, worker; its copy servers, without app
+  awk '${WORKERS_TABLE_AWK}' "$1" | TARGET="$2" awk '$1 == ENVIRON["TARGET"] { n = split($10, s, ","); for (i = 1; i <= n; i++) if (s[i] != "app") print s[i]; exit }'
+}
+controls_server() { # recipe, server
+  { awk '${WORKER_SERVERS_AWK}' "$1" | cut -d ' ' -f 1; awk '${WEB_COPY_NAMES_AWK}' "$1"; } | grep -qxF "$2"
+}
+left_copies() { # new recipe; "worker/server" for each server that a worker in both recipes loses
+  for _lc_w in $(worker_names "$recipe"); do
+    if ! scales_worker "$1" "$_lc_w"; then continue; fi
+    for _lc_s in $(worker_servers "$recipe" "$_lc_w"); do
+      if ! worker_servers "$1" "$_lc_w" | grep -qxF "$_lc_s"; then echo "$_lc_w/$_lc_s"; fi
+    done
   done
 }
-restore_scaled() {
+use_recipe() {
   ctrl="$APPS_DIR/$1/.controllers"
-  # ADR 0042 D10: start every stopped copy and put all copies back in front upstreams.
   recipe="$ctrl/autoscale.json"
   key="$APPS_DIR/$1/${COPY_CONTROL_PRIVATE_KEY_REL}"
   kh="$APPS_DIR/$1/${COPY_CONTROL_KNOWN_HOSTS_REL}"
+}
+# How often a busy server is asked again, over all of them, and how long to wait for the app's own lock.
+BUSY_WAITS=12
+LOCK_WAIT=30
+SILENT_SERVERS=""
+worker_command() { # server, command; ssh's or the copy command's exit code
+  case "$SILENT_SERVERS " in *" $1 "*) return 255 ;; esac
+  _wc_at=$(awk '${WORKER_SERVERS_AWK}' "$recipe" | TARGET="$1" awk '$1 == ENVIRON["TARGET"] { print $3 " " $2; exit }')
+  _wc_try=1
+  while :; do
+    _wc_code=0
+    timeout 30 ssh -n -i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$kh" -o ConnectTimeout=10 -p "\${_wc_at% *}" "deploy@\${_wc_at#* }" "$2" >/dev/null 2>&1 || _wc_code=$?
+    if [ "$_wc_code" != ${COPY_CONTROL_BUSY_EXIT} ] || [ "$_wc_try" -ge 6 ] || [ "$BUSY_WAITS" -le 0 ]; then break; fi
+    _wc_try=$((_wc_try + 1)) BUSY_WAITS=$((BUSY_WAITS - 1))
+    sleep 5
+  done
+  case "$_wc_code" in 124 | 255) SILENT_SERVERS="$SILENT_SERVERS $1" ;; esac
+  return "$_wc_code"
+}
+why_not() { # exit code of worker_command
+  case "$1" in
+    ${COPY_CONTROL_BUSY_EXIT}) echo "a deploy, a restore or a rotation is at work there" ;;
+    124 | 255) echo "the server doesn't answer" ;;
+    *) echo "its copy command failed" ;;
+  esac
+}
+start_on_app() { # app, worker; ${COPY_CONTROL_BUSY_EXIT}: a deploy has the lock, 76: the app is held
+  _sa_lock="$APPS_DIR/$1/.start.lock"
+  if [ -L "$_sa_lock" ]; then return 1; fi
+  if [ ! -e "$_sa_lock" ]; then
+    : >> "$_sa_lock"
+    chown ${AUTOSCALE_USER}:${AUTOSCALE_USER} "$_sa_lock" 2>/dev/null || true
+  fi
+  (
+    flock -w "$LOCK_WAIT" 9 || exit ${COPY_CONTROL_BUSY_EXIT}
+    if [ -f "$APPS_DIR/$1/.stopped" ] || app_held "$APPS_DIR/$1" || data_locked "$APPS_DIR/$1" "$1"; then exit 76; fi
+    docker compose -p "$1" -f "$APPS_DIR/$1/compose.yaml" up -d --no-deps --pull never "$2" </dev/null >/dev/null 2>&1 9>&- || exit 1
+  ) 9< "$_sa_lock"
+}
+restore_worker() { # app, worker
+  _rw_code=0
+  start_on_app "$1" "$2" || _rw_code=$?
+  case "$_rw_code" in
+    0) ;;
+    ${COPY_CONTROL_BUSY_EXIT})
+      LOCK_WAIT=1
+      note "Worker $2 is no longer scaled, but a deploy or a snapshot is at work, so its stopped copies weren't started. The next deploy starts them."
+      return 0 ;;
+    76)
+      note "Worker $2 is no longer scaled, but the app is stopped, locked or held by a restore, a rotation or a move, so its stopped copies weren't started. They start with the app or its next deploy."
+      return 0 ;;
+    *) note "Worker $2 is no longer scaled, but its copy on app didn't start. The next deploy starts it." ;;
+  esac
+  for _rw_s in $(worker_servers "$recipe" "$2"); do
+    _rw_code=0
+    worker_command "$_rw_s" "worker-start $2" || _rw_code=$?
+    if [ "$_rw_code" != 0 ]; then
+      note "Worker $2 is no longer scaled, but its copy on $_rw_s wasn't started: $(why_not "$_rw_code"). The next deploy starts it."
+    fi
+  done
+}
+stop_left_copies() { # app, new recipe
+  for _sl in $(left_copies "$2"); do
+    _sl_w=\${_sl%/*} _sl_s=\${_sl#*/} _sl_code=0
+    # A server the new recipe gives to something else had its key line changed before this step, and
+    # that change stopped the copy: the controller's key can't any more.
+    if ! controls_server "$2" "$_sl_s"; then
+      worker_command "$_sl_s" "worker-stop $_sl_w" || _sl_code=$?
+      if [ "$_sl_code" = 2 ]; then
+        note "Worker $_sl_w has no copy on $_sl_s in this plan, and the controller's key can't stop it there. If one still runs, stop it on that server: docker compose -p $1 -f $APPS_DIR/$1/compose.yaml stop $_sl_w"
+      elif [ "$_sl_code" != 0 ]; then
+        case " $PLAN_SERVERS " in
+          "  " | *" $_sl_s "*)
+            LEFT_WHY="Worker $_sl_w has no copy on $_sl_s in this plan, but the one that runs there couldn't be stopped: $(why_not "$_sl_code"). The controller goes on with its earlier recipe"
+            return 1 ;;
+        esac
+        note "Worker $_sl_w had a copy on $_sl_s, which left the plan, and it wasn't stopped: $(why_not "$_sl_code"). If that server still exists, stop it there: docker compose -p $1 -f $APPS_DIR/$1/compose.yaml stop $_sl_w"
+      fi
+    fi
+    _sl_list="$ctrl/active-workers/$_sl_w"
+    if [ -f "$_sl_list" ] && [ ! -L "$_sl_list" ]; then
+      _sl_rest=$(grep -vxF "$_sl_s" "$_sl_list") || true
+      # Written in place: it stays the deploy user's.
+      printf '%s' "\${_sl_rest:+$_sl_rest
+}" > "$_sl_list"
+    fi
+  done
+}
+restore_scaled() {
+  use_recipe "$1"
+  # First, so a deploy that takes the lock from here on starts every copy itself.
+  if [ "$3" = yes ] && [ -d "$ctrl/active-workers" ] && [ ! -L "$ctrl/active-workers" ]; then
+    for w_list in "$ctrl/active-workers"/*; do
+      if [ -n "\${4:-}" ] && scales_worker "$4" "\${w_list##*/}"; then continue; fi
+      rm -f "$w_list"
+    done
+    if [ -z "\${4:-}" ]; then rm -rf "$ctrl/active-workers"; fi
+  fi
+  # ADR 0042 D10: start every stopped copy and put all copies back in front upstreams.
   if [ "$2" = yes ] && [ -f "$recipe" ] && [ ! -L "$recipe" ] && [ -f "$key" ] && [ ! -L "$key" ] && [ -f "$kh" ] && [ ! -L "$kh" ]; then
     awk '
       /^  "copies": \\[/ { in_c = 1; next }
@@ -1521,24 +1652,11 @@ restore_scaled() {
     done
   fi
   # Every copy of every worker that is no longer scaled runs again too (feature 100).
-  if [ "$3" = yes ] && [ -f "$recipe" ] && [ ! -L "$recipe" ] && grep -q '^  "workers": {$' "$recipe" && [ ! -f "$APPS_DIR/$1/.stopped" ] && ! app_held "$APPS_DIR/$1" && ! data_locked "$APPS_DIR/$1" "$1"; then
-    servers=$(awk '${WORKER_SERVERS_AWK}' "$recipe")
-    awk '${WORKERS_TABLE_AWK}' "$recipe" | while IFS=' ' read -r w_name w_min w_max w_cool w_allow w_hi w_lo w_time w_grace w_on; do
-      [ -n "$w_on" ] || continue
-      if [ -n "\${4:-}" ] && scales_worker "$4" "$w_name"; then continue; fi
-      docker compose -p "$1" -f "$APPS_DIR/$1/compose.yaml" up -d --no-deps --pull never "$w_name" </dev/null >/dev/null 2>&1 || true
-      printf '%s\\n' "$servers" | while IFS=' ' read -r s_name s_addr s_port; do
-        case ",$w_on," in *",$s_name,"*) ;; *) continue ;; esac
-        worker_there "$s_port" "$s_addr" "$w_name"
-      done
+  if [ "$3" = yes ] && [ -f "$recipe" ] && [ ! -L "$recipe" ] && grep -q '^  "workers": {$' "$recipe"; then
+    for w_name in $(worker_names "$recipe"); do
+      if [ "$w_name" = invalid ] || { [ -n "\${4:-}" ] && scales_worker "$4" "$w_name"; }; then continue; fi
+      restore_worker "$1" "$w_name"
     done
-  fi
-  if [ "$3" = yes ] && [ -d "$ctrl/active-workers" ] && [ ! -L "$ctrl/active-workers" ]; then
-    for w_list in "$ctrl/active-workers"/*; do
-      if [ -n "\${4:-}" ] && scales_worker "$4" "\${w_list##*/}"; then continue; fi
-      rm -f "$w_list"
-    done
-    if [ -z "\${4:-}" ]; then rm -rf "$ctrl/active-workers"; fi
   fi
   if [ "$2" = yes ]; then rm -f "$ctrl/active-copies"; fi
   if [ "$2" = yes ] && [ -f "$ctrl/start.sh" ] && [ ! -L "$ctrl/start.sh" ]; then
@@ -1636,7 +1754,7 @@ if [ "$SHARED" = yes ]; then
 fi`,
       ),
       doing: "removing the bounded autoscaling controller",
-      timeoutMs: 120_000,
+      timeoutMs: 300_000,
     };
   }
 
@@ -1730,6 +1848,8 @@ fi`,
     HAS_KNOWN_HOSTS: hasKnownHosts ? "yes" : "no",
     KNOWN_HOSTS_SHA: p.knownHostsSha256 ?? "",
     TIMER_NAME: autoscaleTimer(p.app),
+    SERVICE_NAME: `opscrew-autoscale@${p.app}.service`,
+    PLAN_SERVERS: p.planServers ?? "",
     SCALES_WEB: scalesWeb(desiredObj) ? "yes" : "no",
     SCALES_WORKERS: workers ? "yes" : "no",
     NODE_IMAGE: p.nodeImage,
@@ -1825,10 +1945,13 @@ if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$VERSION" ]; then
 fi
 install -d -m 0755 -o root -g root "$LIB_DIR" "$DROPIN_DIR" "$TIMER_DROPIN_DIR"
 install -d -m 0750 -o ${AUTOSCALE_USER} -g ${AUTOSCALE_USER} "$APP_DIR" "$CTRL_DIR"
-# What the installed recipe scaled and the new one doesn't runs everywhere again.
+# What the installed recipe scaled and the new one doesn't runs everywhere again; a worker's copy on
+# a server that it no longer uses stops, before the recipe that would let it go.
 if [ -f "$RECIPE_FILE" ] && [ ! -L "$RECIPE_FILE" ]; then
   drop_web=no
   drop_workers=no
+  left=''
+  use_recipe "$APP"
   if [ "$SCALES_WEB" = no ] && grep -q '^  "policy": {$' "$RECIPE_FILE"; then drop_web=yes; fi
   new_recipe=''
   if grep -q '^  "workers": {$' "$RECIPE_FILE"; then
@@ -1840,10 +1963,20 @@ if [ -f "$RECIPE_FILE" ] && [ ! -L "$RECIPE_FILE" ]; then
       for old_worker in $(worker_names "$RECIPE_FILE"); do
         if ! scales_worker "$new_recipe" "$old_worker"; then drop_workers=yes; fi
       done
+      left=$(left_copies "$new_recipe")
     fi
   fi
-  if [ "$drop_web$drop_workers" != nono ]; then
+  if [ "$drop_web$drop_workers$left" != nono ]; then
+    timer_was=stopped
+    if systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then timer_was=active; fi
     systemctl stop "$TIMER_NAME" 2>/dev/null || true
+    # A run in progress would still act on the old recipe.
+    systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+    if [ -n "$left" ] && ! stop_left_copies "$APP" "$new_recipe"; then
+      rm -f "$new_recipe"
+      if [ "$timer_was" = active ]; then systemctl start "$TIMER_NAME" 2>/dev/null || true; fi
+      fail "$LEFT_WHY"
+    fi
     restore_scaled "$APP" "$drop_web" "$drop_workers" "$new_recipe"
   fi
   if [ -n "$new_recipe" ]; then rm -f "$new_recipe"; fi
