@@ -30,6 +30,10 @@ on:
         description: The test files or folders, from the package's folder, with spaces between them
         type: string
         required: true
+      examples:
+        description: For test/e2e/docker.test.ts, the examples to run, with commas between them (all when empty)
+        type: string
+        default: ""
       arch:
         description: The runner's architecture
         type: choice
@@ -72,6 +76,7 @@ jobs:
           OPSCREW_DOCKER_TESTS: "1"
           PACKAGE: ${{ inputs.package }}
           FILES: ${{ inputs.files }}
+          EXAMPLES: ${{ inputs.examples }}
         run: |
           set -euo pipefail
           read -ra files <<< "$FILES"
@@ -79,4 +84,6 @@ jobs:
           for file in "${files[@]}"; do
             [[ "$file" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ ]] || { echo "::error::Not a test path: $file"; exit 1; }
           done
+          # Unset, not empty, when none are named: the test then runs every example.
+          if [ -n "$EXAMPLES" ]; then export OPSCREW_DOCKER_EXAMPLES="$EXAMPLES"; fi
           pnpm --filter "$PACKAGE" exec vitest run --no-file-parallelism --reporter=verbose "${files[@]}"

@@ -119,6 +119,8 @@ import {
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
+  poolerName,
+  postgresPooler,
   readArtifact,
   requireWebProcess,
   writeArtifact,
@@ -866,8 +868,12 @@ describe.skipIf(SKIP !== undefined)(
        * (a failure fails the test with its output), the app, then the workers and cron.
        */
       async function serverDeploy(plan: DeployPlan, at: Deployment): Promise<void> {
-        const services = plan.services.filter((s) => s.enabled).map((s) => s.name);
-        const steady = [...hostSettingsServices(plan), ...services];
+        const services = plan.services.filter((s) => s.enabled);
+        const steady = [
+          ...hostSettingsServices(plan),
+          ...services.map((s) => s.name),
+          ...services.filter(postgresPooler).map(poolerName),
+        ];
         if (steady.length > 0) {
           const up = await compose(
             at.project,
