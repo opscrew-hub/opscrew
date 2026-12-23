@@ -45,9 +45,11 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import {
   configResourceExpressions,
   moduleCallExpressions,
+  accessApplicationsHeldBack,
   rootVariable,
   SENSITIVE_VALUE,
 } from "./plan-json";
+  rootVariableIsFalse,
 
 const TUNNEL = "cloudflare_zero_trust_tunnel_cloudflared";
 const TUNNEL_CONFIG = "cloudflare_zero_trust_tunnel_cloudflared_config";
@@ -927,8 +929,8 @@ export function evaluateTunnelPolicies(
   }
   results.push(...checkableResults(changes, plan));
   const zone = deployPlan.dns.zone;
-  const recordsHeldBack = rootVariable(planJson, "protected_route_records") === false;
-  const heldBack = recordsHeldBack && rootVariable(planJson, "access_applications") === false;
+  const recordsHeldBack = rootVariableIsFalse(planJson, "protected_route_records");
+  const heldBack = recordsHeldBack && accessApplicationsHeldBack(planJson);
   const dnsRecords = resources.filter((r) => r.type === DNS_RECORD);
   // A plan with no tunnel at all (a destroy) checks no hostname; forgetting one fails above. A plan
   // that keeps tunnels but not the one OpsCrew puts a deploy hostname on has moved or dropped it.

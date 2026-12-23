@@ -174,10 +174,11 @@ describe("environment protection SecOps policies (055)", () => {
     expect(ok.find((r) => r.policyId === "cloudflare-access-applied")?.passed).toBe(true);
     expect(blockingPolicyFailures(ok)).toEqual([]);
 
-    // During a Cloudflare account move while B's zone is pending, shadow-plans sets
-    // `access_applications = false` so only the Access policy is planned.
+    // During a Cloudflare account move while B's zone is pending, shadow-plans passes
+    // `-var access_applications=false` so only the Access policy is planned. The engines write a
+    // -var into the plan JSON as text.
     const heldBackPlanJson = {
-      variables: { access_applications: { value: false } },
+      variables: { access_applications: { value: "false" } },
       planned_values: {
         root_module: {
           child_modules: [

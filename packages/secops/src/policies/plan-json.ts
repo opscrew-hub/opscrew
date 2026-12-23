@@ -65,5 +65,14 @@ export function rootVariable(planJson: unknown, name: string): unknown {
  * refuses them on a zone that is not active yet, during a Cloudflare account move.
  */
 export function accessApplicationsHeldBack(planJson: unknown): boolean {
-  return rootVariable(planJson, "access_applications") === false;
+  return rootVariableIsFalse(planJson, "access_applications");
 }
+/**
+ * True when the root's boolean variable `name` is false. The engines write a value from
+ * `terraform.tfvars.json` as a boolean and one passed as `-var`, as a Cloudflare move does, as text.
+ */
+export function rootVariableIsFalse(planJson: unknown, name: string): boolean {
+  const value = rootVariable(planJson, name);
+  return value === false || value === "false";
+}
+

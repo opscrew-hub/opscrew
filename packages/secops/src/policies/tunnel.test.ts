@@ -1366,12 +1366,16 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       const HELD_BACK = { access_applications: false, protected_route_records: false };
 
       it("passes while the root holds Access applications and their records back", () => {
-        const results = evaluatePlanPolicies(
-          planJson(heldBack(), {}, { variables: HELD_BACK }),
-          ownPlan(),
-        );
-        expect(only(results, "tunnel-ssh-access").passed).toBe(true);
-        expect(results.map((r) => r.policyId)).not.toContain("tunnel-ssh-dns");
+        // A Cloudflare move passes them as `-var <name>=false`, which the engines write into the
+        // plan JSON as the text "false"; a value from terraform.tfvars.json stays a boolean.
+        for (const variables of [
+          HELD_BACK,
+          { access_applications: "false", protected_route_records: "false" },
+        ]) {
+          const results = evaluatePlanPolicies(planJson(heldBack(), {}, { variables }), ownPlan());
+          expect(only(results, "tunnel-ssh-access").passed, JSON.stringify(variables)).toBe(true);
+          expect(results.map((r) => r.policyId)).not.toContain("tunnel-ssh-dns");
+        }
       });
 
       it("fails a missing application unless the root holds both applications and records back (B-4)", () => {
@@ -1407,6 +1411,7 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
               ownPlan(),
             ),
             "tunnel-ssh-access",
+          { access_applications: "true", protected_route_records: "true" },
           );
           expect(result.passed, name).toBe(false);
           expect(result.message).toContain("but a wildcard DNS record covers it");
