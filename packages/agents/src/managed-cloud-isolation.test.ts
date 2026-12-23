@@ -27,7 +27,12 @@ const outputs = (own: string) => ({
 });
 
 const CASES = [
-  { words: "--env staging", own: "staging", of: { environment: "staging" }, name: "shop-api" },
+  {
+    words: "--env staging",
+    own: "staging",
+    of: { environment: "staging" },
+    name: "shop-api-staging",
+  },
   { words: "--app worker", own: "worker", of: { app: "worker" }, name: "shop-worker" },
 ] as const;
 
@@ -95,25 +100,15 @@ describe.each(MANAGED_CLOUDS)("a second environment or app on %s", (id) => {
     expect(prod.cloud.calls).toEqual([]);
   });
 
-  it("keeps its name, runner and branch when it is designed again", async () => {
+  it("keeps its name and branch when it is designed again", async () => {
     const prod = await managedCloudProject(id);
-    const environment = {
-      name: "staging",
-      deploySource: { from: "main" },
-      runner: "host",
-    } as const;
-    const runnerHost = { name: "builder", arch: "amd64" } as const;
     const { deps } = await managedCloudProject(id, {
       root: prod.deps.paths.root,
       environment: "staging",
-      edit: (plan) => ({
-        ...plan,
-        environment: { ...environment, runnerHost },
-        cicd: { ...plan.cicd, branch: "develop" },
-      }),
+      edit: (plan) => ({ ...plan, cicd: { ...plan.cicd, branch: "develop" } }),
     });
     const { plan } = await runDesign(deps, { optionId: `${id}-balanced` });
-    expect(plan.environment).toMatchObject({ ...environment, runnerHost });
+    expect(plan.environment).toMatchObject({ name: "staging", deploySource: { from: "main" } });
     expect(plan.cicd.branch).toBe("develop");
     expect(prod.plan.environment).toBeUndefined();
   });

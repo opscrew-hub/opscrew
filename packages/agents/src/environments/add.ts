@@ -11,6 +11,7 @@ import {
   cloudflareEdgeCoverage,
   type DeployPlan,
   environmentsOf,
+  isManagedCloudProvider,
   isServerlessProvider,
   isServerlessTarget,
   likelyCloudflareZone,
@@ -254,7 +255,14 @@ export function environmentQuestions(
 ): EnvironmentQuestion[] {
   const { prodPlan, base, environments } = context;
   const machines = context.runnerHosts ?? [];
-  const interview = buildQuestions(facts, base);
+  // On prod's cloud too, whose package this project has then.
+  const cloud = prodPlan.target.provider;
+  const interview = buildQuestions(
+    facts,
+    base,
+    [],
+    isManagedCloudProvider(cloud) ? { managedProviders: [cloud] } : {},
+  );
   const asked = (id: QuestionId) => interview.find((q) => q.id === id) as Question;
   const provider = asked("provider");
   const { default: _baseDomainDefault, ...domainQuestion } = asked("domain");
