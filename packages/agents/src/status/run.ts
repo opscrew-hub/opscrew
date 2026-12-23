@@ -63,7 +63,7 @@ import { type HomeRead, hideHomeAddresses, homeStatusLines, readHomeServer } fro
 import { mailServerStatusLines } from "./mailcow";
 import { monitoringStatusReport } from "./monitoring";
 import { networkStatusLines, type UnpublishedPort } from "./network";
-import { otherAppsLines } from "./other-apps";
+import { otherAppsLines, secondAppPortsLines } from "./other-apps";
 import { replicaStatusLines } from "./replica";
 import {
   type ResourceReading,
@@ -392,6 +392,8 @@ export async function componentStatusReport(
       isCloudTarget(plan.target) && components.status !== undefined
         ? await otherAppsLines(deps, plan, options.services?.otherApps ?? {})
         : [];
+    // A second app's public ports its first app's plan doesn't open in the firewall yet (094).
+    const sharedPorts = await secondAppPortsLines(deps, plan);
     const runner = await runnerStatusLines(deps, plan, options.services?.runnerGitHub);
     const remote = options.services?.remote;
     // Self-hosted monitoring's line (feature 020): this environment's servers still sending.
@@ -402,6 +404,7 @@ export async function componentStatusReport(
         stopped?.lines ?? [],
         components.lines,
         others.map((line) => deps.redactor.redact(line)),
+        sharedPorts.map((line) => deps.redactor.redact(line)),
         home.lines,
         runner,
         monitoring.lines,

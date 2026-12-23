@@ -218,6 +218,7 @@ export async function buildCreatedServerOption(
     undefined,
     input.caddyMb,
     input.agent,
+    input.extraDiskGb,
   );
   const kept = keptCreated(input.previous, provider, requirements);
 
@@ -319,6 +320,8 @@ export interface CreatedPricing {
   caddyMb?: number;
   /** OpsCrew's agent runs on the server (`serverAgentOf`), so the sizing counts its memory. */
   agent?: boolean;
+  /** Disk the sizing adds for a native game (`linuxgsm.diskGb`, spec FR-9434). */
+  extraDiskGb?: number;
   previous: DeployPlan | undefined;
   /** Says a warning (redacted) and keeps it. */
   warn: (text: string) => void;
@@ -349,6 +352,7 @@ export async function priceCreated(deps: PhaseDeps, input: CreatedPricing): Prom
     edge: input.edge,
     ...(input.caddyMb === undefined ? {} : { caddyMb: input.caddyMb }),
     ...(input.agent === undefined ? {} : { agent: input.agent }),
+    ...(input.extraDiskGb === undefined ? {} : { extraDiskGb: input.extraDiskGb }),
     ...(input.previous === undefined ? {} : { previous: input.previous }),
   });
   for (const warning of design.warnings) warn(warning);

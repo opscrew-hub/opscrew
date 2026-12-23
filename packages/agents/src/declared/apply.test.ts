@@ -10,7 +10,12 @@ import {
 import { describe, expect, it } from "vitest";
 import { deriveCodeChanges } from "../design/code-changes";
 import { makeFacts, testPlan } from "../testing";
-import { applyDeclared, withDeclaredComponents, withoutDeclaredChanges } from "./apply";
+import {
+  applyDeclared,
+  movedGamePort,
+  withDeclaredComponents,
+  withoutDeclaredChanges,
+} from "./apply";
 import { withDeclaredFacts } from "./facts";
 
 const FILE = "opscrew/declared.yaml";
@@ -765,5 +770,88 @@ describe("applyDeclared: app.publicPorts (067, FR-6705)", () => {
       { port: 27015, protocol: "udp", purpose: "Game traffic" },
     ]);
     expect(plan.deploy.strategy).toBe("recreate");
+  });
+});
+
+/** Valheim's ports, and an RCON port on the loopback address only. */
+const VALHEIM_PORTS = [
+  { name: "game", protocol: "udp", default: 2456, set: [{ lgsm: "port" }] },
+  { name: "query", protocol: "udp", default: 2457, set: "derived" },
+  { name: "rcon", protocol: "tcp", default: 25575, public: false, set: "derived" },
+];
+
+/** A native Valheim world with its ports moved by `offset` (none when undefined). */
+function valheim(offset?: number): DeployPlan {
+  const base = testPlan({ postgres: false });
+  const moved = offset ?? 0;
+  return DeployPlanSchema.parse({
+    ...base,
+    app: {
+      name: "world2",
+      healthCheck: { kind: "process" },
+      publicPorts: [
+        { port: 2456 + moved, protocol: "udp" },
+        { port: 2457 + moved, protocol: "udp" },
+      ],
+      env: [],
+    },
+    deploy: { ...base.deploy, strategy: "recreate" },
+    gameServer: {
+      runtime: "linuxgsm",
+      linuxgsm: {
+        serverScript: "vhserver",
+        memoryMb: 2048,
+        diskGb: 8,
+        ports: VALHEIM_PORTS,
+        ...(offset === undefined ? {} : { portOffset: offset }),
+      },
+    },
+  });
+}
+
+describe("movedGamePort (094, FR-9413)", () => {
+  const ports = valheim().gameServer?.linuxgsm?.ports ?? [];
+
+  it("moves a port of the game from one offset to another, of the protocol given", () => {
+    expect(movedGamePort(2457, ports, 0, 10, "udp")).toBe(2467);
+    expect(movedGamePort(2466, ports, 10, 0, "udp")).toBe(2456);
+    expect(movedGamePort(25575, ports, 0, 20)).toBe(25595);
+  });
+
+  it("leaves any other port where it is", () => {
+    expect(movedGamePort(2457, ports, 0, 10, "tcp")).toBe(2457);
+    expect(movedGamePort(2457, ports, 10, 20, "udp")).toBe(2457);
+    expect(movedGamePort(8080, ports, 0, 10)).toBe(8080);
+  });
+});
+
+describe("applyDeclared: a native game's public ports (094, FR-9413)", () => {
+  /** The world's own public ports, as opscrew/declared.yaml lists them. */
+  const declared: DeclaredApp = {
+    schemaVersion: 1,
+    app: {
+      healthCheck: { kind: "process" },
+      publicPorts: [
+        { port: 2456, protocol: "udp", purpose: "Game traffic" },
+        { port: 2457, protocol: "udp" },
+      ],
+    },
+  };
+
+  it("moves the declared ports where the plan's portOffset puts them", () => {
+    const { plan } = applyDeclared(valheim(10), declared, FACTS);
+    expect(plan.app.publicPorts).toEqual([
+      { port: 2466, protocol: "udp", purpose: "Game traffic" },
+      { port: 2467, protocol: "udp" },
+    ]);
+    expect(plan.gameServer?.linuxgsm?.portOffset).toBe(10);
+  });
+
+  it("keeps them as declared without a portOffset", () => {
+    const { plan } = applyDeclared(valheim(), declared, FACTS);
+    expect(plan.app.publicPorts).toEqual([
+      { port: 2456, protocol: "udp", purpose: "Game traffic" },
+      { port: 2457, protocol: "udp" },
+    ]);
   });
 });

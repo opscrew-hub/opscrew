@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
 import type { CloudProviderDefinition } from "@opscrew/contracts";
-import { APP_SERVER, type DeployPlan, firewallPortsOf } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, serverPublicPortsOf } from "@opscrew/plan-schema";
 import { ordersInLocation } from "@opscrew/providers";
 import { usesCloudflare } from "../predicates";
 import { ownAccessMode, tunnelMode, webFilterMode } from "../tunnel";
@@ -108,7 +108,7 @@ function webVariables(plan: DeployPlan): VariableSpec[] {
       type: "list(string)",
       description: "Networks allowed to reach ports 80 and 443.",
     },
-    ...(firewallPortsOf(plan).length > 0
+    ...(serverPublicPortsOf(plan).length > 0
       ? [
           {
             name: "public_ports",
@@ -169,7 +169,9 @@ function createdServerModule(plan: DeployPlan, created: CreatedServerCall): stri
     source: created.provider.terraform.module.name,
     args: [
       ...created.provider.terraform.moduleArguments({ prefix: "" }),
-      ...(firewallPortsOf(plan).length > 0 ? [["public_ports", "var.public_ports"] as const] : []),
+      ...(serverPublicPortsOf(plan).length > 0
+        ? [["public_ports", "var.public_ports"] as const]
+        : []),
       ...wireguardArgument(plan, APP_SERVER),
       ...meshSshArgument(plan, created.provider),
     ],
@@ -349,7 +351,7 @@ export function ownRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
       ...extras.map((extra) => extra.provider),
     ]),
   ];
-  const publicPorts = firewallPortsOf(plan);
+  const publicPorts = serverPublicPortsOf(plan);
   const checkKey = ctx.checkKeyLine !== undefined;
   return {
     versions: versionsTf(plan, [

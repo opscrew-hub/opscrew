@@ -15,8 +15,8 @@ import {
 import {
   APP_SERVER,
   type DeployPlan,
-  firewallPortsOf,
   isCloudProvider,
+  serverPublicPortsOf,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { HostCheck } from "@opscrew/secops";
@@ -117,7 +117,7 @@ export function serverFirewallCheck(
   const meshSshPort = plan.network?.mesh !== undefined ? 22 : undefined;
   const publicPorts =
     server === APP_SERVER
-      ? firewallPortsOf(plan).map(({ port, protocol }) => ({ port, protocol }))
+      ? serverPublicPortsOf(plan).map(({ port, protocol }) => ({ port, protocol }))
       : [];
   const tfvars = `${plan.infra.dir}/terraform.tfvars.json`;
   const remediation = `${provider.name} has no cloud firewall, so this is the server's only one. If the plan's networks changed (the web ports' are \`http_allowed_cidrs\` in ${tfvars}), run \`opscrew provision\` to update ${FIREWALL_RULES} and reload ${FIREWALL_UNIT} in place with a hash-approved host plan. If the rules on the server changed outside OpsCrew, as root on the server (from ${provider.texts.runbook.console}), \`systemctl restart ${FIREWALL_UNIT}\` loads them again as written in ${FIREWALL_RULES}. Then run \`opscrew secure\` again.`;

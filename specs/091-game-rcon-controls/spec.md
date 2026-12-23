@@ -235,6 +235,10 @@ A catalog template offers `gamesrv.restart-now` (handler `restart`) and `players
     address from the request.
   - With `rcon` gone from the bounds but the agent still there, it sets `/rcon/password` to an
     empty string, which keeps RCON off at the next start.
+  - With `rcon` and `controls` removed together, the agent goes back to the form without RCON, which
+    has no such operation. The install step then drops the password's line from the agent's
+    credentials file, so the agent stays online, and the game's config keeps the password. The
+    guide and provision's output say so, and how to remove it (lead, 2026-12-23: #523's review).
 - **FR-9114:** **Restarts.** The game reads its config only at start. When the sync changes the
   file while the game runs, the agent reports `rcon.state: "restart-needed"` in its hello and in
   `status`, and refuses RCON controls with `restart-needed` until the game has started after the

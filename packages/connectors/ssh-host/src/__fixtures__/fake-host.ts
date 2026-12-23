@@ -2235,6 +2235,27 @@ export class FakeHost implements RemoteExec {
             !this.timers.has("ufw"));
         return name.endsWith("check") ? this.check(ok, { active: this.ufwActive }) : this.verify(ok, p);
       }
+      // An app's teardown closes its own public ports (feature 094): only rules under its comment.
+      case "ufw.teardown.check":
+      case "ufw.teardown.verify": {
+        const remove = (p.PUBLIC_REMOVE ?? "").split(" ").filter(Boolean);
+        const ok =
+          !this.installed("ufw") ||
+          !remove.some((rule) =>
+            this.ufwRules.some((r) => r.rule === `allow ${rule}` && r.comment === p.PUBLIC_COMMENT),
+          );
+        return name.endsWith("check") ? this.check(ok) : this.verify(ok, p);
+      }
+      case "ufw.teardown.apply": {
+        for (const rule of (p.PUBLIC_REMOVE ?? "").split(" ").filter(Boolean)) {
+          const before = this.ufwRules.length;
+          this.ufwRules = this.ufwRules.filter(
+            (r) => !(r.rule === `allow ${rule}` && r.comment === p.PUBLIC_COMMENT),
+          );
+          if (this.ufwRules.length < before) this.ufwLog.push(`delete allow ${rule}`);
+        }
+        return result();
+      }
       case "ufw.undo.apply": {
         for (const rule of (p.REMOVE_RULES ?? "").split(" ").filter(Boolean)) {
           this.ufwRules = this.ufwRules.filter((r) => r.rule !== `allow ${rule}`);

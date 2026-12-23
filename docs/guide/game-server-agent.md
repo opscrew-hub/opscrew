@@ -34,9 +34,10 @@ or extra `app.servers`) on:
 
 They are refused on serverless targets (`cloudflare-workers`, `github-pages`), shared hosting
 accounts (`hosting`), managed cloud targets (`aws`, `azure`, `gcp`), Portainer (`portainer`),
-`localhost`, and preview environments. Bare-metal LinuxGSM is additionally single-app-per-server
-(refused when combined with `shares`). Setting `gameServer.agent.enabled: false` is accepted
-anywhere and removes the agent and root-owned host bounds manifest cleanly.
+`localhost`, and preview environments. A bare-metal LinuxGSM game can share its server with other
+apps: see [Several games on one server](#several-games-on-one-server). Setting
+`gameServer.agent.enabled: false` is accepted anywhere and removes the agent and root-owned host
+bounds manifest cleanly.
 
 ## Bare-metal LinuxGSM runtime (`gameServer.runtime: "linuxgsm"`)
 
@@ -147,6 +148,184 @@ game:
 - **Security disclosure (Constitution I / ADR 0043 D7):** `root` and anything able to edit systemd
   units, `/etc/sudoers.d/`, or `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy`
   user if in the `docker` group) can exceed these bounds.
+
+## Several games on one server
+
+One server can run several native LinuxGSM games, for example two Valheim worlds. Each game is an
+app of its own: it has its own folder on your computer, its own `opscrew/declared.yaml`, its own
+Linux user and files on the server, and its own agent. You add, change and remove one without
+touching the others. A game can also run beside your other OpsCrew apps.
+
+It works on two kinds of servers:
+
+- **a server OpsCrew created** for your first app. The other games join it as
+  [a second app](shared-server.md);
+- **[a server of yours](own-server.md)**. None of the games needs a domain.
+
+### Tell OpsCrew about the game's ports
+
+Two games can't use the same port. OpsCrew moves the new game's ports for you, but it doesn't know
+which ports each game uses, so you list them in the game's `opscrew/declared.yaml`. A game that
+joins a server OpsCrew created must have all three of `memoryMb`, `diskGb` and `ports`. Design names
+the one that is missing. Set them for every game that shares a server, so OpsCrew counts right.
+
+Valheim uses two ports. LinuxGSM has a setting for the first one, `port`, and the game itself always
+uses the next number for the second one:
+
+```yaml
+schemaVersion: 1
+app:
+  healthCheck: { kind: process }
+  publicPorts:
+    - { port: 2456, protocol: udp }
+    - { port: 2457, protocol: udp }
+game:
+  runtime: linuxgsm
+  linuxgsm:
+    serverScript: vhserver
+    memoryMb: 4096
+    diskGb: 8
+    ports:
+      - { name: game, protocol: udp, default: 2456, set: [{ lgsm: port }] }
+      - { name: query, protocol: udp, default: 2457, set: derived }
+```
+
+Arma Reforger keeps its ports in its own config file, and writes the first one in two places:
+
+```yaml
+schemaVersion: 1
+app:
+  healthCheck: { kind: process }
+  publicPorts:
+    - { port: 2001, protocol: udp }
+    - { port: 17777, protocol: udp }
+game:
+  runtime: linuxgsm
+  linuxgsm:
+    serverScript: armarserver
+    memoryMb: 8192
+    diskGb: 30
+    ports:
+      - name: game
+        protocol: udp
+        default: 2001
+        set:
+          - { file: armarserver_config.json, format: json, pointer: /bindPort }
+          - { file: armarserver_config.json, format: json, pointer: /publicPort }
+      - name: query
+        protocol: udp
+        default: 17777
+        set: [{ file: armarserver_config.json, format: json, pointer: /a2s/port }]
+```
+
+For each port:
+
+- `default` is the port the game uses on its own. Always write the game's normal ports, also for a
+  second game: here, in `app.publicPorts`, and in the agent's `query` when you set one. Design moves
+  them together.
+- `set` says where the port is written:
+  - `{ lgsm: port }` is a LinuxGSM setting. Its name is `port` or ends with `port`;
+  - `{ file, format, pointer }` is a field in the game's config file. `file` is its path inside the
+    game's `serverfiles` folder;
+  - `derived` means the game works this port out from another one, so OpsCrew writes nothing.
+- `public: false` marks a port only the server itself uses, such as RCON. OpsCrew keeps it apart
+  from the other games' ports and never opens it. Leave it out of `app.publicPorts`.
+
+`set: agent` is for RCON through OpsCrew's agent on a native game. This version doesn't have that
+yet, so it refuses the setting.
+
+### How OpsCrew picks the ports
+
+`opscrew design` looks at the server and finds the ports that are in use. It then moves **all** the
+new game's ports up by the same number: 0 when they are free, else 10, 20 and so on, up to 1000.
+The second Valheim world gets 2466 and 2467. Design shows the ports, and writes the number in
+`opscrew/plan.yaml` as `portOffset`. Your players connect to the new port, here 2466.
+
+Once a game is installed, its ports stay the same, because your players know them. If another
+program takes one of them, design stops and says which program it is.
+
+Keep `ports` in `opscrew/declared.yaml` once the game is installed. If its ports were moved and you
+remove the list, design stops: the firewall would open the wrong ports, and players couldn't
+connect. Put the list back and run design again. If an older OpsCrew already let you remove it, put
+it back too: design then reads from the server which ports the game uses, and keeps them. If the
+server doesn't show them, because the game is stopped for example, design stops and says what to do.
+
+Provision then writes the ports into the game's settings. When a port of an installed game changes,
+**the game restarts**. The plan says so before you approve it. If the change fails halfway, the game
+starts again; if it can't start, the error says that the game is stopped, and running the command
+again starts it. OpsCrew never writes into LinuxGSM's `secrets-<script>.cfg`: when that file sets
+one of the ports, provision stops and names it, and you remove that line yourself.
+
+### Is the server large enough?
+
+Design and provision add up what everything needs, and stop before any change when it doesn't fit:
+
+- **memory:** every app's and game's `memoryMb`, 64 MB for each game's agent, and 384 MB for the
+  system. OpsCrew's web proxy counts only when one of the apps is a website;
+- **disk:** the new game's `diskGb` and 10 GB for its updates and logs must be free. This is checked
+  until the game is installed.
+
+On a server OpsCrew created, the message names the cheapest larger size that holds everything, with
+its price. You change the size from the first app's folder.
+
+### Adding a second game to a server OpsCrew created
+
+On this example's computer, the first game is in `/home/you/games/world1` and is already running.
+
+1. Make a folder with its own GitHub repository for the second game, and write its
+   `opscrew/declared.yaml` as above.
+2. In that folder, run `npx opscrew interview`. Choose **A server you already have**, then
+   **A server another of your OpsCrew apps runs on**, and give the first game's folder,
+   `/home/you/games/world1`.
+3. Run `npx opscrew design`, and check the ports, memory and disk it shows.
+4. Run `npx opscrew provision`, and merge the pull request it opens. The second game now runs, but
+   the cloud provider's firewall still keeps its ports closed.
+5. **Go to the first game's folder** and run `npx opscrew design`, then `npx opscrew provision`. The
+   firewall belongs to the first app, so only its plan can open the ports. Design adds them to
+   `target.sharedPorts` in the first app's plan.
+
+Until step 5 is done, `npx opscrew status` in the second game's folder says which ports are still
+closed. If you forget it, the first app's next provision stops and tells you to run design.
+
+### Adding a game to a server of yours
+
+Follow steps 1 to 4, but in step 2 choose **A server you already have**, then **A server of yours
+that OpsCrew reaches over SSH**. There is no step 5: provision opens the ports in the server's own
+firewall. If your provider has a firewall in front of the server, open the ports there yourself.
+
+If the first game was set up by an older OpsCrew, the server's notes about it don't say yet that it
+has no website, and the second game is refused. Run `npx opscrew provision` once in the first game's
+folder. It asks you to approve one small change, then you go on with the second game.
+
+### A game beside a website
+
+A game can run beside a website when the website answers on the server's own address (DNS only). It
+can't when the website is behind Cloudflare's proxy or a Cloudflare Tunnel: design or provision
+stops and says so. On a server OpsCrew created for a game, the other apps can't be websites: the
+first app must be the website.
+
+### Removing a game
+
+Run `npx opscrew destroy` in the game's folder. It stops that game, removes its service, agent and
+helpers, and closes its ports in the server's own firewall. The other games go on running. Its
+worlds stay on the server unless you add `--delete-data`.
+
+On a server OpsCrew created, the cloud provider's firewall still lists the removed game's ports. Go
+to the first app's folder and run `npx opscrew design`, then `npx opscrew provision`, to close them
+there too. Destroy reminds you.
+
+The first app of a server OpsCrew created can't be destroyed while other apps run there, because
+that deletes the server.
+
+### Who can reach what
+
+Each game has its own Linux user and can't read another game's files. Each game's agent can do only
+what you approved for that game.
+
+But **every game's agent runs as the same login, `deploy`**, and so do the deploys of every app on
+the server. That login can become root through Docker. So a person who can change one game's deploy
+workflow, or has its deploy key, can reach every other game on the server: its worlds, its passwords
+and its agent's token. Put games on one server only when the same people look after all of them.
 
 ## Moving a game server between Docker and native LinuxGSM
 

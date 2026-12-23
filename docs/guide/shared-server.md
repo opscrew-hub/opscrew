@@ -31,6 +31,10 @@ Give an app a server of its own when:
 - **it needs a server-wide kernel setting**, as [OpenSearch and Elasticsearch](search-and-analytics.md)
   do.
 
+An app can also be a **native LinuxGSM game**, first or second. The steps are the same, with one more
+at the end that opens the game's ports: see
+[Several games on one server](game-server-agent.md#several-games-on-one-server).
+
 ## Step by step
 
 1. **Set up the first app as usual**, on a server OpsCrew creates, and provision it **on this
@@ -138,7 +142,13 @@ Before anything is written, design stops, saying what to change, when:
   stay free. Provision runs this check again before it plans anything, so a memory limit raised by
   hand in the plan (`app.memoryMb`, or a worker's or a service's) that no longer fits is refused
   before any change;
-- **the app needs a server-wide kernel setting**, which only the first app's server setup may change.
+- **the app needs a server-wide kernel setting**, which only the first app's server setup may change;
+- **a website joins an app without one.** When the first app is a game or another app with no website,
+  its server keeps the web ports closed, so a website needs another server;
+- **a game joins a website behind Cloudflare's proxy.** A game's players connect straight to the
+  server, so the website must be DNS only;
+- **a native game doesn't fit:** its `diskGb` and 10 GB more must be free on the server's disk, and
+  `memoryMb`, `diskGb` and `ports` must be set.
 
 Design also needs the second app's repository to have its GitHub remote, `origin`, and it reads
 Cloudflare's published IP ranges, because it checks the host plan provision will make.
@@ -162,6 +172,31 @@ reach `shop`'s data and secrets too. Design, and the approval of the host plan, 
 Share a server only between apps the same people may change. Each app's
 [agent for the hosted dashboard](server-agent.md) has its own token and reads only its own app's
 containers, but the other app's deploys can read that token too, as the same user.
+
+## Ports other than the web's
+
+When the second app opens [public ports](public-ports.md) of its own, a game's or a mail server's,
+the cloud provider's firewall must open them too, and that firewall belongs to the first app. So
+after the second app's provision, go to the first app's folder and run:
+
+```bash
+npx opscrew design
+npx opscrew provision
+```
+
+Design reads the other apps' ports from the server and lists them in the first app's plan, as
+`target.sharedPorts`. You never write that list yourself. The first app's provision then opens them.
+
+- `npx opscrew status` in the second app's folder names the ports that are still closed.
+- If a port isn't in the list, the first app's provision stops and says to run design.
+- If both apps want the same port, the first app's design and provision stop and name it.
+- If OpsCrew can't reach the server to check, provision stops only when the plan lists other apps'
+  ports and `npx opscrew verify` has already passed for the first app. Otherwise it warns and goes
+  on: the listed ports stay open, and the firewall closes a port that isn't listed. When the plan
+  closes a public port in the cloud provider's firewall, the warning names it. If another app uses
+  that port, don't approve the plan: run design first, once the server can be reached.
+
+Run the same two commands after you remove an app that had ports, to close them.
 
 ## What the first app can no longer do
 
@@ -192,7 +227,9 @@ blog"), `npx opscrew drift` doesn't count their key lines and files as drift, an
 ### `--skip-other-apps-check`
 
 To look for other apps, the first app's commands log in to the server. When they can't (the server
-is off, or this computer isn't the one that provisioned the app), they stop. With
+is off, or this computer isn't the one that provisioned the app), a command that could break another
+app stops. A `provision` that only needs the other apps' ports
+[doesn't always stop](#ports-other-than-the-webs): it can warn and go on. With
 `--skip-other-apps-check`, a command goes on:
 
 - when OpsCrew can't look at the server for other apps, with a warning;
@@ -238,6 +275,9 @@ npx opscrew destroy
 
 Its plan removes `blog`'s containers, its folders, its record, its deploy key line and its DNS
 records. Every other key line, the first app, the proxy and the server's setup stay as they are.
+A native game's service, agent and rules in the server's own firewall go with it. If the app had
+[ports of its own](#ports-other-than-the-webs), the last lines say how to close them in the cloud
+provider's firewall.
 Without `--delete-data`, its data is kept on the server, and the first app's commands above still
 stop for it until you delete it with `npx opscrew destroy --delete-data`, or go on past it with
 `--skip-other-apps-check`.
