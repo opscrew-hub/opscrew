@@ -108,7 +108,8 @@ expected length. Nothing changes until you continue.
      this deploy, once the deploy branch holds the promoted plan and files (see
      [When the app's own server held the primary](databases.md#when-the-apps-own-server-held-the-primary)).
      While they are paused for anything else, such as a rollback or a credential rotation, the move
-     doesn't start: it names what ends the pause.
+     doesn't start: it names what ends the pause. A move to your Portainer, which starts no workflow,
+     goes on during a rollback's pause and leaves the deploys paused.
    - When the move copies data to a server, its deploys there bring up only the app's image and
      its services until the copy: the release command and the app start on the copied data, so an
      app whose migrations need its existing tables never runs on an empty database. OpsCrew checks that the image is there and the services run. A deploy workflow on

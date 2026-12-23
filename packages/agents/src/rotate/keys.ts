@@ -35,9 +35,9 @@ import { deploySecretPlace, type SecretPlace, setSecretAt } from "../provision/s
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { requestApproval } from "../shared/approvals";
-import { dispatchAndFollow } from "../shared/deploy-run";
 import { type EngineFactory, infrastructureOutputs } from "../shared/engine";
 import { codeOf, continued } from "../shared/errors";
+import { type DeployReads, followDeploy, requireDeploysGo } from "./deploys";
 import { replaceDeployKeyObject } from "./infra";
 import {
   bareKey,
@@ -46,6 +46,7 @@ import {
   type KeyStage,
   keyStage,
   moveIntoPlace,
+  onlyRemovalLeft,
   type SshKeyName,
 } from "./keys-files";
 import {
@@ -69,6 +70,7 @@ export interface SshKeyGitHub {
     GitHubClient,
     "setActionsSecret" | "setEnvironmentSecret" | "dispatchWorkflow" | "waitForWorkflowRun"
   > &
+    DeployReads &
     RunningReads;
   owner: string;
   repo: string;
@@ -411,13 +413,14 @@ async function prove(
     const workflowFile = posix.basename(plan.cicd.workflowPath);
     const { branch } = input;
     deps.reporter.step(`Starting ${workflowFile} on ${branch}, which deploys with the new key`);
-    const run = await dispatchAndFollow(deps, services.github, {
+    const run = await followDeploy(deps, plan, services.github, {
       workflowFile,
       ref: branch,
       inputs: input.inputs,
       target: deps.paths.environment,
       command: again,
       detail: `${workflowFile} on ${branch}: the proof of the new deploy key (rotation ${input.hash})`,
+      waits: "the new deploy key has not proved itself yet",
     });
     if (run.status === "deployed") return;
     throw new OpsCrewError(
@@ -524,6 +527,14 @@ export async function rotateSshKey(
               : {}),
           }
         : deploySecretPlace(plan, DEPLOY_SECRETS.sshKey);
+  // The proof is a deploy; what is left once the key proved itself needs none.
+  if (
+    which === "deploy-key" &&
+    !onlyHere(plan, which) &&
+    !(await onlyRemovalLeft(deps.paths, which))
+  ) {
+    await requireDeploysGo(deps, plan, services.github, again);
+  }
   let stage = await keyStage(deps.paths, which, deps.redactor);
   let hash: string;
   if (stage.stage === "add") {

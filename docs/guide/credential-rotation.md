@@ -47,6 +47,14 @@ While a deploy, a move or a snapshot runs, a rotation is refused, and they refus
 turn. On servers and in your Portainer, a rotation of services pauses the app's deploys in GitHub
 until it ends; on this computer it holds the app's deploys there.
 
+While something else pauses the deploys in GitHub (a rollback, a database's promotion, a move or
+another rotation), these rotations are refused before anything is made or changed, and the message
+names the command that ends the pause. That goes for the rotations that start a deploy, too: the
+deploy key's, a site's or a native game's secrets and a storage server's keys. If a pause begins
+while one of them runs, GitHub skips its deploy: the rotation then stops with the old value still
+working and goes on when you run it again after the pause. A token without **Variables: read** can't
+see the pause, so OpsCrew says it couldn't check and relies on that second look.
+
 `npx opscrew rotate --all`, after a leak, rotates every service and the app's own secrets in one
 plan, each as it rotates alone; you type the app's name once for those that log users out. Then
 it lists the other credentials, to rotate one by one.

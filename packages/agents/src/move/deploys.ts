@@ -121,13 +121,14 @@ export async function withDeploysPausedUntilDone<T>(
  * in GitHub (`OPSCREW_DEPLOY_PAUSED`), and while a rollback pins them: a rotation pauses them
  * itself and resumes them at its end, which would end the pin. Only the rotation's own pause (`own`:
  * its hash, once it began) is kept since it stopped. `again` goes on, `flags` are the commands'.
+ * With `needsDeploy` the rotation doesn't pause the deploys but starts one, which any pause stops.
  * @throws OpsCrewError `PHASE_PRECONDITION` naming what holds the deploys and how to end it.
  */
 export async function requireNoOtherPause(
   deps: Pick<PhaseDeps, "paths" | "redactor">,
-  github: GitHub,
+  github: { api: Pick<GitHubSetup["api"], "getRepoVariable">; owner: string; repo: string },
   plan: DeployPlan,
-  rotation: { own: string | undefined; again: string; flags: string },
+  rotation: { own: string | undefined; again: string; flags: string; needsDeploy?: boolean },
 ): Promise<void> {
   const { own, again, flags } = rotation;
   const pause = await deployPauseOf(github, plan);
@@ -136,7 +137,8 @@ export async function requireNoOtherPause(
   if (pause.reason === "postgres-rebuild") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The PostgreSQL rebuild has held the deploys of ${key} since ${pause.since}. Finish or recover it with opscrew provision before rotating credentials.`,
+      `The PostgreSQL rebuild has held the deploys of ${key} since ${pause.since}. Finish or recover it with opscrew provision before rotating credentials. Nothing was changed.`,
+      { hint: `Run \`opscrew provision${flags}\` first, then \`${again}\` again.` },
     );
   }
   if (pause.reason === "rotation") {
@@ -164,7 +166,7 @@ export async function requireNoOtherPause(
   }
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `The deploys of ${key} are paused since ${pause.since}: ${pinnedText(pause)}. A rotation pauses the deploys itself and resumes them at its end, which would end that pin. Nothing was changed.`,
+    `The deploys of ${key} are paused since ${pause.since}: ${pinnedText(pause)}. ${rotation.needsDeploy === true ? "This rotation needs a deploy, which that pin stops." : "A rotation pauses the deploys itself and resumes them at its end, which would end that pin."} Nothing was changed.`,
     { hint: `Run \`opscrew rollback${flags} --resume\` first, then \`${again}\` again.` },
   );
 }

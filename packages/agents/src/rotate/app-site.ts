@@ -36,7 +36,7 @@ import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { requestApproval } from "../shared/approvals";
-import { type DispatchRepository, dispatchAndFollow } from "../shared/deploy-run";
+import type { DispatchRepository } from "../shared/deploy-run";
 import { continued } from "../shared/errors";
 import {
   type AppValues,
@@ -47,6 +47,7 @@ import {
   isAppName,
   newAppValues,
 } from "./app-values";
+import { type DeployReads, followDeploy, requireDeploysGo } from "./deploys";
 import { undoHash } from "./plan";
 import { assertValuesCurrent } from "./record";
 import { completePendingRotation } from "./values";
@@ -75,6 +76,7 @@ export interface SiteRotationOptions {
       | "dispatchWorkflow"
       | "waitForWorkflowRun"
     > &
+      DeployReads &
       RunningReads;
   };
   /** Cloudflare's API, which says what a promoted site runs (default: `CLOUDFLARE_API_TOKEN`'s). */
@@ -118,7 +120,7 @@ interface Words {
   owner: string;
   /** What the deploy does with them, after "which". */
   deploys: string;
-  /** What is not true yet while the deploy waits for a reviewer. */
+  /** What is not true yet while the deploy waits for a reviewer, or a pause skipped it. */
   waits: string;
   /** What a finished deploy means, new values and old. */
   after: string;
@@ -231,13 +233,14 @@ async function deploy(
   const workflowFile = posix.basename(plan.cicd.workflowPath);
   const branch = workflowBranch(plan, github.defaultBranch);
   deps.reporter.step(`Starting ${workflowFile} on ${branch}, which ${input.words.deploys}`);
-  const run = await dispatchAndFollow(deps, github, {
+  const run = await followDeploy(deps, plan, github, {
     workflowFile,
     ref: branch,
     inputs: input.inputs,
     target: deps.paths.environment,
     command: input.again,
     detail: `${workflowFile} on ${branch}: the deploy of the app's rotated secrets (rotation ${input.hash})`,
+    waits: input.words.waits,
   });
   if (run.status === "deployed") return;
   throw new OpsCrewError(
@@ -344,10 +347,12 @@ export async function rotateSiteAppSecrets(
     step: began?.step ?? "planned",
     target: "site",
   };
+  const command = options.undo === true ? `${again} --undo` : again;
+  await requireDeploysGo(deps, plan, options.github, command);
   // What the deploy puts live, before anything is kept, asked or changed.
   const inputs = await runningInputs(deps, plan, options.github, options.services ?? {}, {
     unchanged: "Nothing was changed.",
-    again: options.undo === true ? `${again} --undo` : again,
+    again: command,
   });
   const workflowFile = posix.basename(plan.cicd.workflowPath);
   const branch = workflowBranch(plan, options.github.defaultBranch);

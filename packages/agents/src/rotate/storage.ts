@@ -50,13 +50,14 @@ import {
   StorageValuesSchema,
 } from "../shared/app-secrets";
 import { requestApproval } from "../shared/approvals";
-import { type DispatchRepository, dispatchAndFollow } from "../shared/deploy-run";
+import type { DispatchRepository } from "../shared/deploy-run";
 import { readValidJson } from "../shared/files";
 import { generateEd25519KeyPair } from "../shared/ssh-keys";
 import { type LinkKey, writeLinkKeys } from "../storage-server/keys-file";
 import { buildStorageHostPlan } from "../storage-server/provision";
 import { linksServer, type StorageValues } from "../storage-server/values";
 import { bucketKeyVariable, readAppValues, recordAppEnvText } from "../values/record";
+import { type DeployReads, followDeploy, requireDeploysGo } from "./deploys";
 import { recordRotation } from "./record";
 
 /** Grace window (15.5 minutes = 930 seconds) kept on the old signing key after deploy health. */
@@ -134,14 +135,15 @@ export async function readPendingStorageRotation(
  * Updates only the given `STORAGE_*` entries in `OPSCREW_APP_ENV` (and each app copy server's
  * env secret, preserving any provider bucket key), stores the secrets in GitHub, updates the
  * local app-values record, and dispatches the deploy workflow to health (B1, B2, F1, F2), of the
- * version it runs now for an environment that takes only promotions.
+ * version it runs now for an environment that takes only promotions. Refused, with nothing stored,
+ * while the deploys are paused; a run whose deploy job a pause skipped counts as no deploy.
  * Never rotates unrelated app secrets.
  */
 export async function pushStorageEnvAndRedeploy(
   deps: PhaseDeps,
   plan: DeployPlan,
   github: DispatchRepository & {
-    api: Parameters<typeof setSecretAt>[1]["api"] & RunningReads;
+    api: Parameters<typeof setSecretAt>[1]["api"] & RunningReads & DeployReads;
     environment?: string;
   },
   updates: Readonly<Record<string, string>>,
@@ -151,6 +153,7 @@ export async function pushStorageEnvAndRedeploy(
     services?: Pick<ProvisionServices, "askStorageKey" | "objectStorage" | "remote">;
   },
 ): Promise<Date> {
+  await requireDeploysGo(deps, plan, github, options.command);
   const recorded = await readAppValues(deps);
   if (recorded === undefined) {
     throw new OpsCrewError(
@@ -223,13 +226,15 @@ export async function pushStorageEnvAndRedeploy(
   const workflowFile = posix.basename(plan.cicd.workflowPath);
   const branch = workflowBranch(plan, github.defaultBranch);
   deps.reporter.step(`Starting ${workflowFile} on ${branch} with the rotated storage credentials`);
-  const run = await dispatchAndFollow(deps, github, {
+  const run = await followDeploy(deps, plan, github, {
     workflowFile,
     ref: branch,
     inputs,
     target: deps.paths.environment,
     command: options.command,
     detail: options.detail,
+    waits: "the app does not run on the new storage key yet, and the old one still works",
+    next: `Then run \`${options.command}\` again.`,
   });
   if (run.status !== "deployed") {
     throw new OpsCrewError(
@@ -292,6 +297,11 @@ export interface RotateStorageLinksOptions {
    */
   deploy: (next: { keyId: string; secret: string }) => Promise<Date | undefined>;
   /** Plan-only mode: stages the next key and prints the plan hash without mutating anything. */
+  /**
+   * Refuses while the app's deploys are paused ({@link requireDeploysGo}), asked before the new key
+   * is made, and again by a run that goes on until its deploy is done.
+   */
+  checkDeploys?: () => Promise<void>;
   planOnly?: boolean;
   /** Injected clock for deterministic `until` calculation (defaults to `deps.clock`). */
   clock?: Clock;
@@ -336,6 +346,7 @@ export async function rotateStorageLinks(
   const stagedFile = nextStorageLinksFile(deps);
   const expiringFile = storageLinksExpiringFile(deps);
   let staged = await readStagedFile(stagedFile, StagedStorageLinksSchema);
+  if (staged?.step !== "deployed") await options.checkDeploys?.();
   if (staged === undefined) {
     await requireNoCreatedCopies(deps, plan, {
       why: "it does not rotate the storage-links key: copies there would keep the old one",
@@ -471,6 +482,11 @@ export interface RotateStorageSftpOptions {
    * Updates `STORAGE_SFTP_PRIVATE_KEY` for the app, triggers a redeploy, and waits for health.
    */
   deploy: (next: { sftpPrivateKey: string }) => Promise<void>;
+  /**
+   * Refuses while the app's deploys are paused ({@link requireDeploysGo}), asked before the new key
+   * is made, and again by a run that goes on until its deploy is done.
+   */
+  checkDeploys?: () => Promise<void>;
   planOnly?: boolean;
   randomBytes?: (n: number) => Buffer;
   command?: string;
@@ -507,6 +523,7 @@ export async function rotateStorageSftp(
   const current = await readCurrentStorageValues(deps);
   const stagedFile = nextStorageSftpFile(deps);
   let staged = await readStagedFile(stagedFile, StagedStorageSftpSchema);
+  if (staged?.step !== "deployed") await options.checkDeploys?.();
   if (staged === undefined) {
     await requireNoCreatedCopies(deps, plan, {
       why: "it does not rotate the storage-sftp key: copies there would keep the old one",
