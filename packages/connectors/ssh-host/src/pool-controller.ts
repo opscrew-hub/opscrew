@@ -17,7 +17,7 @@ import {
   type PoolRecipe,
   PoolRecipeSchema,
 } from "@opscrew/controllers";
-import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import { APP_WAITS_FNS, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { autoscalePoolTokenFile } from "./autoscale-pool";
 import { APPS_DIR } from "./constants";
@@ -257,9 +257,19 @@ b64() { base64 < "$1" | tr -d '\\n'; }
 file_line() { # key, file; "-" says that there is none, which isn't an empty one
   if [ -f "$2" ] && [ ! -L "$2" ] && [ -r "$2" ]; then printf '%s %s\\n' "$1" "$(b64 "$2")"; else printf '%s -\\n' "$1"; fi
 }
+${APP_WAITS_FNS}
+# While the app is stopped or its deploys are paused, no copy starts. A server that only waits for its
+# first one isn't kept for that: it goes at the end of its paid hour, and is asked for again later.
+wanted_line() {
+  if [ -f "$WANTED_FILE" ] && { app_stopped "$APP_DIR" || deploys_paused "$APP_DIR"; }; then
+    printf 'wanted %s\\n' "$(sed -e '/^[^ ]* new$/d' -e '/^[^ ]* new /d' "$WANTED_FILE" | base64 | tr -d '\\n')"
+  else
+    file_line wanted "$WANTED_FILE"
+  fi
+}
 program_input() {
   printf 'recipe %s\\nrecipe-sha256 %s\\n' "$(b64 "$RECIPE_FILE")" "$EXPECTED_RECIPE_SHA"
-  file_line wanted "$WANTED_FILE"
+  wanted_line
   file_line slots "$SLOTS_FILE"
   printf 'run %s\\n' "$HOLDER-$RUN_ID"
   printf 'credential %s\\n' "$(head -n 1 "$CREDENTIALS/controller-token")"

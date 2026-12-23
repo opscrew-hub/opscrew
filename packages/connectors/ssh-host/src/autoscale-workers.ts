@@ -12,6 +12,7 @@
  *   a later one sees the worker stopped. Nothing waits in between, and nothing else changes for
  *   that worker until then.
  */
+import { POOL_WORKER_ACT, POOL_WORKER_LOOK } from "./autoscale-on-demand";
 import { REFUSAL_REPEAT_SEC } from "./controller-run";
 import { COPY_CONTROL_BUSY_EXIT } from "./copy-control";
 import type { DesiredWorkerScaling } from "./types";
@@ -264,8 +265,22 @@ const STATE_FILE_AWK = `
   END { exit (NR == 0 || bad || inside || last !~ /}$/) ? 1 : 0 }
 `;
 
-/** Defines everything the workers' steps use, and sees each worker on each of its servers. */
-export function workersObserve(): string {
+/** The loop over one worker's servers, up to the first that doesn't answer. */
+const WORKER_LOOK = `  for _ow_s in $W_SERVERS; do
+    if ! worker_on "$W" "$_ow_s"; then _ow_silent=$_ow_s; break; fi
+    if [ "$_ow_s" = "$S_DRAIN" ]; then
+      _ow_drain_up=$UP _ow_drain_code=$CODE
+    elif [ "$UP" -gt 0 ]; then
+      _ow_up="\${_ow_up:+$_ow_up,}$_ow_s"
+    fi
+  done
+`;
+
+/**
+ * Defines everything the workers' steps use, and sees each worker on each of its servers. `pool`:
+ * the servers are made on demand.
+ */
+export function workersObserve(pool: boolean): string {
   return `# Workers: see every copy on every server, end finished stops, and time the readings (feature 100).
 worker_log() { # action, reason, alertOwner
   ( HOLDER="$HOLDER:$W"; log_action "$1" "$2" "$(csv_json "$S_ACTIVE")" "$3" "$EXPECTED_RECIPE_SHA" )
@@ -416,15 +431,7 @@ observe_worker() {
   fi
   # A new recipe no longer names the server a stop went to.
   case " $W_SERVERS " in *" $S_DRAIN "*) ;; *) S_DRAIN="" S_DRAIN_SINCE="" ;; esac
-  for _ow_s in $W_SERVERS; do
-    if ! worker_on "$W" "$_ow_s"; then _ow_silent=$_ow_s; break; fi
-    if [ "$_ow_s" = "$S_DRAIN" ]; then
-      _ow_drain_up=$UP _ow_drain_code=$CODE
-    elif [ "$UP" -gt 0 ]; then
-      _ow_up="\${_ow_up:+$_ow_up,}$_ow_s"
-    fi
-  done
-
+${pool ? POOL_WORKER_LOOK : WORKER_LOOK}
   if [ -n "$_ow_silent" ]; then
     # Without a list yet, only what this run saw: servers after the silent one weren't asked.
     if [ "$_ow_file" = yes ]; then S_ACTIVE=$_ow_listed; elif [ -n "$_ow_up" ]; then S_ACTIVE=$_ow_up; fi
@@ -441,7 +448,13 @@ observe_worker() {
     S_ACTIVE=$_ow_up
     if [ -n "$S_DRAIN" ]; then
       if [ "$_ow_drain_up" -eq 0 ]; then
-        if [ "$_ow_drain_code" = 137 ]; then
+        if ${
+          pool
+            ? `[ "$_ow_gone" = yes ]; then
+          worker_log drained "The server of worker \\"$W\\" on $S_DRAIN is gone, so its stop is over." false
+        elif `
+            : ""
+        }[ "$_ow_drain_code" = 137 ]; then
           worker_log drained "Worker \\"$W\\" on $S_DRAIN was still busy after its grace period (\${W_GRACE}s), so Docker stopped it, as a deploy would." false
         else
           worker_log drained "Worker \\"$W\\" on $S_DRAIN finished its job and stopped." false
@@ -475,15 +488,19 @@ observe_worker() {
 
   _ow_trouble=""
   if [ -n "$_ow_silent" ]; then
-    _ow_trouble="Worker \\"$W\\" on $_ow_silent doesn't answer, so none of its copies are changed."
+    _ow_trouble="Worker \\"$W\\" on $_ow_silent doesn't answer, so none of its copies are changed.${pool ? "$POOL_HINT" : ""}"
   elif [ -z "$_ow_value" ]; then
     _ow_trouble="Worker \\"$W\\"'s backlog command failed, ran too long or didn't print one number, so its copies stay as they are."
   fi
   if [ -z "$_ow_trouble" ]; then
     S_BAD_SINCE=""
     if [ -n "$S_ALERTED" ]; then S_ALERTED="" RECOVERED=$W; fi
-    WORKER_READINGS="\${WORKER_READINGS:+$WORKER_READINGS,}\\"$W\\":{\\"value\\":$_ow_value,\\"sustainedSeconds\\":$(( (NOW_MS - S_SINCE) / 1000 ))}"
-  else
+${
+  pool
+    ? '    # While one of its servers is made or deleted, nothing else changes for it.\n    if [ "$POOL_BUSY" = no ]; then\n  '
+    : ""
+}    WORKER_READINGS="\${WORKER_READINGS:+$WORKER_READINGS,}\\"$W\\":{\\"value\\":$_ow_value,\\"sustainedSeconds\\":$(( (NOW_MS - S_SINCE) / 1000 ))}"
+${pool ? "    fi\n" : ""}  else
     RUN=refused
     S_BAD_SINCE=\${S_BAD_SINCE:-$NOW_MS}
     if ! lately "$S_ALERTED" && [ $(( (NOW_MS - S_BAD_SINCE) / 1000 )) -ge "$W_COOLDOWN" ]; then
@@ -494,19 +511,24 @@ observe_worker() {
   put_worker
 }
 for _o_worker in $WORKER_NAMES; do observe_worker "$_o_worker"; done
-
+${pool ? 'if [ "$WEB" != yes ]; then write_wanted; fi\n' : ""}
 `;
 }
 
 /** The decision request: the web copies' part when they were seen, and every worker's. */
-export const WORKERS_REQUEST = `WORKERS_REQ_STATE=""
+export function workersRequest(pool: boolean): string {
+  return `WORKERS_REQ_STATE=""
 for _q_worker in $WORKER_NAMES; do
   get_worker "$_q_worker"
   _q="{\\"worker\\":\\"$W\\",\\"activeCopies\\":$(csv_json "$S_ACTIVE")"
   if [ -n "$S_DRAIN" ]; then _q="$_q,\\"draining\\":\\"$S_DRAIN\\""; fi
   if [ -n "$S_SCALED" ]; then _q="$_q,\\"scaledAtMs\\":$S_SCALED"; fi
   if [ -n "$S_LAST" ]; then _q="$_q,\\"lastChange\\":\\"$S_LAST\\""; fi
-  WORKERS_REQ_STATE="\${WORKERS_REQ_STATE:+$WORKERS_REQ_STATE,}$_q}"
+${
+  pool
+    ? '  if [ "$POOL" = yes ]; then _q="$_q,\\"available\\":$(names_to_json_array "$(free_of "$WORKER_FREE")")"; fi\n'
+    : ""
+}  WORKERS_REQ_STATE="\${WORKERS_REQ_STATE:+$WORKERS_REQ_STATE,}$_q}"
 done
 workers_block() {
   KEY="$1" awk '
@@ -524,9 +546,11 @@ fi
 DECISION_REQ=$(printf '{"controller":"autoscale",%s"workers":{"policy":%s,"state":{"lease":%s,"workers":[%s]},"readings":{%s},"costs":%s},"nowMs":%s,"lease":{"holder":"%s","expiresAtMs":%s}}' \\
   "$WEB_REQ" "$(workers_block policy)" "$_state_lease" "$WORKERS_REQ_STATE" "$WORKER_READINGS" "$(workers_block costs)" "$NOW_MS" "$_esc_caller_lh" "$_caller_exp")
 `;
+}
 
 /** Acts on the decisions for the workers: at most one change, each bound checked again here. */
-export const WORKERS_ACT = `# Workers' decisions: at most one change in a run, checked against the recipe again here.
+export function workersAct(pool: boolean): string {
+  return `# Workers' decisions: at most one change in a run, checked against the recipe again here.
 DECISIONS=$DECISION_OUT
 if [ "$(printf '%s\\n' "$DECISIONS" | grep -c '"action":"scale-')" -gt 1 ]; then
   append_action "refused-state" "Decision program asked for more than one change." "" true "$EXPECTED_RECIPE_SHA"
@@ -549,7 +573,7 @@ start_worker() { # server, reason
     refuse_worker "Decision asked for a copy of worker \\"$W\\" outside the approved recipe."
     return 0
   fi
-  # The attempt counts for the cooldown, however it ends; only a busy server's doesn't.
+${pool ? '  if [ "$1" != app ] && ! pool_claim "$1"; then return 0; fi\n' : ""}  # The attempt counts for the cooldown, however it ends; only a busy server's doesn't.
   keep_worker
   S_SCALED=$NOW_MS S_LAST=start S_SIDE="" S_SINCE=""
   put_worker
@@ -612,7 +636,7 @@ for _d_worker in $WORKER_NAMES; do
   _d_reason=$(json_str "$_d_line" reason)
   _d_was=$S_REFUSED
   S_REFUSED=""
-  case "$(json_str "$_d_line" action)" in
+${pool ? POOL_WORKER_ACT : ""}  case "$(json_str "$_d_line" action)" in
     noop|cooldown) ;;
     scale-out) start_worker "$(json_str "$_d_line" ensureCopy)" "$_d_reason" ;;
     scale-in) stop_worker "$(json_str "$_d_line" removeCopy)" "$_d_reason" ;;
@@ -663,8 +687,9 @@ set +e
 trap 'printf "%s\\n" "$RUN" > "$BACKLOG_FILE.run"' EXIT
 set -e
 `;
+}
 
-/** Ends the web copies' part that {@link WORKERS_ACT} opened. */
+/** Ends the web copies' part that {@link workersAct} opened. */
 export const WORKERS_END = `
 )
 _web_code=$?

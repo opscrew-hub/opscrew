@@ -695,7 +695,27 @@ const WorkersOnlyAutoscaleSchema = WebAutoscaleSchema.pick({
   pool: true,
 }).extend({ workers: DesiredWorkerScalingSchema });
 
-export const DesiredAutoscaleSchema = z.union([WebAutoscaleSchema, WorkersOnlyAutoscaleSchema]);
+export const DesiredAutoscaleSchema = z
+  .union([WebAutoscaleSchema, WorkersOnlyAutoscaleSchema])
+  .superRefine((desired, ctx) => {
+    const { pool } = desired;
+    if ("copies" in desired && (desired.poolMode === "on-demand") !== (pool !== undefined)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["pool"],
+        message: 'must be there with poolMode "on-demand", and only then',
+      });
+    }
+    if (pool === undefined) return;
+    const copies = [
+      ...("copies" in desired ? desired.copies : []),
+      ...(desired.workers?.servers ?? []),
+    ];
+    for (const { name } of copies) {
+      if (pool.slots.some((slot) => slot.name === name)) continue;
+      ctx.addIssue({ code: "custom", path: ["pool", "slots"], message: `must have ${name}` });
+    }
+  });
 export type DesiredAutoscale = z.infer<typeof DesiredAutoscaleSchema>;
 export type DesiredWebAutoscale = z.infer<typeof WebAutoscaleSchema>;
 export type DesiredAutoscaleInput = z.input<typeof DesiredAutoscaleSchema>;

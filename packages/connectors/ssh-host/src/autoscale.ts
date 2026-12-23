@@ -24,16 +24,24 @@ import {
 import { APP_WAITS_FNS, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import {
+  POOL_SETUP,
+  POOL_WEB_ACT,
+  POOL_WEB_AVAILABLE,
+  POOL_WEB_CLAIM,
+  POOL_WEB_LOOK,
+  poolWebBusy,
+} from "./autoscale-on-demand";
+import {
   WORKER_SERVERS_AWK,
-  WORKERS_ACT,
   WORKERS_AFTER_LOCK,
   WORKERS_END,
-  WORKERS_REQUEST,
   WORKERS_STATE_PART,
   WORKERS_TABLE_AWK,
+  workersAct,
   workersBeforeLock,
   workersObserve,
   workersRecipe,
+  workersRequest,
 } from "./autoscale-workers";
 import { APPS_DIR } from "./constants";
 import {
@@ -71,8 +79,11 @@ import {
 /** The autoscale script and units' version: a step never replaces a newer copy on the server. */
 export const AUTOSCALE_SCRIPT_VERSION = 8;
 
-/** The version installed for a recipe with workers (feature 100); the newest this CLI knows. */
+/** The version installed for a recipe with workers (feature 100). */
 export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 9;
+
+/** The version for copies on servers made on demand, workers or not; the newest this CLI knows. */
+export const AUTOSCALE_POOL_SCRIPT_VERSION = 10;
 
 /** The file's name in `.controllers`: see {@link FINISHING_COPIES_REL}. */
 const FINISHING_COPIES = "finishing-copies";
@@ -279,6 +290,8 @@ export function autoscaleServiceDropInText(options: {
   nodeImage: string;
   /** With workers: a stop sent on `app` goes on after the run that sent it has ended. */
   workers?: boolean;
+  /** The app's copies run on servers made on demand. */
+  pool?: boolean;
 }): string {
   return [
     `# ${autoscaleServiceDropInPath(options.app)}`,
@@ -288,6 +301,7 @@ export function autoscaleServiceDropInText(options: {
     `Environment=OPSCREW_BUNDLE_SHA256=${options.bundleSha256}`,
     `Environment=OPSCREW_COPY_KEY_SHA256=${options.copyKeySha256}`,
     `Environment=OPSCREW_NODE_IMAGE=${options.nodeImage}`,
+    ...(options.pool === true ? ["Environment=OPSCREW_POOL=yes"] : []),
     ...(options.workers === true ? ["KillMode=process"] : []),
     "",
   ].join("\n");
@@ -334,15 +348,18 @@ export function autoscaleTimerDropInText(app: string, timerIntervalSec: number):
  * With `workers` (feature 100, version {@link AUTOSCALE_WORKERS_SCRIPT_VERSION}) the same run also
  * reads and scales the recipe's workers (`./autoscale-workers`), and skips every web and edge step
  * when the recipe has only workers; without the option the text is version {@link AUTOSCALE_SCRIPT_VERSION}'s.
+ * With `pool`, also version {@link AUTOSCALE_POOL_SCRIPT_VERSION}'s, the copies' servers are made on
+ * demand (`./autoscale-on-demand`).
  */
-export function renderAutoscaleScript(o: { workers?: boolean } = {}): string {
+export function renderAutoscaleScript(o: AutoscaleScriptOptions = {}): string {
   const w = o.workers === true;
+  const p = o.pool === true;
   const unreach = w ? '"$WEB_UNREACH_MS"' : '""';
   const webRequest = `DECISION_REQ=$(printf '{"controller":"autoscale","policy":%s,"state":{"activeStatelessCopies":%s%s,"lease":{"holder":"%s","expiresAtMs":%s}},"metrics":%s,"pricing":%s,"nowMs":%s,"lease":{"holder":"%s","expiresAtMs":%s}}' \\
   "$POLICY_JSON" "$OBSERVED_JSON" "$_last_scale_field" "$_esc_state_lh" "$STATE_LEASE_EXP" "$METRICS_JSON" "$PRICING_JSON" "$NOW_MS" "$_esc_caller_lh" "$_caller_exp")
 `;
   return `#!/bin/sh
-# opscrew-autoscale version ${w ? AUTOSCALE_WORKERS_SCRIPT_VERSION : AUTOSCALE_SCRIPT_VERSION}
+# opscrew-autoscale version ${autoscaleScriptVersion(o)}
 # Managed by OpsCrew: bounded autoscaling controller for one app (ADR 0042).
 # Runs every 60s as the deploy user via opscrew-autoscale@<app>.timer. Holds no cloud, GitHub or
 # registry credential. Enforces the approved recipe SHA-256 on every run, coordinates on .start.lock,
@@ -572,7 +589,7 @@ is_declared_copy() {
 copy_ssh() {
   _cs_addr=$1 _cs_port=$2 _cs_cmd=$3
   # -n: ssh would read the list the callers' loops still go through.
-  ssh -n ${w ? "-o ServerAliveInterval=5 -o ServerAliveCountMax=6 " : ""}-i "$COPY_KEY" \\
+  ssh -n ${w || p ? "-o ServerAliveInterval=5 -o ServerAliveCountMax=6 " : ""}-i "$COPY_KEY" \\
     -o BatchMode=yes \\
     -o StrictHostKeyChecking=yes \\
     -o UserKnownHostsFile="$KNOWN_HOSTS" \\
@@ -686,7 +703,7 @@ if [ ! -f "$COPY_KEY" ] || [ ! -f "$KNOWN_HOSTS" ]; then
   exit 1
 fi
 
-${w ? `${workersObserve()}web_observe() {\n` : ""}# 4. Observe live status of every declared copy (ADR 0042 D6: observed, not remembered).
+${p ? POOL_SETUP : ""}${w ? `${workersObserve(p)}web_observe() {\n` : ""}# 4. Observe live status of every declared copy (ADR 0042 D6: observed, not remembered).
 ACTIVE_LIST_FILE_PRESENT=no
 FILE_ACTIVE_SET=" "
 if [ -f "$ACTIVE_FILE" ]; then
@@ -699,27 +716,14 @@ fi
 
 OBSERVED_ACTIVE=""
 UNREACHABLE_COPY=""
-POOL_MODE=$(awk '/"poolMode"[ \\t]*:[ \\t]*"on-demand"/ { print "on-demand"; exit }' "$RECIPE_FILE" 2>/dev/null || echo "")
-POOL_ACTION_SCRIPT="\${OPSCREW_POOL_ACTION_SCRIPT:-/usr/local/lib/opscrew/autoscale-pool-action.sh}"
-PROVISIONED_SET=" "
-if [ "$POOL_MODE" = "on-demand" ] && [ -f "$CTRL_DIR/pool/.provisioned-copies" ]; then
-  while IFS= read -r _pl || [ -n "$_pl" ]; do
-    case "$_pl" in ''|-*|*[!a-z0-9-]*) continue ;; esac
-    PROVISIONED_SET="\${PROVISIONED_SET}\${_pl} "
-  done < "$CTRL_DIR/pool/.provisioned-copies"
-fi
 _copies_tmp=$(mktemp "$CTRL_DIR/.copies.XXXXXX")
 printf '%s\\n' "$COPIES_TABLE" > "$_copies_tmp"
 
-while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
+${
+  p
+    ? POOL_WEB_LOOK
+    : `while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
   [ -n "$_c_name" ] || continue
-  # In on-demand pool mode, copies not currently provisioned do not exist yet (not unreachable).
-  if [ "$POOL_MODE" = "on-demand" ]; then
-    case "$PROVISIONED_SET" in
-      *" $_c_name "*) ;;
-      *) continue ;;
-    esac
-  fi
   _c_out=$(copy_ssh "$_c_addr" "$_c_port" status 2>/dev/null) || { UNREACHABLE_COPY="$_c_name"; break; }
   _c_running=$(printf '%s' "$_c_out" | awk '{ if ($0 ~ /"running"[ \\t]*:[ \\t]*true/) print "true"; else if ($0 ~ /"running"[ \\t]*:[ \\t]*false/) print "false" }')
   if [ "$_c_running" != true ] && [ "$_c_running" != false ]; then
@@ -736,7 +740,8 @@ while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
     fi
   fi
 done < "$_copies_tmp"
-
+`
+}
 if [ -n "$UNREACHABLE_COPY" ]; then
   _unreach_since="\${PREV_UNREACHABLE_MS:-$NOW_MS}"
   _unreach_elapsed=$(( (NOW_MS - _unreach_since) / 1000 ))
@@ -744,7 +749,7 @@ if [ -n "$UNREACHABLE_COPY" ]; then
   if [ "$_unreach_elapsed" -ge "$COOLDOWN_SEC" ]; then _alert_now=true; fi
   _obs_json=$(names_to_json_array "$OBSERVED_ACTIVE")
   write_state "$_obs_json" "$PREV_LAST_SCALE_MS" "$PREV_LEASE_HOLDER" "$PREV_LEASE_EXPIRES_MS" "$PREV_CPU_HOT_MS" "$PREV_CPU_COOL_MS" "$PREV_MEM_HOT_MS" "$PREV_MEM_COOL_MS" "$_unreach_since"
-  append_action "refused-state" "Copy server $UNREACHABLE_COPY did not answer status check." "" "$_alert_now" "$EXPECTED_RECIPE_SHA"
+  append_action "refused-state" "Copy server $UNREACHABLE_COPY did not answer status check.${p ? "$POOL_HINT" : ""}" "" "$_alert_now" "$EXPECTED_RECIPE_SHA"
   ${w ? 'WEB_UNREACH_MS="$_unreach_since"\n  return 0' : "exit 0"}
 fi
 
@@ -753,7 +758,7 @@ if [ "$ACTIVE_LIST_FILE_PRESENT" = no ]; then
   write_active_copies "$OBSERVED_ACTIVE"
 fi
 
-OBSERVED_TOTAL_COPIES=1
+${p ? poolWebBusy(w ? "return 0" : "exit 0") : ""}OBSERVED_TOTAL_COPIES=1
 for _oc_n in $OBSERVED_ACTIVE; do
   OBSERVED_TOTAL_COPIES=$((OBSERVED_TOTAL_COPIES + 1))
 done
@@ -874,7 +879,7 @@ _caller_exp=$(( NOW_MS + LEASE_TTL_MS ))
 _last_scale_field=""
 if [ -n "$PREV_LAST_SCALE_MS" ]; then _last_scale_field=",\\"lastScaleAtMs\\":$PREV_LAST_SCALE_MS"; fi
 
-${w ? WORKERS_REQUEST : webRequest}
+${p ? POOL_WEB_AVAILABLE : ""}${w ? workersRequest(p) : webRequest}
 DECISION_OUT=$(printf '%s' "$DECISION_REQ" | docker run --rm -i --network none --read-only \\
   --mount "type=bind,src=$BUNDLE_FILE,dst=/controller-decision.mjs,readonly" \\
   "$NODE_IMAGE" node /controller-decision.mjs 2>/dev/null) || {
@@ -885,7 +890,7 @@ DECISION_OUT=$(printf '%s' "$DECISION_REQ" | docker run --rm -i --network none -
   exit 1
 }
 
-${w ? WORKERS_ACT : ""}# 8. Parse and independently verify every decision field against the recipe (ADR 0042 D2).
+${w ? workersAct(p) : ""}# 8. Parse and independently verify every decision field against the recipe (ADR 0042 D2).
 DEC_ACTION=$(printf '%s' "$DECISION_OUT" | awk '{ if (match($0, /"action"[ \\t]*:[ \\t]*"[^"]*"/)) { m=substr($0, RSTART, RLENGTH); sub(/^[^:]*:[ \\t]*"/, "", m); sub(/"$/, "", m); print m } }')
 DEC_REASON=$(printf '%s' "$DECISION_OUT" | awk '{ if (match($0, /"reason"[ \\t]*:[ \\t]*"([^"\\\\]|\\\\.)*"/)) { m=substr($0, RSTART, RLENGTH); sub(/^[^:]*:[ \\t]*"/, "", m); sub(/"$/, "", m); gsub(/\\\\"/, "\\"", m); gsub(/\\\\\\\\/, "\\\\", m); print m } }')
 DEC_ENSURE=$(printf '%s' "$DECISION_OUT" | awk '{ if (match($0, /"ensureCopy"[ \\t]*:[ \\t]*"[^"]*"/)) { m=substr($0, RSTART, RLENGTH); sub(/^[^:]*:[ \\t]*"/, "", m); sub(/"$/, "", m); print m } }')
@@ -914,10 +919,10 @@ is_observed_active() {
   esac
 }
 
-case "$DEC_ACTION" in
+${p ? POOL_WEB_ACT : ""}case "$DEC_ACTION" in
   noop|cooldown)
     release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
-    exit 0
+${p ? "    stop_left\n" : ""}    exit 0
     ;;
   refused-budget)
     release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
@@ -945,18 +950,11 @@ case "$DEC_ACTION" in
       append_action "refused-state" "Decision requested scale-out past approved maxCopies ($MAX_COPIES)." "" true "$EXPECTED_RECIPE_SHA"
       exit 1
     fi
-    # Write lastScaleAtMs BEFORE acting so cooldown counts from attempt (ADR 0042 D6).
+${p ? POOL_WEB_CLAIM : ""}    # Write lastScaleAtMs BEFORE acting so cooldown counts from attempt (ADR 0042 D6).
     write_state "$OBSERVED_JSON" "$NOW_MS" "$STATE_LEASE_HOLDER" "$STATE_LEASE_EXP" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS" ""
     _ap=$(copy_addr_port "$DEC_ENSURE")
     _t_addr=\${_ap% *}
     _t_port=\${_ap#* }
-    if [ "$POOL_MODE" = "on-demand" ]; then
-      if [ ! -x "$POOL_ACTION_SCRIPT" ] || ! OPSCREW_COPY_WG_IP="$_t_addr" "$POOL_ACTION_SCRIPT" ensure "$APP" "$DEC_ENSURE" >/dev/null 2>&1; then
-        release_lease "$OBSERVED_JSON" "$NOW_MS" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS"
-        append_action "refused-state" "Provisioning on-demand pool copy $DEC_ENSURE failed." "" true "$EXPECTED_RECIPE_SHA"
-        exit 1
-      fi
-    fi
     # Only the release app runs starts there, by name: a copy that missed a deploy never serves an old one.
     _start_code=0
     copy_ssh "$_t_addr" "$_t_port" "start $(sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" 2>/dev/null | head -n 1)" >/dev/null 2>&1 || _start_code=$?
@@ -1078,13 +1076,6 @@ case "$DEC_ACTION" in
       append_action "refused-state" "Stopping drained copy $DEC_REMOVE failed." "" true "$EXPECTED_RECIPE_SHA"
       exit 1
     fi
-    if [ "$POOL_MODE" = "on-demand" ]; then
-      if [ ! -x "$POOL_ACTION_SCRIPT" ] || ! "$POOL_ACTION_SCRIPT" destroy "$APP" "$DEC_REMOVE" >/dev/null 2>&1; then
-        release_lease "$(names_to_json_array "$NEXT_ACTIVE")" "$NOW_MS" "$NEW_CPU_HOT_MS" "" "$NEW_MEM_HOT_MS" ""
-        append_action "refused-state" "Destroying drained on-demand pool copy $DEC_REMOVE failed." "" true "$EXPECTED_RECIPE_SHA"
-        exit 1
-      fi
-    fi
     NEXT_JSON=$(names_to_json_array "$NEXT_ACTIVE")
     release_lease "$NEXT_JSON" "$NOW_MS" "" "" "" ""
     append_action "scale-in" "\${DEC_REASON:-Drained and stopped copy $DEC_REMOVE.}" "$NEXT_JSON" false "$EXPECTED_RECIPE_SHA"
@@ -1098,8 +1089,21 @@ case "$DEC_ACTION" in
 esac${w ? WORKERS_END : "\n"}`;
 }
 
+/** What the plan's controller scales, which decides the script's text and version. */
+export interface AutoscaleScriptOptions {
+  workers?: boolean;
+  /** The copies run on servers made on demand. */
+  pool?: boolean;
+}
+
+/** The version of the script for a recipe. */
+function autoscaleScriptVersion(o: AutoscaleScriptOptions): number {
+  if (o.pool === true) return AUTOSCALE_POOL_SCRIPT_VERSION;
+  return o.workers === true ? AUTOSCALE_WORKERS_SCRIPT_VERSION : AUTOSCALE_SCRIPT_VERSION;
+}
+
 /** SHA-256 hashes of the autoscale controller's shared files rendered by this OpsCrew version. */
-export function autoscaleFileHashes(o: { workers?: boolean } = {}) {
+export function autoscaleFileHashes(o: AutoscaleScriptOptions = {}) {
   return {
     script: sha256Hex(renderAutoscaleScript(o)),
     bundle: CONTROLLER_DECISION_SHA256,
@@ -1325,6 +1329,8 @@ const WebInstallParamsSchema = z.strictObject({
   recipeSha256: Sha256Schema,
   /** The desired `workers` section as JSON (feature 100). */
   workersJson: z.string().min(2).optional(),
+  /** The copies run on servers made on demand, which the plan's `pool` step has. */
+  onDemand: z.literal(true).optional(),
   ...PLAN_COPIES_PARAMS,
 });
 
@@ -1347,6 +1353,7 @@ export const AutoscaleInstallParamsSchema = z.union([
     serviceSha256: true,
     timerSha256: true,
     recipeSha256: true,
+    onDemand: true,
     planServers: true,
     planWorkers: true,
   }).extend({ workersJson: z.string().min(2) }),
@@ -1472,8 +1479,8 @@ export function autoscaleStep(
   }
 
   const parsed = DesiredAutoscaleSchema.parse(desired);
-  const workers = parsed.workers !== undefined;
-  const hashes = autoscaleFileHashes({ workers });
+  const script = { workers: parsed.workers !== undefined, pool: parsed.pool !== undefined };
+  const hashes = autoscaleFileHashes(script);
   const recipe = autoscaleRecipeText(app, parsed);
   const recipeSha256 = sha256Hex(recipe);
   const dropInSha = sha256Hex(
@@ -1483,7 +1490,7 @@ export function autoscaleStep(
       bundleSha256: hashes.bundle,
       copyKeySha256: parsed.copyKeySha256,
       nodeImage: parsed.nodeImage,
-      workers,
+      ...script,
     }),
   );
   const timerDropInSha = sha256Hex(autoscaleTimerDropInText(app, parsed.timerIntervalSec));
@@ -1517,7 +1524,7 @@ export function autoscaleStep(
       : {}),
     timerIntervalSec: parsed.timerIntervalSec,
     nodeImage: parsed.nodeImage,
-    scriptVersion: workers ? AUTOSCALE_WORKERS_SCRIPT_VERSION : AUTOSCALE_SCRIPT_VERSION,
+    scriptVersion: autoscaleScriptVersion(script),
     scriptSha256: hashes.script,
     bundleVersion: CONTROLLER_DECISION_VERSION,
     bundleSha256: hashes.bundle,
@@ -1525,20 +1532,21 @@ export function autoscaleStep(
     timerSha256: hashes.timer,
     recipeSha256,
     ...(parsed.workers !== undefined ? { workersJson: workersStepParam(parsed.workers) } : {}),
+    ...(script.pool ? { onDemand: true } : {}),
     ...planCopiesParams(parsed.planCopies),
   };
 
   if (
     facts !== undefined &&
     facts.version !== null &&
-    facts.version > AUTOSCALE_WORKERS_SCRIPT_VERSION
+    facts.version > AUTOSCALE_POOL_SCRIPT_VERSION
   ) {
     return {
       id: "autoscale",
       title,
       scope: "app",
       state: "blocked",
-      reason: `The server already runs autoscaling controller v${facts.version}, which is newer than this OpsCrew CLI (v${AUTOSCALE_WORKERS_SCRIPT_VERSION}). Upgrade OpsCrew before updating the controller so the unit hashes match the installed bundle.`,
+      reason: `The server already runs autoscaling controller v${facts.version}, which is newer than this OpsCrew CLI (v${AUTOSCALE_POOL_SCRIPT_VERSION}). Upgrade OpsCrew before updating the controller so the unit hashes match the installed bundle.`,
       params,
     };
   }
@@ -2030,9 +2038,9 @@ fi`,
     );
   }
   const p = parsed.data;
-  const workers = p.workersJson !== undefined;
-  const scriptText = renderAutoscaleScript({ workers });
-  const hashes = autoscaleFileHashes({ workers });
+  const script = { workers: p.workersJson !== undefined, pool: p.onDemand === true };
+  const scriptText = renderAutoscaleScript(script);
+  const hashes = autoscaleFileHashes(script);
   if (
     p.scriptSha256 !== hashes.script ||
     p.bundleSha256 !== hashes.bundle ||
@@ -2071,7 +2079,10 @@ fi`,
     timerIntervalSec: p.timerIntervalSec,
     nodeImage: p.nodeImage,
   });
-  const recipeText = autoscaleRecipeText(p.app, desiredObj);
+  const recipeText = autoscaleRecipeText(
+    p.app,
+    script.pool && scalesWeb(desiredObj) ? { ...desiredObj, poolMode: "on-demand" } : desiredObj,
+  );
   if (sha256Hex(recipeText) !== p.recipeSha256) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -2084,7 +2095,7 @@ fi`,
     bundleSha256: p.bundleSha256,
     copyKeySha256: p.copyKeySha256,
     nodeImage: p.nodeImage,
-    workers,
+    ...script,
   });
   const timerDropInText = autoscaleTimerDropInText(p.app, p.timerIntervalSec);
   const dropInSha = sha256Hex(dropInText);
@@ -2114,10 +2125,10 @@ fi`,
     SERVICE_NAME: `opscrew-autoscale@${p.app}.service`,
     ...planCopiesScriptParams(p),
     SCALES_WEB: scalesWeb(desiredObj) ? "yes" : "no",
-    SCALES_WORKERS: workers ? "yes" : "no",
+    SCALES_WORKERS: script.workers ? "yes" : "no",
     NODE_IMAGE: p.nodeImage,
-    // The newest this CLI knows: it also puts the web-only version back once the workers leave the plan.
-    VERSION: AUTOSCALE_WORKERS_SCRIPT_VERSION,
+    // The newest this CLI knows: it also puts an older version back once the plan needs no more.
+    VERSION: AUTOSCALE_POOL_SCRIPT_VERSION,
     SCRIPT_SHA: hashes.script,
     BUNDLE_SHA: hashes.bundle,
     SERVICE_SHA: hashes.service,

@@ -71,10 +71,11 @@ const MARGIN_SEC = 60;
 export interface WantedName {
   name: string;
   /**
-   * `used`: its copy runs or may run. `new`: asked for, and nothing was ever started there. `failed`:
-   * the server with this id never answered the controller, so it goes.
+   * `used`: its copy runs or may run. `new`: asked for, and nothing was ever started there. `gone`:
+   * its copy ran and its server left the list, so none is asked for, and one that comes back stays.
+   * `failed`: the server with this id never answered the controller, so it goes.
    */
-  word: "used" | "new" | "failed";
+  word: "used" | "new" | "gone" | "failed";
   /** The server's id, as `pool.slots` has it. */
   id?: string | undefined;
 }
@@ -95,7 +96,7 @@ function wholeLines(file: string | undefined, head: RegExp): [string, string[]] 
   return [first, lines.slice(1, -2)];
 }
 
-const WANTED_LINE = /^([a-z][a-z0-9-]*) (used|new|failed)(?: (\S+)(?: \d+)*)?$/;
+const WANTED_LINE = /^([a-z][a-z0-9-]*) (used|new|gone|failed)(?: (\S+)(?: \d+)*)?$/;
 
 /**
  * Reads `pool.wanted`: `wanted 1` or `remove 1`, a line `<name> <word> [<id> …]` per name, and
@@ -386,6 +387,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     const before = record?.slots.find((slot) => slot.name === name);
     const servers = allServers.filter((server) => server.name === name);
     const word = wanted?.names.get(name);
+    const asks = word?.word === "used" || word?.word === "new";
     const server =
       servers.find((s) => encodeURIComponent(s.id) === before?.id) ??
       servers.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
@@ -460,7 +462,8 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
             dropped || (wanted === undefined && same && before.state === "spare")
               ? "spare"
               : "ready";
-          slot.fails = 0;
+          // Only the controller's own look says that it isn't one more create that came to nothing.
+          if (word?.word === "used" || word?.word === "gone") slot.fails = 0;
         } else {
           slot.state = used ? "down" : "making";
         }
@@ -473,6 +476,10 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
             `The server of ${name} was made and doesn't run. OpsCrew keeps it, as a copy may have work there. Start it at ${at}, or delete it there: a new one is made when it is needed.`,
           );
         }
+      }
+      // A create that failed isn't over while a server of it costs money and serves nothing.
+      if (slot.fails > 0 && !result.troubles.some((t) => t.key === `create:${name}`)) {
+        result.still.push(`create:${name}`);
       }
       if (servers.length > 1) {
         refuse(
@@ -515,7 +522,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     const left = resources.some((r) => r.name === name);
     const cleared =
       wanted !== undefined &&
-      word === undefined &&
+      (word === undefined || word.word === "gone") &&
       (wanted.remove ||
         own !== undefined ||
         !slot.used ||
@@ -537,12 +544,13 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       continue;
     }
     if (slot.state === "asked") {
+      if (slot.fails > 0) result.still.push(`create:${name}`);
       const mine = slot.id === run;
       const unseen =
         now !== undefined && slot.since !== undefined && now - slot.since >= UNSEEN_SEC;
       slot.since ??= now;
       if (wanted === undefined || !(mine || unseen)) continue;
-      if (own !== undefined && word !== undefined && word.word !== "failed") {
+      if (own !== undefined && asks) {
         create = slot;
         continue;
       }
@@ -562,7 +570,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     const age = now === undefined || slot.since === undefined ? 0 : now - slot.since;
     if (slot.state === "none" && age >= HOUR) slot.fails = 0;
     // The controller asks again within a few runs, or nobody needs the server any more.
-    if (slot.fails > 0 && (slot.state === "waiting" || word !== undefined || age < VANISHED_SEC)) {
+    if (slot.fails > 0 && (slot.state === "waiting" || asks || age < VANISHED_SEC)) {
       result.still.push(`create:${name}`);
     }
   }
