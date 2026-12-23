@@ -223,7 +223,12 @@ function guideClouds(keep: (provider: CloudProvider) => boolean): string {
 }
 
 /** A mail server's outgoing port 25 at each provider, as its declaration says it. */
-const PORT_25 = { open: "Open", "on-request": "On request", blocked: "Closed" } as const;
+const PORT_25 = {
+  open: "Open",
+  "on-request": "On request",
+  blocked: "Closed",
+  unknown: "Not documented",
+} as const;
 
 /** The mail server page's row on `provider`: outgoing port 25, what it asks, and reverse DNS. */
 function outgoingMailRow({ id, displayName }: CloudProvider): string {

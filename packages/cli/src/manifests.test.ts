@@ -117,7 +117,9 @@ describe("the generated blocks", () => {
     const rows = renderBlock("outgoing-mail-table").split("\n").slice(2);
     expect(rows).toHaveLength(CLOUD_PROVIDERS.length);
     for (const row of rows) {
-      expect(row).toMatch(/\| (?:\[(?:Open|On request|Closed)\]\(https:|OpsCrew doesn't know)/);
+      expect(row).toMatch(
+        /\| (?:\[(?:Open|On request|Closed|Not documented)\]\(https:|OpsCrew doesn't know)/,
+      );
     }
   });
 
