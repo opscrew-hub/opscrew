@@ -11,7 +11,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --passWithNoTests",
-    "gen:bundle": "tsx scripts/gen-bundle.ts"
+    "gen:bundle": "tsx scripts/gen-bundle.ts",
+    "gen:pool-bundle": "tsx scripts/gen-pool-bundle.ts"
   },
   "dependencies": {
     "@opscrew/contracts": "workspace:*",
