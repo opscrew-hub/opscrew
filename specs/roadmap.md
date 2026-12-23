@@ -121,6 +121,9 @@ Docker Swarm in Portainer.
 - **`098` The recorded design option** ([#403](https://github.com/opscrew-hub/opscrew/issues/403);
   for 0.2.19): the plan records the chosen design option, so `design` without a terminal keeps it.
   Spec: [098-recorded-design-option/](098-recorded-design-option/).
+- **`099` PuTTY private keys** ([#483](https://github.com/opscrew-hub/opscrew/issues/483); for
+  0.2.19): an unencrypted `.ppk` file works wherever OpsCrew takes an SSH key file. Spec:
+  [099-ppk-keys/](099-ppk-keys/).
 - **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
   [#125](https://github.com/opscrew-hub/opscrew/issues/125)
 - **`065` OpsCrew in the AI apps' desktop and editor versions** (the founder, 2026-12-02). The
