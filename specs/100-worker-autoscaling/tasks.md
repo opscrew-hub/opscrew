@@ -102,3 +102,22 @@
   - **Accept:** decision 9 and FR-10010. A server is deleted only after its worker is seen stopped.
     The live test's steps and cost are in the pull request, for the founder to run.
   - **Effort:** xhigh.
+
+## Wave 3: servers on demand at every hourly provider (for 0.2.18; the founder, 2026-12-23)
+
+Today only Hetzner declares `controllerToken`. DigitalOcean, IONOS, Kamatera, Linode, OVHcloud
+(public cloud), Scaleway, UpCloud and Vultr also bill by the hour with no setup fee.
+
+- [ ] T10011 Research each of the eight, from its official documentation
+  - **Owns:** `specs/100-worker-autoscaling/research.md`
+  - **Accept:** for each: whether an API credential can be held to one project (or an equal
+    boundary) that has only the pool; how OpsCrew can test that without changing anything; how
+    servers there reach the app's private network; what is billed and until when; and how a
+    deletion is confirmed. A provider without such a boundary is named with what it offers instead.
+  - **Effort:** medium.
+- [ ] T10012 Add on-demand servers for each provider T10011 clears (after T10008 and T10011)
+  - **Owns:** those packages under `packages/providers/`, their tests, and `docs/guide/scaling.md`
+  - **Accept:** ADR 0042 D3 and D5 hold unchanged: `controllerToken`, the token's probe and the
+    pool's resources, as Hetzner has them. A token that reaches anything outside its pool is
+    refused. The live test's steps and cost are in the pull request, for the founder to run.
+  - **Effort:** high.
