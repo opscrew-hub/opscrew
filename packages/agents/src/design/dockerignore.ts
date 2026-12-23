@@ -12,6 +12,7 @@
 import {
   DOCKERIGNORE_PROTECTIVE_RULES,
   dockerIgnoreRules,
+  ignorePattern,
   SECRET_FILE_PATTERNS,
 } from "@opscrew/iac-templates";
 
@@ -108,10 +109,13 @@ function isNegatedKnownFile(
  * - Preserves custom rules and negation order, and never appends `!` exceptions.
  * - Flags any protective exclusion whose compiled pattern matches an existing `!` target path as a
  *   conflict so callers leave it out and warn the user instead of silently undoing their negation.
+ *
+ * `keepOut` names further files of the context to keep out, each by its path.
  */
 export function analyzeDockerignore(
   existingContent: string,
   contextFiles?: readonly string[],
+  keepOut: readonly string[] = [],
 ): DockerignoreAnalysis {
   const existingExcludeRegexes = new Set<string>();
   const existingNegatedTargets: string[] = [];
@@ -140,13 +144,14 @@ export function analyzeDockerignore(
   const missing: string[] = [];
   const conflicts: string[] = [];
 
-  for (const rule of DOCKERIGNORE_PROTECTIVE_RULES) {
+  const paths = new Map(keepOut.map((path) => [ignorePattern(path), path]));
+  for (const rule of [...DOCKERIGNORE_PROTECTIVE_RULES, ...paths.keys()]) {
     const compiled = dockerIgnoreRules(rule, ".");
     const compiledRule = compiled?.[0];
     if (compiledRule === undefined || !compiledRule.exclude) continue;
     if (fullRules === undefined && existingExcludeRegexes.has(compiledRule.re)) continue;
 
-    const samplePath = PROTECTIVE_SAMPLE_PATHS[rule];
+    const samplePath = PROTECTIVE_SAMPLE_PATHS[rule] ?? paths.get(rule);
     if (fullRules !== undefined && samplePath !== undefined) {
       const sampleFile = samplePath.split("/").at(-1) ?? samplePath;
       const samples = rule.startsWith("**/")
@@ -176,8 +181,9 @@ export function analyzeDockerignore(
 export function patchDockerignore(
   existingContent: string,
   contextFiles?: readonly string[],
+  keepOut?: readonly string[],
 ): DockerignorePatch {
-  const { missing, conflicts } = analyzeDockerignore(existingContent, contextFiles);
+  const { missing, conflicts } = analyzeDockerignore(existingContent, contextFiles, keepOut);
   if (missing.length === 0) {
     return { changed: false, content: existingContent, missing: [], conflicts };
   }

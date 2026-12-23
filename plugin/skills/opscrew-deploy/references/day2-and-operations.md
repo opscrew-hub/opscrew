@@ -153,7 +153,8 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
 
 - **Promotion.** An environment promoted from another (for example prod from staging) gets no build
   of its own: `opscrew_promote` with `to` deploys exactly the image its source runs. To roll it
-  back, the user runs `npx opscrew rollback --env <name>` in their terminal, not a promotion.
+  back, call `opscrew_rollback` with that environment (without dialogs, the user runs
+  `npx opscrew rollback --env <name>` in their terminal), not a promotion.
   OpsCrew checks where the image was built and that nothing waits for provision, then the user
   approves the promotion's hash in a dialog; you never approve it, and a client without dialogs gets
   the terminal command (`npx opscrew promote --to <env>`). Call `opscrew_verify` with that

@@ -1,6 +1,7 @@
 import { fakeSecret } from "@opscrew/core/testing";
 import {
   type DeployPlan,
+  DeployPlanSchema,
   type PlanService,
   poolerName,
   postgresPooler,
@@ -25,7 +26,7 @@ import {
   workerVariables,
 } from "./index";
 import { POOLER_HEALTHCHECK, POOLER_MEMORY_MB, POOLER_PORT, poolerStart } from "./pooler";
-import { REPLICATOR_PASSWORD_ENV } from "./replica";
+import { REPLICATOR_PASSWORD_ENV, replicaCommand } from "./replica";
 import type { ServiceContext } from "./types";
 
 type ComposeService = Record<string, unknown> & {
@@ -323,6 +324,71 @@ describe("the pooler's Compose service (050)", () => {
     // Without the pooler, every process reads the same variables.
     const logins = stack(full(withLogins(portainerTestPlan({ postgres: true }))));
     expect(logins.jobs?.environment).toEqual(logins.app?.environment);
+  });
+});
+
+describe("the pooler's limits (100, FR-10020)", () => {
+  /** `plan`, pooled, with `limits` among its PostgreSQL's options. */
+  const limited = (plan: DeployPlan, limits: { poolSize?: number; maxClients?: number }) =>
+    DeployPlanSchema.parse({
+      ...plan,
+      services: withPooler(plan).services.map((service) =>
+        service.kind === "postgres"
+          ? { ...service, options: { ...service.options, ...limits } }
+          : service,
+      ),
+    });
+  const portainer = portainerTestPlan({ postgres: true });
+  /** The start script of the pooler as a server's Compose file and a Portainer stack render it. */
+  const onServer = (plan: DeployPlan) =>
+    composeServices(renderCompose(plan).content)["db-pooler"]?.entrypoint?.[2];
+  const inStack = (plan: DeployPlan) =>
+    composeServices(fillPortainerStack(renderPortainerStack(plan, testContext()).content, IMAGE))[
+      "db-pooler"
+    ]?.entrypoint?.[2];
+
+  it("render the same bytes as before when the plan sets neither", () => {
+    expect(onServer(withPooler(testPlan()))).toMatchInlineSnapshot(
+      `"set -eu; umask 077; printf '%s\\n' '[databases]' 'app = host=db port=5432 dbname=app' '[pgbouncer]' 'listen_addr = 0.0.0.0' 'listen_port = 6432' 'auth_type = scram-sha-256' 'auth_file = /tmp/userlist.txt' 'pool_mode = session' 'server_reset_query = DISCARD ALL' 'default_pool_size = 20' 'max_client_conn = 100' 'ignore_startup_parameters = extra_float_digits' 'log_connections = 0' 'log_disconnections = 0' 'admin_users =' 'stats_users = app_runtime' > /tmp/pgbouncer.ini; printf '"%s" "%s"\\n' app_runtime "$$OPSCREW_RUNTIME_PASSWORD" > /tmp/userlist.txt; unset POSTGRES_PASSWORD OPSCREW_OWNER_PASSWORD OPSCREW_RUNTIME_PASSWORD; exec pgbouncer /tmp/pgbouncer.ini"`,
+    );
+    expect(inStack(withPooler(portainer))).toBe(onServer(withPooler(testPlan())));
+  });
+
+  it("render the same files when the plan writes the defaults out", () => {
+    const files = (plan: DeployPlan) =>
+      renderDeployment(plan, testContext({ cloudflare: testCloudflareAccount() }));
+    for (const plan of [full(testPlan()), splitPlan(), full(portainer)]) {
+      expect(files(limited(plan, { poolSize: 20, maxClients: 100 }))).toEqual(
+        files(withPooler(plan)),
+      );
+    }
+  });
+
+  it("reach the pooler on a server, an extra server and in a Portainer stack alike", () => {
+    const limits = { poolSize: 40, maxClients: 400 };
+    const text = onServer(limited(testPlan(), limits));
+    expect(text).toContain("'default_pool_size = 40' 'max_client_conn = 400'");
+    expect(inStack(limited(portainer, limits))).toBe(text);
+    const split = composeServices(
+      renderServerCompose(limited(splitPlan(), limits), "data").content,
+    );
+    expect(split["db-pooler"]?.entrypoint?.[2]).toBe(text);
+    // One alone keeps the other's default.
+    expect(onServer(limited(testPlan(), { poolSize: 40 }))).toContain(
+      "'default_pool_size = 40' 'max_client_conn = 100'",
+    );
+  });
+
+  it("sit beside a PostgreSQL that keeps its own max_connections, which design counts with", () => {
+    for (const plan of [withPooler(testPlan()), withPooler(splitPlan()), withPooler(portainer)]) {
+      const files = renderDeployment(plan, testContext({ cloudflare: testCloudflareAccount() }));
+      expect(
+        files.filter(
+          (file) => /max_connections/.test(file.content) && !file.path.endsWith("my.cnf"),
+        ),
+      ).toEqual([]);
+    }
+    expect(replicaCommand({ server: "standby" }).join(" ")).not.toContain("max_connections");
   });
 });
 

@@ -17,6 +17,7 @@ export {
   portainerNotes,
 } from "./portainer";
 export { PYTHON_SET_FIELDS } from "./python-runtime";
+export { RUBY_SET_FIELDS } from "./ruby-runtime";
 export {
   type DesignPreview,
   type DesignResult,

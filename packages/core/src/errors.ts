@@ -24,6 +24,7 @@ export const ERROR_CODES = [
   "INTERNAL",
   "SECRETS_KEY_REJECTED",
   "SECRETS_COPY_CHANGED_ELSEWHERE",
+  "INTERACTIVE_REQUIRED",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

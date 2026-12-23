@@ -6,7 +6,7 @@
  */
 import { posix } from "node:path";
 import { SftpFiles } from "@opscrew/connector-sftp";
-import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { listText, looksLikePrivateKey, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { HostSchema } from "../interview/own-server";
@@ -52,7 +52,7 @@ export function sftpLogin(env: PhaseDeps["env"]): SftpEnvLogin | undefined {
       hint: `Set ${SFTP_USER_VAR} to the user your host gave you for SFTP.`,
     });
   }
-  if (keyFile.includes("-----BEGIN") || keyFile.includes("PRIVATE KEY")) {
+  if (looksLikePrivateKey(keyFile)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `${SFTP_KEY_VAR} must be the path of your SSH key file, never the key itself.`,
@@ -81,7 +81,7 @@ export function requireSftpLogin(env: PhaseDeps["env"]): SftpEnvLogin {
 function connector(deps: SftpDeps, login: SftpEnvLogin, port: number) {
   return new SftpFiles(
     { ...login, port, knownHostsFile: deps.paths.files.knownHosts },
-    { runner: deps.runner, redactor: deps.redactor },
+    { runner: deps.runner, redactor: deps.redactor, homeDir: deps.paths.homeDir },
   );
 }
 

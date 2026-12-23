@@ -404,8 +404,11 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
 - **`worldDir` and `backupLimits`**: backups are stored in an isolated sibling host folder
   `./game-backups/<backupLimits.dir>` mounted at `/game-backups` inside `opscrew-game-agent` alone
   (never mounted in `app`). `world-backup` copies `/game-data/<worldDir>` into a timestamped folder
-  inside `/game-backups` after checking `minFreeDiskMb`, and prunes only the oldest `world-*`
-  folders above `maxCount`. [Snapshots](snapshots.md) hold this folder as `game-backups.tar`, so
+  inside `/game-backups` after checking `minFreeDiskMb`, and prunes only the oldest backups
+  above `maxCount`. A backup is a folder with the exact name the agent gives it
+  (`world-<date and time>-<random ending>`): your own folders there, such as `world-before-mods`,
+  are neither counted nor removed. A request can
+  [keep its backup through rotation](#keeping-a-backup-through-rotation-pinseconds). [Snapshots](snapshots.md) hold this folder as `game-backups.tar`, so
   the encrypted off-server copy (`snapshots.offsite`) takes the world backups off the server too;
   a restore puts the folder back exactly, and a restore drill restores it into the drill's own
   folder, never over the live one.
@@ -419,6 +422,53 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in the audit log. The reply to
   `game-update` carries `buildBefore` and `buildAfter` only when a build marker path is configured
   (each one only when the marker's file could be read then).
+
+## Keeping a backup through rotation (`pinSeconds`)
+
+A client that watches a game after an update needs the backup taken before it, however many backups
+follow. `world-backup` and `game-update` can pin the backup they take:
+
+```json
+{ "requestId": "r1", "action": "game-update", "pinSeconds": 3600 }
+```
+
+- **`pinSeconds`**: a whole number from 60 to 86400 (a day). The reply adds `pinnedUntil`, by the
+  agent's clock. In Docker the time counts from the backup; on bare metal a `game-update` counts it
+  from the end of the update.
+- **One pin, within `maxCount`:** a pinned backup counts toward `backupLimits.maxCount`, and pruning
+  removes the next oldest one instead, so the agent keeps no more copies than you approved. The
+  newest backup is never pruned. With `maxCount: 1` a pin is refused before anything runs.
+- **One backup at a time:** a second backup is refused while one runs. On bare metal that also holds
+  when the agent restarts during an update, whose backup goes on without it. A `world-backup` then
+  answers that another backup is still running. A `game-update` answers with its general error, and
+  the game starts again if it was running. Try again when the first backup has finished. After a
+  crash or a restart of the server during a backup, this answer can go on for up to an hour.
+- **It ends by itself,** at `pinnedUntil`, or when a newer pinned backup replaces it. A backup that
+  fails leaves the earlier pin in place.
+- **Releasing it early:** `world-backup` with `releasePin` set to the `backupId`, and no other
+  option, takes no backup and drops the pin. The reply says `released: true`, or `released: false`
+  when that backup wasn't pinned (any more). This needs `world-backup` in the plan's
+  `allowedActions`. Where a plan grants `game-update` without it, an update can still set a
+  pin (on bare metal, with `config-edit`), but nothing can release it: it holds until it ends or a
+  newer one replaces it.
+- **If the server's clock is set back,** a pin close to the longest time can then end more than a day
+  ahead. The agent takes such a pin as invalid, so the backup isn't protected until the clock has
+  caught up.
+- **If the pin can't be saved:** a `world-backup` fails, and a `game-update` in Docker fails before
+  it asks for the update. On bare metal the update has run by then, so its reply has no
+  `pinnedUntil`: check for it before you rely on the backup.
+- **A failed `game-update`** still names its pinned backup (`backupId`, `pinnedUntil`), so you can
+  release it.
+- **On bare metal, a `game-update` can pin only when the plan also grants `world-backup` or
+  `config-edit`,** whose helper sets the pin. Without either, the request is refused before the game
+  stops.
+- **The hello:** an agent that can pin announces `backupPin: { maxSeconds: 86400 }`. An older agent
+  doesn't, and ignores both `pinSeconds` and `releasePin`: it takes an ordinary backup instead, even
+  for a `releasePin`. Send them only to an agent that announces `backupPin`.
+- **The record** is `.pin.json` beside the backups. If it is damaged, or names a backup that isn't
+  there, nothing is pinned.
+- **The audit log** records each pin set (`pinnedUntil`), replaced (`replacedPin`) and released
+  (`releasePin`, `released`).
 
 ## Typed config edits (`format` and `fields`)
 
@@ -997,6 +1047,34 @@ the reach `console-command` already gives. And through the game container's insp
 the game's environment, RCON's password included, as redaction already requires; it still mounts
 none of the app's env files.
 
+## The times in a `status` reply
+
+A `status` reply carries the server's own times, so a client can tell how long the game has run
+without comparing its clock with the server's:
+
+- **`at`**: the agent's clock when it answers, in RFC 3339 and UTC. Every `status` that worked has
+  it.
+- **`startedAt`**: when the running game started. In Docker it is the container's start, as Docker
+  gives it. On bare-metal LinuxGSM it is the start of the game's own process, to the second, so it
+  moves when a start script restarts a crashed game.
+
+`startedAt` is left out when the game isn't running or the agent can't tell. On bare metal that is
+also when the game runs as more than one process beside LinuxGSM's own (tmux, the console log's
+writer and shells), or when the server hides other users' processes. Read a missing `startedAt` as
+unknown, never as a fresh start. An older agent sends neither field.
+
+### A bare-metal game that isn't running
+
+On bare-metal LinuxGSM, `status` also tells how the game's systemd unit was left:
+
+- **`exited` with `endedByItself: true`**: the unit is still up, but none of the game's processes is
+  left. Nobody stopped the unit. That isn't necessarily a crash: a quit typed in the game's own
+  console looks the same.
+- **`exited` without it**: the unit is down, as after a stop through the agent or `systemctl`. An
+  older agent never sends the field, so from one it says nothing.
+- **`failed`**: the unit's last start or stop command failed. It stays until the next start that
+  succeeds.
+
 ## Player counts from the game's local query port (`query`)
 
 When `gameServer.agent.query` is set in `opscrew/plan.yaml`, the agent reads aggregate player
@@ -1070,6 +1148,8 @@ When `query` is configured, `status` keeps every field it already returned (`ok`
   "ok": true,
   "requestId": "r1",
   "status": "running",
+  "at": "2026-12-17T10:00:02.000Z",
+  "startedAt": "2026-12-17T08:30:00Z",
   "query": {
     "v": 1,
     "protocol": "a2s",
@@ -1123,7 +1203,7 @@ UDP reply never leave the server.**
 
 ### Compatibility and plans without `query`
 
-- **Plans without `query`** render byte for byte as before: no `game-query` network, no query
+- **Plans without `query`** get none of it: no `game-query` network, no query
   code in either agent script, and unchanged manifest and host-plan hashes. Adding or changing
   `query` updates the bounds manifest and host-plan hashes and requires a fresh SHA-256 approval.
 - **Older agents** ignore `query` in the bounds manifest and keep answering `status` without

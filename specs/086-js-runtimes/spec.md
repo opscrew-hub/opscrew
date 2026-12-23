@@ -16,7 +16,7 @@ plans byte-identical (Constitution I & IV).
   `deno.lock`, Fresh/Oak/Hono-on-Deno), and Node.js server frameworks.
 - **FR-8602 (Schema in `@opscrew/plan-schema`):** Add optional hash-bound fields on `app.build`:
   - `jsRuntime?: "node" | "bun" | "deno"`
-  - `denoPermissions?: string[]` (strict grammar `^(net|env|read|write|hrtime)(=[A-Za-z0-9_.,:/-]+)?$`
+  - `denoPermissions?: string[]` (strict grammar `^(net|env|read|write)(=[A-Za-z0-9_.:/-]+(?:,[A-Za-z0-9_.:/-]+)*)?$`
     to prevent CLI argument injection; hard-rejects `all`/`run`/`ffi`/`sys` and arbitrary flags;
     hard schema error if set when `jsRuntime !== "deno"`)
   - Enforce `jsRuntime × builder × framework` matrix (hard schema error on build-time fields with

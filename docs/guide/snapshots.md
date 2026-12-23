@@ -526,6 +526,8 @@ anything, and prices nothing for it. Set it up once:
    on the machine.
 4. Set `OPSCREW_OFFSITE_SFTP_KEY` to the private key's path, for example
    `export OPSCREW_OFFSITE_SFTP_KEY=~/.ssh/opscrew-backups`. Provision and restores read it there.
+   A PuTTY key file (`.ppk`) without a passphrase works too: OpsCrew converts it, and the server gets
+   it in OpenSSH's format. PuTTYgen shows its public half for step 3.
 5. Run `npx opscrew snapshot offsite on --to sftp --host <host> --user <user> --path /backups`
    (with `--port` when SSH isn't on 22).
 
@@ -669,8 +671,10 @@ there (see [What it checks](alerts.md#what-it-checks)). It doesn't reach your Po
 account or your computer: there, `opscrew status` shows the snapshots and the drills.
 
 In [Claude Code](claude-code-plugin.md), the status answer names the last snapshot, and the
-read-only tool `opscrew_snapshots` lists them. Taking and restoring snapshots stay terminal
-commands.
+read-only tool `opscrew_snapshots` lists them. Taking a snapshot stays a terminal command. In
+AI apps that show OpsCrew's forms, `opscrew_restore` restores one, or runs a restore drill, after
+you type the app's name (`<app>-drill` for a drill) in its form; elsewhere restores stay terminal
+commands ([the two MCP tools](cli-events.md#rolling-back-and-restoring-through-mcp)).
 
 ## Design and advice
 

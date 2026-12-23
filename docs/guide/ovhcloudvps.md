@@ -14,7 +14,7 @@ OVHcloud VPS is OVHcloud's month-by-month VPS product line (`vps-2027-model1` th
 - **Monthly billing (`P1M`, `pricing_mode = "default"`):** no multi-month commitment and €0 setup fee, billed monthly to your OVHcloud Europe account's default payment method.
 - **Two-plan order and host-plan setup:** OVHcloud lists a VPS's available OS image IDs only after the VPS exists (`/vps/{serviceName}/images/available`), so ordering a new VPS uses two hash-approved plans:
   1. **Order plan:** orders the VPS in the chosen datacenter (`vps_datacenter`) with Ubuntu 24.04 (`vps_os`) and `do_not_send_password = true`, with no `image_id` or SSH key yet.
-  2. **Rebuild plan:** OpsCrew reads `/vps/{serviceName}/images/available` once, saves Ubuntu 24.04's `image_id` in `.opscrew/server.json`, and applies a second hash-approved plan setting `image_id` and `public_ssh_key` so OVHcloud rebuilds the VPS with your admin SSH key. OpsCrew's host plan then sets up Docker, the deploy login, and the server's firewall over SSH.
+  2. **Rebuild plan:** OpsCrew reads `/vps/{serviceName}/images/available` once, saves Ubuntu 24.04's `image_id` in `.opscrew/server.json`, and applies a second hash-approved plan setting `image_id` and `public_ssh_key` so OVHcloud rebuilds the VPS with your admin SSH key: the `.pub` file beside the key you named in the interview, or the public half in the key file itself when it is a PuTTY key file (`.ppk`) without a passphrase. OpsCrew's host plan then sets up Docker, the deploy login, and the server's firewall over SSH.
 
 ## Credentials
 
