@@ -103,6 +103,11 @@ function blanked(files: Record<string, string>): {
 }
 
 describe("the step that takes the tokens out", () => {
+  it("has no syntax or method that Node.js 10 lacks: an app may name an old version", () => {
+    const step = withoutNpmTokens([".npmrc"], "/app").join("\n");
+    expect(step).not.toMatch(/\|\|=|&&=|\?\?|\?\.[a-z([]|matchAll|replaceAll|\.at\(|\.flat/);
+  });
+
   it("blanks every form the scan finds, and leaves the other settings", () => {
     const token = fakeSecret("generic-password", "npm");
     const files = {

@@ -32,6 +32,8 @@ const PATTERNS = {
   bounded: /^\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*[,}]/,
   /** A value on the lines after it. */
   block: /[|>][-+\d]*\s*(?:\s#.*)?$/,
+  /** A credential's key, wherever it is on a line. */
+  named: /npmAuth(?:Token|Ident)/g,
 } as const;
 
 /** What {@link blankNpmTokens} made of a settings file. */
@@ -72,20 +74,24 @@ export function blankNpmTokens(file: string, text: string): BlankedNpmSettings {
       }
     }
     const code = (parts[i] ?? "").replace(/(?:^|\s)#.*$/, "");
-    for (const { index } of code.matchAll(/npmAuth(?:Token|Ident)/g)) {
+    for (const { index } of code.matchAll(PATTERNS.named)) {
       left ||= !PATTERNS.empty.test(code.slice(index));
     }
   }
   return { text: parts.join(""), left };
 }
 
-/** {@link blankNpmTokens} for the files it is given, as the build stage's Node.js runs it. */
+/**
+ * {@link blankNpmTokens} for the files it is given, as the build stage's Node.js runs it: in syntax
+ * that Node.js 10 has, since the image's version is the one the app names.
+ */
 const SCRIPT = [
   'const fs = require("fs");',
   `const [NPM, YARN] = [${PATTERNS.npm}, ${PATTERNS.yarn}];`,
   `const [KEY, INSIDE] = [${PATTERNS.key}, ${PATTERNS.inside}];`,
   `const [EMPTY, OPEN] = [${PATTERNS.empty}, ${PATTERNS.open}];`,
   `const [BOUNDED, BLOCK] = [${PATTERNS.bounded}, ${PATTERNS.block}];`,
+  `const NAMED = ${PATTERNS.named};`,
   "const indent = (line) => line.length - line.trimStart().length;",
   "for (const file of process.argv.slice(2)) {",
   "  if (!fs.existsSync(file)) continue;",
@@ -105,15 +111,16 @@ const SCRIPT = [
   "        parts[i] = line.replace(INSIDE, '$1\"\"');",
   "      } else {",
   "        parts[i] = line.slice(0, end) + ' \"\"';",
-  "        left ||= OPEN.test(value);",
-  '        const next = parts.find((l, n) => n > i && n % 2 === 0 && l.trim() !== "") ?? "";',
+  "        left = left || OPEN.test(value);",
+  '        const next = parts.find((l, n) => n > i && n % 2 === 0 && l.trim() !== "") || "";',
   '        const goesOn = !next.trimStart().startsWith("#") || BLOCK.test(value);',
-  '        left ||= !line.trimStart().startsWith("#") && indent(next) > indent(line) && goesOn;',
+  '        const comment = line.trimStart().startsWith("#");',
+  "        left = left || (!comment && indent(next) > indent(line) && goesOn);",
   "      }",
   "    }",
   '    const code = parts[i].replace(/(?:^|\\s)#.*$/, "");',
-  "    for (const { index } of code.matchAll(/npmAuth(?:Token|Ident)/g)) {",
-  "      left ||= !EMPTY.test(code.slice(index));",
+  "    for (let at = NAMED.exec(code); at !== null; at = NAMED.exec(code)) {",
+  "      left = left || !EMPTY.test(code.slice(at.index));",
   "    }",
   "  }",
   "  if (left) {",

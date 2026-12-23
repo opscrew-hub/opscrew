@@ -33,6 +33,7 @@ const bases = [
   IMAGES.nodeAlpine.ref,
   IMAGES.debianBookwormSlim.ref,
   IMAGES.denoBin.ref,
+  "node:12-alpine",
 ];
 const hadBases = new Set(SKIP === undefined ? bases.filter((ref) => hasImage(ref)) : bases);
 
@@ -140,7 +141,7 @@ describe.skipIf(SKIP !== undefined)("a private npm registry's token in the image
 
 describe.skipIf(SKIP !== undefined)("a token written in the settings files of an app", () => {
   /** Builds the image of a Node.js app without jsRuntime with `yarnrc` as its `.yarnrc.yml`. */
-  const build = (token: string, yarnrc: string) => {
+  const build = (token: string, yarnrc: string, node = "24") => {
     const ctx = mkdtempSync(join(tmpdir(), "opscrew-js-token-image-"));
     dirs.push(ctx);
     const manifest = { name: "app", private: true, scripts: { start: "node server.js" } };
@@ -149,7 +150,11 @@ describe.skipIf(SKIP !== undefined)("a token written in the settings files of an
     writeFileSync(join(ctx, ".npmrc"), `//npm.example.com/:_authToken=${token}\nfund=false\n`);
     writeFileSync(join(ctx, ".yarnrc.yml"), yarnrc);
     const files = renderDockerAssets(
-      facts({ packageManager: "npm", build: { startCommand: "npm start" } }),
+      facts({
+        packageManager: "npm",
+        build: { startCommand: "npm start" },
+        runtimeVersions: { node },
+      }),
       { appPort: 3000, healthPath: "/", npmTokenFiles: [".npmrc", ".yarnrc.yml"] },
     );
     for (const file of files) writeFileSync(join(ctx, file.path), file.content);
@@ -163,6 +168,19 @@ describe.skipIf(SKIP !== undefined)("a token written in the settings files of an
     });
     return { tag, status: result.status, log: `${result.stdout}${result.stderr}` };
   };
+
+  it(
+    "is taken out of an image with an old Node.js too",
+    () => {
+      const token = fakeSecret("generic-password", "npm-build");
+      const { tag, status, log } = build(token, `npmAuthToken: "${token}"\n`, "12");
+      expect(log.includes(token), "the token in the build's log").toBe(false);
+      expect(status, log.slice(-6000)).toBe(0);
+      expect(docker(["run", "--rm", "--entrypoint=node", tag, "--version"])).toMatch(/^v12\./);
+      expect(filesWith(tag, token)).toBe("");
+    },
+    THIRTY_MINUTES,
+  );
 
   it(
     "is taken out of a Node.js image without a runtime, or the build fails",
