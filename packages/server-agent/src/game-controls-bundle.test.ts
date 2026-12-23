@@ -296,17 +296,17 @@ describe("the game controls fragment", () => {
       receipt: "acknowledged",
       note: "The game took the command without saying what it did; read the roster to confirm.",
     });
+    const kick = {
+      requestId: "kick-1",
+      action: "control",
+      controlId: "players.kick",
+      controlVersion: 1,
+      handler: "players.kick",
+      args: { playerId: 17, playerName: { length: 12 } },
+    };
     expect(audits).toEqual([
-      {
-        requestId: "kick-1",
-        action: "control",
-        controlId: "players.kick",
-        controlVersion: 1,
-        handler: "players.kick",
-        outcome: "ok",
-        receipt: "acknowledged",
-        args: { playerId: 17, playerName: { length: 12 } },
-      },
+      { ...kick, outcome: "requested" },
+      { ...kick, outcome: "ok", receipt: "acknowledged" },
     ]);
     expect(JSON.stringify(audits)).not.toContain("Player Bravo");
 

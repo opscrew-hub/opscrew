@@ -1,5 +1,5 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
   type ApplyOptions,
   type ApplyResult,
@@ -2176,6 +2176,10 @@ describe("091: RCON's password on a move to native", () => {
       both: withRcon,
       ...(faults === undefined ? {} : { faults }),
     });
+    // As a provision before the move left them.
+    for (const file of [generatedValuesFile(h.deps), h.deps.paths.files.deploySecrets]) {
+      await mkdir(dirname(file), { recursive: true });
+    }
     const api = new FakeGitHub();
     const githubSetup = { api, owner: "acme", repo: "gameserver", defaultBranch: "main" };
     /** The secret's value when the native deploy's pull request was opened. */
