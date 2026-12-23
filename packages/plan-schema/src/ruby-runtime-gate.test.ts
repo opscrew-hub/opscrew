@@ -3,10 +3,10 @@ import { RUBY_RUNTIMES, RubyRuntimeSchema } from "./ruby-runtime";
 import { ENABLED_RUBY_RUNTIMES, setEnabledRubyRuntimesForTests } from "./ruby-runtime-gate";
 
 describe("the Ruby release gate", () => {
-  it("lets no runtime through until its smoke tests pass on amd64 and arm64", () => {
-    expect(ENABLED_RUBY_RUNTIMES).toEqual([]);
+  it("is every runtime, in RUBY_RUNTIMES' order, each of which the schema takes", () => {
+    expect(ENABLED_RUBY_RUNTIMES).toEqual([...RUBY_RUNTIMES]);
     for (const runtime of RUBY_RUNTIMES) {
-      expect(RubyRuntimeSchema.safeParse(runtime).success, runtime).toBe(false);
+      expect(RubyRuntimeSchema.safeParse(runtime).success, runtime).toBe(true);
     }
   });
 });
@@ -30,15 +30,18 @@ describe("the Ruby release gate's test seam", () => {
     );
     restore();
     restore = undefined;
-    expect(ENABLED_RUBY_RUNTIMES).toEqual([]);
-    expect(RubyRuntimeSchema.safeParse("falcon").success).toBe(false);
+    expect(ENABLED_RUBY_RUNTIMES).toEqual([...RUBY_RUNTIMES]);
+    expect(RubyRuntimeSchema.safeParse("puma-thruster").success).toBe(true);
   });
 
-  it("takes every runtime", () => {
+  it("takes every runtime, and none", () => {
     restore = setEnabledRubyRuntimesForTests(RUBY_RUNTIMES);
     for (const runtime of RUBY_RUNTIMES) {
       expect(RubyRuntimeSchema.safeParse(runtime).success, runtime).toBe(true);
     }
+    restore();
+    restore = setEnabledRubyRuntimesForTests([]);
+    expect(RubyRuntimeSchema.safeParse("puma").success).toBe(false);
   });
 });
 

@@ -1274,6 +1274,15 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           }
           // Feature 100: PgBouncer's optional limits beside `pooler`.
           if ("pooler" in node && (key === "poolSize" || key === "maxClients")) continue;
+          // Feature 085: the Ruby runtimes its release gate opened, and T8508's build secret.
+          if (key === "rubyRuntime" && buildProperties) {
+            out[key] = { ...(legacyOnly(value) as object), enum: [] };
+            continue;
+          }
+          if (key === "description" && typeof value === "string") {
+            out[key] = value.replace("COMPOSER_AUTH, a Ruby app's NPM_TOKEN)", "COMPOSER_AUTH)");
+            continue;
+          }
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
           if (key === "writableConfigs" && items?.anyOf !== undefined) {
             expect(items.anyOf).toHaveLength(2);

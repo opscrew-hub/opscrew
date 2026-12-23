@@ -17,12 +17,14 @@ import {
   detectPhpNeeds,
   detectProjectDetails,
   detectPythonRuntime,
+  detectRubyRuntime,
   detectSite,
   type ElixirRuntimeSignals,
   listProjectFiles,
   normalizeAppDir,
   type PhpRuntimeSignals,
   type PythonRuntimeSignals,
+  type RubyRuntimeSignals,
   type SiteDetection,
 } from "@opscrew/detect";
 import {
@@ -38,6 +40,7 @@ import {
   KAMAL_PROXY_MEMORY_MB,
   nativeLocalServices,
   nativeRemoteServices,
+  type RubyBuiltApp,
   serviceSpec,
   webOnlyFromCloudflare,
 } from "@opscrew/iac-templates";
@@ -87,6 +90,7 @@ import {
   elixirRuntimeDockerfileOf,
   plannedPythonDockerfile,
   pythonRuntimeDockerfileOf,
+  rubyRuntimeDockerfileOf,
 } from "../adapt/build-files";
 import {
   type CompiledBuiltAppPayload,
@@ -307,6 +311,15 @@ import {
 } from "./python-runtime";
 import { currentOption, requireCurrentOption } from "./recorded";
 import { releaseCommandNote } from "./release";
+import { checkRubyApp } from "./ruby-checks";
+import {
+  designRubyBuild,
+  rubyBuiltApp,
+  rubyDockerfileWarning,
+  rubyPlanWarnings,
+  rubySetFlags,
+  rubySettingsOf,
+} from "./ruby-runtime";
 import { resolveRuntime } from "./runtime-version";
 import { checkPoolSize, withLoadBalancerCost } from "./scaling";
 import { applied, appServerChange, deployedAppServer } from "./server-changes";
@@ -1659,10 +1672,12 @@ async function design(
   // `--set build.python*`: a Python app's runtime and workers (084), refused here when malformed.
   // `--set build.elixirVersion` / `build.otpVersion`: an Elixir app's pinned Mix Release versions (087).
   // `--set build.jvmMaxRamPercentage` / `javaNativeImage` / `goCgoEnabled` / `dotnetNativeAot`: feature 088.
+  // `--set build.rubyRuntime` / `rubyWorkers` / `rubyThreads`: a Ruby app's runtime and tuning (085).
   // The rest go on to the PHP step's reader (083), which refuses any other `build.*` flag.
   const { settings: pythonSet, rest: afterPython } = pythonSetFlags(options.setFlags);
   const { settings: elixirSet, rest: afterElixir } = elixirSetFlags(afterPython);
   const { settings: compiledSet, rest: afterCompiled } = compiledSetFlags(afterElixir);
+  const { settings: rubySet, rest: afterRuby } = rubySetFlags(afterCompiled);
   const name = paths.environment;
   const prodPlan = name === "prod" ? undefined : await prodPlanOf(deps);
   // The plan without its placement, which design completes from the user's edits below.
@@ -1876,6 +1891,8 @@ async function design(
   let compiledSignals: CompiledRuntimeSignals | undefined;
   let compiledLanguage: CompiledRuntimeLanguage | undefined;
   let compiledBuiltApps: CompiledBuiltAppPayload | undefined;
+  /** A Ruby app's detection signals and what OpsCrew's image for it is built of (feature 085). */
+  let ruby: { signals: RubyRuntimeSignals; app: RubyBuiltApp } | undefined;
   if (serverless === undefined && hosting === undefined) {
     const declaredBuilder =
       inputs.declared?.app?.build?.builder === undefined
@@ -1921,7 +1938,7 @@ async function design(
                 file: toPosixRelative(paths.root, paths.files.declared),
               },
             }),
-        set: phpSetFlags(afterCompiled).settings,
+        set: phpSetFlags(afterRuby).settings,
         command: `opscrew design${await appFlag(paths.root, paths.app)}`,
       });
       for (const warning of php.warnings) warn(warning);
@@ -2036,6 +2053,49 @@ async function design(
       for (const warning of elixir.warnings) warn(warning);
       build = { ...choice, elixir: elixir.settings };
     }
+    if (choice.runtime.language === "ruby") {
+      // Feature 085: the Ruby runtime and its tuning, from --set, declared.yaml and plan.yaml, and
+      // the builder they need.
+      const signals = await detectRubyRuntime(paths.root, facts.appDir);
+      const app = await rubyBuiltApp(paths.root, facts, signals);
+      ruby = { signals, app };
+      const declaredRuby = rubySettingsOf(inputs.declared?.app?.build);
+      const recorded = (basis?.plan ?? previous)?.app.build;
+      const designed = designRubyBuild({
+        facts,
+        signals,
+        builder: choice.builder,
+        chosen: choice.chosen,
+        // The renderer's own refusals, before anything is written: adapt runs the same renderer.
+        render: (settings) => {
+          const rubyBuild = appBuildOf(
+            { ...choice, builder: "generated-dockerfile", ruby: settings },
+            facts,
+          );
+          rubyRuntimeDockerfileOf(facts, { build: rubyBuild }, facts.port ?? 3000, app);
+        },
+        ...(recorded === undefined ? {} : { recorded }),
+        ...(Object.keys(declaredRuby).length === 0
+          ? {}
+          : {
+              declared: {
+                settings: declaredRuby,
+                file: toPosixRelative(paths.root, paths.files.declared),
+              },
+            }),
+        set: rubySet,
+        command: designCommand,
+      });
+      for (const line of designed.lines) reporter.info(say(line));
+      for (const warning of designed.warnings) warn(warning);
+      build = {
+        ...choice,
+        builder: designed.builder,
+        ...(designed.reason === undefined ? {} : { reason: designed.reason }),
+        ...(designed.builder === "generated-dockerfile" ? { probe: "ruby" as const } : {}),
+        ruby: designed.settings,
+      };
+    }
     if (isCompiledLanguage(choice.runtime.language)) {
       // Feature 088: Java/Kotlin, Go, Rust, and .NET hardened Dockerfile proposals & build flags.
       // Pre-write Dockerfile render + SecOps validation runs below after `plan` is assembled so it
@@ -2104,10 +2164,22 @@ async function design(
     );
   }
 
+  if (Object.keys(rubySet).length > 0 && ruby === undefined) {
+    const fields = Object.keys(rubySet).map((field) => `--set build.${field}`);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${listText(fields)} ${fields.length === 1 ? "is" : "are"} only for a Ruby app whose image OpsCrew builds, and ${build === undefined ? "this app has no image" : "OpsCrew doesn't read this app as one"}. Nothing was written.`,
+      { hint: `Run \`${designCommand}\` without ${fields.length === 1 ? "it" : "them"}.` },
+    );
+  }
+
   const [signals, scan] = await Promise.all([
     collectCodeChangeSignals(paths.root, facts).catch((): CodeChangeSignals => ({})),
     readScanReport(paths.files.scanReportJson),
   ]);
+  if (build?.ruby?.rubyRuntime !== undefined && build.builder === "generated-dockerfile") {
+    signals.npmTokenFiles = ruby?.app.npmTokenFiles;
+  }
   const derivedChanges = withoutDeclaredChanges(
     deriveCodeChanges(
       facts,
@@ -2464,6 +2536,44 @@ async function design(
         );
         if (stale !== undefined) warn(stale);
       }
+    }
+  }
+  if (ruby !== undefined) {
+    // Feature 085: OpsCrew's check of the app's own Ruby settings, which a high finding stops.
+    const checked = await checkRubyApp(paths.root, facts, plan, ruby.app);
+    if (checked.refused.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        say(
+          `OpsCrew can't plan rubyRuntime "${plan.app.build?.rubyRuntime}" for this app: its check of the app's Ruby settings found ${plural(checked.refused.length, "problem")} that would put production at risk. Nothing was written.\n${checked.refused.map((line) => `- ${line}`).join("\n")}`,
+        ),
+        {
+          hint: `Make ${checked.refused.length === 1 ? "that change" : "those changes"} in the app, then run \`${designCommand}\` again.`,
+        },
+      );
+    }
+    for (const warning of checked.warnings) warn(warning);
+    for (const warning of rubyPlanWarnings(plan, facts, ruby.signals, designCommand)) {
+      warn(warning);
+    }
+    if (
+      plan.app.build?.builder === "generated-dockerfile" &&
+      plan.app.build.rubyRuntime !== undefined
+    ) {
+      // A Dockerfile in the repository written for other Ruby settings: adapt leaves it as it is,
+      // so design says which setting differs, on every run, until it is deleted.
+      const dockerfile = plan.app.dockerfile;
+      const existing = await readTextIfExists(join(paths.root, ...dockerfile.split("/")));
+      const stale =
+        existing === undefined
+          ? undefined
+          : rubyDockerfileWarning(
+              dockerfile,
+              existing,
+              rubyRuntimeDockerfileOf(facts, plan.app, facts.port ?? 3000, ruby.app),
+              designCommand,
+            );
+      if (stale !== undefined) warn(stale);
     }
   }
   if (elixirSignals !== undefined) {
