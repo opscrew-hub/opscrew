@@ -77,6 +77,7 @@ import {
 } from "./bucket";
 import { dnssrvMove } from "./dnssrv";
 import { recordMoveKey, startNetwork } from "./network";
+import { promotionToEnd } from "./promotion";
 import { endMoveServers, startMoveServers } from "./servers";
 import { auditStep, type MoveSession, openSession, saveMove, userRecords } from "./session";
 import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
@@ -1186,6 +1187,8 @@ export async function startMove(
     if (fresh.kind === "portainer") await (await fresh.docker(session)).close();
     // The version the new side starts with, when it is the one that runs now.
     await firstDeployInputs(session, "Nothing was changed.");
+    // Deploys paused for a promotion that the branch doesn't hold yet: the move can't deploy.
+    await promotionToEnd(session, "Nothing was changed.");
     deps.reporter.step(`Measuring the app's data on ${sideWords(plan.target, "old")}`);
     const volumes = await old.volumes(session);
     const empty = await emptyChoices(deps, plan, volumes, options);

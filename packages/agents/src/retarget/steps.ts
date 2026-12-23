@@ -74,6 +74,7 @@ import { bucketKeys, copyBucket, createBucket, movingBucket, renameBucket } from
 import { oldSideTarget, previousCloud } from "./layouts";
 import { joinMoveNetwork, moveMonitoring, sideServer } from "./network";
 import { type PlanSession, planBounded, planThenApply } from "./plans";
+import { endPromotionPause, promotionToEnd } from "./promotion";
 import type { MoveServer } from "./removal";
 import {
   auditMove,
@@ -329,6 +330,7 @@ export async function prepareStep(
 ): Promise<RetargetResult | undefined> {
   // The version the new side starts with, before anything is created for it.
   await firstDeployInputs(session, "Nothing was created on the new side.");
+  await promotionToEnd(session, "Nothing was created on the new side.");
   const stop = await newSide(session, options).prepare(session);
   if (stop !== undefined) return stop;
   if (moveOf(session).step === "created") return undefined;
@@ -820,11 +822,13 @@ export async function markerWorkflowStop(
 /**
  * Proposes the new side's deploy files that GitHub's branch does not hold, and stops until they
  * are merged: they differ from the old side's (`changed`), or GitHub's workflow is an earlier
- * OpsCrew's, without the move's marker. Nothing to propose: `undefined`.
+ * OpsCrew's, without the move's marker. With `promoted`, the deploys are paused for a database's
+ * promotion, whose files these are too. Nothing to propose: `undefined`.
  */
 async function deployFilesProposal(
   session: MoveSession,
   changed: boolean,
+  promoted = false,
 ): Promise<RetargetResult | undefined> {
   const { deps, plan } = session;
   const move = moveOf(session);
@@ -845,8 +849,10 @@ async function deployFilesProposal(
             `Once they are merged, run \`${RUN_COMMAND}\` again to deploy the app there and continue the move.`,
           ]
         : [
-            `${differs}. ${proposal.merge}: once it is merged, every push deploys to ${words}, where the deploy secrets point now.`,
-            `Then run \`${RUN_COMMAND}\` again to deploy the app there and continue the move (\`${ABORT_COMMAND}\` undoes it).`,
+            promoted
+              ? `${differs}. ${proposal.merge}: the deploys stay paused for the database's promotion, so merging deploys nothing.`
+              : `${differs}. ${proposal.merge}: once it is merged, every push deploys to ${words}, where the deploy secrets point now.`,
+            `Then run \`${RUN_COMMAND}\` again to ${promoted ? "end that pause, " : ""}deploy the app there and continue the move (\`${ABORT_COMMAND}\` undoes it).`,
           ],
   };
 }
@@ -1026,9 +1032,10 @@ async function deployedInThisMove(session: MoveSession): Promise<boolean> {
  * server, when the move copies data (FR-3027), the marker that holds the app for it, before the
  * deploy secrets point to the new side (a server's over SSH, or the build values for the user's
  * Portainer), so every deploy there sees it; deploy files that differ for the new side wait for
- * their pull request first; then the new side's deploy: on a server the deploy workflow puts the
- * app there (at the marker, only its image and services), and the side checks it and stops its
- * edge until the switch; in Portainer its stacks are applied with the version the old side runs;
+ * their pull request first (before the secrets, when a database's promotion pauses the deploys,
+ * whose pause ends here: `promotion.ts`); then the new side's deploy: on a server the deploy
+ * workflow puts the app there (at the marker, only its image and services), and the side checks it
+ * and stops its edge until the switch; in Portainer its stacks are applied with the version the old side runs;
  * then self-hosted monitoring's host plans for the new app server (`moveMonitoring`).
  */
 export async function deployStep(
@@ -1049,6 +1056,9 @@ export async function deployStep(
   const inputs = deployed
     ? {}
     : await firstDeployInputs(session, "No GitHub secret was changed and nothing was deployed.");
+  const promotion = deployed
+    ? undefined
+    : await promotionToEnd(session, "No GitHub secret was changed and nothing was deployed.");
   // The new app server joins the private network before the deploy, so the app reaches its
   // services on the extra servers.
   const joined = await joinMoveNetwork(session);
@@ -1066,18 +1076,28 @@ export async function deployStep(
       detail: `the deploys on ${words} bring up only the app's image and services until the move copied its data`,
     });
   }
+  // The branch has to hold every file of the promoted app before anything lets it deploy.
+  if (promotion !== undefined) {
+    const pending = await deployFilesProposal(session, true, true);
+    if (pending !== undefined) return pending;
+  }
   const where = {
     host: portainer ? PORTAINER_SECRETS_RECORD : newServer(session).ipv4,
     owner: session.github.owner,
     repo: session.github.repo,
   };
-  if (await deploySecretsStoredFor(deps, plan, where)) {
+  // Ones an earlier run stored may be from before the promotion.
+  if (promotion === undefined && (await deploySecretsStoredFor(deps, plan, where))) {
     deps.reporter.info(`The GitHub deploy secrets already point to ${words}.`);
   } else {
     await storeDeploySecrets(session, "new");
   }
-  const pending = await deployFilesStop(session, waits);
-  if (pending !== undefined) return pending;
+  if (promotion === undefined) {
+    const pending = await deployFilesStop(session, waits);
+    if (pending !== undefined) return pending;
+  } else {
+    await endPromotionPause(session);
+  }
   // A script that stopped after the deploy (at a host plan's hash) does not deploy again.
   if (!deployed) {
     await runDeployWorkflow(session, firstDeploy(session, inputs));
