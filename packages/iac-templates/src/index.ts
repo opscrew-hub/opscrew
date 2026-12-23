@@ -189,6 +189,7 @@ export {
   gameAgentAppVolumes,
   gameAgentAuditLogPath,
   gameAgentBoundsHash,
+  gameAgentControlsLine,
   gameAgentHostBoundsPath,
   gameAgentManifestVersion,
   gameAgentServices,

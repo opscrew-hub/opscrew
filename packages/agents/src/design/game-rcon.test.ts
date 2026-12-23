@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpsCrewError } from "@opscrew/core";
 import { materializeFixture } from "@opscrew/core/testing";
+import { gameAgentControlsLine } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runAnalyze } from "../analyze";
@@ -12,8 +13,8 @@ import { runDesign } from "./run";
 
 const examples = fileURLToPath(new URL("../../../../examples/", import.meta.url));
 
-/** The summary line's start (spec FR-9180). */
-const LINE = "Game controls and RCON (ADR 0043, the amendments for #383 and #391):";
+/** How the summary's line starts (spec FR-9180): with the controls, or with RCON without a list. */
+const LINE = /(?:Game controls|RCON) \(ADR 0043, 2026-12-17 amendment, #/;
 const GENERATED = { name: "RCON_PASSWORD", secret: true, source: "generated" };
 const BERCON = {
   port: 19999,
@@ -74,7 +75,7 @@ const controlsLine = (deps: TestPhaseDeps) =>
   deps.reporter
     .text()
     .split("\n")
-    .find((line) => line.includes(LINE))
+    .find((line) => LINE.test(line))
     ?.replace(/^info: /, "");
 
 /** A design's plan.yaml with a Docker game whose agent has `agent`'s fields. */
@@ -169,13 +170,25 @@ describe("design with RCON protocols, dialects and controls (feature 091, T9113)
       expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
     });
 
-    it("lists each control, the protocol, dialect, port, loopback and the permission on a line of its own", async () => {
+    it("says on a line of its own what the approval says: the controls, RCON and what they widen", async () => {
       const deps = await setup();
       await declare(deps, { game: nativeGame({ rcon: BERCON, controls: CONTROLS }) });
-      await design(deps);
-      expect(controlsLine(deps)).toBe(
-        `${LINE} gamesrv.restart-now v1 (restart); players.list v1 (players.list); players.ban-temporary v2 (players.ban, durationSeconds 300 to 604800). RCON: bercon over UDP port 19999, dialect arma-reforger, reachable only on the server's loopback address. OpsCrew sets the game permission admin in the game's config: whoever holds the password can run any RCON command, including any kick, ban, restart or shutdown.`,
-      );
+      const { plan } = await design(deps);
+      const line = controlsLine(deps);
+      expect(line).toBe(gameAgentControlsLine(plan));
+      for (const part of [
+        "gamesrv.restart-now version 1 (restart); players.list version 1 (players.list); players.ban-temporary version 2 (players.ban: ",
+        // The handler's built-in limits beside the plan's own.
+        "playerId from 0 to 2147483647",
+        "durationSeconds from 300 to 604800",
+        "bercon over UDP on port 19999 with the arma-reforger dialect, reached only on the server's loopback address",
+        "RCON permission to admin: whoever holds RCON's password can run any RCON command",
+        "a leaked agent token can run players.ban within the granted controls and their limits, and read players' names and game ids",
+        "players' names and game ids leave the server",
+        "RCON's password is in the game's config and in the deploy user's game-agent.env",
+      ]) {
+        expect(line).toContain(part);
+      }
       // The disclosure stays its own line.
       expect(controlsLine(deps)).not.toContain("can exceed those limits");
       expect(deps.reporter.text()).toContain("can exceed those limits");
@@ -199,9 +212,8 @@ describe("design with RCON protocols, dialects and controls (feature 091, T9113)
       expect(plan.gameServer?.agent?.rcon).toEqual(BERCON);
       expect(plan.gameServer?.agent).not.toHaveProperty("controls");
       expect(passwords(plan)).toEqual([GENERATED]);
-      expect(controlsLine(deps)).toBe(
-        `${LINE} no controls granted. RCON: bercon over UDP port 19999, dialect arma-reforger, reachable only on the game's private network, never on a public port. Its controls need the game permission monitor: only commands that don't change the server's state.`,
-      );
+      expect(controlsLine(deps)).toBe(gameAgentControlsLine(plan));
+      expect(controlsLine(deps)).toMatch(/^RCON \(ADR 0043.*bercon over UDP on port 19999/);
     });
 
     it("keeps plan.yaml's console and controls when the declared app names no console, and takes a declared console as today", async () => {
@@ -216,8 +228,9 @@ describe("design with RCON protocols, dialects and controls (feature 091, T9113)
         controls,
       });
       expect(passwords(kept.plan)).toEqual([GENERATED]);
-      expect(controlsLine(deps)).toBe(
-        `${LINE} gamesrv.restart-now v1 (restart). RCON: source over TCP port 25575, reachable only on the game's private network, never on a public port.`,
+      expect(controlsLine(deps)).toBe(gameAgentControlsLine(kept.plan));
+      expect(controlsLine(deps)).toMatch(
+        /^Game controls \(ADR 0043.*gamesrv\.restart-now version 1 \(restart\)\..*source over TCP on port 25575/,
       );
 
       await declare(deps, { game: { console: "attach" } });

@@ -41,6 +41,7 @@ import {
   edgeMemoryMb,
   edgeProxy,
   GAME_AGENT_MEMORY_MB,
+  gameAgentControlsLine,
   gameAgentTypedConfigLine,
   gameServerBoundsDisclosure,
   KAMAL_PROXY_MEMORY_MB,
@@ -64,8 +65,6 @@ import {
   ENABLED_PYTHON_RUNTIMES,
   EnvironmentSchema,
   environmentsOf,
-  type GameControlParam,
-  gameRconPermission,
   gameServerAgentOf,
   type HealthCheck,
   infraDirFor,
@@ -2954,8 +2953,9 @@ async function design(
   // may change (spec FR-8940). None without them.
   const typedConfigLine = gameAgentTypedConfigLine(plan);
   if (typedConfigLine !== undefined) reporter.info(say(typedConfigLine));
-  // Feature 091: a line of its own for the controls and RCON (spec FR-9180). None without them.
-  const controlsLine = gameControlsLine(plan);
+  // Feature 091: a line of its own for the controls and RCON (spec FR-9180), the approval note's.
+  // None without them.
+  const controlsLine = gameAgentControlsLine(plan);
   if (controlsLine !== undefined) reporter.info(say(controlsLine));
   const otherEnvironments = (await environmentsOf(paths.root, paths.app)).filter(
     (env) => env !== name,
@@ -3942,68 +3942,6 @@ function withFreshDeclaredGame(fresh: DeployPlan, declared: DeclaredApp | undefi
     deploy: { ...fresh.deploy, strategy: "recreate" },
     ...(gameServer === undefined ? {} : { gameServer }),
   };
-}
-
-/**
- * The design summary's line on feature 091's grants (spec FR-9180): each control with its id,
- * version, handler and parameter limits, then RCON's protocol, port and dialect, where it is
- * reachable, and the game permission its controls need. `undefined` without `controls`,
- * `rcon.protocol` and `rcon.dialect`, so the summary of a plan without them stays as it was.
- */
-function gameControlsLine(plan: DeployPlan): string | undefined {
-  const agent = gameServerAgentOf(plan);
-  const rcon = agent?.rcon;
-  if (
-    agent === undefined ||
-    (agent.controls === undefined && rcon?.protocol === undefined && rcon?.dialect === undefined)
-  ) {
-    return undefined;
-  }
-  const limits = (param: GameControlParam): string => {
-    switch (param.type) {
-      case "integer":
-        return `${param.min} to ${param.max}`;
-      case "string":
-        return `up to ${param.maxLength} characters matching ${param.pattern}`;
-      case "boolean":
-        return "true or false";
-      case "enum":
-        return `one of ${param.values.join(", ")}`;
-    }
-  };
-  const controls = (agent.controls ?? []).map((control) => {
-    const params = Object.entries(control.params ?? {}).map(
-      ([name, param]) => `${name} ${limits(param)}`,
-    );
-    return `${control.id} v${control.version} (${[control.handler, ...params].join(", ")})`;
-  });
-  const granted = controls.length === 0 ? "no controls granted" : controls.join("; ");
-  if (rcon === undefined) {
-    return `Game controls and RCON (ADR 0043, the amendments for #383 and #391): ${granted}.`;
-  }
-  const protocol = rcon.protocol ?? "source";
-  const native = linuxGsmOf(plan) !== undefined;
-  const where = native
-    ? "only on the server's loopback address"
-    : "only on the game's private network, never on a public port";
-  const permission = gameRconPermission(agent);
-  const sets =
-    permission === undefined
-      ? ""
-      : native
-        ? ` OpsCrew sets the game permission ${permission} in the game's config`
-        : ` Its controls need the game permission ${permission}`;
-  const reach =
-    permission === "admin"
-      ? ": whoever holds the password can run any RCON command, including any kick, ban, restart or shutdown."
-      : permission === "monitor"
-        ? ": only commands that don't change the server's state."
-        : "";
-  return (
-    `Game controls and RCON (ADR 0043, the amendments for #383 and #391): ${granted}. ` +
-    `RCON: ${protocol} over ${protocol === "bercon" ? "UDP" : "TCP"} port ${rcon.port}` +
-    `${rcon.dialect === undefined ? "" : `, dialect ${rcon.dialect}`}, reachable ${where}.${sets}${reach}`
-  );
 }
 
 /**
