@@ -4,7 +4,14 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { PhpRuntimeSignals } from "@opscrew/detect";
-import type { AppBuild, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
+import { PECL_EXTENSIONS } from "@opscrew/iac-templates";
+import {
+  type AppBuild,
+  AppBuildSchema,
+  type DeployPlan,
+  PHP_RUNTIMES,
+  type ProjectFacts,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeFacts, portainerPlan, testPlan } from "../testing";
 import {
@@ -405,6 +412,97 @@ describe("designPhpBuild", () => {
     );
   });
 
+  it("leaves Swoole's own settings behind when the app moves to another runtime", () => {
+    const swoole = recorded({
+      builder: "generated-dockerfile",
+      phpRuntime: "swoole",
+      phpVersion: "8.4",
+      phpSwooleExtension: "openswoole",
+      phpTaskWorkers: 2,
+      phpWorkers: 3,
+    });
+    const app = {
+      signals: signals({ octane: { server: "swoole" }, swooleExtensions: ["openswoole"] }),
+      needs: { extensions: ["openswoole"] },
+      recorded: swoole,
+    } satisfies Partial<PhpBuildInput>;
+    for (const phpRuntime of PHP_RUNTIMES.filter((r) => r !== "swoole")) {
+      // OpsCrew has no openswoole for the other images, so the app stops requiring it.
+      const design = designPhpBuild(
+        input({ ...app, needs: { extensions: [] }, set: { phpRuntime } }),
+      );
+      expect(design.settings, phpRuntime).not.toHaveProperty("phpSwooleExtension");
+      expect(design.settings, phpRuntime).not.toHaveProperty("phpTaskWorkers");
+      expect(design.lines, phpRuntime).toEqual(
+        expect.arrayContaining([
+          "  - app.build.phpSwooleExtension: openswoole",
+          "  - app.build.phpTaskWorkers: 2",
+        ]),
+      );
+      // What the plan's own rule takes, and the settings every other runtime has too stay.
+      expect(
+        AppBuildSchema.safeParse(recorded({ builder: design.builder, ...design.settings })).success,
+        phpRuntime,
+      ).toBe(true);
+      if (phpRuntime !== "frankenphp") expect(design.settings.phpWorkers).toBe(3);
+    }
+    // On Swoole they stay, and one the user gives now with another runtime isn't dropped in
+    // silence: the plan's rule refuses it.
+    expect(designPhpBuild(input(app)).settings).toMatchObject({
+      phpSwooleExtension: "openswoole",
+      phpTaskWorkers: 2,
+    });
+    for (const given of [
+      { set: { phpRuntime: "php-fpm", phpTaskWorkers: 4 } },
+      {
+        set: { phpRuntime: "php-fpm" },
+        declared: { settings: { phpTaskWorkers: 4 }, file: "opscrew/declared.yaml" },
+      },
+    ] satisfies Partial<PhpBuildInput>[]) {
+      const { builder, settings } = designPhpBuild(
+        input({ ...app, needs: { extensions: [] }, ...given }),
+      );
+      expect(settings.phpTaskWorkers).toBe(4);
+      expect(AppBuildSchema.safeParse(recorded({ builder, ...settings })).success).toBe(false);
+    }
+  });
+
+  it("names the Swoole version OpsCrew installs when the app asks for one", () => {
+    const design = (
+      extension: "openswoole" | "swoole",
+      required: ("openswoole" | "swoole")[],
+      o: Partial<PhpBuildInput> = {},
+    ) =>
+      designPhpBuild(
+        input({
+          signals: signals({ octane: { server: "swoole" }, swooleExtensions: required }),
+          needs: { extensions: required },
+          set: { phpRuntime: "swoole", phpSwooleExtension: extension },
+          ...o,
+        }),
+      );
+    for (const [extension, title] of [
+      ["swoole", "Swoole"],
+      ["openswoole", "OpenSwoole"],
+    ] as const) {
+      const note = `OpsCrew installs ${title} ${PECL_EXTENSIONS[extension].version}: the version the app's Composer packages ask for (ext-${extension}) must allow it, or the image's build fails.`;
+      expect(design(extension, [extension]).lines).toContain(note);
+      // With the proposal too, but not on each design after that, nor to an app that asks for none.
+      expect(design(extension, [extension], { set: {} }).lines.at(-1)).toBe(note);
+      const after = design(extension, [extension], {
+        set: {},
+        recorded: recorded({
+          builder: "generated-dockerfile",
+          phpRuntime: "swoole",
+          phpVersion: "8.4",
+          phpSwooleExtension: extension,
+        }),
+      });
+      expect(after.lines).toEqual([]);
+      expect(design(extension, []).lines).toEqual([]);
+    }
+  });
+
   it("refuses Symfony's Tailwind binaries PHP-FPM's Alpine image can't run", () => {
     const symfony = (tailwind: { major?: number; binary: boolean }) =>
       input({
@@ -512,7 +610,7 @@ describe("designPhpBuild", () => {
           needs: { extensions: ["openswoole"] },
         }),
       ).lines;
-    expect(openswoole("8.4").slice(1)).toEqual([
+    expect(openswoole("8.4").slice(1, -1)).toEqual([
       "  app.build.builder: railpack → generated-dockerfile",
       "  + app.build.phpRuntime: swoole",
       "  + app.build.phpVersion: 8.4",

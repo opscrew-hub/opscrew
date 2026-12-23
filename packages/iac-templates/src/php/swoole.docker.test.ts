@@ -15,6 +15,8 @@
  * app's own settings, that outgoing TLS requests from coroutines run side by side under `HOOK_ALL`
  * (curl through the native curl hook, and PHP's streams), that a request in flight at `docker stop`
  * finishes with 200 before the container exits 0, and how long an idle container takes to stop.
+ * With Swoole, the image built with the app's Composer scripts skipped starts too: it has the
+ * package and provider lists Laravel would write to the read-only `/app`.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build: the build downloads the
  * pinned images, tini, the PECL tarballs and the Composer packages. A BuildKit builder named by
@@ -315,25 +317,44 @@ describe.skipIf(SKIP !== undefined)("the swoole image on Docker", () => {
     THIRTY_MINUTES,
   );
 
+  const optionsFor = (extension: PhpSwooleExtension): PhpSwooleOptions => ({
+    // The example locks Laravel 13, which needs PHP 8.4.
+    build: {
+      phpVersion: "8.4",
+      phpSwooleExtension: extension,
+      phpRequestTimeoutSeconds: DRAIN_SECONDS,
+      phpMemoryLimitMb: MEMORY_LIMIT_MB,
+    },
+    arch: process.arch === "arm64" ? "arm64" : "amd64",
+    facts: FACTS,
+    extensions: composerExtensions(context),
+    drainSeconds: DRAIN_SECONDS,
+    npmTokenFiles: [".npmrc"],
+  });
+
+  it(
+    "starts with the app's Composer scripts skipped, on a read-only /app",
+    async () => {
+      const options = optionsFor("swoole");
+      options.build = { ...options.build, phpSkipPostAutoloadScripts: true };
+      const tag = build(context, options);
+      const ls = ["run", "--rm", "--network=none", "--entrypoint=/bin/ls", tag];
+      expect(docker([...ls, "/app/bootstrap/cache"]).split("\n")).toEqual(
+        expect.arrayContaining(["packages.php", "services.php"]),
+      );
+      const name = await start(tag, renderPhpSwooleImage(options).env);
+      expect(JSON.parse(curl(name, "/smoke/info"))).toMatchObject({ uid: 10001, octane: true });
+      expect(stop(name).exitCode).toBe(0);
+    },
+    THIRTY_MINUTES,
+  );
+
   describe.each(["swoole", "openswoole"] as const)("with %s", (extension: PhpSwooleExtension) => {
     let tag = "";
     let options: PhpSwooleOptions;
 
     beforeAll(() => {
-      options = {
-        // The example locks Laravel 13, which needs PHP 8.4.
-        build: {
-          phpVersion: "8.4",
-          phpSwooleExtension: extension,
-          phpRequestTimeoutSeconds: DRAIN_SECONDS,
-          phpMemoryLimitMb: MEMORY_LIMIT_MB,
-        },
-        arch: process.arch === "arm64" ? "arm64" : "amd64",
-        facts: FACTS,
-        extensions: composerExtensions(context),
-        drainSeconds: DRAIN_SECONDS,
-        npmTokenFiles: [".npmrc"],
-      };
+      options = optionsFor(extension);
       tag = build(context, options);
     }, THIRTY_MINUTES);
 

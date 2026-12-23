@@ -144,6 +144,16 @@ describe("renderPhpRoadRunnerImage", () => {
     }
   });
 
+  it("stops the build of a Laravel app without laravel/octane, whose worker it starts", () => {
+    const check = "RUN [ -f /app/vendor/bin/roadrunner-worker ]";
+    const final = finalStage(render().dockerfile);
+    const at = final.findIndex((line) => line.startsWith(check));
+    expect(final[at]).toMatch(/composer require laravel\/octane.*exit 1/);
+    expect(at).toBeGreaterThan(final.indexOf("COPY --from=build /app /app"));
+    // An app with its own worker has no Octane.
+    expect(standalone().dockerfile).not.toContain("laravel/octane");
+  });
+
   it("copies OpsCrew's files after the app's, so its config replaces an .rr.yaml the app has", () => {
     const final = finalStage(render().dockerfile);
     const app = final.indexOf("COPY --from=build /app /app");

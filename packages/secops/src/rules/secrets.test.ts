@@ -1,12 +1,15 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Finding } from "@opscrew/contracts";
+import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   contextFor,
   expectNoFakeValues,
+  gitIn,
   gitRunner,
+  isolatedGit,
   keys,
   type MaterializedFixture,
   materialize,
@@ -542,34 +545,53 @@ describe("secrets/npm-registry-token", () => {
     }
   });
 
-  it("says a token in a file git doesn't track is only on this computer", async () => {
-    const line = `//npm.example.com/:_authToken=${fakeSecret("generic-password", "npm")}\n`;
-    fixture = await materialize("secrets/app");
-    await mkdir(path.join(fixture.dir, "web"), { recursive: true });
-    for (const file of [".npmrc", "web/.npmrc"]) {
-      await writeFile(path.join(fixture.dir, file), line);
-    }
-    await mkdir(path.join(fixture.dir, ".git"));
-    const context = await contextFor(fixture.dir, gitRunner(["web/.npmrc"]));
-    const findings = await scanWith(createSecretsScanner(), context);
-    const own = find(findings, "secrets/npm-registry-token", ".npmrc");
-    expect(own.severity).toBe("high");
-    expect(own.description).toBe(
-      ".npmrc holds a package registry's token. Git doesn't track the file: unless it was committed before, the token is only on this computer, and an image built from the repository doesn't have it.",
-    );
-    expect(own.remediation).toMatch(
-      /^Add \.npmrc to \.gitignore, so the token is never committed\. If it was committed before, revoke the token at the registry and make a new one\./,
-    );
-    expect(own.remediation).toContain("buildSecret: true");
-    const anyone = "Anyone with a copy of the repository";
-    const tracked = find(findings, "secrets/npm-registry-token", "web/.npmrc");
-    expect(tracked.description).toContain(anyone);
-    expect(tracked.remediation).toMatch(/^Revoke the token at the registry and make a new one\./);
-    // Without git to ask, and in Git's history, it may be in every copy.
-    const unknown = await scanWith(createSecretsScanner(), await contextFor(fixture.dir));
-    expect(find(unknown, "secrets/npm-registry-token", ".npmrc").description).toContain(anyone);
-    expect(findSecrets(".npmrc", line)[0]?.description).toContain(anyone);
-  });
+  it.skipIf(findExecutable("git") === undefined)(
+    "says a token in a file git doesn't track is only on this computer",
+    async () => {
+      const line = `//npm.example.com/:_authToken=${fakeSecret("generic-password", "npm")}\n`;
+      fixture = await materialize("secrets/app");
+      const { dir } = fixture;
+      for (const folder of [".", "web", "module", "nested"]) {
+        await mkdir(path.join(dir, folder), { recursive: true });
+        await writeFile(path.join(dir, folder, ".npmrc"), line);
+      }
+      // Two repositories inside this one, which commit theirs: one it records as a submodule.
+      for (const folder of ["module", "nested"]) {
+        await gitIn(
+          dir,
+          path.join(dir, folder),
+          ["init", "-q"],
+          ["add", "-A"],
+          ["commit", "-q", "-m", "a"],
+        );
+      }
+      await gitIn(dir, dir, ["init", "-q"], ["add", "web/.npmrc", "module"]);
+      const context = await contextFor(dir, isolatedGit(dir));
+      const findings = await scanWith(createSecretsScanner(), context);
+      const own = find(findings, "secrets/npm-registry-token", ".npmrc");
+      expect(own.severity).toBe("high");
+      expect(own.description).toBe(
+        ".npmrc holds a package registry's token. Git doesn't track the file: unless it was committed before, the token is only on this computer, and an image built from the repository doesn't have it.",
+      );
+      expect(own.remediation).toMatch(
+        /^Add \.npmrc to \.gitignore, so the token is never committed\. If it was committed before, revoke the token at the registry and make a new one\./,
+      );
+      expect(own.remediation).toContain("buildSecret: true");
+      const anyone = "Anyone with a copy of the repository";
+      const tracked = find(findings, "secrets/npm-registry-token", "web/.npmrc");
+      expect(tracked.description).toContain(anyone);
+      expect(tracked.remediation).toMatch(/^Revoke the token at the registry and make a new one\./);
+      for (const file of ["module/.npmrc", "nested/.npmrc"]) {
+        expect(find(findings, "secrets/npm-registry-token", file).description).toContain(anyone);
+      }
+      // Without git to ask, when it can't say, and in Git's history, it may be in every copy.
+      for (const runner of [undefined, gitRunner(["web/.npmrc"])]) {
+        const unknown = await scanWith(createSecretsScanner(), await contextFor(dir, runner));
+        expect(find(unknown, "secrets/npm-registry-token", ".npmrc").description).toContain(anyone);
+      }
+      expect(findSecrets(".npmrc", line)[0]?.description).toContain(anyone);
+    },
+  );
 
   it("reports a settings file git tracks that .gitignore matches", async () => {
     const secret = fakeSecret("generic-password", "npm");
