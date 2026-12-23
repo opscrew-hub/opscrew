@@ -41,7 +41,7 @@ class CliCanaryGitHub extends FakeGitHub implements CanaryGitHubApi {
   }> = [];
   nextRunId = 55;
 
-  async fileSha(_owner: string, _repo: string, path: string) {
+  override async fileSha(_owner: string, _repo: string, path: string) {
     const content = this.workflowFiles.get(path);
     return content === undefined ? undefined : gitBlobSha(content);
   }

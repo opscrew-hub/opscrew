@@ -101,10 +101,8 @@ async function writeTokenAtomically(filePath: string, token: string, seq: number
     await chmod(tmpPath, 0o600).catch(() => {
       // Windows does not support POSIX chmod bits.
     });
+    // The rename keeps the mode, and is the last step: a token that can be read is a finished refresh.
     await renameWithRetry(tmpPath, filePath);
-    await chmod(filePath, 0o600).catch(() => {
-      // Windows does not support POSIX chmod bits.
-    });
   } catch (error) {
     await rm(tmpPath, { force: true }).catch(() => {});
     throw error;
