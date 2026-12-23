@@ -5,7 +5,11 @@
  * policy, controller state, observations/metrics, sources/pricing, and current timestamp, and
  * returns the evaluator's deterministic decision. Zero filesystem, network, or Docker access.
  */
-import { AutoscalePolicySchema, CrashLoopRollbackPolicySchema } from "@opscrew/plan-schema";
+import {
+  AutoscalePolicySchema,
+  CrashLoopRollbackPolicySchema,
+  WorkerAutoscalePolicySchema,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 import {
   type AutoscaleControllerState,
@@ -22,6 +26,7 @@ import {
   type CrashLoopReleaseSources,
   evaluateCrashLoopRollback,
 } from "./crash-loop";
+import { evaluateWorkersRun, type WorkerDecision } from "./workers";
 
 const CrashLoopRequestSchema = z.strictObject({
   controller: z.literal("crash-loop"),
@@ -36,15 +41,30 @@ const CrashLoopRequestSchema = z.strictObject({
   nowMs: z.number(),
 });
 
-const AutoscaleRequestSchema = z.strictObject({
-  controller: z.literal("autoscale"),
-  policy: AutoscalePolicySchema,
+/** The workers' part of an autoscale request (feature 100). */
+const WorkersRequestSchema = z.strictObject({
+  policy: WorkerAutoscalePolicySchema,
   state: z.unknown(),
-  metrics: z.unknown(),
-  pricing: z.unknown(),
-  nowMs: z.number(),
-  lease: z.unknown().optional(),
+  readings: z.unknown(),
+  costs: z.unknown(),
 });
+
+const AutoscaleRequestSchema = z
+  .strictObject({
+    controller: z.literal("autoscale"),
+    /** The web copies' policy; absent when the recipe scales workers only. */
+    policy: AutoscalePolicySchema.optional(),
+    state: z.unknown().optional(),
+    metrics: z.unknown().optional(),
+    pricing: z.unknown().optional(),
+    workers: WorkersRequestSchema.optional(),
+    nowMs: z.number(),
+    lease: z.unknown().optional(),
+  })
+  .refine((req) => req.policy !== undefined || req.workers !== undefined, {
+    path: ["policy"],
+    message: "a web policy or a workers section is required",
+  });
 
 export const ControllerDecisionRequestSchema = z.discriminatedUnion("controller", [
   CrashLoopRequestSchema,
@@ -52,10 +72,15 @@ export const ControllerDecisionRequestSchema = z.discriminatedUnion("controller"
 ]);
 
 export type ControllerDecisionRequest = z.input<typeof ControllerDecisionRequestSchema>;
-export type ControllerDecision = CrashLoopDecision | AutoscaleDecision;
+export type ControllerDecision = CrashLoopDecision | AutoscaleDecision | WorkerDecision;
 
 export type ControllerDecisionResult =
-  | { ok: true; decision: ControllerDecision }
+  | {
+      ok: true;
+      decision: ControllerDecision;
+      /** With workers: what every other party of this run gets, none of them a change. */
+      others?: ControllerDecision[];
+    }
   | { ok: false; error: string };
 
 /**
@@ -81,13 +106,33 @@ export function evaluateControllerDecision(input: unknown): ControllerDecisionRe
     );
     return { ok: true, decision };
   }
-  const decision = evaluateAutoscaleDecision(
-    req.policy,
-    req.state as AutoscaleControllerState,
-    req.metrics as AutoscaleMetrics,
-    req.pricing as AutoscalePricing,
-    req.nowMs,
-    req.lease as AutoscaleLease | undefined,
-  );
-  return { ok: true, decision };
+  const lease = req.lease as AutoscaleLease | undefined;
+  const web =
+    req.policy === undefined
+      ? undefined
+      : evaluateAutoscaleDecision(
+          req.policy,
+          req.state as AutoscaleControllerState,
+          req.metrics as AutoscaleMetrics,
+          req.pricing as AutoscalePricing,
+          req.nowMs,
+          lease,
+        );
+  if (req.workers !== undefined) {
+    const { lastScaleAtMs } = (req.state ?? {}) as { lastScaleAtMs?: unknown };
+    return {
+      ok: true,
+      ...evaluateWorkersRun({
+        ...req.workers,
+        nowMs: req.nowMs,
+        lease,
+        web: web && {
+          decision: web,
+          lastScaleAtMs: typeof lastScaleAtMs === "number" ? lastScaleAtMs : undefined,
+        },
+      }),
+    };
+  }
+  if (web === undefined) return { ok: false, error: "Nothing to decide." };
+  return { ok: true, decision: web };
 }

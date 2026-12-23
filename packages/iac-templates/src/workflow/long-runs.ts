@@ -64,6 +64,23 @@ function blockEnd(steps: readonly string[], from: number): number {
   return end;
 }
 
+/** The `run: |` script of one `step` without its indentation, and where it is; none without one. */
+function scriptOf(
+  step: readonly string[],
+): { run: number; end: number; body: string[]; script: string } | undefined {
+  const run = step.findIndex((line) => line === "  run: |" || line === "- run: |");
+  if (run < 0) return undefined;
+  const end = blockEnd(step, run + 1);
+  const body = step.slice(run + 1, end).map((line) => line.slice(4));
+  while (body.at(-1) === "") body.pop();
+  return { run, end, body, script: `${body.join("\n")}\n` };
+}
+
+/** True when {@link moveLongRuns} moves `step`'s script to a file, where no expression may stay. */
+export function runsFromFile(step: readonly string[]): boolean {
+  return (scriptOf(step)?.script.length ?? 0) > MAX_RUN_LENGTH;
+}
+
 /**
  * Moves each `run: |` script of a job's `steps` (the step lines {@link run} and the job's steps
  * write: `- …` starts a step, `  key: …` is one of its keys, a script's lines are indented by four)
@@ -98,8 +115,8 @@ export function moveLongRuns(
     while (next < steps.length && !steps[next]?.startsWith("- ")) next++;
     const step = steps.slice(from, next);
     from = next;
-    const run = step.findIndex((line) => line === "  run: |" || line === "- run: |");
-    if (run < 0) {
+    const found = scriptOf(step);
+    if (found === undefined) {
       if (
         step.includes(`- uses: ${ACTIONS.checkout}`) ||
         step.includes(`  uses: ${ACTIONS.checkout}`)
@@ -108,10 +125,7 @@ export function moveLongRuns(
       out.push(...step);
       continue;
     }
-    const end = blockEnd(step, run + 1);
-    const body = step.slice(run + 1, end).map((line) => line.slice(4));
-    while (body.at(-1) === "") body.pop();
-    const script = `${body.join("\n")}\n`;
+    const { run, end, body, script } = found;
     if (script.length <= MAX_RUN_LENGTH) {
       out.push(...step);
       continue;
