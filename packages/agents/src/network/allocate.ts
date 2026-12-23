@@ -7,6 +7,8 @@ import {
   type Network,
   type NetworkMember,
   networkInterface,
+  type PoolSlot,
+  SERVER_ADDRESS_RANGE,
 } from "@opscrew/plan-schema";
 import {
   type KeyMaker,
@@ -23,8 +25,8 @@ const RANGES = 2048;
 /** The first address of 10.200.0.0/13, as a number. */
 const RANGES_START = ipv4Number("10.200.0.0");
 /** Extra servers take `.2` to `.99`; devices `.100` to `.254`. */
-const FIRST_SERVER = 2;
-const FIRST_DEVICE = 100;
+const FIRST_SERVER: number = SERVER_ADDRESS_RANGE.first;
+const FIRST_DEVICE: number = SERVER_ADDRESS_RANGE.last + 1;
 const LAST_HOST = 254;
 
 /** An IPv4 address as a number. */
@@ -127,7 +129,7 @@ function freePort(facts: NetworkHostFacts): number {
  * whose other interfaces are the networks of the environments it already serves). An existing
  * network keeps its range, devices, grants, public SSH and every kept member's address, port and
  * public key; a server no longer in the plan, or a monitoring server it no longer sends to, leaves
- * it.
+ * it. A new member never takes the address of a slot of the plan's pool (100).
  * @throws Error when a new member is on a server the user owns, or is the outside member, and its
  * facts are missing.
  */
@@ -135,7 +137,11 @@ export function allocateNetwork(
   plan: Pick<
     DeployPlan,
     "app" | "environment" | "target" | "servers" | "network" | "observability"
-  >,
+  > & {
+    readonly scaling?:
+      | { readonly pool?: { readonly slots?: readonly PoolSlot[] | undefined } | undefined }
+      | undefined;
+  },
   facts: Readonly<Record<string, NetworkHostFacts>>,
   keys: KeyMaker = x25519KeyPair,
   psk: PskMaker = wireGuardPresharedKey,
@@ -159,7 +165,8 @@ export function allocateNetwork(
       .filter((m) => servers.some((s) => s.name === m.name))
       .map((m) => [m.name, m]),
   );
-  const taken = new Set([...kept.values()].map((m) => hostOf(m.address)));
+  const slots = (plan.scaling?.pool?.slots ?? []).filter((s) => inRange(range, s.address));
+  const taken = new Set([...kept.values(), ...slots].map((m) => hostOf(m.address)));
   const privateKeys: Record<string, string> = {};
   const members = servers.map(({ name, needsFacts }) => {
     const member = kept.get(name);
@@ -207,6 +214,71 @@ export function allocateNetwork(
     privateKeys,
     presharedKeys,
   };
+}
+
+/** True for an address of the `/24` `range`. */
+function inRange(range: string, address: string): boolean {
+  return hostAddress(range, hostOf(address)) === address;
+}
+
+/**
+ * The places on `network` of the servers a pool creates (100): each of `names` keeps its slot of
+ * `current`, with its public key, while no member has that address, and a new one gets the first
+ * address for servers that is free. A slot of another name leaves, but no new name gets its
+ * address, nor one a member or device had in `before`, the network before this design: until
+ * `provision` ran, that server may still be there, and the controller would take one for the other.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when servers' addresses are all taken.
+ */
+export function allocatePoolSlots(
+  network: Pick<Network, "range" | "members">,
+  names: readonly string[],
+  current: readonly PoolSlot[],
+  before?: Pick<Network, "members" | "devices">,
+): PoolSlot[] {
+  const { range } = network;
+  if (range === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Copies on demand need OpsCrew's WireGuard network: their servers can't join Tailscale or Headscale.",
+      {
+        hint: 'Remove network.mesh from the plan, or use poolMode: "kept", then run `opscrew design` again.',
+      },
+    );
+  }
+  const taken = new Set(network.members.map((m) => hostOf(m.address)));
+  const kept = new Map<string, PoolSlot>();
+  for (const slot of current) {
+    const host = hostOf(slot.address);
+    if (!names.includes(slot.name) || kept.has(slot.name) || taken.has(host)) continue;
+    if (!inRange(range, slot.address) || host < FIRST_SERVER || host >= FIRST_DEVICE) continue;
+    kept.set(slot.name, slot);
+    taken.add(host);
+  }
+  const fresh = names.filter((name) => !kept.has(name)).length;
+  const fits = (used: ReadonlySet<number>) => {
+    const inUse = [...used].filter((host) => host >= FIRST_SERVER && host < FIRST_DEVICE).length;
+    return FIRST_DEVICE - FIRST_SERVER - inUse >= fresh;
+  };
+  const fitsLater = fits(taken);
+  for (const { address } of [...current, ...(before?.members ?? []), ...(before?.devices ?? [])]) {
+    if (inRange(range, address)) taken.add(hostOf(address));
+  }
+  if (fitsLater && !fits(taken)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The private network ${range} has too few free addresses for the new copies on demand: the others are still addresses of servers that leave, until those are gone. plan.yaml was not changed.`,
+      {
+        hint: "Take the new copies out of the plan, run `opscrew design` and `opscrew provision`, which removes those servers, then add the copies and run `opscrew design` again.",
+      },
+    );
+  }
+  return names.map((name) => {
+    const slot = kept.get(name);
+    if (slot !== undefined) return slot;
+    const host = freeServerHost(range, taken, FIRST_SERVER, name);
+    taken.add(host);
+    return { name, address: hostAddress(range, host) };
+  });
 }
 
 /**

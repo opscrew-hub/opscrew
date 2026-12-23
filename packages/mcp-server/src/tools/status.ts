@@ -3,6 +3,7 @@ import {
   type ComponentStatusOptions,
   cloudflareMoveStatus,
   componentStatusReport,
+  createdCopiesLine,
   imageStatusLines,
   moveInProgress,
   type PhaseDeps,
@@ -134,6 +135,7 @@ function scalingOf(plan: DeployPlan):
   const workerCopies = Object.fromEntries(
     workers.map((worker) => [worker.name, workerServers(worker)]),
   );
+  const onDemand = createdCopiesLine(plan);
   const lines = [
     webs.length > 1 || stage !== undefined
       ? `Scaling: ${webs.length} ${webs.length === 1 ? "web server" : "web servers"} (${webs.join(", ")}; ${lbLabel}).`
@@ -143,6 +145,7 @@ function scalingOf(plan: DeployPlan):
       : [
           `Worker copies: ${workers.map((worker) => `${worker.name} on ${workerServers(worker).join(", ")}`).join("; ")}.`,
         ]),
+    ...(onDemand === undefined ? [] : [onDemand]),
   ];
   return {
     lines,
