@@ -1,10 +1,16 @@
 import type { ComputeOffer, Money } from "@opscrew/contracts";
 
 /** When the static fallback price table was verified against `GET /v4/linode/types`. */
-export const STATIC_PRICES_AS_OF = "2026-11-29T00:00:00.000Z";
+export const STATIC_PRICES_AS_OF = "2026-12-23T00:00:00.000Z";
 
-/** Approximate backup addon percentage (~$2.50 on $12, $5 on $24, $10 on $48 = 20.8%). */
+/**
+ * Automated backups as a share of a Shared CPU plan's price ($2.50 on $12, $5 on $24: 20.8%), only
+ * for an offer without its own `backupsMonthly`: Dedicated CPU plans' backups cost about 14%.
+ */
 export const STATIC_BACKUP_PERCENT = 21;
+
+/** When the Custom Image rate was read. */
+export const SNAPSHOT_PRICE_AS_OF = "2026-11-29T00:00:00.000Z";
 
 /** Custom Image (snapshot) storage rate: $0.10/GB/month uncompressed (Akamai TechDocs). */
 export const SNAPSHOT_PER_GB_MONTH: Money = { amount: 0.1, currency: "USD" };
@@ -38,6 +44,8 @@ interface StaticPlan {
   cpuType: "shared" | "dedicated";
   monthly: number;
   hourly: number;
+  /** The plan's Backups add-on (`addons.backups.price.monthly`), USD a month. */
+  backupsMonthly: number;
 }
 
 const STATIC_PLANS: readonly StaticPlan[] = [
@@ -50,6 +58,7 @@ const STATIC_PLANS: readonly StaticPlan[] = [
     cpuType: "shared",
     monthly: 5,
     hourly: 0.0075,
+    backupsMonthly: 2,
   },
   {
     id: "g6-standard-1",
@@ -60,6 +69,7 @@ const STATIC_PLANS: readonly StaticPlan[] = [
     cpuType: "shared",
     monthly: 12,
     hourly: 0.018,
+    backupsMonthly: 2.5,
   },
   {
     id: "g6-standard-2",
@@ -70,6 +80,7 @@ const STATIC_PLANS: readonly StaticPlan[] = [
     cpuType: "shared",
     monthly: 24,
     hourly: 0.036,
+    backupsMonthly: 5,
   },
   {
     id: "g6-standard-4",
@@ -80,6 +91,7 @@ const STATIC_PLANS: readonly StaticPlan[] = [
     cpuType: "shared",
     monthly: 48,
     hourly: 0.072,
+    backupsMonthly: 10,
   },
   {
     id: "g6-standard-6",
@@ -90,6 +102,7 @@ const STATIC_PLANS: readonly StaticPlan[] = [
     cpuType: "shared",
     monthly: 96,
     hourly: 0.144,
+    backupsMonthly: 20,
   },
   {
     id: "g6-dedicated-2",
@@ -100,6 +113,7 @@ const STATIC_PLANS: readonly StaticPlan[] = [
     cpuType: "dedicated",
     monthly: 36,
     hourly: 0.054,
+    backupsMonthly: 5,
   },
   {
     id: "g6-dedicated-4",
@@ -110,6 +124,7 @@ const STATIC_PLANS: readonly StaticPlan[] = [
     cpuType: "dedicated",
     monthly: 72,
     hourly: 0.108,
+    backupsMonthly: 10,
   },
   {
     id: "g6-dedicated-8",
@@ -120,6 +135,7 @@ const STATIC_PLANS: readonly StaticPlan[] = [
     cpuType: "dedicated",
     monthly: 144,
     hourly: 0.216,
+    backupsMonthly: 20,
   },
 ];
 
@@ -147,6 +163,7 @@ export function staticLinodeOffers(location?: string): ComputeOffer[] {
         monthly: { amount: plan.monthly, currency: "USD" },
         billing: "hourly",
         hourly: { amount: plan.hourly, currency: "USD" },
+        backupsMonthly: { amount: plan.backupsMonthly, currency: "USD" },
         pricesIncludeVat: false,
         deprecated: false,
         available: true,

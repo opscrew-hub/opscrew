@@ -264,7 +264,7 @@ describe("runAdvise: one server", () => {
       github: new FakeAdviseGitHub(),
     });
     const report = await runAdvise(s.deps, plan, s.options);
-    // Contabo's V153 saves €0.49 on the cx23, less than 10% of its price.
+    // Contabo's V153 costs more than the cx23.
     expect(report.proposals).toEqual([]);
     expect(report.checked.length).toBeGreaterThan(5);
   });

@@ -21,6 +21,9 @@ netcup differs from hourly cloud providers in ways OpsCrew must surface plainly 
 - **Monthly contracts and 1M setup fee:** plans are billed on 1-, 12-, or 24-month terms with no
   hourly billing. A 1-month flexible contract carries a `€4.20` net (`€5.00` incl. 19% VAT) setup
   fee; 12M/24M contracts have `€0` setup fee.
+  **Correction (2026-12-23):** the 1-month contract has no setup fee any more, and the public IPv4
+  address costs `€0.50` net a month beside the plan (research R1, section 3). This also replaces the
+  setup fee and the catalogue date in US1's scenario 2 and in FR-6305.
 - **No official Terraform/OpenTofu provider:** OpsCrew manages the adopted server, SSH key,
   hypervisor firewall policy, and snapshots through its own audited TypeScript SCP connector backed
   by hash-approved `terraform_data` descriptors (ADR 0029 D8, D10, and D14).
@@ -152,7 +155,8 @@ approved server ID, and CCP cancellation instructions.
   hash-bound approval for every mutation and `allowDestroy` + typed confirmation on teardown.
 - **FR-6305 (Static Catalog & Pricing):** Provide verified G12.5 x86 VPS, ARM64 VPS, and Root
   Server static catalog (`pricesAsOf: "2026-12-06"`, EUR net excl. VAT, 1M flexible baseline,
-  `setupFee: 4.20`, locations `NUE`, `VIE`, `AMS`, `MNZ`, `SIN`, `EU`).
+  `setupFee: 4.20`, locations `NUE`, `VIE`, `AMS`, `MNZ`, `SIN`, `EU`). **Correction (2026-12-23):**
+  `pricesAsOf: "2026-12-23"`, no `setupFee`, and `ipv4Monthly: 0.50` in the extras.
 - **FR-6306 (Generated Artifacts & Guide):** Add `docs/guide/netcup.md`, run `pnpm gen:providers`,
   update Alloy masking snapshots if redaction patterns are added, and pass
   `node scripts/provider-fixture-smoke.mjs` and `pnpm check`.

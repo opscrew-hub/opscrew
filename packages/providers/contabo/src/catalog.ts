@@ -27,7 +27,11 @@ export class StaticContaboCatalog implements ComputeCatalog {
           cpuType: "shared",
           architecture: "x86",
           location: region,
-          monthly: { amount: plan.monthly, currency: "EUR" },
+          monthly: {
+            // In whole cents: 6.4 + 2.5 isn't exactly 8.9 in floating point.
+            amount: Math.round((plan.monthly + plan.locationFees[region]) * 100) / 100,
+            currency: "EUR",
+          },
           billing: "monthly",
           pricesIncludeVat: false,
           deprecated: false,
@@ -46,7 +50,7 @@ export class StaticContaboCatalog implements ComputeCatalog {
 
   /** Snapshots included up to each offer's count; no provider backups; IPv4 in the price. */
   async extras(location: string): Promise<ProviderExtras> {
-    if (!STATIC_REGIONS.includes(location)) {
+    if (!STATIC_REGIONS.some((region) => region === location)) {
       throw new OpsCrewError("INVALID_INPUT", `Unknown Contabo region: ${location}.`, {
         hint: `Use one of ${STATIC_REGIONS.join(", ")}.`,
       });
