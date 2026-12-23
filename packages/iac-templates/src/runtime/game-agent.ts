@@ -301,6 +301,15 @@ export function checkGameServerAgent(plan: DeployPlan): void {
       },
     );
   }
+  if (agent.rcon?.dialect !== undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "This version of OpsCrew's game agent can't take gameServer.agent.rcon.dialect yet.",
+      {
+        hint: `Remove rcon from gameServer.agent in ${planFilePath(plan)} (or, with console: rcon, its dialect and protocol), then run \`opscrew provision\` again.`,
+      },
+    );
+  }
   if (agent.rcon?.protocol !== undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",

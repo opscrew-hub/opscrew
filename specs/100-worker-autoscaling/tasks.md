@@ -37,7 +37,9 @@
     `packages/agents/src/status/**` where they name the autoscaler, and their tests
   - **Accept:** decisions 2, 4, 6 and 8; FR-10001, FR-10002, FR-10005, FR-10006, FR-10011, FR-10014
     and FR-10015; SC-10001 to SC-10003. The script runs in tests against fake `docker` and `ssh`. A
-    command that prints a secret leaves it in no log, alert or state file.
+    command that prints a secret leaves it in no log, alert or state file. A first job after the
+    last copy stopped waits for one reading, not for the cooldown; the approval, design and the
+    guide say the same.
   - **Effort:** xhigh.
 - [ ] T10007 Design, status and the guide (after T10006)
   - **Owns:** `packages/agents/src/design/scaling.ts` and the design call for it,
@@ -53,7 +55,9 @@
   - **Accept:** a death within the service's own stop grace period plus a margin of its stop signal
     is no `container_event`, up to the longest grace period the plan allows. `status` gives, per
     service, how many of its containers run and whether autoscaling stopped it on purpose, in
-    optional fields that older readers ignore. An app without scaling reports as before.
+    optional fields that older readers ignore. An app without scaling reports as before. The agent
+    reads the controller's state through a read-only mount, and says that copies on other servers
+    are unknown to it.
   - **Effort:** medium.
 
 - [ ] T10010 Verify, advise and the scheduled check know the scaling setups (after T10009, for
@@ -90,21 +94,78 @@
     - Servers a controller creates on demand: `status` and `advise` say how many run and what they
       cost. `secure` and the disk check either cover them or say plainly that they don't.
     - Load balancers and ECS autoscaling: a test shows that `drift` names a changed setting.
+    - A copy on another release than `app` is named by `status` and `verify`. `drift` lists what is in
+      the pool's project. For an app at a provider without `controllerToken`, `advise` prices a pool
+      at one that has it; no move is needed.
     - A plan without scaling gives the same results and files as before.
   - **Effort:** high.
 
-## Wave 2: servers on demand (its own pull request)
+## Before 0.2.18: what the architecture review found
 
-- [ ] T10008 Worker servers created and deleted by the controller (after Wave 1)
-  - **Owns:** `packages/connectors/ssh-host/src/autoscale-pool.ts`,
-    `packages/agents/src/provision/autoscale-pool.ts`, `packages/iac-templates/src/infra/pool.ts`,
-    the refusal in plan-schema, and their tests
-  - **Accept:** decision 9 and FR-10010. A server is deleted only after its worker is seen stopped.
-    The live test's steps and cost are in the pull request, for the founder to run.
+- [ ] T10013 Moves refuse copies on other servers (its own pull request, first)
+  - **Owns:** `packages/agents/src/{retarget,move,cloudflare-move}/**`, their tests,
+    `docs/guide/{retarget,split-placement,cloudflare-move}.md`
+  - **Accept:** decision 11. Nothing changes before the refusal, which says how to scale back. After
+    a move, the scheduled check's secret names every server.
+  - **Effort:** medium.
+- [ ] T10014 One hold and the copy's lock (after Wave 1)
+  - **Owns:** `packages/core/src/holds.ts`,
+    `packages/connectors/ssh-host/src/{autoscale,autoscale-workers,crash-loop,copy-control,app-control}.ts`,
+    `packages/agents/src/{app-control,replica,rotate,snapshot}/**`,
+    `packages/iac-templates/src/workflow/**` where they name a marker, and their tests
+  - **Accept:** points 1 and 2 of the amendment. A test finds the same check in every rendered
+    script. `opscrew stop` stops `app` first. A promotion holds the app and leaves idle copies
+    stopped. `renderSerialCopyRollbackScript` and the copy command's `rollback`, which nothing uses, go.
+    A copy without figures that blocks a scale-out alerts.
+  - **Effort:** high.
+- [ ] T10015 A controller that doesn't run is seen (after T10014)
+  - **Owns:** the controllers' scripts for the run line, `packages/agents/src/status/controllers.ts`,
+    `packages/iac-templates/check/**`, their tests
+  - **Accept:** point 3. `status` shows the last run, why it waited and a pause. A lasting refusal is
+    logged when it starts and then once an hour.
+  - **Effort:** medium.
+- [ ] T10016 The plan and the guides say what is built
+  - **Owns:** `packages/plan-schema/src/{controller-policies,placement}.ts`,
+    `packages/agents/src/provision/crash-loop.ts`, `packages/agents/src/design/scaling.ts`, their
+    tests, `docs/guide/{scaling,rollback,start-stop}.md`
+  - **Accept:** `on-demand` is refused for the web too until T10008. The crash-loop install refuses
+    worker copies on other servers. Decision 10. Design warns when `scaleInBelow` is at least half
+    of `scaleOutAbove`. The guide says CPU is per core, and to run `opscrew provision` after 0.2.18.
+    `request_latency_ms`, accepted and then refused, goes from the schema.
+  - **Effort:** medium.
+
+## Wave 2: servers on demand
+
+- [ ] T10017 (shared: plan-schema, contracts) The pool in the plan (after T10016)
+  - **Accept:** the amendment's points 7 to 9 and 12: provider, location and sizes, slots in the
+    network, the most it can cost, and one function for all copies, which each command there uses.
+  - **Effort:** high.
+- [ ] T10018 Hetzner's calls and probe (after T10017)
+  - **Accept:** list, create, delete, price and probe as one contract in `packages/contracts`. Points 5
+    and 13, DNS zones and Storage Boxes included. The OpenTofu pool root, its script and its
+    passphrase are removed.
+  - **Effort:** high.
+- [ ] T10019 The pool program (after T10018)
+  - **Accept:** points 4 to 7 against a fake provider: a lost answer, a failed create, a failed
+    delete, an outage, a wrong clock, every file on `app` lost, and a price that rose.
   - **Effort:** xhigh.
+- [ ] T10020 A created copy (after T10019)
+  - **Accept:** points 10 and 11. A deploy during a create, and a rotation, end with every copy on
+    the right release and settings.
+  - **Effort:** xhigh.
+- [ ] T10021 Removal, `destroy`, `status` and `drift` (after T10019)
+  - **Accept:** points 15 and 16. A deletion that fails keeps the token and names what remains.
+  - **Effort:** high.
+- [ ] T10008 Web and worker servers on demand (after T10017 to T10021)
+  - **Accept:** decision 9, FR-10010 and point 14. `on-demand` is accepted. The live test at
+    Hetzner comes after the release (the founder, 2026-12-23): its steps and cost are in the pull
+    request, and `docs/e2e-coverage.md` says "Not tested live". Until then the rehearsal (point 14)
+    proves on each user's own account that a server can be made and deleted.
+  - **Effort:** high.
 
 ## Wave 3: servers on demand at every hourly provider (for 0.2.18; the founder, 2026-12-23)
 
+Hetzner, Scaleway and the others below follow one contract (T10018).
 Today only Hetzner declares `controllerToken`. DigitalOcean, IONOS, Kamatera, Linode, OVHcloud
 (public cloud), Scaleway, UpCloud and Vultr also bill by the hour with no setup fee.
 
@@ -118,16 +179,16 @@ Today only Hetzner declares `controllerToken`. DigitalOcean, IONOS, Kamatera, Li
 - [ ] T10012 Add on-demand servers for each provider T10011 clears (after T10008 and T10011)
   - **Owns:** those packages under `packages/providers/`, their tests, `docs/guide/scaling.md` and
     `docs/e2e-coverage.md`
-  - **Accept:** ADR 0042 D3 and D5 hold unchanged: `controllerToken`, the token's probe and the
-    pool's resources, as Hetzner has them. A token that reaches anything outside its pool is
+  - **Accept:** `controllerToken`, with T10018's calls, its probe and the
+    rehearsal. A token that reaches anything outside its pool is
     refused. The live tests come
     after the release (the founder, 2026-12-23): their steps and cost are in the pull request, and
     each provider gets its "Not tested live" row in `docs/e2e-coverage.md`, as usual. The probe is what protects the
     user until then, so any answer it doesn't expect stops the install.
   - **Order (research.md):** Scaleway, OVHcloud and UpCloud, which have a boundary inside the user's
     account; then DigitalOcean with a team of its own for the pool, and IONOS with a data centre of
-    its own. Linode and Vultr need a second account for the pool: decided after the architecture
-    review. Kamatera documents no way to limit a key, so it stays out.
+    its own. Linode, Vultr and Kamatera get no pool of their own: an app there uses a pool at a
+    provider that has one (ADR 0042, 2026-12-23, point 8).
   - **The probe** also takes a real server outside the pool, found with the provisioning
     credential, and requires the controller's credential to be refused on it. An empty list proves
     nothing. It refuses an owner's or administrator's credential.
