@@ -284,6 +284,22 @@ describe("planning the uptime-report step", () => {
     }
   });
 
+  it("names the entry in the title as it's given: the repository's own name, not its id (102)", () => {
+    const enable = { ...REPORT, entry: "acme.2FMy.20Project/web/shop/prod" };
+    const named = planUptimeReport({
+      app: "shop",
+      facts: NO_FACTS,
+      enable,
+      name: "acme/My Project/web/shop/prod",
+    });
+    expect(stepOf(named).title).toContain("checks of acme/My Project/web/shop/prod to");
+    expect(stepOf(named).params.entry).toBe(enable.entry);
+    const plain = planUptimeReport({ app: "shop", facts: NO_FACTS, enable: REPORT, name: ENTRY });
+    expect(hostPlanHash(plain)).toBe(
+      hostPlanHash(planUptimeReport({ app: "shop", facts: NO_FACTS, enable: REPORT })),
+    );
+  });
+
   it("refuses settings that are not valid before anything is planned", () => {
     for (const enable of [
       { ...REPORT, url: "https://example.com/report" },

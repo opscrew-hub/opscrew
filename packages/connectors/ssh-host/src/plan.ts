@@ -5157,6 +5157,8 @@ export function planUptimeReport(options: {
   facts: UptimeReportFacts;
   enable?: z.input<typeof DesiredUptimeReportSchema>;
   disable?: { entry: string };
+  /** `enable`'s entry as the plan's words name it (default: as it is). */
+  name?: string;
 }): HostPlan {
   const { app, enable, disable } = options;
   if ((enable === undefined) === (disable === undefined)) {
@@ -5177,7 +5179,7 @@ export function planUptimeReport(options: {
       "The uptime report's settings are not valid",
       "Make the plan again with OpsCrew; if this keeps happening, report it.",
     );
-    item = uptimeReportStep(facts, app, report);
+    item = uptimeReportStep(facts, app, report, options.name);
   } else {
     const entry = parseInput(
       DesiredUptimeReportSchema.shape.entry,

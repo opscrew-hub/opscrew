@@ -187,16 +187,31 @@ function decodeSegment(text: string): string {
   }
 }
 
+/** An id's parts, with the owner and the repository under their own names. */
+function nameParts(id: string): string[] {
+  const parts = id.split("/");
+  const encoded = (parts[0] ?? "").search(ENCODED_BYTE) !== -1;
+  return encoded ? [...parts.slice(0, 2).map(decodeSegment), ...parts.slice(2)] : parts;
+}
+
+/** An entry's id with the repository under its own name: `acme/My Project/web/shop/prod`. */
+export function uptimeName(id: string): string {
+  return nameParts(id).join("/");
+}
+
+/** The id in an entry's key. */
+function idOf(key: string): string {
+  return key.slice(ENTRY_PREFIX.length);
+}
+
 /**
  * An entry's id (`<owner>/<repo>/<app>/<env>`, or its key) in words: `owner/repo (env)`, with the
  * app when it is not the repository's name, and the repository under its own name
  * ({@link uptimeRepository}).
  */
 export function uptimeLabel(idOrKey: string): string {
-  const id = idOrKey.startsWith(ENTRY_PREFIX) ? idOrKey.slice(ENTRY_PREFIX.length) : idOrKey;
-  const parts = id.split("/");
-  const encoded = (parts[0] ?? "").search(ENCODED_BYTE) !== -1;
-  const [owner, repo] = encoded ? parts.slice(0, 2).map(decodeSegment) : parts;
+  const parts = nameParts(idOrKey.startsWith(ENTRY_PREFIX) ? idOf(idOrKey) : idOrKey);
+  const [owner, repo] = parts;
   const environment = parts.at(-1);
   const app = parts.slice(2, -1).join("/");
   return app === repo

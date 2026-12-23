@@ -82,6 +82,7 @@ export {
   type UptimeState,
   uptimeEntryKey,
   uptimeLabel,
+  uptimeName,
   uptimeReportKey,
   uptimeRepository,
   uptimeSecretName,

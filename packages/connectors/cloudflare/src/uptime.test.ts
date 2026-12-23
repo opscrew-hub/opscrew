@@ -16,6 +16,7 @@ import {
   type UptimeFacts,
   uptimeEntryKey,
   uptimeLabel,
+  uptimeName,
   uptimeReportKey,
   uptimeRepository,
   uptimeSecretName,
@@ -122,6 +123,7 @@ describe("a repository in an entry and its id (102)", () => {
     const repo = repository.slice(repository.lastIndexOf("/") + 1);
     expect(uptimeLabel(`${written}/${repo}/prod`)).toBe(`${repository} (prod)`);
     expect(uptimeLabel(`${written}/shop/prod`)).toBe(`${repository} (shop, prod)`);
+    expect(uptimeName(`${written}/shop/prod`)).toBe(`${repository}/shop/prod`);
   });
 
   it("shows an id it can't read back as it is", () => {

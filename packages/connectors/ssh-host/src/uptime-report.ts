@@ -848,12 +848,14 @@ function setupText(app: string, report: DesiredUptimeReport, packages: string): 
 /**
  * The `uptime-report` step that installs `report` of `app` on the server (`facts`): in place when
  * the shared files are this version's (or newer), the instance's config and key are as planned,
- * root's and 0600, its timer runs, and `curl` and `openssl` are there.
+ * root's and 0600, its timer runs, and `curl` and `openssl` are there. `name` is the entry in the
+ * title, with the repository's own name.
  */
 export function uptimeReportStep(
   facts: UptimeReportFacts,
   app: string,
   report: DesiredUptimeReport,
+  name: string = report.entry,
 ): HostStep {
   const instance = uptimeReportInstance(report.entry);
   const packages = [
@@ -874,7 +876,7 @@ export function uptimeReportStep(
     own.timer.active;
   return {
     id: "uptime-report",
-    title: `Report this server's checks of ${report.entry} to the Cloudflare uptime Worker (every 5 minutes, sent on a change and once a day)`,
+    title: `Report this server's checks of ${name} to the Cloudflare uptime Worker (every 5 minutes, sent on a change and once a day)`,
     state: inPlace ? "in-place" : "change",
     scope: "app",
     reason: inPlace ? "Already running." : setupText(app, report, packages),
