@@ -19,7 +19,13 @@ import {
 } from "@opscrew/core";
 import type { DeployPlan, MailServer } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { mailDnsPlanFile, mailDnsRecords } from "../domain/mail-dns";
+import {
+  mailDnsPlanFile,
+  mailDnsRecords,
+  type ReplacedRecord,
+  readReplacedRecords,
+  replacedText,
+} from "../domain/mail-dns";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import type { ProvisionServices } from "../provision/types";
 import { requestApproval } from "../shared/approvals";
@@ -38,11 +44,27 @@ interface MailRemovalPlan {
 
 /** A mail server's records as the teardown treats them. */
 export interface MailDnsRemoval {
-  plan: MailRemovalPlan;
-  hash: string;
-  client: Pick<CloudflareClient, "listDnsRecords" | "deleteRecord">;
-  /** Said under "What remains". */
+  /** What goes; none when OpsCrew can't reach the domain's records. */
+  removal?: {
+    plan: MailRemovalPlan;
+    hash: string;
+    client: Pick<CloudflareClient, "listDnsRecords" | "deleteRecord">;
+  };
+  /** The user's records that were there before the mail server's, and how to put them back. */
+  before: string[];
+  /** Said under "What remains", beside `before`. */
   left: string[];
+}
+
+/** What a record was before the mail server's took its place, and how to put it back. */
+function putBackText(record: ReplacedRecord): string {
+  const { role, name } = record;
+  const was = replacedText(record);
+  const on = record.at.slice(0, 10);
+  if (role === "SPF") {
+    return `The SPF record at ${name} was \`${record.was[0]?.content ?? ""}\` until ${on}, when OpsCrew added the mail server to it. OpsCrew doesn't put it back: once nothing sends through the mail server, set the record to that text again where the DNS of the domain is.`;
+  }
+  return `${role === "MX" ? "Mail for the domain went elsewhere" : `The ${role} record was another`} until ${on}: ${was}. OpsCrew doesn't put ${record.was.length > 1 ? "those records" : "that record"} back: ${role === "MX" ? "to have mail arrive there again" : "if you still need it"}, create ${record.was.length > 1 ? "them" : "it"} again where the DNS of the domain is, without a proxy.`;
 }
 
 const line = (r: { type: string; name: string; content: string }) =>
@@ -50,9 +72,10 @@ const line = (r: { type: string; name: string; content: string }) =>
 
 /** The records at the mail server's names: OpsCrew's own, which go, and the ones that stay. */
 async function readRecords(
-  client: MailDnsRemoval["client"],
+  client: Pick<CloudflareClient, "listDnsRecords">,
   zoneId: string,
   mail: MailServer,
+  replaced: readonly ReplacedRecord[],
 ): Promise<{ ours: MailRemovalPlan["records"]; left: string[] }> {
   const ours: MailRemovalPlan["records"] = [];
   const left: string[] = [];
@@ -69,6 +92,8 @@ async function readRecords(
         seen.add(there.id);
         ours.push(item);
       } else if (names || (record.role === "SPF" && /^v=spf1 mx\s/i.test(content))) {
+        // What the SPF record said before is told with how to put it back.
+        if (replaced.some(({ role }) => role === "SPF" && record.role === role)) continue;
         seen.add(there.id);
         left.push(
           `The DNS record ${line(item)}, which OpsCrew didn't make${record.role === "SPF" ? " (it may have added `mx` to it for the mail server)" : ""}: change it on Cloudflare if nothing else needs it.`,
@@ -89,30 +114,42 @@ export async function planMailDnsRemoval(
   services: Pick<ProvisionServices, "sharedCloudflare">,
 ): Promise<MailDnsRemoval | undefined> {
   const mail = plan.mailServer;
-  if (mail === undefined || plan.dns.provider !== "cloudflare") return undefined;
+  if (mail === undefined) return undefined;
+  let replaced: ReplacedRecord[] = [];
+  try {
+    replaced = await readReplacedRecords(deps.paths);
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    deps.reporter.warn(error.message);
+  }
+  const before = replaced.map(putBackText);
+  const nothing = before.length > 0 ? { before, left: [] } : undefined;
+  if (plan.dns.provider !== "cloudflare") return nothing;
   try {
     const client = sharedCloudflareClient(deps, services);
     const zone = await client.findZone(mail.domain);
-    if (!zone) return undefined;
-    const { ours, left } = await readRecords(client, zone.id, mail);
+    if (!zone) return nothing;
+    const { ours, left } = await readRecords(client, zone.id, mail, replaced);
     const removal: MailRemovalPlan = {
       action: "mail-dns-removal",
       app: plan.app.name,
       zoneId: zone.id,
       records: ours,
     };
-    return { plan: removal, hash: sha256Hex(canonicalJson(removal)), client, left };
+    const hash = sha256Hex(canonicalJson(removal));
+    return { removal: { plan: removal, hash, client }, before, left };
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     deps.reporter.warn(
       `OpsCrew could not read the mail domain's DNS records, so it leaves them: ${error.message}`,
     );
-    return undefined;
+    return nothing;
   }
 }
 
 /** The records it removes, in words; `undefined` when there is none. */
-export function mailDnsRemovalText(removal: MailDnsRemoval | undefined): string | undefined {
+export function mailDnsRemovalText(planned: MailDnsRemoval | undefined): string | undefined {
+  const removal = planned?.removal;
   if (removal === undefined || removal.plan.records.length === 0) return undefined;
   return [
     "The mail domain's DNS records OpsCrew wrote go too:",
@@ -126,9 +163,10 @@ export function mailDnsRemovalText(removal: MailDnsRemoval | undefined): string 
  */
 export async function removeMailDns(
   deps: PhaseDeps,
-  removal: MailDnsRemoval | undefined,
+  planned: MailDnsRemoval | undefined,
   command: string,
 ): Promise<ApprovalRecord | undefined> {
+  const removal = planned?.removal;
   if (removal === undefined || removal.plan.records.length === 0) return undefined;
   const { plan, hash, client } = removal;
   await writeFileAtomic(mailDnsPlanFile(deps.paths, hash), `${JSON.stringify(plan, null, 2)}\n`);
@@ -136,8 +174,9 @@ export async function removeMailDns(
     kind: "iac-apply",
     title: `Delete the mail DNS records of ${plan.app} (${plan.records.length})`,
     details: [
-      mailDnsRemovalText(removal) ?? "",
+      mailDnsRemovalText(planned) ?? "",
       "Other mail servers stop finding the domain's mail server, and mail to it comes back to its sender.",
+      ...(planned?.before ?? []),
       `Mail DNS removal plan hash: ${hash}`,
     ].join("\n"),
     hash,

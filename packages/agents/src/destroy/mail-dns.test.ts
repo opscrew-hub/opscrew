@@ -75,6 +75,25 @@ describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", (
     expect(await exists(mailcowSecretsFile(s.deps.paths))).toBe(false);
   });
 
+  it("shows the records it replaced, and how to put them back, without doing it", async () => {
+    const s = await deployed({
+      records: [
+        { type: "MX", name: "example.com", content: "mx.example.net", priority: 5 },
+        { type: "TXT", name: "example.com", content: '"v=spf1 include:example.net ~all"' },
+      ],
+    });
+    const { remaining } = await destroy(s);
+    const [dns] = s.handler.requests;
+    for (const text of [dns?.details, remaining.join("\n")]) {
+      expect(text).toContain("MX example.com → mx.example.net (priority 5)");
+      expect(text).toContain("was `v=spf1 include:example.net ~all` until");
+      expect(text).toContain("doesn't put");
+    }
+    expect(s.zone.all.map((r) => [r.type, r.content])).toEqual([
+      ["TXT", '"v=spf1 mx include:example.net ~all"'],
+    ]);
+  });
+
   it("deletes nothing when the DNS removal is refused", async () => {
     let refuse = false;
     const s = await deployed({ answer: () => !refuse });

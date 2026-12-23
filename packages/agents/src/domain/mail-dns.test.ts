@@ -4,7 +4,13 @@ import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps } from "../testing";
-import { mailDnsPlanFile, mailDnsRecords, planMailDns, syncMailDns } from "./mail-dns";
+import {
+  mailDnsPlanFile,
+  mailDnsRecords,
+  planMailDns,
+  readReplacedRecords,
+  syncMailDns,
+} from "./mail-dns";
 
 const MAIL = { hostname: "mail.example.com", domain: "example.com" };
 const DKIM = { selector: "dkim", value: "v=DKIM1;k=rsa;t=s;s=email;p=MIIB/abc+def" };
@@ -61,9 +67,17 @@ const approver = (refuse: string[] = []) => {
   };
 };
 
-async function sync(client: ReturnType<typeof zone>, refuse: string[] = [], planOnly = false) {
+async function sync(
+  client: ReturnType<typeof zone>,
+  refuse: string[] = [],
+  planOnly = false,
+  root?: string,
+) {
   const { asked, handler } = approver(refuse);
-  const deps = await createTestPhaseDeps({ approvalHandler: handler as never });
+  const deps = await createTestPhaseDeps({
+    approvalHandler: handler as never,
+    ...(root === undefined ? {} : { root }),
+  });
   const outcome = await syncMailDns(deps, {
     client,
     app: "post",
@@ -210,6 +224,54 @@ describe("a mail server's DNS records (FR-10308)", () => {
       }),
     ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
     expect(client.calls).toEqual([]);
+  });
+
+  const dmarcOf = (client: ReturnType<typeof zone>) =>
+    client.all.find((r) => r.name === "_dmarc.example.com")?.content;
+
+  it.each([
+    ["an MX", { type: "MX", name: "example.com", content: "mx.example.net", priority: 5 }],
+    ["an SPF record", { type: "TXT", name: "example.com", content: '"v=spf1 a mx ~all"' }],
+  ])("only watches with DMARC when the domain already had %s", async (_name, record) => {
+    const client = zone([record]);
+    const { asked } = await sync(client);
+    expect(dmarcOf(client)).toBe('"v=DMARC1; p=none"');
+    expect(asked[0]?.details).toContain("says p=none, because example.com already had");
+    expect(asked[0]?.details).toContain("change p=none to p=quarantine");
+  });
+
+  it("asks for quarantine when nothing else sent for the domain, and says how to tighten it", async () => {
+    // What the mail server itself needs, set by hand before, is no other sender.
+    const client = zone([
+      { type: "MX", name: "example.com", content: "mail.example.com", priority: 10 },
+      { type: "TXT", name: "example.com", content: '"v=spf1 mx -all"' },
+      { type: "TXT", name: "example.com", content: '"site=1"' },
+    ]);
+    const { asked } = await sync(client);
+    expect(dmarcOf(client)).toBe('"v=DMARC1; p=quarantine"');
+    expect(asked[0]?.details).toContain("change it to p=reject");
+  });
+
+  it("keeps what it replaced on this computer, and still only watches after that", async () => {
+    const client = zone([
+      { type: "MX", name: "example.com", content: "mx.example.net", priority: 5 },
+      { type: "TXT", name: "example.com", content: '"v=spf1 include:example.net ~all"' },
+    ]);
+    const { deps, asked } = await sync(client, ["SPF example.com"]);
+    expect(asked[1]?.details).toContain("keeps the old value on this computer");
+    // Only what was replaced: the refused SPF record is as it was.
+    expect(await readReplacedRecords(deps.paths)).toMatchObject([
+      {
+        role: "MX",
+        name: "example.com",
+        was: [{ type: "MX", content: "mx.example.net", priority: 5 }],
+        now: "MX example.com → mail.example.com (priority 10)",
+      },
+    ]);
+    // The user deletes the DMARC record and the old SPF: another run still knows of the old MX.
+    client.all.splice(0, client.all.length, ...client.all.filter((r) => r.type === "MX"));
+    await sync(client, [], false, deps.paths.root);
+    expect(dmarcOf(client)).toBe('"v=DMARC1; p=none"');
   });
 
   it("only shows and keeps the plans with planOnly", async () => {

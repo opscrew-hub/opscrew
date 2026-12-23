@@ -5,7 +5,8 @@
  * record that is there already and isn't OpsCrew's is never part of it: each has a plan of its own
  * that shows what would replace it, approved by typing that record's name.
  */
-import { join } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
   type CloudflareClient,
   type CloudflareDnsRecord,
@@ -19,10 +20,12 @@ import {
   normalizeHostName,
   OpsCrewError,
   type ProjectPaths,
+  readTextIfExists,
   sha256Hex,
   writeFileAtomic,
 } from "@opscrew/core";
 import type { MailServer } from "@opscrew/plan-schema";
+import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { PlanRefusedError, requestApproval } from "../shared/approvals";
 import { comparable } from "../shared/managed-dns";
@@ -53,22 +56,35 @@ export interface MailDnsRecord {
 
 const MX_PRIORITY = 10;
 
-/** The records mail for `mail.domain` needs; DKIM's only with the key mailcow made (`dkim`). */
+/**
+ * What a new DMARC record asks other servers to do with mail that fails its checks: `none` while
+ * something else may send for the domain, whose mail `quarantine` could send to spam.
+ */
+export type NewDmarc = "none" | "quarantine";
+
+/** The SPF record of a domain only its mail server sends for. */
+const OWN_SPF = "v=spf1 mx -all";
+
+/**
+ * The records mail for `mail.domain` needs; DKIM's only with the key mailcow made (`dkim`).
+ * {@link planMailDns} decides DMARC's policy from what the domain has.
+ */
 export function mailDnsRecords(
   mail: Pick<MailServer, "hostname" | "domain">,
   dkim: MailDkim | undefined,
+  dmarc: NewDmarc = "quarantine",
 ): MailDnsRecord[] {
   const { hostname, domain } = mail;
   return [
     { role: "MX", type: "MX", name: domain, content: hostname, priority: MX_PRIORITY },
     { role: "autodiscover", type: "CNAME", name: `autodiscover.${domain}`, content: hostname },
     { role: "autoconfig", type: "CNAME", name: `autoconfig.${domain}`, content: hostname },
-    { role: "SPF", type: "TXT", name: domain, content: "v=spf1 mx -all" },
+    { role: "SPF", type: "TXT", name: domain, content: OWN_SPF },
     {
       role: "DMARC",
       type: "TXT",
       name: `_dmarc.${domain}`,
-      content: "v=DMARC1; p=quarantine",
+      content: `v=DMARC1; p=${dmarc}`,
     },
     ...(dkim === undefined
       ? []
@@ -81,6 +97,13 @@ export function mailDnsRecords(
           },
         ]),
   ];
+}
+
+/** What a new DMARC record with `policy` means, and how to tighten it. */
+export function dmarcText(policy: NewDmarc, domain: string): string {
+  return policy === "none"
+    ? `The new DMARC record says p=none, because ${domain} already had an SPF or MX record, so something else may send mail for it: other servers only watch, and nothing goes to spam because of it. Once everything that sends for ${domain} is in its SPF record or signs with DKIM, change p=none to p=quarantine, and later to p=reject. OpsCrew leaves the record as you set it.`
+    : `The new DMARC record says p=quarantine: mail that claims to be from ${domain} and fails its checks goes to spam. To have it refused instead, change it to p=reject once your mail arrives well. If another service will send for ${domain}, add it to the SPF record first. OpsCrew leaves the DMARC record as you set it.`;
 }
 
 /** `MX example.com → mail.example.com (priority 10)`. */
@@ -123,6 +146,8 @@ export interface MailDnsPlan {
 export interface MailDnsPlans {
   /** New records, and OpsCrew's own that changed; none without any. */
   main?: MailDnsPlan;
+  /** The policy of the DMARC record `main` adds; none when it adds none. */
+  dmarc?: NewDmarc;
   /** One plan for each record of someone else's that would be replaced, approved by its name. */
   existing: MailDnsPlan[];
   /** What the user should know of a record OpsCrew leaves as it is. */
@@ -181,7 +206,9 @@ function changeFor(
     const text = comparable("TXT", relevant[0]?.content ?? "");
     return {
       managed: true,
-      ...(text === content ? {} : { note: `The DMARC record at ${name} stays as it is: ${text}` }),
+      ...(text === content || relevant.every(isManaged)
+        ? {}
+        : { note: `The DMARC record at ${name} stays as it is: ${text}` }),
     };
   }
   const managed = relevant.every(isManaged);
@@ -237,29 +264,138 @@ function changeFor(
   };
 }
 
-/** Compares `records` with the zone's now, read-only. */
+/** True when `found` has an MX or SPF record of someone else's, which this mail server didn't bring. */
+function mailBefore(record: MailDnsRecord, found: readonly CloudflareDnsRecord[]): boolean {
+  if (record.role !== "MX" && record.role !== "SPF") return false;
+  return found.some((r) => {
+    if (isManaged(r)) return false;
+    if (record.role === "MX") return r.type === "MX" && !sameHost(r.content, record.content);
+    const text = comparable("TXT", r.content);
+    return r.type === "TXT" && /^v=spf1(\s|$)/i.test(text) && text !== OWN_SPF;
+  });
+}
+
+/**
+ * Compares `records` with the zone's now, read-only. A new DMARC record is `p=none` when the domain
+ * has an SPF or MX record of someone else's, or had one before (`mailBefore`), as FR-10308 says.
+ */
 export async function planMailDns(
   client: Pick<MailDnsClient, "listDnsRecords">,
-  input: { app: string; zoneId: string; records: readonly MailDnsRecord[] },
+  input: {
+    app: string;
+    zoneId: string;
+    records: readonly MailDnsRecord[];
+    mailBefore?: boolean;
+  },
 ): Promise<MailDnsPlans> {
   const { app, zoneId } = input;
   const fresh: MailDnsChange[] = [];
   const existing: MailDnsPlan[] = [];
   const notes: string[] = [];
-  for (const record of input.records) {
-    const found = await client.listDnsRecords(zoneId, { name: record.name });
+  let before = input.mailBefore === true;
+  let dmarc: NewDmarc | undefined;
+  for (const wanted of input.records) {
+    const found = await client.listDnsRecords(zoneId, { name: wanted.name });
+    before ||= mailBefore(wanted, found);
+    const policy: NewDmarc = before ? "none" : "quarantine";
+    const record =
+      wanted.role === "DMARC" ? { ...wanted, content: `v=DMARC1; p=${policy}` } : wanted;
     const { change, managed, note } = changeFor(record, found);
     if (note !== undefined) notes.push(note);
     if (change === undefined) continue;
+    if (record.role === "DMARC") dmarc = policy;
     if (managed) fresh.push(change);
     else existing.push(planOf(app, zoneId, [change]));
   }
-  return { ...(fresh.length > 0 ? { main: planOf(app, zoneId, fresh) } : {}), existing, notes };
+  return {
+    ...(fresh.length > 0 ? { main: planOf(app, zoneId, fresh) } : {}),
+    ...(dmarc === undefined ? {} : { dmarc }),
+    existing,
+    notes,
+  };
 }
 
 /** Where a mail DNS plan is kept, which tells its hash apart from other plans'. */
 export function mailDnsPlanFile(paths: Pick<ProjectPaths, "files">, hash: string): string {
   return join(paths.files.plansDir, `mail-dns-${hash}.json`);
+}
+
+/** One record of the user's a mail server's record took the place of, as it was. */
+const ReplacedRecordSchema = z.strictObject({
+  role: z.enum(["MX", "autodiscover", "autoconfig", "SPF", "DMARC", "DKIM"]),
+  name: z.string(),
+  was: z.array(
+    z.strictObject({ type: z.string(), content: z.string(), priority: z.number().optional() }),
+  ),
+  now: z.string(),
+  at: z.string(),
+});
+export type ReplacedRecord = z.infer<typeof ReplacedRecordSchema>;
+
+/** `~/.opscrew/projects/<id>/mail_dns_replaced.json`: the records a mail server's took the place of. */
+export function replacedRecordsFile(paths: Pick<ProjectPaths, "projectHomeDir">): string {
+  return join(paths.projectHomeDir, "mail_dns_replaced.json");
+}
+
+/**
+ * The records of the user's that OpsCrew replaced for the mail server, oldest first; none without
+ * the file.
+ * @throws OpsCrewError `ARTIFACT_INVALID` for a damaged file: writing over it would lose them.
+ */
+export async function readReplacedRecords(
+  paths: Pick<ProjectPaths, "projectHomeDir">,
+): Promise<ReplacedRecord[]> {
+  const file = replacedRecordsFile(paths);
+  const text = await readTextIfExists(file);
+  if (text === undefined) return [];
+  try {
+    return z.array(ReplacedRecordSchema).parse(JSON.parse(text));
+  } catch {
+    throw new OpsCrewError(
+      "ARTIFACT_INVALID",
+      `The file with the DNS records the mail server's took the place of (${file}) is damaged, so OpsCrew does not write over it.`,
+      { hint: "Move that file away once you have noted what it says, then run the command again." },
+    );
+  }
+}
+
+/** Keeps what `change` replaces, before it does: a run that stops half-way has not lost it. */
+async function keepReplaced(
+  deps: Pick<PhaseDeps, "paths" | "clock">,
+  change: MailDnsChange,
+): Promise<void> {
+  if (change.current.length === 0) return;
+  const kept = await readReplacedRecords(deps.paths);
+  const { role, name } = change;
+  const was = change.current.map(({ type, content, priority }) => ({
+    type,
+    content,
+    ...(priority === undefined ? {} : { priority }),
+  }));
+  const same = (r: ReplacedRecord) =>
+    canonicalJson([r.role, r.name, r.was]) === canonicalJson([role, name, was]);
+  const now = mailRecordText(change.wanted);
+  const next = [
+    ...kept.filter((r) => !same(r)),
+    { role, name, was, now, at: deps.clock.now().toISOString() },
+  ];
+  const file = replacedRecordsFile(deps.paths);
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  await writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+}
+
+/** `MX example.com → mx.example.net (priority 5)` for each record that was there. */
+export function replacedText(record: ReplacedRecord): string {
+  return record.was
+    .map(({ type, content, priority }) =>
+      mailRecordText({
+        type: type as MailDnsRecord["type"],
+        name: record.name,
+        content,
+        ...(priority === undefined ? {} : { priority }),
+      }),
+    )
+    .join(", ");
 }
 
 const currentText = (change: MailDnsChange) =>
@@ -336,7 +472,7 @@ export interface MailDnsOutcome {
  * write the records are read again, and a difference from the plan stops the run.
  */
 export async function syncMailDns(
-  deps: Pick<PhaseDeps, "approvals" | "audit" | "reporter" | "paths">,
+  deps: Pick<PhaseDeps, "approvals" | "audit" | "clock" | "reporter" | "paths">,
   input: {
     client: MailDnsClient;
     app: string;
@@ -349,7 +485,13 @@ export async function syncMailDns(
   },
 ): Promise<MailDnsOutcome> {
   const { client, app, mail, zoneId, command } = input;
-  const request = { app, zoneId, records: mailDnsRecords(mail, input.dkim) };
+  const replaced = await readReplacedRecords(deps.paths);
+  const request = {
+    app,
+    zoneId,
+    records: mailDnsRecords(mail, input.dkim),
+    mailBefore: replaced.some(({ role }) => role === "MX" || role === "SPF"),
+  };
   const plans = await planMailDns(client, request);
   for (const note of plans.notes) deps.reporter.warn(note);
   const all = [...(plans.main === undefined ? [] : [plans.main]), ...plans.existing];
@@ -367,7 +509,11 @@ export async function syncMailDns(
       describeMailDns(plan, mail.domain),
       ...(phrase === undefined || change === undefined
         ? []
-        : [`OpsCrew didn't make the record that is there now. ${REPLACED[change.role]}`]),
+        : [
+            `OpsCrew didn't make the record that is there now. ${REPLACED[change.role]}`,
+            "OpsCrew keeps the old value on this computer and shows it again when you destroy the mail server.",
+          ]),
+      ...(own && plans.dmarc !== undefined ? [dmarcText(plans.dmarc, mail.domain)] : []),
     ].join("\n");
     await writeFileAtomic(
       mailDnsPlanFile(deps.paths, plan.planHash),
@@ -429,6 +575,7 @@ export async function syncMailDns(
     const written: string[] = [];
     try {
       for (const item of plan.changes) {
+        if (!own) await keepReplaced(deps, item);
         await writeChange(client, zoneId, item);
         written.push(mailRecordPhrase(item));
       }

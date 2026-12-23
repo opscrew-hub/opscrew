@@ -1077,7 +1077,7 @@ async function destroyDeployment(
   // The extra servers' snapshots and kept backups, each by its name at the provider.
   remaining.push(...extraServersRemaining(plan, snapshotIds, earlier, snapshots));
   remaining.push(...bucketStillListed(bucketDeleted));
-  remaining.push(...dnsLeft, ...(mailDns?.left ?? []));
+  remaining.push(...dnsLeft, ...(mailDns?.before ?? []), ...(mailDns?.left ?? []));
   // The cancelled servers, billed until their contracts end.
   remaining.unshift(...(cancelled ?? []));
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));

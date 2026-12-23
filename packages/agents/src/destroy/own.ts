@@ -1659,6 +1659,7 @@ export async function destroyOwnServer(
     ...bucketStillListed(bucketDeleted),
     ...homeLeft,
     ...dnsLeft,
+    ...(mailDns?.before ?? []),
     ...(mailDns?.left ?? []),
   );
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));
