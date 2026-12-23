@@ -536,10 +536,10 @@ describe("opscrew restore --server", () => {
   });
 
   it("rebuilds nothing while a move or a promotion pauses the deploys", async () => {
-    for (const [reason, what] of [
-      ["move", "a move"],
-      ["promote", "a database's promotion"],
-    ]) {
+    for (const [reason, what, risk] of [
+      ["move", "a move", "a deploy can then start the app in the middle of the move"],
+      ["promote", "a database's promotion", "can start the database's old primary again"],
+    ] as const) {
       const world = await keyedWorld(stagingPlan([]));
       const provider = fakeServerApi();
       const github = {
@@ -560,6 +560,7 @@ describe("opscrew restore --server", () => {
       );
       expect(error.message).toContain("Nothing was changed.");
       expect(error.hint).toContain("remove shop/staging from OPSCREW_DEPLOY_PAUSED");
+      expect(error.hint).toContain(risk);
       expect(world.handler.requests).toEqual([]);
       expect(provider.events).toEqual([]);
     }

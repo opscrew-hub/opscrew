@@ -4,6 +4,7 @@
  * `clearStandby`, the copy and the wait, and the record written without `fencedAt`.
  */
 import { OpsCrewError } from "@opscrew/core";
+import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -262,6 +263,34 @@ describe("opscrew db replica rebuild", () => {
     expect(silent.deps.reporter.text()).toContain(
       "run `npx opscrew db promote` and don't approve its plan, and OpsCrew asks whether to end that hold.",
     );
+  });
+
+  it("refuses while its promotion, or one without a name, is not published, and changes nothing", async () => {
+    const since = "2026-10-11T11:00:00.000Z";
+    for (const db of ["db", undefined]) {
+      const w = await promotedWorld();
+      const pause = JSON.stringify({
+        "shop/prod": { reason: "promote", since, ...(db === undefined ? {} : { db }) },
+      });
+      w.github.variables.set(DEPLOY_PAUSED_VARIABLE, pause);
+      const error = await failure(rebuildReplica(w.deps, { services: w.services }));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain(`The deploys of shop/prod are paused since ${since}`);
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toContain("`opscrew provision`");
+      expect(w.handler.requests).toEqual([]);
+      expect(w.log).toEqual([]);
+      expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(pause);
+      expect((await planOnDisk(w)).deployment.replicas?.db?.fencedAt).toBe(since);
+    }
+
+    const other = await promotedWorld();
+    other.github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({ "shop/prod": { reason: "promote", since, db: "db2" } }),
+    );
+    await rebuildReplica(other.deps, { services: other.services });
+    expect(other.log).toContain("data: clear");
   });
 
   it("says nothing of a hold for a standby that was no primary", async () => {

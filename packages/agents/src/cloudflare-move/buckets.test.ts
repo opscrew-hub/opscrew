@@ -522,7 +522,10 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
       expect(error.code).toBe("PHASE_PRECONDITION");
       expect(error.message).toContain("Nothing was changed.");
-      expect(error.hint).toContain("opscrew provision");
+      // The switch is over by the finish, and provision waits for the move: neither is offered.
+      expect(error.hint).not.toContain("--abort");
+      expect(error.hint).toContain("no command publishes");
+      expect(error.hint).toContain("can start the database's old primary again");
       expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(promoted);
       expect(w.trail).toEqual([]);
     });

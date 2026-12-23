@@ -689,6 +689,54 @@ describe("opscrew db promote's hold of the app (100)", () => {
     expect(paused(w)).toEqual(["blog/prod"]);
   });
 
+  it("offers it, too, while main lacks a service this computer's plan has: no deploy starts it", async () => {
+    const w = await stoppedWorld();
+    w.state.app.held.line = undefined;
+    w.state.standby.held.line = undefined;
+    Object.assign(w.github, { fileText: async () => stringify({ ...w.plan, services: [] }) });
+    answering(w, (request) => request.confirmPhrase === undefined);
+    await promoteReplica(w.deps, { services: w.services });
+    expect(paused(w)).toEqual(["blog/prod"]);
+  });
+
+  it("says why it doesn't offer to end a pause, and how to end it by hand", async () => {
+    const w = await stoppedWorld();
+    w.state.app.held.line = undefined;
+    w.state.standby.held.line = undefined;
+    const main = {
+      ...w.plan,
+      services: w.plan.services.map((s) => (s.name === "db" ? { ...s, server: "standby" } : s)),
+    };
+    Object.assign(w.github, { fileText: async () => stringify(main) });
+    answering(w, () => false);
+    await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(w.handler.requests).toHaveLength(1);
+    const details = w.handler.requests[0]?.details ?? "";
+    expect(details).toContain(
+      "OpsCrew doesn't offer to end that pause without promoting: main doesn't have db on the same server as this computer's opscrew/plan.yaml.",
+    );
+    expect(details).toContain(
+      "remove shop/prod from the repository variable OPSCREW_DEPLOY_PAUSED (Settings → Secrets and variables → Actions → Variables)",
+    );
+  });
+
+  it("names a server it could not read, whose hold stays, and the command that ends it later", async () => {
+    const w = await stoppedWorld();
+    w.state.app.unreachable = true;
+    answering(w, (request) => request.confirmPhrase === undefined);
+    await promoteReplica(w.deps, { services: w.services });
+    const [, end] = w.handler.requests;
+    const said =
+      "OpsCrew could not read the app's server, so a hold of that promotion there stays, and refuses every deploy on it. Once it answers, run `npx opscrew db promote` again and don't approve its plan: OpsCrew then asks whether to end that hold.";
+    expect(end?.details).toContain(said);
+    expect(w.deps.reporter.text()).toContain(said);
+    expect(holds(w)).toEqual([EARLIER, undefined, undefined]);
+
+    w.state.app.unreachable = false;
+    await promoteReplica(w.deps, { services: w.services });
+    expect(holds(w)).toEqual([undefined, undefined, undefined]);
+  });
+
   it("offers nothing once the old primary was stopped, or OpsCrew can't tell", async () => {
     for (const change of [
       (w: SwitchWorld) => {
@@ -1063,6 +1111,12 @@ describe("opscrew db promote with two databases (100)", () => {
     one.answers.approve = false;
     await failure(promoteReplica(one.deps, { services: one.services }));
     expect(one.handler.requests).toHaveLength(1);
+    expect(one.handler.requests[0]?.details).toContain(
+      "That pause doesn't name its database (OpsCrew 0.2.17 or earlier wrote it), so OpsCrew never offers to end it.",
+    );
+    expect(one.handler.requests[0]?.details).toContain(
+      "remove shop/prod from the repository variable OPSCREW_DEPLOY_PAUSED",
+    );
     expect(pauseOf(one)).toEqual(old);
 
     const done = await twoDatabases(old);
@@ -1095,6 +1149,40 @@ describe("opscrew db promote with two databases (100)", () => {
     expect(w.handler.requests[0]?.details).toContain(
       "A single service you stopped (`npx opscrew stop --service <name>`) is started again, as a deploy does.",
     );
+  });
+});
+
+describe("opscrew db promote during a move to another Cloudflare account", () => {
+  it("says in its approval and at its end what publishes the files then", async () => {
+    const said =
+      "example.com is moving to another Cloudflare account, and `opscrew provision` waits for that move. Before its switch, run `opscrew cloudflare move --abort` after this promotion, then `opscrew provision`, then start the move again.";
+    const w = await switchWorld();
+    await promoteReplica(w.deps, { services: w.services });
+    expect(w.handler.requests[0]?.details).not.toContain("Cloudflare account");
+
+    const moving = await switchWorld();
+    await writeArtifact(
+      "plan",
+      moving.deps.paths.files.plan,
+      DeployPlanSchema.parse({
+        ...moving.plan,
+        cloudflareMove: {
+          zone: "example.com",
+          from: { accountId: "a".repeat(32), zoneId: "b".repeat(32) },
+          to: { accountId: "c".repeat(32), zoneId: "d".repeat(32) },
+          dsAtStart: false,
+          step: "prepared",
+          startedAt: "2026-10-10T10:00:00.000Z",
+          preparedAt: "2026-10-10T10:40:00.000Z",
+        },
+      }),
+    );
+    await promoteReplica(moving.deps, { services: moving.services });
+    expect(moving.handler.requests[0]?.details).toContain(said);
+    expect(moving.handler.requests[0]?.details).toContain(
+      "While db still runs on server data, finish the move first.",
+    );
+    expect(moving.deps.reporter.text()).toContain(said);
   });
 });
 

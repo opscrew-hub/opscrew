@@ -381,7 +381,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
         code: "PHASE_PRECONDITION",
         message:
           "The deploys of shop/prod are paused since 2026-10-11T11:00:00.000Z for a database's promotion, and this computer's opscrew/plan.yaml does not record it (no deployment.replicas entry fenced since then): its files would point the app back at the old primary. Nothing was changed.",
-        hint: "If the promotion stopped part way, run `npx opscrew db promote` to finish or end it. If it finished, on this computer or another, pull the latest opscrew/plan.yaml (`git pull`), then run `opscrew provision` again.",
+        hint: "If the promotion stopped part way, run `npx opscrew db promote` to finish it. If it finished, on this computer or another, pull the latest opscrew/plan.yaml (`git pull`), then run `opscrew provision` again. The pause doesn't name its database (OpsCrew 0.2.17 or earlier wrote it), so OpsCrew can't end it without a promotion: if none is under way or finished, and main holds this computer's files, remove shop/prod from the repository variable OPSCREW_DEPLOY_PAUSED (Settings → Secrets and variables → Actions → Variables).",
       });
       expect(handler.requests).toEqual([]);
       expect(engine.calls).toEqual([]);

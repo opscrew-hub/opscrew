@@ -72,6 +72,10 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
     // Only the hold this run took goes when it asks for that one.
     expect(await heldSince(s.shell, plan, promotion)).toBe(AT);
     expect(await heldSince(s.shell, plan, { ...promotion, what: "db2" })).toBeUndefined();
+    // A server that doesn't answer never counts as one without a hold.
+    s.state.silent = true;
+    await expect(heldSince(s.shell, plan, promotion)).rejects.toThrow("Could not read");
+    s.state.silent = false;
     await releaseHold(deps, s.shell, plan, promotion, { since: LATER });
     expect(s.held()).toBe(`promotion db:${AT}\n`);
     await releaseHold(deps, s.shell, plan, promotion);
