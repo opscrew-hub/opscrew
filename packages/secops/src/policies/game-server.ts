@@ -4,11 +4,21 @@ import {
   type DeployPlan,
   GAME_CONFIG_FORMATS,
   GAME_CONFIG_LIMITS,
+  GAME_CONTROL_HANDLER_IDS,
+  GAME_CONTROL_HANDLERS,
+  GAME_RCON_DIALECT_IDS,
+  GAME_RCON_DIALECTS,
   GAME_RCON_PASSWORD_MIN_LENGTH,
+  GAME_RCON_PROTOCOLS,
   GAME_SERVER_ACTIONS,
   GameConfigFieldSchema,
   type GameConfigFormat,
+  type GameControlHandler,
+  type GameControlHandlerId,
+  GameControlParamSchema,
+  type GameRconDialect,
   gameConfigPointerIssue,
+  gameControlDialectIssue,
   gamePathsOverlap,
   gameServerBuildMarkerPathIssue,
   gameServerDataDirIssue,
@@ -34,26 +44,33 @@ function policy(
   return { policyId, title, severity, passed, message, resource: "gameServer.agent" };
 }
 
+/** `agent.rcon` as a raw record, or `undefined` when the agent has none. */
+function rawRcon(agent: Record<string, unknown>): Record<string, unknown> | undefined {
+  return agent.rcon !== null && typeof agent.rcon === "object"
+    ? (agent.rcon as Record<string, unknown>)
+    : undefined;
+}
+
 /**
- * The RCON checks of an agent with `console: rcon`: its port is no public TCP port of the app (on
- * either side of a mapping), and its password variable is a generated secret in `app.env`, which
- * OpsCrew generates with at least {@link GAME_RCON_PASSWORD_MIN_LENGTH} characters; a value the
- * plan can't show is held to that length by the agent itself.
+ * The RCON checks of an agent with `console: rcon` or `rcon` (spec FR-9122, FR-9170): its port is
+ * no public port of the app with its transport (TCP for `source`, UDP for `bercon`; on either side
+ * of a mapping), and its password variable is a generated secret in `app.env`, which OpsCrew
+ * generates with at least {@link GAME_RCON_PASSWORD_MIN_LENGTH} characters; a value the plan can't
+ * show is held to that length by the agent itself.
  */
 function rconPolicies(
   agent: Record<string, unknown>,
   app: DeployPlan["app"] | undefined,
+  native: boolean,
 ): PolicyResult[] {
-  const rcon =
-    agent.rcon !== null && typeof agent.rcon === "object"
-      ? (agent.rcon as Record<string, unknown>)
-      : {};
+  const rcon = rawRcon(agent) ?? {};
+  const transport = rcon.protocol === "bercon" ? "udp" : "tcp";
   const port = Number.isInteger(rcon.port) && Number(rcon.port) >= 1 ? Number(rcon.port) : 0;
   const variable = typeof rcon.passwordVar === "string" ? rcon.passwordVar : undefined;
   const publicPorts = Array.isArray(app?.publicPorts) ? app.publicPorts : [];
   const exposed = publicPorts.filter(
     (entry) =>
-      entry.protocol === "tcp" &&
+      entry.protocol === transport &&
       (entry.port === port || (entry.containerPort ?? entry.port) === port),
   );
   const portOk = port > 0 && port <= 65535 && exposed.length === 0;
@@ -69,10 +86,10 @@ function rconPolicies(
       "critical",
       portOk,
       portOk
-        ? `RCON's port ${port}/tcp is reached only on the game-server agent's private network.`
+        ? `RCON's port ${port}/${transport} is reached only on ${native ? "the server's loopback address" : "the game-server agent's private network"}.`
         : port === 0 || port > 65535
-          ? "gameServer.agent.rcon.port must be a TCP port from 1 to 65535 with console: rcon."
-          : `RCON's port ${port}/tcp is also a public port in app.publicPorts (${exposed.map((entry) => `${entry.port}${entry.containerPort === undefined ? "" : `->${entry.containerPort}`}/tcp`).join(", ")}), which would let anyone on the internet try its password; remove it from app.publicPorts, or give RCON another port.`,
+          ? `gameServer.agent.rcon.port must be a ${transport.toUpperCase()} port from 1 to 65535 with ${agent.console === "rcon" ? "console: rcon" : "rcon"}.`
+          : `RCON's port ${port}/${transport} is also a public port in app.publicPorts (${exposed.map((entry) => `${entry.port}${entry.containerPort === undefined ? "" : `->${entry.containerPort}`}/${transport}`).join(", ")}), which would let anyone on the internet try its password; remove it from app.publicPorts, or give RCON another port.`,
     ),
     policy(
       "game-server-rcon-password-generated",
@@ -82,6 +99,192 @@ function rconPolicies(
       generated
         ? `${name} is a generated secret in app.env: OpsCrew generates it with at least ${GAME_RCON_PASSWORD_MIN_LENGTH} characters, and the agent refuses a shorter one.`
         : `${name} must be a generated secret in app.env (source: generated, secret: true), so RCON's password is OpsCrew's, at least ${GAME_RCON_PASSWORD_MIN_LENGTH} characters, and nobody else's; run \`opscrew design\`, which adds it that way.`,
+    ),
+  ];
+}
+
+/**
+ * The protocol, dialect and runtime of an agent's `rcon` against plan.md's selection table (spec
+ * FR-9101, FR-9102): a known protocol and dialect, the dialect's own protocol, a dialect with any
+ * console but `rcon` in Docker, and natively only a dialect that runs on bare metal with its
+ * `linuxgsm.serverScript`. `console: rcon` natively is the `game-server-linuxgsm-console` block's.
+ */
+function rconCombinationPolicy(
+  agent: Record<string, unknown>,
+  rcon: Record<string, unknown>,
+  gameServer: Record<string, unknown> | undefined,
+): PolicyResult {
+  const issues: string[] = [];
+  const dialects: Readonly<Record<string, GameRconDialect>> = GAME_RCON_DIALECTS;
+  const protocols: readonly unknown[] = GAME_RCON_PROTOCOLS;
+  const dialectList = GAME_RCON_DIALECT_IDS.join(", ");
+  const protocol = rcon.protocol ?? "source";
+  const dialectId = rcon.dialect;
+  const dialect =
+    typeof dialectId === "string" && Object.hasOwn(dialects, dialectId)
+      ? dialects[dialectId]
+      : undefined;
+  if (!protocols.includes(protocol)) {
+    issues.push(
+      `gameServer.agent.rcon.protocol is ${JSON.stringify(String(protocol).slice(0, 64))}; set one of ${GAME_RCON_PROTOCOLS.join(", ")}, or leave it out for source`,
+    );
+  }
+  if (dialectId !== undefined && dialect === undefined) {
+    issues.push(
+      `gameServer.agent.rcon.dialect is ${JSON.stringify(String(dialectId).slice(0, 64))}; set one of ${dialectList}, or remove it`,
+    );
+  }
+  if (dialect !== undefined && protocols.includes(protocol) && protocol !== dialect.protocol) {
+    issues.push(
+      `gameServer.agent.rcon.protocol is ${rcon.protocol === undefined ? "left out, which means source" : String(protocol)}, but dialect ${dialectId} speaks ${dialect.protocol}; set protocol: ${dialect.protocol}`,
+    );
+  }
+  if (gameServer?.runtime === "linuxgsm") {
+    const lgsm =
+      gameServer.linuxgsm !== null && typeof gameServer.linuxgsm === "object"
+        ? (gameServer.linuxgsm as Record<string, unknown>)
+        : {};
+    if (dialectId === undefined) {
+      issues.push(
+        `natively, gameServer.agent.rcon serves only controls, which need its dialect; set gameServer.agent.rcon.dialect (${dialectList}) with its protocol, or remove rcon`,
+      );
+    } else if (dialect !== undefined && dialect.nativeServerScript === undefined) {
+      issues.push(
+        `gameServer.agent.rcon.dialect is ${dialectId}, which OpsCrew reaches only in Docker; remove rcon, or set runtime: "docker"`,
+      );
+    } else if (dialect !== undefined && lgsm.serverScript !== dialect.nativeServerScript) {
+      issues.push(
+        `gameServer.agent.rcon with dialect ${dialectId} is only for linuxgsm.serverScript: ${dialect.nativeServerScript}, not ${JSON.stringify(String(lgsm.serverScript).slice(0, 64))}; remove rcon, or set runtime: "docker"`,
+      );
+    }
+  } else if (agent.console !== "rcon" && dialectId === undefined) {
+    issues.push(
+      `gameServer.agent.rcon with console: ${String(agent.console ?? "attach").slice(0, 64)} serves only controls, which need its dialect; set gameServer.agent.rcon.dialect (${dialectList}) with its protocol, set console: rcon, or remove rcon`,
+    );
+  }
+  return policy(
+    "game-server-rcon-combination",
+    "Game-server RCON protocol, dialect and runtime are a supported combination",
+    "critical",
+    issues.length === 0,
+    issues.length === 0
+      ? `RCON speaks ${String(protocol)}${dialectId === undefined ? "" : ` with dialect ${dialectId}`} on runtime ${String(gameServer?.runtime ?? "docker")}, a combination OpsCrew supports.`
+      : `Blocked RCON combination: ${issues.join("; ")}.`,
+  );
+}
+
+/** How a block names a control: its index, and its id when it has one. */
+function controlLabel(control: Record<string, unknown>, index: number): string {
+  const id = typeof control.id === "string" ? ` (${control.id.slice(0, 64)})` : "";
+  return `gameServer.agent.controls[${index}]${id}`;
+}
+
+/**
+ * The controls' rules (spec FR-9170), one block each: an action handler `allowedActions` grants, a
+ * built-in handler (never `console-command` or `config-edit`), no secret-shaped parameter name,
+ * `string` parameters bounded as the schema bounds them (an anchored `pattern` and a `maxLength`
+ * of 1 to 128), and a moderation handler only with a dialect that runs it. Called only when the
+ * agent lists controls.
+ */
+function controlPolicies(
+  controls: readonly unknown[],
+  actions: ReadonlySet<string>,
+  dialect: unknown,
+): PolicyResult[] {
+  const handlers: Readonly<Record<string, GameControlHandler>> = GAME_CONTROL_HANDLERS;
+  const ungranted: string[] = [];
+  const notBuiltIn: string[] = [];
+  const secretParams: string[] = [];
+  const unboundedStrings: string[] = [];
+  const noDialect: string[] = [];
+  for (const [index, raw] of controls.entries()) {
+    const control = raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+    const label = controlLabel(control, index);
+    const handlerId = control.handler;
+    if (typeof handlerId === "string" && Object.hasOwn(handlers, handlerId)) {
+      const action = handlers[handlerId]?.action;
+      if (action !== undefined && !actions.has(action)) {
+        ungranted.push(`${label} runs ${action}; add ${action} to gameServer.agent.allowedActions`);
+      }
+      const issue = gameControlDialectIssue(
+        handlerId as GameControlHandlerId,
+        typeof dialect === "string" ? dialect : undefined,
+      );
+      if (issue !== undefined) noDialect.push(`${label} ${issue}`);
+    } else {
+      notBuiltIn.push(
+        `gameServer.agent.controls[${index}].handler (${String(handlerId).slice(0, 64)})`,
+      );
+    }
+    const params =
+      control.params !== null && typeof control.params === "object"
+        ? (control.params as Record<string, unknown>)
+        : {};
+    for (const [name, param] of Object.entries(params)) {
+      const where = `gameServer.agent.controls[${index}].params.${name.slice(0, 64)}`;
+      if (isSecretGameConfigKey(name)) secretParams.push(where);
+      if (
+        param !== null &&
+        typeof param === "object" &&
+        (param as Record<string, unknown>).type === "string"
+      ) {
+        const parsed = GameControlParamSchema.safeParse(param);
+        if (!parsed.success) {
+          const first = parsed.error.issues[0];
+          const field =
+            first === undefined || first.path.length === 0 ? "" : ` ${first.path.join(".")}`;
+          unboundedStrings.push(
+            `${where}${field} ${first?.message ?? "is not a valid string parameter"}`,
+          );
+        }
+      }
+    }
+  }
+  return [
+    policy(
+      "game-server-control-actions-granted",
+      "Game-server controls run only actions allowedActions grants",
+      "critical",
+      ungranted.length === 0,
+      ungranted.length === 0
+        ? "Every control's action handler runs an action gameServer.agent.allowedActions grants."
+        : `Blocked control(s) widening the plan's actions: ${ungranted.join("; ")}, or remove the control.`,
+    ),
+    policy(
+      "game-server-control-handlers-built-in",
+      "Game-server controls name a built-in handler, never console-command or config-edit",
+      "critical",
+      notBuiltIn.length === 0,
+      notBuiltIn.length === 0
+        ? "Every control names a handler built into the agent; none opens the console or edits config files freely."
+        : `Blocked control handler(s) ${notBuiltIn.join(", ")}: console-command and config-edit are never handlers (ADR 0043, Amendment A), and a template can't supply its own; pick a built-in handler (${GAME_CONTROL_HANDLER_IDS.join(", ")}), or remove the control.`,
+    ),
+    policy(
+      "game-server-control-params-non-secret",
+      "Game-server control parameters have no secret-shaped name",
+      "critical",
+      secretParams.length === 0,
+      secretParams.length === 0
+        ? "No control parameter has a secret-shaped name."
+        : `Blocked secret-shaped control parameter(s) (${secretParams.join(", ")}): a control never takes a secret; rename each one, or drop it.`,
+    ),
+    policy(
+      "game-server-control-string-params-bounded",
+      "Game-server control string parameters have an anchored pattern and a maxLength up to 128",
+      "critical",
+      unboundedStrings.length === 0,
+      unboundedStrings.length === 0
+        ? "Every string control parameter has an anchored pattern and a maxLength from 1 to 128."
+        : `Blocked unbounded string control parameter(s): ${unboundedStrings.join("; ")}. Give each a pattern starting with ^ and ending with $, and a maxLength from 1 to 128.`,
+    ),
+    policy(
+      "game-server-control-dialect-supported",
+      "Game-server moderation controls have a dialect that runs them",
+      "critical",
+      noDialect.length === 0,
+      noDialect.length === 0
+        ? "Every moderation control runs with an RCON dialect that supports it."
+        : `Blocked moderation control(s): ${noDialect.join("; ")}.`,
     ),
   ];
 }
@@ -676,9 +879,25 @@ export function evaluateGameServerPolicies(
     ),
   );
 
-  // 6. With console: rcon, RCON stays on the agent's private network, behind OpsCrew's password
-  //    (the 2026-12-11 amendment).
-  if (agent.console === "rcon") results.push(...rconPolicies(agent, deployPlan.app));
+  // 6. With console: rcon or rcon, RCON stays on the agent's private network (loopback natively),
+  //    behind OpsCrew's password (the 2026-12-11 amendment; feature 091). The combination block
+  //    comes only with the new fields or rcon without console: rcon, so a plan without them gets
+  //    the findings it always had.
+  const rcon = rawRcon(agent);
+  if (agent.console === "rcon" || rcon !== undefined) {
+    results.push(...rconPolicies(agent, deployPlan.app, rawRuntime === "linuxgsm"));
+  }
+  if (
+    rcon !== undefined &&
+    (rcon.protocol !== undefined || rcon.dialect !== undefined || agent.console !== "rcon")
+  ) {
+    results.push(rconCombinationPolicy(agent, rcon, rawGameServer));
+  }
+
+  // 6b. Controls (spec FR-9170), only when the agent lists them.
+  if (Array.isArray(agent.controls)) {
+    results.push(...controlPolicies(agent.controls, actionSet, rcon?.dialect));
+  }
 
   // 7. Explicit ADR 0043 D7 / Constitution I disclosure naming who on the server can exceed bounds
   results.push(
