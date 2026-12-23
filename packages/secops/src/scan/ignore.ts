@@ -41,6 +41,7 @@ export const BUILTIN_RULE_IDS: readonly string[] = [
     platform.credentials.tokenRules.map((rule) => `secrets/${rule.id}`),
   ),
   "secrets/google-api-key",
+  "secrets/npm-registry-token",
   "secrets/openai-api-key",
   "secrets/private-key",
   "secrets/slack-token",
