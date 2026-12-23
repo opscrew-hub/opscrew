@@ -241,6 +241,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 ${query ? QUERY_IMPORT : ""}import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 
 const ACTIONS = new Set(${JSON.stringify(NATIVE_GAME_ACTIONS)});
@@ -367,6 +368,19 @@ function dataResult(action, response, entry, { pinSeconds, releasePin } = {}) {
 // What runs beside the game in its unit: LinuxGSM's tmux, its console log's writer, and shells.
 const NOT_THE_GAME = /(?:^|\/)-?(?:tmux|sh|bash|dash|cat|gawk)$/;
 
+// A kernel file's text, or only its first limit bytes: a process sets its own command line, so that
+// can be megabytes long.
+function readKernelFile(file, limit) {
+  if (limit === undefined) return fs.readFileSync(file, "utf8");
+  const fd = fs.openSync(file, "r");
+  try {
+    const bytes = Buffer.alloc(limit);
+    return bytes.toString("utf8", 0, fs.readSync(fd, bytes, 0, limit, 0));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // When the game's own process started (feature 101), from the kernel's world-readable files about
 // the unit's processes. Undefined unless exactly one process of the unit can be the game: with a
 // wrapper or a second process, which one is the game would be a guess.
@@ -377,7 +391,7 @@ function gameStartedAt(controlGroup, unit, readKernel) {
     const pids = readKernel("/sys/fs/cgroup" + group + "/cgroup.procs").trim().split("\n");
     if (pids.length > 512 || pids.some((pid) => !/^[1-9]\d{0,9}$/.test(pid))) return undefined;
     const games = pids.filter((pid) => {
-      const program = readKernel("/proc/" + pid + "/cmdline").split("\0", 1)[0];
+      const program = readKernel("/proc/" + pid + "/cmdline", 4096).split("\0", 1)[0];
       return program !== "" && !NOT_THE_GAME.test(program);
     });
     if (games.length !== 1) return undefined;
@@ -393,7 +407,7 @@ function gameStartedAt(controlGroup, unit, readKernel) {
   }
 }
 
-function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = (file) => fs.readFileSync(file, "utf8") }) {
+function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile }) {
   const bounds = loadBounds(env, read);
   const app = bounds.app;
   const unit = bounds.service;

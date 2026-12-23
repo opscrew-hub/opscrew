@@ -239,11 +239,35 @@ function writeAtomic(target, text, mode) {
   }
 }
 
+// A copy in progress, as mkdtemp names it. A helper is killed after 15 minutes (its timeout), so a
+// folder an hour old is a killed one's.
+const STAGING = /^\.pending-[A-Za-z0-9]{6}$/;
+const STAGING_MAX_SECONDS = 3600;
+
+// Removes what killed helpers left, never a link. A folder from the future stays. So does every one
+// in the server's first hour up: a clock set at boot can jump ahead and make a live copy look old.
+function removeStaleStaging(root) {
+  if (os.uptime() < STAGING_MAX_SECONDS) return;
+  for (const name of fs.readdirSync(root).filter((entry) => STAGING.test(entry))) {
+    const folder = path.join(root, name);
+    try {
+      const st = fs.lstatSync(folder);
+      if (st.isDirectory() && Date.now() - st.mtimeMs > STAGING_MAX_SECONDS * 1000) {
+        fs.rmSync(folder, { recursive: true, force: true });
+      }
+    } catch {
+      // Gone meanwhile, or not removable: no reason to fail this backup.
+    }
+  }
+}
+
 function backup(data, backups, b, updating) {
   const limits = b.backupLimits;
   const world = directory(data, b.worldDir);
   requireSafe(path.dirname(data) === path.dirname(backups) && data !== backups);
   const root = directory(backups, limits.dir, true);
+  const earlier = listBackups(root);
+  removeStaleStaging(root);
   const reserve = Math.max(limits.minFreeDiskMb, updating ? b.updateLimits.minFreeDiskMb : 0) * 1048576;
   const space = (dir, required = 0) => {
     const st = fs.statfsSync(dir);
@@ -273,10 +297,8 @@ function backup(data, backups, b, updating) {
     fs.rmSync(staging, { recursive: true, force: true });
   }
   // Never prune an old copy until a complete replacement is in place.
-  const copies = fs.readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && BACKUP_ID.test(entry.name)).map((entry) => entry.name);
-  for (const id of backupsToPrune(root, copies, backupId, limits.maxCount, Date.now())) {
-    fs.rmSync(path.join(root, id), { recursive: true });
+  for (const id of backupsToPrune(root, earlier, limits.maxCount, Date.now())) {
+    fs.rmSync(path.join(root, id), { recursive: true, force: true });
   }
   return backupId;
 }

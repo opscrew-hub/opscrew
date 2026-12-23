@@ -12,10 +12,11 @@ import fs, {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { sha256Hex } from "@opscrew/core";
@@ -33,6 +34,8 @@ interface Harness {
   world: string;
   backups: string;
   audit: Reply[];
+  /** Native only: the update helper exits non-zero once its backup stage has answered. */
+  failUpdate?: boolean;
   /** What the agent asked of the server beyond reading: container calls, or helper runs. */
   effects: string[];
   /** Starts the agent (again) with `maxCount` and `actions` in its bounds. */
@@ -142,7 +145,7 @@ async function nativeHarness(): Promise<Harness> {
   const gameBackups = join(root, "game-backups");
   mkdirSync(join(gameBackups, "copies"), { recursive: true });
   const dirs = { OPSCREW_GAME_DATA_ROOT: data, OPSCREW_GAME_BACKUPS_ROOT: gameBackups };
-  return {
+  const native: Harness = {
     world: join(data, "world"),
     backups: join(gameBackups, "copies"),
     effects,
@@ -195,6 +198,9 @@ async function nativeHarness(): Promise<Harness> {
           const name = args.at(-1) ?? "";
           effects.push(`${name} ${input ?? ""}`.trim());
           try {
+            if (name.includes("-update-") && native.failUpdate) {
+              return { code: 1, stdout: helper("--backup-before-update") };
+            }
             // The root wrapper's two stages, which take no input.
             const stdout = name.includes("-update-")
               ? helper("--backup-before-update") + helper("--build-after-update")
@@ -221,6 +227,7 @@ async function nativeHarness(): Promise<Harness> {
     },
     close: async () => {},
   };
+  return native;
 }
 
 /** The backups there, oldest first. */
@@ -509,6 +516,25 @@ const CASES: readonly (readonly [string, () => Promise<void>])[] = [
     },
   ],
   [
+    "counts and prunes only its own backups, never a folder or file with a similar name",
+    async () => {
+      const agent = await harness.start(2);
+      const pinned = await backup(agent, { pinSeconds: 600 });
+      const id = String(pinned.backupId);
+      const old = id.replace("world-2026", "world-2020");
+      const folders = ["world-before-mods", "world-2020", `${old}-copy`, `my-${old}`, `${old}0`];
+      for (const name of folders) mkdirSync(join(harness.backups, name));
+      // A file, though its name is exactly a backup's.
+      writeFileSync(join(harness.backups, old), "a file");
+      for (let i = 0; i < 3; i++) {
+        const { backupId } = await backup(agent);
+        expect(readdirSync(harness.backups).sort()).toEqual(
+          [".pin.json", ...folders, old, id, backupId].sort(),
+        );
+      }
+    },
+  ],
+  [
     "behaves as before without the options (FR-10111)",
     async () => {
       const agent = await harness.start(2);
@@ -565,6 +591,17 @@ describe.each([
     await backup(agent);
     await backup(agent);
     expect(copies()).not.toContain(oldest.backupId);
+  });
+
+  it.skipIf(process.platform === "win32")("never counts or prunes a link", async () => {
+    const agent = await harness.start(2);
+    const pinned = await backup(agent, { pinSeconds: 600 });
+    const link = String(pinned.backupId).replace("world-2026", "world-2020");
+    symlinkSync(harness.world, join(harness.backups, link));
+    await backup(agent);
+    const later = await backup(agent);
+    expect(copies()).toEqual([link, pinned.backupId, later.backupId]);
+    expect(readFileSync(join(harness.world, "save"), "utf8")).toBe("the world");
   });
 });
 
@@ -630,6 +667,26 @@ describe("a pinned game-update in the native LinuxGSM agent", () => {
     ]);
   });
 
+  it("pins and names the backup of an update that failed after it", async () => {
+    const agent = await harness.start(2);
+    harness.failUpdate = true;
+    const reply = await agent.ask("game-update", { pinSeconds: 600 });
+    expect(reply).toMatchObject({
+      ok: false,
+      backupId: copies()[0],
+      pinnedUntil: iso(START + 600_000),
+    });
+    expect(JSON.parse(readFileSync(record(), "utf8"))).toEqual({
+      backupId: reply.backupId,
+      until: reply.pinnedUntil,
+    });
+    expect(harness.audit.at(-1)).toMatchObject({
+      backupId: reply.backupId,
+      pinnedUntil: reply.pinnedUntil,
+      outcome: "failed",
+    });
+  });
+
   it("refuses and announces no pin when the plan installs no data helper", async () => {
     const agent = await harness.start(2, ["game-update"]);
     expect(agent.hello).not.toHaveProperty("backupPin");
@@ -675,5 +732,101 @@ describe("a pinned game-update in the native LinuxGSM agent", () => {
     }
     refused(1, { action: "world-backup", pinSeconds: 600 });
     expect(readdirSync(harness.backups)).toEqual([]);
+  });
+});
+
+describe("the native data helper beside another one still running", () => {
+  prepare(nativeHarness);
+  const HOUR = 3600;
+
+  async function helper(): Promise<() => string> {
+    const { runData } = await moduleOf<{
+      runData(env: object, bounds: object, mode: string, input: object): Reply;
+    }>(renderNativeGameAgentScript(), NATIVE_MAIN, "runData");
+    const env = {
+      OPSCREW_GAME_DATA_ROOT: join(root, "serverfiles"),
+      OPSCREW_GAME_BACKUPS_ROOT: join(root, "game-backups"),
+    };
+    return () =>
+      String(runData(env, boundsOf(2, ACTIONS), "--data", { action: "world-backup" }).backupId);
+  }
+
+  it.each([
+    ["older", 5],
+    ["newer", -5],
+  ])(
+    "keeps both new copies when the %s one ends last, then returns to maxCount",
+    async (_name, seconds) => {
+      const agent = await harness.start(2);
+      const pinned = await backup(agent, { pinSeconds: 600 });
+      await backup(agent);
+      const run = await helper();
+      tick(30);
+      const copy = fs.cpSync;
+      let inner = "";
+      vi.spyOn(fs, "cpSync").mockImplementationOnce((...args) => {
+        // The other helper starts and ends while this one copies.
+        tick(seconds);
+        inner = run();
+        copy(...args);
+      });
+      const outer = run();
+      expect(inner < outer).toBe(seconds < 0);
+      expect(copies()).toEqual([String(pinned.backupId), inner, outer].sort());
+      tick(30);
+      const next = run();
+      expect(copies()).toEqual([pinned.backupId, next]);
+    },
+  );
+
+  it("removes what a killed one left, once none can still be using it", async () => {
+    const run = await helper();
+    vi.spyOn(os, "uptime").mockReturnValue(2 * HOUR);
+    const staging = (name: string, age: number) => {
+      mkdirSync(join(harness.backups, name));
+      writeFileSync(join(harness.backups, name, "save"), "half");
+      const at = Date.now() / 1000 - age;
+      utimesSync(join(harness.backups, name), at, at);
+    };
+    staging(".pending-aB3xY9", HOUR + 1);
+    const kept = {
+      ".pending-inUse1": HOUR - 1,
+      // Its clock was ahead.
+      ".pending-ahead1": -2 * HOUR,
+      ".pending-other": 2 * HOUR,
+      ".pending-aB3xY99": 2 * HOUR,
+      "x.pending-aB3xY9": 2 * HOUR,
+    };
+    for (const [name, age] of Object.entries(kept)) staging(name, age);
+    const file = join(harness.backups, ".pending-aFile1");
+    writeFileSync(file, "a file");
+    utimesSync(file, 0, 0);
+    const backupId = run();
+    expect(readdirSync(harness.backups).sort()).toEqual(
+      [...Object.keys(kept), ".pending-aFile1", backupId].sort(),
+    );
+  });
+
+  it("leaves every staging folder in the server's first hour, when its clock may still jump", async () => {
+    const run = await helper();
+    mkdirSync(join(harness.backups, ".pending-aB3xY9"));
+    utimesSync(join(harness.backups, ".pending-aB3xY9"), 0, 0);
+    const uptime = vi.spyOn(os, "uptime").mockReturnValue(HOUR - 1);
+    run();
+    expect(readdirSync(harness.backups)).toContain(".pending-aB3xY9");
+    uptime.mockReturnValue(HOUR + 1);
+    tick();
+    run();
+    expect(readdirSync(harness.backups)).not.toContain(".pending-aB3xY9");
+  });
+
+  it.skipIf(process.platform === "win32")("never follows a staging link", async () => {
+    const run = await helper();
+    vi.spyOn(os, "uptime").mockReturnValue(2 * HOUR);
+    utimesSync(harness.world, 0, 0);
+    symlinkSync(harness.world, join(harness.backups, ".pending-aLink1"));
+    run();
+    expect(readdirSync(harness.backups)).toContain(".pending-aLink1");
+    expect(readFileSync(join(harness.world, "save"), "utf8")).toBe("the world");
   });
 });

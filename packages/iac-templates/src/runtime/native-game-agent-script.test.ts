@@ -36,6 +36,7 @@ const credentials = (value: string, url = endpoint) =>
   `OPSCREW_GAME_AGENT_URL=${url}\nOPSCREW_GAME_AGENT_TOKEN=${value}\n`;
 let createAgent: (input: object) => () => void;
 let read: (path: string, credentials: boolean) => string;
+let readKernelFile: (path: string, limit?: number) => string;
 let runData: (env: object, bounds: object, mode: string, input?: object) => Record<string, string>;
 const dataBounds = {
   allowedActions: ["world-backup", "game-update", "config-edit"],
@@ -57,8 +58,11 @@ beforeAll(async () => {
   expect(main).toBeGreaterThan(0);
   expect(script).not.toMatch(/docker|\.sock|shell: true|eval\(/i);
   const file = join(dir, "agent.mjs");
-  writeFileSync(file, `${script.slice(0, main)}export { createAgent, read, runData };\n`);
-  ({ createAgent, read, runData } = await import(pathToFileURL(file).href));
+  writeFileSync(
+    file,
+    `${script.slice(0, main)}export { createAgent, read, readKernelFile, runData };\n`,
+  );
+  ({ createAgent, read, readKernelFile, runData } = await import(pathToFileURL(file).href));
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -569,6 +573,22 @@ describe("native LinuxGSM action agent (#381)", () => {
         "/usr/bin/systemctl",
         ["show", "--property=ControlGroup", "--value", "opscrew-gamesrv-bot.service"],
       ]);
+    });
+
+    it("reads only the first 4 KB of a command line", async () => {
+      const readKernel = vi.fn(kernel({ 11: TMUX, 13: GAME }));
+      await ask(readKernel);
+      const limits = readKernel.mock.calls.filter(([path]) => path.endsWith("/cmdline"));
+      expect(limits).toEqual([
+        ["/proc/11/cmdline", 4096],
+        ["/proc/13/cmdline", 4096],
+      ]);
+      const file = join(dir, "cmdline");
+      writeFileSync(file, `./game\0${"x".repeat(10_000)}`);
+      expect(readKernelFile(file, 4096)).toBe(`./game\0${"x".repeat(4089)}`);
+      expect(readKernelFile(file)).toHaveLength(10_007);
+      writeFileSync(file, "./game\0");
+      expect(readKernelFile(file, 4096)).toBe("./game\0");
     });
 
     it("looks past a shell wrapper to the game it runs", async () => {
