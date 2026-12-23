@@ -137,6 +137,7 @@ const AutoscaleRecipeHintSchema = z.object({
   workers: z
     .object({
       policy: z.object({
+        poolMode: z.string().optional(),
         workers: z.array(
           z.object({ worker: z.string(), cooldownSeconds: z.number().int().nonnegative() }),
         ),
@@ -532,8 +533,9 @@ export function parseControllersOutput(
     });
     const openAlert = openControllerAlert(autoscaleEntries, "autoscale");
     const lastScaleAtMs = autoscaleState?.lastScaleAtMs;
+    const pools = [autoscaleRecipe?.policy, autoscaleRecipe?.workers?.policy];
     const onDemand =
-      autoscaleRecipe?.policy?.poolMode !== "on-demand"
+      autoscaleRecipe === undefined || !pools.some((pool) => pool?.poolMode === "on-demand")
         ? undefined
         : serversOnDemand(
             [

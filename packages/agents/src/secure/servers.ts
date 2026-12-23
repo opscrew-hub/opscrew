@@ -9,6 +9,7 @@ import { probePrivilege } from "@opscrew/connector-ssh-host";
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, listText } from "@opscrew/core";
 import {
+  createsServers,
   IMAGES,
   NATIVE_GAME_LOOPBACK,
   nativeLocalServices,
@@ -205,7 +206,7 @@ export async function extraServerChecks(
  * doesn't look at them, and why. Nothing for a plan without such a pool.
  */
 export function onDemandServersNote(plan: Pick<DeployPlan, "scaling">): CheckResult[] {
-  if (plan.scaling?.autoscale?.poolMode !== "on-demand") return [];
+  if (!createsServers(plan)) return [];
   return [
     checkResult(
       "servers-on-demand",

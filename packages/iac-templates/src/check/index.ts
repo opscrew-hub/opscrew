@@ -49,6 +49,11 @@ export {
   scheduledLog,
 } from "../../check/check.mjs";
 
+/** True when autoscaling creates servers for `plan`'s copies while the load needs them: the web's or its workers'. */
+export function createsServers({ scaling }: Pick<DeployPlan, "scaling">): boolean {
+  return [scaling?.autoscale, scaling?.workerAutoscale].some((p) => p?.poolMode === "on-demand");
+}
+
 /** The check's workflow file in `.github/workflows/`. */
 export const CHECK_WORKFLOW_FILE = "opscrew-check.yml";
 
@@ -230,7 +235,7 @@ export function renderCheck(input: {
         ...(controller === undefined ? {} : { controller }),
         ...(crypt === undefined ? {} : { crypt }),
         ...(standbys.length === 0 ? {} : { standbys }),
-        ...(plan.scaling?.autoscale?.poolMode === "on-demand" ? { onDemand: true as const } : {}),
+        ...(createsServers(plan) ? { onDemand: true as const } : {}),
         ...(plan.observability?.check?.credentials === true
           ? { credentials: credentialsOf(plan, input.credentials?.[key]) }
           : {}),
