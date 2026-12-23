@@ -241,7 +241,8 @@ export function offerTerms(offer: ComputeOffer, extras: ProviderExtras): string[
  * prices them only on its order page (`offering.backupsPrice` `order-page`, Contabo): design says
  * so beside the price instead of counting them at any figure. The backups cost the offer's own
  * price (`backupsMonthly`, Linode), else a percentage: the one in `extras`, else
- * `options.backupPercent` (the provider profile's), else 20. Each line is rounded to cents and the total is their sum, in the offer's currency.
+ * `options.backupPercent` (the provider profile's), else 20. Each line is rounded to cents and the
+ * total is their sum, in the offer's currency.
  *
  * The estimate is `live` only when every number in it was read from the provider's API in this
  * run. With a live offer, a line whose rate was not (see {@link nonLiveRates}) names where it comes
