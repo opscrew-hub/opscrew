@@ -387,8 +387,7 @@ export function registerDesignTools(
         }
         const cloud = managedCloudName(target);
         const provider = cloud === undefined ? requestedProvider(requirements) : undefined;
-        const providerName =
-          cloud ?? providerProfile(requestedProvider(requirements)).displayName;
+        const providerName = cloud ?? providerProfile(requestedProvider(requirements)).displayName;
         const first = result.options[0]?.cost;
         const tax = first ? `, ${taxLabel(first.monthly.currency, first.pricesIncludeVat)}` : "";
         const prices =

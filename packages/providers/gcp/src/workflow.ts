@@ -45,7 +45,9 @@ function buildInputs(input: {
   readonly dockerfile?: string;
   readonly buildArgs?: Readonly<Record<string, string>>;
 }): { env: string; flags: string } {
-  const args = Object.entries(input.buildArgs ?? {}).filter(([name]) => /^[A-Za-z_]\w*$/.test(name));
+  const args = Object.entries(input.buildArgs ?? {}).filter(([name]) =>
+    /^[A-Za-z_]\w*$/.test(name),
+  );
   const file = input.dockerfile;
   return {
     env: [...(file === undefined ? [] : [["DOCKERFILE", file] as const]), ...args]
