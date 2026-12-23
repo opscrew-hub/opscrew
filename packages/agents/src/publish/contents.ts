@@ -129,12 +129,16 @@ export async function withPublishSource<T>(
   const temp = await mkdtemp(join(tmpdir(), "opscrew-publish-"));
   try {
     const gitDir = join(temp, "repo.git");
-    const isolatedEnv = async () =>
-      isolatedGitEnv(deps.env, {
+    // Found once; until the folder is a repository, each command looks again.
+    let objects: string | undefined;
+    const isolatedEnv = async () => {
+      if (objects === undefined && (await git.isRepo())) objects = await git.gitPath("objects");
+      return isolatedGitEnv(deps.env, {
         gitDir,
         workTree: root,
-        ...((await git.isRepo()) ? { objects: await git.gitPath("objects") } : {}),
+        ...(objects === undefined ? {} : { objects }),
       });
+    };
     const isolated = async (env?: Record<string, string | undefined>) =>
       client(env ?? (await isolatedEnv()));
     const format = (await git.isRepo()) ? await git.objectFormat() : "sha1";

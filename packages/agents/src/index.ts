@@ -52,6 +52,8 @@ export { syncOriginMtls } from "./provision/fastly-origin-mtls";
 export { storageVolumeName } from "./provision/servers";
 // `opscrew workflows update` (077 design 7).
 export { updateWorkflows, type WorkflowsUpdateResult } from "./provision/workflows-update";
+// `opscrew publish` (102).
+export * from "./publish";
 // `opscrew reboot` (issue #200).
 export * from "./reboot";
 // `opscrew db promote` and `opscrew db replica rebuild` (057).
