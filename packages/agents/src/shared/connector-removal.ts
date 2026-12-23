@@ -277,14 +277,18 @@ function differences(
 
 /**
  * The differences between what the two plans were made from: their configuration and each input
- * variable, compared with their sensitive values masked, as a saved plan keeps them. No value is
- * named.
+ * variable, compared with their sensitive values masked, as a saved plan (`approved`) keeps them;
+ * `again` was just made with the environment `env`. No value is named.
  */
-function inputDifferences(approved: unknown, again: unknown): string[] {
-  const [before, after] = [approved, again].map((json) => {
-    const masked = maskSensitivePlanJson(json);
-    return isRecord(masked) ? masked : {};
-  });
+function inputDifferences(
+  approved: unknown,
+  again: unknown,
+  env: Record<string, string | undefined>,
+): string[] {
+  const [before, after] = [
+    maskSensitivePlanJson(approved),
+    maskSensitivePlanJson(again, { portainerOrigin: env.TF_VAR_portainer_origin }),
+  ].map((masked) => (isRecord(masked) ? masked : {}));
   const lines = isDeepStrictEqual(before?.configuration, after?.configuration)
     ? []
     : ["the infrastructure configuration: not the approved plan's"];
@@ -381,7 +385,7 @@ export async function applyWithConnectorRemoval(
     const removed = new Set(addresses);
     const found = [
       ...differences(approved.changes, again.changes, removed),
-      ...inputDifferences(approved.planJson, again.planJson),
+      ...inputDifferences(approved.planJson, again.planJson, env),
     ];
     if (found.length > 0) {
       await deps.audit.append({

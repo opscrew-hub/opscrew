@@ -11,15 +11,24 @@
  * - `own-held-back`: planned with `-var access_applications=false -var
  *   protected_route_records=false`, as a move to a Cloudflare account whose zone is pending.
  */
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import {
   blockingPolicyFailures,
   evaluatePlanPolicies,
+  OTHER_ORIGIN_VALUE,
   PORTAINER_ORIGIN_VALUE,
 } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
-import { ownPlan, portainerPlan, protectedByAccess } from "../testing";
+import {
+  createTestPhaseDeps,
+  FakeEngine,
+  ownPlan,
+  portainerPlan,
+  protectedByAccess,
+} from "../testing";
+import { planAndApply } from "./plan-apply";
 import { maskSensitivePlanJson } from "./plan-json";
 
 const CONFIG = "cloudflare_zero_trust_tunnel_cloudflared_config";
@@ -35,27 +44,82 @@ const inZone = (plan: DeployPlan) =>
 const OWN = inZone(ownPlan({ access: "tunnel" }));
 const PORTAINER = inZone(portainerPlan({ redeploy: "cloudflare" }));
 
+/** `json` as OpsCrew keeps it, planned with Portainer's address `origin` from the environment. */
+const mask = (json: string, origin = ORIGIN) =>
+  maskSensitivePlanJson(JSON.parse(json), { portainerOrigin: origin });
+
 /** The tunnel policies' results on `json` as provision evaluates it, masked. */
 function results(json: string, plan: DeployPlan) {
-  const all = evaluatePlanPolicies(maskSensitivePlanJson(JSON.parse(json)), plan);
+  const all = evaluatePlanPolicies(mask(json), plan);
   return { all, tunnel: all.filter((r) => r.policyId.startsWith("tunnel-")) };
+}
+
+/**
+ * `json` with one more resource in the root, planned to be created: its `values`, the ones the plan
+ * marks `sensitive` (a sensitive variable or `sensitive(…)` in the configuration) and its id.
+ */
+function withResource(
+  json: string,
+  type: string,
+  values: Record<string, unknown>,
+  sensitive: Record<string, unknown>,
+): string {
+  const plan = JSON.parse(json);
+  const base = { address: `${type}.extra`, mode: "managed", type, name: "extra" };
+  plan.planned_values.root_module.resources = [{ ...base, values, sensitive_values: sensitive }];
+  plan.resource_changes.push({
+    ...base,
+    change: { actions: ["create"], after_unknown: { id: true } },
+  });
+  plan.configuration.root_module.resources = [
+    {
+      ...base,
+      expressions: Object.fromEntries(
+        Object.entries(values).map(([key, value]) => [
+          key,
+          sensitive[key] === undefined ? { constant_value: value } : { references: ["var.hidden"] },
+        ]),
+      ),
+    },
+  ];
+  return JSON.stringify(plan);
 }
 
 describe("the tunnel policies on the engine's own plans", () => {
   it.each([
-    ["own-first", OWN, ["tunnel-ingress", "tunnel-ssh-access", "tunnel-ssh-dns"]],
-    ["own-rotate", OWN, ["tunnel-ingress", "tunnel-ssh-access", "tunnel-ssh-dns"]],
+    [
+      "own-first",
+      OWN,
+      ["tunnel-host-dns", "tunnel-ingress", "tunnel-ssh-access", "tunnel-ssh-dns"],
+    ],
+    [
+      "own-rotate",
+      OWN,
+      ["tunnel-host-dns", "tunnel-ingress", "tunnel-ssh-access", "tunnel-ssh-dns"],
+    ],
     // No record of the SSH hostname to check: it is held back with its Access application.
-    ["own-held-back", OWN, ["tunnel-ingress", "tunnel-ssh-access"]],
+    ["own-held-back", OWN, ["tunnel-host-dns", "tunnel-ingress", "tunnel-ssh-access"]],
     [
       "portainer-first",
       PORTAINER,
-      ["tunnel-ingress", "tunnel-ingress", "tunnel-ssh-access", "tunnel-ssh-dns"],
+      [
+        "tunnel-host-dns",
+        "tunnel-ingress",
+        "tunnel-ingress",
+        "tunnel-ssh-access",
+        "tunnel-ssh-dns",
+      ],
     ],
     [
       "portainer-later",
       PORTAINER,
-      ["tunnel-ingress", "tunnel-ingress", "tunnel-ssh-access", "tunnel-ssh-dns"],
+      [
+        "tunnel-host-dns",
+        "tunnel-ingress",
+        "tunnel-ingress",
+        "tunnel-ssh-access",
+        "tunnel-ssh-dns",
+      ],
     ],
   ] as const)("pass %s", async (name, plan, ids) => {
     const { all, tunnel } = results(await text(name), plan);
@@ -127,9 +191,117 @@ describe("the tunnel policies on the engine's own plans", () => {
   });
 
   it("see Portainer's address only as its mask", async () => {
-    const masked = maskSensitivePlanJson(JSON.parse(await text("portainer-first")));
+    const masked = mask(await text("portainer-first"));
     expect(JSON.stringify(masked)).not.toContain("192.0.2.44");
     expect(JSON.stringify(masked).split(PORTAINER_ORIGIN_VALUE)).toHaveLength(3);
     expect(maskSensitivePlanJson(masked)).toEqual(masked);
+  });
+
+  it("see an address OpsCrew did not pass as another one's mask (round 5, L1)", async () => {
+    const masked = mask(await text("portainer-first"), "https://192.0.2.45:9443");
+    expect(JSON.stringify(masked)).not.toContain("192.0.2.44");
+    expect(JSON.stringify(masked)).not.toContain(PORTAINER_ORIGIN_VALUE);
+    expect(masked).toMatchObject({
+      variables: { portainer_origin: { value: OTHER_ORIGIN_VALUE } },
+    });
+    expect(maskSensitivePlanJson(masked)).toEqual(masked);
+  });
+
+  describe("fail a value the configuration hides as sensitive (round 5, B1)", () => {
+    const failures = (json: string) =>
+      blockingPolicyFailures(results(json, OWN).all).map((r) => [r.policyId, r.resource]);
+
+    it("a second Access application on a path of SSH's hostname that lets everyone in", async () => {
+      const uri = "ssh-shop.example.com/x";
+      const json = withResource(
+        await text("own-first"),
+        "cloudflare_zero_trust_access_application",
+        {
+          type: "self_hosted",
+          domain: uri,
+          destinations: [{ type: "public", uri }],
+          policies: [{ decision: "bypass", include: [{ everyone: {} }] }],
+        },
+        { domain: true, destinations: [{ uri: true }] },
+      );
+      expect(failures(json)).toEqual([
+        ["tunnel-checkable", "cloudflare_zero_trust_access_application.extra"],
+      ]);
+    });
+
+    it("a record of SSH's hostname to a tunnel while its Access is held back", async () => {
+      const json = withResource(
+        await text("own-held-back"),
+        "cloudflare_dns_record",
+        {
+          name: "ssh-shop.example.com",
+          type: "CNAME",
+          content: "00000000-0000-4000-8000-000000000001.cfargotunnel.com",
+          proxied: true,
+          ttl: 1,
+        },
+        { name: true },
+      );
+      expect(failures(json)).toEqual([["tunnel-checkable", "cloudflare_dns_record.extra"]]);
+    });
+
+    it("an origin rule whose phase is hidden", async () => {
+      const json = withResource(
+        await text("own-first"),
+        "cloudflare_ruleset",
+        { kind: "zone", name: "rules", phase: "http_request_origin", rules: [] },
+        { phase: true },
+      );
+      expect(failures(json)).toEqual([["tunnel-ingress", "cloudflare_ruleset.extra"]]);
+    });
+  });
+
+  describe("compare the plan with what OpsCrew gave the engine (round 5, L1)", () => {
+    /** Plans `json` through `planAndApply`, with `tfvars` in the root and `env`. */
+    async function planned(
+      json: string,
+      plan: DeployPlan,
+      { tfvars = {}, env = {} }: { tfvars?: object; env?: Record<string, string> },
+    ) {
+      const deps = await createTestPhaseDeps();
+      const dir = join(deps.paths.root, plan.infra.dir);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "terraform.tfvars.json"), JSON.stringify(tfvars));
+      const engine = new FakeEngine({
+        planJson: JSON.parse(json),
+        changes: [
+          {
+            address: `module.tunnel.${CONFIG}.this`,
+            type: CONFIG,
+            name: "this",
+            provider: "registry.opentofu.org/cloudflare/cloudflare",
+            action: "create",
+          },
+        ],
+      });
+      return planAndApply(deps, { engine, dir, env, deployPlan: plan, files: [], planOnly: true });
+    }
+    const STOPPED = "The plan fails 1 security policy: The tunnel routes only where it should.";
+
+    it("sshd's port, which another variables file can set in the plan", async () => {
+      const first = await text("own-first");
+      const elsewhere = first
+        .replace('"ssh_port": {"value":22}', '"ssh_port": {"value":5432}')
+        .replace("ssh://localhost:22", "ssh://localhost:5432");
+      expect(elsewhere).toContain('"ssh_port": {"value":5432}');
+      expect((await planned(first, OWN, { tfvars: { ssh_port: 22 } })).plan).toBeDefined();
+      expect((await planned(elsewhere, OWN, { tfvars: { ssh_port: 5432 } })).plan).toBeDefined();
+      await expect(planned(elsewhere, OWN, { tfvars: { ssh_port: 22 } })).rejects.toThrow(STOPPED);
+    });
+
+    it("Portainer's address, which another variables file can set in the plan", async () => {
+      const first = await text("portainer-first");
+      const passed = (origin: string) => ({ env: { TF_VAR_portainer_origin: origin } });
+      expect((await planned(first, PORTAINER, passed(ORIGIN))).plan).toBeDefined();
+      await expect(planned(first, PORTAINER, passed("https://192.0.2.45:9443"))).rejects.toThrow(
+        STOPPED,
+      );
+      await expect(planned(first, PORTAINER, {})).rejects.toThrow(STOPPED);
+    });
   });
 });

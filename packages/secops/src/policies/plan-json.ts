@@ -15,6 +15,24 @@ export const SENSITIVE_VALUE = "(sensitive value)";
 export const PORTAINER_ORIGIN_VALUE = "(sensitive value of var.portainer_origin)";
 
 /**
+ * What it holds in place of the root's `portainer_origin` when that isn't the address OpsCrew
+ * passed the engine (another variables file set it), so no route matches it.
+ */
+export const OTHER_ORIGIN_VALUE =
+  "(sensitive value of var.portainer_origin, not the address OpsCrew passed)";
+
+const MASKS: ReadonlySet<unknown> = new Set([
+  SENSITIVE_VALUE,
+  PORTAINER_ORIGIN_VALUE,
+  OTHER_ORIGIN_VALUE,
+]);
+
+/** True for a text that stands in for a sensitive value in the plan JSON OpsCrew keeps. */
+export function isMaskedValue(value: unknown): boolean {
+  return MASKS.has(value);
+}
+
+/**
  * Every resource's configuration `expressions`, from the plan's `configuration` section (the root
  * module and its module calls), keyed by address without instance keys
  * (`module.access.cloudflare_zero_trust_access_application.ssh`).

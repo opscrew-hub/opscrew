@@ -2,12 +2,17 @@
  * The engine's plan JSON (`show -json`) holds every value in clear text, sensitive ones included
  * (tokens, passwords), and only marks which are sensitive. Before OpsCrew keeps it (the
  * `.opscrew/plans/*.tfplan.json` sidecars) or evaluates policies on it, those values are replaced
- * by {@link SENSITIVE_VALUE} ({@link PORTAINER_ORIGIN_VALUE} for Portainer's address in the planned
- * values) and the prior state (all values, unmarked) is dropped.
+ * by {@link SENSITIVE_VALUE} (Portainer's address in the planned values by
+ * {@link PORTAINER_ORIGIN_VALUE}) and the prior state (all values, unmarked) is dropped.
  */
 
 import { isRecord } from "@opscrew/core";
-import { PORTAINER_ORIGIN_VALUE, SENSITIVE_VALUE } from "@opscrew/secops";
+import {
+  isMaskedValue,
+  OTHER_ORIGIN_VALUE,
+  PORTAINER_ORIGIN_VALUE,
+  SENSITIVE_VALUE,
+} from "@opscrew/secops";
 import { z } from "zod";
 
 type Json = Record<string, unknown>;
@@ -15,8 +20,8 @@ type Json = Record<string, unknown>;
 /**
  * `value` with every part `sensitive` marks replaced: `true` marks the whole value, an array or
  * object marks its elements or keys (the shape of `before_sensitive`, `after_sensitive` and
- * `sensitive_values`). `null` stays `null` (it reveals nothing). A masked value equal to
- * `portainerOrigin` becomes {@link PORTAINER_ORIGIN_VALUE}.
+ * `sensitive_values`). `null` stays `null` (it reveals nothing), and so does a mask. A masked value
+ * equal to `portainerOrigin` becomes {@link PORTAINER_ORIGIN_VALUE}.
  */
 export function maskBySensitivity(
   value: unknown,
@@ -25,6 +30,7 @@ export function maskBySensitivity(
 ): unknown {
   if (value === null || value === undefined) return value;
   if (sensitive === true) {
+    if (isMaskedValue(value)) return value;
     return portainerOrigin !== undefined && value === portainerOrigin
       ? PORTAINER_ORIGIN_VALUE
       : SENSITIVE_VALUE;
@@ -140,34 +146,43 @@ function sensitiveVariables(plan: Json): Set<string> {
   );
 }
 
-/**
- * The value of the root's sensitive variable `portainer_origin`, or `undefined` when it has none or
- * the plan was masked before {@link PORTAINER_ORIGIN_VALUE} existed.
- */
-function portainerOriginOf(plan: Json, secretVariables: ReadonlySet<string>): string | undefined {
-  if (!secretVariables.has("portainer_origin") || !isRecord(plan.variables)) return undefined;
-  const variable = plan.variables.portainer_origin;
-  const value = isRecord(variable) ? variable.value : undefined;
-  return typeof value === "string" && value !== SENSITIVE_VALUE ? value : undefined;
+/** The root variable Portainer's address reaches the engine in. */
+const ORIGIN_VARIABLE = "portainer_origin";
+
+/** What OpsCrew passed the engine for a plan it just made, for {@link maskSensitivePlanJson}. */
+export interface PassedValues {
+  /** Portainer's address (`TF_VAR_portainer_origin`), or `undefined` when it passed none. */
+  portainerOrigin: string | undefined;
+}
+
+/** The plan's value of `portainer_origin` as the masked plan JSON holds it. */
+function maskOriginVariable(value: unknown, passed: PassedValues | undefined): unknown {
+  if (passed === undefined) return maskBySensitivity(value, true);
+  return value === passed.portainerOrigin ? PORTAINER_ORIGIN_VALUE : OTHER_ORIGIN_VALUE;
 }
 
 /**
  * The plan JSON without the prior state and with every sensitive value replaced by
- * {@link SENSITIVE_VALUE} (Portainer's address, in the planned resources and the variables, by
- * {@link PORTAINER_ORIGIN_VALUE}), for every provider: resource changes and drift
+ * {@link SENSITIVE_VALUE}, for every provider: resource changes and drift
  * (`before`/`after` by `before_sensitive`/`after_sensitive`), planned resources (`values` by
  * `sensitive_values`), sensitive outputs, output changes, and the values and defaults of sensitive
  * variables; and, whatever the plan marks, the attributes of {@link ALWAYS_MASKED} (a Cloudflare
  * Tunnel's `connections`, which hold the public address of every host running its connector).
  * Anything else is kept as it is, so policies and summaries see every non-sensitive value.
  * Idempotent.
+ *
+ * With `passed`, for a plan just made, the variable `portainer_origin` reads
+ * {@link PORTAINER_ORIGIN_VALUE} when it is the address OpsCrew passed, and so does each sensitive
+ * planned value equal to it; set by anything else, such as a committed `*.auto.tfvars` file, it
+ * reads {@link OTHER_ORIGIN_VALUE}, which the tunnel checks refuse.
  */
-export function maskSensitivePlanJson(planJson: unknown): unknown {
+export function maskSensitivePlanJson(planJson: unknown, passed?: PassedValues): unknown {
   if (!isRecord(planJson)) return planJson;
   const { prior_state: _prior, ...plan } = planJson;
   const out: Json = { ...plan };
-  const secretVariables = sensitiveVariables(plan);
-  const portainerOrigin = portainerOriginOf(plan, secretVariables);
+  // Portainer's address is secret whatever the configuration says.
+  const secretVariables = sensitiveVariables(plan).add(ORIGIN_VARIABLE);
+  const portainerOrigin = passed?.portainerOrigin;
   if ("resource_changes" in plan) out.resource_changes = maskResourceChanges(plan.resource_changes);
   if ("resource_drift" in plan) out.resource_drift = maskResourceChanges(plan.resource_drift);
   if (isRecord(plan.planned_values)) {
@@ -186,17 +201,23 @@ export function maskSensitivePlanJson(planJson: unknown): unknown {
       Object.entries(plan.output_changes).map(([name, change]) => [name, maskChange(change)]),
     );
   }
-  if (secretVariables.size > 0 && isRecord(plan.variables)) {
+  if (isRecord(plan.variables)) {
     out.variables = Object.fromEntries(
       Object.entries(plan.variables).map(([name, variable]) => [
         name,
         secretVariables.has(name) && isRecord(variable) && "value" in variable
-          ? { ...variable, value: maskBySensitivity(variable.value, true, portainerOrigin) }
+          ? {
+              ...variable,
+              value:
+                name === ORIGIN_VARIABLE
+                  ? maskOriginVariable(variable.value, passed)
+                  : maskBySensitivity(variable.value, true),
+            }
           : variable,
       ]),
     );
   }
-  if (secretVariables.size > 0 && isRecord(plan.configuration)) {
+  if (isRecord(plan.configuration)) {
     const root = isRecord(plan.configuration.root_module) ? plan.configuration.root_module : {};
     const variables = isRecord(root.variables) ? root.variables : {};
     out.configuration = {

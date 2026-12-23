@@ -89,12 +89,16 @@ export {
   expectedTunnelIngress,
   type GiteaPolicyInput,
   type HeadscalePolicyInput,
+  isMaskedValue,
+  OTHER_ORIGIN_VALUE,
+  OTHER_ROOT_CLOUDFLARE_TYPES,
   type PlanKind,
   type PlannedServerFirewallUpdate,
   PORTAINER_ORIGIN_VALUE,
   SENSITIVE_VALUE,
   type ServerFirewallNetworks,
   serverFirewallUpdates,
+  TUNNEL_ROOT_CLOUDFLARE_TYPES,
   type TunnelRoute,
 } from "./policies";
 export {

@@ -1,8 +1,14 @@
 // Issue #492: secops allows only the tunnel routes OpsCrew renders for a deploy plan, from its own
 // copy of the rendering rules (secops can't import this package). This test renders every root
 // kind with a tunnel and checks that copy against the routes the roots really give each tunnel.
+import { readdir, readFile } from "node:fs/promises";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { expectedTunnelIngress, type TunnelRoute } from "@opscrew/secops";
+import {
+  expectedTunnelIngress,
+  OTHER_ROOT_CLOUDFLARE_TYPES,
+  TUNNEL_ROOT_CLOUDFLARE_TYPES,
+  type TunnelRoute,
+} from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { testTarget } from "../__fixtures__/layouts";
 import { CF_RANGES, testCloudflareAccount, testContext, testPlan } from "../__fixtures__/plans";
@@ -215,6 +221,41 @@ function renderedIngress(
   }
   return tunnels;
 }
+
+/** The Cloudflare resource types the HCL in `texts` declares, sorted. */
+function cloudflareTypes(texts: Iterable<string>): string[] {
+  const types = [...texts].flatMap((text) =>
+    [...text.matchAll(/\bresource "(cloudflare_\w+)"/g)].map(([, type = ""]) => type),
+  );
+  return [...new Set(types)].sort();
+}
+
+describe("secops's Cloudflare types match what OpsCrew renders (#492, round 5, N2)", () => {
+  it("lists every type a module or a root renderer declares, and no other", async () => {
+    const here = new URL("./", import.meta.url);
+    const renderers = (await readdir(here)).filter(
+      (f) => f.endsWith(".ts") && !f.includes(".test."),
+    );
+    const sources = await Promise.all(renderers.map((f) => readFile(new URL(f, here), "utf8")));
+    expect(cloudflareTypes([...Object.values(MODULE_FILES), ...sources])).toEqual(
+      [...TUNNEL_ROOT_CLOUDFLARE_TYPES, ...OTHER_ROOT_CLOUDFLARE_TYPES].sort(),
+    );
+  });
+
+  it("allows beside a tunnel every type a root with one declares", () => {
+    const types = CASES.filter(({ tunnels }) => tunnels.length > 0).flatMap(
+      ({ plan, sshPort, ctx }) => {
+        const deployPlan = plan();
+        const files = renderInfra(deployPlan, ctxA(sshPort, ctx?.(deployPlan) ?? {}));
+        return cloudflareTypes(files.map((file) => file.content));
+      },
+    );
+    expect(types).toContain("cloudflare_zero_trust_tunnel_cloudflared");
+    expect([...new Set(types)].filter((type) => !TUNNEL_ROOT_CLOUDFLARE_TYPES.has(type))).toEqual(
+      [],
+    );
+  });
+});
 
 describe("secops's tunnel routes match what every root renders (#492)", () => {
   it("reads the module's ingress as the module writes it: each route, then the 404 catch-all", () => {

@@ -2,7 +2,7 @@ import type { PolicyResult } from "@opscrew/contracts";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "./plan";
-import { PORTAINER_ORIGIN_VALUE, SENSITIVE_VALUE } from "./plan-json";
+import { OTHER_ORIGIN_VALUE, PORTAINER_ORIGIN_VALUE, SENSITIVE_VALUE } from "./plan-json";
 
 const ACCESS_APPLICATION = "cloudflare_zero_trust_access_application";
 const ACCESS_POLICY = "cloudflare_zero_trust_access_policy";
@@ -885,6 +885,27 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
         expect(hidden?.message).toContain(`at: ${PORTAINER_HOST}.`);
       });
 
+      it("fails an address another variables file put in place of OpsCrew's (round 5, L1)", () => {
+        for (const service of [SENSITIVE_VALUE, OTHER_ORIGIN_VALUE]) {
+          const results = evaluatePlanPolicies(
+            planJson(
+              webhookRoute(portainerResources(), (rule) => ({ ...rule, service })),
+              undefined,
+              {
+                variables: { ...PORTAINER_VARIABLES, portainer_origin: OTHER_ORIGIN_VALUE },
+                calls: {
+                  portainer_tunnel: {
+                    routes: { references: ["var.portainer_hostname", "var.portainer_origin"] },
+                  },
+                },
+              },
+            ),
+            portainerPlan(),
+          );
+          expect(blockingPolicyFailures(results).length, service).toBeGreaterThan(0);
+        }
+      });
+
       it("passes it in an earlier plan while the configuration builds it from var.portainer_origin", () => {
         const results = masked(["var.portainer_hostname", "var.portainer_origin"]);
         expect(webhookIngress(results)?.passed).toBe(true);
@@ -907,8 +928,8 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
     });
   });
 
-  it("leaves Portainer's UI on a server to its own email login", () => {
-    // Portainer on a subdomain of a server: an allow policy for the listed emails, not Service Auth.
+  /** The own server's root with Portainer's UI on a subdomain, behind the listed emails' login. */
+  const withUi = () => {
     const resources = mutate(
       [...ownTunnelResources(), ...portainerUi()],
       "cloudflare_zero_trust_tunnel_cloudflared_config",
@@ -930,13 +951,17 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
         },
       }),
     );
-    const results = evaluatePlanPolicies(
-      planJson([...resources, record("tunnel", PORTAINER_UI_HOST)], {
-        ...OWN_REFERENCES,
-        portainer: ["portainer"],
-      }),
-      ownPlan("tunnel", { portainer: PORTAINER_UI }),
+    return [...resources, record("tunnel", PORTAINER_UI_HOST)];
+  };
+  const uiResults = (resources: Resource[], portainer: Record<string, unknown> = PORTAINER_UI) =>
+    evaluatePlanPolicies(
+      planJson(resources, { ...OWN_REFERENCES, portainer: ["portainer"] }),
+      ownPlan("tunnel", { portainer }),
     );
+
+  it("leaves Portainer's UI on a server to its own email login", () => {
+    // Portainer on a subdomain of a server: an allow policy for the listed emails, not Service Auth.
+    const results = uiResults(withUi());
     expect(blockingPolicyFailures(results)).toEqual([]);
     expect(
       tunnelResults(results)
@@ -946,6 +971,135 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       "module.access.cloudflare_zero_trust_access_application.ssh[0]",
       `module.tunnel.cloudflare_dns_record.route["${SSH_HOST}"]`,
     ]);
+  });
+
+  describe("the other hostnames a tunnel serves (round 5, L4)", () => {
+    const failed = (results: PolicyResult[]) =>
+      results
+        .filter((r) => !r.passed && r.severity === "high")
+        .map((r) => [r.policyId, r.resource]);
+    const UI_APPLICATION = `module.access.${ACCESS_APPLICATION}.portainer[0]`;
+    const UI_FAILS = [["tunnel-host-access", UI_APPLICATION]];
+    const uiPolicy = (values: Record<string, unknown>) =>
+      mutate(withUi(), ACCESS_POLICY, "portainer", (r) => ({
+        ...r,
+        values: { ...r.values, ...values },
+      }));
+
+    it("passes the listed emails, in any order and case", () => {
+      const emails = ["bob@example.com", "Alice@example.com"];
+      const resources = uiPolicy({
+        include: ["alice@example.com", "bob@example.com"].map((email) =>
+          include({ email: { email } }),
+        ),
+      });
+      expect(failed(uiResults(resources, { ...PORTAINER_UI, allowedEmails: emails }))).toEqual([]);
+    });
+
+    it("fails anyone else in Portainer's policy", () => {
+      for (const values of [
+        { decision: "bypass" },
+        { include: [include({ everyone: {} })] },
+        { include: [] },
+        { include: [include({ email: { email: "mallory@example.com" } })] },
+        {
+          include: ["alice@example.com", "mallory@example.com"].map((email) =>
+            include({ email: { email } }),
+          ),
+        },
+        { include: [include({ email: { email: "alice@example.com" }, everyone: {} })] },
+      ]) {
+        expect(failed(uiResults(uiPolicy(values))), JSON.stringify(values)).toEqual(UI_FAILS);
+      }
+    });
+
+    it("fails Portainer's hostname with no application, or with a second one", () => {
+      const none = withUi().filter(
+        (r) => !(r.type === ACCESS_APPLICATION && r.name === "portainer"),
+      );
+      expect(failed(uiResults(none))).toEqual([["tunnel-host-access", undefined]]);
+      const second: Resource = {
+        module: "edge",
+        type: ACCESS_APPLICATION,
+        name: "second",
+        values: { type: "self_hosted", domain: `${PORTAINER_UI_HOST}/x`, policies: [] },
+        unknown: { id: true },
+      };
+      expect(failed(uiResults([...withUi(), second]))).toEqual(UI_FAILS);
+    });
+
+    it("fails a record of Portainer's or the app's hostname that leaves the tunnel", () => {
+      for (const host of [PORTAINER_UI_HOST, DOMAIN]) {
+        for (const values of [
+          { type: "A", content: "192.0.2.10" },
+          { content: "elsewhere.example.net" },
+          { proxied: false },
+        ]) {
+          const resources = withUi().map((r) =>
+            r.type === "cloudflare_dns_record" && r.values.name === host
+              ? {
+                  ...r,
+                  values: { ...r.values, ...values },
+                  ...("content" in values ? { unknown: { id: true } } : {}),
+                }
+              : r,
+          );
+          expect(failed(uiResults(resources)), `${host} ${JSON.stringify(values)}`).toEqual([
+            ["tunnel-host-dns", `module.tunnel.cloudflare_dns_record.route["${host}"]`],
+          ]);
+        }
+      }
+    });
+
+    it("leaves the app's own hostnames public by choice", () => {
+      const results = uiResults(withUi());
+      expect(
+        results.filter((r) => r.policyId === "tunnel-host-access").map((r) => r.resource),
+      ).toEqual([UI_APPLICATION]);
+      expect(results.filter((r) => r.policyId === "tunnel-host-dns")).toHaveLength(2);
+    });
+
+    it("fails Beszel's dashboard open to everyone", () => {
+      const HOST = "beszel.example.com";
+      const beszel = (everyone: boolean): Resource[] => [
+        tunnel("tunnel"),
+        tunnelConfig("tunnel", [route("http://localhost:8090", HOST), CATCH_ALL]),
+        record("tunnel", HOST),
+        ...mutate(
+          portainerUi().map((r) => ({
+            ...r,
+            name: "beszel",
+            values:
+              r.type === ACCESS_APPLICATION
+                ? { ...r.values, domain: HOST, destinations: [{ type: "public", uri: HOST }] }
+                : r.values,
+          })),
+          ACCESS_POLICY,
+          "beszel",
+          (r) =>
+            everyone ? { ...r, values: { ...r.values, include: [include({ everyone: {} })] } } : r,
+        ),
+      ];
+      const base = ownPlan("public");
+      const plan = {
+        ...base,
+        observability: {
+          ...base.observability,
+          beszel: {
+            enabled: true,
+            access: "subdomain",
+            hostname: HOST,
+            allowedEmails: ["alice@example.com"],
+          },
+        },
+      } as unknown as typeof base;
+      const results = (everyone: boolean) =>
+        evaluatePlanPolicies(planJson(beszel(everyone), { beszel: ["beszel"] }), plan);
+      expect(failed(results(false))).toEqual([]);
+      expect(failed(results(true))).toEqual([
+        ["tunnel-host-access", `module.access.${ACCESS_APPLICATION}.beszel[0]`],
+      ]);
+    });
   });
 
   describe("SSH's Access application", () => {
@@ -994,6 +1148,20 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
         return r;
       });
 
+    it("fails an application that lets preflight requests past Access (round 5, N1)", () => {
+      const preflight = (value: unknown) =>
+        accessResult(
+          mutate(ownTunnelResources(), ACCESS_APPLICATION, "ssh", (r) => ({
+            ...r,
+            values: { ...r.values, options_preflight_bypass: value },
+          })),
+        );
+      expect(preflight(true).passed).toBe(false);
+      expect(preflight(true).message).toContain("lets preflight (OPTIONS) requests past Access");
+      expect(preflight(false).passed).toBe(true);
+      expect(preflight(null).passed).toBe(true);
+    });
+
     it("fails an everyone include next to the service token", () => {
       failsAccess(
         mutate(ownTunnelResources(), "cloudflare_zero_trust_access_policy", "ssh", (r) => ({
@@ -1037,7 +1205,7 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       );
       const result = failsAccess(resources, { ...OWN_REFERENCES, ssh: ["ssh", "app_health"] });
       expect(result.message).toContain(
-        "module.access.cloudflare_zero_trust_access_application.ssh[0] has 2 policies, where OpsCrew gives it only the deploy's",
+        "module.access.cloudflare_zero_trust_access_application.ssh[0] has 2 policies, where OpsCrew gives it only the deploy policy",
       );
     });
 
@@ -1790,7 +1958,32 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       }
     });
 
-    it("fails origin rules, which can send a request on to the SSH hostname (finding 9)", () => {
+    it("fails every other Cloudflare type beside a tunnel, one OpsCrew has never heard of too (round 5, N2)", () => {
+      const failures = (type: string, resources = ownTunnelResources()) =>
+        evaluatePlanPolicies(
+          planJson([...resources, { module: "edge", type, name: "extra", values: {} }]),
+          ownPlan(),
+        )
+          .filter((r) => r.policyId === "tunnel-ingress" && !r.passed)
+          .map((r) => r.resource);
+      for (const type of [
+        "cloudflare_spectrum_application",
+        "cloudflare_snippet_rules",
+        "cloudflare_workers_custom_domain",
+        "cloudflare_workers_route",
+        "cloudflare_type_of_next_year",
+      ]) {
+        expect(failures(type), type).toEqual([`module.edge.${type}.extra`]);
+      }
+      // A Workers site's and a bucket's root have no tunnel.
+      expect(failures("cloudflare_workers_custom_domain", [])).toEqual([]);
+      expect(failures("cloudflare_r2_bucket", [])).toEqual([]);
+      expect(failures("cloudflare_type_of_next_year", [])).toHaveLength(1);
+      // Other providers' types are not these checks'.
+      expect(failures("random_password")).toEqual([]);
+    });
+
+    it("fails rulesets, whose origin rules can send a request on to the SSH hostname (finding 9)", () => {
       const ruleset = (phase: string): Resource => ({
         module: "edge",
         type: "cloudflare_ruleset",
@@ -1806,10 +1999,11 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
         evaluatePlanPolicies(planJson([...ownTunnelResources(), ruleset(phase)]), ownPlan())
           .filter((r) => r.policyId.startsWith("tunnel-") && !r.passed)
           .map((r) => [r.policyId, r.resource]);
-      expect(failures("http_request_origin")).toEqual([
-        ["tunnel-ingress", "module.edge.cloudflare_ruleset.rules"],
-      ]);
-      expect(failures("http_request_firewall_custom")).toEqual([]);
+      for (const phase of ["http_request_origin", "http_request_firewall_custom"]) {
+        expect(failures(phase), phase).toEqual([
+          ["tunnel-ingress", "module.edge.cloudflare_ruleset.rules"],
+        ]);
+      }
     });
 
     it("fails a tunnel OpsCrew does not render: elsewhere, or with routes set on its connector (finding 5)", () => {
@@ -1866,6 +2060,30 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
         (r) => ({ ...r, expressions: { tunnel_id: { references: tunnelReferences("bastion") } } }),
       );
       expect(configResult(other)?.passed).toBe(false);
+    });
+
+    it("routes SSH to the port OpsCrew rendered, whatever the plan's ssh_port says (round 5, L1)", () => {
+      const at = (port: number) =>
+        planJson(
+          mutate(ownTunnelResources(), TUNNEL_CONFIG, "this", (r) => ({
+            ...r,
+            values: {
+              config: {
+                ingress: [APP, route(`ssh://localhost:${port}`, SSH_HOST), CATCH_ALL],
+              },
+            },
+          })),
+          undefined,
+          { variables: { ssh_port: port } },
+        );
+      const passes = (port: number, sshPort?: number) =>
+        only(
+          evaluatePlanPolicies(at(port), ownPlan(), sshPort === undefined ? {} : { sshPort }),
+          "tunnel-ingress",
+        ).passed;
+      expect(passes(5432, 22)).toBe(false);
+      expect(passes(2222, 2222)).toBe(true);
+      expect(passes(2222)).toBe(true);
     });
 
     it("routes SSH to the root's sshd port, and fails without one", () => {
@@ -1955,6 +2173,33 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
   });
 
   describe("values unknown before apply and forgotten resources (round 3)", () => {
+    it("fails a value the plan marks sensitive, but for the ones always secret (round 5, B1)", () => {
+      const secret = (type: string, values: Record<string, unknown>) =>
+        checkable(
+          planJson(
+            mutate(ownTunnelResources(), type, type === TUNNEL ? "this" : "ssh", (r) => ({
+              ...r,
+              values: { ...r.values, ...values },
+            })),
+          ),
+        ).map((r) => r.message);
+      const messages = secret(ACCESS_APPLICATION, {
+        domain: SENSITIVE_VALUE,
+        destinations: [{ type: "public", uri: SENSITIVE_VALUE }],
+      });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain("marks domain, destinations of");
+      expect(secret(ACCESS_POLICY, { include: SENSITIVE_VALUE })).toHaveLength(1);
+      expect(secret(TUNNEL, { config_src: SENSITIVE_VALUE })).toHaveLength(1);
+      expect(
+        secret(TUNNEL, { connections: SENSITIVE_VALUE, tunnel_secret: SENSITIVE_VALUE }),
+      ).toEqual([]);
+      expect(
+        secret(SERVICE_TOKEN, { client_id: SENSITIVE_VALUE, client_secret: SENSITIVE_VALUE }),
+      ).toEqual([]);
+      expect(secret(SERVICE_TOKEN, { name: SENSITIVE_VALUE })).toHaveLength(1);
+    });
+
     it("fails a plan that forgets the tunnel or Access, which would stay in Cloudflare (finding 4)", () => {
       // `removed { from = module.tunnel, lifecycle { destroy = false } }`: the live tunnel keeps
       // routing SSH while the plan changes Access.
@@ -1997,6 +2242,15 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
         ).toEqual(["tunnel-ssh-access"]);
         expect(failures[0]?.message).toContain("keeps a DNS record for");
       }
+    });
+
+    it("fails a plan that drops every tunnel but keeps the deploy's Access application (round 5, L2)", () => {
+      const access = ownTunnelResources().filter((r) => r.module === "access");
+      const failures = evaluatePlanPolicies(planJson(access), ownPlan()).filter(
+        (r) => !r.passed && r.severity === "high",
+      );
+      expect(failures.map((r) => r.policyId)).toEqual(["tunnel-ssh-access"]);
+      expect(failures[0]?.message).toContain(`keeps an Access application on ${SSH_HOST} but not`);
     });
 
     it("checks nothing in a root without tunnels or records, such as a bucket's", () => {

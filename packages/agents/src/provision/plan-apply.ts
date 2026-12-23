@@ -45,13 +45,19 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
-import { blockingPolicyFailures, evaluatePlanPolicies, type PlanKind } from "@opscrew/secops";
+import {
+  blockingPolicyFailures,
+  type EvaluatePlanPoliciesOptions,
+  evaluatePlanPolicies,
+  type PlanKind,
+} from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { orderPageBackupsText, orderPageProviders } from "../design/backups";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { describeChanges, PlanRefusedError, writePlan } from "../shared";
 import { applyWithConnectorRemoval } from "../shared/connector-removal";
+import { readValidJson } from "../shared/files";
 import { type FirewallApis, removeFirewalls, syncFirewalls } from "../shared/firewalls";
 import type { HostPlanOutcome } from "../shared/host-plan";
 import {
@@ -778,13 +784,49 @@ export function lastLines(text: string, count = 8): string {
  * (a bucket's or GitHub's verification record), by its folder, or, any other folder included, the
  * app's main root, which every policy checks.
  */
-function planKindOf(root: string, options: PlanAndApplyOptions): PlanKind {
-  if (options.destroy === true) return "removal";
-  const dir = resolve(options.dir);
+function planKindOf(root: string, plan: DeployPlan, made: MadePlan): PlanKind {
+  if (made.destroy === true) return "removal";
+  const dir = resolve(made.dir);
   const separate = [storageRootDir, backupsRootDir, pagesVerificationRootDir].some(
-    (rootDir) => resolve(root, rootDir(options.deployPlan)) === dir,
+    (rootDir) => resolve(root, rootDir(plan)) === dir,
   );
   return separate ? "separate-root" : "app-root";
+}
+
+/** The part of a root's `terraform.tfvars.json` the policies compare the plan with. */
+const RenderedTfvarsSchema = z.looseObject({ ssh_port: z.number().int().optional() });
+
+/** How a plan was made: its root module, the engine's environment, and whether it is a removal. */
+export interface MadePlan {
+  dir: string;
+  env: Record<string, string | undefined>;
+  destroy?: boolean;
+}
+
+/**
+ * A plan the engine just made, as OpsCrew keeps it (its sensitive values masked), and what the
+ * policies need to know of how it was made (`root` is the project's): what it is of
+ * ({@link planKindOf}) and what OpsCrew gave the engine, so that a value another variables file put
+ * in its place is caught: Portainer's address from the environment, and sshd's port as OpsCrew
+ * wrote it into the root's `terraform.tfvars.json`.
+ */
+export async function policyInputs(
+  root: string,
+  plan: DeployPlan,
+  made: MadePlan,
+  planJson: unknown,
+): Promise<{ planJson: unknown; options: EvaluatePlanPoliciesOptions }> {
+  const tfvars = await readValidJson(join(made.dir, "terraform.tfvars.json"), RenderedTfvarsSchema);
+  const sshPort = tfvars?.ssh_port;
+  return {
+    planJson: maskSensitivePlanJson(planJson, {
+      portainerOrigin: made.env.TF_VAR_portainer_origin,
+    }),
+    options: {
+      planKind: planKindOf(root, plan, made),
+      ...(sshPort === undefined ? {} : { sshPort }),
+    },
+  };
 }
 
 async function freshPlan(
@@ -840,7 +882,12 @@ async function freshPlan(
   );
   const summary = await engine.plan(dir, planFile, planRunOptions(options));
   // Policies, summaries and the saved sidecar only ever see non-sensitive values.
-  const planJson = maskSensitivePlanJson(summary.planJson);
+  const { planJson, options: made } = await policyInputs(
+    deps.paths.root,
+    options.deployPlan,
+    options,
+    summary.planJson,
+  );
   const serverFirewalls =
     options.serverFirewall !== undefined && options.move !== true && options.destroy !== true
       ? await readExistingServerFirewalls(
@@ -851,7 +898,7 @@ async function freshPlan(
         )
       : undefined;
   const policy = evaluatePlanPolicies(planJson, options.deployPlan, {
-    planKind: planKindOf(deps.paths.root, options),
+    ...made,
     ...(serverFirewalls === undefined
       ? {}
       : {

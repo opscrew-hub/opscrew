@@ -305,6 +305,12 @@ export interface EvaluatePlanPoliciesOptions {
    */
   planKind?: PlanKind;
   /**
+   * sshd's port as OpsCrew wrote it into the root's `terraform.tfvars.json`, from its inspection of
+   * the server. The tunnel's SSH route must use it, whatever another variables file gives the plan;
+   * without it the plan's own `ssh_port` counts.
+   */
+  sshPort?: number;
+  /**
    * Applied networks read from `/etc/opscrew/firewall-networks.json` over SSH for existing servers,
    * keyed by Terraform resource address (e.g. `module.server.kamatera_server.this`). When present
    * for a server, `server-firewall-as-planned` compares the plan against this record instead of
@@ -1001,7 +1007,7 @@ export function evaluatePlanPolicies(
       }
     }
   }
-  results.push(...evaluateTunnelPolicies(resources, planJson, deployPlan));
+  results.push(...evaluateTunnelPolicies(resources, planJson, deployPlan, options?.sshPort));
   results.push(...evaluateGameServerPolicies(deployPlan));
   results.push(...evaluateCompanionPolicies(deployPlan));
   results.push(
