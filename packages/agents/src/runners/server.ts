@@ -1,27 +1,30 @@
 /**
  * The server's runner (`environment.runner: server`, plan.md "12."): the `github-runner` step of
- * the host plan, approved with it by its hash, after the repository's check; the registration
- * token fetched only while the step runs; and a registration GitHub kept after a removal deleted
- * through its API.
+ * the host plan (`platform-runner` for another Git platform), approved with it by its hash, after
+ * the repository's check; the registration token fetched only while the step runs; and a
+ * registration GitHub kept after a removal deleted through its API.
  */
-import type { ApplyOptions, DesiredRunner } from "@opscrew/connector-ssh-host";
+import type { AnyRunner, ApplyOptions } from "@opscrew/connector-ssh-host";
 import type { PhaseName } from "@opscrew/contracts";
-import { listText, sha256Hex } from "@opscrew/core";
+import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { runnerLabel, TOOLS } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import type { GithubSettingsChange } from "./github";
+import { platformRunnerCalls, platformServerRunner, withListing } from "./platform";
 import {
   checkRunnerRepository,
   deleteRegistrations,
-  type GithubSettingsChange,
+  isPlatform,
+  type RunnerPlace,
   type RunnerRepository,
   repositoryUrl,
-} from "./github";
+} from "./repository";
 import { runnerSuffix } from "./words";
 
 /**
- * The server's runner's name on GitHub, `<8 hex of the SHA-256 of host>-<app>-<env>`: two servers
- * of one environment never share it, and GitHub never sees the server's address or name (`host`,
+ * The server's runner's name on its Git platform, `<8 hex of the SHA-256 of host>-<app>-<env>`: two servers
+ * of one environment never share it, and the platform never sees the server's address or name (`host`,
  * the login's host on this computer).
  */
 export function serverRunnerName(plan: DeployPlan, host: string): string {
@@ -29,14 +32,18 @@ export function serverRunnerName(plan: DeployPlan, host: string): string {
 }
 
 /**
- * The server's runner as the `github-runner` step installs it, for `plan` on the server `host`
- * of `arch`.
+ * The server's runner as the `github-runner` step (`platform-runner` on another Git platform)
+ * installs it, for `plan` on the server `host` of `arch`.
  */
 export function serverRunner(
   plan: DeployPlan,
   server: { arch: "amd64" | "arm64"; host: string },
-  repository: Pick<RunnerRepository, "owner" | "repo">,
-): DesiredRunner {
+  repository: RunnerPlace,
+): AnyRunner {
+  if (isPlatform(repository)) {
+    const name = serverRunnerName(plan, server.host);
+    return platformServerRunner(plan, { arch: server.arch, name }, repository);
+  }
   const { arch } = server;
   const asset = arch === "arm64" ? "linux-arm64" : "linux-x64";
   const label = runnerLabel(plan);
@@ -53,6 +60,21 @@ export function serverRunner(
 }
 
 /**
+ * {@link serverRunner} for a provision: with the platform's client, one whose registration was
+ * deleted there is registered again (GitHub's own installs say that themselves).
+ */
+export async function desiredRunner(
+  plan: DeployPlan,
+  server: { arch: "amd64" | "arm64"; host: string },
+  repository: RunnerPlace | RunnerRepository,
+): Promise<AnyRunner> {
+  const step = serverRunner(plan, server, repository);
+  return "client" in repository && step.platform !== undefined
+    ? withListing(repository, plan, step)
+    : step;
+}
+
+/**
  * The server's runner for `plan` (contracts/runners.md "Agents"): none unless its environment's
  * runner is `server`; otherwise the `github-runner` step for the server (its login's `host` and
  * its CPU), after checking the repository. A public repository whose outside contributors' runs
@@ -63,12 +85,51 @@ export async function planServerRunner(
   repository: RunnerRepository,
   plan: DeployPlan,
   server: { arch: "amd64" | "arm64"; host: string },
-): Promise<{ step?: DesiredRunner; settings?: GithubSettingsChange; refusal?: string }> {
+): Promise<{ step?: AnyRunner; settings?: GithubSettingsChange; refusal?: string }> {
   if (plan.environment?.runner !== "server") return {};
+  const check = await checkRunnerRepository(repository, plan);
+  return { step: await desiredRunner(plan, server, repository), ...check };
+}
+
+/**
+ * What a host plan's runner steps call while they run: GitHub's tokens ({@link runnerTokens}), or
+ * another platform's registration (`platformRunnerCalls`). `own` is the plan and the login's host
+ * the runner's name is made from; none when a whole machine is taken back.
+ */
+export function runnerCalls(
+  deps: Pick<PhaseDeps, "redactor" | "audit" | "reporter">,
+  repository: () => Promise<RunnerRepository>,
+  run: { phase: PhaseName; own?: { plan: DeployPlan; host: string } },
+): Pick<ApplyOptions, "runnerToken" | "platformRunner"> {
+  const { own, phase } = run;
   return {
-    step: serverRunner(plan, server, repository),
-    ...(await checkRunnerRepository(repository)),
+    runnerToken: runnerTokens(deps, repository),
+    platformRunner: platformRunnerCalls(
+      deps,
+      async () => {
+        const repo = await repository();
+        if (isPlatform(repo)) return repo;
+        throw otherOrigin("another Git platform", "GitHub");
+      },
+      {
+        phase,
+        ...(own !== undefined
+          ? { own: { app: own.plan.app.name, name: serverRunnerName(own.plan, own.host) } }
+          : {}),
+      },
+    ),
   };
+}
+
+/** The stop for a runner of one platform while `origin` is on another. */
+function otherOrigin(runner: string, origin: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The server has a runner of ${runner}, but this repository's origin is on ${origin} now, so OpsCrew cannot reach that runner's registration.`,
+    {
+      hint: "Point the remote origin back to the repository the runner serves, set environment.runner to github in the plan and run `opscrew provision`, which removes the runner. Then change origin again.",
+    },
+  );
 }
 
 /**
@@ -80,7 +141,9 @@ export function runnerTokens(
   repository: () => Promise<RunnerRepository>,
 ): NonNullable<ApplyOptions["runnerToken"]> {
   return async (kind) => {
-    const { api, owner, repo } = await repository();
+    const known = await repository();
+    if (isPlatform(known)) throw otherOrigin("GitHub", known.platform.displayName);
+    const { api, owner, repo } = known;
     const token =
       kind === "registration"
         ? await api.runnerRegistrationToken(owner, repo)
@@ -108,6 +171,7 @@ export async function removeKeptRegistrations(
     machine?: string;
   },
 ): Promise<void> {
+  // Another platform's registration goes before its runner does, so only GitHub keeps one.
   const others = run.stillRegistered.filter((app) => app !== plan.app.name);
   const { machine } = run;
   if (run.stillRegistered.includes(plan.app.name)) {

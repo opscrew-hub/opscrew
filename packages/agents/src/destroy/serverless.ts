@@ -209,7 +209,7 @@ export async function destroyCloudflareWorkers(
   // 2. Credentials
   deps.reporter.step("Checking your Cloudflare and GitHub access");
   await checkCloudflare(deps, plan, services);
-  const github = await resolveGitHub(deps, services);
+  const github = await resolveGitHub(deps, plan, services);
 
   // 3. Engine, then 4. what the teardown deletes, confirmed once
   const setup = await setupEngine(deps, plan, options);

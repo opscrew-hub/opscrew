@@ -165,10 +165,10 @@ function snapshotProposals({ plan, requirements, flags }: Readings): Proposal[] 
   return proposals;
 }
 
-/** The scheduled check off for prod, where GitHub can reach the app. */
+/** The scheduled check off for prod, where GitHub has the repository and can reach the app. */
 function checkProposals({ plan }: Readings): Proposal[] {
   const prod = plan.environment?.name === undefined;
-  const reachable = plan.target.provider !== "localhost";
+  const reachable = plan.target.provider !== "localhost" && plan.cicd.provider === "github-actions";
   if (!prod || !reachable || plan.observability?.check?.enabled === true) return [];
   return [
     {

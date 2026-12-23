@@ -144,9 +144,10 @@ export {
   npmTokenVariable,
   yarnDocument,
 } from "./rules/npm-settings";
-export { createSecretsScanner } from "./rules/secrets";
+export { createSecretsScanner, findSecrets, isUncheckedBinary } from "./rules/secrets";
 export { isNotApplicableReason, notApplicableDetail } from "./scan/candidates";
 export { SEVERITY_RANK } from "./scan/finding";
+export { applyIgnores, readScanIgnores } from "./scan/ignore";
 export { runScan } from "./scan/run";
 export { startedCommands } from "./scan/shell-commands";
 export { defaultScanners } from "./scanners";

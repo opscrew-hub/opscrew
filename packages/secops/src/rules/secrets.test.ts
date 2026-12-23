@@ -13,7 +13,7 @@ import {
   scanWith,
 } from "../scan/test-utils";
 import { holdsNpmToken, npmTokens } from "./npm-settings";
-import { createSecretsScanner } from "./secrets";
+import { createSecretsScanner, findSecrets, isUncheckedBinary } from "./secrets";
 
 let fixture: MaterializedFixture | undefined;
 afterEach(async () => {
@@ -296,6 +296,54 @@ describe("secrets/generic-high-entropy", () => {
       ].join("\n"),
     });
     expect(keys(findings)).toEqual([]);
+  });
+});
+
+describe("findSecrets (102)", () => {
+  it("applies the scanner's rules to text that is not on disk", () => {
+    const ids = (file: string, text: string) => findSecrets(file, text).map((f) => f.ruleId);
+    const token = fakeSecret("github-token");
+    expect(ids("src/a.ts", `const t = "${token}";`)).toEqual(["secrets/github-token"]);
+    expect(ids("k.pem", fakeSecret("private-key-pem"))).toEqual(["secrets/private-key"]);
+    expect(ids("cert.p12", "\0")).toEqual(["secrets/private-key"]);
+    expect(ids("server/db.js", `const k = "${fakeSecret("supabase-service-role-jwt")}";`)).toEqual([
+      "supabase/secret-key-in-source",
+    ]);
+    expect(ids("logo.png", token)).toEqual([]);
+    expect(ids("data", `\0${token}`)).toEqual([]);
+    expect(ids("yarn.lock", token)).toEqual([]);
+    expect(JSON.stringify(findSecrets("src/a.ts", token))).not.toContain(token);
+    const npm = `//npm.example.com/:_authToken=${fakeSecret("generic-password", "npm")}\n`;
+    expect(ids("web/.npmrc", npm)).toEqual(["secrets/npm-registry-token"]);
+  });
+});
+
+describe("UTF-16 text (102)", () => {
+  const token = fakeSecret("github-token");
+  const line = `$t = "${token}" # čaj 語\r\n`;
+
+  it.each([
+    ["with its byte order mark", Buffer.from(`\ufeff${line}`, "utf16le")],
+    ["without it", Buffer.from(line, "utf16le")],
+    ["the other byte order", Buffer.from(`\ufeff${line}`, "utf16le").swap16()],
+  ])("is scanned: %s", async (_what, bytes) => {
+    expect(findSecrets("a.ps1", bytes.toString("utf8")).map((f) => f.ruleId)).toEqual([
+      "secrets/github-token",
+    ]);
+    expect(isUncheckedBinary("a.ps1", bytes.toString("utf8"))).toBe(false);
+    fixture = await materialize("secrets/app");
+    await writeFile(path.join(fixture.dir, "a.ps1"), bytes);
+    const findings = await scanWith(createSecretsScanner(), await contextFor(fixture.dir));
+    expect(findings.filter((f) => f.file === "a.ps1").map((f) => f.ruleId)).toEqual([
+      "secrets/github-token",
+    ]);
+  });
+
+  it("tells which files are binary, and leaves key stores to their own rule", () => {
+    expect(isUncheckedBinary("data", "\u0001\0\0\0\u0002\0\0\0")).toBe(true);
+    expect(isUncheckedBinary("logo.png", "x")).toBe(true);
+    expect(isUncheckedBinary("cert.p12", "\0")).toBe(false);
+    expect(isUncheckedBinary("a.txt", "a")).toBe(false);
   });
 });
 

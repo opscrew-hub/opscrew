@@ -1,4 +1,5 @@
 import {
+  type CommandRunner,
   type CredentialCheck,
   GIT_PLATFORM_CONTRACT_VERSION,
   type GitPlatformConnector,
@@ -6,14 +7,19 @@ import {
   type GitPlatformDefinition,
   type GitPlatformRemote,
 } from "@opscrew/contracts";
-import { errorText, Redactor, TOKEN_PATTERNS } from "@opscrew/core";
+import { envTokenFor, errorText, Redactor, TOKEN_PATTERNS } from "@opscrew/core";
 import {
   AZURE_DEVOPS_TOKEN_SCOPES,
   AzureDevOpsClient,
   azurePipelineAccess,
   azureRepoSlug,
 } from "./client";
-import { apiBase, describeAzureDevOpsRemote, parseAzureDevOpsRemote } from "./remote";
+import {
+  AZURE_DEVOPS_SERVICES_HOST,
+  apiBase,
+  describeAzureDevOpsRemote,
+  parseAzureDevOpsRemote,
+} from "./remote";
 
 export {
   AZURE_DEVOPS_TOKEN_SCOPES,
@@ -42,11 +48,25 @@ const PAT_HELP =
   "https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate";
 const TOKEN_HINT = `Set ${TOKEN_ENV} to an organisation-scoped personal access token with a short lifetime and these scopes: ${AZURE_DEVOPS_TOKEN_SCOPES.join(", ")}.`;
 
-/** The PAT from `AZURE_DEVOPS_TOKEN` alone: Azure DevOps has no CLI session OpsCrew reads (D3). */
+/**
+ * The PAT for `host` (Services' when absent) from `AZURE_DEVOPS_TOKEN` alone: Azure DevOps has no
+ * CLI session OpsCrew reads (D3). Every address of Services is read as its one host.
+ */
 export async function resolveAzureDevOpsToken(
   env: Record<string, string | undefined>,
+  _runner?: CommandRunner,
+  host?: string,
 ): Promise<string | undefined> {
-  return env[TOKEN_ENV]?.trim() || undefined;
+  return envTokenFor(
+    env,
+    [TOKEN_ENV],
+    {
+      displayName: "Azure DevOps Server",
+      defaultHost: AZURE_DEVOPS_SERVICES_HOST,
+      hostVariable: "AZURE_DEVOPS_HOST",
+    },
+    host,
+  );
 }
 
 /**

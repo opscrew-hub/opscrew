@@ -29,6 +29,7 @@ import * as preview from "./preview";
 import * as promote from "./promote";
 import * as providers from "./providers";
 import * as provision from "./provision";
+import * as publish from "./publish";
 import * as reboot from "./reboot";
 import * as restore from "./restore";
 import * as retarget from "./retarget";
@@ -56,6 +57,7 @@ export interface CommandModule {
 /** Every `opscrew` subcommand, in the order shown by `--help` (pipeline order, then tools). */
 export const ALL_COMMANDS: readonly CommandModule[] = [
   init,
+  publish,
   scan,
   app,
   analyze,

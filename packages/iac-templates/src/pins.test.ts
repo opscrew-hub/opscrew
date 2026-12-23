@@ -57,6 +57,7 @@ import {
   PECL_EXTENSIONS,
   PHP_RUNTIME_IMAGES,
   PHP_SOURCE_EXTENSIONS,
+  PLATFORM_RUNNERS,
   PYPI_PACKAGES,
   peclTarballUrl,
   RUBY_RUNTIME_IMAGES,
@@ -371,6 +372,32 @@ describe("pins.ts", () => {
     expect(new Set(Object.values(runner.assets).map((asset) => asset.sha256)).size).toBe(5);
     expect(GITHUB_RUNNER_RELEASE.repo).toBe("actions/runner");
     expect(GITHUB_RUNNER_RELEASE.tag("2.338.0")).toBe("v2.338.0");
+  });
+
+  it("pins GitLab's, Forgejo's and Gitea's runners: a binary and its SHA-256 per CPU, and the oldest host", () => {
+    expect(
+      Object.entries(PLATFORM_RUNNERS).map(([id, pin]) => [id, pin?.version, pin?.minimumHost]),
+    ).toEqual([
+      ["gitlab", "19.7.0", undefined],
+      ["forgejo", "13.3.0", "15.0.0"],
+      ["gitea", "6.2.1", "1.26.2"],
+    ]);
+    const sums: string[] = [];
+    for (const [id, pin] of Object.entries(PLATFORM_RUNNERS)) {
+      for (const part of [pin, pin?.node]) {
+        if (part === undefined) continue;
+        expect(Object.keys(part.assets).sort(), id).toEqual(["linux-arm64", "linux-x64"]);
+        for (const { url, sha256 } of Object.values(part.assets)) {
+          expect(url, id).toMatch(/^https:\/\//);
+          expect(url, id).toContain(`v${part.version}/`);
+          expect(sha256, id).toMatch(HEX64);
+          sums.push(sha256);
+        }
+      }
+    }
+    expect(new Set(sums).size).toBe(8);
+    // Forgejo's runner brings no Node.js, which its actions need; the others do or need none.
+    expect(PLATFORM_RUNNERS.forgejo?.node?.version).toBe("24.24.0");
   });
 
   it("pins Lynis by its tarball and SHA-256", () => {

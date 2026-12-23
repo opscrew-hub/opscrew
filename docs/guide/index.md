@@ -79,6 +79,7 @@ catalogue. Its schema is
 
 ## How your app is built and shipped
 
+- [Publishing your project to a Git host](publish.md)
 - [Declaring your app: `opscrew/declared.yaml`](declared-app.md)
 - [Apps without a web process](apps-without-web.md)
 - [Public ports outside the web edge](public-ports.md)

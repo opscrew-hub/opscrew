@@ -15,13 +15,21 @@ import { shellQuote } from "./shell";
  * running. The runner's listener stops on SIGTERM.
  */
 export function runnerUnitText(app: string): string {
-  const command = `exec ${shellQuote(`${runnerDir(app)}/run.sh`)}`;
+  return runnerServiceText(
+    app,
+    `GitHub Actions runner of ${app} (OpsCrew)`,
+    `exec ${shellQuote(`${runnerDir(app)}/run.sh`)}`,
+  );
+}
+
+/** {@link runnerUnitText}'s unit for any runner: its `description` and the shell `command` it runs. */
+export function runnerServiceText(app: string, description: string, command: string): string {
   // One double-quoted word for systemd: \ and " escaped, % (its specifiers) and $ (its variables)
   // doubled.
   const word = `"${command.replace(/[\\"]/g, "\\$&").replace(/[%$]/g, "$&$&")}"`;
   return [
     "[Unit]",
-    `Description=GitHub Actions runner of ${app} (OpsCrew)`,
+    `Description=${description}`,
     "",
     "[Service]",
     `ExecStart=/usr/bin/sg docker -c ${word}`,

@@ -12,12 +12,14 @@ import {
   toPosixRelative,
   upperFirst,
 } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { engineLabel } from "@opscrew/iac-engine";
 import {
   AGENT_TOKEN_SECRET,
   CHECK_PAUSED_VARIABLE,
   checkEnvironmentKey,
   deploySecretName,
+  deploySecretNamesFor,
   githubEnvironment,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, ghcrImageFor, isServerlessTarget } from "@opscrew/plan-schema";
@@ -60,12 +62,14 @@ import {
   writePlan,
 } from "../shared";
 import { hintOf, reasonOf } from "../shared/errors";
+import { detectProjectGitPlatform } from "../shared/git-platform";
 import {
   requireTunnelClosed,
   tunnelBusyError,
   tunnelChange,
   tunnelSafeEngine,
 } from "../shared/tunnel-connections";
+import { appImageRepository, originImageRepository } from "../status/resources";
 import { planHeading } from "./checks";
 import {
   applyApprovedPlan,
@@ -103,6 +107,20 @@ export interface GitHubTarget {
   repo?: string;
   api?: DestroyGitHubApi;
   skipReason?: string;
+  /** For a repository on another platform: what the teardown leaves there. */
+  elsewhere?: PlatformLeft;
+}
+
+/** The deploy secrets (names only) and images of a repository that isn't on GitHub. */
+export interface PlatformLeft {
+  /** The platform's name, e.g. `GitLab`. */
+  platform: string;
+  /** The repository's full path there, when origin or this computer's record names it. */
+  repository?: string;
+  secrets: readonly string[];
+  /** The platform's deployment environment that holds them. */
+  environment?: string;
+  image: string;
 }
 
 /** The teardown's deletion scope (`opscrew destroy`) where the app runs. */
@@ -209,14 +227,45 @@ export async function checkCloudflare(
   return true;
 }
 
+/** True for a repository on GitHub, whose access the teardown checks. */
+export function onGitHub(plan: Pick<DeployPlan, "cicd">): boolean {
+  return plan.cicd.provider === "github-actions";
+}
+
+/** {@link PlatformLeft} of `plan`'s repository, from origin and this computer's record. */
+async function leftOnPlatform(deps: PhaseDeps, plan: DeployPlan): Promise<PlatformLeft> {
+  const { id, displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
+  const origin = await detectProjectGitPlatform(deps).catch(() => undefined);
+  const fullPath = origin?.platform.id === id ? origin.remote.fullPath : undefined;
+  const stored = await readSecretsRecord(deps);
+  const record = fullPath === undefined || stored?.repo === fullPath ? stored : undefined;
+  const repository = fullPath ?? record?.repo;
+  return {
+    platform: displayName,
+    ...(repository === undefined ? {} : { repository }),
+    secrets:
+      record?.names ??
+      deploySecretNamesFor(plan)
+        .map((name) => deploySecretName(plan, name))
+        .sort(),
+    ...(record?.environment === undefined ? {} : { environment: record.environment }),
+    image: (await originImageRepository(deps, plan)) ?? appImageRepository(plan),
+  };
+}
+
 /**
  * 2. GitHub repository and token for the secret cleanup; optional, so a problem becomes the reason
- * the teardown cannot remove the deploy secrets, said as a warning.
+ * the teardown cannot remove the deploy secrets, said as a warning. For a repository on another
+ * platform GitHub is not looked at: "What remains" names what is left there.
  */
 export async function resolveGitHub(
   deps: PhaseDeps,
+  plan: DeployPlan,
   services: DestroyServices,
 ): Promise<GitHubTarget> {
+  if (!onGitHub(plan)) {
+    return { elsewhere: await leftOnPlatform(deps, plan) };
+  }
   const skipped = (github: GitHubTarget & { skipReason: string }): GitHubTarget => {
     deps.reporter.warn(
       `OpsCrew cannot remove the deploy secrets from GitHub Actions: ${github.skipReason}. The teardown continues; delete them yourself afterwards at ${secretsPage(github)}.`,
@@ -899,12 +948,21 @@ export async function recordTeardown(
 
 /**
  * 9. "What remains": the plan environment's deploy secrets, and the GitHub environment they live
- * in, when OpsCrew could not remove them (none when it could).
+ * in, when OpsCrew could not remove them (none when it could). On another platform than GitHub
+ * OpsCrew removes none: they are named with where they are.
  */
 export function deploySecretsLeft(
   github: GitHubTarget,
   input: { plan: DeployPlan; removed: readonly string[] },
 ): string[] {
+  const { elsewhere } = github;
+  if (elsewhere !== undefined) {
+    const { platform, repository, secrets, environment: scope } = elsewhere;
+    if (secrets.length === 0) return [];
+    return [
+      `The deploy secrets on ${platform}${repository === undefined ? "" : ` for ${repository}`}${scope === undefined ? "" : `, in the environment ${scope}`} (${secrets.join(", ")}): OpsCrew removes nothing there. Delete them there by hand.`,
+    ];
+  }
   if (input.removed.length > 0 || github.skipReason === undefined) return [];
   const environment = ownSecretsEnvironment(input.plan);
   return [
@@ -915,12 +973,16 @@ export function deploySecretsLeft(
 /**
  * 9. "What remains": the app's container images in GitHub's container registry, a further app's
  * package `<repo>/<key>` (`ghcrImageFor`). A preview environment's are its previews' (`pr-*`),
- * which every deploy workflow's image cleanup deletes once they are 31 days old.
+ * which every deploy workflow's image cleanup deletes once they are 31 days old. For a repository on
+ * another platform, the image its pipeline builds, in that registry.
  */
 export function containerImagesLeft(
   github: GitHubTarget,
   plan: Pick<DeployPlan, "app" | "environment">,
 ): string {
+  if (github.elsewhere !== undefined) {
+    return `The app's container images in their registry (${github.elsewhere.image}). Delete them there if you no longer need them.`;
+  }
   const image = ghcrImageFor(
     github.owner && github.repo ? `${github.owner}/${github.repo}` : "<owner>/<repo>",
     plan.app.key,

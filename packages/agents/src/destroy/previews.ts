@@ -24,6 +24,7 @@ import {
   containerImagesLeft,
   deploySecretsLeft,
   nothingDeployed,
+  onGitHub,
   previewCloudflareRemoval,
   recordTeardown,
   removeDeploySecrets,
@@ -87,11 +88,11 @@ export async function destroySharedPreviews(
   // 2. Credentials, and the server previews share, through its environment's login.
   deps.reporter.step(
     dnssrv
-      ? `Checking the login to ${host}'s server and your GitHub access`
-      : `Checking the login to ${host}'s server, your Cloudflare and GitHub access`,
+      ? `Checking the login to ${host}'s server${onGitHub(plan) ? " and your GitHub access" : ""}`
+      : `Checking the login to ${host}'s server, your Cloudflare${onGitHub(plan) ? " and GitHub" : ""} access`,
   );
   if (!dnssrv) await checkCloudflare(deps, plan, services);
-  const github = await resolveGitHub(deps, services);
+  const github = await resolveGitHub(deps, plan, services);
   const server = await previewServer(deps, plan);
   const reached = await serverForNetwork(
     server.deps,

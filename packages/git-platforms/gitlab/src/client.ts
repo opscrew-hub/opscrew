@@ -23,7 +23,9 @@ const ProjectSchema = z.looseObject({
   default_branch: z.string().nullable().optional(),
   visibility: z.enum(["public", "internal", "private"]).optional(),
   web_url: z.string(),
+  empty_repo: z.boolean().optional(),
 });
+const NamespaceSchema = z.looseObject({ id: z.number() });
 const MergeRequestSchema = z.looseObject({
   iid: z.number(),
   web_url: z.string(),
@@ -51,12 +53,18 @@ const RunnerSchema = z.looseObject({
   description: z.string().nullable().optional(),
   online: z.boolean().optional(),
   status: z.string().optional(),
+  job_execution_status: z.string().optional(),
   tag_list: z.array(z.string()).optional(),
 });
 const CreatedRunnerSchema = z.looseObject({
   id: z.number(),
   token: z.string().min(1),
 });
+
+const MAX_REDIRECTS = 5;
+
+/** GitLab's largest page. */
+const RUNNER_PAGE = 100;
 
 /** GitLab's official masking rules (docs.gitlab.com/ee/ci/variables/#mask-a-cicd-variable). */
 export function isGitLabMaskable(value: string): boolean {
@@ -101,6 +109,19 @@ function toPipelineRun(p: z.infer<typeof PipelineSchema>): GitPlatformPipelineRu
   };
 }
 
+function toRepoInfo(project: z.infer<typeof ProjectSchema>): GitPlatformRepoInfo {
+  // Without one nothing says the project is private, so it doesn't count as such.
+  const { visibility } = project;
+  return {
+    id: project.id,
+    fullPath: project.path_with_namespace,
+    defaultBranch: project.default_branch ?? "main",
+    private: visibility !== undefined && visibility !== "public",
+    ...(visibility === undefined ? {} : { visibility }),
+    webUrl: project.web_url,
+  };
+}
+
 export interface GitLabClientOptions {
   token: string;
   host?: string;
@@ -136,12 +157,44 @@ export class GitLabClient implements GitPlatformClient {
     return encodeURIComponent(remote.fullPath);
   }
 
+  /**
+   * Sends one request. `fetch` alone would follow a redirect to another host with GitLab's own
+   * token header, so only a read's redirects within the same origin are followed.
+   */
+  async #send(url: string, init: RequestInit, what: string): Promise<Response> {
+    let at = url;
+    for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
+      const response = await this.#fetch(at, { ...init, redirect: "manual" });
+      const location = response.headers.get("location");
+      if (response.status < 300 || response.status > 399 || location === null) return response;
+      const next = URL.canParse(location, at) ? new URL(location, at) : undefined;
+      if (init.method !== "GET" || next?.origin !== new URL(url).origin) {
+        throw new OpsCrewError(
+          "PROVIDER_ERROR",
+          `GitLab could not ${what}: ${new URL(url).host} answered with a redirect${next === undefined ? "" : ` to ${next.host}`}, which OpsCrew doesn't follow.`,
+          {
+            hint: "If your GitLab or the project has moved, give your Git remote its new address (`git remote set-url`), then run the command again.",
+          },
+        );
+      }
+      at = next.href;
+    }
+    throw new OpsCrewError("PROVIDER_ERROR", `GitLab could not ${what}: too many redirects.`);
+  }
+
   async #request(
     method: string,
     path: string,
     what: string,
     options: { host?: string; body?: unknown; ok?: readonly number[] } = {},
   ): Promise<{ status: number; json: unknown }> {
+    if (options.host !== undefined && options.host !== this.#defaultHost) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The GitLab client is configured for ${this.#defaultHost}, not ${options.host}.`,
+        { hint: `Set GITLAB_HOST=${options.host} and a token of that GitLab, then try again.` },
+      );
+    }
     const url = `${this.#base(options.host)}${path}`;
     const headers: Record<string, string> = {
       "PRIVATE-TOKEN": this.#token,
@@ -153,7 +206,7 @@ export class GitLabClient implements GitPlatformClient {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(options.body);
     }
-    const response = await this.#fetch(url, init);
+    const response = await this.#send(url, init, what);
     const text = await response.text();
     let json: unknown;
     if (text.length > 0) {
@@ -198,16 +251,66 @@ export class GitLabClient implements GitPlatformClient {
     const { json } = await this.#request("GET", `/projects/${this.#project(remote)}`, what, {
       host: remote.host,
     });
-    const project = this.#parse(ProjectSchema, json, what);
-    const visibility = project.visibility ?? "private";
-    return {
-      id: project.id,
-      fullPath: project.path_with_namespace,
-      defaultBranch: project.default_branch ?? "main",
-      private: visibility !== "public",
-      visibility,
-      webUrl: project.web_url,
-    };
+    return toRepoInfo(this.#parse(ProjectSchema, json, what));
+  }
+
+  async createRepository(input: { owner?: string; name: string }): Promise<GitPlatformRepoInfo> {
+    const { owner, name } = input;
+    const what = `create the project ${owner === undefined ? name : `${owner}/${name}`}`;
+    let namespace: { namespace_id?: number } = {};
+    if (owner !== undefined) {
+      const found = await this.#request("GET", `/namespaces/${encodeURIComponent(owner)}`, what, {
+        ok: [404],
+      });
+      if (found.status === 404) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `GitLab has no group ${owner} that your token can see, so no project was created.`,
+          { hint: "Check --owner: a group's full path, such as group/subgroup. Then try again." },
+        );
+      }
+      namespace = { namespace_id: this.#parse(NamespaceSchema, found.json, what).id };
+    }
+    const { status, json } = await this.#request("POST", "/projects", what, {
+      body: {
+        name,
+        path: name,
+        ...namespace,
+        visibility: "private",
+        initialize_with_readme: false,
+      },
+      ok: [400, 403],
+    });
+    if (status === 400) {
+      const reason = this.#redactor.redact(JSON.stringify(json));
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        reason.includes("has already been taken")
+          ? `GitLab could not ${what}: that name is already taken.`
+          : `GitLab could not ${what}: ${reason}.`,
+        {
+          hint: "If the project already exists, give the token access to it; otherwise choose another name with --name. Then run the command again.",
+        },
+      );
+    }
+    if (status === 403) {
+      throw new OpsCrewError("CREDENTIALS_INVALID", `GitLab refused to ${what} (HTTP 403).`, {
+        hint: `Give GITLAB_TOKEN the api scope, and check that you may create projects${owner === undefined ? "" : ` in ${owner}`}. Then run the command again.`,
+      });
+    }
+    return toRepoInfo(this.#parse(ProjectSchema, json, what));
+  }
+
+  async repositoryIsEmpty(remote: GitPlatformRemote): Promise<boolean | undefined> {
+    const what = `check whether ${remote.fullPath} is empty`;
+    const { status, json } = await this.#request(
+      "GET",
+      `/projects/${this.#project(remote)}`,
+      what,
+      { host: remote.host, ok: [404] },
+    );
+    // Without the field nothing says it is empty, so it counts as holding commits.
+    return status === 404 ? undefined : this.#parse(ProjectSchema, json, what).empty_repo === true;
   }
 
   async findOpenChangeRequest(
@@ -580,17 +683,23 @@ export class GitLabClient implements GitPlatformClient {
 
   async listRunners(remote: GitPlatformRemote): Promise<GitPlatformRunnerInfo[]> {
     const what = "list project runners";
-    const { json } = await this.#request(
-      "GET",
-      `/projects/${this.#project(remote)}/runners`,
-      what,
-      { host: remote.host },
-    );
-    return this.#parse(z.array(RunnerSchema), json, what).map((runner) => ({
+    const runners: z.infer<typeof RunnerSchema>[] = [];
+    for (let page = 1; ; page += 1) {
+      const { json } = await this.#request(
+        "GET",
+        `/projects/${this.#project(remote)}/runners?type=project_type&per_page=${RUNNER_PAGE}&page=${page}`,
+        what,
+        { host: remote.host },
+      );
+      const found = this.#parse(z.array(RunnerSchema), json, what);
+      runners.push(...found);
+      if (found.length < RUNNER_PAGE) break;
+    }
+    return runners.map((runner) => ({
       id: runner.id,
       name: runner.description ?? `runner-${runner.id}`,
       online: runner.online === true || runner.status === "online",
-      busy: false,
+      busy: runner.job_execution_status === "active",
       labels: runner.tag_list ?? [],
     }));
   }
@@ -610,6 +719,8 @@ export class GitLabClient implements GitPlatformClient {
         ...(options?.labels && options.labels.length > 0 ? { tag_list: [...options.labels] } : {}),
         run_untagged: false,
         locked: true,
+        // Only a job of a protected branch or tag runs on it, never one of another branch.
+        access_level: "ref_protected",
       },
     });
     const created = this.#parse(CreatedRunnerSchema, json, what);

@@ -33,6 +33,14 @@ function runnerOf(deps: { runner: unknown }): ScriptedRunner {
 const ACTIONS = "https://github.com/acme/shop/actions/workflows/opscrew-check.yml";
 
 describe("the scheduled check's state", () => {
+  it("says that no check runs for a repository that isn't on GitHub, and asks GitHub nothing", async () => {
+    const cicd = { provider: "forgejo-actions", registry: "forgejo-registry", branch: "main" };
+    const plan = DeployPlanSchema.parse({ ...withCheck(), cicd });
+    const { lines, check } = await checkStateReport(await createTestPhaseDeps(), plan, null);
+    expect(lines).toEqual([expect.stringMatching(/^The scheduled check does NOT run.*Forgejo/)]);
+    expect(check).toBeUndefined();
+  });
+
   it("off for inactivity: says why, with the Actions page and gh workflow enable", async () => {
     const deps = await inRepository();
     const github = new FakeGitHub();

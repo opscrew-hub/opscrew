@@ -12,6 +12,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
+import { applyPlatformRunners } from "../../testing";
 import type { CloudRunnerHost } from "../cloud";
 
 /** A fake of {@link CloudRunnerHost} that records every inspection and apply. */
@@ -59,6 +60,14 @@ export class FakeCloudRunnerHost implements CloudRunnerHost {
       this.facts = {
         ...this.facts,
         drills: drills.params.remove === true ? others : [...others, installed],
+      };
+    }
+    if (plan.steps.some((item) => item.id === "platform-runner" && item.state === "change")) {
+      const runners = await applyPlatformRunners(this.facts.runners, plan, options);
+      this.facts = { ...this.facts, runners };
+      return {
+        applied: drills === undefined ? ["platform-runner"] : ["drills", "platform-runner"],
+        skipped: [],
       };
     }
     const step = plan.steps.find((item) => item.id === "github-runner" && item.state === "change");

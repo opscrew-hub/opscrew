@@ -87,7 +87,7 @@ export function isPlaceholderValue(value: string, minLength = 1): boolean {
   return /^(.)\1*$/s.test(value);
 }
 
-/** Reads a file as text; `undefined` when it cannot be read or looks binary (NUL byte). */
+/** Reads a file as text ({@link plainText}); `undefined` when it cannot be read or is binary. */
 export async function readText(context: ScanContext, file: string): Promise<string | undefined> {
   let text: string;
   try {
@@ -95,7 +95,22 @@ export async function readText(context: ScanContext, file: string): Promise<stri
   } catch {
     return undefined;
   }
-  return text.slice(0, 8_000).includes("\0") ? undefined : text;
+  return plainText(text);
+}
+
+/**
+ * The text of a file read as UTF-8, or `undefined` when it looks binary (a NUL byte near its start).
+ * UTF-16, which Windows tools write, reads as UTF-8 with a NUL byte beside each plain character, so
+ * dropping those gives the text back, apart from its other letters.
+ */
+export function plainText(raw: string): string | undefined {
+  if (!raw.includes("\0")) return raw;
+  const start = raw.slice(0, 8_000);
+  const nuls = start.split("\0").length - 1;
+  // Its byte order mark is no UTF-8. No UTF-16 text has three NUL bytes in a row.
+  const utf16 = raw.startsWith("\ufffd\ufffd") || nuls >= start.length / 4;
+  if (utf16 && !start.includes("\0\0\0")) return raw.replaceAll("\0", "");
+  return nuls > 0 ? undefined : raw;
 }
 
 /** Maps `items` with at most `limit` calls of `fn` in flight; results keep the input order. */

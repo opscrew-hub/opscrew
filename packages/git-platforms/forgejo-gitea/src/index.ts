@@ -6,7 +6,7 @@ import {
   type GitPlatformConnectorDeps,
   type GitPlatformDefinition,
 } from "@opscrew/contracts";
-import { errorText, Redactor } from "@opscrew/core";
+import { envTokenFor, errorText, Redactor } from "@opscrew/core";
 import { ForgejoGiteaClient } from "./client";
 import {
   type ForgeFlavor,
@@ -35,22 +35,32 @@ export const GITEA_TOKEN_PERMISSIONS = [
   "write:package (push and read container images in Gitea's package registry)",
 ] as const;
 
-/** Resolves a Forgejo personal access token from `FORGEJO_TOKEN`. */
+/** The Forgejo personal access token for `host` (`codeberg.org` when absent) from `FORGEJO_TOKEN`. */
 export async function resolveForgejoToken(
   env: Record<string, string | undefined>,
   _runner: CommandRunner,
+  host?: string,
 ): Promise<string | undefined> {
-  const token = env.FORGEJO_TOKEN?.trim();
-  return token && token.length > 0 ? token : undefined;
+  return envTokenFor(
+    env,
+    ["FORGEJO_TOKEN"],
+    { displayName: "Forgejo", defaultHost: "codeberg.org", hostVariable: "FORGEJO_HOST" },
+    host,
+  );
 }
 
-/** Resolves a Gitea personal access token from `GITEA_TOKEN`. */
+/** The Gitea personal access token for `host` (`gitea.com` when absent) from `GITEA_TOKEN`. */
 export async function resolveGiteaToken(
   env: Record<string, string | undefined>,
   _runner: CommandRunner,
+  host?: string,
 ): Promise<string | undefined> {
-  const token = env.GITEA_TOKEN?.trim();
-  return token && token.length > 0 ? token : undefined;
+  return envTokenFor(
+    env,
+    ["GITEA_TOKEN"],
+    { displayName: "Gitea", defaultHost: "gitea.com", hostVariable: "GITEA_HOST" },
+    host,
+  );
 }
 
 function createForgeConnector(
@@ -124,7 +134,7 @@ export const forgejoDefinition: GitPlatformDefinition = {
     changeRequestNoun: "pull request",
     pipelineNoun: "workflow",
     remoteFixHint:
-      "Create the repository on Codeberg or your Forgejo host, run `git remote add origin https://codeberg.org/<owner>/<repo>.git`, push, then run `opscrew init` again.",
+      "Run `opscrew publish --to forgejo` to create a private repository and push to it, or create the repository on Codeberg or your Forgejo host, run `git remote add origin https://codeberg.org/<owner>/<repo>.git`, push, then run `opscrew init` again.",
     tokenFixHint:
       "Set FORGEJO_TOKEN (created at Settings -> Applications with repository and package write scopes).",
   },
@@ -152,7 +162,7 @@ export const giteaDefinition: GitPlatformDefinition = {
     changeRequestNoun: "pull request",
     pipelineNoun: "workflow",
     remoteFixHint:
-      "Create the repository on Gitea (or your self-hosted instance), run `git remote add origin https://gitea.com/<owner>/<repo>.git`, push, then run `opscrew init` again.",
+      "Run `opscrew publish --to gitea` to create a private repository and push to it, or create the repository on Gitea (or your self-hosted instance), run `git remote add origin https://gitea.com/<owner>/<repo>.git`, push, then run `opscrew init` again.",
     tokenFixHint:
       "Set GITEA_TOKEN (created at Settings -> Applications with repository and package write scopes).",
   },

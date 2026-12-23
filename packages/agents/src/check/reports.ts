@@ -8,6 +8,7 @@
  * environment's report key (`ensureReportKey`). The Cloudflare plan, with the entry's `servers`,
  * is applied first, so the Worker takes the first report.
  */
+import { uptimeName } from "@opscrew/connector-cloudflare";
 import {
   applyHostPlan,
   type DesiredUptimeReport,
@@ -314,7 +315,12 @@ export async function reportHostPlan(
   const hostPlan = planUptimeReport({
     app: plan.app.name,
     facts,
-    ...(report === undefined ? { disable: { entry: input.entry } } : { enable: report.settings }),
+    ...(report === undefined
+      ? { disable: { entry: input.entry } }
+      : {
+          enable: report.settings,
+          name: uptimeName(report.settings.entry),
+        }),
   });
   return approveAndApplyHostPlan(deps, {
     plan: hostPlan,

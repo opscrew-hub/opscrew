@@ -23,6 +23,17 @@ describe("checkMinutes", () => {
 });
 
 describe("checkDesignText", () => {
+  it("only warns that the check doesn't run for a repository that isn't on GitHub", () => {
+    const cicd = { provider: "gitea-actions", registry: "gitea-registry", branch: "main" };
+    const { lines, warnings } = checkDesignText(
+      DeployPlanSchema.parse({ ...cloud, cicd }),
+      undefined,
+      {},
+    );
+    expect(lines).toEqual([]);
+    expect(warnings).toEqual([expect.stringMatching(/^The scheduled check does NOT run.*Gitea/)]);
+  });
+
   it("is free every 15 minutes in a public repository", () => {
     const { lines, warnings } = checkDesignText(cloud, undefined, {
       public: true,
