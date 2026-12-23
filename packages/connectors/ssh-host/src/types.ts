@@ -178,7 +178,8 @@ export type HostFinding = z.infer<typeof HostFindingSchema>;
 /** zod schema for a saved host plan (unknown keys are refused so the hash covers everything). */
 export const HostPlanSchema = z.strictObject({
   schemaVersion: z.literal(HOST_PLAN_SCHEMA_VERSION),
-  purpose: z.enum(["setup", "teardown", "undo", "canary"]),
+  /** `join`: a first app authorizes a second app's deploy key from its join request (095). */
+  purpose: z.enum(["setup", "teardown", "undo", "canary", "join"]),
   /** The app the plan is for; "" for a plan that is no one app's (an undo, a runner machine's). */
   app: z.string().max(64),
   steps: z.array(HostStepSchema),

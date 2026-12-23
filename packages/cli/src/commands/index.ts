@@ -39,6 +39,7 @@ import * as runner from "./runner";
 import * as scan from "./scan";
 import * as secrets from "./secrets";
 import * as secure from "./secure";
+import * as shares from "./shares";
 import * as snapshot from "./snapshot";
 import * as status from "./status";
 import * as unlock from "./unlock";
@@ -87,6 +88,7 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   addon,
   vpn,
   retarget,
+  shares,
   cloudflare,
   destroy,
   status,
