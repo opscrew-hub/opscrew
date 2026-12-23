@@ -56,7 +56,7 @@ export function rubyEntrypointEnv(drainSeconds: number): Record<string, string> 
 
 /**
  * The seconds Docker's stop grace gives a Ruby server beyond the drain: after the requests in
- * flight, Puma's workers exit, then its master and Thruster.
+ * flight, Puma's workers exit, then its master and Thruster; Falcon's workers, then its main process.
  */
 export const RUBY_STOP_BUFFER_SECONDS = 10;
 

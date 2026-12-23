@@ -171,7 +171,7 @@
                 "type": "boolean"
               },
               "buildSecret": {
-                "description": "True when the image's build reads it as a BuildKit secret of its name (a PHP app's COMPOSER_AUTH); only with secret: true.",
+                "description": "True when the image's build reads it as a BuildKit secret of its name (a PHP app's COMPOSER_AUTH, a Ruby app's NPM_TOKEN); only with secret: true.",
                 "type": "boolean"
               },
               "source": {
@@ -358,7 +358,7 @@
             "rubyRuntime": {
               "description": "The server that runs the Ruby app; left out, the app builds as it did before.",
               "type": "string",
-              "enum": []
+              "enum": ["puma", "puma-thruster", "falcon"]
             },
             "rubyVersion": {
               "description": "The Ruby minor version of the image, 3.3, 3.4 or 4.0.",

@@ -506,7 +506,7 @@
             },
             "rubyRuntime": {
               "type": "string",
-              "enum": []
+              "enum": ["puma", "puma-thruster", "falcon"]
             },
             "rubyVersion": {
               "type": "string",
@@ -7297,7 +7297,7 @@
                 },
                 "rubyRuntime": {
                   "type": "string",
-                  "enum": []
+                  "enum": ["puma", "puma-thruster", "falcon"]
                 },
                 "rubyVersion": {
                   "type": "string",
