@@ -27,6 +27,7 @@ import { type ProjectFacts, writeArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures } from "@opscrew/secops";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
+import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import { runAwsDesign, runAwsProvision } from "./index";
 
 const execFileAsync = promisify(execFile);
@@ -205,6 +206,8 @@ describe.skipIf(!RUN)("AWS first-provision policy gate on a real OpenTofu plan (
         engine,
         githubRepo: "acme/shop",
         connector,
+        // The app's domain is on Cloudflare: without its zone, provision stops before it plans.
+        cloudflare: fakeManagedZone().managed,
         allowWorkspaceFallback: true,
         planOnly: true,
       });
