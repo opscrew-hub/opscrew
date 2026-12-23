@@ -210,17 +210,20 @@ class GameServer implements HostAdapterApi {
     return this.base.facts;
   }
 
-  inspect(remote: RemoteExec): Promise<HostFacts> {
-    return this.base.inspect(remote);
-  }
+  // Bound: provision passes the two on by themselves.
+  readonly inspect = (remote: RemoteExec): Promise<HostFacts> => this.base.inspect(remote);
 
-  async apply(remote: RemoteExec, plan: HostPlan, options: ApplyOptions): Promise<ApplyResult> {
+  readonly apply = async (
+    remote: RemoteExec,
+    plan: HostPlan,
+    options: ApplyOptions,
+  ): Promise<ApplyResult> => {
     const before = this.base.facts;
     const result = await this.base.apply(remote, plan, options);
     this.base.facts = withGames(before, this.base.facts, plan);
     this.applied.push({ plan, scripts: await gameScripts(plan, options) });
     return result;
-  }
+  };
 
   /** The host plans of the app `name`, in order. */
   of(name: string): Applied[] {
@@ -247,12 +250,32 @@ class GameServer implements HostAdapterApi {
   }
 }
 
-/** Real git without its network, and `ssh-keyscan` answering {@link ED25519} however it's asked. */
+/** What the server answers when asked for its proxy: none, since no app there serves the web. */
+const NO_EDGE = "opscrew-edge-read 1\nproxy=none\n--origin--\n--site--\n--end--\n";
+const readsEdge = (command: string | undefined) =>
+  command?.includes("opscrew-edge-read 1") === true;
+
+/** {@link readyRemote} on a server without a proxy. */
+function gameRemote(host: string): RemoteExec {
+  const ready = readyRemote(host);
+  return {
+    host,
+    run: async (command, options) =>
+      readsEdge(command)
+        ? { exitCode: 0, stdout: NO_EDGE, stderr: "" }
+        : ready.run(command, options),
+  };
+}
+
+/** Real git without its network, a server without a proxy over `ssh`, and `ssh-keyscan` answering {@link ED25519} however it's asked. */
 function runner(): ScriptedRunner {
   const own = ownRunner();
   return new ScriptedRunner(async (command, args, options) => {
     if (command === "git" && args.includes("ls-remote")) {
       return { exitCode: 128, stdout: "", stderr: "no network in tests" };
+    }
+    if (command === "ssh" && readsEdge(args.at(-1))) {
+      return { exitCode: 0, stdout: NO_EDGE, stderr: "" };
     }
     if (command === "ssh-keyscan" && !args.includes("-p")) {
       const stdout = `${args[args.length - 1]} ssh-ed25519 ${ED25519}\n`;
@@ -330,7 +353,7 @@ const shared = (w: World, server: GameServer) => ({
   github: w.github,
   tcpConnect: async () => true,
   sleep: async () => undefined,
-  remote: readyRemote,
+  remote: gameRemote,
   own: { host: server, homeDir: join(w.deps.paths.homeDir, "user") },
   sharedCloudflare: fakeSharedCloudflare(),
 });
@@ -454,7 +477,7 @@ async function createdWorld() {
     ),
   );
   const first = await world(FIRST, at, "hetzner");
-  const otherApps = { remote: readyRemote, inspect: async () => server.facts };
+  const otherApps = { remote: gameRemote, inspect: async () => server.facts };
   const engine = new FakeEngine();
   const services: ProvisionServices = {
     ...shared(first, server),
@@ -484,7 +507,7 @@ async function besideFirst(c: Awaited<ReturnType<typeof createdWorld>>) {
     shares: { root: c.first.root, environment: "prod" },
   });
   const ownServer = await inspectOwnServerForDesign(deps, {
-    services: { host: c.server, remote: (connection) => readyRemote(connection.host) },
+    services: { host: c.server, remote: (connection) => gameRemote(connection.host) },
   });
   const designed = await runDesign(deps, { ownServer });
   return { second, designed, services: ownServices(second, c.server, SERVER_IPV4) };
@@ -593,7 +616,7 @@ describe.skipIf(!findExecutable("git"))(
       const server = new GameServer(new SharedServer(facts));
       const design = async () => {
         const ownServer = await inspectOwnServerForDesign(deps, {
-          services: { host: server, remote: (connection) => readyRemote(connection.host) },
+          services: { host: server, remote: (connection) => gameRemote(connection.host) },
         });
         return runDesign(deps, { ownServer });
       };

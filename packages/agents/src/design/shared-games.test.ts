@@ -356,7 +356,10 @@ describe("design of a native game beside other apps (094 T9411)", () => {
     });
     const again = await design(world);
     expect(again.plan.gameServer?.linuxgsm?.portOffset).toBe(10);
-    expect(again.warnings.join("\n")).not.toContain("free disk");
+    // The room for updates stays a warning, as for every app; the game's diskGb isn't asked again.
+    const disk = again.warnings.filter((line) => line.includes("free disk"));
+    expect(disk).toHaveLength(1);
+    expect(disk[0]).toContain("at least 10 GB of free disk");
   });
 
   it("moves agent.rcon.port with the game's ports (FR-9413)", async () => {
