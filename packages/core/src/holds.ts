@@ -199,7 +199,7 @@ export function describeHold(hold: AppHold, flags = ""): { who: string; end: str
     case "promotion":
       return {
         who: "A database promotion",
-        end: `Run the same \`opscrew db promote${flags}\` again: it finishes the promotion, or ends it without promoting while the old primary still runs. Then try again.`,
+        end: `Run the same \`opscrew db promote${flags}\` again: it finishes the promotion, or ends it without promoting while the old primary still runs. On an old primary's server that was off when the promotion ended, \`opscrew db replica rebuild${flags}\` ends it. Then try again.`,
       };
     default:
       return {

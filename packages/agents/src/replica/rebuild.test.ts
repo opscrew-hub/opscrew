@@ -202,7 +202,7 @@ describe("opscrew db replica rebuild", () => {
       "server data holds db's old primary, stopped since a promotion (2026-10-11T11:00:00.000Z)",
     );
     expect(request?.details).toContain("copy its folder first, as the guide shows");
-    expect(w.log).toEqual(["data: fence", "data: clear"]);
+    expect(w.log).toEqual(["data: fence", "data: release", "data: clear"]);
     const data = w.servers.data.calls.map((c) => c.command);
     expect(data.findIndex((c) => c.includes("-delete"))).toBeLessThan(
       data.findIndex((c) => c.includes("pg_basebackup")),
@@ -210,6 +210,37 @@ describe("opscrew db replica rebuild", () => {
     expect(data.find((c) => c.includes("pg_basebackup"))).toContain("-S opscrew_data");
     expect(plan.deployment.replicas).toEqual({ db: { server: "data", major: 17 } });
     expect((await planOnDisk(w)).deployment.replicas).toEqual(plan.deployment.replicas);
+  });
+
+  it("ends the hold its promotion left on an old primary that was off, and no other", async () => {
+    const w = await promotedWorld();
+    w.state.data.held.line = "promotion db:2026-10-11T11:00:00.000Z";
+    w.state.data.held.stopped = '{"stoppedAt":"2026-10-11T11:00:00Z","runId":"promotion-db"}';
+    await rebuildReplica(w.deps, { services: w.services });
+    expect(w.handler.requests[0]?.details).toContain(
+      "If that promotion still holds the app on server data (.snapshots/.held in its folder begins with promotion db: when the server was off as it ended), OpsCrew ends that hold. Any other hold stays.",
+    );
+    expect(w.state.data.held.line).toBeUndefined();
+    expect(w.state.data.held.stopped).toBeUndefined();
+    expect(w.deps.audit.entries.map((e) => e.action)).toContain(
+      "end the hold of the promotion of db",
+    );
+
+    for (const line of ["", "rotation 3f2a", "promotion db2:2026-10-11T11:00:00.000Z"]) {
+      const other = await promotedWorld();
+      other.state.data.held.line = line;
+      await rebuildReplica(other.deps, { services: other.services });
+      expect(other.state.data.held.line).toBe(line);
+    }
+  });
+
+  it("says nothing of a hold for a standby that was no primary", async () => {
+    const w = await switchWorld();
+    w.servers.data.slot = { active: false, walStatus: "lost" };
+    w.servers.data.seen = "notConnected";
+    await rebuildReplica(w.deps, { services: w.services });
+    expect(w.handler.requests[0]?.details).not.toContain("holds the app");
+    expect(w.log).toEqual(["standby: clear"]);
   });
 
   it("changes nothing when the approval is refused", async () => {

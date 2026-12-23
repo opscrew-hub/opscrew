@@ -824,6 +824,17 @@ export async function promoteReplica(
     target: `server ${to}`,
     detail: `${db} runs on ${to}; the old primary on ${from} is fenced since ${at}`,
   });
+  // An earlier run may have held the app on the old primary's server before that went off. The
+  // promotion is done, so this never fails it: the rebuild of that server ends the hold too.
+  if (!held.includes(from) && (left !== undefined || pause !== undefined)) {
+    try {
+      await release(from);
+    } catch (error) {
+      deps.reporter.warn(
+        `${failureReason(error)}. An earlier run may have held the app there: if ${oldWords} comes back, deploys, restores and \`opscrew start\` refuse there until \`${REBUILD_COMMAND}\` makes it the standby of ${db} again, which ends that hold.`,
+      );
+    }
+  }
   if (appServerDown) {
     deps.reporter.warn(
       `${db} runs on ${newWords} now. The app has no server: its own server, where ${db}'s old primary ran, is off. Move the app to a new server with \`${RETARGET_COMMAND}\` (${RETARGET_GUIDE}); it gets ${db}'s address on ${newWords} there.`,

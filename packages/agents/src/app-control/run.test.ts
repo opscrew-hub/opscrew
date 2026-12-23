@@ -856,7 +856,7 @@ describe("controlApp on servers and localhost (T7903)", () => {
       }),
     ).rejects.toMatchObject({
       message: "A database promotion holds the app on server app. Nothing was changed.",
-      hint: "Run the same `opscrew db promote` again: it finishes the promotion, or ends it without promoting while the old primary still runs. Then try again.",
+      hint: "Run the same `opscrew db promote` again: it finishes the promotion, or ends it without promoting while the old primary still runs. On an old primary's server that was off when the promotion ended, `opscrew db replica rebuild` ends it. Then try again.",
     });
 
     const unreachable = makeFakeHostFactory({

@@ -1971,7 +1971,7 @@ describe("the deploy's upload of snapshot.sh", () => {
       const promotion = run("promotion 2026-12-23T10:00:00.000Z\n");
       expect(promotion.stdout).toBe("refused\n");
       expect(promotion.stderr).toContain(
-        `OpsCrew changed nothing: ${said}: finish or end it with opscrew db promote, then try again.`,
+        `OpsCrew changed nothing: ${said}: finish or end it with opscrew db promote, or with opscrew db replica rebuild on an old primary's server that was off when the promotion ended, then try again.`,
       );
       expect(run("")).toMatchObject({ stdout: "", stderr: "" });
     } finally {

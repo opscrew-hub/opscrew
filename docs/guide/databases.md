@@ -920,6 +920,10 @@ answers as a primary is refused, since your `opscrew/plan.yaml` may be out of da
 brings the latest). Then it stops the database there again if it is an old primary, empties its
 data folder, copies the primary, waits for it to stream and records it.
 
+An old primary's server that was off when its promotion ended may still be held by that promotion,
+so deploys, restores and `opscrew start` refuse there. The rebuild ends that hold, after it made
+sure the old database is stopped; its plan says so. A hold of anything else stays.
+
 After a promotion away from the app's own server, the rebuild makes the app's server the standby:
 `replica.server` is then `app`, which `opscrew/plan.yaml` allows only after such a promotion.
 

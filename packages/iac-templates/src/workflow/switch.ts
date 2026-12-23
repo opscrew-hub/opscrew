@@ -1394,7 +1394,7 @@ const ROTATION_HELD = `held ${ROTATION_HOLDER} `;
  */
 function promotionSaid(plan: DeployPlan, prefix: string, end: string): string {
   if (!hasStandby(plan)) return "";
-  const why = `a database promotion holds the app, so part of it may still use the old primary: finish or end it with ${opscrew(plan, "db promote")}, then try again.`;
+  const why = `a database promotion holds the app, so part of it may still use the old primary: finish or end it with ${opscrew(plan, "db promote")}, or with ${opscrew(plan, "db replica rebuild")} on an old primary's server that was off when the promotion ended, then try again.`;
   return `"held promotion "*) ${said(`${prefix}${why}`)}${end} ;; `;
 }
 

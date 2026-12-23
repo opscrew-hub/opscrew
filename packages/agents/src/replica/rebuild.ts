@@ -2,13 +2,14 @@
  * `opscrew db replica rebuild [<db>]` (feature 057, plan 21., design 7.): a standby copied again
  * from scratch, after its slot was `lost`, after a promotion (the old primary becomes the standby)
  * or after a whole-server restore of either server. One `remote-exec` approval with
- * `allowDestroy` and the standby's server typed; then `fence` (an old primary), `clearStandby`,
+ * `allowDestroy` and the standby's server typed; then `fence` (an old primary) and the end of the
+ * hold its promotion may have left there (the server was off when it ended), `clearStandby`,
  * `copyStandby` and the wait for `streaming`, each audited, and the record written without
  * `fencedAt`. `clearStandby` can't tell a standby from a primary, so it runs only on the server
  * `deployment.replicas` records as the standby or as the fenced old primary
  * ({@link requireClearable}).
  */
-import { canonicalJson, OpsCrewError, realSleep, sha256Hex } from "@opscrew/core";
+import { canonicalJson, HOLD_FILE, OpsCrewError, realSleep, sha256Hex } from "@opscrew/core";
 import { checkEnvironmentKey, serverDataFolder } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -22,6 +23,7 @@ import { confirmedServices, type MoveShell, moveShell } from "../move/shells";
 import type { ProvisionServices } from "../provision/types";
 import { sizeText } from "../retarget/texts";
 import { hasDeployment, serverWords, writePlanIfChanged } from "../shared";
+import { releaseHold } from "../shared/app-hold";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import {
   copyAndWait,
@@ -231,6 +233,7 @@ export function planRebuild(
             `${s} holds ${db}'s old primary, stopped since a promotion (${record.fencedAt}). Its data is deleted first, with the writes the standby never got before the promotion: to keep them, copy its folder first, as the guide shows.`,
             `On ${s}, as deploy (stops ${db} again, with its restart off):`,
             ...shownCommand(fenced as ServerCommand),
+            `If that promotion still holds the app on ${s} (${HOLD_FILE} in its folder begins with promotion ${db}: when the server was off as it ended), OpsCrew ends that hold. Any other hold stays.`,
           ]),
     `On ${s}, as deploy (stops ${db} and deletes everything in its data folder ${serverDataFolder(plan, db)}):`,
     ...shownCommand(clear),
@@ -255,6 +258,7 @@ export function planRebuild(
       rebuild: db,
       standby,
       primary,
+      ...(fenced === undefined ? {} : { endHold: `promotion ${db}` }),
       commands: [
         ...(fenced === undefined ? [] : [{ server: standby, command: fenced }]),
         { server: standby, command: clear },
@@ -273,8 +277,8 @@ export interface RebuildSteps {
 }
 
 /**
- * The approved rebuild `rebuild`: on the standby's server `fence` (an old primary) and
- * `clearStandby`, then the copy and the wait (`copyAndWait`), each audited; then `plan` with the
+ * The approved rebuild `rebuild`: on the standby's server `fence` and the end of the promotion's hold
+ * (an old primary) and `clearStandby`, then the copy and the wait (`copyAndWait`), each audited; then `plan` with the
  * standby recorded without `fencedAt`, written to `opscrew/plan.yaml` and returned.
  * @throws OpsCrewError `COMMAND_FAILED` when a step fails or the standby does not stream in time.
  */
@@ -295,6 +299,16 @@ export async function runRebuild(
       phase: "provision",
       failed: `Could not stop the old primary ${db}`,
       hint: reachableHint(standby.name, again),
+    });
+    // The promotion is recorded as finished, so nothing else would end what it left here.
+    await releaseHold(deps, standby, plan, { by: "promotion", what: db, again }, { runs: true });
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: `end the hold of the promotion of ${db}`,
+      phase: "provision",
+      target: `server ${standby.name}`,
+      decision: "approved",
     });
   }
   await runAudited(deps, standby, rebuild.clear, {

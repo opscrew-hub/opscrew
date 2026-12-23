@@ -353,6 +353,40 @@ describe("opscrew db promote's hold of the app (100)", () => {
     expect(dbOf(await planOnDisk(w)).server).toBe("standby");
   });
 
+  it("tries an old primary that went off after it was held, and never fails for it", async () => {
+    // It went off after an earlier run held the app there.
+    const off = await stoppedWorld();
+    off.state.data.held.line = EARLIER;
+    off.state.data.unreachable = true;
+    await promoteReplica(off.deps, { services: off.services });
+    expect(dbOf(await planOnDisk(off)).server).toBe("standby");
+    expect(holds(off)).toEqual([undefined, undefined, EARLIER]);
+    const text = off.deps.reporter.text();
+    expect(text).toContain("Could not end the hold of the app on server data");
+    expect(text).toContain(
+      "if server data comes back, deploys, restores and `opscrew start` refuse there until `npx opscrew db replica rebuild` makes it the standby of db again, which ends that hold.",
+    );
+
+    // It came back before the promotion ended.
+    const back = await stoppedWorld();
+    back.state.data.held.line = EARLIER;
+    back.state.data.unreachable = true;
+    const write = back.servers.app.run.bind(back.servers.app);
+    back.servers.app.run = async (command, options) => {
+      if (command.includes("--force-recreate app")) back.state.data.unreachable = false;
+      return write(command, options);
+    };
+    await promoteReplica(back.deps, { services: back.services });
+    expect(holds(back)).toEqual([undefined, undefined, undefined]);
+    expect(back.deps.reporter.text()).not.toContain("An earlier run may have held the app");
+
+    // A first run never held it.
+    const first = await switchWorld();
+    first.state.data.unreachable = true;
+    await promoteReplica(first.deps, { services: first.services });
+    expect(first.deps.reporter.text()).not.toContain("An earlier run may have held the app");
+  });
+
   it("refuses while something else holds the app, and takes back what it held", async () => {
     for (const [line, who, end] of [
       ["", "A restore", "opscrew restore"],
