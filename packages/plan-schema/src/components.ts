@@ -325,8 +325,8 @@ export const ServiceEntrySchema = z.discriminatedUnion("kind", [
          */
         extensions: PostgresExtensionsSchema.optional(),
         /**
-         * `pgbouncer`: a PgBouncer in session mode beside it, which the app's web, workers and
-         * cron reach it through; the release keeps its direct address (050). Needs `logins`.
+         * `pgbouncer`: a PgBouncer in session mode beside it, which the app's web and cron reach
+         * it through; workers and the release keep its direct address (050). Needs `logins`.
          */
         pooler: z.literal("pgbouncer", { message: 'must be "pgbouncer"' }).optional(),
         /**
@@ -336,9 +336,10 @@ export const ServiceEntrySchema = z.discriminatedUnion("kind", [
         poolSize: z.int().min(1).optional(),
         /**
          * The most connections PgBouncer takes from the app (`max_client_conn`, 100), at least
-         * `poolSize`; absent: 100. Needs `pooler`.
+         * `poolSize`; absent: 100. Needs `pooler`. PgBouncer holds a file open for each, and a
+         * container's limit can be as low as 1,024.
          */
-        maxClients: z.int().min(1).optional(),
+        maxClients: z.int().min(1).max(900).optional(),
       })
       .superRefine((options, ctx) => {
         if (options.pooler !== undefined && options.logins !== "separate") {

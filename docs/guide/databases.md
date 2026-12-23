@@ -453,8 +453,8 @@ Set `poolSize` (the 20) and `maxClients` (the 100) next to `pooler` in `opscrew/
       maxClients: 400
 ```
 
-- **Both need the pooler,** and `maxClients` can't be below `poolSize`. One you leave out keeps its
-  default, so a `maxClients` below 20 needs a smaller `poolSize` too.
+- **Both need the pooler,** and `maxClients` can be at most 900 and never below `poolSize`. One you leave
+  out keeps its default, so a `maxClients` below 20 needs a smaller `poolSize` too.
 - **The pool must fit PostgreSQL.** PostgreSQL takes 100 connections and keeps 3 for its superuser,
   which leaves 97 for the pool and everything that connects directly. Design counts one connection
   for the release command and one for each copy of each worker on each of its servers, and refuses a

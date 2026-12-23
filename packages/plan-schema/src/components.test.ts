@@ -234,6 +234,8 @@ describe("DeployPlan components", () => {
       expect(pooled(set).error?.issues[0]?.message).toContain(message);
     }
     expect(pathsOf(pooled({ poolSize: 0 }))).toEqual(["services.0.options.poolSize"]);
+    expect(pooled({ maxClients: 900 }).success).toBe(true);
+    expect(pathsOf(pooled({ maxClients: 901 }))).toEqual(["services.0.options.maxClients"]);
     expect(pathsOf(pooled({ maxClients: 1.5 }))).toEqual(["services.0.options.maxClients"]);
     expect(pathsOf(parse({ ...postgres, kind: "keydb" }))).toEqual(["services.0.kind"]);
     // Redis 8 and Dragonfly take Valkey's modes; Dragonfly also the hashtag locks BullMQ needs.
