@@ -30,28 +30,96 @@ export function namesDeno(command: string): boolean {
   return /(?<![\w-])(?:deno|dx)(?![\w-])/.test(command.replace(/\\\n|['"\\]/g, ""));
 }
 
-/** Words before a program's name in a command: the program comes after them. */
-const BEFORE_PROGRAM =
-  /^(?:exec|env|command|nohup|time|[!{]|if|then|else|elif|while|until|do|[A-Za-z_]\w*=.*)$/s;
+/** Words before a program's name in a command that are no program themselves. */
+const BEFORE_PROGRAM = /^(?:[!{]|if|then|else|elif|while|until|do|[A-Za-z_]\w*=.*)$/s;
+/**
+ * Programs that start the one named after their own options, each with its options whose value is
+ * the next word (`before`: how many more words come before that program).
+ */
+const STARTERS: ReadonlyMap<string, { valued?: RegExp; before?: number }> = new Map([
+  ["command", {}],
+  ["env", { valued: /^(?:-[uC]|--(?:unset|chdir))$/ }],
+  ["exec", { valued: /^-[cl]*a$/ }],
+  ["ionice", { valued: /^(?:-[cn]|--(?:class|classdata))$/ }],
+  ["nice", { valued: /^(?:-n|--adjustment)$/ }],
+  ["nohup", {}],
+  ["setsid", {}],
+  ["stdbuf", { valued: /^(?:-[ioe]|--(?:input|output|error))$/ }],
+  ["time", { valued: /^(?:-[fo]|--(?:format|output))$/ }],
+  ["timeout", { valued: /^(?:-[ks]|--(?:kill-after|signal))$/, before: 1 }],
+  [
+    "xargs",
+    {
+      valued:
+        /^(?:-[adEILnPs]|--(?:arg-file|delimiter|max-args|max-chars|max-procs|process-slot-var))$/,
+    },
+  ],
+]);
+/** Programs that run the command given after `-c`. */
+const SHELLS = new Set(["sh", "ash", "bash", "dash", "zsh"]);
 /** A word of a shell line with its quotes, or what comes between two commands. */
 const SHELL_TOKEN = /(?:'[^']*'|"(?:[^"\\]|\\.)*"|\$\([^)]*\)|\\.|[^\s;&|()'"\\])+|[;&|()\n]+/gs;
 
+/** `token` without its quotes, as the program that is given it reads it. */
+const unquoted = (token: string) =>
+  token.replace(
+    /'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/gs,
+    (_, single?: string, double?: string, escaped?: string) =>
+      single ?? double?.replace(/\\(["\\$`])/g, "$1") ?? escaped ?? "",
+  );
+
 /**
  * True when the name of a program `command` starts isn't written in it: a variable, a command's
- * output or a pattern gives it (`$RUN w.ts`, `den? run w.ts`), so it can be Deno.
+ * output or a pattern gives it (`$RUN w.ts`, `den? run w.ts`), so it can be Deno. It looks behind
+ * the programs that start another one ({@link STARTERS}) and into a shell's `-c` and `eval` too.
  */
 export function hidesProgram(command: string): boolean {
-  let named = false;
+  const commands: string[][] = [[]];
   for (const [token] of command.replace(/\\\n/g, "").matchAll(SHELL_TOKEN)) {
-    if (/^[;&|()\n]/.test(token)) named = false;
-    else if (!named && !BEFORE_PROGRAM.test(token)) {
-      named = true;
-      // `[` alone is a program too.
-      if (/^\[\[?$/.test(token)) continue;
-      if (/[$`*?[]/.test(token.replace(/'[^']*'/g, ""))) return true;
-    }
+    if (/^[;&|()\n]/.test(token)) commands.push([]);
+    else commands.at(-1)?.push(token);
   }
-  return false;
+  return commands.some(hiddenIn);
+}
+
+/** {@link hidesProgram} for the words of one command. */
+function hiddenIn(words: readonly string[]): boolean {
+  let at = 0;
+  for (;;) {
+    while (BEFORE_PROGRAM.test(words[at] ?? "")) at++;
+    const token = words[at++];
+    // `[` alone is a program too.
+    if (token === undefined || /^\[\[?$/.test(token)) return false;
+    if (/[$`*?[]/.test(token.replace(/'[^']*'/g, ""))) return true;
+    const name = posix.basename(unquoted(token));
+    if (name === "eval") return hidesProgram(words.slice(at).map(unquoted).join(" "));
+    if (SHELLS.has(name)) {
+      const script = shellScript(words.slice(at));
+      return script !== undefined && hidesProgram(script);
+    }
+    const starter = STARTERS.get(name);
+    if (starter === undefined) return false;
+    while (words[at]?.startsWith("-")) {
+      const option = words[at++] as string;
+      if (option === "--") break;
+      if (starter.valued?.test(option)) at++;
+    }
+    at += starter.before ?? 0;
+  }
+}
+
+/** The command a shell given `words` runs (`-c '<command>'`), or undefined without one. */
+function shellScript(words: readonly string[]): string | undefined {
+  let given = false;
+  let at = 0;
+  for (; /^[-+]/.test(words[at] ?? ""); at++) {
+    const option = words[at] as string;
+    if (/^-[A-Za-z]*c/.test(option)) given = true;
+    // `-o pipefail`: the option's name is the next word.
+    if (/^[-+][A-Za-z]*o$/.test(option)) at++;
+  }
+  const script = words[at];
+  return given && script !== undefined ? unquoted(script) : undefined;
 }
 
 /** A word of a command; `plain` when nothing in it is filled in while the command runs. */

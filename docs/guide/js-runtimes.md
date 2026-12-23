@@ -210,7 +210,7 @@ cd jobs && MODE=nightly deno run --cached-only --allow-read=/app clean.ts
 OpsCrew doesn't open the file: what `worker.ts` does stays within the permissions of its command.
 
 Write a program's name in the command. Design can't tell what `$RUN worker.ts` or `den? worker.ts`
-starts, and warns.
+starts, and warns, also when it comes after `timeout`, `xargs` or `exec`, or in `sh -c "…"`.
 
 ## Private npm packages
 

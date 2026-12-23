@@ -163,6 +163,21 @@ describe("a plan's command that names Deno", () => {
       "`cat run` w.ts",
       "cd jobs && MODE=x exec $RUN w.ts",
       "true; $RUN w.ts",
+      "timeout 300 $RUN w.ts",
+      "timeout -k 5 --signal=INT 300 $RUN w.ts",
+      "/usr/bin/timeout $LIMIT $RUN w.ts",
+      "exec -a worker $RUN w.ts",
+      "env -u FOO MODE=x $RUN w.ts",
+      "nice -n 10 $RUN w.ts",
+      "echo w.ts | xargs $RUN",
+      "xargs -n 1 -I {} $RUN {}",
+      "nohup setsid $RUN w.ts",
+      'sh -c "$RUN w.ts"',
+      "sh -c '$RUN w.ts'",
+      "/bin/bash -eo pipefail -c 'cd jobs; exec $RUN w.ts'",
+      'sh -c "$CMD"',
+      "timeout 5 sh -ec 'timeout 3 $RUN w.ts'",
+      "eval $CMD",
     ]) {
       expect(hidesProgram(command), command).toBe(true);
       const commands = [{ name: "The worker", command }];
@@ -177,6 +192,16 @@ describe("a plan's command that names Deno", () => {
       "echo 'x; $RUN'",
       "[ -f x ] && node *.js",
       'A="$B" node a.js',
+      "timeout $LIMIT node a.js $FLAGS",
+      "exec -a $NAME node a.js",
+      "xargs -n $N node a.js",
+      "xargs",
+      "sh -c 'node a.js $FLAGS'",
+      'sh -c "node \"$FILE\""',
+      "sh $SCRIPT",
+      "env -u $NAME node a.js",
+      "eval 'node a.js'",
+      "constructor $X",
     ]) {
       expect(hidesProgram(command), command).toBe(false);
     }
