@@ -137,8 +137,8 @@ const hostTag = () =>
     .replace(/[^A-Za-z0-9_-]/g, "_")
     .slice(0, 63);
 
-/** `<pid>.<host>.<random>`, or an earlier version's `<pid>-<random>`. */
-const CONVERTED_NAME = /^(\d+)(?:-|\.([A-Za-z0-9_-]+)\.)/;
+/** `<pid>.<host>.<random>`. */
+const CONVERTED_NAME = /^(\d+)\.([A-Za-z0-9_-]+)\./;
 
 const DAY_MS = 86_400_000;
 
@@ -152,7 +152,7 @@ async function sweep(folder: string, isRunning: (pid: number) => boolean): Promi
   for (const [file, used] of converted) if (!used) await discard(file);
   const here = hostTag();
   for (const name of await readdir(folder)) {
-    const [, id, host = here] = CONVERTED_NAME.exec(name) ?? [];
+    const [, id, host] = CONVERTED_NAME.exec(name) ?? [];
     const file = path.join(folder, name);
     if (id === undefined || converted.has(file)) continue;
     if (host !== here) {

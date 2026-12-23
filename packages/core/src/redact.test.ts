@@ -168,6 +168,19 @@ describe("PuTTY key files (feature 099)", () => {
     expect(redactor.redact(text)).toBe("[REDACTED:putty-private-key]\n");
   });
 
+  it("masks a key whose lines each carry a log's long prefix", () => {
+    const prefix = `2026-12-23T07:26:14Z ${"container-name-".repeat(8)}| `;
+    const { text, privateLines } = fakePpk({ type: "ssh-rsa" });
+    const shown = new Redactor().redact(
+      text
+        .split("\n")
+        .map((line) => prefix + line)
+        .join("\n"),
+    );
+    expect(shown).toContain("[REDACTED:putty-private-key]");
+    for (const line of privateLines) expect(shown).not.toContain(line);
+  });
+
   it("leaves text that only mentions PuTTY, its header or a .ppk path", () => {
     for (const text of [
       "The PuTTY key file C:\\Users\\me\\server.ppk has a passphrase. Encryption: aes256-cbc.",

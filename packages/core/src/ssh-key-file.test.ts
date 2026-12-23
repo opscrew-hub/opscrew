@@ -138,7 +138,7 @@ describe("withOpenSshKeyFile", () => {
     const s = await setup();
     await mkdir(s.folder, { recursive: true });
     // 7 no longer runs, 8 does; this process's id was an earlier process's (a container's, say).
-    for (const name of ["7-a", "8-b", `${process.pid}-c`, "notes"]) {
+    for (const name of [`7.${HOST}.a`, `8.${HOST}.b`, `${process.pid}.${HOST}.c`, "notes"]) {
       await writeFile(join(s.folder, name), "");
     }
     const deps = { ...s.deps, isRunning: (pid: number) => pid === 8 };
@@ -146,11 +146,11 @@ describe("withOpenSshKeyFile", () => {
       await withOpenSshKeyFile(s.keyFile, deps, async (second) => {
         expect(second).not.toBe(first);
         const names = [first, second].map((file) => file.slice(s.folder.length + 1));
-        expect((await s.left()).sort()).toEqual(["8-b", "notes", ...names].sort());
+        expect((await s.left()).sort()).toEqual([`8.${HOST}.b`, "notes", ...names].sort());
       });
       expect(existsSync(first)).toBe(true);
     });
-    expect((await s.left()).sort()).toEqual(["8-b", "notes"]);
+    expect((await s.left()).sort()).toEqual([`8.${HOST}.b`, "notes"]);
   });
 
   it("leaves another computer's files in a shared folder until they are a day old", async () => {
@@ -254,9 +254,10 @@ describe("withOpenSshKeyFile", () => {
     const s = await setup();
     await mkdir(s.folder, { recursive: true });
     const ended = spawnSync(process.execPath, ["-e", ""]).pid;
-    for (const pid of [ended, process.ppid]) await writeFile(join(s.folder, `${pid}-a`), "");
+    for (const pid of [ended, process.ppid])
+      await writeFile(join(s.folder, `${pid}.${HOST}.a`), "");
     await withOpenSshKeyFile(s.keyFile, s.deps, async () => {});
-    expect(await s.left()).toEqual([`${process.ppid}-a`]);
+    expect(await s.left()).toEqual([`${process.ppid}.${HOST}.a`]);
   });
 
   it("puts the user's path back into OpenSSH's messages", async () => {

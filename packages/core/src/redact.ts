@@ -106,7 +106,7 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
     // A PuTTY key file (`.ppk`), whatever its lines are joined with, up to its MAC, or to the end of
     // a text cut off before it. Its first line alone holds no secret, so prose that names it stays.
     pattern:
-      /PuTTY-User-Key-File-\d{1,3}:[\s\S]{0,100}?Encryption:(?:[\s\S]*?Private-MAC:[ \t]*[0-9a-fA-F]*|[\s\S]*$)/g,
+      /PuTTY-User-Key-File-\d{1,3}:[\s\S]{0,400}?Encryption:(?:[\s\S]*?Private-MAC:[ \t]*[0-9a-fA-F]*|[\s\S]*$)/g,
   },
   // age keys: the legacy X25519 identity and the post-quantum hybrid one (age 1.3, the default in 1.4).
   { id: "age-secret-key", pattern: /(?<![A-Za-z0-9_])AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}/g },
