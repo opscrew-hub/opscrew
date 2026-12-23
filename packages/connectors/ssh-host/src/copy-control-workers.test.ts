@@ -201,7 +201,7 @@ describe.skipIf(!BASH_AVAILABLE)("opscrew-copy-control <app> --workers <names>",
 });
 
 /** Waits for what a command left running in the background. */
-async function until(harness: ShellHarness, path: string): Promise<string> {
+async function until(harness: ShellHarness, path: string): Promise<string | undefined> {
   for (let i = 0; i < 100 && !harness.exists(path); i++) {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }

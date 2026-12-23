@@ -18,6 +18,7 @@ import {
   ownCloudflare,
   ownPlan,
   ownRunner,
+  projectRunner,
   TUNNEL_CHANGES,
   tunnelOutputs,
 } from "../testing";
@@ -53,7 +54,7 @@ async function zeroTrustDeps(answer: (url: string) => Response) {
 describe("The host plan of a scaled app", () => {
   it("leaves the autoscaling controller, which has a plan of its own, alone", async () => {
     const project = await createProject();
-    const deps = await createTestPhaseDeps({ root: project.root });
+    const deps = await createTestPhaseDeps({ root: project.root, runner: projectRunner() });
     const apart = async (scaling: object | undefined) => {
       const plan = { ...ownPlan({ domain: null }), scaling } as ReturnType<typeof ownPlan>;
       const desired = await desiredHost(

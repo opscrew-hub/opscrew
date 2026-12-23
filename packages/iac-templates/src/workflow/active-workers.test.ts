@@ -147,8 +147,9 @@ type Container = { state: "running" | "created" | "exited"; image: string };
 
 /**
  * A folder of the app and a `docker` that keeps one container per service in files. `up -d` and
- * `up --no-start` create it again on `$APP_IMAGE`; a one-off container of `mailer` always exists,
- * which only a list that leaves one-offs out may miss.
+ * `up --no-start` create it again on `$APP_IMAGE`; a one-off container of `mailer` (a backlog
+ * reading, so only where it scales: `withoutReading`) exists, which only a list that leaves one-offs
+ * out may miss.
  */
 class Host {
   readonly root = mkdtempSync(
@@ -204,7 +205,7 @@ cmd="$1"; shift
 case "$cmd" in
   ps)
     flag="$1"; s="$2"
-    [ "$flag" = -aq ] && [ "$s" = mailer ] && echo mailer-oneoff
+    [ "$flag" = -aq ] && [ "$s" = mailer ] && [ ! -f "$D/../no-oneoff" ] && echo mailer-oneoff
     if [ "$flag" = -aq ]; then [ -f "$D/$s" ] && echo "$s"; exit 0; fi
     if running "$s"; then echo "$s"; fi ;;
   up)
@@ -250,6 +251,10 @@ exit 0`,
     writeFileSync(join(this.containers, name), `${c.state} ${c.image}\n`);
   }
 
+  withoutReading(): void {
+    writeFileSync(join(this.root, "no-oneoff"), "");
+  }
+
   /** Has every check that a started worker keeps running send `commands` to the copy command. */
   controlDuringWatch(commands: readonly string[]): void {
     const at = (path: string) => join(this.root, path).replaceAll("\\", "/");
@@ -257,6 +262,7 @@ exit 0`,
       at("copy-control.sh"),
       renderCopyControlScript({ workers: true }).replaceAll("/srv/apps", at("apps")),
     );
+    this.write("compose.yaml", "services: {}\n");
     // The deploy takes the lock first and keeps it.
     writeFileSync(at("bin/flock"), `#!/bin/sh\n[ ! -f "${at("lock")}" ] && : > "${at("lock")}"\n`);
     const asked = commands.map(
@@ -461,6 +467,7 @@ describe.skipIf(!SH_OK)("deploys and the workers the controller stopped", () => 
     it("keeps a worker running beside a stopped web copy, through a rollback too", () => {
       const p = plan({ scaled: false });
       const host = new Host({ app: exited(), mailer: running(), "app-proxy": running() });
+      host.withoutReading();
       expect(host.run(copyServerSwitchCommands(p, "web-2"), [NEW, "inactive"]).status).toBe(0);
       expect(host.container("mailer")).toBe("running new");
       const back = host.run(copyServerRollbackCommands(p, "web-2"), [NEW]);
