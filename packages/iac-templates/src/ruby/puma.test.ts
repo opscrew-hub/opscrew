@@ -361,10 +361,4 @@ describe("renderDockerAssets with a Ruby runtime", () => {
       /rubyRuntime "puma" is only for a Ruby app, and OpsCrew reads this one as python/,
     );
   });
-
-  it("refuses Falcon, whose image is not written yet", () => {
-    expect(() => assets(facts(), "falcon")).toThrow(
-      expect.objectContaining({ code: "INVALID_INPUT" }),
-    );
-  });
 });

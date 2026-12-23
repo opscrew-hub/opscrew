@@ -61,7 +61,8 @@ import {
   RUBY_RUNTIME_USER,
   rubyEntrypointSh,
 } from "./entrypoint";
-import { type PumaRuntime, pumaWebServer } from "./puma";
+import { falconWebServer } from "./falcon";
+import { pumaWebServer } from "./puma";
 import { type RubySizingFields, rubySizerEnv } from "./sizer";
 
 /**
@@ -105,6 +106,8 @@ export interface RubyWebServer {
   env?: Readonly<Record<string, string>>;
   /** Files it loads, written into the image root's and readable by all, after the entrypoint. */
   files?: ReadonlyArray<{ path: string; content: string }>;
+  /** Debian packages its gems build against, in the build stage only. */
+  buildPackages?: readonly string[];
   /** The gems it runs: the build stops, saying what to change, when the bundle lacks one. */
   gems?: readonly RubyGemRequirement[];
 }
@@ -276,7 +279,14 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
     "",
     "# The build: compilers and the headers the app's native gems build against stay in this stage.",
     "FROM base AS build",
-    aptInstall(["build-essential", "git", "pkg-config", "libyaml-dev", ...db.build]),
+    aptInstall([
+      "build-essential",
+      "git",
+      "pkg-config",
+      "libyaml-dev",
+      ...db.build,
+      ...(web.buildPackages ?? []),
+    ]),
     "# The Gemfile, its lock and the files its `ruby file:` line may read the version from.",
     copy(
       "COPY",
@@ -364,26 +374,17 @@ export type RubyDockerfileOptions = Omit<RubyImageOptions, "web">;
 
 /**
  * The Dockerfile of the image for the plan's Ruby runtime (`options.build.rubyRuntime`), with that
- * runtime's web server: Puma, or Puma behind Thruster ({@link pumaWebServer}).
- * @throws OpsCrewError `INVALID_INPUT` for Falcon, whose image OpsCrew doesn't write yet, and as
- * {@link rubyRuntimeDockerfile} and {@link pumaWebServer} do.
+ * runtime's web server: Puma, Puma behind Thruster ({@link pumaWebServer}) or Falcon
+ * ({@link falconWebServer}).
+ * @throws OpsCrewError `INVALID_INPUT` as {@link rubyRuntimeDockerfile} and {@link pumaWebServer} do.
  */
 export function rubyDockerfile(facts: ProjectFacts, options: RubyDockerfileOptions): string {
   const runtime = options.build.rubyRuntime;
-  if (!isPuma(runtime)) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `OpsCrew can't write the image for rubyRuntime "${runtime}" yet.`,
-      {
-        hint: 'Set rubyRuntime to "puma" in app.build, or build the image with your own Dockerfile.',
-      },
-    );
-  }
-  return rubyRuntimeDockerfile(facts, { ...options, web: pumaWebServer(runtime, options.port) });
-}
-
-function isPuma(runtime: RubyRuntime): runtime is PumaRuntime {
-  return runtime === "puma" || runtime === "puma-thruster";
+  const web =
+    runtime === "falcon"
+      ? falconWebServer(options.app.framework, options.port)
+      : pumaWebServer(runtime, options.port);
+  return rubyRuntimeDockerfile(facts, { ...options, web });
 }
 
 /** An absolute path a `COPY` line holds as it is. */
