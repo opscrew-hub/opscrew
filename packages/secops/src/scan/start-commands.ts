@@ -109,7 +109,8 @@ export function commandWords(args: string): string[] {
   return shellWords(text);
 }
 
-const SHELLS = new Set(["sh", "bash", "ash", "dash", "zsh"]);
+/** The shells whose `-c` script is a command. */
+export const SHELLS: ReadonlySet<string> = new Set(["sh", "bash", "ash", "dash", "zsh"]);
 
 /** Shell options that take the next word as their argument (`-o pipefail`, `--rcfile <file>`). */
 const SHELL_OPTION_WITH_ARGUMENT = /^(?:[-+][oO]|--rcfile|--init-file)$/;
@@ -119,7 +120,7 @@ const SHELL_OPTION_WITH_ARGUMENT = /^(?:[-+][oO]|--rcfile|--init-file)$/;
  * short-option group's `o` and `O` each take the next word (`-co pipefail '…'`), and a `--` or a
  * lone `-` after the `-c` group ends the options.
  */
-function shellScript(words: readonly string[], shell: number): number | undefined {
+export function shellScript(words: readonly string[], shell: number): number | undefined {
   for (let i = shell + 1; i < words.length; i++) {
     const word = words[i] as string;
     if (SHELL_OPTION_WITH_ARGUMENT.test(word)) {

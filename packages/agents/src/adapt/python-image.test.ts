@@ -4,7 +4,7 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { FakeAgentRuntime } from "@opscrew/core/testing";
+import { FakeAgentRuntime, fakeSecret } from "@opscrew/core/testing";
 import {
   type AppBuild,
   type DeployPlan,
@@ -80,6 +80,37 @@ const DJANGO_FILES = {
   "config/asgi.py": "application = None\n",
   "config/wsgi.py": "application = None\n",
 };
+
+describe("renderDockerFiles: a Python app's .dockerignore", () => {
+  it("keeps a settings file with a package registry's token out of the image", async () => {
+    const files = {
+      "requirements.txt": "fastapi\n",
+      "main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+      "web/.npmrc": `//npm.example.com/:_authToken=${fakeSecret("generic-password", "npm")}\n`,
+      "web/.yarnrc.yml": "nodeLinker: node-modules\n",
+    };
+    const facts = python({ frameworks: [{ name: "fastapi", path: "." }] });
+    const fetch = async () => {
+      throw new Error("offline");
+    };
+    const lines = async (root: string, build: Partial<AppBuild>) => {
+      const rendered = await renderDockerFiles({ fetch }, facts, plan(build), {
+        dockerfile: true,
+        warn: () => undefined,
+        root,
+      });
+      const text = rendered.find((file) => file.path === ".dockerignore")?.content ?? "";
+      return text.split("\n");
+    };
+    for (const build of [{}, { pythonRuntime: "uvicorn" }] as Partial<AppBuild>[]) {
+      const ignore = await lines(await repo(files), build);
+      expect(ignore).toContain("web/.npmrc");
+      const { "web/.npmrc": _, ...others } = files;
+      const without = await lines(await repo(others), build);
+      expect(ignore.filter((line) => !/web\/\.npmrc|registry's token/.test(line))).toEqual(without);
+    }
+  });
+});
 
 describe("renderDockerFiles: a Python runtime's Dockerfile (084)", () => {
   it("starts the server with the entrypoint detection finds in the repository", async () => {

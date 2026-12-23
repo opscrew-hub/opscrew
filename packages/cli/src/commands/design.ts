@@ -2,6 +2,7 @@ import {
   commandFlags,
   designInspectsServer,
   inspectOwnServerForDesign,
+  JS_SET_FIELDS,
   type OwnServerDesignInput,
   PHP_SET_FIELDS,
   PYTHON_SET_FIELDS,
@@ -10,6 +11,7 @@ import {
   runDesign,
 } from "@opscrew/agents";
 import {
+  ENABLED_JS_RUNTIMES,
   ENABLED_PYTHON_RUNTIMES,
   ENABLED_RUBY_RUNTIMES,
   type Money,
@@ -36,7 +38,7 @@ interface DesignFlags {
 }
 
 /**
- * `--set`'s help. Its Python and Ruby examples name a runtime this release takes, and while the
+ * `--set`'s help. Its Python, Ruby and JavaScript examples name a runtime this release takes, and while the
  * release takes none (the language's release gate is empty) it says so instead of an example design
  * refuses.
  */
@@ -53,8 +55,14 @@ function setHelp(): string {
     rubyRuntime === undefined
       ? `${rubyFields}, once a Ruby runtime is available: this release takes none yet`
       : `${rubyFields}; e.g. build.rubyRuntime=${rubyRuntime}`;
+  const jsFields = JS_SET_FIELDS.map((field) => `build.${field}`).join(", ");
+  const [jsRuntime] = ENABLED_JS_RUNTIMES;
+  const js =
+    jsRuntime === undefined
+      ? `${jsFields}, once a JavaScript runtime is available: this release takes none yet`
+      : `${jsFields}; e.g. build.jsRuntime=${jsRuntime}`;
   const php = `${PHP_SET_FIELDS.map((field) => `build.${field}`).join(", ")}; e.g. build.phpRuntime=php-fpm`;
-  return `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${php}), a Python app's build (build.<setting>=<value>, for ${python}), a Ruby app's build (build.<setting>=<value>, for ${ruby}) or a managed-cloud component (e.g. compute.service=ec2-compose)`;
+  return `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${php}), a Python app's build (build.<setting>=<value>, for ${python}), a Ruby app's build (build.<setting>=<value>, for ${ruby}), a JavaScript app's build (build.<setting>=<value>, for ${js}) or a managed-cloud component (e.g. compute.service=ec2-compose)`;
 }
 
 /**
