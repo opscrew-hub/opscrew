@@ -5,7 +5,7 @@ import {
   hostPlanHash,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, ControllerTokenProbeResult, VpsConnector } from "@opscrew/contracts";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { AutoscalePolicySchema, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { CONTROLLERS_MARK, controllerStatusReport } from "../status/controllers";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
@@ -20,14 +20,14 @@ const PROV_TOKEN = ["hcloud", "prov", "0123456789abcdef0123456789abcdef"].join("
 const POOL_TOKEN = ["hcloud", "pool", "fedcba9876543210fedcba9876543210"].join("_");
 const POOL_TOKEN_2 = ["hcloud", "pool", "11223344556677889900aabbccddeeff"].join("_");
 
-function onDemandPlan() {
-  const base = testPlan();
-  return DeployPlanSchema.parse({
+/** A plan with a pool on demand, which the plan's schema refuses until T10008 (feature 100). */
+function onDemandPlan(): DeployPlan {
+  const base = DeployPlanSchema.parse({ ...testPlan(), services: [] });
+  return {
     ...base,
-    services: [],
     scaling: {
       loadBalancer: { kind: "edge", policy: "least_conn" },
-      autoscale: {
+      autoscale: AutoscalePolicySchema.parse({
         app: base.app.name,
         environment: "prod",
         poolMode: "on-demand",
@@ -38,9 +38,9 @@ function onDemandPlan() {
         triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 25 }],
         monthlyBudgetCap: { amount: 40, currency: "EUR" },
         allowScaleInRemoval: true,
-      },
+      }),
     },
-  });
+  };
 }
 
 function fakeConnector(result: ControllerTokenProbeResult): VpsConnector {

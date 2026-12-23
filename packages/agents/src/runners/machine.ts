@@ -40,7 +40,7 @@ import {
   environmentsOf,
   RUNNER_HOST_NAME_MESSAGE,
   RUNNER_HOST_NAME_PATTERN,
-  readArtifact,
+  readDeployedPlan,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -704,7 +704,7 @@ async function environmentPlans(
   return Promise.all(
     names.map(async (name) => ({
       name,
-      plan: await readArtifact("plan", environmentPaths(paths, name).files.plan),
+      plan: (await readDeployedPlan(environmentPaths(paths, name).files.plan)).plan,
     })),
   );
 }

@@ -135,6 +135,7 @@ import {
   crashLoopConfirmPhrase,
   crashLoopInstallFactsFromHost,
   desiredCrashLoopOf,
+  keepCrashLoopRecord,
   requireDeployWorkflowSupportsCrashLoop,
   requireValidCrashLoopInstall,
 } from "./crash-loop";
@@ -1538,6 +1539,12 @@ export async function applyOwnHostPlan(
         ? `Preparing your server (${changes}; installing Docker can take a few minutes)`
         : `Setting up "${app}" on ${where} (${changes})`,
     ...(input.shown !== undefined ? { shown: input.shown } : {}),
+  });
+  await keepCrashLoopRecord(deps, {
+    plan: input.plan,
+    steps: plan.steps,
+    outcome,
+    planOnly: input.planOnly,
   });
   if (shares !== undefined && input.planOnly !== true) await recordJoined(deps, plan, outcome);
   if (!outcome.approval) return outcome;

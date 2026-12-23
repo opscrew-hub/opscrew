@@ -144,14 +144,15 @@ const POSTGRES_CONNECTIONS = { max: 100, reserved: 3 } as const;
 /**
  * Refuses a `poolSize` the plan sets that doesn't fit PostgreSQL's connections beside the direct
  * ones the plan knows (100, FR-10022): one for the release command and one for each copy of each
- * enabled worker on each of its servers, at the most copies a scaled worker may have. A plan
- * without `poolSize` is never refused.
+ * enabled worker on each of its servers, at the most copies a scaled worker may have. The default
+ * pool is held against them only when workers scale (100, decision 10); a plan without `poolSize`
+ * or scaled workers is never refused.
  * `source`: the environment the plan takes its services and workers from, where `poolSize` and a
  * worker's `count` are changed; a worker's servers are the plan's own.
  * @throws OpsCrewError `INVALID_INPUT` with each number counted, what to change and where.
  */
 export function checkPoolSize(
-  plan: Pick<DeployPlan, "app" | "processes" | "services">,
+  plan: Pick<DeployPlan, "app" | "processes" | "services" | "scaling">,
   at: { planFile: string; flags: string; source?: { planFile: string; flags: string } },
 ): void {
   const { planFile, flags, source } = at;
@@ -179,11 +180,12 @@ export function checkPoolSize(
   const largest = free - release - workerCount;
   for (const service of plan.services) {
     if (!service.enabled || service.kind !== "postgres" || !postgresPooler(service)) continue;
-    if (service.options.poolSize === undefined) continue;
+    const isDefault = service.options.poolSize === undefined;
+    if (isDefault && plan.scaling?.workerAutoscale === undefined) continue;
     const { poolSize } = poolerLimits(service);
     if (poolSize <= largest) continue;
     const counted = [
-      `${poolSize} for PgBouncer (poolSize)`,
+      `${poolSize} for PgBouncer (${isDefault ? "the default poolSize" : "poolSize"})`,
       ...(release === 0 ? [] : ["1 for the release command"]),
       ...workers.map(
         ({ name, count, servers }) =>
@@ -371,9 +373,12 @@ export function loadBalancerDesignLines(plan: Pick<DeployPlan, "target" | "scali
  * - In version 1 kept-pool mode (`billing: "kept"`), states plainly that stopping idle copy
  *   containers saves no money because the servers stay provisioned (`AUTOSCALE_V1_NO_SAVINGS_NOTICE`).
  * - For workers that scale on their queue (100), who can change what a backlog command does, that
- *   it saves no money, and, with `minCopies: 0`, how long a first job waits.
+ *   it saves no money, which database connections design counts, and, with `minCopies: 0`, how
+ *   long a first job waits.
  */
-export function autoscaleDesignLines(plan: Pick<DeployPlan, "scaling">): string[] {
+export function autoscaleDesignLines(
+  plan: Pick<DeployPlan, "scaling"> & Partial<Pick<DeployPlan, "services">>,
+): string[] {
   const policy = plan.scaling?.autoscale;
   const workers = plan.scaling?.workerAutoscale?.workers ?? [];
   if (policy === undefined && workers.length === 0) return [];
@@ -388,6 +393,40 @@ export function autoscaleDesignLines(plan: Pick<DeployPlan, "scaling">): string[
       ? []
       : [
           "Scaling workers saves no money: every server stays yours and billed whether a worker's copy runs there or not. Each backlog command runs in a container of its worker's own image on server app, so whoever can change the image can change what it does.",
+          workerConnectionsLine(plan.services ?? []),
         ]),
   ];
+}
+
+/** Which database's connections design checks for scaled workers, and how (100, decision 10). */
+function workerConnectionsLine(services: readonly PlanService[]): string {
+  const pooled = services.filter((service) => service.enabled && postgresPooler(service));
+  if (pooled.length === 0) {
+    return "Design checks the connections only of a PostgreSQL behind PgBouncer, and this plan has none: make sure your database takes every worker at its most copies.";
+  }
+  return `Design counts one direct connection to PostgreSQL ${listText(pooled.map((s) => s.name))} for each worker container, with every worker at its most copies, beside PgBouncer's pool. It checks no other database, and a worker that opens more connections needs room you leave yourself.`;
+}
+
+/**
+ * Warns of a trigger or backlog whose `scaleInBelow` is at least half of its `scaleOutAbove`
+ * (100, T10016): when one of two copies stops, the other's figure can double, past the threshold
+ * that starts a copy again.
+ */
+export function autoscaleThresholdWarnings(plan: Pick<DeployPlan, "scaling">): string[] {
+  const thresholds = [
+    ...(plan.scaling?.autoscale?.triggers ?? []).map((trigger) => ({
+      where: `${trigger.metric} in scaling.autoscale`,
+      ...trigger,
+    })),
+    ...(plan.scaling?.workerAutoscale?.workers ?? []).map(({ worker, backlog }) => ({
+      where: `the backlog of worker ${worker} in scaling.workerAutoscale`,
+      ...backlog,
+    })),
+  ];
+  return thresholds
+    .filter(({ scaleInBelow, scaleOutAbove }) => scaleInBelow >= scaleOutAbove / 2)
+    .map(
+      ({ where, scaleInBelow, scaleOutAbove }) =>
+        `The thresholds of ${where} are close: scaleInBelow (${scaleInBelow}) is at least half of scaleOutAbove (${scaleOutAbove}). When one of two copies stops, the other takes its work, so copies could start and stop in turn. Set scaleInBelow below ${scaleOutAbove / 2}.`,
+    );
 }

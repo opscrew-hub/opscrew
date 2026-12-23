@@ -17,7 +17,7 @@ import {
   type DeployPlan,
   hasRemoteAppCopies,
   isServerlessProvider,
-  readArtifact,
+  readDeployedPlan,
   webServers,
   workerServers,
 } from "@opscrew/plan-schema";
@@ -192,7 +192,9 @@ export function register(program: Command, ctx: CliContext): void {
     });
     const { paths } = deps;
     // A missing or unreadable plan simply means nothing is deployed and no move is recorded.
-    const plan = await readArtifact("plan", paths.files.plan).catch(() => undefined);
+    const read = await readDeployedPlan(paths.files.plan).catch(() => undefined);
+    const plan = read?.plan;
+    if (read?.notice !== undefined) ctx.reporter.warn(read.notice);
     if (flags.ip === true) {
       if (plan?.target.provider === "hosting") {
         throw new OpsCrewError(
