@@ -150,9 +150,9 @@ special() {
 }
 [ -e "$S/bindings" ] || exit 7
 form='<input name="login_user">'
-failed='Login\\\\u0020failed'
+failed='Login\\u0020failed'
 # mailcow's own default language, unless the request names another.
-case "$path" in *'?lang=en-gb') path=\${path%'?lang=en-gb'} ;; *) [ ! -e "$S/german" ] || failed='Anmeldung\\\\u0020fehlgeschlagen' ;; esac
+case "$path" in *'?lang=en-gb') path=\${path%'?lang=en-gb'} ;; *) [ ! -e "$S/german" ] || failed='Anmeldung\\u0020fehlgeschlagen' ;; esac
 case "$path" in
   /admin)
     case "$config" in
