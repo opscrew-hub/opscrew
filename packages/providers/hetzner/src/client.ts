@@ -581,7 +581,8 @@ export class HetznerClient {
   /**
    * Every entry of a list, from every page. Unlike the lists above, an answer that doesn't say
    * whether another page follows, or that has fewer entries than Hetzner counts, is an error: the
-   * caller takes what is not in the list as gone.
+   * caller takes what is not in the list as gone. So is a count that changes between two pages: an
+   * entry that goes moves the others up, and the next page then leaves one of them out.
    */
   async listWhole<T>(
     path: string,
@@ -591,6 +592,7 @@ export class HetznerClient {
   ): Promise<T[]> {
     const schema = z.looseObject({ [key]: z.array(item), meta: wholeMetaSchema });
     const out: T[] = [];
+    let counted: number | null | undefined;
     for (let page = 1; ; page += 1) {
       const body = (await this.#request(path, schema, {
         ...query,
@@ -599,6 +601,14 @@ export class HetznerClient {
       })) as Record<string, unknown> & { meta: z.infer<typeof wholeMetaSchema> };
       out.push(...(body[key] as T[]));
       const { next_page: next, total_entries: total } = body.meta.pagination;
+      if (page > 1 && total !== counted) {
+        throw new HetznerRequestError(
+          "PROVIDER_ERROR",
+          `Hetzner's list ${path} changed while OpsCrew read it.`,
+          { hint: "Try again in a minute." },
+        );
+      }
+      counted = total;
       if (next === page + 1) continue;
       if (next !== null || (typeof total === "number" && total !== out.length)) {
         throw new HetznerRequestError(
