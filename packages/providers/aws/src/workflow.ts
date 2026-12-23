@@ -67,6 +67,10 @@ export interface RenderAwsWorkflowInput {
   readonly appEnv?: Readonly<Record<string, string>>;
   /** The web container's stop grace, as the HCL's `stopGraceSeconds`. */
   readonly stopGraceSeconds?: number;
+  /** The Dockerfile's path from the repository's root, when it isn't `Dockerfile`. */
+  readonly dockerfile?: string;
+  /** Values the image's build reads and a browser gets anyway, by name. */
+  readonly buildArgs?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -310,6 +314,25 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
           ${wait}`;
 }
 
+/** What the image's build gets beside the repository: lines of the step's `env`, and its flags. */
+function buildInputs(input: {
+  readonly dockerfile?: string;
+  readonly buildArgs?: Readonly<Record<string, string>>;
+}): { env: string; flags: string } {
+  const args = Object.entries(input.buildArgs ?? {}).filter(([name]) => /^[A-Za-z_]\w*$/.test(name));
+  const file = input.dockerfile;
+  return {
+    env: [...(file === undefined ? [] : [["DOCKERFILE", file] as const]), ...args]
+      // `${{` in a value is the value's own text, not an expression of GitHub's.
+      .map(
+        ([name, value]) =>
+          `\n          ${name}: ${yamlString(value).replaceAll("${{", "${{ '${{' }}")}`,
+      )
+      .join(""),
+    flags: `${file === undefined ? "" : ' -f "$DOCKERFILE"'}${args.map(([name]) => ` --build-arg ${name}`).join("")}`,
+  };
+}
+
 /** Renders the keyless OIDC GitHub Actions deploy workflow for an AWS managed target. */
 export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedCloudRenderedFile {
   const { appName, environment, branch, target } = input;
@@ -325,6 +348,7 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
   // The image is built for the CPU the compute runs, on GitHub's standard (amd64) runner: an arm64
   // image through QEMU, since GitHub bills its arm64 runners for private repositories.
   const arm64 = awsComputeArchitecture(target) === "arm64";
+  const build = buildInputs(input);
   const platform = arm64 ? "linux/arm64" : "linux/amd64";
   const qemuStep = arm64
     ? `      - name: Set up QEMU to build the arm64 image
@@ -406,12 +430,12 @@ ${qemuStep}      - name: Set up Docker Buildx
         env:
           ECR_REGISTRY: \${{ steps.ecr.outputs.registry }}
           ECR_REPOSITORY: ${yamlString(serviceName)}
-          IMAGE_TAG: \${{ github.sha }}
+          IMAGE_TAG: \${{ github.sha }}${build.env}
         run: |
           set -euo pipefail
           IMAGE_URI="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
           # One platform and no attestation manifest: Lambda accepts only a single image manifest.
-          docker buildx build --platform ${platform} --provenance=false --load -t "$IMAGE_URI" .
+          docker buildx build --platform ${platform} --provenance=false --load${build.flags} -t "$IMAGE_URI" .
           docker push "$IMAGE_URI"
           echo "IMAGE_URI=$IMAGE_URI" >> "$GITHUB_ENV"
 

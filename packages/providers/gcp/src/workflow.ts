@@ -25,6 +25,10 @@ export interface RenderGcpWorkflowInput {
   readonly workflowPath: string;
   readonly target: GcpTarget;
   readonly branch: string;
+  /** The Dockerfile's path from the repository's root, when it isn't `Dockerfile`. */
+  readonly dockerfile?: string;
+  /** Values the image's build reads and a browser gets anyway, by name. */
+  readonly buildArgs?: Readonly<Record<string, string>>;
 }
 
 function yamlString(value: string): string {
@@ -36,8 +40,28 @@ function yamlString(value: string): string {
     .replace(/\t/g, "\\t")}"`;
 }
 
+/** What the image's build gets beside the repository: lines of the step's `env`, and its flags. */
+function buildInputs(input: {
+  readonly dockerfile?: string;
+  readonly buildArgs?: Readonly<Record<string, string>>;
+}): { env: string; flags: string } {
+  const args = Object.entries(input.buildArgs ?? {}).filter(([name]) => /^[A-Za-z_]\w*$/.test(name));
+  const file = input.dockerfile;
+  return {
+    env: [...(file === undefined ? [] : [["DOCKERFILE", file] as const]), ...args]
+      // `${{` in a value is the value's own text, not an expression of GitHub's.
+      .map(
+        ([name, value]) =>
+          `\n          ${name}: ${yamlString(value).replaceAll("${{", "${{ '${{' }}")}`,
+      )
+      .join(""),
+    flags: `${file === undefined ? "" : ' -f "$DOCKERFILE"'}${args.map(([name]) => ` --build-arg ${name}`).join("")}`,
+  };
+}
+
 export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedCloudRenderedFile {
   const serviceName = gcpServiceName(input.appName, input.environment);
+  const build = buildInputs(input);
   const deployStep =
     input.target.compute === "compute-engine"
       ? `      - name: Deploy container revision to Compute Engine via IAP SSH
@@ -105,10 +129,10 @@ jobs:
           REGION: ${yamlString(input.target.region)}
           PROJECT_ID: \${{ vars.GCP_PROJECT_ID }}
           REPO_NAME: ${yamlString(serviceName)}
-          SERVICE_NAME: ${yamlString(serviceName)}
+          SERVICE_NAME: ${yamlString(serviceName)}${build.env}
         run: |
           IMAGE_TAG="\${REGION}-docker.pkg.dev/\${PROJECT_ID}/\${REPO_NAME}/\${SERVICE_NAME}:\${{ github.sha }}"
-          docker build -t "$IMAGE_TAG" .
+          docker build${build.flags} -t "$IMAGE_TAG" .
           docker push "$IMAGE_TAG"
           echo "image=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 

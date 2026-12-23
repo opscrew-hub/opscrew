@@ -164,6 +164,8 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       workflowPath: `.github/workflows/opscrew-deploy${input.environment === "prod" ? "" : `-${input.environment}`}.yml`,
       target: StandaloneGcpTargetSchema.parse(input.target),
       branch: input.branch ?? "main",
+      ...(input.dockerfile === undefined ? {} : { dockerfile: input.dockerfile }),
+      ...(input.buildArgs === undefined ? {} : { buildArgs: input.buildArgs }),
     }),
   workflowTemplate: { id: "gcp-deploy", revision: 1 },
 };

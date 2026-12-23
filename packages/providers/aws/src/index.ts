@@ -191,6 +191,8 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.workers === undefined ? {} : { workers: input.workers }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
       ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
+      ...(input.dockerfile === undefined ? {} : { dockerfile: input.dockerfile }),
+      ...(input.buildArgs === undefined ? {} : { buildArgs: input.buildArgs }),
     }),
   describeAutoscale: ({ target, serviceName }) => {
     const parsedTarget = AwsTargetSchema.parse(target);

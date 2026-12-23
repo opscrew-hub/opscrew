@@ -88,6 +88,22 @@ export interface ManagedCloudSecretWrite {
   readonly description?: string;
 }
 
+/**
+ * The managed database and cache OpsCrew connects the app to (issue #540): it sets the database
+ * user's password itself after the apply and writes the addresses to the cloud's secret store. The
+ * rendered infrastructure then has these outputs, none of them secret: `database_host`,
+ * `database_port`, `database_name`, `database_user`, `database_instance` (what
+ * `setDatabasePassword` takes), `cache_host`, `cache_port`, and `opscrew_after_apply`, the sentence
+ * that says OpsCrew sets the password, so the approved plan's hash covers it.
+ */
+export interface ManagedCloudAppServices {
+  readonly database?: { readonly engine: "postgres" | "mysql" };
+  readonly cache?: {
+    /** Whether the cache is reached over TLS, with a certificate the app's image trusts. */
+    readonly tls: boolean;
+  };
+}
+
 /** Live status summary returned by a managed-cloud connector (read-only). */
 export interface ManagedCloudStatusSummary {
   readonly healthy: boolean;
@@ -225,6 +241,36 @@ export interface ManagedCloudConnector {
     readonly name: string;
   }): Promise<string | undefined>;
   /**
+   * Which of the app's variables `names` have a value in the store, never a value. Read-only.
+   * Without it OpsCrew can't tell, and says which values it was not given. Optional.
+   */
+  storedSecrets?(input: {
+    readonly region: string;
+    readonly appName: string;
+    readonly environment: string;
+    readonly names: readonly string[];
+  }): Promise<readonly string[]>;
+  /**
+   * Sets the password of the database's user and waits until the cloud has it; the same call again
+   * changes nothing. A cloud that changes this password on its own stops doing so. Called only
+   * after an approval that names it. Optional.
+   */
+  setDatabasePassword?(input: {
+    readonly region: string;
+    /** The outputs `database_instance` and `database_user`. */
+    readonly instance: string;
+    readonly user: string;
+    readonly password: string;
+  }): Promise<void>;
+  /**
+   * The password of a cache that has one of its own, registered with the redactor. Read-only.
+   * Optional: without it the app signs in to the cache with none.
+   */
+  readCachePassword?(input: {
+    readonly region: string;
+    readonly instance: string;
+  }): Promise<string | undefined>;
+  /**
    * The newest image in one of the app's container repositories, as `repository@sha256:…`, for a
    * compute that takes its first image only from there; `undefined` when the repository is empty
    * or missing. Read-only. Optional.
@@ -306,6 +352,11 @@ export interface ManagedCloudProviderDefinition {
     }[];
     readonly warnings: readonly string[];
   };
+  /**
+   * The managed database and cache of `target` that OpsCrew connects the app to. Pure. Absent, or
+   * without one of them: the user gives the app its address. Optional.
+   */
+  readonly appServices?: (input: { readonly target: unknown }) => ManagedCloudAppServices;
   /** Pure vendored OpenTofu/Terraform HCL renderer. */
   readonly renderHcl?: (input: {
     readonly appName: string;
@@ -393,6 +444,10 @@ export interface ManagedCloudProviderDefinition {
     readonly containerPort?: number;
     /** The app's health route (the plan's `app.healthPath`). */
     readonly healthPath?: string;
+    /** The Dockerfile's path from the repository's root. Absent: `Dockerfile`. */
+    readonly dockerfile?: string;
+    /** Values the image's build reads and a browser gets anyway (`NEXT_PUBLIC_…`), by name. */
+    readonly buildArgs?: Readonly<Record<string, string>>;
     /** The app's secret environment variables (names only), as `renderHcl`'s `secretNames`. */
     readonly secretNames?: readonly string[];
     /** The app's enabled workers, as `renderHcl`'s `workers`. */
