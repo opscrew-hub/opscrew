@@ -16,7 +16,8 @@ import {
   readText,
   splitLines,
 } from "../scan/text";
-import { isNpmSettingsFile, npmTokens, npmTokenVariable } from "./npm-settings";
+import { untrackedFiles } from "../scan/untracked";
+import { holdsNpmToken, isNpmSettingsFile, npmTokens, npmTokenVariable } from "./npm-settings";
 import { scanSupabaseKeys } from "./supabase";
 
 const SOURCE = "opscrew-secrets";
@@ -509,8 +510,16 @@ async function scanFile(
   const text = await readText(context, file);
   if (text === undefined) return [];
   const tracked = context.gitTracked?.has(file) === true;
+  // Git must name the file as untracked: one of another repository inside this one (a submodule's)
+  // isn't among those this repository tracks either, and is in every copy.
+  const untracked =
+    !tracked &&
+    context.gitTracked !== undefined &&
+    isNpmSettingsFile(file) &&
+    holdsNpmToken(file, text) &&
+    (await untrackedFiles(context.runner, context.rootDir, [file])).length > 0;
   const findings = [
-    ...scanText(file, text, context.gitTracked !== undefined && !tracked),
+    ...scanText(file, text, untracked),
     ...(supabaseShape === undefined
       ? []
       : scanSupabaseKeys(file, text, supabaseShape, tracked, SOURCE)),

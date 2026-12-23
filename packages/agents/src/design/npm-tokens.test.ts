@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
 import type { AppBuild, ProjectFacts } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
-import { makeFacts, ScriptedRunner } from "../testing";
+import { makeFacts } from "../testing";
 import {
   checkNpmTokens,
   emptiesNpmTokens,

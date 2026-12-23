@@ -28,11 +28,12 @@ import {
   stopGraceSecondsOf,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, type ProjectFacts, targetArch } from "@opscrew/plan-schema";
+import { untrackedFiles } from "@opscrew/secops";
 import { z } from "zod";
 import { phpRuntimeSignals } from "../analyze/php";
 import { appDirOf, under } from "../design/code-changes";
 import { managedStopGraceSeconds } from "../design/managed-php";
-import { imageNpmTokens, untrackedFiles } from "../design/npm-tokens";
+import { imageNpmTokens } from "../design/npm-tokens";
 import { phpFrameworkOf, readPhpSiteTexts, readsWpCron, WP_CRON_LINE } from "../design/php-runtime";
 
 /**
