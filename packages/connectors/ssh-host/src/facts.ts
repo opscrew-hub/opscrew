@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { ALLOY_DESTINATIONS, appDirs, GAME_DATA_ENTRIES, RUNTIME_FILE_NAMES } from "./constants";
+import {
+  ALLOY_DESTINATIONS,
+  appDirs,
+  GAME_DATA_ENTRIES,
+  PLATFORM_RUNNER_IDS,
+  RUNTIME_FILE_NAMES,
+} from "./constants";
 import {
   AccessModeSchema,
   AddonFileNameSchema,
@@ -199,7 +205,7 @@ const NO_ADDON: AddonFact = {
 /** An app's Cloudflare Tunnel connector (`/srv/opscrew/cloudflared/<app>`, project `<app>-tunnel`). */
 const TunnelSchema = AddonSchema.extend({ app: z.string() });
 
-/** An app's GitHub Actions runner in `/srv/runners/<app>`. */
+/** An app's runner in `/srv/runners/<app>`: GitHub's, or another Git platform's (`platform`). */
 const RunnerSchema = z.object({
   app: z.string(),
   /** It registered with GitHub (`config.sh` wrote `.runner`). */
@@ -213,6 +219,10 @@ const RunnerSchema = z.object({
   /** The label and repository it was registered with (OpsCrew's `.opscrew-runner`), or null. */
   label: z.string().nullable(),
   repositoryUrl: z.string().nullable(),
+  /** The Git platform whose runner it is (OpsCrew's `.opscrew-platform-runner`); absent: GitHub. */
+  platform: z.enum(PLATFORM_RUNNER_IDS).optional(),
+  /** The runner's id on that platform, once it registered. */
+  id: z.number().int().positive().optional(),
 });
 export type RunnerFact = z.infer<typeof RunnerSchema>;
 
@@ -906,7 +916,7 @@ export function gameDataOf(facts: Pick<HostFacts, "gameData">, app: string): str
     .map((item) => `${GAME_DATA_WHAT[item.name]} in ${appDirs(app).app}/${item.name}`);
 }
 
-/** `app`'s GitHub Actions runner as inspection found it in its folder, undefined without one. */
+/** `app`'s runner as inspection found it in its folder, undefined without one. */
 export function runnerOf(facts: Pick<HostFacts, "runners">, app: string): RunnerFact | undefined {
   return facts.runners.find((runner) => runner.app === app);
 }

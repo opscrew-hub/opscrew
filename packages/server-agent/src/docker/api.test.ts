@@ -98,7 +98,7 @@ describe("containers", () => {
 });
 
 describe("inspect", () => {
-  it("keeps only the restarts, the OOM kill, the start, the health and the memory limit", async () => {
+  it("keeps only the restarts, the OOM kill, whether it's up, the start, the health and the memory limit", async () => {
     const { engine, docker } = setup();
     engine.route("/containers/shop-app-1/json", { json: fixture("inspect-shop-app-1.json") });
 
@@ -108,6 +108,7 @@ describe("inspect", () => {
     expect(inspected).toEqual({
       restarts: 3,
       oomKilled: false,
+      up: true,
       startedAt: "2026-11-26T09:00:01.123456789Z",
       health: "healthy",
       memoryLimitMb: 256,

@@ -23,8 +23,15 @@ import { desiredDrills, drillEnv } from "../provision/drills";
 import type { ProvisionServices } from "../provision/types";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { deployShell } from "../status/certificates";
-import { allowRunnerOn, lazyRepository, type RunnerRepository, runnerRepository } from "./github";
-import { removeKeptRegistrations, runnerTokens, serverRunner } from "./server";
+import {
+  allowRunnerOn,
+  lazyRepository,
+  plannedWording,
+  type RunnerPlace,
+  type RunnerRepository,
+  runnerRepository,
+} from "./repository";
+import { desiredRunner, removeKeptRegistrations, runnerCalls } from "./server";
 import { planWhere } from "./words";
 
 /** The host adapter calls for the runner on a server OpsCrew created (the connector, or a fake). */
@@ -35,7 +42,10 @@ export interface CloudRunnerHost {
 }
 
 /** The services the cloud runner uses: the deploy user's shell, the host adapter and GitHub. */
-export type CloudRunnerServices = Pick<ProvisionServices, "remote" | "runnerHost" | "runnerGitHub">;
+export type CloudRunnerServices = Pick<
+  ProvisionServices,
+  "remote" | "runnerHost" | "runnerGitHub" | "gitPlatform"
+>;
 
 /**
  * What deploy reads of the runners on the server OpsCrew created, over SSH (read-only, audited
@@ -54,7 +64,7 @@ async function readCloudRunners(
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",
-    action: "read the server's GitHub Actions runner as deploy (read-only)",
+    action: `read the server's ${plannedWording(plan).runner} as deploy (read-only)`,
     target: "server",
     decision: "allow",
   });
@@ -78,8 +88,8 @@ export async function checkCloudRunner(
   const read = await readCloudRunners(deps, plan, services);
   if (read !== undefined && !read.facts.prepared)
     throw await unpreparedServer(deps.paths.root, plan);
-  const repository = await runnerRepository(deps, services.runnerGitHub);
-  await allowRunnerOn(deps, repository, run);
+  const repository = await runnerRepository(deps, services);
+  await allowRunnerOn(deps, repository, plan, run);
   return repository;
 }
 
@@ -96,7 +106,7 @@ export async function cloudRunnerPlan(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: CloudRunnerServices,
-  repository: () => Promise<Pick<RunnerRepository, "owner" | "repo">>,
+  repository: () => Promise<RunnerPlace | RunnerRepository>,
 ): Promise<
   { plan: HostPlan; facts: RunnerFacts; remote: RemoteExec; host: CloudRunnerHost } | undefined
 > {
@@ -105,7 +115,7 @@ export async function cloudRunnerPlan(
   const { facts, remote } = read;
   const runner =
     plan.environment?.runner === "server"
-      ? serverRunner(
+      ? await desiredRunner(
           plan,
           { arch: facts.arch === "arm64" ? "arm64" : "amd64", host: remote.host },
           await repository(),
@@ -170,7 +180,7 @@ export async function applyCloudRunner(
   const { plan, services, command } = input;
   const installs = plan.environment?.runner === "server";
   const drills = plan.snapshots?.drills?.schedule !== undefined;
-  const repo = lazyRepository(deps, services.runnerGitHub, input.repository);
+  const repo = lazyRepository(deps, services, input.repository);
   const planned = await cloudRunnerPlan(deps, plan, services, repo);
   if (planned === undefined) {
     // Without the server's address there is no runner or drill of this computer's to remove either.
@@ -195,10 +205,10 @@ export async function applyCloudRunner(
   const changes = planned.plan.steps.filter((step) => step.state === "change");
   const drillsStep = changes.find((step) => step.id === "drills");
   const removesDrills = drillsStep?.params.remove === true;
+  const runnerStep = changes.some((s) => s.id === "github-runner" || s.id === "platform-runner");
+  const { runner } = plannedWording(plan);
   const parts = [
-    ...(changes.some((step) => step.id === "github-runner")
-      ? [installs ? "install the GitHub Actions runner" : "remove the GitHub Actions runner"]
-      : []),
+    ...(runnerStep ? [installs ? `install the ${runner}` : `remove the ${runner}`] : []),
     ...(drillsStep === undefined
       ? []
       : [removesDrills ? "remove the scheduled restore drills" : "schedule the restore drills"]),
@@ -213,8 +223,8 @@ export async function applyCloudRunner(
       drillsStep !== undefined
         ? `${upperFirst(parts)} on the server, run as deploy`
         : installs
-          ? "Install the GitHub Actions runner on the server, run as deploy"
-          : "Remove the GitHub Actions runner from the server",
+          ? `Install the ${runner} on the server, run as deploy`
+          : `Remove the ${runner} from the server`,
     server: "the server",
     upToDate: !installs
       ? "The server's restore drills are scheduled as planned; nothing on the server changes."
@@ -234,13 +244,16 @@ export async function applyCloudRunner(
       steps.some((step) => step.id === "drills" && step.params.remove !== true)
         ? { previewValues: (await drillEnv(deps, plan)).values }
         : {},
-    runnerToken: runnerTokens(deps, repo),
+    ...runnerCalls(deps, repo, {
+      phase: input.phase,
+      own: { plan, host: planned.remote.host },
+    }),
     applying:
       drillsStep !== undefined
         ? `Applying the host plan to the server as deploy (${parts})`
         : installs
-          ? "Installing the GitHub Actions runner on the server"
-          : "Removing the GitHub Actions runner from the server",
+          ? `Installing the ${runner} on the server`
+          : `Removing the ${runner} from the server`,
   });
   if (!outcome.applied) return outcome;
   if (outcome.stillRegistered !== undefined) {
@@ -250,7 +263,7 @@ export async function applyCloudRunner(
       host: planned.remote.host,
     });
   }
-  if (outcome.steps.includes("github-runner")) {
+  if (outcome.steps.includes("github-runner") || outcome.steps.includes("platform-runner")) {
     deps.reporter.success(
       installs
         ? "The server's runner is installed; the deploy job runs on the server now."

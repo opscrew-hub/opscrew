@@ -390,6 +390,15 @@ describe("runVerify on a server at home", () => {
     expect(outside.remediation).toContain("Merge the deploy-setup pull request first");
   });
 
+  it("skips the outside check for a repository that isn't on GitHub, saying how to check by hand", async () => {
+    const cicd = { provider: "forgejo-actions", registry: "forgejo-registry", branch: "main" };
+    const s = await setup({ plan: DeployPlanSchema.parse({ ...homePlan(), cicd }) });
+    const outside = byId((await s.verify()).checks, "outside-check");
+    expect(outside.status).toBe("skip");
+    expect(outside.message).toContain("works only for a repository on GitHub so far");
+    expect(outside.message).toContain("Open https://shop.example.com on a phone");
+  });
+
   it("skips the outside check with GitHub's words when it refuses the token", async () => {
     const s = await setup({ dispatchStatus: 401 });
     const outside = byId((await s.verify()).checks, "outside-check");

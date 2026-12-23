@@ -1,3 +1,6 @@
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ProviderRedactor } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeFetch, fakeSecret, fakeToken } from "@opscrew/core/testing";
@@ -14,6 +17,29 @@ describe("@opscrew/git-github", () => {
 
   const remote = parseGitHubRemote("git@github.com:acme/shop.git");
   if (!remote) throw new Error("expected GitHub remote");
+
+  it("asks the GitHub CLI for its login to github.com, whatever its default host is", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-gh-"));
+    try {
+      for (const name of ["gh", "gh.exe"]) {
+        await writeFile(join(dir, name), "");
+        await chmod(join(dir, name), 0o755);
+      }
+      const asked: (readonly string[])[] = [];
+      const token = fakeSecret("github-token", "gh-login");
+      const env = { PATH: dir, PATHEXT: ".EXE", GH_HOST: "github.example.com" };
+      const found = await definition.resolveToken(env, {
+        run: async (_, args) => {
+          asked.push(args);
+          return { exitCode: 0, stdout: `${token}\n`, stderr: "" };
+        },
+      });
+      expect(found).toBe(token);
+      expect(asked).toEqual([["auth", "token", "--hostname", "github.com"]]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 
   it("parses HTTPS, SSH, and SCP-like GitHub remotes and rejects other hosts", () => {
     for (const url of [

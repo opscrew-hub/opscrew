@@ -80,7 +80,7 @@ export const definition: GitPlatformDefinition = {
     changeRequestNoun: "pull request",
     pipelineNoun: "workflow",
     remoteFixHint:
-      "Create the repository on GitHub, run `git remote add origin https://github.com/<owner>/<repo>.git`, push, then run `opscrew init` again.",
+      "Run `opscrew publish --to github` to create a private repository and push to it, or create the repository on GitHub, run `git remote add origin https://github.com/<owner>/<repo>.git`, push, then run `opscrew init` again.",
     tokenFixHint:
       "Set GITHUB_TOKEN (or run `gh auth login`) with Contents, Pull requests, Actions, Secrets and Workflows permissions on this repository.",
   },

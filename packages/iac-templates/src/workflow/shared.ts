@@ -18,8 +18,10 @@ import {
 } from "@opscrew/plan-schema";
 import { appRoot } from "../app-root";
 import { ACTIONS, type PinArch } from "../pins";
+import { usesCloudflare } from "../predicates";
 import { shellQuote } from "../runtime/services";
 import { type AppEnvironment, artefactsFolder, recoveryCopyPath } from "../runtime-dir";
+import { homeMode } from "../tunnel";
 import type { RenderContext } from "../types";
 
 /**
@@ -134,6 +136,21 @@ export function processServices(plan: DeployPlan, server: string = APP_SERVER): 
       .map((worker) => worker.name),
     ...(server === APP_SERVER && hasCronJobs(plan) ? ["cron"] : []),
   ];
+}
+
+/** The folder in the app's folder for scaling controllers' runtime files (ADR 0042 D4, D6, D7). */
+export const CONTROLLERS_DIR = ".controllers";
+
+/**
+ * Per scaled worker on `app` (feature 100), a file of its name with the servers whose copy may run,
+ * one per line, `app` included. Without the file every copy of the worker runs.
+ */
+export const ACTIVE_WORKERS_DIR = `${CONTROLLERS_DIR}/active-workers`;
+
+/** The enabled workers of `server` whose copies the controller starts and stops (feature 100). */
+export function scaledWorkers(plan: DeployPlan, server: string = APP_SERVER): string[] {
+  const scaled = new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
+  return processServices(plan, server).filter((name) => scaled.has(name));
 }
 
 /**
@@ -329,6 +346,24 @@ export function storageVolumeFolders(plan: DeployPlan): StorageVolumeFolder[] {
 export function buildRunner(plan: DeployPlan): string {
   if (buildsOnRunner(plan)) return `[self-hosted, ${runnerLabel(plan)}]`;
   return buildArch(plan) === "arm64" ? "ubuntu-24.04-arm" : "ubuntu-latest";
+}
+
+/** Each CPU type as users read it, and what `uname -m` prints on it. */
+const CPU_TYPES: Record<PinArch, { name: string; machines: string }> = {
+  amd64: { name: "x86-64", machines: "x86_64 | amd64" },
+  arm64: { name: "ARM64", machines: "aarch64 | arm64" },
+};
+
+/**
+ * The shell line that stops an image build on a runner without the server's CPU type: the image is
+ * built for the runner's own, with no emulation. For the builds whose runner the platform picks;
+ * GitHub's runners ({@link buildRunner}) and a runner machine are known to match. `fix` says what
+ * to do, given the CPU type's name.
+ */
+export function cpuCheck(plan: DeployPlan, fix: (cpu: string) => string): string {
+  const { name, machines } = CPU_TYPES[buildArch(plan)];
+  const message = `The server is ${name} and this runner is not, so the image it builds would not run there. ${fix(name)}`;
+  return `case "$(uname -m)" in ${machines}) ;; *) echo ${shellQuote(message)} >&2; exit 1 ;; esac`;
 }
 
 /** True when the image is built on the environment's own runner (`environment.build` `runner`). */
@@ -959,4 +994,9 @@ export function job(j: Job): string[] {
     "    steps:",
     ...block(j.steps, 6),
   ];
+}
+
+/** True for a DNS-only app on a server at home: its health check reaches the edge directly. */
+export function homeDnsOnly(plan: DeployPlan): boolean {
+  return homeMode(plan) && !(usesCloudflare(plan) && plan.dns.proxied);
 }

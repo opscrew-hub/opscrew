@@ -407,15 +407,15 @@ export function hostFindings(command: string) {
         'A user named "deploy" already exists on this server and OpsCrew did not create it. OpsCrew does not take over existing users.',
       hint: `Rename or remove that user, ${rerun}.`,
     }),
-    runnersDirTaken: (owner: string | undefined): HostFinding => ({
+    runnersDirTaken: (owner: string | undefined, runner = "GitHub Actions"): HostFinding => ({
       code: "runners-dir-taken",
-      message: `${RUNNERS_DIR} already exists on this server and is not the deploy user's folder (${owner === undefined ? "it is not a plain folder" : `its owner is ${owner}`}), so OpsCrew does not take it over for the GitHub Actions runner.`,
+      message: `${RUNNERS_DIR} already exists on this server and is not the deploy user's folder (${owner === undefined ? "it is not a plain folder" : `its owner is ${owner}`}), so OpsCrew does not take it over for the ${runner} runner.`,
       hint: `Move or rename it if nothing on the server uses it, or set environment.runner to github in the plan, ${rerun}.`,
     }),
-    runnerOtherRepository: (app: string, repositoryUrl: string): HostFinding => ({
+    runnerOtherRepository: (app: string, repositoryUrl: string, runner?: string): HostFinding => ({
       code: "runner-other-repository",
-      message: `The runner folder ${runnerDir(app)} holds the GitHub Actions runner of another repository (${repositoryUrl}), and OpsCrew never replaces or removes another repository's runner.`,
-      hint: `Remove that runner in its own project first (with opscrew destroy there, or by setting its environment's runner back to github). If it was this project's runner before the repository was renamed or transferred, unregister it in the old repository's settings (Settings, Actions, Runners), then run "sudo rm -rf ${runnerDir(app)}" there. ${upperFirst(rerun)}.`,
+      message: `The runner folder ${runnerDir(app)} holds the ${runner ?? "GitHub Actions"} runner of another repository (${repositoryUrl}), and OpsCrew never replaces or removes another repository's runner.`,
+      hint: `Remove that runner in its own project first (with opscrew destroy there, or by setting its environment's runner back to github). If it was this project's runner before the repository was renamed or transferred, unregister it in the old repository's settings (${runner === undefined ? "Settings, Actions, Runners" : "its list of runners"}), then run "sudo rm -rf ${runnerDir(app)}" there. ${upperFirst(rerun)}.`,
     }),
     runtimeDirExists: (paths: readonly string[]): HostFinding => ({
       code: "runtime-dir-exists",

@@ -47,6 +47,22 @@ describe("opscrew init GitLab detection (042)", () => {
     expect(checks.find((c) => c.id === "github")).toBeUndefined();
   });
 
+  it("doesn't use the token for a host nothing says it is for, and names the setting", async () => {
+    const deps = await createTestPhaseDeps({
+      env: { GITLAB_TOKEN: fakeSecret("gitlab-token", "init-other") },
+      runner: gitRunner("https://gitlab.company.internal/team/api.git"),
+      fetch: fakeFetch({}).fetch,
+    });
+    const checks = await runInitChecks(deps, {
+      services: { which: (name) => (name === "git" ? "/usr/bin/git" : undefined) },
+    });
+    expect(checks.find((c) => c.id === "git-platform:gitlab")).toMatchObject({
+      status: "fail",
+      message: expect.stringContaining("nothing says that it is for gitlab.company.internal"),
+      fix: expect.stringContaining("GITLAB_HOST=gitlab.company.internal"),
+    });
+  });
+
   it("detects a self-managed GitLab host and fails with guidance when no token is set", async () => {
     const deps = await createTestPhaseDeps({
       env: {},

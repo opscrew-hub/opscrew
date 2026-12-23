@@ -84,6 +84,16 @@ describe("readAgentEnv", () => {
     expectNoValue(message, env);
   });
 
+  it("reads the services that scale, which an app without scaling doesn't have", () => {
+    const result = readAgentEnv({ ...goodEnv(), OPSCREW_SCALED_SERVICES: "app,worker" });
+    expect(result.ok && result.config.scaled).toEqual(["app", "worker"]);
+    for (const value of ["", "../env/app.env", "app,,worker"]) {
+      const bad = readAgentEnv({ ...goodEnv(), OPSCREW_SCALED_SERVICES: value });
+      expect(bad.ok ? "" : bad.message).toMatch(/can't start: OPSCREW_SCALED_SERVICES must list/);
+      if (value !== "") expect(bad.ok ? "" : bad.message).not.toContain(value);
+    }
+  });
+
   it("names the first wrong variable when several are", () => {
     const env = { ...goodEnv(), OPSCREW_AGENT_TOKEN: undefined, DOCKER_HOST: "tcp://x" };
     const result = readAgentEnv(env);

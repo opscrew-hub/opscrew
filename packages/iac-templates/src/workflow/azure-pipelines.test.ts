@@ -205,6 +205,23 @@ describe("Azure Pipelines rendering (059)", () => {
     expect(pipeline.pool).toEqual({ name: "Linux builders" });
   });
 
+  it("stops the build on an agent without the server's CPU, before anything else", () => {
+    for (const pool of [{}, { pool: "Linux builders" }]) {
+      const jobs = jobsOf(pipelineOf(renderWorkflow(azurePlan({}, pool), azureContext()).content));
+      const [first, check] = stepNamed(jobs.get("build"), "build").script?.split("\n") ?? [];
+      expect(first).toBe("set -eu");
+      expect(check).toContain("Set cicd.pool in opscrew/plan.yaml to an agent pool");
+      if (SH_BIN === undefined) continue;
+      for (const [machine, status] of [
+        ["x86_64", 0],
+        ["aarch64", 1],
+      ] as const) {
+        const run = spawnSync(SH_BIN, ["-c", `uname() { echo ${machine}; }\n${check}`]);
+        expect(run.status, machine).toBe(status);
+      }
+    }
+  });
+
   it("deploys in deploy mode and rolls back only in rollback mode, each job on the deploy branch", () => {
     const pipeline = pipelineOf(renderWorkflow(azurePlan(), azureContext()).content);
     expect((pipeline.stages as Node[]).map((item) => Object.keys(item))).toEqual([

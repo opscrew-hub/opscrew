@@ -84,7 +84,7 @@ connection has no public IPv4 address of its own, or when your provider blocks p
    host plan shows, besides the usual steps, SSH limited to your home network, the address updater
    with its records and what its token can reach, and the deploy runner. Each plan is approved by
    its hash. The deploy-setup pull request also brings `.github/workflows/opscrew-outside-check.yml`
-   and repeats the router settings, without your server's address.
+   (for a repository on GitHub) and repeats the router settings, without your server's address.
 6. Merge the deploy-setup pull request. The first deploy runs on the server.
 7. `npx opscrew verify` checks from outside your home (see
    [The check from outside your home](#the-check-from-outside-your-home)).
@@ -243,6 +243,8 @@ skipped and says why.
   zone sends plain-HTTP requests on to your server.
 - **When the run didn't finish** (cancelled or timed out), verify says to run it again; that is not
   a port failure.
+- **When your repository isn't on GitHub,** OpsCrew adds no such workflow and verify skips the check.
+  Open your site on a phone with Wi-Fi turned off instead: that request comes from outside your home.
 
 What it doesn't prove: that visitors reach the site over IPv6 (it requests over IPv4 from
 GitHub's machines), that the site is reachable from every network, that SSH is closed (see
@@ -358,7 +360,7 @@ SSH answers only on your home network, so away from it:
 
 - `npx opscrew status` says your server answers SSH only on your home network, and shows the last
   outside check from this computer's record;
-- `npx opscrew verify` still runs the outside check from GitHub's machines, and skips the
+- `npx opscrew verify` still runs the outside check from GitHub's machines (for a repository on GitHub), and skips the
   updater's and the power checks, saying why;
 - `npx opscrew secure` skips its checks on the server, saying to run it from your home network;
 - the commands that change or read the server, such as `provision`, `drift`, `rotate dns-updater`,

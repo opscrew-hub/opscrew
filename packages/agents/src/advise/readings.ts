@@ -431,7 +431,8 @@ async function readGitHub(
   github: ReadingsOptions["github"],
   since: string,
 ): Promise<Lines & GitHubReadings> {
-  const checkOn = plan.observability?.check?.enabled === true;
+  const checkOn =
+    plan.observability?.check?.enabled === true && plan.cicd.provider === "github-actions";
   const what = listText([
     "Dependabot alerts",
     "Dependabot's open pull requests",

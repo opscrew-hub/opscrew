@@ -848,12 +848,14 @@ function setupText(app: string, report: DesiredUptimeReport, packages: string): 
 /**
  * The `uptime-report` step that installs `report` of `app` on the server (`facts`): in place when
  * the shared files are this version's (or newer), the instance's config and key are as planned,
- * root's and 0600, its timer runs, and `curl` and `openssl` are there.
+ * root's and 0600, its timer runs, and `curl` and `openssl` are there. `name` is the entry in the
+ * title, with the repository's own name.
  */
 export function uptimeReportStep(
   facts: UptimeReportFacts,
   app: string,
   report: DesiredUptimeReport,
+  name: string = report.entry,
 ): HostStep {
   const instance = uptimeReportInstance(report.entry);
   const packages = [
@@ -874,7 +876,7 @@ export function uptimeReportStep(
     own.timer.active;
   return {
     id: "uptime-report",
-    title: `Report this server's checks of ${report.entry} to the Cloudflare uptime Worker (every 5 minutes, sent on a change and once a day)`,
+    title: `Report this server's checks of ${name} to the Cloudflare uptime Worker (every 5 minutes, sent on a change and once a day)`,
     state: inPlace ? "in-place" : "change",
     scope: "app",
     reason: inPlace ? "Already running." : setupText(app, report, packages),
@@ -884,12 +886,14 @@ export function uptimeReportStep(
 
 /**
  * The step that removes the instances `instances` (their timer, config, key and state) and, with
- * `shared`, the script and units once no other instance is left.
+ * `shared`, the script and units once no other instance is left. With `earlier` the title says
+ * they are for the repository's earlier address.
  */
 export function uptimeReportRemoval(
   instances: readonly string[],
   shared: boolean,
   scope: HostStep["scope"],
+  earlier = false,
 ): HostStep {
   const sorted = [...instances].sort();
   const whose =
@@ -900,7 +904,7 @@ export function uptimeReportRemoval(
         : "the uptime reports";
   return {
     id: "uptime-report",
-    title: `Remove ${whose}${shared && sorted.length > 0 ? ", and its script and units with the last one" : ""}`,
+    title: `Remove ${whose}${earlier ? `, the ${sorted.length === 1 ? "one" : "ones"} for the repository's earlier address` : ""}${shared && sorted.length > 0 ? ", and its script and units with the last one" : ""}`,
     state: "change",
     scope,
     reason: `${sorted.length > 0 ? `Stops and disables ${sorted.map(uptimeReportTimer).join(", ")}, and removes ${sorted.length === 1 ? "its" : "each one's"} config, key file and state. ` : ""}${shared ? `Once no other environment's report is left, ${UPTIME_REPORT_SCRIPT} and its units go too.` : "The other environments' reports stay."}`,

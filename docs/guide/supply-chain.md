@@ -39,9 +39,12 @@ addresses. Build values that are not secret can appear in it (see
 
 ## Signing images
 
-Signing is off by default. When it is on, the deploy workflow signs each image with
-[cosign](https://docs.sigstore.dev/)'s keyless signing: there is no key to keep, and the signature
-is stored next to the image. Turn it on in the interview, or with `supplyChain.sign: true` in
+Signing is off by default, and it works only for a repository on GitHub. Elsewhere the interview
+doesn't offer it. A plan with `supplyChain.sign: true` is refused on Forgejo and Gitea; on GitLab,
+Azure DevOps and Bitbucket nothing is signed, and design, provision and status warn you.
+
+When it is on, the deploy workflow signs each image with
+[cosign](https://docs.sigstore.dev/)'s keyless signing: there is no key to keep, and the signature is stored next to the image. Turn it on in the interview, or with `supplyChain.sign: true` in
 `opscrew/plan.yaml`, then run `npx opscrew provision`.
 
 **For a private repository, signing makes its name public.** Keyless signatures are recorded in
@@ -102,7 +105,9 @@ OpsCrew's releases: update OpsCrew and run `npx opscrew provision` to get the ne
 OpsCrew can tag each deploy that passes its health check. The tag is named after the time of the
 deploy in UTC, such as `deploy-20261018-142233`, and points at the deployed commit, so you can see
 what ran when and find the version to go back to. Optionally, each tag also gets a GitHub Release
-that names the image's digest. A deploy that fails gets neither.
+that names the image's digest. A deploy that fails gets neither. Deploy tags work only for a
+repository on GitHub: OpsCrew refuses the setting on Forgejo and Gitea, and on GitLab, Azure DevOps
+and Bitbucket it tags nothing and warns you.
 
 Tags are off by default. Turn them on in the interview, or in `opscrew/plan.yaml`:
 
@@ -117,6 +122,9 @@ then run `npx opscrew provision`. Only the tagging step may write to your reposi
 the deploy start no other workflow, so do not build anything that waits for them.
 
 ## Old images are cleaned up
+
+This is for GitHub Container Registry; for Forgejo and Gitea see
+[Old images stay in the registry](runners.md#old-images-stay-in-the-registry).
 
 Each deploy adds an image to GitHub Container Registry. After each healthy deploy, OpsCrew keeps the
 newest 10 deployed images, with their SBOM, provenance and signature, and deletes older ones. It

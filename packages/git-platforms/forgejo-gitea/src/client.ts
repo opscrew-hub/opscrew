@@ -31,6 +31,7 @@ const RepoSchema = z.object({
   default_branch: z.string().min(1),
   private: z.boolean(),
   html_url: z.string().min(1),
+  empty: z.boolean().optional(),
 });
 const PullSchema = z.object({
   number: z.number(),
@@ -41,6 +42,14 @@ const PullSchema = z.object({
 });
 const SecretItemSchema = z.object({ name: z.string() });
 const RegistrationTokenSchema = z.object({ token: z.string().min(1) });
+const RegisteredRunnerSchema = z.object({
+  id: z.number(),
+  uuid: z.string().min(1),
+  token: z.string().min(1),
+});
+const VersionSchema = z.object({ version: z.string().min(1) });
+/** Both hosts' default largest page. */
+const RUNNER_PAGE = 50;
 const RunnerLabelSchema = z.union([z.string(), z.object({ name: z.string() })]);
 const RunnerSchema = z.object({
   id: z.number(),
@@ -100,6 +109,17 @@ function repoBase(remote: GitPlatformRemote): string {
   return `/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`;
 }
 
+function toRepoInfo(repo: z.infer<typeof RepoSchema>): GitPlatformRepoInfo {
+  return {
+    id: repo.id,
+    fullPath: repo.full_name,
+    defaultBranch: repo.default_branch,
+    private: repo.private,
+    visibility: repo.private ? "private" : "public",
+    webUrl: repo.html_url,
+  };
+}
+
 function repoWebUrl(remote: GitPlatformRemote): string {
   return `https://${remote.host}/${remote.fullPath}`;
 }
@@ -114,7 +134,8 @@ function workflowFileName(workflowFile: string): string {
  * Shared typed REST v1 client for Forgejo and Gitea (Feature 043).
  *
  * Parameterized by `flavor: "forgejo" | "gitea"` for the three verified protocol divergences:
- * 1. Runner registration token uses `GET` on Forgejo vs `POST` on Gitea.
+ * 1. Forgejo registers a runner through its API and returns the runner's id, UUID and token; Gitea
+ *    returns a registration token the runner registers itself with.
  * 2. Workflow dispatch requests run metadata via JSON body `return_run_info: true` on Forgejo
  *    vs query `?return_run_details=true` on Gitea.
  * 3. Workflow run listing filters by `ref` on Forgejo vs `branch` on Gitea, and normalizes both
@@ -255,15 +276,54 @@ export class ForgejoGiteaClient implements GitPlatformClient {
   async getRepo(remote: GitPlatformRemote): Promise<GitPlatformRepoInfo> {
     this.assertHost(remote);
     const { data } = await this.request("GET", repoBase(remote));
-    const parsed = this.parsePayload(RepoSchema, data, "repository");
-    return {
-      id: parsed.id,
-      fullPath: parsed.full_name,
-      defaultBranch: parsed.default_branch,
-      private: parsed.private,
-      visibility: parsed.private ? "private" : "public",
-      webUrl: parsed.html_url,
-    };
+    return toRepoInfo(this.parsePayload(RepoSchema, data, "repository"));
+  }
+
+  async createRepository(input: { owner?: string; name: string }): Promise<GitPlatformRepoInfo> {
+    const { owner, name } = input;
+    const label = owner === undefined ? name : `${owner}/${name}`;
+    const { status, data } = await this.request(
+      "POST",
+      owner === undefined ? "/user/repos" : `/orgs/${encodeURIComponent(owner)}/repos`,
+      { name, private: true, auto_init: false },
+      [403, 404, 409],
+    );
+    if (status === 409) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `${this.displayName} could not create the repository ${label}: that name is already taken.`,
+        {
+          hint: "If the repository already exists, give the token access to it; otherwise choose another name with --name. Then run the command again.",
+        },
+      );
+    }
+    if (status === 404) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `${this.displayName} has no organisation ${owner ?? ""} that your token can see, so no repository was created.`,
+        { hint: "Check --owner, then run the command again." },
+      );
+    }
+    if (status === 403) {
+      const scope = owner === undefined ? "write:user" : "write:organization";
+      throw new OpsCrewError(
+        "CREDENTIALS_INVALID",
+        `${this.displayName} refused to create the repository ${label} (HTTP 403).`,
+        {
+          hint: `Give ${this.flavor === "forgejo" ? "FORGEJO_TOKEN" : "GITEA_TOKEN"} the scopes ${scope} and write:repository${owner === undefined ? "" : `, and check that you may create repositories in ${owner}`}. Then run the command again.`,
+        },
+      );
+    }
+    return toRepoInfo(this.parsePayload(RepoSchema, data, "repository"));
+  }
+
+  async repositoryIsEmpty(remote: GitPlatformRemote): Promise<boolean | undefined> {
+    this.assertHost(remote);
+    const { status, data } = await this.request("GET", repoBase(remote), undefined, [404]);
+    // Without the field nothing says it is empty, so it counts as holding commits.
+    return status === 404
+      ? undefined
+      : this.parsePayload(RepoSchema, data, "repository").empty === true;
   }
 
   async findOpenChangeRequest(
@@ -528,12 +588,29 @@ export class ForgejoGiteaClient implements GitPlatformClient {
     await this.request("POST", `${repoBase(remote)}/actions/runs/${runId}/rerun`);
   }
 
+  async hostVersion(remote: GitPlatformRemote): Promise<string> {
+    this.assertHost(remote);
+    const { data } = await this.request("GET", "/version");
+    return this.parsePayload(VersionSchema, data, "version").version;
+  }
+
   async listRunners(remote: GitPlatformRemote): Promise<GitPlatformRunnerInfo[]> {
     this.assertHost(remote);
-    const { data } = await this.request("GET", `${repoBase(remote)}/actions/runners`);
-    const parsed = this.parsePayload(RunnersResponseSchema, data, "runners list");
-    const items = Array.isArray(parsed) ? parsed : (parsed.runners ?? []);
-    return items.map((r) => {
+    const items = new Map<number, z.infer<typeof RunnerSchema>>();
+    // An instance may lower the page size, so only a page with nothing new is the last one.
+    for (let page = 1; ; page += 1) {
+      const { data } = await this.request(
+        "GET",
+        `${repoBase(remote)}/actions/runners?page=${page}&limit=${RUNNER_PAGE}`,
+      );
+      const parsed = this.parsePayload(RunnersResponseSchema, data, "runners list");
+      const before = items.size;
+      for (const runner of Array.isArray(parsed) ? parsed : (parsed.runners ?? [])) {
+        items.set(runner.id, runner);
+      }
+      if (items.size === before) break;
+    }
+    return [...items.values()].map((r) => {
       const status = (r.status ?? "").toLowerCase();
       return {
         id: r.id,
@@ -547,12 +624,20 @@ export class ForgejoGiteaClient implements GitPlatformClient {
 
   async createRunnerToken(
     remote: GitPlatformRemote,
-    _options?: { description?: string; labels?: readonly string[] },
+    options?: { description?: string; labels?: readonly string[] },
   ): Promise<GitPlatformRunnerToken> {
     this.assertHost(remote);
-    const method = this.flavor === "forgejo" ? "GET" : "POST";
+    if (this.flavor === "forgejo") {
+      const { data } = await this.request("POST", `${repoBase(remote)}/actions/runners`, {
+        name: options?.description ?? "opscrew",
+        description: "Installed by OpsCrew",
+      });
+      const runner = this.parsePayload(RegisteredRunnerSchema, data, "new runner");
+      this.redactor.addLiteral(runner.token, "forgejo-runner-token");
+      return { token: runner.token, runnerId: runner.id, runnerUuid: runner.uuid };
+    }
     const { data } = await this.request(
-      method,
+      "POST",
       `${repoBase(remote)}/actions/runners/registration-token`,
     );
     const { token } = this.parsePayload(RegistrationTokenSchema, data, "runner registration token");

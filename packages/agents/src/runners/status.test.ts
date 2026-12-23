@@ -85,7 +85,7 @@ describe("runnerStatus", () => {
 describe("runnerChecks", () => {
   it("is empty for a deploy job on GitHub's machines", async () => {
     const api = new FakeRunnerGitHub();
-    expect(await runnerChecks(await deps(), ownPlan(), api)).toEqual([]);
+    expect(await runnerChecks(await deps(), ownPlan(), { runnerGitHub: api })).toEqual([]);
     expect(api.calls).toEqual([]);
   });
 
@@ -94,7 +94,9 @@ describe("runnerChecks", () => {
     api.runners = [
       listedRunner(2, "server-shop-prod", LABEL, { status: "offline", version: "2.337.0" }),
     ];
-    const checks = await runnerChecks(await deps("2026-10-28T12:00:00.000Z"), server, api);
+    const checks = await runnerChecks(await deps("2026-10-28T12:00:00.000Z"), server, {
+      runnerGitHub: api,
+    });
     expect(statusOf(checks, "runner-online")).toMatchObject({ status: "warn", severity: "medium" });
     expect(statusOf(checks, "runner-version")).toMatchObject({
       status: "warn",
@@ -104,7 +106,7 @@ describe("runnerChecks", () => {
     expect(statusOf(checks, "runner-public-repository")).toBeUndefined();
 
     api.runners = [listedRunner(2, "server-shop-prod", LABEL)];
-    const healthy = await runnerChecks(await deps(), server, api);
+    const healthy = await runnerChecks(await deps(), server, { runnerGitHub: api });
     expect(healthy.map((check) => `${check.id} ${check.status}`)).toEqual(["runner-online pass"]);
   });
 
@@ -112,23 +114,23 @@ describe("runnerChecks", () => {
     const api = new FakeRunnerGitHub();
     api.visibility = "public";
     api.runners = [listedRunner(2, "server-shop-prod", LABEL)];
-    const open = await runnerChecks(await deps(), server, api);
+    const open = await runnerChecks(await deps(), server, { runnerGitHub: api });
     expect(statusOf(open, "runner-public-repository")).toMatchObject({
       status: "fail",
       severity: "high",
     });
     api.policy = "all_external_contributors";
-    const approved = await runnerChecks(await deps(), server, api);
+    const approved = await runnerChecks(await deps(), server, { runnerGitHub: api });
     expect(statusOf(approved, "runner-public-repository")?.status).toBe("pass");
   });
 
   it("passes a local runner that is not running, and warns about a server runner GitHub does not list", async () => {
     const api = new FakeRunnerGitHub();
     const local = withRunner(localPlan({ image: "registry" }), "local");
-    const [idle] = await runnerChecks(await deps(), local, api);
+    const [idle] = await runnerChecks(await deps(), local, { runnerGitHub: api });
     expect(idle).toMatchObject({ id: "runner-online", status: "pass" });
     expect(idle?.message).toContain("opscrew runner start --env prod");
-    const [missing] = await runnerChecks(await deps(), server, api);
+    const [missing] = await runnerChecks(await deps(), server, { runnerGitHub: api });
     expect(missing).toMatchObject({ id: "runner-online", status: "warn" });
     expect(missing?.remediation).toContain("opscrew provision");
   });
@@ -138,13 +140,13 @@ describe("runnerStatusLines", () => {
   it("shows the runner's state, version and the repository's visibility", async () => {
     const api = new FakeRunnerGitHub();
     api.runners = [listedRunner(2, "server-shop-prod", LABEL, { status: "offline" })];
-    expect(await runnerStatusLines(await deps(), server, api)).toEqual([
+    expect(await runnerStatusLines(await deps(), server, { runnerGitHub: api })).toEqual([
       "Self-hosted runner (opscrew-shop-prod, on the server):",
       "  offline (check the server, then run `opscrew provision`)",
       "  version 2.338.0 (GitHub's newest: 2.338.0)",
       "  repository: private",
     ]);
-    expect(await runnerStatusLines(await deps(), ownPlan(), api)).toEqual([]);
+    expect(await runnerStatusLines(await deps(), ownPlan(), { runnerGitHub: api })).toEqual([]);
   });
 });
 
@@ -158,13 +160,13 @@ describe("a runner on a runner machine", () => {
     const api = new FakeRunnerGitHub();
     api.visibility = "public";
     api.runners = [listedRunner(2, "1a2b3c4d-shop-prod", LABEL, { status: "offline" })];
-    expect(await runnerStatusLines(await deps(), machine, api)).toEqual([
+    expect(await runnerStatusLines(await deps(), machine, { runnerGitHub: api })).toEqual([
       "Self-hosted runner (opscrew-shop-prod, on the runner machine home):",
       "  offline (check the runner machine home, then run `opscrew provision`)",
       "  version 2.338.0 (GitHub's newest: 2.338.0)",
       "  repository: public, and outside contributors' workflow runs need no approval: run `opscrew provision` to require it",
     ]);
-    const checks = await runnerChecks(await deps(), machine, api);
+    const checks = await runnerChecks(await deps(), machine, { runnerGitHub: api });
     expect(statusOf(checks, "runner-online")).toMatchObject({
       status: "warn",
       message:
@@ -190,7 +192,7 @@ describe("a runner on a runner machine", () => {
         environment: { ...machine.environment, name: "staging" },
       }),
     );
-    const [missing] = await runnerChecks(d, machine, new FakeRunnerGitHub());
+    const [missing] = await runnerChecks(d, machine, { runnerGitHub: new FakeRunnerGitHub() });
     expect(missing?.remediation).toBe(
       "Run `opscrew provision --env prod`, which installs it again.",
     );

@@ -18,6 +18,8 @@ export interface AgentConfig {
   project: string;
   /** `OPSCREW_SERVICES`: the offered services. */
   services: string[];
+  /** `OPSCREW_SCALED_SERVICES`: those of them that autoscale; absent for an app without scaling. */
+  scaled?: string[];
   /** The proxy's socket, from `DOCKER_HOST` (`unix:///…`). */
   dockerSocket: string;
 }
@@ -37,6 +39,7 @@ const wssUrl = z.string().check(
 );
 const text = z.string().check(z.regex(/\S/));
 const name = "[a-zA-Z0-9][a-zA-Z0-9_.-]*";
+const names = z.string().check(z.regex(new RegExp(`^${name}(,${name})*$`)));
 
 /** Each variable: its check, what it must hold, and where it comes from. */
 const VARIABLES = {
@@ -59,7 +62,7 @@ const VARIABLES = {
     from: FROM_COMPOSE,
   },
   OPSCREW_SERVICES: {
-    schema: z.string().check(z.regex(new RegExp(`^${name}(,${name})*$`))),
+    schema: names,
     must: "must list the app's services, separated by commas",
     from: FROM_COMPOSE,
   },
@@ -89,6 +92,13 @@ export function readAgentEnv(env: Record<string, string | undefined>): AgentEnvR
     }
     values[variable] = value;
   }
+  const scaled = env.OPSCREW_SCALED_SERVICES;
+  if (scaled !== undefined && !names.safeParse(scaled).success) {
+    return {
+      ok: false,
+      message: `OpsCrew's agent can't start: OPSCREW_SCALED_SERVICES ${VARIABLES.OPSCREW_SERVICES.must}. ${FROM_COMPOSE}`,
+    };
+  }
   return {
     ok: true,
     config: {
@@ -99,6 +109,7 @@ export function readAgentEnv(env: Record<string, string | undefined>): AgentEnvR
       opscrew: values.OPSCREW_VERSION,
       project: values.OPSCREW_PROJECT,
       services: values.OPSCREW_SERVICES.split(","),
+      ...(scaled !== undefined && { scaled: scaled.split(",") }),
       dockerSocket: values.DOCKER_HOST.slice("unix://".length),
     },
   };

@@ -209,16 +209,18 @@ export const OUTSIDE_CHECK_PATH = `.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FI
 /**
  * True when the repository tracks the outside check's workflow and no app needs it any more: no
  * other app or environment at home may still have something running (`environmentDeployed`), and
- * `plan` is no longer at home or `leaving` it (destroy).
+ * `plan` is no longer at home or `leaving` it (destroy). The check works only for a repository on
+ * GitHub, so an app at home on another platform doesn't need it.
  */
 export async function outsideCheckUnused(
   deps: Pick<PhaseDeps, "paths" | "runner">,
   plan: DeployPlan,
   options: { leaving: boolean },
 ): Promise<boolean> {
-  if (!options.leaving && homeMode(plan)) return false;
+  const checks = (one: DeployPlan) => homeMode(one) && one.cicd.provider === "github-actions";
+  if (!options.leaving && checks(plan)) return false;
   for (const other of await otherPlans(deps.paths, plan)) {
-    if (homeMode(other.plan) && (await environmentDeployed(other.paths, other.plan))) return false;
+    if (checks(other.plan) && (await environmentDeployed(other.paths, other.plan))) return false;
   }
   return (await trackedFiles(deps, [OUTSIDE_CHECK_PATH])).length > 0;
 }
@@ -235,7 +237,9 @@ export async function removeUnusedOutsideCheck(
   if (!(await outsideCheckUnused(deps, plan, { leaving: false }))) return [];
   await rm(join(deps.paths.root, OUTSIDE_CHECK_PATH), { force: true });
   deps.reporter.info(
-    "No app of this repository is at home any more, so the pull request removes the outside check's workflow.",
+    homeMode(plan)
+      ? "The outside check works only for a repository on GitHub so far, so the pull request removes its workflow."
+      : "No app of this repository is at home any more, so the pull request removes the outside check's workflow.",
   );
   return [OUTSIDE_CHECK_PATH];
 }

@@ -4,11 +4,22 @@
  * warning of a connection without a public IPv4 address of its own, and what works with DNS
  * elsewhere. Callers print them; none holds an address of the home.
  */
+import type { DeployPlan } from "@opscrew/plan-schema";
 import type { HomeNetworkWarning } from "./network";
 
 /** The provider's terms on running servers, with no claim about any provider. */
 export const ISP_TERMS =
   "Check your internet provider's terms: many home plans restrict running servers.";
+
+/**
+ * How to check from outside the home by hand, for a repository that isn't on GitHub, where
+ * OpsCrew's outside check has no workflow; `undefined` on GitHub.
+ */
+export function outsideCheckByHand(plan: Pick<DeployPlan, "cicd" | "dns">): string | undefined {
+  if (plan.cicd.provider === "github-actions") return undefined;
+  const site = plan.dns.domain === undefined ? "the site" : `https://${plan.dns.domain}`;
+  return `OpsCrew's check from outside your home works only for a repository on GitHub so far. Open ${site} on a phone with Wi-Fi turned off: that request comes from outside your home.`;
+}
 
 /** Large media and Cloudflare's proxy. */
 export const LARGE_MEDIA =
