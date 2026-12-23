@@ -425,17 +425,28 @@ export async function clearDeployPause(
   return true;
 }
 
-/** What each pause is for, and what ends it. */
-const PAUSED_FOR: Record<DeployPause["reason"], [what: string, end: string]> = {
-  move: ["a move's maintenance window", "Let that move finish"],
-  promote: [
-    "a database's promotion",
-    "`opscrew provision` ends that pause once the promotion's files are published, and it waits for a move: undo the move first",
-  ],
-  rotation: ["a credential rotation", "Finish or undo it with `opscrew rotate`"],
-  rollback: ["a rollback", "End it with `opscrew rollback --resume`"],
-  "postgres-rebuild": ["PostgreSQL maintenance", "Finish it with `opscrew provision`"],
-};
+/** What each pause of `plan`'s environment is for, and what ends it. */
+function pausedFor(
+  plan: DeployPlan,
+  reason: DeployPause["reason"],
+): readonly [what: string, end: string] {
+  const byHand = `remove ${checkEnvironmentKey(plan)} from the repository variable ${DEPLOY_PAUSED_VARIABLE}`;
+  switch (reason) {
+    case "move":
+      return ["a move's maintenance window", `Let that move finish; if none runs, ${byHand}`];
+    case "promote":
+      return [
+        "a database's promotion",
+        `\`opscrew provision\` ends that pause once the promotion's files are published, and it waits for a move: undo the move first. When the app's old server is gone for good, so that there is nothing to go back to: once ${plan.cicd.branch} holds this computer's opscrew/plan.yaml and deployment files (commit and push them if no pull request of the move did), ${byHand}`,
+      ];
+    case "rotation":
+      return ["a credential rotation", "Finish or undo it with `opscrew rotate`"];
+    case "rollback":
+      return ["a rollback", "End it with `opscrew rollback --resume`"];
+    case "postgres-rebuild":
+      return ["PostgreSQL maintenance", "Finish it with `opscrew provision`"];
+  }
+}
 
 /**
  * Refuses a run of the plan's deploy workflow whose deploy job the pause skips: GitHub counts such
@@ -455,7 +466,7 @@ export async function requireDeploysRun(
   if (exempt && postgresPauseVariable(plan) === undefined) return;
   const pause = await deployPauseOf(github, plan);
   if (pause === undefined || (exempt && pause.reason !== "postgres-rebuild")) return;
-  const [what, end] = PAUSED_FOR[pause.reason];
+  const [what, end] = pausedFor(plan, pause.reason);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since} for ${what}, so the deploy workflow ${o.ran === true ? "may have skipped its deploy, and OpsCrew doesn't count it as done" : "would skip its deploy, and OpsCrew didn't start it"}.${o.unchanged === undefined ? "" : ` ${o.unchanged}`}`,

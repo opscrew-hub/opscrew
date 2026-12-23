@@ -866,11 +866,12 @@ finishing the promotion ends it.
 - When OpsCrew can't offer to end the pause, the plan says why and how to end it by hand. One that
   OpsCrew 0.2.17 or earlier wrote doesn't name its database, so it always takes that way.
 
-The command reads the standby first, so the standby must answer. If its server is gone for good, the
-old primary still runs and you never confirmed to a run that the old server was off, end the interrupted promotion by hand: as the deploy user, remove
-`.snapshots/.held` in the app's folder on each of its servers (check that its first line begins with
-`promotion`), and `.stopped` on the app's own server when it names `promotion-`. Then remove the
-environment from the repository variable `OPSCREW_DEPLOY_PAUSED`.
+The command reads the standby first, so the standby must answer. If its server or its database is
+gone for good, the old primary still runs and you never confirmed to a run that the old server was
+off, end the interrupted promotion by hand: as the deploy user, remove `.snapshots/.held` in the
+app's folder on each of its servers (check that its first line begins with `promotion`), and
+`.stopped` on the app's own server when it names `promotion-`. Then remove the environment from the
+repository variable `OPSCREW_DEPLOY_PAUSED`.
 
 From [Claude Code](mcp-clients.md), the tool `opscrew_db_promote` returns the plan and its hash
 first, changing nothing. Called again with that hash as `planHash`, it promotes only after you
@@ -921,6 +922,17 @@ server until you move it**: run `npx opscrew retarget` next (see
 [Moving your app somewhere else](retarget.md)). The plan allows it, since the old primary on the
 app's server is recorded as stopped, and the app gets the database's new address on its new
 server.
+
+The promotion's pause still stops the new server's first deploy, and `npx opscrew provision`, which
+normally ends it, needs the server that is gone. So `retarget` creates the server, stores the deploy
+secrets and stops there. End the pause by hand:
+
+1. Check that the deploy branch holds this computer's `opscrew/plan.yaml` and deployment files.
+   Commit and push them if no pull request from `retarget` did. A deploy of the old files would start
+   an empty database on the new server and point the app at it.
+2. Remove the environment (`<app>/<environment>`) from the repository variable
+   `OPSCREW_DEPLOY_PAUSED` (GitHub → Settings → Secrets and variables → Actions → Variables).
+3. Run `npx opscrew retarget` again.
 
 ### Copying the standby again
 

@@ -192,7 +192,7 @@ async function requirePublished(
     {
       hint:
         record?.fencedAt === undefined
-          ? `Finish or end the promotion with \`${PROMOTE_COMMAND} ${db}${flags}\` first. If it finished, run ${publish}.`
+          ? `Finish or end the promotion with \`${PROMOTE_COMMAND} ${db}${flags}\` first. If it finished, run ${publish}. If the standby no longer answers and no promotion finished, end the promotion by hand, as OpsCrew's databases guide shows under "Switching to the standby".`
           : `Run ${publish}.`,
     },
   );

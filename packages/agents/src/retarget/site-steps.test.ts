@@ -172,6 +172,23 @@ describe("a deploy the pause skips", () => {
     }
   });
 
+  it("is ended by hand where no command can: no move runs, or the old server is gone", async () => {
+    const byHand = `remove ${checkEnvironmentKey(plan)} from the repository variable OPSCREW_DEPLOY_PAUSED`;
+    const hintOf = async (now: string) => {
+      const world = workflowApi();
+      world.pause.now = now;
+      const error = (await run("server", world).catch((e: unknown) => e)) as OpsCrewError;
+      return error.hint;
+    };
+    expect(await hintOf(PAUSED)).toContain(
+      `once ${plan.cicd.branch} holds this computer's opscrew/plan.yaml and deployment files (commit and push them if no pull request of the move did), ${byHand}. Then run`,
+    );
+    const move = { reason: "move", since: "2026-12-23T10:00:00.000Z" };
+    expect(await hintOf(JSON.stringify({ [checkEnvironmentKey(plan)]: move }))).toContain(
+      `Let that move finish; if none runs, ${byHand}. Then run`,
+    );
+  });
+
   it("isn't one that names its image, which the pause lets through", async () => {
     const world = workflowApi();
     world.pause.now = PAUSED;

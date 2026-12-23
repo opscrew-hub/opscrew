@@ -284,6 +284,19 @@ describe("opscrew db replica rebuild", () => {
       expect((await planOnDisk(w)).deployment.replicas?.db?.fencedAt).toBe(since);
     }
 
+    // No record of a promotion: a standby that is gone can't finish or end one with the command.
+    const begun = await switchWorld();
+    begun.github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({ "shop/prod": { reason: "promote", since, db: "db" } }),
+    );
+    const error = await failure(rebuildReplica(begun.deps, { services: begun.services }));
+    expect(error.hint).toContain("Finish or end the promotion with `npx opscrew db promote db`");
+    expect(error.hint).toContain(
+      "If the standby no longer answers and no promotion finished, end the promotion by hand",
+    );
+    expect(begun.log).toEqual([]);
+
     const other = await promotedWorld();
     other.github.variables.set(
       DEPLOY_PAUSED_VARIABLE,
