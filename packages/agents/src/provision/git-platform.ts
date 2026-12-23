@@ -45,7 +45,11 @@ import { workflowBranch } from "../environments/branches";
 import { type RefreshRecoveryOptions, refreshRecoveryCopy } from "../secrets/copy";
 import { keyHandoverNote } from "../secrets/store";
 import { consumeApprovedArtifacts, writePlanIfChanged } from "../shared";
-import { gitPlatformConnectorFor, requireGitPlatformRemote } from "../shared/git-platform";
+import {
+  gitPlatformConnectorFor,
+  requireGitPlatformRemote,
+  requireInstanceHost,
+} from "../shared/git-platform";
 import { recordStoredValues } from "../values/record";
 import {
   DEPLOY_SETUP_BRANCH,
@@ -100,7 +104,8 @@ export interface GitPlatformSetup {
 }
 
 /**
- * Resolves the repository's git platform, checks its API token, reads repository metadata, and
+ * Resolves the repository's git platform, checks that the plan's workflow is for the same Forgejo or
+ * Gitea instance (`requireInstanceHost`) and its API token, reads repository metadata, and
  * computes the container image name for `plan`. Before any change it also reads what the deploy
  * needs there: deployment environments (an Azure DevOps Server without their API is refused) and,
  * where OpsCrew registers the pipeline itself (`ensurePipeline`), the environment's resources,
@@ -120,6 +125,7 @@ export async function setupGitPlatform(
       { hint: expected.texts.remoteFixHint },
     );
   }
+  requireInstanceHost(plan, remote);
   // Azure DevOps Server has no Microsoft-hosted agents, so its pipeline runs on the user's pool (D14).
   if (
     plan.cicd.provider === "azure-pipelines" &&

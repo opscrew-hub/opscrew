@@ -2803,11 +2803,13 @@ async function provisionFlow(
       env: previewEnv,
       key: previewKey,
       repository,
-      imageName: cicdPlatform.containerImage(
-        { host: plan.cicd.host ?? cicdPlatform.defaultHost, fullPath: repository },
-        plan.app.key,
-        plan.cicd.registryHost,
-      ),
+      imageName:
+        gitPlatform?.containerImage ??
+        cicdPlatform.containerImage(
+          { host: cicdPlatform.defaultHost, fullPath: repository },
+          plan.app.key,
+          plan.cicd.registryHost,
+        ),
       branchRules: placed.branchRules,
       readable: placed.readable ?? [],
       command: again,

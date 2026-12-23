@@ -197,7 +197,12 @@ export {
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
 export { maskFileScript } from "./env-files";
-export { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
+export {
+  FORGE_REGISTRY_TOKEN_SECRET,
+  forgeHosts,
+  onForge,
+  renderForgejoOrGiteaWorkflow,
+} from "./forgejo-gitea";
 export { PAGES_PUBLISH_JOB, renderGithubPagesWorkflow } from "./github-pages";
 export { gitlabEnvironmentName, renderGitLabPipeline } from "./gitlab";
 export { serverDeployCondition } from "./jobs";

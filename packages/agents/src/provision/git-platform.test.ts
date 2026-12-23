@@ -47,6 +47,7 @@ import {
   usesDirectPlatformSecrets,
 } from "./git-platform";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
+import { deploymentRenderContext } from "./render";
 import { runProvision } from "./run";
 
 function gitRunner(remoteUrl: string) {
@@ -602,6 +603,85 @@ describe("git-platform agents integration (GitLab)", () => {
       );
     },
   );
+});
+
+describe("the Forgejo or Gitea instance of a plan (102)", () => {
+  const forge = (provider: "forgejo-actions" | "gitea-actions", host?: string) =>
+    DeployPlanSchema.parse({
+      ...testPlan(),
+      dns: { provider: "none", proxied: false },
+      cicd: {
+        provider,
+        registry: provider === "forgejo-actions" ? "forgejo-registry" : "gitea-registry",
+        branch: "main",
+        ...(host === undefined ? {} : { host }),
+      },
+    });
+  const ENV = { FORGEJO_HOST: "git.example.com:3000", GITEA_HOST: "code.example.com" };
+  const depsAt = (origin: string) => createTestPhaseDeps({ env: ENV, runner: gitRunner(origin) });
+
+  it("stops before anything is read when the plan's instance isn't origin's, naming the value to set", async () => {
+    for (const [plan, origin, message, host] of [
+      [
+        forge("forgejo-actions"),
+        "git@git.example.com:team/shop.git",
+        "The repository's origin is on git.example.com:3000, but opscrew/plan.yaml has no cicd.host, so its workflow would use codeberg.org. Nothing was changed.",
+        "git.example.com:3000",
+      ],
+      [
+        forge("gitea-actions"),
+        "https://code.example.com/team/shop.git",
+        "The repository's origin is on code.example.com, but opscrew/plan.yaml has no cicd.host, so its workflow would use gitea.com. Nothing was changed.",
+        "code.example.com",
+      ],
+      [
+        forge("gitea-actions", "old.example.com"),
+        "https://code.example.com/team/shop.git",
+        "The repository's origin is on code.example.com, but cicd.host in opscrew/plan.yaml is old.example.com. Nothing was changed.",
+        "code.example.com",
+      ],
+      [
+        forge("forgejo-actions", "git.example.com:3000"),
+        "https://codeberg.org/team/shop.git",
+        "The repository's origin is on codeberg.org, but cicd.host in opscrew/plan.yaml is git.example.com:3000. Nothing was changed.",
+        "codeberg.org",
+      ],
+    ] as const) {
+      const refusal = {
+        code: "PHASE_PRECONDITION",
+        message,
+        hint: `Set cicd.host to ${host} in opscrew/plan.yaml, then run the command again.`,
+      };
+      const deps = await depsAt(origin);
+      // No client: a call to the platform would fail another way.
+      await expect(setupGitPlatform(deps, plan)).rejects.toMatchObject(refusal);
+      // Every other render of the workflow stops too.
+      await expect(
+        deploymentRenderContext(deps, {
+          plan,
+          requirements: undefined,
+          github: { owner: "team", repo: "shop" },
+          deployPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey opscrew",
+          cloudflare: undefined,
+        }),
+      ).rejects.toMatchObject(refusal);
+    }
+  });
+
+  it("goes on with the same instance, whose https port an SSH origin may leave out", async () => {
+    const client = {
+      getRepo: async () => ({ fullPath: "team/shop", defaultBranch: "main", private: true }),
+      environmentCapability: async () => ({ available: false, protectedAvailable: false }),
+    } as unknown as GitPlatformClient;
+    for (const [plan, origin] of [
+      [forge("forgejo-actions"), "https://codeberg.org/team/shop.git"],
+      [forge("forgejo-actions", "git.example.com:3000"), "git@git.example.com:team/shop.git"],
+      [forge("gitea-actions", "code.example.com:3443"), "git@code.example.com:team/shop.git"],
+    ] as const) {
+      const setup = await setupGitPlatform(await depsAt(origin), plan, { client });
+      expect(setup.remote.fullPath).toBe("team/shop");
+    }
+  });
 });
 
 function azurePlan(cicd: Record<string, unknown> = {}) {

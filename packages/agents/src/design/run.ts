@@ -178,6 +178,7 @@ import {
 } from "../shared";
 import { recordGeneratedEntries } from "../shared/app-secrets";
 import { reasonOf } from "../shared/errors";
+import { gitHubOnlySettingWarnings, withInstanceHost } from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
 import type { OwnServerSession } from "../shared/own-server";
 import { requireSecondAppFits } from "../shared/own-server-design";
@@ -2327,18 +2328,22 @@ async function design(
   const added = fromSource?.added ?? ownAdded;
   // The scheduled check: on for prod and off elsewhere, unless the plan already says; the
   // snapshots: the previous plan's, else proposed on an own server or Portainer (FR-2410).
-  const kept = withCaddyMemory(
-    withDesignedSnapshots(
-      withDesignedCheck(
-        name === "prod" && source === undefined
-          ? own
-          : environmentPlan(shared, source, keep, paths),
-        name,
+  // Forgejo's or Gitea's workflow names its instance: the one origin is on.
+  const kept = await withInstanceHost(
+    deps,
+    withCaddyMemory(
+      withDesignedSnapshots(
+        withDesignedCheck(
+          name === "prod" && source === undefined
+            ? own
+            : environmentPlan(shared, source, keep, paths),
+          name,
+        ),
+        previous,
+        requirements,
       ),
-      previous,
-      requirements,
+      caddyMb,
     ),
-    caddyMb,
   );
   // The services placed on other servers, those servers, the private network and a move (018).
   // Neither a server-less site nor a hosting account has a server: no proxy of OpsCrew's runs.
