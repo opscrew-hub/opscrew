@@ -164,7 +164,12 @@ export const IMAGES = {
   mariadb: {
     ref: "mariadb:12.3@sha256:99c125f103f5d081ebbc9ffe064e63daf7f688ac33a5f7f29af2d7260a96debf",
   },
-  /** 8.0.40: 8.0.21 to 8.0.36 refuse to start on Ubuntu's kernels from 6.19 on. */
+  /**
+   * 8.0.40. MongoDB refuses to start on Linux 6.19.0 to 7.0.13 (SERVER-121912). Ubuntu numbers its
+   * 7.0 kernels 7.0.0-<build>: up to 8.0.36 MongoDB took each for 7.0.0, from 8.0.37 on it reads the
+   * version the kernel comes from. `opscrew provision` checks it on the user's own servers
+   * (`requireMongoKernel`).
+   */
   mongodb: {
     ref: "mongo:8.0@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c",
   },

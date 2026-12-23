@@ -1023,8 +1023,16 @@ When the standby runs on a server of `servers`, that server then runs nothing, w
   - **On x86 servers, MongoDB needs a CPU with AVX.** Some older servers you may already have lack
     it, and MongoDB would crash at start, so on a server you own `npx opscrew provision` checks the
     CPU first and stops with a plain message when AVX is missing.
-  - **MongoDB doesn't run on Linux kernels 6.19 to 7.0.13** as the kernel project releases them. Update
-    such a kernel to 7.0.14 or newer first (`uname -r` shows yours). Ubuntu's own kernels work.
+  - **MongoDB doesn't start on Linux kernels 6.19.0 to 7.0.13**, because of a
+    [known problem between the two](https://jira.mongodb.org/browse/SERVER-121912). On a server you
+    own, `npx opscrew provision` checks the kernel first and stops with a plain message.
+    - **To fix it**, update the kernel to 7.0.14 or newer and restart the server.
+    - **Ubuntu names its 7.0 kernels `7.0.0-<build>`**, so `uname -r` doesn't tell. The last number
+      in `cat /proc/version_signature` does. The generic kernel is fine from `7.0.0-31` on: run
+      `sudo apt update && sudo apt full-upgrade`, then restart. Ubuntu 26.04 needs this too when it
+      hasn't had its updates.
+    - **In your Portainer**, OpsCrew can't see the Docker host's kernel, so check it yourself before
+      you deploy an app with MongoDB. MongoDB's log says `MongoDB cannot start` when it refuses.
 - **PostgreSQL and MariaDB** run with their image's defaults.
 
 ## Where the data is

@@ -923,32 +923,44 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
     expect(s.engine.calls).toEqual([]);
   });
 
-  it("stops before any change when MongoDB goes on an extra server whose CPU lacks AVX", async () => {
-    const base = splitPlan({ data: "own" });
-    const mongo = {
-      ...base,
-      services: [
-        ...base.services,
-        {
-          kind: "mongodb",
-          version: "8.0",
-          memoryMb: 512,
-          reason: "The app uses mongoose.",
-          licence: "SSPL-1.0",
-          server: "data",
-        },
-      ],
-    } as Omit<DeployPlan, "network">;
-    const facts = { data: { udpPortsInUse: [], wireguardInterfaces: [] } };
-    const { network, privateKeys } = allocateNetwork(mongo, facts, testKeyMaker("mongo"));
-    const s = await ownExtraSetup(withNetwork(mongo, network), privateKeys, { avx: false });
-
-    await expect(runProvision(s.deps, { services: s.services })).rejects.toThrow(
+  it.each<[string, Partial<HostFacts>, string]>([
+    [
+      "whose CPU lacks AVX",
+      { avx: false },
       "Server data's CPU lacks AVX, which MongoDB needs on x86 since version 5, so the service mongodb could not start there. Nothing was changed.",
-    );
-    expect(s.handler.requests).toEqual([]);
-    expect(s.own.applies).toEqual([]);
-  });
+    ],
+    [
+      "whose kernel MongoDB refuses",
+      { kernel: { release: "6.19.3" } },
+      "Server data runs the Linux kernel 6.19.3. MongoDB doesn't start on Linux 6.19.0 to 7.0.13, so the service mongodb could not start there. Nothing was changed.",
+    ],
+  ])(
+    "stops before any change when MongoDB goes on an extra server %s",
+    async (_case, own, message) => {
+      const base = splitPlan({ data: "own" });
+      const mongo = {
+        ...base,
+        services: [
+          ...base.services,
+          {
+            kind: "mongodb",
+            version: "8.0",
+            memoryMb: 512,
+            reason: "The app uses mongoose.",
+            licence: "SSPL-1.0",
+            server: "data",
+          },
+        ],
+      } as Omit<DeployPlan, "network">;
+      const facts = { data: { udpPortsInUse: [], wireguardInterfaces: [] } };
+      const { network, privateKeys } = allocateNetwork(mongo, facts, testKeyMaker("mongo"));
+      const s = await ownExtraSetup(withNetwork(mongo, network), privateKeys, own);
+
+      await expect(runProvision(s.deps, { services: s.services })).rejects.toThrow(message);
+      expect(s.handler.requests).toEqual([]);
+      expect(s.own.applies).toEqual([]);
+    },
+  );
 
   /**
    * The deployed split plan without server `data`, whose state, address, deploy secrets and

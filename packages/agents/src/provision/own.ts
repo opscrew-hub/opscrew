@@ -700,6 +700,42 @@ function requireMongoAvx(
   );
 }
 
+/**
+ * MongoDB 8.0.37 and newer exit at once on this kernel: Linux 6.19.0 to 7.0.13 (SERVER-121912), read
+ * as MongoDB reads it. A version it cannot read counts as fine there, so here too.
+ */
+function mongoRefusesKernel(kernel: NonNullable<HostFacts["kernel"]>): boolean {
+  const parts = /^\s*(\d+)\.(\d+)\.(\d+)/.exec(kernel.upstream ?? kernel.release);
+  if (parts === null) return false;
+  const [major = 0, minor = 0, patch = 0] = parts.slice(1).map(Number);
+  if (major === 6) return minor >= 19;
+  return major === 7 && minor === 0 && patch <= 13;
+}
+
+/**
+ * Stops before any change when the plan runs MongoDB on `server`, as {@link requireMongoAvx}, and the
+ * server's running kernel is one MongoDB refuses to start on ({@link mongoRefusesKernel}), on any
+ * architecture. An inspection that has no kernel refuses nothing.
+ */
+function requireMongoKernel(
+  plan: DeployPlan,
+  facts: Pick<HostFacts, "kernel">,
+  server = APP_SERVER,
+): void {
+  const mongo = servicesOn(plan, server).find((service) => service.kind === "mongodb");
+  const { kernel } = facts;
+  if (mongo === undefined || kernel === undefined || !mongoRefusesKernel(kernel)) return;
+  const version =
+    kernel.upstream === undefined ? kernel.release : `${kernel.release} (Linux ${kernel.upstream})`;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${server === APP_SERVER ? "Your server" : `Server ${server}`} runs the Linux kernel ${version}. MongoDB doesn't start on Linux 6.19.0 to 7.0.13, so the service ${mongo.name} could not start there. Nothing was changed.`,
+    {
+      hint: "Update the server's kernel to Linux 7.0.14 or newer and restart the server, then run this again. On Ubuntu: `sudo apt update && sudo apt full-upgrade`, then `sudo reboot` (its generic kernel is fine from 7.0.0-31 on). Or use a hosted MongoDB such as MongoDB Atlas: put its mongodb+srv:// address in the app's settings, then run `opscrew analyze`, `opscrew design` and `opscrew provision` again.",
+    },
+  );
+}
+
 /** The phases that change a server the user owns through its host plan (a move's new side too). */
 type OwnHostPhase = Extract<
   PhaseName,
@@ -770,6 +806,7 @@ export async function prepareOwnServer(
     );
   }
   requireMongoAvx(plan, facts);
+  requireMongoKernel(plan, facts);
   if (facts.arch === "amd64" || facts.arch === "arm64") {
     requirePostgisArch(servicesOn(plan, APP_SERVER), facts.arch, "your server", {
       unchanged: "Nothing was changed.",
@@ -1770,6 +1807,7 @@ export async function prepareExtraOwnServer(
     );
   }
   requireMongoAvx(plan, run.facts, name);
+  requireMongoKernel(plan, run.facts, name);
   if (arch === "amd64" || arch === "arm64") {
     requirePostgisArch(servicesOn(plan, name), arch, `server ${name}`, {
       unchanged: "Nothing was changed.",
