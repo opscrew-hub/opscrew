@@ -231,8 +231,8 @@ For each port:
 - `public: false` marks a port only the server itself uses, such as RCON. OpsCrew keeps it apart
   from the other games' ports and never opens it. Leave it out of `app.publicPorts`.
 
-`set: agent` is for RCON through OpsCrew's agent on a native game, which this version doesn't have
-yet: provision refuses it.
+`set: agent` is for RCON through OpsCrew's agent on a native game. This version doesn't have that
+yet, so it refuses the setting.
 
 ### How OpsCrew picks the ports
 
