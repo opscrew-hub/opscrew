@@ -8,9 +8,6 @@ import { fakeSecret } from "@opscrew/core/testing";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { renderAdviceReport, runAdvise } from "./advise";
-import { runAwsProvision } from "./aws/provision";
-import { runAzureProvision } from "./azure/provision";
-import { runGcpProvision } from "./gcp/provision";
 import { type LogOptions, readLogs } from "./logs";
 import { startMove } from "./retarget/start";
 import { rollback } from "./rollback";
@@ -33,6 +30,7 @@ import {
   CLOUD_FACTS,
   MANAGED_CLOUDS,
   managedCloudProject,
+  provisionManagedCloud,
   ScriptedApprovalHandler,
   type TestPhaseDeps,
   withAppSecret,
@@ -215,7 +213,49 @@ describe("a cloud variable of the terminal that differs from the environment's o
     const alone = await managedCloudProject("azure", { env, outputs: {} });
     await readLogs(alone.deps, alone.plan, { services: alone.services });
     expect(alone.cloud.calls[0]?.input).toMatchObject({ logGroup: "another-workspace" });
-    expect(alone.deps.reporter.text()).not.toContain("AZURE_LOG_ANALYTICS_WORKSPACE_ID");
+    // It may be another environment's, so logs says which one it reads.
+    expect(alone.deps.reporter.text()).toContain(
+      "it uses AZURE_LOG_ANALYTICS_WORKSPACE_ID from this terminal: another-workspace",
+    );
+  });
+
+  it("is said when the outputs can't be read, and never used for a change", async () => {
+    const env = {
+      APP_SECRET: "a-new-value",
+      AZURE_LOG_ANALYTICS_WORKSPACE_ID: "another-workspace",
+      AZURE_KEY_VAULT_URL: "https://kv-other.vault.azure.net",
+      GOOGLE_CLOUD_PROJECT: "another-project",
+    };
+    for (const [id, variable] of [
+      ["azure", "AZURE_LOG_ANALYTICS_WORKSPACE_ID"],
+      ["gcp", "GOOGLE_CLOUD_PROJECT"],
+    ] as const) {
+      const project = await managedCloudProject(id, { env, outputs, edit: withAppSecret });
+      const { deps, plan, cloud, engine, services } = project;
+      engine.output = async () => {
+        throw Object.assign(new Error("No OpenTofu here."), { code: "ENGINE_NOT_FOUND" });
+      };
+      await readLogs(deps, plan, { services });
+      const said = deps.reporter.lines.filter((line) => line.message.includes(variable));
+      expect(said).toHaveLength(1);
+      expect(said[0]?.message).toContain(`it uses ${variable} from this terminal: another-`);
+
+      const before = cloud.calls.length;
+      const asked = asks(deps).length;
+      const changes: (() => Promise<unknown>)[] = [
+        () => rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine }),
+      ];
+      if (id === "gcp") changes.push(() => takeSnapshot(deps, { services }));
+      for (const change of changes) {
+        await expect(change()).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringMatching(/No OpenTofu here\..*Nothing was changed\./),
+          hint: expect.stringContaining("OpenTofu or Terraform"),
+        });
+      }
+      expect(cloud.calls).toHaveLength(before);
+      expect(asks(deps)).toHaveLength(asked);
+    }
   });
 
   it("gives a rotation the environment's own Key Vault, named in the approval and bound to it", async () => {
@@ -356,9 +396,9 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
   });
 
   it("takes one only once its hash is approved, and says where it is restored", async () => {
-    const { deps, cloud } = await managedCloudProject(id);
+    const { deps, cloud, services } = await managedCloudProject(id);
     const asked = asks(deps).length;
-    const taken = await takeSnapshot(deps);
+    const taken = await takeSnapshot(deps, { services });
     const requests = asks(deps).slice(asked);
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ kind: "remote-exec" });
@@ -377,11 +417,11 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
 
   it("binds the approval to the account and the backup's id", async () => {
     const hash = async (accountId: string, at: string) => {
-      const { deps } = await managedCloudProject(id, {
+      const { deps, services } = await managedCloudProject(id, {
         clock: { now: () => new Date(at) },
         cloud: { verifyCredentials: async () => ({ ok: true, accountId }) },
       });
-      await takeSnapshot(deps);
+      await takeSnapshot(deps, { services });
       return asks(deps).at(-1)?.planHash;
     };
     const at = "2026-10-11T12:00:00.000Z";
@@ -402,7 +442,8 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
       }),
     });
     switching = true;
-    await expect(takeSnapshot(changed.deps)).rejects.toThrow(/account-2.*account-1/);
+    const { services } = changed;
+    await expect(takeSnapshot(changed.deps, { services })).rejects.toThrow(/account-2.*account-1/);
     expect(methods(changed.cloud.calls)).not.toContain("takeSnapshot");
 
     let known = true;
@@ -413,17 +454,19 @@ describe.each(MANAGED_CLOUDS)("opscrew snapshot on %s", (id) => {
     });
     known = false;
     const asked = asks(unknown.deps).length;
-    await expect(takeSnapshot(unknown.deps)).rejects.toMatchObject({ code: "CREDENTIALS_INVALID" });
+    await expect(takeSnapshot(unknown.deps, { services: unknown.services })).rejects.toMatchObject({
+      code: "CREDENTIALS_INVALID",
+    });
     expect(asks(unknown.deps)).toHaveLength(asked);
   });
 
   it("takes nothing when it isn't approved", async () => {
     let approve = true;
-    const { deps, cloud } = await managedCloudProject(id, {
+    const { deps, cloud, services } = await managedCloudProject(id, {
       approvalHandler: new ScriptedApprovalHandler(() => approve),
     });
     approve = false;
-    await expect(takeSnapshot(deps)).rejects.toThrow(/No snapshot was taken/);
+    await expect(takeSnapshot(deps, { services })).rejects.toThrow(/No snapshot was taken/);
     expect(methods(cloud.calls)).not.toContain("takeSnapshot");
   });
 
@@ -632,15 +675,8 @@ async function provisionWithSecrets(
   input: { plan: DeployPlan; engine: IacEngine; value: string },
 ) {
   const { value, ...rest } = input;
-  const common = { ...rest, githubRepo: "acme/shop" };
-  const values = ["APP_SECRET", "OTHER_KEY"].map((name) => ({ name, value }));
-  if (id === "aws") return runAwsProvision(deps, { ...common, secrets: values });
-  if (id === "azure") {
-    const secrets = values.map((one) => ({ store: "key-vault" as const, ...one }));
-    return runAzureProvision(deps, { ...common, secrets });
-  }
-  const secrets = values.map((one) => ({ store: "secret-manager" as const, ...one }));
-  return runGcpProvision(deps, { ...common, secrets });
+  const secrets = ["APP_SECRET", "OTHER_KEY"].map((name) => ({ name, value }));
+  return provisionManagedCloud(id, deps, { ...rest, secrets });
 }
 
 describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
@@ -703,6 +739,26 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
     });
     const shown = `${error?.message}${error?.hint}${deps.reporter.text()}${JSON.stringify(deps.audit.entries)}`;
     expect(shown).not.toContain(value);
+    expect(cloud.calls.at(-1)?.method).toBe("writeSecrets");
+  });
+
+  it("says that it isn't known what was written when the cloud's package doesn't tell", async () => {
+    const { deps, plan, cloud, engine } = await managedCloudProject(id, {
+      outputs,
+      env: { APP_SECRET: value },
+      edit: withAppSecret,
+      cloud: {
+        writeSecrets: async () => {
+          throw Object.assign(new Error("HTTP 500"), { code: "PROVIDER_ERROR" });
+        },
+      },
+    });
+    const text = "Written: not known. Not confirmed as written: APP_SECRET.";
+    await expect(
+      rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine }),
+    ).rejects.toMatchObject({ message: expect.stringContaining(text) });
+    const entry = deps.audit.entries.find((one) => one.kind === "secret-set");
+    expect(entry?.detail).toContain(text);
     expect(cloud.calls.at(-1)?.method).toBe("writeSecrets");
   });
 
@@ -823,6 +879,29 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
       message: expect.stringContaining("shop-api has no secret variable in its plan"),
       hint: expect.stringContaining("`app.env` in opscrew/plan.yaml"),
     });
+  });
+});
+
+describe("opscrew rotate on Google Cloud", () => {
+  it("writes nothing to a secret that isn't in this environment's own state", async () => {
+    const { deps, plan, cloud, engine } = await managedCloudProject("gcp", {
+      env: { APP_SECRET: "a-new-value" },
+      edit: withAppSecret,
+    });
+    const asked = asks(deps).length;
+    const rotate = () => rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine });
+    engine.resources = ['google_secret_manager_secret.app["OTHER_KEY"]'];
+    await expect(rotate()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/APP_SECRET.*another environment.*Nothing was changed\./),
+      hint: expect.stringContaining("pins.projectId"),
+    });
+    engine.stateResources = async () => {
+      throw Object.assign(new Error("The state is damaged."), { code: "ENGINE_FAILED" });
+    };
+    await expect(rotate()).rejects.toThrow(/The state is damaged\..*Nothing was changed\./);
+    expect(cloud.calls).toEqual([]);
+    expect(asks(deps)).toHaveLength(asked);
   });
 });
 

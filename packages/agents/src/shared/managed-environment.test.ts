@@ -12,6 +12,16 @@ describe("planApp", () => {
     });
   });
 
+  it("keeps the name every environment but the first app's prod already has", () => {
+    const previous = { app: { name: "shop-old" } } as Parameters<typeof planApp>[2];
+    expect(planApp({ environment: "staging" }, "shop", previous)).toEqual({ name: "shop-old" });
+    expect(planApp({ app: "worker", environment: "prod" }, "shop", previous)).toEqual({
+      name: "shop-old",
+      key: "worker",
+    });
+    expect(planApp({ environment: "prod" }, "shop", previous)).toEqual({ name: "shop" });
+  });
+
   it("cuts a long name, never the environment's", () => {
     const { name } = planApp({ environment: "staging" }, long, undefined);
     expect(name).toHaveLength(41);

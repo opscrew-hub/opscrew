@@ -493,8 +493,10 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
     expect(drill.verified).toBe(true);
     expect(drill.cleanedUp).toBe(true);
 
+    engine.stateResources = async () => ['google_secret_manager_secret.app["JWT_SECRET"]'];
     const rotated = await runGcpRotateSecrets(deps, {
       plan: designed.plan,
+      engine,
       connector,
       allowWorkspaceFallback: true,
       secrets: [{ store: "secret-manager", name: "JWT_SECRET", value: "new-secret-value" }],

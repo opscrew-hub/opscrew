@@ -114,6 +114,8 @@ export interface FakeCloudEngine extends IacEngine {
   driftJson: { address: string; change: { before: unknown; after: unknown } }[];
   pending: ResourceChange[];
   outputs: Record<string, unknown>;
+  /** The addresses its state holds. */
+  resources: string[];
   readonly planned: { file: string; refreshOnly: boolean }[];
   applied: number;
 }
@@ -125,6 +127,7 @@ export function fakeCloudEngine(outputs: Record<string, unknown> = {}): FakeClou
     driftJson: [],
     pending: [],
     outputs,
+    resources: [],
     planned: [],
     applied: 0,
     info,
@@ -152,7 +155,7 @@ export function fakeCloudEngine(outputs: Record<string, unknown> = {}): FakeClou
     },
     output: async () => engine.outputs,
     providerSchemas: async () => ({}),
-    stateResources: async () => [],
+    stateResources: async () => engine.resources,
     untaint: async () => undefined,
     stateRemove: async () => undefined,
     importResource: async () => undefined,
@@ -208,6 +211,27 @@ export function withAppSecret(plan: DeployPlan): DeployPlan {
   const env = plan.app.env.filter((variable) => variable.name !== "APP_SECRET");
   const secret = { name: "APP_SECRET", secret: true, source: "user" as const };
   return { ...plan, app: { ...plan.app, env: [...env, secret] } };
+}
+
+/** `opscrew provision` of `plan` on `id`, with the values it writes to the cloud's store. */
+export async function provisionManagedCloud(
+  id: ManagedCloudProviderId,
+  deps: TestPhaseDeps,
+  input: {
+    plan: DeployPlan;
+    engine: IacEngine;
+    secrets: readonly { name: string; value: string }[];
+  },
+) {
+  const { secrets, ...rest } = input;
+  const common = { ...rest, githubRepo: "acme/shop" };
+  if (id === "aws") return runAwsProvision(deps, { ...common, secrets });
+  if (id === "azure") {
+    const values = secrets.map((one) => ({ store: "key-vault" as const, ...one }));
+    return runAzureProvision(deps, { ...common, secrets: values });
+  }
+  const values = secrets.map((one) => ({ store: "secret-manager" as const, ...one }));
+  return runGcpProvision(deps, { ...common, secrets: values });
 }
 
 /** The state `opscrew provision` leaves beside the plan's infrastructure files. */
@@ -293,6 +317,10 @@ export async function managedCloudProject(
         ? runAzureProvision(deps, input)
         : runGcpProvision(deps, input));
     await writeManagedState(deps, plan);
+    if (id === "gcp") {
+      const secrets = plan.app.env.filter((variable) => variable.secret);
+      engine.resources = secrets.map(({ name }) => `google_secret_manager_secret.app["${name}"]`);
+    }
   }
   engine.planned.length = 0;
   engine.applied = 0;

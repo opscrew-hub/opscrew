@@ -6,13 +6,19 @@
 import { join } from "node:path";
 import type { ManagedCloudProviderId } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDesign } from "./design/run";
 import { readLogs } from "./logs";
 import { rotateCloudAppSecrets } from "./rotate/cloud";
 import { listSnapshots, takeSnapshot } from "./snapshot";
-import { MANAGED_CLOUDS, managedCloudProject, withAppSecret } from "./testing";
+import {
+  MANAGED_CLOUDS,
+  managedCloudProject,
+  provisionManagedCloud,
+  type ScriptedApprovalHandler,
+  withAppSecret,
+} from "./testing";
 
 /** What the terminal still holds from work on the first app's prod. */
 const PROD_IN_TERMINAL = {
@@ -38,6 +44,13 @@ const CASES = [
   { words: "--app worker", own: "worker", of: { app: "worker" }, name: "worker" },
 ] as const;
 
+/** `plan` in the Google Cloud project `projectId`, as `--set pins.projectId` puts it there. */
+function inProject(plan: DeployPlan, projectId: string): DeployPlan {
+  if (plan.target.provider !== "gcp") return plan;
+  const pins = { ...plan.target.pins, projectId };
+  return { ...plan, target: { ...plan.target, pins } };
+}
+
 /** The names of the resources of `name` in `environment` that each command must reach. */
 const RESOURCES: Record<
   ManagedCloudProviderId,
@@ -59,6 +72,40 @@ const RESOURCES: Record<
     logs: `opscrew-${name}-${environment}`,
   }),
 };
+
+describe("provision on Google Cloud with another project than the terminal's", () => {
+  const project = async (outputs: Record<string, unknown>) => {
+    const made = await managedCloudProject("gcp", {
+      env: PROD_IN_TERMINAL,
+      outputs,
+      edit: withAppSecret,
+      deployed: false,
+    });
+    // `TF_VAR_project_id` reaches OpenTofu's plan alone.
+    const { plan } = made.engine;
+    const variables = { project_id: { value: "project-given" } };
+    made.engine.plan = async (...input) => ({
+      ...(await plan(...input)),
+      planJson: { variables },
+    });
+    return made;
+  };
+  const secrets = [{ name: "APP_SECRET", value: fakeSecret("stripe-live-key", "gcp") }];
+
+  it("shows the plan's project and writes where the apply says", async () => {
+    const { deps, plan, engine, cloud } = await project(outputs("applied"));
+    await provisionManagedCloud("gcp", deps, { plan, engine, secrets });
+    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+    expect(requests.at(-1)?.details).toContain("Google Cloud project project-given");
+    expect(cloud.envs.at(-1)?.GOOGLE_CLOUD_PROJECT).toBe("project-applied");
+  });
+
+  it("writes to the plan's project when the outputs don't say", async () => {
+    const { deps, plan, engine, cloud } = await project({});
+    await provisionManagedCloud("gcp", deps, { plan, engine, secrets });
+    expect(cloud.envs.at(-1)?.GOOGLE_CLOUD_PROJECT).toBe("project-given");
+  });
+});
 
 describe.each(MANAGED_CLOUDS)("a second environment or app on %s", (id) => {
   it.each(CASES)("$words reaches only its own resources", async ({ own, of, name }) => {
@@ -100,6 +147,50 @@ describe.each(MANAGED_CLOUDS)("a second environment or app on %s", (id) => {
       );
     }
     expect(prod.cloud.calls).toEqual([]);
+  });
+
+  it.each(CASES)("provision $words writes its values to its own store", async (one) => {
+    const { own, of, name } = one;
+    const prod = await managedCloudProject(id, { env: PROD_IN_TERMINAL, outputs: outputs("prod") });
+    const { deps, plan, cloud, engine } = await managedCloudProject(id, {
+      ...of,
+      root: prod.deps.paths.root,
+      env: PROD_IN_TERMINAL,
+      outputs: outputs(own),
+      edit: (made) => inProject(withAppSecret(made), `project-${own}`),
+      deployed: false,
+    });
+    const secrets = [{ name: "APP_SECRET", value: fakeSecret("stripe-live-key", id) }];
+    await provisionManagedCloud(id, deps, { plan, engine, secrets });
+
+    const { secret } = RESOURCES[id](name, deps.paths.environment, own);
+    const written = cloud.calls.filter((call) => call.method === "writeSecrets");
+    expect(written).toHaveLength(1);
+    expect(written[0]?.input).toMatchObject({ secrets: [{ name: secret }] });
+    const wroteWith = cloud.envs.at(-1);
+    if (id === "azure") {
+      expect(wroteWith?.AZURE_KEY_VAULT_URL).toBe(`https://kv-${own}.vault.azure.net/`);
+    }
+    if (id === "gcp") {
+      expect(new Set(cloud.envs.map((env) => env.GOOGLE_CLOUD_PROJECT))).toEqual(
+        new Set([`project-${own}`]),
+      );
+      const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+      const apply = requests.find((request) => request.kind === "iac-apply");
+      expect(apply?.details).toContain(`Google Cloud project project-${own}`);
+    }
+    expect(prod.cloud.calls).toEqual([]);
+  });
+
+  it("keeps the name its resources have, also one that its earlier design didn't add", async () => {
+    const prod = await managedCloudProject(id);
+    const { deps } = await managedCloudProject(id, {
+      root: prod.deps.paths.root,
+      environment: "staging",
+      edit: (plan) => ({ ...plan, app: { ...plan.app, name: "shop-api" } }),
+    });
+    const { plan } = await runDesign(deps, { optionId: `${id}-balanced` });
+    expect(plan.app.name).toBe("shop-api");
   });
 
   it("keeps its name and branch when it is designed again", async () => {
