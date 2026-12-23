@@ -5144,7 +5144,8 @@ export function planAddon<K extends AddonPlanKind>(
  *   and template units, with `curl` and `openssl` when the server lacks them. The plan names the
  *   report key by its SHA-256 only (`enable.keySha256`); the key itself is supplied at apply as
  *   `ApplySecrets.uptimeReportKey` and reaches the server on standard input. In place when the
- *   facts show all of it as planned.
+ *   facts show all of it as planned. An instance of the same app for another entry (the
+ *   repository had another owner or name) goes in a second step.
  * - `disable`: the removal of the entry's instance (its timer, config, key and state), and of the
  *   script and units when no other instance is left; in place when the facts show no such
  *   instance.
@@ -5172,6 +5173,7 @@ export function planUptimeReport(options: {
     "Inspect the server again with OpsCrew before planning.",
   );
   let item: HostStep;
+  let former: string[] = [];
   if (enable !== undefined) {
     const report = parseInput(
       DesiredUptimeReportSchema,
@@ -5180,6 +5182,9 @@ export function planUptimeReport(options: {
       "Make the plan again with OpsCrew; if this keeps happening, report it.",
     );
     item = uptimeReportStep(facts, app, report, options.name);
+    former = facts.instances
+      .filter((found) => found.app === app && found.instance !== uptimeReportInstance(report.entry))
+      .map((found) => found.instance);
   } else {
     const entry = parseInput(
       DesiredUptimeReportSchema.shape.entry,
@@ -5198,11 +5203,11 @@ export function planUptimeReport(options: {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,
     purpose: "setup",
     app,
-    steps: [item],
+    steps: [item, ...(former.length > 0 ? [uptimeReportRemoval(former, false, "app")] : [])],
     findings: [],
   };
   // Validate now so bad settings fail before anything is approved.
-  stepScripts(plan, item);
+  for (const step of plan.steps) stepScripts(plan, step);
   return plan;
 }
 

@@ -73,11 +73,13 @@ async function setup(
     serverHost: server,
     remote: unusedRemote,
   };
+  /** The repository as its remote names it now. */
+  const repository = { owner: "acme", repo: "shop" };
   /** The uptime step as provision plans it before any change. */
   const plan = (deployPlan: DeployPlan, ask = true) =>
     planProvisionUptime(deps, {
       plan: deployPlan,
-      github: async () => ({ owner: "acme", repo: "shop" }),
+      github: async () => repository,
       services,
       command: "opscrew provision",
       ask,
@@ -117,6 +119,7 @@ async function setup(
     services,
     server,
     asked,
+    repository,
     plan,
     provision,
     seen,
@@ -484,6 +487,70 @@ describe("provisionCheck with the Cloudflare uptime Worker", () => {
     });
   });
 
+  it.each([
+    ["renamed on GitHub", { owner: "acme", repo: "store" }, "acme/store/shop/prod"],
+    [
+      "moved elsewhere",
+      { owner: "acme/My Project", repo: "web" },
+      "acme.2FMy.20Project/web/shop/prod",
+    ],
+  ])(
+    "removes the entry it recorded, and the server's report for it, once the repository is %s (102)",
+    async (_, now, id) => {
+      const s = await setup();
+      await s.provision(uptimePlan("cloudflare"));
+      otherApp(s.uptime);
+      s.handler.requests.length = 0;
+      Object.assign(s.repository, now);
+      await s.provision(uptimePlan("cloudflare"));
+
+      // One approval for both: the new entry, and the earlier one with its secret.
+      const [request, ...more] = s.requests("cloudflare-apply");
+      expect(more).toEqual([]);
+      expect(request?.allowDestroy).toBeUndefined();
+      expect(request?.details).toContain(
+        "Delete the entry of acme/shop (prod) (this environment's entry under the repository's earlier address)",
+      );
+      expect(request?.details).toContain(`Delete the Worker secret ${SECRET}`);
+      expect(request?.details).toContain("Keeps the entries of: acme/blog (prod).");
+      const values = namespaceOf(s.uptime).values;
+      expect(values.has(uptimeEntryKey(ID))).toBe(false);
+      expect(values.has(uptimeEntryKey(id))).toBe(true);
+      expect(values.has(uptimeEntryKey("acme/blog/blog/prod"))).toBe(true);
+      const secrets = s.uptime.scripts.get("opscrew-uptime")?.secrets;
+      expect(secrets?.has(SECRET)).toBe(false);
+      expect(secrets?.has(uptimeSecretName(id))).toBe(true);
+      expect(await readUptimeRecord(s.deps.paths)).toMatchObject({ id });
+
+      // The server's plan names the repository as it is called, and drops the earlier report.
+      const [host] = s.requests("host-apply");
+      expect(host?.details).toContain(`checks of ${now.owner}/${now.repo}/shop/prod`);
+      expect(s.server.report.instances.map((i) => i.instance)).toEqual([uptimeReportInstance(id)]);
+
+      // Run again: nothing is left to change.
+      s.handler.requests.length = 0;
+      await s.provision(uptimePlan("cloudflare"));
+      expect(s.handler.requests).toEqual([]);
+    },
+  );
+
+  it("leaves a recorded entry of another app or environment alone (102)", async () => {
+    const s = await setup();
+    await s.provision(uptimePlan("cloudflare"));
+    otherApp(s.uptime);
+    const file = join(s.deps.paths.stateDir, "uptime.json");
+    await writeFile(
+      file,
+      JSON.stringify({ ...(await readUptimeRecord(s.deps.paths)), id: "acme/blog/blog/prod" }),
+    );
+    s.handler.requests.length = 0;
+    await s.provision(uptimePlan("cloudflare"));
+    expect(JSON.stringify(s.handler.requests)).not.toContain("Delete the entry");
+    const values = namespaceOf(s.uptime).values;
+    expect(values.has(uptimeEntryKey("acme/blog/blog/prod"))).toBe(true);
+    expect(values.has(uptimeEntryKey(ID))).toBe(true);
+  });
+
   it("fails without a word of success when another app's upload drops its secret meanwhile", async () => {
     const s = await setup();
     const plan = uptimePlan("cloudflare");
@@ -709,6 +776,25 @@ describe("the uptime entry's teardown", () => {
     expect(s.uptime.scripts.get("opscrew-uptime")?.secrets.has(SECRET)).toBe(false);
     expect(namespaceOf(s.uptime).values.has(uptimeEntryKey(ID))).toBe(false);
     expect(namespaceOf(s.uptime).values.has(uptimeEntryKey("acme/blog/blog/prod"))).toBe(true);
+  });
+
+  it("removes the entry it recorded when the repository was renamed since the last provision (102)", async () => {
+    const s = await setup();
+    await s.provision(uptimePlan("cloudflare"));
+    const plan = uptimePlan("cloudflare");
+    const step = await planUptimeTeardown(s.deps, plan, {
+      services: s.services,
+      github: { owner: "acme", repo: "store" },
+      command: "opscrew destroy",
+    });
+    if (step === undefined) throw new Error("no teardown planned");
+    expect(uptimeTeardownNote(step)[0]).toContain("the uptime check's entry for acme/shop (prod)");
+    await applyUptimeTeardown(s.deps, plan, step, {
+      command: "opscrew destroy",
+      phase: "provision",
+    });
+    expect(s.uptime.scripts.has("opscrew-uptime")).toBe(false);
+    expect(await readUptimeRecord(s.deps.paths)).toBeUndefined();
   });
 
   it("stops, never skipping, when neither a record nor a remote says which entry it is", async () => {

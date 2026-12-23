@@ -300,6 +300,22 @@ describe("planning the uptime-report step", () => {
     );
   });
 
+  it("removes the same app's report for the repository's earlier address in a second step, never another app's (102)", () => {
+    const facts = installed();
+    facts.instances.push(
+      ...installed({ ...REPORT, entry: "acme/shop/blog/prod" }, "blog").instances,
+    );
+    const enable = { ...REPORT, entry: "acme/store/shop/prod" };
+    const plan = planUptimeReport({ app: "shop", facts, enable });
+    expect(plan.steps).toHaveLength(2);
+    expect(plan.steps[0]?.params.instance).toBe(uptimeReportInstance(enable.entry));
+    expect(plan.steps[1]).toMatchObject({
+      id: "uptime-report",
+      state: "change",
+      params: { remove: true, instances: INSTANCE, shared: false },
+    });
+  });
+
   it("refuses settings that are not valid before anything is planned", () => {
     for (const enable of [
       { ...REPORT, url: "https://example.com/report" },

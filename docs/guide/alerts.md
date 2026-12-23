@@ -450,6 +450,11 @@ restore-drill, certificate-days and credential-age checks need `runner: actions`
   move runs, so it may send a down message and then a recovered one.
 - **Another Cloudflare account:** [`npx opscrew cloudflare move`](cloudflare-move.md) refuses an app that the Worker
   checks. Set `observability.check.runner` to `actions`, run `npx opscrew provision`, then move.
+- **Another owner or name for the repository,** also on another Git host: run
+  `npx opscrew provision` from the folder that has always deployed the app. Its Cloudflare plan
+  writes an entry under the new name and removes the old one with its secret, and the server's plan
+  replaces the report. Cloudflare never shows a stored secret, so give the webhook's address again
+  (`OPSCREW_CHECK_WEBHOOK`, or when asked).
 
 ### Switching back
 

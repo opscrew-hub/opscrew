@@ -34,6 +34,7 @@ import type { PhaseName } from "@opscrew/contracts";
 import {
   errorText,
   isUserFacingError,
+  listText,
   OpsCrewError,
   type ProjectPaths,
   plural,
@@ -156,18 +157,37 @@ async function removeUptimeRecord(paths: Pick<ProjectPaths, "stateDir">) {
   await rm(recordFile(paths), { force: true });
 }
 
+/** Where the environment's entry is or goes, and the earlier one the same plan removes. */
+interface UptimeTarget extends UptimeRecord {
+  former?: string;
+}
+
+/**
+ * The entry this computer recorded for this app and environment under the repository's earlier
+ * owner or name, when `id` is another: only the recorded id, only with the same app and environment.
+ */
+function formerEntry(
+  plan: DeployPlan,
+  record: UptimeRecord | undefined,
+  id: string,
+): string | undefined {
+  if (record === undefined || record.id === id) return undefined;
+  return record.id.endsWith(`/${checkEnvironmentKey(plan)}`) ? record.id : undefined;
+}
+
 /**
  * Where the environment's entry is, or goes: while the plan chooses the Worker, its id from
  * `repository` (else the record's) in the recorded account, else the account of the app's zone;
  * otherwise as this computer recorded it. `undefined` when it has none. Stops when the plan
  * chooses the Worker and neither the record nor `repository` names the entry: OpsCrew never
- * passes over an entry it can't find.
+ * passes over an entry it can't find. With another repository than the recorded one, the recorded
+ * entry comes too ({@link formerEntry}).
  */
 async function uptimeTarget(
   paths: Pick<ProjectPaths, "stateDir">,
   plan: DeployPlan,
   input: { client: Pick<CloudflareClient, "findZone">; repository: string | undefined },
-): Promise<UptimeRecord | undefined> {
+): Promise<UptimeTarget | undefined> {
   const record = await readUptimeRecord(paths);
   if (!usesUptimeWorker(plan)) return record;
   const id = input.repository === undefined ? record?.id : uptimeId(plan, input.repository);
@@ -180,7 +200,12 @@ async function uptimeTarget(
       },
     );
   }
-  return { accountId: record?.accountId ?? (await zoneAccount(input.client, plan)), id };
+  const former = formerEntry(plan, record, id);
+  return {
+    accountId: record?.accountId ?? (await zoneAccount(input.client, plan)),
+    id,
+    ...(former === undefined ? {} : { former }),
+  };
 }
 
 /** The account that holds the app's zone, where the Worker runs. */
@@ -354,7 +379,7 @@ async function uptimeStep(
   deps: Pick<PhaseDeps, "paths" | "env" | "interactive" | "reporter" | "redactor" | "clock">,
   input: {
     client: CloudflareClient;
-    target: UptimeRecord;
+    target: UptimeTarget;
     want?: { plan: DeployPlan; repository: string; ask: ProvisionServices["askCheckWebhook"] };
     destroy?: boolean;
     reports?: { plan: DeployPlan; services: ReportServices };
@@ -365,6 +390,7 @@ async function uptimeStep(
   let desired: UptimeDesired = {
     id: target.id,
     script: SCRIPT,
+    ...(target.former === undefined ? {} : { former: target.former }),
     ...(input.destroy === true ? { destroy: true as const } : {}),
   };
   let report: { server: ReportServer; key: ReportKey } | undefined;
@@ -703,9 +729,10 @@ export async function planUptimeTeardown(
  */
 export function uptimeTeardownNote(step: UptimeStep | undefined): string[] {
   if (step === undefined || step.plan.changes.length === 0) return [];
-  const label = uptimeLabel(step.plan.id);
+  const entries = step.plan.changes.flatMap((c) => (c.kind === "delete-entry" ? [c.key] : []));
+  const labels = (entries.length === 0 ? [step.plan.id] : entries).map(uptimeLabel);
   return [
-    `This also removes the uptime check's entry for ${label} from the Cloudflare Worker ${WORKER}${step.plan.destroys ? `, and the Worker, its trigger and its KV namespace ${NAMESPACE}, which no other entry uses` : ""}:`,
+    `This also removes the uptime check's entry for ${listText(labels)} from the Cloudflare Worker ${WORKER}${step.plan.destroys ? `, and the Worker, its trigger and its KV namespace ${NAMESPACE}, which no other entry uses` : ""}:`,
     step.details,
   ];
 }

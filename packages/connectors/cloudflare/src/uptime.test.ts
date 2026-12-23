@@ -131,6 +131,96 @@ describe("a repository in an entry and its id (102)", () => {
   });
 });
 
+describe("an environment whose repository has another address than before (102)", () => {
+  const MOVED = "group.2Fsub/shop/shop/prod";
+  const moving = (more: Partial<UptimeDesired> = {}) => wanting(MOVED, { former: SHOP, ...more });
+
+  it("removes the earlier entry and its secret last, and says so", () => {
+    const plan = planUptime(facts([SHOP, BLOG]), moving());
+    expect(plan.changes).toEqual([
+      { kind: "put-secret", name: uptimeSecretName(MOVED) },
+      { kind: "put-entry", key: uptimeEntryKey(MOVED), entry: entryFor(MOVED) },
+      { kind: "delete-entry", key: uptimeEntryKey(SHOP) },
+      { kind: "delete-secret", name: uptimeSecretName(SHOP) },
+    ]);
+    // Only other apps' entries are kept, and none is touched.
+    expect(plan.expect.others).toEqual([uptimeEntryKey(BLOG)]);
+    const words = describeUptimePlan(plan);
+    expect(words).toContain(
+      "Delete the entry of acme/shop (prod) (this environment's entry under the repository's earlier address), what the Worker keeps for it and its servers' last reports.",
+    );
+    expect(words).toContain("Keeps the entries of: acme/blog (prod).");
+  });
+
+  it("is the same plan as without it once the earlier entry is gone", () => {
+    const read = facts([BLOG, MOVED]);
+    const plan = planUptime(read, moving());
+    expect(plan.hash).toBe(planUptime(read, wanting(MOVED)).hash);
+    expect(planUptime(facts([SHOP]), wanting(SHOP, { former: SHOP })).hash).toBe(
+      planUptime(facts([SHOP]), wanting(SHOP)).hash,
+    );
+  });
+
+  it("doesn't count the earlier entry's hostnames toward the cap of 40", () => {
+    const read = facts([SHOP]);
+    const shop = read.entries[uptimeEntryKey(SHOP)] as UptimeEntry;
+    shop.hosts = Array.from({ length: 40 }, (_, i) => ({
+      hostname: `h${i}.example.com`,
+      healthPath: "/",
+    }));
+    expect(planUptime(read, moving()).findings).toEqual([]);
+    expect(planUptime(read, wanting(MOVED)).findings.map((f) => f.code)).toEqual([
+      "too-many-hostnames",
+    ]);
+  });
+
+  it("applies it: the new entry is there, and the earlier one's state, reports and secret are gone", async () => {
+    const { fake, client } = setup();
+    await provision(client, wanting(SHOP));
+    await provision(client, wanting(BLOG));
+    const values = fake.namespace("opscrew-uptime")?.values as Map<string, string>;
+    values.set(uptimeStateKey(SHOP), '{"hosts":{}}');
+    values.set(uptimeReportKey(SHOP, "app"), '{"at":1}');
+    values.set(uptimeStateKey(BLOG), '{"hosts":{}}');
+    const result = await provision(client, moving());
+    expect(result.applied).toEqual(["put-secret", "put-entry", "delete-entry", "delete-secret"]);
+    expect([...values.keys()].filter((key) => key.includes(SHOP))).toEqual([]);
+    expect(values.has(uptimeEntryKey(MOVED))).toBe(true);
+    expect(values.has(uptimeEntryKey(BLOG)) && values.has(uptimeStateKey(BLOG))).toBe(true);
+    const secrets = fake.scripts.get("opscrew-uptime")?.secrets;
+    expect([...(secrets?.keys() ?? [])].sort()).toEqual(
+      [uptimeSecretName(BLOG), uptimeSecretName(MOVED)].sort(),
+    );
+  });
+
+  it("a destroy that knows only the earlier entry removes it, and the Worker with the last one", async () => {
+    const { fake, client } = setup();
+    await provision(client, wanting(SHOP));
+    const desired = { ...leaving(MOVED, true), former: SHOP };
+    const plan = await planFor(client, desired);
+    expect(kinds(plan)).toEqual([
+      "delete-entry",
+      "delete-secret",
+      "delete-script",
+      "delete-namespace",
+    ]);
+    await applyUptime(client, plan, desired, plan.hash);
+    expect(fake.scripts.size).toBe(0);
+    expect(fake.namespaces).toEqual([]);
+  });
+
+  it("refuses a plan that deletes an entry it wasn't given, before any call", async () => {
+    const { fake, client } = setup();
+    await provision(client, wanting(SHOP));
+    const plan = await planFor(client, moving());
+    fake.calls.length = 0;
+    const error = await rejection(applyUptime(client, plan, wanting(MOVED), plan.hash));
+    expect(error.code).toBe("PLAN_HASH_MISMATCH");
+    expect(error.message).toContain("deletes the entry of acme/shop (prod)");
+    expect(fake.calls).toEqual([]);
+  });
+});
+
 describe("inspectUptime", () => {
   it("reads nothing but the namespace, the Worker's record, the entries and the secrets' names", async () => {
     const { fake, client } = setup();
