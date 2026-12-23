@@ -2611,6 +2611,44 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       ]);
     });
 
+    for (const pattern of [
+      "^(a+)+$",
+      "^(?:[a-z]*-?)*$",
+      "^(?:a?){40}$",
+      "^(?<word>\\p{L}+ ?)+$",
+      "^((ab+)c){2,}$",
+      "^(?:a{0}b|b)+$",
+      "^(?:a|a)*$",
+      "^(?:a|ab)+$",
+      "^(?:[a-z]|b)+$",
+      "^(?:(?:a|\\w)c)+$",
+      "^(?:|a)+$",
+    ]) {
+      it(`refuses the pattern ${JSON.stringify(pattern)}, which could hang the agent`, () => {
+        expect(paramIssues({ type: "string", pattern, maxLength: 16 })).toEqual([
+          expect.stringMatching(
+            /^controls\.0\.params\.count\.pattern: repeats a group .* could hang the agent; repeat a single set/,
+          ),
+        ]);
+      });
+    }
+
+    for (const pattern of [
+      // OpsCrew's own: a player's name and an identity id.
+      "^\\P{Cc}+$",
+      "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+      "^[A-Za-z0-9 ]+$",
+      "^[a-z]+(?:-[a-z]+)?$",
+      "^(?:[0-9]{4}-){3}[0-9]{4}$",
+      "^(?:red|blue|green)$",
+      "^(?:ab|c)+$",
+      "^[(+)*|]+\\)+\\|$",
+    ]) {
+      it(`takes the pattern ${JSON.stringify(pattern)}`, () => {
+        expect(paramIssues({ type: "string", pattern, maxLength: 64 })).toEqual([]);
+      });
+    }
+
     it("takes a top-level alternation, which the agents' wrapped form bounds as a whole", () => {
       const pattern = "^a|b$";
       expect(paramIssues({ type: "string", pattern, maxLength: 16 })).toEqual([]);
