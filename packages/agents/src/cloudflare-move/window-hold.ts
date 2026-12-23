@@ -31,6 +31,8 @@ const STOP_TIMEOUT_MS = 12 * 60_000;
 export interface WindowHold {
   /** Holds the app, then stops the copies the autoscaler runs. */
   begin(): Promise<void>;
+  /** After a run that died: the app's server is held for this window, unless something else holds it. */
+  keep(): Promise<void>;
   /** The settings point at B: the hold ends, and the deploy alone may start the app. */
   forward(): Promise<void>;
   /** The app runs on A: the copies this window stopped start again, then the hold ends. */
@@ -90,6 +92,7 @@ export function windowHold(
         await audit(`stop ${services}`, copy.server);
       }
     },
+    keep: async () => take(await shell(APP_SERVER), true),
     forward: async () => {
       for (const server of [...scaled.map((copy) => copy.server), APP_SERVER]) {
         await releaseHold(deps, await shell(server), plan, holder);

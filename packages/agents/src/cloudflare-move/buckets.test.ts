@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { canonicalJson, findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
@@ -14,7 +15,7 @@ import {
 } from "./buckets";
 import { APP_BUCKET, BACKUPS_BUCKET, type BucketWorld, bucketWorld } from "./buckets.fakes";
 import { moveFolder, recordedHash, recordHash } from "./paths";
-import { markWindow, readAppProgress, recordWindowStop } from "./progress";
+import { appProgressFile, markWindow, readAppProgress, recordWindowStop } from "./progress";
 import { asScript } from "./record.fakes";
 import { FINISH_COMMAND, MOVE_COMMAND } from "./texts";
 
@@ -646,6 +647,52 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
         expect(await windowOf(w)).toBeUndefined();
         expect(w.paused()).toEqual({ deploys: false, check: false });
       });
+
+      it("records the window before it takes the hold, so an interruption meanwhile is recovered", async () => {
+        const w = await bucketWorld("cloud", scaled);
+        const at: unknown[] = [];
+        const answer = w.holds.app.answer.bind(w.holds.app);
+        let died = false;
+        w.holds.app.answer = (command, input) => {
+          const said = answer(command, input);
+          if (!died && input?.includes("take the app's hold") === true) {
+            died = true;
+            at.push(readFileSync(appProgressFile(w.deps.paths), "utf8"));
+          }
+          return said;
+        };
+        await bucketWindow(w.session, w.environment, stepOne(w));
+        expect(at).toEqual([expect.stringContaining("stoppedAt")]);
+
+        // It died right after the record: something else may hold the app since, and keeps it.
+        const again = await bucketWorld("cloud", scaled);
+        await recordWindowStop(again.deps, "prod");
+        again.holds.app.line = "";
+        const error = await caught(
+          recoverWindow(again.session, again.environment, async () => undefined),
+        );
+        expect(error.message).toContain("A restore holds the app on the app's server");
+        expect(again.trail).toEqual([]);
+        expect(await windowOf(again)).toBeDefined();
+        again.holds.app.line = undefined;
+        await recoverWindow(again.session, again.environment, async () => undefined);
+        expect(again.trail).toEqual(["start app", "start worker"]);
+        expect([again.holds.app.line, again.holds.app.stopped]).toEqual([undefined, undefined]);
+        expect(await windowOf(again)).toBeUndefined();
+      });
+
+      it("keeps the record while the hold of a window that didn't start can't be ended", async () => {
+        const w = await bucketWorld("cloud", scaled);
+        w.holds.copy.line = "";
+        const answer = w.holds.app.answer.bind(w.holds.app);
+        w.holds.app.answer = (command, input) =>
+          input?.includes("release the app's hold") === true
+            ? { exitCode: 255, stdout: "", stderr: "" }
+            : answer(command, input);
+        await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+        expect(w.deps.reporter.text()).toContain("The app may stay held until");
+        expect(await windowOf(w)).toBeDefined();
+      });
     });
 
     it("a run that finds the app stopped before pointing at B starts it on A first, then repeats the window", async () => {
@@ -671,7 +718,7 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
         "deploy",
       ]);
       expect(w.deps.reporter.text()).toContain(
-        "An earlier run stopped shop (prod) for the maintenance window",
+        "An earlier run began the maintenance window of shop (prod)",
       );
       expect((await windowOf(w))?.endedAt).toEqual(expect.any(String));
     });

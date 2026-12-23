@@ -609,9 +609,10 @@ async function restartOnA(
 }
 
 /**
- * When an earlier run stopped the environment's app for the window and died before the app's
+ * When an earlier run began the window of the environment's app and died before the app's
  * settings pointed at B (the app's file holds the window's `stoppedAt` for it, without
- * `pointingAt`), the secrets and values go back to A's (`backToA`), the deploy pause it left is
+ * `pointingAt`), the app is held again (it may have died before its hold, and something else may
+ * hold the app since, which refuses the run), the secrets and values go back to A's (`backToA`), the deploy pause it left is
  * lifted, the app starts again and the scheduled check resumes, before anything else
  * ({@link restartOnA}). Nothing to do otherwise: a window past that only goes forward
  * ({@link bucketWindow}), and an ended one is done. The finish calls it first; `bucketWindow` does
@@ -627,8 +628,9 @@ export async function recoverWindow(
   // `endedAt` comes after `pointingAt`.
   if (window?.environment !== environment.environment || window.pointingAt !== undefined) return;
   deps.reporter.warn(
-    `An earlier run stopped ${appWords(environment)} for the maintenance window at ${window.stoppedAt} and did not end it. OpsCrew starts the app on the current Cloudflare account's settings first; the window is repeated.`,
+    `An earlier run began the maintenance window of ${appWords(environment)} at ${window.stoppedAt} and did not end it. OpsCrew starts the app on the current Cloudflare account's settings first; the window is repeated.`,
   );
+  await (await holdOf(session, environment))?.keep();
   await restartOnA(session, environment, await appHost(session, environment), backToA);
   await resumeCheck(session, environment);
 }
@@ -720,9 +722,10 @@ async function goForward(
  *
  * Then the `remote-exec` approval with the window's length (scripts: `allowDowntime`; its title is a
  * maintenance window's), the deploys paused and a running one awaited, refused while a copy that
- * doesn't scale by itself runs on another server ({@link requireCopiesStopped}), the app held and
+ * doesn't scale by itself runs on another server ({@link requireCopiesStopped}), `stoppedAt` (so
+ * a run that dies from here on is always recovered), the app held and
  * the autoscaler's copies stopped ({@link windowHold}), the scheduled check paused
- * under that approval, `stoppedAt`, the app, its workers and cron stopped, `rclone sync --checksum
+ * under that approval, the app, its workers and cron stopped, `rclone sync --checksum
  * --metadata` from A's bucket to B's (B's was made by the move and never used yet, so `sync` deletes
  * there only what A no longer has), the other servers looked at once more, B's secrets and values,
  * `pointingAt`, the deploys resumed, the deploy that starts the app, `endedAt`, the check resumed. On a failure once the app stopped and
@@ -843,6 +846,7 @@ export async function bucketWindow(
     reason: "move",
     since: deps.clock.now().toISOString(),
   });
+  let recorded = false;
   let stopped = false;
   try {
     await waitForDeploys(deps, github, plan, session.services, {
@@ -851,13 +855,15 @@ export async function bucketWindow(
     });
     // Looked at with the deploys paused: a deploy starts again what the user stopped there.
     await requireCopiesStopped(deps, plan, session.services, { ...words, stopsScaled: true });
+    // Before the hold: a run that dies while it is taken leaves the record that ends it.
+    await recordWindowStop(deps, environment.environment);
+    recorded = true;
     if (hold !== undefined) {
       await hold.begin();
       if (scaled.length > 0) await requireCopiesStopped(deps, plan, session.services, words);
     }
     // The scheduled check opens no issue while the app is offline for the window.
     await changeCheckPause(deps, github, plan, "retarget", MOVE_PHASE, approval);
-    await recordWindowStop(deps, environment.environment);
     stopped = true;
     await audit(session, environment, {
       action: "window",
@@ -884,11 +890,15 @@ export async function bucketWindow(
     await markWindow(deps, "pointingAt");
   } catch (error) {
     if (!stopped) {
-      await hold?.back().catch((failed: unknown) => {
+      try {
+        await hold?.back();
+        // With the hold gone, nothing is left for the next run to recover.
+        if (recorded) await clearWindow(deps);
+      } catch (failed) {
         deps.reporter.warn(
           `${failureReason(failed)}. The app may stay held until \`${words.again}\` has run to its end.`,
         );
-      });
+      }
       await resumeDeploys(deps, github, plan);
       await resumeCheck(session, environment, approval);
       if (stoppedCopies !== undefined) deps.reporter.warn(stoppedCopies);
