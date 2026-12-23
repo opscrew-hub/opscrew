@@ -149,7 +149,7 @@ describe("a second app's ports in its first app's firewall (094 T9412, FR-9428)"
       paths: s.shared.first,
     };
     expect(secondAppPortsStep(plan, first)).toEqual([
-      `Next: in the folder of "shop" (${s.shared.first.root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the firewall opens them. Until then, the firewall keeps them closed.`,
+      `Next: in the folder of "shop" (${s.shared.first.root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the firewall opens them. Until then, the cloud firewall keeps them closed.`,
     ]);
     expect(secondAppPortsStep(plan, undefined)).toEqual([]);
     expect(secondAppPortsStep(inventoryPlan(), first)).toEqual([]);

@@ -13,6 +13,7 @@ import {
   fakeCloudflare,
   fakeSharedCloudflare,
   HOST_KEY,
+  noOtherApps,
   readyRemote,
   recordTestServer,
   SERVER_IPV4,
@@ -43,6 +44,7 @@ export function provisionServices(
     sharedCloudflare: fakeSharedCloudflare(),
     tcpConnect: async () => true,
     remote: readyRemote,
+    otherApps: { inspect: noOtherApps },
     sleep: async () => undefined,
     ...extra,
   };
