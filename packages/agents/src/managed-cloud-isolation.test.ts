@@ -190,15 +190,15 @@ describe.each(MANAGED_CLOUDS)("a second environment or app on %s", (id) => {
     expect(prod.cloud.calls).toEqual([]);
   });
 
-  it("keeps the name its resources have, also one that its earlier design didn't add", async () => {
+  it("keeps the name its resources have, also one that was written by hand", async () => {
     const prod = await managedCloudProject(id);
     const { deps } = await managedCloudProject(id, {
       root: prod.deps.paths.root,
       environment: "staging",
-      edit: (plan) => ({ ...plan, app: { ...plan.app, name: "shop-api" } }),
+      edit: (plan) => ({ ...plan, app: { ...plan.app, name: "shop-own-staging" } }),
     });
     const { plan } = await runDesign(deps, { optionId: `${id}-balanced` });
-    expect(plan.app.name).toBe("shop-api");
+    expect(plan.app.name).toBe("shop-own-staging");
   });
 
   it("keeps its name and branch when it is designed again", async () => {
