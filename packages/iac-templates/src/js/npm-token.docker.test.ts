@@ -4,7 +4,8 @@
  * the image and the build stage's own files, history and environment don't hold it.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build. The app has no packages, so
- * no registry is asked: its install script writes down whether it saw the token.
+ * no registry is asked: its install script writes down whether it saw the token. Deno runs no such
+ * script, so there the test puts the same command before `deno install` in the Dockerfile's step.
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -27,7 +28,12 @@ const THIRTY_MINUTES = 1_800_000;
 const images: string[] = [];
 const dirs: string[] = [];
 /** The pinned images go with the rest when this run pulled them. */
-const bases = [IMAGES.bunSlim.ref, IMAGES.nodeAlpine.ref];
+const bases = [
+  IMAGES.bunSlim.ref,
+  IMAGES.nodeAlpine.ref,
+  IMAGES.debianBookwormSlim.ref,
+  IMAGES.denoBin.ref,
+];
 const hadBases = new Set(SKIP === undefined ? bases.filter((ref) => hasImage(ref)) : bases);
 
 afterAll(() => {
@@ -48,14 +54,19 @@ function filesWith(tag: string, text: string): string {
 }
 
 describe.skipIf(SKIP !== undefined)("a private npm registry's token in the image", () => {
-  it.each(["bun", "node"] as const)(
+  it.each(["bun", "node", "deno"] as const)(
     "reaches the install on %s and stays out of the log and every layer",
     (jsRuntime) => {
       const ctx = mkdtempSync(join(tmpdir(), "opscrew-js-token-image-"));
       dirs.push(ctx);
       const saw = 'test -n "$NPM_TOKEN" && echo yes > saw-token.txt';
-      const manifest = { name: "app", private: true, scripts: { postinstall: saw } };
-      writeFileSync(join(ctx, "package.json"), JSON.stringify(manifest));
+      if (jsRuntime === "deno") {
+        writeFileSync(join(ctx, "deno.json"), "{}\n");
+        writeFileSync(join(ctx, "deno.lock"), '{ "version": "5" }\n');
+      } else {
+        const manifest = { name: "app", private: true, scripts: { postinstall: saw } };
+        writeFileSync(join(ctx, "package.json"), JSON.stringify(manifest));
+      }
       writeFileSync(join(ctx, "server.js"), 'console.log("never started")\n');
       // biome-ignore lint/suspicious/noTemplateCurlyInString: npm's own syntax, not a template.
       writeFileSync(join(ctx, ".npmrc"), "//npm.example.com/:_authToken=${NPM_TOKEN}\n");
@@ -68,10 +79,14 @@ describe.skipIf(SKIP !== undefined)("a private npm registry's token in the image
         jsRuntime,
       } as AppBuild;
       const files = renderDockerAssets(
-        facts({
-          packageManager: jsRuntime === "bun" ? "bun" : "npm",
-          build: { startCommand: "node server.js" },
-        }),
+        facts(
+          jsRuntime === "deno"
+            ? { packageManager: "none", frameworks: [], build: {} }
+            : {
+                packageManager: jsRuntime === "bun" ? "bun" : "npm",
+                build: { startCommand: "node server.js" },
+              },
+        ),
         {
           appPort: 3000,
           healthPath: "/",
@@ -82,7 +97,14 @@ describe.skipIf(SKIP !== undefined)("a private npm registry's token in the image
           jsApp: { entry: "server.js" },
         },
       );
-      for (const file of files) writeFileSync(join(ctx, file.path), file.content);
+      for (const file of files) {
+        const step = "deno install --frozen";
+        const content =
+          jsRuntime === "deno" && file.path === "Dockerfile"
+            ? file.content.replace(step, () => `${saw} && ${step}`)
+            : file.content;
+        writeFileSync(join(ctx, file.path), content);
+      }
 
       const token = fakeSecret("generic-password", "npm-build");
       const built = (...options: string[]) => {
