@@ -19,6 +19,7 @@ import {
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { followsBranch } from "../environments/branches";
 import type { ProvisionServices } from "../provision/types";
 import { readPendingRotation, rotateCommand } from "../rotate/values-pending";
 import { codeOf } from "./errors";
@@ -440,7 +441,8 @@ const PAUSED_FOR: Record<DeployPause["reason"], [what: string, end: string]> = {
  * Refuses a run of the plan's deploy workflow whose deploy job the pause skips: GitHub counts such
  * a run as a success, so the caller would record a deploy that never happened. Asked before the
  * run is dispatched, and after it succeeded (`ran`), for a pause that came meanwhile. With
- * `digest`, a run that names its image, which only PostgreSQL maintenance stops.
+ * `digest`, a run that names its image, which only PostgreSQL maintenance stops, except in a
+ * promoted environment: its every run names one, so each pause skips it too.
  * @throws OpsCrewError `PHASE_PRECONDITION`, its message ending with `unchanged`, its hint with
  * `next`.
  */
@@ -449,9 +451,10 @@ export async function requireDeploysRun(
   plan: DeployPlan,
   o: { digest?: boolean; ran?: boolean; unchanged?: string; next: string },
 ): Promise<void> {
-  if (o.digest === true && postgresPauseVariable(plan) === undefined) return;
+  const exempt = o.digest === true && followsBranch(plan);
+  if (exempt && postgresPauseVariable(plan) === undefined) return;
   const pause = await deployPauseOf(github, plan);
-  if (pause === undefined || (o.digest === true && pause.reason !== "postgres-rebuild")) return;
+  if (pause === undefined || (exempt && pause.reason !== "postgres-rebuild")) return;
   const [what, end] = PAUSED_FOR[pause.reason];
   throw new OpsCrewError(
     "PHASE_PRECONDITION",

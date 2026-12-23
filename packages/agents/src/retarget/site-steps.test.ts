@@ -141,6 +141,7 @@ describe("a deploy the pause skips", () => {
     which: "site" | "server",
     world: ReturnType<typeof workflowApi>,
     inputs: Record<string, string> = {},
+    of = plan,
   ) => {
     const deps = await createTestPhaseDeps();
     const github = { api: world.api, owner: "acme", repo: "shop" };
@@ -149,7 +150,7 @@ describe("a deploy the pause skips", () => {
       : dispatchAndWaitDeployWorkflow({
           deps,
           github,
-          plan,
+          plan: of,
           how: { inputs, purpose: "for the new host", still: TEXTS.unchanged, hint: "Fix it." },
         });
   };
@@ -176,5 +177,17 @@ describe("a deploy the pause skips", () => {
     world.pause.now = PAUSED;
     await run("server", world, { digest: `sha256:${"e".repeat(64)}` });
     expect(world.calls).toHaveLength(2);
+
+    // Every run of a promoted environment names its image, so the pause skips it there too.
+    const promoted = workflowApi();
+    promoted.pause.now = PAUSED;
+    const refused = run(
+      "server",
+      promoted,
+      { digest: `sha256:${"e".repeat(64)}` },
+      { ...plan, environment: { deploySource: { from: "promote", source: "dev" } } },
+    );
+    await expect(refused).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(promoted.calls).toEqual([]);
   });
 });
