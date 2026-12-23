@@ -61,7 +61,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       input?.includes("a promotion's hold") ||
       input?.includes("app-control.read") ||
       command.includes("app-control.read") ||
-      /docker update --restart=no|-mindepth 1 -delete|^cat \/srv|cat > \/srv|--force-recreate |service=app --format|opscrew-agent/.test(
+      /docker update --restart=no|-mindepth 1 -delete|^cat \/srv|cat > \/srv|--force-recreate (app|db-pooler|mailer)|service=app --format|opscrew-agent/.test(
         command,
       );
     if (!own) {
@@ -150,7 +150,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       seen(`recreate ${left}`);
       return ok();
     }
-    const restarted = /--force-recreate ((?!db-pooler).*)$/.exec(command)?.[1];
+    const restarted = /--force-recreate ((?:app|mailer).*)$/.exec(command)?.[1];
     if (restarted !== undefined) {
       seen(`restart ${restarted}`);
       for (const each of restarted.split(" ")) server.running.add(each);

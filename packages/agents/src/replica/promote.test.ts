@@ -415,7 +415,7 @@ describe("opscrew db promote's hold of the app (100)", () => {
     const hosts = ["192.0.2.71", "192.0.2.72"];
     const member = (name: string, at: number) => ({
       name,
-      address: network.range.replace(/\.0\/\d+$/, `.${200 + at}`),
+      address: (network.range ?? "").replace(/\.0\/\d+$/, `.${200 + at}`),
       port: 51820,
       publicKey: `${"XY"[at]?.repeat(42)}A=`,
     });
@@ -484,8 +484,10 @@ describe("opscrew db promote's hold of the app (100)", () => {
       return state;
     });
     if (web2 === undefined || w2 === undefined) throw new Error("no copies");
-    const remote: SwitchWorld["services"]["remote"] = (host, ...rest) =>
-      copies.find((server) => server.host === host) ?? w.services.remote(host, ...rest);
+    const known = w.services.remote;
+    if (known === undefined) throw new Error("no servers");
+    const remote: typeof known = (host, ...rest) =>
+      copies.find((server) => server.host === host) ?? known(host, ...rest);
     return { ...w, services: { ...w.services, remote }, web2, w2 };
   }
 

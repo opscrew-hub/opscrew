@@ -542,6 +542,10 @@ describe("the app's server start with a PostgreSQL standby there (057, T5711)", 
     });
   };
 
+  /** `lines` without what they say while a promotion holds the app, as only one with a standby does. */
+  const withoutPromotion = (lines: readonly string[]) =>
+    lines.map((line) => line.replace(/"held promotion "\*\) .*? ;; /g, ""));
+
   it("starts the standby by its own rule, after the pull and before the services' up", () => {
     const plan = withStandby("app");
     const script = switchCommands(plan, []);
@@ -555,7 +559,10 @@ describe("the app's server start with a PostgreSQL standby there (057, T5711)", 
       /^docker compose up -d --no-deps --wait /,
     );
     // Only the rule names the standby: the services' up, the port repair and the setup don't.
-    const others = [...script.slice(0, at), ...script.slice(at + rule.length)].join("\n");
+    const others = withoutPromotion([
+      ...script.slice(0, at),
+      ...script.slice(at + rule.length),
+    ]).join("\n");
     expect(others).not.toMatch(/\bdb\b|db-pooler|standby\.signal/);
   });
 
@@ -564,7 +571,9 @@ describe("the app's server start with a PostgreSQL standby there (057, T5711)", 
       const script = switchCommands(plan, []).join("\n");
       expect(script).not.toContain("standby.signal");
     }
-    expect(switchCommands(withStandby("box-2"), [])).toEqual(switchCommands(withStandby(), []));
+    expect(withoutPromotion(switchCommands(withStandby("box-2"), []))).toEqual(
+      switchCommands(withStandby(), []),
+    );
   });
 });
 

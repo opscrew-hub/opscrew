@@ -856,7 +856,7 @@ describe("controlApp on servers and localhost (T7903)", () => {
       }),
     ).rejects.toMatchObject({
       message: "A database promotion holds the app on server app. Nothing was changed.",
-      hint: "Run the same `opscrew db promote --env staging` again to finish it, then try again.",
+      hint: "Run the same `opscrew db promote` again to finish it, then try again.",
     });
 
     const unreachable = makeFakeHostFactory({
