@@ -397,7 +397,7 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
   it.each(["aws", "azure", "gcp"])("refuses a move to %s plainly (#531)", async (cloud) => {
     move = await moveProject();
     const ctx = move.context();
-    expect(await run(ctx, "retarget", "--to", cloud)).toBe(2);
+    expect(await run(ctx, "retarget", "--to", cloud)).toBe(1);
     expect(ctx.errors).toContain("OpsCrew doesn't move an app to or away from");
     expect(ctx.errors).toContain("opscrew destroy");
     expect(move.events).toEqual([]);
