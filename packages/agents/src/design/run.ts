@@ -319,6 +319,7 @@ import {
   rubyPlanWarnings,
   rubySetFlags,
   rubySettingsOf,
+  rubyUnusedTokenWarning,
 } from "./ruby-runtime";
 import { resolveRuntime } from "./runtime-version";
 import { checkPoolSize, withLoadBalancerCost } from "./scaling";
@@ -2084,6 +2085,12 @@ async function design(
               },
             }),
         set: rubySet,
+        buildSecrets: [
+          ...((basis?.plan ?? previous)?.app.env ?? []),
+          ...(inputs.declared?.app?.env ?? []),
+        ]
+          .filter((variable) => variable.buildSecret === true)
+          .map((variable) => variable.name),
         command: designCommand,
       });
       for (const line of designed.lines) reporter.info(say(line));
@@ -2564,15 +2571,13 @@ async function design(
       // so design says which setting differs, on every run, until it is deleted.
       const dockerfile = plan.app.dockerfile;
       const existing = await readTextIfExists(join(paths.root, ...dockerfile.split("/")));
+      const planned = rubyRuntimeDockerfileOf(facts, plan.app, facts.port ?? 3000, ruby.app);
+      const unused = rubyUnusedTokenWarning(plan.app, planned);
+      if (unused !== undefined) warn(unused);
       const stale =
         existing === undefined
           ? undefined
-          : rubyDockerfileWarning(
-              dockerfile,
-              existing,
-              rubyRuntimeDockerfileOf(facts, plan.app, facts.port ?? 3000, ruby.app),
-              designCommand,
-            );
+          : rubyDockerfileWarning(dockerfile, existing, planned, designCommand);
       if (stale !== undefined) warn(stale);
     }
   }

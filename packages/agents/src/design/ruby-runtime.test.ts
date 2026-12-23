@@ -14,6 +14,7 @@ import {
   rubyDockerfileWarning,
   rubyPlanWarnings,
   rubySetFlags,
+  rubyUnusedTokenWarning,
 } from "./ruby-runtime";
 
 let restore: () => void;
@@ -237,6 +238,9 @@ describe("designRubyBuild", () => {
     expect(proposed(servers())).toBeUndefined();
     expect(proposed({ builder: "own-dockerfile" })).toBeUndefined();
     expect(proposed({ builder: "railpack", chosen: "user" })).toBeUndefined();
+    // The plan refuses OpsCrew's Dockerfile with a build secret it doesn't mount.
+    expect(proposed({ buildSecrets: ["NPM_TOKEN"] })).toBe("puma");
+    expect(proposed({ buildSecrets: ["BUNDLE_GEMS__EXAMPLE__COM"] })).toBeUndefined();
   });
 
   it("proposes and takes nothing while the release gate is empty", () => {
@@ -320,6 +324,37 @@ describe("rubyDockerfileWarning", () => {
   it("names only the runtime for a Dockerfile that isn't OpsCrew's", () => {
     expect(warning("FROM ruby:3.3\n", { rubyRuntime: "puma" })).toContain(
       "than the plan's: app.build.rubyRuntime (not set in the Dockerfile, puma in the plan).",
+    );
+  });
+
+  it("names the npm token's mount when only one of them has it, and a token nothing uses", () => {
+    const facts = makeFacts({ ...RAILS, packageManager: "npm" });
+    const token = [
+      { name: "NPM_TOKEN", secret: true, source: "user" as const, buildSecret: true },
+    ] as DeployPlan["app"]["env"];
+    const write = (env: DeployPlan["app"]["env"], from = facts) =>
+      rubyRuntimeDockerfileOf(
+        from,
+        { build: recorded({ rubyRuntime: "puma", rubyVersion: "3.4" }), env },
+        3000,
+        {
+          framework: "rails",
+          bootsnap: true,
+          assetPipelines: ["jsbundling"],
+          activeStorage: false,
+        },
+      );
+    const compare = (existing: string, planned: string) =>
+      rubyDockerfileWarning("Dockerfile", existing, planned, "opscrew design");
+    expect(compare(write([]), write(token))).toContain(
+      "NPM_TOKEN (not given to the install step in the Dockerfile, marked in the plan)",
+    );
+    expect(compare(write(token), write([]))).toContain("NPM_TOKEN (given to the install step");
+    expect(compare(write(token), write(token))).toBeUndefined();
+    expect(rubyUnusedTokenWarning({ env: token }, write(token))).toBeUndefined();
+    expect(rubyUnusedTokenWarning({ env: [] }, write([]))).toBeUndefined();
+    expect(rubyUnusedTokenWarning({ env: token }, dockerfile({ rubyRuntime: "puma" }))).toContain(
+      "nothing would use it",
     );
   });
 });
