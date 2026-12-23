@@ -191,8 +191,8 @@ const moneyText = (money: { amount: number; currency: string }) =>
 /**
  * Checks `scaling.pool` against the plan it is in: present only when a policy creates servers,
  * at a provider that can hold a token to it, one size for each service, one slot for each server,
- * free names and addresses, and a cost within the cap and the shares it can be compared with.
- * Design and the install compare the rest: other currencies, and the environment's fixed cost.
+ * free names and addresses, and a cost within the cap and the shares, in the prices' currency.
+ * Design and the install add the environment's fixed cost, which may be in another one.
  */
 export function poolIssues(plan: PoolCheckFields): PoolIssue[] {
   const issues: PoolIssue[] = [];
@@ -227,6 +227,16 @@ export function poolIssues(plan: PoolCheckFields): PoolIssue[] {
   const services = [...new Set(created.flatMap((copy) => copy.services))];
   checkSizes(pool, services, issue);
   checkSlots(pool, plan, issue);
+
+  const cap = webOnDemand ? autoscale.monthlyBudgetCap : workerAutoscale?.monthlyBudgetCap;
+  const currency = pool.sizes[0]?.hourlyPrice.currency;
+  if (cap !== undefined && currency !== undefined && cap.currency !== currency) {
+    // Converted at a rate of the day, the cap could be passed. With both policies it is the same.
+    issue(
+      ["scaling", webOnDemand ? "autoscale" : "workerAutoscale", "monthlyBudgetCap", "currency"],
+      `must be ${currency}, as the prices of the pool's servers, not ${cap.currency}: write monthlyBudgetCap and each worker's monthlyShare in ${currency}`,
+    );
+  }
 
   const over = (
     path: (string | number)[],

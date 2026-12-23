@@ -135,35 +135,43 @@ function hourlyOf(cost: CostEstimate): number | undefined {
 
 /**
  * Holds the most the environment can cost against the cap (point 7): its fixed cost, plus every
- * slot's hourly price for the whole month; and each worker's servers against its share. Amounts in
- * another currency are converted at design's fixed rate. Returns the line that says the most.
- * @throws OpsCrewError `INVALID_INPUT` when one is over.
+ * slot's hourly price for the whole month; and each worker's servers against its share. The fixed
+ * cost may be in another currency: it is converted at design's fixed rate, which the line names.
+ * Returns the line that says the most.
+ * @throws OpsCrewError `INVALID_INPUT` when one is over, or the cap is not in the prices' currency.
  */
 function checkPoolCost(plan: PoolInput["plan"]): string | undefined {
   const most = poolMonthlyMost(plan);
   const { autoscale, workerAutoscale } = plan.scaling ?? {};
   const cap = (autoscale ?? workerAutoscale)?.monthlyBudgetCap;
   if (most === undefined || cap === undefined) return undefined;
-  const pool = convertMoney(most, cap.currency);
-  const fixed = convertMoney(plan.cost.monthly, cap.currency);
-  const total = { amount: roundCents(pool.amount + fixed.amount), currency: cap.currency };
+  const { currency } = most;
+  if (cap.currency !== currency) {
+    throw refuse(
+      `monthlyBudgetCap is in ${cap.currency}, but the prices of the pool's servers are in ${currency}: converted, the app could cost more than the cap.`,
+      `Write monthlyBudgetCap and each worker's monthlyShare in ${currency} in opscrew/plan.yaml`,
+    );
+  }
+  const fixed = convertMoney(plan.cost.monthly, currency);
+  const total = { amount: roundCents(most.amount + fixed.amount), currency };
   const hours = `every server on demand running for all ${POOL_HOURS_A_MONTH} hours of a month`;
-  const note = most.currency === cap.currency ? "" : `, ${convertedNote(most)}`;
+  const converted =
+    plan.cost.monthly.currency === currency ? "" : ` (${convertedNote(plan.cost.monthly)})`;
   if (total.amount > cap.amount) {
     throw refuse(
-      `The app can cost up to ${formatMoney(total)} a month (${hours}${note}), over monthlyBudgetCap (${formatMoney(cap)}).`,
+      `The app can cost up to ${formatMoney(total)} a month (${formatMoney(fixed)} for what always runs${converted}, the rest with ${hours}), over monthlyBudgetCap (${formatMoney(cap)}).`,
       "Raise monthlyBudgetCap, name fewer copies or choose a smaller type in opscrew/plan.yaml",
     );
   }
   for (const { worker, monthlyShare } of workerAutoscale?.workers ?? []) {
     const own = poolMonthlyMost(plan, worker);
     if (own === undefined) continue;
-    const cost = convertMoney(own, monthlyShare.currency);
-    if (cost.amount <= monthlyShare.amount) continue;
+    // A share is in the cap's currency.
+    if (own.amount <= monthlyShare.amount) continue;
     throw refuse(
-      `Worker ${worker}'s servers can cost up to ${formatMoney(cost)} a month (${hours}), over its monthlyShare (${formatMoney(monthlyShare)}).`,
+      `Worker ${worker}'s servers can cost up to ${formatMoney(own)} a month (${hours}), over its monthlyShare (${formatMoney(monthlyShare)}).`,
       "Raise its monthlyShare, name fewer copies or choose a smaller type in opscrew/plan.yaml",
     );
   }
-  return `The most the app can cost is ${formatMoney(total)} a month: ${formatMoney(fixed)} for what always runs, and ${formatMoney(pool)} with ${hours}${note}. monthlyBudgetCap is ${formatMoney(cap)}.`;
+  return `The most the app can cost is ${formatMoney(total)} a month: ${formatMoney(fixed)} for what always runs${converted}, and ${formatMoney(most)} with ${hours}. monthlyBudgetCap is ${formatMoney(cap)}.`;
 }
