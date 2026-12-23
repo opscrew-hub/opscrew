@@ -87,19 +87,6 @@ export function workersRecipe(desired: DesiredWorkerScaling, timerIntervalSec: n
   };
 }
 
-/**
- * Shell functions on `$1`, an app's folder: `app_held` is true while a restore, a rotation or a
- * move holds the app (as the start script's `RESTORE_HELD` and `MOVE_HELD_TEST` in iac-templates),
- * and `data_locked` (with the app's name in `$2`) while its encrypted data is locked.
- */
-export const APP_HELD_FNS = `app_held() {
-  [ -e "$1/.snapshots/.held" ] || { [ -e "$1/.move.waiting" ] && [ "$(head -c 64 "$1/.move.waiting" 2>/dev/null)" != copied ]; }
-}
-data_locked() {
-  [ -d "$1/.crypt" ] && [ ! -f "\${OPSCREW_UNLOCKED_DIR:-/run/opscrew/unlocked}/$2" ]
-}
-`;
-
 /** `val(<line>)`: a pretty-printed JSON line's plain value. */
 const AWK_VAL = `function val(l) { sub(/^[^:]*: /, "", l); gsub(/[",]/, "", l); return l }`;
 
@@ -186,12 +173,8 @@ load_worker() {
   W_SERVERS=$(printf '%s' "$1" | tr ',' ' ')
 }
 
-# Nothing to read for while the app is stopped on purpose, its data is locked, a canary runs, deploys
-# are paused, or a restore, a rotation or a move holds the app.
-${APP_HELD_FNS}workers_wait() {
-  [ -f "$APP_DIR/.stopped" ] || [ -f "$APP_DIR/.canary.active" ] || [ -f "$CTRL_DIR/paused" ] || data_locked "$APP_DIR" "$APP" || app_held "$APP_DIR"
-}
-if workers_wait; then exit 0; fi
+# Nothing to read for while something else has the app's containers.
+if app_waits "$APP_DIR" "$APP"; then exit 0; fi
 release_image() { sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" 2>/dev/null | head -n 1; }
 READ_IMAGE=$(release_image)
 [ -n "$READ_IMAGE" ] || exit 0
@@ -204,7 +187,7 @@ BACKLOG_FILE=$(mktemp "$CTRL_DIR/.backlog.XXXXXX")
 trap 'rm -f "$BACKLOG_FILE" "$BACKLOG_FILE.code" "$_copies_tmp"' EXIT
 READINGS=""
 for _r_worker in $WORKER_NAMES; do
-  if workers_wait; then exit 0; fi
+  if app_waits "$APP_DIR" "$APP"; then exit 0; fi
   load_worker "$_r_worker"
   _r_name="opscrew-backlog-$APP-$W"
   TARGET="$W" awk '
@@ -237,9 +220,8 @@ done
 `;
 }
 
-/** Right after the lock and its checks. */
-export const WORKERS_AFTER_LOCK = `if app_held "$APP_DIR"; then exit 0; fi
-# A new release or recipe came while the readings ran: this run ends, the next one reads again.
+/** Right after the lock and the check every controller makes there. */
+export const WORKERS_AFTER_LOCK = `# A new release or recipe came while the readings ran: this run ends, the next one reads again.
 [ "$(release_image)" = "$READ_IMAGE" ] || exit 0
 [ "$(sha_of "$RECIPE_FILE")" = "$EXPECTED_RECIPE_SHA" ] || exit 0
 read_clock
@@ -376,7 +358,7 @@ worker_on() {
   fi
 }
 # Sends worker $1's stop to server $2 and returns: Docker waits the worker's grace period by itself.
-# ${COPY_CONTROL_BUSY_EXIT}: a deploy, a restore or a rotation is at work on that server, which changed nothing.
+# ${COPY_CONTROL_BUSY_EXIT}: a deploy or a hold is at work on that server, which changed nothing.
 send_stop() {
   if [ "$2" = app ]; then
     (

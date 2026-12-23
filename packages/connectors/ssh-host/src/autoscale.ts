@@ -21,10 +21,9 @@ import {
   CONTROLLER_DECISION_SHA256,
   CONTROLLER_DECISION_VERSION,
 } from "@opscrew/controllers";
-import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import { APP_WAITS_FNS, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import {
-  APP_HELD_FNS,
   WORKER_SERVERS_AWK,
   WORKERS_ACT,
   WORKERS_AFTER_LOCK,
@@ -62,10 +61,20 @@ import {
 } from "./types";
 
 /** The autoscale script and units' version: a step never replaces a newer copy on the server. */
-export const AUTOSCALE_SCRIPT_VERSION = 4;
+export const AUTOSCALE_SCRIPT_VERSION = 6;
 
 /** The version installed for a recipe with workers (feature 100); the newest this CLI knows. */
-export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 5;
+export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 7;
+
+/** The file's name in `.controllers`: see {@link FINISHING_COPIES_REL}. */
+const FINISHING_COPIES = "finishing-copies";
+
+/**
+ * In the app's folder on `app`: a line `<worker> <server> <epoch>` per copy that was told to stop on a
+ * server where the plan no longer has it and was still at its job. Docker ends it at its grace
+ * period, so a line counts until that second (UTC) and then says nothing: `opscrew restore` reads it.
+ */
+export const FINISHING_COPIES_REL = `.controllers/${FINISHING_COPIES}`;
 
 /** Default timer interval in seconds (ADR 0042 D1). */
 export const AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC = 60;
@@ -293,16 +302,20 @@ export function autoscaleTimerDropInText(app: string, timerIntervalSec: number):
  *
  * Enforces ADR 0042 D2, D3, D6, D8, and D9:
  * - Verifies recipe and decision bundle SHA-256 against the root-owned unit drop-in before running;
- * - Takes non-blocking `.start.lock` (`flock -n`) and skips silently if locked or canary active;
+ * - Takes non-blocking `.start.lock` (`flock -n`), then skips silently while the app is held, stopped,
+ *   locked, paused or a canary runs ({@link APP_WAITS_FNS});
  * - Observes every declared copy via `opscrew-copy-control` (`status` / `stats`), refusing with
  *   `refused-state` when any copy fails to answer;
  * - Samples `cpu_percent` and `memory_percent` across `app` and active copies (marking a metric
- *   unreported if any active server returns null so scale-in waits);
+ *   unreported if any active server returns null so scale-in waits), and alerts once a server
+ *   without figures has held back a scale-out for the cooldown;
  * - Persists a concurrency lease (`holder`, `expiresAtMs`) under `.start.lock` before invoking the
  *   isolated decision container (`docker run --rm -i --network none --read-only`, no Docker socket);
  * - Double-checks the returned decision independently against the recipe;
  * - Writes `lastScaleAtMs` BEFORE acting so cooldown counts from the attempt even on crash;
- * - On `scale-out`: `start` copy -> wait HTTP health check -> add to `active-copies` ->
+ * - A copy server where a deploy or a hold is at work answers `75`: the copy goes back to how it was,
+ *   the cooldown is not spent and the next run asks again;
+ * - On `scale-out`: `start <the release app runs>` -> wait HTTP health check -> add to `active-copies` ->
  *   `OPSCREW_CONTROLLER_LOCKED=1 .controllers/start.sh upstreams`;
  * - On `scale-in`: remove from `active-copies` -> `start.sh upstreams` -> wait `drainSeconds +
  *   2 * healthCheckIntervalSeconds` -> `stop` copy;
@@ -423,17 +436,16 @@ if [ ! -f "$BUNDLE_FILE" ] || [ "$(sha_of "$BUNDLE_FILE")" != "$EXPECTED_BUNDLE_
   exit 1
 fi
 
+${APP_WAITS_FNS}
 ${w ? workersBeforeLock() : ""}# 2. Coordinate with deploys, snapshots, drills, and crash-loop on .start.lock (ADR 0042 D6).
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
   exit 0
 fi
 
-# Skip while the app is stopped on purpose (079), encrypted data is locked (081), a canary rollout is active, or deploys are paused.
-UNLOCKED_DIR="\${OPSCREW_UNLOCKED_DIR:-/run/opscrew/unlocked}"
-if [ -f "$APP_DIR/.stopped" ] || [ -f "$APP_DIR/.canary.active" ] || [ -f "$CTRL_DIR/paused" ] || { [ -d "$APP_DIR/.crypt" ] && [ ! -f "$UNLOCKED_DIR/$APP" ]; }; then
-  exit 0
-fi
+# Skip while something else has the app's containers: a restore, a rotation, a move, a promotion,
+# opscrew stop (079), locked data (081), a canary or paused deploys.
+if app_waits "$APP_DIR" "$APP"; then exit 0; fi
 
 ${w ? WORKERS_AFTER_LOCK : ""}# 3. Parse verified recipe fields (pure POSIX awk; zero eval).
 recipe_int() {
@@ -543,6 +555,7 @@ PREV_CPU_COOL_MS=""
 PREV_MEM_HOT_MS=""
 PREV_MEM_COOL_MS=""
 PREV_UNREACHABLE_MS=""
+PREV_NO_FIGURES_MS=""
 
 if [ -f "$STATE_FILE" ]; then
   _st_vals=$(awk '
@@ -560,11 +573,11 @@ if [ -f "$STATE_FILE" ]; then
       return ""
     }
     END {
-      printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n", \\
+      printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n", \\
         num("lastScaleAtMs"), str("holder"), num("expiresAtMs"), \\
         num("cpuHotSinceMs"), num("cpuCoolSinceMs"), \\
         num("memHotSinceMs"), num("memCoolSinceMs"), \\
-        num("unreachableSinceMs")
+        num("unreachableSinceMs"), num("noFiguresSinceMs")
     }
   ' "$STATE_FILE")
   PREV_LAST_SCALE_MS=$(printf '%s\\n' "$_st_vals" | sed -n '1p')
@@ -575,7 +588,9 @@ if [ -f "$STATE_FILE" ]; then
   PREV_MEM_HOT_MS=$(printf '%s\\n' "$_st_vals" | sed -n '6p')
   PREV_MEM_COOL_MS=$(printf '%s\\n' "$_st_vals" | sed -n '7p')
   PREV_UNREACHABLE_MS=$(printf '%s\\n' "$_st_vals" | sed -n '8p')
+  PREV_NO_FIGURES_MS=$(printf '%s\\n' "$_st_vals" | sed -n '9p')
 fi
+NEW_NO_FIGURES_MS="$PREV_NO_FIGURES_MS"
 
 # Format a space-separated list of copy names as a JSON array.
 names_to_json_array() {
@@ -612,6 +627,7 @@ write_state() {
   if [ -n "$_ws_mem_hot" ]; then _ws_extra="$_ws_extra,\\"memHotSinceMs\\":$_ws_mem_hot"; fi
   if [ -n "$_ws_mem_cool" ]; then _ws_extra="$_ws_extra,\\"memCoolSinceMs\\":$_ws_mem_cool"; fi
   if [ -n "$_ws_unreach" ]; then _ws_extra="$_ws_extra,\\"unreachableSinceMs\\":$_ws_unreach"; fi
+  if [ -n "$NEW_NO_FIGURES_MS" ]; then _ws_extra="$_ws_extra,\\"noFiguresSinceMs\\":$NEW_NO_FIGURES_MS"; fi
 ${w ? WORKERS_STATE_PART : ""}
   printf '{"armed":true,"cooldownSeconds":%s,"activeStatelessCopies":%s%s}\\n' \\
     "$COOLDOWN_SEC" "$_ws_active_json" "$_ws_extra" > "$_ws_tmp"
@@ -702,22 +718,28 @@ if [ "$ACTIVE_LIST_FILE_PRESENT" = no ]; then
   write_active_copies "$OBSERVED_ACTIVE"
 fi
 
+OBSERVED_TOTAL_COPIES=1
+for _oc_n in $OBSERVED_ACTIVE; do
+  OBSERVED_TOTAL_COPIES=$((OBSERVED_TOTAL_COPIES + 1))
+done
+
 # 5. Sample cpu_percent and memory_percent across app and all active copies (ADR 0042 D8).
 _app_cid=$(docker compose -p "$APP" -f "$APP_DIR/compose.yaml" ps -q app 2>/dev/null | head -n 1 || true)
 _cpu_vals=""
 _mem_vals=""
-_cpu_missing=0
-_mem_missing=0
+# The servers that gave no figure for each metric.
+_cpu_missing=""
+_mem_missing=""
 
 if [ -n "$_app_cid" ]; then
   _app_raw=$(docker stats --no-stream --format '{{.CPUPerc}} {{.MemPerc}}' "$_app_cid" 2>/dev/null | head -n 1 || true)
   _app_cpu=$(printf '%s' "$_app_raw" | awk '{ v=$1; sub(/%$/, "", v); if (v ~ /^[0-9]+(\\.[0-9]+)?$/) print v }')
   _app_mem=$(printf '%s' "$_app_raw" | awk '{ v=$2; sub(/%$/, "", v); if (v ~ /^[0-9]+(\\.[0-9]+)?$/) print v }')
-  if [ -n "$_app_cpu" ]; then _cpu_vals="$_app_cpu"; else _cpu_missing=1; fi
-  if [ -n "$_app_mem" ]; then _mem_vals="$_app_mem"; else _mem_missing=1; fi
+  if [ -n "$_app_cpu" ]; then _cpu_vals="$_app_cpu"; else _cpu_missing=app; fi
+  if [ -n "$_app_mem" ]; then _mem_vals="$_app_mem"; else _mem_missing=app; fi
 else
-  _cpu_missing=1
-  _mem_missing=1
+  _cpu_missing=app
+  _mem_missing=app
 fi
 
 for _ac_name in $OBSERVED_ACTIVE; do
@@ -727,16 +749,16 @@ for _ac_name in $OBSERVED_ACTIVE; do
   _ac_stats=$(copy_ssh "$_ac_addr" "$_ac_port" stats 2>/dev/null || true)
   _ac_cpu=$(printf '%s' "$_ac_stats" | awk '{ if (match($0, /"cpuPercent"[ \\t]*:[ \\t]*[0-9]+(\\.[0-9]+)?/)) { m=substr($0, RSTART, RLENGTH); sub(/^[^:]*:[ \\t]*/, "", m); print m } }')
   _ac_mem=$(printf '%s' "$_ac_stats" | awk '{ if (match($0, /"memoryPercent"[ \\t]*:[ \\t]*[0-9]+(\\.[0-9]+)?/)) { m=substr($0, RSTART, RLENGTH); sub(/^[^:]*:[ \\t]*/, "", m); print m } }')
-  if [ -n "$_ac_cpu" ]; then _cpu_vals="\${_cpu_vals:+$_cpu_vals }$_ac_cpu"; else _cpu_missing=1; fi
-  if [ -n "$_ac_mem" ]; then _mem_vals="\${_mem_vals:+$_mem_vals }$_ac_mem"; else _mem_missing=1; fi
+  if [ -n "$_ac_cpu" ]; then _cpu_vals="\${_cpu_vals:+$_cpu_vals }$_ac_cpu"; else _cpu_missing="\${_cpu_missing:+$_cpu_missing }$_ac_name"; fi
+  if [ -n "$_ac_mem" ]; then _mem_vals="\${_mem_vals:+$_mem_vals }$_ac_mem"; else _mem_missing="\${_mem_missing:+$_mem_missing }$_ac_name"; fi
 done
 
 CPU_AVG=""
 MEM_AVG=""
-if [ "$_cpu_missing" -eq 0 ] && [ -n "$_cpu_vals" ]; then
+if [ -z "$_cpu_missing" ] && [ -n "$_cpu_vals" ]; then
   CPU_AVG=$(printf '%s\\n' "$_cpu_vals" | awk '{ s=0; for(i=1;i<=NF;i++) s+=$i; printf "%.2f", s/NF }')
 fi
-if [ "$_mem_missing" -eq 0 ] && [ -n "$_mem_vals" ]; then
+if [ -z "$_mem_missing" ] && [ -n "$_mem_vals" ]; then
   MEM_AVG=$(printf '%s\\n' "$_mem_vals" | awk '{ s=0; for(i=1;i<=NF;i++) s+=$i; printf "%.2f", s/NF }')
 fi
 
@@ -779,6 +801,23 @@ calc_metric() {
 calc_metric cpu_percent "$CPU_AVG" "$PREV_CPU_HOT_MS" "$PREV_CPU_COOL_MS"
 calc_metric memory_percent "$MEM_AVG" "$PREV_MEM_HOT_MS" "$PREV_MEM_COOL_MS"
 METRICS_JSON="{$METRICS_PARTS}"
+
+# Without a figure from every server a metric doesn't count, so nothing scales out on it. Say so once
+# the servers that do answer would have asked for a copy for the whole cooldown.
+no_figures() { # metric, the servers without one, the other servers' figures; prints them when they hold a copy back
+  [ -n "$2" ] || return 0
+  _nf_high=$(printf '%s\\n' "$TRIGGERS_TABLE" | TARGET="$1" awk '$1 == ENVIRON["TARGET"] { print $2; exit }')
+  [ -n "$_nf_high" ] || return 0
+  if [ -z "$3" ] || printf '%s\\n' "$3" | awk -v hi="$_nf_high" '{ s = 0; for (i = 1; i <= NF; i++) s += $i; exit !(s / NF > hi) }'; then printf '%s\\n' $2; fi
+}
+NO_FIGURES=$({ no_figures cpu_percent "$_cpu_missing" "$_cpu_vals"; no_figures memory_percent "$_mem_missing" "$_mem_vals"; } | awk '!seen[$0]++ { printf "%s%s", (n++ ? ", " : ""), $0 }')
+NEW_NO_FIGURES_MS=""
+if [ -n "$NO_FIGURES" ] && [ "$OBSERVED_TOTAL_COPIES" -lt "$MAX_COPIES" ]; then
+  NEW_NO_FIGURES_MS="\${PREV_NO_FIGURES_MS:-$NOW_MS}"
+  if [ $(( (NOW_MS - NEW_NO_FIGURES_MS) / 1000 )) -ge "$COOLDOWN_SEC" ]; then
+    append_action "refused-state" "No CPU or memory figures come from $NO_FIGURES, so the web copies can't scale out. Check that the app's container runs there, then its Docker." "" true "$EXPECTED_RECIPE_SHA"
+  fi
+fi
 ${w ? 'WEB_ASKED=yes\n}\nif [ "$WEB" = yes ]; then web_observe; fi\n' : ""}
 # 6. Acquire/check concurrency lease in STATE_FILE BEFORE calling the decision container (ADR 0042 D6).
 STATE_LEASE_HOLDER="$HOLDER"
@@ -833,10 +872,6 @@ if [ -z "$DEC_ACTION" ]; then
 fi
 
 # Independent copy-bounds helpers (ADR 0042 D2: decision container is a second check, never the only one).
-OBSERVED_TOTAL_COPIES=1
-for _oc_n in $OBSERVED_ACTIVE; do
-  OBSERVED_TOTAL_COPIES=$((OBSERVED_TOTAL_COPIES + 1))
-done
 is_observed_active() {
   case " $OBSERVED_ACTIVE " in
     *" $1 "*) return 0 ;;
@@ -887,7 +922,15 @@ case "$DEC_ACTION" in
         exit 1
       fi
     fi
-    if ! copy_ssh "$_t_addr" "$_t_port" start >/dev/null 2>&1; then
+    # Only the release app runs starts there, by name: a copy that missed a deploy never serves an old one.
+    _start_code=0
+    copy_ssh "$_t_addr" "$_t_port" "start $(sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" 2>/dev/null | head -n 1)" >/dev/null 2>&1 || _start_code=$?
+    if [ "$_start_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+      # A deploy or a hold is at work there and nothing changed: the next run asks again.
+      release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+      exit 0
+    fi
+    if [ "$_start_code" != 0 ]; then
       release_lease "$OBSERVED_JSON" "$NOW_MS" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS"
       append_action "refused-state" "Starting copy $DEC_ENSURE failed." "" true "$EXPECTED_RECIPE_SHA"
       exit 1
@@ -974,7 +1017,20 @@ case "$DEC_ACTION" in
     _ap=$(copy_addr_port "$DEC_REMOVE")
     _t_addr=\${_ap% *}
     _t_port=\${_ap#* }
-    if ! copy_ssh "$_t_addr" "$_t_port" stop >/dev/null 2>&1; then
+    _stop_code=0
+    copy_ssh "$_t_addr" "$_t_port" stop >/dev/null 2>&1 || _stop_code=$?
+    if [ "$_stop_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+      # A deploy or a hold is at work there, so the copy still runs: it goes back behind the edge.
+      write_active_copies "$OBSERVED_ACTIVE"
+      if ! OPSCREW_CONTROLLER_LOCKED=1 sh "$START_SCRIPT" upstreams >/dev/null 2>&1; then
+        release_lease "$OBSERVED_JSON" "$NOW_MS" "$NEW_CPU_HOT_MS" "" "$NEW_MEM_HOT_MS" ""
+        append_action "refused-state" "Copy $DEC_REMOVE keeps running, as a deploy or a hold is at work there, but putting it back in the front upstreams failed. The next deploy puts it back." "" true "$EXPECTED_RECIPE_SHA"
+        exit 1
+      fi
+      release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+      exit 0
+    fi
+    if [ "$_stop_code" != 0 ]; then
       release_lease "$(names_to_json_array "$NEXT_ACTIVE")" "$NOW_MS" "$NEW_CPU_HOT_MS" "" "$NEW_MEM_HOT_MS" ""
       append_action "refused-state" "Stopping drained copy $DEC_REMOVE failed." "" true "$EXPECTED_RECIPE_SHA"
       exit 1
@@ -1536,11 +1592,14 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
 
 const FAIL_FN = `fail() { echo "$1" >&2; exit "\${2:-1}"; }\n`;
 
-/** Prints the names of the recipe's web copies, one per line. */
-const WEB_COPY_NAMES_AWK = `
+/** Prints the recipe's web copies, one per line: name, address, SSH port. */
+const WEB_COPIES_AWK = `
+  function val(l) { sub(/^[^:]*: /, "", l); gsub(/[",]/, "", l); return l }
   /^  "copies": \\[$/ { c = 1; next }
   /^  \\]/ { c = 0 }
-  c && /^      "name": / { gsub(/^      "name": "|",?$/, ""); print }
+  c && /^      "name": / { name = val($0); next }
+  c && /^      "address": / { addr = val($0); next }
+  c && /^      "sshPort": / { print name " " addr " " val($0) }
 `;
 
 /**
@@ -1548,18 +1607,19 @@ const WEB_COPY_NAMES_AWK = `
  * timer and a run in progress first, then `use_recipe <app>`.
  *
  * - `restore_scaled <app> <web> <workers> [<new recipe>]`: what the installed recipe stopped runs
- *   again, the web copies behind the edge as before and each worker on every server of its own.
+ *   again, the web copies on the release `app` runs, behind the edge as before, and each worker on
+ *   every server of its own.
  *   With a new recipe, only the workers it no longer names. Their lists go first, so any deploy
- *   from then on starts them itself; each start holds the app's start lock, and a worker stays as
- *   it is while a deploy has the lock, the app is stopped, its data is locked, or a restore, a
- *   rotation or a move holds it.
+ *   from then on starts them itself; each start holds the app's start lock, and nothing starts
+ *   while a deploy has the lock, the app is stopped, its data is locked, or a restore, a rotation, a
+ *   move or a promotion holds it.
  * - `stop_left_copies <app> [<new recipe>]`: a worker's copy on a server where the plan no longer has
- *   it is stopped. Fails, with the reason in LEFT_WHY, when a server of the plan didn't take the
- *   stop.
+ *   it is stopped, and one still at its job is written down ({@link FINISHING_COPIES_REL}). Fails,
+ *   with the reason in LEFT_WHY, when a server of the plan didn't take the stop.
  *
  * `opscrew.note=` lines tell the user what was left as it is (`ApplyResult.notes`).
  */
-const RESTORE_SCALED_FN = `${APP_HELD_FNS}note() { printf 'opscrew.note=%s\\n' "$1"; }
+const RESTORE_SCALED_FN = `${APP_WAITS_FNS}note() { printf 'opscrew.note=%s\\n' "$1"; }
 worker_names() { awk '${WORKERS_TABLE_AWK}' "$1" | cut -d ' ' -f 1; }
 scales_worker() { worker_names "$1" | grep -qxF "$2"; }
 worker_servers() { # recipe, worker; its copy servers, without app
@@ -1567,7 +1627,7 @@ worker_servers() { # recipe, worker; its copy servers, without app
 }
 controls_server() { # recipe, server
   if [ -z "$1" ]; then return 1; fi
-  { awk '${WORKER_SERVERS_AWK}' "$1" | cut -d ' ' -f 1; awk '${WEB_COPY_NAMES_AWK}' "$1"; } | grep -qxF "$2"
+  { awk '${WORKER_SERVERS_AWK}' "$1" | cut -d ' ' -f 1; awk '${WEB_COPIES_AWK}' "$1" | cut -d ' ' -f 1; } | grep -qxF "$2"
 }
 has_worker() { # worker; false once it left the plan or is turned off
   if [ "$PLAN_KNOWN" != yes ]; then return 0; fi
@@ -1614,7 +1674,7 @@ SILENT_SERVERS=""
 worker_command() { # server, command; ssh's or the copy command's exit code, and in WC_OUT what it said
   WC_OUT=""
   case "$SILENT_SERVERS " in *" $1 "*) return 255 ;; esac
-  _wc_at=$(awk '${WORKER_SERVERS_AWK}' "$recipe" | TARGET="$1" awk '$1 == ENVIRON["TARGET"] { print $3 " " $2; exit }')
+  _wc_at=$({ awk '${WORKER_SERVERS_AWK}' "$recipe"; awk '${WEB_COPIES_AWK}' "$recipe"; } | TARGET="$1" awk '$1 == ENVIRON["TARGET"] { print $3 " " $2; exit }')
   _wc_try=1
   while :; do
     _wc_code=0
@@ -1632,6 +1692,7 @@ key_refused() { printf '%s\\n' "$WC_OUT" | grep -qxE 'opscrew-copy-control: refu
 # The copy command's own answer on a server where no deploy put the app yet: no copy can run there.
 app_missing() { printf '%s\\n' "$WC_OUT" | grep -qxE 'opscrew-copy-control: refused (app-dir|compose-missing)'; }
 why_not() { # exit code of worker_command
+  if printf '%s\\n' "$WC_OUT" | grep -qxF 'opscrew-copy-control: refused release'; then echo "it has another release than app"; return 0; fi
   if key_refused; then echo "the controller's key there no longer names it"; return 0; fi
   if app_missing; then echo "the app isn't deployed there"; return 0; fi
   case "$1" in
@@ -1640,7 +1701,9 @@ why_not() { # exit code of worker_command
     *) echo "its copy command failed" ;;
   esac
 }
-start_on_app() { # app, worker; ${COPY_CONTROL_BUSY_EXIT}: a deploy has the lock, 76: the app is held
+# Runs a command under the app's start lock. ${COPY_CONTROL_BUSY_EXIT}: a deploy has the lock. 76: nothing may start, as the app is
+# held, stopped on purpose or its data is locked.
+under_lock() { # app, command
   _sa_lock="$APPS_DIR/$1/.start.lock"
   if [ -L "$_sa_lock" ]; then return 1; fi
   if [ ! -e "$_sa_lock" ]; then
@@ -1649,14 +1712,39 @@ start_on_app() { # app, worker; ${COPY_CONTROL_BUSY_EXIT}: a deploy has the lock
   fi
   (
     flock -w "$LOCK_WAIT" 9 || exit ${COPY_CONTROL_BUSY_EXIT}
-    if [ -f "$APPS_DIR/$1/.stopped" ] || app_held "$APPS_DIR/$1" || data_locked "$APPS_DIR/$1" "$1"; then exit 76; fi
-    docker compose -p "$1" -f "$APPS_DIR/$1/compose.yaml" up -d --no-deps --pull never "$2" </dev/null >/dev/null 2>&1 9>&- || exit 1
+    if app_stopped "$APPS_DIR/$1" || app_held "$APPS_DIR/$1" || data_locked "$APPS_DIR/$1" "$1"; then exit 76; fi
+    shift
+    "$@"
   ) 9< "$_sa_lock"
+}
+start_on_app() { # app, worker
+  docker compose -p "$1" -f "$APPS_DIR/$1/compose.yaml" up -d --no-deps --pull never "$2" </dev/null >/dev/null 2>&1 9>&- || return 1
+}
+start_web_copies() { # app; each on the release app runs, and no other
+  _sc_image=$(sed -n 's/^APP_IMAGE=//p' "$APPS_DIR/$1/.env" 2>/dev/null | head -n 1)
+  for _sc_s in $(awk '${WEB_COPIES_AWK}' "$recipe" | cut -d ' ' -f 1); do
+    if [ "$PLAN_KNOWN" = yes ]; then case " $PLAN_SERVERS " in *" $_sc_s "*) ;; *) continue ;; esac; fi
+    _sc_code=0
+    worker_command "$_sc_s" "start $_sc_image" || _sc_code=$?
+    if [ "$_sc_code" != 0 ]; then
+      note "The web copies are no longer scaled, but the one on $_sc_s wasn't started: $(why_not "$_sc_code"). The next deploy starts it."
+    fi
+  done
+}
+restore_web() { # app
+  _rb_code=0
+  under_lock "$1" start_web_copies "$1" || _rb_code=$?
+  case "$_rb_code" in
+    0) ;;
+    ${COPY_CONTROL_BUSY_EXIT}) note "The web copies are no longer scaled, but a deploy or a snapshot is at work, so the stopped ones weren't started. The next deploy starts them." ;;
+    76) note "The web copies are no longer scaled, but the app is stopped, locked or held by a restore, a rotation, a move or a promotion, so the stopped ones weren't started. They start with the app or its next deploy." ;;
+    *) note "The web copies are no longer scaled, but the stopped ones weren't started. The next deploy starts them." ;;
+  esac
 }
 restore_worker() { # app, worker
   if ! has_worker "$2"; then return 0; fi
   _rw_code=0
-  start_on_app "$1" "$2" || _rw_code=$?
+  under_lock "$1" start_on_app "$1" "$2" || _rw_code=$?
   case "$_rw_code" in
     0) ;;
     ${COPY_CONTROL_BUSY_EXIT})
@@ -1664,7 +1752,7 @@ restore_worker() { # app, worker
       note "Worker $2 is no longer scaled, but a deploy or a snapshot is at work, so its stopped copies weren't started. The next deploy starts them."
       return 0 ;;
     76)
-      note "Worker $2 is no longer scaled, but the app is stopped, locked or held by a restore, a rotation or a move, so its stopped copies weren't started. They start with the app or its next deploy."
+      note "Worker $2 is no longer scaled, but the app is stopped, locked or held by a restore, a rotation, a move or a promotion, so its stopped copies weren't started. They start with the app or its next deploy."
       return 0 ;;
     *) note "Worker $2 is no longer scaled, but its copy on app didn't start. The next deploy starts it." ;;
   esac
@@ -1684,7 +1772,16 @@ still_runs() { # server, worker; after its stop: says so while the copy ends its
     if [ "$_sr_code" = 0 ]; then case "$WC_OUT" in *'"running":0,'*) return 0 ;; esac; fi
     if [ "$_sr_try" -lt 3 ]; then sleep 2; fi
   done
-  note "Worker $2 still finishes its current job on $1, where the plan no longer has it, then it stops. Wait for that before you restore a snapshot."
+  # On \`app\`, for \`opscrew restore\`: the server may leave the plan, and Docker ends the copy at its
+  # grace period in any case, so the line counts until then and no longer.
+  _sr_grace=$(awk '${WORKERS_TABLE_AWK}' "$recipe" | TARGET="$2" awk '$1 == ENVIRON["TARGET"] { print $9; exit }')
+  _sr_file="$ctrl/${FINISHING_COPIES}"
+  _sr_tmp=$(mktemp "$ctrl/.finishing.XXXXXX")
+  if [ -f "$_sr_file" ] && [ ! -L "$_sr_file" ]; then grep -v "^$2 $1 " "$_sr_file" > "$_sr_tmp" || true; fi
+  printf '%s %s %s\\n' "$2" "$1" "$(( $(date -u +%s) + \${_sr_grace:-0} + 60 ))" >> "$_sr_tmp"
+  chmod 0644 "$_sr_tmp"
+  mv -f "$_sr_tmp" "$_sr_file"
+  note "Worker $2 still finishes its current job on $1, where the plan no longer has it, then it stops. Until then \\\`opscrew restore\\\` refuses."
 }
 stop_left_copies() { # app, [new recipe]
   for _sl in $(left_copies "\${2:-}"); do
@@ -1735,15 +1832,7 @@ restore_scaled() {
   fi
   # ADR 0042 D10: start every stopped copy and put all copies back in front upstreams.
   if [ "$2" = yes ] && [ -f "$recipe" ] && [ ! -L "$recipe" ] && [ -f "$key" ] && [ ! -L "$key" ] && [ -f "$kh" ] && [ ! -L "$kh" ]; then
-    awk '
-      /^  "copies": \\[/ { in_c = 1; next }
-      in_c && /^  \\]/ { in_c = 0; next }
-      in_c && /"address":/ { v=$0; sub(/^.*:[ \\t]*"/, "", v); sub(/",?[ \\t]*$/, "", v); addr=v }
-      in_c && /"sshPort":/ { v=$0; sub(/^.*:[ \\t]*/, "", v); sub(/,?[ \\t]*$/, "", v); port=v; if (addr != "") { print addr " " port; addr=""; port="" } }
-    ' "$recipe" | while IFS=' ' read -r c_addr c_port || [ -n "$c_addr" ]; do
-      [ -n "$c_addr" ] || continue
-      ssh -n -i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$kh" -o ConnectTimeout=10 -p "$c_port" "deploy@$c_addr" start >/dev/null 2>&1 || true
-    done
+    restore_web "$1"
   fi
   # Every copy of every worker that is no longer scaled runs again too (feature 100).
   if [ "$3" = yes ] && [ -f "$recipe" ] && [ ! -L "$recipe" ] && grep -q '^  "workers": {$' "$recipe"; then

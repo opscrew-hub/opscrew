@@ -34,6 +34,7 @@ export * from "./crypto/x509";
 export * from "./env";
 export * from "./errors";
 export * from "./exec";
+export * from "./holds";
 export * from "./http";
 export * from "./key-permissions";
 export * from "./mesh";
