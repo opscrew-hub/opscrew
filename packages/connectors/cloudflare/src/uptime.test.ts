@@ -177,7 +177,8 @@ describe("an environment whose repository has another address than before (102)"
       hostname: `h${i}.example.com`,
       healthPath: "/",
     }));
-    expect(planUptime(read, moving()).findings).toEqual([]);
+    const former = { id: SHOP, hostnames: ["h0.example.com"] };
+    expect(planUptime(read, moving({ former })).findings).toEqual([]);
     expect(planUptime(read, wanting(MOVED)).findings.map((f) => f.code)).toEqual([
       "too-many-hostnames",
     ]);
