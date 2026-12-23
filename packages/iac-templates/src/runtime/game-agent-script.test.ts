@@ -76,6 +76,8 @@ let attachStatus = 101;
 let stdin: string[] = [];
 /** The game container's environment in its inspect (`NAME=value` each). */
 let gameEnv: string[] = [];
+/** The game container's `State.StartedAt`; no time at all by default. */
+let gameStart = "t";
 
 const at = (path: string) => `${root}/${path}`;
 /** A file's text, or undefined when no file is there (a folder in its place counts as none). */
@@ -104,7 +106,7 @@ async function fakeDocker(socket: string): Promise<void> {
       res.end(
         JSON.stringify({
           Image: "sha256:game",
-          State: { Running: running, Status: running ? "running" : "exited", StartedAt: "t" },
+          State: { Running: running, Status: running ? "running" : "exited", StartedAt: gameStart },
           Config: { Env: gameEnv },
         }),
       );
@@ -204,6 +206,7 @@ beforeEach(async () => {
   attachStatus = 101;
   stdin = [];
   gameEnv = [];
+  gameStart = "t";
   const socket =
     process.platform === "win32"
       ? `\\\\.\\pipe\\opscrew-game-agent-${randomBytes(6).toString("hex")}`
@@ -930,6 +933,42 @@ describe("the game-server agent's config-edit", () => {
   });
 });
 
+describe("the game-server agent's status times (feature 101)", () => {
+  const NOW = "2026-12-23T10:00:00.250Z";
+  const STATUS = { requestId: "t-1", action: "status" };
+  const base = { ok: true, requestId: "t-1", image: "sha256:game", at: NOW };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(NOW) });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("carries the agent's clock and the running container's start, as Docker gives it", async () => {
+    gameStart = "2026-12-23T09:00:00.123456789Z";
+    for (const script of [renderGameAgentScript(), renderGameAgentScript({ query: true })]) {
+      const agent = await loadAgent(script);
+      expect(await agent.handleAction(BOUNDS, STATUS)).toEqual({
+        ...base,
+        status: "running",
+        startedAt: gameStart,
+      });
+    }
+  });
+
+  it("leaves the start out for a stopped game and for a start Docker doesn't know", async () => {
+    const agent = await loadAgent();
+    for (const unknown of ["0001-01-01T00:00:00Z", "t", ""]) {
+      gameStart = unknown;
+      expect(await agent.handleAction(BOUNDS, STATUS)).toEqual({ ...base, status: "running" });
+    }
+    gameStart = "2026-12-23T09:00:00Z";
+    await agent.handleAction({ ...BOUNDS, allowedActions: ["stop"] }, { action: "stop" });
+    expect(await agent.handleAction(BOUNDS, STATUS)).toEqual({ ...base, status: "exited" });
+  });
+});
+
 describe("the game-server agent's game-update", () => {
   it.each([
     "config-lgsm/x/common.cfg",
@@ -1052,7 +1091,7 @@ describe("the game-server agent's game-update", () => {
     expect(audit().at(-1)).not.toHaveProperty("updateRequestId");
   });
 
-  it("leaves no temp file behind when writing the request fails, and both writers share writeAtomic", async () => {
+  it("leaves no temp file behind when writing the request fails, and every writer shares writeAtomic", async () => {
     // A folder where the request goes: the rename into place fails after the temp file is written.
     mkdirSync(at(`game-control/${GAME_AGENT_UPDATE_REQUEST_FILE}/held`), { recursive: true });
     const agent = await loadAgent();
@@ -1068,10 +1107,10 @@ describe("the game-server agent's game-update", () => {
     ]);
     // The game started again and found no request file: only the folder in its place.
     expect(atStart.map((start) => start.request)).toEqual([undefined]);
-    // One temp-file writer, used by the update request and the config edit.
+    // One temp-file writer, used by the update request, the config edit and the pin.
     const script = renderGameAgentScript();
     expect(script.match(/\.tmp-/g)).toHaveLength(1);
-    expect(script.match(/writeAtomic\(/g)).toHaveLength(3);
+    expect(script.match(/writeAtomic\(/g)).toHaveLength(4);
   });
 
   it("refuses a request id that is not one safe line, or a missing control folder, before stopping the game", async () => {
@@ -1745,6 +1784,7 @@ describe("the game-server agent's game query in status (feature 090)", () => {
       requestId: "q-1",
       status: "running",
       image: "sha256:game",
+      at: expect.any(String),
       query: {
         v: 1,
         protocol: "a2s",
@@ -1801,7 +1841,7 @@ describe("the game-server agent's game query in status (feature 090)", () => {
     });
     const { query: _, ...rest } = reply;
     const legacy = await (await loadAgent()).handleAction(STATUS, status("q-3"));
-    expect(rest).toEqual(legacy);
+    expect(rest).toEqual({ ...legacy, at: expect.any(String) });
     expect(audit().at(-2)).toMatchObject({ query: "unavailable", outcome: "ok" });
   });
 
@@ -1933,7 +1973,7 @@ describe("the game-server agent's game query in status (feature 090)", () => {
     const reply = await (await loadQuery()).handleAction(STATUS, status("q-15"));
     const queryAudit = audit().at(-1);
     const legacy = await (await loadAgent()).handleAction(STATUS, status("q-15"));
-    expect(reply).toEqual(legacy);
+    expect(reply).toEqual({ ...legacy, at: expect.any(String) });
     expect(reply).not.toHaveProperty("query");
     expect({ ...queryAudit, ts: "" }).toEqual({ ...audit().at(-1), ts: "" });
     expect(game.datagrams).toEqual([]);
