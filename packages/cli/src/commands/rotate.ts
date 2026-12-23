@@ -543,6 +543,7 @@ async function rotateServicesOf(
   return (
     await rotateSiteAppSecrets(deps, plan, names, {
       github: { ...github(), api },
+      services: provision,
       ...(undo ? { undo: true } : {}),
     })
   ).copy;

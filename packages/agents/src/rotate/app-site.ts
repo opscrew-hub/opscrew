@@ -27,9 +27,12 @@ import {
 } from "@opscrew/iac-templates";
 import { type DeployPlan, isServerlessTarget } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { type RunningReads, runningInputs } from "../promote/running";
 import { moveInProgress, requireNoCloudflareMove } from "../provision/guard";
 import { deploySecretPlace, type SecretPlace, setSecretAt } from "../provision/secrets";
+import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { requestApproval } from "../shared/approvals";
@@ -71,8 +74,11 @@ export interface SiteRotationOptions {
       | "deleteActionsSecret"
       | "dispatchWorkflow"
       | "waitForWorkflowRun"
-    >;
+    > &
+      RunningReads;
   };
+  /** Cloudflare's API, which says what a promoted site runs (default: `CLOUDFLARE_API_TOKEN`'s). */
+  services?: Pick<ProvisionServices, "sharedCloudflare">;
   /** `--undo`: puts the old values of the unfinished rotation back instead. */
   undo?: boolean;
 }
@@ -220,15 +226,15 @@ async function deploy(
   deps: PhaseDeps,
   plan: DeployPlan,
   github: SiteRotationOptions["github"],
-  input: { again: string; hash: string; words: Words },
+  input: { again: string; hash: string; words: Words; inputs: Record<string, string> },
 ): Promise<void> {
   const workflowFile = posix.basename(plan.cicd.workflowPath);
-  const { branch } = plan.cicd;
+  const branch = workflowBranch(plan, github.defaultBranch);
   deps.reporter.step(`Starting ${workflowFile} on ${branch}, which ${input.words.deploys}`);
   const run = await dispatchAndFollow(deps, github, {
     workflowFile,
     ref: branch,
-    inputs: {},
+    inputs: input.inputs,
     target: deps.paths.environment,
     command: input.again,
     detail: `${workflowFile} on ${branch}: the deploy of the app's rotated secrets (rotation ${input.hash})`,
@@ -338,6 +344,14 @@ export async function rotateSiteAppSecrets(
     step: began?.step ?? "planned",
     target: "site",
   };
+  // What the deploy puts live, before anything is kept, asked or changed.
+  const inputs = await runningInputs(deps, plan, options.github, options.services ?? {}, {
+    unchanged: "Nothing was changed.",
+    again: options.undo === true ? `${again} --undo` : again,
+  });
+  const workflowFile = posix.basename(plan.cicd.workflowPath);
+  const branch = workflowBranch(plan, options.github.defaultBranch);
+  const on = `${workflowFile} on ${branch}${followsBranch(plan) ? "" : ", with the version it runs now"}`;
   // Kept before the approval, so a run approved by the hash shown reuses the same values.
   await keepPendingRotation(deps, pending);
   const repository = `${options.github.owner}/${options.github.repo}`;
@@ -364,7 +378,12 @@ export async function rotateSiteAppSecrets(
     try {
       deps.reporter.step(`Putting the old values back in ${words.owner}'s GitHub secrets`);
       await setSecrets(deps, options.github, appValues, secrets, "old");
-      await deploy(deps, plan, options.github, { again: `${again} --undo`, hash, words });
+      await deploy(deps, plan, options.github, {
+        again: `${again} --undo`,
+        hash,
+        words,
+        inputs,
+      });
     } catch (error) {
       throw stopped(error, again, true);
     }
@@ -383,7 +402,7 @@ export async function rotateSiteAppSecrets(
       `New values made on this computer replace those of ${listText(named)} in ${environment}; neither the old nor the new ones are ever shown.`,
       ...(rcon ? [] : appSecretLines(appValues)),
       `1. ${secretsText} ${secrets.length === 1 ? "is" : "are"} replaced with the new values, encrypted on this computer before upload.`,
-      `2. ${rcon ? "The" : "The site's"} deploy (${posix.basename(plan.cicd.workflowPath)} on ${plan.cicd.branch}) is started and followed to its end: ${words.after}${rcon ? `.${RCON_RESTART}` : " from then on."}`,
+      `2. ${rcon ? "The" : "The site's"} deploy (${on}) is started and followed to its end: ${words.after}${rcon ? `.${RCON_RESTART}` : " from then on."}`,
       "3. The new values become the app's own on this computer, the rotation is recorded, and the recovery copy is refreshed.",
       `The old values stay on this computer until the deploy passed: if a step fails, \`${again}\` goes on, and \`${again} --undo\` puts the old values back.`,
       `Rotation hash: ${hash}`,
@@ -400,7 +419,7 @@ export async function rotateSiteAppSecrets(
   try {
     deps.reporter.step(`Replacing ${words.owner}'s GitHub secrets with the new values`);
     await setSecrets(deps, options.github, appValues, secrets, "new");
-    await deploy(deps, plan, options.github, { again, hash, words });
+    await deploy(deps, plan, options.github, { again, hash, words, inputs });
   } catch (error) {
     throw stopped(error, again, false);
   }

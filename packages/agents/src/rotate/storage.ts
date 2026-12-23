@@ -27,6 +27,8 @@ import { copyServerEnvSecrets } from "@opscrew/iac-templates";
 import { appCopyServers, type DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { workflowBranch } from "../environments/branches";
+import { type RunningReads, runningInputs } from "../promote/running";
 import type { ExtraOwnServerRun, OwnServerRun } from "../provision/own";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import { serverForNetwork } from "../provision/servers";
@@ -131,21 +133,22 @@ export async function readPendingStorageRotation(
 /**
  * Updates only the given `STORAGE_*` entries in `OPSCREW_APP_ENV` (and each app copy server's
  * env secret, preserving any provider bucket key), stores the secrets in GitHub, updates the
- * local app-values record, and dispatches the deploy workflow to health (B1, B2, F1, F2).
+ * local app-values record, and dispatches the deploy workflow to health (B1, B2, F1, F2), of the
+ * version it runs now for an environment that takes only promotions.
  * Never rotates unrelated app secrets.
  */
 export async function pushStorageEnvAndRedeploy(
   deps: PhaseDeps,
   plan: DeployPlan,
   github: DispatchRepository & {
-    api: Parameters<typeof setSecretAt>[1]["api"];
+    api: Parameters<typeof setSecretAt>[1]["api"] & RunningReads;
     environment?: string;
   },
   updates: Readonly<Record<string, string>>,
   options: {
     command: string;
     detail: string;
-    services?: Pick<ProvisionServices, "askStorageKey" | "objectStorage">;
+    services?: Pick<ProvisionServices, "askStorageKey" | "objectStorage" | "remote">;
   },
 ): Promise<Date> {
   const recorded = await readAppValues(deps);
@@ -204,6 +207,12 @@ export async function pushStorageEnvAndRedeploy(
     }
   }
 
+  // What the deploy puts live: a promoted environment's needs the version it runs named.
+  const inputs = await runningInputs(deps, plan, github, options.services ?? {}, {
+    unchanged: "Nothing in GitHub was changed.",
+    again: options.command,
+  });
+
   await setSecretAt(deps, github, deploySecretPlace(plan, "OPSCREW_APP_ENV"), text);
   for (const copy of copySecrets) {
     await setSecretAt(deps, github, deploySecretPlace(plan, copy.name), copy.text);
@@ -212,12 +221,12 @@ export async function pushStorageEnvAndRedeploy(
   await recordAppEnvText(deps, plan, appEnvText(nextRecordedApp));
 
   const workflowFile = posix.basename(plan.cicd.workflowPath);
-  const { branch } = plan.cicd;
+  const branch = workflowBranch(plan, github.defaultBranch);
   deps.reporter.step(`Starting ${workflowFile} on ${branch} with the rotated storage credentials`);
   const run = await dispatchAndFollow(deps, github, {
     workflowFile,
     ref: branch,
-    inputs: {},
+    inputs,
     target: deps.paths.environment,
     command: options.command,
     detail: options.detail,

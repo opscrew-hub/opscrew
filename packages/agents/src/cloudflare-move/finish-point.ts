@@ -33,9 +33,9 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
-import { followsBranch, onWorkflowBranch } from "../environments/branches";
+import { onWorkflowBranch } from "../environments/branches";
 import { moveShell } from "../move/shells";
-import { imageInputs } from "../promote/redeploy";
+import { runningInputs } from "../promote/running";
 import { originTlsSecret } from "../provision/origin-tls";
 import {
   type PlannedStacks,
@@ -46,7 +46,6 @@ import { recordedEdge } from "../provision/render";
 import { deploySecretPlace, placeText } from "../provision/secrets";
 import { offsiteEnvFile, offsiteValues } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
-import { readDeployed } from "../retarget/server-ops";
 import { runDeployWorkflow } from "../retarget/site-steps";
 import { type AppValues, withAppEnv } from "../rotate/app-values";
 import { knownRecipients } from "../secrets/store";
@@ -377,45 +376,19 @@ async function runDeploy(
  * the image its server runs for one that takes only promotions, read before anything is asked or
  * stored.
  */
-async function deployInputs(
+function deployInputs(
   session: MoveSession,
   environment: MoveEnvironment,
 ): Promise<Record<string, string>> {
-  const { plan, environment: name } = environment;
-  if (followsBranch(plan)) return {};
-  const deps = environmentDeps(session, environment);
-  const where = serverWords(plan);
-  const words = {
-    where,
-    unchanged: "Nothing was changed.",
-    hint: `Deploy a version of the app there first (\`opscrew promote --to ${name}\`), then run \`${session.command}\` again.`,
-  };
-  const { remote } = await moveShell(deps, plan, session.services, APP_SERVER);
-  const { image } = await readDeployed(remote, {
-    folder: appDir(plan),
-    redact: (text) => deps.redactor.redact(text),
-  }).catch((error: unknown) => {
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      replaceNames(
-        `OpsCrew could not read which version of the app runs on ${where}: ${reasonOf(error)}. ${words.unchanged}`,
-        [remote.host],
-        where,
-      ),
-      {
-        hint: `Check that ${where} is on and reachable (\`opscrew status\`), then run \`${session.command}\` again.`,
-      },
-    );
-  });
-  if (image === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `OpsCrew cannot tell which version of the app runs on ${where} (its last deploy left no image there by digest), and ${name} takes only the images \`opscrew promote\` deploys. ${words.unchanged}`,
-      { hint: words.hint },
-    );
-  }
+  const { plan } = environment;
   const { owner, repo } = session.github;
-  return imageInputs(deps, { api: session.githubApi, owner, repo }, plan, image, words);
+  return runningInputs(
+    environmentDeps(session, environment),
+    plan,
+    { api: session.githubApi, owner, repo },
+    session.services,
+    { server: serverWords(plan), unchanged: "Nothing was changed.", again: session.command },
+  );
 }
 
 /** Step 1 on a server: B's deploy secrets in one approval, then one deploy. */
