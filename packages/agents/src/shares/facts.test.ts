@@ -33,7 +33,7 @@ import {
   sealFacts,
   writeFactsFile,
 } from "./facts";
-import type { FirstAppDeps } from "./first-app";
+import { type FirstAppDeps, firstAppView } from "./first-app";
 import { firstAppPaths } from "./reference";
 
 type Refusal = { code: string; message: string; hint?: string };
@@ -202,7 +202,7 @@ describe("exportFacts", () => {
     await exportRefuses(project, /^"shop" is in the middle of a move to another server/);
   });
 
-  it("refuses a bare-metal LinuxGSM game server", async () => {
+  it("exports a native LinuxGSM game's server, for a second app without web only (094)", async () => {
     const base = testPlan({ deployed: true });
     const { port: _port, healthPath: _healthPath, ...app } = base.app;
     const plan = DeployPlanSchema.parse({
@@ -216,7 +216,15 @@ describe("exportFacts", () => {
       gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
     });
     const project = await sharedServerProject({ plan });
-    await exportRefuses(project, /^"game" runs a bare-metal LinuxGSM game server/);
+    const facts = await exportFacts(firstDeps(project));
+    expect(facts.plan.gameServer).toEqual(plan.gameServer);
+    const web = testPlan({ domain: "landing.example.com" });
+    await expect(firstAppView(firstDeps(project), { facts }, web)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/^"game" serves no web \(it is a native game\)/),
+    });
+    const { login } = await firstAppView(firstDeps(project), { facts }, plan);
+    expect(login).toEqual(facts.login);
   });
 
   it("refuses an app that is not provisioned", async () => {
