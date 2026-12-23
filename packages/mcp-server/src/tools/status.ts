@@ -211,7 +211,7 @@ export function registerStatusTool(
     {
       title: "OpsCrew status",
       description:
-        "Show where the project stands (phases, files, settings, component states and figures, versions, snapshots, alerts, certificates, network, moves) and the next step. Read-only. Rollbacks, VPN devices and moves stay in the user's terminal: `npx opscrew rollback`, `npx opscrew vpn add|grant`, `npx opscrew retarget`.",
+        "Show where the project stands (phases, files, settings, component states and figures, versions, snapshots, alerts, certificates, network, moves) and the next step. Read-only. opscrew_rollback rolls back; VPN devices and moves stay in the user's terminal: `npx opscrew vpn add|grant`, `npx opscrew retarget`.",
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

@@ -111,6 +111,18 @@ async function onCpanel(
 const lines = (deps: TestPhaseDeps) => deps.reporter.lines.map((line) => line.message);
 
 describe("design on a cPanel account", () => {
+  it("records its option and keeps it on a later design with no terminal (feature 098)", async () => {
+    const { deps } = await onCpanel("php-plain-mysql");
+    expect((await runDesign(deps, { reuseRecorded: true })).plan.designOption).toBe(
+      "hosting-cpanel",
+    );
+    const again = await runDesign(deps, { reuseRecorded: true });
+    expect(again).toMatchObject({
+      keptRecorded: true,
+      plan: { designOption: "hosting-cpanel" },
+    });
+  });
+
   it("fills the target from the app and the account, at no price", async () => {
     const { deps, fake } = await onCpanel("php-plain-mysql");
     const result = await runDesign(deps);

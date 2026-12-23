@@ -38,6 +38,7 @@ import { backgroundJobsWarning } from "../design/background-jobs";
 import { type CodeChange, readScanReport } from "../design/code-changes";
 import { filesInBuildContext, patchDockerignore, patchEnvExample } from "../design/dockerignore";
 import { releaseCommandNote } from "../design/release";
+import { rubyBuiltApp } from "../design/ruby-runtime";
 import { scanSecrets } from "../provision/checklist";
 import {
   githubClientFromToken,
@@ -362,22 +363,23 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     );
   }
 
-  // A Python runtime's Dockerfile is OpsCrew's own to write (feature 084): the server's command,
-  // its user and its workers' sizing are the renderer's, never the Code-change agent's. So for
-  // such a plan the files OpsCrew writes itself are rendered here, before the branch is made,
+  // A Python or Ruby runtime's Dockerfile is OpsCrew's own to write (features 084 and 085): the
+  // server's command, its user and its workers' sizing are the renderer's, never the Code-change
+  // agent's. So for such a plan the files OpsCrew writes itself are rendered here, before the branch is made,
   // whenever one of them is pending (the Dockerfile is rendered with each), and what the renderer
   // refuses stops adapt with nothing touched.
-  const pythonRuntime =
-    builder === "generated-dockerfile" ? plan.app.build?.pythonRuntime : undefined;
-  let pythonRendered: RenderedFile[] | undefined;
+  const runtimeField = (["pythonRuntime", "rubyRuntime"] as const).find(
+    (field) => builder === "generated-dockerfile" && plan.app.build?.[field] !== undefined,
+  );
+  let runtimeRendered: RenderedFile[] | undefined;
   if (
-    pythonRuntime !== undefined &&
+    runtimeField !== undefined &&
     plan.codeChanges.some(
       (change) => change.status === "pending" && DETERMINISTIC[change.kind] !== undefined,
     )
   ) {
     try {
-      pythonRendered = await renderDockerFiles(deps, facts, plan, {
+      runtimeRendered = await renderDockerFiles(deps, facts, plan, {
         dockerfile: true,
         warn,
         root: paths.root,
@@ -387,7 +389,7 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         say(
-          `opscrew/plan.yaml sets pythonRuntime "${pythonRuntime}", and OpsCrew can't write its Dockerfile for this app: ${error.message} OpsCrew did not touch anything.`,
+          `opscrew/plan.yaml sets ${runtimeField} "${plan.app.build?.[runtimeField]}", and OpsCrew can't write its Dockerfile for this app: ${error.message} OpsCrew did not touch anything.`,
         ),
         {
           hint: "Run `opscrew design` again: it says what to change in the app's code. Or build the image with your own Dockerfile (app.build.builder own-dockerfile).",
@@ -428,10 +430,10 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
       templated.push(change);
     }
   }
-  // A Python runtime's files were rendered before the branch was made, so nothing here can
+  // A Python or Ruby runtime's files were rendered before the branch was made, so nothing here can
   // leave its Dockerfile to the Code-change agent.
-  let rendered: RenderedFile[] = pythonRendered ?? [];
-  if (templated.length > 0 && pythonRendered === undefined) {
+  let rendered: RenderedFile[] = runtimeRendered ?? [];
+  if (templated.length > 0 && runtimeRendered === undefined) {
     try {
       rendered = await renderDockerFiles(deps, facts, plan, {
         dockerfile: noDockerfile === undefined,
@@ -461,7 +463,12 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
         const existing = (await readTextIfExists(join(paths.root, change.path))) ?? "";
         projectFiles ??= listProjectFiles(paths.root).then((r) => r.files);
         const contextFiles = filesInBuildContext(await projectFiles, plan.app.buildContext);
-        const patched = patchDockerignore(existing, contextFiles);
+        // A registry's token stays out of OpsCrew's Ruby image (085), as in the file it would write.
+        const keepOut =
+          runtimeField === "rubyRuntime"
+            ? (await rubyBuiltApp(paths.root, facts)).npmTokenFiles
+            : undefined;
+        const patched = patchDockerignore(existing, contextFiles, keepOut);
         const conflictNote =
           patched.conflicts.length > 0
             ? `${change.path} has custom negation rules that conflict with OpsCrew's protective exclusions (${patched.conflicts.join(", ")}); OpsCrew left those untouched. Those files still go into the image; remove the \`!\` line if they hold secrets.`

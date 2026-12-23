@@ -1,8 +1,7 @@
-// Feature 085's Ruby runtime build fields and the release gate on `rubyRuntime` (T8502), with the
-// gate as this release ships it: empty. The matrix's rules, with every runtime let through the
-// gate, are in ruby-runtime-matrix.test.ts.
+// Feature 085's Ruby runtime build fields and the release gate on `rubyRuntime` (T8502). The
+// matrix's rules, with every runtime let through the gate, are in ruby-runtime-matrix.test.ts.
 import { readFile } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
   AppBuildSchema,
@@ -15,6 +14,7 @@ import {
   serializeArtifact,
 } from "./index";
 import { RUBY_BUILD_FIELDS } from "./ruby-runtime";
+import { setEnabledRubyRuntimesForTests } from "./ruby-runtime-gate";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
 const fixtureText = () => readFile(new URL("plan.yaml", FIXTURES), "utf8");
@@ -37,10 +37,61 @@ const NONE_ENABLED =
   "can't be set yet: no Ruby runtime is available in this release (none has passed its smoke tests on amd64 and arm64); remove rubyRuntime, and the app builds as it does today";
 
 describe("ENABLED_RUBY_RUNTIMES", () => {
-  it("names the three runtimes OpsCrew knows, and lets none through yet", () => {
+  it("names the three runtimes OpsCrew knows, and lets every one through, in that order", () => {
     expect(RUBY_RUNTIMES).toEqual(["puma", "puma-thruster", "falcon"]);
-    expect(ENABLED_RUBY_RUNTIMES).toEqual([]);
+    expect(ENABLED_RUBY_RUNTIMES).toEqual([...RUBY_RUNTIMES]);
   });
+
+  it("takes every runtime in the plan's build, and names them all for another value", async () => {
+    const plan = await validPlan();
+    const withRuntime = (rubyRuntime: string) =>
+      DeployPlanSchema.safeParse({
+        ...plan,
+        app: { ...plan.app, build: { ...build, builder: "generated-dockerfile", rubyRuntime } },
+      });
+    for (const rubyRuntime of RUBY_RUNTIMES) {
+      const result = withRuntime(rubyRuntime);
+      expect(result.error?.issues, rubyRuntime).toBeUndefined();
+      expect(result.data?.app.build?.rubyRuntime).toBe(rubyRuntime);
+    }
+    expect(issuesOf(withRuntime("unicorn"))).toEqual([
+      {
+        path: "app.build.rubyRuntime",
+        message: 'must be one of "puma", "puma-thruster", "falcon"',
+      },
+    ]);
+  });
+
+  it("takes every runtime in opscrew/declared.yaml too", () => {
+    for (const rubyRuntime of RUBY_RUNTIMES) {
+      const parsed = DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        app: { build: { rubyRuntime } },
+      });
+      expect(parsed.app?.build?.rubyRuntime).toBe(rubyRuntime);
+    }
+  });
+
+  it("publishes the runtimes in the JSON schemas, and the Ruby versions", async () => {
+    for (const file of ["plan.schema.json", "declared.schema.json"]) {
+      const text = await readFile(new URL(`../schemas/${file}`, import.meta.url), "utf8");
+      expect(text, file).toMatch(
+        /"rubyRuntime": \{[^}]*"enum": \["puma", "puma-thruster", "falcon"\]/,
+      );
+      expect(text, file).toContain('"enum": ["3.3", "3.4", "4.0"]');
+      for (const field of Object.keys(RUBY_BUILD_FIELDS)) {
+        expect(text, `${field} in ${file}`).toContain(`"${field}"`);
+      }
+    }
+  });
+});
+
+describe("a release that takes no Ruby runtime", () => {
+  let restore: () => void;
+  beforeEach(() => {
+    restore = setEnabledRubyRuntimesForTests([]);
+  });
+  afterEach(() => restore());
 
   it("refuses every runtime in the plan's build, saying none is in this release", async () => {
     const plan = await validPlan();
@@ -89,18 +140,6 @@ describe("ENABLED_RUBY_RUNTIMES", () => {
       message:
         "needs app.build.rubyRuntime, which no runtime can be in this release yet; remove this field, and the app builds as it does today",
     });
-  });
-
-  it("publishes no runtime in the JSON schemas, and the Ruby versions", async () => {
-    for (const file of ["plan.schema.json", "declared.schema.json"]) {
-      const text = await readFile(new URL(`../schemas/${file}`, import.meta.url), "utf8");
-      expect(text, file).toMatch(/"rubyRuntime": \{[^}]*"enum": \[\]/);
-      expect(text, file).not.toContain('"puma-thruster"');
-      expect(text, file).toContain('"enum": ["3.3", "3.4", "4.0"]');
-      for (const field of Object.keys(RUBY_BUILD_FIELDS)) {
-        expect(text, `${field} in ${file}`).toContain(`"${field}"`);
-      }
-    }
   });
 });
 

@@ -34,7 +34,13 @@ export function newPostgresOptions(
  */
 export function swarmPostgres(service: PlanService): PlanService {
   if (service.kind !== "postgres") return service;
-  const { logins: _logins, pooler: _pooler, ...options } = service.options;
+  const {
+    logins: _logins,
+    pooler: _pooler,
+    poolSize: _poolSize,
+    maxClients: _maxClients,
+    ...options
+  } = service.options;
   return { ...service, options };
 }
 

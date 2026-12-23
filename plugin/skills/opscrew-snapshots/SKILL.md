@@ -1,6 +1,6 @@
 ---
 name: opscrew-snapshots
-description: Back up and restore the data of an app OpsCrew deployed, with OpsCrew's snapshots: see which snapshots exist (read-only), and guide the user through taking one before a risky change, putting one back, deleting one, a snapshot of the whole server at a cloud provider, scheduled snapshots and an encrypted copy off the server, each run in their own terminal. Use when the user asks "is my data backed up?", "back up my database", "take a snapshot", "restore yesterday's data", "I deleted rows by mistake", "what snapshots do I have?", "schedule backups", "keep a copy somewhere else", "what if the server dies?", or about backups on their own server or Portainer.
+description: Back up and restore the data of an app OpsCrew deployed, with OpsCrew's snapshots: see which snapshots exist (read-only), put one back or prove one restores (a drill) with `opscrew_restore` in a dialog, and guide the user through taking one before a risky change, deleting one, a snapshot of the whole server at a cloud provider, scheduled snapshots and an encrypted copy off the server, each run in their own terminal. Use when the user asks "is my data backed up?", "back up my database", "take a snapshot", "restore yesterday's data", "I deleted rows by mistake", "what snapshots do I have?", "schedule backups", "keep a copy somewhere else", "what if the server dies?", or about backups on their own server or Portainer.
 ---
 
 # Snapshots and restores with OpsCrew
@@ -11,10 +11,11 @@ its UTC time (`20261106T190000Z`, its id), with the version that ran recorded be
 filed where the data lives: on the app's servers (a database on another server keeps its part
 there), on this computer, or in the stack's snapshots volume of the user's Portainer.
 
-Only looking happens through a tool. **Taking, restoring and deleting a snapshot, and turning the
-schedule or the off-server copy on or off, stay in the user's terminal**, because each asks for
-their approval. Never run them through a tool, never type a confirmation for them, and never pass
-`--confirm`, `--approve` or `--allow-downtime` on their behalf.
+Looking happens through `opscrew_snapshots`, and putting a snapshot back or drilling one through
+`opscrew_restore`, whose dialog the user answers. **Taking and deleting a snapshot, a restore with
+any option the tool doesn't take, and turning the schedule or the off-server copy on or off, stay
+in the user's terminal**, because each asks for their approval. Never type a confirmation for the
+user, and never pass `--confirm`, `--approve` or `--allow-downtime` on their behalf.
 
 ## Looking: which snapshots exist
 
@@ -46,11 +47,15 @@ The user runs `npx opscrew snapshot` (add `--env <name>`, and `--app <key>` for 
 
 ## Putting one back
 
-The user runs `npx opscrew restore <id>` with the id `opscrew_snapshots` shows.
+Once the user asks for it, call `opscrew_restore` with the `id` `opscrew_snapshots` shows (and
+`environment` when there are several). When the client can't show dialogs, the tool refuses and
+changes nothing: then the user runs the command it gives, `npx opscrew restore <id>`, in their
+terminal. The options below are terminal-only.
 
-- Before they run it, say plainly what it loses: **everything written since the snapshot** in each
-  service it restores. The approval is like a destroy: the user types the app's name (in a
-  script, `--confirm <app name>` with `--approve <hash>` from an earlier run; never `--yes`).
+- Before it runs, say plainly what it loses: **everything written since the snapshot** in each
+  service it restores. The approval is like a destroy: the user types the app's name in the dialog
+  or the terminal (in a script, `--confirm <app name>` with `--approve <hash>` from an earlier run;
+  never `--yes`). Never type it for them.
 - Requests are held and the app stops while the data goes back; then the app starts again. The
   version that runs never changes. A copy is taken just before, and put back if the restore fails.
 - `--only <service>` restores one service.
@@ -61,6 +66,15 @@ The user runs `npx opscrew restore <id>` with the id `opscrew_snapshots` shows.
 - `--from offsite --key-file <age key file>` restores the encrypted copy off the server (below), for
   example onto a new server after the old one was lost: this computer downloads and decrypts it, so
   the server never holds the key.
+
+## Proving one restores (a drill)
+
+A drill restores a snapshot into a throwaway copy with no internet, starts the app on it, checks
+it and removes the copy; the app's own data is never touched. Call `opscrew_restore` with
+`drill: true` (and `id` for one other than the latest); the user types `<app>-drill` in the
+dialog. A drill that doesn't pass comes back as an error with its summary: say what it found.
+Without dialogs, the user runs `npx opscrew restore --drill [<id>]` in their terminal, which also
+takes `--only <service>`, `--keep` (keep the copy to look at) and `--remove` (remove a kept copy).
 
 ## Deleting one
 

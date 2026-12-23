@@ -20,7 +20,7 @@ import {
   OpsCrewError,
   readTextIfExists,
 } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakePpk, fakeSecret } from "@opscrew/core/testing";
 import { STORAGE_PRICES } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
@@ -1220,6 +1220,73 @@ describe("the off-server copies' bucket: its key, engine environment and values"
       code: "INVALID_INPUT",
       message: expect.stringContaining("OpsCrew could not read the private key file"),
     });
+  });
+
+  it("converts a PuTTY key file for the SFTP machine, to the same text every time (FR-9908)", async () => {
+    const machine = withOffsite(testPlan(), {
+      provider: "sftp",
+      host: "backup.example.com",
+      user: "shop-backups",
+      path: "/backups",
+      hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+    });
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-sftp-ppk-"));
+    const file = join(dir, "backups.ppk");
+    const read = async (text: string) => {
+      await writeFile(file, text);
+      const d = await createTestPhaseDeps({ env: { [OFFSITE_SFTP_KEY_VAR]: file } });
+      const { sshKey } = await requireOffsiteSftpKey(d, machine, { command: "opscrew provision" });
+      return { d, sshKey };
+    };
+    const ppk = fakePpk();
+    const { d, sshKey } = await read(ppk.text);
+    const lines = sshKey.split("\\n");
+    expect(lines[0]).toBe("-----BEGIN OPENSSH PRIVATE KEY-----");
+    expect(lines.at(-1)).toBe("-----END OPENSSH PRIVATE KEY-----");
+    expect(sshKey).not.toContain("\n");
+    for (const secret of [sshKey, ...lines.slice(1, -1), ...ppk.privateLines]) {
+      if (secret.length >= 8) expect(d.redactor.redact(`x ${secret} y`)).not.toContain(secret);
+    }
+    // The deploy secret and a Portainer stack's variable are compared as text: also after the file
+    // was copied with other line ends, it is the same key.
+    expect((await read(ppk.text)).sshKey).toBe(sshKey);
+    expect((await read(ppk.text.replaceAll("\n", "\r\n"))).sshKey).toBe(sshKey);
+    // The converted text given as an OpenSSH file is the same key too.
+    expect((await read(`${lines.join("\n")}\n`)).sshKey).toBe(sshKey);
+
+    await expect(read(fakePpk({ encryption: "aes256-cbc" }).text)).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: `The file OPSCREW_OFFSITE_SFTP_KEY names (${file}) is protected by a passphrase, and the server uses the key unattended. Nothing was changed.`,
+    });
+    await expect(read(ppk.text.replace("test key", "other key"))).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("is damaged"),
+    });
+  });
+
+  it("shows no line of a PuTTY key pasted in place of its file's path", async () => {
+    const machine = withOffsite(testPlan(), {
+      provider: "sftp",
+      host: "backup.example.com",
+      user: "shop-backups",
+      path: "/backups",
+      hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+    });
+    const ppk = fakePpk({ type: "ecdsa-sha2-nistp521" });
+    for (const eol of ["\n", "\r\n", " ", "\\n"]) {
+      const text = ppk.text.replaceAll("\n", eol);
+      const d = await createTestPhaseDeps({ env: { [OFFSITE_SFTP_KEY_VAR]: text } });
+      const error = await requireOffsiteSftpKey(d, machine, { command: "opscrew provision" }).then(
+        () => undefined,
+        (e: Error & { hint?: string }) => e,
+      );
+      const shown = d.redactor.redact(`${error?.message} ${error?.hint}`);
+      expect(shown).toContain(
+        "OpsCrew could not read the private key file OPSCREW_OFFSITE_SFTP_KEY names ([REDACTED:putty-private-key]",
+      );
+      expect(shown).toContain("Nothing was changed.");
+      for (const line of ppk.privateLines) expect(shown).not.toContain(line);
+    }
   });
 
   it("gives the user's own bucket's endpoint from the plan", () => {

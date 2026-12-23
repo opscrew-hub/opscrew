@@ -270,11 +270,20 @@ describe("renderCryptSudoers (SC-8103)", () => {
     }
   });
 
+  it("leaves only the logging settings out for sudo-rs", () => {
+    const lines = renderCryptSudoers("shop", "deploy").split("\n");
+    expect(renderCryptSudoers("shop", "deploy", { sudoRs: true }).split("\n")).toEqual(
+      lines.filter((line) => !line.startsWith("Defaults!")),
+    );
+  });
+
   it.skipIf(!VISUDO_AVAILABLE)("is accepted by visudo -cf", () => {
     const dir = mkdtempSync(join(tmpdir(), "opscrew-visudo-"));
     try {
       const file = join(dir, "opscrew-crypt-shop");
-      writeFileSync(file, renderCryptSudoers("shop", "deploy"), { mode: 0o440 });
+      const version = spawnSync("visudo", ["--version"], { encoding: "utf8" }).stdout;
+      const sudoRs = version.startsWith("visudo-rs");
+      writeFileSync(file, renderCryptSudoers("shop", "deploy", { sudoRs }), { mode: 0o440 });
       const res = spawnSync("visudo", ["-cf", file], { encoding: "utf8" });
       expect(res.status, res.stderr).toBe(0);
     } finally {

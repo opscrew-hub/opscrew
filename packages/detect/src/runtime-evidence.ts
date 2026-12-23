@@ -6,6 +6,8 @@ import { basenameRel, dirnameRel, sortStrings } from "./paths";
 
 type RuntimeEvidence = NonNullable<ProjectFacts["runtimeEvidence"]>;
 type Language = keyof RuntimeEvidence;
+/** What `.tool-versions` and `mise.toml` are read for; Bun and Deno by `detectJsRuntime`. */
+type Tool = Language | "bun" | "deno";
 type Evidence = NonNullable<RuntimeEvidence[Language]>[number];
 
 const LANGUAGES: readonly Language[] = ["node", "python"];
@@ -16,8 +18,10 @@ const SETUP_ACTIONS: Record<Language, { action: string; input: string }> = {
   python: { action: "actions/setup-python", input: "python-version" },
 };
 
-/** Tool names in `.tool-versions` and `mise.toml`, per language. */
-const TOOL_NAMES: Record<Language, readonly string[]> = {
+/** Tool names in `.tool-versions` and `mise.toml`. */
+const TOOL_NAMES: Record<Tool, readonly string[]> = {
+  bun: ["bun"],
+  deno: ["deno"],
   node: ["node", "nodejs"],
   python: ["python"],
 };
@@ -89,23 +93,23 @@ export function workflowVersions(text: string, language: Language): string[] {
   return out;
 }
 
-/** The version `.tool-versions` selects for `language`: the first real one its line lists. */
-export function toolVersions(text: string, language: Language): string[] {
+/** The version `.tool-versions` selects for `tool`: the first real one its line lists. */
+export function toolVersions(text: string, tool: Tool): string[] {
   for (const raw of text.split(/\r?\n/)) {
-    const [tool, ...versions] = raw.replace(/#.*$/, "").trim().split(/\s+/);
-    if (!tool || !TOOL_NAMES[language].includes(tool)) continue;
+    const [name, ...versions] = raw.replace(/#.*$/, "").trim().split(/\s+/);
+    if (!name || !TOOL_NAMES[tool].includes(name)) continue;
     const version = versions.find(isVersion);
     return version ? [version] : [];
   }
   return [];
 }
 
-/** The versions `mise.toml`'s `[tools]` gives `language`: a string, a list or `{ version }`. */
-export function miseVersions(text: string, language: Language): string[] {
+/** The versions `mise.toml`'s `[tools]` gives `tool`: a string, a list or `{ version }`. */
+export function miseVersions(text: string, tool: Tool): string[] {
   const tools = parseTomlSafe(text)?.tools;
   if (!isRecord(tools)) return [];
   const out: string[] = [];
-  for (const name of TOOL_NAMES[language]) {
+  for (const name of TOOL_NAMES[tool]) {
     const value = tools[name];
     const entries = Array.isArray(value) ? value : [value];
     for (const entry of entries) {

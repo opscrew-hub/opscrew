@@ -251,6 +251,11 @@ const LISTED: readonly ListedDifference[] = [
     local: new RegExp(`^${COMPOSE}: name = opscrew-[\\w-]+$`),
   },
   {
+    item: "FR-1504: MySQL gets 4 minutes instead of 2 to become healthy on its first start",
+    server: new RegExp(`^${COMPOSE}: services\\.mysql\\.healthcheck\\.start_period = 60s$`),
+    local: new RegExp(`^${COMPOSE}: services\\.mysql\\.healthcheck\\.start_period = 180s$`),
+  },
+  {
     item: "FR-1504: no HSTS header on localhost",
     server: new RegExp(`^${SITE}: Strict-Transport-Security `),
   },

@@ -3,7 +3,8 @@
 `npx opscrew design` picks the smallest x86 server at your chosen cloud provider that meets both
 the expected-users table below and the real memory floor of the containers on the server. Existing
 deployments keep their current server type when it still fits: only new designs pick the smaller
-sizes.
+sizes. The option you choose is recorded in the plan, and a later design without a terminal keeps
+it: see [Designing an environment again](environments.md#designing-an-environment-again).
 
 ## The sizing table
 

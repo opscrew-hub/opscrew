@@ -514,7 +514,7 @@ export function registerDeployTools(
     "opscrew_plan",
     {
       title: "Plan the infrastructure",
-      description: `Write the generated files and make each plan the deployment needs, with its hash, changes, monthly cost and policy results. Never applies: show the plans to the user, then call opscrew_apply with the hashes. Needs the provider's credentials (${CLOUD_CREDENTIALS}; PORTAINER_API_KEY for Portainer) and GitHub access in the server's environment.`,
+      description: `Write the generated files and make each plan the deployment needs, with its hash, changes, monthly cost and policy results. Never applies: show the plans to the user, then call opscrew_apply with the hashes. Needs the provider's credentials (${CLOUD_CREDENTIALS}; PORTAINER_API_KEY for Portainer) and GitHub access, from the server's environment or OpsCrew's credentials file (\`npx opscrew credentials set <NAME>\`).`,
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,

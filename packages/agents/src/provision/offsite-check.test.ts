@@ -1,17 +1,22 @@
 // T2756: provision's write check of the off-server copies on the user's own storage. The pinned
 // rclone, as the copies run it, writes and deletes a test file there; a refusal names what to fix.
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { duplexPair } from "node:stream";
 import { dockerClient } from "@opscrew/connector-docker";
 import { type FakeContainer, FakeDocker } from "@opscrew/connector-docker/testing";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakePpk, fakeSecret } from "@opscrew/core/testing";
 import { IMAGES, PORTAINER_OFFSITE_VARIABLES } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { createTestPhaseDeps, testPlan } from "../testing";
+import { updateServerAddresses } from "../shared/server-record";
+import { createTestPhaseDeps, SERVER_IPV4, testPlan } from "../testing";
 import {
   checkOffsiteWrite,
   checkOffsiteWriteOnServers,
   OFFSITE_CHECK_FILE,
   ownOffsiteOf,
+  serverDocker,
 } from "./offsite-check";
 
 const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
@@ -156,7 +161,7 @@ describe("the off-server copy's write check", () => {
       message: expect.stringMatching(
         /^The app's server could not write a test file in the folder \/backups\/shop-prod\/backups on backup\.example\.com: .*unable to authenticate.*\. The deploy secrets are not stored yet\.$/,
       ),
-      hint: "The machine refused the key OPSCREW_OFFSITE_SFTP_KEY names: add its public half (`ssh-keygen -y -f <key file>` prints it) to ~/.ssh/authorized_keys of shop-backups on backup.example.com. Then run `opscrew provision` again.",
+      hint: "The machine refused the key OPSCREW_OFFSITE_SFTP_KEY names: add its public half (`ssh-keygen -y -f <key file>` prints it; for a .ppk file, PuTTYgen shows it) to ~/.ssh/authorized_keys of shop-backups on backup.example.com. Then run `opscrew provision` again.",
     });
     const folder = await refusal(
       '2026/11/14 03:28:55 NOTICE: Failed to touch: failed to touch (create): Put mkParentDir failed: mkdir "/backups/shop-prod" failed: permission denied',
@@ -231,5 +236,62 @@ describe("the off-server copy's write check", () => {
     const planned = withOffsite({ provider: "hetzner", bucket: "shop-backups", region: "fsn1" });
     await checkOffsiteWriteOnServers(await deps(), planned, services, S3_VALUES, WORDS);
     expect(seen).toEqual(["app"]);
+  });
+});
+
+describe("serverDocker with a PuTTY key file (099)", () => {
+  it("keeps the converted key while the client is open, for each ssh it starts", async () => {
+    const d = await deps();
+    await updateServerAddresses(d.paths, (now) => ({ ...now, deployment: { ipv4: SERVER_IPV4 } }));
+    // The client converts whatever key file the server's login names.
+    await mkdir(dirname(d.paths.files.deployKey), { recursive: true });
+    await writeFile(d.paths.files.deployKey, fakePpk().text);
+    const keys: string[] = [];
+    d.streams = {
+      open: (_command, args) => {
+        keys.push(args[args.indexOf("-i") + 1] as string);
+        throw new Error("no ssh here");
+      },
+    };
+    const folder = join(d.paths.homeDir, "tmp-keys");
+    const docker = await serverDocker(d, testPlan({ deployed: true }), "app", {});
+    for (let i = 0; i < 2; i++) await expect(docker.client.listContainers([])).rejects.toThrow();
+    expect(keys).toHaveLength(2);
+    for (const key of keys) {
+      expect(key.startsWith(folder)).toBe(true);
+      expect(await readFile(key, "utf8")).toContain("BEGIN OPENSSH PRIVATE KEY");
+    }
+    await docker.close();
+    expect(await readdir(folder)).toEqual([]);
+  });
+
+  it("puts the user's path back into what ssh says about the converted key", async () => {
+    const d = await deps();
+    await updateServerAddresses(d.paths, (now) => ({ ...now, deployment: { ipv4: SERVER_IPV4 } }));
+    await mkdir(dirname(d.paths.files.deployKey), { recursive: true });
+    await writeFile(d.paths.files.deployKey, fakePpk().text);
+    d.streams = {
+      open: (_command, args) => {
+        // ssh, stopped by the key file it was given.
+        const [stream, remote] = duplexPair();
+        remote.resume();
+        remote.end();
+        return {
+          stream,
+          exit: Promise.resolve({
+            exitCode: 255,
+            stderr: `Load key "${args[args.indexOf("-i") + 1]}": invalid format\n`,
+          }),
+          kill: () => stream.destroy(),
+        };
+      },
+    };
+    const docker = await serverDocker(d, testPlan({ deployed: true }), "app", {});
+    const failed = await docker.client.listContainers([]).catch((error: Error) => error);
+    await docker.close();
+    expect((failed as Error).message).toContain(
+      `Load key "${d.paths.files.deployKey}": invalid format`,
+    );
+    expect((failed as Error).message).not.toContain("tmp-keys");
   });
 });

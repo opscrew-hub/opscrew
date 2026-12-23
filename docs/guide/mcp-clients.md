@@ -98,7 +98,14 @@ as a self-contained Desktop Extension (`.mcpb`, `manifest_version: "0.3"`):
 
 No token goes into any app's file. OpsCrew's server reads your tokens (`HCLOUD_TOKEN`,
 `CLOUDFLARE_API_TOKEN`, `GITHUB_TOKEN` and the others the guide's pages name) from the environment
-the app starts it in.
+the app starts it in, then from OpsCrew's [credentials file](tokens.md). The environment wins.
+
+The simplest way, in every app: run `npx opscrew credentials set <NAME>` in your terminal, paste the
+token at the hidden prompt, and ask the app to try again. The next tool call uses it, with no
+restart. A tool that needs a missing token names this command. See
+[Your provider tokens](tokens.md).
+
+To use the environment instead:
 
 - **Codex** passes on only a short list of its own variables (such as `HOME` and `PATH`) and the
   variables its entry names. OpsCrew's entry lists the names of the tokens OpsCrew reads
@@ -106,8 +113,8 @@ the app starts it in.
 - **Apps started from the desktop on Windows** read your user environment variables: set the tokens
   there, in Windows' settings, then restart the app.
 - **Elsewhere** the vendors don't document which variables an app started from the desktop passes
-  on. Run the steps that need tokens in your terminal (`npx opscrew provision`, for example), or
-  start the app from a terminal where the tokens are set.
+  on. Store the tokens with `npx opscrew credentials set`, or start the app from a terminal where
+  the tokens are set.
 - **Never paste a token into the chat.**
 
 ## Remove it

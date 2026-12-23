@@ -13,7 +13,14 @@ import {
   runOneOff,
 } from "@opscrew/connector-docker";
 import type { DockerTransport } from "@opscrew/contracts";
-import { lowerFirst, NodeStreamRunner, OpsCrewError, upperFirst } from "@opscrew/core";
+import {
+  lowerFirst,
+  NodeStreamRunner,
+  type OpenSshKeyFile,
+  OpsCrewError,
+  openSshKeyFile,
+  upperFirst,
+} from "@opscrew/core";
 import {
   IMAGES,
   offsiteFolder,
@@ -54,7 +61,9 @@ export const OFFSITE_CHECK_FILE = ".opscrew-write-check";
 /**
  * The Docker API of the server `server` of `plan`: `services.docker`'s, else `docker system
  * dial-stdio` over the login `opscrew logs` uses (through `sudo -n` where that login reaches Docker
- * only so), at the address that login reaches, registered with the redactor.
+ * only so), at the address that login reaches, registered with the redactor. A PuTTY key file is
+ * converted for as long as the client is open: each request may start another ssh. Always `close`
+ * it.
  */
 export async function serverDocker(
   deps: PhaseDeps,
@@ -63,6 +72,7 @@ export async function serverDocker(
   services: Pick<ProvisionServices, "remote" | "docker">,
 ): Promise<{ client: DockerClient; close(): Promise<void> }> {
   const injected = services.docker?.(server);
+  let key: OpenSshKeyFile | undefined;
   const transport: DockerTransport =
     injected ??
     (await (async () => {
@@ -70,12 +80,18 @@ export async function serverDocker(
       const reach = (await privateReach(deps, plan, server, login)) ?? login;
       deps.redactor.addName(reach.host, "server-address");
       const streams = deps.streams ?? new NodeStreamRunner();
+      if (login.keyFile !== undefined) {
+        key = await openSshKeyFile(login.keyFile, {
+          homeDir: deps.paths.homeDir,
+          redactor: deps.redactor,
+        });
+      }
       const args = [
         ...sshArgs({
           host: reach.host,
           port: reach.port,
           user: login.user,
-          ...(login.keyFile === undefined ? {} : { keyFile: login.keyFile }),
+          ...(key === undefined ? {} : { keyFile: key.file }),
           knownHostsFile: deps.paths.files.knownHosts,
           fresh: true,
           // A copy's stream can stay quiet while the next object starts downloading.
@@ -83,12 +99,26 @@ export async function serverDocker(
         }),
         sudo ? "sudo -n docker system dial-stdio" : "docker system dial-stdio",
       ];
-      return dialStdioTransport(() => streams.open("ssh", args));
+      const named = key?.named;
+      if (named === undefined) return dialStdioTransport(() => streams.open("ssh", args));
+      return dialStdioTransport(() => {
+        const ssh = streams.open("ssh", args);
+        return {
+          stream: ssh.stream,
+          // What ssh says about the key names the user's file, not the converted one.
+          exit: ssh.exit.then((end) => ({ ...end, stderr: named(end.stderr) })),
+          kill: () => ssh.kill(),
+        };
+      });
     })());
   return {
     client: dockerClient(transport),
     close: async () => {
-      await transport.close?.();
+      try {
+        await transport.close?.();
+      } finally {
+        await key?.remove();
+      }
     },
   };
 }
@@ -135,7 +165,7 @@ function whatToFix(
     }
     if (/unable to authenticate|no supported methods remain/i.test(said)) {
       return {
-        fix: `The machine refused the key ${OFFSITE_SFTP_KEY_VAR} names: add its public half (\`ssh-keygen -y -f <key file>\` prints it) to ~/.ssh/authorized_keys of ${copy.user} on ${copy.host}.`,
+        fix: `The machine refused the key ${OFFSITE_SFTP_KEY_VAR} names: add its public half (\`ssh-keygen -y -f <key file>\` prints it; for a .ppk file, PuTTYgen shows it) to ~/.ssh/authorized_keys of ${copy.user} on ${copy.host}.`,
         key: true,
       };
     }
