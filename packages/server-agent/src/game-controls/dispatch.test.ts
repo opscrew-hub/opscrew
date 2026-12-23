@@ -10,7 +10,7 @@ import {
 } from "./dispatch";
 import { type ControlHandler, GAME_CONTROL_HANDLERS } from "./handlers";
 
-// T9104 adds the moderation handlers to the table; until then the tests name one themselves.
+// The moderation handlers are the dialects'; the tests name their own.
 const HANDLERS: Readonly<Record<string, ControlHandler>> = {
   ...GAME_CONTROL_HANDLERS,
   "players.list": { params: {} },

@@ -23,7 +23,7 @@ export interface ControlHandler {
 
 /**
  * The closed list of handlers: the bounded actions and `test.ping`. `console-command` and
- * `config-edit` are never handlers. The dialects' moderation handlers join it with T9104.
+ * `config-edit` are never handlers. The moderation handlers are the dialects' own.
  */
 export const GAME_CONTROL_HANDLERS = {
   start: { action: "start", params: {} },

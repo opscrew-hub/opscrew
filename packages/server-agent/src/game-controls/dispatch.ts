@@ -122,7 +122,7 @@ const RCON_STATE_REFUSALS: Readonly<
  * Makes the dispatcher of one agent: a function that runs a control request through D4's checks,
  * in order (the rate limit, `busy`, `not-granted`, `stale-version`, `no-handler`, `invalid-args`,
  * then for RCON handlers RCON's state and `game-stopped`), then its handler. One control runs at a
- * time. `handlers` is the built-in table; tests pass the dialects' handlers until T9104 adds them.
+ * time. `handlers` is the built-in table; the fragment adds its dialects' handlers.
  */
 export function createControlDispatcher(
   bounds: ControlBounds,

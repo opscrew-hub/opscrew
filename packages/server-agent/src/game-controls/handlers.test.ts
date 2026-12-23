@@ -1,10 +1,15 @@
-import { GAME_CONTROL_HANDLERS as PLAN_HANDLERS } from "@opscrew/plan-schema";
+import { GAME_RCON_DIALECTS, GAME_CONTROL_HANDLERS as PLAN_HANDLERS } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { ARMA_REFORGER_DIALECT, ARMA_REFORGER_HANDLERS } from "../game-rcon/dialects/arma-reforger";
 import { controlHandler, GAME_CONTROL_HANDLERS, handlerKind } from "./handlers";
 
 describe("the agent's handler table", () => {
-  it("equals plan-schema's GAME_CONTROL_HANDLERS", () => {
-    expect(GAME_CONTROL_HANDLERS).toEqual(PLAN_HANDLERS);
+  it("with the dialect's moderation handlers, equals plan-schema's GAME_CONTROL_HANDLERS", () => {
+    expect({ ...GAME_CONTROL_HANDLERS, ...ARMA_REFORGER_HANDLERS }).toEqual(PLAN_HANDLERS);
+  });
+
+  it("knows the arma-reforger dialect as plan-schema does", () => {
+    expect({ "arma-reforger": ARMA_REFORGER_DIALECT }).toEqual(GAME_RCON_DIALECTS);
   });
 
   it("never holds console-command or config-edit", () => {
