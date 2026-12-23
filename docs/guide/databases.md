@@ -92,8 +92,18 @@ So OpsCrew's MySQL logs in as your app itself, over TLS inside its own container
 at every health check (each 10 seconds) and with each password during a
 [rotation](credential-rotation.md#services). The server then remembers the login for every driver.
 
-- **Right after MySQL restarts**, a login can still be refused for about a second after the server
-  answers again. An app that connects again gets through.
+A login by one of these drivers can still be refused in three moments. An app that connects again
+gets through:
+
+- **Right after MySQL restarts**, for about a second after the server answers again.
+- **During a rotation**, for a moment after each change of the password, until the login that
+  follows it.
+- **After someone runs `FLUSH PRIVILEGES`**, until the next health check, up to 10 seconds.
+
+Also good to know:
+
+- **Change the password of the login `app` only with `npx opscrew rotate`.** MySQL's container keeps
+  the password it logs in with, so after an `ALTER USER` of your own it no longer logs in for you.
 - **An app deployed with OpsCrew before 0.2.18** gets this from its next `npx opscrew provision`:
   merge its pull request, or approve the plan in your Portainer or on this computer. The deploy
   creates the MySQL container again once, with its data kept, and the database is away while it
