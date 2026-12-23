@@ -92,7 +92,7 @@ import {
   type ServerCommand,
   shownCommand,
 } from "./commands";
-import { endLeftPromotion, endPause, leftPromotion } from "./left-over";
+import { endLeftPromotion, endPause, fenceBegan, leftPromotion } from "./left-over";
 import {
   type PrimaryReading,
   parsePrimaryReading,
@@ -449,11 +449,10 @@ export async function promoteReplica(
   const holder: Holder = { by: "promotion", what: db, again };
   const position = { plan, db, from, to, github, pause };
   // Not in the hash: ending an earlier run's hold must not make the reviewed plan another one.
-  const left = await leftPromotion(position, holder, shell, {
-    servers: held,
-    primaryAnswers: probe.reading !== undefined,
-    promoted,
-  });
+  /** No run has begun to stop the old primary: whatever a run left can end without a promotion. */
+  const asBefore = async () =>
+    probe.reading !== undefined && !promoted && !(await fenceBegan(primary, position));
+  const left = await leftPromotion(position, holder, shell, { servers: held, asBefore });
   const web = webProcessOf(plan);
   const health =
     web === undefined ? "its process check" : `http://app:${web.port}${web.healthPath}`;
@@ -538,7 +537,8 @@ export async function promoteReplica(
   /** Ends the hold on `server`, with `since` only this run's; one that can't be ended stays in `holds`. */
   const release = async (server: string, since?: string) => {
     await releaseHold(deps, await shell(server), plan, holder, {
-      ...(since === undefined ? { runs: server === APP_SERVER } : { since }),
+      ...(since === undefined ? {} : { since }),
+      runs: server === APP_SERVER && (since === undefined || holds.get(server) === "new"),
     });
     holds.delete(server);
     await audit(`end the hold of the promotion of ${db}`, server);
@@ -563,6 +563,7 @@ export async function promoteReplica(
     await endLeftPromotion(deps, position, left, {
       again,
       refused,
+      asBefore,
       release: (server) => release(server),
     });
     return plan;
@@ -645,7 +646,8 @@ export async function promoteReplica(
    * stay when the earlier run went further.
    */
   const giveBack = async () => {
-    const endable = left?.endable ?? true;
+    const first = left === undefined && pause === undefined;
+    const endable = first || (left?.endable !== false && (await asBefore()));
     for (const server of heldNow()) {
       if (holds.get(server) === "ours" && !endable) continue;
       try {

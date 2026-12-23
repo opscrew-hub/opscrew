@@ -69,7 +69,7 @@ async function deploysAsNow(at: PromotionAt): Promise<boolean> {
 }
 
 /** False only when the database on `primary` still starts by itself: no fence has begun there. */
-async function fenceBegan(primary: MoveShell, at: PromotionAt): Promise<boolean> {
+export async function fenceBegan(primary: MoveShell, at: PromotionAt): Promise<boolean> {
   const { command } = restartPolicy({ app: at.plan.app.name, db: at.db });
   const read = await primary.remote.run(command, { timeoutMs: 60_000 });
   const policy = read.stdout.trim();
@@ -78,15 +78,14 @@ async function fenceBegan(primary: MoveShell, at: PromotionAt): Promise<boolean>
 
 /**
  * What an earlier run of `holder`'s promotion left, read-only: its holds on `servers`, or only the
- * pause of the deploys, when it stopped before it held the app. `primaryAnswers` is whether the old
- * primary answers, and `promoted` whether the standby takes writes already. `undefined` when no
- * earlier run stopped part way.
+ * pause of the deploys, when it stopped before it held the app. `asBefore` says whether the old
+ * primary still runs as before that promotion. `undefined` when no earlier run stopped part way.
  */
 export async function leftPromotion(
   at: PromotionAt,
   holder: Holder,
   shell: (server: string) => Promise<MoveShell>,
-  o: { servers: readonly string[]; primaryAnswers: boolean; promoted: boolean },
+  o: { servers: readonly string[]; asBefore: () => Promise<boolean> },
 ): Promise<LeftPromotion | undefined> {
   const servers: string[] = [];
   for (const server of o.servers) {
@@ -95,8 +94,7 @@ export async function leftPromotion(
   if (servers.length === 0 && (at.pause === undefined || !(await deploysAsNow(at)))) {
     return undefined;
   }
-  const endable = o.primaryAnswers && !o.promoted && !(await fenceBegan(await shell(at.from), at));
-  return { servers, endable };
+  return { servers, endable: await o.asBefore() };
 }
 
 /**
@@ -144,7 +142,13 @@ export async function endLeftPromotion(
   deps: PhaseDeps,
   at: PromotionAt,
   left: LeftPromotion,
-  o: { again: string; refused: OpsCrewError; release: (server: string) => Promise<void> },
+  o: {
+    again: string;
+    refused: OpsCrewError;
+    /** Asked again once approved: another run may have gone on meanwhile. */
+    asBefore: () => Promise<boolean>;
+    release: (server: string) => Promise<void>;
+  },
 ): Promise<void> {
   const { plan, db, from, to } = at;
   const key = checkEnvironmentKey(plan);
@@ -170,6 +174,7 @@ export async function endLeftPromotion(
             `OpsCrew removes that run's hold of the app on ${where} (${HOLD_FILE} in its folder, and ${STOPPED_MARKER} on the app's server when that run wrote it), so deploys, restores and the autoscaler work again. Nothing is started or stopped.`,
           ]),
       `The app's deploys resume, when they are paused for that promotion (the repository variable ${DEPLOY_PAUSED_VARIABLE}).`,
+      `Approve this only when no \`${o.again}\` still runs, here or on another computer.`,
       `Ending hash: ${hash}`,
     ].join("\n"),
     planHash: hash,
@@ -178,6 +183,13 @@ export async function endLeftPromotion(
     throw new OpsCrewError(o.refused.code, o.refused.message, {
       hint: `${o.refused.hint ?? ""} To end the promotion that stopped part way instead, run \`${o.again}\` again and approve that (in a script: --approve ${hash}).`.trim(),
     });
+  }
+  if (!(await o.asBefore())) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${db} on ${serverWords(from)} no longer runs as before, so the promotion can't end without being finished. Nothing was changed.`,
+      { hint: `Run \`${o.again}\` again to finish it, unless it still runs somewhere.` },
+    );
   }
   const failed: string[] = [];
   for (const server of [...left.servers].reverse()) {

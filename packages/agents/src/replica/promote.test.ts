@@ -466,6 +466,18 @@ describe("opscrew db promote's hold of the app (100)", () => {
     );
   });
 
+  it("ends nothing when another run stopped the old primary while it asked", async () => {
+    const w = await stoppedWorld();
+    answering(w, (request) => {
+      if (request.confirmPhrase === undefined) w.state.data.restartOff = true;
+      return request.confirmPhrase === undefined;
+    });
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(error.message).toContain("no longer runs as before");
+    expect(holds(w)).toEqual([EARLIER, EARLIER, undefined]);
+    expect(paused(w)).toContain("shop/prod");
+  });
+
   it("changes nothing without either approval, and names both hashes for a script", async () => {
     const w = await stoppedWorld();
     answering(w, () => false);
@@ -847,7 +859,7 @@ describe("opscrew db promote's failures", () => {
     await writeArtifact("plan", w.deps.paths.files.plan, noWeb);
     const baseRun = w.servers.app.run.bind(w.servers.app);
     w.servers.app.run = async (command, options) => {
-      if (command.includes("docker inspect")) {
+      if (command.includes("docker inspect") && !command.includes("app-control.read")) {
         w.servers.app.calls.push({ command });
         w.log.push("app: inspect");
         return {
@@ -905,7 +917,7 @@ describe("opscrew db promote's failures", () => {
     let clock = 0;
     const baseRun = w.servers.app.run.bind(w.servers.app);
     w.servers.app.run = async (command, options) => {
-      if (command.includes("docker inspect")) {
+      if (command.includes("docker inspect") && !command.includes("app-control.read")) {
         return {
           exitCode: 0,
           stdout: clock < 360_000 ? "running false 0 starting\n" : "running false 0 healthy\n",
