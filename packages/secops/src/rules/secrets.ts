@@ -315,7 +315,7 @@ function scanLines(file: string, text: string): Finding[] {
   return findings;
 }
 
-function npmTokenFinding(file: string, line: number, secret: string): Finding {
+function npmTokenFinding(file: string, line: number, secret: string, untracked: boolean): Finding {
   return createFinding({
     ruleId: "secrets/npm-registry-token",
     title: `Package registry token in ${basename(file)}`,
@@ -324,8 +324,14 @@ function npmTokenFinding(file: string, line: number, secret: string): Finding {
     file,
     line,
     evidence: maskSecret(secret),
-    description: `${file} holds a package registry's token. Anyone with a copy of the repository, or of an image built with the file in it, can use it to read your private packages, and to publish when the token may.`,
-    remediation: `Revoke the token at the registry and make a new one. In ${file} read it from a variable (${npmTokenVariable(file)}), and give the build its value as a secret: NPM_TOKEN with secret: true and buildSecret: true in opscrew/plan.yaml, mounted in the install step of your own Dockerfile (RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN npm ci); OpsCrew's own Dockerfile for a Ruby or JavaScript runtime already mounts it there.`,
+    description: untracked
+      ? `${file} holds a package registry's token. Git doesn't track the file: unless it was committed before, the token is only on this computer, and an image built from the repository doesn't have it.`
+      : `${file} holds a package registry's token. Anyone with a copy of the repository, or of an image built with the file in it, can use it to read your private packages, and to publish when the token may.`,
+    remediation: `${
+      untracked
+        ? `Add ${file} to .gitignore, so the token is never committed. If it was committed before, revoke the token at the registry and make a new one.`
+        : "Revoke the token at the registry and make a new one."
+    } In ${file} read it from a variable (${npmTokenVariable(file)}), and give the build its value as a secret: NPM_TOKEN with secret: true and buildSecret: true in opscrew/plan.yaml, mounted in the install step of your own Dockerfile (RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN npm ci); OpsCrew's own Dockerfile for a Ruby or JavaScript runtime already mounts it there.`,
     source: SOURCE,
     rawMatch: secret,
   });
@@ -446,7 +452,7 @@ function keyStoreFinding(file: string): Finding {
 }
 
 /** The private keys, registry tokens and other secrets of `text`'s lines, for a file named `file`. */
-function scanText(file: string, text: string): Finding[] {
+function scanText(file: string, text: string, untracked = false): Finding[] {
   const tokens = isNpmSettingsFile(file) ? npmTokens(file, text) : [];
   const lineFindings = scanLines(file, text);
   const guess = (finding: Finding) => finding.ruleId === "secrets/generic-high-entropy";
@@ -458,7 +464,7 @@ function scanText(file: string, text: string): Finding[] {
     // else the registry's; never the generic guess beside it.
     ...tokens
       .filter(({ line }) => !known.has(line))
-      .map(({ line, secret }) => npmTokenFinding(file, line, secret)),
+      .map(({ line, secret }) => npmTokenFinding(file, line, secret, untracked)),
     ...lineFindings.filter(
       (found) => !(guess(found) && found.line !== undefined && tokenLines.has(found.line)),
     ),
@@ -504,7 +510,7 @@ async function scanFile(
   if (text === undefined) return [];
   const tracked = context.gitTracked?.has(file) === true;
   const findings = [
-    ...scanText(file, text),
+    ...scanText(file, text, context.gitTracked !== undefined && !tracked),
     ...(supabaseShape === undefined
       ? []
       : scanSupabaseKeys(file, text, supabaseShape, tracked, SOURCE)),
