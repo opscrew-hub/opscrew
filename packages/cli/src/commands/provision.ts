@@ -5,9 +5,9 @@ import {
   HOST_KEY_FINGERPRINT,
   isRemovalLiftRequest,
   knownRecipients,
-  laterText,
   mailRecordWords,
   mailServerRest,
+  notCheckedText,
   type PhaseDeps,
   type ProvisionOptions,
   type ProvisionResult,
@@ -19,6 +19,7 @@ import {
   type ReplaceableToken,
   type RunProvisionOptions,
   readSavedPlanChanges,
+  restText,
   runProvision,
   type SavedPlanKind,
   stackFollowsReason,
@@ -32,6 +33,7 @@ import {
   approvalDecision,
   isAgeRecipient,
   isPlanHash,
+  listText,
   OpsCrewError,
   toPosixRelative,
   upperFirst,
@@ -592,6 +594,7 @@ export async function runInfraCommand(
         stackFollows,
         publicImage,
         recipients,
+        typed: pending.filter(({ confirm }) => confirm.length > 0),
         confirmNames:
           command === "provision" && confirmNames.size > 0 ? [...confirmNames] : undefined,
         // No key for this app's recovery copy yet: the apply makes its first key.
@@ -679,8 +682,12 @@ export async function runInfraCommand(
         }
         if (names.length > 0) {
           // The app's name, and each extra server it deletes by its name at the provider.
+          const { typed } = result;
+          const why = typed.every(({ deletes }) => deletes === true)
+            ? "This plan deletes or replaces resources, so applying it"
+            : `Approving the ${listText([...new Set(typed.map(({ label }) => label))])}`;
           ctx.stdout(
-            `This plan deletes or replaces resources, so applying it also needs "${names.join(" ")}" typed: type it when the command asks in a terminal, or keep${confirmFlags} in the command above in a script.\n`,
+            `${why} also needs "${names.join(" ")}" typed: type it when the command asks in a terminal, or keep${confirmFlags} in the command above in a script.\n`,
           );
         }
         if (result.hosting) {
@@ -694,6 +701,8 @@ export async function runInfraCommand(
           );
         }
       }
+      const unchecked = notCheckedText(result.result);
+      if (unchecked !== undefined) ctx.stdout(`${unchecked}\n`);
       return;
     }
     if (result.result.mailServer !== undefined) {
@@ -701,8 +710,13 @@ export async function runInfraCommand(
       ctx.stdout(`\n${rest.text}\n`);
       return;
     }
-    if (result.result.later !== undefined) {
-      ctx.stdout(`\n${laterText(result.result.later, `opscrew ${command}${flag}`)}\n`);
+    const rest = restText(
+      result.result,
+      `opscrew ${command}${flag}`,
+      `\`opscrew secure${flag}\` and \`opscrew verify${flag}\``,
+    );
+    if (rest !== undefined) {
+      ctx.stdout(`\n${rest}\n`);
       return;
     }
     if (result.plan?.target.provider === "localhost") {

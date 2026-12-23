@@ -8,10 +8,11 @@ import {
   findSavedPlan,
   isPostgresExtensionEnableRequest,
   isPostgresRehearsalRequest,
-  laterText,
+  loginsNeedSecrets,
   type MailServerOutcome,
   mailReplaceLines,
   mailServerRest,
+  notCheckedText,
   OFFSITE_KEY_VARS,
   OWN_SERVER_BACKUPS_NOTE,
   type PendingPlan,
@@ -28,10 +29,12 @@ import {
   type RunVerifyOptions,
   readSavedLocalPlan,
   readSavedPlanChanges,
+  restText,
   runProvision,
   runSecure,
   runVerify,
   type SavedPlan,
+  STACK_FOLLOWS,
   STORAGE_KEY_VARS,
   STORAGE_PLAN_SUFFIX,
   stackFollowsReason,
@@ -253,6 +256,11 @@ async function isStorageOrder(paths: Pick<ProjectPaths, "files">, hash: string):
   return exists(storageOrderPlanFile(paths, hash));
 }
 
+/** Whether this server's environment has the app's production values, so an apply stores them. */
+function storesSecrets(env: Readonly<Record<string, string | undefined>>): boolean {
+  return (env.OPSCREW_APP_ENV_FILE ?? "").trim() !== "";
+}
+
 /** The stop when no saved `what` (`plan`, `host plan`, `stack plan`) has `hash`. */
 function noSavedPlan(what: string, hash: string): OpsCrewError {
   return new OpsCrewError("PLAN_HASH_MISMATCH", `No saved ${what} has the hash ${hash}.`, {
@@ -318,14 +326,20 @@ function applyArguments(pending: readonly PendingPlan[]): {
   };
 }
 
-/** The hashes of `pending` under the result's own names, as opscrew_plan returns them. */
-function plansData(pending: readonly PendingPlan[]): Record<string, unknown> {
+/**
+ * The hashes of `pending` under the result's own names, as opscrew_plan returns them; of those,
+ * `applicable` are the ones opscrew_apply takes.
+ */
+function plansData(
+  pending: readonly PendingPlan[],
+  applicable: readonly PendingPlan[] = pending,
+): Record<string, unknown> {
   const data: Record<string, unknown> = {};
   for (const { field, hash } of pending) {
     if (!field.endsWith("Hashes")) data[field] = hash;
     else data[field] = [...((data[field] as string[] | undefined) ?? []), hash];
   }
-  const { others } = applyArguments(pending);
+  const { others } = applyArguments(applicable);
   return {
     ...data,
     ...(others.length > 0 ? { otherPlanHashes: others } : {}),
@@ -370,15 +384,22 @@ function plansWords(count: number): string {
   );
 }
 
-/** The names the user types for the plans that delete something. */
+/** The names the user types for the plans whose hash isn't enough. */
 function typedNamesLine(pending: readonly PendingPlan[]): string[] {
-  const phrases = [...new Set(pending.map(({ confirm }) => confirm.join(" ")).filter(Boolean))];
+  const typed = pending.filter(({ confirm }) => confirm.length > 0);
+  const phrases = [...new Set(typed.map(({ confirm }) => confirm.join(" ")))];
   if (phrases.length === 0) return [];
-  return [
-    phrases.length === 1
-      ? `This plan deletes or replaces resources; the user must type "${phrases[0]}" to approve it.`
-      : `Some of these plans delete or replace resources; the user must type the name each dialog asks for (${phrases.map((phrase) => `"${phrase}"`).join(", ")}).`,
-  ];
+  if (typed.every(({ deletes }) => deletes === true)) {
+    return [
+      phrases.length === 1
+        ? `This plan deletes or replaces resources; the user must type "${phrases[0]}" to approve it.`
+        : `Some of these plans delete or replace resources; the user must type the name each dialog asks for (${phrases.map((phrase) => `"${phrase}"`).join(", ")}).`,
+    ];
+  }
+  return typed.map(
+    ({ label, hash, confirm, deletes }) =>
+      `To approve the ${label} (${hash.slice(0, 12)}), the user must type "${confirm.join(" ")}"${deletes === true ? ", because it deletes or replaces something" : ""}.`,
+  );
 }
 
 /** The terminal command that sets up a hosting account, and why it runs there. */
@@ -813,14 +834,19 @@ export function registerDeployTools(
         const local = plan.target.provider === "localhost";
         const { mailServer } = result;
         const cost = own || portainer ? undefined : plan.cost;
-        const later = result.later ?? [];
+        const { later = [], notChecked = [] } = result;
         const provision = `npx opscrew provision${flag}`;
         if (pending.length === 0) {
           if (mailServer !== undefined) return mailRestReply(messages, mailServer, flag, cost);
-          if (later.length > 0) {
+          const rest = restText(result, provision, "opscrew_secure and opscrew_verify");
+          if (rest !== undefined) {
             return {
-              text: `${laterText(later, provision)} The user runs that in a terminal in the project directory.`,
-              data: { later, cost },
+              text: `${rest} ${later.length > 0 ? "The user runs that" : `The user runs \`${provision}\``} in a terminal in the project directory.`,
+              data: {
+                ...(later.length > 0 ? { later } : {}),
+                ...(notChecked.length > 0 ? { notChecked } : {}),
+                cost,
+              },
             };
           }
           const matched = own
@@ -840,6 +866,12 @@ export function registerDeployTools(
             },
           };
         }
+        // A switch of the logins needs the deploy secrets: without them, no dialog can carry it out.
+        const terminalOnly =
+          storesSecrets(phase.env) || !loginsNeedSecrets(plan)
+            ? []
+            : pending.filter(({ field }) => field === "postgresLoginsPlanHash");
+        const applicable = pending.filter((item) => !terminalOnly.includes(item));
         const has = (field: PlanField) => pending.some((item) => item.field === field);
         const saved = pending.find(({ field }) => field === "planHash")?.saved;
         const stackFollows = portainer
@@ -857,7 +889,8 @@ export function registerDeployTools(
             ...(replaceTokens === undefined ? {} : { replaceTokens }),
           },
         )}${skipOtherAppsFlag(skipOtherAppsCheck)}`;
-        const { args } = applyArguments(pending);
+        const { args } = applyArguments(applicable);
+        const unchecked = notCheckedText(result);
         const applyArgs = [
           ...args,
           ...(passwordLogins === undefined ? [] : [`passwordLogins "${passwordLogins}"`]),
@@ -869,8 +902,17 @@ export function registerDeployTools(
         const text = [
           ...planTexts(messages, pending, plan).flatMap((shown) => [shown, ""]),
           ...(mailServer === undefined ? [] : replacedRecordTexts(messages, mailServer)),
-          `Nothing was created${own ? " and nothing on the user's server was changed" : portainer ? " and nothing in the user's Portainer was changed" : local ? " and nothing on the user's computer was changed" : ""}. Show ${plansWords(pending.length)} to the user. To apply exactly ${pending.length > 1 ? "these plans" : "this plan"}, call opscrew_apply with ${applyArgs}: OpsCrew then asks the user to approve each in a dialog. Without that dialog, the user can run this in a terminal:`,
+          `Nothing was created${own ? " and nothing on the user's server was changed" : portainer ? " and nothing in the user's Portainer was changed" : local ? " and nothing on the user's computer was changed" : ""}. Show ${plansWords(pending.length)} to the user. ${applicable.length === 0 ? "The user runs this in a terminal:" : `To apply exactly ${applicable.length > 1 ? "these plans" : "this plan"}, call opscrew_apply with ${applyArgs}: OpsCrew then asks the user to approve each in a dialog. Without that dialog, the user can run this in a terminal:`}`,
           `  ${command}`,
+          ...terminalOnly.map(
+            ({ label, hash }) =>
+              `Not for opscrew_apply: the ${label} (${hash}) needs the app's production values, and OPSCREW_APP_ENV_FILE is not set for this MCP server. The user runs \`${provision}\` in a terminal in the project directory: it asks for those values and for this approval, then makes the switch.`,
+          ),
+          ...(result.swarmPlanHash === undefined
+            ? []
+            : [
+                "On the user's Docker Swarm a plan always waits, because applying it deploys the stack again. When the stack already runs and nothing changed since the last deploy, there is nothing to apply: go on with opscrew_verify.",
+              ]),
           ...(has("cloudflarePlanHash") && !PRIMARY_FIELDS.some(has)
             ? [
                 "When the infrastructure needs a change once this Cloudflare plan is applied (for example the one-time PIN login it adds), opscrew_apply shows that plan to the user in its own dialog. When this Cloudflare plan removes the app from a zone it left, the new zone's Cloudflare plan needs another opscrew_plan after this apply.",
@@ -881,19 +923,25 @@ export function registerDeployTools(
                 `The stack plan for the user's Portainer follows once ${stackFollows}: opscrew_apply then shows it to the user in its own dialog. In a terminal script that takes three runs: \`opscrew provision${flag} --plan-only\`, the command above, then \`opscrew provision${flag} --approve <stack plan hash>\`.`,
               ]
             : []),
-          ...later,
+          // The sentence above says it of the stack plan already.
+          ...later.filter((why) => stackFollows === undefined || !why.startsWith(STACK_FOLLOWS)),
+          ...(unchecked === undefined ? [] : [unchecked]),
           ...(mailServer === undefined
             ? []
             : [...mailServer.later, ...mailReplaceLines(mailServer, provision)]),
-          ...typedNamesLine(pending),
+          ...typedNamesLine(applicable),
         ].join("\n");
         return {
           text,
           data: {
-            ...plansData(pending),
+            ...plansData(pending, applicable),
+            ...(terminalOnly.length > 0
+              ? { terminalPlanHashes: terminalOnly.map(({ hash }) => hash) }
+              : {}),
             ...(saved === undefined ? {} : planData(saved)),
             ...(stackFollows !== undefined ? { stackPlanFollows: true } : {}),
             ...(later.length > 0 ? { later } : {}),
+            ...(notChecked.length > 0 ? { notChecked } : {}),
             ...(mailServer === undefined ? {} : mailData(mailServer)),
             cost,
             applyCommand: command,
@@ -968,8 +1016,11 @@ export function registerDeployTools(
       ctx: CallExtra,
     ) =>
       runTool(deps, ctx, "opscrew_apply", projectDir, async (call) => {
-        const runnerHashes = (runnerHostPlanHashes ?? []).map((value) => value.toLowerCase());
-        const otherHashes = (otherPlanHashes ?? []).map((value) => value.toLowerCase());
+        const once = (hashes: readonly string[] = []) => [
+          ...new Set(hashes.map((value) => value.toLowerCase())),
+        ];
+        const runnerHashes = once(runnerHostPlanHashes);
+        const otherHashes = once(otherPlanHashes);
         const given = [
           planHash,
           cloudflarePlanHash,
@@ -1200,7 +1251,7 @@ export function registerDeployTools(
         ) {
           throw noSavedPlan("plan of GitHub's verification record", verificationHash);
         }
-        const secrets = (phase.env.OPSCREW_APP_ENV_FILE ?? "").trim() !== "";
+        const secrets = storesSecrets(phase.env);
         let result: ProvisionResult;
         try {
           // The hashes only pick the saved plans: every approval still comes from the user's dialog.
@@ -1234,9 +1285,10 @@ export function registerDeployTools(
         }
         // The user's computer without its local runner: no GitHub secrets, workflow or pull request.
         const localOnlyRun = local && result.published === undefined;
-        // Nor for a mail server, which deploys nothing.
-        const { mailServer } = result;
-        const deploysNothing = localOnlyRun || mailServer !== undefined;
+        // Nor for a mail server, which deploys nothing, or a Swarm, whose stack is deployed here.
+        const { mailServer, swarmPlanHash } = result;
+        const deploysNothing =
+          localOnlyRun || mailServer !== undefined || swarmPlanHash !== undefined;
         const secretsNote =
           secrets || deploysNothing
             ? []
@@ -1245,7 +1297,7 @@ export function registerDeployTools(
                 `The deploy secrets are NOT stored yet: OpsCrew never asks for production values through this chat. Ask the user to run \`opscrew provision${flag}\` in a terminal in the project directory. It finds no infrastructure changes, then asks for the production environment values and stores the GitHub Actions secrets.`,
               ];
         const asked = (planHash: string) => gate.approved.has(planHash);
-        const applied = otherHashes.filter(asked);
+        const applied = otherHashes.filter((other) => asked(other) && other !== swarmPlanHash);
         const unasked = otherHashes.filter((other) => !asked(other));
         const text = [
           ...(result.cloudflarePlanHash !== undefined
@@ -1273,14 +1325,16 @@ export function registerDeployTools(
             ? result.localApplied === true
               ? `Ran the app on the user's computer (local plan ${result.localPlanHash}).`
               : "The app on the user's computer needed no change."
-            : saved !== undefined
-              ? result.applied
-                ? `Applied plan ${saved.planHash}.`
-                : `Plan ${saved.planHash} had nothing left to apply; the infrastructure already matches it.`
-              : result.applied && result.planHash !== undefined
-                ? `Applied the infrastructure plan ${result.planHash}.`
-                : "The infrastructure needed no change.",
-          ...(own && result.swarmPlanHash === undefined
+            : swarmPlanHash !== undefined
+              ? `Deployed the app's stack on the user's Docker Swarm (plan ${swarmPlanHash}).`
+              : saved !== undefined
+                ? result.applied
+                  ? `Applied plan ${saved.planHash}.`
+                  : `Plan ${saved.planHash} had nothing left to apply; the infrastructure already matches it.`
+                : result.applied && result.planHash !== undefined
+                  ? `Applied the infrastructure plan ${result.planHash}.`
+                  : "The infrastructure needed no change.",
+          ...(own && swarmPlanHash === undefined
             ? [
                 result.hostApplied === true
                   ? `Prepared the user's server (host plan ${result.hostPlanHash}).`
@@ -1318,11 +1372,14 @@ export function registerDeployTools(
             ? mailApplyLines({ ...result, mailServer }, plan, flag)
             : [
                 ...publishedLines(result),
+                ...(result.later ?? []),
                 ...secretsNote,
                 "",
                 localOnlyRun
                   ? "Next: call opscrew_verify to check the app on the user's computer."
-                  : nextLine(result, secrets),
+                  : swarmPlanHash !== undefined
+                    ? "Next: call opscrew_verify to check the live site. A Swarm app has no pull request or deploy secrets: opscrew_plan and opscrew_apply deploy each change."
+                    : nextLine(result, secrets),
               ]),
         ].join("\n");
         return {
@@ -1352,18 +1409,22 @@ export function registerDeployTools(
               ? { runnerHostPlanHashes: result.runnerHostPlanHashes }
               : {}),
             outputs: own || portainer ? {} : result.outputs,
-            ...(mailServer === undefined
-              ? { secretsStored: secrets }
-              : {
-                  ...(result.serverHostPlanHashes === undefined
-                    ? {}
-                    : { serverHostPlanHashes: result.serverHostPlanHashes }),
-                  ...(result.mailDnsPlanHash === undefined
-                    ? {}
-                    : { mailDnsPlanHash: result.mailDnsPlanHash }),
-                  mailServer,
-                }),
-            ...(applied.length > 0 ? { otherPlanHashes: applied } : {}),
+            ...(swarmPlanHash === undefined ? {} : { swarmPlanHash }),
+            ...(result.later === undefined ? {} : { later: result.later }),
+            ...(swarmPlanHash !== undefined
+              ? {}
+              : mailServer === undefined
+                ? { secretsStored: secrets }
+                : {
+                    ...(result.serverHostPlanHashes === undefined
+                      ? {}
+                      : { serverHostPlanHashes: result.serverHostPlanHashes }),
+                    ...(result.mailDnsPlanHash === undefined
+                      ? {}
+                      : { mailDnsPlanHash: result.mailDnsPlanHash }),
+                    mailServer,
+                  }),
+            ...(otherHashes.some(asked) ? { otherPlanHashes: otherHashes.filter(asked) } : {}),
             approvals: handler.decisions,
             ...(result.prUrl ? { prUrl: result.prUrl } : {}),
             ...(result.branch ? { branch: result.branch } : {}),
@@ -1508,6 +1569,12 @@ function refusalWithNextStep(
   flag: string,
   mail: boolean,
 ): unknown {
+  if (isUserFacingError(error) && error.code === "PLAN_HASH_MISMATCH") {
+    return new OpsCrewError(error.code, error.message, {
+      hint: `${PLAN_AGAIN} What was applied before this stays applied.`,
+      cause: error,
+    });
+  }
   if (!isUserFacingError(error) || error.code !== "APPROVAL_REFUSED") return error;
   if (gate.refusedPages) {
     return new OpsCrewError(
