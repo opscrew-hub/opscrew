@@ -1,31 +1,17 @@
 # Deploy to Amazon Web Services (AWS)
 
-OpsCrew supports deploying your app to **managed AWS services** (Lambda Web Functions, Lightsail
-Containers, ECS Fargate, EC2 + Docker Compose, RDS PostgreSQL/MySQL, ElastiCache Valkey, S3 +
-CloudFront, and CloudWatch) via an **optional official provider plugin**.
+OpsCrew can deploy your app to **managed AWS services**: Lambda Web Functions, Lightsail Containers,
+ECS Fargate, EC2 + Docker Compose, RDS PostgreSQL/MySQL, S3 + CloudFront, and CloudWatch.
 
-Keeping AWS in a separate plugin keeps the base `opscrew` CLI small and fast for VPS and
-self-hosted users while giving AWS users full managed-services design, OpenTofu HCL generation,
-and security policy enforcement.
+## 1. Choose AWS
 
-## 1. Install the AWS provider plugin
+AWS is part of OpsCrew: there is nothing to install. Choose **Amazon Web Services (AWS)** when
+`npx opscrew interview` asks where the app should run. It is offered to every app with a web
+process, not to a mail server or an app that only runs in the background. It usually costs more than
+a server from the providers above it in the list.
 
-Install the official `@opscrew/provider-aws` plugin once on your computer:
-
-```bash
-npx opscrew plugin add aws
-```
-
-OpsCrew installs only pinned official `@opscrew/provider-*` packages with `--ignore-scripts` and
-verifies npm registry signatures and provenance before loading any code. Check installed plugins at
-any time:
-
-```bash
-npx opscrew plugin list
-```
-
-If you use Claude Code, you can also install the companion guidance plugin `opscrew-aws@opscrew`
-alongside the core `opscrew` plugin.
+If you use Claude Code, you can also install the guidance plugin `opscrew-aws@opscrew` beside the
+`opscrew` plugin.
 
 ## 2. Authenticate to AWS
 
@@ -52,7 +38,7 @@ needs no provider.
 
 ## 3. Choose a preset and customize with `--set`
 
-Run `npx opscrew interview` and select **Amazon Web Services (AWS)**, then run:
+After the interview, run:
 
 ```bash
 npx opscrew design
@@ -478,45 +464,44 @@ Changing a running Lambda event function's architecture needs a deploy right aft
 until the workflow pushes an image built for the new architecture, the function still has the old
 image.
 
-## 7. App secrets
+## 7. The app's settings and secrets
 
-`opscrew design` lists the environment variables your code reads in `app.env` in
-`opscrew/plan.yaml`, and marks the ones that look like secrets `secret: true`. On AWS you set every
-one yourself: OpsCrew fills none of them, not even a database URL such as `DATABASE_URL` for the
-RDS database it creates.
+`npx opscrew design` lists every environment variable your code reads in `app.env` in
+`opscrew/plan.yaml`: the ones you give, those OpsCrew generates (a session secret, for example) and
+plain settings.
 
-**On AWS only the `secret: true` variables reach your app for now.** A plain setting (such as
-`LOG_LEVEL`) gets no value on any AWS compute: to have one delivered, mark it `secret: true`.
-
-Running `opscrew design` again keeps your `app.env` as you left it: the variables you removed or
+Running `npx opscrew design` again keeps your `app.env` as you left it: the variables you removed or
 added, and each one's `secret` setting. A variable detection marks as a secret stays one. Only
-variables a later `opscrew analyze` finds that `app.env` lacks are added, including one you
+variables a later `npx opscrew analyze` finds that `app.env` lacks are added, including one you
 removed if your code still reads it.
 
-`npx opscrew provision` reads each secret's value from the environment variable of the same name
-(`DATABASE_URL=… npx opscrew provision`). A secret with no value there is skipped, and AWS keeps
-any value written before; provision names the ones it skipped. OpsCrew writes the values after
-you approve the infrastructure plan, straight to AWS, never into the HCL, the OpenTofu state or
-the workflow:
+`npx opscrew provision` fills them as on a server: from your terminal, from the file you name in
+`OPSCREW_APP_ENV_FILE`, or by asking. When a value the app needs is missing in a script, it stops
+before it changes anything and names it; set `optional: true` on a variable the app can do without.
+The approval lists the names it will write, and the next run writes only what changed. A run that
+stopped between the apply and the values is finished by the next one. On a computer that has none of
+the values, those AWS already has stay as they are.
+
+OpsCrew writes the values after you approve the infrastructure plan, straight to AWS, never into the
+HCL, the OpenTofu state or the workflow:
 
 - **SSM Parameter Store** (`ssm-parameter-store-standard`, the default): one `SecureString`
   parameter each, `/opscrew/<app>/<environment>/<NAME>`.
 - **Secrets Manager** (`secrets-manager-bundle`, on `production-ha`): one JSON secret
-  `opscrew/<app>/<environment>/app-env` holding them all, one key each. OpsCrew writes it whole,
-  so when you set any secret, set them all: provision stops before it changes anything if one is
-  missing.
+  `opscrew/<app>/<environment>/app-env` holding them all, one key each. OpsCrew changes
+  only the keys of this run's values and keeps the others.
 
 Choose with `--set secrets.service=ssm-parameter-store-standard` or `secrets-manager-bundle`. Each
 compute receives them in its own way:
 
-| Compute | How the app gets its secrets |
+| Compute | How the app gets its values |
 | --- | --- |
 | ECS Fargate, ECS on EC2 | As environment variables. The task definition names each parameter, or each key of the secret, and ECS reads the values with the task's execution role as each task starts. Only that role can read them, and only these. |
 | Lambda | Lambda can't fill environment variables from a store, and values there would be readable to anyone who can read the function's settings. So the function reads its secrets itself when it starts, with an AWS SDK call or AWS's Parameters and Secrets Lambda extension. Its environment says where: `OPSCREW_SSM_PARAMETER_PATH` (add `/<NAME>`) or `OPSCREW_SECRETS_MANAGER_SECRET_ID`. Only the function's role can read them. |
 | Lightsail Containers | A Lightsail deployment takes its environment as values. The deploy job reads them with the deploy role, which can read only the app's secrets, hides them in the job's log and deletes its copy afterwards. Lightsail keeps them in the deployment, where anyone who can read your container service's deployments can see them. |
 | EC2 + Compose | As on OpsCrew's servers: not through SSM or Secrets Manager. Provision reads the values from `.env` (or asks for them in a terminal) and stores them in the GitHub Actions secret `OPSCREW_APP_ENV`; each deploy writes them to the app's environment file on the instance, readable only by the `deploy` user (see section 5). |
 
-**Every declared secret needs a value before the app can start.** On ECS a task whose secret has
+**Every variable in the store needs a value before the app can start.** On ECS a task whose variable has
 no value doesn't start: it stops with an error naming the missing parameter or key, and the
 service keeps trying. The Lightsail deploy stops before it changes anything and names the missing
 secret. If your app doesn't need a variable `opscrew design` listed, remove it from `app.env`.
@@ -551,8 +536,8 @@ task or a deployment starts.
   refuses those commands.
 - **Secrets:** `npx opscrew rotate app:<NAME>` writes a secret's new value to the store of section 7
   once you approve its hash, which also names your AWS account. Set the variable to the new value in
-  your terminal first, and start a deploy afterwards. OpsCrew keeps no old value, so there is no undo.
-  If AWS stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed;
+  your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it
+  makes a new one. OpsCrew keeps no old value, so there is no undo. If AWS stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed;
   run the same command again, which is safe. Provision also
   writes the values set in its terminal, so don't leave an old one there. On EC2 + Compose, change the
   value where provision reads it and run `npx opscrew provision`.

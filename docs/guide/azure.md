@@ -1,16 +1,12 @@
 # Microsoft Azure
 
-OpsCrew can deploy your application onto **Microsoft Azure managed services** via the official separately installed `@opscrew/provider-azure` plugin. Core OpsCrew stays lightweight for everyone else — install Azure support only when you need it.
+OpsCrew can deploy your application onto **Microsoft Azure managed services**.
 
-## 1. Install the Azure plugin
+## 1. Choose Azure
 
-```bash
-opscrew plugin add azure
-```
+Azure is part of OpsCrew: there is nothing to install. Choose **Microsoft Azure** when `npx opscrew interview` asks where the app should run. It is offered to every app with a web process, not to a mail server or an app that only runs in the background. It usually costs more than a server from the providers above it in the list.
 
-OpsCrew installs the pinned official `@opscrew/provider-azure` package into `~/.opscrew/plugins/azure` with `--ignore-scripts` and verifies its npm registry signatures and SLSA provenance before loading any code.
-
-If you use Claude Code, you can also install the companion skill plugin `opscrew-azure@opscrew` from the OpsCrew marketplace.
+If you use Claude Code, you can also install the guidance plugin `opscrew-azure@opscrew` beside the `opscrew` plugin.
 
 ## 2. Authenticate locally
 
@@ -39,6 +35,20 @@ opscrew design --option azure-balanced --set pins.noNat=true --set observability
 
 Supported compute kinds: `container-apps` (default), `app-service` (Linux B1/P0v3), and `vm-compose` (`Standard_B2ats_v2` bridge for VPS/Compose apps moving to Azure).
 
+### The app's settings
+
+`npx opscrew design` lists every environment variable the app reads under `app.env` in
+`opscrew/plan.yaml`: the ones you give, those OpsCrew generates (a session secret, for example) and
+plain settings. A later `design` keeps your changes to that list.
+
+`npx opscrew provision` fills them as on a server: from your terminal, from the file you name in
+`OPSCREW_APP_ENV_FILE`, or by asking. When a value the app needs is missing in a script, it stops
+before it changes anything and names it; set `optional: true` on a variable the app can do without.
+The approval lists the names it will write. After the apply, OpsCrew writes the values to the app's Key Vault,
+never into the infrastructure's plan or state, and the next run writes only what changed. A run that
+stopped in between is finished by the next one. On a computer that has none of the values, those
+Azure already has stay as they are.
+
 ## 4. Guardrails & security checks
 
 Every Azure plan is checked deterministically by `@opscrew/secops` before you are asked to approve it:
@@ -47,7 +57,7 @@ Every Azure plan is checked deterministically by `@opscrew/secops` before you ar
 - **Resource-group RBAC:** Refuses `Owner`, `User Access Administrator`, and subscription-wide `Contributor`.
 - **No retiring Redis:** Blocks `azurerm_redis_cache` and provisions `azurerm_managed_redis`.
 - **Private databases & storage:** Enforces `public_network_access_enabled = false` on Flexible Server and TLS 1.2+ / private blobs / `shared_access_key_enabled = false` on Storage Accounts.
-- **No secrets in Terraform state:** Terraform creates only the `azurerm_key_vault` shell; provision writes no secret value. Write one with `opscrew rotate app:<NAME>` (section 6) after you approve its hash, or in the Azure portal.
+- **No secrets in Terraform state:** Terraform creates only the `azurerm_key_vault` shell; OpsCrew writes the values to it after you approve the plan's hash.
 - **Explicit log retention:** Blocks Log Analytics workspaces without `retention_in_days` between `30` and `730`.
 - **NSG checks:** Refuses inbound rules exposing ports `22`, `3306`, `5432`, `6379`, or `27017` to `Internet`, `*`, `0.0.0.0/0`, or `::/0`.
 
@@ -109,7 +119,7 @@ that address when there's no domain.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Azure runs the servers, so there is no server check.
 - `opscrew snapshot list` and `opscrew snapshot`: list the backups Azure keeps of the app's Flexible Server database, and take one once you approve its hash. The approval names your Azure subscription, the database and the backup, and OpsCrew checks the subscription again right before it takes it. Restore, delete, schedule and test them in the Azure portal (the database's Backup and restore page): OpsCrew doesn't do that on Azure yet, and refuses those commands.
-- `opscrew rotate app:<NAME>`: writes a secret's new value to the app's Key Vault once you approve its hash, which also names the vault and your Azure subscription. Set the variable to the new value in your terminal first, and start a deploy afterwards. OpsCrew keeps no old value, so there is no undo. If Azure stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. The app reads its secrets from the vault itself: OpsCrew doesn't pass them to it as environment variables. A name's underscores are dashes there (`APP-SECRET` for `APP_SECRET`). `opscrew design` lists no secrets on Azure: add each under `app.env` in `opscrew/plan.yaml` (`name`, `secret: true`, `source: user`), and again after another `opscrew design`, which leaves them out.
+- `opscrew rotate app:<NAME>`: writes a secret's new value to the app's Key Vault once you approve its hash, which also names the vault and your Azure subscription. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. If Azure stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. The app reads its secrets from the vault itself: OpsCrew doesn't pass them to it as environment variables. A name's underscores are dashes there (`APP-SECRET` for `APP_SECRET`).
 - The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing.
 - Not on Azure: `opscrew rollback` (revert the commit and push instead), `opscrew start`, `stop` and `restart`, and `opscrew retarget`. To move the app away, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
 - OpsCrew also refuses these on Azure, changing nothing, and says what to do instead: `opscrew dns` (set `dns.domain` in `opscrew/plan.yaml` and run `opscrew provision`), `opscrew values set` and `unset` (use `rotate`, or `app.env` and `opscrew provision`), `opscrew promote` and `env set --from <environment>` (each environment deploys its own branch), `opscrew db promote`, `db replica rebuild` and `db retire-source` (Azure runs the database), `opscrew portainer`, `addon` and `unlock` (OpsCrew puts none of those beside the app), and `opscrew cloudflare move` (move the zone with its records in the Cloudflare dashboard).

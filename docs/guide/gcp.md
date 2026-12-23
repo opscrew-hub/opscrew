@@ -1,16 +1,12 @@
 # Google Cloud (GCP)
 
-OpsCrew can deploy your application onto **Google Cloud managed services** via the official separately installed `@opscrew/provider-gcp` plugin. Core OpsCrew stays lightweight for everyone else — install GCP support only when you need it.
+OpsCrew can deploy your application onto **Google Cloud managed services**.
 
-## 1. Install the GCP plugin
+## 1. Choose Google Cloud
 
-```bash
-opscrew plugin add gcp
-```
+Google Cloud is part of OpsCrew: there is nothing to install. Choose **Google Cloud** when `npx opscrew interview` asks where the app should run. It is offered to every app with a web process, not to a mail server or an app that only runs in the background. It usually costs more than a server from the providers above it in the list.
 
-OpsCrew installs the pinned official `@opscrew/provider-gcp` package into `~/.opscrew/plugins/gcp` with `--ignore-scripts` and verifies its npm registry signatures and SLSA provenance before loading any code.
-
-If you use Claude Code, you can also install the companion skill plugin `opscrew-gcp@opscrew` from the OpsCrew marketplace.
+If you use Claude Code, you can also install the guidance plugin `opscrew-gcp@opscrew` beside the `opscrew` plugin.
 
 ## 2. Authenticate locally
 
@@ -37,6 +33,20 @@ opscrew design --option gcp-balanced --set pins.noNat=true --set observability.l
 ```
 
 Supported compute kinds: `cloud-run` (default) and `compute-engine` (`e2-small` shielded VM bridge for VPS/Compose apps moving to GCP).
+
+### The app's settings
+
+`npx opscrew design` lists every environment variable the app reads under `app.env` in
+`opscrew/plan.yaml`: the ones you give, those OpsCrew generates (a session secret, for example) and
+plain settings. A later `design` keeps your changes to that list.
+
+`npx opscrew provision` fills them as on a server: from your terminal, from the file you name in
+`OPSCREW_APP_ENV_FILE`, or by asking. When a value the app needs is missing in a script, it stops
+before it changes anything and names it; set `optional: true` on a variable the app can do without.
+The approval lists the names it will write. After the apply, OpsCrew writes the values to Secret Manager,
+never into the infrastructure's plan or state, and the next run writes only what changed. A run that
+stopped in between is finished by the next one. On a computer that has none of the values, those
+Google Cloud already has stay as they are.
 
 ## 4. Guardrails & security checks
 
@@ -92,7 +102,7 @@ when there's no domain.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Google Cloud runs the servers, so there is no server check.
 - `opscrew snapshot list` and `opscrew snapshot`: list the backups Google Cloud keeps of the app's Cloud SQL database, and take one once you approve its hash. The approval names your Google Cloud project, the database and the backup, and OpsCrew checks the project again right before it takes it. Restore, delete, schedule and test them in the Google Cloud console (Cloud SQL, the instance's Backups page): OpsCrew doesn't do that on Google Cloud yet, and refuses those commands.
-- `opscrew rotate app:<NAME>`: writes a secret's new value to Secret Manager once you approve its hash, which also names your Google Cloud project. Set the variable to the new value in your terminal first, and start a deploy afterwards. OpsCrew keeps no old value, so there is no undo. It writes only to a secret that this environment's own infrastructure state holds, and stops before any change otherwise. If Google Cloud stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. Provision also writes the values set in its terminal, so don't leave an old one there. `opscrew design` lists no secrets on Google Cloud: add each under `app.env` in `opscrew/plan.yaml` (`name`, `secret: true`, `source: user`) and run `opscrew provision`; another `opscrew design` keeps them.
+- `opscrew rotate app:<NAME>`: writes a secret's new value to Secret Manager once you approve its hash, which also names your Google Cloud project. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. It writes only to a secret that this environment's own infrastructure state holds, and stops before any change otherwise. If Google Cloud stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. Provision also writes the values set in its terminal, so don't leave an old one there.
 - The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing. OpsCrew uses the project of the environment's own infrastructure, also when `GOOGLE_CLOUD_PROJECT` names another one, and says so. When it can't read that project (without OpenTofu or Terraform on the computer, for example), `rotate` and `snapshot` stop before any change, and a command that only reads says that it uses `GOOGLE_CLOUD_PROJECT`.
 - Give each environment, and each app of the repository, a Google Cloud project of its own: `opscrew design --env staging --set pins.projectId=<project id>` before its first `opscrew provision`. Two in one project share the names of their secrets, so the second one's provision stops at a secret that already exists. The approval of `opscrew provision` names the project, and the app's values go to that project whatever `GOOGLE_CLOUD_PROJECT` says.
 - Not on Google Cloud: `opscrew rollback` (revert the commit and push instead), `opscrew start`, `stop` and `restart`, and `opscrew retarget`. To move the app away, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
