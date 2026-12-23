@@ -67,7 +67,7 @@ describe("opscrew init Azure DevOps detection (059)", () => {
       { base: "https://tfs.corp.example/tfs/DefaultCollection" },
     );
     const deps = await createTestPhaseDeps({
-      env: { AZURE_DEVOPS_TOKEN: token },
+      env: { AZURE_DEVOPS_TOKEN: token, AZURE_DEVOPS_HOST: "tfs.corp.example" },
       runner: gitRunner("https://tfs.corp.example/tfs/DefaultCollection/Shop/_git/web"),
       fetch,
     });
@@ -86,6 +86,25 @@ describe("opscrew init Azure DevOps detection (059)", () => {
     expect(calls[0]?.url).toContain(
       "https://tfs.corp.example/tfs/DefaultCollection/_apis/connectionData",
     );
+  });
+
+  it("asks for AZURE_DEVOPS_HOST before it uses the token on a server, and sends nothing", async () => {
+    const token = fakeSecret("azure-devops-token", "init-azure-unnamed");
+    const { fetch, calls } = fakeFetch({});
+    const deps = await createTestPhaseDeps({
+      env: { AZURE_DEVOPS_TOKEN: token },
+      runner: gitRunner("https://tfs.corp.example/tfs/DefaultCollection/Shop/_git/web"),
+      fetch,
+    });
+    const checks = await runInitChecks(deps, { services });
+    const check = checks.find((c) => c.id === "git-platform:azure-devops");
+    expect(check).toMatchObject({
+      status: "fail",
+      message: expect.stringContaining("nothing says that it is for tfs.corp.example"),
+      fix: expect.stringContaining("set AZURE_DEVOPS_HOST=tfs.corp.example"),
+    });
+    expect(calls).toEqual([]);
+    expect(JSON.stringify(checks)).not.toContain(token);
   });
 
   it("passes with a PAT the organisation accepts (US1 scenario 1)", async () => {

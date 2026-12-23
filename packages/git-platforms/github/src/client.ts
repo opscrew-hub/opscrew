@@ -87,6 +87,22 @@ export class GitHubPlatformClient implements GitPlatformClient {
     };
   }
 
+  async createRepository(input: { owner?: string; name: string }): Promise<GitPlatformRepoInfo> {
+    const repo = await this.raw.createPrivateRepo(input);
+    return {
+      id: repo.fullName,
+      fullPath: repo.fullName,
+      defaultBranch: repo.defaultBranch,
+      private: repo.private,
+      visibility: repo.private ? "private" : "public",
+      webUrl: repo.url,
+    };
+  }
+
+  repositoryIsEmpty(remote: GitPlatformRemote): Promise<boolean | undefined> {
+    return this.raw.repoIsEmpty(remote.owner, remote.repo);
+  }
+
   async findOpenChangeRequest(
     remote: GitPlatformRemote,
     head: string,

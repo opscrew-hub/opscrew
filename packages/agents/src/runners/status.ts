@@ -1,7 +1,9 @@
 /**
  * A self-hosted runner's state for `status` and `secure` (FR-1530): registered and online or
  * offline, its version against GitHub's releases (GitHub stops sending jobs to a runner 30 days
- * after a release it did not take), and the repository's visibility with its fork-PR policy.
+ * after a release it did not take), and the repository's visibility with its fork-PR policy. On
+ * another Git platform: registered, online or offline, and the visibility; drift compares its
+ * version with the pinned one.
  */
 import type { ForkPrApprovalPolicy } from "@opscrew/connector-github";
 import type { CheckResult } from "@opscrew/contracts";
@@ -11,12 +13,15 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { checkResult } from "../shared";
+import { type RunnerRepository as GitHubRepository, SAFE_FORK_PR_POLICY } from "./github";
+import { type PlatformRepository, platformRegistration } from "./platform";
 import {
-  type RunnerGitHubApi,
+  isPlatform,
+  plannedWording,
   type RunnerRepository,
+  type RunnerRepositoryServices,
   runnerRepository,
-  SAFE_FORK_PR_POLICY,
-} from "./github";
+} from "./repository";
 import { planWhere } from "./words";
 
 /** GitHub's runner releases, newest first (the first page is months of them). */
@@ -36,7 +41,7 @@ const ReleasesSchema = z.array(
 
 /** What `runnerStatus` found. */
 export interface RunnerStatus {
-  /** GitHub lists a runner with the environment's label. */
+  /** The repository's Git platform lists a runner with the environment's label. */
   registered: boolean;
   online?: boolean;
   version?: string;
@@ -103,14 +108,41 @@ async function releasesAfter(
   };
 }
 
+/** {@link runnerStatus} on a Git platform other than GitHub. */
+async function platformStatus(
+  repository: PlatformRepository,
+  plan: DeployPlan,
+): Promise<RunnerStatus> {
+  const repo = await repository.client.getRepo(repository.remote);
+  const runner = await platformRegistration(repository, plan);
+  return {
+    registered: runner !== undefined,
+    ...(runner !== undefined ? { online: runner.online } : {}),
+    visibility: repo.visibility ?? (repo.private ? "private" : "public"),
+  };
+}
+
+/**
+ * The environment's self-hosted runner as its Git platform lists it.
+ */
+export async function runnerStatus(
+  deps: Pick<PhaseDeps, "fetch" | "clock">,
+  repository: RunnerRepository,
+  plan: DeployPlan,
+): Promise<RunnerStatus> {
+  return isPlatform(repository)
+    ? platformStatus(repository, plan)
+    : githubStatus(deps, repository, plan);
+}
+
 /**
  * The environment's self-hosted runner as GitHub lists it (its label `opscrew-<app>-<env>`), its
  * version against GitHub's runner releases, and the repository's visibility with, for a public
  * one, its fork-PR approval policy (contracts/runners.md "Agents"). Read-only.
  */
-export async function runnerStatus(
+async function githubStatus(
   deps: Pick<PhaseDeps, "fetch" | "clock">,
-  repository: RunnerRepository,
+  repository: GitHubRepository,
   plan: DeployPlan,
 ): Promise<RunnerStatus> {
   const { api, owner, repo } = repository;
@@ -171,17 +203,17 @@ async function fixOf(root: string, plan: DeployPlan): Promise<string> {
 }
 
 /**
- * The environment's runner as GitHub has it, for `status` and `secure`: none on GitHub's
- * machines; `unreadable` says why GitHub could not be read.
+ * The environment's runner as its Git platform has it, for `status` and `secure`: none on the
+ * platform's machines; `unreadable` says why it could not be read.
  */
 async function readRunner(
   deps: PhaseDeps,
   plan: DeployPlan,
-  api: RunnerGitHubApi | undefined,
+  services: RunnerRepositoryServices,
 ): Promise<RunnerStatus | { unreadable: string } | undefined> {
   if ((plan.environment?.runner ?? "github") === "github") return undefined;
   try {
-    return await runnerStatus(deps, await runnerRepository(deps, api), plan);
+    return await runnerStatus(deps, await runnerRepository(deps, services), plan);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     return { unreadable: errorText(error) };
@@ -197,12 +229,13 @@ async function readRunner(
 export async function runnerChecks(
   deps: PhaseDeps,
   plan: DeployPlan,
-  api?: RunnerGitHubApi,
+  services: RunnerRepositoryServices = {},
 ): Promise<CheckResult[]> {
-  const status = await readRunner(deps, plan, api);
+  const status = await readRunner(deps, plan, services);
   if (status === undefined) return [];
   const label = runnerLabel(plan);
   const which = runnerWords(plan);
+  const platform = plannedWording(plan).name;
   if ("unreadable" in status) {
     return [
       checkResult(
@@ -210,7 +243,7 @@ export async function runnerChecks(
         `The self-hosted runner ${label} is online and current`,
         "medium",
         "skip",
-        `OpsCrew could not read ${which} at GitHub. ${status.unreadable}`,
+        `OpsCrew could not read ${which} at ${platform}. ${status.unreadable}`,
       ),
     ];
   }
@@ -233,7 +266,7 @@ export async function runnerChecks(
             online,
             "medium",
             "warn",
-            "GitHub lists no runner for this environment, so its deploy jobs wait.",
+            `${platform} lists no runner for this environment, so its deploy jobs wait.`,
             { remediation: `Run ${fix}, which installs it again.` },
           ),
     );
@@ -244,7 +277,7 @@ export async function runnerChecks(
         online,
         "medium",
         "warn",
-        `GitHub lists ${which} as offline, so the environment's deploy jobs wait.`,
+        `${platform} lists ${which} as offline, so the environment's deploy jobs wait.`,
         {
           remediation: local
             ? `Start it with ${fix}.`
@@ -271,7 +304,23 @@ export async function runnerChecks(
       ),
     );
   }
-  if (status.visibility === "public") {
+  if (plan.cicd.provider !== "github-actions") {
+    const safe = status.visibility === "private";
+    results.push(
+      checkResult(
+        "runner-public-repository",
+        "The self-hosted runner serves a private repository",
+        "high",
+        safe ? "pass" : "fail",
+        safe
+          ? "The repository is private."
+          : `The repository is ${status.visibility} on ${platform}: ${status.visibility === "internal" ? "anyone with an account there" : "anyone"} could propose a change whose jobs run on ${runnerMachine(plan)}.`,
+        safe
+          ? {}
+          : { remediation: "Make the repository private, or set environment.runner to github." },
+      ),
+    );
+  } else if (status.visibility === "public") {
     const safe = status.forkPrApproval === SAFE_FORK_PR_POLICY;
     results.push(
       checkResult(
@@ -297,9 +346,9 @@ export async function runnerChecks(
 export async function runnerStatusLines(
   deps: PhaseDeps,
   plan: DeployPlan,
-  api?: RunnerGitHubApi,
+  services: RunnerRepositoryServices = {},
 ): Promise<string[]> {
-  const status = await readRunner(deps, plan, api);
+  const status = await readRunner(deps, plan, services);
   if (status === undefined) return [];
   const local = plan.environment?.runner === "local";
   const where = local ? "this computer" : (machineOf(plan) ?? "the server");
@@ -322,11 +371,13 @@ export async function runnerStatusLines(
     );
   }
   lines.push(
-    status.visibility === "public"
-      ? status.forkPrApproval === SAFE_FORK_PR_POLICY
-        ? "  repository: public; outside contributors' workflow runs need your approval"
-        : `  repository: public, and outside contributors' workflow runs need no approval: run ${fix} to require it`
-      : `  repository: ${status.visibility}`,
+    plan.cicd.provider !== "github-actions" && status.visibility !== "private"
+      ? `  repository: ${status.visibility}, which a self-hosted runner must not serve: make it private, or set environment.runner to github`
+      : status.visibility === "public"
+        ? status.forkPrApproval === SAFE_FORK_PR_POLICY
+          ? "  repository: public; outside contributors' workflow runs need your approval"
+          : `  repository: public, and outside contributors' workflow runs need no approval: run ${fix} to require it`
+        : `  repository: ${status.visibility}`,
   );
   return lines.map((line) => deps.redactor.redact(line));
 }

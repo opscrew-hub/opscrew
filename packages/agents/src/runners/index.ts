@@ -11,19 +11,7 @@ export {
   checkCloudRunner,
   cloudRunnerPlan,
 } from "./cloud";
-export {
-  applyRunnerSettings,
-  checkRunnerRepository,
-  deleteRegistrations,
-  type GithubSettingsChange,
-  lazyRepository,
-  type RunnerGitHubApi,
-  type RunnerRepository,
-  repositoryUrl,
-  requireIdleRunners,
-  runnerRepository,
-  SAFE_FORK_PR_POLICY,
-} from "./github";
+export { type GithubSettingsChange, type RunnerGitHubApi, SAFE_FORK_PR_POLICY } from "./github";
 export {
   type LocalRunner,
   type LocalRunnerServices,
@@ -58,8 +46,24 @@ export {
   setRunnerHost,
 } from "./machine";
 export {
+  applyRunnerSettings,
+  checkRunnerRepository,
+  deleteRegistrations,
+  knownPlace,
+  lazyRepository,
+  plannedWording,
+  type RunnerPlace,
+  type RunnerRepository,
+  type RunnerRepositoryServices,
+  repositoryUrl,
+  requireIdleRunners,
+  runnerPlace,
+  runnerRepository,
+} from "./repository";
+export {
   planServerRunner,
   removeKeptRegistrations,
+  runnerCalls,
   runnerTokens,
   serverRunner,
   serverRunnerName,

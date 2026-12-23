@@ -1,9 +1,12 @@
-import { resolveProjectPaths } from "@opscrew/core";
+import { existsSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { findExecutable, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { credentialInventory } from "../rotate/inventory";
-import { createTestPhaseDeps, testPlan } from "../testing";
+import { createProject, createTestPhaseDeps, projectRunner, testPlan } from "../testing";
 import { deploySetupCheck } from "./provision";
 
 const GITHUB = {
@@ -11,6 +14,60 @@ const GITHUB = {
   repo: "shop",
   api: { getRepo: async () => ({ private: true }) },
 } as unknown as Parameters<typeof deploySetupCheck>[2];
+
+describe.skipIf(!findExecutable("git"))("deploySetupCheck off GitHub (102)", () => {
+  const FILES = [
+    ".github/workflows/opscrew-check.yml",
+    "opscrew/check/check.json",
+    "opscrew/check/check.mjs",
+  ];
+
+  /** The repository's staging moved to GitLab, with the three files committed; prod as `prod`. */
+  async function moved(prod: "moved" | "on GitHub") {
+    const gitlab = { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" };
+    const planAt = (environment: string | undefined, onGitHub: boolean) => {
+      const base = testPlan({ domain: "shop.example.com" });
+      return DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, name: environment === undefined ? "shop" : `shop-${environment}` },
+        ...(environment === undefined ? {} : { environment: { name: environment } }),
+        ...(onGitHub ? {} : { cicd: gitlab }),
+        observability: { check: { enabled: true } },
+      });
+    };
+    const project = await createProject(planAt(undefined, prod === "on GitHub"));
+    const deps = await createTestPhaseDeps({ root: project.root, runner: projectRunner() });
+    const staging = planAt("staging", false);
+    const paths = resolveProjectPaths(project.root, { env: deps.env, environment: "staging" });
+    await writeArtifact("plan", paths.files.plan, staging);
+    for (const path of FILES) {
+      await mkdir(dirname(join(project.root, path)), { recursive: true });
+      await writeFile(join(project.root, path), "{}\n");
+    }
+    await project.git(project.root, "add", ...FILES);
+    await project.git(project.root, "commit", "-m", "check");
+    return { ...project, deps, staging };
+  }
+
+  it("removes the committed files once no plan has the check in GitHub Actions", async () => {
+    const { deps, staging, root } = await moved("moved");
+    const { files, removed } = await deploySetupCheck(deps, staging, undefined);
+    expect(files).toEqual([]);
+    expect([...removed].sort()).toEqual(FILES);
+    for (const path of FILES) expect(existsSync(join(root, path))).toBe(false);
+    expect(deps.reporter.text()).toContain("the pull request removes its files");
+  });
+
+  it("keeps them while another environment's plan still has the check there", async () => {
+    const { deps, staging, root } = await moved("on GitHub");
+    await expect(deploySetupCheck(deps, staging, undefined)).resolves.toEqual({
+      files: [],
+      removed: [],
+    });
+    for (const path of FILES) expect(existsSync(join(root, path))).toBe(true);
+    expect(deps.reporter.text()).toBe("");
+  });
+});
 
 describe("deploySetupCheck: the credentials' ages", () => {
   it("renders check.json with each environment's credentials and flags, never a user's token", async () => {

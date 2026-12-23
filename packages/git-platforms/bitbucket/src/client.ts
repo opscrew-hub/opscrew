@@ -322,6 +322,13 @@ export class BitbucketClient implements GitPlatformClient {
       if (status === 404) return items;
       const parsed = this.#parse(pagedSchema(itemSchema), json, what);
       items.push(...parsed.values);
+      if (parsed.next !== undefined && !parsed.next.startsWith(`${BITBUCKET_API_BASE}/`)) {
+        throw new OpsCrewError(
+          "PROVIDER_ERROR",
+          `Bitbucket sent an unexpected response while trying to ${what}: its next page isn't at Bitbucket's API.`,
+          { hint: "Run the command again in a few minutes." },
+        );
+      }
       nextUrl = parsed.next;
     }
     return items;

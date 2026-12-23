@@ -1,4 +1,5 @@
 import { type ProjectPaths, toPosixRelative } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { homeMode, tunnelMode } from "@opscrew/iac-templates";
 import {
   ArtifactError,
@@ -8,6 +9,7 @@ import {
   readOptionalDeployedPlan,
 } from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
+import { planFile } from "../runners/words";
 
 /** The scheduled check's settings in a plan (`observability.check`). */
 export type CheckSettings = NonNullable<Observability["check"]>;
@@ -73,9 +75,29 @@ export function checkReachesOverSsh(plan: DeployPlan): boolean {
   );
 }
 
-/** True when `plan`'s environment has the check on in GitHub Actions. */
+/** True when `plan`'s environment has the check on in GitHub Actions, for a repository on GitHub. */
 export function checksInActions(plan: DeployPlan): boolean {
-  return plan.observability?.check?.enabled === true && checkRunner(plan) === "actions";
+  return (
+    plan.cicd.provider === "github-actions" &&
+    plan.observability?.check?.enabled === true &&
+    checkRunner(plan) === "actions"
+  );
+}
+
+/**
+ * What to say when `plan` has the check on in GitHub Actions and its repository isn't on GitHub,
+ * so no check runs: `undefined` otherwise.
+ */
+export function checkLeftOut(plan: DeployPlan): string | undefined {
+  if (
+    plan.cicd.provider === "github-actions" ||
+    plan.observability?.check?.enabled !== true ||
+    checkRunner(plan) !== "actions"
+  ) {
+    return undefined;
+  }
+  const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
+  return `The scheduled check does NOT run: it works only for a repository on GitHub so far, and this one is on ${displayName}. So nothing tells you when the app is down, its certificate is about to end or the server's disk fills up. If the app's domain is on Cloudflare, let a Cloudflare Worker check it: set observability.check.runner to cloudflare in ${planFile(plan)}, and observability.check.webhook to slack, discord or ntfy in opscrew/plan.yaml. Otherwise set observability.check.enabled to false to turn this message off.`;
 }
 
 /** True when `plan`'s environment has the check on in the Cloudflare uptime Worker. */

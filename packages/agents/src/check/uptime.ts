@@ -24,8 +24,10 @@ import {
   type UptimeEntry,
   type UptimePlan,
   uptimeEntryKey,
+  uptimeKeptNote,
   uptimeLabel,
   uptimeReportKey,
+  uptimeRepository,
   uptimeSecretName,
   uptimeStateKey,
 } from "@opscrew/connector-cloudflare";
@@ -33,6 +35,7 @@ import type { PhaseName } from "@opscrew/contracts";
 import {
   errorText,
   isUserFacingError,
+  listText,
   OpsCrewError,
   type ProjectPaths,
   plural,
@@ -52,7 +55,7 @@ import { commandFlags } from "../environments/choice";
 import { approveLaterHint } from "../provision/plan-apply";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import type { ProvisionServices } from "../provision/types";
-import { adapterBlocked, gitClient, githubCoordinates, PlanRefusedError } from "../shared";
+import { adapterBlocked, PlanRefusedError, repositoryOf } from "../shared";
 import { readValidJson } from "../shared/files";
 import { ensureReportKey, type ReportKey, readReportKey } from "./key";
 import {
@@ -71,9 +74,17 @@ const { worker: WORKER, namespace: NAMESPACE } = UPTIME_RESOURCES;
 /** The Worker's script as this OpsCrew version ships it. */
 const SCRIPT = { content: UPTIME_WORKER_SCRIPT, sha256: UPTIME_WORKER_SHA256 };
 
-/** `<owner>/<repo>/<app key or name>/<env>`: the environment's id in the Worker. */
+/**
+ * The longest entry id: a Workers KV key takes 512 bytes, and `report:<id>/<server>` is the longest.
+ */
+const MAX_ID = 420;
+
+/**
+ * `<owner>/<repo>/<app key or name>/<env>`: the environment's id in the Worker, with the repository
+ * as `uptimeRepository` writes it.
+ */
 export function uptimeId(plan: DeployPlan, repository: string): string {
-  return `${repository}/${checkEnvironmentKey(plan)}`;
+  return `${uptimeRepository(repository)}/${checkEnvironmentKey(plan)}`;
 }
 
 /**
@@ -87,14 +98,24 @@ export function uptimeEntry(
 ): UptimeEntry {
   const key = checkEnvironmentKey(plan);
   const at = key.lastIndexOf("/");
+  const id = uptimeId(plan, repository);
+  if (id.length > MAX_ID) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The repository's name ${repository} is too long for the Cloudflare uptime Worker ${WORKER} (each letter outside a-z takes several characters there). Nothing was changed.`,
+      {
+        hint: "Give the project or the repository a shorter name, or turn the scheduled check off (`observability.check.enabled: false` in the plan), then run the command again.",
+      },
+    );
+  }
   return {
     version: 1,
-    repository,
+    repository: uptimeRepository(repository),
     app: key.slice(0, at),
     environment: key.slice(at + 1),
     hosts: checkHosts(plan),
     webhook,
-    secret: uptimeSecretName(uptimeId(plan, repository)),
+    secret: uptimeSecretName(id),
   };
 }
 
@@ -137,31 +158,52 @@ async function removeUptimeRecord(paths: Pick<ProjectPaths, "stateDir">) {
   await rm(recordFile(paths), { force: true });
 }
 
+/** Where the environment's entry is or goes, and the recorded one that may go in the same plan. */
+interface UptimeTarget extends UptimeRecord {
+  former?: { id: string; hostnames: string[] };
+  /** The recorded entry listed a server, whose timer is still there under that entry. */
+  reported?: boolean;
+}
+
 /**
- * Where the environment's entry is, or goes: while the plan chooses the Worker, its id from
- * `repository` (else the record's) in the recorded account, else the account of the app's zone;
- * otherwise as this computer recorded it. `undefined` when it has none. Stops when the plan
- * chooses the Worker and neither the record nor `repository` names the entry: OpsCrew never
- * passes over an entry it can't find.
+ * Where the environment's entry is, or goes: its id from `repository` (else the record's) in the
+ * recorded account, else the account of the app's zone. `undefined` when the plan doesn't choose
+ * the Worker and this computer recorded none. Stops when the plan chooses the Worker and neither
+ * the record nor `repository` names the entry: OpsCrew never passes over an entry it can't find.
+ * The recorded entry comes too (`former`, with the plan's hostnames) when `repository` doesn't
+ * confirm it: the repository had another owner or name, or has no remote now. It is this
+ * environment's only while it checks one of those hostnames, since another app may have taken the
+ * repository's old name.
  */
 async function uptimeTarget(
   paths: Pick<ProjectPaths, "stateDir">,
   plan: DeployPlan,
   input: { client: Pick<CloudflareClient, "findZone">; repository: string | undefined },
-): Promise<UptimeRecord | undefined> {
+): Promise<UptimeTarget | undefined> {
   const record = await readUptimeRecord(paths);
-  if (!usesUptimeWorker(plan)) return record;
+  const chosen = usesUptimeWorker(plan);
+  if (!chosen && record === undefined) return undefined;
   const id = input.repository === undefined ? record?.id : uptimeId(plan, input.repository);
   if (id === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `OpsCrew can't tell which entry of the Cloudflare uptime Worker ${WORKER} is this environment's: this computer has no record of it (.opscrew/uptime.json), and the repository has no GitHub remote named origin. Nothing was changed.`,
+      `OpsCrew can't tell which entry of the Cloudflare uptime Worker ${WORKER} is this environment's: this computer has no record of it (.opscrew/uptime.json), and the repository has no remote named origin. Nothing was changed.`,
       {
-        hint: "Run the command from the repository's clone that has its GitHub remote (origin), or from the computer that provisioned the app.",
+        hint: "Run the command from the repository's clone that has its remote (origin), or from the computer that provisioned the app.",
       },
     );
   }
-  return { accountId: record?.accountId ?? (await zoneAccount(input.client, plan)), id };
+  const former =
+    record !== undefined &&
+    (input.repository === undefined || record.id !== id) &&
+    (!chosen || record.id.endsWith(`/${checkEnvironmentKey(plan)}`))
+      ? { id: record.id, hostnames: checkHosts(plan).map((host) => host.hostname) }
+      : undefined;
+  return {
+    accountId: record?.accountId ?? (await zoneAccount(input.client, plan)),
+    id,
+    ...(former === undefined ? {} : { former, reported: record?.reportUrl !== undefined }),
+  };
 }
 
 /** The account that holds the app's zone, where the Worker runs. */
@@ -329,13 +371,14 @@ async function entryWithReports(
  * provision with the Worker chosen) with its servers and its secret when one is given or asked, or
  * the entry's removal (with `destroy`, the Worker's and the namespace's too when no other entry is
  * left). With `reports` (provision), the servers' host step follows the plan: set up where the
- * entry lists a server, removed where the stored entry listed one and the new one lists none.
+ * entry lists a server, removed where the stored entry, or the recorded one, listed one and the
+ * new one lists none.
  */
 async function uptimeStep(
   deps: Pick<PhaseDeps, "paths" | "env" | "interactive" | "reporter" | "redactor" | "clock">,
   input: {
     client: CloudflareClient;
-    target: UptimeRecord;
+    target: UptimeTarget;
     want?: { plan: DeployPlan; repository: string; ask: ProvisionServices["askCheckWebhook"] };
     destroy?: boolean;
     reports?: { plan: DeployPlan; services: ReportServices };
@@ -346,6 +389,7 @@ async function uptimeStep(
   let desired: UptimeDesired = {
     id: target.id,
     script: SCRIPT,
+    ...(target.former === undefined ? {} : { former: target.former }),
     ...(input.destroy === true ? { destroy: true as const } : {}),
   };
   let report: { server: ReportServer; key: ReportKey } | undefined;
@@ -379,7 +423,11 @@ async function uptimeStep(
     };
   }
   const plan = planUptime(facts, desired);
-  const listed = (facts.entries[uptimeEntryKey(target.id)]?.servers ?? []).length > 0;
+  const listed =
+    target.reported === true ||
+    [target.id, ...(target.former === undefined ? [] : [target.former.id])].some(
+      (id) => (facts.entries[uptimeEntryKey(id)]?.servers ?? []).length > 0,
+    );
   const reports =
     input.reports === undefined || (report === undefined && !listed)
       ? undefined
@@ -618,6 +666,8 @@ async function provisionWorker(
         ? "The Cloudflare uptime Worker is already set up for this environment; nothing in Cloudflare changes."
         : "The Cloudflare uptime Worker has no entry of this environment; nothing in Cloudflare changes.",
     );
+    const kept = uptimeKeptNote(step.plan);
+    if (kept !== undefined) deps.reporter.info(kept);
     if (input.planOnly !== true) await recordAfter(deps.paths, step);
     return undefined;
   }
@@ -644,7 +694,15 @@ async function provisionWorker(
 export async function planUptimeTeardown(
   deps: Pick<
     PhaseDeps,
-    "paths" | "env" | "interactive" | "reporter" | "redactor" | "fetch" | "version" | "clock"
+    | "paths"
+    | "env"
+    | "interactive"
+    | "reporter"
+    | "redactor"
+    | "fetch"
+    | "version"
+    | "clock"
+    | "runner"
   >,
   plan: DeployPlan,
   input: {
@@ -656,7 +714,11 @@ export async function planUptimeTeardown(
   if (!usesUptimeWorker(plan) && (await readUptimeRecord(deps.paths)) === undefined) {
     return undefined;
   }
-  const { owner, repo } = input.github;
+  // Off GitHub, destroy resolved no repository there: the entry's id has the plan's own.
+  const { owner, repo } =
+    plan.cicd.provider === "github-actions"
+      ? input.github
+      : await repositoryOf(deps, plan).catch(() => ({ owner: undefined, repo: undefined }));
   const client = sharedCloudflareClient(deps, input.services);
   const repository = owner !== undefined && repo !== undefined ? `${owner}/${repo}` : undefined;
   const target = await uptimeTarget(deps.paths, plan, { client, repository });
@@ -671,10 +733,15 @@ export async function planUptimeTeardown(
  * entry from the Worker (and the Worker, with the last entry): the uptime plan's words and hash.
  */
 export function uptimeTeardownNote(step: UptimeStep | undefined): string[] {
-  if (step === undefined || step.plan.changes.length === 0) return [];
-  const label = uptimeLabel(step.plan.id);
+  if (step === undefined) return [];
+  if (step.plan.changes.length === 0) {
+    const kept = uptimeKeptNote(step.plan);
+    return kept === undefined ? [] : [kept];
+  }
+  const entries = step.plan.changes.flatMap((c) => (c.kind === "delete-entry" ? [c.key] : []));
+  const labels = (entries.length === 0 ? [step.plan.id] : entries).map(uptimeLabel);
   return [
-    `This also removes the uptime check's entry for ${label} from the Cloudflare Worker ${WORKER}${step.plan.destroys ? `, and the Worker, its trigger and its KV namespace ${NAMESPACE}, which no other entry uses` : ""}:`,
+    `This also removes the uptime check's entry for ${listText(labels)} from the Cloudflare Worker ${WORKER}${step.plan.destroys ? `, and the Worker, its trigger and its KV namespace ${NAMESPACE}, which no other entry uses` : ""}:`,
     step.details,
   ];
 }
@@ -720,7 +787,7 @@ async function uptimeState(deps: PhaseDeps, plan: DeployPlan): Promise<string[]>
   const record = await readUptimeRecord(deps.paths);
   const repository =
     record === undefined
-      ? await githubCoordinates(gitClient(deps)).then(({ owner, repo }) => `${owner}/${repo}`)
+      ? await repositoryOf(deps, plan).then(({ owner, repo }) => `${owner}/${repo}`)
       : undefined;
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, plan.app.key);
   const target = await uptimeTarget(deps.paths, plan, { client, repository });

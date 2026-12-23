@@ -131,8 +131,14 @@ export {
   scanRubyImage,
 } from "./ruby-runtime";
 export { scanDockerfile } from "./rules/config";
-export { createSecretsScanner, holdsNpmToken } from "./rules/secrets";
+export {
+  createSecretsScanner,
+  findSecrets,
+  holdsNpmToken,
+  isUncheckedBinary,
+} from "./rules/secrets";
 export { isNotApplicableReason, notApplicableDetail } from "./scan/candidates";
 export { SEVERITY_RANK } from "./scan/finding";
+export { applyIgnores, readScanIgnores } from "./scan/ignore";
 export { runScan } from "./scan/run";
 export { defaultScanners } from "./scanners";

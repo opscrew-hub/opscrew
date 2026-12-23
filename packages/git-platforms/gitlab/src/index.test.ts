@@ -1,3 +1,7 @@
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { CommandOptions } from "@opscrew/contracts";
 import { fakeFetch, fakeSecret, fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -6,6 +10,7 @@ import {
   gitlabContainerImage,
   isGitLabMaskable,
   parseGitLabRemote,
+  resolveGitLabToken,
 } from "./index";
 
 describe("@opscrew/git-gitlab remote & image parsing", () => {
@@ -48,6 +53,44 @@ describe("@opscrew/git-gitlab remote & image parsing", () => {
     expect(parseGitLabRemote("https://github.com/acme/shop.git")).toBeUndefined();
   });
 
+  it("keeps the port of a web address and drops SSH's", () => {
+    const env = { GITLAB_HOST: "code.example.com:8443" };
+    expect(parseGitLabRemote("https://code.example.com:8443/team/api.git", env)?.host).toBe(
+      "code.example.com:8443",
+    );
+    expect(parseGitLabRemote("https://gitlab.example.com:8443/team/api.git")?.host).toBe(
+      "gitlab.example.com:8443",
+    );
+    expect(parseGitLabRemote("ssh://git@gitlab.example.com:2222/team/api.git")?.host).toBe(
+      "gitlab.example.com",
+    );
+    expect(
+      parseGitLabRemote("https://code.example.com:8443/team/api.git", {
+        GITLAB_HOST: "code.example.com",
+      })?.fullPath,
+    ).toBe("team/api");
+    expect(gitlabContainerImage({ host: "gitlab.example.com:8443", fullPath: "team/api" })).toBe(
+      "registry.gitlab.example.com/team/api",
+    );
+  });
+
+  it("gives an origin that isn't https the port of GITLAB_HOST for the same host", () => {
+    const env = { GITLAB_HOST: "https://code.example.com:8443" };
+    for (const url of [
+      "git@code.example.com:team/api.git",
+      "ssh://git@code.example.com:2222/team/api.git",
+      "http://code.example.com:8080/team/api.git",
+    ]) {
+      expect(parseGitLabRemote(url, env)?.host, url).toBe("code.example.com:8443");
+    }
+    expect(parseGitLabRemote("git@gitlab.example.com:team/api.git", env)?.host).toBe(
+      "gitlab.example.com",
+    );
+    expect(parseGitLabRemote("http://gitlab.example.com:8080/team/api.git")?.host).toBe(
+      "gitlab.example.com",
+    );
+  });
+
   it("computes lower-case GitLab Container Registry image names", () => {
     expect(gitlabContainerImage({ host: "gitlab.com", fullPath: "Acme/Team/Shop" })).toBe(
       "registry.gitlab.com/acme/team/shop",
@@ -65,11 +108,124 @@ describe("@opscrew/git-gitlab remote & image parsing", () => {
   });
 });
 
+describe("resolveGitLabToken", () => {
+  const cloud = fakeSecret("gitlab-token", "glab-cloud");
+  const own = fakeSecret("gitlab-token", "glab-own");
+  const heading = (host: string) => `\u001b[1m${host}\u001b[m\n`;
+
+  /** `glab auth status` printing `output`, and what it was asked. */
+  async function withGlab(output: string, host: string | undefined, env = {}) {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-glab-"));
+    try {
+      for (const name of ["glab", "glab.exe"]) {
+        await writeFile(join(dir, name), "");
+        await chmod(join(dir, name), 0o755);
+      }
+      const asked: { args: readonly string[]; env: CommandOptions["env"] }[] = [];
+      const token = await resolveGitLabToken(
+        { PATH: dir, PATHEXT: ".EXE", ...env },
+        {
+          run: async (_, args, options) => {
+            asked.push({ args, env: options?.env });
+            return { exitCode: 0, stdout: "", stderr: output };
+          },
+        },
+        host,
+      );
+      return { token, asked };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("takes the token glab keeps for the host, in each wording, and asks for that host", async () => {
+    const both = `${heading("gitlab.com")}  ✓ Logged in to gitlab.com as ana\n  ✓ Token: ${cloud}\n${heading("git.example.com")}  ✓ Token found in configuration file (plaintext): ${own}\n`;
+    const { token, asked } = await withGlab(both, "git.example.com", {
+      OAUTH_TOKEN: cloud,
+    });
+    expect(token).toBe(own);
+    expect(asked[0]?.args).toEqual(["auth", "status", "--hostname", "git.example.com", "-t"]);
+    // glab would give the environment's token for every host.
+    expect(asked[0]?.env?.OAUTH_TOKEN).toBeUndefined();
+    expect((await withGlab(both, undefined)).token).toBe(cloud);
+    const between = `${heading("gitlab.com")}  ✓ Token found: ${cloud}\n`;
+    expect((await withGlab(between, "gitlab.com")).token).toBe(cloud);
+  });
+
+  it("takes no other host's token, and none that is hidden", async () => {
+    const other = `${heading("gitlab.com")}  ✓ Token: ${cloud}\n`;
+    expect((await withGlab(other, "gitlab.example.com")).token).toBeUndefined();
+    expect((await withGlab(`  ✓ Token: ${cloud}\n`, "gitlab.com")).token).toBeUndefined();
+    const hidden = `${heading("gitlab.com")}  ✓ Token: **************************\n`;
+    expect((await withGlab(hidden, "gitlab.com")).token).toBeUndefined();
+  });
+
+  it("gives GITLAB_TOKEN only for gitlab.com and the user's own host", async () => {
+    const runner = { run: () => Promise.reject(new Error("not asked")) };
+    const env = { GITLAB_TOKEN: cloud };
+    expect(await resolveGitLabToken(env, runner, "gitlab.com")).toBe(cloud);
+    await expect(resolveGitLabToken(env, runner, "gitlab.example.com")).rejects.toMatchObject({
+      code: "CREDENTIALS_MISSING",
+      hint: expect.stringContaining("GITLAB_HOST=gitlab.example.com"),
+    });
+    const named = { ...env, GITLAB_HOST: "gitlab.example.com" };
+    expect(await resolveGitLabToken(named, runner, "gitlab.example.com")).toBe(cloud);
+  });
+});
+
 describe("GitLabClient REST API v4", () => {
   const token = fakeSecret("gitlab-token", "gitlab-client-test");
   const parsedRemote = parseGitLabRemote("https://gitlab.com/acme/sub/shop.git");
   if (!parsedRemote) throw new Error("expected GitLab remote");
   const remote = parsedRemote;
+
+  it("follows a redirect only within its own host", async () => {
+    const base = "https://gitlab.com/api/v4";
+    const moved = (location: string) => ({ status: 301, body: {}, headers: { location } });
+    const within = fakeFetch(
+      {
+        "GET /projects/acme%2Fsub%2Fshop": moved("/api/v4/projects/42"),
+        "GET /projects/42": {
+          body: { id: 42, path_with_namespace: "acme/sub/shop", web_url: "https://gitlab.com/x" },
+        },
+      },
+      { base },
+    );
+    const info = await new GitLabClient({ token, fetch: within.fetch }).getRepo(remote);
+    expect(info.id).toBe(42);
+
+    for (const location of [
+      "https://other.example.com/api/v4/projects/42",
+      "http://gitlab.com/api/v4/projects/42",
+      "https://gitlab.com:8443/api/v4/projects/42",
+    ]) {
+      const away = fakeFetch({ "GET /projects/": moved(location) }, { base });
+      await expect(
+        new GitLabClient({ token, fetch: away.fetch }).getRepo(remote),
+      ).rejects.toMatchObject({
+        code: "PROVIDER_ERROR",
+        message: expect.stringContaining("answered with a redirect"),
+      });
+      expect(away.calls).toHaveLength(1);
+    }
+
+    const write = fakeFetch({ "PUT /projects/": moved("/api/v4/projects/42") }, { base });
+    await expect(
+      new GitLabClient({ token, fetch: write.fetch }).restrictPipelineVariables(remote),
+    ).rejects.toMatchObject({ code: "PROVIDER_ERROR" });
+    expect(write.calls).toHaveLength(1);
+  });
+
+  it("sends nothing to a host other than its own", async () => {
+    const none = fakeFetch({});
+    await expect(
+      new GitLabClient({ token, fetch: none.fetch }).getRepo({
+        ...remote,
+        host: "gitlab.example.com",
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(none.calls).toEqual([]);
+  });
 
   it("lets no one override the project's variables with pipeline variables, or says plainly what it needs", async () => {
     const path = "PUT /projects/acme%2Fsub%2Fshop";
@@ -332,6 +488,29 @@ describe("GitLabClient REST API v4", () => {
     });
   });
 
+  it("doesn't count a project without a visibility as private", async () => {
+    const { fetch } = fakeFetch(
+      {
+        "GET /projects/acme%2Fshop": {
+          body: {
+            id: 1,
+            path_with_namespace: "acme/shop",
+            web_url: "https://gitlab.com/acme/shop",
+          },
+        },
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    const info = await new GitLabClient({ token, fetch }).getRepo({
+      host: "gitlab.com",
+      owner: "acme",
+      repo: "shop",
+      fullPath: "acme/shop",
+    });
+    expect(info.private).toBe(false);
+    expect(info.visibility).toBeUndefined();
+  });
+
   it("creates merge requests, triggers pipelines, and creates glrt- project runners", async () => {
     const runnerToken = fakeSecret("gitlab-runner-token", "test-runner");
     const { fetch, calls } = fakeFetch(
@@ -428,6 +607,32 @@ describe("GitLabClient REST API v4", () => {
       tag_list: ["opscrew-shop-prod"],
       run_untagged: false,
       locked: true,
+      access_level: "ref_protected",
+    });
+  });
+
+  it("lists every page of the project's own runners, and says which one is busy", async () => {
+    const runner = (id: number) => ({ id, description: `runner-${id}`, status: "offline" });
+    const list = "GET /projects/acme%2Fsub%2Fshop/runners?type=project_type&per_page=100";
+    const { fetch } = fakeFetch(
+      {
+        [`${list}&page=1`]: { body: Array.from({ length: 100 }, (_, i) => runner(i + 1)) },
+        [`${list}&page=2`]: {
+          body: [
+            { id: 555, description: "shop-prod", online: true, job_execution_status: "active" },
+          ],
+        },
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    const runners = await new GitLabClient({ token, fetch }).listRunners(remote);
+    expect(runners).toHaveLength(101);
+    expect(runners.at(-1)).toEqual({
+      id: 555,
+      name: "shop-prod",
+      online: true,
+      busy: true,
+      labels: [],
     });
   });
 });

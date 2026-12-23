@@ -1,5 +1,5 @@
 import type { GitPlatformRemote } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, webHostOf } from "@opscrew/core";
 
 /** Azure DevOps Services' one host; legacy `{org}.visualstudio.com` remotes are read as it (D12). */
 export const AZURE_DEVOPS_SERVICES_HOST = "dev.azure.com";
@@ -59,7 +59,10 @@ function serverOwner(prefix: string[], repo: string): string[] {
  * Server. Services remotes all get host `dev.azure.com`. A Server remote over `http://` is refused,
  * since the token would cross the network in clear text (D13).
  */
-export function parseAzureDevOpsRemote(url: string): GitPlatformRemote | undefined {
+export function parseAzureDevOpsRemote(
+  url: string,
+  env?: Record<string, string | undefined>,
+): GitPlatformRemote | undefined {
   const trimmed = url.trim();
   const scp = /^(?:[^@:/\s]+@)?([a-z0-9.-]+):(v3\/\S+)$/i.exec(trimmed);
   if (scp) return servicesSsh((scp[1] as string).toLowerCase(), scp[2] as string);
@@ -104,7 +107,8 @@ export function parseAzureDevOpsRemote(url: string): GitPlatformRemote | undefin
     );
   }
   // An SSH remote's API is the server's HTTPS address, without the SSH port (D13).
-  const host = scheme === "ssh:" ? hostname : parsed.host.toLowerCase();
+  const host =
+    scheme === "ssh:" ? webHostOf(hostname, env?.AZURE_DEVOPS_HOST) : parsed.host.toLowerCase();
   return remoteOf(host, serverOwner(prefix, repo), repo);
 }
 

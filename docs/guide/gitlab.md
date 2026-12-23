@@ -8,7 +8,8 @@ store deploy secrets as **GitLab CI/CD variables** scoped to the app's environme
 ## What you need
 
 - A GitLab project on `gitlab.com` or your own GitLab server, with `origin` pointing to it
-  (nested subgroups such as `group/subgroup/project` work as-is).
+  (nested subgroups such as `group/subgroup/project` work as-is). Without one,
+  `npx opscrew publish --to gitlab` [creates a private project and pushes to it](publish.md).
 - On your own GitLab server: **GitLab 17.11 or later**. OpsCrew's `.gitlab-ci.yml` declares
   pipeline inputs (`spec:inputs`), which an older GitLab refuses. Check yours under
   **Help > Help** or at `https://<your-host>/api/v4/version`.
@@ -16,9 +17,10 @@ store deploy secrets as **GitLab CI/CD variables** scoped to the app's environme
   or a `glab auth login` session):
   - `api` scope (for repository files, merge requests, CI/CD variables, environments, pipelines, and
     the container registry);
-  - `create_runner` scope as well if you install a self-hosted GitLab Runner on your server.
-- For a self-managed host whose hostname does not contain `gitlab`, set `GITLAB_HOST=<your-host>`
-  (or `OPSCREW_GIT_PLATFORM=gitlab`).
+  - `create_runner` scope as well when OpsCrew installs a runner on your server or runner machine,
+    with a role that may manage the project's runners (Owner is always enough).
+- For a self-managed GitLab, set `GITLAB_HOST=<your-host>`. OpsCrew uses `GITLAB_TOKEN` only for
+  `gitlab.com` and that host. A `glab` login is used only for the host it was made for.
 
 Run `npx opscrew init` in your repository to verify that OpsCrew detects your GitLab remote and
 token.
@@ -35,7 +37,7 @@ token.
 | Multiline secrets (SSH deploy key, `.env` files) | Stored as `variable_type: file` (`raw: true`) per GitLab's SSH key guidelines, never echoed in logs |
 | Protected environments | Probed automatically; used when available (GitLab Premium/Ultimate) and skipped cleanly on Free |
 | Merge-request previews | Review Apps (`$CI_MERGE_REQUEST_IID` + `environment.on_stop`), excluding forks, invoking the same server-side `opscrew-preview` standing approval |
-| Self-hosted runner | Not installed by OpsCrew yet ([#384](https://github.com/opscrew-hub/opscrew/issues/384)) |
+| Self-hosted runner | GitLab Runner with its shell executor, for this project only, tagged `opscrew-<app>-<env>` ([below](#self-hosted-gitlab-runner)) |
 
 ## Plan fields
 
@@ -122,9 +124,47 @@ and keeps the database as it is. It stops before anything changes, and the job f
 no longer keeps it. Once it succeeds, GitLab records the deployment in the environment's history
 and the label job tags the image `opscrew-<env>`.
 
+`opscrew rollback` doesn't start this pipeline yet: it stops before anything happens and names the
+pipeline and its inputs.
+
+## What works only on GitHub
+
+- **Signed images and deploy tags:** `supplyChain.sign` and `cicd.deployTags` do nothing. The
+  interview doesn't offer them, and design, provision and status warn when a plan has one on.
+- **The [scheduled check](alerts.md) in Actions:** it isn't added to your repository, and design,
+  provision and status say so. With the app's DNS on Cloudflare,
+  [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)
+  checks the app instead.
+- **`opscrew rollback` and `opscrew promote`:** they stop before anything happens. A rollback is the
+  pipeline above; OpsCrew's GitLab pipeline promotes no image, so merge the version you want into
+  the environment's branch.
+- **The check from outside a [server at home](home-hosting.md):** `opscrew verify` skips it and says
+  how to check with your phone.
+
 ## Self-hosted GitLab Runner
 
-When `environment.runner` is `server` or `host`, OpsCrew tags the environment's build, deploy,
-rollback and label jobs with `opscrew-<app>-<env>`. **OpsCrew doesn't install the GitLab Runner
-itself yet** ([#384](https://github.com/opscrew-hub/opscrew/issues/384)), so leave
-`environment.runner` at its default for now: GitLab's own runners then run these jobs.
+With `environment.runner: server` or `host`, OpsCrew installs a pinned GitLab Runner on your server
+or [runner machine](runners.md#runner-machines) and tags the jobs it runs `opscrew-<app>-<env>`:
+
+- **`runner: server`:** the jobs that act on the server, deploy and rollback. The build, the health
+  check and the image labels stay on GitLab's own runners, because the production server never
+  builds. (A [server at home](home-hosting.md) without Cloudflare's proxy also checks itself.)
+- **`runner: host`:** all of them, the build included.
+
+Merge request previews stay on GitLab's own runners.
+
+**On a self-managed GitLab with no other runner,** the build job of `runner: server` waits for one.
+Use `runner: host` there, or give the instance a runner that takes untagged jobs and can run Docker
+in Docker.
+
+- **The project must be private** and the deploy branch protected. OpsCrew refuses the runner
+  before any change otherwise.
+- **The jobs run in the machine's shell,** not in containers: they use the Docker and the tools the
+  host plan installs there.
+- **The image needs the server's CPU type.** A runner machine builds for its own CPU, so it must
+  match the server's. On any other GitLab runner the build checks the CPU first and stops with a
+  message when it isn't the server's.
+- **GitLab advises a runner of the same version as the server.** OpsCrew pins one version; a much
+  older self-managed GitLab is untested.
+
+See [GitLab, Forgejo, and Gitea runners](runners.md#gitlab-forgejo-and-gitea-runners) for the rest.

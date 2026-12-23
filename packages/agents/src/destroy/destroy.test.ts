@@ -403,6 +403,82 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
     expect(seen).not.toContain(WEBHOOK_URL);
   });
 
+  it.each([
+    {
+      where: "an Azure DevOps project",
+      url: "https://acme@dev.azure.com/acme/My%20Project/_git/web",
+      cicd: {
+        provider: "azure-pipelines",
+        registry: "acr",
+        registryHost: "acmeshop.azurecr.io",
+        branch: "main",
+      },
+      owner: "acme/My Project",
+      platform: "Azure DevOps",
+      image: "acmeshop.azurecr.io/web",
+    },
+    {
+      where: "a GitLab subgroup",
+      url: "git@gitlab.com:group/sub/web.git",
+      cicd: { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" },
+      owner: "group/sub",
+      platform: "GitLab",
+      image: "registry.gitlab.com/group/sub/web",
+    },
+  ])(
+    "removes the uptime Worker's entry of a repository in $where, and names what stays there",
+    async ({ url, cicd, owner, platform, image }) => {
+      const plan = DeployPlanSchema.parse({
+        ...deployedPlan({ domain: "shop.example.com" }),
+        cicd,
+        observability: { check: { enabled: true, runner: "cloudflare", webhook: "slack" } },
+      });
+      const { uptime, client } = fakeUptimeAccount();
+      const s = await setup({
+        plan,
+        answer: scriptedConfirm("shop"),
+        services: { sharedCloudflare: client },
+      });
+      await s.git(s.root, "remote", "set-url", "origin", url);
+      await provisionedUptime(s.deps, plan, client, { owner, repo: "web" });
+      expect(uptime.scripts.has("opscrew-uptime")).toBe(true);
+      await writeFile(
+        s.secretsRecord,
+        `${JSON.stringify({ repo: `${owner}/web`, names: ["OPSCREW_HOST", "OPSCREW_SSH_KEY"], environment: "production" })}\n`,
+      );
+      const result = await runDestroy(s.deps, { services: s.services, confirm: async () => true });
+      const remaining = result.remaining.join("\n");
+      expect(remaining).toContain(
+        `The deploy secrets on ${platform} for ${owner}/web, in the environment production (OPSCREW_HOST, OPSCREW_SSH_KEY): OpsCrew removes nothing there. Delete them there by hand.`,
+      );
+      expect(remaining).toContain(`The app's container images in their registry (${image}).`);
+      // Nothing of GitHub's: no lookup, no warning, no page or package there.
+      expect(s.github.deleted).toEqual([]);
+      expect(`${remaining}\n${s.deps.reporter.text()}`).not.toMatch(/github|ghcr\.io/i);
+      const destroy = s.handler.requests.find((r) => r.title.startsWith("Delete shop"));
+      expect(destroy?.details).toContain(
+        `This also removes the uptime check's entry for ${owner}/web (shop, prod) from the Cloudflare Worker opscrew-uptime`,
+      );
+      expect(uptime.scripts.has("opscrew-uptime")).toBe(false);
+      expect(uptime.namespace("opscrew-uptime")).toBeUndefined();
+    },
+  );
+
+  it("names the plan's own deploy secrets off GitHub when this computer has no record of that repository", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...deployedPlan(),
+      cicd: { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" },
+    });
+    const s = await setup({ plan });
+    await s.git(s.root, "remote", "set-url", "origin", "git@gitlab.com:group/sub/web.git");
+    // The record is the earlier repository's, acme/shop.
+    const result = await runDestroy(s.deps, { services: s.services });
+    const secrets = result.remaining.find((line) => line.startsWith("The deploy secrets"));
+    expect(secrets).toContain("on GitLab for group/sub/web (");
+    expect(secrets).toContain("OPSCREW_HOST");
+    expect(secrets).not.toContain("acme/shop");
+  });
+
   it("keeps the check key while another environment still has the check", async () => {
     const plan = { ...deployedPlan(), observability: { check: { enabled: true } } };
     const s = await setup({ plan });

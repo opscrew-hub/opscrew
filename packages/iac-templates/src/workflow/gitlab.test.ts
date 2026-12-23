@@ -284,7 +284,8 @@ describe("GitLab CI pipeline rendering (042)", () => {
     const file = renderWorkflow(plan, testContext());
     const parsed = jobsOf(file.content);
 
-    expect(parsed["build-staging"]?.tags).toEqual(["opscrew-shop-staging"]);
+    // The production server never builds.
+    expect(parsed["build-staging"]?.tags).toBeUndefined();
     expect(parsed["deploy-staging"]?.tags).toEqual(["opscrew-shop-staging"]);
     const deployScript = ((parsed["deploy-staging"]?.script as string[] | undefined) ?? []).join(
       "\n",

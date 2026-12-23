@@ -12,6 +12,7 @@ import {
   lineLocator,
   MAX_LINE_LENGTH,
   mapConcurrent,
+  plainText,
   readText,
   splitLines,
 } from "../scan/text";
@@ -455,40 +456,30 @@ function filesToScan(context: ScanContext): string[] {
   return [...files].sort();
 }
 
-async function scanFile(
-  context: ScanContext,
-  file: string,
-  supabaseShape?: Parameters<typeof scanSupabaseKeys>[2],
-): Promise<Finding[]> {
-  const name = basename(file);
-  if (SKIPPED_FILES.has(name)) return [];
-  if (KEY_CONTAINER.test(name)) {
-    return [
-      createFinding({
-        ruleId: "secrets/private-key",
-        title: "Private key store in the repository",
-        severity: "high",
-        category: "secret",
-        file,
-        evidence: name,
-        description:
-          "A PKCS#12 key store (certificate plus private key) is stored in the repository. Even password-protected stores can be brute-forced offline.",
-        remediation: `Remove "${file}" from the repository, keep it in a secret store, and reissue the certificate if the file was ever committed.`,
-        source: SOURCE,
-        rawMatch: file,
-      }),
-    ];
-  }
-  if (BINARY_EXTENSION.test(name)) return [];
-  const text = await readText(context, file);
-  if (text === undefined) return [];
-  const tracked = context.gitTracked?.has(file) === true;
-  const tokens = NPM_SETTINGS.has(name) ? npmTokens(text) : [];
+function keyStoreFinding(file: string): Finding {
+  return createFinding({
+    ruleId: "secrets/private-key",
+    title: "Private key store in the repository",
+    severity: "high",
+    category: "secret",
+    file,
+    evidence: basename(file),
+    description:
+      "A PKCS#12 key store (certificate plus private key) is stored in the repository. Even password-protected stores can be brute-forced offline.",
+    remediation: `Remove "${file}" from the repository, keep it in a secret store, and reissue the certificate if the file was ever committed.`,
+    source: SOURCE,
+    rawMatch: file,
+  });
+}
+
+/** The private keys, registry tokens and other secrets of `text`'s lines, for a file named `file`. */
+function scanText(file: string, text: string): Finding[] {
+  const tokens = NPM_SETTINGS.has(basename(file)) ? npmTokens(text) : [];
   const lineFindings = scanLines(file, text);
   const guess = (finding: Finding) => finding.ruleId === "secrets/generic-high-entropy";
   const tokenLines = new Set(tokens.map((token) => token.line));
   const known = new Set(lineFindings.filter((found) => !guess(found)).map(({ line }) => line));
-  const findings = [
+  return [
     ...scanPrivateKeys(file, text),
     // One finding for a token's line: a known token's own (a GitHub token's), with its severity,
     // else the registry's; never the generic guess beside it.
@@ -498,6 +489,49 @@ async function scanFile(
     ...lineFindings.filter(
       (found) => !(guess(found) && found.line !== undefined && tokenLines.has(found.line)),
     ),
+  ];
+}
+
+/**
+ * Whether the rules can't read `text`, the content of a file named `file`, because it is binary. A
+ * key store isn't one of these: it is a finding by its name.
+ */
+export function isUncheckedBinary(file: string, text: string): boolean {
+  const name = basename(file);
+  return (
+    !KEY_CONTAINER.test(name) && (BINARY_EXTENSION.test(name) || plainText(text) === undefined)
+  );
+}
+
+/**
+ * The secrets in `text`, the content of a file named `file` that need not be on disk, such as an
+ * old version in a Git history. The same rules and skipped files as {@link createSecretsScanner},
+ * without what it says about dotenv files as a whole.
+ */
+export function findSecrets(file: string, raw: string): Finding[] {
+  const name = basename(file);
+  if (SKIPPED_FILES.has(name)) return [];
+  if (KEY_CONTAINER.test(name)) return [keyStoreFinding(file)];
+  const text = BINARY_EXTENSION.test(name) ? undefined : plainText(raw);
+  if (text === undefined) return [];
+  const shape = { packages: new Map(), nextPackages: new Set<string>(), usesSupabase: false };
+  return [...scanText(file, text), ...scanSupabaseKeys(file, text, shape, true, SOURCE)];
+}
+
+async function scanFile(
+  context: ScanContext,
+  file: string,
+  supabaseShape?: Parameters<typeof scanSupabaseKeys>[2],
+): Promise<Finding[]> {
+  const name = basename(file);
+  if (SKIPPED_FILES.has(name)) return [];
+  if (KEY_CONTAINER.test(name)) return [keyStoreFinding(file)];
+  if (BINARY_EXTENSION.test(name)) return [];
+  const text = await readText(context, file);
+  if (text === undefined) return [];
+  const tracked = context.gitTracked?.has(file) === true;
+  const findings = [
+    ...scanText(file, text),
     ...(supabaseShape === undefined
       ? []
       : scanSupabaseKeys(file, text, supabaseShape, tracked, SOURCE)),

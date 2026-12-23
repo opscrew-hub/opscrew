@@ -11,6 +11,7 @@ import { localPlan } from "../localhost/__fixtures__/computer";
 import { createTestPhaseDeps, testPlan } from "../testing";
 import { addOnDemandCopies } from "../testing/on-demand";
 import {
+  checkLeftOut,
   checkRunner,
   checksInActions,
   repositoryCheckSettings,
@@ -203,5 +204,49 @@ describe("requireUptimeSettings", () => {
         plan({ enabled: true, runner: "cloudflare", webhook: "ntfy" }),
       ),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("the check for a repository that isn't on GitHub", () => {
+  const on = (provider: string, registry: string, check: Record<string, unknown>) =>
+    DeployPlanSchema.parse({
+      ...plan(check),
+      cicd: {
+        provider,
+        registry,
+        branch: "main",
+        ...(registry === "acr" ? { registryHost: "acmeshop.azurecr.io" } : {}),
+      },
+    });
+  const platforms = [
+    ["gitlab-ci", "gitlab-registry", "GitLab"],
+    ["forgejo-actions", "forgejo-registry", "Forgejo"],
+    ["gitea-actions", "gitea-registry", "Gitea"],
+    ["azure-pipelines", "acr", "Azure DevOps"],
+    ["bitbucket-pipelines", "bitbucket-packages", "Bitbucket"],
+  ] as const;
+
+  it.each(platforms)(
+    "%s: the check in Actions doesn't run, and says so",
+    (provider, registry, name) => {
+      const actions = on(provider, registry, { enabled: true });
+      expect(checksInActions(actions)).toBe(false);
+      expect(checkLeftOut(actions)).toMatch(/^The scheduled check does NOT run/);
+      expect(checkLeftOut(actions)).toContain(`this one is on ${name}`);
+      expect(checkLeftOut(actions)).toContain("observability.check.runner to cloudflare");
+      expect(checkLeftOut(on(provider, registry, { enabled: false }))).toBeUndefined();
+      const worker = on(provider, registry, {
+        enabled: true,
+        runner: "cloudflare",
+        webhook: "slack",
+      });
+      expect(checkLeftOut(worker)).toBeUndefined();
+      expect(usesUptimeWorker(worker)).toBe(true);
+    },
+  );
+
+  it("says nothing on GitHub", () => {
+    expect(checkLeftOut(plan({ enabled: true }))).toBeUndefined();
+    expect(checksInActions(plan({ enabled: true }))).toBe(true);
   });
 });

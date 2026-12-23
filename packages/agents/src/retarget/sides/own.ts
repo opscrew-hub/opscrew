@@ -52,7 +52,7 @@ import { sshSide } from "./ssh";
 import type { MoveSide, SideStop } from "./types";
 
 /** What an own side reaches the server with: the host adapter and logins (fakes in tests). */
-export type OwnSideServices = Pick<ProvisionServices, "own" | "runnerGitHub">;
+export type OwnSideServices = Pick<ProvisionServices, "own" | "runnerGitHub" | "gitPlatform">;
 
 /** A new own side's choices from the command line (a script's `--host-key`, `--password-logins`). */
 export type OwnSideOptions = Pick<ProvisionOptions, "hostKey" | "passwordLogins">;
@@ -326,7 +326,7 @@ async function remove(
         deployKeyFile: session.deployKey.privateKeyFile,
         ...(own.homeDir !== undefined ? { homeDir: own.homeDir } : {}),
       }),
-    repository: lazyRepository(deps, services.runnerGitHub),
+    repository: lazyRepository(deps, services),
   };
   const title = `Remove ${app} from ${words} with its data (${plural(changes.length, "change")})`;
   const intro = [
