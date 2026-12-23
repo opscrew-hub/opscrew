@@ -365,10 +365,16 @@ async function runControls(runner: Runner, server: Server): Promise<void> {
 /** What {@link runControls} leaves in the action log: outcomes and receipts, never a name. */
 function expectControlsAudited(entries: Reply[]): void {
   const controls = entries.filter((entry) => entry.controlId !== undefined);
+  // Each control that ran has an entry before it, for a log that fills up meanwhile.
+  const requested = { outcome: "requested", code: undefined, receipt: undefined };
   expect(controls.map(({ outcome, code, receipt }) => ({ outcome, code, receipt }))).toEqual([
+    requested,
     { outcome: "ok", code: undefined, receipt: "answered" },
+    requested,
     { outcome: "ok", code: undefined, receipt: "acknowledged" },
+    requested,
     { outcome: "failed", code: "player-changed", receipt: "none" },
+    requested,
     { outcome: "failed", code: "timeout-after-send", receipt: "unknown" },
     { outcome: "refused", code: "stale-version", receipt: undefined },
     { outcome: "refused", code: "not-granted", receipt: undefined },

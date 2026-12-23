@@ -1409,7 +1409,7 @@ hit another player. After `unknown`, you look and decide.
 ### Refusals and what to do
 
 A refused or failed control has `ok: false`, a `code` and an `error` in plain words. With the first
-twelve, nothing was sent to the game.
+thirteen, nothing was sent to the game.
 
 | Code | Why | What to do |
 |---|---|---|
@@ -1423,6 +1423,7 @@ twelve, nothing was sent to the game.
 | `rcon-refused` | The game refused the password earlier | Restart the game, or run the deploy again |
 | `rcon-off` | RCON isn't set up on this server | Apply a plan with `rcon`, then run the deploy |
 | `game-stopped` | The game isn't running | Start it |
+| `audit-unavailable` | The agent can't write to its action log, most often because the disk is full | Free disk space on the server, then try again |
 | `player-gone` | That number is no longer on the roster | Refresh the roster |
 | `player-changed` | That number now belongs to another player | Refresh the roster and choose again |
 | `ban-gone` | That id is not on the pages the agent read | Refresh the ban list; the ban may be on another page, or gone |
@@ -1434,8 +1435,11 @@ twelve, nothing was sent to the game.
 | `malformed`, `oversized` | The game's answer was broken or too long | See `receipt`, as for `ambiguous` |
 | `failed` | The control stopped before its end | Read the error; it says whether anything was sent |
 
-Every request leaves one line in the agent's action log: the control, its version, the code and the
-receipt. It holds numbers and yes/no values, but only the length of names, ids and answers.
+Every request leaves its trace in the agent's action log. A control that runs has two lines: one
+with `requested` before anything happens, then one with how it ended, its code and its receipt. A
+refused one has a single line. If the first line can't be written, the control doesn't run. The lines
+hold numbers and yes/no values, but only the length of names, ids and answers. A `console-command`
+over RCON is recorded the same way.
 
 ### The RCON password
 

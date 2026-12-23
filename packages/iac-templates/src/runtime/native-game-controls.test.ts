@@ -764,6 +764,30 @@ describe("native controls (spec FR-9143 to FR-9146, FR-9162)", () => {
     expect(received).toEqual(["refused login", "refused login"]);
   });
 
+  it("runs no control its audit log can't record, and keeps a receipt when the log fills up later", async () => {
+    let full = true;
+    const { port, received } = await berconGame(PASSWORD, (command) => {
+      if (command === "#kick 3") full = true;
+      return command === "#players" ? ROSTER_TEXT : "";
+    });
+    const a = await readyAgent(port);
+    a.audit.mockImplementation(() => {
+      if (full) throw new Error("ENOSPC: no space left on device");
+    });
+    const before = a.execute.mock.calls.length;
+    for (const request of [KICK(), control("gamesrv.restart-now", 1)]) {
+      expect(await a.socket.ask(request)).toMatchObject({ ok: false, code: "audit-unavailable" });
+    }
+    expect(received).toEqual([]);
+    expect(a.execute.mock.calls.slice(before).some(([, args]) => args.includes("restart"))).toBe(
+      false,
+    );
+
+    full = false;
+    expect(await a.socket.ask(KICK())).toMatchObject({ ok: true, receipt: "acknowledged" });
+    expect(received.filter((line) => line.startsWith("#kick"))).toEqual(["#kick 3"]);
+  });
+
   it("redacts RCON's password from the game's console", async () => {
     const a = await readyAgent(19999);
     const run = a.execute.getMockImplementation();

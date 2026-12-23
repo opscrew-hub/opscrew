@@ -81,7 +81,7 @@ export interface ControlPorts {
   ): Promise<{ readonly ok: boolean } & Readonly<Record<string, unknown>>>;
   /** The game's RCON; absent when the plan has none. */
   readonly rcon?: ControlRconPort;
-  /** Appends one line to the agent's audit log. */
+  /** Appends one line to the agent's audit log; throws when it can't, such as with a full disk. */
   audit(entry: ControlAuditEntry): void;
 }
 
@@ -97,6 +97,7 @@ export type ControlCode =
   | "rcon-refused"
   | "rcon-off"
   | "game-stopped"
+  | "audit-unavailable"
   | "failed";
 
 const RCON_STATE_REFUSALS: Readonly<
@@ -143,7 +144,9 @@ function within<T>(ms: number, work: Promise<T>): Promise<T> {
  * Makes the dispatcher of one agent: a function that runs a control request through D4's checks,
  * in order (the rate limit, `busy`, `not-granted`, `stale-version`, `no-handler`, `invalid-args`,
  * then for RCON handlers RCON's state and `game-stopped`), then its handler. One control runs at a
- * time. `handlers` is the built-in table; the fragment adds its dialects' handlers.
+ * time. Nothing runs before the audit log has its `requested` entry (`audit-unavailable`); an entry
+ * that fails after that never hides what the control did. `handlers` is the built-in table; the
+ * fragment adds its dialects' handlers.
  */
 export function createControlDispatcher(
   bounds: ControlBounds,
@@ -154,12 +157,21 @@ export function createControlDispatcher(
 
   return async (request) => {
     const { requestId } = request;
+    // False when the log can't take the entry: the reply still says what happened.
+    const record = (fields: Omit<ControlAuditFields, "requestId">): boolean => {
+      try {
+        ports.audit(controlAuditEntry({ requestId, ...fields }));
+        return true;
+      } catch {
+        return false;
+      }
+    };
     const refuse = (
       code: ControlCode,
       error: string,
       fields: Omit<ControlAuditFields, "requestId" | "outcome" | "code"> = {},
     ): ControlReply => {
-      ports.audit(controlAuditEntry({ requestId, outcome: "refused", code, ...fields }));
+      record({ outcome: "refused", code, ...fields });
       return { ok: false, requestId, code, error };
     };
 
@@ -235,26 +247,39 @@ export function createControlDispatcher(
         return refuse("invalid-args", checked.error, { ...named, handler: control.handler });
       }
       const ran = { ...named, handler: control.handler, args: checked.args, params };
+      // The last check before anything runs: a control never runs without a trace in the log.
+      const unrecorded = (): ControlReply | undefined =>
+        record({ outcome: "requested", ...ran })
+          ? undefined
+          : {
+              ok: false,
+              requestId,
+              ...named,
+              code: "audit-unavailable" satisfies ControlCode,
+              error:
+                "The agent couldn't write to its action log, so nothing ran; free disk space on the server, then try again.",
+            };
 
       if (kind === "ping") {
-        ports.audit(controlAuditEntry({ requestId, outcome: "ok", ...ran }));
+        const stopped = unrecorded();
+        if (stopped !== undefined) return stopped;
+        record({ outcome: "ok", ...ran });
         return { ok: true, requestId, ...named, args: checked.args };
       }
 
       if (kind === "action") {
+        const stopped = unrecorded();
+        if (stopped !== undefined) return stopped;
         try {
           const reply = await ports.runAction(handler.action as string, checked.args, requestId);
-          ports.audit(
-            controlAuditEntry({
-              requestId,
-              outcome: reply.ok ? "ok" : "failed",
-              ...(!reply.ok && typeof reply.code === "string" ? { code: reply.code } : {}),
-              ...ran,
-            }),
-          );
+          record({
+            outcome: reply.ok ? "ok" : "failed",
+            ...(!reply.ok && typeof reply.code === "string" ? { code: reply.code } : {}),
+            ...ran,
+          });
           return { ...reply, requestId, ...named };
         } catch (err) {
-          ports.audit(controlAuditEntry({ requestId, outcome: "failed", code: "failed", ...ran }));
+          record({ outcome: "failed", code: "failed", ...ran });
           return {
             ok: false,
             requestId,
@@ -269,9 +294,7 @@ export function createControlDispatcher(
       const rcon = ports.rcon as ControlRconPort;
       // Neither the audit nor the reply repeats an error's text: it could hold the password.
       const failed = (receipt: Receipt, error: string): ControlReply => {
-        ports.audit(
-          controlAuditEntry({ requestId, outcome: "failed", code: "failed", receipt, ...ran }),
-        );
+        record({ outcome: "failed", code: "failed", receipt, ...ran });
         return { ok: false, requestId, ...named, code: "failed", receipt, error };
       };
       let state: RconState;
@@ -295,6 +318,8 @@ export function createControlDispatcher(
           handler: control.handler,
         });
       }
+      const stopped = unrecorded();
+      if (stopped !== undefined) return stopped;
       let result: RconControlReply;
       try {
         result = await within(
@@ -308,16 +333,13 @@ export function createControlDispatcher(
         );
       }
       const { answerLength, ...reply } = result;
-      ports.audit(
-        controlAuditEntry({
-          requestId,
-          outcome: reply.ok ? "ok" : "failed",
-          ...(reply.code !== undefined ? { code: reply.code } : {}),
-          receipt: reply.receipt,
-          ...(answerLength !== undefined ? { answerLength } : {}),
-          ...ran,
-        }),
-      );
+      record({
+        outcome: reply.ok ? "ok" : "failed",
+        ...(reply.code !== undefined ? { code: reply.code } : {}),
+        receipt: reply.receipt,
+        ...(answerLength !== undefined ? { answerLength } : {}),
+        ...ran,
+      });
       return { ...reply, requestId, ...named };
     } finally {
       running = false;

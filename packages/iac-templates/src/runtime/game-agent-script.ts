@@ -660,13 +660,22 @@ function rconConsoleError(bounds, result) {
 
 // console-command over RCON (spec FR-9130, FR-9161): one session with the one command, over the
 // adapter of the bounds' protocol, its receipt in the reply and the audit. After a refused login,
-// no login until the game starts again.
+// no login until the game starts again. Nothing is sent before the audit log has its requested
+// entry; an entry that fails after that never hides what the command did.
 async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
   const entry = {
     requestId,
     action: "console-command",
     command: redactString(rawCmd),
     delivery: "rcon",
+  };
+  const recorded = (fields) => {
+    try {
+      appendAudit({ ...entry, ...fields });
+      return true;
+    } catch {
+      return false;
+    }
   };
   let result;
   if (rconState(bounds, info) === "refused") {
@@ -677,8 +686,12 @@ async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
       password = controlsRconPassword(bounds, info);
     } catch (err) {
       const reason = redactString(err instanceof Error ? err.message : String(err));
-      appendAudit({ ...entry, outcome: "failed", receipt: "none", reason });
+      recorded({ outcome: "failed", receipt: "none", reason });
       return { ok: false, requestId, delivery: "rcon", receipt: "none", error: reason };
+    }
+    if (!recorded({ outcome: "requested" })) {
+      const error = "The agent couldn't write to its action log, so nothing was sent; free disk space on the server, then try again.";
+      return { ok: false, requestId, delivery: "rcon", receipt: "none", code: "audit-unavailable", error };
     }
     const results = await rconAdapterOf(bounds).runSession([{ command: rawCmd }], { password });
     result = results[0];
@@ -686,7 +699,7 @@ async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
   }
   if (result.receipt === "answered" || result.receipt === "acknowledged") {
     const answer = result.answer ?? "";
-    appendAudit({ ...entry, outcome: "ok", receipt: result.receipt, replyLength: answer.length });
+    recorded({ outcome: "ok", receipt: result.receipt, replyLength: answer.length });
     return {
       ok: true,
       requestId,
@@ -696,7 +709,7 @@ async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
     };
   }
   const error = rconConsoleError(bounds, result);
-  appendAudit({ ...entry, outcome: "failed", receipt: result.receipt, code: result.code, reason: error });
+  recorded({ outcome: "failed", receipt: result.receipt, code: result.code, reason: error });
   return { ok: false, requestId, delivery: "rcon", receipt: result.receipt, code: result.code, error };
 }
 

@@ -2645,6 +2645,41 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       expect(game.received.filter((line) => line.startsWith("#kick"))).toEqual(["#kick 3"]);
     });
 
+    it("sends nothing its audit log can't record, and keeps a receipt when the log fills up later", async () => {
+      // A folder in the log's place: no entry can be written, as with a full disk.
+      const breakLog = () => {
+        rmSync(at("audit.jsonl"), { force: true });
+        mkdirSync(at("audit.jsonl"));
+      };
+      const game = await fakeBercon({
+        password: PASSWORD,
+        answer: (line) => {
+          if (line === "#kick 3" || line === "say hi") breakLog();
+          return line === "#players" ? ROSTER_TEXT : "";
+        },
+      });
+      const agent = await loadControls();
+      const bounds = controlsBounds(game.port);
+      breakLog();
+      const refused = await agent.handleAction(bounds, control("a-1", "players.boot", 3, ADA));
+      expect(refused).toMatchObject({ ok: false, code: "audit-unavailable" });
+      const line = await agent.handleAction(bounds, command("a-2", "say hi"));
+      expect(line).toMatchObject({ ok: false, receipt: "none", code: "audit-unavailable" });
+      expect(line.error).toContain("nothing was sent");
+      expect(game.received).toEqual([]);
+
+      rmSync(at("audit.jsonl"), { recursive: true });
+      const kick = await agent.handleAction(bounds, control("a-3", "players.boot", 3, ADA));
+      expect(kick).toMatchObject({ ok: true, receipt: "acknowledged" });
+      rmSync(at("audit.jsonl"), { recursive: true });
+      const said = await agent.handleAction(bounds, command("a-4", "say hi"));
+      expect(said).toMatchObject({ ok: true, delivery: "rcon", receipt: "acknowledged" });
+      expect(game.received.filter((sent) => sent === "#kick 3" || sent === "say hi")).toEqual([
+        "#kick 3",
+        "say hi",
+      ]);
+    });
+
     it("after a refused login, refuses RCON's controls until the game's container has started again", async () => {
       const game = await fakeBercon({ password: `${PASSWORD}x`, answer: () => ROSTER_TEXT });
       const agent = await loadControls();
