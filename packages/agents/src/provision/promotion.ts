@@ -368,10 +368,15 @@ function secretsText(run: Run, change: SecretChange): { title: string; details: 
 /** Where the hash of the change of secrets that was stored last is kept. */
 const storedFile = (run: Run) => moveFolder(run.deps.paths, "promotion-secrets.json");
 
+/** True when no secret changes, or an earlier run stored exactly this change. */
+async function secretsStored(run: Run, change: SecretChange): Promise<boolean> {
+  return change.set.length === 0 || (await recordedHash(storedFile(run))) === change.hash;
+}
+
 /** Stores the changed secrets after their approval; nothing once an earlier run stored them. */
 async function storeSecrets(run: Run, change: SecretChange): Promise<void> {
   const { deps, plan, github } = run;
-  if (change.set.length === 0 || (await recordedHash(storedFile(run))) === change.hash) return;
+  if (await secretsStored(run, change)) return;
   await requestApproval(deps, {
     kind: "github-secrets",
     ...secretsText(run, change),
@@ -450,8 +455,7 @@ async function show(
       ].join("\n"),
     );
   }
-  const stored =
-    o.change.set.length === 0 || (await recordedHash(storedFile(run))) === o.change.hash;
+  const stored = await secretsStored(run, o.change);
   const text = secretsText(run, o.change);
   deps.reporter.info(
     stored
@@ -536,7 +540,7 @@ export async function publishPromotionDuringMove(
   const published =
     (await promotionOnBranch(github, plan, pause.since, shell)).merged &&
     (await notOnBranch(run, files)).length === 0;
-  const secretsHash = change.set.length === 0 ? {} : { secretsHash: change.hash };
+  const secretsHash = (await secretsStored(run, change)) ? {} : { secretsHash: change.hash };
   if (options.planOnly === true) {
     await show(run, { files, published, change });
     return { applied: false, outputs: {}, promotion: { ...secretsHash, resumed: false } };

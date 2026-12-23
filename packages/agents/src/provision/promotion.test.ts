@@ -301,7 +301,7 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
 
     const secrets = await refuse("github-secrets");
     expect(secrets.code).toBe("APPROVAL_REFUSED");
-    expect(secrets.message).toContain("No GitHub secret was changed.");
+    expect(secrets.message).toContain("No GitHub secret was changed");
     expect(w.github.pulls).toHaveLength(1);
     expect(w.github.secrets.get("OPSCREW_APP_ENV")).toBe(old);
 
@@ -355,8 +355,8 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
     );
     expect([...w.github.secrets.keys()].sort()).toEqual([
       "OPSCREW_APP_ENV",
-      "OPSCREW_SERVER_W_2_APP_ENV",
       COPY_APP_ENV,
+      "OPSCREW_SERVER_W_2_APP_ENV",
     ]);
   });
 
