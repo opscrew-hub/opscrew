@@ -1,7 +1,14 @@
+import { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { updateServerAddresses } from "../shared";
 import { moveWorld } from "./__fixtures__/world";
-import { requireCopiesStopped, runningCopies, stoppedCopiesNote } from "./copies";
+import {
+  requireCopiesStopped,
+  requireNoRemovedServers,
+  runningCopies,
+  stoppedCopiesNote,
+} from "./copies";
 
 const words = { again: "opscrew cloudflare move --finish", noWayBack: true };
 
@@ -21,6 +28,59 @@ describe("runningCopies", () => {
     expect(await runningCopies(w.deps, w.plan, w.services, words)).toEqual([
       { server: "data", services: ["mailer", "reports"] },
     ]);
+  });
+});
+
+describe("a container Docker names only by its image's id", () => {
+  it("counts for a service the plan doesn't have, never for one of its services", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    const { running, images } = w.servers.data;
+    images.set("db", "0123456789ab");
+    running.add("mailer");
+    images.set("mailer", "sha256:0123456789abcdef");
+    expect(await runningCopies(w.deps, w.plan, w.services, words)).toEqual([
+      { server: "data", services: ["mailer"] },
+    ]);
+  });
+});
+
+describe("a server that is gone", () => {
+  const GONE =
+    "Only if server data no longer exists (deleted or lost for good, not just turned off or unreachable), take it out of opscrew/plan.yaml (servers, each servers list that names it and network.members) and remove data under servers and ownServers in .opscrew/server.json. Then run `opscrew cloudflare move --finish` again.";
+
+  it("gives the way on when the server doesn't answer, over SSH or the private network", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.data.run = async () => ({ exitCode: 255, stdout: "", stderr: "" });
+    await expect(runningCopies(w.deps, w.plan, w.services, words)).rejects.toMatchObject({
+      message: "OpsCrew could not reach server data over SSH to see what runs there.",
+      hint: `Check that it is on and reachable, then run \`opscrew cloudflare move --finish\` again. ${GONE}`,
+    });
+    w.servers.data.run = async () => {
+      throw new OpsCrewError("COMMAND_FAILED", "The tunnel looks down.", { hint: "Check it." });
+    };
+    await expect(runningCopies(w.deps, w.plan, w.services, words)).rejects.toMatchObject({
+      message: "The tunnel looks down.",
+      hint: `Check it. ${GONE}`,
+    });
+  });
+
+  it("says nothing of it when Docker there answers with an error: the server exists", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.data.fail = /docker ps --filter/;
+    const error = await runningCopies(w.deps, w.plan, w.services, words).catch((e: unknown) => e);
+    expect((error as OpsCrewError).hint).not.toContain("no longer exists");
+  });
+
+  it("goes on once the server is out of the plan and of this computer's record", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    const { servers: _none, ...plan } = w.plan;
+    await expect(requireNoRemovedServers(w.deps, plan, words)).rejects.toMatchObject({
+      hint: expect.stringContaining(
+        "remove data under servers and ownServers in .opscrew/server.json",
+      ),
+    });
+    await updateServerAddresses(w.deps.paths, ({ servers: _gone, ...rest }) => rest);
+    expect(await runningCopies(w.deps, plan, w.services, words)).toEqual([]);
   });
 });
 

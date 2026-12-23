@@ -1123,6 +1123,10 @@ async function runWindow(
         changed.restoring = true;
       });
     }
+    // A copy started on another server meanwhile wrote to the old side after it was copied.
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    const words = { again: `${RUN_COMMAND}${flags}`, abort: abortWords(plan, flags) };
+    await requireCopiesStopped(deps, plan, session.services, words, true);
     // The release command on the final data: the version deployed there migrates it forward.
     if (plan.app.releaseCommand !== undefined) {
       deps.reporter.step(

@@ -147,7 +147,7 @@ async function windowSetup(run: MoveRun): Promise<WindowSetup> {
  *   then looks at the other servers once more;
  *   the check paused; the app, its workers and cron stopped on the app's server;
  * - for `dump`: dumped on `from`, copied with `scp -3`, checked on both servers, the new database
- *   emptied and restored on `to`; for `empty`: nothing;
+ *   emptied and restored on `to`; for `empty`: nothing; then the other servers looked at again;
  * - once the app is seen still stopped: the app's settings with the new address on the app's
  *   server (with Grafana Alloy's masking file) and in `OPSCREW_APP_ENV`;
  * - the app, its workers and cron started, healthy, then `switched` (once the app's settings are
@@ -211,6 +211,8 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
       await stopService(app.remote, "app", ops);
       await audited(deps, "stop app", app.name);
       if (copies) await copyDatabase(sized, ops, size);
+      // A copy started elsewhere meanwhile wrote to the old copy after its dump.
+      await requireCopiesStopped(deps, plan, run.services, words, true);
       if (changes) {
         // Whatever started the app meanwhile wrote to the old copy after its dump.
         if ((await confirmedServices(app, plan, words.again)).includes("app")) {

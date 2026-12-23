@@ -9,6 +9,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { ProvisionServices } from "../provision/types";
 import { appServerShell, privateReach, serverLogin, serverWords } from "../shared";
+import { hintOf } from "../shared/errors";
 
 /** One of the app's servers as a move reaches it. */
 export interface MoveShell {
@@ -80,18 +81,30 @@ export interface RunningContainer {
   image?: string;
 }
 
-/** {@link confirmedServices}' containers with their images; a service may be there twice. */
+/**
+ * {@link confirmedServices}' containers with their images; a service may be there twice. `gone` is
+ * the way on when the server doesn't answer because it no longer exists, added to that hint.
+ */
 export async function confirmedContainers(
   shell: MoveShell,
   plan: DeployPlan,
   again: string,
+  gone?: string,
 ): Promise<RunningContainer[]> {
   const dir = appDir(plan);
-  const result = await shell.remote.run(
+  const look = shell.remote.run(
     `if [ -f ${dir}/compose.yaml ]; then cd ${dir} && docker compose ps --status running --services || exit 1; fi; docker ps --filter label=com.docker.compose.project=${plan.app.name} --format '{{.Label "com.docker.compose.service"}}|{{.Image}}'`,
     { timeoutMs: 60_000 },
   );
-  requireAnswer(shell, result, again);
+  let result: CommandResult;
+  try {
+    result = await look;
+    requireAnswer(shell, result, again);
+  } catch (error) {
+    // Over the private network, a server that doesn't answer is an error of its own.
+    if (gone === undefined || !(error instanceof OpsCrewError)) throw error;
+    throw new OpsCrewError(error.code, error.message, { hint: `${hintOf(error)}${gone}` });
+  }
   if (result.exitCode !== 0) {
     const server = serverWords(shell.name);
     throw new OpsCrewError(

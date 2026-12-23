@@ -1018,4 +1018,28 @@ describe("a service's move while the app has copies on other servers (100, decis
     });
     backOnOldCopy(w);
   });
+
+  it.each(["db", "cache"] as const)(
+    "goes back to the old copy of %s when a copy was started elsewhere during the window",
+    async (service) => {
+      const w = await moveWorld({ step: "deployed", service });
+      const run = w.servers.data.run.bind(w.servers.data);
+      let looks = 0;
+      w.servers.data.run = async (command, options) => {
+        if (command.includes("docker ps --filter") && ++looks === 3) {
+          w.servers.data.running.add("app");
+        }
+        return run(command, options);
+      };
+      await expect(runMove(w.deps, { plan: w.plan, services: w.services })).rejects.toMatchObject({
+        message: expect.stringContaining(
+          "shop started again on other servers during the window (app on server data), so what it wrote there may be missing from the copy",
+        ),
+      });
+      expect(looks).toBe(3);
+      expect(w.servers.app.calls.some((c) => c.endsWith("docker compose stop app"))).toBe(true);
+      expect((await planOnDisk(w)).move?.step).toBe("deployed");
+      backOnOldCopy(w);
+    },
+  );
 });

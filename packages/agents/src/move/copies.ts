@@ -8,6 +8,7 @@
  * taken out of the plan that provision has not removed yet stops a move too
  * ({@link requireNoRemovedServers}), since OpsCrew can't look at it without its place in the plan.
  */
+import { join } from "node:path";
 import { autoscaleTimer } from "@opscrew/connector-ssh-host";
 import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { appDir } from "@opscrew/iac-templates";
@@ -16,6 +17,8 @@ import {
   type DeployPlan,
   ghcrImageFor,
   hasRemoteAppCopies,
+  isServerlessTarget,
+  poolerName,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -49,12 +52,15 @@ export interface WindowWords extends Pick<MoveWords, "again" | "abort"> {
 /** What is true when a window is refused before it stops anything. */
 const NO_WINDOW = "OpsCrew did not start the maintenance window, and the app keeps running.";
 
-/** The flags and the plan's file, as hints name them. */
-async function placeOf(deps: Pick<PhaseDeps, "paths">): Promise<{ flags: string; file: string }> {
-  const { root, environment, app, files } = deps.paths;
+/** The flags, the plan's file and this computer's record of the servers, as hints name them. */
+async function placeOf(
+  deps: Pick<PhaseDeps, "paths">,
+): Promise<{ flags: string; file: string; record: string }> {
+  const { root, environment, app, files, stateDir } = deps.paths;
   return {
     flags: await commandFlags(root, environment, app),
     file: toPosixRelative(root, files.plan),
+    record: toPosixRelative(root, join(stateDir, "server.json")),
   };
 }
 
@@ -86,12 +92,14 @@ export async function requireNoCopiesElsewhere(
 
 /**
  * The extra servers this computer still records that `plan` no longer lists, of a cloud provider or
- * the user's own: provision forgets each once it has removed it (or taken the app off it).
+ * the user's own: provision forgets each once it has removed it (or taken the app off it). None for
+ * a site on a site host, whose record may be left from an earlier deployment to a server.
  */
 export async function removedServers(
   deps: Pick<PhaseDeps, "paths">,
-  plan: Pick<DeployPlan, "servers">,
+  plan: Pick<DeployPlan, "servers" | "target">,
 ): Promise<string[]> {
+  if (isServerlessTarget(plan.target)) return [];
   const record = await readServerAddresses(deps.paths);
   const listed = new Set(extraServers(plan));
   const created = Object.keys(record.servers ?? {}).filter((name) => !listed.has(name));
@@ -110,7 +118,7 @@ export async function requireNoRemovedServers(
 ): Promise<void> {
   const removed = await removedServers(deps, plan);
   if (removed.length === 0) return;
-  const { flags, file } = await placeOf(deps);
+  const { flags, file, record } = await placeOf(deps);
   const servers = listText(removed.map(serverWords));
   const { abort } = words;
   const provision = `\`opscrew provision${flags}\`: it takes the app off ${servers}. Then run \`${abort?.restart ?? words.again}\` again.`;
@@ -120,7 +128,7 @@ export async function requireNoRemovedServers(
     {
       hint:
         words.noWayBack === true
-          ? `\`opscrew provision${flags}\` waits for this move, so put ${servers} back in ${file} as before, with what ran there and its network member. Then run \`${words.again}\` again: OpsCrew looks at what runs there. Take it out again after the move.`
+          ? `\`opscrew provision${flags}\` waits for this move, so put ${servers} back in ${file} as before, with what ran there and its network member. Then run \`${words.again}\` again: OpsCrew looks at what runs there. Take it out again after the move. Only if ${servers} no longer ${removed.length === 1 ? "exists" : "exist"} (deleted or lost for good, not just turned off or unreachable), remove ${listText(removed)} under servers and ownServers in ${record} instead, then run \`${words.again}\` again.`
           : abort !== undefined
             ? `Run \`${abort.command}\` first, then ${provision}`
             : `Run ${provision}`,
@@ -137,7 +145,8 @@ export interface RunningCopy {
 /**
  * The app's web process and workers that run on its other servers now, whatever the plan says
  * (read-only, over SSH as deploy): by their names in the plan, or by the app's image, which finds a
- * worker the plan no longer has. None, without a connection, for an app on one server.
+ * worker the plan no longer has. A service the plan doesn't have counts too when Docker names its
+ * image only by an id, which could be the app's. None, without a connection, for an app on one server.
  * @throws OpsCrewError when a server can't be reached or its Docker answers with an error, or is
  * no longer in the plan and not removed yet: what runs there is not known then.
  */
@@ -149,16 +158,28 @@ export async function runningCopies(
 ): Promise<RunningCopy[]> {
   await requireNoRemovedServers(deps, plan, { ...words, ending: NO_WINDOW });
   const names = new Set(["app", ...plan.processes.workers.map((worker) => worker.name)]);
+  const others = new Set(plan.services.flatMap((service) => [service.name, poolerName(service)]));
+  const { file, record } = await placeOf(deps);
   const copies: RunningCopy[] = [];
   let image: string | undefined;
   for (const server of extraServers(plan)) {
     const shell = await moveShell(deps, plan, services, server);
-    const running = await confirmedContainers(shell, plan, words.again);
+    const running = await confirmedContainers(
+      shell,
+      plan,
+      words.again,
+      `Only if ${serverWords(server)} no longer exists (deleted or lost for good, not just turned off or unreachable), take it out of ${file} (servers, each servers list that names it and network.members) and remove ${server} under servers and ownServers in ${record}. Then run \`${words.again}\` again.`,
+    );
     if (image === undefined && running.some((one) => !names.has(one.service))) {
       const { owner, repo } = await githubCoordinates(await requireGitRepo(deps));
       image = ghcrImageFor(`${owner}/${repo}`, plan.app.key);
     }
-    const found = running.filter((one) => names.has(one.service) || runsImage(one, image));
+    const found = running.filter(
+      (one) =>
+        names.has(one.service) ||
+        runsImage(one, image) ||
+        (!others.has(one.service) && /^(?:sha256:)?[0-9a-f]{12,64}$/.test(one.image ?? "")),
+    );
     if (found.length > 0) {
       copies.push({ server, services: [...new Set(found.map((one) => one.service))] });
     }
@@ -266,10 +287,10 @@ export function stoppedCopiesNote(plan: DeployPlan): string | undefined {
 }
 
 /**
- * For a move whose data an older OpsCrew copied while `plan`'s copies ran: that their writes may be
- * missing on `fresh`. `undefined` for a plan without copies.
+ * For a move whose data an older OpsCrew may have copied while `plan`'s copies ran: that their
+ * writes may be missing on `fresh`. `undefined` for a plan without copies.
  */
 export function lostWritesNote(plan: DeployPlan, fresh: string): string | undefined {
   if (!hasRemoteAppCopies(plan)) return undefined;
-  return `The app's data was copied while ${plan.app.name} also ran on ${listText(appCopyServers(plan).map(serverWords))}, so what those copies wrote during the maintenance window may be missing on ${fresh}.`;
+  return `If ${plan.app.name} also ran on ${listText(appCopyServers(plan).map(serverWords))} while the app's data was copied, what those copies wrote during the maintenance window may be missing on ${fresh}.`;
 }

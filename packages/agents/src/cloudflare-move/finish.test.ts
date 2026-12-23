@@ -548,7 +548,7 @@ describe.skipIf(!findExecutable("git"))("finishMove", () => {
       code: "PHASE_PRECONDITION",
       message:
         "opscrew/plan.yaml no longer lists server web-3, but OpsCrew has not taken shop off there yet: what still runs there would keep writing while the data is copied, and those writes would be lost. OpsCrew did not start the maintenance window, and the app keeps running.",
-      hint: "`opscrew provision` waits for this move, so put server web-3 back in opscrew/plan.yaml as before, with what ran there and its network member. Then run `opscrew cloudflare move --finish` again: OpsCrew looks at what runs there. Take it out again after the move.",
+      hint: "`opscrew provision` waits for this move, so put server web-3 back in opscrew/plan.yaml as before, with what ran there and its network member. Then run `opscrew cloudflare move --finish` again: OpsCrew looks at what runs there. Take it out again after the move. Only if server web-3 no longer exists (deleted or lost for good, not just turned off or unreachable), remove web-3 under servers and ownServers in .opscrew/server.json instead, then run `opscrew cloudflare move --finish` again.",
     });
     expect(trail).toEqual(["recover prod"]);
     expect(w.handler.requests).toEqual([]);

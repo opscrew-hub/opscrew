@@ -175,7 +175,7 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other s
     await addCopies(h);
     expect(await run(h)).toMatchObject({ step: "switched" });
     expect(h.reporter.text()).toContain(
-      "The app's data was copied while shop also ran on server data, so what those copies wrote during the maintenance window may be missing on",
+      "If shop also ran on server data while the app's data was copied, what those copies wrote during the maintenance window may be missing on",
     );
   });
 
@@ -320,6 +320,28 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other s
     expect(await run(h)).toMatchObject({ step: "switched" });
   });
 
+  it("goes back to the old side when a copy was started again while the data was copied", async () => {
+    const h = await splitHarness();
+    let looks = 0;
+    h.hosts.fail = (ip, op) =>
+      ip === DATA_IP && op === "services up?" && ++looks === 3
+        ? { exitCode: 0, stdout: "app|\n", stderr: "" }
+        : undefined;
+    const error = await caught(run(h));
+    expect(error.message).toContain(
+      "The maintenance window failed: shop started again on other servers during the window (app on server data), so what it wrote there may be missing from the copy. The app on the old server on Hetzner Cloud runs again with its data unchanged",
+    );
+    expect(looks).toBe(3);
+    const steps = h.events.flatMap((e) =>
+      e.type === "remote" && e.host === OLD_IPV4 ? [e.op] : [],
+    );
+    expect(steps.indexOf("start app", steps.indexOf("stop app"))).toBeGreaterThan(0);
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    expect(await moveOnDisk(h)).toMatchObject({ step: "deployed" });
+    expect((await moveOnDisk(h))?.oldAppStoppedAt).toBeUndefined();
+    expect(await run(h)).toMatchObject({ step: "switched" });
+  });
+
   it("warns at --finish, before the old side goes, that the copies' writes may be missing", async () => {
     const h = await splitHarness();
     await run(h);
@@ -333,7 +355,7 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other s
       },
     });
     expect(result).toMatchObject({ step: "finished" });
-    expect(said).toContain("The app's data was copied while shop also ran on server data");
+    expect(said).toContain("If shop also ran on server data while the app's data was copied");
     expect(said).toContain("still has it until this finish removes it");
   });
 });
