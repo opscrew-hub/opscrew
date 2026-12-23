@@ -740,6 +740,127 @@ describe.skipIf(!findExecutable("git"))("the rules of GitHub environments (FR-15
     expect(github.environmentPuts.length).toBe(puts);
   });
 
+  /** The warning that the branch `wrong` still has staging's deploy workflow. */
+  const LEFT_WORKFLOW = `The branch wrong, which staging was deployed from before, still has its deploy workflow ${STAGING_WORKFLOW}, so each push to wrong still starts a deploy of staging. To stop that, delete ${STAGING_WORKFLOW} on wrong: \`git switch wrong && git pull && git rm ${STAGING_WORKFLOW} && git commit -m "Stop deploying staging from wrong" && git push\`, or delete it on GitHub.`;
+  const MOVE = [
+    "OpsCrew created staging for the deploy secrets of staging, and changes only these of its rules:",
+    "  Deployment branches: only right instead of wrong, the branch staging follows now. A workflow run on wrong or any other branch cannot deploy to staging or read its secrets.",
+  ].join("\n");
+
+  /**
+   * Staging set up on the branch `wrong` (its deploy-setup pull request merged there), then
+   * `opscrew env set staging --branch right` and its provision from `right`. `olderRecord`: the
+   * record as an OpsCrew before #499 left it, without the branches; `workflowOnWrong`: GitHub has
+   * staging's deploy workflow on `wrong`; `rightAdded`: an earlier move added `right` to the
+   * rule and failed to remove `wrong`.
+   */
+  async function movedToRight(
+    app: Awaited<ReturnType<typeof appInProd>>,
+    options: { olderRecord: boolean; workflowOnWrong: boolean; rightAdded?: boolean },
+  ) {
+    const staging = stagingOf(app.prod);
+    const following = (branch: string) =>
+      DeployPlanSchema.parse({ ...staging, cicd: { ...staging.cicd, branch } });
+    const { git, root } = app;
+    await git(root, "checkout", "-q", "-b", "wrong");
+    await git(root, "push", "-q", "origin", "wrong");
+    const first = await provisionStaging(app, following("wrong"));
+    await first.run();
+    expect(app.github.deploymentBranches.get("staging")).toEqual(["wrong"]);
+    const setup = await git(root, "rev-parse", "--abbrev-ref", "HEAD");
+    await git(root, "checkout", "-q", "wrong");
+    await git(root, "merge", "-q", "--no-edit", setup);
+    await git(root, "push", "-q", "origin", "wrong");
+    if (options.workflowOnWrong) app.github.branchFiles.set("wrong", [STAGING_WORKFLOW]);
+    if (options.olderRecord) {
+      const file = first.staging.paths.files.deploySecrets;
+      const {
+        deploymentBranch: _rule,
+        branch: _branch,
+        ...older
+      } = JSON.parse(await readFile(file, "utf8"));
+      await writeFile(file, `${JSON.stringify(older)}\n`);
+    }
+    await git(root, "checkout", "-q", "-b", "right");
+    await git(root, "push", "-q", "origin", "right");
+    if (options.rightAdded) app.github.deploymentBranches.set("staging", ["wrong", "right"]);
+    const moved = await provisionStaging(app, following("right"));
+    await moved.run();
+    return moved.staging;
+  }
+
+  it("moves the branch rule OpsCrew set when the environment follows another branch, and says how to stop the old branch's deploys (#499)", async () => {
+    const app = await appInProd();
+    const moved = await movedToRight(app, { olderRecord: false, workflowOnWrong: true });
+
+    expect(rulesRequest(moved)?.kind).toBe("github-settings");
+    expect(rulesRequest(moved)?.details).toBe(MOVE);
+    expect(app.github.deploymentBranches.get("staging")).toEqual(["right"]);
+    expect(JSON.parse(await readFile(moved.paths.files.deploySecrets, "utf8"))).toMatchObject({
+      deploymentBranch: "right",
+      branch: "right",
+    });
+    expect(count(moved.reporter.text(), LEFT_WORKFLOW)).toBe(1);
+  });
+
+  it("says the old branch may still deploy when an earlier move could not remove it (#499)", async () => {
+    const app = await appInProd();
+    const moved = await movedToRight(app, {
+      olderRecord: false,
+      workflowOnWrong: false,
+      rightAdded: true,
+    });
+
+    expect(rulesRequest(moved)).toBeUndefined();
+    expect(moved.reporter.text()).toContain(
+      `The GitHub environment staging still lets wrong deploy beside right, the branch staging deploys from now. To stop that, remove wrong under Deployment branches of staging in ${SETTINGS}.`,
+    );
+  });
+
+  it("moves the only branch rule of a record from before #499 when the environment's deploy workflow is on that branch", async () => {
+    const app = await appInProd();
+    const moved = await movedToRight(app, { olderRecord: true, workflowOnWrong: true });
+
+    expect(rulesRequest(moved)?.details).toBe(MOVE);
+    expect(app.github.deploymentBranches.get("staging")).toEqual(["right"]);
+    expect(JSON.parse(await readFile(moved.paths.files.deploySecrets, "utf8"))).toMatchObject({
+      deploymentBranch: "right",
+      branch: "right",
+    });
+    expect(count(moved.reporter.text(), LEFT_WORKFLOW)).toBe(1);
+  });
+
+  it("leaves the only branch rule of a record from before #499 when no deploy workflow of the environment is on that branch, and names the setting", async () => {
+    const app = await appInProd();
+    const moved = await movedToRight(app, { olderRecord: true, workflowOnWrong: false });
+
+    expect(rulesRequest(moved)).toBeUndefined();
+    expect(app.github.deploymentBranches.get("staging")).toEqual(["wrong"]);
+    expect(moved.reporter.text()).toContain(
+      `The GitHub environment staging lets only wrong deploy, a branch rule OpsCrew leaves as it is: it moves one only when it set it itself, for the branch staging followed before. If that leaves out right, the branch staging deploys from now, add right under Deployment branches of staging in ${SETTINGS}.`,
+    );
+    expect(moved.reporter.text()).not.toContain("deployed from before");
+  });
+
+  it("leaves a branch rule OpsCrew did not set for the branch followed before, and names the setting (#499)", async () => {
+    const app = await appInProd();
+    const staging = stagingOf(app.prod);
+    await (await provisionStaging(app, staging)).run();
+    await app.merge();
+    // The user let only release deploy since.
+    app.github.deploymentBranches.set("staging", ["release"]);
+    const again = await provisionStaging(app, staging);
+    await again.run();
+
+    expect(rulesRequest(again.staging)).toBeUndefined();
+    expect(app.github.deploymentBranches.get("staging")).toEqual(["release"]);
+    expect(again.staging.reporter.text()).toContain(
+      `The GitHub environment staging lets only release deploy, a branch rule OpsCrew leaves as it is: it moves one only when it set it itself, for the branch staging followed before. If that leaves out main, the branch staging deploys from now, add main under Deployment branches of staging in ${SETTINGS}.`,
+    );
+    // Nothing moved, so nothing is said of an earlier branch's workflow.
+    expect(again.staging.reporter.text()).not.toContain("deployed from before");
+  });
+
   it("changes no rule on a Free private repository, where GitHub enforces none", async () => {
     const app = await appInProd();
     app.github.branchPoliciesWork = false;

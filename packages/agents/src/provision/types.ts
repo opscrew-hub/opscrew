@@ -95,6 +95,10 @@ export type GitHubApi = Pick<
   | "account"
   | "addDeploymentBranch"
   | "listDeploymentBranches"
+  // Its branch rule moves with the branch the environment follows.
+  | "deleteDeploymentBranch"
+  // Whether the branch the environment followed before still has its deploy workflow.
+  | "fileSha"
   | "environmentPublicKey"
   | "setEnvironmentSecret"
   | "deleteEnvironmentSecret"
