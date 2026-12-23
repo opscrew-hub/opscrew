@@ -13,6 +13,7 @@ import {
   FakeEngine,
   FakeGitHub,
   fakeSharedCloudflare,
+  noOtherApps,
   ownCloudflare,
   projectRunner,
   readyRemote,
@@ -78,6 +79,8 @@ async function setup(zone: FakeZone) {
     tcpConnect: async () => true,
     remote: readyRemote,
     sleep: async () => undefined,
+    // The look at the deployed server for other apps' ports finds none.
+    otherApps: { inspect: noOtherApps },
     sharedCloudflare: fakeSharedCloudflare(zone),
   };
   const tfvars = async () =>

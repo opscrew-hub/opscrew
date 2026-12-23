@@ -18,6 +18,7 @@ import {
   FakeProviderBackups,
   fakeSharedCloudflare,
   fakeWantedFirewall,
+  noOtherApps,
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
@@ -113,6 +114,8 @@ async function setup(backups: boolean, scenario: ConstructorParameters<typeof Fa
     tcpConnect: async () => true,
     remote: readyRemote,
     sleep: async () => undefined,
+    // The look at the deployed server for other apps' ports finds none.
+    otherApps: { inspect: noOtherApps },
     sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
     firewalls: { contabo: firewalls },
     providerBackups: { contabo },
