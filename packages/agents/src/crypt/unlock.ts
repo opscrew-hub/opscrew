@@ -12,9 +12,20 @@ import {
   cryptLogPath,
   parseCryptFacts,
   UNLOCK_SCRIPT,
+  UNLOCKED_BUT_HELD,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
-import { canonicalJson, errorText, isPlanHash, OpsCrewError, sha256Hex } from "@opscrew/core";
+import {
+  canonicalJson,
+  describeHold,
+  errorText,
+  HOLD_FILE,
+  isPlanHash,
+  OpsCrewError,
+  parseHold,
+  sha256Hex,
+} from "@opscrew/core";
+import { APPS_DIR, shellQuote } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
@@ -75,6 +86,12 @@ export interface UnlockOptions {
 
 export type UnlockOutcome = "unlocked" | "already";
 
+/** What holds an app whose data was unlocked, so nothing was started, and how that ends. */
+export interface UnlockHold {
+  who: string;
+  end: string;
+}
+
 export interface UnlockResult {
   outcome: UnlockOutcome;
   alreadyUnlocked: boolean;
@@ -82,12 +99,28 @@ export interface UnlockResult {
   bootId?: string;
   planHash?: string;
   stopped: boolean;
+  /** Something holds the app, so it was not started. */
+  held?: true;
+}
+
+/** Who holds `app`, once the unlock script said that it started nothing because of it. */
+async function readHold(remote: RemoteExec, app: string, flags: string): Promise<UnlockHold> {
+  const file = shellQuote(`${APPS_DIR}/${app}/${HOLD_FILE}`);
+  const read = await remote
+    .run(`head -n 1 ${file}`, { timeoutMs: READ_TIMEOUT_MS })
+    .catch(() => undefined);
+  const { who, end } = describeHold(parseHold(read?.exitCode === 0 ? read.stdout : "?"), flags);
+  return {
+    who,
+    end: `${end} If that finds a database that isn't running, start only that one first: as the deploy user on the app's server, run \`cd ${APPS_DIR}/${app} && docker compose start <its service>\`.`,
+  };
 }
 
 /**
  * Invokes `sudo -n /usr/local/sbin/opscrew-unlock <app> <source>` with `key` ONLY on stdin,
  * interprets every exit code into a plain-English message, and appends a redacted audit entry
- * recording `keyId` and `outcome` (never the key itself). Shared by `opscrew unlock` and
+ * recording `keyId` and `outcome` (never the key itself). `held` says what holds the app when the
+ * script started nothing because of it. Shared by `opscrew unlock` and
  * `opscrew reboot`.
  */
 export async function runUnlockScript(
@@ -100,7 +133,7 @@ export async function runUnlockScript(
     source: "user" | "deploy" | "check";
     flags?: string;
   },
-): Promise<{ outcome: UnlockOutcome }> {
+): Promise<{ outcome: UnlockOutcome; held?: UnlockHold }> {
   registerDataKey(deps.redactor, input.key);
   const flags = input.flags ?? "";
   const result = await input.remote.run(unlockCommand(input.app, input.source), {
@@ -124,7 +157,9 @@ export async function runUnlockScript(
       decision: "approved",
       detail: `keyId=${input.keyId} outcome=${outcome}`,
     });
-    return { outcome };
+    return result.stdout.includes(UNLOCKED_BUT_HELD)
+      ? { outcome, held: await readHold(input.remote, input.app, flags) }
+      : { outcome };
   }
 
   if (result.exitCode === 2) {
@@ -303,7 +338,7 @@ export async function unlockData(
     `- Key ID: ${dataKey.keyId} (sent only on standard input to \`opscrew-unlock ${plan.app.name} user\`; never written to disk or logs)`,
     appStopped
       ? `- Starts: mounts the encrypted data only (the app is stopped since ${formatUtc(stopped.since)} and stays stopped).`
-      : `- Starts: opens and mounts the encrypted data, then starts \`opscrew-crypt-${plan.app.name}.service\` and the app's containers.`,
+      : `- Starts: opens and mounts the encrypted data, then starts \`opscrew-crypt-${plan.app.name}.service\` and the app's containers, unless a restore, a rotation or a move holds the app.`,
     bootId !== undefined
       ? `- Boot ID: ${bootId}. This approval works once for this boot: after a restart its hash no longer matches.`
       : "- OpsCrew could not read the server's boot ID over SSH, so only a terminal can approve this unlock: --approve does not work for it.",
@@ -332,7 +367,7 @@ export async function unlockData(
   }
   await deps.approvals.assertApprovedRemoteExec(planHash);
 
-  const { outcome } = await runUnlockScript(deps, {
+  const { outcome, held } = await runUnlockScript(deps, {
     remote,
     app: plan.app.name,
     key: dataKey.key,
@@ -341,7 +376,11 @@ export async function unlockData(
     flags,
   });
 
-  if (outcome === "already") {
+  if (held !== undefined) {
+    deps.reporter.warn(
+      `The encrypted data for ${environment} is unlocked. ${held.who}${UNLOCKED_BUT_HELD} ${held.end}`,
+    );
+  } else if (outcome === "already") {
     deps.reporter.info(`The encrypted data for ${environment} was already unlocked.`);
   } else if (appStopped) {
     deps.reporter.success(
@@ -358,5 +397,6 @@ export async function unlockData(
     ...(bootId !== undefined ? { bootId } : {}),
     planHash,
     stopped: appStopped,
+    ...(held === undefined ? {} : { held: true }),
   };
 }

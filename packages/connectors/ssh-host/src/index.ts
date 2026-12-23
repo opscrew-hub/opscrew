@@ -382,6 +382,7 @@ export {
   renderHeaderScript,
   renderUnlockScript,
   UNLOCK_SCRIPT,
+  UNLOCKED_BUT_HELD,
   UNLOCKED_DIR,
   unlockScriptSha256,
 } from "./crypt-files";
