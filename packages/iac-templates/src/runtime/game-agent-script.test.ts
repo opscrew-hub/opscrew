@@ -2680,6 +2680,47 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       ]);
     });
 
+    it("answers an action as it ended when the log fills up while it runs", async () => {
+      const agent = await loadControls();
+      const bounds = controlsBounds(19999, {
+        allowedActions: ["stop", "world-backup"],
+        controls: [STOP, { id: "gamesrv.back-up", version: 1, handler: "world-backup" }],
+      });
+      const write = fs.writeSync.bind(fs) as (...args: unknown[]) => number;
+      /** How many more entries the log takes. */
+      let room = 0;
+      const spy = vi.spyOn(fs, "writeSync").mockImplementation((...args: unknown[]) => {
+        if (String(args[1]).startsWith('{"ts":') && room-- <= 0) {
+          throw new Error("ENOSPC: no space left on device");
+        }
+        return write(...args);
+      });
+      try {
+        // Room for the control's requested entry; then the action fills the disk.
+        room = 1;
+        const backedUp = await agent.handleAction(bounds, control("f-1", "gamesrv.back-up", 1));
+        expect(backedUp).toMatchObject({
+          ok: true,
+          requestId: "f-1",
+          backupId: expect.stringMatching(/^world-/),
+        });
+        room = 1;
+        const stopped = await agent.handleAction(bounds, control("f-2", "gamesrv.stop-now", 1));
+        expect(stopped).toMatchObject({ ok: true, requestId: "f-2", status: 204 });
+        // An action that fails says so too, and the same one without a control.
+        rmSync(at("game-data/world"), { recursive: true, force: true });
+        room = 1;
+        const failed = await agent.handleAction(bounds, control("f-3", "gamesrv.back-up", 1));
+        expect(failed).toMatchObject({ ok: false, requestId: "f-3" });
+        expect(failed.error).not.toContain("ENOSPC");
+        room = 0;
+        const plain = await agent.handleAction(bounds, { requestId: "f-4", action: "stop" });
+        expect(plain).toMatchObject({ ok: true, requestId: "f-4" });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it("after a refused login, refuses RCON's controls until the game's container has started again", async () => {
       const game = await fakeBercon({ password: `${PASSWORD}x`, answer: () => ROSTER_TEXT });
       const agent = await loadControls();

@@ -541,6 +541,9 @@ const CONTROLS_VERSION_CHECK = `  if (parsed.schemaVersion !== 3) {
 /** Controls mode's route for a control, before the actions' check: `control` is no action. */
 const CONTROL_ROUTE = `  // A control is no action: the controls in the bounds are its grant (spec FR-9143).
   if (action === "control") return await handleControl(bounds, request, requestId);
+  // Every entry here comes after the action's work, or refuses it: one the log can't take, as on a
+  // full disk, never hides what the action did.
+  const appendAudit = appendLastAudit;
 `;
 
 /** Controls mode's `console-command` over RCON: the adapter of the bounds' protocol, with receipts. */
@@ -711,6 +714,13 @@ async function rconConsoleCommand(bounds, info, requestId, rawCmd) {
   const error = rconConsoleError(bounds, result);
   recorded({ outcome: "failed", receipt: result.receipt, code: result.code, reason: error });
   return { ok: false, requestId, delivery: "rcon", receipt: result.receipt, code: result.code, error };
+}
+
+// An action's own entry, after its work: whether the log took it changes nothing in the reply.
+function appendLastAudit(entry) {
+  try {
+    appendAudit(entry);
+  } catch {}
 }
 
 // The game's RCON for the control core: its state, the dialect's handlers, whether the game runs,

@@ -223,7 +223,14 @@ function validateControlBounds(b) {
  * own actions and RCON. `console-command` stays on the game's tmux; no command goes from one to the
  * other.
  */
-const CONTROLS_AGENT = String.raw`  // RCON's settings reach the game's config through the game user's data helper, at the start and
+const CONTROLS_AGENT = String.raw`  // An action's last entry: one the log can't take, as on a full disk, never hides what the action
+  // did. Its requested entry came first.
+  function recordLast(entry) {
+    try {
+      record(entry);
+    } catch {}
+  }
+  // RCON's settings reach the game's config through the game user's data helper, at the start and
   // when the deploy delivers another password. The game reads its config only when it starts.
   let rconPassword;
   let rconSynced = bounds.rcon === undefined && !updatePins;
@@ -760,7 +767,7 @@ ${query ? QUERY_STATUS : ""}${controls ? CONTROLS_STATUS : ""}        if (result
           result = { ok: true, lines };
         }
       }
-      record({ ...entry, outcome: result.ok ? "ok" : "failed", delivery: result.delivery });
+      ${controls ? "recordLast" : "record"}({ ...entry, outcome: result.ok ? "ok" : "failed", delivery: result.delivery });
       return result;
     } finally {
       pending--;

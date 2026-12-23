@@ -898,6 +898,39 @@ describe("native controls (spec FR-9143 to FR-9146, FR-9162)", () => {
     expect(received.filter((line) => line.startsWith("#kick"))).toEqual(["#kick 3"]);
   });
 
+  it("answers an action as it ended when the log fills up while it runs", async () => {
+    const plan = planOf({
+      rcon: 19999,
+      controls: [
+        { id: "gamesrv.restart-now", version: 1, handler: "restart" },
+        { id: "gamesrv.back-up", version: 1, handler: "world-backup" },
+      ],
+    });
+    const a = agent({ plan });
+    mkdirSync(join(a.data, "world"));
+    writeFileSync(join(a.data, "world", "save"), "the world");
+    mkdirSync(join(a.root, "game-backups"), { recursive: true });
+    const socket = await a.open();
+    /** How many more entries the log takes. */
+    let room = 0;
+    a.audit.mockImplementation(() => {
+      if (room-- <= 0) throw new Error("ENOSPC: no space left on device");
+    });
+    // The control's requested entry and the action's own; then the action fills the disk.
+    room = 2;
+    const restarted = await socket.ask(control("gamesrv.restart-now", 1));
+    expect(restarted).toMatchObject({ ok: true, controlId: "gamesrv.restart-now", status: 204 });
+    room = 2;
+    const backedUp = await socket.ask(control("gamesrv.back-up", 1));
+    expect(backedUp).toMatchObject({ ok: true, backupId: expect.stringMatching(/^world-/) });
+    // The same action without a control has one entry before it.
+    room = 1;
+    expect(await socket.ask({ requestId: "plain-1", action: "restart" })).toMatchObject({
+      ok: true,
+      status: 204,
+    });
+  });
+
   it("redacts RCON's password from the game's console", async () => {
     const a = await readyAgent(19999);
     const run = a.execute.getMockImplementation();
