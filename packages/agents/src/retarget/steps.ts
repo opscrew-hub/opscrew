@@ -933,6 +933,7 @@ export async function dispatchAndWaitDeployWorkflow(
   const branch = plan.cicd.branch;
   const digest = how.inputs[ROLLBACK_INPUTS.digest];
   const paused = {
+    branch,
     digest: digest !== undefined,
     unchanged: how.still,
     next: `Then run \`${again}\` again, or \`${abort}\` to undo the move.`,

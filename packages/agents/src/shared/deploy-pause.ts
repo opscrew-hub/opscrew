@@ -425,21 +425,31 @@ export async function clearDeployPause(
   return true;
 }
 
-/** What each pause of `plan`'s environment is for, and what ends it. */
+/**
+ * What a pause of `plan`'s environment is for, and what ends it; `branch` is the one its deploy
+ * workflow runs on (`workflowBranch`).
+ */
 function pausedFor(
   plan: DeployPlan,
-  reason: DeployPause["reason"],
+  pause: DeployPause,
+  branch: string,
 ): readonly [what: string, end: string] {
   const byHand = `remove ${checkEnvironmentKey(plan)} from the repository variable ${DEPLOY_PAUSED_VARIABLE}`;
-  switch (reason) {
+  switch (pause.reason) {
     case "move":
       return ["a move's maintenance window", `Let that move finish; if none runs, ${byHand}`];
     case "promote":
       return [
         "a database's promotion",
-        `\`opscrew provision\` ends that pause once the promotion's files are published, also while the app's zone moves to another Cloudflare account. It waits for a move to another server, which ends the pause itself only before its first deploy: undo that move first. When the app's old server is gone for good, so that there is nothing to go back to: once ${plan.cicd.branch} holds this computer's opscrew/plan.yaml and deployment files (commit and push them if no pull request of the move did), ${byHand}`,
+        `\`opscrew provision\` ends that pause once the promotion's files are published, also while the app's zone moves to another Cloudflare account. It waits for a move to another server, which ends the pause itself only before its first deploy: undo that move first. When the app's old server is gone for good, so that there is nothing to go back to: once ${branch} holds this computer's opscrew/plan.yaml and deployment files (commit and push them if no pull request of the move did), ${byHand}`,
       ];
     case "rotation":
+      if (pause.restore !== undefined) {
+        return [
+          "a whole-server restore",
+          `Finish it with \`opscrew restore --server ${pause.restore.server}\``,
+        ];
+      }
       return ["a credential rotation", "Finish or undo it with `opscrew rotate`"];
     case "rollback":
       return ["a rollback", "End it with `opscrew rollback --resume`"];
@@ -455,21 +465,42 @@ function pausedFor(
  * `digest`, a run that names its image, which only PostgreSQL maintenance stops, except in a
  * promoted environment: its every run names one, so each pause skips it too.
  * @throws OpsCrewError `PHASE_PRECONDITION`, its message ending with `unchanged`, its hint with
- * `next`.
+ * `next`. `branch` is the one the run is dispatched on.
  */
 export async function requireDeploysRun(
   github: Repo<"getRepoVariable">,
   plan: DeployPlan,
-  o: { digest?: boolean; ran?: boolean; unchanged?: string; next: string },
+  o: { branch: string; digest?: boolean; ran?: boolean; unchanged?: string; next: string },
 ): Promise<void> {
   const exempt = o.digest === true && followsBranch(plan);
   if (exempt && postgresPauseVariable(plan) === undefined) return;
   const pause = await deployPauseOf(github, plan);
   if (pause === undefined || (exempt && pause.reason !== "postgres-rebuild")) return;
-  const [what, end] = pausedFor(plan, pause.reason);
+  const [what, end] = pausedFor(plan, pause, o.branch);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since} for ${what}, so the deploy workflow ${o.ran === true ? "may have skipped its deploy, and OpsCrew doesn't count it as done" : "would skip its deploy, and OpsCrew didn't start it"}.${o.unchanged === undefined ? "" : ` ${o.unchanged}`}`,
+    { hint: `${end}. ${o.next}` },
+  );
+}
+
+/**
+ * Refuses what needs the environment's deploys later on, before it changes anything, while they
+ * are paused for something else than a database's promotion (whose own check says more). A token
+ * that may not read the pause counts as none, since the deploy's own check stops it then.
+ * @throws OpsCrewError `PHASE_PRECONDITION`; `what` needs the deploys, `next` ends the hint.
+ */
+export async function requireNoOtherPause(
+  github: Repo<"getRepoVariable">,
+  plan: DeployPlan,
+  o: { branch: string; what: string; next: string },
+): Promise<void> {
+  const pause = await readableDeployPause(github, plan);
+  if (pause === undefined || pause.reason === "promote") return;
+  const [why, end] = pausedFor(plan, pause, o.branch);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since} for ${why}, and ${o.what} needs them. Nothing was changed.`,
     { hint: `${end}. ${o.next}` },
   );
 }

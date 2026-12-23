@@ -40,7 +40,7 @@ import { rubySettingsOf } from "../design/ruby-runtime";
 import { withoutServerCost } from "../design/servers";
 import { ownServerFreeDiskGb } from "../design/sizing";
 import { deployStrategyFor, ROLLING_NOTE, snapshotSettings } from "../design/strategy";
-import { followsBranch } from "../environments/branches";
+import { followsBranch, workflowBranch } from "../environments/branches";
 import { recordOwnServerAnswers } from "../interview/own-server";
 import { recordPortainerAnswers } from "../interview/portainer";
 import type { NetworkHostFacts } from "../network";
@@ -61,6 +61,7 @@ import {
   serverAddress,
   setAsideOldConnection,
 } from "../shared";
+import { requireNoOtherPause } from "../shared/deploy-pause";
 import { connectAndInspectOwnServer, ownServerFacts } from "../shared/own-server";
 import { serverWords } from "../shared/server-address";
 import { extraServers, hasExtraServers } from "../shared/servers";
@@ -1193,6 +1194,12 @@ export async function startMove(
     await firstDeployInputs(session, "Nothing was changed.");
     // Deploys paused for a promotion that the branch doesn't hold yet: the move can't deploy.
     await promotionToEnd(session, "Nothing was changed.");
+    // Any other pause would stop the first deploy, once the new side is made.
+    await requireNoOtherPause(session.github, plan, {
+      branch: workflowBranch(plan, session.github.defaultBranch),
+      what: "the move",
+      next: `Then run \`${RUN_COMMAND}\` again.`,
+    });
     deps.reporter.step(`Measuring the app's data on ${sideWords(plan.target, "old")}`);
     const volumes = await old.volumes(session);
     const empty = await emptyChoices(deps, plan, volumes, options);

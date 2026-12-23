@@ -455,6 +455,7 @@ export async function runDeployWorkflow(
   const unchanged = texts.unchanged === undefined ? "" : ` ${texts.unchanged}`;
   const environment = texts.environment;
   const paused = {
+    branch: ref,
     ...(texts.unchanged === undefined ? {} : { unchanged: texts.unchanged }),
     next: texts.failedHint,
   };
