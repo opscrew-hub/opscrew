@@ -131,3 +131,4 @@ export { isNotApplicableReason, notApplicableDetail } from "./scan/candidates";
 export { SEVERITY_RANK } from "./scan/finding";
 export { runScan } from "./scan/run";
 export { defaultScanners } from "./scanners";
+export { startedCommands } from "./scan/shell-commands";

@@ -288,6 +288,37 @@ describe("Deno", () => {
     expect(bun.tasks).toBeUndefined();
   });
 
+  it("lists the tasks that run before one", async () => {
+    const found = await runtimeOf({
+      "deno.json": json({
+        tasks: {
+          start: { command: "deno run main.ts", dependencies: ["build", "check"] },
+          all: { dependencies: ["start"] },
+          build: "vite build",
+        },
+      }),
+    });
+    expect(found.tasks).toEqual({ start: "deno run main.ts", build: "vite build" });
+    expect(found.taskDependencies).toEqual({ start: ["build", "check"], all: ["start"] });
+  });
+
+  it("names the package that can load pino, from the code's imports", async () => {
+    const logger = async (code: string, imports: object = {}) =>
+      (
+        await runtimeOf({
+          "deno.json": json({ imports }),
+          "main.ts": `${code}\nDeno.serve(app);\n`,
+        })
+      ).logger;
+    expect(await logger('import Fastify from "npm:fastify@5";')).toBe("fastify");
+    expect(await logger('import log from "log";', { log: "npm:pino@^10" })).toBe("pino");
+    expect(await logger('import a from "npm:fastify@5";\nimport b from "npm:pino-http";')).toBe(
+      "pino",
+    );
+    expect(await logger('import type { Logger } from "npm:pino@10";')).toBeUndefined();
+    expect(await logger('import "npm:pino-pretty";\nimport "npm:fastify-plugin";')).toBeUndefined();
+  });
+
   it("reads deno.lock alone", async () => {
     expect(await runtimeOf({ "deno.lock": "{}" })).toEqual({
       runtime: "deno",

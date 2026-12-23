@@ -196,6 +196,7 @@ import {
   railpackPhpExtensions,
 } from "./builder";
 import {
+  appDirOf,
   type CodeChangeSignals,
   collectCodeChangeSignals,
   deriveCodeChanges,
@@ -2655,7 +2656,7 @@ async function design(
   }
   if (js !== undefined && plan.app.build?.jsRuntime !== undefined) {
     // Feature 086: the commands the plan runs beside the server, which may not open Deno's sandbox.
-    const checked = checkJsPlan(plan, js.app, js.signals.tasks);
+    const checked = checkJsPlan(plan, js.app, js.signals, appDirOf(facts));
     if (checked.refused.length > 0) {
       throw new OpsCrewError(
         "INVALID_INPUT",

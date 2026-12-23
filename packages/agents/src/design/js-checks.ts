@@ -42,14 +42,16 @@ function planCommands(plan: DeployPlan): { name: string; command: string }[] {
 
 /**
  * Checks a plan that sets `app.build.jsRuntime` (module comment); a plan without one is not
- * checked, so it designs as it did. A command that opens Deno's sandbox refuses the plan. A command
+ * checked, so it designs as it did. A command that opens Deno's sandbox, or that names Deno in a form
+ * OpsCrew doesn't read in full, refuses the plan. A command
  * whose program the image lacks is a warning, since the user changes it in the plan design writes.
- * `tasks` are what `deno task <name>` runs.
+ * `signals` holds what `deno task <name>` runs, in the app's folder `appDir`.
  */
 export function checkJsPlan(
   plan: DeployPlan,
   app: JsBuiltApp,
-  tasks: JsRuntimeSignals["tasks"],
+  signals: Pick<JsRuntimeSignals, "tasks" | "taskDependencies">,
+  appDir = ".",
 ): PythonAppCheck {
   const build = plan.app.build;
   const runtime = build?.jsRuntime;
@@ -58,7 +60,9 @@ export function checkJsPlan(
   const findings = checkJsRuntimeConfig({
     runtime,
     commands,
-    ...(tasks === undefined ? {} : { tasks }),
+    tasks: signals.tasks ?? {},
+    taskDependencies: signals.taskDependencies ?? {},
+    taskFolder: appDir,
   });
   const refuses = (finding: (typeof findings)[number]) =>
     REFUSED_RULES.has(finding.ruleId) || SEVERITY_RANK[finding.severity] >= SEVERITY_RANK.high;

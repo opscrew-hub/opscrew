@@ -3,6 +3,7 @@
  * workers and cron jobs. Those images hold no npm, pnpm or Yarn, and Deno's no Node.js.
  */
 import type { JsRuntime } from "@opscrew/plan-schema";
+import { startedCommands } from "@opscrew/secops";
 
 const MISSING: Readonly<Record<Exclude<JsRuntime, "node">, readonly string[]>> = {
   bun: ["npm", "npx", "pnpm", "pnpx", "yarn", "yarnpkg", "corepack", "deno"],
@@ -12,17 +13,15 @@ const MISSING: Readonly<Record<Exclude<JsRuntime, "node">, readonly string[]>> =
   ],
 };
 
-/** The program `command` runs that the image of `runtime` lacks, or undefined. */
+/**
+ * The program `command` runs that the image of `runtime` lacks, or undefined: any the command
+ * starts, behind a wrapper (`timeout 300`, `env -u NAME`), a keyword or `sh -c '…'` too.
+ */
 export function missingJsProgram(runtime: JsRuntime, command: string): string | undefined {
   if (runtime === "node") return undefined;
-  for (const part of command.split(/&&|\|\||[;|&\n]/)) {
-    const [program] = part
-      .replace(/^[\s('"]+/, "")
-      .replace(/^(?:(?:exec|env|time|nohup)\s+|[A-Za-z_]\w*=(?:'[^']*'|"[^"]*"|\S*)\s+)+/, "")
-      .split(/[\s'")]/);
-    if (program !== undefined && MISSING[runtime].includes(program)) return program;
-  }
-  return undefined;
+  return startedCommands(command)
+    .map(([program = ""]) => program.replace(/^\/usr\/(?:local\/)?bin\//, ""))
+    .find((program) => MISSING[runtime].includes(program));
 }
 
 /**
