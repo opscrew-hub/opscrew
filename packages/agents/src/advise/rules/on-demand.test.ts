@@ -41,7 +41,7 @@ async function readings(
   return readingsOf(planned, {
     servers: { app: server(reading({ cpus: 2 }), history(past)) },
     prices: [await hetznerTable(), await digitaloceanTable()],
-    requirements: makeRequirements({ region: "eu" }),
+    requirements: makeRequirements({ region: "eu-central" }),
     onDemand: true,
     ...rest,
   });

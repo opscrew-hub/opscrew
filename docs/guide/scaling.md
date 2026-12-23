@@ -180,17 +180,31 @@ Day-to-day commands cover all copy servers automatically:
 - `npx opscrew drift`, `npx opscrew verify`, `npx opscrew rotate` and `npx opscrew destroy` include
   every copy server cleanly (`verify` checks each copy server's WireGuard `app-proxy` port, running
   web/worker containers, and private network links).
+- A copy that autoscaling keeps stopped is no failure: `verify` says it is stopped and why. A copy
+  that should run and doesn't still fails.
+- A copy on another release than `app` is named by `status` and `verify`: deploy again to bring it
+  to the same one.
+- With a [managed load balancer](#managed-cloud-load-balancers-optional-ha), `drift` names each of its
+  settings that somebody changed at the provider.
 
 ## When advise recommends scaling out
 
-On a single-server app, [`npx opscrew advise`](advise.md) watches for sustained high CPU load,
-sustained web process memory pressure, or hitting the largest single-server tier at your provider:
+[`npx opscrew advise`](advise.md#from-one-server-to-several) tells you when it is time to go from
+one larger server to several, compares the price of both, and says when several are more than you
+need. On a single-server app it watches for sustained high CPU load, sustained web process memory
+pressure, or hitting the largest single-server tier at your provider:
 
 - If no local-state blockers are present, advise proposes adding a second web server under
   `servers` and `app.servers`.
 - If `storage.sqlite`, `storage.files`, `storage.volumes`, or framework `statelessIssues` from
   `opscrew/architecture.json` are present, advise lists each concrete blocker and its fix before
   suggesting horizontal copies.
+- If your workers are what fills the server, it proposes another copy of the busiest worker on a
+  server of its own instead.
+
+With several copies, it proposes one more when all of their servers are under load, and one fewer
+when all are idle. It also says when autoscaling is at its most copies, never scaled or keeps
+refusing, and when a canary has been left running.
 
 ## Managed cloud load balancers (optional HA)
 
