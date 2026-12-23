@@ -130,6 +130,9 @@ Docker Swarm in Portainer.
   budget share, the backlog command), on kept servers and on servers created on demand. The founder
   approved extending Principle I's bounded scaling recipe to workers. It amends ADR 0042.
   PgBouncer's `poolSize` and `maxClients` land first, as their own pull request.
+- **`101` The agents' clock, and a backup that rotation keeps** ([#503](https://github.com/opscrew-hub/opscrew/issues/503);
+  for 0.2.18 if it merges before the cut): `at` and `startedAt` in status replies, and one pinned world
+  backup within the approved count: [101-agent-clock-and-pins/](101-agent-clock-and-pins/).
 - **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
   [#125](https://github.com/opscrew-hub/opscrew/issues/125)
 - **`065` OpsCrew in the AI apps' desktop and editor versions** (the founder, 2026-12-02). The
