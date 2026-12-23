@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { allocateNetwork, type RunProvisionOptions } from "@opscrew/agents";
-import { testKeyMaker, testPlan } from "@opscrew/agents/testing";
+import { allocateNetwork, type ProvisionResult, type RunProvisionOptions } from "@opscrew/agents";
+import { mailPlan, testKeyMaker, testPlan } from "@opscrew/agents/testing";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
@@ -421,5 +421,76 @@ describe("opscrew provision --approve <hash> --confirm <app> in a script", () =>
       await project?.cleanup();
       project = undefined;
     }
+  });
+});
+
+describe("opscrew provision's last words for a mail server (103)", () => {
+  const MAILCOW = "5".repeat(64);
+  const RECORDS = "6".repeat(64);
+  const DONE = {
+    dns: true,
+    applied: { mailcow: false, dns: false },
+    later: [] as string[],
+    replaces: [] as { record: string; hash: string }[],
+  };
+
+  /** What `opscrew provision` prints after a run of the mail server that returned `result`. */
+  async function said(
+    flags: InfraFlags,
+    result: Partial<ProvisionResult>,
+    cloud = false,
+  ): Promise<string> {
+    const { ctx, root } = await setup(mailPlan({ cloud }));
+    const { plansDir } = resolveProjectPaths(root, { env: ctx.env }).files;
+    await mkdir(plansDir, { recursive: true });
+    for (const hash of result.serverHostPlanHashes ?? []) {
+      const steps = [{ id: "mailcow-install", state: "change" }];
+      await writeFile(path.join(plansDir, `host-${hash}.json`), JSON.stringify({ steps }));
+    }
+    await runInfraCommand(ctx, "provision", flags, async () => ({
+      applied: false,
+      outputs: {},
+      mailServer: DONE,
+      ...result,
+    }));
+    for (const word of ["GitHub", "pull request", "deploy run"]) {
+      expect(ctx.output).not.toContain(word);
+    }
+    await project?.cleanup();
+    project = undefined;
+    return ctx.output;
+  }
+
+  it("sends the user to verify, secure and snapshots, not to a deploy", async () => {
+    const own = await said({}, {});
+    const cloud = await said({}, { applied: true, outputs: { server_ipv4: "203.0.113.10" } }, true);
+    for (const text of [own, cloud]) {
+      for (const command of ["verify", "secure", "snapshot"]) {
+        expect(text).toContain(`\`opscrew ${command}\``);
+      }
+    }
+    expect(cloud).toContain("Created or updated the server at 203.0.113.10.");
+  });
+
+  it("lists mailcow's and the records' plans with --plan-only", async () => {
+    const text = await said(
+      { planOnly: true },
+      { serverHostPlanHashes: [MAILCOW], mailDnsPlanHash: RECORDS },
+    );
+    expect(text).toMatch(new RegExp(`host plan for mailcow: +${MAILCOW}`));
+    expect(text).toContain(`opscrew provision --approve ${MAILCOW} --approve ${RECORDS}`);
+  });
+
+  it("says with --plan-only what is left when there is no plan to approve", async () => {
+    const text = await said({ planOnly: true }, {});
+    expect(text).toContain("Nothing to apply: the server, mailcow and the mail DNS records");
+    const later = "The host plan that installs mailcow follows.";
+    const waiting = await said({ planOnly: true }, { mailServer: { ...DONE, later: [later] } });
+    expect(waiting).toContain(`Nothing to approve yet. ${later}`);
+    expect(waiting).not.toContain("already match");
+    const replaces = [{ record: "MX example.com", hash: RECORDS }];
+    expect(await said({ planOnly: true }, { mailServer: { ...DONE, replaces } })).toContain(
+      `opscrew provision --approve ${RECORDS} --confirm MX --confirm example.com`,
+    );
   });
 });

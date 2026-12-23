@@ -8,6 +8,7 @@ import {
   buyable,
   domainProject,
   domainTestPlan,
+  mailPlan,
   TOKEN,
   testRequirements,
   usd,
@@ -1300,5 +1301,18 @@ describe("buyDomain: recording the domain in the project", () => {
       zone: DOMAIN,
       registration: { registrar: "cloudflare", dnssec: true },
     });
+  });
+});
+
+describe("buyDomain: a mail server (103)", () => {
+  it("refuses a domain that isn't the mail server's before it asks or changes anything", async () => {
+    const project = await domainProject({ plan: mailPlan() });
+    const { deps, handler, services } = await project.run();
+    const error = await caught(buyDomain(deps, { domain: DOMAIN, services }));
+    expect(error.message).toContain("`opscrew domain buy` does not work with one");
+    expect(error.message).toContain("Nothing was changed.");
+    expect(error.hint).toContain("example.com");
+    expect(project.cf.events).toEqual([]);
+    expect(handler.requests).toEqual([]);
   });
 });

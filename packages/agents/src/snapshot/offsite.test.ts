@@ -568,6 +568,19 @@ describe("the copies' bucket after `offsite off`, with its state encrypted (103)
     await on(FSN);
   });
 
+  it("names no region for R2, which has none", async () => {
+    const { deps } = await world(
+      stagingPlan(DB, { base: testPlan({ deployed: true, domain: "shop.example.com" }) }),
+    );
+    const marker = backupsCreateFile(deps.paths);
+    await mkdir(dirname(marker), { recursive: true });
+    const made = { provider: "r2", bucket: "shop-staging-backups", region: "auto" };
+    await writeFile(marker, JSON.stringify(made));
+    await expect(snapshotOffsiteOn(deps, FRA)).rejects.toMatchObject({
+      message: expect.stringContaining("on Cloudflare R2, and OpsCrew does not move that bucket"),
+    });
+  });
+
   it("refuses when it can't read the state, and says what to do", async () => {
     const { deps, state, on, unchanged } = await turnedOff(undefined);
     await expect(on(FRA)).rejects.toMatchObject({

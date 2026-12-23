@@ -154,7 +154,9 @@ describe("a mail server's DNS records (FR-10308)", () => {
       { type: "TXT", name: "example.com", content: '"v=spf1 include:example.net ~all"' },
     ]);
     const { outcome, deps } = await sync(client, ["MX example.com"]);
-    expect(outcome.left).toEqual(["MX example.com"]);
+    expect(outcome.left).toEqual([
+      { record: "MX example.com", hash: expect.stringMatching(/^[0-9a-f]{64}$/) },
+    ]);
     expect(client.all.find((r) => r.type === "MX")?.content).toBe("mx1.example.net");
     expect(client.all.find((r) => r.id === "r2")?.content).toBe(
       '"v=spf1 ip4:203.0.113.10 ip6:2001:db8::10 include:example.net ~all"',

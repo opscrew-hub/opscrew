@@ -167,6 +167,11 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     expect(result.planHash).toBeDefined();
     expect(result.hostPlanHash).toBeDefined();
     expect(result.serverHostPlanHashes).toHaveLength(1);
+    expect(result.mailServer).toMatchObject({
+      dns: true,
+      later: [expect.stringContaining("DKIM key")],
+      replaces: [],
+    });
     expect(s.engine.calls).not.toContain("apply");
     expect(s.host.applies).toEqual([]);
     expect(s.zone.all).toEqual([]);
@@ -178,6 +183,14 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     const refused = await mailProject({ records, answer: (r) => r.confirmPhrase === undefined });
     await provision(refused).catch(() => undefined);
     expect(mxOf(refused).map((r) => r.content)).toEqual(["mx.example.net"]);
+    // Only that record is left: the run names its plan, so nothing calls the server up to date.
+    refused.engine.changes = [];
+    const left = await provision(refused, { planOnly: true });
+    expect(left.mailDnsPlanHash).toBeUndefined();
+    expect(left.mailServer).toMatchObject({
+      later: [],
+      replaces: [{ record: "MX example.com", hash: expect.stringMatching(/^[0-9a-f]{64}$/) }],
+    });
     const typed = await mailProject({ records });
     await provision(typed);
     expect(mxOf(typed).map((r) => r.content)).toEqual([MAIL.hostname]);
@@ -360,6 +373,10 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     expect(result.planHash).toBeDefined();
     expect(result.serverHostPlanHashes).toBeUndefined();
     expect(engine.applied).toEqual([]);
+    expect(result.mailServer?.later).toEqual([
+      expect.stringContaining("The host plan that installs mailcow follows"),
+      expect.stringContaining("DKIM key"),
+    ]);
     expect(deps.reporter.text()).toContain("The host plan that installs mailcow follows");
   });
 });

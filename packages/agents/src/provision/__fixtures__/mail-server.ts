@@ -29,45 +29,18 @@ import {
   FakeHostServer,
   fakeSharedCloudflare,
   freshFacts,
-  ownPlan,
+  MAIL,
+  mailPlan,
   ownRunner,
   ScriptedRunner,
-  testPlan,
 } from "../../testing";
 import { runProvision } from "../run";
 import type { ProvisionServices } from "../types";
 
-export const MAIL = {
-  runtime: "mailcow",
-  hostname: "mail.example.com",
-  domain: "example.com",
-  timezone: "Europe/Berlin",
-} as const;
+export { MAIL, mailPlan };
 
 /** mailcow's public DKIM key as the fake server names it (a public key, not a secret). */
 export const DKIM_VALUE = "v=DKIM1;k=rsa;t=s;s=email;p=MIIBpublicKey";
-
-/** A mail server's plan: on the user's own server, or on one OpsCrew creates at Hetzner. */
-export function mailPlan(o: { cloud?: boolean; dns?: "cloudflare" | "none" } = {}): DeployPlan {
-  const base =
-    o.cloud === true ? testPlan({ domain: "shop.example.com" }) : ownPlan({ postgres: false });
-  const { healthPath: _path, port: _port, ...app } = base.app;
-  const { url: _url, ...deployment } = base.deployment;
-  return DeployPlanSchema.parse({
-    ...base,
-    app: { ...app, name: "post", env: [], healthCheck: { kind: "process" } },
-    services: [],
-    codeChanges: [],
-    deploy: { strategy: "recreate" },
-    deployment,
-    security: { ...base.security, httpAllowedFrom: "any" },
-    dns:
-      o.dns === "none"
-        ? { provider: "none", domain: MAIL.hostname, proxied: false }
-        : { provider: "cloudflare", domain: MAIL.hostname, zone: MAIL.domain, proxied: false },
-    mailServer: MAIL,
-  });
-}
 
 /** The user's own bucket for the copies off the server. */
 export const MAIL_BUCKET = {

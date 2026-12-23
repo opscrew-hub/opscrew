@@ -1,19 +1,30 @@
 import { findExecutable } from "@opscrew/core";
-import { APP_SERVER } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runAdapt } from "../adapt/run";
+import { addonEnable } from "../addons/run";
 import { adviseWithFlags } from "../advise/run";
 import { controlApp } from "../app-control/run";
 import { prepareMove } from "../cloudflare-move/prepare";
 import { moveHarness, serverPlan, unencrypted } from "../cloudflare-move/session.fakes";
+import { runDns } from "../dns";
+import { addEnvironment } from "../environments/add";
+import { removeEnvironment } from "../environments/remove";
+import { setEnvironment } from "../environments/set";
 import { readLogs } from "../logs/read";
+import { portainerDisable, portainerEnable } from "../portainer";
 import { promote } from "../promote/run";
-import { mailPlan } from "../provision/__fixtures__/mail-server";
+import { updateWorkflows } from "../provision/workflows-update";
+import { promoteReplica, rebuildReplica } from "../replica";
 import { runRetarget } from "../retarget/run";
 import { rollback } from "../rollback";
+import { addRunnerHost } from "../runners/machine";
+import { closePublicSsh } from "../secure/public-ssh";
 import { hostChecksFor } from "../secure/servers";
-import { createProject, createTestPhaseDeps, ScriptedRunner } from "../testing";
+import { createProject, createTestPhaseDeps, mailPlan, ScriptedRunner } from "../testing";
+import { checkValueChange } from "../values";
+import { vpnAdd, vpnGrant, vpnList, vpnMesh, vpnRemove, vpnRevoke } from "../vpn";
 import { refuseMailServer } from "./mail-server";
 
 let close: () => void;
@@ -33,6 +44,7 @@ describe("commands with nothing to do for a mail server (103)", () => {
     const { root } = await createProject(plan);
     const runner = new ScriptedRunner();
     const deps = await createTestPhaseDeps({ root, runner });
+    const staging = await createTestPhaseDeps({ root, runner, environment: "staging" });
     const runs: [string, () => Promise<unknown>][] = [
       ["opscrew adapt", () => runAdapt(deps)],
       ["opscrew retarget", () => runRetarget(deps)],
@@ -41,6 +53,31 @@ describe("commands with nothing to do for a mail server (103)", () => {
       ["opscrew logs", () => readLogs(deps, plan)],
       ["opscrew stop", () => controlApp(deps, { verb: "stop" })],
       ["opscrew advise", () => adviseWithFlags(deps, plan, {})],
+      ["opscrew workflows update", () => updateWorkflows(deps)],
+      ["opscrew values set", () => checkValueChange(deps, plan, { set: ["A"], unset: [] })],
+      ["opscrew values unset", () => checkValueChange(deps, plan, { set: [], unset: ["A"] })],
+      ["opscrew vpn", () => vpnAdd(deps, "laptop")],
+      ["opscrew vpn", () => vpnList(deps)],
+      ["opscrew vpn", () => vpnRemove(deps, "laptop")],
+      ["opscrew vpn", () => vpnGrant(deps, "laptop", "db")],
+      ["opscrew vpn", () => vpnRevoke(deps, "laptop", "db")],
+      ["opscrew vpn", () => vpnMesh(deps, { provider: "tailscale" })],
+      ["opscrew secure --close-public-ssh", () => closePublicSsh(deps, {})],
+      ["opscrew dns", () => runDns(deps, { domain: "example.com" })],
+      ["opscrew env add", () => addEnvironment(staging)],
+      ["opscrew env add", () => addEnvironment(staging, { previews: true })],
+      ["opscrew env set", () => setEnvironment(deps, { from: "main" })],
+      ["opscrew db promote", () => promoteReplica(deps)],
+      ["opscrew db replica rebuild", () => rebuildReplica(deps)],
+      ["opscrew addon enable beszel", () => addonEnable(deps, plan, "beszel")],
+      ["opscrew addon enable monitoring", () => addonEnable(deps, plan, "monitoring")],
+      ["opscrew addon enable gitea", () => addonEnable(deps, plan, "gitea")],
+      ["opscrew portainer enable", () => portainerEnable(deps)],
+      ["opscrew portainer disable", () => portainerDisable(deps, { deleteData: true })],
+      [
+        "opscrew runner host add",
+        () => addRunnerHost(deps, { name: "box", ssh: { user: "root", host: "192.0.2.9" } }),
+      ],
     ];
     for (const [command, run] of runs) {
       const error = await run().then(
@@ -79,6 +116,16 @@ describe("commands with nothing to do for a mail server (103)", () => {
       expect(h.readOnly()).toBe(true);
     },
   );
+
+  it("`env remove` removes the files of an environment that has no mail server yet", async () => {
+    const { root } = await createProject(mailPlan());
+    const deps = await createTestPhaseDeps({ root, environment: "staging" });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...mailPlan(),
+      environment: { name: "staging" },
+    } as DeployPlan);
+    expect(await removeEnvironment(deps)).toContain("opscrew/environments/staging");
+  });
 
   it("never advises turning ufw on, which would break mailcow", () => {
     const check = hostChecksFor(mailPlan(), APP_SERVER, undefined).find(({ id }) => id === "ufw");

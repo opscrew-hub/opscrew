@@ -15,6 +15,7 @@ import {
 import {
   FakeGitHub,
   forbiddenFetch,
+  mailPlan,
   OWN_IPV4,
   ownPlan,
   ScriptedRunner,
@@ -962,5 +963,44 @@ describe("opscrew_status during a move to another Cloudflare account", () => {
     expect(text).toContain("The apps prepared in the new account could not be read");
     expect(text).toContain("prod  prepared in the new account");
     expect(text).not.toContain(token);
+  });
+});
+
+describe("opscrew_status: a mail server (103)", () => {
+  it("names provision and verify as the next step, and nothing of an app's image", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "opscrew-mcp-status-mail-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    await mkdir(path.join(dir, "opscrew"), { recursive: true });
+    await mkdir(path.join(dir, ".opscrew"), { recursive: true });
+    await writeFile(path.join(dir, "opscrew", "requirements.yaml"), "schemaVersion: 1\n");
+    await writeArtifact("plan", path.join(dir, "opscrew", "plan.yaml"), mailPlan());
+    const env = { OPSCREW_HOME: path.join(dir, "home") };
+    const { scanReportMd } = resolveProjectPaths(dir, { env }).files;
+    await mkdir(path.dirname(scanReportMd), { recursive: true });
+    await writeFile(scanReportMd, "# Scan\n");
+    const server = createOpscrewMcpServer({
+      version: "0.0.0-test",
+      env,
+      fetch: forbiddenFetch,
+      runner: new ScriptedRunner(),
+      cwd: dir,
+    });
+    const client = new Client({ name: "opscrew-test", version: "0.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+    const result = (await client.callTool({
+      name: "opscrew_status",
+      arguments: {},
+    })) as CallToolResult;
+    const text = result.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+    expect(result.isError, text).toBeFalsy();
+    const next = text.slice(text.indexOf("Next:"));
+    expect(next).toContain("`npx opscrew provision`");
+    expect(next).toContain("opscrew_verify");
+    expect(text).not.toMatch(/opscrew-adapt|Image signing|Deploy tags|Image retention/);
   });
 });
