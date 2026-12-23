@@ -3,7 +3,7 @@ import { isOutsideMember, NetworkSchema, WireGuardKeySchema } from "@opscrew/pla
 import { describe, expect, it } from "vitest";
 import { testKeyMaker } from "../testing";
 import { monitoredPlan, senderPlan, splitPlan, withNetwork } from "./__fixtures__/plans";
-import { allocateNetwork, networkRange, nextDeviceAddress } from "./allocate";
+import { allocateNetwork, allocatePoolSlots, networkRange, nextDeviceAddress } from "./allocate";
 import {
   generatePairPresharedKeys,
   presharedPairKey,
@@ -329,5 +329,49 @@ describe("nextDeviceAddress", () => {
     expect(() => nextDeviceAddress({ ...network, devices: full })).toThrow(
       "has no free address for another device",
     );
+  });
+});
+
+describe("the slots of the servers a pool creates (100, T10017)", () => {
+  const key = testKeyMaker("slots")().publicKey;
+  const network = () => allocateNetwork(splitPlan(), {}, testKeyMaker("pool")).network;
+  const at = (host: number) => `${network().range?.split(".").slice(0, 3).join(".")}.${host}`;
+
+  it("get the first free server addresses, and keep them with their keys", () => {
+    const first = allocatePoolSlots(network(), ["job-2", "job-3"], []);
+    expect(first).toEqual([
+      { name: "job-2", address: at(3) },
+      { name: "job-3", address: at(4) },
+    ]);
+    const installed = first.map((slot) => ({ ...slot, publicKey: key }));
+    // job-2 left, and job-4 takes its place.
+    expect(allocatePoolSlots(network(), ["job-4", "job-3"], installed)).toEqual([
+      { name: "job-4", address: at(3) },
+      { name: "job-3", address: at(4), publicKey: key },
+    ]);
+  });
+
+  it("move away from a member's address, another range and the devices' addresses", () => {
+    for (const address of [at(2), "10.9.9.9", at(100), at(1)]) {
+      expect(allocatePoolSlots(network(), ["job-2"], [{ name: "job-2", address }])).toEqual([
+        { name: "job-2", address: at(3) },
+      ]);
+    }
+  });
+
+  it("are never given to a new member", () => {
+    const pool = { slots: [{ name: "job-2", address: at(2) }] };
+    const { members } = allocateNetwork(
+      { ...splitPlan(), scaling: { pool } },
+      {},
+      testKeyMaker("pool"),
+    ).network;
+    expect(members.find((m) => m.name === "data")?.address).toBe(at(3));
+  });
+
+  it("need OpsCrew's own network, and stop when its addresses are taken", () => {
+    expect(() => allocatePoolSlots({ members: [] }, ["job-2"], [])).toThrow(/WireGuard network/);
+    const names = Array.from({ length: 98 }, (_, i) => `job-${i + 2}`);
+    expect(() => allocatePoolSlots(network(), names, [])).toThrow();
   });
 });

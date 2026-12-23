@@ -41,6 +41,7 @@ import {
   testKeyMaker,
   testKeyPair,
 } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import { readAppValues, writeAppValues } from "../values/record";
 import { rotateGrant } from "./network-grant";
 import { rotationContext } from "./plan";
@@ -1149,5 +1150,26 @@ describe("rotateDeviceLogin: a device's own login to Valkey", () => {
     expect(await pending(w)).toBeUndefined();
     expect(w.github.variable).toBeUndefined();
     expectNoValue(w, [old, kept?.grants?.["laptop/cache"]?.new as string], error);
+  });
+});
+
+describe("with copies on servers created on demand (100, T10017)", () => {
+  it("refuses a new rotation before anything changes", async () => {
+    const w = await world(grantedPlan());
+    const error = await rotateServices(w.deps, withCreatedCopies(w.plan), ["db"], {
+      github: { api: w.github as unknown as GitHubApi, owner: "acme", repo: "shop" },
+      remote: () => {
+        throw new Error("connected");
+      },
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(
+        "it does not rotate db: copies there would keep the old values. Nothing was changed.",
+      ),
+      hint: expect.stringContaining("then run `opscrew rotate db"),
+    });
+    expect(w.handler.requests).toEqual([]);
+    expect(await pending(w)).toBeUndefined();
   });
 });

@@ -118,6 +118,23 @@ describe("feature 033 (T3305): copy-server Compose and WireGuard service publish
     }
   });
 
+  it("publishes them the same way for a worker on a server created on demand (100, T10017)", () => {
+    const { servers: _servers, scaling: _scaling, ...plan } = scaledPlan({ pooler: "pgbouncer" });
+    const ports = (over: object) => {
+      const { servers: _none, ...app } = plan.app;
+      const { services } = parse(renderCompose({ ...plan, app, ...over }).content) as {
+        services: Record<string, { ports?: string[] }>;
+      };
+      return [services.db?.ports, services["db-pooler"]?.ports];
+    };
+    expect(ports({})).toEqual([undefined, undefined]);
+    const workers = [{ worker: "worker", copies: ["job-2"] }];
+    expect(ports({ scaling: { workerAutoscale: { poolMode: "on-demand", workers } } })).toEqual([
+      ["10.200.4.1:5432:5432"],
+      ["10.200.4.1:6432:6432"],
+    ]);
+  });
+
   it("renders copy-server Compose with app, WG-only app-proxy, placed workers, and never release or cron", () => {
     const plan = scaledPlan({ workers: true, cron: true });
     const web2 = parse(renderServerCompose(plan, "web-2").content) as {

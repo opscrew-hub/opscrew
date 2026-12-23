@@ -25,6 +25,7 @@ import {
   testKeyMaker,
   testPlan,
 } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import { placementEstimate } from "./placement";
 import { runDesign } from "./run";
 import {
@@ -736,5 +737,38 @@ describe("withLoadBalancerCost (058 Wave A)", () => {
       server: { provider: "own" },
     });
     expect(estimateWithPriorLbLine.total.amount).toBeCloseTo(liveCost.monthly.amount + 21.49, 2);
+  });
+});
+
+describe("copies on servers created on demand (100, T10017)", () => {
+  const plan = withCreatedCopies(multiCopyPlan());
+
+  it("count for memory, connections, PgBouncer and the stateless warnings", () => {
+    expect(copyServerLimits(plan, "web-9")).toEqual(copyServerLimits(plan, "web2"));
+    expect(copyServerLimits(plan, "job-9")).toEqual([{ name: "worker mailer", memoryMb: 256 }]);
+    expect(pgBouncerScaling(plan).lines.join()).toContain("3 web servers");
+    const issue = {
+      kind: "local-sessions" as const,
+      framework: "laravel",
+      evidence: "SESSION_DRIVER=file stores sessions on local disk",
+      remediation: "Set SESSION_DRIVER=redis or database.",
+    };
+    const web = withCreatedCopies(testPlan(), { worker: false });
+    expect(statelessReadinessWarnings(web, { statelessIssues: [issue] })[0]).toContain(
+      "2 web servers",
+    );
+    // A worker's copy serves no request.
+    const worker = withCreatedCopies(testPlan(), { web: false });
+    expect(statelessReadinessWarnings(worker, { statelessIssues: [issue] })).toEqual([]);
+  });
+
+  it("warn of the delay to the database from the pool's own location", () => {
+    const plan = withCreatedCopies(testPlan(), { worker: false });
+    const { pool } = plan.scaling ?? {};
+    if (pool === undefined || !("location" in plan.target)) throw new Error("no pool or location");
+    const at = (location: string) =>
+      copyLatencyWarnings({ ...plan, scaling: { ...plan.scaling, pool: { ...pool, location } } });
+    expect(at("ash").join()).toContain("web-9");
+    expect(at(plan.target.location)).toEqual([]);
   });
 });
