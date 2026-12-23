@@ -100,11 +100,10 @@ describe("mailServer with the gate open (103)", () => {
     const ports = [25, 80, 110, 143, 443, 465, 587, 993, 995, 4190];
     expect(MAIL_SERVER_PORTS.map(({ port }) => port)).toEqual(ports);
     expect(allPublicPortsOf(plan)).toEqual(MAIL_SERVER_PORTS);
-    expect(serverPublicPortsOf(plan)).toEqual(MAIL_SERVER_PORTS);
     // The web rules every server has already open 80 and 443.
-    expect(firewallPortsOf(plan).map(({ port }) => port)).toEqual(
-      ports.filter((port) => port !== 80 && port !== 443),
-    );
+    const firewall = ports.filter((port) => port !== 80 && port !== 443);
+    expect(firewallPortsOf(plan).map(({ port }) => port)).toEqual(firewall);
+    expect(serverPublicPortsOf(plan)).toEqual(firewallPortsOf(plan));
   });
 
   it.each([

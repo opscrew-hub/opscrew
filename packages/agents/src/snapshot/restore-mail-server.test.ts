@@ -209,7 +209,7 @@ describe.skipIf(!findExecutable("git"))("opscrew restore of a mail server (FR-10
   describe("approved by its hash in a second run", () => {
     /** Approves a restore only by the hash given, as `--approve <hash> --confirm post` does. */
     async function byHash() {
-      const approve: { hash?: string } = {};
+      const approve: { hash: string | undefined } = { hash: undefined };
       const s = await project(undefined, {
         answer: (r) =>
           !r.title.startsWith("Restore") ||
@@ -421,8 +421,9 @@ describe.skipIf(!findExecutable("git"))("opscrew snapshot of a mail server (FR-1
       Object.assign(p.mailcow, change);
     });
     await turnOnOffsite(s);
+    const before = s.deps.reporter.lines.length;
     expect((await takeSnapshot(s.deps)).id).toBe(TAKEN);
-    const warned = s.deps.reporter.lines.filter(({ level }) => level === "warn");
+    const warned = s.deps.reporter.lines.slice(before).filter(({ level }) => level === "warn");
     expect(warned.map(({ message }) => message)).toEqual(
       said === undefined ? [] : [expect.stringContaining(said)],
     );

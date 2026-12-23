@@ -201,8 +201,8 @@ describe("a mail server's snapshots (103)", () => {
         const result = snap(["take", "manual"], offsite());
         expect(result.status, result.output).toBe(0);
         const id = result.stdout;
-        expect(result.stderr).toContain(`Copying the snapshot ${id} off the server failed`);
-        expect(result.stderr).toContain("the snapshot itself stays on the app's server");
+        expect(result.output).toContain(`Copying the snapshot ${id} off the server failed`);
+        expect(result.output).toContain("the snapshot itself stays on the app's server");
         expect(existsSync(`${snapshots}/${id}/about.json`)).toBe(true);
         expect(existsSync(`${snapshots}/${id}/offsite.done`)).toBe(false);
         // It is copied once the bucket answers.
