@@ -433,7 +433,9 @@ npx opscrew rollback --resume            # pushes deploy again; the next one dep
 npx opscrew rollback --resume --deploy   # also deploys the branch's latest commit now
 ```
 
-`--resume` asks for your approval, then removes the environment's entry from the pause. With
+`--resume` asks for your approval, then removes the environment's entry from the pause. When the
+[crash-loop rollback](#automatic-rollback-on-a-crash-loop) paused the server too, the same approval
+covers clearing that pause. With
 `--deploy` it also starts the deploy workflow on the branch: it builds the latest commit and
 deploys it, with the release command, and the approval names that commit. When that run waits in
 GitHub for a required reviewer, OpsCrew says so with the run's link: it deploys once the reviewer
@@ -477,7 +479,8 @@ servers: those would stay on the failing release. A database on its own server i
   ```
 
   `--resume` clears `.controllers/paused` (and `OPSCREW_DEPLOY_PAUSED` when set) and re-arms the
-  crash-loop controller through a hash-approved host plan step.
+  crash-loop controller through a host plan. One approval, by one hash, covers all of it. In a
+  script, see [In a script](#in-a-script).
 - **Records and status:** every action and refusal is appended to `.controllers/actions.log` on
   `app` (no secrets, IP addresses, or application logs). `npx opscrew status` shows whether the
   controller is armed, disarmed, or paused, compares the installed recipe hash against the approved
@@ -591,7 +594,21 @@ npx opscrew rollback --env staging --database snapshot                  # shows 
 npx opscrew rollback --env staging --to sha256:… --database snapshot --confirm shop-staging --approve <hash>
 ```
 
-Resuming is a smaller change: `npx opscrew rollback --resume --yes` resumes without asking.
+Resuming works the same way:
+
+```bash
+npx opscrew rollback --env prod --resume --plan-only                    # shows the resume and its hash
+npx opscrew rollback --env prod --resume --approve <hash>               # applies exactly that resume
+```
+
+Give `--deploy` to both to deploy the branch's latest commit too. The hash covers the environment,
+the pause in GitHub, what the server's controller recorded of its own pause, the release running
+there, the controller's recipe, and what `--deploy` deploys. When any of it changed, OpsCrew refuses
+before any change and shows the new hash. When a resume stops halfway, run the same command again on
+the same computer: it does the rest. On another computer, start again with `--plan-only`.
+
+`npx opscrew rollback --resume --yes` resumes without a hash when only GitHub's setting changes. It
+never approves a change on the server.
 
 Flags that don't go together are refused before any work, with the right command.
 
@@ -600,7 +617,7 @@ The exit code says how it ended:
 | Code | When |
 |---|---|
 | 0 | Rolled back, listed, resumed, or the run waits in GitHub for a required reviewer |
-| 1 | Refused before any change, or not approved (no `--approve`, or a hash that is no longer this rollback's) |
+| 1 | Refused before any change, or not approved (no `--approve`, or a hash that is no longer this rollback's or resume's) |
 | 2 | Could not run: flags that don't go together, a `--to` that is not a commit or digest, or that matches several versions (or any `--to` on your computer), missing credentials, or a rollback run that failed |
 
 [Claude Code](https://claude.com/product/claude-code) doesn't roll back for you: the [plugin](claude-code-plugin.md) shows the versions and

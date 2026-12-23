@@ -1,17 +1,19 @@
 /**
  * `opscrew rollback --resume [--deploy]` (plan.md 4., ADR 0023 D3): ends the pause a rollback set
- * on the environment's deploys, after a `github-settings` approval, which `--yes` grants; with
- * `--deploy` it also deploys its branch's latest commit now.
+ * on the environment's deploys, by hand or by the server's crash-loop controller; with `--deploy` it
+ * also deploys its branch's latest commit now. One approval covers all of it by one hash: a
+ * `github-settings` one, which `--yes` grants too, or a `host-apply` one when the server changes.
  */
 import { posix } from "node:path";
 import {
   applyHostPlan,
   type CrashLoopFacts,
+  hostPlanHash,
   inspectCrashLoop,
   planCrashLoopRearm,
 } from "@opscrew/connector-ssh-host";
-import type { RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
+import { isPlanHash, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import {
   checkEnvironmentKey,
   DEPLOY_PAUSED_VARIABLE,
@@ -19,8 +21,10 @@ import {
   shellQuote,
 } from "@opscrew/iac-templates";
 import { isCloudTarget, onOneServer } from "@opscrew/plan-schema";
+import { formatUtc } from "@opscrew/secops";
+import { clearPendingPromotion } from "../promote/record";
 import { NOTHING_CHANGED } from "../promote/shared";
-import { approveAndApplyHostPlan, PlanRefusedError } from "../shared";
+import { PlanRefusedError } from "../shared";
 import {
   clearDeployPause,
   deployPauseOf,
@@ -28,13 +32,32 @@ import {
   promoteWindowText,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
-import { dispatchAndFollow } from "../shared/deploy-run";
+import { deployRunFailure, dispatchAndFollow } from "../shared/deploy-run";
+import {
+  applyApprovedHostPlan,
+  describeHostPlan,
+  type HostPlanStep,
+  hostPlanFile,
+} from "../shared/host-plan";
 import { deployShell } from "../status/certificates";
+import {
+  CONTROLLERS_MARK,
+  controllersCommand,
+  parseControllersOutput,
+} from "../status/controllers";
 import { deploysOnTheirOwn } from "../status/deploys";
+import { sections } from "../status/resources";
 import type { RollbackResult } from "./index";
-import { readPendingRollback } from "./record";
+import {
+  isRestOfResume,
+  PENDING_RESUME_FILE,
+  type ResumeParts,
+  readPendingRollback,
+  resumeHash,
+  writePendingResume,
+} from "./record";
 import { type RollbackRun, rollbackRepository } from "./run";
-import { commitWords, messageOf } from "./versions";
+import { commitWords, messageOf, shortImage } from "./versions";
 
 /**
  * Lightweight read-only probe as the deploy user checking whether `.controllers/paused` exists or
@@ -55,19 +78,53 @@ async function probeServerPauseOrDisarm(
   };
 }
 
+/** The re-arming of the server's crash-loop controller: its host plan, and what paused it. */
+interface Rearm {
+  step: HostPlanStep;
+  part: NonNullable<ResumeParts["server"]>;
+}
+
+/** What the server says of its controller's pause (read-only), `null` when it can't be read. */
+async function readPauseRecord(
+  run: RollbackRun,
+  remote: RemoteExec,
+): Promise<Rearm["part"]["record"]> {
+  const image = `echo '${CONTROLLERS_MARK}image'; sed -n 's/^APP_IMAGE=//p' .env 2>/dev/null | head -n 1`;
+  const { exitCode, stdout } = await remote.run(`${controllersCommand(run.plan)}; ${image}`, {
+    timeoutMs: 15_000,
+  });
+  if (exitCode !== 0) return null;
+  const { controllers } = parseControllersOutput(stdout, { nowMs: 0 });
+  const found = controllers.find((item) => item.controller === "crash-loop");
+  if (found === undefined || (found.paused && found.pause?.pausedAt === undefined)) return null;
+  const { pause } = found;
+  const record = {
+    pausedAt: pause?.pausedAt,
+    from: pause?.fromDigest,
+    to: pause?.toDigest,
+    reason: pause?.reason,
+    disarmedReason: found.disarmedReason,
+    lastRollbackAt: found.lastRollbackAt,
+    rolledBack: found.rolledBackReleases,
+    recipe: found.installedRecipeHash,
+    image: sections(stdout, CONTROLLERS_MARK).get("image")?.[0],
+  };
+  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
+}
+
 /**
- * Checks whether the server holds `.controllers/paused` or a disarmed crash-loop controller and,
- * if so, clears `.controllers/paused` and re-arms the controller via a hash-approved host plan
- * (NO typed phrase and NO `allowDestroy` per ADR 0042 D7).
+ * The host plan that clears `.controllers/paused` and re-arms the crash-loop controller, when the
+ * server holds the pause or a disarmed controller (read-only; NO typed phrase and NO
+ * `allowDestroy` per ADR 0042 D7).
  */
-async function rearmServerCrashLoop(run: RollbackRun): Promise<boolean> {
+async function planServerRearm(run: RollbackRun): Promise<Rearm | undefined> {
   const { deps, plan, command, services } = run;
-  if (!onOneServer(plan.target.provider)) return false;
+  if (!onOneServer(plan.target.provider)) return undefined;
   const configured =
     plan.scaling?.crashLoopRollback !== undefined || services.crashLoopHost !== undefined;
   const remote = await deployShell(deps, plan, services);
   if (remote === undefined) {
-    if (!configured) return false;
+    if (!configured) return undefined;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `OpsCrew could not connect to the server over SSH to clear \`.controllers/paused\` and re-arm the crash-loop controller. ${NOTHING_CHANGED}`,
@@ -81,44 +138,75 @@ async function rearmServerCrashLoop(run: RollbackRun): Promise<boolean> {
     facts = await services.crashLoopHost.inspect(remote, plan.app.name);
     const instance = facts.instances.find((item) => item.app === plan.app.name);
     if (instance === undefined || (!instance.paused && !instance.disarmed)) {
-      return false;
+      return undefined;
     }
   } else {
     const probed = await probeServerPauseOrDisarm(remote, plan.app.name);
     if (probed === undefined) {
-      if (!configured) return false;
+      if (!configured) return undefined;
       facts = await inspectCrashLoop(remote, privilege, rootImage);
       const instance = facts.instances.find((item) => item.app === plan.app.name);
       if (instance === undefined || (!instance.paused && !instance.disarmed)) {
-        return false;
+        return undefined;
       }
     } else if (!probed.paused && !probed.disarmed) {
-      return false;
+      return undefined;
     }
   }
   const rearmPlan = planCrashLoopRearm({ app: plan.app.name, facts });
   const baseApply = services.crashLoopHost?.apply ?? applyHostPlan;
-  const outcome = await approveAndApplyHostPlan(deps, {
-    plan: rearmPlan,
-    remote,
-    apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
-    verifyLogin: async () => true,
-    title: `Clear deploy pause and re-arm crash-loop controller for "${plan.app.name}"`,
-    server: "the server",
-    planOf: "re-arming the crash-loop controller",
-    upToDate: `The crash-loop controller for "${plan.app.name}" is already armed and not paused.`,
-    command: `${command} --resume`,
-    phase: "provision",
-    // ADR 0042 D7: re-arming changes no bound, so it requires hash approval only (no typed phrase, no allowDestroy).
-    secrets: async () => ({}),
-    applying: `Clearing deploy pause and re-arming crash-loop controller for "${plan.app.name}"`,
-  });
-  if (outcome.applied) {
-    deps.reporter.success(
-      `Cleared .controllers/paused and re-armed the crash-loop controller for "${plan.app.name}".`,
-    );
+  return {
+    step: {
+      plan: rearmPlan,
+      remote,
+      apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
+      verifyLogin: async () => true,
+      title: `Clear deploy pause and re-arm crash-loop controller for "${plan.app.name}"`,
+      server: "the server",
+      planOf: "re-arming the crash-loop controller",
+      upToDate: `The crash-loop controller for "${plan.app.name}" is already armed and not paused.`,
+      command: `${command} --resume`,
+      phase: "provision",
+      secrets: async () => ({}),
+      applying: `Clearing deploy pause and re-arming crash-loop controller for "${plan.app.name}"`,
+    },
+    part: { hostPlan: hostPlanHash(rearmPlan), record: await readPauseRecord(run, remote) },
+  };
+}
+
+/** What the server's controller did, as the approval shows it. */
+function pauseRecordText(record: Rearm["part"]["record"]): string {
+  if (record === null) {
+    return "The crash-loop controller on the server is paused or disarmed. OpsCrew couldn't read when and why, so only a terminal can approve this.";
   }
-  return outcome.applied;
+  const { pausedAt, from, to, reason, disarmedReason, recipe, image } = record;
+  const release = (ref: string | undefined) =>
+    ref ? shortImage(ref).replace(/[^!-~]/g, "") : "an unknown release";
+  return [
+    pausedAt === undefined
+      ? "The crash-loop controller on the server is disarmed"
+      : `The crash-loop controller on the server paused the deploys at ${formatUtc(pausedAt)}, going back from ${release(from)} to ${release(to)}`,
+    ...[reason, disarmedReason].filter((text) => text !== undefined).map((text) => ` (${text})`),
+    `. The server runs ${release(image)}`,
+    recipe === undefined ? "." : `; the controller's recipe is sha256:${recipe.slice(0, 12)}.`,
+  ].join("");
+}
+
+const HASH_TAIL = /\nResume hash: ([0-9a-f]{64})$/;
+
+/**
+ * True for the approval of a `--resume` that changes only the Git host's setting or starts a
+ * deploy: a hash-bound `github-settings` request that ends with its own hash. `--approve <hash>`
+ * grants it, as `--yes` does. One with a host plan is a `host-apply`, which `--yes` never grants.
+ */
+export function isResumeRequest(request: ApprovalRequest): boolean {
+  return (
+    request.kind === "github-settings" &&
+    isPlanHash(request.planHash) &&
+    HASH_TAIL.exec(request.details)?.[1] === request.planHash &&
+    request.allowDestroy !== true &&
+    request.confirmPhrase === undefined
+  );
 }
 
 /** How the environment deploys while its deploys are on. */
@@ -133,8 +221,9 @@ function deploysOn(run: RollbackRun): string {
 }
 
 /**
- * Removes the environment's `rollback` entry from `OPSCREW_DEPLOY_PAUSED` (audited), after a
- * `github-settings` approval; other environments' entries stay. With `deploy`, the approval also
+ * Clears the pause of the server's crash-loop controller and re-arms it, then removes the
+ * environment's `rollback` entry from `OPSCREW_DEPLOY_PAUSED` (both audited), after one approval of
+ * all of it by its hash; other environments' entries stay. With `deploy`, the approval also
  * names the commit the newest run of its workflow on its branch built, and the workflow is then
  * started there with no inputs (it builds and deploys, with its release command) and followed;
  * that works whether or not the deploys were paused. Refusals, before any change: a rollback
@@ -142,7 +231,10 @@ function deploysOn(run: RollbackRun): string {
  * pausing the deploys (`opscrew provision` ends it), and `deploy` for a promoted environment,
  * which has no branch of its own, or on this computer without the local runner, where no
  * workflow deploys. Not paused and no `deploy`: it says so.
- * @throws OpsCrewError `APPROVAL_REFUSED` when the user does not approve, and
+ * One that stopped halfway goes on with the rest: by the same hash on the same computer
+ * ({@link isRestOfResume}), or by a new approval of what is left.
+ * @throws OpsCrewError `PLAN_NOT_APPROVED` when `approveHash` names another resume,
+ * `APPROVAL_REFUSED` when the user does not approve, both before any change, and
  * `dispatchAndFollow`'s errors for the deploy.
  */
 export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
@@ -209,24 +301,31 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
       },
     );
   }
-  const rearmedController = await rearmServerCrashLoop(run);
-  if (pause === undefined && !deploy) {
-    if (rearmedController) {
-      return { kind: "resumed", wasPaused: true, rearmedController: true };
-    }
+  const rearm = await planServerRearm(run);
+  if (pause === undefined && rearm === undefined && !deploy) {
     deps.reporter.info(
       `${environment}'s deploys are not paused: ${deploysOn(run)}. ${NOTHING_CHANGED}`,
     );
     return { kind: "resumed", wasPaused: false };
   }
 
-  // The approval: the pause removed, and with --deploy the run started.
+  // The approval, one for all of it: the server's controller, the pause removed, the run started.
   const branch = plan.cicd.branch;
   const workflowFile = posix.basename(plan.cicd.workflowPath);
+  const parts: ResumeParts = { environment: key, repository: `${owner}/${repo}` };
   const lines: string[] = [];
+  if (rearm !== undefined) {
+    parts.server = rearm.part;
+    lines.push(
+      pauseRecordText(rearm.part.record),
+      describeHostPlan(rearm.step.plan, rearm.part.hostPlan, rearm.step.planOf),
+    );
+  }
   if (pause !== undefined) {
+    parts.setting = pause;
     lines.push(
       `OpsCrew removes ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (paused since ${pause.since}: ${pinnedText(pause)}), so ${deploysOn(run)} again.`,
+      "Other environments' entries stay as they are.",
     );
   }
   if (deploy) {
@@ -235,37 +334,105 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
       branch,
       perPage: 1,
     });
+    const { releaseCommand } = plan.app;
+    parts.deploy = {
+      workflow: workflowFile,
+      branch,
+      ...(releaseCommand !== undefined ? { releaseCommand } : {}),
+      ...(newest !== undefined ? { newestRun: newest.id, commit: newest.headSha } : {}),
+    };
     const built =
       newest === undefined
         ? `${branch}'s latest commit`
         : commitWords(newest.headSha, messageOf(deps, newest.headCommit));
     lines.push(
-      `It also starts ${workflowFile} on ${branch} now: it builds ${built} and deploys it${plan.app.releaseCommand !== undefined ? ", with its release command" : ""}.`,
+      `It also starts ${workflowFile} on ${branch} now: it builds ${built} and deploys it${releaseCommand !== undefined ? ", with its release command" : ""}.`,
     );
   }
-  lines.push("Other environments' entries stay as they are.");
+  const again = `${command} --resume${deploy ? " --deploy" : ""}`;
+  const current = resumeHash(parts);
+  const given = options.approveHash?.toLowerCase();
+  const hash =
+    given !== undefined && (await isRestOfResume(deps.paths, given, parts)) ? given : current;
+  lines.push(`Resume hash: ${hash}`);
+  const details = lines.join("\n");
+  if (given !== undefined && (given !== hash || rearm?.part.record === null)) {
+    deps.reporter.info(details);
+    throw new OpsCrewError(
+      "PLAN_NOT_APPROVED",
+      given === hash
+        ? `OpsCrew couldn't read what paused the deploys on the server, so it can't tell whether this is the pause you approved. ${NOTHING_CHANGED}`
+        : `The resume you approved (${given}) is not this one: the pause, what runs or what --deploy deploys changed since you reviewed it. ${NOTHING_CHANGED}`,
+      {
+        hint:
+          rearm?.part.record === null
+            ? `Run \`${again}\` in a terminal to approve it there.`
+            : `Review the resume above; to apply it, run: \`${again} --approve ${hash}\``,
+      },
+    );
+  }
   const approval = await deps.approvals.request({
-    kind: "github-settings",
+    // `--yes` grants a change of the setting, never one on a server.
+    kind: rearm !== undefined ? "host-apply" : "github-settings",
     title:
       pause !== undefined
         ? `Resume the deploys of ${key}`
-        : `Deploy ${branch} to ${environment} now`,
-    details: lines.join("\n"),
+        : rearm !== undefined
+          ? rearm.step.title
+          : `Deploy ${branch} to ${environment} now`,
+    details,
+    planHash: hash,
   });
-  const again = `${command} --resume${deploy ? " --deploy" : ""}`;
   if (!approval.approved) {
     throw new PlanRefusedError({
-      plan: pause !== undefined ? `resume of ${key}'s deploys` : `deploy of ${branch}`,
+      plan:
+        pause !== undefined || rearm !== undefined
+          ? `resume of ${key}'s deploys`
+          : `deploy of ${branch}`,
       ...(approval.reason ? { reason: approval.reason } : {}),
       unchanged: NOTHING_CHANGED,
-      hint: `Run \`${again}\` again when you want it; in a script, add --yes.`,
+      hint:
+        rearm?.part.record === null
+          ? `Run \`${again}\` in a terminal to approve it there.`
+          : `Run \`${again}\` again when you want it; in a script, run \`${again} --approve ${hash}\`${rearm === undefined ? ", or add --yes" : ""}.`,
     });
   }
+
+  // Until it is done, the same hash finishes it, whatever step it stopped at.
+  if (hash === current) await writePendingResume(deps.paths, parts);
+  const done = () => clearPendingPromotion(deps.paths, PENDING_RESUME_FILE);
+  let rearmedController = false;
+  if (rearm !== undefined) {
+    const { plan: hostPlan } = rearm.step;
+    await writeFileAtomic(
+      hostPlanFile(deps.paths, rearm.part.hostPlan),
+      `${JSON.stringify(hostPlan, null, 2)}\n`,
+    );
+    const outcome = await applyApprovedHostPlan(deps, rearm.step, {
+      hash: rearm.part.hostPlan,
+      changes: hostPlan.steps.filter((step) => step.state === "change"),
+      approval,
+      approvedAs: hash,
+    });
+    rearmedController = outcome.applied;
+    if (rearmedController) {
+      deps.reporter.success(
+        `Cleared .controllers/paused and re-armed the crash-loop controller for "${plan.app.name}".`,
+      );
+    }
+  }
   if (pause !== undefined) {
-    await clearDeployPause(deps, github, plan, "rollback");
+    if (!(await clearDeployPause(deps, github, plan, "rollback", pause.since))) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The pause of ${key} in ${DEPLOY_PAUSED_VARIABLE} changed while OpsCrew resumed the deploys, so OpsCrew left it as it is.`,
+        { hint: `Run \`${again}\` again to see what pauses them now.` },
+      );
+    }
     deps.reporter.success(`${environment}'s deploys are on: ${deploysOn(run)} again.`);
   }
   if (!deploy) {
+    await done();
     return {
       kind: "resumed",
       wasPaused: true,
@@ -281,7 +448,12 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
     target: environment,
     command: again,
     detail: `${workflowFile} on ${branch}, deploying its latest commit (resume of ${key})`,
+  }).catch(async (error: unknown) => {
+    // Only a start GitHub refused surely deployed nothing: any other needs a new approval.
+    if (deployRunFailure(error).kind !== "refused") await done();
+    throw error;
   });
+  await done();
   if (status === "waiting") {
     deps.reporter.warn(
       `${environment}'s deploy run waits in GitHub for a required reviewer: ${runUrl}. Once they approve it, it deploys ${headSha.slice(0, 7)}.`,

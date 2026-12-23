@@ -28,6 +28,7 @@ export { pinnedText, promoteWindowText, rotationWindowText } from "../shared/dep
 export type { DatabaseOffer } from "./database";
 export type { QueueQuestion } from "./queues";
 export { DATABASE_CHOICES } from "./record";
+export { isResumeRequest } from "./resume";
 export type {
   DatabaseChoice,
   DatabaseQuestion,
@@ -101,8 +102,8 @@ export interface RollbackOptions {
   /** `--deploy`, with `resume`: also deploys the branch's latest commit now. */
   deploy?: boolean;
   /**
-   * `--approve <hash>`: the rollback hash the user reviewed. The rollback stops before asking when
-   * its hash is now another one.
+   * `--approve <hash>`: the hash of the rollback, or with `resume` of the resume, the user reviewed.
+   * It stops before asking when its hash is now another one.
    */
   approveHash?: string;
   /** `--allow-old-secrets <names>`, on Cloudflare's hosting only, as `promote --version`. */
