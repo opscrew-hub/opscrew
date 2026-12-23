@@ -10,6 +10,7 @@ import {
   connectProject,
   DEFAULT_NAMESERVERS,
   domainTestPlan,
+  mailPlan,
   OLD_DS,
   RUN_NOW,
   SEEDED_CONTACT,
@@ -1817,5 +1818,18 @@ describe("connectDomain: the registry's own answer", () => {
       httpAllowedFrom: "edge",
       wafCustomRules: true,
     });
+  });
+});
+
+describe("connectDomain: a mail server (103)", () => {
+  it("refuses a domain that isn't the mail server's before it asks or changes anything", async () => {
+    const cp = await connectProject({ plan: mailPlan() });
+    const { deps, handler, services } = await cp.run();
+    const error = await caught(connectDomain(deps, { domain: DOMAIN, services }));
+    expect(error.message).toContain(`\`opscrew domain connect ${DOMAIN}\` does not work with one`);
+    expect(error.message).toContain("Nothing was changed.");
+    expect(error.hint).toContain("example.com");
+    expect(cp.project.cf.events).toEqual([]);
+    expect(handler.requests).toEqual([]);
   });
 });

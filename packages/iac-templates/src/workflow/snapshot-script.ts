@@ -197,7 +197,7 @@ function offsiteFunctions(plan: DeployPlan, server: string): string[] {
   return [
     "snapshot_offsite() {",
     `  if [ ! -f ${OFFSITE_ENV_FILE} ]; then`,
-    `    ${said(`The off-server copy is on, but ${where} has no ${OFFSITE_ENV_FILE} with its ${store}'s key yet, so the snapshot %s was not copied off the server. Run opscrew provision, then deploy again.`)} "$1" >&2`,
+    `    ${said(`The off-server copy is on, but ${where} has no ${OFFSITE_ENV_FILE} with its ${store}'s key yet, so the snapshot %s was not copied off the server. Run opscrew provision${plan.mailServer === undefined ? ", then deploy again" : ""}.`)} "$1" >&2`,
     "    return 1",
     "  fi",
     '  if ! snapshot_complete "$1"; then',
@@ -581,7 +581,8 @@ function holdCommands(plan: DeployPlan): string[] {
  * snapshot not copied yet (D16): an upload never holds a deploy, and a snapshot before a release
  * is never uploaded. The start and rollback scripts read its
  * functions alone ({@link SNAPSHOT_FUNCTIONS}). Messages go to stderr and never quote data or a
- * secret. Without a part on the server ({@link snapshotParts}) it is empty, except on the app's
+ * secret. A mail server's (feature 103) has only `take`, `list`, `delete` and `offsite`.
+ * Without a part on the server ({@link snapshotParts}) it is empty, except on the app's
  * server when an extra server holds data (D13): then it has only `hold` and `resume`
  * ({@link holdScript}).
  */
@@ -589,7 +590,9 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
   const folder = appFolder(plan);
   const dir = storageSnapshotsDir(plan, server);
   const functions = snapshotFunctions(plan, server, folder);
-  const app = server === APP_SERVER;
+  // A mail server has no app to hold, and only a host plan restores it (feature 103).
+  const mail = plan.mailServer !== undefined;
+  const app = server === APP_SERVER && !mail;
   const storage = storageFolder(plan, server) !== undefined;
   const hasDrill = app || storage;
   if (functions.length === 0) return app ? holdScript(plan) : [];
@@ -597,7 +600,7 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
   const take = `take <manual|release|scheduled> [--skip <service>]... [--stop <service>]... [--id <id>] [--version sha256:<hex>]`;
   const commands = [
     take,
-    "restore <id> [--only <service>] [--no-wait <service>]...",
+    ...(mail ? [] : ["restore <id> [--only <service>] [--no-wait <service>]..."]),
     ...(app ? ["hold", "resume"] : []),
     ...(app
       ? ["drill [<id>] [--only <service>] [--keep]", "drill --remove"]
@@ -610,7 +613,7 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
     "offsite <id>",
   ];
   return [
-    `# OpsCrew's snapshots of ${plan.app.name}'s data on ${where}, generated from ${planFilePath(plan)}; each deploy uploads it.`,
+    `# OpsCrew's snapshots of ${plan.app.name}'s data on ${where}, generated from ${planFilePath(plan)}; each ${mail ? "opscrew provision" : "deploy"} uploads it.`,
     ...commands.map((command) => `#   sh ${SNAPSHOT_SCRIPT} ${command}`),
     ...SCRIPT_ROOTS,
     "set -eu",
@@ -639,7 +642,7 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
     ...rotationHeldFunction(plan),
     ...offsiteFunctions(plan, server),
     ...takeCommand(plan, server),
-    ...restoreCommand(plan, server),
+    ...(mail ? [] : restoreCommand(plan, server)),
     ...(app ? holdCommands(plan) : []),
     ...(app ? drillCommand(plan) : storage ? storageDrillCommand(plan, server) : []),
     // Read by the start and rollback scripts for these functions alone.
@@ -659,7 +662,7 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
       : ['    snapshot_id "$2"', '    snapshot_offsite "$2" ;;']),
     // The drill takes the start lock itself, without waiting for it.
     ...(hasDrill ? ["  drill)", "    shift", '    snapshot_cmd_drill "$@" ;;'] : []),
-    `  take | restore | delete${app ? " | hold | resume" : ""})`,
+    `  take | ${mail ? "" : "restore | "}delete${app ? " | hold | resume" : ""})`,
     ...startLock(plan).map((line) => `    ${line}`),
     '    _command="$1"',
     "    shift",
@@ -673,7 +676,7 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
           "        exec 7>&-",
           '        case "${1:-}" in manual | scheduled) snapshot_offsite_pending ;; esac ;;',
         ]),
-    '      restore) snapshot_cmd_restore "$@" ;;',
+    ...(mail ? [] : ['      restore) snapshot_cmd_restore "$@" ;;']),
     ...(app
       ? [
           '      hold) [ "$#" -eq 0 ] || { snapshot_usage; exit 1; }; snapshot_cmd_hold ;;',

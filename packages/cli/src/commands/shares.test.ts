@@ -13,6 +13,7 @@ import {
 import { HostFactsSchema, keyFingerprint } from "@opscrew/connector-ssh-host";
 import type { CommandRunner, RunReportJoinRequest } from "@opscrew/contracts";
 import { RunReportSchema } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { type Architecture, writeArtifact } from "@opscrew/plan-schema";
 import sodium from "libsodium-wrappers";
 import { afterEach, describe, expect, it } from "vitest";
@@ -72,14 +73,17 @@ async function keyPair() {
   };
 }
 
-/** `runner`, with the second app's `origin` remote on GitHub. */
-function withOrigin(runner: CommandRunner): CommandRunner {
+/** `runner`, with the second app's `origin` remote at `origin`. */
+function withOrigin(
+  runner: CommandRunner,
+  origin = "https://github.com/example/inventory.git",
+): CommandRunner {
   return {
     run: (command, args, options) =>
       path.basename(command).replace(/\.exe$/i, "") === "git" && args.includes("get-url")
         ? Promise.resolve({
             exitCode: 0,
-            stdout: "https://github.com/example/inventory.git\n",
+            stdout: `${origin}\n`,
             stderr: "",
           })
         : runner.run(command, args, options),
@@ -289,28 +293,38 @@ describe("opscrew shares export", () => {
     expect((await reportOf(report)).secrets).toEqual([]);
   });
 
-  it("in CI refuses a --seal-for that is not owner/repo, before sealing", async () => {
-    const project = await shared();
-    const pair = await keyPair();
-    const report = path.join(await outside(), "report.json");
-    const ctx = contextIn(project, project.ref.root, { ci: true });
-    const code = await run(
-      ctx,
-      "--report",
-      report,
-      "shares",
-      "export",
-      "--seal-for",
-      "https://github.com/example/inventory",
-      "--seal-key-id",
-      "k1",
-      "--seal-key",
-      pair.publicKey,
-    );
-    expect(code).toBe(2);
-    expect(ctx.errors).toContain("owner/repo");
-    expect((await reportOf(report)).secrets).toEqual([]);
-  });
+  it.each([
+    ["https://github.com/example/inventory", "example/inventory"],
+    [`https://oauth2:${fakeSecret("gitlab-token")}@gitlab.com/acme/blog`, "acme/blog"],
+  ])(
+    "in CI refuses a --seal-for that is not owner/repo, before sealing (case %#)",
+    async (given, name) => {
+      const project = await shared();
+      const pair = await keyPair();
+      const report = path.join(await outside(), "report.json");
+      const ctx = contextIn(project, project.ref.root, { ci: true });
+      const code = await run(
+        ctx,
+        "--report",
+        report,
+        "shares",
+        "export",
+        "--seal-for",
+        given,
+        "--seal-key-id",
+        "k1",
+        "--seal-key",
+        pair.publicKey,
+      );
+      expect(code).toBe(2);
+      expect(ctx.errors).toContain("a repository on GitHub as owner/repo");
+      expect(ctx.errors).toContain("opscrew shares export --out <file>");
+      // Neither the address nor a token in it is repeated.
+      expect(ctx.errors).not.toContain(given);
+      if (name === "acme/blog") expect(ctx.errors).not.toContain(name);
+      expect((await reportOf(report)).secrets).toEqual([]);
+    },
+  );
 
   it("in CI refuses a run without a report, where the sealed facts would go nowhere", async () => {
     const project = await shared();
@@ -334,7 +348,11 @@ describe("opscrew shares export", () => {
 
 describe("opscrew shares request", () => {
   /** The second app of `project` as detection left it before design (a static site, `landing`). */
-  async function secondApp(project: SharedServerProject, ci = false): Promise<TestContext> {
+  async function secondApp(
+    project: SharedServerProject,
+    ci = false,
+    origin?: string,
+  ): Promise<TestContext> {
     const architecture: Architecture = {
       schemaVersion: 1,
       generatedAt: "2026-12-19T10:00:00.000Z",
@@ -347,9 +365,32 @@ describe("opscrew shares request", () => {
     await writeArtifact("architecture", project.deps.paths.files.architecture, architecture);
     return contextIn(project, project.deps.paths.root, {
       ci,
-      runner: withOrigin(new OwnRunner()),
+      runner: withOrigin(new OwnRunner(), origin),
     });
   }
+
+  it("names a repository on another Git host by its address, without the token in origin (102)", async () => {
+    const project = await shared();
+    const token = fakeSecret("gitlab-token");
+    const report = path.join(await outside(), "report.json");
+    const origin = `https://oauth2:${token}@gitlab.com/example/games/inventory.git`;
+    const ctx = await secondApp(project, false, origin);
+    expect(await run(ctx, "--report", report, "shares", "request")).toBe(0);
+    const printed = JSON.parse(ctx.output) as RunReportJoinRequest;
+    expect(printed.repository).toBe("https://gitlab.com/example/games/inventory");
+    expect((await reportOf(report)).joinRequest).toEqual(printed);
+    expect(`${shown(ctx)}${await readFile(report, "utf8")}`).not.toContain(token);
+
+    // The first app's project shows the address with the plan.
+    const joinReport = path.join(await outside(), "join.json");
+    const joining = contextIn(project, project.ref.root, { host: firstServer() });
+    const request = JSON.stringify(printed);
+    const args = ["--report", joinReport, "shares", "join", "--request", request, "--plan-only"];
+    expect(await run(joining, ...args)).toBe(0);
+    const [plan] = (await reportOf(joinReport)).plans;
+    expect(plan?.title).toContain(`"landing" from ${printed.repository}`);
+    expect(plan?.details).toContain(printed.repository);
+  });
 
   it("prints the request without --out, and the report holds it as joinRequest", async () => {
     const project = await shared();

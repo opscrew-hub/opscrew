@@ -197,7 +197,7 @@ describe("a plan's command that names Deno", () => {
       "xargs -n $N node a.js",
       "xargs",
       "sh -c 'node a.js $FLAGS'",
-      'sh -c "node \"$FILE\""',
+      'sh -c "node "$FILE""',
       "sh $SCRIPT",
       "env -u $NAME node a.js",
       "eval 'node a.js'",

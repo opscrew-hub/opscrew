@@ -301,3 +301,35 @@ describe("opscrew_design_options and opscrew_select_design with environment", ()
     expect(stagingPlan.app.name).toBe(`${prodPlan.app.name}-staging`);
   });
 });
+
+describe("opscrew_select_design for a mail server (103)", () => {
+  it("sends the agent to provision, never to the code changes", async () => {
+    const call = await connect();
+    await mkdir(path.join(lastRoot, "opscrew"), { recursive: true });
+    await writeFile(
+      path.join(lastRoot, "opscrew", "declared.yaml"),
+      [
+        "schemaVersion: 1",
+        "mailServer:",
+        "  runtime: mailcow",
+        "  hostname: mail.example.com",
+        "  domain: example.com",
+        "  timezone: Europe/Berlin",
+        "",
+      ].join("\n"),
+    );
+    const saved = await call("opscrew_save_requirements", {
+      answers: { ...ANSWERS, budgetMonthly: "30 EUR", provider: "hetzner" },
+    });
+    expect(saved.isError, textOf(saved)).toBeFalsy();
+    const options = await call("opscrew_design_options");
+    expect(options.isError, textOf(options)).toBeFalsy();
+    const { recommendedId } = options.structuredContent as { recommendedId: string };
+    const selected = await call("opscrew_select_design", { optionId: recommendedId });
+    const text = textOf(selected);
+    expect(selected.isError, text).toBeFalsy();
+    expect(text).not.toContain("opscrew-adapt");
+    expect(text).toContain("Next: ");
+    expect(text).toContain("opscrew_plan");
+  });
+});

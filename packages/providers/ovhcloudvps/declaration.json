@@ -11,5 +11,11 @@
   "agentPolicy": {
     "commands": ["ovhcloud"],
     "configDirs": []
+  },
+  "outgoingMail": {
+    "port25": "open",
+    "page": "https://docs.ovhcloud.com/en/guides/bare-metal-cloud/virtual-private-servers/vps-faq",
+    "requires": "OVHcloud can close it when it detects spam from the server.",
+    "reverseDns": "Set it to the mail server's name on the server's IP address, through the provider's console or API."
   }
 }

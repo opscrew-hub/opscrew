@@ -3,6 +3,7 @@ import { listText } from "@opscrew/core";
 import {
   type DeployProvider,
   isServerlessProvider,
+  MAIL_SERVER_ALONE,
   onOneServer,
   type ProjectFacts,
   type Question,
@@ -75,6 +76,23 @@ export interface InterviewContext {
    * FR-6803's supported servers, and notes why the other targets don't fit.
    */
   noWeb?: boolean;
+  /**
+   * True when the app is a mail server (`mailServer` in `opscrew/declared.yaml`, feature 103), with
+   * `noWeb`: its domain is known, its data is always asked about, and nothing about visitors,
+   * images or deploys is asked.
+   */
+  mailServer?: boolean;
+}
+
+/**
+ * True when the app keeps data worth a question: it uses a database ({@link storesData}), or it is
+ * a mail server.
+ */
+export function asksDataCriticality(
+  facts: ProjectFacts,
+  context: Pick<InterviewContext, "mailServer">,
+): boolean {
+  return context.mailServer === true || storesData(facts);
 }
 
 /** The provider question's hints for the server-less targets. */
@@ -125,7 +143,11 @@ export function inferredAnswers(
 ): Partial<Record<QuestionId, unknown>> {
   const inferred: Partial<Record<QuestionId, unknown>> = {};
   inferred.provider = defaultProvider(undefined, context);
-  if (!storesData(facts)) inferred.dataCriticality = "none";
+  if (context.mailServer === true) {
+    inferred.dataCriticality = "important";
+    // A mail server is sized for mailcow, not for visitors.
+    inferred.expectedMonthlyUsers = "<1k";
+  } else if (!storesData(facts)) inferred.dataCriticality = "none";
   inferred.keepExternalServices = Object.fromEntries(
     hostedKinds(facts).map((kind) => [kind, true]),
   );
@@ -170,6 +192,7 @@ export function buildQuestions(
   appCandidates: readonly string[] = [],
   context: InterviewContext = {},
 ): Question[] {
+  const mail = context.mailServer === true;
   const noWeb = context.noWeb ?? facts.appKind === "worker";
   const providerContext: InterviewContext = noWeb ? { ...context, noWeb: true } : context;
   const questions: Question[] = [];
@@ -190,8 +213,8 @@ export function buildQuestions(
       required: true,
     });
   }
-  questions.push(
-    {
+  if (!mail) {
+    questions.push({
       id: "expectedMonthlyUsers",
       prompt: "How many people will use the app each month?",
       help: "A rough guess is fine. It decides the server size.",
@@ -204,7 +227,9 @@ export function buildQuestions(
       ],
       ...withDefault(previous?.expectedMonthlyUsers),
       required: true,
-    },
+    });
+  }
+  questions.push(
     {
       id: "budgetMonthly",
       prompt: "What is your monthly budget for hosting?",
@@ -219,7 +244,7 @@ export function buildQuestions(
       prompt: "Where should OpsCrew run your app?",
       ...(noWeb
         ? {
-            help: `Other targets (a container manager you already run, this computer, hosting accounts, server-less and managed clouds) are not offered: ${NO_WEB_TARGET_REASON}.`,
+            help: `Other targets (a container manager you already run, this computer, hosting accounts, server-less and managed clouds) are not offered: ${mail ? MAIL_SERVER_ALONE : NO_WEB_TARGET_REASON}.`,
           }
         : {}),
       kind: "single-select",
@@ -340,10 +365,12 @@ export function buildQuestions(
     },
   );
 
-  if (storesData(facts)) {
+  if (asksDataCriticality(facts, context)) {
     questions.push({
       id: "dataCriticality",
-      prompt: "How bad would it be to lose the app's data?",
+      prompt: mail
+        ? "How bad would it be to lose the mail?"
+        : "How bad would it be to lose the app's data?",
       help: "Anything other than 'not a problem' turns on automated backups in prod; dev and staging rely on OpsCrew's own snapshots.",
       kind: "single-select",
       options: [
@@ -380,6 +407,24 @@ export function buildQuestions(
         required: false,
       },
     );
+  }
+
+  // The mail server's records go in its mail domain's zone; its own name is in declared.yaml.
+  if (mail) {
+    const before = previous?.dnsProvider;
+    questions.push({
+      id: "dnsProvider",
+      prompt: "Where is the mail domain's DNS managed?",
+      help: "The mail server's records go there. With Cloudflare, OpsCrew can set up DNS for you.",
+      kind: "single-select",
+      options: [
+        { value: "cloudflare", label: "Cloudflare" },
+        { value: "other", label: "Another provider", hint: "you add the DNS records yourself" },
+      ],
+      ...withDefault(before === "none" ? undefined : before),
+      required: false,
+    });
+    return questions.map((q) => QuestionSchema.parse(q));
   }
 
   if (context.platform !== undefined) return questions.map((q) => QuestionSchema.parse(q));
@@ -475,12 +520,17 @@ export interface AdvancedConfirmQuestion extends Omit<Question, "id"> {
 
 /** Builds the default-mode opt-in confirmation prompt tailored to the chosen target and app. */
 export function customizeAdvancedQuestion(
-  options: { ownServer?: boolean; storesData?: boolean; onOneServer?: boolean } = {},
+  options: {
+    ownServer?: boolean;
+    storesData?: boolean;
+    onOneServer?: boolean;
+    mailServer?: boolean;
+  } = {},
 ): AdvancedConfirmQuestion {
   const items = ["uptime"];
   if (options.storesData === true) items.push("backups/data criticality");
-  items.push("image signing", "deploy tags");
-  if (options.onOneServer === true) items.push("data encryption");
+  if (options.mailServer !== true) items.push("image signing", "deploy tags");
+  if (options.onOneServer === true && options.mailServer !== true) items.push("data encryption");
   const list = `${items[0]?.slice(0, 1).toUpperCase()}${items[0]?.slice(1)}, ${items.slice(1).join(", ")}`;
   const serverPart =
     options.ownServer === true

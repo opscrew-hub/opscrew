@@ -43,6 +43,7 @@ import { sharedMonitoringServer } from "./monitoring";
 import {
   deviceServers,
   networkServer,
+  refuseMailNetwork,
   requireServers,
   VPN_PHASE,
   type VpnServices,
@@ -379,6 +380,7 @@ export async function vpnRemove(
 ): Promise<VpnRemoveResult> {
   const device = deviceName(name);
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  refuseMailNetwork(plan);
   const network = plan.network;
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   if (network === undefined || !network.devices.some((d) => d.name === device)) {

@@ -15,5 +15,11 @@
     "minGb": 10,
     "maxGb": 10240,
     "resize": "stopped"
+  },
+  "outgoingMail": {
+    "port25": "on-request",
+    "page": "https://techdocs.akamai.com/cloud-computing/docs/send-email",
+    "requires": "Ports 25, 465 and 587 are closed on some new accounts; a support request opens them, and asks for the server's DNS and reverse DNS first.",
+    "reverseDns": "Set it to the mail server's name on the server's IP address, through the provider's console or API."
   }
 }

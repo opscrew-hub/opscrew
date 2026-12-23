@@ -28,6 +28,7 @@ import { FILES_VOLUME, HEADER_SCRIPT, SQLITE_VOLUME } from "../runtime";
 import { storageFolder } from "../runtime/components";
 import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
 import { shellQuote } from "../runtime/services";
+import { mailcowParts, mailcowTake } from "./mailcow-snapshots";
 import { canaryOnServer, opscrew, planFilePath, printfFormat, serverLogNote } from "./shared";
 
 /** The snapshots' folder in the app's folder (019 plan.md 12.3, 024 plan.md 1.). */
@@ -130,8 +131,8 @@ export const CRYPT_HEADER_FILE = "crypt-header.bin.gz";
 
 /**
  * One part of a snapshot: a service that keeps data, the app's SQLite/kept/named volumes,
- * self-hosted Gitea, the game's shared data folder, the game-server agent's world backups, or
- * an encrypted environment's LUKS2 header backup.
+ * self-hosted Gitea, the game's shared data folder, the game-server agent's world backups,
+ * an encrypted environment's LUKS2 header backup, or one of a mail server's (`mailcowParts`).
  */
 export interface SnapshotPart {
   /**
@@ -150,7 +151,8 @@ export interface SnapshotPart {
     | "game-data"
     | "game-backups"
     | "crypt-header"
-    | "storage-files";
+    | "storage-files"
+    | "mailcow";
   /** Its file in the snapshot's folder (024 plan.md 1.). */
   file: string;
   /** Copied while it runs; otherwise stopped alone for its copy. */
@@ -211,6 +213,8 @@ function redisProtocolKind(kind: string): kind is (typeof REDIS_PROTOCOL_KINDS)[
  * runs, as their files are.
  */
 export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): SnapshotPart[] {
+  // A mail server runs nothing else (feature 103).
+  if (plan.mailServer !== undefined) return server === APP_SERVER ? mailcowParts() : [];
   const services = servicesOn(plan, server).map((service): SnapshotPart => {
     const extension = databaseKind(service.kind)
       ? "dump"
@@ -731,9 +735,12 @@ export function onlineCopy(part: SnapshotPart, file: string): string | undefined
  * `DFLY LOAD` while it runs for a cache; the SQLite volume, the kept folder's and the game's data
  * folder (the app stopped) and every stop-only kind's folders emptied and untarred.
  * @throws Error for the game-server agent's world backups, which a server restores with its own
- * tools ({@link serverRestore}).
+ * tools ({@link serverRestore}), and for a mail server's parts, which a host plan restores.
  */
 export function partRestore(part: SnapshotPart): PartRestore {
+  if (part.kind === "mailcow") {
+    throw new Error(`The snapshot part ${part.name} is restored by a host plan, not on its own.`);
+  }
   if (part.kind === "game-backups") {
     throw new Error(
       `The snapshot part ${part.name} (the game-server agent's world backups) is restored with the server's own tools, not in a container.`,
@@ -1043,6 +1050,9 @@ function partCommands(
   app?: string,
 ): PartCommands {
   const file = `${dir}/"$2"/${part.file}`;
+  if (part.kind === "mailcow") {
+    return { take: mailcowTake(part.name, file, log), restore: ["return 1"] };
+  }
   const restore = serverRestore(part, file, project, log);
   if (part.kind === "crypt-header") {
     const tmp = `${dir}/"$2"/${CRYPT_HEADER_PART}.bin.tmp`;
@@ -1340,6 +1350,8 @@ function functionPieces(
   const parts = snapshotParts(plan, server);
   if (parts.length === 0) return {};
   const isStorage = storageFolder(plan, server) !== undefined;
+  // A part's copy may leave a `.meta` file with more to say about it in `about.json`.
+  const hasMeta = isStorage || plan.mailServer !== undefined;
   const dir = storageSnapshotsDir(plan, server);
   const log = project?.log ?? `${dir}/snapshot.log`;
   const temp = `${dir}/*.partial ${dir}/*.taking`;
@@ -1483,7 +1495,7 @@ function functionPieces(
       // Only a volume copy of a stop-only kind holds its logins (T2514).
       `        case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f ${generations} ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' ${generations})"; fi ;; esac`,
       '        if [ -n "$_about_generation" ]; then _about_generation=",\\"generation\\":$_about_generation"; fi',
-      ...(isStorage
+      ...(hasMeta
         ? [
             '        _about_meta=""',
             '        if [ -f "$_about_folder/$_about_part.meta" ]; then _about_meta="$(cat "$_about_folder/$_about_part.meta")"; fi',
@@ -1528,7 +1540,7 @@ function functionPieces(
       "  done",
       '  _taken="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
       '  (umask 077 && echo "$_taken" > "$_take_in"/taken && snapshot_about "$_take_id" "$_take_kind" "$_taken" "$_take_version" "$_take_in" $_take_done > "$_take_in"/about.json) || return 1',
-      ...(isStorage ? ['  rm -f "$_take_in"/*.meta'] : []),
+      ...(hasMeta ? ['  rm -f "$_take_in"/*.meta'] : []),
       `  rm -rf ${dir}/"$_take_id" && mv "$_take_in" ${dir}/"$_take_id"`,
     ]),
     snapshot_complete: shellFunction("snapshot_complete", [

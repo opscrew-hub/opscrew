@@ -42,6 +42,7 @@ export { createPortainerAccess } from "./portainer-access";
 export {
   ADVANCED_QUESTION_IDS,
   type AdvancedConfirmQuestion,
+  asksDataCriticality,
   buildQuestions,
   CUSTOMIZE_ADVANCED_ID,
   customizeAdvancedQuestion,

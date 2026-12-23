@@ -123,6 +123,7 @@ import {
 import { buildGameAgentStep } from "./game-agent";
 import { type GrantParams, GrantParamsSchema, grantEngine } from "./grant";
 import { linuxGsmTeardownStep, linuxGsmUndoSteps } from "./linuxgsm";
+import { mailcowRemovalStep } from "./mailcow";
 import { nativeAgentRemovalStep } from "./native-game-agent";
 import {
   clashingRoutes,
@@ -303,14 +304,14 @@ const RepositoryInputSchema = z.object({ repositoryUrl: RepositoryUrlSchema.opti
 
 /**
  * The project's repository a teardown or an undo is for (`input.repositoryUrl`); undefined when
- * it is unknown (the project has no GitHub remote named origin).
+ * it is unknown (the project has no usable remote named origin).
  */
 function projectRepository(input: { repositoryUrl?: string }): string | undefined {
   return parseInput(
     RepositoryInputSchema,
     input,
     "The project's repository is not valid",
-    "Check that the project's origin remote is its GitHub repository, then try again.",
+    "Point the project's remote named origin at its repository's own address, then try again. After the host, the address may hold only names of letters, digits, spaces, dots, dashes and underscores.",
   ).repositoryUrl;
 }
 
@@ -776,7 +777,21 @@ function foreignDeployUser(facts: HostFacts): boolean {
   return facts.deployUser !== null && setupEntry(facts, "deploy-user")?.previous.existed !== false;
 }
 
-function deployUserStep({ facts, found, findings }: MachineContext): HostStep {
+/** What deploys the app of `repositoryUrl`, in texts: GitHub Actions, or its Git host's pipeline. */
+function pipelineOf(repositoryUrl: string | undefined, elsewhere: string): string {
+  const onGitHub = repositoryUrl === undefined || /^https:\/\/github\.com\//i.test(repositoryUrl);
+  return onGitHub ? "GitHub Actions" : elsewhere;
+}
+
+/** {@link pipelineOf} in a text that doesn't name the app. */
+const REPOSITORY_PIPELINE = "the repository's pipeline";
+/** {@link pipelineOf} at the start of a text that names the app. */
+const ITS_PIPELINE = "The pipeline of its repository";
+
+function deployUserStep(
+  { facts, found, findings }: MachineContext,
+  repositoryUrl: string,
+): HostStep {
   const params = { user: "deploy" };
   const existing = facts.deployUser;
   if (existing === null) {
@@ -785,7 +800,7 @@ function deployUserStep({ facts, found, findings }: MachineContext): HostStep {
       "Create the deploy user with Docker access",
       "change",
       params,
-      "GitHub Actions deploys as this non-root user; it gets no password and joins the docker group.",
+      `${pipelineOf(repositoryUrl, "The repository's pipeline")} deploys as this non-root user; it gets no password and joins the docker group.`,
     );
   }
   if (foreignDeployUser(facts)) {
@@ -834,7 +849,9 @@ function deployKeyStep({ facts, desired, others }: SetupContext, own: readonly s
   const hasKey = current.some((line) => keyId(line) === keyId(desired.deploy.publicKey));
   const revoked = current.some((line) => !keys.includes(line));
   const reason = [
-    hasKey ? "" : `GitHub Actions deploys "${desired.app}" as the deploy user with this key.`,
+    hasKey
+      ? ""
+      : `${pipelineOf(desired.repositoryUrl, ITS_PIPELINE)} deploys "${desired.app}" as the deploy user with this key.`,
     own.length > 1
       ? "The app's old deploy key stays beside it until a deploy with the new one passed."
       : "",
@@ -1328,7 +1345,7 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
   const notes: string[] = [];
   // An existing allow/limit rule for the SSH port counts. In tunnel mode any covering rule is
   // enough (the tunnel reaches SSH on localhost), and so it is with public SSH closed (SSH answers
-  // on the private network's interface, whose rule counts); in public mode GitHub Actions connects
+  // on the private network's interface, whose rule counts); in public mode the pipeline connects
   // from changing addresses, so the port must be open to every address.
   const anyRule = !web || desired.publicSsh === false;
   const sshRulePorts = sshPorts.filter((port) => {
@@ -1337,7 +1354,7 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
     const open = rules.filter((rule) => !rule.limitedSource);
     if (open.length === 0 && rules.length > 0) {
       notes.push(
-        `Your firewall lets SSH (port ${port}) in only from some addresses (${rules.map((rule) => rule.rule).join("; ")}); OpsCrew's rule opens it to every address, because GitHub Actions deploys over SSH from changing addresses.`,
+        `Your firewall lets SSH (port ${port}) in only from some addresses (${rules.map((rule) => rule.rule).join("; ")}); OpsCrew's rule opens it to every address, because ${pipelineOf(desired.repositoryUrl, REPOSITORY_PIPELINE)} deploys over SSH from changing addresses.`,
       );
     }
     if (open.length > 0 && open.every((rule) => rule.rateLimited)) {
@@ -1741,6 +1758,7 @@ function appRecordStep(
     home: desired.home,
     second,
     publicPorts: desired.publicPorts,
+    mailServer: desired.mailServer,
     loopbackPorts: desired.linuxGsmPorts?.filter((port) => !desired.publicPorts?.includes(port)),
     web: webOf(desired),
   });
@@ -1761,6 +1779,7 @@ function appRecordStep(
       ? {}
       : { previousDeployKey: second.previousDeployKey }),
     ...(record.publicPorts === undefined ? {} : { publicPorts: record.publicPorts.join(" ") }),
+    ...(record.mailServer === undefined ? {} : { mailServer: record.mailServer }),
     ...(record.loopbackPorts === undefined
       ? {}
       : { loopbackPorts: record.loopbackPorts.join(" ") }),
@@ -2235,6 +2254,7 @@ function tunnelStep({
       found.push(
         findings.sshdNotLocal(
           sshListeners.map((listener) => `${listener.address}:${listener.port}`),
+          pipelineOf(desired.repositoryUrl, REPOSITORY_PIPELINE),
         ),
       );
     }
@@ -2351,7 +2371,7 @@ function allBlocked(desired: DesiredHost): HostStep[] {
     step("deploy-user", TITLES.deployUser, "blocked", {}, reason),
     step("deploy-key", `Authorize the deploy key of "${desired.app}"`, "blocked", {}, reason),
     step("sshd", TITLES.sshd, "blocked", {}, reason),
-    step("ufw", TITLES.ufw, "blocked", {}, reason),
+    ...(desired.mailServer === true ? [] : [step("ufw", TITLES.ufw, "blocked", {}, reason)]),
     ...(desired.sshFrom !== undefined
       ? [step("ssh-firewall", "SSH firewall", "blocked", {}, reason)]
       : []),
@@ -2439,9 +2459,11 @@ function accessMode(desired: DesiredHost): AccessMode {
 
 /**
  * `false` when the desired app serves no web: a server with no web (`web: false`) or a native
- * LinuxGSM game. Its record and claim say so (feature 094); undefined otherwise.
+ * LinuxGSM game. Its record and claim say so (feature 094); undefined otherwise, as for a mail
+ * server, whose own web server holds port 80.
  */
 function webOf(desired: DesiredHost): false | undefined {
+  if (desired.mailServer === true) return undefined;
   return desired.web === false || desired.linuxGsm === true ? false : undefined;
 }
 
@@ -2583,10 +2605,11 @@ export function planHost(
     packageRepairStep(f),
     dockerStep(ctx),
     dockerDaemonStep(ctx),
-    deployUserStep(ctx),
+    deployUserStep(ctx, d.repositoryUrl),
     deployKeyStep(ctx, [d.deploy.publicKey, ...(previous === undefined ? [] : [previous])]),
     sshdStep(ctx),
-    ufwStep(ctx),
+    // mailcow manages the firewall's rules itself and refuses to work beside ufw.
+    d.mailServer === true ? undefined : ufwStep(ctx),
     serverSshFirewallStep(ctx),
     webFilterStep(ctx),
     fail2banStep(ctx),
@@ -2656,7 +2679,7 @@ export function keyBlob(line: string): string {
  * every other line of the deploy user's authorized_keys, which stays as inspection read it, in its
  * order, pinned by the SHA-256 of the key lines among them: the first app's (`first`) and other
  * apps' deploy keys and any line OpsCrew did not write. Undefined for a removal with no line of the
- * app's there.
+ * app's there. `repositoryUrl` (the app's) says what deploys it.
  */
 export function secondAppKeyStep(
   facts: HostFacts,
@@ -2664,6 +2687,7 @@ export function secondAppKeyStep(
   first: string | undefined,
   keys: readonly string[],
   drop: readonly string[],
+  repositoryUrl?: string,
 ): HostStep | undefined {
   const blobs = new Set(drop.map(keyBlob));
   const found = facts.deployUser?.keys ?? [];
@@ -2685,8 +2709,9 @@ export function secondAppKeyStep(
   if (mine.length === keys.length && keys.every((key) => mine.includes(key))) {
     return step("deploy-key", title, "in-place", params, "Already authorized.");
   }
+  const deployer = pipelineOf(repositoryUrl, ITS_PIPELINE);
   const reason = [
-    removal ? "" : `GitHub Actions deploys "${app}" as the deploy user with this key.`,
+    removal ? "" : `${deployer} deploys "${app}" as the deploy user with this key.`,
     keys.length > 1
       ? "The app's old deploy key stays beside it until a deploy with the new one passed."
       : "",
@@ -2877,7 +2902,7 @@ function secondAppPlan(
   const copyControl = buildCopyControlStep(d.app, d.copyControl, f, [first.app]);
   found.push(...copyControl.findings);
   const steps = [
-    secondAppKeyStep(f, d.app, first.app, keys, [...keys, ...recorded]),
+    secondAppKeyStep(f, d.app, first.app, keys, [...keys, ...recorded], d.repositoryUrl),
     runAsLogin(appDirsStep(ctx)),
     appRecordStep(ctx, {
       shares: first.app,
@@ -2939,6 +2964,8 @@ export function planTeardown(
     deployKey?: string;
     firstApp?: string;
     keepGameFiles?: true;
+    /** The app is a mail server: mailcow stops, and goes with all its mail with `deleteData`. */
+    mailServer?: true;
   },
   command: string,
 ): HostPlan {
@@ -3030,6 +3057,7 @@ export function planTeardown(
   // files with its data (a move that copies only the app's data folders keeps them).
   const linuxGsm = linuxGsmTeardownStep(f, app, deleteData && opts.keepGameFiles !== true);
   if (linuxGsm !== undefined) steps.push(linuxGsm);
+  if (opts.mailServer === true) steps.push(mailcowRemovalStep(app, deleteData));
   // The scheduled drills go before the app, so none starts while it goes, and so does whatever a
   // drill left: its copy is never the app's data.
   const drill = drillProject(app).name;
@@ -5729,7 +5757,9 @@ export function planRunnerHost(
   }
   return plan(
     [
-      ...(onlyRemovals ? [] : [packageRepairStep(f), dockerStep(ctx), deployUserStep(ctx)]),
+      ...(onlyRemovals
+        ? []
+        : [packageRepairStep(f), dockerStep(ctx), deployUserStep(ctx, d.repositoryUrl)]),
       ...hardening,
       ...runners.map(({ app, runner }) => ownRunnerStep(ctx, app, runner, d.repositoryUrl)),
     ],

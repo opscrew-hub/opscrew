@@ -10,6 +10,7 @@ import {
   portainerDesired,
   portainerPassword,
   provision,
+  rejection,
   removeApp,
   SHOP_PROJECT,
   SHOP_REPOSITORY,
@@ -273,6 +274,47 @@ describe("planHost: steps", () => {
     },
   );
 
+  it.each([
+    "https://gitlab.com/acme/games/shop",
+    "https://git.example.com:8443/acme/shop",
+    "https://bitbucket.org/acme/shop",
+    "https://dev.azure.com/acme/My%20Project/My%20Repo",
+  ])("says the pipeline of %s deploys, and names nothing of GitHub", async (repositoryUrl) => {
+    const limited = new FakeHost();
+    limited.ufwActive = true;
+    limited.ufwRules = [{ rule: "allow from 10.0.0.0/8 to any port 22 proto tcp", comment: null }];
+    const plan = await planFor(limited, desiredFor(limited, { repositoryUrl }));
+    expect(codes(plan)).toEqual([]);
+    const reasonOf = (id: string) => plan.steps.find((step) => step.id === id)?.reason;
+    expect(reasonOf("deploy-user")).toBe(
+      "The repository's pipeline deploys as this non-root user; it gets no password and joins the docker group.",
+    );
+    expect(reasonOf("deploy-key")).toBe(
+      'The pipeline of its repository deploys "shop" as the deploy user with this key.',
+    );
+    expect(reasonOf("ufw")).toContain(
+      "opens it to every address, because the repository's pipeline deploys over SSH from changing addresses.",
+    );
+    expect(JSON.stringify(plan)).not.toMatch(/github/i);
+    // Set up once, no step of a later plan has the text again: nothing to approve.
+    await applyApproved(limited, plan);
+    const again = await planFor(limited, desiredFor(limited, { repositoryUrl }));
+    for (const id of ["deploy-user", "deploy-key", "ufw"])
+      expect(stateOf(again, id)).toBe("in-place");
+  });
+
+  it.each([
+    ["a space that is not escaped", "https://dev.azure.com/acme/My Project/shop"],
+    ["an escaped slash", "https://dev.azure.com/acme/web%2Fshop/x"],
+    ["an escaped escape", "https://dev.azure.com/acme/My%2520Project/shop"],
+    ["an escaped quote", "https://dev.azure.com/acme/web/shop%27"],
+    ["an escape on GitHub", "https://github.com/acme/my%20shop"],
+  ])("refuses a repository address with %s", async (_, repositoryUrl) => {
+    const fake = new FakeHost();
+    const error = await rejection(planFor(fake, desiredFor(fake, { repositoryUrl })));
+    expect(error.code).toBe("INVALID_INPUT");
+  });
+
   it("counts existing ufw rules for the SSH port, and says when OpsCrew widens a source limit", async () => {
     const limited = new FakeHost();
     limited.ufwActive = true;
@@ -281,6 +323,10 @@ describe("planHost: steps", () => {
     expect(paramsOf(publicPlan, "ufw")).toMatchObject({ sshRulePorts: "22" });
     expect(publicPlan.steps.find((step) => step.id === "ufw")?.reason).toMatch(
       /only from some addresses .*opens it to every address, because GitHub Actions/,
+    );
+    // The whole plan of an app on GitHub, to the byte.
+    expect(hostPlanHash(publicPlan)).toBe(
+      "181b3e2f6419c1c845eda21dd930d390720240bf7803ac60fe84d636dde33c69",
     );
     // Tunnel mode: the user's rule covers SSH, so no world-open rule is added.
     const tunnelPlan = await planFor(limited, tunnelDesired(limited));
@@ -726,6 +772,11 @@ describe("planHost: conflicts block with a plain message and a hint", () => {
     const plan = await planFor(fake, tunnelDesired(fake));
     expect(codes(plan)).toEqual(["sshd-not-local"]);
     expect(plan.findings[0]?.message).toContain("203.0.113.10:22");
+    expect(plan.findings[0]?.message).toMatch(/so that GitHub Actions can deploy\.$/);
+    const elsewhere = { repositoryUrl: "https://gitlab.com/acme/shop" };
+    expect((await planFor(fake, tunnelDesired(fake, elsewhere))).findings[0]?.message).toMatch(
+      /so that the repository's pipeline can deploy\.$/,
+    );
     // Public mode does not need it.
     expect(codes(await planFor(fake))).toEqual([]);
   });

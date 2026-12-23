@@ -113,7 +113,12 @@ import {
   readingCommand,
   type StandbyReading,
 } from "./readings";
-import { againCommand, chooseReplica, type ReplicaCommandOptions } from "./rebuild";
+import {
+  againCommand,
+  chooseReplica,
+  type ReplicaCommandOptions,
+  refuseMailReplica,
+} from "./rebuild";
 
 /** The command that moves the app to another server, and its guide. */
 const RETARGET_COMMAND = "npx opscrew retarget";
@@ -386,6 +391,7 @@ export async function promoteReplica(
 ): Promise<DeployPlan> {
   const services = options.services ?? {};
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  refuseMailReplica(plan, "opscrew db promote");
   const key = checkEnvironmentKey(plan);
   const service = chooseReplica(plan, options.db);
   const db = service.name;

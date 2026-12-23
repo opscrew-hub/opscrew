@@ -69,6 +69,7 @@ import { checkUpdaterToken, UPDATER_TOKEN_VAR } from "../home/token";
 import { serverNetworkInputs } from "../network";
 import {
   applyRunnerSettings,
+  checkedRepositoryUrl,
   lazyRepository,
   planServerRunner,
   type RunnerRepository,
@@ -451,6 +452,18 @@ export async function desiredHost(
   const crashLoop = desiredCrashLoopOf(plan);
   const first =
     run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps, plan)));
+  if (plan.mailServer !== undefined) {
+    // mailcow is its own web server and firewall manager: the server's setup opens nothing for it.
+    return {
+      ...(await hostLogin(deps, run, input)),
+      hostnames: siteHosts(plan),
+      services: [],
+      memoryMb: appMemoryMb(plan),
+      access: run.target.access,
+      web: false,
+      mailServer: true,
+    };
+  }
   const publicPorts = allPublicPortsOf(plan).map((entry) => `${entry.port}/${entry.protocol}`);
   const linuxGsmPorts = linuxGsmHostPorts(plan);
   return {
@@ -625,7 +638,7 @@ async function hostLogin(
   return {
     app: input.plan.app.name,
     projectId: deps.paths.projectId,
-    repositoryUrl: repositoryUrl(await runnerPlace(deps)),
+    repositoryUrl: checkedRepositoryUrl(await runnerPlace(deps)),
     admin: {
       user: run.facts.user || connection.user,
       isRoot: run.facts.privilege === "root",
