@@ -1,5 +1,4 @@
 import { userInfo } from "node:os";
-import { confirm, isCancel, text } from "@clack/prompts";
 import {
   approvalRequestLines,
   isAppControlRequest,
@@ -29,6 +28,7 @@ import {
   systemClock,
 } from "@opscrew/core";
 import type { CliContext } from "./context";
+import { clackPrompts } from "./ui/prompts";
 
 /** The terminal prompts the interactive handler uses; replaced by fakes in tests. */
 export interface ApprovalPrompts {
@@ -36,8 +36,6 @@ export interface ApprovalPrompts {
   text(options: { message: string; placeholder?: string }): Promise<string | symbol>;
   isCancel(value: unknown): value is symbol;
 }
-
-const clackPrompts: ApprovalPrompts = { confirm, text, isCancel };
 
 export interface InteractiveApprovalHandlerOptions {
   /** Where the request summary is printed (already redacted by the context). */
