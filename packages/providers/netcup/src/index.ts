@@ -50,7 +50,7 @@ export {
 } from "./servers";
 export {
   listNetcupStaticOffers,
-  NETCUP_1M_SETUP_FEE_EUR,
+  NETCUP_IPV4_MONTHLY_EUR,
   NETCUP_PRICES_AS_OF,
   NETCUP_STATIC_CATALOG,
   type NetcupCatalogOffer,

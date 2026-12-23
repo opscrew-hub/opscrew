@@ -62,10 +62,10 @@ describe("what the pass reads in OpsCrew's output", () => {
 
   it("finds the texts design and destroy must say", () => {
     const design = [
-      "▲ Contabo has no price API, so prices come from Contabo's published price list dated 2026-11-11 and are estimates.",
-      "  Lean: V153 in Germany on Contabo (contabo-single-V153-EU): €5.50/month, estimate as of 2026-11-11",
+      "▲ Contabo has no price API, so prices come from Contabo's published price list dated 2026-12-23 and are estimates.",
+      "  Lean: V153 in Germany on Contabo (contabo-single-V153-EU): €6.40/month, estimate as of 2026-12-23",
     ].join("\n");
-    expect(unsaid(design, designTexts("2026-11-11T00:00:00.000Z"))).toEqual([
+    expect(unsaid(design, designTexts("2026-12-23T00:00:00.000Z"))).toEqual([
       "Plus a one-time setup fee of",
       "The contract runs at least 1 month; a removal ends it at the end of the term.",
       "Contabo's automated backups are not in this price: they are priced on Contabo's order page.",
