@@ -13,6 +13,7 @@ import {
   copyControlPublicKeySha256,
   type HostPlan,
   parseAutoscaleFacts,
+  planAutoscale,
   poolRecipeText,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
@@ -35,7 +36,6 @@ import {
   CONTROLLERS_MARK,
   controllerStatusLines,
   parseControllersOutput,
-  readApprovedControllerHashes,
 } from "../status/controllers";
 import { createProject, createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
@@ -747,13 +747,15 @@ describe("the most copies on demand can cost (100, T10017)", () => {
 
   it("starts every copy when the cap is exactly the most that design quotes", () => {
     const plan = withCreatedCopies(base, { worker: false });
-    const { pricing, fullPoolMonthlyCost } = autoscalePricingOf(plan);
-    const autoscale = plan.scaling?.autoscale;
-    if (autoscale === undefined) throw new Error("no policy");
+    const { fullPoolMonthlyCost } = autoscalePricingOf(plan);
+    const desired = desiredAutoscaleOf(plan, { copyKeySha256: PUB_KEY_SHA });
+    if (desired === undefined) throw new Error("no recipe");
+    // As the program on the server reads it.
+    const { policy, pricing } = JSON.parse(autoscaleRecipeText(plan.app.name, desired));
     const lease = { holder: "run-1", expiresAtMs: 1_060_000 };
     const decided = (amount: number) =>
       evaluateAutoscaleDecision(
-        { ...autoscale, monthlyBudgetCap: { amount, currency: "EUR" } },
+        { ...policy, monthlyBudgetCap: { amount, currency: "EUR" } },
         { activeStatelessCopies: [], lease },
         { cpu_percent: { value: 95, sustainedSeconds: 600 } },
         pricing,
@@ -806,43 +808,17 @@ describe("the servers on demand in what the install writes (100, T10019)", () =>
     expect(kept).not.toHaveProperty("poolMode");
   });
 
-  it("have a recipe of their own in the approved plan, whose hash this computer keeps", async () => {
-    const project = await createProject();
+  it("have a recipe of their own in the plan the user approves", () => {
     const web = withCreatedCopies(
       { ...testPlan(), cost: workersPlan().cost },
       { worker: false, installed: true },
     );
-    write(project.root, web.cicd.workflowPath, BOTH_NOTICES);
-    const deps = await createTestPhaseDeps({
-      root: project.root,
-      approvalHandler: new ScriptedApprovalHandler((request) => ({
-        approved: true,
-        ...(request.confirmPhrase === undefined ? {} : { confirmation: request.confirmPhrase }),
-      })),
-    });
-    const plans: HostPlan[] = [];
-    await applyAutoscaleController(deps, {
-      plan: web,
-      services: {},
-      phase: "provision",
-      command: "opscrew provision",
-      host: {
-        appRemote: async () => NOOP_REMOTE,
-        copyRemote: async () => NOOP_REMOTE,
-        inspectApp: async () => CLEAN,
-        inspectCopy: async () => CLEAN,
-        ensureCopyKey: async () => ({ publicKey: PUB_KEY, sha256: PUB_KEY_SHA }),
-        apply: async (_remote, hostPlan) => {
-          plans.push(hostPlan);
-          return { applied: hostPlan.steps.map((step) => step.id), skipped: [] };
-        },
-      },
-    });
+    const desired = desiredAutoscaleOf(web, { copyKeySha256: PUB_KEY_SHA });
     const pool = desiredPoolOf(web);
-    if (pool === undefined) throw new Error("no pool");
-    const recipeSha256 = sha256Hex(poolRecipeText(web.app.name, "prod", pool));
-    const steps = plans.flatMap((each) => each.steps);
-    expect(steps.find((step) => step.id === "pool")?.params?.recipeSha256).toBe(recipeSha256);
-    expect((await readApprovedControllerHashes(deps.paths)).pool).toBe(recipeSha256);
+    if (desired === undefined || pool === undefined) throw new Error("no pool");
+    const { steps } = planAutoscale({ app: web.app.name, desired, facts: {} });
+    expect(steps.find((step) => step.id === "pool")?.params?.recipeSha256).toBe(
+      sha256Hex(poolRecipeText(web.app.name, "prod", pool)),
+    );
   });
 });

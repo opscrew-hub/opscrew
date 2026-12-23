@@ -30,7 +30,6 @@ import {
   type PlanCopies,
   planAutoscale,
   planCopyControl,
-  poolRecipeText,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { type ControllerInstallFacts, controllerInstallIssues } from "@opscrew/controllers";
@@ -1142,10 +1141,6 @@ export async function applyAutoscaleController(
   if (inPlace && input.planOnly !== true) {
     const recipeSha256 = sha256Hex(autoscaleRecipeText(plan.app.name, desired));
     await recordApprovedControllerHash(deps.paths, "autoscale", recipeSha256);
-    if (desired.pool !== undefined) {
-      const recipe = poolRecipeText(plan.app.name, desired.environment, desired.pool);
-      await recordApprovedControllerHash(deps.paths, "pool", sha256Hex(recipe));
-    }
   }
   outcomes.push(autoscaleOutcome);
   if (inPlace || input.planOnly === true) {

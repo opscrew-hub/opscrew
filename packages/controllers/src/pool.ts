@@ -351,7 +351,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
   if (now === undefined) {
     refuse(
       "time",
-      `${at} doesn't say what time it is, and the clock of app may be wrong, so no server is deleted.`,
+      `${at} doesn't say what time it is, and the clock of app may be wrong, so no server is deleted when its paid hour ends. One that failed or that you remove still is.`,
     );
   }
   if (wanted === undefined && allServers.length > 0) {

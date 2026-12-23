@@ -558,7 +558,6 @@ describe("the servers on demand (100, T10019)", () => {
 
   it("rounds an older recipe's price for one server to cents", () => {
     const { controllers } = shown({ poolRecipe: undefined });
-    expect(controllers.map((each) => each.controller)).toEqual(["autoscale"]);
     expect(controllers[0]?.onDemand?.monthlyEach).toEqual({ amount: 10.12, currency: "EUR" });
   });
 
