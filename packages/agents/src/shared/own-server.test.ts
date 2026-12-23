@@ -578,6 +578,55 @@ describe("connectOwnServer's test login", () => {
     expect(error.hint).toContain("ssh-add ~/.ssh/id_ed25519");
   });
 
+  // What sshd and PAM print when an account must change its password and ssh has no terminal.
+  it.each([
+    "Password change required but no TTY available.",
+    "WARNING: Your password has expired.\nPassword change required but no TTY available.",
+    "You are required to change your password immediately (administrator enforced).",
+  ])("says a forced password change is the user's to finish in a terminal: %s", async (said) => {
+    const { error, runner } = await refused({
+      own: { host: OWN_IPV4, port: 2222, user: "alice", agent: true },
+      ssh: failed(said, { exitCode: 1 }),
+    });
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("accepted the login as alice with the key in your SSH agent");
+    expect(error.message).toContain("change its password");
+    expect(error.message).toContain("Nothing was changed.");
+    expect(error.hint).toContain("another key or another try won't help");
+    expect(error.hint).toContain(`\`ssh -p 2222 alice@${OWN_IPV4}\``);
+    expect(error.hint).toContain("run the command again");
+    expect(error.hint).not.toContain(" true`");
+    // The probe is the only login: OpsCrew never tries the change itself.
+    expect(runner.calls.filter((c) => c.command === "ssh")).toHaveLength(1);
+  });
+
+  it("gives the key file in the forced password change's command", async () => {
+    const s = await connectSetup({
+      own: { host: OWN_IPV4, port: 22, user: "root", agent: false, keyPath: "~/.ssh/id_ed25519" },
+      ssh: failed("Password change required but no TTY available.", { exitCode: 1 }),
+    });
+    await placeholderKey(s.deps.env.HOME as string);
+    const error = (await connectOwnServer(s.deps, { hostKey: ED25519_FINGERPRINT }).catch(
+      (e: unknown) => e,
+    )) as OpsCrewError;
+    expect(error.hint).toContain(`\`ssh -i ~/.ssh/id_ed25519 -p 22 root@${OWN_IPV4}\``);
+  });
+
+  it("keeps a refused login a refused login when the server's banner mentions passwords", async () => {
+    const { error } = await refused({
+      ssh: failed(
+        `Passwords must be changed every 90 days.\nroot@${OWN_IPV4}: Permission denied (publickey).`,
+      ),
+    });
+    expect(error.code).toBe("CREDENTIALS_INVALID");
+  });
+
+  it("keeps an unexpected failure a plain failed login", async () => {
+    const { error } = await refused({ ssh: failed("Enter your one-time code:", { exitCode: 1 }) });
+    expect(error.code).toBe("COMMAND_FAILED");
+    expect(error.message).toContain("failed (exit code 1)");
+  });
+
   it("says the server cannot be reached on a refused connection or a timeout", async () => {
     const closed = await refused({
       ssh: failed(`ssh: connect to host ${OWN_IPV4} port 22: Connection refused`),

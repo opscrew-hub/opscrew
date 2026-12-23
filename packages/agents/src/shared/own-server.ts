@@ -571,13 +571,17 @@ function sshSaid(deps: Pick<OwnServerDeps, "redactor">, stderr: string): string 
 
 const HOST_KEY_FAILED = /host key verification failed|remote host identification has changed/i;
 const LOGIN_REFUSED = /permission denied|too many authentication failures/i;
+/** The key worked, but the account must set a new password first (sshd's and PAM's own words). */
+const PASSWORD_CHANGE =
+  /password change required but no tty available|you are required to change your password immediately/i;
 const UNREACHABLE =
   /connection refused|timed out|no route to host|could not resolve|name or service not known|network is unreachable|connection closed|connection reset|kex_exchange_identification/i;
 
 /**
  * Logs in once as the admin login (`true`, 30 seconds) and turns a failure into plain words: a
  * host key ssh refuses (the changed-key stop), a refused login (naming the user and key, and
- * `ssh-add` for a key with a passphrase), or a server that cannot be reached.
+ * `ssh-add` for a key with a passphrase), an account that must change its password first (the
+ * user's to do, in a terminal), or a server that cannot be reached.
  */
 async function testLogin(
   deps: Pick<OwnServerDeps, "redactor">,
@@ -624,6 +628,17 @@ async function testLogin(
       `${upperFirst(noun)} at ${where} refused the login as ${connection.user} with ${sshKeyWords(connection)}. Nothing was changed.`,
       {
         hint: `Check that ${connection.user} may log in with this key (its public key must be in that user's ~/.ssh/authorized_keys on ${noun}). ${add} If the user or key is wrong, fix them with ${fix}.${detail}`,
+      },
+    );
+  }
+  if (PASSWORD_CHANGE.test(result.stderr)) {
+    const key =
+      connection.agent || connection.keyPath === undefined ? "" : `-i ${connection.keyPath} `;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${upperFirst(noun)} at ${where} accepted the login as ${connection.user} with ${sshKeyWords(connection)}, but the account must change its password before it can run anything. Nothing was changed.`,
+      {
+        hint: `The key works, so another key or another try won't help. Run \`ssh ${key}-p ${connection.port} ${connection.user}@${connection.host}\` in your own terminal, set the new password there, then run the command again. OpsCrew never asks for or stores either password.${detail}`,
       },
     );
   }
