@@ -42,6 +42,7 @@ import {
 } from "./stacks";
 
 export type { ResolveImageDigest } from "./images";
+export { type BlankedNpmSettings, blankNpmTokens } from "./npm-tokens";
 export {
   type DockerStack,
   detectStack,

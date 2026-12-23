@@ -4,7 +4,7 @@
  * to write, the npm settings files kept out of the image, and a Dockerfile in the repository that
  * was written for other settings.
  */
-import { escapeRegExp, listText } from "@opscrew/core";
+import { listText } from "@opscrew/core";
 import type { JsRuntimeSignals } from "@opscrew/detect";
 import {
   bunCommand,
@@ -126,28 +126,6 @@ export function checkJsPlan(
     );
   }
   return { refused: findings.filter(refuses).map((f) => lineOf(f)), warnings };
-}
-
-/**
- * A warning for `files` with a package registry's token that a Node.js image without
- * `app.build.jsRuntime` is built from: OpsCrew's Dockerfile, at `path`, takes the token out of the
- * image's copy, and one written before it did (`existing`, its text) doesn't. Undefined without such files.
- */
-export function nodeTokenWarning(
-  files: readonly string[],
-  path: string,
-  existing: string | undefined,
-  command: string,
-): string | undefined {
-  if (files.length === 0) return undefined;
-  const [holds, it] = files.length === 1 ? ["holds", "it"] : ["hold", "them"];
-  const found = `${listText(files)} ${holds} a package registry's token`;
-  const takenOut =
-    existing === undefined ||
-    files.every((file) => new RegExp(`^RUN .*/${escapeRegExp(file)}'`, "m").test(existing));
-  return takenOut
-    ? `${found}, which anyone with a copy of the repository can use. OpsCrew's Dockerfile installs with ${it} and takes the token out before it makes the image. Revoke the token if someone else has had a copy.`
-    : `${found}, and ${path} doesn't keep it out of the image, so anyone with a copy of the image could use it. Revoke the token. Then delete ${path} and run \`opscrew analyze\`, \`${command}\` and \`opscrew adapt\`: adapt writes a Dockerfile that takes the token out.`;
 }
 
 /** A warning when the plan keeps folders that `denoPermissions` doesn't let the app write. */

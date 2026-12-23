@@ -98,7 +98,6 @@ import {
   compiledRuntimeDockerfileOf,
   elixirRuntimeDockerfileOf,
   jsRuntimeDockerfileOf,
-  nodeImageTokenFiles,
   plannedPythonDockerfile,
   pythonRuntimeDockerfileOf,
   rubyRuntimeDockerfileOf,
@@ -261,9 +260,10 @@ import {
 } from "./game-ports";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
-import { checkJsPlan, jsDockerfileWarning, nodeTokenWarning } from "./js-checks";
+import { checkJsPlan, jsDockerfileWarning } from "./js-checks";
 import { designJsBuild, type JsAppSource, jsSetFlags, jsSettingsOf, readJsApp } from "./js-runtime";
 import { keptEdits } from "./kept-edits";
+import { checkNpmTokens, imageNpmTokens, NPM_TOKEN_FORM } from "./npm-tokens";
 import { buildDesignOptionSet, lowHeadroomText, minimumMonthlyCost } from "./options";
 import {
   buildOwnServerOption,
@@ -2302,10 +2302,18 @@ async function design(
     collectCodeChangeSignals(paths.root, facts).catch((): CodeChangeSignals => ({})),
     readScanReport(paths.files.scanReportJson),
   ]);
-  if (build?.ruby?.rubyRuntime !== undefined && build.builder === "generated-dockerfile") {
-    signals.npmTokenFiles = ruby?.app.npmTokenFiles;
+  if (build !== undefined) {
+    const { builder, runtime } = build;
+    const jsRuntime = build.js?.jsRuntime;
+    const rubyRuntime = build.ruby?.rubyRuntime;
+    const tokens = await imageNpmTokens(paths.root, facts, {
+      builder,
+      runtime,
+      ...(jsRuntime === undefined ? {} : { jsRuntime }),
+      ...(rubyRuntime === undefined ? {} : { rubyRuntime }),
+    });
+    if (tokens?.use === "ignored") signals.npmTokenFiles = tokens.files;
   }
-  if (build?.js?.jsRuntime !== undefined) signals.npmTokenFiles = js?.app.npmTokenFiles;
   const derivedChanges = withoutDeclaredChanges(
     deriveCodeChanges(
       facts,
@@ -2761,15 +2769,29 @@ async function design(
           );
     if (stale !== undefined) warn(stale);
   }
-  if (plan.app.build !== undefined && plan.app.build.jsRuntime === undefined) {
-    const { build, dockerfile } = plan.app;
-    const tokens = nodeTokenWarning(
-      await nodeImageTokenFiles(paths.root, facts, build),
-      dockerfile,
-      await readTextIfExists(join(paths.root, ...dockerfile.split("/"))),
-      designCommand,
-    );
-    if (tokens !== undefined) warn(tokens);
+  const { build: planned, dockerfile: dockerfilePath } = plan.app;
+  // A Ruby and a JavaScript runtime's own checks, above, say it of theirs.
+  const tokens =
+    planned === undefined || (planned.jsRuntime ?? planned.rubyRuntime) !== undefined
+      ? undefined
+      : await imageNpmTokens(paths.root, facts, planned);
+  if (tokens !== undefined) {
+    const checked = await checkNpmTokens(paths.root, tokens, {
+      path: dockerfilePath,
+      existing: await readTextIfExists(join(paths.root, ...dockerfilePath.split("/"))),
+      folder: planned?.runtime.language === "php" ? appDirOf(facts) : ".",
+      command: designCommand,
+    });
+    if (checked.refused.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        say(
+          `OpsCrew can't take the package registry's token out of ${listText(checked.refused)} for the image: it is written in a form the image's build can't empty. Nothing was written.`,
+        ),
+        { hint: `${NPM_TOKEN_FORM} Then run \`${designCommand}\` again.` },
+      );
+    }
+    for (const warning of checked.warnings) warn(warning);
   }
   if (elixirSignals !== undefined) {
     // Feature 087: static Elixir/BEAM SecOps checks (releases/COOKIE, Erlang distribution,

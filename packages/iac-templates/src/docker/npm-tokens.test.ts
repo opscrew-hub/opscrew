@@ -3,11 +3,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
-import { holdsNpmToken } from "@opscrew/secops";
+import { holdsNpmToken, npmTokens, yarnDocument } from "@opscrew/secops";
 import { afterEach, describe, expect, it } from "vitest";
 import { facts } from "../js/__fixtures__/facts";
 import { renderDockerAssets } from ".";
-import { withoutNpmTokens } from "./npm-tokens";
+import { blankNpmTokens, withoutNpmTokens } from "./npm-tokens";
 
 const EXPRESS = facts({
   packageManager: "npm",
@@ -45,7 +45,7 @@ describe("a Node.js image without jsRuntime, in a repository with a registry's t
       [NEXT, "/out"],
     ] as const) {
       const text = dockerfile(f, [".npmrc", "bunfig.toml"]);
-      const step = text.indexOf(`RUN for file in '${folder}/.npmrc'; do`);
+      const step = text.indexOf(`RUN node - '${folder}/.npmrc' <<'EOF'`);
       expect(step).toBeGreaterThan(text.lastIndexOf("npm install"));
       expect(step).toBeGreaterThan(text.lastIndexOf("npm ci"));
       expect(text.indexOf(`RUN rm -f '${folder}/bunfig.toml'`)).toBeGreaterThan(step);
@@ -71,8 +71,12 @@ afterEach(() => {
   folder = undefined;
 });
 
-/** `files` after the step's own shell ran on them; undefined for a file it removed. */
-function blanked(files: Record<string, string>): Record<string, string | undefined> {
+/** What the step's own shell made of `files`: undefined for one it removed. */
+function blanked(files: Record<string, string>): {
+  status: number | null;
+  stderr: string;
+  after: Record<string, string | undefined>;
+} {
   folder = mkdtempSync(join(tmpdir(), "opscrew-npm-tokens-"));
   const root = folder.replaceAll("\\", "/");
   for (const [file, text] of Object.entries(files)) {
@@ -80,14 +84,10 @@ function blanked(files: Record<string, string>): Record<string, string | undefin
     writeFileSync(join(root, file), text);
   }
   const script = withoutNpmTokens([...Object.keys(files), "gone/.npmrc"], root)
-    .filter((line) => !line.startsWith("#"))
-    .join("\n")
-    .replaceAll("\\\n", "")
-    .replace(/^RUN /gm, "");
+    .map((line) => line.replace(/^RUN /, ""))
+    .join("\n");
   const [shell = "sh", ...args] = SHELL;
   const run = spawnSync(shell, [...args, "-e"], { input: script, encoding: "utf8" });
-  expect(run.stderr).toBe("");
-  expect(run.status).toBe(0);
   const read = (file: string) => {
     try {
       return readFileSync(join(root, file), "utf8");
@@ -95,7 +95,8 @@ function blanked(files: Record<string, string>): Record<string, string | undefin
       return undefined;
     }
   };
-  return Object.fromEntries(Object.keys(files).map((file) => [file, read(file)]));
+  const after = Object.fromEntries(Object.keys(files).map((file) => [file, read(file)]));
+  return { status: run.status, stderr: run.stderr, after };
 }
 
 describe("the step that takes the tokens out", () => {
@@ -116,14 +117,16 @@ describe("the step that takes the tokens out", () => {
         "npmScopes:",
         `  acme: { npmAuthToken: ${token}, npmRegistryServer: "https://npm.example.com" }`,
         `  other: { npmAuthIdent: 'ci:${token}' }`,
-        `  third: { npmAuthToken: \${NPM_TOKEN:-${token}} }`,
+        `  third: { npmAuthToken: "\${NPM_TOKEN:-${token}}" }`,
         "yarnPath: .yarn/releases/yarn-4.9.2.cjs",
         "",
       ].join("\n"),
       "bunfig.toml": `[install]\nregistry = { url = "https://npm.example.com", token = "${token}" }\n`,
     };
     for (const [file, text] of Object.entries(files)) expect(holdsNpmToken(file, text)).toBe(true);
-    const after = blanked(files);
+    const { status, stderr, after } = blanked(files);
+    expect(stderr).toBe("");
+    expect(status).toBe(0);
     expect(after[".npmrc"]).toBe(
       [
         "@acme:registry=https://npm.example.com/",
@@ -148,5 +151,109 @@ describe("the step that takes the tokens out", () => {
     );
     expect(after["bunfig.toml"]).toBeUndefined();
     expect(JSON.stringify(after)).not.toContain(token);
+  });
+
+  const TOKEN = fakeSecret("generic-password", "npm");
+  /** Forms the step empties, each with what it leaves. */
+  const EMPTIED: readonly (readonly [file: string, text: string, after: string])[] = [
+    [
+      ".npmrc",
+      `"//npm.example.com/:_authToken"="${TOKEN}"\r\na=b\r\n`,
+      `"//npm.example.com/:_authToken"=\r\na=b\r\n`,
+    ],
+    [
+      ".npmrc",
+      `//npm.example.com/:_authToken[] = ${TOKEN} # x\n`,
+      "//npm.example.com/:_authToken[] =\n",
+    ],
+    [
+      ".npmrc",
+      `# old\r//npm.example.com/:_authToken=${TOKEN}\ra=b`,
+      "# old\r//npm.example.com/:_authToken=\ra=b",
+    ],
+    [
+      ".yarnrc",
+      `"//npm.example.com/:_authToken" "${TOKEN}"\nyarn-path "y.js"\n`,
+      `"//npm.example.com/:_authToken" ""\nyarn-path "y.js"\n`,
+    ],
+    [".yarnrc", `//npm.example.com/:_password ${TOKEN}\n`, `//npm.example.com/:_password ""\n`],
+    [".yarnrc.yml", `npmAuthIdent: ci:a,${TOKEN}\na: b\n`, `npmAuthIdent: ""\na: b\n`],
+    [".yarnrc.yml", `npmAuthIdent: ci:a#${TOKEN}\n`, `npmAuthIdent: ""\n`],
+    [".yarnrc.yml", `npmAuthIdent: ci:a}${TOKEN}\n`, `npmAuthIdent: ""\n`],
+    [".yarnrc.yml", `npmAuthIdent: ci:a {b, ${TOKEN}\n`, `npmAuthIdent: ""\n`],
+    [".yarnrc.yml", `npmAuthToken: &a ${TOKEN}\n`, `npmAuthToken: ""\n`],
+    [".yarnrc.yml", `npmAuthToken: !!str ${TOKEN}\r\na: b\r\n`, `npmAuthToken: ""\r\na: b\r\n`],
+    [".yarnrc.yml", `npmAuthToken: "a\\"${TOKEN}" # x\n  # note\n`, `npmAuthToken: ""\n  # note\n`],
+    [
+      ".yarnrc.yml",
+      `npmScopes:\n  a:\n    npmAuthToken: ${TOKEN}\n    b: c\n`,
+      `npmScopes:\n  a:\n    npmAuthToken: ""\n    b: c\n`,
+    ],
+    [".yarnrc.yml", `a: { npmAuthToken: ${TOKEN} }\n`, `a: { npmAuthToken: "" }\n`],
+    [
+      ".yarnrc.yml",
+      `a: { npmAuthIdent: ci:a#${TOKEN}, b: { c: d } }\n`,
+      `a: { npmAuthIdent: "", b: { c: d } }\n`,
+    ],
+    [
+      ".yarnrc.yml",
+      `a: {"npmAuthToken":"x,}${TOKEN}","b":"c"}\n`,
+      `a: {"npmAuthToken":"","b":"c"}\n`,
+    ],
+    [".yarnrc.yml", `a: { npmAuthIdent: 'ci:it''s,${TOKEN}' }\n`, `a: { npmAuthIdent: "" }\n`],
+    [
+      ".yarnrc.yml",
+      `a: {\n  npmAuthToken: "${TOKEN}",\n  b: c }\n`,
+      `a: {\n  npmAuthToken: "",\n  b: c }\n`,
+    ],
+  ];
+  /** Forms it refuses. */
+  const REFUSED = [
+    `npmAuthToken: >-\n  ${TOKEN}\n`,
+    `npmAuthToken: |\n  #${TOKEN}\n`,
+    `npmAuthToken:\n  ${TOKEN}\n`,
+    `npmAuthToken:\n\n  ${TOKEN}\n`,
+    `npmAuthToken: "${TOKEN}\n  b"\n`,
+    `npmAuthToken: '${TOKEN}\nb'\n`,
+    `npmAuthToken: a\n  ${TOKEN}\n`,
+    `? npmAuthToken\n: ${TOKEN}\n`,
+    `a: { npmAuthToken: &a ${TOKEN} }\n`,
+    `a: { npmAuthToken: !!str ${TOKEN} }\n`,
+    `a: { npmAuthToken: "${TOKEN}\n  b" }\n`,
+    `a: { npmAuthToken:\n  ${TOKEN} }\n`,
+  ];
+
+  it("empties each other form, keeps the rest of the file, and says so to design", () => {
+    const read = (text: string) => JSON.stringify(yarnDocument(text).toJS());
+    for (const [file, text, expected] of EMPTIED) {
+      expect(npmTokens(file, text), text).not.toEqual([]);
+      expect(blankNpmTokens(file, text), text).toEqual({ text: expected, left: false });
+      expect(npmTokens(file, expected), text).toEqual([]);
+      if (file !== ".yarnrc.yml") continue;
+      expect(yarnDocument(expected).errors, text).toEqual([]);
+      const secret = npmTokens(file, text)[0]?.secret ?? "";
+      expect(read(text).replace(JSON.stringify(secret), '""'), text).toBe(read(expected));
+    }
+    const at = (i: number, file: string) => `${i}/${file}`;
+    const { status, stderr, after } = blanked(
+      Object.fromEntries(EMPTIED.map(([file, text], i) => [at(i, file), text])),
+    );
+    expect(stderr).toBe("");
+    expect(status).toBe(0);
+    expect(after).toEqual(
+      Object.fromEntries(EMPTIED.map(([file, , expected], i) => [at(i, file), expected])),
+    );
+  });
+
+  it("fails the build for a form it can't empty, and design knows it", () => {
+    for (const text of REFUSED) {
+      expect(npmTokens(".yarnrc.yml", text), text).not.toEqual([]);
+      expect(blankNpmTokens(".yarnrc.yml", text).left, text).toBe(true);
+      const { status, stderr } = blanked({ ".yarnrc.yml": text });
+      expect(status, text).toBe(1);
+      expect(stderr, text).toContain("can't take the package registry's token out of");
+      expect(stderr, text).not.toContain(TOKEN);
+      if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
+    }
   });
 });

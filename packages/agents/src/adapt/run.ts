@@ -37,9 +37,8 @@ import type { PhaseDeps } from "../context";
 import { backgroundJobsWarning } from "../design/background-jobs";
 import { type CodeChange, readScanReport } from "../design/code-changes";
 import { filesInBuildContext, patchDockerignore, patchEnvExample } from "../design/dockerignore";
-import { readJsApp } from "../design/js-runtime";
+import { imageNpmTokens } from "../design/npm-tokens";
 import { releaseCommandNote } from "../design/release";
-import { rubyBuiltApp } from "../design/ruby-runtime";
 import { scanSecrets } from "../provision/checklist";
 import {
   githubClientFromToken,
@@ -464,14 +463,9 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
         const existing = (await readTextIfExists(join(paths.root, change.path))) ?? "";
         projectFiles ??= listProjectFiles(paths.root).then((r) => r.files);
         const contextFiles = filesInBuildContext(await projectFiles, plan.app.buildContext);
-        // A registry's token stays out of OpsCrew's Ruby (085) and JavaScript (086) images, as in
-        // the file it would write.
-        const keepOut =
-          runtimeField === "rubyRuntime"
-            ? (await rubyBuiltApp(paths.root, facts)).npmTokenFiles
-            : runtimeField === "jsRuntime"
-              ? (await readJsApp(paths.root, facts)).app.npmTokenFiles
-              : undefined;
+        // A registry's token stays out of the image, as in the file OpsCrew would write.
+        const tokens = await imageNpmTokens(paths.root, facts, plan.app.build);
+        const keepOut = tokens?.use === "ignored" ? tokens.files : undefined;
         const patched = patchDockerignore(existing, contextFiles, keepOut);
         const conflictNote =
           patched.conflicts.length > 0

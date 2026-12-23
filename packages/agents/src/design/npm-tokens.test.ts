@@ -1,10 +1,19 @@
-// The settings files with a package registry's token.
+// The settings files with a package registry's token: which are found, and what each image's build
+// does with them.
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
+import type { AppBuild, ProjectFacts } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
-import { npmTokenFiles } from "./npm-tokens";
+import { makeFacts } from "../testing";
+import {
+  checkNpmTokens,
+  emptiesNpmTokens,
+  type ImageNpmTokens,
+  imageNpmTokens,
+  npmTokenFiles,
+} from "./npm-tokens";
 
 const TOKEN = fakeSecret("generic-password", "npm");
 const NPMRC = `//npm.example.com/:_authToken=${TOKEN}\n`;
@@ -47,5 +56,113 @@ describe("npmTokenFiles", () => {
     ]);
     expect(await npmTokenFiles(root, "packages")).toEqual(["packages/build/.npmrc"]);
     expect(await npmTokenFiles(root, "gone")).toEqual([]);
+  });
+});
+
+const NODE = makeFacts({
+  languages: ["typescript"],
+  frameworks: [{ name: "express", path: "." }],
+  appKind: "api",
+  build: { startCommand: "node server.js" },
+});
+const PHP = makeFacts({
+  languages: ["php"],
+  frameworks: [{ name: "laravel", path: "." }],
+  appDir: "web",
+  build: {},
+});
+const PYTHON = makeFacts({
+  languages: ["python"],
+  frameworks: [{ name: "fastapi", path: "." }],
+  build: {},
+});
+
+const build = (
+  language: AppBuild["runtime"]["language"],
+  o: Partial<AppBuild> = {},
+): Parameters<typeof imageNpmTokens>[2] => ({
+  builder: "generated-dockerfile",
+  runtime: { language },
+  ...o,
+});
+
+describe("emptiesNpmTokens", () => {
+  it("is false for a form the build can't empty, and when the credential is elsewhere too", () => {
+    for (const [file, text] of [
+      [".npmrc", NPMRC],
+      [".yarnrc.yml", `npmAuthIdent: ci:a,#}${TOKEN}\nyarnPath: y.cjs\n`],
+      [".yarnrc.yml", `npmScopes:\n  a: { npmAuthToken: ${TOKEN}, npmAlwaysAuth: true }\n`],
+      [".yarnrc.yml", `npmAuthToken: "\${NPM_TOKEN:-${TOKEN}}"\n`],
+    ] as const) {
+      expect(emptiesNpmTokens(file, text), text).toBe(true);
+    }
+    for (const [file, text] of [
+      [".npmrc", `${NPMRC}# before: ${TOKEN}\n`],
+      [".yarnrc.yml", `npmAuthToken: >-\n  ${TOKEN}\n`],
+      [".yarnrc.yml", `npmAuthToken:\n  ${TOKEN}\n`],
+      [".yarnrc.yml", `x: &a ${TOKEN}\nnpmAuthToken: *a\n`],
+      [".yarnrc.yml", `npmAuthToken: &a ${TOKEN}\nx: *a\n`],
+      [".yarnrc.yml", `"npmAuth\\u0054oken": ${TOKEN}\n`],
+      // Emptying it would drop the comma that ends the setting.
+      [".yarnrc.yml", `a: {\n  npmAuthToken: ${TOKEN},\n  b: c }\n`],
+      [".yarnrc.yml", `a: [\nnpmAuthToken: ${TOKEN}\n`],
+    ] as const) {
+      expect(emptiesNpmTokens(file, text), text).toBe(false);
+    }
+  });
+});
+
+describe("checkNpmTokens", () => {
+  const check = async (
+    files: Record<string, string>,
+    use: ImageNpmTokens["use"],
+    o: { existing?: string; folder?: string } = {},
+  ) =>
+    checkNpmTokens(
+      await repo(files),
+      { files: Object.keys(files), use },
+      {
+        path: "Dockerfile",
+        existing: o.existing,
+        folder: o.folder ?? ".",
+        command: "opscrew design",
+      },
+    );
+
+  it("says what to do for each image, without the token", async () => {
+    const ignored = await check({ ".npmrc": NPMRC }, "ignored");
+    expect(ignored.warnings[0]).toContain("OpsCrew's .dockerignore keeps it out of the image");
+    const copied = await check({ ".npmrc": NPMRC }, "copied");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: npm's own syntax, not a template.
+    expect(copied.warnings[0]).toContain("Revoke the token. On Railpack, write ${NPM_TOKEN} in");
+    expect(copied.warnings[0]).toContain("buildSecret: true");
+    expect(copied.warnings[0]).toContain("Buildpacks can't give its build a secret");
+    const emptied = await check({ ".npmrc": NPMRC }, "emptied");
+    expect(emptied).toMatchObject({
+      refused: [],
+      warnings: [expect.stringContaining("takes the")],
+    });
+    expect(JSON.stringify([ignored, copied, emptied])).not.toContain(TOKEN);
+  });
+
+  it("refuses a form the build can't empty, unless the Dockerfile there is an older one", async () => {
+    const files = { "web/.yarnrc.yml": `npmAuthToken: >-\n  ${TOKEN}\n` };
+    expect((await check(files, "emptied")).refused).toEqual(["web/.yarnrc.yml"]);
+    const ours = { existing: "RUN node - '/app/.yarnrc.yml' <<'EOF'\n", folder: "web" };
+    expect((await check(files, "emptied", ours)).refused).toEqual(["web/.yarnrc.yml"]);
+    const old = await check(files, "emptied", { existing: "FROM node:24\nCOPY . .\n" });
+    expect(old.refused).toEqual([]);
+    expect(old.warnings[0]).toContain("Dockerfile doesn't keep it out of the image");
+  });
+
+  it("warns about a password in an address, which stays", async () => {
+    const address = `registry=https://ci:${TOKEN}@npm.example.com/\n`;
+    const only = await check({ ".npmrc": address }, "emptied");
+    expect(only.refused).toEqual([]);
+    expect(only.warnings).toEqual([
+      expect.stringMatching(/^\.npmrc has a password in a registry's address, which stays/),
+    ]);
+    const both = await check({ ".npmrc": NPMRC.replace(TOKEN, `${TOKEN}2`) + address }, "emptied");
+    expect(both.warnings).toHaveLength(2);
   });
 });

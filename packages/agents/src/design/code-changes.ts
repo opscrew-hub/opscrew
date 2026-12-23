@@ -59,8 +59,8 @@ export interface CodeChangeSignals {
   /** Existing `.dockerignore` and `<Dockerfile>.dockerignore` contents keyed by repo-relative path (#374). */
   dockerignores?: Readonly<Record<string, string>>;
   /**
-   * Files that hold a package registry's token, which `.dockerignore` keeps out of OpsCrew's image
-   * for a Ruby (feature 085) or JavaScript runtime (086); design's step for each sets them.
+   * Files that hold a package registry's token, which `.dockerignore` keeps out of the image of
+   * OpsCrew's Dockerfile (`imageNpmTokens`); design sets them.
    */
   npmTokenFiles?: readonly string[];
   /** Existing `.env.example` (or sample/template) path and content for names-only drift checks (#374). */

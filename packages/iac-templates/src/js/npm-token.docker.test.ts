@@ -137,3 +137,52 @@ describe.skipIf(SKIP !== undefined)("a private npm registry's token in the image
     THIRTY_MINUTES,
   );
 });
+
+describe.skipIf(SKIP !== undefined)("a token written in the settings files of an app", () => {
+  /** Builds the image of a Node.js app without jsRuntime with `yarnrc` as its `.yarnrc.yml`. */
+  const build = (token: string, yarnrc: string) => {
+    const ctx = mkdtempSync(join(tmpdir(), "opscrew-js-token-image-"));
+    dirs.push(ctx);
+    const manifest = { name: "app", private: true, scripts: { start: "node server.js" } };
+    writeFileSync(join(ctx, "package.json"), JSON.stringify(manifest));
+    writeFileSync(join(ctx, "server.js"), 'console.log("never started")\n');
+    writeFileSync(join(ctx, ".npmrc"), `//npm.example.com/:_authToken=${token}\nfund=false\n`);
+    writeFileSync(join(ctx, ".yarnrc.yml"), yarnrc);
+    const files = renderDockerAssets(
+      facts({ packageManager: "npm", build: { startCommand: "npm start" } }),
+      { appPort: 3000, healthPath: "/", npmTokenFiles: [".npmrc", ".yarnrc.yml"] },
+    );
+    for (const file of files) writeFileSync(join(ctx, file.path), file.content);
+    const tag = `opscrew-js-token-smoke-${randomBytes(4).toString("hex")}:test`;
+    images.push(tag);
+    const result = spawnSync("docker", ["build", "--progress=plain", "-t", tag, ctx], {
+      encoding: "utf8",
+      env: { ...process.env, MSYS_NO_PATHCONV: "1" },
+      timeout: THIRTY_MINUTES,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    return { tag, status: result.status, log: `${result.stdout}${result.stderr}` };
+  };
+
+  it(
+    "is taken out of a Node.js image without a runtime, or the build fails",
+    () => {
+      const token = fakeSecret("generic-password", "npm-build");
+      const { tag, status, log } = build(token, `npmAuthIdent: ci:a,#}${token}\nnodeLinker: pnp\n`);
+      expect(log.includes(token), "the token in the build's log").toBe(false);
+      expect(status, log.slice(-6000)).toBe(0);
+      expect(filesWith(tag, token)).toBe("");
+      const cat = ["run", "--rm", "--network=none", "--entrypoint=/bin/cat", tag];
+      expect(docker([...cat, "/app/.npmrc"])).toBe("//npm.example.com/:_authToken=\nfund=false");
+      expect(docker([...cat, "/app/.yarnrc.yml"])).toBe('npmAuthIdent: ""\nnodeLinker: pnp');
+
+      const refused = build(token, `npmAuthToken: >-\n  ${token}\n`);
+      expect(refused.status).not.toBe(0);
+      expect(refused.log).toContain(
+        "can't take the package registry's token out of /app/.yarnrc.yml",
+      );
+      expect(refused.log.includes(token), "the token in the build's log").toBe(false);
+    },
+    THIRTY_MINUTES,
+  );
+});

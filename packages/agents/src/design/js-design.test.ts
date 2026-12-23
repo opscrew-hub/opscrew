@@ -316,7 +316,7 @@ describe("design: JavaScript runtimes (086)", () => {
     expect(plan.app.build?.jsRuntime).toBeUndefined();
     expect(deps.reporter.text()).toContain("takes the token out before it makes the image");
     const file = await rendered(deps, EXPRESS.facts, plan);
-    expect(file("Dockerfile")).toContain("RUN for file in '/app/.npmrc'; do");
+    expect(file("Dockerfile")).toContain("RUN node - '/app/.npmrc' <<'EOF'");
     // The build installs with it, so the build context keeps the file.
     expect(file(".dockerignore").split("\n")).not.toContain(".npmrc");
 
@@ -327,6 +327,12 @@ describe("design: JavaScript runtimes (086)", () => {
     expect(output).toContain("Dockerfile doesn't keep it out of the image");
     expect(output).toContain("Then delete Dockerfile and run `opscrew analyze`");
     expect(output).not.toContain(token);
+
+    // A form the image's build can't empty.
+    const block = await setup(EXPRESS, { ".yarnrc.yml": `npmAuthToken: >-\n  ${token}\n` });
+    await expect(design(block)).rejects.toThrow(
+      "can't take the package registry's token out of .yarnrc.yml",
+    );
 
     const clean = await setup(EXPRESS);
     await design(clean);
