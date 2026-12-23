@@ -598,6 +598,10 @@ refuses when:
 - **The earlier image is gone** from the registry (see [How far back](#how-far-back)).
 - **The `--database` choice isn't offered** for this version or target (see
   [The database](#the-database)).
+- **You restore the snapshot while something else holds the app** (a credential's rotation, a move
+  to another Cloudflare account, a switch to the standby), **or while a copy the autoscaler took
+  out is still finishing its jobs:** the refusal names what it is, and the command that ends it or
+  how long to wait.
 
 While a rollback run waits for a required reviewer, `opscrew rollback` says so (exit 0) and
 `--resume` refuses. Once the run ended, `opscrew rollback` records it; when the run failed, it puts

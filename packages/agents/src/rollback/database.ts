@@ -43,7 +43,9 @@ import { appFolder } from "../localhost/services";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../shared/approvals";
 import { serverWords } from "../shared/server-address";
+import { requireNoFinishingCopies } from "../snapshot/finishing-copies";
 import { rotatedLogins } from "../snapshot/generations";
+import { serverHost } from "../snapshot/hosts";
 import { refuseOtherHold } from "../snapshot/other-hold";
 import { type About, aboutOf } from "../snapshot/store";
 import { serverShell } from "../status/servers";
@@ -458,7 +460,8 @@ function notOffered(
  *    nothing changed); else, with several offers, asks `chooseDatabase`; else the default: the
  *    snapshot on an environment other than prod, when the environment takes snapshots, keep
  *    otherwise. The snapshot is refused while something else than a restore holds the app
- *    ({@link refuseOtherHold}), before the approval and again before `leave` leaves its own.
+ *    ({@link refuseOtherHold}) or a copy of the app on another server still finishes its job,
+ *    before the approval and again before `leave` leaves its own.
  *
  * When this computer cannot reach the app's server (no address or login here, or no answer), it
  * offers only keep and says why, and the rollback goes on through GitHub as without snapshots; an
@@ -656,10 +659,23 @@ export async function databaseStep(
   const kept = await keptQueues(run, held);
   // Keeping every part the snapshot holds changes no data: the database stays as it is.
   if (kept.length > 0 && keepsEverything(abouts.values(), kept)) return keep(read);
-  /** The snapshot waits for a rotation, a move or a promotion that holds the app, as a restore does. */
+  /**
+   * The snapshot waits, as a restore does, for a rotation, a move or a promotion that holds the app,
+   * and for a copy on another server that may still write to the data ({@link requireNoFinishingCopies}).
+   */
   const requireFree = async () => {
     if (choice !== "snapshot") return;
     refuseOtherHold((await folder.read([HOLD_FILE]))?.get(HOLD_FILE), run.flags);
+    if (plan.target.provider === "localhost") return;
+    const { remote } = run.services;
+    const restore = {
+      deps,
+      plan,
+      environment,
+      flags: run.flags,
+      services: remote === undefined ? {} : { remote },
+    };
+    await requireNoFinishingCopies(restore, await serverHost(restore, APP_SERVER));
   };
   await requireFree();
   const binding: DatabaseBinding = {

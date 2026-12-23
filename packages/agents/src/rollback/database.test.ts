@@ -169,6 +169,8 @@ describe.skipIf(!SH_AVAILABLE)("the database step on a server", () => {
       ]),
       // Whether something else holds the app, asked again before the approval is left.
       HELD_READ,
+      // Whether a copy the autoscaler stopped still finishes its job: this app has no controller.
+      expect.stringContaining(".controllers/finishing-copies"),
     ]);
 
     // The one-time approval: the target's hex, the choice and an expiry 30 minutes on.
@@ -194,6 +196,24 @@ describe.skipIf(!SH_AVAILABLE)("the database step on a server", () => {
     expect((await step({ database: "keep" })).choice).toBe("keep");
     // A restore's own hold is the deploy's to judge, as before.
     await folder.write(".snapshots/.held", "");
+    expect((await step()).choice).toBe("snapshot");
+  });
+
+  it("refuses the snapshot while a copy on another server still finishes its job, also once approved", async () => {
+    const { folder, step } = await world(serverPlan({ environment: "staging" }));
+    await folder.snapshot(hex(TARGET), TAKEN);
+    const chosen = await step();
+    const until = Math.floor(Date.now() / 1000) + 115;
+    await folder.write(".controllers/finishing-copies", `mailer w-3 ${until}\n`);
+    for (const refused of [chosen.leave(), step()]) {
+      const error = await failure(refused);
+      expect(error.message).toContain(
+        "A copy of mailer on server w-3 was told to stop and may still be finishing its job",
+      );
+      expect(error.hint).toContain("at the latest: try again then.");
+    }
+    expect(await folder.read(ROLLBACK_APPROVAL_FILE)).toBeUndefined();
+    await folder.write(".controllers/finishing-copies", "mailer w-3 1\n");
     expect((await step()).choice).toBe("snapshot");
   });
 
@@ -472,7 +492,9 @@ describe.skipIf(!SH_AVAILABLE)("the database step on a server", () => {
     ]);
     const write = writeScript("/srv/apps/shop", `${hex(TARGET)} snapshot ${EXPIRY}`);
     const held = readScript("/srv/apps/shop", [".snapshots/.held"]);
-    expect(folder.commands.slice(1)).toEqual(
+    // Beside the login's probes and the look for copies that still finish a job.
+    const files = folder.commands.filter((command) => !/echo sudo|finishing-copies/.test(command));
+    expect(files).toEqual(
       [read, held, held, write].map((script) => `sudo -n sh -c ${shellQuote(script)}`),
     );
     expect(await folder.read(ROLLBACK_APPROVAL_FILE)).toBe(`${hex(TARGET)} snapshot ${EXPIRY}\n`);
