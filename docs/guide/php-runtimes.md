@@ -15,6 +15,8 @@ container and drains its requests on a deploy.
 | left out, or `frankenphp` | FrankenPHP, without worker mode | any PHP app | Railpack |
 | `frankenphp-octane` | FrankenPHP in worker mode with [Laravel Octane](https://laravel.com/docs/octane) | [Laravel](https://laravel.com/) | OpsCrew's Dockerfile |
 | `php-fpm` | [PHP-FPM](https://www.php.net/manual/en/install.fpm.php) behind [nginx](https://nginx.org/), in one container | Laravel, [Symfony](https://symfony.com/), [WordPress](https://wordpress.org/), plain PHP | OpsCrew's Dockerfile |
+| `swoole` | [Swoole](https://www.swoole.com/) or [OpenSwoole](https://openswoole.com/) with Laravel Octane | Laravel | OpsCrew's Dockerfile |
+| `roadrunner` | [RoadRunner](https://roadrunner.dev/), with Laravel Octane or the app's own worker | Laravel, plain PHP with its own `.rr.yaml` | OpsCrew's Dockerfile |
 
 How they differ:
 
@@ -25,17 +27,17 @@ How they differ:
   requests unless you set `phpMaxRequests`.
 - **`php-fpm`** runs each request on its own, with nothing of the app kept between requests, so
   it serves any PHP app. It is the runtime with OpsCrew's Symfony and WordPress support (below).
-
-**Not available in this release:** `swoole` (Laravel Octane on Swoole or OpenSwoole) and
-`roadrunner`. OpsCrew refuses both values until their tests pass on amd64 and arm64; see
-[Swoole and RoadRunner](#swoole-and-roadrunner).
+- **`swoole` and `roadrunner`** serve a Laravel app with Octane's workers too, on the server its
+  Octane may already use. `roadrunner` also serves a plain PHP app that brings its own RoadRunner
+  worker. See [Swoole and RoadRunner](#swoole-and-roadrunner).
 
 ## Choosing a runtime
 
 OpsCrew never switches the runtime by itself. When it sees an app that one of the runtimes fits,
 `npx opscrew design` says so and shows the command and the lines `opscrew/plan.yaml` would
-change: Octane on FrankenPHP for a Laravel app whose Octane is set to FrankenPHP, and PHP-FPM for
-a WordPress site or a Symfony app. To choose one:
+change: for a Laravel app with Octane, the server its Octane is set to (FrankenPHP, Swoole or
+RoadRunner), and PHP-FPM for a WordPress site or a Symfony app. Until you choose one, Railpack
+serves the app with standard FrankenPHP, without Octane. To choose one:
 
 ```bash
 npx opscrew design --set build.phpRuntime=php-fpm
@@ -155,11 +157,11 @@ All of these are optional fields of `app.build`. The first seven can be given as
 
 | Setting | What it sets | Values | When left out |
 |---|---|---|---|
-| `phpRuntime` | the runtime | `frankenphp`, `frankenphp-octane`, `php-fpm` | `frankenphp` |
-| `phpSwooleExtension` | Swoole's extension (only with `swoole`) | `swoole`, `openswoole` | |
+| `phpRuntime` | the runtime | `frankenphp`, `frankenphp-octane`, `php-fpm`, `swoole`, `roadrunner` | `frankenphp` |
+| `phpSwooleExtension` | Swoole's extension (only with `swoole`) | `swoole`, `openswoole` | the one the app's Composer packages require, else `swoole` |
 | `phpWorkers` | web workers (PHP-FPM's `pm.max_children`) | 1 to 256 | sized at start |
 | `phpTaskWorkers` | Octane's task workers (only with `swoole`) | 0 to 256 | 0 |
-| `phpMaxRequests` | requests a worker serves before it is replaced | 1 to 1,000,000 | 500 with `frankenphp-octane`; never with `php-fpm` |
+| `phpMaxRequests` | requests a worker serves before it is replaced | 1 to 1,000,000 | 500 with Octane; never with `php-fpm` or a plain PHP app on `roadrunner` |
 | `phpMemoryLimitMb` | PHP's `memory_limit`, in MB | 32 to 16384 | 256 |
 | `phpRequestTimeoutSeconds` | the longest a request may run | 1 to 3600 | 60 |
 | `phpVersion` | the image's PHP version | `8.2`, `8.3`, `8.4`, `8.5` | from Composer's files |
@@ -189,8 +191,11 @@ The result is at least 1 and at most 256.
 |---|---|---|---|
 | `php-fpm` | 4 | 224 MiB | 80 MiB |
 | `frankenphp-octane` | 2 | 256 MiB | 96 MiB |
+| `swoole` | 2 | 224 MiB | 80 MiB |
+| `roadrunner` | 2 | 96 MiB | 128 MiB |
 
-The reserve is for the server process, the shared OPcache and the system. Where the container has
+The reserve is for the server process, the shared OPcache and the system. RoadRunner's workers each
+have an OPcache of their own, which is in the memory per worker instead. Where the container has
 no limit of its own, the sizer uses 2 CPUs and 512 MiB. A PHP-FPM app in a container with 2 CPUs
 and 1024 MiB gets 8 workers: the CPUs allow 8, the memory 10.
 
@@ -240,7 +245,7 @@ Cloud the platform bounds the timeout; see [Managed clouds](#managed-clouds).
 
 ## Laravel
 
-Both `frankenphp-octane` and `php-fpm` serve a Laravel app. Its production settings and its
+Every runtime on this page serves a Laravel app. Its production settings and its
 `APP_KEY` are as described under
 [Production settings](builders.md#production-settings-for-rails-laravel-symfony-and-wordpress).
 
@@ -256,10 +261,11 @@ Both `frankenphp-octane` and `php-fpm` serve a Laravel app. Its production setti
   app's trusted proxies are not the private ranges those proxies use, and names the line to set.
 - **Workers, Horizon, the scheduler and the release command** run from the same image. They get
   the same checks and environment and run their own command, without the web server's steps.
-- **Octane.** OpsCrew starts FrankenPHP itself rather than through `php artisan octane:start`, so
-  a request in flight when the container stops is allowed to finish. The app needs no
-  `public/frankenphp-worker.php`; the build adds Octane's own when there is none. The build fails
-  with a plain message when `laravel/octane` is not in `composer.json`.
+- **Octane.** OpsCrew starts FrankenPHP, Swoole or RoadRunner itself rather than through
+  `php artisan octane:start`, so a request in flight when the container stops is allowed to finish.
+  On FrankenPHP the app needs no `public/frankenphp-worker.php`; the build adds Octane's own when
+  there is none. The app must have `laravel/octane` in `composer.json`; on FrankenPHP and Swoole the
+  build says so when it doesn't.
 
 ## Symfony
 
@@ -464,22 +470,56 @@ nginx serves `xmlrpc.php`, because Jetpack and WordPress's mobile apps use it.
 
 ## Swoole and RoadRunner
 
-`swoole` and `roadrunner` are not available in this release. `--set build.phpRuntime=swoole` is
-refused with:
+Both keep a Laravel app booted between requests, as Octane on FrankenPHP does. Choose the one your
+app's Octane already uses. OpsCrew's images of both are tested with Docker on amd64 and arm64, but
+have not served a live server yet.
 
-```text
-"swoole" is not available in this release yet: its smoke tests have not passed on amd64 and arm64
+### Laravel Octane on Swoole
+
+```bash
+npx opscrew design --set build.phpRuntime=swoole
 ```
 
-A Laravel app whose Octane is set to Swoole or RoadRunner is still deployed. Design says that
-Railpack serves it with FrankenPHP, without Octane, until then. `phpSwooleExtension` and
-`phpTaskWorkers` are only for `swoole`, so they are refused too.
+- **Swoole or OpenSwoole.** `phpSwooleExtension` chooses the extension. When the app's Composer
+  packages require one of them (`ext-swoole` or `ext-openswoole`), design takes that one, and
+  refuses the other, since PHP can't load both. OpsCrew has no OpenSwoole for PHP 8.2: set
+  `phpVersion` to 8.3 or later, or use `swoole`.
+- **`config/octane.php` needs `state_file`.** Octane publishes it since version 2.18. An app whose
+  file is older gets a warning from design, and `npx opscrew adapt` shows the line to add. Without
+  it the container doesn't start, and its log says why.
+- **`swoole.options` in that file win** over the options OpsCrew sets. If yours set
+  `max_wait_time` or `reload_async`, a deploy may cut requests short; adapt proposes the values to
+  use.
+- **Task workers** are off, and Octane's `tick` with them, unless you set `phpTaskWorkers`. An app
+  that uses `Octane::concurrently()` or Octane's ticks needs at least one.
+- **Swoole takes its whole drain to stop,** even with no request in progress: the request timeout,
+  or `deploy.drainSeconds` when that is longer. A normal deploy already serves from the new copy by
+  then. A `recreate` deploy, which an app with SQLite gets, holds every request for that long, and
+  design warns with the figures. OpenSwoole stops as soon as its requests finish.
+- **Files in `public/`** are sent by the same PHP workers that serve requests, so each asset a page
+  loads takes a worker while it is sent. Swoole sends a file itself, without a worker's PHP code,
+  when `enable_static_handler` is on and `document_root` names the folder. OpsCrew sets neither: set
+  both under `swoole.options`, or put a CDN in front of the app.
 
-One thing to know before Swoole arrives. Octane on Swoole sends the files in `public/` from the
-same PHP workers that serve requests, so each asset a page loads takes a worker while it is sent.
-Swoole sends a file itself, without a worker's PHP code, when `enable_static_handler` is on and
-`document_root` names the folder. OpsCrew's Swoole image sets neither. An app can set both under
-`swoole.options` in its `config/octane.php`, which win over the options OpsCrew sets.
+### RoadRunner
+
+```bash
+npx opscrew design --set build.phpRuntime=roadrunner
+```
+
+- **OpsCrew's own RoadRunner.** The image has RoadRunner 2025.1 at a pinned version.
+  `npx opscrew adapt` refuses an `rr` program committed to the repository: remove it from git. One
+  that Octane downloaded and git ignores is fine.
+- **Its PHP packages.** A Laravel app needs `spiral/roadrunner-http`; adapt warns when
+  `composer.lock` doesn't have it, or has a version made for RoadRunner 2.x, and names the command
+  that fixes it.
+- **Your own `.rr.yaml`** is kept, with OpsCrew's settings over it: the address, the number of
+  workers, the timeouts, the control port on the container's own loopback address and, for Octane,
+  its worker and `public/`. It must be `version: "3"` and in one file, without `include`.
+- **A plain PHP app** needs an `.rr.yaml` that names its worker (`server.command`). Without one,
+  design refuses the runtime.
+- **Files in `public/`** of a Laravel app are sent by RoadRunner itself, never by a PHP worker, and
+  never a `.php` or `.htaccess` file.
 
 ## Managed clouds
 
@@ -517,11 +557,13 @@ In both cases the other way out is a server target, chosen in `npx opscrew inter
 - **Cloud Run** bounds it by the service's request timeout, 300 seconds, not by its 10 seconds:
   Cloud Run lets requests already in progress finish before it stops the container.
 - **The 60-second default is lowered where it doesn't fit.** On Container Apps a request may run
-  30 seconds, or 28 with PHP-FPM, whose supervisor needs 2 seconds to stop nginx and PHP-FPM in
-  order. Design prints the figure and how to choose another.
-- **PHP-FPM with your own timeout** on ECS Fargate or Container Apps gets a warning when the
-  timeout plus those 2 seconds is more than the container gets. Lower it to the figure the
+  30 seconds, or 28 with PHP-FPM, Swoole and RoadRunner, which need up to 2 seconds of that to
+  stop. Design prints the figure and how to choose another.
+- **Your own timeout with one of those three** on ECS Fargate or Container Apps gets a warning when
+  the timeout plus those 2 seconds is more than the container gets. Lower it to the figure the
   warning gives to avoid a cut-off request.
+- **Swoole on Cloud Run** may be killed after Cloud Run's 10 seconds, because it waits longer than
+  that before it stops. Cloud Run has let the requests in progress finish by then.
 
 ### Symfony's `DEFAULT_URI`
 
@@ -541,9 +583,10 @@ Lines from OpsCrew's entrypoint start with `opscrew:`.
 
 | Message | What to do |
 |---|---|
-| `"swoole" is not available in this release yet` | Choose `frankenphp`, `frankenphp-octane` or `php-fpm`. |
 | `--set build.… names no build setting opscrew design takes` | Only the first seven settings take `--set`. Set the others in `opscrew/declared.yaml`. |
 | `… is "frankenphp-octane", which serves only a Laravel app` | Choose the runtime the message names, usually `php-fpm`. |
+| `… is "roadrunner", which serves a plain PHP app only with the app's own .rr.yaml` | Commit the app's `.rr.yaml`, or choose another runtime. |
+| `The app requires the PHP extension openswoole …: the two can't be loaded together` (or `swoole`) | Set `phpSwooleExtension` to the extension the message names, or remove the other from `composer.json`. |
 | `… only for a PHP runtime OpsCrew writes the Dockerfile for` | Choose a runtime with `--set build.phpRuntime=…`, or remove the setting. |
 | `You chose builder …, but phpRuntime … runs only in the Dockerfile OpsCrew writes` | Set `app.build.builder` to `generated-dockerfile`, or remove `phpRuntime`. |
 | `OpsCrew can't build the image … needs on PHP …` | An extension has no pin. Ask for it in an issue naming the extension and PHP version. Meanwhile build with your own Dockerfile, or remove the extension from `composer.json`. |
@@ -560,7 +603,9 @@ Lines from OpsCrew's entrypoint start with `opscrew:`.
 | `php artisan config:cache failed` (or `route:cache`, `event:cache`) | Fix the error above that line, or set `phpConfigCache: false`. |
 | `php bin/console cache:warmup failed` | Fix the error above that line. |
 | `php-fpm did not open /tmp/php-fpm.sock within 30 seconds` | PHP-FPM's own errors are above that line. |
-| `phpRuntime "frankenphp-octane" needs laravel/octane` (in the build) | Run `composer require laravel/octane` and commit. |
+| `phpRuntime "frankenphp-octane" needs laravel/octane`, or `The app doesn't install laravel/octane` (in the build) | Run `composer require laravel/octane` and commit. |
+| `config/octane.php has no state_file` | Add the line `npx opscrew adapt` shows, or publish the file again: `php artisan vendor:publish --tag=octane-config --force`. |
+| `the app could not boot to write the state file of Octane` | Fix the error above that line. |
 
 ### It runs, but something is off
 
