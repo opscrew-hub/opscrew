@@ -231,6 +231,8 @@ export interface PoolTrouble {
 export interface PoolRoundInput {
   recipe: PoolRecipe;
   api: ServerPoolApi;
+  /** The provider's name for people; the recipe has its id. */
+  providerName?: string | undefined;
   /** `pool.wanted` and `pool.slots` as they are now; undefined when they can't be read. */
   wanted: string | undefined;
   slots: string | undefined;
@@ -300,6 +302,7 @@ const HAS_SERVER: readonly PoolSlotState[] = [
  */
 export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResult> {
   const { recipe, api, run } = input;
+  const at = input.providerName ?? recipe.provider;
   const result: PoolRoundResult = {
     again: false,
     troubles: [],
@@ -324,7 +327,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
   } catch (error) {
     refuse(
       "list",
-      `The pool's servers at ${recipe.provider} can't be listed, so none is made or deleted: ${why(error)}`,
+      `The pool's servers at ${at} can't be listed, so none is made or deleted: ${why(error)}`,
     );
     return result;
   }
@@ -335,7 +338,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
   if (now === undefined) {
     refuse(
       "time",
-      `${recipe.provider} doesn't say what time it is, and the clock of app may be wrong, so no server is deleted.`,
+      `${at} doesn't say what time it is, and the clock of app may be wrong, so no server is deleted.`,
     );
   }
   if (wanted === undefined && allServers.length > 0) {
@@ -443,8 +446,8 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
           refuse(
             `create:${name}`,
             givenUp
-              ? `The server made for ${name} never answered, so it is deleted and made again later. If this comes back, look at its console at ${recipe.provider}.`
-              : `The server made for ${name} wasn't ready after ${READY_WITHIN_SEC / 60} minutes, so it is deleted and made again later. If this comes back, look at ${recipe.provider}'s status page.`,
+              ? `The server made for ${name} never answered, so it is deleted and made again later. If this comes back, look at its console at ${at}.`
+              : `The server made for ${name} wasn't ready after ${READY_WITHIN_SEC / 60} minutes, so it is deleted and made again later. If this comes back, look at ${at}'s status page.`,
           );
         }
         deletes.push(slot);
@@ -467,20 +470,20 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
         } else if (slot.state === "down") {
           refuse(
             `down:${name}`,
-            `The server of ${name} was made and doesn't run. OpsCrew keeps it, as a copy may have work there. Start it at ${recipe.provider}, or delete it there: a new one is made when it is needed.`,
+            `The server of ${name} was made and doesn't run. OpsCrew keeps it, as a copy may have work there. Start it at ${at}, or delete it there: a new one is made when it is needed.`,
           );
         }
       }
       if (servers.length > 1) {
         refuse(
           `twice:${name}`,
-          `${recipe.provider} has ${servers.length} servers for ${name}. OpsCrew deletes them once ${name} isn't needed. To end it sooner, delete at ${recipe.provider} the one without the app.`,
+          `${at} has ${servers.length} servers for ${name}. OpsCrew deletes them once ${name} isn't needed. To end it sooner, delete at ${at} the one without the app.`,
         );
       }
       if (!spoken && wanted?.remove !== true) {
         refuse(
           `stranger:${name}`,
-          `${name} is a server of this pool that the approved plan doesn't have. OpsCrew keeps it, as a copy may run there, and it costs money. If nothing you need runs on it, delete it at ${recipe.provider}.`,
+          `${name} is a server of this pool that the approved plan doesn't have. OpsCrew keeps it, as a copy may run there, and it costs money. If nothing you need runs on it, delete it at ${at}.`,
         );
       } else if (
         own !== undefined &&
@@ -488,7 +491,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       ) {
         refuse(
           `other:${name}`,
-          `The server of ${name} is a ${server.serverType} in ${server.location}, and the approved plan has a ${own.serverType} in ${recipe.location}. It is made anew once it isn't needed. To change it sooner, delete it at ${recipe.provider}.`,
+          `The server of ${name} is a ${server.serverType} in ${server.location}, and the approved plan has a ${own.serverType} in ${recipe.location}. It is made anew once it isn't needed. To change it sooner, delete it at ${at}.`,
         );
       }
       continue;
@@ -571,7 +574,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       if (remains.length > 0) {
         unfinished(
           `delete:${name}`,
-          `The server of ${name} is being deleted, and ${recipe.provider} still lists ${remains.map((r) => (r.kind === "address" ? "an address" : `a ${r.kind}`)).join(" and ")} of it. If it stays, delete it at ${recipe.provider}: it costs money.`,
+          `The server of ${name} is being deleted, and ${at} still lists ${remains.map((r) => (r.kind === "address" ? "an address" : `a ${r.kind}`)).join(" and ")} of it. If it stays, delete it at ${at}: it costs money.`,
         );
         continue;
       }
@@ -582,7 +585,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     } catch (error) {
       refuse(
         `delete:${name}`,
-        `The server of ${name} couldn't be deleted, and is tried again every minute: ${why(error)} If it stays, delete it at ${recipe.provider}: it costs money.`,
+        `The server of ${name} couldn't be deleted, and is tried again every minute: ${why(error)} If it stays, delete it at ${at}: it costs money.`,
       );
     }
   }
@@ -664,10 +667,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     }
     if (price === undefined) {
       if (!recipe.apiPrices) return;
-      throw new Refusal(
-        "refused-budget",
-        `${recipe.provider} gave no price for a ${own.serverType}.`,
-      );
+      throw new Refusal("refused-budget", `${at} gave no price for a ${own.serverType}.`);
     }
     if (price.currency !== approved.currency || !(price.amount <= approved.amount)) {
       throw new Refusal(

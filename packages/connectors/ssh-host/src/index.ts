@@ -733,6 +733,16 @@ export {
   planUptimeReport,
 } from "./plan";
 export {
+  POOL_CONTROLLER_VERSION,
+  POOL_SLOTS_FILE,
+  POOL_WANTED_FILE,
+  poolControllerStep,
+  poolRecipePath,
+  poolRecipeText,
+  poolTimer,
+  renderPoolScript,
+} from "./pool-controller";
+export {
   ColdRestoreIdentitySchema,
   coldPostgresWriterCheck,
   type PostgresColdFence,
@@ -839,6 +849,8 @@ export {
   type DesiredDnsUpdater,
   type DesiredHost,
   type DesiredPlatformRunner,
+  type DesiredPool,
+  DesiredPoolSchema,
   type DesiredRunner,
   type DesiredRunnerHost,
   type DesiredUptimeReport,

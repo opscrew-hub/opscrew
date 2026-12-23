@@ -15,6 +15,7 @@ import { type PoolRecipe, PoolRecipeSchema, runPoolRound } from "./pool";
 /** A provider's definition, as far as the pool needs it. */
 export interface PoolProvider {
   readonly id: string;
+  readonly displayName?: string | undefined;
   serverPool?(options: ServerPoolOptions): ServerPoolApi;
 }
 
@@ -138,6 +139,7 @@ export async function poolProgram(
   }
 
   const round = await runPoolRound({
+    providerName: provider.displayName,
     recipe,
     api,
     wanted: file("wanted"),

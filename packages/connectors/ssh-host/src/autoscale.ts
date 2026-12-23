@@ -50,6 +50,7 @@ import {
 } from "./copy-control";
 import { CONTROLLER_DECISION_BUNDLE, CRASH_LOOP_SCRIPT, CRASH_LOOP_USER } from "./crash-loop";
 import { type AutoscaleFacts, AutoscaleFactsSchema, type HostFacts } from "./facts";
+import { POOL_INSPECT_SNIPPET, parsePoolFacts, poolControllerStep } from "./pool-controller";
 import { type HostPrivilege, PINNED_IMAGE_RE, readAsRoot } from "./privilege";
 import { buildScript } from "./shell";
 import type { StepScripts } from "./steps";
@@ -1152,6 +1153,7 @@ for a in $apps; do
   if systemctl is-active --quiet "opscrew-autoscale@$a.timer" 2>/dev/null; then ac=yes; fi
   echo "app $a timer $en $ac"
 done
+${POOL_INSPECT_SNIPPET}
 `.trim();
 
 function parseHashedFile(rest: string): { mode: string; owner: string; sha256: string } | null {
@@ -1228,6 +1230,7 @@ export function parseAutoscaleFacts(text: string): AutoscaleFacts {
     service,
     timer,
     instances: [...instances.values()].sort((a, b) => a.app.localeCompare(b.app)),
+    pool: parsePoolFacts(text),
   });
 }
 
@@ -1604,6 +1607,17 @@ export function autoscaleUndoStep(facts: HostFacts): HostStep | undefined {
   };
 }
 
+/** The step that installs the pool's program; undefined for copies on servers that stay. */
+export function poolStepOf(
+  facts: AutoscaleFacts | undefined,
+  app: string,
+  desired: DesiredAutoscale,
+): HostStep | undefined {
+  const { environment, nodeImage, pool } = desired;
+  if (pool === undefined) return undefined;
+  return poolControllerStep(facts, { app, environment, nodeImage, desired: pool });
+}
+
 /** Options for {@link planAutoscale}. */
 export interface PlanAutoscaleOptions {
   app: string;
@@ -1617,18 +1631,18 @@ export interface PlanAutoscaleOptions {
 /** Builds a standalone hash-bindable {@link HostPlan} installing, updating, or removing `autoscale`. */
 export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
   AppNameSchema.parse(options.app);
-  const step = autoscaleStep(
-    options.facts,
-    options.app,
-    options.remove === true ? undefined : options.desired,
-    options.planCopies,
-  );
+  const desired = options.remove === true ? undefined : options.desired;
+  const steps = [
+    // First, so the controller finds what the pool has from its first run on.
+    desired === undefined ? undefined : poolStepOf(options.facts, options.app, desired),
+    autoscaleStep(options.facts, options.app, desired, options.planCopies),
+  ].filter((step): step is HostStep => step !== undefined);
   return {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,
     purpose: "setup",
     app: options.app,
     findings: [],
-    steps: step === undefined ? [] : [step],
+    steps,
   };
 }
 

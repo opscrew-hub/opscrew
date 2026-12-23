@@ -13,7 +13,7 @@ import {
 import { z } from "zod";
 import { addonTaken, alloyLegacyBlocked, keyFingerprint, ownerGone } from "./addons";
 import { needsEnvOf, type SharedAlloyMeta, SharedAlloyMetaSchema } from "./alloy-shared";
-import { autoscaleStep, autoscaleTeardownStep, autoscaleUndoStep } from "./autoscale";
+import { autoscaleStep, autoscaleTeardownStep, autoscaleUndoStep, poolStepOf } from "./autoscale";
 import {
   ADDON_KINDS,
   ADDON_NAMES,
@@ -326,6 +326,7 @@ const APP_STEPS: ReadonlySet<HostStepId> = new Set([
   "app-record",
   "dns-updater",
   "crash-loop",
+  "pool",
   "autoscale",
   "drills",
   "data-volume",
@@ -2626,6 +2627,9 @@ export function planHost(
       : buildGameAgentStep(d.app, d.gameAgent, ctx.facts.gameAgentBounds?.[d.app]),
     copyControl.step,
     crashLoopStep(ctx.facts.crashLoop, d.app, d.crashLoop),
+    d.autoscaleApart === true || d.autoscale === undefined
+      ? undefined
+      : poolStepOf(ctx.facts.autoscale, d.app, d.autoscale),
     d.autoscaleApart === true
       ? undefined
       : autoscaleStep(ctx.facts.autoscale, d.app, d.autoscale, d.planCopies),

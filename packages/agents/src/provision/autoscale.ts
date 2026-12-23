@@ -197,8 +197,8 @@ export function autoscalePricingOf(
 }
 
 /**
- * {@link autoscalePricingOf} for web copies on demand. The controller counts `app` as one of the
- * copies, so its share comes off the fixed cost.
+ * {@link autoscalePricingOf} for web copies on demand: what they can cost comes on top of the rest,
+ * `app`'s server among it, so that every copy together is exactly the most the design quoted.
  */
 function onDemandPricingOf(
   plan: Pick<DeployPlan, "app" | "processes" | "cost" | "scaling">,
@@ -216,17 +216,16 @@ function onDemandPricingOf(
       { hint: "Run `opscrew design`, which adds them, then try again." },
     );
   }
-  // Every web server has the same type.
-  const each = { amount: most.amount / web.length, currency: most.currency };
-  const unitMonthlyCost = convertMoneyUp(each, currency).amount;
+  const all = convertMoneyUp(most, currency).amount;
   const { amount, asOf } = poolCostOf(plan, currency, nowIso);
   return {
     pricing: {
       billing: "per-copy",
       provider: pool.provider,
       serverType: first.serverType,
-      unitMonthlyCost,
-      fixedMonthlyCost: roundCents(Math.max(0, amount - unitMonthlyCost * (1 + web.length))),
+      // Every web server has the same type. Not rounded, or their sum could pass the quote.
+      unitMonthlyCost: all / web.length,
+      fixedMonthlyCost: roundCents(Math.max(0, amount - all)),
       currency,
       asOf: [asOf, first.hourlyPrice.asOf.slice(0, 10)].sort()[0] ?? asOf,
     },
