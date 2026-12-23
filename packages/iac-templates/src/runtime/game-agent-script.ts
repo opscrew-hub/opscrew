@@ -728,12 +728,15 @@ async function handleControl(bounds, request, requestId) {
     });
     controlDispatchers.set(bounds, dispatch);
   }
-  return await dispatch({
-    requestId,
-    controlId: request.controlId,
-    controlVersion: request.controlVersion,
-    args: request.args,
-  });
+  // Whatever the control answers passes the redactor: an action's own error text, an echoed value.
+  return redactValue(
+    await dispatch({
+      requestId,
+      controlId: request.controlId,
+      controlVersion: request.controlVersion,
+      args: request.args,
+    }),
+  );
 }
 
 // The hello's controls and RCON (spec FR-9144): the granted controls this agent can run, by id and

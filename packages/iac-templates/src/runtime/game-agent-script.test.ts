@@ -2459,6 +2459,17 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       ]);
     });
 
+    it("passes every control's reply through the redactor", async () => {
+      const agent = await loadControls();
+      const params = { note: { type: "string", pattern: "^[A-Za-z0-9]+$", maxLength: 64 } };
+      const reply = await agent.handleAction(
+        controlsBounds(19999, { controls: [{ ...PING, params }] }),
+        control("c-3", "gamesrv.ping", 2, { note: PASSWORD }),
+      );
+      expect(reply).toMatchObject({ ok: true, args: { note: "[REDACTED]" } });
+      expect(read("audit.jsonl")).not.toContain(PASSWORD);
+    });
+
     it("routes the dialect's moderation handlers to its RCON: the roster, then a kick after a fresh roster", async () => {
       const game = await rosterGame();
       const agent = await loadControls();
@@ -2486,6 +2497,7 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
         handler: "players.list",
         outcome: "ok",
         receipt: "answered",
+        answerLength: ROSTER_TEXT.length,
         args: {},
       });
 
@@ -2495,6 +2507,7 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
         ok: true,
         requestId: "m-2",
         receipt: "acknowledged",
+        note: "The game took the command without saying what it did; read the roster to confirm.",
         controlId: "players.boot",
         controlVersion: 3,
       });
@@ -2536,7 +2549,7 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
         controlId: "players.boot",
         controlVersion: 3,
       });
-      expect(kick.error).toContain("read the roster before trying again");
+      expect(kick.error).toContain("may have run; read the roster first");
       await vi.waitFor(() => expect(game.received).toContain("@logout"));
       expect(game.received.filter((line) => line.startsWith("#kick"))).toEqual(["#kick 3"]);
       expect(audit().at(-1)).toMatchObject({

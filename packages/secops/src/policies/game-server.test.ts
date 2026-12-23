@@ -571,7 +571,8 @@ describe("evaluateGameServerPolicies with console: rcon (ADR 0043, 2026-12-11 am
         title: "Game-server RCON port stays off the public ports",
         severity: "critical",
         passed: true,
-        message: "RCON's port 25575/tcp is reached only on the game-server agent's private network.",
+        message:
+          "RCON's port 25575/tcp is reached only on the game-server agent's private network.",
         resource: "gameServer.agent",
       },
       {

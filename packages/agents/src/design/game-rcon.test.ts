@@ -69,12 +69,13 @@ const design = (deps: TestPhaseDeps) => runDesign(deps, { catalog: euCatalog() }
 const passwords = (plan: DeployPlan) =>
   plan.app.env.filter((variable) => variable.name === "RCON_PASSWORD");
 
-/** The summary's line for controls and RCON, or `undefined`. */
+/** The summary's line for controls and RCON, without its level, or `undefined`. */
 const controlsLine = (deps: TestPhaseDeps) =>
   deps.reporter
     .text()
     .split("\n")
-    .find((line) => line.includes(LINE));
+    .find((line) => line.includes(LINE))
+    ?.replace(/^info: /, "");
 
 /** A design's plan.yaml with a Docker game whose agent has `agent`'s fields. */
 async function dockerPlan(agent: Record<string, unknown>): Promise<TestPhaseDeps> {

@@ -1,4 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation in expected contents, not JavaScript templates.
+import { readFileSync } from "node:fs";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   DEFAULT_GAME_DATA_DIR,
