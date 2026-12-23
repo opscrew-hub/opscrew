@@ -217,6 +217,20 @@ describe("arma-reforger parsers (synthetic R4 fixtures pending T9110)", () => {
       });
     });
 
+    it("keeps the other players listed when one has an empty name", () => {
+      expect(
+        parseArmaReforgerPlayers(
+          `Players on server:\n1 ; ${SYNTHETIC_UUID_1} ; \n2 ; ${SYNTHETIC_UUID_1} ; Bob`,
+        ),
+      ).toEqual({
+        ok: true,
+        players: [
+          { playerId: 1, name: "" },
+          { playerId: 2, name: "Bob" },
+        ],
+      });
+    });
+
     it("treats a newline inside a name as ambiguous", () => {
       expect(
         parseArmaReforgerPlayers(playersAnswer([{ playerId: 1, name: "Two\nLines" }])),

@@ -2632,6 +2632,16 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       ]);
     });
 
+    for (const pattern of ["^(?i:a|A)+$", "^(?-i:a)$", "^(?i-s:a)$"]) {
+      it(`refuses the flag switch in ${JSON.stringify(pattern)}`, () => {
+        expect(paramIssues({ type: "string", pattern, maxLength: 16 })).toEqual([
+          expect.stringMatching(
+            /^controls\.0\.params\.count\.pattern: switches flags inside a group/,
+          ),
+        ]);
+      });
+    }
+
     for (const pattern of [
       "^(a+)+$",
       "^(?:[a-z]*-?)*$",
@@ -2664,6 +2674,9 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       "^(?:red|blue|green)$",
       "^(?:ab|c)+$",
       "^[(+)*|]+\\)+\\|$",
+      // Neither opens a group: a class, and an optional parenthesis.
+      "^[(?i:]+$",
+      "^\\(?i:$",
     ]) {
       it(`takes the pattern ${JSON.stringify(pattern)}`, () => {
         expect(paramIssues({ type: "string", pattern, maxLength: 64 })).toEqual([]);
