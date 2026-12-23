@@ -56,7 +56,12 @@ import { inEnvironment } from "../promote/__fixtures__/world";
 import { linuxGsmPortsOf } from "../provision/linuxgsm";
 import type { DeployFilesProposal } from "../retarget/steps";
 import { generatedValuesFile } from "../shared/app-secrets";
-import { createTestPhaseDeps, FakeGitHub, FakeRegistry, ScriptedApprovalHandler } from "../testing";
+import {
+  createTestPhaseDeps,
+  FakeGitHub,
+  FakeImageRegistry,
+  ScriptedApprovalHandler,
+} from "../testing";
 import {
   createFakeA2sSockets,
   DISTINCTIVE_SERVER_NAME,
@@ -1880,7 +1885,7 @@ describe("T9211: Review hardening — Blocking #1-#7 & Non-blocking #1-#5", () =
     expect((await runGameMigration(h.deps, h.buildOptions())).outcome).toBe("pr-pending");
     h.mergeDockerPrAndRunHeldDeploy();
 
-    const registry = new FakeRegistry();
+    const registry = new FakeImageRegistry();
     const commit = "1".repeat(40);
     const runs: { ref: string; inputs?: Record<string, string> | undefined }[] = [];
     const base = h.buildOptions();

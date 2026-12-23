@@ -1093,7 +1093,8 @@ describe.skipIf(!findExecutable("git"))("a promotion during a Cloudflare move", 
       },
       elicit: () => ({ action: "accept", content: {} }),
     });
-    const reply = await h.call(tool);
+    const plans = tool === "opscrew_apply" ? { cloudflarePlanHash: "cd".repeat(32) } : {};
+    const reply = await h.call(tool, plans);
     expect(textOf(reply)).toContain("The deploys of shop/prod stay paused.");
     expect(textOf(reply)).toContain("run `npx opscrew provision` in their terminal");
     expect(textOf(reply)).not.toContain("merge the pull request to deploy");

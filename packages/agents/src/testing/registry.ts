@@ -19,7 +19,7 @@ export interface FakeBuild {
  * GHCR and GitHub's records of the runs that built its images, as a promoted environment's
  * deploys read them: each image's commit tag, provenance and platforms, and each run's source.
  */
-export class FakeRegistry {
+export class FakeImageRegistry {
   /** The image's tags on GHCR: tag → digest. */
   readonly tags = new Map<string, string>();
   readonly facts = new Map<string, ImageFacts>();

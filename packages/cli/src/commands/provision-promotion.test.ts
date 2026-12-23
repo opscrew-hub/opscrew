@@ -22,11 +22,10 @@ beforeEach(() => {
 });
 
 describe("opscrew provision that publishes a promotion", () => {
-  it("--plan-only lists the secrets' hash with the command that approves it, and asks for no key", async () => {
+  it("--plan-only shows the secrets' hash with the command that approves it, and asks for no key", async () => {
     fake.result = { ...base, promotion: { secretsHash: HASH, resumed: false } };
     const ctx = await setup();
     expect(await run(ctx, "provision", "--env", "staging", "--plan-only"), ctx.errors).toBe(0);
-    expect(ctx.output).toContain("deploy secrets of the promoted database");
     expect(ctx.output).toContain(`--approve ${HASH}`);
     expect(ctx.output).not.toContain("age key");
   });

@@ -37,7 +37,7 @@ import {
 } from "./deploy";
 import { createTestPhaseDeps, ScriptedApprovalHandler } from "./deps";
 import { createPagesProject, fakeGithubPages, PAGES_REPO } from "./pages";
-import { FakeRegistry, type PromotedWorkflow } from "./registry";
+import { FakeImageRegistry, type PromotedWorkflow } from "./registry";
 import { sitePlan } from "./serverless";
 import { plainState } from "./state";
 
@@ -198,7 +198,7 @@ export class SiteGitHub extends FakeGitHub implements RetargetGitHubApi {
   /** How the run ends; its deploy job runs only when it succeeds. */
   conclusion = "success";
   /** The app's images on GHCR, and the runs that built them or the site. */
-  readonly registry = new FakeRegistry();
+  readonly registry = new FakeImageRegistry();
   /** Set for a promoted environment: what its workflow asks of each run. */
   promoted: PromotedWorkflow | undefined;
   /** The inputs of each run started, in order. */

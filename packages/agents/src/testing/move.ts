@@ -78,7 +78,7 @@ import { MemoryReporter, ScriptedRunner } from "./deps";
 import { FakeFirewalls, fakeWantedFirewall } from "./firewalls";
 import { firstAppLook } from "./other-apps";
 import { type FakePortainer, fakeCertificate, fakePortainer } from "./portainer";
-import { FakeRegistry, type PromotedWorkflow } from "./registry";
+import { FakeImageRegistry, type PromotedWorkflow } from "./registry";
 import { noProviderSchemas, plainStateResources } from "./state";
 
 export { HOST_KEY, SERVER_IPV4 as OLD_IPV4, SERVER_IPV6 as OLD_IPV6 };
@@ -1205,7 +1205,7 @@ export class FakeMoveGitHub extends FakeGitHub implements RetargetGitHubApi {
   /** The runs wait for a required reviewer first (they tell `onWaiting`). */
   reviewer = false;
   /** The app's images on GHCR and the runs that built them. */
-  readonly registry = new FakeRegistry();
+  readonly registry = new FakeImageRegistry();
   /** Set for a promoted environment: what its workflow asks of each run. */
   promoted: PromotedWorkflow | undefined;
   #inputs: Record<string, string> = {};

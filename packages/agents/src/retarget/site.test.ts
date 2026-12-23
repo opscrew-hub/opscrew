@@ -170,7 +170,11 @@ describe("retarget for a site: the refusals, before any change", () => {
       ...sitePlan({ provider: "github-pages", deployed: true }),
       environment: { deploySource: { from: "promote", source: "staging" } },
     });
-    const error = await refusal(await project(plan), { to: "cloudflare-workers" }, plan);
+    const deps = await project(plan);
+    const staging = environmentPaths(deps.paths, "staging");
+    await mkdir(dirname(staging.files.plan), { recursive: true });
+    await writeArtifact("plan", staging.files.plan, sitePlan({ environment: "staging" }));
+    const error = await refusal(deps, { to: "cloudflare-workers" }, plan);
     expect(error.message).toContain("takes only promotions");
     expect(error.message).toContain("Nothing was changed.");
     expect(error.hint).toContain("opscrew env set prod --from <branch>");

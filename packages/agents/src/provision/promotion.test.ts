@@ -106,7 +106,11 @@ async function movingWorld(
   });
   await writeRenderedFiles(
     w.root,
-    deploymentFiles(plan, { ...context, cloudflareRanges: [RANGE] }, values),
+    deploymentFiles(
+      plan,
+      { ...context, cloudflare: { zoneId: "b".repeat(32) }, cloudflareRanges: [RANGE] },
+      values,
+    ),
     { version: w.deps.version },
   );
   await w.git(w.root, "add", "-A", "opscrew", ".github");
