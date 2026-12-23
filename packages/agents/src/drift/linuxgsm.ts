@@ -2,7 +2,8 @@
  * Drift of a bare-metal LinuxGSM game server (feature 082, #398), read-only: its user, folders,
  * pinned `linuxgsm.sh`, systemd unit and native agent on the app's server, read as provision reads
  * them and compared with the host plan provision would apply. A Docker game server is checked for
- * a bare-metal service an earlier `runtime: linuxgsm` left there, which provision removes.
+ * a bare-metal service an earlier `runtime: linuxgsm` left there, which provision removes. So is a
+ * second app's game, on the server OpsCrew created for its first app (feature 094).
  */
 import {
   type HostPrivilege,
@@ -16,24 +17,79 @@ import {
   linuxGsmInstalled,
   linuxGsmJournalHelperPath,
   linuxGsmJournalSudoersPath,
+  linuxGsmPortsHelperPath,
   linuxGsmTmuxDir,
   linuxGsmUnitName,
   linuxGsmUnitPath,
   linuxGsmUser,
   probePrivilege,
 } from "@opscrew/connector-ssh-host";
-import { errorText } from "@opscrew/core";
+import { errorText, listText } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isCloudTarget, linuxGsmOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { hasGameMigration } from "../game-migrate";
-import { cloudLinuxGsmPlan } from "../provision/linuxgsm";
+import { cloudLinuxGsmPlan, linuxGsmPortsOf } from "../provision/linuxgsm";
 import { sharesOf } from "../provision/own";
+import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
 import { loginShell } from "../shared/servers";
 import type { ComponentStatusOptions } from "../status/run";
 import { AREA_TITLES, type HostDifference } from "./host";
 
 const PLAN = "opscrew/plan.yaml";
+
+/** The files a `linuxgsm` step's `portFiles` names, each once. */
+function portFileNames(portFiles: string): string[] {
+  const files = JSON.parse(portFiles) as { file: string }[];
+  return [...new Set(files.map((item) => item.file))];
+}
+
+/**
+ * What differs of the game's ports (feature 094) from the LinuxGSM `step`: its settings in
+ * LinuxGSM's config, the ones in its own config files with the helper that writes them, and, on a
+ * server OpsCrew created, its rules in ufw.
+ */
+function portDetails(app: string, step: HostStep, current: LinuxGsmFacts): string[] {
+  const { portVariables, portFiles, portsHelperSha256, ufwPublicPorts } = step.params;
+  const out: string[] = [];
+  if (typeof portVariables === "string" && current.portsBlock !== "in-place") {
+    out.push(
+      `The game's port settings in ${String(step.params.serverScript)}.cfg differ from ${PLAN}, which gives ${listText(portVariables.split(" "))}.`,
+    );
+  }
+  if (typeof portFiles === "string") {
+    if (current.portsHelperSha256 !== portsHelperSha256 || current.portsHelperStat !== "0:0:755") {
+      out.push(
+        `The helper that writes the game's ports in its config files (${linuxGsmPortsHelperPath(app)}) is missing, changed, or not root's with mode 755.`,
+      );
+    }
+    if (current.portsFiles === "change") {
+      out.push(
+        `The game's ports in its own config files (${listText(portFileNames(portFiles))}) differ from ${PLAN}.`,
+      );
+    } else if (current.portsFiles === "unknown") {
+      out.push(
+        `OpsCrew could not check the game's ports in its own config files (${listText(portFileNames(portFiles))}).`,
+      );
+    }
+  }
+  if (typeof ufwPublicPorts === "string") {
+    const wanted = ufwPublicPorts.split(" ").filter((port) => port !== "");
+    const closed = wanted.filter((port) => current.ufwOpen?.includes(port) !== true);
+    const stale = (current.ufwOwn ?? []).filter((port) => !wanted.includes(port));
+    if (closed.length > 0) {
+      out.push(
+        `The server's firewall (ufw) doesn't allow the game's public ${closed.length === 1 ? "port" : "ports"} ${listText(closed)}, so players can't connect there.`,
+      );
+    }
+    if (stale.length > 0) {
+      out.push(
+        `The server's firewall (ufw) still allows ${listText(stale)} for this game, which ${PLAN} no longer lists.`,
+      );
+    }
+  }
+  return out;
+}
 
 /** Why provision would apply the LinuxGSM `step`, from what the server has (`current`). */
 function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFacts): string[] {
@@ -93,13 +149,16 @@ function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFact
   ) {
     out.push("The sudoers rule or helpers of an older game agent are still there.");
   }
+  out.push(...portDetails(app, step, current));
   return out.length > 0 ? out : [`differs from ${PLAN}.`];
 }
 
 /**
  * What provision's bare-metal LinuxGSM host plan would change on a server that has `current`: the
  * game server's install (with its native agent) for `runtime: linuxgsm`, or the removal of a
- * service a Docker game server's server still has. Provision puts each back.
+ * service a Docker game server's server still has. Provision puts each back. What blocks the plan,
+ * such as a port setting in LinuxGSM's secrets file, is reported with its next step: provision
+ * changes nothing on the server until it is fixed.
  */
 export function linuxGsmDifferences(plan: DeployPlan, current: LinuxGsmFacts): HostDifference[] {
   // Feature 092 (FR-9270): during an active runtime migration, drift proposes no game step changes.
@@ -107,7 +166,13 @@ export function linuxGsmDifferences(plan: DeployPlan, current: LinuxGsmFacts): H
   const enabled = linuxGsmOf(plan) !== undefined;
   if (!enabled && !linuxGsmInstalled(current)) return [];
   const host = cloudLinuxGsmPlan(plan, current, { removing: !enabled });
-  return (host?.steps ?? [])
+  const blocking: HostDifference[] = (host?.findings ?? []).map((finding) => ({
+    area: "server",
+    title: "What OpsCrew found",
+    detail: `${finding.message} ${finding.hint}`,
+    restoredByProvision: false,
+  }));
+  const changes: HostDifference[] = (host?.steps ?? [])
     .filter((step) => step.state === "change")
     .flatMap((step) =>
       step.id === "linuxgsm"
@@ -129,13 +194,14 @@ export function linuxGsmDifferences(plan: DeployPlan, current: LinuxGsmFacts): H
             },
           ],
     );
+  return [...changes, ...blocking];
 }
 
 /**
  * Checks the bare-metal LinuxGSM game server on the app's server (a server the user owns as root
- * or with passwordless sudo, one OpsCrew created as deploy through Docker), read-only, for a game
- * server's environment. When the server of a LinuxGSM game server cannot be read, a note in `notes`
- * says why and the rest of the report stands.
+ * or with passwordless sudo; one OpsCrew created, a second app's too, as deploy through Docker),
+ * read-only, for a game server's environment. When the server of a LinuxGSM game server cannot be
+ * read, a note in `notes` says why and the rest of the report stands.
  */
 export async function linuxGsmDrift(
   deps: PhaseDeps,
@@ -146,8 +212,6 @@ export async function linuxGsmDrift(
   if (hasGameMigration(plan)) return [];
   const lgsm = linuxGsmOf(plan);
   if (lgsm === undefined && plan.gameServer === undefined) return [];
-  // A second app's server is the first app's, and provision installs no LinuxGSM there.
-  if (sharesOf(plan) !== undefined) return [];
   if (plan.target.provider !== "own" && !isCloudTarget(plan.target)) return [];
   const cannot = "OpsCrew could not compare the bare-metal LinuxGSM game server on the server.";
   try {
@@ -157,9 +221,10 @@ export async function linuxGsmDrift(
       APP_SERVER,
       services?.remote === undefined ? {} : { remote: services.remote },
     );
-    const probed: HostPrivilege | "sudo-password" | "none" = login.own
-      ? await probePrivilege(remote)
-      : "docker";
+    // A second app's login is deploy, as the first app's: root only through Docker.
+    const shared = sharesOf(plan) !== undefined;
+    const probed: HostPrivilege | "sudo-password" | "none" =
+      login.own && !shared ? await probePrivilege(remote) : "docker";
     if (probed === "sudo-password" || probed === "none") {
       if (lgsm !== undefined) {
         notes.push(`${cannot} Its login is not root and has no passwordless sudo.`);
@@ -171,7 +236,9 @@ export async function linuxGsmDrift(
       plan.app.name,
       lgsm?.serverScript,
       probed,
-      probed === "docker" ? IMAGES.caddy.ref : undefined,
+      shared ? SECOND_APP_ROOT_IMAGE : probed === "docker" ? IMAGES.caddy.ref : undefined,
+      // As provision reads them, so the ports are compared with the step's.
+      lgsm === undefined ? undefined : linuxGsmPortsOf(plan),
     );
     await deps.audit.append({
       kind: "remote-exec",

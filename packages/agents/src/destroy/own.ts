@@ -84,6 +84,7 @@ import { boundHostAdapter } from "../shared/host-plan";
 import { connectAndInspectOwnServer, inspectOwnHost } from "../shared/own-server";
 import { cloudServerName, extraCloudProviders, extraCloudServers } from "../shared/servers";
 import { readDeployPublicKey } from "../shared/ssh-keys";
+import { removedAppPortsLines } from "../status/other-apps";
 import {
   cancelDates,
   cancelFailedHint,
@@ -1610,6 +1611,8 @@ export async function destroyOwnServer(
     for (const resource of snapshotNames) await removeSnapshotRecord(deps, "destroy", resource);
   }
   remaining.push(...bucketStillListed(bucketDeleted), ...homeLeft, ...dnsLeft);
+  // A second app's public ports in the cloud firewall, which only the first app's plan closes.
+  if (removeApp) remaining.push(...(await removedAppPortsLines(deps, plan)));
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));
   failIfBucketListed(bucketDeleted);
   return {

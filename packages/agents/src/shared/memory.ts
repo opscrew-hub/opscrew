@@ -4,12 +4,15 @@ import {
   cronMemoryMb,
   edgeMemoryMb,
   edgeProxy,
+  GAME_AGENT_MEMORY_MB,
   POOLER_MEMORY_MB,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   companionsOf,
   type DeployPlan,
+  gameServerAgentOf,
+  linuxGsmOf,
   monitoringOf,
   monitoringServerName,
   type PlanService,
@@ -31,12 +34,17 @@ export interface MemoryLimit {
 
 /**
  * What the memory limits of an app's containers are read from: a plan or design's components (with
- * the plan's add-ons when it has them).
+ * the plan's add-ons and its game when it has them).
  */
 export type AppMemoryInput = {
   app: Pick<DeployPlan["app"], "memoryMb">;
 } & Pick<DeployPlan, "processes" | "services"> &
-  Partial<Pick<DeployPlan, "observability" | "servers" | "companions" | "headscale" | "scaling">>;
+  Partial<
+    Pick<
+      DeployPlan,
+      "observability" | "servers" | "companions" | "headscale" | "scaling" | "gameServer"
+    >
+  >;
 
 /**
  * The self-hosted monitoring's containers on the server `server` (`app` or an extra server) of a
@@ -80,8 +88,24 @@ export function serviceMemoryLimits(services: readonly PlanService[]): MemoryLim
 }
 
 /**
- * Each running container's memory limit in MB with its name, the web process first: each enabled
- * worker times its copies, the cron container when a cron job is enabled (its limit from
+ * The app's own memory limit: `app.memoryMb`, or for a native game that sets `linuxgsm.memoryMb`
+ * (its systemd `MemoryMax`, feature 094) that figure, with its agent's 64 MB when it has one.
+ */
+function ownMemoryLimits(plan: AppMemoryInput): MemoryLimit[] {
+  const gameMb = linuxGsmOf(plan)?.memoryMb;
+  if (gameMb === undefined) return [{ name: "the app", memoryMb: plan.app.memoryMb }];
+  return [
+    { name: "the game", memoryMb: gameMb },
+    ...(gameServerAgentOf(plan) === undefined
+      ? []
+      : [{ name: "the game's agent", memoryMb: GAME_AGENT_MEMORY_MB }]),
+  ];
+}
+
+/**
+ * Each running container's memory limit in MB with its name, the app first (a native game by its
+ * own limit, {@link ownMemoryLimits}): each enabled worker times its copies, the cron container
+ * when a cron job is enabled (its limit from
  * `cronMemoryMb`), each enabled service with its pooler ({@link serviceMemoryLimits}), then each enabled add-on with all its containers (Beszel:
  * its hub in hub mode, its agent and its Docker proxy; Grafana Alloy: Alloy and its Docker proxy,
  * once, at monitoring's limits when monitoring is on), and with monitoring on the app's server the
@@ -100,7 +124,7 @@ export function appMemoryLimits(plan: AppMemoryInput): MemoryLimit[] {
     .filter((worker) => worker.enabled && scaled.has(worker.name))
     .map((worker) => worker.memoryMb);
   return [
-    { name: "the app", memoryMb: plan.app.memoryMb },
+    ...ownMemoryLimits(plan),
     ...plan.processes.workers
       .filter((worker) => worker.enabled)
       .map((worker) => ({ name: worker.name, memoryMb: worker.memoryMb * worker.count })),
@@ -141,10 +165,15 @@ export function appMemoryMb(plan: AppMemoryInput): number {
  * OpsCrew's edge memory the checks count for `plan` on its server (`edgeMemoryMb`): Caddy at the
  * plan's limit, and at least Caddy's default ({@link CADDY_MEMORY_MB}) while other apps share the
  * server (`shared`), whose Caddy takes the largest limit among them. An app without a web process
- * alone on its server runs no edge and no kamal-proxy (FR-6813): 0, as design counts it.
+ * runs no edge and no kamal-proxy (FR-6813), so it counts 0 alone on its server, as design counts
+ * it, and beside other apps none of which serves the web (`othersServeWeb` false, feature 094).
  */
-export function serverEdgeMemoryMb(plan: DeployPlan, shared: boolean): number {
-  if (!shared && plan.app.healthCheck !== undefined) return 0;
+export function serverEdgeMemoryMb(
+  plan: DeployPlan,
+  shared: boolean,
+  othersServeWeb = true,
+): number {
+  if (plan.app.healthCheck !== undefined && (!shared || !othersServeWeb)) return 0;
   const caddyMb = caddyMemoryMb(plan);
   return edgeMemoryMb(edgeProxy(plan), shared ? Math.max(caddyMb, CADDY_MEMORY_MB) : caddyMb);
 }

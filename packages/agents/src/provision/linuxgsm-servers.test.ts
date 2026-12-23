@@ -220,10 +220,17 @@ async function everything(s: Setup): Promise<string> {
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** The plan's LinuxGSM step as one host without the ordering would have it. */
+/**
+ * The plan's LinuxGSM step as one host without the ordering would have it: on a server OpsCrew
+ * created, the step opens the game's public ports in ufw too (094, Q4).
+ */
 function unordered(plan: DeployPlan): HostPlan {
   const lgsm = plan.gameServer?.linuxgsm;
   if (lgsm === undefined) throw new Error("not a native game");
+  const ufwPublicPorts =
+    plan.target.provider === "own"
+      ? []
+      : (plan.app.publicPorts ?? []).map((entry) => `${entry.port}/${entry.protocol}`);
   return planLinuxGsm({
     app: plan.app.name,
     enabled: true,
@@ -233,6 +240,7 @@ function unordered(plan: DeployPlan): HostPlan {
     cpuQuotaPercent: lgsm.cpuQuotaPercent,
     linuxgsmUrl: TOOLS.linuxgsm.url,
     linuxgsmSha256: TOOLS.linuxgsm.sha256,
+    ...(ufwPublicPorts.length > 0 ? { ufwPublicPorts } : {}),
   });
 }
 

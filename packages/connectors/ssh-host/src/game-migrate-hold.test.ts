@@ -1501,8 +1501,13 @@ exec "$@"`,
       expect(GAME_MIGRATE_MOVE_MARKER).toBe(".move.waiting");
     });
 
-    it("rollback plan matches planLinuxGsm removal without purgeData", () => {
-      const direct = planLinuxGsm({ app: "armar", enabled: false, purgeData: false });
+    it("rollback plan matches planLinuxGsm removal without purgeData, keeping the Docker source's ports in ufw", () => {
+      const direct = planLinuxGsm({
+        app: "armar",
+        enabled: false,
+        purgeData: false,
+        retainPorts: ["2001/udp", "17777/udp"],
+      });
       const rollback = planGameMigrateRollback({ ...DOCKER_TO_NATIVE, phase: "release" });
       expect(rollback.steps[0]).toEqual(direct.steps[0]);
       expect(rollback.schemaVersion).toBe(HOST_PLAN_SCHEMA_VERSION);

@@ -708,6 +708,12 @@ export const DesiredHostSchema = z
       })
       .optional(),
     /**
+     * A native game's LinuxGSM ports (`gameServer.linuxgsm.ports`, moved by its `portOffset`, as
+     * `<port>/<tcp|udp>`), public and loopback-only alike (feature 094): its claim carries them, so
+     * they are checked against the first app's ports and every record's. Only with `linuxGsm`.
+     */
+    linuxGsmPorts: z.array(PublicPortRuleSchema).max(16).optional(),
+    /**
      * `false`: public SSH is closed (`network.publicSsh: false`, the `public-ssh` step): SSH answers
      * on the private network's interface only, and the `ufw` step counts that interface's rule as
      * SSH being allowed instead of adding a public one. Absent: public SSH is open.
@@ -858,6 +864,12 @@ export const DesiredHostSchema = z
            */
           access: z.enum(["web-filter", "public"]),
           memoryMb: z.number().int().positive().max(1_048_576),
+          /** Its public ports (`<port>/<tcp|udp>`); absent when none (feature 094). */
+          publicPorts: z.array(PublicPortRuleSchema).max(128).optional(),
+          /** A native first app's LinuxGSM ports, public and loopback-only (feature 094). */
+          linuxGsmPorts: z.array(PublicPortRuleSchema).max(16).optional(),
+          /** `false`: it serves no web, so a second app with web is refused (feature 094). */
+          web: z.literal(false).optional(),
         }),
       })
       .optional(),
@@ -865,6 +877,10 @@ export const DesiredHostSchema = z
   .refine((desired) => desired.access !== "tunnel" || desired.tunnel !== undefined, {
     message: "the tunnel connector's Compose file is required in tunnel mode",
     path: ["tunnel"],
+  })
+  .refine((desired) => desired.linuxGsmPorts === undefined || desired.linuxGsm === true, {
+    message: "LinuxGSM ports are only for a native game",
+    path: ["linuxGsmPorts"],
   })
   .refine((desired) => desired.access === "public" || desired.webFilter === undefined, {
     message: "the web filter is only for a site served directly (public mode)",

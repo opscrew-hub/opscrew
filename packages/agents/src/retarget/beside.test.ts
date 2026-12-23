@@ -350,6 +350,17 @@ const REFUSALS: readonly Refusal[] = [
     says: `The server of "${FIRST}" has 1024 MB of memory. After 384 MB for the system`,
     hint: "or name the folder of another app whose server has more memory free; then run `opscrew retarget --to own` again.",
   },
+  {
+    what: "a native game, which joins another app's server only as a second app (094 T9412)",
+    change: async (h) =>
+      editPlan(h, (plan) => ({
+        ...plan,
+        deploy: { ...plan.deploy, strategy: "recreate" },
+        gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "vhserver" } },
+      })),
+    says: "shop is a native game (gameServer.runtime: linuxgsm), and `opscrew retarget` doesn't move one onto another app's server.",
+    hint: "Provision it as a second app there instead",
+  },
 ];
 
 describe.skipIf(!findExecutable("git"))(

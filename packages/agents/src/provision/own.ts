@@ -122,6 +122,7 @@ import {
 import { type FirstApp, firstApp, hostDescription } from "../shares/first-app";
 import { secondAppLogin } from "../shares/login";
 import { readShares } from "../shares/reference";
+import { portsNotShared, sharedPortsStep } from "../status/other-apps";
 import { hasAppInterface } from "../vpn/dashboards";
 import { planCopiesOf } from "./autoscale";
 import {
@@ -135,6 +136,7 @@ import {
 import { setCreatedVariables } from "./created";
 import { type CloudflareSetup, cloudflareTokenMissing } from "./credentials";
 import { desiredDrills, drillEnv } from "./drills";
+import { linuxGsmHostPorts } from "./linuxgsm";
 import { type PlanAndApplyResult, planAndApply } from "./plan-apply";
 import type { ServerReach } from "./secrets";
 import type {
@@ -442,8 +444,9 @@ export async function desiredHost(
   const gameBoundsHash = gameAgentCfg === undefined ? undefined : gameAgentBoundsHash(plan);
   const crashLoop = desiredCrashLoopOf(plan);
   const first =
-    run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps)));
+    run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps, plan)));
   const publicPorts = allPublicPortsOf(plan).map((entry) => `${entry.port}/${entry.protocol}`);
+  const linuxGsmPorts = linuxGsmHostPorts(plan);
   return {
     ...(await hostLogin(deps, run, input)),
     hostnames: siteHosts(plan),
@@ -452,6 +455,7 @@ export async function desiredHost(
     access: run.target.access,
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
     ...(linuxGsmOf(plan) !== undefined ? { linuxGsm: true } : {}),
+    ...(linuxGsmPorts.length > 0 ? { linuxGsmPorts } : {}),
     ...(tunnel !== undefined ? { tunnel } : {}),
     ...(portainer !== undefined ? { portainer } : {}),
     ...(Object.keys(sysctl).length > 0 ? { sysctl } : {}),
@@ -477,16 +481,34 @@ export async function desiredHost(
 }
 
 /**
- * The first app of the second app `deps.paths` belongs to, read through its reference
- * (`own.shares`) as {@link firstApp} reads it.
+ * The first app of the second app `plan` (of `deps.paths`), read through its reference
+ * (`own.shares`) as {@link firstApp} reads it, which compares the two apps' web and games.
  * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no reference, or from `firstApp`.
  */
 async function readFirst(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "clock">,
+  plan: DeployPlan,
 ): Promise<FirstApp> {
   const ref = await readShares(deps.paths);
   if (ref === undefined) throw sharesUnknown();
-  return firstApp(deps, ref);
+  return firstApp(deps, ref, plan);
+}
+
+/**
+ * The second app's last line once provisioned, while the plan of its first app (`first`) doesn't
+ * list its public ports in `target.sharedPorts` (spec FR-9428): the first app's next step, naming
+ * the ports. None for any other app, or once every port is listed.
+ */
+export function secondAppPortsStep(
+  plan: DeployPlan,
+  first: Pick<FirstApp, "plan" | "paths"> | undefined,
+): string[] {
+  if (first === undefined) return [];
+  const ports = portsNotShared(plan, first.plan);
+  if (ports.length === 0) return [];
+  return [
+    `Next: ${sharedPortsStep(ports, first.plan.app.name, first.paths.root)}. Until then, the cloud firewall keeps ${ports.length === 1 ? "it" : "them"} closed.`,
+  ];
 }
 
 /** The stop when the plan shares another app's server but this computer has no reference to it. */
@@ -860,7 +882,7 @@ export async function connectForProvision(
     phase: input.phase,
   });
   // Provision compares a second app with the first app's plan, read from its folder.
-  const first = second.first ?? (await firstApp(deps, second.ref));
+  const first = second.first ?? (await firstApp(deps, second.ref, plan));
   return { session: second.session, facts: second.facts, first };
 }
 
