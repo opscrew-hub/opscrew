@@ -92,14 +92,34 @@ function readLine(line: string): Word[][] | string {
   return commands.every((words) => words.length > 0) ? commands : "a command is missing beside &&";
 }
 
+/** Deno's own features that a flag turns on. */
+const UNSTABLE =
+  "bare-node-builtins|broadcast-channel|bundle|byonm|cron|detect-cjs|ffi|fs|http|kv|lazy-dynamic-imports|lockfile-v5|net|no-legacy-abort|node-globals|npm-lazy-caching|otel|process|raw-imports|sloppy-imports|subdomain-wildcards|temporal|tsgo|unsafe-proto|vsock|webgpu|worker-options";
 /** Deno's flags without a value, or with one that is never the next word. */
-const SWITCH =
-  /^(?:--(?:cached-only|no-prompt|quiet|no-lock|no-remote|no-npm|no-config|no-check|check|no-code-cache|parallel|reload|frozen|frozen-lockfile|vendor|node-modules-dir|use-env-proxy|no-use-env-proxy|env-file|env|unstable(?:-[a-z0-9-]+)?|allow-(?:net|env|read|write)|deny-(?:net|env|read|write|run|ffi|sys|import)|ignore-(?:read|env))|-[NERWqr]+)$/;
+const SWITCH = new RegExp(
+  String.raw`^(?:--(?:cached-only|no-prompt|quiet|no-lock|no-remote|no-npm|no-config|no-check|check|no-code-cache|parallel|reload|frozen|frozen-lockfile|vendor|node-modules-dir|use-env-proxy|no-use-env-proxy|env-file|env|unstable(?:-(?:${UNSTABLE}))?|allow-(?:net|env|read|write)|deny-(?:net|env|read|write|run|ffi|sys|import)|ignore-(?:read|env))|-[NERWqr]+)$`,
+);
 /** Deno's flags with their value after `=`. */
 const SETTING =
   /^(?:--(?:check|no-check|frozen|frozen-lockfile|vendor|node-modules-dir|node-modules-linker|reload|env-file|env|config|import-map|lock|location|seed|host|port|log-level|cert|v8-flags|ext|allow-(?:net|env|read|write)|deny-(?:net|env|read|write|run|ffi|sys|import)|ignore-(?:read|env))|-[NERWqr]*[NERW])=./s;
 /** Deno's flags whose value is the next word. */
 const VALUED = /^(?:--(?:config|import-map|location|seed|host|port|log-level|cert|ext)|-c|-L)$/;
+/** The flags only one of `deno run` and `deno serve` takes: the other stops at them. */
+const ONLY = {
+  run: /^--(?:env|use-env-proxy|no-use-env-proxy)(?:=|$)/,
+  serve: /^--(?:host|port|parallel)(?:=|$)/,
+};
+/** The values Deno takes for a flag that has a list of them. */
+const VALUES: Readonly<Record<string, RegExp>> = {
+  "--frozen": /^(?:true|false)$/,
+  "--frozen-lockfile": /^(?:true|false)$/,
+  "--vendor": /^(?:true|false)$/,
+  "--node-modules-dir": /^(?:auto|true|manual|none|false)$/,
+  "--node-modules-linker": /^(?:isolated|hoisted)$/,
+  "--ext": /^(?:tsx?|jsx?|[mc][tj]s)$/,
+  "--seed": /^\d+$/,
+  "--port": /^\d+$/,
+};
 
 /** Variables of Deno's that give it nothing; every other `DENO_…` is refused. */
 const DENO_SETTINGS =
@@ -117,15 +137,27 @@ const MODULE = /\.(?:[cm]?[jt]sx?|wasm)$|^(?:https?|jsr|npm|file|data):|\//;
 /** A flag's name for a message, without its value. */
 const flagName = (flag: string) => /^--?[A-Za-z][\w-]*/.exec(flag)?.[0] ?? "a flag it can't read";
 
-/** Why `deno run` or `deno serve` with `words` isn't read, or undefined. */
-function unreadRun(words: readonly Word[], { tasks }: DenoTasks): string | undefined {
+/** Why `deno run` or `deno serve` (`verb`) with `words` isn't read, or undefined. */
+function unreadRun(
+  verb: "run" | "serve",
+  words: readonly Word[],
+  { tasks }: DenoTasks,
+): string | undefined {
   let at = 0;
   for (; words[at]?.text.startsWith("-"); at++) {
     const { text, plain } = words[at] as Word;
     if (!plain) return "a flag of Deno's is filled in from a variable";
-    if (SWITCH.test(text) || SETTING.test(text)) continue;
-    if (!VALUED.test(text)) return `it gives Deno ${flagName(text)}`;
-    if (words[++at]?.plain !== true) return `the value of ${flagName(text)} isn't written in it`;
+    const name = flagName(text);
+    if (ONLY[verb === "run" ? "serve" : "run"].test(text)) return `deno ${verb} has no ${name}`;
+    if (SWITCH.test(text)) continue;
+    let value = SETTING.test(text) ? text.slice(text.indexOf("=") + 1) : undefined;
+    if (value === undefined) {
+      if (!VALUED.test(text)) return `it gives Deno ${name}`;
+      const next = words[++at];
+      if (next?.plain !== true) return `the value of ${name} isn't written in it`;
+      value = next.text;
+    }
+    if (VALUES[name]?.test(value) === false) return `Deno doesn't take the value of ${name}`;
   }
   const file = words[at];
   if (file === undefined) return "it names no file to run";
@@ -211,7 +243,7 @@ function unreadIn(
       verb?.plain !== true
         ? "it isn't deno run, deno serve or deno task"
         : verb.text === "run" || verb.text === "serve"
-          ? unreadRun(rest, known)
+          ? unreadRun(verb.text, rest, known)
           : verb.text === "task"
             ? unreadTask(rest, folder, known, seen)
             : "it isn't deno run, deno serve or deno task";

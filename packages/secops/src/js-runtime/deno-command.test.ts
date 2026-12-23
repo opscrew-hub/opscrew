@@ -126,6 +126,33 @@ describe("a plan's command that names Deno", () => {
     }
   });
 
+  it("takes a flag only for the command of Deno's that has it, with a value it takes", () => {
+    for (const [verb, flags] of [
+      ["run", ["--env=.env", "--use-env-proxy", "--ext=ts", "--seed 7", "--vendor=true"]],
+      [
+        "serve",
+        ["--parallel", "--port=3001", "--host 0.0.0.0", "--env-file=.env", "--unstable-kv"],
+      ],
+    ] as const) {
+      for (const flag of flags) expect(why(`deno ${verb} ${flag} w.ts`), flag).toBeUndefined();
+    }
+    for (const [verb, flags] of [
+      ["run", ["--parallel", "--host=0.0.0.0", "--port 3001"]],
+      ["serve", ["--env=.env", "--env", "--use-env-proxy", "--no-use-env-proxy"]],
+    ] as const) {
+      for (const flag of flags) {
+        const name = flag.replace(/[= ].*/, "");
+        expect(why(`deno ${verb} ${flag} w.ts`)).toBe(`deno ${verb} has no ${name}`);
+      }
+    }
+    for (const flag of ["--unstable-hmr", "--unstable-made-up"]) {
+      expect(why(`deno run ${flag} w.ts`)).toBe(`it gives Deno ${flag}`);
+    }
+    for (const flag of ["--ext=php", "--seed x", "--vendor=no", "--node-modules-dir=web"]) {
+      expect(why(`deno run ${flag} w.ts`), flag).toContain("Deno doesn't take the value of --");
+    }
+  });
+
   it("reads a task with those that run around it, in the app's own folder", () => {
     const tasks = {
       w: "deno run w.ts",
