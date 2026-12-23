@@ -158,6 +158,8 @@ is written there, `npx opscrew design` names the file and says what the image ge
   image, since the address is needed. Design says so: write it as a setting of its own.
 - **A Dockerfile an earlier release wrote** doesn't take the token out. Design says so, and how to
   replace it.
+- **A file Git doesn't track**, such as your own `.npmrc`, is only on your computer, so an image built
+  from the repository doesn't have it. Design says that too, and never stops for it.
 
 ## Your own Dockerfile
 

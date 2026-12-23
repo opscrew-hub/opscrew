@@ -122,7 +122,7 @@ export function checkJsPlan(
     const [holds, them] = tokens.length === 1 ? ["holds", "it"] : ["hold", "them"];
     const variables = [...new Set(tokens.map(npmTokenVariable))].join(" or ");
     warnings.push(
-      `${listText(tokens)} ${holds} a package registry's token, so OpsCrew's .dockerignore keeps ${them} out of the image, and a private package won't install in its build. Revoke the token. When the app needs private packages, write ${variables} in its place and add ${NPM_TOKEN} to app.env with secret: true and buildSecret: true: OpsCrew's Dockerfile gives it to the install steps only.`,
+      `${listText(tokens)} ${holds} a package registry's token, so OpsCrew's .dockerignore keeps ${them} out of the image, and a private package won't install in its build. Revoke the token if someone else has had a copy. When the app needs private packages, write ${variables} in its place and add ${NPM_TOKEN} to app.env with secret: true and buildSecret: true: OpsCrew's Dockerfile gives it to the install steps only.`,
     );
   }
   return { refused: findings.filter(refuses).map((f) => lineOf(f)), warnings };

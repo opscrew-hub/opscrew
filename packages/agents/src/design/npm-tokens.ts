@@ -6,6 +6,7 @@
 import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
+import type { CommandRunner } from "@opscrew/contracts";
 import { listText, readTextIfExists } from "@opscrew/core";
 import { blankNpmTokens, detectStack, takesNpmTokenOut } from "@opscrew/iac-templates";
 import type { AppBuild, ProjectFacts } from "@opscrew/plan-schema";
@@ -45,6 +46,24 @@ export async function npmTokenFiles(root: string, folder = "."): Promise<string[
   };
   await walk(folder);
   return found.sort();
+}
+
+/**
+ * Those of `files` (from the repository's root) that git doesn't track, such as a developer's own
+ * `.npmrc`: they are on this computer, and not in a copy of the repository. None when git can't say.
+ */
+export async function untrackedFiles(
+  runner: CommandRunner,
+  root: string,
+  files: readonly string[],
+): Promise<string[]> {
+  if (files.length === 0) return [];
+  const listed = await runner
+    .run("git", ["-C", root, "--literal-pathspecs", "ls-files", "--others", "-z", "--", ...files])
+    .catch(() => undefined);
+  if (listed?.exitCode !== 0) return [];
+  const others = new Set(listed.stdout.split("\0"));
+  return files.filter((file) => others.has(file));
 }
 
 /** The settings files with a token in what an image copies, and what becomes of them there. */
@@ -151,19 +170,48 @@ export interface NpmTokenCheck {
 
 /**
  * What design says of `tokens` ({@link imageNpmTokens}) for an app whose Dockerfile is at `path`:
- * `existing` is its text, or undefined before adapt writes it. A Ruby and a JavaScript runtime
- * have a warning of their own.
+ * `existing` is its text, or undefined before adapt writes it. Git doesn't track `untracked`
+ * ({@link untrackedFiles}), so no image built from the repository gets them. A Ruby and a JavaScript
+ * runtime have a warning of their own.
  */
 export async function checkNpmTokens(
   root: string,
-  { files, use }: ImageNpmTokens,
+  { files: all, use }: ImageNpmTokens,
   {
     path,
     existing,
     folder,
+    untracked,
     command,
-  }: { path: string; existing: string | undefined; folder: string; command: string },
+  }: {
+    path: string;
+    existing: string | undefined;
+    folder: string;
+    untracked: readonly string[];
+    command: string;
+  },
 ): Promise<NpmTokenCheck> {
+  const own = all.filter((file) => untracked.includes(file));
+  if (own.length > 0) {
+    const files = all.filter((file) => !own.includes(file));
+    const rest =
+      files.length === 0
+        ? { refused: [], warnings: [] }
+        : await checkNpmTokens(
+            root,
+            { files, use },
+            { path, existing, folder, untracked: [], command },
+          );
+    const [holds, it] = own.length === 1 ? ["holds", "it"] : ["hold", "them"];
+    return {
+      refused: rest.refused,
+      warnings: [
+        ...rest.warnings,
+        `Git doesn't track ${listText(own)}, which ${holds} a package registry's token: unless ${it === "it" ? "it was" : "they were"} committed before, the token is only on this computer, and an image built from the repository doesn't have it. Keep ${it} out of Git.`,
+      ],
+    };
+  }
+  const files = all;
   const [holds, it] = files.length === 1 ? ["holds", "it"] : ["hold", "them"];
   const found = `${listText(files)} ${holds} a package registry's token`;
   const revoke = "Revoke the token if someone else has had a copy.";

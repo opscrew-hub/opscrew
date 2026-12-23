@@ -264,7 +264,7 @@ import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./ho
 import { checkJsPlan, jsDockerfileWarning } from "./js-checks";
 import { designJsBuild, type JsAppSource, jsSetFlags, jsSettingsOf, readJsApp } from "./js-runtime";
 import { keptEdits } from "./kept-edits";
-import { checkNpmTokens, imageNpmTokens, NPM_TOKEN_FORM } from "./npm-tokens";
+import { checkNpmTokens, imageNpmTokens, NPM_TOKEN_FORM, untrackedFiles } from "./npm-tokens";
 import { buildDesignOptionSet, lowHeadroomText, minimumMonthlyCost } from "./options";
 import {
   buildOwnServerOption,
@@ -2782,6 +2782,7 @@ async function design(
       path: dockerfile,
       existing: await readTextIfExists(join(paths.root, ...dockerfile.split("/"))),
       folder: image?.runtime.language === "php" ? appDirOf(facts) : ".",
+      untracked: await untrackedFiles(deps.runner, paths.root, tokens.files),
       command: designCommand,
     });
     if (checked.refused.length > 0) {

@@ -6,13 +6,14 @@ import { dirname, join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
 import type { AppBuild, ProjectFacts } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
-import { makeFacts } from "../testing";
+import { makeFacts, ScriptedRunner } from "../testing";
 import {
   checkNpmTokens,
   emptiesNpmTokens,
   type ImageNpmTokens,
   imageNpmTokens,
   npmTokenFiles,
+  untrackedFiles,
 } from "./npm-tokens";
 
 const TOKEN = fakeSecret("generic-password", "npm");
@@ -129,6 +130,29 @@ describe("imageNpmTokens", () => {
   });
 });
 
+describe("untrackedFiles", () => {
+  const files = [".npmrc", "my app/.npmrc"];
+  const asked = async (result: { exitCode?: number; stdout: string }) => {
+    const runner = new ScriptedRunner(() => ({ exitCode: 0, stderr: "", ...result }));
+    return { found: await untrackedFiles(runner, "/repo", files), calls: runner.calls };
+  };
+
+  it("names those git doesn't track, by their whole path", async () => {
+    const { found, calls } = await asked({ stdout: "my app/.npmrc\0" });
+    expect(found).toEqual(["my app/.npmrc"]);
+    expect(calls.map(({ args }) => args)).toEqual([
+      ["-C", "/repo", "--literal-pathspecs", "ls-files", "--others", "-z", "--", ...files],
+    ]);
+  });
+
+  it("names none when git can't say, and doesn't ask it about no file", async () => {
+    expect((await asked({ exitCode: 128, stdout: "my app/.npmrc\0" })).found).toEqual([]);
+    const runner = new ScriptedRunner();
+    expect(await untrackedFiles(runner, "/repo", [])).toEqual([]);
+    expect(runner.calls).toEqual([]);
+  });
+});
+
 describe("emptiesNpmTokens", () => {
   it("is false for a form the build can't empty, and when the credential is elsewhere too", () => {
     for (const [file, text] of [
@@ -159,7 +183,7 @@ describe("checkNpmTokens", () => {
   const check = async (
     files: Record<string, string>,
     use: ImageNpmTokens["use"],
-    o: { existing?: string; folder?: string } = {},
+    o: { existing?: string; folder?: string; untracked?: string[] } = {},
   ) =>
     checkNpmTokens(
       await repo(files),
@@ -168,6 +192,7 @@ describe("checkNpmTokens", () => {
         path: "Dockerfile",
         existing: o.existing,
         folder: o.folder ?? ".",
+        untracked: o.untracked ?? [],
         command: "opscrew design",
       },
     );
@@ -211,6 +236,26 @@ describe("checkNpmTokens", () => {
     expect(await says(step("'/out/.npmrc'", "'/out/apps/web/.npmrc'") + bun)).toContain(
       "takes the token out",
     );
+  });
+
+  it("says that a file git doesn't track is only on this computer, and never refuses it", async () => {
+    const files = { ".npmrc": NPMRC, "web/.yarnrc.yml": `npmAuthToken: >-\n  ${TOKEN}\n` };
+    const mine = "only on this computer";
+    for (const use of ["emptied", "ignored", "copied"] as const) {
+      const all = await check(files, use, { untracked: Object.keys(files) });
+      expect(all.refused, use).toEqual([]);
+      expect(all.warnings, use).toEqual([expect.stringContaining(mine)]);
+      expect(all.warnings[0], use).toMatch(/^Git doesn't track \.npmrc and web\/\.yarnrc\.yml/);
+      expect(all.warnings[0], use).not.toMatch(/anyone|Revoke/);
+    }
+    const one = await check(files, "emptied", { untracked: ["web/.yarnrc.yml"] });
+    expect(one.refused).toEqual([]);
+    expect(one.warnings).toEqual([
+      expect.stringMatching(/^\.npmrc holds .*anyone with a copy of the repository/),
+      expect.stringMatching(/^Git doesn't track web\/\.yarnrc\.yml/),
+    ]);
+    const other = await check(files, "emptied", { untracked: [".npmrc"] });
+    expect(other.refused).toEqual(["web/.yarnrc.yml"]);
   });
 
   it("warns about a password in an address, which stays", async () => {
