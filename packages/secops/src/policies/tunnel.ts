@@ -43,9 +43,10 @@
  *   a proxied CNAME to the tunnel. It must have one unless the root holds the records back.
  * - `tunnel-host-access` and `tunnel-host-dns`: the same for the hostnames of Portainer's UI and
  *   Beszel's hub, whose application is `module.access`'s `portainer` or `beszel` with one policy that
- *   allows exactly the deploy plan's listed emails. The app's own hostnames may be public by choice
- *   (`cloudflare-access-applied` checks their Access when they aren't), so only the target of their
- *   records is checked.
+ *   allows exactly the deploy plan's listed emails. The app's own application may match them by a
+ *   wildcard beside it ({@link shadowedAppApplication}). The app's own hostnames may be public by
+ *   choice (`cloudflare-access-applied` checks their Access when they aren't), so only the target of
+ *   their records is checked.
  *
  * An id unknown before apply stands for a resource only by the configuration's references to it,
  * and only while that resource's own id is unknown. DNS names compare in lower case without a
@@ -106,6 +107,8 @@ const ALWAYS_SECRET: Readonly<Record<string, ReadonlySet<string>>> = {
 };
 /** A tunnel where OpsCrew's tunnel module puts it. */
 const TUNNEL_ADDRESS = /^module\.[\w-]+\.cloudflare_zero_trust_tunnel_cloudflared\.this$/;
+/** The app's own Access application, in OpsCrew's access module (`security.cloudflareAccess`). */
+const APP_APPLICATION = `module.access.${ACCESS_APPLICATION}.app`;
 /** The deploy's service token, in OpsCrew's access module. */
 const DEPLOY_TOKEN = `module.access.${SERVICE_TOKEN}.ssh`;
 /**
@@ -614,15 +617,48 @@ function maskedOriginRendered(
   );
 }
 
-/** `tunnel-ingress` for one tunnel's config, against the routes OpsCrew renders for it. */
+/**
+ * What to do when another variables file sets a value of the tunnel config at `address` that
+ * OpsCrew gives the engine: sshd's port (`sshPort` as rendered) or Portainer's address. Rendering
+ * again would not help. It names the variable, never its value.
+ */
+function overriddenVariable(
+  address: string,
+  planJson: unknown,
+  deployPlan: DeployPlan,
+  sshPort: number | undefined,
+): string | undefined {
+  const remove = (name: string, given: string) =>
+    `The plan's ${name} is not ${given}: another variables file in the infrastructure folder (such as *.auto.tfvars) sets it. Remove ${name} from that *.tfvars file, then run \`opscrew provision\` again.`;
+  if (
+    address === tunnelConfigAddress("portainer_tunnel") &&
+    rootVariable(planJson, "portainer_origin") === OTHER_ORIGIN_VALUE
+  ) {
+    return remove("portainer_origin", "the address of your Portainer OpsCrew passed");
+  }
+  const port = rootVariable(planJson, "ssh_port");
+  return address === tunnelConfigAddress("tunnel") &&
+    sshHostname(deployPlan) !== undefined &&
+    sshPort !== undefined &&
+    port !== undefined &&
+    port !== sshPort
+    ? remove("ssh_port", "the port OpsCrew wrote into terraform.tfvars.json")
+    : undefined;
+}
+
+/**
+ * `tunnel-ingress` for one tunnel's config, against the routes OpsCrew renders for it.
+ * `overridden`: see {@link overriddenVariable}.
+ */
 function ingressResult(
   config: PlannedResourceJson,
   expected: readonly TunnelRoute[] | undefined,
   plan: CheckPlan,
   planJson: unknown,
+  overridden: string | undefined,
 ): PolicyResult {
-  const fail = (problem: string) =>
-    high("tunnel-ingress", INGRESS_TITLE, false, `${problem} ${RENDER_AGAIN}`, config.address);
+  const fail = (problem: string, fix = RENDER_AGAIN) =>
+    high("tunnel-ingress", INGRESS_TITLE, false, `${problem} ${fix}`, config.address);
   if (expected === undefined) {
     return fail(
       "OpsCrew renders no tunnel here for this deploy plan, so nothing may route through it.",
@@ -657,6 +693,7 @@ function ingressResult(
   if (problems.size > 0) {
     return fail(
       `The tunnel's routes are not the ones OpsCrew renders for the deploy plan, at: ${[...problems].join("; ")}.`,
+      overridden,
     );
   }
   if (hidden !== undefined) {
@@ -853,6 +890,13 @@ function hostPattern(name: string): RegExp {
  * `host` or a path on it, by a wildcard too. `exactly` takes only `host` itself, without a path.
  */
 function covers(application: PlannedResourceJson, host: string, exactly = false): boolean {
+  return urisOn(application, host).some(
+    ([name, path]) => !exactly || (dnsName(name) === dnsName(host) && path.length === 0),
+  );
+}
+
+/** The application's hostnames that match `host`, by a wildcard too, each with its path's parts. */
+function urisOn(application: PlannedResourceJson, host: string): [string, string[]][] {
   const { domain, destinations, self_hosted_domains: selfHosted } = application.values;
   const uris: unknown[] = [domain, ...(Array.isArray(selfHosted) ? selfHosted : [])];
   if (Array.isArray(destinations)) {
@@ -860,13 +904,29 @@ function covers(application: PlannedResourceJson, host: string, exactly = false)
       if (isRecord(destination)) uris.push(destination.uri);
     }
   }
-  return uris.some((uri) => {
-    if (typeof uri !== "string") return false;
+  return uris.flatMap((uri): [string, string[]][] => {
+    if (typeof uri !== "string") return [];
     const [name = "", ...path] = uri.split("/");
-    return exactly
-      ? dnsName(name) === dnsName(host) && path.length === 0
-      : hostPattern(name).test(dnsName(host));
+    return hostPattern(name).test(dnsName(host)) ? [[name, path]] : [];
   });
+}
+
+/**
+ * True for the access module's own `app` application where it matches a hostname of the listed
+ * emails (Portainer's UI, Beszel's hub) only by a wildcard over whole hostnames, as the previews'
+ * `*.<domain>` does: Cloudflare uses that hostname's own application there, the more specific one.
+ * Never on the deploy's hostname.
+ */
+function shadowedAppApplication(
+  application: PlannedResourceJson,
+  guard: Guard,
+  host: string,
+): boolean {
+  return (
+    guard.emails !== undefined &&
+    configAddress(application.address) === APP_APPLICATION &&
+    urisOn(application, host).every(([name, path]) => name.includes("*") && path.length === 0)
+  );
 }
 
 /** A hostname a tunnel serves, the tunnel that routes it and who may reach it. */
@@ -1025,7 +1085,9 @@ function accessResult(
     ...applications.flatMap((application) =>
       configAddress(application.address) === guard.application
         ? applicationProblems(application, guard, plan)
-        : [`${application.address} is an Access application on it too`],
+        : shadowedAppApplication(application, guard, host.name)
+          ? []
+          : [`${application.address} is an Access application on it too`],
     ),
   ];
   const { policy, whom } = guard.words;
@@ -1110,7 +1172,15 @@ export function evaluateTunnelPolicies(
   );
   const results = resources
     .filter((r) => r.type === TUNNEL_CONFIG)
-    .map((config) => ingressResult(config, expected.get(config.address), plan, planJson));
+    .map((config) =>
+      ingressResult(
+        config,
+        expected.get(config.address),
+        plan,
+        planJson,
+        overriddenVariable(config.address, planJson, deployPlan, sshPort),
+      ),
+    );
   const failIngress = (problem: string, address: string) =>
     results.push(
       high("tunnel-ingress", INGRESS_TITLE, false, `${problem} ${RENDER_AGAIN}`, address),

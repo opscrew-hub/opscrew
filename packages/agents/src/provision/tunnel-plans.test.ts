@@ -13,6 +13,7 @@
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import {
   blockingPolicyFailures,
@@ -283,6 +284,16 @@ describe("the tunnel policies on the engine's own plans", () => {
     }
     const STOPPED = "The plan fails 1 security policy: The tunnel routes only where it should.";
 
+    /** The error `planned` stops with: it names `variable` and its file, and holds no value. */
+    async function stopped(run: Promise<unknown>, variable: string, ...values: string[]) {
+      const error = (await run.catch((e: unknown) => e)) as OpsCrewError;
+      expect(error).toBeInstanceOf(OpsCrewError);
+      expect(error.message).toContain(STOPPED);
+      expect(error.hint).toContain(`Remove ${variable} from that *.tfvars file`);
+      expect(error.hint).not.toContain("Render the infrastructure again");
+      for (const value of values) expect(`${error.message} ${error.hint}`).not.toContain(value);
+    }
+
     it("sshd's port, which another variables file can set in the plan", async () => {
       const first = await text("own-first");
       const elsewhere = first
@@ -291,17 +302,20 @@ describe("the tunnel policies on the engine's own plans", () => {
       expect(elsewhere).toContain('"ssh_port": {"value":5432}');
       expect((await planned(first, OWN, { tfvars: { ssh_port: 22 } })).plan).toBeDefined();
       expect((await planned(elsewhere, OWN, { tfvars: { ssh_port: 5432 } })).plan).toBeDefined();
-      await expect(planned(elsewhere, OWN, { tfvars: { ssh_port: 22 } })).rejects.toThrow(STOPPED);
+      await stopped(planned(elsewhere, OWN, { tfvars: { ssh_port: 22 } }), "ssh_port", "5432");
+      // A route that differs for another reason is rendered again.
+      const route = first.replace("ssh://localhost:22", "ssh://localhost:5432");
+      const error = await planned(route, OWN, { tfvars: { ssh_port: 22 } }).catch((e) => e);
+      expect((error as OpsCrewError).hint).toContain("Render the infrastructure again");
     });
 
     it("Portainer's address, which another variables file can set in the plan", async () => {
       const first = await text("portainer-first");
       const passed = (origin: string) => ({ env: { TF_VAR_portainer_origin: origin } });
       expect((await planned(first, PORTAINER, passed(ORIGIN))).plan).toBeDefined();
-      await expect(planned(first, PORTAINER, passed("https://192.0.2.45:9443"))).rejects.toThrow(
-        STOPPED,
-      );
-      await expect(planned(first, PORTAINER, {})).rejects.toThrow(STOPPED);
+      for (const given of [passed("https://192.0.2.45:9443"), {}]) {
+        await stopped(planned(first, PORTAINER, given), "portainer_origin", "192.0.2.");
+      }
     });
   });
 });

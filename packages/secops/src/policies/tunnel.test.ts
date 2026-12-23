@@ -1059,6 +1059,80 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       expect(results.filter((r) => r.policyId === "tunnel-host-dns")).toHaveLength(2);
     });
 
+    describe("beside the previews' wildcard application (round 6)", () => {
+      const WILDCARD = "*.example.com";
+      const app = (uris: string[], module = "access"): Resource => ({
+        module,
+        type: ACCESS_APPLICATION,
+        name: "app",
+        index: "[0]",
+        values: {
+          type: "self_hosted",
+          domain: uris[0],
+          destinations: uris.map((uri) => ({ type: "public", uri })),
+          policies: [{ precedence: 1 }],
+        },
+        unknown: { id: true, policies: [{ id: true }] },
+      });
+      const appPolicy = appAccess().filter((r) => r.type === ACCESS_POLICY && r.name === "app");
+      /** A public server's root whose tunnel serves only Portainer's UI. */
+      const uiAlone = (applications: Resource[], own = true) =>
+        failed(
+          evaluatePlanPolicies(
+            planJson(
+              [
+                tunnel("tunnel"),
+                tunnelConfig("tunnel", [
+                  {
+                    ...route("https://localhost:9443", PORTAINER_UI_HOST),
+                    origin_request: { no_tls_verify: true },
+                  },
+                  CATCH_ALL,
+                ]),
+                record("tunnel", PORTAINER_UI_HOST),
+                ...portainerUi().filter((r) => own || r.type !== ACCESS_APPLICATION),
+                ...appPolicy,
+                ...applications,
+              ],
+              { portainer: ["portainer"], app: ["app"] },
+            ),
+            ownPlan("public", { portainer: PORTAINER_UI }),
+          ),
+        );
+
+      it("passes Portainer's hostname, whose own application is the more specific one", () => {
+        expect(uiAlone([app([WILDCARD])])).toEqual([]);
+      });
+
+      it("fails it without its own application", () => {
+        expect(uiAlone([app([WILDCARD])], false).map(([id]) => id)).toEqual(["tunnel-host-access"]);
+      });
+
+      it("fails an application that names the hostname or a path, or isn't the access module's", () => {
+        for (const other of [
+          app([WILDCARD, PORTAINER_UI_HOST]),
+          app([WILDCARD, `${PORTAINER_UI_HOST}/api`]),
+          app([`${WILDCARD}/api`]),
+          { ...app([WILDCARD], "edge"), unknown: { id: true } },
+        ]) {
+          expect(uiAlone([other]), JSON.stringify(other.values)).toEqual(UI_FAILS);
+        }
+      });
+
+      it("never passes the deploy's SSH hostname", () => {
+        const results = evaluatePlanPolicies(
+          planJson([...withUi(), ...appPolicy, app([WILDCARD])], {
+            ...OWN_REFERENCES,
+            portainer: ["portainer"],
+          }),
+          ownPlan("tunnel", { portainer: PORTAINER_UI }),
+        );
+        expect(failed(results)).toEqual([
+          ["tunnel-ssh-access", `module.access.${ACCESS_APPLICATION}.ssh[0]`],
+        ]);
+      });
+    });
+
     it("fails Beszel's dashboard open to everyone", () => {
       const HOST = "beszel.example.com";
       const beszel = (everyone: boolean): Resource[] => [
