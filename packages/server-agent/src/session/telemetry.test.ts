@@ -458,6 +458,13 @@ describe("container_event", () => {
     expect(await killedThenDied({}, "15", 121)).toBe(1);
   });
 
+  it("counts no grace period longer than the longest a plan gives, a PHP app's", async () => {
+    expect(await killedThenDied({ StopTimeout: 3610 }, "15", 3639)).toBe(0);
+    expect(await killedThenDied({ StopTimeout: 3610 }, "15", 3641)).toBe(1);
+    expect(await killedThenDied({ StopTimeout: 86_400 }, "15", 3639)).toBe(0);
+    expect(await killedThenDied({ StopTimeout: 86_400 }, "15", 3641)).toBe(1);
+  });
+
   it("waits that long only after the container's own stop signal", async () => {
     // A reload's SIGHUP asks for no stop: a crash minutes later is one.
     expect(await killedThenDied({ StopTimeout: 600 }, "1", 300)).toBe(1);

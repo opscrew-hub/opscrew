@@ -22,6 +22,13 @@ const HOUR_MS = 60 * 60 * 1000;
  */
 const KILL_MS = 2 * 60 * 1000;
 
+/**
+ * The longest stop grace period counted, whatever the container says: the longest a plan gives one,
+ * so a wrong value can't hide crashes for hours. That is a PHP app's: its longest request
+ * (`phpRequestTimeoutSeconds`, up to 3600) and 10 seconds. A worker's `stopGraceSeconds` ends at 600.
+ */
+const LONGEST_GRACE_MS = 3610 * 1000;
+
 /** What Docker may take after the grace period to end the container and say so. */
 const STOP_MARGIN_MS = 30 * 1000;
 
@@ -178,7 +185,7 @@ export class ContainerWatch {
 
   /**
    * Whether `kill` sent the container its own stop signal, and how long after it the container's
-   * death counts as asked for: its stop grace period and a margin for that signal, never under {@link KILL_MS}. Another signal (a reload's `SIGHUP`)
+   * death counts as asked for: its stop grace period, up to {@link LONGEST_GRACE_MS}, and a margin for that signal, never under {@link KILL_MS}. Another signal (a reload's `SIGHUP`)
    * asks for no stop, so it hides a crash no longer than that.
    */
   private async askedFor(kill: ContainerEvent): Promise<{ stops: boolean; ms: number }> {
@@ -187,7 +194,8 @@ export class ContainerWatch {
     const stops =
       kill.signal === undefined || kill.signal === signalNumber(inspected?.stopSignal ?? "SIGTERM");
     if (!stops || inspected?.stopGraceSeconds === undefined) return { stops, ms: KILL_MS };
-    return { stops, ms: Math.max(KILL_MS, inspected.stopGraceSeconds * 1000 + STOP_MARGIN_MS) };
+    const graceMs = Math.min(inspected.stopGraceSeconds * 1000, LONGEST_GRACE_MS);
+    return { stops, ms: Math.max(KILL_MS, graceMs + STOP_MARGIN_MS) };
   }
 
   /** The container's last stderr lines, each masked; none when an env file can't be read. */
