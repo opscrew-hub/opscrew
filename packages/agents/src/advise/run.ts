@@ -15,7 +15,7 @@ import { commandFlags } from "../environments/choice";
 import { moveInProgress } from "../provision/guard";
 import { hasDeployment, serverWords } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
-import { managedDeployed } from "../shared/managed-cloud";
+import { managedDeployed, noManagedState } from "../shared/managed-cloud";
 import { targetOf } from "../shared/servers";
 import { cloudAdvice } from "./cloud";
 import { type ReadingsOptions, readAdvice } from "./readings";
@@ -206,7 +206,10 @@ export async function adviseWithFlags(
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   // A cloud's deployment is in its engine's state; the plan records no apply of it.
   const atCloud = isManagedCloudTarget(plan.target);
-  if (!(atCloud ? await managedDeployed(deps.paths, plan) : hasDeployment(plan))) {
+  if (atCloud && !(await managedDeployed(deps.paths, plan))) {
+    throw await noManagedState(deps, plan, "advise has nothing to read");
+  }
+  if (!atCloud && !hasDeployment(plan)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The ${deps.paths.environment} environment is not provisioned, so advise has nothing to read. Nothing was changed.`,
@@ -225,7 +228,8 @@ export async function adviseWithFlags(
       },
     );
   }
-  const cloud = await cloudAdvice(deps, plan, flags);
+  const engine = atCloud ? await options.services?.engine?.(plan.infra.engine) : undefined;
+  const cloud = await cloudAdvice(deps, plan, flags, engine);
   if (cloud !== undefined) {
     return { report: { ...cloud, proposals: ordered(cloud.proposals) }, flags };
   }

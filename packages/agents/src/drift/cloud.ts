@@ -7,11 +7,11 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { runGcpDrift } from "../gcp/operations";
 import { chooseEngine } from "../shared";
-import { managedDeployed, managedGithubRepo } from "../shared/managed-cloud";
+import { managedDeployed, managedGithubRepo, noManagedState } from "../shared/managed-cloud";
 import type { DriftOptions, DriftReport } from "./types";
 import { workflowDrift } from "./workflow";
 
-/** The stop of a check before anything is deployed. */
+/** The stop of a check before anything is deployed on a server or a site. */
 export function nothingDeployed(): OpsCrewError {
   return new OpsCrewError(
     "PHASE_PRECONDITION",
@@ -25,7 +25,9 @@ export async function cloudDrift(
   plan: DeployPlan,
   options: DriftOptions,
 ): Promise<DriftReport> {
-  if (!(await managedDeployed(deps.paths, plan))) throw nothingDeployed();
+  if (!(await managedDeployed(deps.paths, plan))) {
+    throw await noManagedState(deps, plan, "there is nothing here to compare it with");
+  }
   const services = options.services ?? {};
   const engine = await chooseEngine(deps, options.engine ?? plan.infra.engine, services.engine);
   const input = { plan, engine, githubRepo: (await managedGithubRepo(deps, plan)).name };

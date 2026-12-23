@@ -3,14 +3,13 @@
  * cloud's own API: whether its compute runs, its address, and the managed services.
  */
 import type { IacEngine, ManagedCloudStatusSummary } from "@opscrew/contracts";
-import { errorText, isUserFacingError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { runAwsStatus } from "../aws/operations";
 import { runAzureStatus } from "../azure/operations";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { runGcpStatus } from "../gcp/operations";
-import { managedCloudName, managedDeployed } from "../shared/managed-cloud";
+import { managedCloudName, managedDeployed, notReadText } from "../shared/managed-cloud";
 
 /**
  * The cloud's lines, with a note instead when its state isn't on this computer or it could not be
@@ -41,11 +40,7 @@ export async function cloudStatusReport(
           : await runGcpStatus(deps, input);
     return { lines: read.lines, ...(read.status === undefined ? {} : { cloud: read.status }) };
   } catch (error) {
-    if (!isUserFacingError(error)) throw error;
-    return {
-      lines: [
-        deps.redactor.redact(`OpsCrew could not read the app on ${name}. ${errorText(error)}`),
-      ],
-    };
+    const why = notReadText(error, `opscrew status${flag}`);
+    return { lines: [deps.redactor.redact(`OpsCrew could not read the app on ${name}. ${why}`)] };
   }
 }

@@ -37,7 +37,7 @@ import {
   serverAddress,
   serverlessNotSupported,
 } from "../shared";
-import { isCloudHost } from "../shared/managed-cloud";
+import { isCloudHost, managedDeployed } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer, readOwnServerRecord } from "../shared/own-server";
 import { appServers, extraServers } from "../shared/servers";
 import { readStorageServerStatus, storageServerStatusLines } from "../storage-server/status";
@@ -370,11 +370,21 @@ export async function componentStatusReport(
     const engine = await options.services?.engine?.(plan.infra.engine);
     const cloud = await cloudStatusReport(deps, plan, engine);
     const rest = isCloudHost(plan)
-      ? await serverStatusReport(deps, plan, options)
+      ? await serverStatusReport(deps, await hostView(deps, plan), options)
       : await checkStateReport(deps, plan, options.services?.github);
     return { ...rest, ...cloud, lines: joinBlocks(cloud.lines, rest.lines) };
   }
   return serverStatusReport(deps, plan, options);
+}
+
+/**
+ * An EC2 host's plan as its server's lines read it: they go by the plan's recorded apply, and a
+ * cloud's is in its engine's state instead. The plan's file keeps no such record.
+ */
+async function hostView(deps: PhaseDeps, plan: DeployPlan): Promise<DeployPlan> {
+  if (!(await managedDeployed(deps.paths, plan))) return plan;
+  const at = deps.clock.now().toISOString();
+  return { ...plan, deployment: { lastApplyAt: at, firstDeployAt: at, ...plan.deployment } };
 }
 
 /** {@link componentStatusReport} of an app on a server, in a Portainer, or a site. */
