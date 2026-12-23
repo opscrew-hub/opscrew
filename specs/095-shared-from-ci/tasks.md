@@ -73,7 +73,7 @@ is the spec's user story n.
 
 ## Wave 2: the pieces
 
-- [ ] T9502 [P] [US1] The server facts in `packages/agents/src/shares/facts.ts`
+- [x] T9502 [P] [US1] The server facts in `packages/agents/src/shares/facts.ts`
   - **Owns:** `packages/agents/src/shares/facts.ts`, `facts.test.ts`.
   - **Reads:** D3; research R2, R3; data-model.md "Server facts"; `shares/first-app.ts`.
   - **Accept:**
@@ -83,8 +83,9 @@ is the spec's user story n.
     - `exportFacts(deps)` builds the facts from `firstApp(deps, { root: deps.paths.root, app,
       environment })`, so each of today's refusals (a second app, not a created server, a preview
       environment, previews on the server, public SSH closed, a private network, a move in
-      progress, LinuxGSM, not provisioned, no address, key or pin on this computer) refuses the
-      export too, one test each, each ending "Nothing was changed.";
+      progress, not provisioned, no address, key or pin on this computer) refuses the
+      export too, one test each, each ending "Nothing was changed.". A native LinuxGSM game
+      exports since 094 (#518); a second app with web is refused there;
     - `writeFactsFile(paths, file, facts)` refuses a path inside the repository folder (tested with
       a relative and an absolute path, and through `..`); writes mode 0600;
     - `sealFacts(facts, { repository, keyId, key })` returns a `secrets[]` entry named
@@ -98,7 +99,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/shares/facts`.
   - **Effort:** high.
 
-- [ ] T9503 [P] [US1] The `join` host plan in `packages/connectors/ssh-host/src/join.ts`
+- [x] T9503 [P] [US1] The `join` host plan in `packages/connectors/ssh-host/src/join.ts`
   - **Owns:** `packages/connectors/ssh-host/src/join.ts`, `join.test.ts`; in `types.ts` the
     `purpose` enum's `"join"`; in `plan.ts` only exporting `secondAppKeyStep` to `join.ts` (no
     behaviour change); the apply's dispatch for `purpose: "join"` in `apply.ts`; the export in
@@ -126,7 +127,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-ssh-host`, then `pnpm --filter @opscrew/connector-ssh-host exec vitest run --maxWorkers=2 src/join src/plan`.
   - **Effort:** high.
 
-- [ ] T9504 [US1] The facts reference and the second app's login in `packages/agents/src/shared/server-record.ts` and `packages/agents/src/shares/`
+- [x] T9504 [US1] The facts reference and the second app's login in `packages/agents/src/shared/server-record.ts` and `packages/agents/src/shares/`
   - **Owns:** in `packages/agents/src`: `shared/server-record.ts` (`OwnSharesSchema`'s union),
     `shares/reference.ts`, `shares/first-app.ts` (`FirstAppView`, `firstAppView`),
     `shares/login.ts` (the facts' words), `shared/own-server-design.ts` and `provision/own.ts`
@@ -152,7 +153,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/shares src/shared src/provision/own src/design src/retarget src/cloudflare-move src/environments`.
   - **Effort:** xhigh.
 
-- [ ] T9505 [US1] [US2] The interview takes the facts in `packages/agents/src/interview/own-server.ts` and `run.ts`
+- [x] T9505 [US1] [US2] The interview takes the facts in `packages/agents/src/interview/own-server.ts` and `run.ts`
   - **Owns:** `packages/agents/src/interview/own-server.ts`, `interview/run.ts` (the shares branch
     only), and (lead, 2026-12-19, from T9504's report) `answersToSharedServer`'s callers:
     `retarget/answers.ts`, `retarget/types.ts` (`sharedServer`) and `environments/add.ts`
@@ -176,7 +177,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/interview src/retarget src/environments`.
   - **Effort:** high.
 
-- [ ] T9506 [US1] The join request in `packages/agents/src/shares/request.ts`
+- [x] T9506 [US1] The join request in `packages/agents/src/shares/request.ts`
   - **Owns:** `packages/agents/src/shares/request.ts`, `request.test.ts`.
   - **Reads:** D5; data-model.md "Join request".
   - **Depends:** T9504 (and T9501's type, through `@opscrew/contracts`).
@@ -190,7 +191,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/shares/request`.
   - **Effort:** medium.
 
-- [ ] T9507 [US1] The join phase in `packages/agents/src/shares/join.ts`
+- [x] T9507 [US1] The join phase in `packages/agents/src/shares/join.ts`
   - **Owns:** `packages/agents/src/shares/join.ts`, `join.test.ts`, the export in
     `packages/agents/src/index.ts`; and (lead, 2026-12-19, from T9506's report) the `export`
     keyword on `RunReportJoinRequestSchema` in `packages/core/src/report.ts`, a new
@@ -219,7 +220,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/shares/join`.
   - **Effort:** high.
 
-- [ ] T9512 [US3] Removing or moving an app that has the server's facts, in `packages/agents/src/destroy/own.ts` and `retarget/sides/own.ts`
+- [x] T9512 [US3] Removing or moving an app that has the server's facts, in `packages/agents/src/destroy/own.ts` and `retarget/sides/own.ts`
   - **Owns:** `forgetJoined` and its callers in `packages/agents/src/destroy/own.ts` and
     `retarget/sides/own.ts`, their tests.
   - **Reads:** T9504's `own.shares` union and its rule that a facts reference is always `joined`.
@@ -241,7 +242,7 @@ is the spec's user story n.
 
 ## Wave 3: the commands and the whole flow
 
-- [ ] T9508 [US1] [US2] `opscrew shares export|request|join` in `packages/cli/src/commands/shares.ts`
+- [x] T9508 [US1] [US2] `opscrew shares export|request|join` in `packages/cli/src/commands/shares.ts`
   - **Owns:** `packages/cli/src/commands/shares.ts`, `shares.test.ts`, its registration in
     `packages/cli/src/program.ts`, and the report wiring in `packages/cli/src/report.ts` for
     `joinRequest` and the sealed facts; and (lead, 2026-12-19, from T9507's report) the exports
@@ -268,7 +269,7 @@ is the spec's user story n.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/cli`, then `pnpm --filter @opscrew/cli exec vitest run --maxWorkers=2 src/commands/shares src/report`.
   - **Effort:** high.
 
-- [ ] T9509 [US1] [US2] [US3] The two-folder flow in `packages/agents/src/shares/from-ci.test.ts`
+- [x] T9509 [US1] [US2] [US3] The two-folder flow in `packages/agents/src/shares/from-ci.test.ts`
   - **Owns:** `packages/agents/src/shares/from-ci.test.ts` and any fixture it adds under
     `packages/agents/src/shares/__fixtures__/`.
   - **Reads:** quickstart.md "Automated"; plan.md D1.
@@ -291,7 +292,7 @@ is the spec's user story n.
 
 ## Wave 4: the guide and the gate
 
-- [ ] T9510 [P] The guide in `docs/guide/shared-server.md` and `docs/guide/actions-runs.md`
+- [x] T9510 [P] The guide in `docs/guide/shared-server.md` and `docs/guide/actions-runs.md`
   - **Owns:** `docs/guide/shared-server.md` (a section, "From GitHub Actions or without the first
     app's folder"), `docs/guide/actions-runs.md` (a pointer to it).
   - **Reads:** spec; plan.md D1, "Security model"; contracts/commands.md.
