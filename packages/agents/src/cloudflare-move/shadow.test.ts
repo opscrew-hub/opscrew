@@ -614,7 +614,16 @@ describe.skipIf(!findExecutable("git"))("the removals", () => {
         changes: [change(tunnel, "delete")],
         planJson: { format_version: "1.2", planned_values: { root_module: {} } },
       });
-      const h = await serverHarness(engine, { plans: () => ({ prod }) });
+      const h = await serverHarness(engine, {
+        plans: () => ({ prod }),
+        values: {
+          [prod.infra.dir]: {
+            one_time_pin_identity_provider_id: "pin-of-old",
+            access_applications: true,
+            protected_route_records: true,
+          },
+        },
+      });
       const { session, main } = h;
       const state = side === "a" ? shadowFiles(main).removalState : main.statePath;
       await mkdir(dirname(state), { recursive: true });
