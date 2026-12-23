@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   CLOUDFLARE_HOSTING_PERMISSIONS,
   CLOUDFLARE_TOKEN_PAGE,
@@ -30,7 +30,12 @@ import {
 } from "@opscrew/core";
 import { checkDialect, engineLabel, hashFile } from "@opscrew/iac-engine";
 import type { RenderedFile } from "@opscrew/iac-templates";
-import { usesTunnel } from "@opscrew/iac-templates";
+import {
+  backupsRootDir,
+  pagesVerificationRootDir,
+  storageRootDir,
+  usesTunnel,
+} from "@opscrew/iac-templates";
 import {
   type CloudProvider,
   type DeployPlan,
@@ -40,7 +45,7 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
-import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
+import { blockingPolicyFailures, evaluatePlanPolicies, type PlanKind } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { orderPageBackupsText, orderPageProviders } from "../design/backups";
@@ -768,6 +773,20 @@ export function lastLines(text: string, count = 8): string {
   return text.trim().split(/\r?\n/).slice(-count).join("\n");
 }
 
+/**
+ * What the policies are told the plan is of: a removal, one of OpsCrew's own roots beside the app's
+ * (a bucket's or GitHub's verification record), by its folder, or, any other folder included, the
+ * app's main root, which every policy checks.
+ */
+function planKindOf(root: string, options: PlanAndApplyOptions): PlanKind {
+  if (options.destroy === true) return "removal";
+  const dir = resolve(options.dir);
+  const separate = [storageRootDir, backupsRootDir, pagesVerificationRootDir].some(
+    (rootDir) => resolve(root, rootDir(options.deployPlan)) === dir,
+  );
+  return separate ? "separate-root" : "app-root";
+}
+
 async function freshPlan(
   deps: PhaseDeps,
   options: PlanAndApplyOptions,
@@ -831,17 +850,16 @@ async function freshPlan(
           options.phase ?? "provision",
         )
       : undefined;
-  const policy = evaluatePlanPolicies(
-    planJson,
-    options.deployPlan,
-    serverFirewalls === undefined
-      ? undefined
+  const policy = evaluatePlanPolicies(planJson, options.deployPlan, {
+    planKind: planKindOf(deps.paths.root, options),
+    ...(serverFirewalls === undefined
+      ? {}
       : {
           serverFirewallNetworks: serverFirewalls.networks,
           serverFirewallReadErrors: serverFirewalls.errors,
           inPlaceServerFirewallAddresses: serverFirewalls.reachable,
-        },
-  );
+        }),
+  });
   return {
     saved: savedPlanOf({ ...summary, planJson }, policy),
     ...(serverFirewalls !== undefined ? { serverFirewalls } : {}),

@@ -19,7 +19,7 @@ import {
   PORTAINER_ORIGIN_VALUE,
 } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
-import { ownPlan, portainerPlan } from "../testing";
+import { ownPlan, portainerPlan, protectedByAccess } from "../testing";
 import { maskSensitivePlanJson } from "./plan-json";
 
 const CONFIG = "cloudflare_zero_trust_tunnel_cloudflared_config";
@@ -102,6 +102,13 @@ describe("the tunnel policies on the engine's own plans", () => {
         "cloudflare_zero_trust_access_policy.ssh",
       ],
     });
+  });
+
+  it("fail a real plan without the app's own Access, which the deploy's does not stand in for", async () => {
+    const { all } = results(await text("own-first"), protectedByAccess(OWN));
+    expect(blockingPolicyFailures(all).map((r) => r.policyId)).toEqual([
+      "cloudflare-access-applied",
+    ]);
   });
 
   it("fail a webhook route to a function of Portainer's address", async () => {

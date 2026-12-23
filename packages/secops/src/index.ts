@@ -89,6 +89,7 @@ export {
   expectedTunnelIngress,
   type GiteaPolicyInput,
   type HeadscalePolicyInput,
+  type PlanKind,
   type PlannedServerFirewallUpdate,
   PORTAINER_ORIGIN_VALUE,
   SENSITIVE_VALUE,

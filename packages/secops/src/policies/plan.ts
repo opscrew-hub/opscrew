@@ -287,10 +287,23 @@ export interface ServerFirewallNetworks {
 }
 
 /**
- * Extra context for {@link evaluatePlanPolicies} on providers whose firewall is the server's own
- * (`firewallCheck: "server"`, issue #62).
+ * What a plan is of, which its JSON doesn't say:
+ * - `app-root`: the app's main root (`infra.dir`), kept or created;
+ * - `removal`: a destroy plan (`plan -destroy`) of any root;
+ * - `separate-root`: a root beside the main one, such as a bucket's.
+ */
+export type PlanKind = "app-root" | "removal" | "separate-root";
+
+/**
+ * Extra context for {@link evaluatePlanPolicies}: what the plan is of, and, on providers whose
+ * firewall is the server's own (`firewallCheck: "server"`, issue #62), what the servers run.
  */
 export interface EvaluatePlanPoliciesOptions {
+  /**
+   * What the plan is of (default `app-root`, the strictest). Only the app's main root holds its own
+   * Access application, so only there does `cloudflare-access-applied` run.
+   */
+  planKind?: PlanKind;
   /**
    * Applied networks read from `/etc/opscrew/firewall-networks.json` over SSH for existing servers,
    * keyed by Terraform resource address (e.g. `module.server.kamatera_server.this`). When present
@@ -991,7 +1004,14 @@ export function evaluatePlanPolicies(
   results.push(...evaluateTunnelPolicies(resources, planJson, deployPlan));
   results.push(...evaluateGameServerPolicies(deployPlan));
   results.push(...evaluateCompanionPolicies(deployPlan));
-  results.push(...environmentProtectionPolicies(resources, deployPlan, planJson));
+  results.push(
+    ...environmentProtectionPolicies(
+      resources,
+      deployPlan,
+      planJson,
+      options?.planKind ?? "app-root",
+    ),
+  );
   return results;
 }
 
@@ -1003,12 +1023,15 @@ export function evaluatePlanPolicies(
  *   API or mobile clients unless exempted or disabled;
  * - verifies Cloudflare Access plans include an allow policy and self-hosted application covering
  *   the environment's hostnames (accepting held-back Access applications while a Cloudflare
- *   account move sets `access_applications = false` on a pending zone).
+ *   account move sets `access_applications = false` on a pending zone). Only on a plan that keeps
+ *   or creates the app's main root (`planKind`): a removal and a bucket's root hold no Access by
+ *   design, and a plan of the main root without it fails, deleted or never there.
  */
 function environmentProtectionPolicies(
   resources: readonly PlannedResourceJson[],
   deployPlan: DeployPlan,
-  planJson?: unknown,
+  planJson: unknown,
+  planKind: PlanKind,
 ): PolicyResult[] {
   const results: PolicyResult[] = [];
   const { basicAuth, cloudflareAccess } = deployPlan.security;
@@ -1029,7 +1052,7 @@ function environmentProtectionPolicies(
     );
   }
 
-  if (cloudflareAccess !== undefined) {
+  if (cloudflareAccess !== undefined && planKind === "app-root") {
     const expectedHosts =
       deployPlan.environment?.previews !== undefined
         ? [`*.${deployPlan.environment.previews.domain}`]
