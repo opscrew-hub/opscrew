@@ -68,6 +68,7 @@ import {
   adoptsServers,
   approvalEntry,
   approveAndApplyHostPlan,
+  chooseEngine,
   describeChanges,
   type HostAdapterApi,
   type HostPlanOutcome,
@@ -87,6 +88,7 @@ import { boundHostAdapter } from "../shared/host-plan";
 import { connectAndInspectOwnServer, inspectOwnHost } from "../shared/own-server";
 import { cloudServerName, extraCloudProviders, extraCloudServers } from "../shared/servers";
 import { readDeployPublicKey } from "../shared/ssh-keys";
+import { offsiteCopiesLeft } from "../snapshot/offsite";
 import { removedAppPortsLines } from "../status/other-apps";
 import {
   cancelDates,
@@ -1676,6 +1678,9 @@ export async function destroyOwnServer(
   }
   remaining.push(
     ...bucketStillListed(bucketDeleted),
+    ...(await offsiteCopiesLeft(deps, plan, () =>
+      chooseEngine(deps, options.engine ?? plan.infra.engine, services.engine),
+    )),
     ...homeLeft,
     ...dnsLeft,
     ...(mailDns?.before ?? []),

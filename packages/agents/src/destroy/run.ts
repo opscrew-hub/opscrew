@@ -47,6 +47,7 @@ import {
   waitForTunnelToClose,
 } from "../shared/tunnel-connections";
 import { requireNoOtherApps } from "../shares/guard";
+import { offsiteCopiesLeft } from "../snapshot/offsite";
 import {
   cancelDates,
   cancelFailedHint,
@@ -1082,6 +1083,7 @@ async function destroyDeployment(
   // The extra servers' snapshots and kept backups, each by its name at the provider.
   remaining.push(...extraServersRemaining(plan, snapshotIds, earlier, snapshots));
   remaining.push(...bucketStillListed(bucketDeleted));
+  remaining.push(...(await offsiteCopiesLeft(deps, plan, async () => engine)));
   remaining.push(...dnsLeft, ...(mailDns?.before ?? []), ...(mailDns?.left ?? []));
   // The cancelled servers, billed until their contracts end.
   remaining.unshift(...(cancelled ?? []));
