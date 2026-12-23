@@ -102,3 +102,23 @@
 - [x] **T8314** Private Composer packages: the PHP Dockerfile mounts a BuildKit secret for `COMPOSER_AUTH` (`packages/iac-templates/src/php/build-stage.ts`), but nothing supplies it, and the plan schema refuses `secret: true` with `buildArg: true`. Let a plan name a secret as the Composer auth that reaches only that build secret, never a build argument, an image layer or a log, with tests, and update the guide's "not supported yet" line.
 - [x] **T8315** A WordPress site's `xmlrpc.php` behind the edge: OpsCrew's probe rule blocks it on every edge, which breaks Jetpack and the WordPress mobile apps there, and the only way to open it is `security.wafCustomRules: false`, which drops the whole rule. Add a per-app setting that leaves `xmlrpc.php` open in the WordPress variant of each edge's rule (Cloudflare, Bunny, Fastly, Gcore, CloudFront), off by default, with tests and the guide.
   - Accept also (from the T8310 review, 2026-12-17): CloudFront's probe function ignores `security.wafCustomRules`, so nothing turns it off on AWS. Make it follow the setting like the other edges, with a test.
+
+## Turning on Swoole and RoadRunner
+
+- [ ] **T8311** Turn on `swoole` and `roadrunner` *(after #521 merges; for 0.2.18)*
+  - The release condition above is met: on 2026-12-23 both images' container tests passed on native
+    `amd64` and `arm64` runners (`PHP runtimes` run 51386780368).
+  - Owns: `packages/plan-schema/src/php-runtime.ts` and the generated schemas,
+    `packages/agents/src/design/php-runtime.ts` and adapt's PHP part,
+    `packages/iac-templates/src/php/**`, `docs/guide/php-runtimes.md`, `docs/e2e-coverage.md`
+  - Accept:
+    - `ENABLED_PHP_RUNTIMES` has both. Design proposes the server an Octane app already uses, and
+      the texts that say OpsCrew doesn't run it go. An app that leaves `phpRuntime` out builds as
+      before.
+    - Both images take package registry tokens out as feature 086's do (`npm-tokens.ts`). Design
+      already says so, so this comes before the gate opens.
+    - Every open "Accept also" above that waits for these two runtimes is met or said not to apply.
+    - The `PHP runtimes` workflow passes on both architectures, and the report says which tests ran.
+      `octane-drain.docker.test.ts` is skipped there today: run it, or say why it isn't needed.
+    - The coverage page says "Not tested live" for both.
+  - Effort: medium

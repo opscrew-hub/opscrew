@@ -1,7 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { AGENT_PROXY_SERVICE, AGENT_SERVICE } from "../runtime/agent";
-import { printfFormat, secret } from "./shared";
+import { ACTIVE_WORKERS_DIR, printfFormat, scaledWorkers, secret } from "./shared";
 
 /**
  * The deploy secret of OpsCrew's agent's token (ADR 0036, 5), before `deploySecretName`:
@@ -86,15 +86,25 @@ export function agentUploadEnv(plan: DeployPlan): string[] {
  *   Compose command of the deploy: the agent's Compose `user` requires them;
  * - `.deploy-progress` emptied, with this run's `upload running`; the run's id (the runner's
  *   `GITHUB_RUN_ID`) comes on the command's stdin, so the step holds no GitHub expression
- *   ({@link RUN_ID_VARIABLE}).
+ *   ({@link RUN_ID_VARIABLE});
+ * - with workers that scale in `plan`, the folder the agent mounts their lists from, owned by the
+ *   deploy user, whom the controller runs as too.
  */
-export function agentUploadLines(dir: string, on: (command: string) => string): string[] {
+export function agentUploadLines(
+  dir: string,
+  on: (command: string) => string,
+  plan?: DeployPlan,
+): string[] {
+  const lists =
+    plan !== undefined && scaledWorkers(plan).length > 0
+      ? `(umask 077 && mkdir -p ${ACTIVE_WORKERS_DIR}) && `
+      : "";
   const ids =
     '{ sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env 2> /dev/null || true; printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
   const progress = `printf "%s\\tupload\\trunning\\t%s\\n" "$run" "${NOW}" > ${PROGRESS_FILE}`;
   return [
     `    printf '${AGENT_URL_VARIABLE}=%s\\n${AGENT_TOKEN_SECRET}=%s\\n' "\${${AGENT_URL_VARIABLE}:-}" "\${${AGENT_TOKEN_SECRET}:-}" | ${on(`umask 077 && cat > ${dir}/${AGENT_ENV_FILE}`)}`,
-    `    printf '%s\\n' "$GITHUB_RUN_ID" | ${on(`cd ${dir} && IFS= read -r run && ${ids} && ${progress}`)}`,
+    `    printf '%s\\n' "$GITHUB_RUN_ID" | ${on(`cd ${dir} && IFS= read -r run && ${lists}${ids} && ${progress}`)}`,
   ];
 }
 

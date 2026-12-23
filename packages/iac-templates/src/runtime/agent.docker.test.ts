@@ -14,6 +14,8 @@
  *   project's container and the agent's own;
  * - the memory of the agent and its proxy under their limits during 4 follows;
  * - 401 at the upgrade, after which the agent stops reconnecting;
+ * - for an app whose worker scales: the agent sees the controller replace that worker's list, and
+ *   can't start while `.controllers/active-workers` is missing;
  * - no secret in any message the agent sent, nor in its own output.
  *
  * It pulls the pinned images, so it runs only with OPSCREW_DOCKER_TESTS=1. It removes its
@@ -26,6 +28,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -50,8 +53,10 @@ import { docker, hasImage } from "../__fixtures__/docker";
 import { testPlan } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { runtimeDir } from "../runtime-dir";
+import { scalingPlan } from "../workflow/__fixtures__/scaling";
 import { shWorks, skipReason } from "../workflow/__fixtures__/sh";
 import { agentUploadLines, progressFunctions } from "../workflow/agent";
+import { ACTIVE_WORKERS_DIR, CONTROLLERS_DIR } from "../workflow/shared";
 import { AGENT_PROXY_SERVICE, AGENT_SERVICE } from "./agent";
 import { renderCompose, renderRuntimeFiles } from "./index";
 
@@ -394,7 +399,68 @@ function expectNoLeak(dashboard: Dashboard): void {
   for (const text of texts) for (const secret of SECRETS) expect(text).not.toContain(secret);
 }
 
+/**
+ * Writes the rendered files of `plan`: the Compose file, with stand-ins of the app and of `extra`'s
+ * services, the agent and its proxy; `agent/agent.mjs` and `agent/Caddyfile`.
+ */
+function writeProject(plan: DeployPlan, extra: Record<string, object> = {}): void {
+  // The rendered files: the Compose file with the agent, agent/agent.mjs and agent/Caddyfile.
+  const rendered = parse(
+    renderCompose(plan, { serverAgent: "on", opscrewVersion: VERSION }).content,
+  );
+  const files = renderRuntimeFiles(plan, { serverAgent: "on" }).filter((file) =>
+    file.path.startsWith(`${runtimeDir(plan)}/agent/`),
+  );
+  expect(files.map((file) => file.path.slice(runtimeDir(plan).length + 1))).toEqual([
+    "agent/agent.mjs",
+    "agent/Caddyfile",
+  ]);
+  for (const file of files) {
+    writeFileSync(`${dir}/${file.path.slice(runtimeDir(plan).length + 1)}`, file.content);
+  }
+  expect(files[0]?.content).toBe(AGENT_SCRIPT);
+  expect(AGENT_SCRIPT.length).toBeGreaterThan(0);
+
+  const app = {
+    ...rendered.services.app,
+    image: IMAGES.busybox.ref,
+    command: ["sh", "-c", literal(APP_SCRIPT)],
+    environment: {
+      ...rendered.services.app.environment,
+      LEAK_DB: DB_PASSWORD,
+      LEAK_TOKEN: TOKEN,
+    },
+    networks: ["internal"],
+  };
+  delete app.depends_on;
+  delete app.healthcheck;
+  const agent = rendered.services[AGENT_SERVICE];
+  // In this test only: the dashboard on the host, and the test CA.
+  const testAgent = {
+    ...agent,
+    environment: { ...agent.environment, NODE_EXTRA_CA_CERTS: TEST_CA },
+    volumes: [...agent.volumes, `./test-ca.pem:${TEST_CA}:ro`],
+    extra_hosts: ["host.docker.internal:host-gateway"],
+  };
+  writeFileSync(
+    `${dir}/compose.yaml`,
+    stringify({
+      name: rendered.name,
+      services: {
+        app,
+        ...extra,
+        [AGENT_SERVICE]: testAgent,
+        [AGENT_PROXY_SERVICE]: rendered.services[AGENT_PROXY_SERVICE],
+      },
+      networks: { internal: rendered.networks.internal, agent: rendered.networks.agent },
+      volumes: { docker_ro: rendered.volumes.docker_ro },
+    }),
+  );
+}
+
 let dashboard: Dashboard;
+/** What the deploy's upload lines get from the workflow. */
+let uploadEnv: Record<string, string> = {};
 let request = 0;
 /** A fresh request id. */
 const nextId = (what: string) => `${what}-${++request}`;
@@ -424,67 +490,18 @@ describe.skipIf(reason !== undefined)("OpsCrew's agent on Docker", { timeout: 60
     const desktop = docker(["info", "--format", "{{.OperatingSystem}}"]).includes("Docker Desktop");
     const port = await dashboard.listen(desktop ? "127.0.0.1" : "0.0.0.0");
 
-    // The rendered files: the Compose file with the agent, agent/agent.mjs and agent/Caddyfile.
-    const rendered = parse(
-      renderCompose(plan, { serverAgent: "on", opscrewVersion: VERSION }).content,
-    );
-    const files = renderRuntimeFiles(plan, { serverAgent: "on" }).filter((file) =>
-      file.path.startsWith(`${runtimeDir(plan)}/agent/`),
-    );
-    expect(files.map((file) => file.path.slice(runtimeDir(plan).length + 1))).toEqual([
-      "agent/agent.mjs",
-      "agent/Caddyfile",
-    ]);
-    for (const file of files) {
-      writeFileSync(`${dir}/${file.path.slice(runtimeDir(plan).length + 1)}`, file.content);
-    }
-    expect(files[0]?.content).toBe(AGENT_SCRIPT);
-    expect(AGENT_SCRIPT.length).toBeGreaterThan(0);
-
-    const app = {
-      ...rendered.services.app,
-      image: IMAGES.busybox.ref,
-      command: ["sh", "-c", literal(APP_SCRIPT)],
-      environment: {
-        ...rendered.services.app.environment,
-        LEAK_DB: DB_PASSWORD,
-        LEAK_TOKEN: TOKEN,
-      },
-      networks: ["internal"],
-    };
-    delete app.depends_on;
-    delete app.healthcheck;
-    const agent = rendered.services[AGENT_SERVICE];
-    // In this test only: the dashboard on the host, and the test CA.
-    const testAgent = {
-      ...agent,
-      environment: { ...agent.environment, NODE_EXTRA_CA_CERTS: TEST_CA },
-      volumes: [...agent.volumes, `./test-ca.pem:${TEST_CA}:ro`],
-      extra_hosts: ["host.docker.internal:host-gateway"],
-    };
-    writeFileSync(
-      `${dir}/compose.yaml`,
-      stringify({
-        name: rendered.name,
-        services: {
-          app,
-          [AGENT_SERVICE]: testAgent,
-          [AGENT_PROXY_SERVICE]: rendered.services[AGENT_PROXY_SERVICE],
-        },
-        networks: { internal: rendered.networks.internal, agent: rendered.networks.agent },
-        volumes: { docker_ro: rendered.volumes.docker_ro },
-      }),
-    );
+    writeProject(plan);
     writeFileSync(`${dir}/app.env`, `SECRET_KEY_BASE=${APP_SECRET}\n`);
     writeFileSync(`${dir}/db.env`, `POSTGRES_USER=app\nPOSTGRES_PASSWORD=${DB_PASSWORD}\n`);
 
+    uploadEnv = {
+      OPSCREW_AGENT_URL: `wss://host.docker.internal:${port}${URL_PATH}`,
+      OPSCREW_AGENT_TOKEN: TOKEN,
+    };
     // The deploy's upload lines: agent.env, the ids in .env, and `upload running`.
     const upload = deployLines(
       agentUploadLines(dir, (command) => `sh -c '${command}'`),
-      {
-        OPSCREW_AGENT_URL: `wss://host.docker.internal:${port}${URL_PATH}`,
-        OPSCREW_AGENT_TOKEN: TOKEN,
-      },
+      uploadEnv,
     );
     expect(upload.status, `${upload.stdout}${upload.stderr}`).toBe(0);
 
@@ -885,6 +902,75 @@ describe.skipIf(reason !== undefined)("OpsCrew's agent on Docker", { timeout: 60
     const output = agentOutput();
     expect(`${output.stdout}${output.stderr}`).not.toContain(URL_PATH);
     expect(dashboard.badFrames).toEqual([]);
+    expectNoLeak(dashboard);
+  });
+
+  it("sees a scaled worker's list replaced by a rename (feature 100)", async () => {
+    const base = scalingPlan();
+    const plan = DeployPlanSchema.parse({ ...base, app: { ...base.app, name: PROJECT } });
+    dashboard.refuse = false;
+    writeProject(plan, {
+      mailer: {
+        image: IMAGES.busybox.ref,
+        command: ["sh", "-c", literal("trap 'exit 0' TERM; while :; do sleep 1 & wait $!; done")],
+        restart: "unless-stopped",
+        networks: ["internal"],
+      },
+    });
+    const upload = deployLines(
+      agentUploadLines(dir, (command) => `sh -c '${command}'`, plan),
+      uploadEnv,
+    );
+    expect(upload.status, `${upload.stdout}${upload.stderr}`).toBe(0);
+    const list = `${dir}/${ACTIVE_WORKERS_DIR}/mailer`;
+    writeFileSync(list, "app\nw-2\n");
+    const connected = dashboard.firsts.length;
+    // Recreated: the proxy read its Caddyfile, with the first plan's services, when it started.
+    compose(["up", "-d", "--force-recreate"]);
+    await until("the scaled app's agent", () => dashboard.firsts.length > connected, 90_000);
+    expect(dashboard.firsts.at(-1)).toMatchObject({
+      services: expect.arrayContaining(["app", "mailer"]),
+    });
+
+    const mailer = async () => {
+      const id = nextId("scaled");
+      dashboard.send({ v: 1, type: "status", id });
+      const reply = await until("the status", () => dashboard.byId(id)[0]);
+      if (reply.type !== "status") throw new Error(`Expected a status: ${JSON.stringify(reply)}`);
+      return reply.services.find((service) => service.name === "mailer");
+    };
+    expect(await mailer()).toMatchObject({ running: 1, stoppedByAutoscaling: false });
+    // As the controller writes it: a new file beside the folder, moved over the old one.
+    writeFileSync(`${dir}/${CONTROLLERS_DIR}/.active-workers.test`, "w-2\n");
+    renameSync(`${dir}/${CONTROLLERS_DIR}/.active-workers.test`, list);
+    expect(await mailer()).toMatchObject({ running: 1, stoppedByAutoscaling: true });
+    expect(dashboard.badFrames).toEqual([]);
+    expectNoLeak(dashboard);
+  });
+
+  it("can't start without the lists' folder, and starts again once it is back", async () => {
+    const running = (service: string) =>
+      docker(["inspect", "--format", "{{.State.Running}}", container(service)]) === "true";
+    const others = ["app", "mailer", AGENT_PROXY_SERVICE];
+    compose(["stop", "--timeout", "10"]);
+    rmSync(`${dir}/${ACTIVE_WORKERS_DIR}`, { recursive: true });
+    // Compose starts them at once and gives up at the first failure, so the others may stay down too:
+    // which did is printed, not checked.
+    const start = spawnSync("docker", ["compose", "start"], { cwd: dir, env, encoding: "utf8" });
+    console.info(
+      `[iac-templates] docker compose start without ${ACTIVE_WORKERS_DIR}: exit ${start.status}, ${JSON.stringify(
+        Object.fromEntries([...others, AGENT_SERVICE].map((name) => [name, running(name)])),
+      )}, ${start.stderr.trim()}`,
+    );
+    expect(start.status).not.toBe(0);
+    expect(running(AGENT_SERVICE)).toBe(false);
+
+    // With the folder there again, even empty, the agent starts.
+    mkdirSync(`${dir}/${ACTIVE_WORKERS_DIR}`);
+    const connected = dashboard.firsts.length;
+    compose(["start"]);
+    await until("the agent's return", () => dashboard.firsts.length > connected, 90_000);
+    expect(others.filter((name) => !running(name))).toEqual([]);
     expectNoLeak(dashboard);
   });
 });

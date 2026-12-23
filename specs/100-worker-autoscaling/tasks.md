@@ -49,7 +49,7 @@
     common queue library and says who can exceed the bounds.
   - **Effort:** medium.
 
-- [ ] T10009 The server agent knows a planned stop (after T10006, its own pull request, for 0.2.18)
+- [x] T10009 The server agent knows a planned stop (after T10006, its own pull request, for 0.2.18)
   - **Owns:** `packages/server-agent/src/session/**`, the agent's protocol and generated script, and
     their tests
   - **Accept:** a death within the service's own stop grace period plus a margin of its stop signal

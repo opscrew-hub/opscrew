@@ -1447,7 +1447,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
     ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH)] : []),
     ...envFileWrites(upload.envFiles, dir, OVER_SSH),
-    ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH) : []),
+    ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH, plan) : []),
     ...gameAgentUploadLines(plan, dir, OVER_SSH),
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), dir, OVER_SSH).map(
       (line) => `    ${line}`,
@@ -2263,7 +2263,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
     ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE)] : []),
     ...envFileWrites(upload.envFiles, '"$dir"', HERE),
-    ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE) : []),
+    ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE, plan) : []),
     ...gameAgentUploadLines(plan, '"$dir"', HERE),
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), '"$dir"', HERE).map(
       (line) => `    ${line}`,
