@@ -96,8 +96,8 @@ Three paths unlock the container — each pipes the key over standard input stra
    `OPSCREW_UNLOCK_SSH_KEY` for GitHub-hosted runs, or directly via `sudo -n` without SSH when the
    server deploys with its own runner.
 
-While a restore, a credential rotation or a move holds the app, an unlock opens the data and starts
-nothing, so the app never runs on data that is half changed. The message of `npx opscrew unlock`
+While a restore, a credential rotation, a move or a database promotion holds the app, an unlock
+opens the data and starts nothing, so the app never runs on data that is half changed. The message of `npx opscrew unlock`
 and the log of the `unlock-<env>` job say what holds it. Finish or undo that, which starts the app
 again. If it finds a database that isn't running, start only that one first: on the server, as the
 `deploy` user, run `docker compose start <its service>` in `/srv/apps/<app>`.

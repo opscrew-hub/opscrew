@@ -338,7 +338,7 @@ export async function unlockData(
     `- Key ID: ${dataKey.keyId} (sent only on standard input to \`opscrew-unlock ${plan.app.name} user\`; never written to disk or logs)`,
     appStopped
       ? `- Starts: mounts the encrypted data only (the app is stopped since ${formatUtc(stopped.since)} and stays stopped).`
-      : `- Starts: opens and mounts the encrypted data, then starts \`opscrew-crypt-${plan.app.name}.service\` and the app's containers, unless a restore, a rotation or a move holds the app.`,
+      : `- Starts: opens and mounts the encrypted data, then starts \`opscrew-crypt-${plan.app.name}.service\` and the app's containers, unless a restore, a rotation, a move or a promotion holds the app.`,
     bootId !== undefined
       ? `- Boot ID: ${bootId}. This approval works once for this boot: after a restart its hash no longer matches.`
       : "- OpsCrew could not read the server's boot ID over SSH, so only a terminal can approve this unlock: --approve does not work for it.",
