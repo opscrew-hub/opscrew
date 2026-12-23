@@ -5,8 +5,9 @@
  * SQLite files, object storage, builder platform and Docker files, the seed command, the local
  * workspace packages the app's build uses, the site a server-less target publishes (`detectSite`),
  * what a PHP app needs from the PHP it runs on (`detectPhpNeeds`), what decides its PHP runtime
- * (`detectPhpRuntime`), what decides a Python app's server (`detectPythonRuntime`) and what decides a
- * Ruby app's server and image (`detectRubyRuntime`).
+ * (`detectPhpRuntime`), what decides a Python app's server (`detectPythonRuntime`), what decides a
+ * Ruby app's server and image (`detectRubyRuntime`) and whether a JavaScript app runs on Bun, Deno
+ * or Node.js (`detectJsRuntime`).
  * All paths are repo-relative POSIX paths on every platform.
  */
 export { normalizeAppDir } from "./app-dir";
@@ -59,6 +60,13 @@ export {
   SKIPPED_DIRECTORIES,
 } from "./files";
 export { type GitRemote, parseGitRemote, readGitInfo } from "./git";
+export {
+  type DetectedJsRuntime,
+  detectJsRuntime,
+  type JsRuntimeMarker,
+  type JsRuntimeSignal,
+  type JsRuntimeSignals,
+} from "./js-runtime";
 export { detectPhpNeeds, PHP_8_EXTENSIONS, type PhpNeeds } from "./php-needs";
 export {
   detectPhpRuntime,

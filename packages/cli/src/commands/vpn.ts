@@ -1,5 +1,6 @@
 import {
   type PhaseDeps,
+  shellWord,
   type VpnGrantResult,
   vpnAdd,
   vpnGrant,
@@ -8,14 +9,14 @@ import {
   vpnRemove,
   vpnRevoke,
 } from "@opscrew/agents";
-import { approvalDecision, isPlanHash } from "@opscrew/core";
+import { approvalDecision, isPlanHash, OpsCrewError } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import { renderUnicodeCompact } from "uqr";
 import type { CliContext } from "../context";
 import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
 import { collect } from "../ui/deploy";
-import { type AppEnvFlags, addEnvOption, chooseEnvironment } from "../ui/environment";
+import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
 import { ON_HOSTING_INSTEAD, requireServer } from "../ui/hosting";
 import { checkApproveFlags, skipOtherAppsOption } from "./provision";
 
@@ -204,6 +205,16 @@ export function register(program: Command, ctx: CliContext): void {
         "With --full in a script: confirm full access without a question",
       ),
   ).action(async (device: string, service: string, flags: GrantFlags) => {
+    // The new password is shown once, in a terminal: never made for a client that can't show it.
+    if (ctx.ui === "events") {
+      throw new OpsCrewError(
+        "INTERACTIVE_REQUIRED",
+        "`opscrew vpn grant` shows the device's new password only once, and event mode never sends a new password to a client. Nothing was changed.",
+        {
+          hint: `Run \`opscrew vpn grant${givenFlags(flags)} ${shellWord(device)} ${shellWord(service)}${flags.full === true ? " --full" : ""}\` in a terminal.`,
+        },
+      );
+    }
     const deps = await vpnDeps(ctx, flags, `vpn grant ${device} ${service}`);
     const prompts = promptsOf(ctx);
     const result = await vpnGrant(deps, device, service, {

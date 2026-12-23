@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
@@ -10,8 +10,8 @@ import type {
   ServerSnapshotApi,
   WantedFirewall,
 } from "@opscrew/contracts";
-import { findExecutable } from "@opscrew/core";
-import { fakeSecret, fakeToken } from "@opscrew/core/testing";
+import { findExecutable, Redactor } from "@opscrew/core";
+import { fakePpk, fakeSecret, fakeToken } from "@opscrew/core/testing";
 import { type CloudProvider, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it, vi } from "vitest";
@@ -73,6 +73,12 @@ import { planAndApply } from "./plan-apply";
 import { runProvision } from "./run";
 import { provisionEngine } from "./steps";
 import type { ProvisionServices } from "./types";
+
+// Kept as it is, but its calls are seen: which files OpsCrew reads.
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
 
 /** The first provider whose servers are set up by host plans, as the registry lists it. */
 const creator = (() => {
@@ -214,13 +220,18 @@ describe("the created server's root variables (074 design 5)", () => {
       );
     const other = `ssh-ed25519 ${hostKeyBlob("ssh-ed25519", "other")}`;
     expect(
-      await adminPublicKey({ env: {}, runner: agent(`${ADMIN_KEY} me@laptop\n`) }, { agent: true }),
+      await adminPublicKey(
+        { redactor: new Redactor(), env: {}, runner: agent(`${ADMIN_KEY} me@laptop\n`) },
+        { agent: true },
+      ),
     ).toBe(ADMIN_KEY);
     for (const runner of [
       agent("The agent has no identities.\n", 1),
       agent(`${ADMIN_KEY} a\n${other} b\n`),
     ]) {
-      await expect(adminPublicKey({ env: {}, runner }, { agent: true })).rejects.toMatchObject({
+      await expect(
+        adminPublicKey({ redactor: new Redactor(), env: {}, runner }, { agent: true }),
+      ).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
         // Destroy and drift read the key too: never worded as if the server were still to come.
         message: expect.stringMatching(
@@ -250,6 +261,48 @@ describe("the created server's root variables (074 design 5)", () => {
     });
   });
 
+  it("never read an OpenSSH private key beyond its start (FR-9901)", async () => {
+    const w = await world();
+    const keyPath = join(w.home, ".ssh", "id_admin");
+    await writeFile(keyPath, fakeSecret("private-key-pem", "admin-key"));
+    vi.mocked(readFile).mockClear();
+    await expect(adminPublicKey(w.deps, { agent: false, keyPath })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(`${keyPath}.pub`),
+    });
+    const read = vi.mocked(readFile).mock.calls.map(([file]) => file);
+    expect(read).toContain(`${keyPath}.pub`);
+    expect(read).not.toContain(keyPath);
+  });
+
+  it("take the public key from a PuTTY key file without a .pub beside it (FR-9909)", async () => {
+    const w = await world();
+    const keyPath = join(w.home, ".ssh", "admin.ppk");
+    const read = () => adminPublicKey(w.deps, { agent: false, keyPath });
+    const ppk = fakePpk({ type: "ecdsa-sha2-nistp256" });
+    await writeFile(keyPath, ppk.text);
+    expect(await read()).toBe(ppk.publicKey);
+    // The same key as its .pub file names it, so adding that file later never looks like a new key.
+    await writeFile(`${keyPath}.pub`, `${ppk.publicKey} me@laptop\n`);
+    expect(await read()).toBe(ppk.publicKey);
+    // PuTTYgen's own public key format isn't OpenSSH's: the key file's is used.
+    await writeFile(`${keyPath}.pub`, "---- BEGIN SSH2 PUBLIC KEY ----\n");
+    expect(await read()).toBe(ppk.publicKey);
+    // A .pub beside the key still wins.
+    await writeFile(`${keyPath}.pub`, `${ADMIN_KEY} me@laptop\n`);
+    expect(await read()).toBe(ADMIN_KEY);
+
+    await rm(`${keyPath}.pub`);
+    await writeFile(keyPath, ppk.text.replace("test key", "other key"));
+    await expect(read()).rejects.toMatchObject({ message: expect.stringContaining("is damaged") });
+    await writeFile(keyPath, fakePpk({ encryption: "aes256-cbc" }).text);
+    await expect(read()).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("has a passphrase"),
+      hint: expect.not.stringContaining("ssh-keygen"),
+    });
+  });
+
   describe("with OPSCREW_ADMIN_SSH_PUBLIC_KEY (a run on the user's own runner)", () => {
     const VARIABLE = "OPSCREW_ADMIN_SSH_PUBLIC_KEY";
     /** A runner that fails the test if it is asked anything: the ssh-agent is never read. */
@@ -265,7 +318,7 @@ describe("the created server's root variables (074 design 5)", () => {
         const runner = silent();
         expect(
           await adminPublicKey(
-            { env: { [VARIABLE]: `${ADMIN_KEY} ci@runner\n` }, runner },
+            { redactor: new Redactor(), env: { [VARIABLE]: `${ADMIN_KEY} ci@runner\n` }, runner },
             created,
           ),
         ).toBe(ADMIN_KEY);
@@ -280,7 +333,9 @@ describe("the created server's root variables (074 design 5)", () => {
           stdout: `${ADMIN_KEY} me@laptop\n`,
           stderr: "",
         }));
-        expect(await adminPublicKey({ env, runner }, { agent: true })).toBe(ADMIN_KEY);
+        expect(
+          await adminPublicKey({ redactor: new Redactor(), env, runner }, { agent: true }),
+        ).toBe(ADMIN_KEY);
         expect(runner.calls).toHaveLength(1);
       }
     });
@@ -295,7 +350,10 @@ describe("the created server's root variables (074 design 5)", () => {
         `${ADMIN_KEY}\n${other}`,
         `${ADMIN_KEY} a\r\n${other} b\n`,
       ]) {
-        const stop = adminPublicKey({ env: { [VARIABLE]: value }, runner: silent() }, nowhere);
+        const stop = adminPublicKey(
+          { redactor: new Redactor(), env: { [VARIABLE]: value }, runner: silent() },
+          nowhere,
+        );
         await expect(stop).rejects.toMatchObject({
           code: "PHASE_PRECONDITION",
           message: expect.stringMatching(/^OPSCREW_ADMIN_SSH_PUBLIC_KEY .*Nothing was changed\.$/),

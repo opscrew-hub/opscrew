@@ -21,7 +21,8 @@ Ask the returned server questions and pass them with the `server.` answer ids th
 SSH port, user, key, whether the internet reaches the server and how the site is served):
 
 - The key is a path to the private key file, or `agent` for the SSH agent (which also covers a key
-  with a passphrase). Never ask for a password, a passphrase or the key itself.
+  with a passphrase). A PuTTY key file (`.ppk`) without a passphrase works as it is. Never ask for a
+  password, a passphrase or the key itself.
 - The address stays on the user's computer (`.opscrew/server.json`); tool results say "your server"
   instead. Never write the address into a file, a commit or a pull request.
 - How visitors reach the server, in plain words:
@@ -249,7 +250,8 @@ terms: no commercial use, the site is public, no security headers).
   step OpsCrew prints: clicking Verify on that page. HTTPS is enforced by a later
   `npx opscrew provision` once GitHub has issued the certificate (`opscrew_status` says when).
 - **Day 2:** `opscrew_status` shows the version running, the one before and the rollback command. A
-  rollback is `npx opscrew rollback` in the user's terminal: on Cloudflare's hosting an earlier
+  rollback is `opscrew_rollback`, approved by the user in a dialog (without dialogs,
+  `npx opscrew rollback` in the user's terminal): on Cloudflare's hosting an earlier
   Worker version with no build, on GitHub Pages a re-run of an earlier run, which rebuilds that
   commit and which GitHub allows for 30 days. On Cloudflare a promoted environment gets its source's
   exact build; GitHub Pages refuses promotion (prod only). `opscrew_secure` says that GitHub Pages

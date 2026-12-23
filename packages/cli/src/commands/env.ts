@@ -319,6 +319,16 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
       },
     );
   }
+  // In event mode standard input carries the client's answers, so it holds no password.
+  if (ctx.ui === "events" && flags.basicAuthStdin === true) {
+    throw new OpsCrewError(
+      "INTERACTIVE_REQUIRED",
+      "--basic-auth-stdin reads the password from standard input, which carries the client's answers in event mode. Nothing was changed.",
+      {
+        hint: `Leave out --basic-auth-stdin to type the password in the client, or run \`opscrew env set ${name}${given} --basic-auth ${flags.basicAuth} --basic-auth-stdin\` in a terminal with the password piped in.`,
+      },
+    );
+  }
   if (hasAccessEmails && clearsAccess) {
     throw new OpsCrewError("INVALID_INPUT", "--access-email and --no-access don't go together.", {
       hint: `Use \`--access-email <email>\` to turn Cloudflare Access on, or \`--no-access\` to turn it off.`,

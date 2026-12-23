@@ -8,6 +8,7 @@ import {
   imageDigest,
   type PythonServedApp,
   type RenderedFile,
+  type RubyBuiltApp,
   renderDockerAssets,
   sqliteFolder,
   storageVolumeFolders,
@@ -28,6 +29,7 @@ import { BUILDER_NAMES } from "../design/builder";
 import { appDirOf, under } from "../design/code-changes";
 import { isCompiledLanguage } from "../design/compiled-runtime";
 import { type PythonSources, pythonServedApp } from "../design/python-runtime";
+import { rubyBuiltApp } from "../design/ruby-runtime";
 import { renderPhpImage, rendersPhpImage } from "./php-image";
 
 /**
@@ -109,7 +111,8 @@ export function compiledDockerAssetOptions(
  * (084), the Dockerfile starts the server with the entrypoint detection finds in the repository at
  * `options.root`, the one of the plan's interface (`pythonServedApp`). Throws `INVALID_INPUT` when
  * the Dockerfile is wanted and OpsCrew has no template for the stack, or no entrypoint for the
- * plan's Python runtime.
+ * plan's Python runtime. For a plan with a Ruby runtime (085), the image is built for what
+ * detection finds in the app's Gemfile there (`rubyBuiltApp`).
  */
 export async function renderDockerFiles(
   deps: Pick<PhaseDeps, "fetch">,
@@ -146,6 +149,10 @@ export async function renderDockerFiles(
       dockerfile && root !== undefined
         ? await pythonServedApp(root, facts, plan.app.build)
         : undefined;
+    const rubyApp =
+      dockerfile && root !== undefined && plan.app.build?.rubyRuntime !== undefined
+        ? await rubyBuiltApp(root, facts)
+        : undefined;
     const isElixir =
       plan.app.build !== undefined
         ? plan.app.build.runtime.language === "elixir"
@@ -159,6 +166,7 @@ export async function renderDockerFiles(
       dockerfile,
       ...(pythonApp === undefined ? {} : { pythonApp }),
       ...(elixirApp === undefined ? {} : { elixirApp }),
+      ...(rubyApp === undefined ? {} : { rubyApp }),
       // The cron service runs supercronic from the app's image.
       ...(supercronic === undefined ? {} : { supercronic }),
       // The SQLite and kept folders' volumes take the owner of these folders in the image OpsCrew's
@@ -263,6 +271,32 @@ export function pythonRuntimeDockerfileOf(
     dockerfile: true,
     resolveImageDigest: () => undefined,
     ...(pythonApp === undefined ? {} : { pythonApp }),
+  });
+  const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
+  if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");
+  return dockerfile.content;
+}
+
+/**
+ * The Dockerfile OpsCrew writes for a build with a Ruby runtime (`app.build.rubyRuntime`), rendered
+ * offline as {@link pythonRuntimeDockerfileOf} is, for the same uses: design refuses with it what
+ * the renderer refuses, and compares a Dockerfile in the repository with it.
+ * @throws OpsCrewError `INVALID_INPUT` as the renderer does: a framework the runtime doesn't serve,
+ * a Ruby version OpsCrew has no image for, or a front end's package manager the build lacks.
+ */
+export function rubyRuntimeDockerfileOf(
+  facts: ProjectFacts,
+  app: NonNullable<DockerAssetOptions["app"]>,
+  port: number,
+  rubyApp: RubyBuiltApp,
+): string {
+  const rendered = renderDockerAssets(facts, {
+    appPort: port,
+    healthPath: "/",
+    app,
+    dockerfile: true,
+    resolveImageDigest: () => undefined,
+    rubyApp,
   });
   const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
   if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");

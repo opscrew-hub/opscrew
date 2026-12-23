@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { CommandRunner } from "@opscrew/contracts";
 import {
   findExecutable,
   NodeCommandRunner,
@@ -10,7 +11,7 @@ import {
   resolveGitBashWindows,
   resolveProjectPaths,
 } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakePpk, fakeSecret, tempDir } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { selfHostedServices } from "../design/sizing";
@@ -194,6 +195,56 @@ describe("SshRemoteExec", () => {
     expect(runner.calls[0]?.options?.input).toBe(secret);
     expect(runner.calls[0]?.args.join(" ")).not.toContain(secret);
     expect(runner.calls[1]?.options).not.toHaveProperty("input");
+  });
+
+  it("gives each ssh run its own converted copy of a PuTTY key, gone after the run (099)", async () => {
+    const homeDir = await tempDir("opscrew-ppk-remote-");
+    const keyFile = join(homeDir, "server.ppk");
+    await writeFile(keyFile, fakePpk().text);
+    const keys: string[] = [];
+    const said: string[] = [];
+    const runner: CommandRunner = {
+      async run(_command, args, options) {
+        const key = args[args.indexOf("-i") + 1] as string;
+        expect(await readFile(key, "utf8")).toContain("BEGIN OPENSSH PRIVATE KEY");
+        expect(await readdir(join(homeDir, "tmp-keys"))).toHaveLength(1);
+        keys.push(key);
+        options?.onLine?.(`Load key "${key}": error`, "stderr");
+        return {
+          exitCode: 255,
+          stdout: "",
+          stderr: `Load key "${key}": error\nssh: connect to host h port 22: Connection refused\n`,
+        };
+      },
+    };
+    const remote = new SshRemoteExec({
+      host: "h",
+      keyFile,
+      userKey: { homeDir, redactor: new Redactor() },
+      knownHostsFile: "kh",
+      runner,
+      sleep: async () => {
+        expect(await readdir(join(homeDir, "tmp-keys"))).toEqual([]);
+      },
+    });
+    const result = await remote.run("uptime", { onLine: (_stream, line) => said.push(line) });
+    expect(new Set(keys).size).toBe(3);
+    expect(result.stderr).toMatch(`Load key "${keyFile}": error`);
+    expect(result.stderr).not.toContain("tmp-keys");
+    expect(said.join()).not.toContain("tmp-keys");
+    expect(await readdir(join(homeDir, "tmp-keys"))).toEqual([]);
+  });
+
+  it("passes an OpenSSH key the user gave with today's arguments", async () => {
+    const homeDir = await tempDir("opscrew-key-remote-");
+    const keyFile = join(homeDir, "id_ed25519");
+    await writeFile(keyFile, "placeholder\n");
+    const runner = new ScriptedRunner();
+    const login = { host: "h", keyFile, knownHostsFile: "kh" };
+    const userKey = { homeDir, redactor: new Redactor() };
+    await new SshRemoteExec({ ...login, userKey, runner }).run("uptime");
+    expect(runner.calls[0]?.args).toEqual([...sshArgs(login), "uptime"]);
+    expect(await readdir(homeDir)).toEqual(["id_ed25519"]);
   });
 });
 

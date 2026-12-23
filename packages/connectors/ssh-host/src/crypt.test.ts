@@ -57,7 +57,7 @@ import {
   renderCryptRotateKillScript,
   renderCryptRotateTestScript,
 } from "./crypt";
-import { cryptMarkerText } from "./crypt-files";
+import { cryptMarkerText, renderCryptSudoers } from "./crypt-files";
 import { GIB } from "./data-volume";
 import { hostPlanHash } from "./hash";
 import { inspectDataCrypt, inspectSwap } from "./inspect";
@@ -168,6 +168,8 @@ interface HarnessOptions {
   chattrFail?: boolean;
   /** Whether `visudo -cf` fails. */
   visudoFail?: boolean;
+  /** The server has sudo-rs (Ubuntu 26.04), whose `visudo` refuses the I/O logging settings. */
+  sudoRs?: boolean;
   /** Marker pre-existing inside an already-formatted LUKS volume. */
   existingVolumeMarker?: string | null;
   /** Active swap lines: `NAME\tTYPE`. */
@@ -475,7 +477,15 @@ exit 0`,
   );
 
   // `visudo`
-  stub("visudo", opts.visudoFail ? `echo "syntax error" >&2; exit 1` : `exit 0`);
+  stub(
+    "visudo",
+    opts.sudoRs
+      ? `if [ "$1" = --version ]; then echo "visudo-rs 0.2.13"; exit 0; fi
+if grep -q '^Defaults!' "$2"; then echo "unknown setting: 'log_input'" >&2; exit 1; fi`
+      : opts.visudoFail
+        ? `echo "syntax error" >&2; exit 1`
+        : `if [ "$1" = --version ]; then echo "visudo version 1.9.15p5"; fi`,
+  );
 
   // `systemctl` / `systemd-tmpfiles`
   stub(
@@ -932,6 +942,28 @@ describe.skipIf(!SH_OK)("data-crypt real-shell execution (T8104)", () => {
       expect(res.status).not.toBe(0);
       expect(res.stderr).toContain("visudo -cf rejected");
       expect(h.exists("/etc/sudoers.d/opscrew-crypt-shop")).toBe(false);
+    }
+  });
+
+  it("installs the sudoers rule without sudo's logging settings on a server with sudo-rs, and with them elsewhere", () => {
+    const key = randomBytes(32).toString("base64");
+    const plan = planDataCrypt(EMPTY_FACTS, {
+      app: "shop",
+      serverKind: "created",
+      backing: "file",
+      sizeGb: 5,
+      keyId: cryptKeyId(key),
+    });
+    const scripts = dataCryptStepScripts(firstStep(plan));
+    const path = "/etc/sudoers.d/opscrew-crypt-shop";
+    for (const sudoRs of [true, false]) {
+      const h = createHarness({ diskBytes: 5 * GIB, freeBytes: 20 * GIB, sudoRs });
+      const res = h.runScript(scripts.apply, `${key}\n${scripts.payload ?? ""}`);
+      expect(res.status, res.stderr).toBe(0);
+      expect(h.read(path)).toBe(renderCryptSudoers("shop", "deploy", { sudoRs }));
+      expect(h.read(path)?.includes("!log_input")).toBe(!sudoRs);
+      // Only the finished file stays in the folder.
+      expect(readdirSync(join(h.dir, "etc/sudoers.d"))).toEqual(["opscrew-crypt-shop"]);
     }
   });
 

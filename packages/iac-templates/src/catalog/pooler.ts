@@ -9,7 +9,7 @@
  * It holds no data and mounts no file: its start command writes its settings and the runtime
  * login's password into `/tmp` from its environment, so a Portainer stack runs it the same way.
  */
-import type { PlanService } from "@opscrew/plan-schema";
+import { type PlanService, poolerLimits } from "@opscrew/plan-schema";
 import { shellQuote } from "../runtime/services";
 import { OWNER_PASSWORD_ENV, POSTGRES_RUNTIME, RUNTIME_PASSWORD_ENV } from "./postgres-logins";
 import { REPLICATOR_PASSWORD_ENV } from "./replica";
@@ -34,9 +34,10 @@ const USERLIST = "/tmp/userlist.txt";
  * and their SQL `DEALLOCATE`, which pdo_pgsql built against libpq before 17 sends, `SET`, advisory
  * locks, `LISTEN`), so nothing in the app changes; a client beyond the pool's backends waits for
  * one, which a PHP request holds only while it runs. No admin login, and the runtime login may
- * read its statistics (`SHOW POOLS`).
+ * read its statistics (`SHOW POOLS`). The pool's size and the clients' limit are the plan's (100).
  */
 function settings(service: PlanService): string[] {
+  const { poolSize, maxClients } = poolerLimits(service);
   return [
     "[databases]",
     `app = host=${service.name} port=5432 dbname=app`,
@@ -47,8 +48,8 @@ function settings(service: PlanService): string[] {
     `auth_file = ${USERLIST}`,
     "pool_mode = session",
     "server_reset_query = DISCARD ALL",
-    "default_pool_size = 20",
-    "max_client_conn = 100",
+    `default_pool_size = ${poolSize}`,
+    `max_client_conn = ${maxClients}`,
     "ignore_startup_parameters = extra_float_digits",
     "log_connections = 0",
     "log_disconnections = 0",

@@ -506,7 +506,7 @@
             },
             "rubyRuntime": {
               "type": "string",
-              "enum": []
+              "enum": ["puma", "puma-thruster", "falcon"]
             },
             "rubyVersion": {
               "type": "string",
@@ -557,6 +557,17 @@
             "otpVersion": {
               "type": "string",
               "enum": ["26", "27", "28"]
+            },
+            "jsRuntime": {
+              "type": "string",
+              "enum": []
+            },
+            "denoPermissions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(net|env|read|write)(=[A-Za-z0-9_.:/-]+(?:,[A-Za-z0-9_.:/-]+)*)?$"
+              }
             }
           },
           "required": ["builder", "chosen", "reason", "runtime", "probe"],
@@ -1856,6 +1867,10 @@
         }
       ]
     },
+    "designOption": {
+      "type": "string",
+      "minLength": 1
+    },
     "servers": {
       "type": "array",
       "items": {
@@ -2753,6 +2768,16 @@
                   "pooler": {
                     "type": "string",
                     "const": "pgbouncer"
+                  },
+                  "poolSize": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "maxClients": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 900
                   }
                 },
                 "additionalProperties": false
@@ -7286,7 +7311,7 @@
                 },
                 "rubyRuntime": {
                   "type": "string",
-                  "enum": []
+                  "enum": ["puma", "puma-thruster", "falcon"]
                 },
                 "rubyVersion": {
                   "type": "string",
@@ -7337,6 +7362,17 @@
                 "otpVersion": {
                   "type": "string",
                   "enum": ["26", "27", "28"]
+                },
+                "jsRuntime": {
+                  "type": "string",
+                  "enum": []
+                },
+                "denoPermissions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(net|env|read|write)(=[A-Za-z0-9_.:/-]+(?:,[A-Za-z0-9_.:/-]+)*)?$"
+                  }
                 }
               },
               "required": ["builder", "chosen", "reason", "runtime", "probe"],

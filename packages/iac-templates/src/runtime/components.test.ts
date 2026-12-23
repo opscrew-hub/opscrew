@@ -14,7 +14,13 @@ import {
   withServices,
 } from "../catalog/__fixtures__/plans";
 import { IMAGES } from "../pins";
-import { plainPhp, withBuild, withFiles, withSqlite } from "../workflow/__fixtures__/plans";
+import {
+  localhostPlan,
+  plainPhp,
+  withBuild,
+  withFiles,
+  withSqlite,
+} from "../workflow/__fixtures__/plans";
 import { renderServices } from "./components";
 import {
   CRON_ROUTE_MEMORY_MB,
@@ -193,6 +199,17 @@ describe("the services on a server", () => {
     expect(all.app?.depends_on).toEqual(
       Object.fromEntries(plan.services.map((s) => [s.name, { condition: "service_healthy" }])),
     );
+  });
+
+  it("gives MySQL a longer first start on this computer only (#379)", () => {
+    const server = withServices([{ kind: "mysql" }, { kind: "mariadb", name: "maria" }]);
+    const local = DeployPlanSchema.parse({ ...server, target: localhostPlan().target });
+    expect(services(server).mysql?.healthcheck?.start_period).toBe("60s");
+    expect(services(local).mysql?.healthcheck).toEqual({
+      ...services(server).mysql?.healthcheck,
+      start_period: "180s",
+    });
+    expect(services(local).maria?.healthcheck).toEqual(services(server).maria?.healthcheck);
   });
 
   it("keeps the data under /srv/data/<app>/<service>, or in a volume for images that run as their own user", () => {

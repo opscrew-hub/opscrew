@@ -3,7 +3,14 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import type { CommandResult, CommandRunner, HostingFiles } from "@opscrew/contracts";
-import { OpsCrewError, octalMode, Redactor, readTar } from "@opscrew/core";
+import {
+  OpsCrewError,
+  octalMode,
+  Redactor,
+  readTar,
+  resolveOpsCrewHomeDir,
+  withOpenSshKeyFile,
+} from "@opscrew/core";
 import { checkRemotePath, type ListedEntry, parseListing, quote } from "./batch";
 
 /** How OpsCrew logs in to an SFTP host. */
@@ -21,6 +28,11 @@ export interface SftpFilesOptions {
   runner: CommandRunner;
   /** Shared redactor for sftp's messages; a private one is used when omitted. */
   redactor?: Redactor;
+  /**
+   * OpsCrew's per-user folder, where a PuTTY key file (`.ppk`) is converted for each sftp run
+   * (default: `OPSCREW_HOME`, else `~/.opscrew`).
+   */
+  homeDir?: string;
   /**
    * Where this computer's side of a run is written for its length: the batch file, the files to
    * upload, a file read (default: the system's temporary folder).
@@ -67,6 +79,7 @@ export class SftpFiles implements HostingFiles {
   readonly #login: SftpLogin;
   readonly #runner: CommandRunner;
   readonly #redactor: Redactor;
+  readonly #homeDir: string;
   readonly #tempDir: string | undefined;
   readonly #randomName: () => string;
   readonly #timeoutMs: number;
@@ -86,6 +99,7 @@ export class SftpFiles implements HostingFiles {
     this.#login = { ...login, host };
     this.#runner = options.runner;
     this.#redactor = options.redactor ?? new Redactor();
+    this.#homeDir = options.homeDir ?? resolveOpsCrewHomeDir();
     this.#tempDir = options.tempDir;
     this.#randomName = options.randomName ?? (() => randomBytes(8).toString("hex"));
     this.#timeoutMs = options.timeoutMs ?? 10 * 60 * 1000;
@@ -276,27 +290,31 @@ export class SftpFiles implements HostingFiles {
     const batch = join(dir, `batch-${++this.#batches}`);
     await writeFile(batch, `${lines.join("\n")}\n`, { mode: 0o600 });
     const { host, port, user, keyFile, knownHostsFile } = this.#login;
-    return this.#runner.run(
-      "sftp",
-      [
-        "-b",
-        batch,
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        `UserKnownHostsFile="${knownHostsFile}"`,
-        "-o",
-        "IdentitiesOnly=yes",
-        "-i",
-        keyFile,
-        "-P",
-        String(port),
-        `${user}@${host.includes(":") ? `[${host}]` : host}`,
-      ],
-      { timeoutMs: this.#timeoutMs },
-    );
+    const deps = { homeDir: this.#homeDir, redactor: this.#redactor };
+    return withOpenSshKeyFile(keyFile, deps, async (key, named) => {
+      const result = await this.#runner.run(
+        "sftp",
+        [
+          "-b",
+          batch,
+          "-o",
+          "BatchMode=yes",
+          "-o",
+          "StrictHostKeyChecking=yes",
+          "-o",
+          `UserKnownHostsFile="${knownHostsFile}"`,
+          "-o",
+          "IdentitiesOnly=yes",
+          "-i",
+          key,
+          "-P",
+          String(port),
+          `${user}@${host.includes(":") ? `[${host}]` : host}`,
+        ],
+        { timeoutMs: this.#timeoutMs },
+      );
+      return { ...result, stderr: named(result.stderr) };
+    });
   }
 
   /** A temporary folder on this computer for one run, removed afterwards. */

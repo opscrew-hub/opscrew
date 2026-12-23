@@ -12,7 +12,7 @@ import {
   materialize,
   scanWith,
 } from "../scan/test-utils";
-import { createSecretsScanner } from "./secrets";
+import { createSecretsScanner, holdsNpmToken } from "./secrets";
 
 let fixture: MaterializedFixture | undefined;
 afterEach(async () => {
@@ -295,5 +295,93 @@ describe("secrets/generic-high-entropy", () => {
       ].join("\n"),
     });
     expect(keys(findings)).toEqual([]);
+  });
+});
+
+describe("secrets/npm-registry-token", () => {
+  async function scanFiles(files: Record<string, string>): Promise<Finding[]> {
+    fixture = await materialize("secrets/app");
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(fixture.dir, file)), { recursive: true });
+      await writeFile(path.join(fixture.dir, file), text);
+    }
+    const findings = await scanWith(createSecretsScanner(), await contextFor(fixture.dir));
+    return findings.filter((f) => f.file !== undefined && Object.hasOwn(files, f.file));
+  }
+
+  it("reports a token written in .npmrc or .yarnrc.yml, naming the file and buildSecret", async () => {
+    const token = fakeSecret("generic-password", "npm");
+    const files = {
+      ".npmrc": `@acme:registry=https://npm.example.com/\n//npm.example.com/:_authToken=${token}\n`,
+      "apps/web/.yarnrc.yml": `nodeLinker: node-modules\nnpmAuthToken: "${token}"\n`,
+    };
+    const findings = await scanFiles(files);
+    expect(keys(findings)).toEqual([
+      "secrets/npm-registry-token@.npmrc:2",
+      "secrets/npm-registry-token@apps/web/.yarnrc.yml:2",
+    ]);
+    for (const finding of findings) {
+      expect(finding.severity).toBe("high");
+      expect(finding.description).toContain(finding.file);
+      expect(finding.remediation).toContain("buildSecret: true");
+      expect(JSON.stringify(finding)).not.toContain(token);
+    }
+    for (const text of Object.values(files)) expect(holdsNpmToken(text)).toBe(true);
+  });
+
+  it("leaves a token read from a variable, a comment and other settings alone", async () => {
+    const token = fakeSecret("generic-password", "npm");
+    const files = {
+      ".npmrc": `//npm.example.com/:_authToken=\${NPM_TOKEN}\n# _authToken=${token}\nengine-strict=true\n`,
+      ".yarnrc.yml":
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: Yarn's own syntax, not a template.
+        'npmAuthToken: "${NPM_TOKEN:-}"\nnpmRegistryServer: "https://npm.example.com"\n',
+      "docs/setup.md": `_authToken=${token}\n`,
+    };
+    const findings = await scanFiles(files);
+    // The comment's own token is still a guess of the generic rule.
+    expect(keys(findings.filter((f) => f.ruleId !== "secrets/generic-high-entropy"))).toEqual([]);
+    expect(holdsNpmToken(files[".npmrc"])).toBe(false);
+    expect(holdsNpmToken(files[".yarnrc.yml"])).toBe(false);
+  });
+
+  it("keeps a known token's own finding and severity, and drops only the generic guess", async () => {
+    const github = fakeSecret("github-token");
+    const findings = await scanFiles({
+      ".npmrc": `//npm.pkg.github.com/:_authToken=${github}\n`,
+      "web/.npmrc": `//npm.example.com/:_authToken=${fakeSecret("generic-password", "npm")}\n`,
+    });
+    expect(findings.map((f) => `${f.severity} ${f.ruleId}@${f.file}`).sort()).toEqual([
+      "critical secrets/github-token@.npmrc",
+      "high secrets/npm-registry-token@web/.npmrc",
+    ]);
+  });
+
+  it("reports npm's and Yarn's logins, and a token given as a variable's fallback", async () => {
+    const secret = fakeSecret("generic-password", "npm");
+    const basic = Buffer.from(`ci:${secret}`).toString("base64");
+    const files = {
+      ".npmrc": `//npm.example.com/:_auth=${basic}\n//npm.example.org/:_password="${basic}"\n`,
+      "web/.yarnrc.yml": `npmAuthToken: "\${NPM_TOKEN:-${secret}}"\nnpmAuthIdent: "ci:${secret}"\n`,
+    };
+    const findings = await scanFiles(files);
+    expect(keys(findings)).toEqual([
+      "secrets/npm-registry-token@.npmrc:1",
+      "secrets/npm-registry-token@.npmrc:2",
+      "secrets/npm-registry-token@web/.yarnrc.yml:1",
+      "secrets/npm-registry-token@web/.yarnrc.yml:2",
+    ]);
+    expect(JSON.stringify(findings)).not.toContain(secret);
+    expect(JSON.stringify(findings)).not.toContain(basic);
+    for (const text of Object.values(files)) expect(holdsNpmToken(text)).toBe(true);
+    for (const text of [
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: npm's own syntax, not a template.
+      "//npm.example.com/:_auth=${NPM_AUTH}\n",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Yarn's own syntax, not a template.
+      'npmAuthToken: "${NPM_TOKEN-none}"\n',
+      "always-auth=true\nauth-type=legacy\n",
+    ]) {
+      expect(holdsNpmToken(text), text).toBe(false);
+    }
   });
 });

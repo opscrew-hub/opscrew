@@ -1,6 +1,11 @@
 // The Compose files and kamal-proxy deploys of an app on a Ruby runtime (T8504). The tests set
 // `rubyRuntime` on a parsed plan, so they don't depend on the release gate (ENABLED_RUBY_RUNTIMES).
-import type { AppBuild, DeployPlan, RubyRuntime } from "@opscrew/plan-schema";
+import {
+  type AppBuild,
+  type DeployPlan,
+  RUBY_RUNTIMES,
+  type RubyRuntime,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testCloudflareAccount, testContext, testPlan } from "../__fixtures__/plans";
@@ -57,7 +62,7 @@ describe("the stop grace", () => {
 
 describe("a server's Compose file", () => {
   it("gives the app on the image OpsCrew writes a private /tmp, the drain and a longer stop grace", () => {
-    for (const runtime of ["puma", "puma-thruster"] as const) {
+    for (const runtime of RUBY_RUNTIMES) {
       const plan = onRuntime(testPlan(), runtime);
       const app = appService(plan);
       expect(app.tmpfs).toEqual([RUBY_TMPFS]);

@@ -13,6 +13,7 @@ import {
 import type { ApprovalHandler, UserFacingError } from "@opscrew/contracts";
 import {
   CONNECTION_HINT,
+  credentialsSetHint,
   isUserFacingError,
   OpsCrewError,
   replaceNames,
@@ -289,17 +290,37 @@ function isUnreachable(error: unknown): boolean {
 const CODEX_NETWORK_NOTE =
   "Codex runs OpsCrew's tools outside its sandbox, so Codex's `sandbox_mode` and `[sandbox_workspace_write]` `network_access` settings don't cause this: check this computer's own connection and firewall.";
 
-/** An error tool result (`isError: true`) with the message and the next step, redacted. */
+/** A tool's failure that also returns data for the model, such as a drill's report. */
+export class ToolFailure extends OpsCrewError {
+  constructor(
+    code: OpsCrewError["code"],
+    message: string,
+    readonly data: Record<string, unknown>,
+    options: { hint?: string } = {},
+  ) {
+    super(code, message, options);
+  }
+}
+
+/**
+ * An error tool result (`isError: true`) with the message and the next step, redacted, and a
+ * {@link ToolFailure}'s data beside the error. A missing token's next step also names its
+ * `npx opscrew credentials set <NAME>` command.
+ */
 function errorResult(
   deps: ResolvedMcpDeps,
   error: unknown,
   messages: readonly ReportedMessage[],
 ): CallToolResult {
   const base = toUserFacing(error);
-  const failure =
+  const notes = [
+    credentialsSetHint(error, deps.tokenNames, "call the tool again"),
     deps.env.OPSCREW_MCP_CLIENT === "codex" && isUnreachable(error)
-      ? { ...base, hint: [base.hint, CODEX_NETWORK_NOTE].filter(Boolean).join(" ") }
-      : base;
+      ? CODEX_NETWORK_NOTE
+      : undefined,
+  ].filter((note) => note !== undefined);
+  const failure =
+    notes.length === 0 ? base : { ...base, hint: [base.hint, ...notes].filter(Boolean).join(" ") };
   const text =
     failure.hint === undefined
       ? failure.message
@@ -307,7 +328,11 @@ function errorResult(
   return {
     isError: true,
     content: [{ type: "text", text: deps.redactor.redact(text) }],
-    structuredContent: clean(deps, { error: failure, messages }),
+    structuredContent: clean(deps, {
+      ...(error instanceof ToolFailure ? error.data : {}),
+      error: failure,
+      messages,
+    }),
   };
 }
 
@@ -493,5 +518,23 @@ export function withHint(error: unknown, hint: string): never {
       cause: error,
     });
   }
+  throw error;
+}
+
+/** The codes of a refused change: the user's answer or typed name, a plan's hash not approved. */
+const REFUSAL_CODES: ReadonlySet<string> = new Set([
+  "APPROVAL_REFUSED",
+  "PLAN_NOT_APPROVED",
+  "PLAN_HASH_MISMATCH",
+  "DESTROY_NOT_APPROVED",
+]);
+
+/**
+ * Re-throws a refused change's error with `hint` in place of its own ({@link withHint}), which may
+ * name a script's `--confirm <name>` and `--approve <hash>`: a model must never be handed a way
+ * around the user's dialog. Any other error is re-thrown as it is.
+ */
+export function withRefusalHint(error: unknown, hint: string): never {
+  if (isUserFacingError(error) && REFUSAL_CODES.has(error.code)) withHint(error, hint);
   throw error;
 }

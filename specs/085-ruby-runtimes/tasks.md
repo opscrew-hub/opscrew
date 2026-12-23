@@ -19,14 +19,18 @@
     - Puma in single mode when `WEB_CONCURRENCY=1`;
     - a writable `tmp` for Rails' pid file;
     - check the `rack-base` fixture's gem versions against rubygems.org, and run `ruby/base.docker.test.ts` with `OPSCREW_DOCKER_TESTS=1` on amd64 and arm64.
-- [ ] **T8505** Implement hardened `falcon` async fiber server renderer + fixture + unit & `OPSCREW_DOCKER_TESTS=1` smoke tests
+- [x] **T8505** Implement hardened `falcon` async fiber server renderer + fixture + unit & `OPSCREW_DOCKER_TESTS=1` smoke tests
 
 ## Wave 3: SecOps, Agents Wiring & Documentation
 
-- [ ] **T8506** Add Ruby SecOps checks (forbid baked `master.key`/`RAILS_MASTER_KEY`, `RAILS_ENV=development`, compilers in final stage) in `packages/secops` + unit tests
+- [x] **T8506** Add Ruby SecOps checks (forbid baked `master.key`/`RAILS_MASTER_KEY`, `RAILS_ENV=development`, compilers in final stage) in `packages/secops` + unit tests
   - Accept also (from T8503, 2026-12-17): a SecOps self-check of the rendered Ruby image, as Python's.
-- [ ] **T8507** Wire `rubyRuntime` proposal-with-plan-diff and `--set build.rubyRuntime|rubyWorkers|rubyThreads` in `packages/agents`, and write `docs/guide/ruby-runtimes.md`
+- [x] **T8507** Wire `rubyRuntime` proposal-with-plan-diff and `--set build.rubyRuntime|rubyWorkers|rubyThreads` in `packages/agents`, and write `docs/guide/ruby-runtimes.md`
   - Accept also (from the Wave 1 report, 2026-12-17): design checks the framework against detection; on `own-dockerfile` it drops the build-time and runtime-env Ruby fields with a plan diff; it fills `rubyVersion` from `detectRubyRuntime().ruby.minor` when that is a supported version; and a Ruby retarget test like `agents/src/retarget/python-build.test.ts`.
   - Accept also (from T8503, 2026-12-17): design warns when a Rails app has no `SECRET_KEY_BASE` in its values (no entrypoint fail-fast; Rails refuses to boot without one).
   - Accept also (from the T8503 review, 2026-12-17): a committed `.npmrc` (or `.yarnrc.yml`) holding a literal `_authToken`/`npmAuthToken` is a SecOps finding that names the file and says to move the token to a `buildSecret` value; the Ruby image's `.dockerignore` keeps such a file out of `/app`.
    - Accept also (from the #419 review, 2026-12-17): `packages/agents/src/adapt/build-files.ts` builds a `RubyBuiltApp` from `detectRubyRuntime` and passes it to `renderDockerAssets` as `rubyApp`, as `pythonServedApp` does for 084, so a `rubyRuntime` plan renders once `ENABLED_RUBY_RUNTIMES` opens.
+- [x] **T8508** (after Wave 3's merge, before 0.2.18) Mount an `NPM_TOKEN` build secret in OpsCrew's own Ruby Dockerfile, so a front end with private npm packages builds without an own Dockerfile
+  - **Owns:** `packages/iac-templates/src/ruby/dockerfile.ts` and its tests, the Ruby part of `packages/agents/src/adapt/build-files.ts`, `docs/guide/ruby-runtimes.md`
+  - **Accept:** the token is mounted only for the front end's install step, as `packages/iac-templates/src/php/build-stage.ts` does, and is in no layer, argument or log. An app that declares no such `buildSecret` value renders the same bytes. The guide drops the limit.
+  - **Effort:** medium.
