@@ -49,6 +49,9 @@ A command of plain words, such as `php artisan queue:work`, runs as it is, witho
 an `ENTRYPOINT` of your own Dockerfile gets the command itself. A command that needs a shell (`&&`,
 a pipe, a variable, quotes) runs through `sh -c`. The release command runs the same way.
 
+To run more copies when jobs pile up and fewer when the queue is short, see
+[Workers that scale on their queue](scaling.md#workers-that-scale-on-their-queue).
+
 ## How a deploy updates them
 
 1. The services start first (the database, the queue) and stay up.
@@ -58,6 +61,10 @@ a pipe, a variable, quotes) runs through `sh -c`. The release command runs the s
 5. For 30 seconds, every worker must stay up. If one exits or restarts, the web process and the
    workers go back to the previous version, and the run names the worker and the command to read
    its log: `docker compose logs <worker>`.
+
+A copy that queue scaling has stopped stays stopped through a deploy, a canary and a rollback: its
+container is made with the right version, ready for its next start. One that is still finishing its
+job keeps its old version until it stops; the deploy doesn't wait for it.
 
 ## Cron jobs
 

@@ -124,6 +124,7 @@ import { secondAppLogin } from "../shares/login";
 import { readShares } from "../shares/reference";
 import { portsNotShared, sharedPortsStep } from "../status/other-apps";
 import { hasAppInterface } from "../vpn/dashboards";
+import { planCopiesOf } from "./autoscale";
 import {
   crashLoopApprovalDetails,
   crashLoopConfirmPhrase,
@@ -472,6 +473,9 @@ export async function desiredHost(
         }
       : {}),
     ...(crashLoop !== undefined ? { crashLoop } : {}),
+    ...(plan.scaling?.autoscale !== undefined || plan.scaling?.workerAutoscale !== undefined
+      ? { autoscaleApart: true }
+      : { planCopies: planCopiesOf(plan) }),
     ...(first !== undefined ? { shares: { host: hostDescription(first.plan) } } : {}),
   };
 }

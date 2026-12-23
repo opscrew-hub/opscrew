@@ -9,7 +9,7 @@ import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { z } from "zod";
 import { hasCompanions } from "./companions";
 import { APP_SERVER, ServerNameSchema } from "./components";
-import { onOneServer } from "./enums";
+import { CommandLineSchema, onOneServer } from "./enums";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
 import { replicasOn, servicesOn } from "./placement";
 import type { DeployPlan } from "./plan";
@@ -122,6 +122,278 @@ export const AutoscalePolicySchema = z
 export type AutoscalePolicy = z.infer<typeof AutoscalePolicySchema>;
 export type AutoscalePolicyInput = z.input<typeof AutoscalePolicySchema>;
 
+/** What a worker's backlog command prints: ready jobs, or the oldest ready job's wait in seconds. */
+export const WORKER_BACKLOG_UNITS = ["jobs", "seconds"] as const;
+export type WorkerBacklogUnit = (typeof WORKER_BACKLOG_UNITS)[number];
+
+/**
+ * The controller's shell reads a threshold as plain digits: a smaller number is written `1e-7`,
+ * and finer steps than a millionth mean nothing for a queue.
+ */
+const BacklogThresholdSchema = z.number().finite().min(0.000001, {
+  message:
+    "must be at least 0.000001: a backlog is never below 0, so no copy would ever stop; use 1 to scale in on an empty queue",
+});
+
+/**
+ * How a worker's backlog is read (feature 100): a command in the worker's own image and
+ * environment that prints one non-negative number, and the thresholds that number is held against.
+ */
+export const WorkerBacklogSchema = z
+  .strictObject({
+    command: CommandLineSchema,
+    /** For messages only: the number is compared the same way. */
+    unit: z.enum(WORKER_BACKLOG_UNITS),
+    scaleOutAbove: BacklogThresholdSchema.max(1_000_000_000),
+    scaleInBelow: BacklogThresholdSchema,
+    /** Seconds the backlog must stay past a threshold before it counts (0 = at once). */
+    sustainedSeconds: z.number().int().min(0).max(3600).default(DEFAULT_TRIGGER_SUSTAINED_SECONDS),
+    /** Longest the command may run; a slower one is no reading. */
+    timeoutSeconds: z.number().int().min(5).max(30).default(15),
+  })
+  .refine((b) => b.scaleInBelow < b.scaleOutAbove, {
+    path: ["scaleInBelow"],
+    message: "must be lower than scaleOutAbove, or copies would start and stop in turn",
+  });
+export type WorkerBacklog = z.infer<typeof WorkerBacklogSchema>;
+
+const BudgetAmountSchema = z.strictObject({
+  amount: z.number().finite().positive(),
+  currency: z.enum(["EUR", "USD"]),
+});
+
+/** One worker the controller may start and stop copies of (feature 100, plan decisions 1 and 3). */
+export const ScaledWorkerSchema = z
+  .strictObject({
+    /** `processes.workers[].name`; the plan's check says why another process can't scale. */
+    worker: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]*$/, { message: "must be the name of one of processes.workers" }),
+    /** Servers beside `app` that hold a copy, in the order they start; the last one stops first. */
+    copies: z
+      .array(ServerNameSchema)
+      .min(1, "must name at least one server beside app that runs a copy of the worker")
+      .max(49)
+      .refine((copies) => !copies.includes(APP_SERVER), {
+        message: `must not name "${APP_SERVER}": it always holds the first copy; list only the other servers`,
+      })
+      .refine((copies) => new Set(copies).size === copies.length, {
+        message: "must not name a server twice",
+      }),
+    /** 0 only when written out: the copy on `app` stops too, and jobs wait for the next reading. */
+    minCopies: z.number().int().min(0).max(49).default(1),
+    maxCopies: z.number().int().min(1).max(50),
+    cooldownSeconds: z
+      .number()
+      .int()
+      .min(60)
+      .max(86_400)
+      .default(DEFAULT_AUTOSCALE_COOLDOWN_SECONDS),
+    backlog: WorkerBacklogSchema,
+    /** The most this worker's copies may cost a month, inside the environment's cap. */
+    monthlyShare: z.strictObject({
+      amount: z.number().finite().nonnegative(),
+      currency: z.enum(["EUR", "USD"]),
+    }),
+    allowScaleInRemoval: z.boolean().default(false),
+  })
+  .refine((w) => w.maxCopies > w.minCopies, {
+    path: ["maxCopies"],
+    message: "must be greater than minCopies",
+  })
+  .refine((w) => w.maxCopies === 1 + w.copies.length, {
+    path: ["maxCopies"],
+    message:
+      "must be 1 + the number of copies (app holds the first copy): change maxCopies, or add or remove a server in copies",
+  });
+export type ScaledWorker = z.infer<typeof ScaledWorkerSchema>;
+
+/** Policy input for workers that scale on their backlog (`scaling.workerAutoscale`, feature 100). */
+export const WorkerAutoscalePolicySchema = z
+  .strictObject({
+    poolMode: z
+      .enum(AUTOSCALE_POOL_MODES)
+      .default("kept")
+      .refine((mode) => mode !== "on-demand", {
+        message:
+          'can\'t be "on-demand" for workers yet: use "kept", with copies on servers from servers[]',
+      }),
+    /** The environment's cap, the same as `scaling.autoscale`'s when the web copies scale too. */
+    monthlyBudgetCap: BudgetAmountSchema,
+    workers: z
+      .array(ScaledWorkerSchema)
+      .min(1, "must name at least one worker to scale; remove workerAutoscale for none")
+      .max(10)
+      .refine((ws) => new Set(ws.map((w) => w.worker)).size === ws.length, {
+        message: "must not name a worker twice: keep one entry per worker",
+      }),
+  })
+  .superRefine((policy, ctx) => {
+    const holder = new Map<string, string>();
+    for (const [i, entry] of policy.workers.entries()) {
+      if (entry.monthlyShare.currency !== policy.monthlyBudgetCap.currency) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["workers", i, "monthlyShare", "currency"],
+          message: `must be ${policy.monthlyBudgetCap.currency}, the currency of monthlyBudgetCap`,
+        });
+      }
+      for (const server of entry.copies) {
+        const other = holder.get(server);
+        if (other !== undefined && other !== entry.worker) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["workers", i, "copies"],
+            message: `"${server}" already holds the copies of worker "${other}": give each scaled worker its own servers`,
+          });
+        }
+        holder.set(server, entry.worker);
+      }
+    }
+  });
+export type WorkerAutoscalePolicy = z.infer<typeof WorkerAutoscalePolicySchema>;
+export type WorkerAutoscalePolicyInput = z.input<typeof WorkerAutoscalePolicySchema>;
+
+/** A refusal of `scaling.workerAutoscale`, with its path under that field. */
+export interface WorkerAutoscaleIssue {
+  path: (string | number)[];
+  message: string;
+}
+
+/**
+ * Checks `scaling.workerAutoscale` against the plan it is in: every worker exists, may run more
+ * than once and runs on exactly the servers the recipe names; no server serves two pools or holds
+ * state; the cap and pool mode are the web autoscaler's when both are set.
+ */
+export function workerAutoscaleIssues(
+  policy: WorkerAutoscalePolicy,
+  plan: Pick<DeployPlan, "services" | "servers" | "move"> &
+    Partial<Pick<DeployPlan, "processes" | "gameServer" | "scaling" | "companions">> & {
+      readonly target: { readonly provider: string };
+    },
+): WorkerAutoscaleIssue[] {
+  const issues: WorkerAutoscaleIssue[] = [];
+  const issue = (path: (string | number)[], message: string) => issues.push({ path, message });
+  const { target } = plan;
+  if ("shares" in target && target.shares !== undefined) {
+    issue(
+      [],
+      "is refused on a shared server (target.shares): Docker access reaches every container on the host; remove scaling.workerAutoscale or use a dedicated server",
+    );
+  }
+  if ("home" in target && target.home !== undefined) {
+    issue(
+      [],
+      "is refused on a home server (target.home): home hosting supports one server only; remove scaling.workerAutoscale",
+    );
+  }
+  if (plan.gameServer !== undefined) {
+    issue(
+      [],
+      "is refused for a game server: its world lives in one process; remove scaling.workerAutoscale",
+    );
+  }
+  if (hasCompanions(plan)) {
+    issue(
+      [],
+      "is refused with companions: they run beside one copy only; remove scaling.workerAutoscale or the companions",
+    );
+  }
+  const web = plan.scaling?.autoscale;
+  if (web !== undefined) {
+    if (
+      web.monthlyBudgetCap.amount !== policy.monthlyBudgetCap.amount ||
+      web.monthlyBudgetCap.currency !== policy.monthlyBudgetCap.currency
+    ) {
+      issue(
+        ["monthlyBudgetCap"],
+        `must equal scaling.autoscale.monthlyBudgetCap (${web.monthlyBudgetCap.amount} ${web.monthlyBudgetCap.currency}): the environment has one cap`,
+      );
+    }
+    if (web.poolMode !== policy.poolMode) {
+      issue(
+        ["poolMode"],
+        `must equal scaling.autoscale.poolMode ("${web.poolMode}"): change one of them`,
+      );
+    }
+  }
+  const webPool = new Set(web?.statelessCopies ?? []);
+  const workers = plan.processes?.workers ?? [];
+  const cron = plan.processes?.cron ?? [];
+  for (const [i, entry] of policy.workers.entries()) {
+    const worker = workers.find((w) => w.name === entry.worker);
+    if (worker === undefined) {
+      if (entry.worker === "release") {
+        issue(
+          ["workers", i, "worker"],
+          'can\'t be "release": the release command runs once per deploy; name one of processes.workers',
+        );
+      } else if (cron.some((job) => job.name === entry.worker) || entry.worker === "cron") {
+        issue(
+          ["workers", i, "worker"],
+          `can't be cron ("${entry.worker}"): a second copy would run every job twice; name one of processes.workers`,
+        );
+      } else {
+        const names = workers.map((w) => w.name).join(", ");
+        issue(
+          ["workers", i, "worker"],
+          `names no worker of the plan: "${entry.worker}"; ${names === "" ? "add it to processes.workers first" : `use one of ${names}`}`,
+        );
+      }
+      continue;
+    }
+    if (worker.single) {
+      issue(
+        ["workers", i, "worker"],
+        `can't be "${worker.name}": it is single, a scheduler that must run exactly once; remove this entry`,
+      );
+      continue;
+    }
+    if (!worker.enabled) {
+      issue(
+        ["workers", i, "worker"],
+        `can't be "${worker.name}": it is turned off (enabled: false); turn it on or remove this entry`,
+      );
+      continue;
+    }
+    const runsOn = new Set(worker.servers ?? []);
+    for (const server of entry.copies) {
+      if (!runsOn.has(server)) {
+        issue(
+          ["workers", i, "copies"],
+          `"${server}" is not in the servers of worker "${worker.name}" (${[...runsOn].join(", ") || "none"}): add it there, or remove it from copies`,
+        );
+        continue;
+      }
+      if (webPool.has(server)) {
+        issue(
+          ["workers", i, "copies"],
+          `"${server}" is one of scaling.autoscale.statelessCopies: a server serves one pool only; give worker "${worker.name}" its own server`,
+        );
+      }
+      const stateful = [
+        ...servicesOn(plan, server).map((s) => s.name),
+        ...replicasOn(plan, server).map((r) => r.name),
+      ];
+      if (stateful.length > 0) {
+        issue(
+          ["workers", i, "copies"],
+          `"${server}" holds data (${stateful.join(", ")}): give worker "${worker.name}" a server without a database`,
+        );
+      }
+    }
+    for (const server of runsOn) {
+      if (!entry.copies.includes(server)) {
+        issue(
+          ["workers", i, "copies"],
+          `must name "${server}" too: worker "${worker.name}" runs there, outside the approved counts; add it to copies, or remove it from the worker's servers`,
+        );
+      }
+    }
+  }
+  return issues;
+}
+
 /** Policy input for the one-time crash-loop auto-rollback evaluator (ADR 0042 D7). */
 export const CrashLoopRollbackPolicySchema = z.strictObject({
   app: AppNameSchema,
@@ -227,6 +499,13 @@ export function checkAutoscalePolicyForPlan(
 export interface ControllerInstallFacts {
   /** Autoscaling policy being installed (omit when installing crash-loop rollback alone). */
   autoscale?: AutoscalePolicyInput;
+  /** Worker scaling being installed with (or without) the web copies' (feature 100). */
+  workerAutoscale?: WorkerAutoscalePolicyInput;
+  /**
+   * Monthly cost of each scaled worker's copy servers in the cap's currency, checked against its
+   * `monthlyShare` (0 for own servers already paid for). A worker left out has no known price.
+   */
+  workerMonthlyCosts?: Readonly<Record<string, number>>;
   /** Crash-loop rollback policy being installed (omit when installing autoscaling alone). */
   crashLoop?: CrashLoopRollbackPolicyInput;
   /** Other apps detected on `app` or any server in `statelessCopies` (D4 isolation check). */
@@ -253,6 +532,32 @@ export interface ControllerInstallFacts {
    * isolated to this app's pool (required when `autoscale.poolMode === "on-demand"`, ADR 0042 D5).
    */
   controllerTokenProbed?: boolean;
+}
+
+/** Refusals when the kept pool's full monthly cost isn't known to fit the cap (ADR 0042 D8). */
+function fullPoolCostIssues(
+  cap: AutoscalePolicy["monthlyBudgetCap"],
+  cost: ControllerInstallFacts["fullPoolMonthlyCost"],
+): string[] {
+  if (cost === undefined) {
+    return [
+      `The kept pool's full monthly cost in ${cap.currency} is required to verify it fits monthlyBudgetCap (${cap.amount} ${cap.currency}).`,
+    ];
+  }
+  if (!Number.isFinite(cost.amount) || cost.amount < 0) {
+    return ["The kept pool's full monthly cost must be a finite non-negative amount."];
+  }
+  if (cost.currency !== cap.currency) {
+    return [
+      `The kept pool's full monthly cost currency (${cost.currency}) does not match monthlyBudgetCap (${cap.currency}).`,
+    ];
+  }
+  if (cost.amount > cap.amount) {
+    return [
+      `The kept pool's full monthly cost (${cost.amount.toFixed(2)} ${cost.currency}) exceeds monthlyBudgetCap (${cap.amount} ${cap.currency}).`,
+    ];
+  }
+  return [];
 }
 
 /**
@@ -283,10 +588,15 @@ export function controllerInstallIssues(
     | "environment"
     | "observability"
     | "scaling"
-  >,
+  > &
+    Partial<Pick<DeployPlan, "processes" | "gameServer" | "companions">>,
   facts: ControllerInstallFacts,
 ): string[] {
-  if (facts.autoscale === undefined && facts.crashLoop === undefined) {
+  if (
+    facts.autoscale === undefined &&
+    facts.crashLoop === undefined &&
+    facts.workerAutoscale === undefined
+  ) {
     return ["Specify at least one controller policy (autoscale or crashLoop) to check."];
   }
 
@@ -301,7 +611,10 @@ export function controllerInstallIssues(
     issues.push(
       `Autonomous scaling controllers only run on a cloud server OpsCrew created or your own Linux server (not ${plan.target.provider}).`,
     );
-  } else if (isHomeServer && facts.autoscale !== undefined) {
+  } else if (
+    isHomeServer &&
+    (facts.autoscale !== undefined || facts.workerAutoscale !== undefined)
+  ) {
     issues.push(
       "A home server can run crash-loop rollback, but not the autoscaler (home hosting supports one server only).",
     );
@@ -422,23 +735,41 @@ export function controllerInstallIssues(
           );
         }
       }
-      if (facts.fullPoolMonthlyCost === undefined) {
-        issues.push(
-          `The kept pool's full monthly cost in ${policy.monthlyBudgetCap.currency} is required to verify it fits monthlyBudgetCap (${policy.monthlyBudgetCap.amount} ${policy.monthlyBudgetCap.currency}).`,
-        );
-      } else if (
-        !Number.isFinite(facts.fullPoolMonthlyCost.amount) ||
-        facts.fullPoolMonthlyCost.amount < 0
-      ) {
-        issues.push("The kept pool's full monthly cost must be a finite non-negative amount.");
-      } else if (facts.fullPoolMonthlyCost.currency !== policy.monthlyBudgetCap.currency) {
-        issues.push(
-          `The kept pool's full monthly cost currency (${facts.fullPoolMonthlyCost.currency}) does not match monthlyBudgetCap (${policy.monthlyBudgetCap.currency}).`,
-        );
-      } else if (facts.fullPoolMonthlyCost.amount > policy.monthlyBudgetCap.amount) {
-        issues.push(
-          `The kept pool's full monthly cost (${facts.fullPoolMonthlyCost.amount.toFixed(2)} ${facts.fullPoolMonthlyCost.currency}) exceeds monthlyBudgetCap (${policy.monthlyBudgetCap.amount} ${policy.monthlyBudgetCap.currency}).`,
-        );
+      issues.push(...fullPoolCostIssues(policy.monthlyBudgetCap, facts.fullPoolMonthlyCost));
+    }
+  }
+
+  // Feature 100: workers that scale on their backlog.
+  if (facts.workerAutoscale !== undefined) {
+    const parsed = WorkerAutoscalePolicySchema.safeParse(facts.workerAutoscale);
+    if (!parsed.success) {
+      issues.push(
+        ...parsed.error.issues.map(
+          (i) => `scaling.workerAutoscale.${i.path.join(".") || "policy"}: ${i.message}`,
+        ),
+      );
+    } else {
+      const policy = parsed.data;
+      const cap = policy.monthlyBudgetCap;
+      issues.push(
+        ...workerAutoscaleIssues(policy, plan).map(
+          (i) => `${["scaling.workerAutoscale", ...i.path].join(".")} ${i.message}`,
+        ),
+      );
+      if (facts.autoscale === undefined) {
+        issues.push(...fullPoolCostIssues(cap, facts.fullPoolMonthlyCost));
+      }
+      for (const entry of policy.workers) {
+        const cost = facts.workerMonthlyCosts?.[entry.worker];
+        if (cost === undefined || !Number.isFinite(cost) || cost < 0) {
+          issues.push(
+            `The monthly cost of worker "${entry.worker}"'s copies is not known, so OpsCrew can't check its monthlyShare (${entry.monthlyShare.amount} ${cap.currency}).`,
+          );
+        } else if (cost > entry.monthlyShare.amount) {
+          issues.push(
+            `Worker "${entry.worker}"'s copies cost ${cost.toFixed(2)} ${cap.currency} a month, more than its monthlyShare (${entry.monthlyShare.amount} ${cap.currency}): raise the share or name fewer copies.`,
+          );
+        }
       }
     }
   }

@@ -90,7 +90,7 @@ import { renderGithubPagesWorkflow } from "./github-pages";
 import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { linuxGsmCheckScript } from "./linuxgsm";
-import { moveLongRuns, STEP_SCRIPTS_FOLDER } from "./long-runs";
+import { moveLongRuns, runsFromFile, STEP_SCRIPTS_FOLDER } from "./long-runs";
 import { inFolder, pushPaths } from "./paths";
 import { unpaused } from "./pause";
 import {
@@ -150,6 +150,7 @@ import {
 } from "./snapshots";
 import {
   ACTIVE_COPIES_NOTICE_PREFIX,
+  ACTIVE_WORKERS_NOTICE_PREFIX,
   appEnvWrite,
   appFolder,
   appHoldCommands,
@@ -179,6 +180,7 @@ import {
   runningCommands,
   SCRIPT_ROOTS,
   STOPPED_MARKER,
+  scaledWorkers,
   serverCommands,
   serverRollbackCommands,
   switchCommands,
@@ -254,6 +256,8 @@ export {
 export {
   ACTIVE_COPIES_FILE,
   ACTIVE_COPIES_NOTICE_PREFIX,
+  ACTIVE_WORKERS_DIR,
+  ACTIVE_WORKERS_NOTICE_PREFIX,
   CONTROLLER_PAUSED_FILE,
   CONTROLLERS_DIR,
   canaryRollbackCommands,
@@ -804,6 +808,15 @@ function valuesStepId(server: string): string {
   return `values_${server.replaceAll("-", "_")}`;
 }
 
+/**
+ * How a web copy's deploy step ended, for the canary's cleanup in the rollback step. A script longer
+ * than GitHub allows inline moves to a file (`long-runs.ts`), which can't hold an expression, so it
+ * reads these from the step's environment instead; a shorter one holds the expression as before.
+ */
+function copyOutcomeVariable(server: string): string {
+  return `COPY_OUTCOME_${server.toUpperCase().replaceAll("-", "_")}`;
+}
+
 /** The rollback step's variable with the outcome of {@link valuesStepId}'s step. */
 function valuesOutcomeVariable(server: string): string {
   return `VALUES_${server.toUpperCase().replaceAll("-", "_")}`;
@@ -1003,6 +1016,13 @@ function startStep(
               ]
             : []),
         ]),
+    ...(scaledCopyWorkers(plan)
+      ? [
+          `    if _aw_line="$(grep -m 1 -F ${shellQuote(ACTIVE_WORKERS_NOTICE_PREFIX)} "$RUNNER_TEMP/opscrew-start.out" || true)" && [[ -n "$_aw_line" ]]; then`,
+          `      echo "active_workers=\${_aw_line#${ACTIVE_WORKERS_NOTICE_PREFIX}}" >> "$GITHUB_OUTPUT"`,
+          "    fi",
+        ]
+      : []),
     ...(canary
       ? [
           '    if [[ "$MODE" != canary ]]; then',
@@ -1065,6 +1085,22 @@ function rollbackStep(
   localhost: LocalhostSite | undefined,
   others: readonly string[],
   copies: readonly string[] = [],
+): string[] {
+  const render = (outcomesInEnv: boolean) =>
+    renderRollbackStep(plan, ctx, reach, localhost, others, copies, outcomesInEnv);
+  const inline = render(false);
+  return canaryOnServer(plan) && runsFromFile(inline) ? render(true) : inline;
+}
+
+/** {@link rollbackStep}, with the copies' outcomes in the script or in the step's environment. */
+function renderRollbackStep(
+  plan: DeployPlan,
+  ctx: RuntimeContext,
+  reach: Reach,
+  localhost: LocalhostSite | undefined,
+  others: readonly string[],
+  copies: readonly string[],
+  outcomesInEnv: boolean,
 ): string[] {
   const hold = (command: string) => `${reach.sh} -s -- ${command} < "$RUNNER_TEMP/opscrew-hold.sh"`;
   const script = '"$RUNNER_TEMP/opscrew-rollback-$server.sh"';
@@ -1182,7 +1218,7 @@ function rollbackStep(
         ...remote(canaryRollbackCommands(plan)),
         `      ${reach.sh} -s < "$RUNNER_TEMP/canary-rollback.sh" > /dev/null || echo "::error::OpsCrew could not clean up the canary container on the app server. ${reach.stuck}"`,
         ...webCopies.flatMap((server) => [
-          `      if [[ "\${{ steps.${copyStepId(server)}.outcome }}" != skipped ]]; then`,
+          `      if [[ "${outcomesInEnv ? `$${copyOutcomeVariable(server)}` : `\${{ steps.${copyStepId(server)}.outcome }}`}" != skipped ]]; then`,
           `        copy_server_sh ${server} < "$RUNNER_TEMP/canary-rollback.sh" > /dev/null || echo "::error::OpsCrew could not clean up the canary container on copy server ${server}."`,
           "      fi",
         ]),
@@ -1209,6 +1245,11 @@ function rollbackStep(
     ...copies.map(
       (name) => `    ${valuesOutcomeVariable(name)}: \${{ steps.${valuesStepId(name)}.outcome }}`,
     ),
+    ...(outcomesInEnv
+      ? webCopies.map(
+          (name) => `    ${copyOutcomeVariable(name)}: \${{ steps.${copyStepId(name)}.outcome }}`,
+        )
+      : []),
     "  run: |",
     "    set -uo pipefail",
     ...reach.prelude,
@@ -2062,6 +2103,11 @@ function copyPrepullSteps(
   });
 }
 
+/** True when a copy server runs a worker the controller scales (feature 100). */
+function scaledCopyWorkers(plan: DeployPlan): boolean {
+  return appCopyServers(plan).some((name) => scaledWorkers(plan, name).length > 0);
+}
+
 /**
  * Serial 1-by-1 rolling deploy steps across all copy servers (`appCopyServers`: web copies first
  * in `plan.app.servers` order, then worker-only copies), run after `APP_SERVER`'s `start` step
@@ -2082,6 +2128,14 @@ function copySwitchSteps(
     const isWebCopy = plan.app.servers?.includes(name) ?? false;
     const edgeCopy = isWebCopy && !usesManagedLoadBalancer(plan);
     const canaryWeb = canary && isWebCopy;
+    const scaled = scaledWorkers(plan, name).length > 0;
+    const words = [
+      '"$IMAGE"',
+      ...(edgeCopy ? ['"$COPY_MODE"'] : canaryWeb ? ['"$MODE"'] : []),
+      // Before the percent, which is empty in a normal deploy and then no word of the remote shell.
+      ...(scaled ? ['"$COPY_WORKERS"'] : []),
+      ...(canaryWeb ? ['"$CANARY_PERCENT"'] : []),
+    ].join(" ");
     return [
       `- id: ${copyStepId(name)}`,
       `  name: Deploy to copy server ${name}`,
@@ -2100,6 +2154,7 @@ function copySwitchSteps(
             "    COPY_ACTIVE_LIST: ${{ steps.start.outputs.active_copies }}",
           ]
         : []),
+      ...(scaled ? ["    COPY_WORKERS: ${{ steps.start.outputs.active_workers }}"] : []),
       "  run: |",
       "    set -euo pipefail",
       ...block(CHECK_IMAGE, 4),
@@ -2110,11 +2165,10 @@ function copySwitchSteps(
             `    if [[ "$COPY_ACTIVE_SET" == "true" && ",$COPY_ACTIVE_LIST," != *",${name},"* ]]; then COPY_MODE=inactive; fi`,
           ]
         : []),
-      canaryWeb
-        ? `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "${edgeCopy ? "$COPY_MODE" : "$MODE"}" "$CANARY_PERCENT" <<'REMOTE'`
-        : edgeCopy
-          ? '    ssh "${ssh_opts[@]}" "deploy@${HOST}" sh -s -- "$IMAGE" "$COPY_MODE" <<\'REMOTE\''
-          : '    ssh "${ssh_opts[@]}" "deploy@${HOST}" sh -s -- "$IMAGE" <<\'REMOTE\'',
+      ...(scaled
+        ? ['    if [[ ! "$COPY_WORKERS" =~ ^[a-z0-9:,/-]+$ ]]; then COPY_WORKERS=none; fi']
+        : []),
+      `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- ${words} <<'REMOTE'`,
       ...remote(copyServerSwitchCommands(plan, name)),
     ];
   });

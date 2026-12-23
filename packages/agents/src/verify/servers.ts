@@ -28,6 +28,8 @@ export async function serverChecks(
   if (network === undefined) return [];
   const { flag } = options;
   const checks: CheckResult[] = [];
+  // The autoscaler starts and stops a scaled worker's copies itself (100), as drift knows.
+  const scaled = new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
   const unreachable = new Set<string>();
   for (const server of appServers(plan)) {
     deps.reporter.step(`Checking server ${server} over SSH (read-only)`);
@@ -107,16 +109,19 @@ export async function serverChecks(
         if (!worker.enabled || !(worker.servers?.includes(server) ?? false)) continue;
         const serviceName = worker.name;
         const up = runningServices.has(serviceName);
+        const idle = !up && scaled.has(worker.name);
         checks.push(
           checkResult(
             `server-${server}-worker-${worker.name}`,
             `Worker copy ${worker.name} on server ${server} is running`,
             "high",
-            up ? "pass" : "fail",
+            up || idle ? "pass" : "fail",
             up
               ? `Worker copy ${worker.name} (${serviceName}) is running on server ${server}.`
-              : `Worker copy ${worker.name} (${serviceName}) is not running on server ${server}.`,
-            up
+              : idle
+                ? `Worker copy ${worker.name} (${serviceName}) is not running on server ${server} now: scaling.workerAutoscale starts and stops it by its queue. \`opscrew status${flag}\` shows its copies.`
+                : `Worker copy ${worker.name} (${serviceName}) is not running on server ${server}.`,
+            up || idle
               ? {}
               : {
                   remediation: `Run the deploy workflow (or check \`opscrew logs${flag}\` and \`opscrew status${flag}\`), then run \`opscrew verify${flag}\` again.`,

@@ -35,6 +35,21 @@ import {
 /** Current version of the `opscrew-copy-control` script (line 2 comment). */
 export const COPY_CONTROL_VERSION = 1;
 
+/** The version installed on a server whose key line names workers (feature 100). */
+export const COPY_CONTROL_WORKERS_VERSION = 2;
+
+/**
+ * In an app's folder on a copy server: an empty file per worker the controller stopped there. A
+ * deploy on that server reads it (`IDLE_WORKERS_DIR` in iac-templates).
+ */
+export const COPY_CONTROL_IDLE_WORKERS_REL = ".controllers/idle-workers";
+
+const WorkerNamesSchema = z
+  .array(z.string().regex(/^[a-z][a-z0-9-]*$/))
+  .min(1)
+  .max(10)
+  .refine((names) => new Set(names).size === names.length);
+
 /** Root-owned forced-command script installed on each copy server (`root:root`, mode `0755`). */
 export const COPY_CONTROL_SCRIPT = "/usr/local/sbin/opscrew-copy-control";
 
@@ -104,18 +119,32 @@ function authorizedKeyBlob(line: string): string | undefined {
 /**
  * The copy-control key line in the copy server's deploy user `authorized_keys`:
  * `restrict,command="/usr/local/sbin/opscrew-copy-control <app>" <type> <base64> opscrew-copy-control:<app>`.
+ * With `workers` (feature 100) the command is `opscrew-copy-control <app> --workers <a>,<b>`: the
+ * server then accepts only the worker commands, for only those workers.
  */
-export function copyControlKeyLine(publicKey: string, app: string): string {
+export function copyControlKeyLine(
+  publicKey: string,
+  app: string,
+  workers?: readonly string[],
+): string {
   AppNameSchema.parse(app);
   const bare = normalizeCopyControlPublicKey(publicKey);
-  return `restrict,command="${COPY_CONTROL_SCRIPT} ${app}" ${bare} ${copyControlKeyComment(app)}`;
+  const allowed =
+    workers === undefined ? "" : ` --workers ${WorkerNamesSchema.parse([...workers]).join(",")}`;
+  return `restrict,command="${COPY_CONTROL_SCRIPT} ${app}${allowed}" ${bare} ${copyControlKeyComment(app)}`;
+}
+
+/** True for `app`'s own key line with its forced command, whichever workers it names. */
+function isOwnKeyLine(line: string, bare: string, app: string): boolean {
+  const plain = copyControlKeyLine(bare, app);
+  return line === plain || line.replace(/ --workers [a-z0-9,-]+(?=" )/, "") === plain;
 }
 
 /**
  * ERE (and JavaScript RegExp) matching a copy-control key line in OpsCrew's exact forced-command
  * form for any app: preserved by `deploy-key` and parsed into `deployUser.copyControlKeys`.
  */
-export const COPY_CONTROL_KEY_LINE_RE = `^restrict,command="${COPY_CONTROL_SCRIPT} [a-z0-9][a-z0-9-]*" [^ ]+ [^ ]+ ${COPY_CONTROL_KEY_COMMENT}[a-z0-9][a-z0-9-]*$`;
+export const COPY_CONTROL_KEY_LINE_RE = `^restrict,command="${COPY_CONTROL_SCRIPT} [a-z0-9][a-z0-9-]*( --workers [a-z][a-z0-9,-]*)?" [^ ]+ [^ ]+ ${COPY_CONTROL_KEY_COMMENT}[a-z0-9][a-z0-9-]*$`;
 
 /** Parsed JSON output of `opscrew-copy-control <app>` for `status`. */
 export const CopyControlStatusSchema = z.strictObject({
@@ -145,6 +174,18 @@ export const CopyControlStatsSchema = z.strictObject({
 });
 export type CopyControlStats = z.infer<typeof CopyControlStatsSchema>;
 
+/** Parsed JSON output of `opscrew-copy-control <app> --workers …` for `worker-status <worker>`. */
+export const CopyControlWorkerStatusSchema = z.strictObject({
+  app: AppNameSchema,
+  worker: z.string(),
+  /** Containers of the worker's service, without one-off ones, and how many of them run. */
+  containers: z.number().int().nonnegative(),
+  running: z.number().int().nonnegative(),
+  /** The highest exit code of those that ended (137: Docker had to kill it), or null. */
+  exitCode: z.number().int().nullable(),
+});
+export type CopyControlWorkerStatus = z.infer<typeof CopyControlWorkerStatusSchema>;
+
 /** Parsed JSON result emitted by {@link renderSerialCopyRollbackScript}. */
 export const SerialCopyRollbackResultSchema = z.strictObject({
   ok: z.boolean(),
@@ -159,6 +200,123 @@ export const SerialCopyRollbackResultSchema = z.strictObject({
 });
 export type SerialCopyRollbackResult = z.infer<typeof SerialCopyRollbackResultSchema>;
 
+const WORKERS_HEADER = `# A key line with "--workers <a>,<b>" accepts only: worker-status, worker-start and worker-stop,
+# each with one of those workers' names, and none of the commands above.
+`;
+
+/** Takes `--workers <names>` off the arguments, before the check that only the app is left. */
+const WORKERS_ARGS = `WORKERS=""
+if [ "$#" -eq 3 ] && [ "$2" = "--workers" ]; then
+  WORKERS="$3"
+  case ",$WORKERS," in
+    *,,* | *,-* | *,[0-9]* | *[!a-z0-9,-]*) refuse args 2 ;;
+  esac
+  set -- "$1"
+fi
+`;
+
+/** The commands a key line with workers accepts, and the refusal of every other one. */
+const WORKERS_COMMAND = `worker=""
+if [ -n "$WORKERS" ]; then
+  case "$cmd $#" in
+    "worker-status 2" | "worker-start 2" | "worker-stop 2") worker="$2" ;;
+    "worker-status "* | "worker-start "* | "worker-stop "*) refuse args 2 ;;
+    *) refuse command 2 ;;
+  esac
+  case "$worker" in "" | -* | *[!a-z0-9-]*) refuse worker 2 ;; esac
+  case ",$WORKERS," in *",$worker,"*) ;; *) refuse worker 2 ;; esac
+  set -- status
+  cmd=status
+fi
+`;
+
+/** `worker-start` and `worker-stop` end with this code when something else is at work there. */
+export const COPY_CONTROL_BUSY_EXIT = 75;
+
+/**
+ * Runs a worker command and ends. A start and a stop hold the server's deploy lock while they
+ * work, and change nothing when a deploy, a restore or a rotation has it: a deploy watches the
+ * workers it started, and one stopped under it would read as a crash. The stop is Docker's own
+ * with the worker's grace period, and goes on after the answer without the lock: a long job never
+ * holds the controller, or a deploy that waits for it. A container keeps its own grace period, so
+ * `docker stop` waits as long as Compose does.
+ */
+const WORKERS_RUN = `if [ -n "$worker" ]; then
+  IDLE_DIR="$APP_DIR/${COPY_CONTROL_IDLE_WORKERS_REL}"
+  if [ -L "$APP_DIR/.controllers" ] || [ -L "$IDLE_DIR" ] || [ -L "$IDLE_DIR/$worker" ]; then
+    refuse symlink 2
+  fi
+  case "$SSH_ORIGINAL_COMMAND" in
+    "worker-start "* | "worker-stop "*)
+      if [ -L "$APP_DIR/.start.lock" ] || [ -L "$APP_DIR/.snapshots" ]; then refuse symlink 2; fi
+      exec 9>"$APP_DIR/.start.lock"
+      if ! flock -n 9 || [ -e "$APP_DIR/.snapshots/.held" ]; then
+        printf '{"app":"%s","worker":"%s","action":"busy"}\\n' "$APP" "$worker"
+        exit ${COPY_CONTROL_BUSY_EXIT}
+      fi
+      ;;
+  esac
+  case "$SSH_ORIGINAL_COMMAND" in
+    "worker-status "*)
+      # One-off containers (a backlog reading) belong to the service too, and never count.
+      ids=$(docker ps -aq --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=$worker" --filter label=com.docker.compose.oneoff=False 2>/dev/null) || refuse docker 3
+      total=0
+      up=0
+      code=null
+      for cid in $ids; do
+        case "$cid" in "" | *[!a-zA-Z0-9_-]*) refuse container 3 ;; esac
+        info=$(docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' "$cid" 2>/dev/null) || refuse docker 3
+        total=$((total + 1))
+        case "$info" in
+          "true "*) up=$((up + 1)) ;;
+          "false "*)
+            ended="\${info#false }"
+            case "$ended" in "" | *[!0-9]*) refuse docker 3 ;; esac
+            if [ "$code" = null ] || [ "$ended" -gt "$code" ]; then code="$ended"; fi
+            ;;
+          *) refuse docker 3 ;;
+        esac
+      done
+      printf '{"app":"%s","worker":"%s","containers":%s,"running":%s,"exitCode":%s}\\n' "$APP" "$worker" "$total" "$up" "$code"
+      ;;
+    "worker-start "*)
+      if [ -L "$APP_DIR/.env" ] || [ ! -f "$APP_DIR/.env" ]; then
+        refuse env-missing 3
+      fi
+      env_image=$(sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" | head -n 1)
+      if ! valid_image_ref "$env_image"; then
+        refuse env-invalid 3
+      fi
+      if ! docker image inspect "$env_image" >/dev/null 2>&1; then
+        refuse image-missing 3
+      fi
+      rm -f "$IDLE_DIR/$worker"
+      APP_IMAGE="$env_image" compose up -d --no-deps --pull never "$worker" >/dev/null 9>&-
+      printf '{"app":"%s","worker":"%s","action":"start","image":"%s"}\\n' "$APP" "$worker" "$env_image"
+      ;;
+    "worker-stop "*)
+      mkdir -p "$IDLE_DIR"
+      : > "$IDLE_DIR/$worker"
+      (
+        trap "" HUP
+        exec 9>&-
+        {
+          # A release that no longer has the worker here left a compose.yaml without it.
+          compose stop "$worker" || {
+            ids=$(docker ps -q --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=$worker" --filter label=com.docker.compose.oneoff=False)
+            [ -z "$ids" ] || docker stop $ids
+          }
+        } </dev/null >/dev/null 2>&1 &
+      )
+      printf '{"app":"%s","worker":"%s","action":"stop"}\\n' "$APP" "$worker"
+      ;;
+    *) refuse command 2 ;;
+  esac
+  exit 0
+fi
+
+`;
+
 /**
  * Renders `/usr/local/sbin/opscrew-copy-control` (POSIX `sh`, zero `eval`, `set -euf`).
  *
@@ -168,14 +326,19 @@ export type SerialCopyRollbackResult = z.infer<typeof SerialCopyRollbackResultSc
  * - `start`
  * - `stop`
  * - `rollback <digest>` (`sha256:<64hex>` or `<image>@sha256:<64hex>` matching `.env.previous`)
+ *
+ * With `workers` (feature 100, version {@link COPY_CONTROL_WORKERS_VERSION}) a key line that names
+ * workers accepts ONLY `worker-status`, `worker-start` and `worker-stop`, each with one of those
+ * names; without the option the text is version 1's, byte for byte.
  */
-export function renderCopyControlScript(): string {
+export function renderCopyControlScript(o: { workers?: boolean } = {}): string {
+  const w = o.workers === true;
   return `#!/bin/sh
-# opscrew-copy-control version ${COPY_CONTROL_VERSION}
+# opscrew-copy-control version ${w ? COPY_CONTROL_WORKERS_VERSION : COPY_CONTROL_VERSION}
 # Managed by OpsCrew (ADR 0042 D4/D6): forced SSH command on copy servers.
 # Bound per app via authorized_keys: restrict,command="${COPY_CONTROL_SCRIPT} <app>".
 # Accepts only: status, stats, start, stop, rollback <digest>.
-# Never touches volumes, databases, or any other app.
+${w ? WORKERS_HEADER : ""}# Never touches volumes, databases, or any other app.
 set -euf
 umask 022
 LC_ALL=C
@@ -187,7 +350,7 @@ refuse() {
   exit "\${2:-2}"
 }
 
-if [ "$#" -ne 1 ]; then
+${w ? WORKERS_ARGS : ""}if [ "$#" -ne 1 ]; then
   refuse args 2
 fi
 
@@ -232,7 +395,7 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
 fi
 
 cmd="$1"
-case "$cmd $#" in
+${w ? WORKERS_COMMAND : ""}case "$cmd $#" in
   "status 1" | "stats 1" | "start 1" | "stop 1" | "rollback 2") ;;
   "status "* | "stats "* | "start "* | "stop "* | "rollback "*) refuse args 2 ;;
   *) refuse command 2 ;;
@@ -272,7 +435,7 @@ compose() {
 
 cd "$APP_DIR"
 
-case "$cmd" in
+${w ? WORKERS_RUN : ""}case "$cmd" in
   status)
     cids=$(compose ps -aq app 2>/dev/null || true)
     running=false
@@ -392,8 +555,8 @@ esac
 }
 
 /** SHA-256 of the rendered {@link renderCopyControlScript} output. */
-export function copyControlScriptSha256(): string {
-  return sha256Hex(renderCopyControlScript());
+export function copyControlScriptSha256(o: { workers?: boolean } = {}): string {
+  return sha256Hex(renderCopyControlScript(o));
 }
 
 /** Desired copy-control input for `planHost` (`DesiredHost.copyControl`) and {@link planCopyControl}. */
@@ -404,6 +567,14 @@ export interface DesiredCopyControlInput {
   scriptVersion?: number | undefined;
   /** Optional script SHA-256 override (defaults to {@link copyControlScriptSha256}()). */
   scriptSha256?: string | undefined;
+  /** The only workers the key may start and stop there (feature 100); absent on a web copy. */
+  workers?: readonly string[] | undefined;
+  /**
+   * The workers the plan has there, scaled or not. Any other one that the key line named until now
+   * is stopped before the line changes, since no controller could stop it afterwards. Absent: none
+   * is stopped.
+   */
+  planWorkers?: readonly string[] | undefined;
 }
 
 /** Validated `copy-control` install step parameters (all bound into `hostPlanHash`). */
@@ -414,6 +585,16 @@ const CopyControlInstallParamsSchema = z
     scriptSha256: Sha256Schema,
     publicKey: BarePublicKeySchema,
     publicKeySha256: Sha256Schema,
+    /** Comma-separated, as in the key line: a step's parameters are plain values. */
+    workers: z
+      .string()
+      .refine((names) => WorkerNamesSchema.safeParse(names.split(",")).success)
+      .optional(),
+    /** Comma-separated too; empty when the plan has no worker there. */
+    planWorkers: z
+      .string()
+      .regex(/^([a-z][a-z0-9-]*(,[a-z][a-z0-9-]*)*)?$/)
+      .optional(),
   })
   .refine((p) => sha256Hex(p.publicKey) === p.publicKeySha256, {
     path: ["publicKeySha256"],
@@ -431,6 +612,8 @@ const CopyControlRemoveParamsSchema = z.strictObject({
 export interface CopyControlIsolationServer {
   name: string;
   role: "app" | "copy" | "other";
+  /** On a copy server of scaled workers: those its key line must name. */
+  workers?: readonly string[] | undefined;
   facts: Pick<HostFacts, "apps" | "deployUser" | "previews" | "runners">;
 }
 
@@ -451,10 +634,10 @@ export function copyControlKeyIsolationIssues(options: {
   AppNameSchema.parse(options.app);
   const bare = normalizeCopyControlPublicKey(options.publicKey);
   const blob = bare.split(" ")[1] ?? "";
-  const expectedLine = copyControlKeyLine(bare, options.app);
   const issues: string[] = [];
 
   for (const server of options.servers) {
+    const expectedLine = copyControlKeyLine(bare, options.app, server.workers);
     const others = otherActiveApps(server.facts.apps, options.app).map((record) => record.app);
     const otherRunners = server.facts.runners
       .map((runner) => runner.app)
@@ -542,14 +725,15 @@ function singleCopyIsolationFindings(
       });
     }
     const blob = barePublicKey.split(" ")[1] ?? "";
-    const expectedLine = copyControlKeyLine(barePublicKey, app);
     const plainKeys = facts.deployUser?.keys ?? [];
     const copyKeys = facts.deployUser?.copyControlKeys ?? [];
     const previewKeys = facts.deployUser?.previewKeys ?? [];
     const misplaced =
       plainKeys.some((line) => authorizedKeyBlob(line) === blob) ||
       previewKeys.some((line) => authorizedKeyBlob(line) === blob) ||
-      copyKeys.some((line) => authorizedKeyBlob(line) === blob && line !== expectedLine);
+      copyKeys.some(
+        (line) => authorizedKeyBlob(line) === blob && !isOwnKeyLine(line, barePublicKey, app),
+      );
     if (misplaced) {
       findings.push({
         code: "copy-control-key-misplaced",
@@ -613,8 +797,12 @@ export function buildCopyControlStep(
   }
 
   const bare = normalizeCopyControlPublicKey(desired.publicKey);
-  const scriptVersion = desired.scriptVersion ?? COPY_CONTROL_VERSION;
-  const scriptSha256 = desired.scriptSha256 ?? copyControlScriptSha256();
+  const workers = desired.workers === undefined ? undefined : [...desired.workers];
+  const forWorkers = { workers: workers !== undefined };
+  const scriptVersion =
+    desired.scriptVersion ??
+    (forWorkers.workers ? COPY_CONTROL_WORKERS_VERSION : COPY_CONTROL_VERSION);
+  const scriptSha256 = desired.scriptSha256 ?? copyControlScriptSha256(forWorkers);
   const publicKeySha256 = sha256Hex(bare);
 
   const parsed = CopyControlInstallParamsSchema.safeParse({
@@ -623,6 +811,8 @@ export function buildCopyControlStep(
     scriptSha256,
     publicKey: bare,
     publicKeySha256,
+    ...(workers === undefined ? {} : { workers: workers.join(",") }),
+    ...(desired.planWorkers === undefined ? {} : { planWorkers: desired.planWorkers.join(",") }),
   });
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -647,7 +837,7 @@ export function buildCopyControlStep(
     };
   }
 
-  const expectedLine = copyControlKeyLine(bare, app);
+  const expectedLine = copyControlKeyLine(bare, app, workers);
   const suffix = ` ${copyControlKeyComment(app)}`;
   const appLines = (facts?.deployUser?.copyControlKeys ?? []).filter((line) =>
     line.endsWith(suffix),
@@ -670,6 +860,12 @@ export function buildCopyControlStep(
         : `Install copy-control command (v${parsed.data.scriptVersion}) and forced key for "${app}"`,
       state: inPlace ? "in-place" : "change",
       scope: "app",
+      ...(desired.planWorkers !== undefined && !inPlace
+        ? {
+            reason:
+              "If an earlier plan scaled a worker here that this plan no longer has on this server, its copy stops after its current job.",
+          }
+        : {}),
       params: parsed.data,
     },
     findings: [],
@@ -683,6 +879,10 @@ export type PlanCopyControlOptions =
       publicKey: string;
       scriptVersion?: number | undefined;
       scriptSha256?: string | undefined;
+      /** The only workers the key may start and stop there (feature 100). */
+      workers?: readonly string[] | undefined;
+      /** The workers the plan has there ({@link DesiredCopyControlInput.planWorkers}). */
+      planWorkers?: readonly string[] | undefined;
       facts?:
         | Pick<HostFacts, "apps" | "deployUser" | "copyControl" | "previews" | "runners">
         | undefined;
@@ -737,6 +937,8 @@ export function planCopyControl(options: PlanCopyControlOptions): HostPlan {
       publicKey: options.publicKey,
       scriptVersion: options.scriptVersion,
       scriptSha256: options.scriptSha256,
+      workers: options.workers,
+      planWorkers: options.planWorkers,
     },
     options.facts,
     options.otherApps ?? [],
@@ -845,18 +1047,23 @@ fi`,
       `The host plan's "copy-control" step has invalid parameters (${issue?.path.join(".") || "params"}: ${issue?.message ?? "invalid"}).`,
     );
   }
-  const scriptBody = renderCopyControlScript();
+  const forWorkers = parsed.data.workers !== undefined;
+  const scriptBody = renderCopyControlScript({ workers: forWorkers });
   const renderedSha = sha256Hex(scriptBody);
   if (
     parsed.data.scriptSha256 !== renderedSha ||
-    parsed.data.scriptVersion !== COPY_CONTROL_VERSION
+    parsed.data.scriptVersion !== (forWorkers ? COPY_CONTROL_WORKERS_VERSION : COPY_CONTROL_VERSION)
   ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       "The host plan's copy-control script hash or version does not match this OpsCrew release.",
     );
   }
-  const keyLine = copyControlKeyLine(parsed.data.publicKey, parsed.data.app);
+  const keyLine = copyControlKeyLine(
+    parsed.data.publicKey,
+    parsed.data.app,
+    parsed.data.workers?.split(","),
+  );
   const keyBlob = parsed.data.publicKey.split(" ")[1] ?? "";
   const scriptParams = {
     USER_NAME: "deploy",
@@ -867,6 +1074,10 @@ fi`,
     KEY_RE: commentRe(copyControlKeyComment(parsed.data.app)),
     KEY_BLOB: keyBlob,
     LINE: keyLine,
+    APP: parsed.data.app,
+    WORKERS: parsed.data.workers ?? "",
+    PLAN_WORKERS: parsed.data.planWorkers ?? "",
+    PLAN_KNOWN: parsed.data.planWorkers === undefined ? "no" : "yes",
   };
   const helpers = `${APT_FUNCTIONS}
 keys_file() { printf '%s/.ssh/authorized_keys' "$(getent passwd "$USER_NAME" | cut -d: -f6)"; }
@@ -912,7 +1123,7 @@ h=$(getent passwd "$USER_NAME" | cut -d: -f6)
 if [ -z "$h" ] || [ "$h" = / ]; then fail "The $USER_NAME user has no home directory."; fi
 if [ -L "$h/.ssh" ]; then fail "$h/.ssh is a symbolic link; OpsCrew does not follow it."; fi
 if [ -L "$SCRIPT_DIR" ] || [ -L "$SCRIPT_PATH" ]; then fail "$SCRIPT_PATH must not be a symbolic link."; fi
-install -d -m 0755 -o root -g root "$SCRIPT_DIR"
+${STOP_LEFT_COPIES}install -d -m 0755 -o root -g root "$SCRIPT_DIR"
 tmp="$SCRIPT_DIR/.opscrew-copy-control.tmp.$$"
 rm -f "$tmp"
 printf '%s' "$SCRIPT_B64" | base64 -d > "$tmp"
@@ -934,7 +1145,8 @@ fi
 {
   if [ -n "$others" ]; then printf '%s\\n' "$others"; fi
   printf '%s\\n' "$LINE"
-} | write_file "$k" 0600 "$USER_NAME:$USER_NAME"`,
+} | write_file "$k" 0600 "$USER_NAME:$USER_NAME"
+${CHECK_LEFT_COPIES}`,
     ),
     verify: buildScript(
       "copy-control.install.verify",
@@ -954,9 +1166,80 @@ if grep -F -- "$KEY_BLOB" "$k" 2>/dev/null | grep -vxF -- "$LINE" >/dev/null 2>&
 fi`,
     ),
     doing: `installing copy-control command and forced key for ${parsed.data.app}`,
-    timeoutMs: 60_000,
+    timeoutMs: 120_000,
   };
 }
+
+/**
+ * Before the key line changes: each worker that the line named until now, and that the plan no
+ * longer has here (not in PLAN_WORKERS), is stopped with the command installed here, as the
+ * controller would. Nothing is changed when one can't be, so the next run finds the same line and
+ * tries again.
+ */
+const STOP_LEFT_COPIES = `worker_runs() {
+  ids=$(docker ps -q --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False 2>/dev/null) || return 0
+  [ -n "$ids" ]
+}
+had=''
+if [ -f "$h/.ssh/authorized_keys" ] && [ ! -L "$h/.ssh/authorized_keys" ]; then
+  had=$(grep -E "$KEY_RE" "$h/.ssh/authorized_keys" | sed -n 's/^.* --workers \\([a-z0-9,-]*\\)".*$/\\1/p' | head -n 1)
+fi
+# The command that goes with the line in place: another one may replace it below.
+had_command=''
+if [ -n "$had" ] && [ -f "$SCRIPT_PATH" ]; then had_command=$(cat "$SCRIPT_PATH"); fi
+stop_worker() { # worker; the copy command's exit code
+  tries=0
+  while :; do
+    code=0
+    if command -v runuser >/dev/null 2>&1; then
+      runuser -u "$USER_NAME" -- env SSH_ORIGINAL_COMMAND="worker-stop $1" sh -c "$had_command" "$SCRIPT_PATH" "$APP" --workers "$had" >/dev/null 2>&1 </dev/null || code=$?
+    else
+      SSH_ORIGINAL_COMMAND="worker-stop $1" sh -c "$had_command" "$SCRIPT_PATH" "$APP" --workers "$had" >/dev/null 2>&1 </dev/null || code=$?
+    fi
+    tries=$((tries + 1))
+    if [ "$code" != ${COPY_CONTROL_BUSY_EXIT} ] || [ "$tries" -ge 6 ]; then return "$code"; fi
+    sleep 5
+  done
+}
+dropped=''
+stopped=''
+for w in $(printf '%s' "$had" | tr ',' ' '); do
+  case ",$WORKERS," in *",$w,"*) continue ;; esac
+  dropped="$dropped $w"
+  if [ "$PLAN_KNOWN" = no ]; then continue; fi
+  case ",$PLAN_WORKERS," in *",$w,"*) continue ;; esac
+  code=1
+  if [ -n "$had_command" ]; then code=0; stop_worker "$w" || code=$?; fi
+  if [ "$code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+    fail "This plan has no copy of worker \\"$w\\" on this server, but a deploy, a restore or a rotation is at work here, so the copy could not be stopped and nothing was changed. Wait until that is over."
+  fi
+  if [ "$code" != 0 ] && worker_runs "$w"; then
+    fail "This plan has no copy of worker \\"$w\\" on this server, but the one that runs here could not be stopped, so nothing was changed. Stop it on this server: docker compose -p $APP -f /srv/apps/$APP/compose.yaml stop $w"
+  fi
+  if [ "$code" = 0 ]; then stopped="$stopped $w"; fi
+done
+`;
+
+/**
+ * After the key line changed: the earlier controller or a deploy may have started a copy again
+ * between its stop and the change, and only a deploy still can. So each gets its stop once more,
+ * and a copy that isn't on its way out is named: the next run finds the new line and won't ask.
+ */
+const CHECK_LEFT_COPIES = `for w in $dropped; do echo "copy-control.dropped=$w"; done
+for w in $stopped; do
+  code=0
+  stop_worker "$w" || code=$?
+  for _ in 1 2 3; do
+    if ! worker_runs "$w"; then break; fi
+    sleep 2
+  done
+  if ! worker_runs "$w"; then continue; fi
+  if [ "$code" = 0 ] && [ -f "/srv/apps/$APP/${COPY_CONTROL_IDLE_WORKERS_REL}/$w" ]; then
+    echo "opscrew.note=Worker $w still finishes its current job on a server that this plan no longer has it on, then it stops. Wait for that before you restore a snapshot."
+  else
+    echo "opscrew.note=This plan has no copy of worker $w on one of its earlier servers, but one was started again there and couldn't be stopped. Stop it on that server: docker compose -p $APP -f /srv/apps/$APP/compose.yaml stop $w"
+  fi
+done`;
 
 /**
  * Renders the POSIX `sh` serial crash-loop rollback coordinator helper for multi-copy apps
