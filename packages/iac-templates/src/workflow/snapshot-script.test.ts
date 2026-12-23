@@ -4,11 +4,13 @@ import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,6 +54,7 @@ import {
   HELD_ROLLBACK,
   HELD_STOP,
   rollbackCommands,
+  rotationHeldFunction,
   serverCommands,
   switchCommands,
 } from "./switch";
@@ -1932,6 +1935,48 @@ describe("the deploy's upload of snapshot.sh", () => {
     ).content;
     expect(step(plain, UPLOAD)).toContain('if [[ "$hold" == held* ]]; then');
     expect(plain).toContain("if [ -f .snapshots/.held ]; then echo held $(cat .snapshots/.held)");
+  });
+
+  it("names a promotion's hold where a database has a standby, and only there", () => {
+    const plan = splitPlan();
+    const standby = DeployPlanSchema.parse({
+      ...plan,
+      services: plan.services.map((s) =>
+        s.name === "db" ? { ...s, replica: { server: "box-2" } } : s,
+      ),
+    });
+    const said = "a database promotion holds the app, so part of it may still use the old primary";
+    const content = workflowWithScripts(standby, testContext()).content;
+    for (const prefix of [HELD_STOP, HELD_ROLLBACK, "%s"]) {
+      expect(content).toContain(`"held promotion "*) printf '${prefix}${said}`);
+    }
+    expect(workflowWithScripts(plan, testContext()).content).not.toContain(said);
+    // The hold script asks again once it has the lock, as a promotion may have come meanwhile.
+    const checks = (p: DeployPlan) => appHoldCommands(p).filter((l) => l.includes(".held ]"));
+    expect(checks(plan)).toHaveLength(1);
+    expect(checks(standby)).toHaveLength(2);
+
+    // Its hold is not snapshot.sh's to take or end.
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-promotion-hold-"));
+    try {
+      mkdirSync(join(dir, ".snapshots"));
+      const script = [
+        ...rotationHeldFunction(standby),
+        "if snapshot_rotation_held 'OpsCrew changed nothing: '; then echo refused; fi",
+      ].join("\n");
+      const run = (held: string) => {
+        writeFileSync(join(dir, ".snapshots/.held"), held);
+        return spawnSync("sh", ["-c", script], { cwd: dir, encoding: "utf8" });
+      };
+      const promotion = run("promotion 2026-12-23T10:00:00.000Z\n");
+      expect(promotion.stdout).toBe("refused\n");
+      expect(promotion.stderr).toContain(
+        `OpsCrew changed nothing: ${said}: finish it with opscrew db promote, then try again.`,
+      );
+      expect(run("")).toMatchObject({ stdout: "", stderr: "" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("checks for a hold first in the start step, and the rollback step says plainly which", () => {
