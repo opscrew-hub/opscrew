@@ -124,6 +124,15 @@ Docker Swarm in Portainer.
 - **`099` PuTTY private keys** ([#483](https://github.com/opscrew-hub/opscrew/issues/483); for
   0.2.19): an unencrypted `.ppk` file works wherever OpsCrew takes an SSH key file. Spec:
   [099-ppk-keys/](099-ppk-keys/).
+- **`100` Workers that scale on their queue** ([#502](https://github.com/opscrew-hub/opscrew/issues/502);
+  the founder, 2026-12-23, a priority): a worker opts in to more copies while its backlog is long
+  and fewer once it is empty, within a hash-approved recipe (fewest and most copies, cooldown,
+  budget share, the backlog command), on kept servers and on servers created on demand. The founder
+  approved extending Principle I's bounded scaling recipe to workers. It amends ADR 0042.
+  PgBouncer's `poolSize` and `maxClients` land first, as their own pull request.
+- **`101` The agents' clock, and a backup that rotation keeps** ([#503](https://github.com/opscrew-hub/opscrew/issues/503);
+  for 0.2.18 if it merges before the cut): `at` and `startedAt` in status replies, and one pinned world
+  backup within the approved count: [101-agent-clock-and-pins/](101-agent-clock-and-pins/).
 - **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
   [#125](https://github.com/opscrew-hub/opscrew/issues/125)
 - **`065` OpsCrew in the AI apps' desktop and editor versions** (the founder, 2026-12-02). The
