@@ -706,8 +706,8 @@ describe("the most copies on demand can cost (100, T10017)", () => {
         provider: "hetzner",
         serverType: "cx23",
         unitMonthlyCost: 7.44,
-        // The controller counts app as a copy: 19.44 + 2 x 7.44 = 34.32.
-        fixedMonthlyCost: 19.44,
+        // All but the web copy: 12 and the worker's 14.88.
+        fixedMonthlyCost: 26.88,
         currency: "EUR",
         asOf: "2026-10-12",
       },

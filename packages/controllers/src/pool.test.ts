@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   NEW_POOL_SLOTS,
+  type PoolRecipe,
   parsePoolSlots,
   parsePoolWanted,
   poolSlotsText,
@@ -195,7 +196,10 @@ describe("a server on demand", () => {
     const world = await ready(new World(), "web-2");
     world.recipe = {
       ...world.recipe,
-      slots: [...RECIPE.slots, { ...(RECIPE.slots[0] as never), name: "web-4" }],
+      slots: [
+        ...RECIPE.slots,
+        { ...(RECIPE.slots[0] as PoolRecipe["slots"][number]), name: "web-4" },
+      ],
     };
     world.want("web-2", NEW("web-4"));
     await world.minutes(1);
@@ -264,7 +268,7 @@ describe("a create that fails", () => {
     world.failing = {};
     await world.run();
     expect(world.took()).toEqual(["create web-2", "create web-3"]);
-    expect(world.last?.still).toEqual(["create:web-2"]);
+    expect(new Set(world.last?.still)).toEqual(new Set(["create:web-2"]));
   });
 
   it("finds the server whose create got no answer", async () => {

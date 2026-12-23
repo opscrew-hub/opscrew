@@ -74,6 +74,8 @@ export class World {
   last: PoolRoundResult | undefined;
   private ids = 100;
   private runs = 0;
+  /** Killed in this run: the program catches a call's error, so what it says after it is dropped. */
+  private dead = false;
 
   constructor(recipe: Partial<PoolRecipe> = {}) {
     this.recipe = { ...RECIPE, ...recipe };
@@ -119,12 +121,14 @@ export class World {
   }
 
   private async call<T>(name: Call, detail: string, effect: () => T): Promise<T> {
+    if (this.dead) throw new Killed();
     this.calls.push(detail === "" ? name : `${name} ${detail}`);
     if (this.kill !== undefined) {
       this.kill.at -= 1;
       if (this.kill.at === 0) {
         const { when } = this.kill;
         this.kill = undefined;
+        this.dead = true;
         if (when === "after") effect();
         throw new Killed();
       }
@@ -180,7 +184,7 @@ export class World {
       notes: [],
     };
     for (let round = 1; round <= 4; round += 1) {
-      let result: PoolRoundResult;
+      let result: PoolRoundResult | undefined;
       try {
         result = await runPoolRound({
           recipe: this.recipe,
@@ -191,8 +195,11 @@ export class World {
           firstBoot: async () => this.bootData,
         });
       } catch (error) {
-        if (error instanceof Killed) return undefined;
-        throw error;
+        if (!(error instanceof Killed)) throw error;
+      }
+      if (this.dead || result === undefined) {
+        this.dead = false;
+        return undefined;
       }
       if (result.slots !== undefined) this.slots = result.slots;
       said.troubles.push(...result.troubles);
