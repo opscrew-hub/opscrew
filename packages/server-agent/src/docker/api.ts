@@ -21,6 +21,11 @@ export interface ContainerInspect {
   restarts: number;
   /** Docker's `State.OOMKilled`: the kernel's OOM killer ended its last run. */
   oomKilled: boolean;
+  /**
+   * It runs, or Docker is about to start it again: Docker never does that after a stop someone asked
+   * for. Absent when Docker's answer doesn't say.
+   */
+  up?: boolean;
   /** Absent for a container that never started. */
   startedAt?: string;
   /** Absent without a health check. */
@@ -159,6 +164,8 @@ const InspectSchema = z.object({
     StartedAt: z.string(),
     Health: z.nullish(z.object({ Status: z.string() })),
     OOMKilled: z.optional(z.boolean()),
+    Running: z.optional(z.boolean()),
+    Restarting: z.optional(z.boolean()),
   }),
   HostConfig: z.object({ Memory: z.number().check(z.nonnegative()) }),
   Config: z.optional(
@@ -328,9 +335,11 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
       const inspected = await getJson(path, InspectSchema);
       const memory = inspected.HostConfig.Memory;
       const { StopTimeout: grace, StopSignal: stopSignal } = inspected.Config ?? {};
+      const { Running: running, Restarting: restarting } = inspected.State;
       return {
         restarts: inspected.RestartCount,
         oomKilled: inspected.State.OOMKilled === true,
+        ...(running !== undefined && restarting !== undefined && { up: running || restarting }),
         ...(inspected.State.StartedAt !== ZERO_TIME && { startedAt: inspected.State.StartedAt }),
         ...(inspected.State.Health && { health: inspected.State.Health.Status }),
         ...(memory > 0 && { memoryLimitMb: toMb(memory) }),

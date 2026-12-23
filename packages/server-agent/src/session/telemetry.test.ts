@@ -480,8 +480,20 @@ describe("container_event", () => {
     h.close();
   });
 
+  /** `shop-worker-1`'s inspect after its death, with Docker's `State` flags. */
+  function diedWith(h: Harness, flags: { Running?: boolean; Restarting?: boolean }): void {
+    h.engine.route("/containers/shop-worker-1/json", {
+      json: {
+        RestartCount: 0,
+        State: { StartedAt: "2026-11-26T09:00:00Z", ...flags },
+        HostConfig: { Memory: 0 },
+      },
+    });
+  }
+
   it("leaves alone a worker autoscaling keeps stopped, though its kill came before this connection", async () => {
     const h = await harness({ scaled: ["worker"] });
+    diedWith(h, { Running: false, Restarting: false });
     await mkdir(join(h.root, "active-workers"));
     await writeFile(join(h.root, "active-workers", "worker"), "w-2\n");
     h.event("die", "shop-worker-1", { exitCode: "0" });
@@ -493,6 +505,42 @@ describe("container_event", () => {
     h.event("die", "shop-worker-1", { exitCode: "1" });
     await until(() => h.of("container_event").length === 2);
     expect(h.of("container_event")[1]?.service).toBe("worker");
+    h.close();
+  });
+
+  it.each([
+    ["Docker is starting it again", { Running: true, Restarting: true }],
+    ["it runs again", { Running: true, Restarting: false }],
+    ["Docker's answer doesn't say", {}],
+  ])("reports a worker the list keeps stopped when %s", async (_, flags) => {
+    const h = await harness({ scaled: ["worker"] });
+    diedWith(h, flags);
+    await mkdir(join(h.root, "active-workers"));
+    await writeFile(join(h.root, "active-workers", "worker"), "");
+    h.event("die", "shop-worker-1", { exitCode: "1" });
+    await until(() => h.of("container_event").length === 1);
+    expect(h.of("container_event")[0]).toMatchObject({ service: "worker", exitCode: 1 });
+    h.close();
+  });
+
+  it("without an answer from Docker, trusts the list only after the stop signal", async () => {
+    const h = await harness({ scaled: ["worker"] });
+    h.engine.route("/containers/shop-worker-1/json", { status: 500, json: {} });
+    await mkdir(join(h.root, "active-workers"));
+    await writeFile(join(h.root, "active-workers", "worker"), "");
+    /** A `kill` with `signal`, then the worker's death past the two minutes. */
+    const killedLongAgo = (signal: string, exitCode: string) => {
+      h.event("kill", "shop-worker-1", { signal });
+      h.clock.advance(200_000);
+      h.event("die", "shop-worker-1", { exitCode });
+    };
+    killedLongAgo("15", "3");
+    killedLongAgo("1", "4");
+    await until(() => h.of("container_event").length === 1);
+    h.clock.advance(200_000);
+    h.event("die", "shop-worker-1", { exitCode: "5" });
+    await until(() => h.of("container_event").length === 2);
+    expect(h.of("container_event").map((m) => m.exitCode)).toEqual([4, 5]);
     h.close();
   });
 
