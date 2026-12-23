@@ -655,6 +655,7 @@ case "$1" in
   allow)
     # An older ufw keeps an existing rule as it is, its comment too ($S/ufw-skips).
     if [ -f "$S/ufw-skips" ] && awk -v r="$2" '$3 == r { f = 1 } END { exit !f }' "$R"; then echo "Skipping adding existing rule"; exit 0; fi
+    [ ! -f "$S/ufw-allow-fails" ] || exit 1
     drop "$2"
     if [ "$3" = comment ]; then printf "ufw allow %s comment '%s'\\n" "$2" "$4" >> "$R"; else printf 'ufw allow %s\\n' "$2" >> "$R"; fi ;;
   --force) [ "$2 $3" = "delete allow" ] || exit 2; drop "$4" ;;
@@ -989,6 +990,27 @@ esac
       if (!removal) throw new Error("Expected a removal step");
       expect(run(linuxGsmStepScripts(removal).apply).status).toBe(0);
       expect(rules()).toEqual(taken);
+    });
+
+    it("names the port that is closed when its rule can't be added again, and opens it on the next run (N6)", async () => {
+      installGame("valheim", "vhserver");
+      h.write(RULES, "ufw allow 2466/udp comment 'opscrew-game-port armar'\n");
+      h.write("/state/ufw-skips", "");
+      h.write("/state/ufw-allow-fails", "");
+      const options = { ...valheim, ufwPublicPorts: ["2466/udp"] };
+      const failed = apply(installStep({ ...options, current: await inspect(options) }).step);
+      expect(failed.status).toBe(3);
+      expect(failed.stderr).toContain(
+        "ufw could not add the rule for 2466/udp again, so 2466/udp is closed now. Run the command again, which opens it.",
+      );
+      expect(rules()).toEqual([]);
+
+      rmSync(h.native("/state/ufw-allow-fails"));
+      const { step } = installStep({ ...options, current: await inspect(options) });
+      expect(step.state).toBe("change");
+      const again = apply(step);
+      expect(again.status, again.stderr).toBe(0);
+      expect(rules()).toEqual(["ufw allow 2466/udp comment 'opscrew-game-port valheim'"]);
     });
 
     it("Q4: a first game alone on a server OpsCrew created now opens its public ports in ufw", async () => {

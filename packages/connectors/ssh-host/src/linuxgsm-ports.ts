@@ -623,7 +623,8 @@ for r in $UFW_PORTS; do
   ufw allow "$r" comment "$UFW_COMMENT" >/dev/null
   case " $(ufw_rules own)" in *" $r "*) continue ;; esac
   ufw --force delete allow "$r" >/dev/null
-  ufw allow "$r" comment "$UFW_COMMENT" >/dev/null
+  ufw allow "$r" comment "$UFW_COMMENT" >/dev/null ||
+    fail "ufw could not add the rule for $r again, so $r is closed now. Run the command again, which opens it."
 done
 for r in $(ufw_rules own); do
   case " $UFW_PORTS " in *" $r "*) ;; *) ufw --force delete allow "$r" >/dev/null ;; esac
