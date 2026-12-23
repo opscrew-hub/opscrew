@@ -26,6 +26,7 @@ import {
   servicesOn,
 } from "@opscrew/plan-schema";
 import { sshArgs } from "../../shared";
+import { oldPrimaries } from "../old-primary";
 import type { MoveServer } from "../removal";
 import {
   hasReleaseService,
@@ -356,7 +357,10 @@ export function sshSide(input: SshSideInput): SshSideParts {
 
     async startApp(session) {
       const remote = await remoteOf(session);
-      await inWords(session, () => startService(remote, "app", opsOf(session)));
+      // The old side's compose file may have the app depend on a promoted database's old primary.
+      const noDeps = input.which === "old" && oldPrimaries(session.plan).length > 0;
+      const ops = { ...opsOf(session), ...(noDeps ? { noDeps } : {}) };
+      await inWords(session, () => startService(remote, "app", ops));
     },
 
     // The app's own monitoring stack on the server stops and starts with its services, so its
@@ -442,7 +446,8 @@ function inWordsApi<T extends object>(api: T, host: string, words: string): T {
  * bound from the app's data folder (`/srv/data/<app>/…`). Other binds (settings files, sockets)
  * are no data. The owner is the plan's service on the app's server whose container mounts it,
  * `monitoring` for the monitoring stack's project (with `monitoring`: the stack is the app's), else
- * `app`. Each mount is listed once, with its size.
+ * `app`. A promoted database's stopped old primary is none of the app's data any more. Each mount is
+ * listed once, with its size.
  */
 async function dataMounts(
   session: MoveBase,
@@ -453,6 +458,7 @@ async function dataMounts(
   const app = plan.app.name;
   const root = dataRoot(session);
   const services = new Set(servicesOn(plan, APP_SERVER).map((service) => service.name));
+  const left = new Set(oldPrimaries(plan).map(({ name }) => name));
   const projects = [app, ...(monitoring ? [MONITORING_PROJECT] : [])];
   const found = new Map<string, Omit<SideVolume, "bytes">>();
   for (const project of projects) {
@@ -462,6 +468,7 @@ async function dataMounts(
       const service = container.labels[COMPOSE_SERVICE_LABEL] ?? "";
       // Each app's per-app kamal-proxy holds only ephemeral route state, never app data.
       if (project === app && service === APP_KAMAL_PROXY_SERVICE) continue;
+      if (project === app && left.has(service)) continue;
       const owner =
         project === MONITORING_PROJECT ? "monitoring" : services.has(service) ? service : "app";
       for (const mount of container.mounts) {

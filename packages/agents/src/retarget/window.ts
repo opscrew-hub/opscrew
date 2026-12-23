@@ -46,6 +46,7 @@ import {
   syncMinutes,
 } from "./bucket";
 import { type MountDelta, mountDelta } from "./delta";
+import { oldPrimaries } from "./old-primary";
 import type { MoveServer } from "./removal";
 import type { DeployedState } from "./server-ops";
 import { assertDistinctServers } from "./servers";
@@ -1412,9 +1413,16 @@ async function rollBackWindow(
 function startByHand(session: MoveBase): string {
   const from = moveOf(session).from.target;
   const words = sideWords(from, "old");
-  return from.provider === "portainer"
-    ? `Start the app's stack (${portainerStackName(session.plan)}) in your Portainer`
-    : `As deploy on ${words}, run \`docker compose up -d\` in the app's folder`;
+  if (from.provider === "portainer") {
+    return `Start the app's stack (${portainerStackName(session.plan)}) in your Portainer`;
+  }
+  const { plan } = session;
+  const left = oldPrimaries(plan).map(({ name }) => name);
+  if (left.length === 0) {
+    return `As deploy on ${words}, run \`docker compose up -d\` in the app's folder`;
+  }
+  const names = [...statefulServices(plan), "app", ...processServices(plan)];
+  return `As deploy on ${words}, run \`docker compose up -d --no-deps ${names.join(" ")}\` in the app's folder (without \`--no-deps\` and those names it can start the old primary of ${listText(left)} again)`;
 }
 
 /**

@@ -44,6 +44,7 @@ import {
   ownServerLoginCheck,
   requireOwnServerRecord,
 } from "../../shared/own-server";
+import { oldPrimaryLeftOut } from "../old-primary";
 import type { MoveServer } from "../removal";
 import { type MoveSession, recordNewServer } from "../session";
 import { appliesNow, pendingStop } from "../steps";
@@ -289,7 +290,7 @@ async function remove(
     : "";
   const dataWarning =
     which === "old"
-      ? `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} The move copied it to the new side, where the app runs now${shares === undefined ? "; OpsCrew takes no snapshot of your own server" : ""}.${gameKept}`
+      ? `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} The move copied it to the new side${oldPrimaryLeftOut(plan)}, where the app runs now${shares === undefined ? "; OpsCrew takes no snapshot of your own server" : ""}.${gameKept}`
       : `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} That is the move's copy; the app and its data stay on the old side.${gameKept}`;
   const hostSteps = changes.map((step) => step.title);
   deps.reporter.info(

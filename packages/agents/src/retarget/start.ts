@@ -77,6 +77,7 @@ import {
 } from "./bucket";
 import { dnssrvMove } from "./dnssrv";
 import { recordMoveKey, startNetwork } from "./network";
+import { oldPrimaryNotMoved, oldPrimaryWarning } from "./old-primary";
 import { promotionToEnd } from "./promotion";
 import { endMoveServers, startMoveServers } from "./servers";
 import { auditStep, type MoveSession, openSession, saveMove, userRecords } from "./session";
@@ -760,7 +761,10 @@ export function moveSummary(
     ? `; the app stays offline from then ${untilSwitched(plan)}`
     : "";
   const cloudOld = isCloudProvider(from.provider);
-  const world = gameWorldWarning(plan, from, { old, fresh });
+  const warnings = [
+    gameWorldWarning(plan, from, { old, fresh }),
+    oldPrimaryWarning(plan, old),
+  ].filter((warning) => warning !== undefined);
   const prepare = isCloudTarget(to)
     ? `Create ${fresh} (${to.serverType} in ${to.location}) next to ${old}.`
     : to.provider === "own" && to.shares !== undefined
@@ -801,7 +805,7 @@ export function moveSummary(
     ...(minutes !== undefined ? { expectedDowntimeMinutes: minutes } : {}),
     ...(preCopy !== undefined ? { preCopyMinutes: preCopy } : {}),
     changes,
-    ...(world !== undefined ? { warnings: [world] } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 
@@ -907,7 +911,7 @@ async function emptyChoices(
       "INVALID_INPUT",
       `--empty ${listText(unknown)}: no service of the app's server is named so. Nothing was changed.`,
       {
-        hint: `Name a service on the app's server${names.length > 0 ? ` (${listText(names)})` : ""}, or app for the app's own files.`,
+        hint: `Name a service on the app's server${names.length > 0 ? ` (${listText(names)})` : ""}, or app for the app's own files.${oldPrimaryNotMoved(plan, unknown)}`,
       },
     );
   }
