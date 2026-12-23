@@ -145,7 +145,7 @@
 
 ## Wave 2: servers on demand
 
-- [ ] T10017 (shared: plan-schema, contracts) The pool in the plan (after T10016)
+- [x] T10017 (shared: plan-schema, contracts) The pool in the plan (after T10016)
   - **Accept:** the amendment's points 7 to 9 and 12: provider, location and sizes, slots in the
     network, the most it can cost, and one function for all copies, which each command there uses.
     Pool copies are in neither `app.servers` nor `servers` today, so T10013's refusal of a move and
@@ -162,6 +162,9 @@
     Where started hours are billed whole, a slot gets no new server before the hour paid for its
     last one has ended; without that record it waits a full hour. Otherwise a slot that is replaced
     every 56 minutes pays about 797 hours a month, not the approved 744.
+    What the controller expects to spend is the environment's fixed cost plus the created copies,
+    rounded to cents. Today it counts `app`'s own server at the pool's price, so it can refuse a
+    copy that was approved. A pool whose cap equals the most that design quotes starts every copy.
   - **Effort:** xhigh.
 - [ ] T10020 A created copy (after T10019)
   - **Accept:** points 10 and 11. A deploy during a create, and a rotation, end with every copy on

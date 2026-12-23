@@ -12,6 +12,7 @@ import { generatedValuesFile } from "../shared/app-secrets";
 import { FILES_HOST, FILES_KNOWN_HOSTS, linksPlan } from "../storage-server/__fixtures__/plans";
 import { ensureStorageValues } from "../storage-server/values";
 import { createTestPhaseDeps } from "../testing/deps";
+import { withCreatedCopies } from "../testing/on-demand";
 import { withBucket } from "../testing/storage";
 import { readAppValues, writeAppValues } from "../values/record";
 import {
@@ -590,5 +591,29 @@ describe("rotateStorageSftp (T7613)", () => {
     const serialized = `${reporterText}\n${auditText}\n${commandsText}\n${JSON.stringify(appliedPlans)}`;
     expect(serialized).not.toContain(initial.sftpPrivateKey);
     expect(serialized).not.toContain(deployedKeys[0] ?? "");
+  });
+});
+
+describe("with copies on servers created on demand (100, T10017)", () => {
+  it("refuses either key before staging a new one", async () => {
+    const deps = await createTestPhaseDeps();
+    await ensureStorageValues(deps, deterministicRandom(0x11));
+    const plan = withCreatedCopies(linksPlan());
+    const never = async () => {
+      throw new Error("deployed");
+    };
+    await expect(rotateStorageLinks(deps, plan, { deploy: never })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("it does not rotate the storage-links key"),
+    });
+    await expect(
+      rotateStorageSftp(deps, plan, { services: {}, deploy: never }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("it does not rotate the storage-sftp key"),
+    });
+    for (const file of [nextStorageLinksFile(deps), nextStorageSftpFile(deps)]) {
+      await expect(readFile(file, "utf8")).rejects.toThrow();
+    }
   });
 });

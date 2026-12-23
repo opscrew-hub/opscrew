@@ -20,6 +20,7 @@ import { canonicalJson, listText, OpsCrewError, sha256Hex } from "@opscrew/core"
 import { appDir, IMAGES, POSTGRES_OWNER, processServices } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  createdCopies,
   type DeployPlan,
   isCloudTarget,
   type PlanService,
@@ -121,6 +122,12 @@ export function rebuildRefusals(
   if (plan.environment?.previews !== undefined) reasons.push("it is a preview environment");
   if ((plan.servers ?? []).length > 0 || service.server !== undefined) {
     reasons.push("the app has extra servers, and the rebuild covers one server");
+  }
+  const created = createdCopies(plan).map((copy) => copy.server);
+  if (created.length > 0) {
+    reasons.push(
+      `the app also runs on servers created on demand (${listText(created)}), and the rebuild covers one server`,
+    );
   }
   if (o.others > 0) reasons.push("other databases' extensions change in the same run");
   const postgres = plan.services.filter((each) => each.enabled && each.kind === "postgres");

@@ -12,7 +12,7 @@
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { exists, listText, renameWithRetry, toPosixRelative, upperFirst } from "@opscrew/core";
-import type { CloudflareMove } from "@opscrew/plan-schema";
+import { type CloudflareMove, createdCopies } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { removedServers, requireCopiesStopped } from "../move/copies";
 import { promoteNextOriginTls } from "../provision/origin-tls";
@@ -168,7 +168,13 @@ async function requireNoCopyWrites(run: Run, environment: MoveEnvironment): Prom
   const deps = environmentDeps(session, environment);
   const { window } = await readAppProgress(deps.paths);
   if (window?.environment === environment.environment && window.pointingAt !== undefined) return;
-  if (!hasExtraServers(plan) && (await removedServers(deps, plan)).length === 0) return;
+  if (
+    !hasExtraServers(plan) &&
+    createdCopies(plan).length === 0 &&
+    (await removedServers(deps, plan)).length === 0
+  ) {
+    return;
+  }
   if ((await steps.pointAtB(session, environment)).pointing) return;
   const again = await appCommand(session, session.command);
   await requireCopiesStopped(deps, plan, session.services, {
