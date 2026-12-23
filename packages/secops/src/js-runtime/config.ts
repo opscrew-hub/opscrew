@@ -140,7 +140,7 @@ function denoHits(
       title: "Deno runs the app with every permission",
       description: `${place} starts Deno with every permission (-A, --allow-all, deno eval, or deno x without permissions of its own), which turns its sandbox off: a hijacked dependency can read every file and secret and run programs.`,
       remediation:
-        'List only what the app needs, such as --allow-net=0.0.0.0:3000 --allow-env=PORT. In a plan with jsRuntime "deno", those are app.build.denoPermissions.',
+        'Start it with deno run and list only what the app needs, such as --allow-net=0.0.0.0:3000 --allow-env=PORT. In a plan with jsRuntime "deno", those are app.build.denoPermissions.',
       ...where,
     });
   }

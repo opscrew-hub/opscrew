@@ -7,10 +7,10 @@ const NONE: DenoTasks = { tasks: {}, dependencies: {}, folder: "." };
 const why = (command: string, known: Partial<DenoTasks> = {}) =>
   unreadDenoCommand(command, { ...NONE, ...known });
 
-/** The rules of the plan's findings for `command` that refuse it. */
+/** The rules of the plan's findings for `command` that make design refuse it. */
 const refusing = (command: string, tasks: Record<string, string> = {}) =>
   checkJsRuntimeConfig({ runtime: "deno", commands: [{ name: "The worker", command }], tasks })
-    .filter((finding) => finding.severity === "high")
+    .filter((f) => f.severity === "high" || f.ruleId === "js-runtime/deno-sandbox-escape")
     .map((finding) => finding.ruleId);
 
 describe("a plan's command that names Deno", () => {
@@ -133,7 +133,6 @@ describe("a plan's command that names Deno", () => {
       build: "vite build",
       migrate: "deno run m.ts",
       premigrate: "deno run -A before.ts",
-      "w.ts": "deno run -A other.ts",
     };
     expect(why("deno task w", { tasks })).toBeUndefined();
     expect(why("deno task w", { tasks, dependencies: { w: ["build"] } })).toContain("else than");
@@ -146,7 +145,9 @@ describe("a plan's command that names Deno", () => {
     expect(why("deno task migrate", { tasks })).toBe("it gives Deno -A");
     // `deno run` runs a task when it finds no such file.
     expect(why("deno run w", { tasks })).toContain("could be a task");
-    expect(why("deno run w.ts", { tasks })).toContain("could be a task");
+    const named = { tasks: { ...tasks, "w.ts": "deno run -A other.ts" } };
+    expect(why("deno run w.ts", named)).toContain("could be a task");
+    expect(why("deno task w", named)).toContain("could be a task");
     const api = { tasks: { w: "deno run --cached-only w.js" }, folder: "api" };
     expect(why("cd api && deno task w", api)).toBeUndefined();
     expect(why("cd /app/api && deno task w", api)).toBeUndefined();

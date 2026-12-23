@@ -409,12 +409,19 @@ describe("secrets/npm-registry-token", () => {
       "secrets/npm-registry-token@apps/web/.bunfig.toml:2",
       "secrets/npm-registry-token@bunfig.toml:2",
       "secrets/npm-registry-token@bunfig.toml:4",
-      "secrets/npm-registry-token@bunfig.toml:5",
       "secrets/npm-registry-token@bunfig.toml:7",
+      // The password in an address has a rule of its own, for any file.
+      "secrets/url-credentials@bunfig.toml:5",
     ]);
-    for (const { remediation } of findings) {
+    for (const { remediation, ruleId } of findings) {
+      if (ruleId !== "secrets/npm-registry-token") continue;
       expect(remediation).toContain("read it from a variable ($NPM_TOKEN)");
     }
+    for (const [file, text] of Object.entries(files)) {
+      expect(holdsNpmToken(file, text), file).toBe(true);
+    }
+    const address = `[install]\nregistry = "https://ci:${secret}@npm.example.org/"\n`;
+    expect(holdsNpmToken("bunfig.toml", address)).toBe(true);
     expect(JSON.stringify(findings)).not.toContain(secret);
   });
 
