@@ -27,6 +27,9 @@ export const CRYPT_LOG = ".crypt/unlock.log";
 /** Marker file placed at the root of the decrypted ext4 filesystem (`/srv/crypt/<app>/.opscrew-crypt`). */
 export const CRYPT_MARKER_FILE = ".opscrew-crypt";
 
+/** In the opened volume while a move copies data into it: what is there then is half a copy. */
+export const CRYPT_MOVE_IN_UNFINISHED = ".opscrew-move-in-unfinished";
+
 /** Line written to `/etc/tmpfiles.d/opscrew-crypt.conf` creating {@link UNLOCKED_DIR} on boot. */
 export const CRYPT_TMPFILES_LINE = `d ${UNLOCKED_DIR} 0755 root root -`;
 

@@ -2837,43 +2837,64 @@ function databaseStep(plan: DeployPlan, others: boolean, agent: boolean): string
   ];
 }
 
+/** Where one part of an encrypted app's data is, and where it was before encryption was on. */
+export interface CryptDataPlace {
+  /** The folder in the opened volume. */
+  encrypted: string;
+  /** The folder (an absolute path) or the Docker volume that held it without encryption. */
+  plain: string;
+}
+
+/**
+ * Every folder inside `/srv/crypt/<app>` the app's containers mount, with where its data was before
+ * encryption was turned on. Empty when `plan.dataEncryption` is absent.
+ */
+export function cryptDataPlaces(plan: DeployPlan): CryptDataPlace[] {
+  if (plan.dataEncryption === undefined) return [];
+  const unencrypted: DeployPlan = { ...plan, dataEncryption: undefined };
+  const places = new Map<string, CryptDataPlace>();
+  const add = (encrypted: string, plain: string) => places.set(encrypted, { encrypted, plain });
+  const addVolume = (volume: string) =>
+    add(cryptVolumeDevice(plan.app.name, volume), `${plan.app.name}_${volume}`);
+  for (const service of servicesRunningOn(plan, APP_SERVER)) {
+    const spec = serviceSpec(service.kind);
+    const entries = dataDirs(spec);
+    if (spec.namedVolume) {
+      for (const [name] of entries) {
+        addVolume(`${service.name}_${name}`);
+      }
+    } else {
+      const base = serverDataFolder(plan, service.name);
+      const plain = serverDataFolder(unencrypted, service.name);
+      if (typeof spec.dataDir === "string") {
+        add(base, plain);
+      } else {
+        for (const [name] of entries) {
+          add(`${base}/${name}`, `${plain}/${name}`);
+        }
+      }
+    }
+  }
+  if (plan.storage?.sqlite !== undefined) addVolume(SQLITE_VOLUME);
+  if (plan.storage?.files !== undefined) addVolume(FILES_VOLUME);
+  for (const volume of storageVolumesOf(plan)) {
+    addVolume(storageVolumeKey(volume.name));
+  }
+  for (const companion of companionsOf(plan)) {
+    for (const mount of companion.volumes ?? []) {
+      addVolume(storageVolumeKey(mount.volume));
+    }
+  }
+  return [...places.values()];
+}
+
 /**
  * Host directories inside `/srv/crypt/<app>` that must exist before `docker compose up` on an
  * encrypted environment (since binds use `create_host_path: false` and named volumes use
  * `driver: local` with `o: bind`). Empty when `plan.dataEncryption` is absent.
  */
 function cryptHostDirs(plan: DeployPlan): string[] {
-  if (plan.dataEncryption === undefined) return [];
-  const dirs = new Set<string>();
-  for (const service of servicesRunningOn(plan, APP_SERVER)) {
-    const spec = serviceSpec(service.kind);
-    const entries = dataDirs(spec);
-    if (spec.namedVolume) {
-      for (const [name] of entries) {
-        dirs.add(cryptVolumeDevice(plan.app.name, `${service.name}_${name}`));
-      }
-    } else {
-      const base = serverDataFolder(plan, service.name);
-      if (typeof spec.dataDir === "string") {
-        dirs.add(base);
-      } else {
-        for (const [name] of entries) {
-          dirs.add(`${base}/${name}`);
-        }
-      }
-    }
-  }
-  if (plan.storage?.sqlite !== undefined) dirs.add(cryptVolumeDevice(plan.app.name, SQLITE_VOLUME));
-  if (plan.storage?.files !== undefined) dirs.add(cryptVolumeDevice(plan.app.name, FILES_VOLUME));
-  for (const volume of storageVolumesOf(plan)) {
-    dirs.add(cryptVolumeDevice(plan.app.name, storageVolumeKey(volume.name)));
-  }
-  for (const companion of companionsOf(plan)) {
-    for (const mount of companion.volumes ?? []) {
-      dirs.add(cryptVolumeDevice(plan.app.name, storageVolumeKey(mount.volume)));
-    }
-  }
-  return [...dirs];
+  return cryptDataPlaces(plan).map(({ encrypted }) => encrypted);
 }
 
 /**

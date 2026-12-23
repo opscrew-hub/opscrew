@@ -66,7 +66,7 @@ import {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
-import { cryptUnlockStep } from "./crypt-unlock";
+import { cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
 import { edgeCheckStep } from "./edge-check";
 import {
   APP_ENV_FILE,
@@ -2625,6 +2625,7 @@ function renderVpsFiles(
     ...copyPrepullSteps(plan, ctx, copies),
     ...(early ? [] : connect),
     ...cryptUnlockStep(plan, { inPlace: own, env: reach.env, prelude: reach.prelude }),
+    ...cryptDataMovedStep(plan, reach),
     ...setup,
     ...(others.length > 0 ? othersStep(plan, ctx, reach, others) : []),
     ...startStep(plan, ctx, edgeFiles, reach, others),
@@ -2761,6 +2762,7 @@ function linuxGsmWorkflow(
             env: reach.env,
             prelude: reach.prelude,
           }),
+          ...cryptDataMovedStep(plan, reach),
           ...setup,
         ]
       : hasRemoteServices(plan)
