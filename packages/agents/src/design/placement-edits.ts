@@ -9,15 +9,33 @@ import {
   MoveSchema,
   type Network,
   NetworkSchema,
+  PoolSchema,
+  PoolSizeSchema,
   parseArtifact,
   type Replica,
   ReplicaSchema,
+  ScalingSchema,
   ServerNameSchema,
 } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { z } from "zod";
-import { type EditedScaling, EditedScalingSchema } from "./pool";
 import { EditedStorageServerSchema } from "./storage-server";
+
+/**
+ * `scaling.pool` as the user writes it (feature 100): where its servers are, and their types when
+ * the user wants others than the cheapest that fit. Design adds the rest, and every price anew.
+ */
+const EditedPoolSchema = z.strictObject({
+  provider: PoolSchema.shape.provider,
+  location: PoolSchema.shape.location,
+  sizes: z.array(PoolSizeSchema.partial({ hourlyPrice: true })).optional(),
+  slots: PoolSchema.shape.slots.optional(),
+});
+export type EditedPool = z.output<typeof EditedPoolSchema>;
+
+/** `scaling` as the user writes it: its pool may still miss what design adds. */
+export const EditedScalingSchema = ScalingSchema.extend({ pool: EditedPoolSchema.optional() });
+export type EditedScaling = z.output<typeof EditedScalingSchema>;
 
 /**
  * An extra server as the user wrote it in `opscrew/plan.yaml`. Design fills in what its target

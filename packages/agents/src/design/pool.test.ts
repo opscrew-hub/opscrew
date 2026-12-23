@@ -5,7 +5,8 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { MemoryCatalog, offer, testKeyPair, testPlan } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
-import { designPool, EditedScalingSchema, type PoolInput } from "./pool";
+import { EditedScalingSchema } from "./placement-edits";
+import { designPool, type PoolInput } from "./pool";
 
 const eur = (amount: number) => ({ amount, currency: "EUR" as const });
 

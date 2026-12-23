@@ -9,35 +9,16 @@ import {
   type Network,
   POOL_HOURS_A_MONTH,
   type Pool,
-  PoolSchema,
   type PoolSize,
-  PoolSizeSchema,
   poolMonthlyMost,
   poolProviderRefusal,
-  ScalingSchema,
 } from "@opscrew/plan-schema";
-import { z } from "zod";
 import { allocatePoolSlots } from "../network";
 import { convertedNote, convertMoney, pricedOffer, priceLabel, roundCents } from "./cost";
+import type { EditedPool } from "./placement-edits";
 import { copyServerLimits } from "./scaling";
 import { cheapestServerOffer, extraServerNeed } from "./servers";
 import { designWording } from "./wording";
-
-/**
- * `scaling.pool` as the user writes it (feature 100): where its servers are, and their types when
- * the user wants others than the cheapest that fit. Design adds the rest, and every price anew.
- */
-const EditedPoolSchema = z.strictObject({
-  provider: PoolSchema.shape.provider,
-  location: PoolSchema.shape.location,
-  sizes: z.array(PoolSizeSchema.partial({ hourlyPrice: true })).optional(),
-  slots: PoolSchema.shape.slots.optional(),
-});
-export type EditedPool = z.output<typeof EditedPoolSchema>;
-
-/** `scaling` as the user writes it: its pool may still miss what design adds. */
-export const EditedScalingSchema = ScalingSchema.extend({ pool: EditedPoolSchema.optional() });
-export type EditedScaling = z.output<typeof EditedScalingSchema>;
 
 /** {@link designPool}'s input. */
 export interface PoolInput {
