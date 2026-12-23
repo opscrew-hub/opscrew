@@ -1289,8 +1289,8 @@ async function checkCrypt(check, intervalMinutes, read, io, lockedEnvs) {
 /**
  * What the primary of a PostgreSQL standby says of it, from the `scheduled <app> standby <db>`
  * lines of its answer: `read` when it was read in full, `connected` when the standby is connected
- * and `slot`, its slot's `wal_status`: `lost` when the primary has no such slot, as it then keeps
- * nothing for the standby. Undefined without those lines.
+ * and `slot`, its slot's `wal_status`: `missing` when the primary has no such slot. Undefined
+ * without those lines.
  */
 function standbyState(output, app, { service, standby, slot }) {
   const prefix = `scheduled ${app} standby ${service} `;
@@ -1305,14 +1305,14 @@ function standbyState(output, app, { service, standby, slot }) {
   return {
     connected: lines.includes(`connected ${standby}`),
     // A slot not in use yet has no status.
-    slot: found === undefined ? "lost" : (found[2] ?? ""),
+    slot: found === undefined ? "missing" : (found[2] ?? ""),
   };
 }
 
 /**
  * The app's PostgreSQL standby, as its primary tells it: a failure when the primary dropped changes
- * it needs or has no slot for it, may drop them soon, or has no standby connected in any of `tries`
- * reads (a restart takes seconds). Unknown when the answer has no line on it: the server's check key is an older
+ * it needs or may drop them soon, or when each of `tries` reads finds no slot for it or no standby
+ * connected (a restart and `db replica rebuild` take seconds). Unknown when the answer has no line on it: the server's check key is an older
  * OpsCrew's, the database didn't answer, or the app's data is locked.
  */
 async function checkStandby(check, t, read, readAgain, io) {
@@ -1338,15 +1338,14 @@ async function checkStandby(check, t, read, readAgain, io) {
       );
       return undefined;
     }
-    if (state.connected || state.slot === "lost" || state.slot === "unreserved") break;
+    if (state.slot === "lost" || state.slot === "unreserved") break;
+    if (state.connected && state.slot !== "missing") break;
   }
+  // Without its slot the primary keeps nothing for the standby.
+  const slot = state.slot === "missing" ? "lost" : state.slot;
   const alert =
     STANDBY_ALERTS[
-      state.slot === "lost" || state.slot === "unreserved"
-        ? state.slot
-        : state.connected
-          ? ""
-          : "stopped"
+      slot === "lost" || slot === "unreserved" ? slot : state.connected ? "" : "stopped"
     ];
   if (alert === undefined) {
     io.log(`${server.id}: the standby of PostgreSQL ${service} is connected.`);
