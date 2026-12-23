@@ -96,11 +96,11 @@ const PUBLIC_KEY_STORE = /(?:^|\/)debug\.keystore$/i;
 const ENV_FILE = /(?:^|\/)(?:\.env(?:[.-][^/]*)?|\.envrc|[^/]+\.env(?:\.[^/]*)?)$/i;
 /**
  * Examples (`example.env`, `.env-sample`, `prod.env.template`), `.env.vault`, which is encrypted to
- * be committed (as `opscrew scan` treats it), and source code such as `config.env.ts`, which the
- * secret rules read like any other.
+ * be committed (as `opscrew scan` treats it), and source code and documents such as
+ * `config.env.test.ts`, `.env.d.ts` and `prod.env.md`, which the secret rules read like any other.
  */
 const PUBLIC_ENV_FILE =
-  /(?:example|sample|template)[^/]*\.env$|\.env[.-](?:[^/]*[.-])?(?:example|sample|template)$|(?:^|\/)\.env\.vault$|[^/]\.env\.(?:[cm]?[jt]sx?|d\.ts|py|rb|php|go|rs|java|kt|cs)$/i;
+  /(?:example|sample|template)[^/]*\.env$|\.env[.-](?:[^/]*[.-])?(?:example|sample|template)$|(?:^|\/)\.env\.vault$|(?:^|\/)\.env\.d\.ts$|[^/]\.env\.(?:[^/]*\.)?(?:[cm]?[jt]sx?|vue|svelte|astro|py|rb|php|go|rs|java|kt|cs|mdx?)$/i;
 /** OpsCrew's recovery copy of the secrets: committed by design, once every value is encrypted. */
 const SOPS_COPY = /(?:^|\/)secrets\.sops\.json$/i;
 const AGE_KEY = /(?<![A-Za-z0-9_])AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}/;
@@ -441,11 +441,12 @@ function secretsIn(path: string, text: string): Finding[] {
       ),
     );
   }
-  if (copy && !isEncryptedCopy(text)) {
+  const readable = copy ? readablePart(text) : undefined;
+  if (readable !== undefined) {
     findings.push(
       own(
         "recovery-copy",
-        "recovery copy that isn't encrypted",
+        `recovery copy that isn't encrypted (${readable})`,
         "Not every value in this recovery copy is encrypted.",
         "Replace the secrets in it, and let OpsCrew write the file again.",
       ),
@@ -486,32 +487,53 @@ const SopsSectionSchema = z.strictObject({
   ),
 });
 
-/** A name with a long part of letters and digits, as keys and tokens have and names don't. */
-const SECRET_SHAPED_NAME = /(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{16,}/;
+/** Words run together in one case with a number in them, such as `AUTH0CLIENTSECRET`. */
+const NUMBERED_WORDS = /^(?:[A-Z]*\d{1,4}[A-Z]*|[a-z]*\d{1,4}[a-z]*)\d{0,2}$/;
+
+/** Whether `name` has a long part of mixed letters and digits, as keys and tokens have. */
+function isSecretShaped(name: string): boolean {
+  return (name.match(/[A-Za-z0-9]{16,}/g) ?? []).some(
+    (part) => /\d/.test(part) && /[A-Za-z]/.test(part) && !NUMBERED_WORDS.test(part),
+  );
+}
+
+/** `name` for a message: only the start of one that could be a secret itself. */
+function shownName(name: string): string {
+  return isSecretShaped(name) ? `${shownPath(name.slice(0, 4))}…` : shownPath(name.slice(0, 80));
+}
 
 /**
- * Whether `text` is a file SOPS encrypted to age keys, with nothing readable in it but the names
- * (SOPS leaves empty values empty).
+ * What keeps `text` from being a file SOPS encrypted to age keys, with nothing readable in it but
+ * the names (SOPS leaves empty values empty); undefined when it is one.
  */
-function isEncryptedCopy(text: string): boolean {
+function readablePart(text: string): string | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return false;
+    parsed = undefined;
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return "it isn't a JSON object";
+  }
   const { sops, ...values } = parsed as Record<string, unknown>;
-  if (!SopsSectionSchema.safeParse(sops).success) return false;
+  if (!SopsSectionSchema.safeParse(sops).success) {
+    return 'its "sops" part isn\'t what SOPS writes for age keys';
+  }
   // Of two equal names only the last is parsed, so the first could hold anything.
   const written = [...text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(([, colon]) => colon);
   let names = 0;
-  const encrypted = (value: unknown): boolean => {
-    if (typeof value === "string") return value === "" || ENCRYPTED_VALUE.test(value);
-    if (typeof value !== "object" || value === null) return false;
-    return Object.entries(value).every(
-      ([name, inner]) => !SECRET_SHAPED_NAME.test(name) && encrypted(inner),
-    );
+  const readable = (value: unknown, at: string): string | undefined => {
+    if (typeof value === "string" && (value === "" || ENCRYPTED_VALUE.test(value)))
+      return undefined;
+    if (typeof value !== "object" || value === null) return `the value of "${at}"`;
+    for (const [name, inner] of Object.entries(value)) {
+      const path = at === "" ? shownName(name) : `${at} > ${shownName(name)}`;
+      if (isSecretShaped(name)) return `the name "${path}" looks like a secret`;
+      const found = readable(inner, path);
+      if (found !== undefined) return found;
+    }
+    return undefined;
   };
   const count = (value: unknown): void => {
     if (typeof value !== "object" || value === null) return;
@@ -519,7 +541,7 @@ function isEncryptedCopy(text: string): boolean {
     Object.values(value).forEach(count);
   };
   count(parsed);
-  return names === written.length && encrypted(values);
+  return names === written.length ? readable(values, "") : "a name is in it twice";
 }
 
 /** `sizes` in parts small enough to hold in memory; a larger object is a part of its own. */

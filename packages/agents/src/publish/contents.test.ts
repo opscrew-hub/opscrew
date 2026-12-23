@@ -52,6 +52,11 @@ describe("neverSent", () => {
     ".ENV",
     ".env.keys",
     ".env-prod",
+    ".env.test",
+    ".env.d",
+    ".env.js",
+    "prod.env.test",
+    "prod.env.ts.local",
     ".env-cmdrc",
     ".envrc",
     "deploy/prod.env.local",
@@ -81,6 +86,12 @@ describe("neverSent", () => {
     ".envrc.example",
     "src/config.env.ts",
     "types/vite.env.d.ts",
+    "src/config.env.test.ts",
+    "types/.env.d.ts",
+    ".env.d.ts",
+    "src/x.env.vue",
+    "src/x.env.svelte",
+    "docs/prod.env.md",
     "docs/tfplan.md",
     "example.env",
     ".env.vault",
@@ -156,30 +167,45 @@ describe("a folder without a repository", () => {
       JSON.stringify({ ...values, sops: { ...sops, ...more } }, null, 2);
     const path = "opscrew/secrets.sops.json";
     folder = await testFolder({
-      [path]: copy({ files: { "home/deploy_key": enc, DB_PASSWORD: enc }, EMPTY: "" }),
+      [path]: copy({
+        files: { "home/deploy_key": enc, DB_PASSWORD: enc },
+        AUTH0CLIENTSECRET: enc,
+        S3BUCKETACCESSKEY1: enc,
+        EMPTY: "",
+      }),
     });
     expect(await check(folder)).toMatchObject({ commits: [] });
 
     const plain = "plain-words-only";
-    for (const text of [
-      copy({ DB_PASSWORD: enc, NOTE: plain }),
-      copy({ NESTED: { A: [plain] } }),
-      copy({ PORT: 5432 }),
-      copy({ DB_PASSWORD: `ENC[AES256_GCM,${plain}]` }),
-      copy({ DB_PASSWORD: enc.replace("q83vEjRW", plain) }),
-      copy({ DB_PASSWORD: enc.replace(/,tag:[^,]+/, "") }),
-      copy({ [fakeSecret("generic-password")]: enc }),
-      copy({ DB_PASSWORD: enc }, { note: plain }),
-      copy({ DB_PASSWORD: enc }, { version: plain }),
-      copy({ DB_PASSWORD: enc }).replace("{", `{ "DB_PASSWORD": "${plain}",`),
-      copy({ DB_PASSWORD: enc }).replace('"mac"', `"mac": "${plain}", "mac"`),
-      JSON.stringify({ DB_PASSWORD: enc }),
-      "not json",
-    ]) {
+    const key = fakeSecret("generic-password");
+    const value = (name: string) => `the value of "${name}"`;
+    const sopsPart = 'its "sops" part isn\'t what SOPS writes for age keys';
+    for (const [text, why] of [
+      [copy({ DB_PASSWORD: enc, NOTE: plain }), value("NOTE")],
+      [copy({ NESTED: { A: [plain] } }), value("NESTED > A > 0")],
+      [copy({ PORT: 5432 }), value("PORT")],
+      [copy({ DB_PASSWORD: `ENC[AES256_GCM,${plain}]` }), value("DB_PASSWORD")],
+      [copy({ DB_PASSWORD: enc.replace("q83vEjRW", plain) }), value("DB_PASSWORD")],
+      [copy({ DB_PASSWORD: enc.replace(/,tag:[^,]+/, "") }), value("DB_PASSWORD")],
+      [copy({ files: { [key]: enc } }), `the name "files > ${key.slice(0, 4)}…" looks like`],
+      [copy({ DB_PASSWORD: enc }, { note: plain }), sopsPart],
+      [copy({ DB_PASSWORD: enc }, { version: plain }), sopsPart],
+      [
+        copy({ DB_PASSWORD: enc }).replace("{", `{ "DB_PASSWORD": "${plain}",`),
+        "a name is in it twice",
+      ],
+      [
+        copy({ DB_PASSWORD: enc }).replace('"mac"', `"mac": "${plain}", "mac"`),
+        "a name is in it twice",
+      ],
+      [JSON.stringify({ DB_PASSWORD: enc }), sopsPart],
+      ["not json", "it isn't a JSON object"],
+    ] as const) {
       await folder.write({ [path]: text });
       const error = await refusal(check(folder));
-      expect(error.message).toContain("recovery copy that isn't encrypted");
+      expect(error.message).toContain(`recovery copy that isn't encrypted (${why}`);
       expect(error.message).not.toContain(plain);
+      expect(error.message).not.toContain(key);
     }
   });
 
