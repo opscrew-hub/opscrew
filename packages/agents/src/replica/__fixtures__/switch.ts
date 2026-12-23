@@ -58,7 +58,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       input?.includes("pg_last_xact_replay_timestamp") ||
       input?.includes("pg_promote") ||
       input?.includes("txid_current") ||
-      input?.includes("a promotion's hold") ||
+      input?.includes("the app's hold") ||
       input?.includes("app-control.read") ||
       command.includes("app-control.read") ||
       /docker update --restart=no|-mindepth 1 -delete|^cat \/srv|cat > \/srv|--force-recreate (app|db-pooler|mailer)|service=app --format|opscrew-agent/.test(
@@ -79,8 +79,8 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
     if (server.fail?.test(command) || (input !== undefined && server.fail?.test(input))) {
       return { exitCode: 1, stdout: "", stderr: "something broke" };
     }
-    if (input?.includes("a promotion's hold")) {
-      if (input.includes("# release")) {
+    if (input?.includes("the app's hold")) {
+      if (input.includes("release the app's hold")) {
         const which = /in 'promotion ([^']+)'/.exec(input)?.[1] ?? "";
         if (state.hold?.startsWith(`promotion ${which}`)) state.hold = undefined;
         seen("release");

@@ -2,7 +2,7 @@
  * `opscrew db promote [<db>]` (feature 057, plan 7., 19., 20., design 7.): the app switched to its
  * database's standby through one plan approved by its hash, with `allowDestroy` and the standby's
  * server name typed (and the old server's name too when it can't be reached, to confirm it is off).
- * In order, each step audited: the app's deploys paused, the app held on every server (`./hold`),
+ * In order, each step audited: the app's deploys paused, the app held on every server,
  * the old primary fenced, the standby promoted and proven to take a write, the new primary's pooler and the app's processes on every
  * server that runs them restarted on env files that name the new primary, the health route
  * checked, and `opscrew/plan.yaml` rewritten (plan 20.). A failed step stops the run, saying what
@@ -63,6 +63,13 @@ import {
   serverWords,
   writePlanIfChanged,
 } from "../shared";
+import {
+  HeldByOtherError,
+  type Holder,
+  type HoldTaken,
+  releaseHold,
+  takeHold,
+} from "../shared/app-hold";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { deployPauseOf, setDeployPause, waitForDeploys } from "../shared/deploy-pause";
 import { codeOf, hintOf } from "../shared/errors";
@@ -84,7 +91,6 @@ import {
   type ServerCommand,
   shownCommand,
 } from "./commands";
-import { HeldByOtherError, type HoldTaken, releaseHold, takeHold } from "./hold";
 import {
   type PrimaryReading,
   parsePrimaryReading,
@@ -537,6 +543,7 @@ export async function promoteReplica(
   }
 
   const done: string[] = [];
+  const holder: Holder = { by: "promotion", what: db, again };
   const holds = new Map<string, HoldTaken>();
   let fenced = false;
   const stopped = (error: unknown) =>
@@ -562,7 +569,7 @@ export async function promoteReplica(
     holds.set(server, "silent");
     let taken: HoldTaken;
     try {
-      taken = await takeHold(deps, on, plan, db, { since: at, again, flags, maySilent });
+      taken = await takeHold(deps, on, plan, holder, { since: at, flags, maySilent });
     } catch (error) {
       if (error instanceof HeldByOtherError) holds.delete(server);
       throw error;
@@ -577,7 +584,13 @@ export async function promoteReplica(
   };
   /** Ends the hold on `server`; one that can't be ended stays in `holds`. */
   const release = async (server: string, since?: string) => {
-    await releaseHold(deps, await shell(server), plan, db, again, since);
+    await releaseHold(
+      deps,
+      await shell(server),
+      plan,
+      holder,
+      since === undefined ? {} : { since },
+    );
     holds.delete(server);
     await audit(`end the hold of the promotion of ${db}`, server);
   };

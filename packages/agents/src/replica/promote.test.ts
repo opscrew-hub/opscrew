@@ -380,22 +380,20 @@ describe("opscrew db promote's hold of the app (100)", () => {
 
   it("says where a hold may stay when a server fails before the fence", async () => {
     const w = await switchWorld();
-    w.servers.data.fail = /a promotion's hold/;
+    w.servers.data.fail = /the app's hold/;
     const error = await failure(promoteReplica(w.deps, { services: w.services }));
     expect(error.message).toContain("Could not hold the app on server data");
     expect(holds(w)).toEqual([undefined, undefined, undefined]);
-    expect(w.deps.reporter.text()).toContain(
-      "Could not end the promotion's hold of the app on server data",
-    );
+    expect(w.deps.reporter.text()).toContain("Could not end the hold of the app on server data");
     expect(w.deps.reporter.text()).toContain("until `npx opscrew db promote` has run to its end");
     expect(w.log).not.toContain("data: fence");
   });
 
   it("ends the holds before it writes the plan, so a failed end is tried again", async () => {
     const w = await switchWorld();
-    w.servers.app.fail = /# release/;
+    w.servers.app.fail = /release the app's hold/;
     const error = await failure(promoteReplica(w.deps, { services: w.services }));
-    expect(error.message).toContain("Could not end the promotion's hold of the app");
+    expect(error.message).toContain("Could not end the hold of the app");
     expect(holds(w)).toEqual([HELD, undefined, undefined]);
     expect(dbOf(await planOnDisk(w)).server).toBe("data");
 
