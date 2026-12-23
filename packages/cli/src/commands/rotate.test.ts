@@ -75,6 +75,12 @@ const HCLOUD_TOKEN = fakeSecret("hcloud-token", "cli-rotate");
 
 /** GitHub's fake whose deploy runs, started to put new values in place, pass. */
 class SiteGitHub extends FakeGitHub {
+  /** The jobs of a run whose deploy ran, whatever the app's target. */
+  async runAttemptJobs() {
+    return ["Deploy to the server", "Deploy to Cloudflare", "Check the LinuxGSM service"].map(
+      (name) => ({ name, conclusion: "success" }),
+    );
+  }
   async waitForWorkflowRun(_owner: string, _repo: string, options: { runId: number }) {
     return {
       id: options.runId,
@@ -902,6 +908,31 @@ describe("opscrew rotate", () => {
         expect(afterLinks).toContain("STORAGE_SIGNING_KEY_ID=k2");
         expect(afterLinks).not.toContain(initialSecret);
       });
+
+      it.each(["storage-links", "storage-sftp"])(
+        "starts no rotation of %s while a rollback pins the deploys",
+        async (name) => {
+          const { p, sops, services, siteGitHub } = await setupStorageRotation();
+          siteGitHub.variables.set(
+            "OPSCREW_DEPLOY_PAUSED",
+            JSON.stringify({
+              "shop/prod": {
+                reason: "rollback",
+                since: "2026-11-08T10:00:00.000Z",
+                image: `sha256:${"a".repeat(64)}`,
+                commit: "b".repeat(40),
+              },
+            }),
+          );
+          const { ctx } = context(p, sops, { services });
+          expect(await run(ctx, "rotate", name)).not.toBe(0);
+          expect(ctx.errors).toContain("opscrew rollback --resume");
+          expect(ctx.errors).toContain(`opscrew rotate ${name}`);
+          expect(siteGitHub.secrets.size).toBe(0);
+          const home = resolveProjectPaths(p.root, { env: p.env }).projectHomeDir;
+          expect((await readdir(home)).filter((file) => file.endsWith(".next"))).toEqual([]);
+        },
+      );
 
       it("rotates storage-sftp through the CLI and pushes rotated STORAGE_SFTP_PRIVATE_KEY to GitHub (F8)", async () => {
         const { p, sops, services, siteGitHub, initialSftpPrivateKey } =

@@ -93,6 +93,7 @@ export {
   type RotateDataKeyServices,
   rotateDataKey,
 } from "./rotate/data-key";
+export { requireDeploysGo } from "./rotate/deploys";
 export {
   type EdgeOriginTokenRotationOptions,
   type EdgeOriginTokenRotationResult,

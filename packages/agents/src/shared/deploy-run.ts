@@ -93,7 +93,14 @@ export async function dispatchAndFollow(
   deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor">,
   github: DispatchRepository,
   input: DispatchInput,
-): Promise<{ status: "deployed" | "waiting"; runId: number; runUrl: string; headSha: string }> {
+): Promise<{
+  status: "deployed" | "waiting";
+  runId: number;
+  runUrl: string;
+  headSha: string;
+  /** The run's attempt that ended, when GitHub says: more than 1 after a re-run. */
+  attempt?: number;
+}> {
   const { owner, repo } = github;
   const { workflowFile, ref, target, command } = input;
   let dispatched: { runId: number; url: string };
@@ -165,7 +172,12 @@ export async function dispatchAndFollow(
       `Follow the run at ${dispatched.url}; if it fails, fix what it says, then run \`${command}\` again.`,
     );
   }
-  const found = { runId: run.id, runUrl: run.htmlUrl, headSha: run.headSha };
+  const found = {
+    runId: run.id,
+    runUrl: run.htmlUrl,
+    headSha: run.headSha,
+    ...(run.attempt !== undefined ? { attempt: run.attempt } : {}),
+  };
   if (run.status === "waiting") {
     await deps.audit.append({
       kind: "provider-call",

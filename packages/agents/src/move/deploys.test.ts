@@ -45,12 +45,15 @@ describe("withDeploysPaused", () => {
   }
 });
 
-describe("withDeploysPaused while a database's promotion is being published", () => {
-  it("keeps the promotion's pause, during the window and after it", async () => {
+describe("withDeploysPaused while something else pauses the deploys for longer", () => {
+  it.each([
+    { reason: "promote", db: "db" },
+    { reason: "rollback", image: `sha256:${"ab".repeat(32)}`, commit: "c".repeat(40) },
+  ])("keeps a $reason's pause, during the window and after it", async (entry) => {
     const w = await stuckDeploy();
     w.fake.workflowRuns = [];
     const promoted = JSON.stringify({
-      "shop/prod": { reason: "promote", since: "2026-10-11T11:00:00.000Z", db: "db" },
+      "shop/prod": { ...entry, since: "2026-10-11T11:00:00.000Z" },
     });
     w.fake.variables.set(DEPLOY_PAUSED_VARIABLE, promoted);
     const now = () => w.fake.variables.get(DEPLOY_PAUSED_VARIABLE);

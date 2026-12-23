@@ -165,6 +165,11 @@ export async function keyStage(
   return { stage: "add", current, next: made, nextFile };
 }
 
+/** True when only the old half's removal is left of a rotation of `which` on this computer. */
+export async function onlyRemovalLeft(paths: ProjectPaths, which: SshKeyName): Promise<boolean> {
+  return Boolean((await readTextIfExists(previous(keyFiles(paths, which).private)))?.trim());
+}
+
 /**
  * Puts the new pair in place once it proved itself: the old public half kept first (the servers
  * still to drop it), then the new files moved over the current ones.

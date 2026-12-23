@@ -28,6 +28,7 @@ import {
   readPendingRotation,
   refuseCloudRotation,
   replaceToken,
+  requireDeploysGo,
   requireGitRepo,
   rotateAccessToken,
   rotateAutoscaleControllerToken,
@@ -570,6 +571,7 @@ async function rotateServicesOf(
   return (
     await rotateSiteAppSecrets(deps, plan, names, {
       github: { ...github(), api },
+      services: provision,
       ...(undo ? { undo: true } : {}),
     })
   ).copy;
@@ -705,6 +707,11 @@ async function rotate(
     }
     return repository.github;
   };
+  /** The client of a rotation that starts a run and follows it. */
+  const following = async () => servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
+  /** Refuses the rotation `again`, whose new value needs a deploy, while the deploys are paused. */
+  const deploysGo = (again: string) => async () =>
+    requireDeploysGo(deps, plan, { ...github(), api: await following() }, again);
   const remote = provision.remote === undefined ? {} : { remote: provision.remote };
   const waits = {
     ...(provision.sleep === undefined ? {} : { sleep: provision.sleep }),
@@ -726,7 +733,7 @@ async function rotate(
       copy = (
         await rotateSshKey(deps, plan, request.which, {
           // The proof dispatches a deploy (or a check run) and follows it.
-          github: { ...github(), api: services.rotate?.github ?? (await followingApi(deps)) },
+          github: { ...github(), api: await following() },
           provision,
           ...remote,
           ...(provision.engine === undefined ? {} : { engine: provision.engine }),
@@ -833,8 +840,9 @@ async function rotate(
           ...(provision.remote === undefined ? {} : { remote: provision.remote }),
           ...(flags.planOnly === true ? { planOnly: true } : {}),
           command: `opscrew rotate storage-links${givenFlags(flags)}`,
+          checkDeploys: deploysGo(`opscrew rotate storage-links${givenFlags(flags)}`),
           deploy: async (next) => {
-            const api = servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
+            const api = await following();
             return pushStorageEnvAndRedeploy(
               deps,
               plan,
@@ -859,8 +867,9 @@ async function rotate(
           services: provision,
           ...(flags.planOnly === true ? { planOnly: true } : {}),
           command: `opscrew rotate storage-sftp${givenFlags(flags)}`,
+          checkDeploys: deploysGo(`opscrew rotate storage-sftp${givenFlags(flags)}`),
           deploy: async (next) => {
-            const api = servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
+            const api = await following();
             await pushStorageEnvAndRedeploy(
               deps,
               plan,
