@@ -344,7 +344,7 @@ function checkSizes(pool: Pool, services: readonly string[], issue: AddIssue): v
   }
 }
 
-/** Exactly one slot for each created server, at a free address of the WireGuard network. */
+/** One slot for each created server, at a free address of the WireGuard network, its key its own. */
 function checkSlots(pool: Pool, plan: PoolCheckFields, issue: AddIssue): void {
   const created = createdCopies(plan).map((copy) => copy.server);
   const at = ["scaling", "pool", "slots"];
@@ -362,6 +362,9 @@ function checkSlots(pool: Pool, plan: PoolCheckFields, issue: AddIssue): void {
   const owners = new Map(
     [...(network?.members ?? []), ...(network?.devices ?? [])].map((m) => [m.address, m.name]),
   );
+  const keyOwners = new Map(
+    [...(network?.members ?? []), ...(network?.devices ?? [])].map((m) => [m.publicKey, m.name]),
+  );
   const seen = new Set<string>();
   for (const [i, slot] of pool.slots.entries()) {
     if (seen.has(slot.name)) {
@@ -373,6 +376,16 @@ function checkSlots(pool: Pool, plan: PoolCheckFields, issue: AddIssue): void {
       );
     }
     seen.add(slot.name);
+    if (slot.publicKey !== undefined) {
+      const owner = keyOwners.get(slot.publicKey);
+      if (owner !== undefined) {
+        issue(
+          [...at, i, "publicKey"],
+          `is already the key of ${owner}, and WireGuard takes two with one key for the same computer: remove this publicKey, then run opscrew provision, which makes a new key`,
+        );
+      }
+      keyOwners.set(slot.publicKey, slot.name);
+    }
     if (prefix === undefined) continue;
     const host = Number(slot.address.slice(slot.address.lastIndexOf(".") + 1));
     const { first, last } = SERVER_ADDRESS_RANGE;
