@@ -590,7 +590,10 @@ install -d -m 0700 "$saved"
   fail "OpsCrew could not read the settings in the snapshot $ID, so nothing was changed. See $LOG."
 plain_files "$saved/files.tar" && user_files "$saved/files.tar" ||
   fail "The snapshot $ID holds a file that is none of those a user adds to mailcow, so nothing was changed."
-unsafe=$(grep -E "^($(printf '%s' "$KEYS $DATABASE" | tr ' ' '|'))=" "$saved/mailcow.conf" | grep -vE "^[A-Z_]+=$SAFE_VALUE\\$" | head -n 1 | cut -d = -f 1)
+# Of a file with a NUL byte grep may print nothing, which would hide what it holds.
+[ "$(tr -d '\\000' < "$saved/mailcow.conf" | wc -c)" -eq "$(wc -c < "$saved/mailcow.conf")" ] ||
+  fail "The settings in the snapshot $ID hold a NUL byte, which mailcow never writes, so nothing was changed."
+unsafe=$(grep -aE "^($(printf '%s' "$KEYS $DATABASE" | tr ' ' '|'))=" "$saved/mailcow.conf" | grep -avE "^[A-Z_]+=$SAFE_VALUE\\$" | head -n 1 | cut -d = -f 1)
 [ -z "$unsafe" ] ||
   fail "The setting $unsafe in the snapshot $ID holds something that could run as a command, so nothing was changed."
 [ "$(setting "$saved" MAILCOW_HOSTNAME)" = "$HOST" ] ||
@@ -641,7 +644,7 @@ for set in $SETS; do
 done
 : > "$folder/.$arch"
 # mailcow's own restore runs this file, for the database's settings alone.
-(umask 077 && grep -E "^($(printf '%s' "$DATABASE" | tr ' ' '|'))=" "$saved/mailcow.conf" > "$folder/mailcow.conf") ||
+(umask 077 && grep -aE "^($(printf '%s' "$DATABASE" | tr ' ' '|'))=" "$saved/mailcow.conf" > "$folder/mailcow.conf") ||
   fail "The snapshot $ID does not say how to open its database, so nothing was changed."
 
 # From here on: every port on the server itself first, and mailcow stopped.
