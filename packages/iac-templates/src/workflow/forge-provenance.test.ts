@@ -282,6 +282,7 @@ describe.each([
   );
 
   it.skipIf(!RUNS)("refuses every other build, as on GitHub (needs jq)", () => {
+    // Gitea 1.25 and 1.26 record a scheduled run as a `push`, so only later ones refuse it.
     const refusals: [Parameters<typeof check>[0], string][] = [
       [{ record: record("pull_request", "refs/heads/main") }, "built by a pull_request run"],
       [{ record: record("schedule", "refs/heads/main") }, "built by a schedule run"],

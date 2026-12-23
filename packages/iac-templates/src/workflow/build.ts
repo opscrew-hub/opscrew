@@ -14,6 +14,7 @@ import { SECRET_FILE_PATTERNS } from "../docker";
 import { supercronicAdd } from "../docker/stacks";
 import { ACTIONS, IMAGES, TOOLS, toolDownloadUrl } from "../pins";
 import { railpackLaravel } from "../railpack-laravel";
+import { onForge } from "./forgejo-gitea";
 import {
   buildArch,
   buildRunner,
@@ -775,7 +776,10 @@ function railpackSteps(plan: DeployPlan): string[] {
   ];
 }
 
-/** Checks the final digest and records `<name>@<digest>` as `ref`, which every deploy uses. */
+/**
+ * Checks the final digest and records `<name>@<digest>` as `ref`, which every deploy uses. On
+ * Forgejo and Gitea, whose older versions show no run summaries, the step's log names it too.
+ */
 function record(plan: DeployPlan): string[] {
   const tag = commitTag(plan, "$GITHUB_SHA");
   return [
@@ -793,6 +797,7 @@ function record(plan: DeployPlan): string[] {
       "fi",
       'echo "ref=$ref" >> "$GITHUB_OUTPUT"',
       `echo "Pushed \\\`$NAME:${tag}\\\` as \\\`$ref\\\`." >> "$GITHUB_STEP_SUMMARY"`,
+      ...(onForge(plan) ? [`echo "Pushed $NAME:${tag} as $ref."`] : []),
     ]),
   ];
 }

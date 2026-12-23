@@ -133,7 +133,8 @@ const GITHUB_RUNS: RunSource = {
  * id is `GITHUB_RUN_ID`) holds of a run, as jq reads it: the event, the repository, the commit and
  * the ref's branch. Forgejo's `event` is empty for a run started by hand, so its `trigger_event`
  * counts, and the ref is in the event's own payload; Gitea leaves `head_branch` out for a tag.
- * `since` is the first version with this endpoint.
+ * Gitea 1.25 and 1.26 say `push` for a scheduled run, which then counts as one: it too built a
+ * commit of that branch. `since` is the first version with this endpoint.
  */
 const FORGE_RUNS = {
   "forgejo-actions": {
