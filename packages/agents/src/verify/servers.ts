@@ -9,6 +9,15 @@ import { publishedOnNetwork } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { ReadNetworkServices } from "../network";
+import {
+  copyIntent,
+  otherReleaseText,
+  planScalesCopies,
+  readAutoscaler,
+  readRelease,
+  releaseServers,
+  SAME_RELEASE_STEP,
+} from "../scaling/copies";
 import { checkResult } from "../shared";
 import { appServers } from "../shared/servers";
 import { handshakeText, notReadText, serviceWords } from "../status/network";
@@ -28,8 +37,62 @@ export async function serverChecks(
   if (network === undefined) return [];
   const { flag } = options;
   const checks: CheckResult[] = [];
-  // The autoscaler starts and stops a scaled worker's copies itself (100), as drift knows.
-  const scaled = new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
+  // The autoscaler starts and stops the copies it scales (100): its own state says which must run.
+  let autoscaler: Awaited<ReturnType<typeof readAutoscaler>>;
+  let autoscalerError: string | undefined;
+  if (planScalesCopies(plan)) {
+    try {
+      const { docker } = await serverShell(deps, plan, APP_SERVER, options);
+      autoscaler = await readAutoscaler(deps, plan, docker);
+    } catch (error) {
+      if (!isUserFacingError(error)) throw error;
+      autoscalerError = errorText(error);
+    }
+  }
+  const copyCheck = (
+    ids: { id: string; title: string },
+    copy: { server: string; service: string; subject: string; stoppedEffect: string; up: boolean },
+  ): CheckResult => {
+    const { server, service, subject, up } = copy;
+    const { id, title } = ids;
+    if (up) {
+      return checkResult(id, title, "high", "pass", `${subject} is running on server ${server}.`);
+    }
+    const intent = copyIntent(plan, autoscaler, service, server);
+    if (intent === "stopped") {
+      return checkResult(
+        id,
+        title,
+        "high",
+        "pass",
+        `${subject} is stopped on server ${server} because autoscaling doesn't need it now. \`opscrew status${flag}\` shows the copies that run.`,
+      );
+    }
+    if (intent === "unknown") {
+      return checkResult(
+        id,
+        title,
+        "high",
+        "warn",
+        `${subject} is not running on server ${server}. Autoscaling may have stopped it on purpose, but OpsCrew could not tell: ${autoscalerError ?? "the autoscaler on server app has not reported this copy yet."}`,
+        {
+          remediation: `Run \`opscrew status${flag}\` to see the autoscaler, wait two minutes when it was just installed, then run \`opscrew verify${flag}\` again.`,
+        },
+      );
+    }
+    return checkResult(
+      id,
+      title,
+      "high",
+      "fail",
+      `${subject} is not running on server ${server}${intent === "run" ? ", although autoscaling wants it to run" : ""}${copy.stoppedEffect}.`,
+      {
+        remediation: `Run the deploy workflow (or check \`opscrew logs${flag}\` and \`opscrew status${flag}\`), then run \`opscrew verify${flag}\` again.`,
+      },
+    );
+  };
+  const withRelease = releaseServers(plan);
+  const releases = new Map<string, string | undefined>();
   const unreachable = new Set<string>();
   for (const server of appServers(plan)) {
     deps.reporter.step(`Checking server ${server} over SSH (read-only)`);
@@ -44,6 +107,9 @@ export async function serverChecks(
       const read = await readServerContainers(docker, plan.app.name);
       published = read.published;
       runningServices = read.services;
+      if (withRelease.length > 0 && [APP_SERVER, ...withRelease].includes(server)) {
+        releases.set(server, await readRelease(docker, plan));
+      }
     } catch (error) {
       if (!isUserFacingError(error)) throw error;
       unreachable.add(server);
@@ -86,51 +152,44 @@ export async function serverChecks(
       );
     }
     if (server !== APP_SERVER && (plan.app.servers?.includes(server) ?? false)) {
-      const up = runningServices.has("app");
       checks.push(
-        checkResult(
-          `server-${server}-web-copy`,
-          `Web copy on server ${server} is running`,
-          "high",
-          up ? "pass" : "fail",
-          up
-            ? `The web copy (app) is running on server ${server}.`
-            : `The web copy (app) is not running on server ${server}, so the load balancer cannot route traffic there.`,
-          up
-            ? {}
-            : {
-                remediation: `Run the deploy workflow (or check \`opscrew logs${flag}\` and \`opscrew status${flag}\`), then run \`opscrew verify${flag}\` again.`,
-              },
+        copyCheck(
+          {
+            id: `server-${server}-web-copy`,
+            title: `Web copy on server ${server} is running`,
+          },
+          {
+            server,
+            service: "app",
+            subject: "The web copy (app)",
+            stoppedEffect: ", so the load balancer cannot route traffic there",
+            up: runningServices.has("app"),
+          },
         ),
       );
     }
     if (server !== APP_SERVER) {
       for (const worker of plan.processes.workers) {
         if (!worker.enabled || !(worker.servers?.includes(server) ?? false)) continue;
-        const serviceName = worker.name;
-        const up = runningServices.has(serviceName);
-        const idle = !up && scaled.has(worker.name);
         checks.push(
-          checkResult(
-            `server-${server}-worker-${worker.name}`,
-            `Worker copy ${worker.name} on server ${server} is running`,
-            "high",
-            up || idle ? "pass" : "fail",
-            up
-              ? `Worker copy ${worker.name} (${serviceName}) is running on server ${server}.`
-              : idle
-                ? `Worker copy ${worker.name} (${serviceName}) is not running on server ${server} now: scaling.workerAutoscale starts and stops it by its queue. \`opscrew status${flag}\` shows its copies.`
-                : `Worker copy ${worker.name} (${serviceName}) is not running on server ${server}.`,
-            up || idle
-              ? {}
-              : {
-                  remediation: `Run the deploy workflow (or check \`opscrew logs${flag}\` and \`opscrew status${flag}\`), then run \`opscrew verify${flag}\` again.`,
-                },
+          copyCheck(
+            {
+              id: `server-${server}-worker-${worker.name}`,
+              title: `Worker copy ${worker.name} on server ${server} is running`,
+            },
+            {
+              server,
+              service: worker.name,
+              subject: `Worker copy ${worker.name} (${worker.name})`,
+              stoppedEffect: "",
+              up: runningServices.has(worker.name),
+            },
           ),
         );
       }
     }
   }
+  checks.push(...releaseChecks(withRelease, releases, flag));
   const devices = new Set(network.devices.map((device) => device.name));
   const links = await readLinks(deps, plan, options, options.network);
   for (const link of links) {
@@ -175,4 +234,45 @@ export async function serverChecks(
     }
   }
   return checks;
+}
+
+/**
+ * Whether every server with a copy holds the release `app` has: a deploy that stopped halfway
+ * leaves users on two versions. A release that can't be read is said, never passed.
+ */
+function releaseChecks(
+  servers: readonly string[],
+  releases: ReadonlyMap<string, string | undefined>,
+  flag: string,
+): CheckResult[] {
+  // A server that didn't answer at all already failed its own check.
+  if (!releases.has(APP_SERVER)) return [];
+  const app = releases.get(APP_SERVER);
+  return servers.flatMap((server) => {
+    if (!releases.has(server)) return [];
+    const id = `server-${server}-release`;
+    const title = `Server ${server} has the same release as server ${APP_SERVER}`;
+    const copy = releases.get(server);
+    if (app === undefined || copy === undefined) {
+      const unread = [
+        ...(app === undefined ? [APP_SERVER] : []),
+        ...(copy === undefined ? [server] : []),
+      ];
+      return checkResult(
+        id,
+        title,
+        "medium",
+        "warn",
+        `OpsCrew could not read which release of the app server ${unread.join(" and server ")} has, so it can't compare them.`,
+        {
+          remediation: `${SAME_RELEASE_STEP} Then run \`opscrew verify${flag}\` again.`,
+        },
+      );
+    }
+    return app === copy
+      ? checkResult(id, title, "medium", "pass", `Server ${server} has the same release.`)
+      : checkResult(id, title, "medium", "warn", `${otherReleaseText(server, copy, app)}.`, {
+          remediation: `${SAME_RELEASE_STEP} Then run \`opscrew verify${flag}\` again.`,
+        });
+  });
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { DATA_HOST, splitWorld } from "../status/__fixtures__/split";
+import { APP_HOST, DATA_HOST, splitWorld } from "../status/__fixtures__/split";
 import { testPlan } from "../testing";
+import { autoscalerOutput, type FakeAutoscaler } from "../testing/controllers";
 import { serverChecks } from "./servers";
 
 /** Each check as `id: status`. */
@@ -144,20 +145,165 @@ describe("verify's checks of an app on two servers", () => {
       status: "fail",
       message: expect.stringContaining("Worker copy jobs (jobs) is not running on server data"),
     });
+  });
+});
 
-    // One that scales on its queue (100) may be stopped at any time.
-    const idle = await serverChecks(
-      w.deps,
-      {
-        ...scaled,
-        scaling: { workerAutoscale: { workers: [{ worker: "jobs" }] } },
-      } as unknown as typeof scaled,
-      { remote: w.remote, network: w.network, flag: " --env prod" },
-    );
-    expect(idle.find((c) => c.id === "server-data-worker-jobs")).toMatchObject({
+const DIGEST = (letter: string) => `ghcr.io/example/shop@sha256:${letter.repeat(64)}`;
+
+/** The split app with a web copy and a copy of worker `jobs` on `data`, both scaled (100). */
+async function scaledWorld(o: {
+  /** The running services on `data` beside its database and proxy. */
+  running?: string[];
+  /** What the autoscaler's files say; `error`: the command fails; absent: no state there. */
+  autoscaler?: FakeAutoscaler | "error";
+  /** The release each server's `.env` names. */
+  releases?: { app?: string; data?: string };
+  minCopies?: number;
+}) {
+  const w = await splitWorld();
+  const policy = (extra: object) => ({
+    poolMode: "kept",
+    cooldownSeconds: 300,
+    monthlyBudgetCap: { amount: 50, currency: "EUR" },
+    ...extra,
+  });
+  const plan = {
+    ...w.plan,
+    app: { ...w.plan.app, servers: ["data"] },
+    processes: {
+      workers: [
+        {
+          name: "jobs",
+          command: "node worker.js",
+          source: "procfile" as const,
+          enabled: true,
+          count: 1,
+          single: false,
+          stopGraceSeconds: 30,
+          memoryMb: 256,
+          servers: ["data"],
+        },
+      ],
+      cron: [],
+    },
+    scaling: {
+      autoscale: policy({ statelessCopies: ["data"], minCopies: o.minCopies ?? 1, maxCopies: 2 }),
+      workerAutoscale: policy({
+        workers: [{ worker: "jobs", copies: ["data"], minCopies: 1, maxCopies: 2 }],
+      }),
+    },
+  } as unknown as typeof w.plan;
+  const app = w.servers[APP_HOST];
+  const data = w.servers[DATA_HOST];
+  if (app === undefined || data === undefined) throw new Error("no servers");
+  data.ports = [
+    `db|${w.prefix}.2:5432->5432/tcp`,
+    `app-proxy|${w.prefix}.2:18090->80/tcp`,
+    ...(o.running ?? []).map((service) => `${service}|`),
+    "",
+  ].join("\n");
+  const answers =
+    (release: string | undefined, autoscaler?: FakeAutoscaler | "error") => (command: string) => {
+      const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
+      if (command.includes("==opscrew-controllers:")) {
+        if (autoscaler === "error") return { exitCode: 1, stdout: "", stderr: "" };
+        return ok(
+          autoscaler === undefined
+            ? "==opscrew-controllers:absent\n"
+            : autoscalerOutput(autoscaler),
+        );
+      }
+      return command.includes("APP_IMAGE=")
+        ? ok(release === undefined ? "" : `${release}\n`)
+        : undefined;
+    };
+  const releases = { app: DIGEST("a"), data: DIGEST("a"), ...o.releases };
+  app.other = answers(releases.app, o.autoscaler);
+  data.other = answers(releases.data);
+  const checks = await serverChecks(w.deps, plan, {
+    remote: w.remote,
+    network: w.network,
+    flag: "",
+  });
+  return { ...w, checks, check: (id: string) => checks.find((c) => c.id === id) };
+}
+
+const jobs = (activeCopies: string[], extra: object = {}) => [
+  { worker: "jobs", activeCopies, ...extra },
+];
+
+describe("verify's checks of copies autoscaling starts and stops (100)", () => {
+  it("passes copies the autoscaler keeps stopped, and says why they don't run", async () => {
+    const w = await scaledWorld({ autoscaler: { active: [], workers: jobs(["app"]) } });
+    expect(w.check("server-data-web-copy")).toMatchObject({
       status: "pass",
-      message: expect.stringMatching(/scaling\.workerAutoscale.*opscrew status --env prod/),
+      message:
+        "The web copy (app) is stopped on server data because autoscaling doesn't need it now. `opscrew status` shows the copies that run.",
     });
-    expect(idle.find((c) => c.id === "server-data-web-copy")).toMatchObject({ status: "fail" });
+    expect(w.check("server-data-worker-jobs")).toMatchObject({
+      status: "pass",
+      message: expect.stringContaining("because autoscaling doesn't need it now"),
+    });
+  });
+
+  it("fails copies the autoscaler wants to run", async () => {
+    const w = await scaledWorld({
+      autoscaler: { active: ["data"], workers: jobs(["app", "data"]) },
+    });
+    expect(w.check("server-data-web-copy")).toMatchObject({
+      status: "fail",
+      message:
+        "The web copy (app) is not running on server data, although autoscaling wants it to run, so the load balancer cannot route traffic there.",
+    });
+    expect(w.check("server-data-worker-jobs")?.status).toBe("fail");
+  });
+
+  it("fails a stopped copy that the least number of copies needs", async () => {
+    const w = await scaledWorld({
+      minCopies: 2,
+      autoscaler: { active: [], workers: jobs([]) },
+    });
+    expect(w.check("server-data-web-copy")?.status).toBe("fail");
+    // Worker jobs keeps one copy, and app comes first.
+    expect(w.check("server-data-worker-jobs")?.status).toBe("pass");
+  });
+
+  it("passes a worker's copy that finishes its last job", async () => {
+    const w = await scaledWorld({
+      autoscaler: { active: [], workers: jobs(["app", "data"], { draining: "data" }) },
+    });
+    expect(w.check("server-data-worker-jobs")?.status).toBe("pass");
+  });
+
+  it("says it can't tell when the autoscaler's state can't be read", async () => {
+    for (const autoscaler of ["error", undefined, {}] as const) {
+      const w = await scaledWorld(autoscaler === undefined ? {} : { autoscaler });
+      for (const id of ["server-data-web-copy", "server-data-worker-jobs"]) {
+        expect(w.check(id)).toMatchObject({
+          status: "warn",
+          message: expect.stringContaining("but OpsCrew could not tell"),
+        });
+      }
+    }
+  });
+
+  it("names a copy on another release than app, and one it can't compare", async () => {
+    const same = await scaledWorld({ running: ["app", "jobs"], autoscaler: { active: ["data"] } });
+    expect(same.check("server-data-release")).toMatchObject({ status: "pass" });
+    expect(same.check("server-data-web-copy")).toMatchObject({ status: "pass" });
+
+    const other = await scaledWorld({ releases: { data: DIGEST("b") } });
+    expect(other.check("server-data-release")).toMatchObject({
+      status: "warn",
+      message:
+        "Server data has release sha256:bbbbbbbbbbbb of the app, and server app has sha256:aaaaaaaaaaaa.",
+      remediation: expect.stringContaining("Run the latest run of the deploy workflow again"),
+    });
+
+    const unread = await scaledWorld({ releases: { data: "shop:latest" } });
+    expect(unread.check("server-data-release")).toMatchObject({
+      status: "warn",
+      message: expect.stringContaining("could not read which release of the app server data has"),
+    });
   });
 });

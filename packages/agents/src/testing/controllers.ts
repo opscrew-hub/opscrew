@@ -76,3 +76,54 @@ export function installedAutoscaleFacts(plan: HostPlan): AutoscaleFacts {
     ],
   };
 }
+
+/** What the autoscaler left on the app's server, for {@link autoscalerOutput}. */
+export interface FakeAutoscaler {
+  /** The copies that run beside `app`; absent: not reported. */
+  active?: string[];
+  /** Its scaled workers, as its state file holds them. */
+  workers?: Record<string, unknown>[];
+  /** Lines of its action log, oldest first. */
+  actions?: { time: string; action: string; reason?: string; copies?: string[] }[];
+  /** When the last copy started or stopped. */
+  lastScaleAt?: string;
+}
+
+/** What the fixed controllers command prints on a server with an autoscaler. */
+export function autoscalerOutput(o: FakeAutoscaler = {}): string {
+  const mark = (name: string) => `==opscrew-controllers:${name}`;
+  const state = {
+    armed: true,
+    cooldownSeconds: 300,
+    ...(o.active === undefined ? {} : { activeStatelessCopies: o.active }),
+    ...(o.lastScaleAt === undefined ? {} : { lastScaleAtMs: Date.parse(o.lastScaleAt) }),
+    ...(o.workers === undefined ? {} : { workers: o.workers }),
+  };
+  return [
+    mark("present"),
+    mark("crash-loop-hash"),
+    mark("autoscale-hash"),
+    "a".repeat(64),
+    mark("crash-loop-state"),
+    mark("autoscale-state"),
+    JSON.stringify(state),
+    mark("autoscale-recipe"),
+    mark("paused-present"),
+    mark("paused"),
+    mark("active-copies"),
+    ...(o.active ?? []),
+    mark("actions"),
+    ...(o.actions ?? []).map((a) =>
+      JSON.stringify({
+        time: a.time,
+        controller: "autoscale",
+        recipeHash: "a".repeat(64),
+        action: a.action,
+        reason: a.reason ?? "For a reason.",
+        ...(a.copies === undefined ? {} : { copies: a.copies }),
+        holder: "app:1",
+      }),
+    ),
+    "",
+  ].join("\n");
+}
