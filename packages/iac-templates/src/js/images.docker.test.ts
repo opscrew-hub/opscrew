@@ -1,6 +1,6 @@
 /**
- * Feature 086's images on Docker (T8604, T8605): Elysia and Hono on Bun, and a plain Node.js server
- * with `jsRuntime: "node"` (`__fixtures__/`). Each is built from the Dockerfile
+ * Feature 086's images on Docker (T8604, T8605): Elysia and Hono on Bun, Oak and Fresh on Deno (which
+ * also gets only the permissions the plan lists), and a plain Node.js server with `jsRuntime: "node"` (`__fixtures__/`). Each is built from the Dockerfile
  * {@link renderDockerAssets} writes and started hardened: read-only, no network, no capabilities.
  *
  * Each case checks the image holds no token, `.env` file or development setting, the server answers
@@ -60,7 +60,12 @@ const containers: string[] = [];
 const images: string[] = [];
 const dirs: string[] = [];
 /** The pinned images this run pulls: they go with the rest. */
-const bases = [IMAGES.bunSlim.ref, IMAGES.nodeAlpine.ref];
+const bases = [
+  IMAGES.bunSlim.ref,
+  IMAGES.debianBookwormSlim.ref,
+  IMAGES.denoBin.ref,
+  IMAGES.nodeAlpine.ref,
+];
 const hadBases = new Set(SKIP === undefined ? bases.filter((ref) => hasImage(ref)) : bases);
 
 // Removing the cases' containers and images takes longer than a hook's default 10 seconds.
@@ -96,9 +101,28 @@ const BUN: Omit<Case, "app"> = {
   evaluate: (script) => ["bun", "-e", script],
 };
 
+const DENO: Omit<Case, "app" | "fixture"> = {
+  runtime: "deno",
+  facts: { packageManager: "none", frameworks: [], build: {} },
+  whoami: { deno: "2.9.9" },
+  evaluate: (script) => ["deno", "eval", script],
+};
+
 const CASES: Record<string, Case> = {
   "Elysia on Bun": { ...BUN, app: { entry: "src/elysia.ts" } },
   "Hono on Bun": { ...BUN, app: { entry: "src/hono.ts" } },
+  "Oak on Deno": {
+    ...DENO,
+    fixture: "deno",
+    app: { entry: "main.ts" },
+    denoPermissions: [`net=0.0.0.0:${PORT}`, "env=PORT"],
+  },
+  "Fresh on Deno, with deno serve": {
+    ...DENO,
+    fixture: "fresh",
+    app: { entry: "_fresh/server.js", serve: true, buildTask: true },
+    denoPermissions: ["env", "read=/app"],
+  },
   "A Node.js server": {
     runtime: "node",
     fixture: "node",
@@ -266,6 +290,16 @@ describe.skipIf(SKIP !== undefined)("the JavaScript runtimes' images", () => {
         // Three quarters of the container's 512 MiB, plus V8's own young generation.
         expect(whoami.heapMb).toBeGreaterThanOrEqual(384);
         expect(whoami.heapMb).toBeLessThan(512);
+      }
+      if (c.fixture === "deno") {
+        // What the plan doesn't list is denied, also to code of a hijacked package.
+        expect(JSON.parse(get(c, name, "/permissions").slice("200 ".length))).toEqual({
+          port: "allowed",
+          otherEnv: "denied",
+          read: "denied",
+          run: "denied",
+          connect: "denied",
+        });
       }
       // Read-only, and the app's files are root's where it isn't (Swarm).
       expect(() => docker(["exec", name, "touch", "/app/x"])).toThrow(/Read-only file system/);

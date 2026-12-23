@@ -20,6 +20,7 @@ import {
 import { type ElixirBuiltApp, elixirDockerfile, elixirReleaseCommand } from "../elixir/dockerfile";
 import type { JsBuiltApp } from "../js/app";
 import { bunDockerfile } from "../js/bun";
+import { denoDockerfile } from "../js/deno";
 import { nodeHardening } from "../js/node";
 import type { PinArch } from "../pins";
 import { type PythonServedApp, pythonRuntimeDockerfile } from "../python/dockerfile";
@@ -182,7 +183,11 @@ function jsRuntimeImage(
     ...(options.supercronic === undefined ? {} : { cron: options.supercronic }),
   };
   if (jsRuntime === "bun") return bunDockerfile(facts, common);
-  throw new Error("OpsCrew writes no Deno image yet (T8605).");
+  const denoPermissions = options.app?.build?.denoPermissions;
+  return denoDockerfile(facts, {
+    ...common,
+    ...(denoPermissions === undefined ? {} : { denoPermissions }),
+  });
 }
 
 /** The names of the plan's variables marked `buildArg: true`. */
