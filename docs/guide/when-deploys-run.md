@@ -195,13 +195,38 @@ opscrew-deployed: prod none held
   Bitbucket read it from the image, and one built before OpsCrew 0.2.18 doesn't have it.
 - **The second form** means the run put nothing live, and why: `waiting` (a move holds the app),
   `paused` (deploys are paused) or `held` (a restore, a credential rotation or a database promotion
-  holds the app).
-- **An app that runs on several servers** gets the line once for each of them.
-- **A deploy that fails,** a run that skipped its deploy and a canary's start print no such line.
+  holds the app). A deploy that a hold refuses fails, and still prints this form.
+- **During a move** to another server (`opscrew retarget`), every run says `waiting`, also the one
+  that starts the app on its copied data: the move checks the app itself and can still go back. The
+  first deploy after the move is the first run that names the version. A Docker game server is
+  started and checked in the run itself, so on copied data its run names the version.
+- **An app that runs on several servers** gets the line once for each of them. A copy that the
+  autoscaler keeps stopped counts too: it has the new version for when it starts.
+- **No line** comes from a run that skipped its deploy, from a canary's start, or from a deploy that
+  failed before the new version passed its check. A later step can still fail after the line.
 
 On GitLab and Azure DevOps the deploy job prints the line after the health check on the server. The
 check of your public address is a later job, so look at that one too. A native game server, Portainer,
 a hosting account, a site without a server and the managed clouds don't print the line.
+
+A program that reads the line should follow these rules, since your app's build and its own commands
+can print text that looks the same:
+
+- **Read only the deploy job's log.** On GitHub, Forgejo and Gitea, take the first form only from the
+  step **Say what was deployed**. When deploys are paused there, the deploy job doesn't run, and the
+  job **Report the deploy pause** prints the second form.
+- **Trust the first form only when the job succeeded.**
+- **Match the whole line,** after you remove the time the Git host puts before it. `prod` is the
+  environment's name:
+
+  ```text
+  ^opscrew-deployed: prod ([0-9a-f]{40}|-) (sha256:[0-9a-f]{64}|-)$
+  ^opscrew-deployed: prod none (waiting|paused|held)$
+  ```
+
+- **Take the last line that matches.**
+- **Don't rely on the run's summary alone.** The line is missing there when the summary couldn't be
+  written.
 
 ## Pushes with many files
 

@@ -1022,7 +1022,11 @@ function startStep(
     ...(webProcessOf(plan) === undefined
       ? []
       : [
-          `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi`,
+          `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then`,
+          '      echo "moved=true" >> "$GITHUB_OUTPUT"',
+          // The move can still go back: until it settles, the version isn't live (#509).
+          ...(said ? [`      ${inSummary(sayNotDeployed(plan, NOT_DEPLOYED_REASONS.move))}`] : []),
+          "    fi",
           ...(hasRemoteAppCopies(plan) &&
           !usesManagedLoadBalancer(plan) &&
           (plan.app.servers?.length ?? 0) > 0
@@ -2682,7 +2686,7 @@ function renderVpsFiles(
             local,
           ),
         ]),
-    ...deployedStep(plan),
+    ...deployedStep(plan, APP_STARTED),
     ...rolledBackStep(plan),
     ...rollbackStep(plan, ctx, reach, edgeFiles.localhost, others, copies),
     ...(others.length > 0 ? forgetHoldStep(reach) : []),

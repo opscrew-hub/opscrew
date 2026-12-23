@@ -43,9 +43,12 @@ export function sayHeld(plan: DeployPlan, held: string): string {
   return holdReasonCase(held, (reason) => sayNotDeployed(plan, reason));
 }
 
-/** GitHub's: `command`'s output goes into the run's summary too. */
+/**
+ * GitHub's: `command`'s output goes into the run's summary too. The line in the log is enough, so a
+ * summary that can't be written never fails the step.
+ */
 export function inSummary(command: string): string {
-  return `${command} | tee -a "$GITHUB_STEP_SUMMARY"`;
+  return `${command} | tee -a "$GITHUB_STEP_SUMMARY" || true`;
 }
 
 /** GitHub's: copies the line that a script on the server printed into `file` to the summary. */
@@ -59,16 +62,17 @@ export function summaryFrom(plan: DeployPlan, file: string): string {
 
 /**
  * GitHub's, Forgejo's and Gitea's step after the health check: the line for each server. The commit
- * is the one in the image's commit tag, which its build or its provenance check gave the job. A
- * canary run prints none: the version that ran still serves.
+ * is the one in the image's commit tag, which its build or its provenance check gave the job.
+ * `started` is the health step's condition: on a move's copied data the start step already said
+ * that the move holds the app. A canary run prints none: the version that ran still serves.
  */
-export function deployedStep(plan: DeployPlan): string[] {
+export function deployedStep(plan: DeployPlan, started: string): string[] {
   if (!saysDeployed(plan)) return [];
   const canary = canaryOnServer(plan) ? ` && inputs.${CANARY_INPUTS.mode} != 'canary'` : "";
   const line = `"${PREFIX} ${environmentName(plan)} $commit $digest"`;
   return [
     "- name: Say what was deployed",
-    `  if: steps.start.outputs.waiting != 'true'${canary}`,
+    `  if: ${started}${canary}`,
     "  env:",
     `    IMAGE: ${imageOutput(plan, "image")}`,
     `    TAG: ${imageOutput(plan, "tag")}`,
@@ -88,7 +92,8 @@ export function deployedStep(plan: DeployPlan): string[] {
 /**
  * The other pipelines' lines after the start script (POSIX sh): nothing unless it finished
  * (`$OUTCOME`). The commit is what the image's {@link COMMIT_LABEL} says, which `readLabel` prints;
- * `image` is the shell word of the image the job deployed.
+ * `image` is the shell word of the image the job deployed. A move's copied data never gets here:
+ * `opscrew retarget` works only with a repository on GitHub.
  */
 export function pipelineDeployedLines(
   plan: DeployPlan,
