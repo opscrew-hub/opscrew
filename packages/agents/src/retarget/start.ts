@@ -325,17 +325,20 @@ interface NewSide {
 
 /** Stops when the Dockerfile the plan's image builds from isn't in the repository. */
 async function requireDockerfile(deps: PhaseDeps, plan: DeployPlan): Promise<void> {
-  if (await exists(join(deps.paths.root, plan.app.dockerfile))) return;
-  throw new OpsCrewError(
+  if (!(await exists(join(deps.paths.root, plan.app.dockerfile)))) throw dockerfileMissing();
+}
+
+const dockerfileMissing = () =>
+  new OpsCrewError(
     "PHASE_PRECONDITION",
     "The new side's builder needs a Dockerfile this repository lacks: run `opscrew design` and `opscrew adapt` first. Nothing was changed.",
   );
-}
 
 /**
  * The image builder for the new side's architecture (`chooseBuilder`), as design picks it. Stops
  * with `INVALID_INPUT` when the plan's builder cannot build there, and with `PHASE_PRECONDITION`
- * when the builder needs a Dockerfile (`app.dockerfile`) the repository lacks.
+ * when the builder, or the plan's Ruby runtime, needs a Dockerfile (`app.dockerfile`) the repository
+ * lacks.
  */
 async function builderFor(
   deps: PhaseDeps,
@@ -374,6 +377,9 @@ async function builderFor(
   }
   if (choice.builder === "generated-dockerfile" || choice.builder === "own-dockerfile") {
     await requireDockerfile(deps, plan);
+  } else if (recorded?.rubyRuntime !== undefined) {
+    // The app's own Dockerfile was deleted since design: Buildpacks and Railpack take no Ruby runtime.
+    throw dockerfileMissing();
   }
   for (const warning of choice.warnings) deps.reporter.warn(deps.redactor.redact(warning));
   // As design records it: a plain PHP app's web root, the PHP extensions design found, the own
