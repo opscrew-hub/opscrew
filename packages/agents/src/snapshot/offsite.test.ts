@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { backupsRootDir } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -12,6 +13,8 @@ import { backupsStateFile } from "../provision/storage";
 import { hostKeyFingerprint } from "../shared";
 import {
   createTestPhaseDeps,
+  encryptedState,
+  FakeEngine,
   HOST_KEY,
   ownPlan,
   projectRunner,
@@ -20,6 +23,7 @@ import {
   type TestPhaseDepsOptions,
   testPlan,
   unsupportedKexRunner,
+  withStateList,
 } from "../testing";
 import { stagingPlan } from "./__fixtures__/world";
 import { offsiteCopiesLeft, snapshotOffsiteOff, snapshotOffsiteOn } from "./offsite";
@@ -550,6 +554,33 @@ describe("what a teardown leaves of the off-server copies", () => {
     expect(off).toContain("in its provider's console");
     // Copies in the user's own bucket since, and the earlier bucket still there.
     expect(await offsiteCopiesLeft(deps, withOffsite(OWN))).toHaveLength(2);
+  });
+
+  it("asks the engine what an encrypted state holds, and names the bucket by its code", async () => {
+    const off = withOffsite();
+    const { deps } = await world(off);
+    const state = backupsStateFile(deps.paths);
+    await mkdir(dirname(state), { recursive: true });
+    await writeFile(state, encryptedState());
+    await mkdir(dirname(deps.paths.files.statePassphrase), { recursive: true });
+    await writeFile(deps.paths.files.statePassphrase, `${"p".repeat(32)}\n`);
+    const code = join(deps.paths.root, backupsRootDir(off));
+    await mkdir(code, { recursive: true });
+    await writeFile(
+      join(code, "terraform.tfvars.json"),
+      JSON.stringify({ bucket: "own-name", region: "fsn1", days: 30 }),
+    );
+    let inside: string[] | undefined = [];
+    const engine = withStateList(new FakeEngine(), () => inside);
+    const left = () => offsiteCopiesLeft(deps, off, async () => engine);
+    expect(await left()).toEqual([]);
+    // One the engine can't read still counts.
+    for (inside of [["aws_s3_bucket.this"], undefined]) {
+      const items = await left();
+      expect(items).toHaveLength(1);
+      expect(items[0]).toContain("The bucket own-name on Hetzner Object Storage (fsn1) with the");
+      expect(items[0]).toContain("expires each copy after 30 days");
+    }
   });
 
   it("says where the copies on the user's own storage are, and how to delete them", async () => {
