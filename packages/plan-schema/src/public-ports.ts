@@ -12,6 +12,7 @@ import {
   onOneServer,
   PortSchema,
 } from "./enums";
+import { MAIL_SERVER_PORTS } from "./mail-server";
 import { AppNameSchema } from "./names";
 import { targetName } from "./placement";
 
@@ -114,7 +115,7 @@ export function publicPortsOf(plan: {
 
 /**
  * Returns every public port declared across `app.publicPorts` and enabled `companions[].publicPorts`
- * (FR-7002), feeding universally into firewall modules and SecOps checks without hardcoding providers.
+ * (FR-7002), or for a mail server its own ({@link MAIL_SERVER_PORTS}, FR-10307), feeding universally into firewall modules and SecOps checks without hardcoding providers.
  */
 export function allPublicPortsOf(plan: {
   readonly app: { readonly publicPorts?: readonly PublicPort[] | undefined };
@@ -124,12 +125,27 @@ export function allPublicPortsOf(plan: {
         readonly publicPorts?: readonly PublicPort[] | undefined;
       }[]
     | undefined;
+  readonly mailServer?: unknown;
 }): readonly PublicPort[] {
+  if (plan.mailServer !== undefined) return MAIL_SERVER_PORTS;
   const appPorts = plan.app.publicPorts ?? [];
   const companionPorts = (plan.companions ?? []).flatMap((companion) =>
     companion.enabled ? (companion.publicPorts ?? []) : [],
   );
   return [...appPorts, ...companionPorts];
+}
+
+/**
+ * The ports of {@link allPublicPortsOf} that a server's firewall needs a rule of its own for: a mail
+ * server's web ports (80 and 443) are open as every app's are, by the web rules.
+ */
+export function firewallPortsOf(
+  plan: Parameters<typeof allPublicPortsOf>[0],
+): readonly PublicPort[] {
+  const ports = allPublicPortsOf(plan);
+  return plan.mailServer === undefined
+    ? ports
+    : ports.filter(({ port }) => port !== 80 && port !== 443);
 }
 
 /** The most ports `target.sharedPorts` may list (spec FR-9406). */
@@ -195,15 +211,16 @@ interface ServerPortsPlanFields {
     readonly provider: string;
     readonly sharedPorts?: readonly SharedPort[] | undefined;
   };
+  readonly mailServer?: unknown;
 }
 
 /**
- * Every public port the server's firewalls open (spec FR-9407): {@link allPublicPortsOf}, then
+ * Every public port the server's firewalls open (spec FR-9407): {@link firewallPortsOf}, then
  * `target.sharedPorts`, the other apps' ports on a server OpsCrew created.
  */
 export function serverPublicPortsOf(plan: ServerPortsPlanFields): readonly PublicPort[] {
   const shared = (plan.target.sharedPorts ?? []).map(({ port, protocol }) => ({ port, protocol }));
-  return [...allPublicPortsOf(plan), ...shared];
+  return [...firewallPortsOf(plan), ...shared];
 }
 
 /**

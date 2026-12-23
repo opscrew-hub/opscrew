@@ -6,12 +6,14 @@
  */
 import { type CloudflareClient, cloudflareConnector } from "@opscrew/connector-cloudflare";
 import type { GitHubClient } from "@opscrew/connector-github";
+import { readCanaryStatus } from "@opscrew/connector-ssh-host";
 import type { CheckResult, UserFacingError } from "@opscrew/contracts";
 import { errorText, isUserFacingError, listText } from "@opscrew/core";
 import { CHECK_LABEL } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
+  canaryEnabled,
   type DeployPlan,
   isCloudProvider,
   isCloudTarget,
@@ -30,6 +32,7 @@ import { providerProfile, VPS_PROVIDERS } from "../providers";
 import { renderedServers } from "../provision/disk-guard";
 import type { ProvisionServices } from "../provision/types";
 import { credentialInventory } from "../rotate/inventory";
+import { planScalesCopies, readAutoscalerLog, workerOf } from "../scaling/copies";
 import { type EmailDnsReading, inspectEmailDns, type TxtResolver } from "../secure/email-dns";
 import { ownServerHardening } from "../secure/own";
 import { plannedWebSources } from "../secure/server-firewall";
@@ -44,12 +47,16 @@ import {
 } from "../shared";
 import { appServers } from "../shared/servers";
 import { otherAppsOnServer } from "../shares/guard";
+import type { ControllerActionEntry } from "../status/controllers";
 import { readReplica, replicatedServices, streamingRecorded } from "../status/replica";
 import { type ResourceReading, readResources, readServerResources } from "../status/resources";
 import { serverShell } from "../status/servers";
 import { databaseWords, readDatabase } from "./database";
 import { readHistory } from "./history";
+import { ON_DEMAND_BUILT } from "./on-demand";
 import {
+  type AutoscalerReading,
+  type CanaryReading,
   type DatabaseReading,
   type PriceList,
   type Readings,
@@ -75,6 +82,8 @@ export interface ReadingsOptions {
   cloudflare?: Pick<CloudflareClient, "verifyToken"> | null;
   /** DNS TXT lookup for email authentication checks (default: `node:dns/promises`). */
   resolveTxt?: TxtResolver;
+  /** Whether OpsCrew can create servers on demand (default: `ON_DEMAND_BUILT`). */
+  onDemand?: boolean;
 }
 
 /** One source's lines for the report: what was read, and what couldn't be, with why. */
@@ -319,12 +328,13 @@ async function readReplicas(
           deps,
           `the replication state of ${databaseWords(server, service.name)}`,
           async () => {
-            const { slot } = await readReplica(deps, plan, service, services);
+            const { slot, standby } = await readReplica(deps, plan, service, services);
             return {
               server,
               service: service.name,
               standby: service.replica?.server ?? APP_SERVER,
               at: deps.clock.now().toISOString(),
+              state: standby.state,
               ...(slot === undefined ? {} : { slot }),
             };
           },
@@ -336,6 +346,149 @@ async function readReplicas(
     replicas: read.flatMap((r) => (r.value === undefined ? [] : [r.value])),
     checked: read.flatMap((r) => r.checked),
     notRead: read.flatMap((r) => r.notRead),
+  };
+}
+
+/** Refusals further apart than this belong to two different troubles. */
+const REFUSAL_GAP_MS = 15 * 60_000;
+/** A last refusal older than this is over: the autoscaler, which runs each minute, went on. */
+const REFUSAL_NOW_MS = 30 * 60_000;
+
+/** How a worker's refusal is said again after another line, without its reason. */
+const SAID_BEFORE = /is still held back, as said before\.$/;
+
+/**
+ * Since when the autoscaler has refused every time up to now, from its log's `entries` (oldest
+ * first). `undefined` when it isn't refusing.
+ * - The web copies' refusal is written on every run: the refusals at the log's end, each close to
+ *   the next one.
+ * - A `worker`'s is written once and stands until another line of that worker, so it counts from
+ *   the first of its refusals in a row, while the log's last line, its open alert, is one.
+ */
+export function refusingSince(
+  entries: readonly ControllerActionEntry[],
+  now: Date,
+): { since: string; reason: string; worker?: string } | undefined {
+  const refused = (entry: ControllerActionEntry) => entry.action.startsWith("refused");
+  const last = entries.at(-1);
+  if (last === undefined || !refused(last)) return undefined;
+  const worker = workerOf(last);
+  if (worker !== undefined) {
+    const own = entries.filter((entry) => workerOf(entry) === worker);
+    const row = own.slice(own.findLastIndex((entry) => !refused(entry)) + 1);
+    const said = row.findLast((entry) => !SAID_BEFORE.test(entry.reason)) ?? last;
+    return { since: (row[0] ?? last).time, reason: said.reason, worker };
+  }
+  if (now.getTime() - Date.parse(last.time) > REFUSAL_NOW_MS) return undefined;
+  let since = last.time;
+  for (const entry of [...entries].reverse()) {
+    if (!refused(entry)) break;
+    if (Date.parse(since) - Date.parse(entry.time) > REFUSAL_GAP_MS) break;
+    since = entry.time;
+  }
+  return { since, reason: last.reason };
+}
+
+/**
+ * What the autoscaler left on the app's server (feature 100): its state, when its recipe was
+ * installed and whether it keeps refusing. Nothing is read when the plan scales no copies.
+ */
+async function readScaling(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: ReadingsOptions["services"],
+  flags: string,
+): Promise<Read<AutoscalerReading>> {
+  if (!planScalesCopies(plan)) return { checked: [], notRead: [] };
+  const what = "the autoscaler's state";
+  const read = await attempt(
+    deps,
+    what,
+    async (): Promise<AutoscalerReading> => {
+      const { docker } = await serverShell(deps, plan, APP_SERVER, services);
+      deps.reporter.step("Reading the autoscaler's state (read-only)");
+      const { controller, entries, installedAt } = await readAutoscalerLog(deps, plan, docker);
+      await deps.audit.append({
+        kind: "remote-exec",
+        actor: "opscrew",
+        action: "read the autoscaler's state (read-only)",
+        target: `server ${APP_SERVER}`,
+        decision: "allow",
+      });
+      const now = deps.clock.now();
+      // An alert of a recipe that is gone stands for nothing.
+      const installed = controller?.installedRecipeHash ?? installedAt;
+      const refusing = installed === undefined ? undefined : refusingSince(entries, now);
+      return {
+        at: now.toISOString(),
+        ...(controller === undefined ? {} : { controller }),
+        ...(installedAt === undefined ? {} : { installedAt }),
+        ...(refusing === undefined
+          ? {}
+          : { refusing: { ...refusing, reason: deps.redactor.redact(refusing.reason) } }),
+      };
+    },
+    unreachable(`opscrew status${flags}`),
+  );
+  if (read.value === undefined || read.value.controller !== undefined) return read;
+  return {
+    value: read.value,
+    checked: [],
+    notRead: [
+      `${what}: it has left none on the server yet, so advise can't say how it does (\`opscrew status${flags}\` says whether it is on)`,
+    ],
+  };
+}
+
+/**
+ * The canary that takes a share of the visitors on the app's server, read as `opscrew canary
+ * status` reads it. Nothing is read when the plan has no canary.
+ */
+async function readCanary(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: ReadingsOptions["services"],
+  flags: string,
+): Promise<Read<CanaryReading>> {
+  if (!canaryEnabled(plan)) return { checked: [], notRead: [] };
+  const what = "the canary release";
+  const read = await attempt(
+    deps,
+    what,
+    async () => {
+      const { remote, login } = await serverShell(deps, plan, APP_SERVER, services);
+      deps.reporter.step("Reading the canary release (read-only)");
+      const status = await readCanaryStatus(
+        remote,
+        plan.app.name,
+        login.own ? {} : { runAs: "login" },
+      );
+      await deps.audit.append({
+        kind: "remote-exec",
+        actor: "opscrew",
+        action: "read the canary release (read-only)",
+        target: `server ${APP_SERVER}`,
+        decision: "allow",
+      });
+      return status;
+    },
+    unreachable(`opscrew canary status${flags}`),
+  );
+  const status = read.value;
+  if (status === undefined) return { checked: [], notRead: read.notRead };
+  if (!status.rolloutEnabled || !status.canaryRunning)
+    return { checked: read.checked, notRead: [] };
+  if (status.canaryCreatedAt === undefined) {
+    return { checked: [], notRead: [`${what}: the server didn't say since when it runs`] };
+  }
+  return {
+    value: {
+      at: deps.clock.now().toISOString(),
+      percent: status.rolloutPercentage,
+      startedAt: status.canaryCreatedAt,
+    },
+    checked: read.checked,
+    notRead: [],
   };
 }
 
@@ -529,11 +682,12 @@ async function readServerHistory(
   plan: DeployPlan,
   services: ReadingsOptions["services"],
   flags: string,
+  onDemand: boolean,
 ): Promise<Lines & { histories?: Record<string, ServerHistory> }> {
   const read = await attempt(
     deps,
     `the monitoring stack's ${THRESHOLDS.historyDays} days of figures`,
-    () => readHistory(deps, plan, services),
+    () => readHistory(deps, plan, services, onDemand),
     unreachable(`opscrew status${flags}`),
   );
   const histories = read.value;
@@ -609,7 +763,7 @@ async function readEmailDns(
  * plan (each server OpsCrew created as provision last rendered it), the interview's answers, the
  * providers' prices, Dependabot's alerts and pull requests, the GitHub and Cloudflare tokens' expiry,
  * the scheduled check's issues, the credentials' dates (names and dates only, nothing
- * recorded) and each PostgreSQL service's statistics; with what was read (`checked`). Every
+ * recorded) and each PostgreSQL service's statistics, the autoscaler's state and the canary; with what was read (`checked`). Every
  * remote command is fixed and read-only, audited by its reader as `remote-exec`. `flags` are the environment's ` --app …`/
  * ` --env …` for the commands it names.
  */
@@ -622,6 +776,7 @@ export async function readAdvice(
   const at = deps.clock.now();
   const since = new Date(at.getTime() - THRESHOLDS.historyDays * DAY_MS).toISOString();
   const { services } = options;
+  const onDemand = options.onDemand ?? ON_DEMAND_BUILT;
   const names = isServerlessProvider(plan.target.provider) ? [] : appServers(plan);
   const [requirements, deployedPlan, sharedPreviews, architecture, look] = await Promise.all([
     attempt(deps, "the interview's answers", () => readEnvironmentRequirements(deps.paths)),
@@ -639,20 +794,33 @@ export async function readAdvice(
   // Beside the app on its server: the previews another environment runs there, or the apps from
   // other repositories (a server with those takes no previews).
   const besideMb = (sharedPreviews?.memoryMb ?? 0) + others.memoryMb;
-  const [prices, servers, history, github, cloudflare, credentials, databases, replicas, emailDns] =
-    await Promise.all([
-      priceLists(deps, deployedPlan, requirements.value),
-      Promise.all(names.map((name) => readServer(deps, plan, name, services, flags))),
-      readServerHistory(deps, plan, services, flags),
-      readGitHub(deps, plan, options.github, since),
-      readCloudflare(deps, options.cloudflare),
-      // Read only: the listing never records a token seen for the first time.
-      attempt(deps, "the credentials' dates", () => credentialInventory(deps, plan)),
-      // Cloudflare's hosting and GitHub Pages run no database of the plan.
-      names.length === 0 ? undefined : readDatabases(deps, plan, services, flags),
-      readReplicas(deps, plan, services, flags),
-      readEmailDns(deps, deployedPlan, options.resolveTxt),
-    ]);
+  const [
+    prices,
+    servers,
+    history,
+    github,
+    cloudflare,
+    credentials,
+    databases,
+    replicas,
+    emailDns,
+    autoscaler,
+    canary,
+  ] = await Promise.all([
+    priceLists(deps, deployedPlan, requirements.value),
+    Promise.all(names.map((name) => readServer(deps, plan, name, services, flags))),
+    readServerHistory(deps, plan, services, flags, onDemand),
+    readGitHub(deps, plan, options.github, since),
+    readCloudflare(deps, options.cloudflare),
+    // Read only: the listing never records a token seen for the first time.
+    attempt(deps, "the credentials' dates", () => credentialInventory(deps, plan)),
+    // Cloudflare's hosting and GitHub Pages run no database of the plan.
+    names.length === 0 ? undefined : readDatabases(deps, plan, services, flags),
+    readReplicas(deps, plan, services, flags),
+    readEmailDns(deps, deployedPlan, options.resolveTxt),
+    readScaling(deps, plan, services, flags),
+    readCanary(deps, plan, services, flags),
+  ]);
   const read: Lines[] = [
     requirements,
     others,
@@ -665,6 +833,8 @@ export async function readAdvice(
     ...(databases === undefined ? [] : [databases]),
     replicas,
     emailDns,
+    autoscaler,
+    canary,
   ];
   const readings: Readings = {
     at: at.toISOString(),
@@ -700,6 +870,9 @@ export async function readAdvice(
       ? {}
       : { databases: databases.databases }),
     ...(replicas.replicas.length === 0 ? {} : { replicas: replicas.replicas }),
+    ...(autoscaler.value === undefined ? {} : { autoscaler: autoscaler.value }),
+    ...(canary.value === undefined ? {} : { canary: canary.value }),
+    ...(onDemand ? { onDemand } : {}),
     notRead: read.flatMap((r) => r.notRead),
     flags,
   };

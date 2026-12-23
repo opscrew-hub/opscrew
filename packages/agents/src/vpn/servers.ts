@@ -25,6 +25,7 @@ import {
 } from "../network";
 import type { NetworkServer } from "../provision/network";
 import { type HostAdapterApi, hasDeployment, serverLogin, serverRemote } from "../shared";
+import { refuseMailServer } from "../shared/mail-server";
 import { networkSshPort } from "../shared/server-address";
 import { appServers } from "../shared/servers";
 import type { OtherAppsServices } from "../shares/guard";
@@ -62,11 +63,22 @@ export interface VpnServices {
   otherApps?: OtherAppsServices;
 }
 
+/** Stops `command` for a mail server, which OpsCrew puts on no private network. */
+export function refuseMailNetwork(plan: DeployPlan, command = "opscrew vpn"): void {
+  refuseMailServer(
+    plan,
+    command,
+    "OpsCrew puts no private network on a mail server, whose firewall mailcow manages",
+    "Reach the server over SSH, and mailcow on its web page.",
+  );
+}
+
 /**
  * Stops before any change unless the app runs on servers that exist: a cloud server or the user's
- * own (devices join no other target's network), deployed.
+ * own (devices join no other target's network), deployed; and for a mail server, as `command`.
  */
-export function requireServers(plan: DeployPlan): void {
+export function requireServers(plan: DeployPlan, command?: string): void {
+  refuseMailNetwork(plan, command);
   if (!onOneServer(plan.target.provider)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

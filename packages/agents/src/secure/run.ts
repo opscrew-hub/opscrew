@@ -109,6 +109,7 @@ import {
   type NetworkFilterReader,
   nativeLoopbackChecks,
   networkListing,
+  onDemandServersNote,
   privateAddressChecks,
 } from "./servers";
 import { serverServiceChecks, servicePorts } from "./services";
@@ -682,6 +683,7 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
     probes = [...probes.map(onApp), ...extra.probes];
     extraHosts = extra.hosts;
   }
+  hostChecks = [...hostChecks, ...onDemandServersNote(plan)];
   // Native LinuxGSM game-host supporting services (#423): every binding must stay on 127.0.0.1
   // (or an expected private address), even when no private network or device grant exists.
   if (sshHost !== undefined && hostChecksSkipped === undefined && !away) {

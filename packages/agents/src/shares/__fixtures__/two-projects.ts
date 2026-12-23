@@ -12,7 +12,12 @@ import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { RemoteExec } from "@opscrew/contracts";
 import { NodeCommandRunner } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type Architecture, type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type Architecture,
+  type DeployPlan,
+  DeployPlanSchema,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../../context";
 import { runDesign } from "../../design/run";
 import type { DestroyServices } from "../../destroy/types";
@@ -32,6 +37,7 @@ import {
   ED25519,
   euCatalog,
   FakeDestroyGitHub,
+  type FakeGitPlatform,
   fakeSharedCloudflare,
   makeFacts,
   makeRequirements,
@@ -146,6 +152,17 @@ export async function firstProject(): Promise<FirstProject> {
   return { deps: { ...base, paths }, runner, handler, key, typed };
 }
 
+/** A project whose repository isn't on GitHub. */
+export interface ElsewhereProject {
+  /** Its `origin` remote. */
+  origin?: string;
+  /** The variables that name its Git host. */
+  env?: Record<string, string>;
+  /** `plan.yaml`'s `cicd`, which the user sets after design. */
+  cicd?: Record<string, unknown>;
+  gitPlatform?: FakeGitPlatform;
+}
+
 /** The second app's project ({@link secondProject}). */
 export interface SecondProject {
   root: string;
@@ -158,6 +175,8 @@ export interface SecondProject {
   github: FakeDestroyGitHub;
   /** What its provision reaches: `server` among them. */
   services: ProvisionServices;
+  /** {@link ElsewhereProject.cicd}. */
+  cicd?: Record<string, unknown>;
 }
 
 /**
@@ -166,7 +185,11 @@ export interface SecondProject {
  * detection found (a static site) and {@link PUBLIC_PORTS} in its `opscrew/declared.yaml`; its OpsCrew home `home`; every approval granted; and fakes
  * for the engine (its records point at {@link SERVER_IPV4}), GitHub, Cloudflare and `server`.
  */
-export async function secondProject(server: SharedServer, home: string): Promise<SecondProject> {
+export async function secondProject(
+  server: SharedServer,
+  home: string,
+  on: ElsewhereProject = {},
+): Promise<SecondProject> {
   const root = await mkdtemp(join(tmpdir(), "opscrew-landing-"));
   const bare = await mkdtemp(join(tmpdir(), "opscrew-landing-remote-"));
   const real = new NodeCommandRunner();
@@ -180,7 +203,8 @@ export async function secondProject(server: SharedServer, home: string): Promise
   await git(root, "config", "user.name", "OpsCrew Test");
   await git(root, "config", "user.email", "test@example.invalid");
   await git(root, "config", "commit.gpgsign", "false");
-  await git(root, "remote", "add", "origin", `https://github.com/${REPOSITORY}.git`);
+  const origin = on.origin ?? `https://github.com/${REPOSITORY}.git`;
+  await git(root, "remote", "add", "origin", origin);
   await git(root, "remote", "set-url", "--push", "origin", bare);
   await writeFile(join(root, "Dockerfile"), "FROM node:22-alpine\nUSER node\n");
   await writeFile(join(root, ".gitignore"), ".opscrew/\n.env\n");
@@ -193,7 +217,7 @@ export async function secondProject(server: SharedServer, home: string): Promise
   const runner = ownRunner();
   const deps = await createTestPhaseDeps({
     root,
-    env: { ...inherited, OPSCREW_HOME: home },
+    env: { ...inherited, ...on.env, OPSCREW_HOME: home },
     runner,
     approvalHandler: handler,
     interactive: false,
@@ -222,7 +246,9 @@ export async function secondProject(server: SharedServer, home: string): Promise
   const github = new FakeDestroyGitHub();
   const services: ProvisionServices = {
     engine: async () => engine,
-    github,
+    ...(on.gitPlatform === undefined
+      ? { github }
+      : { github: null, gitPlatform: on.gitPlatform.client }),
     cloudflare: ownCloudflare(),
     tcpConnect: async () => true,
     sleep: async () => undefined,
@@ -238,6 +264,7 @@ export async function secondProject(server: SharedServer, home: string): Promise
     engine,
     github,
     services,
+    ...(on.cicd === undefined ? {} : { cicd: on.cicd }),
   };
 }
 
@@ -314,7 +341,13 @@ export async function designSecond(second: SecondProject, server: SharedServer) 
     services: { remote, host: server },
   });
   const { plan } = await runDesign(second.deps, { ownServer, github: null, agentGitHub: null });
-  return { plan, logins };
+  if (second.cicd === undefined) return { plan, logins };
+  const elsewhere = DeployPlanSchema.parse({
+    ...plan,
+    cicd: { branch: plan.cicd.branch, ...second.cicd },
+  });
+  await writeArtifact("plan", second.deps.paths.files.plan, elsewhere);
+  return { plan: elsewhere, logins };
 }
 
 /** `opscrew provision` in the second project, every plan approved, then its pull request merged. */
@@ -330,6 +363,9 @@ export function destroyServices(second: SecondProject): DestroyServices {
   return {
     engine: second.services.engine,
     github: second.github,
+    ...(second.services.gitPlatform === undefined
+      ? {}
+      : { gitPlatform: second.services.gitPlatform }),
     cloudflare: { verifyToken: async () => ({ ok: true, message: "ok" }) },
     sharedCloudflare: second.services.sharedCloudflare,
     own: second.services.own,

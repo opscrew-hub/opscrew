@@ -6,6 +6,7 @@
  * from this computer). Read-only.
  */
 import { listText, OpsCrewError } from "@opscrew/core";
+import { MAILCOW_SETTINGS_PART } from "@opscrew/iac-templates";
 import { APP_SERVER, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
@@ -286,7 +287,9 @@ export function snapshotListLines(entries: readonly SnapshotEntry[]): string[] {
     const details = [
       KIND_WORDS[entry.kind],
       formatUtc(entry.taken),
-      ...(entry.kind === "server"
+      // A mail server's snapshot holds no version of an app.
+      ...(entry.kind === "server" ||
+      (entry.version === "" && copied.some(({ name }) => name === MAILCOW_SETTINGS_PART))
         ? []
         : [entry.version === "" ? "version unknown" : `version ${shortDigest(entry.version)}`]),
       ...(entry.size === undefined ? [] : [sizeText(entry.size)]),

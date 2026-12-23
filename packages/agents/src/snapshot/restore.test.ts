@@ -15,7 +15,7 @@ import { describe, expect, it } from "vitest";
 import { FakeComputer, localPlan, localProject } from "../localhost/__fixtures__/computer";
 import { appFolder, localRoots } from "../localhost/services";
 import { SERVER_IPV4 } from "../testing";
-import { FakeBucket, OFFSITE_ENV, OFFSITE_KEY } from "./__fixtures__/bucket";
+import { FakeBucket, OFFSITE_ENV, OFFSITE_KEY, snapshotsDocker } from "./__fixtures__/bucket";
 import { SH_AVAILABLE } from "./__fixtures__/server";
 import {
   DATA_IPV4,
@@ -702,26 +702,8 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore --from offsite", () => {
     world.deps.env = { ...world.deps.env, ...OFFSITE_ENV };
     world.deps.runner = bucket.runner(world.deps.runner);
     world.deps.streams = bucket.streams();
-    const docker = new FakeDocker();
-    docker.images.add(IMAGES.busybox.ref);
     const folder = `/srv/apps/${world.plan.app.name}/.snapshots`;
-    docker.addFolder(folder);
-    // The one-off that replaces a folder without about.json, and renames the copy in its place.
-    docker.onStart = (container) => {
-      const [, from = "", to = ""] = /mv (\S+) (\S+)$/.exec(container.cmd[2] ?? "") ?? [];
-      const files = docker.folders.get(folder)?.files;
-      const name = (path: string) => path.slice(path.lastIndexOf("/snapshots/") + 11);
-      const within = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
-      if (files?.has(`${name(to)}/about.json`)) return { exitCode: 6 };
-      for (const path of [...(files?.keys() ?? [])])
-        if (within(path, name(to))) files?.delete(path);
-      for (const [path, file] of [...(files?.entries() ?? [])]) {
-        if (!within(path, name(from))) continue;
-        files?.delete(path);
-        files?.set(`${name(to)}${path.slice(name(from).length)}`, file);
-      }
-      return { exitCode: 0 };
-    };
+    const docker = snapshotsDocker(folder);
     const services = { ...world.services, docker: () => docker };
     return { world, key, bucket, dump, record, docker, folder, services };
   }

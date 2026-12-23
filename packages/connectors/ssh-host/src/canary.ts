@@ -447,6 +447,8 @@ export const CanaryStatusSchema = z.strictObject({
   canaryImage: z.string().nullable(),
   canaryRestarts: z.number().int().min(0),
   canaryContainer: z.string().nullable(),
+  /** When the canary's container was created (ISO 8601); absent without one. */
+  canaryCreatedAt: z.iso.datetime().optional(),
   activeTargets: z.array(z.string()),
   rolloutEnabled: z.boolean(),
   rolloutPercentage: z.number().int().min(0).max(100),
@@ -511,7 +513,7 @@ json=$(proxy_exec list --json) || fail "Could not read kamal-proxy state from ap
 cid=$(canary_cid)
 printf '%s\\n' '${CANARY_MARK}'
 if [ -n "$cid" ]; then
-  docker inspect --format '{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}' "$cid"
+  docker inspect --format '{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}|{{.Created}}' "$cid"
 else
   echo 'false||0|'
 fi
@@ -578,8 +580,9 @@ printf '%s\\n' "$json"`,
   const proxyJson = out.slice(proxyIdx + PROXY_JSON_MARK.length).trim();
   const list = parseKamalProxyList(proxyJson);
   const service = list[validApp];
-  const [runningRaw = "false", imageRaw = "", restartsRaw = "0", nameRaw = ""] =
+  const [runningRaw = "false", imageRaw = "", restartsRaw = "0", nameRaw = "", createdRaw = ""] =
     canaryLine.split("|");
+  const createdMs = Date.parse(createdRaw.trim());
   const containerName = nameRaw.trim().replace(/^\//, "");
 
   return CanaryStatusSchema.parse({
@@ -588,6 +591,7 @@ printf '%s\\n' "$json"`,
     canaryImage: imageRaw.trim() !== "" ? imageRaw.trim() : null,
     canaryRestarts: Math.max(0, Number.parseInt(restartsRaw.trim(), 10) || 0),
     canaryContainer: containerName !== "" ? containerName : null,
+    ...(Number.isNaN(createdMs) ? {} : { canaryCreatedAt: new Date(createdMs).toISOString() }),
     activeTargets: service?.targets ?? [],
     rolloutEnabled: service?.rollout.enabled ?? false,
     rolloutPercentage: service?.rollout.percentage ?? 0,

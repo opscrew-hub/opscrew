@@ -22,6 +22,7 @@ import {
   serverlessName,
 } from "../shared";
 import { requireGitPlatformRemote } from "../shared/git-platform";
+import { refuseMailServer } from "../shared/mail-server";
 import { setupGitHub } from "./credentials";
 import { readDataKey, requireValidDataEncryptionPolicies } from "./data-encryption";
 import { type GitPlatformSetup, setupGitPlatform } from "./git-platform";
@@ -136,6 +137,12 @@ export async function updateWorkflows(
 ): Promise<WorkflowsUpdateResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  refuseMailServer(
+    plan,
+    "opscrew workflows update",
+    "it has no deploy workflow",
+    `\`opscrew provision${flags}\` applies a change to its plan.`,
+  );
   const provision = `npx opscrew provision${flags}`;
   const refuse = (reason: string, hint = "") =>
     new OpsCrewError("PHASE_PRECONDITION", `${reason} Nothing was changed.`, {

@@ -8,6 +8,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { hasDeployment, writePlan, writePlanIfChanged } from "../shared";
+import { refuseMailServer } from "../shared/mail-server";
 import { toIsoDateTime } from "./common";
 import type { PurchaseRecord } from "./record";
 import { purchasedCost, renewalAutoRenew } from "./renewals";
@@ -46,10 +47,33 @@ export function insideDomain(host: string, domain: string): boolean {
 /**
  * True when recording `hostname` moves the plan to a new name behind Cloudflare's proxy. A GitHub
  * Pages site never goes behind it: the proxy stops GitHub from issuing the site's certificate.
+ * Nor does a mail server, since the proxy carries no mail.
  */
 function switchesToProxy(plan: DeployPlan, hostname: string): boolean {
-  if (plan.target.provider === "github-pages") return false;
+  if (plan.target.provider === "github-pages" || plan.mailServer !== undefined) return false;
   return plan.dns.provider !== "cloudflare" || plan.dns.domain !== hostname;
+}
+
+/**
+ * Stops `command` before it asks or changes anything when the project is a mail server whose mail
+ * domain is not in `domain`: recording it would rename the mail server. `started` says how to finish
+ * a purchase of `domain` that an earlier run started, instead of the usual next step.
+ */
+export function requireMailDomain(
+  files: ProjectFiles,
+  domain: string,
+  command: string,
+  started?: string,
+): void {
+  const mail = files.plan?.mailServer;
+  if (files.plan === undefined || mail === undefined || insideDomain(mail.domain, domain)) return;
+  refuseMailServer(
+    files.plan,
+    `${command} ${domain}`,
+    `its mail domain is ${mail.domain}, and OpsCrew can't rename a mail server`,
+    started ??
+      `Give the domain that holds ${mail.domain}, add further mail domains on mailcow's own web page, or run this in the repository of the app ${domain} is for.`,
+  );
 }
 
 /** How recording a bought domain changes the project files. */
@@ -72,7 +96,9 @@ export function projectChanges(files: ProjectFiles, domain: string): ProjectChan
   const plan = files.plan;
   if (plan !== undefined) {
     lines.push(
-      `opscrew/plan.yaml: the app is served at ${hostname} through Cloudflare (dns.provider cloudflare, dns.domain ${hostname}, dns.zone ${domain}) and dns.registration records the registration.`,
+      plan.mailServer !== undefined
+        ? `opscrew/plan.yaml: OpsCrew manages the DNS records of the mail server ${hostname} in the Cloudflare zone ${domain} (dns.provider cloudflare, dns.zone ${domain}) and dns.registration records the registration.`
+        : `opscrew/plan.yaml: the app is served at ${hostname} through Cloudflare (dns.provider cloudflare, dns.domain ${hostname}, dns.zone ${domain}) and dns.registration records the registration.`,
     );
     const switching = switchesToProxy(plan, hostname);
     const proxy = switching && !plan.dns.proxied;
@@ -339,6 +365,9 @@ function projectStep(
 ): string {
   if (keptDomain !== undefined) {
     return `To serve the app at ${domain} later, run \`opscrew dns --domain ${domain}\`. It shows the change and asks before applying it.`;
+  }
+  if (files.plan?.mailServer !== undefined) {
+    return `Run \`opscrew provision\` to ${isDeployed(files.plan) ? "" : "set the mail server up and "}write the mail server's DNS records at Cloudflare. It shows them and asks before it writes any.`;
   }
   if (isDeployed(files.plan)) {
     return `Run \`opscrew dns\` to point ${hostname} at your server. It shows the change and asks before applying it.`;

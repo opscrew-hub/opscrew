@@ -23,6 +23,7 @@ import {
   type ScannedHostKey,
   writeKnownHost,
 } from "../shared/wait";
+import { mailServerAlone } from "./mail-server";
 import { firstAppPaths } from "./reference";
 
 /** The first app on a server the user owns, as this computer knows it ({@link ownFirstApp}). */
@@ -52,7 +53,7 @@ export interface OwnFirstApp {
  * change and ends "Nothing was changed.":
  * - served through a Cloudflare Tunnel, or on a server at home: the server questions are answered
  *   with the server's own login instead;
- * - a preview environment;
+ * - a preview environment, or a mail server;
  * - not provisioned on this computer, or this computer lacks its record or pinned host key.
  * @throws OpsCrewError `PHASE_PRECONDITION`; `ARTIFACT_INVALID` for a damaged record.
  */
@@ -90,6 +91,13 @@ export async function ownFirstApp(
       "PHASE_PRECONDITION",
       `${name} is in the middle of a move to another server (\`opscrew retarget\`), so its server can't take another app now.`,
       `Finish or abort the move in ${ref.root} first (\`opscrew retarget --finish\` or \`opscrew retarget --abort\`), then run this command again.`,
+    );
+  }
+  if (plan.mailServer !== undefined) {
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      mailServerAlone(name),
+      "Choose another server for this app with `opscrew interview`.",
     );
   }
   if (plan.environment?.previews !== undefined) {

@@ -20,6 +20,7 @@ import { evaluateAzurePlanPolicies } from "./azure";
 import { evaluateCompanionPolicies } from "./companions";
 import { evaluateGameServerPolicies } from "./game-server";
 import { evaluateGcpPlanPolicies } from "./gcp";
+import { evaluateMailServerPolicies } from "./mail-server";
 import { accessApplicationsHeldBack } from "./plan-json";
 import { evaluateTunnelPolicies } from "./tunnel";
 
@@ -1067,6 +1068,7 @@ export function evaluatePlanPolicies(
   }
   results.push(...evaluateTunnelPolicies(resources, planJson, deployPlan, options?.sshPort));
   results.push(...evaluateGameServerPolicies(deployPlan));
+  results.push(...evaluateMailServerPolicies(deployPlan));
   results.push(...evaluateCompanionPolicies(deployPlan));
   results.push(
     ...environmentProtectionPolicies(

@@ -46,6 +46,7 @@ export * from "./ppk";
 export * from "./process";
 export * from "./redact";
 export * from "./report";
+export * from "./repository-address";
 export * from "./ssh-key-file";
 export * from "./state";
 export * from "./tar";

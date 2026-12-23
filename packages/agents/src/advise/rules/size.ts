@@ -17,6 +17,7 @@ import { onAppServer } from "../../design/placement";
 import { copyServerLimits } from "../../design/scaling";
 import { cheapestServerOffer, extraServerNeed } from "../../design/servers";
 import { providerProfile } from "../../providers";
+import { scaledCopies } from "../../scaling/copies";
 import {
   appMemoryMb,
   memoryHeadroom,
@@ -168,7 +169,10 @@ interface AtLimit extends PlannedContainer {
  * in the period; on one reading, its use now), with the limit `limitRaise` times higher, rounded up
  * to {@link LIMIT_STEP_MB}.
  */
-function atLimit(planned: PlannedContainer, { now, history }: ServerReadings): AtLimit | undefined {
+export function atLimit(
+  planned: PlannedContainer,
+  { now, history }: ServerReadings,
+): AtLimit | undefined {
   const { service, words } = planned;
   const running = now.containers.filter((c) => c.service === service);
   const past = history?.containers.find((c) => c.service === service);
@@ -549,7 +553,9 @@ function holdsContainers(
  * reading, FR-2106): cheaper, with no more CPUs or memory and fewer of one, at least the current
  * disk (neither provider shrinks one), room for the p95 CPU and memory with `shrinkHeadroom` to
  * spare, and for the plan's containers ({@link holdsContainers}); of those, the closest to the
- * current type.
+ * current type. Never for a server with a copy autoscaling starts and stops: its low use says
+ * nothing about the size the copy needs while it runs. Nor on figures that hold another size of the
+ * server or other copies than today's (`unsettled`).
  */
 function smallerRule(
   readings: Readings,
@@ -557,6 +563,9 @@ function smallerRule(
   history: ServerHistory,
 ): Proposal | undefined {
   const { cpuP95, memoryP95, days } = history;
+  // A server with a copy autoscaling may stop is idle on purpose for a part of the history.
+  const idle = [...scaledCopies(readings.plan).values()].some((on) => on.includes(priced.name));
+  if (idle || history.unsettled !== undefined) return undefined;
   if (days < THRESHOLDS.minHistoryDaysToShrink || cpuP95 === undefined || memoryP95 === undefined) {
     return undefined;
   }

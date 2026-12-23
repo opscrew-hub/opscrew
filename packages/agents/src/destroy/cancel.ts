@@ -147,6 +147,7 @@ export function dataSnapshotOffer(
         const items = serverData({
           services: servicesOn(plan, server.server),
           storage: server.server === APP_SERVER ? plan.storage : undefined,
+          mailServer: server.server === APP_SERVER ? plan.mailServer : undefined,
         });
         return items.length > 0 ? items : [`any data on server ${server.server}`];
       }),

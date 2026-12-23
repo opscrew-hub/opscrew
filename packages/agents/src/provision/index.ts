@@ -45,6 +45,12 @@ export {
 } from "./git-platform";
 export { type MoveInProgress, moveInProgress, requireNoMoveInProgress } from "./guard";
 export {
+  mailReplaceLines,
+  mailServerRest,
+  type PendingMailPlan,
+  pendingMailPlans,
+} from "./mail-outcome";
+export {
   applyOwnHostPlan,
   desiredHost,
   ensurePortainerPassword,
@@ -138,6 +144,7 @@ export {
 export type {
   CloudflareApi,
   GitHubApi,
+  MailServerOutcome,
   OwnServerServices,
   ProvisionOptions,
   ProvisionResult,

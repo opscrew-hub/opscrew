@@ -3,6 +3,7 @@
  * read once with the command its hints name, the repository with every call a rollback makes, and
  * the checks of its plan that need no network.
  */
+
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, isServerlessProvider, readArtifact } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
@@ -13,6 +14,7 @@ import { requireOnGitHub } from "../promote/platforms";
 import { githubRepository, NOTHING_CHANGED, type PromoteRepository } from "../promote/shared";
 import { moveInProgress } from "../provision/guard";
 import { hasDeployment } from "../shared";
+import { refuseMailServer } from "../shared/mail-server";
 import type { RollbackGitHubApi, RollbackOptions, RollbackServices } from "./index";
 
 /** One run of `opscrew rollback`, on the environment its deps belong to. */
@@ -51,6 +53,12 @@ export function rollbackRepository(
  */
 export async function rollbackRun(deps: PhaseDeps, options: RollbackOptions): Promise<RollbackRun> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  refuseMailServer(
+    plan,
+    "opscrew rollback",
+    "an older mailcow can't be trusted to read a newer one's data",
+    "See what runs with `opscrew status`. If an update of mailcow went wrong, follow mailcow's own guide.",
+  );
   const environment = deps.paths.environment;
   const flags = `${await appFlag(deps.paths.root, deps.paths.app)} --env ${environment}`;
   const command = `opscrew rollback${flags}`;

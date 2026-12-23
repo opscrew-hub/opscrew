@@ -12,6 +12,7 @@ export {
 } from "./connect-ds";
 export { type ComparableRecord, recordsMissingFromZone, sameRecordContent } from "./connect-plan";
 export type * from "./connect-types";
+export { mailRecordWords } from "./mail-dns";
 export { domainStatus, setDomainAutoRenew } from "./manage";
 export { type DomainRegistrar, findDomainRegistrar } from "./registrar-lookup";
 export {

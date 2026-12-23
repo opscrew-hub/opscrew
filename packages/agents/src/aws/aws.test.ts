@@ -2157,6 +2157,55 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     }
   });
 
+  it("drift names a changed setting of ECS autoscaling and of the load balancer (100)", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      setFlags: [
+        "compute.minCopies=1",
+        "compute.maxCopies=4",
+        "compute.cpuTargetPercent=70",
+        "pins.budgetCapUsd=200",
+      ],
+      allowWorkspaceFallback: true,
+    });
+    const changed = (type: string, name: string, attributes: string[]) => ({
+      address: `${type}.${name}`,
+      type,
+      name,
+      provider: "registry.opentofu.org/hashicorp/aws",
+      action: "update" as const,
+      attributes,
+    });
+    const found = [
+      changed("aws_appautoscaling_target", "app", ["max_capacity"]),
+      changed("aws_appautoscaling_policy", "app_cpu", [
+        "target_tracking_scaling_policy_configuration",
+      ]),
+      changed("aws_lb_target_group", "app", ["health_check"]),
+    ];
+    const engine = fakeEngine();
+    const planned = engine.plan;
+    engine.plan = async (dir, planFile, options) => ({
+      ...(await planned(dir, planFile, options)),
+      changes: [],
+      drift: found,
+    });
+    const drift = await runAwsDrift(deps, {
+      plan: designed.plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+    });
+    expect(drift.driftedResources).toBe(3);
+    expect(drift.changedSettings).toEqual([
+      "aws_appautoscaling_target.app: max_capacity changed",
+      "aws_appautoscaling_policy.app_cpu: target_tracking_scaling_policy_configuration changed",
+      "aws_lb_target_group.app: health_check changed",
+    ]);
+  });
+
   it("058 ECS autoscaling: refuses over-cap designs, records bounds & who-can-exceed in design/approval, and requires allowDestroy + typed phrase when scale-in is enabled (ADR 0042 D11)", async () => {
     const { deps } = await createTestDeps();
     await expect(

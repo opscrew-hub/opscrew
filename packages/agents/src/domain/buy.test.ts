@@ -8,6 +8,7 @@ import {
   buyable,
   domainProject,
   domainTestPlan,
+  mailPlan,
   TOKEN,
   testRequirements,
   usd,
@@ -1300,5 +1301,38 @@ describe("buyDomain: recording the domain in the project", () => {
       zone: DOMAIN,
       registration: { registrar: "cloudflare", dnssec: true },
     });
+  });
+});
+
+describe("buyDomain: a mail server (103)", () => {
+  it("refuses a domain that isn't the mail server's before it asks or changes anything", async () => {
+    const project = await domainProject({ plan: mailPlan() });
+    const { deps, handler, services } = await project.run();
+    const error = await caught(buyDomain(deps, { domain: DOMAIN, services }));
+    expect(error.message).toContain(`\`opscrew domain buy ${DOMAIN}\` does not work with one`);
+    expect(error.message).toContain("Nothing was changed.");
+    expect(error.hint).toContain("example.com");
+    expect(project.cf.events).toEqual([]);
+    expect(handler.requests).toEqual([]);
+  });
+
+  it("says how to finish a purchase started before the project became a mail server", async () => {
+    const project = await domainProject({ plan: mailPlan() });
+    const file = await project.writeRecord(
+      earlierRecord("2026-10-11T11:55:00.000Z", { outcome: "accepted" }),
+    );
+    const { deps, handler, services } = await project.run();
+    const error = await caught(buyDomain(deps, { domain: DOMAIN, services }));
+    expect(error.message).toContain(`\`opscrew domain buy ${DOMAIN}\` does not work with one`);
+    expect(error.hint).toContain(`started the purchase of ${DOMAIN}`);
+    expect(error.hint).toContain("does not buy it again");
+    expect(error.hint).toContain(`delete ${file}`);
+    expect(error.hint).toContain(`opscrew domain buy ${DOMAIN} --forget-pending-purchase`);
+    expect(project.cf.events).toEqual([]);
+    // The mail server's own domain waits for that purchase, and names the command above.
+    const other = await caught(buyDomain(deps, { domain: "example.com", services }));
+    expect(other.hint).toContain(`opscrew domain buy ${DOMAIN}`);
+    expect(await readRecord(file)).toMatchObject({ domain: DOMAIN, outcome: "accepted" });
+    expect(handler.requests).toEqual([]);
   });
 });

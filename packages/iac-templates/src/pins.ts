@@ -1086,6 +1086,22 @@ export const LINUXGSM_RELEASE = {
   commit: "9ca2e951c6e15d4db7184a60e1fd8a831b2cdb0f",
 } as const;
 
+/**
+ * mailcow's release (feature 103, D3): the tag and the commit it must name. mailcow has no release
+ * archive: its installer runs from a clone, which the `mailcow-install` host step checks against
+ * the commit before anything in it runs.
+ *
+ * When bumping it, read what the host steps rely on in the new release again
+ * (`packages/connectors/ssh-host/src/mailcow.ts`): `generate_config.sh`'s questions and settings,
+ * `docker-compose.yml`'s published ports, `data/web/json_api.php`'s `edit/admin`, `add/domain` and
+ * `get/dkim`, and the answers of `data/web/inc/triggers.admin.inc.php` to a login.
+ */
+export const MAILCOW = {
+  url: "https://github.com/mailcow/mailcow-dockerized",
+  tag: "2026-12a",
+  commit: "2dbcac6c142f57ee4f2e1ebb7f8fade0b1900be4",
+} as const;
+
 /** One file a platform's runner install downloads, checked against its SHA-256 before it is used. */
 export interface PlatformRunnerAsset {
   url: string;

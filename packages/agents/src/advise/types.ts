@@ -6,10 +6,11 @@ import type { DependabotAlerts, DependabotPull, IssueDates } from "@opscrew/conn
 import type { CheckResult, ComputeOffer, ProviderExtras, ProviderId } from "@opscrew/contracts";
 import type { DeployPlan, ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { z } from "zod";
-import type { SlotReading } from "../replica/readings";
+import type { ReplicationState, SlotReading } from "../replica/readings";
 import type { Credential } from "../rotate/inventory";
 import type { EmailDnsReading } from "../secure/email-dns";
 import type { ResourceReading } from "../status";
+import type { ControllerStateSummary, ServersOnDemand } from "../status/controllers";
 
 /**
  * The urgencies, most urgent first. `now`: about to break; `soon`: security findings, a filling
@@ -143,6 +144,24 @@ export const THRESHOLDS = Object.freeze({
   tokenDaysNow: 7,
   /** Postgres's share of a short server's memory (p95 of its container): its own server. */
   databaseShare: 0.5,
+  /** Never another copy with fewer days of history. */
+  minHistoryDaysToGrow: 1,
+  /** The share of a busy server's CPUs or memory that what fills it uses. */
+  workerShare: 0.5,
+  /** The load above the CPUs for less than this share of the period: a copy that can go. */
+  quietShare: 0.05,
+  /** The share of the days with more than one server's load: it rises through the day. */
+  loadedDays: 0.5,
+  /** At most this many such hours on one of those days: it falls again. */
+  loadedHoursADay: 18,
+  /** Autoscaling at its most copies for this many hours. */
+  autoscaleAtMostHours: 24,
+  /** Autoscaling on for this many days without starting or stopping a copy. */
+  autoscaleUnusedDays: 7,
+  /** Autoscaling refusing for this many minutes. */
+  autoscaleRefusingMinutes: 60,
+  /** A canary left running for this many days. */
+  canaryDays: 3,
   /** A session waiting for a lock this many seconds (`soon`). */
   dbBlockedSec: 30,
   /** A session waiting for a lock this many seconds (`now`). */
@@ -256,6 +275,8 @@ export interface ReplicaReading {
   standby: string;
   /** When it was read (ISO 8601). */
   at: string;
+  /** The standby's state at the primary; `notConnected` when none is connected. */
+  state: ReplicationState | "notConnected";
   /** OpsCrew's slot for the standby; absent when the primary has none. */
   slot?: SlotReading;
 }
@@ -270,8 +291,26 @@ export interface ServerHistory {
   loadOverCpus?: number;
   /** Absent for a disk that isn't filling. */
   diskFullInDays?: number;
+  /**
+   * Of `app` only, and only where servers on demand can be proposed: the server hours the web
+   * process needed beside one server's CPUs, each started hour of each server counted whole (up
+   * to the copies there are, at least one more).
+   */
+  extraCopyHours?: number;
+  /** Of `app` only, as {@link extraCopyHours}: the days with such an hour. */
+  extraCopyDays?: number;
+  /**
+   * Why these days can't show what is safe to take away, in words: they hold another size of this
+   * server, or other copies of what runs on it, than today's, or that isn't known. Absent when they
+   * do show it.
+   */
+  unsettled?: string;
   containers: {
     service: string;
+    /** How far back its figures go. */
+    days?: number;
+    /** The CPUs its containers used together at the 95th percentile (1 is one CPU). */
+    cpuP95?: number;
     memoryP95?: number;
     memoryMax?: number;
     limit?: number;
@@ -297,6 +336,28 @@ export interface PriceList {
   location: string;
   offers: ComputeOffer[];
   extras: ProviderExtras;
+}
+
+/** What the autoscaler on the app's server left there (feature 100). */
+export interface AutoscalerReading {
+  /** When it was read (ISO 8601). */
+  at: string;
+  /** Its state as `status` shows it; absent while it left none. */
+  controller?: ControllerStateSummary;
+  /** When its recipe was installed (ISO 8601). */
+  installedAt?: string;
+  /** That it refuses to act up to now: since when, why, and for which worker (none: the web copies). */
+  refusing?: { since: string; reason: string; worker?: string };
+}
+
+/** A canary release that takes a share of the visitors on the app's server. */
+export interface CanaryReading {
+  /** When it was read (ISO 8601). */
+  at: string;
+  /** The share of the visitors it gets, in percent. */
+  percent: number;
+  /** When its container was created (ISO 8601). */
+  startedAt: string;
 }
 
 /** Everything advise's rules read, gathered once per run. */
@@ -335,6 +396,12 @@ export interface Readings {
   databases?: DatabaseReading[];
   /** Each streaming standby as its primary reports it (057); absent when there is none read. */
   replicas?: ReplicaReading[];
+  /** The autoscaler's state and log, when the plan scales copies and it was read (feature 100). */
+  autoscaler?: AutoscalerReading;
+  /** The canary that runs on the app's server; absent without one (or not read). */
+  canary?: CanaryReading;
+  /** True when OpsCrew can create servers on demand (`ON_DEMAND_BUILT`). */
+  onDemand?: boolean;
   /** What couldn't be read, each with why. */
   notRead: string[];
   /**
@@ -359,4 +426,6 @@ export interface AdviceReport {
    * 14 days of figures would let advise also propose a smaller server.
    */
   suggestMonitoring: boolean;
+  /** The servers autoscaling created that run now, and what they cost; absent without any pool. */
+  onDemand?: ServersOnDemand;
 }

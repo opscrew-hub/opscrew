@@ -69,8 +69,8 @@ if [ "$1" = "inspect" ]; then
     "{{.State.Running}}") echo "$running" ;;
     "{{.Config.Image}}") echo "$image" ;;
     "{{.Name}}") echo "$name" ;;
-    "{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}")
-      echo "$running|$image|$restarts|$name" ;;
+    "{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}|{{.Created}}")
+      echo "$running|$image|$restarts|$name|2026-12-01T10:00:00.123456789Z" ;;
     *) echo "$name" ;;
   esac
   exit 0
@@ -355,6 +355,7 @@ describe.skipIf(!BASH_AVAILABLE)(
         canaryImage: DIGEST_A,
         canaryRestarts: 0,
         canaryContainer: "shop-canary-1",
+        canaryCreatedAt: "2026-12-01T10:00:00.123Z",
         activeTargets: ["shop-app-1:3000"],
         rolloutEnabled: true,
         rolloutPercentage: 10,

@@ -9,6 +9,7 @@ import { probePrivilege } from "@opscrew/connector-ssh-host";
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, listText } from "@opscrew/core";
 import {
+  createsServers,
   IMAGES,
   NATIVE_GAME_LOOPBACK,
   nativeLocalServices,
@@ -47,6 +48,36 @@ import { ownServerHardening } from "./own";
 import { serverFirewallCheck } from "./server-firewall";
 import { serverServiceChecks, servicePorts } from "./services";
 
+/** mailcow manages the server's firewall rules itself and does not work beside ufw (103). */
+function besideMailcow(check: HostCheck): HostCheck {
+  if (check.id !== "ufw") return check;
+  const title = "ufw is off beside mailcow";
+  return {
+    ...check,
+    title,
+    evaluate: (result) =>
+      result.exitCode === 0
+        ? checkResult(
+            check.id,
+            title,
+            check.severity,
+            "fail",
+            "ufw is on, and mailcow does not work beside it.",
+            {
+              remediation:
+                "Turn it off on the server with `sudo ufw disable`; a firewall of your provider can stay.",
+            },
+          )
+        : checkResult(
+            check.id,
+            title,
+            check.severity,
+            "pass",
+            "ufw is off: mailcow manages the server's firewall rules itself.",
+          ),
+  };
+}
+
 /**
  * `secure`'s host checks on server `server` of `plan`: the hardening checks (on a server the user
  * owns, with what its last setup accepts, `hardening`), on a server whose provider has no cloud
@@ -68,12 +99,14 @@ export function hostChecksFor(
           .filter((entry) => entry.protocol === "tcp")
           .map((entry) => entry.port)
       : [];
-  return [
-    ...(hardening === undefined
+  const hardeningChecks =
+    hardening === undefined
       ? cloudHostChecks(publicTcpPorts)
       : ownServerHostChecks(
           publicTcpPorts.length > 0 ? { ...hardening, publicTcpPorts } : hardening,
-        )),
+        );
+  return [
+    ...(plan.mailServer === undefined ? hardeningChecks : hardeningChecks.map(besideMailcow)),
     ...(firewall === undefined ? [] : [firewall]),
     ...(plan.environment?.previews === undefined ? serverServiceChecks(plan, server) : []),
   ];
@@ -198,6 +231,23 @@ export async function extraServerChecks(
     probes.push(...outside.map((check) => onExtraServer(check, server)));
   }
   return { hostChecks, probes, hosts };
+}
+
+/**
+ * What `secure` says of the servers autoscaling creates (feature 100, `poolMode: "on-demand"`): it
+ * doesn't look at them, and why. Nothing for a plan without such a pool.
+ */
+export function onDemandServersNote(plan: Pick<DeployPlan, "scaling">): CheckResult[] {
+  if (!createsServers(plan)) return [];
+  return [
+    checkResult(
+      "servers-on-demand",
+      "Servers on demand",
+      "info",
+      "skip",
+      "`opscrew secure` doesn't look at the servers autoscaling creates: they come and go with the load, hold no data, and autoscaling deletes each one and makes a new one instead. `opscrew status` shows how many run now.",
+    ),
+  ];
 }
 
 /** A private address with the member it is: `server app (10.200.4.1)`, `device laptop (…)`. */

@@ -16,6 +16,7 @@
  * - **SFTP hosts, Cloudflare's hosting, GitHub Pages:** refused with the reason, before any change.
  * Nothing it prints, audits or asks holds a password, a key, an address or a value.
  */
+
 import type { CommandResult } from "@opscrew/contracts";
 import { canonicalJson, errorMessage, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
@@ -50,6 +51,7 @@ import { requireNoGameMigration } from "../game-migrate";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
 import { shortDigest } from "../rollback/versions";
+import { refuseMailDrill } from "../shared/mail-server";
 import { storageServerOf } from "../storage-server/provision";
 import {
   drillApprovalLines,
@@ -746,6 +748,7 @@ export async function drillSnapshot(
   const run = await snapshotRun(deps, services);
   const { plan, environment } = run;
   requireNoGameMigration(plan, `opscrew snapshot drill${run.flags}`, { flags: run.flags });
+  refuseMailDrill(plan, `opscrew restore --drill${run.flags}`, run.flags);
   if (isHostingTarget(plan.target)) {
     if (plan.target.panel === "sftp") {
       throw new OpsCrewError(

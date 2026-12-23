@@ -16,6 +16,7 @@ import {
   type BeszelSettings,
   type DeployPlan,
   type GrafanaCloudSettings,
+  MAIL_SERVER_ALONE,
   type Money,
   monitoringOf,
   type Observability,
@@ -51,6 +52,7 @@ import {
 } from "../provision/own";
 import { monitoringPassword, monitoringValues } from "../provision/secrets";
 import { approveAndApplyHostPlan, hasDeployment } from "../shared";
+import { refuseMailServer } from "../shared/mail-server";
 import { connectAndInspectOwnServer } from "../shared/own-server";
 import type { HostChangeResult } from "../shared/tunnel-connections";
 import { requireNoOtherApps } from "../shares/guard";
@@ -927,6 +929,12 @@ export async function addonEnable(
 ): Promise<AddonResult> {
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const command = `opscrew addon enable ${kind}${flag}`;
+  refuseMailServer(
+    plan,
+    `opscrew addon enable ${kind}`,
+    MAIL_SERVER_ALONE,
+    "Turn it on from the repository of another app, on that app's server.",
+  );
   if (kind === "headscale") {
     const res = await headscaleEnable(deps, plan, {
       ...(options.hostname === undefined ? {} : { hostname: options.hostname }),

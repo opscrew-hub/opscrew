@@ -25,6 +25,21 @@ describe("the recovery copy's files", () => {
     expect(Object.keys(files).sort()).toEqual(["home/preview_key", "home/preview_key.pub"]);
   });
 
+  it("hold a mail server's passwords, private at 0600 and masked one by one (103)", async () => {
+    const deps = await createTestPhaseDeps();
+    const path = "home/mailcow_secrets.json";
+    expect(isCopyPath(path)).toBe(true);
+    expect(fileMode(path)).toBe(0o600);
+    const adminPassword = fakeSecret("generic-password", "mailcow-admin");
+    const file = localPath(deps.paths, path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify({ adminPassword }));
+    const files = await readLocalFiles(deps.paths, deps.redactor);
+    expect(Object.keys(files)).toEqual([path]);
+    registerGeneratedValues(deps.redactor, files, new Set());
+    expect(deps.redactor.redact(`it is ${adminPassword}`)).not.toContain(adminPassword);
+  });
+
   it("hold the hosting account's record, which lists what OpsCrew made there (027)", async () => {
     const deps = await createTestPhaseDeps();
     expect(isCopyPath("state/hosting.json")).toBe(true);

@@ -3,19 +3,11 @@
  * (`app.servers` empty) and shows sustained high load, sustained web memory pressure, or hits the
  * largest single-server tier under load/memory pressure, propose adding a second web server via
  * `app.servers` when stateless-ready, or list the concrete local-state blockers to resolve first.
+ * When its workers are what fills the server, another copy of the worker instead (feature 100).
  * Read-only.
  */
 import { plural } from "@opscrew/core";
-import {
-  APP_SERVER,
-  type DeployPlan,
-  isServerlessProvider,
-  onOneServer,
-  type ProjectFacts,
-  postgresPooler,
-  serversRunning,
-  serviceOf,
-} from "@opscrew/plan-schema";
+import { APP_SERVER, postgresPooler, serversRunning, serviceOf } from "@opscrew/plan-schema";
 import { cheapestServerOffer } from "../../design/servers";
 import {
   type Basis,
@@ -25,6 +17,8 @@ import {
   type ServerReadings,
   THRESHOLDS,
 } from "../types";
+import { copyGroups, fillerOf, oneMoreServer } from "./copies";
+import { anotherWorkerCopy, canHaveCopies } from "./growth";
 import {
   cloudServers,
   historyBasis,
@@ -35,48 +29,10 @@ import {
   percent,
   percentAbove,
   readingBasis,
-  withoutStop,
 } from "./shared";
+import { statelessBlockers, webCopyBlockers } from "./stateless";
 
 const GIB = 1024 ** 3;
-
-/** Concrete local-state blockers preventing safe multi-server web scaling (`app.servers`). */
-export function statelessBlockers(
-  plan: Pick<DeployPlan, "storage"> & Partial<Pick<DeployPlan, "companions">>,
-  facts: Pick<ProjectFacts, "statelessIssues"> | undefined,
-): string[] {
-  const blockers: string[] = [];
-  if (plan.storage?.sqlite !== undefined) {
-    blockers.push(
-      `Local SQLite database (${plan.storage.sqlite.dir}) cannot be shared across multiple web servers: migrate to PostgreSQL or another networked database first`,
-    );
-  }
-  if (plan.storage?.files !== undefined) {
-    blockers.push(
-      `Local persistent files folder (${plan.storage.files.dir}) is bound to one server: move uploads/files to S3-compatible object storage first`,
-    );
-  }
-  for (const volume of plan.storage?.volumes ?? []) {
-    blockers.push(
-      `Local persistent volume ${volume.name} (${volume.dir}) is bound to one server: move shared data to S3-compatible object storage or a networked service first`,
-    );
-  }
-  for (const companion of (plan.companions ?? []).filter((c) => c.enabled)) {
-    blockers.push(
-      `Companion container ${companion.name} runs on a single host and cannot be scaled out with app.servers`,
-    );
-  }
-  for (const issue of facts?.statelessIssues ?? []) {
-    const label = issue.kind === "local-sessions" ? "Local sessions" : "Local file uploads";
-    const where = issue.file === undefined ? "" : ` in ${issue.file}`;
-    blockers.push(
-      withoutStop(
-        `${label} (${issue.framework}${where}): ${withoutStop(issue.evidence)}. ${issue.remediation}`,
-      ),
-    );
-  }
-  return blockers;
-}
 
 /** Memory in use share on `figures` (14-day p95 when available, else the one reading). */
 function serverMemoryShare(figures: ServerReadings): { share: number; basis: Basis } | undefined {
@@ -116,14 +72,7 @@ function atSingleServerCeiling(
  */
 export function scalingRules(readings: Readings): Proposal[] {
   const { plan, flags } = readings;
-  if (
-    isServerlessProvider(plan.target.provider) ||
-    !onOneServer(plan.target.provider) ||
-    plan.environment?.previews !== undefined ||
-    serversRunning(plan, APP_SERVER).length > 1
-  ) {
-    return [];
-  }
+  if (!canHaveCopies(readings) || serversRunning(plan, APP_SERVER).length > 1) return [];
   const figures = readings.servers[APP_SERVER];
   if (figures === undefined) return [];
 
@@ -215,9 +164,31 @@ export function scalingRules(readings: Readings): Proposal[] {
     }
   }
 
-  if (pressureReasons.length === 0) return [];
+  // 4. What fills the server: a second web server would hardly relieve it of anything else.
+  const [web] = copyGroups(plan);
+  const filler = fillerOf(readings, APP_SERVER);
+  if (filler?.kind === "services") return [];
+  if (filler?.kind === "worker") {
+    const { group, reason } = filler;
+    // One that must run alone has no copy to add; one with several is `growthRules`'.
+    if (group === undefined || group.scaled || group.servers.length > 1) return [];
+    const short: Reason[] =
+      pressureReasons.length > 0 || history?.memoryP95 === undefined
+        ? []
+        : [
+            {
+              text: `Memory in use at the 95th percentile is above ${percent(THRESHOLDS.memoryHigh)} of server ${APP_SERVER}`,
+              figure: percentAbove(history.memoryP95),
+              basis: historyBasis(history),
+            },
+          ];
+    return [anotherWorkerCopy(readings, group, [...pressureReasons, ...short, reason])];
+  }
 
-  const blockers = statelessBlockers(plan, readings.facts);
+  if (pressureReasons.length === 0 || web === undefined) return [];
+
+  const blockers = webCopyBlockers(plan, readings.facts);
+  const stateful = statelessBlockers(plan, readings.facts).length === blockers.length;
   if (blockers.length > 0) {
     return [
       {
@@ -225,11 +196,13 @@ export function scalingRules(readings: Readings): Proposal[] {
         category: "size",
         urgency: "when-convenient",
         server: APP_SERVER,
-        title: "Make the app stateless before adding another web server",
+        title: stateful
+          ? "Make the app stateless before adding another web server"
+          : "What keeps the app on one server comes before another web server",
         reasons: [...pressureReasons, ...blockers.map((text): Reason => ({ text, basis: PLAN }))],
         apply: {
           kind: "manual",
-          text: `Resolve the local-state blockers above, run \`opscrew analyze\`, then add a second server under \`servers\` and \`app.servers\` in opscrew/plan.yaml and run \`opscrew design${flags}\``,
+          text: `Resolve what is listed above, run \`opscrew analyze\`, then add a second server under \`servers\` and \`app.servers\` in opscrew/plan.yaml and run \`opscrew design${flags}\``,
         },
       },
     ];
@@ -245,6 +218,7 @@ export function scalingRules(readings: Readings): Proposal[] {
           },
         ]
       : [];
+  const more = oneMoreServer(readings, web);
 
   return [
     {
@@ -260,7 +234,9 @@ export function scalingRules(readings: Readings): Proposal[] {
           basis: PLAN,
         },
         ...poolerNote,
+        ...more.reasons,
       ],
+      ...(more.price === undefined ? {} : { price: more.price }),
       apply: {
         kind: "manual",
         text: `Add a server (for example \`web2\`) under \`servers\` and list it under \`app.servers\` in opscrew/plan.yaml, then run \`opscrew design${flags}\` and \`opscrew provision${flags}\``,
