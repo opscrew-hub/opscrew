@@ -2,6 +2,7 @@ import { join, posix } from "node:path";
 import { isRecord, readTextIfExists } from "@opscrew/core";
 import { normalizeAppDir } from "./app-dir";
 import { listProjectFiles } from "./files";
+import { detectFrameworks } from "./frameworks";
 import { findDependency, parseJson, type ReadText, readUnits } from "./manifests";
 import { basenameRel, depthOf, dirnameRel, isWithin, joinRel, relativeTo } from "./paths";
 import { parseJsonc } from "./release/context";
@@ -15,7 +16,7 @@ export type DetectedJsRuntime = "bun" | "deno" | "node";
 
 /**
  * A fact that names a runtime. `start-script` and `dev-script` are package.json's
- * scripts (without a `start`, `start-script` is `start:prod` or `serve`),
+ * scripts (`start-script` is `start`, `start:prod` or `serve`),
  * `deno-task` is `deno.json`'s `start` task; `fresh`, `oak` and `hono` are the Deno builds of those
  * frameworks, imported by the app's code; `package.json` alone stands for Node.js, the default.
  */
@@ -62,8 +63,8 @@ export interface JsRuntimeSignals {
   entry?: string;
 }
 
-/** Scripts that start an app in production when it has no `start`, the likeliest first. */
-const PRODUCTION_SCRIPTS = ["start:prod", "serve"];
+/** Scripts that start an app in production, the likeliest first. */
+const PRODUCTION_SCRIPTS = ["start", "start:prod", "serve"];
 const DENO_CONFIGS = ["deno.json", "deno.jsonc"];
 const BUN_LOCKFILES = ["bun.lock", "bun.lockb"];
 
@@ -86,12 +87,13 @@ const DENO_SERVE = /\bDeno\.serve\s*[(<]/;
  * repository root), read from the app's folder when it has a package.json or `deno.json`, else from
  * the repository root. Lockfiles and version files may also be at the root.
  *
- * A `start` script decides (without one, `start:prod` or `serve`) when what it runs is certain.
- * Otherwise the markers of Deno and then Bun do, and an app with neither runs on Node.js. Elysia
- * is a marker only when the app's code imports more than its types and the app doesn't run on
- * Node.js, by its adapter or its dev script. Next to a package.json, `deno.json` and `deno.lock` may only be
- * tooling, so they need a `start` task that runs Deno, or code for Deno. A Bun lockfile only means
- * that Bun installs the packages.
+ * The first of the scripts `start`, `start:prod` and `serve` that is certain to run one decides.
+ * Otherwise a framework with its own Node.js server (Next.js) runs on Node.js, unless a Deno task
+ * starts it. For other apps the markers of Deno and then Bun decide, and an app with neither runs
+ * on Node.js. Elysia is a marker only when the app's code imports more than its types and the app
+ * doesn't run on Node.js, by its adapter or its dev script. Next to a package.json, `deno.json`
+ * and `deno.lock` may only be tooling, so they need a `start` task that runs Deno, or code for
+ * Deno. A Bun lockfile only means that Bun installs the packages.
  */
 export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRuntimeSignals> {
   const dir = normalizeAppDir(appDir);
@@ -115,12 +117,10 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
     tasks: denoTasks(config),
   };
 
-  // Without a `start` script, another production one, when what it runs is certain.
+  // The first production script that is certain (`nest start` isn't, `node dist/main` is).
   const startName =
-    commands.scripts.start !== undefined
-      ? "start"
-      : PRODUCTION_SCRIPTS.find((name) => runs(commands.scripts[name], commands).runtime);
-  const scriptStart = startName === undefined ? undefined : commands.scripts[startName];
+    PRODUCTION_SCRIPTS.find((name) => runs(commands.scripts[name], commands).runtime) ?? "start";
+  const scriptStart = commands.scripts[startName];
   const taskStart = commands.tasks.start;
   const script = runs(scriptStart, commands);
   const task = runs(taskStart, commands);
@@ -166,8 +166,15 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
     unit === undefined
       ? deno.length + denoFiles.length > 0
       : deno.length > code.deno.length || (code.deno.length > 0 && denoFiles.length > 0);
+  // Next.js and the like serve their app on Node.js, with an Elysia route or `engines.bun` too.
+  const nodeFramework =
+    unit !== undefined &&
+    detectFrameworks(unit).some(
+      ({ name, role }) => role === "ssr" || role === "astro" || name === "redwood",
+    );
   const runtime =
     script.runtime ??
+    (nodeFramework ? (task.runtime === "deno" ? "deno" : "node") : undefined) ??
     (isDeno ? "deno" : bun.length > 0 ? "bun" : unit === undefined ? undefined : "node");
   if (runtime === undefined) return { signals: [] };
 
@@ -192,12 +199,16 @@ export async function detectJsRuntime(root: string, appDir = "."): Promise<JsRun
   if (useTask && configFile !== undefined) found.start = { command: taskStart, file: configFile };
   else if (scriptStart !== undefined) found.start = { command: scriptStart, file: packageFile };
 
-  const named = [useTask ? task : script, dev].find(
+  const written = [useTask ? task : script, dev].find(
     (run) => run.runtime === runtime && run.file !== undefined,
   )?.file;
+  const named = written === undefined ? undefined : entryFile(folder, written, files);
+  // `node .` runs package.json's `main` when it has one.
+  const wholeFolder = written !== undefined && inRepo(folder, written) === inRepo(folder, ".");
   const entry =
-    (named === undefined ? undefined : entryFile(folder, named, files)) ??
+    (wholeFolder ? undefined : named) ??
     (await packageEntry(packageFile, read, files)) ??
+    named ??
     (runtime === "node" ? undefined : code[runtime].find(startsServer)?.file) ??
     (runtime === "deno" ? code.deno[0]?.file : undefined);
   if (entry !== undefined) found.entry = entry;
@@ -359,8 +370,8 @@ const TOOLING = new Set(
 
 /**
  * What `command` runs, when that is certain: its last part (`build && node server.js`), through the
- * package scripts and Deno tasks it names (`seen`, those already followed) and `--` or `npx` before
- * Bun. Any other command, a package's own (`next start`) included, gives no runtime.
+ * package scripts and Deno tasks it names (`seen`, those already followed), a wrapper's `--`,
+ * `dotenv`, `env-cmd`, and `npx` before Bun or a Node.js program. Any other command, a package's own (`next start`) included, gives no runtime.
  */
 function runs(
   command: string | undefined,
@@ -402,9 +413,13 @@ function runsWords(all: readonly string[], commands: Commands, seen: ReadonlySet
   }
   switch (program) {
     case "deno": {
-      const [first] = positional(args);
+      const [first, name] = positional(args);
       if (first !== undefined && TOOLING.has(first)) return {};
-      if (first === "task") return on("deno", taskFile(args, follow));
+      if (first === "task") {
+        // package.json's script of that name runs only when `deno.json` has no such task.
+        const kind = name !== undefined && commands.tasks[name] !== undefined ? "tasks" : "scripts";
+        return on("deno", follow(kind, name).file);
+      }
       return on("deno", fileIn(positional(args)));
     }
     case "bun":
@@ -430,14 +445,22 @@ function runsWords(all: readonly string[], commands: Commands, seen: ReadonlySet
       return follow("scripts", first === "run" ? second : first);
     }
     case "npx": {
-      const bun = args.findIndex((word) => !word.startsWith("-"));
-      return /^bun(?:@|$)/.test(args[bun] ?? "")
-        ? runsWords(["bun", ...args.slice(bun + 1)], commands, seen)
+      const at = args.findIndex((word) => !word.startsWith("-"));
+      const name = args[at]?.replace(/@.*$/, "") ?? "";
+      return name === "bun" || NODE_PROGRAMS.has(name)
+        ? runsWords([name, ...args.slice(at + 1)], commands, seen)
         : {};
     }
     default: {
       const inner = args.indexOf("--");
-      return inner === -1 ? {} : runsWords(args.slice(inner + 1), commands, seen);
+      if (inner !== -1) return runsWords(args.slice(inner + 1), commands, seen);
+      if (program !== "dotenv" && program !== "env-cmd") return {};
+      // `dotenv -e .env node server.js`: the command starts at the first word that isn't a flag or
+      // may be one's value.
+      const at = args.findIndex(
+        (word, index) => !word.startsWith("-") && !/^-[^=]*$/.test(args[index - 1] ?? ""),
+      );
+      return at === -1 ? {} : runsWords(args.slice(at), commands, seen);
     }
   }
 }
@@ -448,15 +471,6 @@ const isFile = (word: string) =>
 /** The file among `words`: the first script, else the first path without an extension. */
 const fileIn = (words: readonly string[]) =>
   words.find((word) => SCRIPT_FILE.test(word) && !REMOTE.test(word)) ?? words.find(isFile);
-
-/** The file a `deno task <name>` runs, from `deno.json`'s task, else package.json's script. */
-function taskFile(
-  args: readonly string[],
-  follow: (kind: keyof Commands, name: string | undefined) => Run,
-): string | undefined {
-  const [, name] = positional(args);
-  return follow("tasks", name).file ?? follow("scripts", name).file;
-}
 
 /**
  * The file or package script `bun` is given: the first word that isn't a flag. One after a flag may
@@ -487,8 +501,8 @@ function inRepo(folder: string, file: string): string | undefined {
 function entryFile(folder: string, file: string, files: ReadonlySet<string>): string | undefined {
   const path = inRepo(folder, file)?.replace(/\/$/, "");
   if (path === undefined || SCRIPT_FILE.test(path)) return path;
-  return ["", "/index"]
-    .flatMap((name) => ["ts", "tsx", "js", "mjs", "mts"].map((ext) => `${path}${name}.${ext}`))
+  return [path, joinRel(path, "index")]
+    .flatMap((name) => ["ts", "tsx", "js", "mjs", "mts"].map((ext) => `${name}.${ext}`))
     .find((candidate) => files.has(candidate));
 }
 

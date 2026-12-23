@@ -306,6 +306,17 @@ describe("Deno", () => {
     expect(found.entry).toBe("main.ts");
   });
 
+  it("follows a long chain of tasks that package.json also has, once each", async () => {
+    const chain = Object.fromEntries(
+      Array.from({ length: 40 }, (_, i) => [i === 0 ? "start" : `t${i}`, `deno task t${i + 1}`]),
+    );
+    const found = await runtimeOf({
+      "package.json": pkg({ scripts: chain }),
+      "deno.json": json({ tasks: chain }),
+    });
+    expect(found.runtime).toBe("deno");
+  });
+
   it("reads a package.json start script that runs Deno", async () => {
     const found = await runtimeOf({
       "package.json": pkg({ scripts: { start: "deno run -A npm:srvx" } }),
@@ -394,6 +405,76 @@ describe("Node.js", () => {
       "supabase/functions/hello/index.ts": "Deno.serve(() => new Response());\n",
     });
     expect(found.runtime).toBe("node");
+  });
+
+  it("stays Node for a framework with its own Node server, whatever its markers", async () => {
+    const api = 'import { Elysia } from "elysia";\nexport const app = new Elysia();\n';
+    const cases: [object, string, string][] = [
+      [{ dependencies: { next: "16", elysia: "1" } }, "next start", "app/api/route.ts"],
+      [
+        { dependencies: { astro: "5", elysia: "1" } },
+        "astro preview",
+        "src/pages/api/[...slugs].ts",
+      ],
+      [{ dependencies: { next: "16" }, engines: { bun: "1" } }, "next start", "app/page.tsx"],
+      [{ devDependencies: { "@sveltejs/kit": "2" }, engines: { bun: "1" } }, "./run", "src/a.ts"],
+    ];
+    for (const [fields, start, file] of cases) {
+      const text = file === "app/page.tsx" ? "export default () => null;\n" : api;
+      const found = await runtimeOf({
+        "package.json": pkg({ ...fields, scripts: { start } }),
+        [file]: text,
+      });
+      expect(found.runtime, `${start} ${file}`).toBe("node");
+      expect(markers(found)).toEqual(["package.json"]);
+    }
+    for (const [start, runtime] of [
+      ["bun --bun next start", "bun"],
+      ["deno run -A npm:next start", "deno"],
+    ] as const) {
+      const files = { "package.json": pkg({ dependencies: { next: "16" }, scripts: { start } }) };
+      expect((await runtimeOf(files)).runtime, start).toBe(runtime);
+    }
+  });
+
+  it("takes the first production script that is certain, past a start that isn't", async () => {
+    const found = await runtimeOf({
+      "package.json": pkg({
+        scripts: { start: "nest start", "start:prod": "node dist/main", serve: "bun a.ts" },
+        dependencies: { "@nestjs/core": "11" },
+        engines: { bun: "1" },
+      }),
+    });
+    expect(found.runtime).toBe("node");
+    expect(found.start).toEqual({ command: "node dist/main", file: "package.json" });
+  });
+
+  it("reads a Node program behind npx, dotenv and env-cmd", async () => {
+    for (const start of [
+      "npx tsx src/index.ts",
+      "npx --yes tsx@4 src/index.ts",
+      "dotenv -e .env node src/index.ts",
+      "env-cmd -f .env tsx src/index.ts",
+    ]) {
+      const found = await runtimeOf({ "package.json": pkg({ scripts: { start } }) });
+      expect(markers(found), start).toEqual(["start-script"]);
+      expect(found.runtime, start).toBe("node");
+      expect(found.entry, start).toBe("src/index.ts");
+    }
+  });
+
+  it("finds the entry of `node .` and `bun .` in the app's root", async () => {
+    for (const runtime of ["node", "bun"]) {
+      const scripts = { start: `${runtime} .` };
+      const files = { "index.js": "", "server.js": "" };
+      const plain = await runtimeOf({ ...files, "package.json": pkg({ scripts }) });
+      expect(plain, runtime).toMatchObject({ runtime, entry: "index.js" });
+      const main = await runtimeOf({
+        ...files,
+        "package.json": pkg({ scripts, main: "server.js" }),
+      });
+      expect(main.entry, runtime).toBe("server.js");
+    }
   });
 
   it("ends on scripts that call each other", async () => {
