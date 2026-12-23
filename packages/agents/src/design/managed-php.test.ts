@@ -403,6 +403,36 @@ describe("design's notes on a PHP runtime on a managed cloud (T8309)", () => {
     }
   });
 
+  it("leaves Swoole and RoadRunner the seconds they take to stop inside the stop grace", () => {
+    const on = (phpRuntime: string, phpRequestTimeoutSeconds?: number) =>
+      managedPhpNotes({
+        cloud: "azure",
+        compute: "container-apps",
+        build: {
+          phpRuntime,
+          ...(phpRequestTimeoutSeconds === undefined ? {} : { phpRequestTimeoutSeconds }),
+        },
+        facts: S3_LARAVEL,
+        file: FILE,
+      });
+    for (const [runtime, title] of [
+      ["swoole", "Swoole"],
+      ["roadrunner", "RoadRunner"],
+    ] as const) {
+      expect(on(runtime)).toMatchObject({
+        timeout: { timeoutSeconds: 28, lowered: true },
+        lines: [
+          `PHP requests may run at most 28 seconds here, not the 60-second default: Container Apps gives a stopping container at most 30 seconds to finish its requests, and ${title} takes up to 2 seconds of that to stop. To choose another limit, set app.build.phpRequestTimeoutSeconds in opscrew/declared.yaml, or --set build.phpRequestTimeoutSeconds=<seconds> (28 or less).`,
+        ],
+        warnings: [],
+      });
+      expect(on(runtime, 28).warnings).toEqual([]);
+      expect(on(runtime, 30).warnings).toEqual([
+        `Container Apps stops a container at most 30 seconds after SIGTERM, less than the 32 seconds ${title} needs (the 30-second request timeout of app.build.phpRequestTimeoutSeconds in ${FILE} and up to 2 seconds to stop): a request still running 28 seconds after the app is replaced or scaled in is cut off. To avoid it, lower app.build.phpRequestTimeoutSeconds in ${FILE} to 28.`,
+      ]);
+    }
+  });
+
   it("says plainly that the user supplies Symfony's DEFAULT_URI without a domain", () => {
     const symfony = { frameworks: [{ name: "symfony", path: "." }] };
     const input = {

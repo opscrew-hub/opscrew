@@ -93,7 +93,11 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
-import { checkCompiledRuntimeConfig, checkElixirRuntimeConfig } from "@opscrew/secops";
+import {
+  checkCompiledRuntimeConfig,
+  checkElixirRuntimeConfig,
+  untrackedFiles,
+} from "@opscrew/secops";
 import {
   compiledDockerAssetOptions,
   compiledRuntimeDockerfileOf,
@@ -265,7 +269,7 @@ import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./ho
 import { checkJsPlan, jsDockerfileWarning } from "./js-checks";
 import { designJsBuild, type JsAppSource, jsSetFlags, jsSettingsOf, readJsApp } from "./js-runtime";
 import { keptEdits } from "./kept-edits";
-import { checkNpmTokens, imageNpmTokens, NPM_TOKEN_FORM, untrackedFiles } from "./npm-tokens";
+import { checkNpmTokens, imageNpmTokens, NPM_TOKEN_FORM } from "./npm-tokens";
 import { buildDesignOptionSet, lowHeadroomText, minimumMonthlyCost } from "./options";
 import {
   buildOwnServerOption,

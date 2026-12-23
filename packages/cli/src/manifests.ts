@@ -7,6 +7,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { ProviderCredentials } from "@opscrew/contracts";
+import { PECL_EXTENSIONS } from "@opscrew/iac-templates";
 import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import {
   antigravityEntry,
@@ -222,7 +223,7 @@ function guideClouds(keep: (provider: CloudProvider) => boolean): string {
   );
 }
 
-/** Each generated Markdown block's text, from the registry (ADR 0041 D9). */
+/** Each generated Markdown block's text, from the registry (ADR 0041 D9) and the pins. */
 const BLOCKS = {
   /** The guide index's links to each provider's page. */
   "guide-links": () =>
@@ -266,6 +267,9 @@ const BLOCKS = {
   /** The providers that delete a server's whole-server snapshots with the server. */
   "server-bound-snapshot-clouds": () =>
     guideClouds((p) => !p.offering.serverSnapshotsOutliveServer),
+  /** The releases of Swoole and OpenSwoole the PHP image installs, from the pins. */
+  "swoole-versions": () =>
+    `Swoole ${PECL_EXTENSIONS.swoole.version} or OpenSwoole ${PECL_EXTENSIONS.openswoole.version}`,
 } satisfies Record<string, () => string>;
 
 /** The names of the generated Markdown blocks. */

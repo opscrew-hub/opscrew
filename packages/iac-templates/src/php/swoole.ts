@@ -5,9 +5,9 @@
  * The extension is compiled in a stage of its own from its PECL release tarball, which BuildKit
  * checks against the pinned SHA-256, with its pinned `configure` flags ({@link PECL_EXTENSIONS}),
  * the native curl hook among them; only the extension and the list of shared libraries it links
- * go on. The stage the app is built in and the final stage start
- * from PHP's CLI on Alpine, whose image keeps no compiler (the Debian one keeps its own), with
- * the app's extensions, pcntl, posix, OPcache and those libraries.
+ * go on. The stage the app is built in and the final stage start from PHP's CLI on Alpine, whose
+ * image keeps no compiler (the Debian one keeps its own), with the app's extensions, pcntl, posix,
+ * OPcache and those libraries.
  *
  * tini runs the shared entrypoint ({@link phpEntrypointSh}), which sizes the workers, builds
  * Laravel's caches and `exec`s {@link phpSwooleStartSh}: that writes the state file
@@ -140,6 +140,8 @@ export interface PhpSwooleOptions {
   env?: Readonly<Record<string, string>>;
   /** Finds the digest of a Node.js image OpsCrew has no pin for, for the front end's build. */
   resolveImageDigest?: ResolveImageDigest;
+  /** The settings files with a package registry's token, as `PhpBuildStagesOptions` has them. */
+  npmTokenFiles?: readonly string[];
 }
 
 /** The image {@link renderPhpSwooleImage} renders. */
@@ -209,6 +211,7 @@ export function renderPhpSwooleImage(options: PhpSwooleOptions): PhpSwooleImage 
     ...(options.resolveImageDigest === undefined
       ? {}
       : { resolveImageDigest: options.resolveImageDigest }),
+    ...(options.npmTokenFiles === undefined ? {} : { npmTokenFiles: options.npmTokenFiles }),
   });
   const image = PHP_RUNTIME_IMAGES[minor].cliAlpine.ref;
   const name = extension === "swoole" ? "Swoole" : "OpenSwoole";

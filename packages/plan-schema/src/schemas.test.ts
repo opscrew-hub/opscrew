@@ -2017,7 +2017,7 @@ describe("DeployPlan image build, deploy strategy, supply chain and deploy tags"
       webRoot?: string;
       githubToken?: boolean;
       phpExtensions?: string[];
-      phpRuntime?: "frankenphp" | "frankenphp-octane" | "php-fpm";
+      phpRuntime?: "frankenphp" | "frankenphp-octane" | "php-fpm" | "swoole" | "roadrunner";
       phpSwooleExtension?: "swoole" | "openswoole";
       phpVersion?: "8.2" | "8.3" | "8.4" | "8.5";
       phpWorkers?: number;

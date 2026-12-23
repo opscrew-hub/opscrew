@@ -91,6 +91,7 @@ WORKDIR /app
 RUN mkdir -p storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs && chown -R 10001:10001 storage
 ENV APP_CONFIG_CACHE=/tmp/laravel/config.php APP_ROUTES_CACHE=/tmp/laravel/routes.php APP_EVENTS_CACHE=/tmp/laravel/events.php VIEW_COMPILED_PATH=/tmp/laravel/views
 USER 10001:10001
+RUN [ -f /app/vendor/bin/roadrunner-worker ] || { echo "The app doesn't install laravel/octane, whose RoadRunner worker phpRuntime roadrunner runs: add it (composer require laravel/octane), or choose another phpRuntime." >&2; exit 1; }
 # After the app, so OpsCrew's .rr.yaml replaces the app's own; root's, as the rest of /app.
 COPY --from=opscrew-files / /
 EXPOSE 8080
