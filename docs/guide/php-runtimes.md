@@ -255,8 +255,12 @@ Every runtime on this page serves a Laravel app. Its production settings and its
 - **`env()` outside `config/`.** Once the configuration is cached, `env()` returns null
   everywhere but in `config/` files. OpsCrew warns about each file that calls it elsewhere.
 - **Views** are compiled in the build and copied into `/tmp/laravel/views` at start. With
-  `phpSkipPostAutoloadScripts: true` the app's packages are not discovered in the build, so the
-  views compile when they are first served.
+  `phpSkipPostAutoloadScripts: true` the build doesn't compile them, so they compile when they are
+  first served.
+- **`phpSkipPostAutoloadScripts: true` still registers the packages' service providers** in the
+  build, to write the lists of packages and providers Laravel reads at start. It never boots them.
+  A provider whose `register()` needs a secret or a database fails there: move that work to its
+  `boot()`.
 - **Trusted proxies.** Requests reach the app through OpsCrew's proxies. OpsCrew warns when the
   app's trusted proxies are not the private ranges those proxies use, and names the line to set.
 - **Workers, Horizon, the scheduler and the release command** run from the same image. They get
