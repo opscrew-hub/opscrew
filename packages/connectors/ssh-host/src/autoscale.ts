@@ -56,10 +56,10 @@ import {
 } from "./types";
 
 /** The autoscale script and units' version: a step never replaces a newer copy on the server. */
-export const AUTOSCALE_SCRIPT_VERSION = 3;
+export const AUTOSCALE_SCRIPT_VERSION = 4;
 
 /** The version installed for a recipe with workers (feature 100); the newest this CLI knows. */
-export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 4;
+export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 5;
 
 /** Default timer interval in seconds (ADR 0042 D1). */
 export const AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC = 60;
@@ -304,7 +304,7 @@ export function autoscaleTimerDropInText(app: string, timerIntervalSec: number):
  *
  * With `workers` (feature 100, version {@link AUTOSCALE_WORKERS_SCRIPT_VERSION}) the same run also
  * reads and scales the recipe's workers (`./autoscale-workers`), and skips every web and edge step
- * when the recipe has only workers; without the option the text is version 3's, byte for byte.
+ * when the recipe has only workers; without the option the text is version {@link AUTOSCALE_SCRIPT_VERSION}'s.
  */
 export function renderAutoscaleScript(o: { workers?: boolean } = {}): string {
   const w = o.workers === true;
@@ -518,7 +518,8 @@ is_declared_copy() {
 # Helper to call opscrew-copy-control on a copy server over WireGuard SSH.
 copy_ssh() {
   _cs_addr=$1 _cs_port=$2 _cs_cmd=$3
-  ssh ${w ? "-n -o ServerAliveInterval=5 -o ServerAliveCountMax=6 " : ""}-i "$COPY_KEY" \\
+  # -n: ssh would read the list the callers' loops still go through.
+  ssh -n ${w ? "-o ServerAliveInterval=5 -o ServerAliveCountMax=6 " : ""}-i "$COPY_KEY" \\
     -o BatchMode=yes \\
     -o StrictHostKeyChecking=yes \\
     -o UserKnownHostsFile="$KNOWN_HOSTS" \\
@@ -1706,7 +1707,7 @@ fi`,
     SCALES_WEB: scalesWeb(desiredObj) ? "yes" : "no",
     SCALES_WORKERS: workers ? "yes" : "no",
     NODE_IMAGE: p.nodeImage,
-    // The newest this CLI knows: it also puts version 3 back once the workers leave the plan.
+    // The newest this CLI knows: it also puts the web-only version back once the workers leave the plan.
     VERSION: AUTOSCALE_WORKERS_SCRIPT_VERSION,
     SCRIPT_SHA: hashes.script,
     BUNDLE_SHA: hashes.bundle,

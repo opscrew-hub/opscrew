@@ -17,6 +17,7 @@ import { fakeSecret, tempDir } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
 import {
+  AUTOSCALE_SCRIPT_VERSION,
   AUTOSCALE_WORKERS_SCRIPT_VERSION,
   autoscaleRecipeText,
   autoscaleServiceDropInText,
@@ -249,7 +250,8 @@ esac`,
     ];
     this.shim(
       "ssh",
-      `for a do case "$a" in deploy@*) to=\${a#deploy@} ;; esac; cmd="$a"; done
+      `case " $* " in *" -n "*) ;; *) cat > /dev/null ;; esac
+for a do case "$a" in deploy@*) to=\${a#deploy@} ;; esac; cmd="$a"; done
 case "$to" in ${servers.map((s) => `${s.address}) s=${s.name} ;;`).join(" ")} *) exit 9 ;; esac
 if [ -f "$R/silent-$s" ]; then exit 255; fi
 case "$cmd" in
@@ -314,11 +316,18 @@ esac`,
 }
 
 describe("a plan without scaled workers", () => {
-  it("renders the controller, its recipe and its drop-in byte for byte as before", () => {
-    // Hashes of version 3 before feature 100.
-    expect(sha256Hex(renderAutoscaleScript())).toBe(
-      "4f3e202175a23468879d68cbf7b1167cab91dfac691ddbeb59ffb89aeb9144f9",
-    );
+  it("renders the controller as before but for ssh's -n, and its recipe and drop-in byte for byte", () => {
+    // Hashes from before feature 100; the script's is version 3's.
+    const script = renderAutoscaleScript();
+    expect(script).toContain(`version ${AUTOSCALE_SCRIPT_VERSION}\n`);
+    expect(
+      sha256Hex(
+        script
+          .replace(`version ${AUTOSCALE_SCRIPT_VERSION}\n`, "version 3\n")
+          .replace(/^ {2}# -n: .*\n/m, "")
+          .replace("  ssh -n -i ", "  ssh -i "),
+      ),
+    ).toBe("4f3e202175a23468879d68cbf7b1167cab91dfac691ddbeb59ffb89aeb9144f9");
     const before = {
       ...WEB,
       triggers: [
@@ -386,8 +395,12 @@ describe("the install step with workers", () => {
   it("lets the same CLI put the web-only controller back, but no older one over a newer", () => {
     const facts = (version: number) =>
       parseAutoscaleFacts(`version ${version}\nscript 755 root ${"9".repeat(64)}`);
-    expect(autoscaleStep(facts(4), "shop", WEB)?.state).toBe("change");
-    expect(autoscaleStep(facts(5), "shop", WEB)?.state).toBe("blocked");
+    expect(autoscaleStep(facts(AUTOSCALE_WORKERS_SCRIPT_VERSION), "shop", WEB)?.state).toBe(
+      "change",
+    );
+    expect(autoscaleStep(facts(AUTOSCALE_WORKERS_SCRIPT_VERSION + 1), "shop", WEB)?.state).toBe(
+      "blocked",
+    );
   });
 
   it("keeps no log of what a backlog command prints", () => {

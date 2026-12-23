@@ -333,7 +333,9 @@ esac`,
   writeShim(
     binDir,
     "ssh",
-    `target=""
+    `# Without -n, ssh reads the list its caller's loop still goes through.
+case " $* " in *" -n "*) ;; *) cat > /dev/null ;; esac
+target=""
 cmd=""
 for a in "$@"; do
   case "$a" in
@@ -998,6 +1000,28 @@ printf 'ssh:%s:%s\\n' "$target" "$cmd" >> '${toPosixPath(logPath)}'`,
     expect(existsSync(bundleFile)).toBe(true);
     const log = readFileSync(logPath, "utf8").trim().split("\n");
     expect(log).toEqual(["ssh:deploy@10.99.0.12:start", "start.sh:upstreams"]);
+  });
+
+  it("asks every copy, not only the first: ssh never reads the list of them", async () => {
+    const copy = { running: true, cpuPercent: 40, memoryPercent: 40, healthy: true };
+    const names = ["web-2", "web-3", "web-4"];
+    const res = await runAutoscaleFixture({
+      desired: {
+        ...BASE_DESIRED,
+        statelessCopies: names,
+        maxCopies: 4,
+        copies: names.map((name, i) => ({ name, address: `10.99.0.${12 + i}`, sshPort: 22 })),
+      },
+      activeCopies: names,
+      copies: { "10.99.0.12": copy, "10.99.0.13": copy, "10.99.0.14": copy },
+    });
+    expect({ exitCode: res.exitCode, stderr: res.stderr }).toEqual({ exitCode: 0, stderr: "" });
+    for (const command of ["status", "stats"]) {
+      const asked = res.events.filter((e) => e.startsWith("ssh:") && e.endsWith(`:${command}`));
+      expect(new Set(asked)).toEqual(
+        new Set(["12", "13", "14"].map((n) => `ssh:deploy@10.99.0.${n}:${command}`)),
+      );
+    }
   });
 
   it("refuses out-of-bounds scale-out and scale-in decisions independently (never trusts decision bundle alone, ADR 0042 D2)", async () => {
