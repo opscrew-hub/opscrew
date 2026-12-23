@@ -1,4 +1,4 @@
-import { GAME_CONFIG_EDIT_CHECKS, GAME_CONFIG_PATCH } from "./game-agent-script";
+import { GAME_BACKUP_PIN, GAME_CONFIG_EDIT_CHECKS, GAME_CONFIG_PATCH } from "./game-agent-script";
 
 /** A key must name exactly one plain assignment, never a comment, section or escape. */
 export const NATIVE_CONFIG_KEY = /^[A-Za-z0-9_.-]{1,128}$/;
@@ -84,7 +84,8 @@ async function editTyped(data, b, input) {
 
 /**
  * Shared by the outbound agent (request validation only) and its fixed game-user
- * helpers. Only --data accepts input. Neither update stage accepts a request. With `typed`
+ * helpers. Only --data accepts input. Neither update stage accepts a request, so the agent pins a
+ * game-update's backup through --data once the update is over (feature 101). With `typed`
  * (bounds with a typed entry, plan.md D8) it also checks typed entries and runs typed requests;
  * without it, the text has none of that.
  */
@@ -94,6 +95,8 @@ const CONFIG_KEY = ${NATIVE_CONFIG_KEY};
 const BACKUP_ID = /^world-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[0-9a-f]{12}$/;
 const BUILD_ID = /^sha256:[0-9a-f]{64}$/;
 ${GAME_CONFIG_EDIT_CHECKS.slice(1)}
+${GAME_BACKUP_PIN.slice(1)}
+
 function requireSafe(ok) {
   if (!ok) throw new Error("Invalid game data or action bounds.");
 }
@@ -218,6 +221,24 @@ function buildId(data, marker) {
   return "sha256:" + hash.digest("hex");
 }
 
+// Writes text to target whole: a new temp file beside it, synced, then renamed into place.
+function writeAtomic(target, text, mode) {
+  const temp = target + ".tmp-" + randomBytes(8).toString("hex");
+  const fd = fs.openSync(temp, "wx", mode);
+  try {
+    try {
+      fs.writeFileSync(fd, text);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temp, target);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
 function backup(data, backups, b, updating) {
   const limits = b.backupLimits;
   const world = directory(data, b.worldDir);
@@ -252,13 +273,31 @@ function backup(data, backups, b, updating) {
     fs.rmSync(staging, { recursive: true, force: true });
   }
   // Never prune an old copy until a complete replacement is in place.
-  const old = fs.readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name !== backupId && BACKUP_ID.test(entry.name))
-    .map((entry) => entry.name).sort();
-  for (const id of old.slice(0, Math.max(0, old.length - limits.maxCount + 1))) {
+  const copies = fs.readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && BACKUP_ID.test(entry.name)).map((entry) => entry.name);
+  for (const id of backupsToPrune(root, copies, backupId, limits.maxCount, Date.now())) {
     fs.rmSync(path.join(root, id), { recursive: true });
   }
   return backupId;
+}
+
+// world-backup with its pin options, and the pin of the backup a game-update has just taken.
+function backupRequest(data, backups, b, input) {
+  const { action, pinSeconds, releasePin } = input;
+  requireSafe(pinRefusal(b, action, input) === undefined);
+  const root = () => directory(backups, b.backupLimits.dir, true);
+  if (action === "game-update") {
+    const { backupId } = input;
+    requireSafe(pinSeconds !== undefined && typeof backupId === "string" && BACKUP_ID.test(backupId));
+    const dir = root();
+    requireSafe(fs.lstatSync(path.join(dir, backupId)).isDirectory());
+    return { ok: true, backupId, ...setPin(dir, backupId, pinSeconds, Date.now()) };
+  }
+  requireSafe(action === "world-backup");
+  if (releasePin !== undefined) return { ok: true, released: dropPin(root(), releasePin, Date.now()) };
+  const backupId = backup(data, backups, b, false);
+  // An earlier pin goes only once this backup is complete.
+  return { ok: true, backupId, ...(pinSeconds === undefined ? {} : setPin(root(), backupId, pinSeconds, Date.now())) };
 }
 
 function runData(env, b, mode, input) {
@@ -268,8 +307,7 @@ function runData(env, b, mode, input) {
   if (mode === "--data") {
     requireSafe(b.allowedActions.includes(input.action));
 ${typed ? '    if (input.action === "config-edit" && Object.hasOwn(input, "request")) return editTyped(data, b, input);\n' : ""}    if (input.action === "config-edit") return editConfig(data, b, input);
-    requireSafe(input.action === "world-backup");
-    return { ok: true, backupId: backup(data, backups, b, false) };
+    return backupRequest(data, backups, b, input);
   }
   requireSafe(b.allowedActions.includes("game-update"));
   const build = buildId(data, b.updateLimits.buildMarkerPath);

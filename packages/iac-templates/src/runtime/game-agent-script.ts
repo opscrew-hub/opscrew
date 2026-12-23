@@ -61,6 +61,86 @@ function validConfigValue(value) {
   return typeof text === "string" && text.length <= 1024 && !CONFIG_VALUE_REFUSED.test(text);
 }`;
 
+/**
+ * The pinned backup (feature 101), written into both agents: an option of `world-backup` and
+ * `game-update` that keeps the backup they take through rotation, within `maxCount`. The record is
+ * `.pin.json` beside the backups. Each agent defines `BACKUP_ID` and `writeAtomic` itself.
+ */
+export const GAME_BACKUP_PIN = String.raw`
+const PIN_FILE = ".pin.json";
+const PIN_MIN_SECONDS = 60;
+const PIN_MAX_SECONDS = 86400;
+
+// Why a request's pin options are refused, or undefined when they are fine or it has none.
+function pinRefusal(bounds, action, request) {
+  const { pinSeconds, releasePin } = request;
+  if (releasePin !== undefined) {
+    if (action !== "world-backup" || pinSeconds !== undefined) {
+      return "releasePin goes with world-backup and no other option. Send it alone.";
+    }
+    return typeof releasePin === "string" && BACKUP_ID.test(releasePin)
+      ? undefined : "releasePin must be the backupId of a pinned world backup.";
+  }
+  if (pinSeconds === undefined) return undefined;
+  if (!Number.isInteger(pinSeconds) || pinSeconds < PIN_MIN_SECONDS || pinSeconds > PIN_MAX_SECONDS) {
+    return "pinSeconds must be a whole number from " + PIN_MIN_SECONDS + " to " + PIN_MAX_SECONDS + ".";
+  }
+  return bounds.backupLimits?.maxCount >= 2
+    ? undefined
+    : "A pinned backup needs backupLimits.maxCount of at least 2, so that later backups still have room. Raise it in the plan and apply it, or send the request without pinSeconds.";
+}
+
+// The pin beside the backups in root, or undefined: a record that is missing, unreadable, invalid or
+// over, or that names no backup there, is no pin.
+function readPin(root, now) {
+  let fd;
+  try {
+    fd = fs.openSync(path.join(root, PIN_FILE), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > 1024) return undefined;
+    const { backupId, until } = JSON.parse(fs.readFileSync(fd, "utf8"));
+    if (typeof backupId !== "string" || !BACKUP_ID.test(backupId) || typeof until !== "string") return undefined;
+    const end = new Date(until);
+    const left = end.getTime() - now;
+    return end.toISOString() === until && left > 0 && left <= PIN_MAX_SECONDS * 1000 &&
+      fs.lstatSync(path.join(root, backupId)).isDirectory() ? { backupId, until } : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+// Pins backupId in place of any earlier pin.
+function setPin(root, backupId, pinSeconds, now) {
+  const replacedPin = readPin(root, now)?.backupId;
+  const pinnedUntil = new Date(now + pinSeconds * 1000).toISOString();
+  writeAtomic(path.join(root, PIN_FILE), JSON.stringify({ backupId, until: pinnedUntil }) + "\n", 0o600);
+  return { pinnedUntil, ...(replacedPin === undefined ? {} : { replacedPin }) };
+}
+
+// Drops the pin when it is backupId's. False when that backup isn't pinned.
+function dropPin(root, backupId, now) {
+  if (readPin(root, now)?.backupId !== backupId) return false;
+  fs.rmSync(path.join(root, PIN_FILE));
+  return true;
+}
+
+// The oldest of the backups names to remove so that maxCount remain: never the newest one, just
+// taken, nor the pinned one, which counts too. With room for one copy alone, no pin holds.
+function backupsToPrune(root, names, newest, maxCount, now) {
+  const pinned = maxCount >= 2 ? readPin(root, now)?.backupId : undefined;
+  return names.filter((name) => name !== newest && name !== pinned).sort()
+    .slice(0, Math.max(0, names.length - maxCount));
+}
+
+// The hello's pin capability. updates: whether a game-update can pin its backup.
+function pinHello(bounds, updates) {
+  const pins = bounds.allowedActions.includes("world-backup") ||
+    (updates && bounds.allowedActions.includes("game-update"));
+  return pins && bounds.backupLimits?.maxCount >= 2 ? { backupPin: { maxSeconds: PIN_MAX_SECONDS } } : {};
+}`;
+
 /** Shared key=value patch, after each backend has validated the path, keys and values. */
 export const GAME_CONFIG_PATCH = `
   // The final newline ends the last line; it starts no empty one.
@@ -333,6 +413,8 @@ export interface GameAgentScriptOptions {
  *   agent's temp file would get another uid or gid, the file is left as it is and the edit refused;
  * - stores backups in the isolated `/game-backups` sibling mount (never mounted by `app`),
  *   enforcing `maxCount` and `minFreeDiskMb`;
+ * - pins the backup a `world-backup` or `game-update` with `pinSeconds` takes, within `maxCount`, and
+ *   drops the pin on `releasePin` ({@link GAME_BACKUP_PIN}, feature 101);
  * - serializes `game-update` with an in-flight lock, stops the container before backing up for a
  *   consistent world snapshot, then writes the request id atomically to
  *   `/game-control/update-request` (never on a failed backup) and starts the container, whose
@@ -417,6 +499,7 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const O_NONBLOCK = fs.constants.O_NONBLOCK || 0;
 const ALLOWED_CONFIG_EXTS = new Set([".properties", ".ini", ".cfg", ".conf", ".txt"]);
 ${GAME_CONFIG_EDIT_CHECKS.slice(1)}
+const BACKUP_ID = /^world-\\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d-\\d{3}Z-[0-9a-f]{6}$/;
 const MAX_WS_MESSAGE_BYTES = 65_536;
 const MAX_CONSOLE_OUTPUT_BYTES = 65_536;
 const MAX_CONSOLE_CMD_CHARS = 256;
@@ -895,7 +978,8 @@ function applyConfigEdit(bounds, relPath, updates) {
 ${GAME_CONFIG_PATCH.slice(1)}
   writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode, owner);
 }
-${typed ? TYPED_ROUTES : ""}${query ? QUERY_ROUTES : ""}
+${typed ? TYPED_ROUTES : ""}${query ? QUERY_ROUTES : ""}${GAME_BACKUP_PIN}
+
 function runWorldBackup(bounds) {
   if (!bounds.backupLimits || !bounds.worldDir) {
     throw new Error("Backup limits or worldDir missing from bounds manifest.");
@@ -913,15 +997,19 @@ function runWorldBackup(bounds) {
   const backupId = \`world-\${new Date().toISOString().replace(/[:.]/g, "-")}-\${randomBytes(3).toString("hex")}\`;
   const dest = path.join(backupRoot, backupId);
   fs.cpSync(worldPath, dest, { recursive: true, dereference: false });
-  const entries = fs
-    .readdirSync(backupRoot)
-    .filter((name) => name.startsWith("world-"))
-    .sort();
-  while (entries.length > bounds.backupLimits.maxCount) {
-    const oldest = entries.shift();
-    if (oldest) fs.rmSync(path.join(backupRoot, oldest), { recursive: true, force: true });
+  const entries = fs.readdirSync(backupRoot).filter((name) => name.startsWith("world-"));
+  for (const oldest of backupsToPrune(backupRoot, entries, backupId, bounds.backupLimits.maxCount, Date.now())) {
+    fs.rmSync(path.join(backupRoot, oldest), { recursive: true, force: true });
   }
   return backupId;
+}
+
+// A backup, pinned when the request asks. An earlier pin goes only once this backup is complete.
+function takeBackup(bounds, pinSeconds) {
+  const backupId = runWorldBackup(bounds);
+  return pinSeconds === undefined
+    ? { backupId }
+    : { backupId, ...setPin(resolveBackupRoot(), backupId, pinSeconds, Date.now()) };
 }
 
 // The status reply's times (feature 101): the agent's clock, and for a running game its container's
@@ -942,7 +1030,13 @@ async function handleAction(bounds, request) {
     appendAudit({ requestId, action: String(action), outcome: "refused", reason: "action-not-allowed" });
     return { ok: false, requestId, error: \`Action "\${action}" is outside the approved bounds.\` };
   }
+  // A game-update's pinned backup, which a failure after it still names, so it can be released.
+  let pinned;
   try {
+    if (action === "world-backup" || action === "game-update") {
+      const refusal = pinRefusal(bounds, action, request);
+      if (refusal !== undefined) throw new Error(refusal);
+    }
     const info = await refreshSecretsFromContainer();
     if (action === "status") {
       const state = info?.State?.Status || "unknown";
@@ -1067,9 +1161,14 @@ ${typed ? TYPED_CONFIG_EDIT : ""}      applyConfigEdit(bounds, request.path, req
       return { ok: true, requestId };
     }
     if (action === "world-backup") {
-      const backupId = runWorldBackup(bounds);
-      appendAudit({ requestId, action, backupId, outcome: "ok" });
-      return { ok: true, requestId, backupId };
+      if (request.releasePin !== undefined) {
+        const released = dropPin(resolveBackupRoot(), request.releasePin, Date.now());
+        appendAudit({ requestId, action, releasePin: request.releasePin, released, outcome: "ok" });
+        return { ok: true, requestId, released };
+      }
+      const { replacedPin, ...backup } = takeBackup(bounds, request.pinSeconds);
+      appendAudit({ requestId, action, ...backup, replacedPin, outcome: "ok" });
+      return { ok: true, requestId, ...backup };
     }
     if (action === "game-update") {
       const limits = bounds.updateLimits;
@@ -1114,7 +1213,9 @@ ${typed ? TYPED_CONFIG_EDIT : ""}      applyConfigEdit(bounds, request.path, req
         }
         let backupId;
         try {
-          backupId = runWorldBackup(bounds);
+          const backup = takeBackup(bounds, request.pinSeconds);
+          backupId = backup.backupId;
+          if (backup.pinnedUntil !== undefined) pinned = backup;
           // Only once the backup is taken: the game's entrypoint runs its own update at the start.
           writeUpdateRequest(controlRoot, requestId);
         } catch (backupErr) {
@@ -1137,6 +1238,8 @@ ${typed ? TYPED_CONFIG_EDIT : ""}      applyConfigEdit(bounds, request.path, req
           requestId,
           action,
           backupId,
+          pinnedUntil: pinned?.pinnedUntil,
+          replacedPin: pinned?.replacedPin,
           updateRequestId: requestId,
           buildBefore: auditBuildId(markerBefore, info),
           buildAfter: auditBuildId(markerAfter, afterInfo),
@@ -1147,6 +1250,7 @@ ${typed ? TYPED_CONFIG_EDIT : ""}      applyConfigEdit(bounds, request.path, req
           ok: true,
           requestId,
           backupId,
+          ...(pinned ? { pinnedUntil: pinned.pinnedUntil } : {}),
           ...(markerBefore !== undefined ? { buildBefore: markerBefore } : {}),
           ...(markerAfter !== undefined ? { buildAfter: markerAfter } : {}),
         };
@@ -1158,8 +1262,13 @@ ${typed ? TYPED_CONFIG_EDIT : ""}      applyConfigEdit(bounds, request.path, req
     return { ok: false, requestId, error: \`Action "\${action}" is not supported.\` };
   } catch (err) {
     const message = redactString(err instanceof Error ? err.message : String(err));
-    appendAudit({ requestId, action: String(action), target: request?.path, outcome: "refused", reason: message });
-    return { ok: false, requestId, error: message };
+    appendAudit({ requestId, action: String(action), target: request?.path, ...pinned, outcome: "refused", reason: message });
+    return {
+      ok: false,
+      requestId,
+      error: message,
+      ...(pinned ? { backupId: pinned.backupId, pinnedUntil: pinned.pinnedUntil } : {}),
+    };
   }
 }
 
@@ -1187,7 +1296,7 @@ async function main() {
     });
     ws.addEventListener("open", () => {
       delayMs = 1000;
-      ws.send(JSON.stringify({ type: "hello", app: bounds.app, environment: bounds.environment, actions: bounds.allowedActions${typed ? ", config: CONFIG_CAPABILITY" : ""}${query ? ", ...queryHello(bounds)" : ""} }));
+      ws.send(JSON.stringify({ type: "hello", app: bounds.app, environment: bounds.environment, ...pinHello(bounds, true), actions: bounds.allowedActions${typed ? ", config: CONFIG_CAPABILITY" : ""}${query ? ", ...queryHello(bounds)" : ""} }));
     });
     ws.addEventListener("message", async (event) => {
       const now = Date.now();

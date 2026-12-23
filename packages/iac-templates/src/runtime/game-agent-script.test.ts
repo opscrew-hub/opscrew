@@ -1091,7 +1091,7 @@ describe("the game-server agent's game-update", () => {
     expect(audit().at(-1)).not.toHaveProperty("updateRequestId");
   });
 
-  it("leaves no temp file behind when writing the request fails, and both writers share writeAtomic", async () => {
+  it("leaves no temp file behind when writing the request fails, and every writer shares writeAtomic", async () => {
     // A folder where the request goes: the rename into place fails after the temp file is written.
     mkdirSync(at(`game-control/${GAME_AGENT_UPDATE_REQUEST_FILE}/held`), { recursive: true });
     const agent = await loadAgent();
@@ -1107,10 +1107,10 @@ describe("the game-server agent's game-update", () => {
     ]);
     // The game started again and found no request file: only the folder in its place.
     expect(atStart.map((start) => start.request)).toEqual([undefined]);
-    // One temp-file writer, used by the update request and the config edit.
+    // One temp-file writer, used by the update request, the config edit and the pin.
     const script = renderGameAgentScript();
     expect(script.match(/\.tmp-/g)).toHaveLength(1);
-    expect(script.match(/writeAtomic\(/g)).toHaveLength(3);
+    expect(script.match(/writeAtomic\(/g)).toHaveLength(4);
   });
 
   it("refuses a request id that is not one safe line, or a missing control folder, before stopping the game", async () => {

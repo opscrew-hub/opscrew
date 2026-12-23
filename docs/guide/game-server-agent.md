@@ -405,7 +405,8 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   `./game-backups/<backupLimits.dir>` mounted at `/game-backups` inside `opscrew-game-agent` alone
   (never mounted in `app`). `world-backup` copies `/game-data/<worldDir>` into a timestamped folder
   inside `/game-backups` after checking `minFreeDiskMb`, and prunes only the oldest `world-*`
-  folders above `maxCount`. [Snapshots](snapshots.md) hold this folder as `game-backups.tar`, so
+  folders above `maxCount`. A request can
+  [keep its backup through rotation](#keeping-a-backup-through-rotation-pinseconds). [Snapshots](snapshots.md) hold this folder as `game-backups.tar`, so
   the encrypted off-server copy (`snapshots.offsite`) takes the world backups off the server too;
   a restore puts the folder back exactly, and a restore drill restores it into the drill's own
   folder, never over the live one.
@@ -419,6 +420,41 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in the audit log. The reply to
   `game-update` carries `buildBefore` and `buildAfter` only when a build marker path is configured
   (each one only when the marker's file could be read then).
+
+## Keeping a backup through rotation (`pinSeconds`)
+
+A client that watches a game after an update needs the backup taken before it, however many backups
+follow. `world-backup` and `game-update` can pin the backup they take:
+
+```json
+{ "requestId": "r1", "action": "game-update", "pinSeconds": 3600 }
+```
+
+- **`pinSeconds`**: a whole number from 60 to 86400 (a day). The reply adds `pinnedUntil`, by the
+  agent's clock. In Docker the time counts from the backup; on bare metal a `game-update` counts it
+  from the end of the update.
+- **One pin, within `maxCount`:** a pinned backup counts toward `backupLimits.maxCount`, and pruning
+  removes the next oldest one instead, so the agent never keeps more copies than you approved. The
+  newest backup is never pruned. With `maxCount: 1` a pin is refused before anything runs.
+- **It ends by itself,** at `pinnedUntil`, or when a newer pinned backup replaces it. A backup that
+  fails leaves the earlier pin in place.
+- **Releasing it early:** `world-backup` with `releasePin` set to the `backupId`, and no other
+  option, takes no backup and drops the pin. The reply says `released: true`, or `released: false`
+  when that backup wasn't pinned (any more).
+- **If the pin can't be saved:** a `world-backup` fails, and a `game-update` in Docker fails before
+  it asks for the update. On bare metal the update has run by then, so its reply has no
+  `pinnedUntil`: check for it before you rely on the backup.
+- **A failed `game-update`** still names its pinned backup (`backupId`, `pinnedUntil`), so you can
+  release it.
+- **On bare metal, a `game-update` can pin only when the plan also grants `world-backup` or
+  `config-edit`,** whose helper sets the pin. Without either, the request is refused before the game
+  stops.
+- **The hello:** an agent that can pin announces `backupPin: { maxSeconds: 86400 }`. An older agent
+  doesn't, and ignores `pinSeconds`, so send it only to an agent that announces it.
+- **The record** is `.pin.json` beside the backups. If it is damaged, or names a backup that isn't
+  there, nothing is pinned.
+- **The audit log** records each pin set (`pinnedUntil`), replaced (`replacedPin`) and released
+  (`releasePin`, `released`).
 
 ## Typed config edits (`format` and `fields`)
 

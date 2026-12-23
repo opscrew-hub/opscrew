@@ -325,8 +325,10 @@ ${typed ? "  if (b.schemaVersion !== 2) throw new Error(STALE_BOUNDS);\n" : ""} 
   return b;
 }
 
+const PIN_END = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+
 // Only report typed, validated fields. Never forward raw game-user process output.
-function dataResult(action, response, entry) {
+function dataResult(action, response, entry, { pinSeconds, releasePin } = {}) {
   const lines = response.stdout.trim().split("\n");
   const parse = (line) => {
     try { return JSON.parse(line); } catch { return undefined; }
@@ -337,14 +339,22 @@ function dataResult(action, response, entry) {
   const metadata = {};
   if (before?.ok === true) {
     if (typeof before.backupId === "string" && BACKUP_ID.test(before.backupId)) metadata.backupId = before.backupId;
+    if (pinSeconds !== undefined) {
+      if (typeof before.pinnedUntil === "string" && PIN_END.test(before.pinnedUntil)) metadata.pinnedUntil = before.pinnedUntil;
+      if (typeof before.replacedPin === "string" && BACKUP_ID.test(before.replacedPin)) entry.replacedPin = before.replacedPin;
+    }
+    if (releasePin !== undefined && typeof before.released === "boolean") metadata.released = before.released;
     if (update && typeof before.buildBefore === "string" && BUILD_ID.test(before.buildBefore)) metadata.buildBefore = before.buildBefore;
   }
   if (update && after?.ok === true && typeof after.buildAfter === "string" && BUILD_ID.test(after.buildAfter)) {
     metadata.buildAfter = after.buildAfter;
   }
   Object.assign(entry, metadata);
+  const answered = action === "config-edit" || (releasePin !== undefined
+    ? metadata.released !== undefined
+    : metadata.backupId && (pinSeconds === undefined || metadata.pinnedUntil));
   if (response.code !== 0 || before?.ok !== true || lines.length !== (update ? 2 : 1) ||
-      (action !== "config-edit" && !metadata.backupId) || (update && (!metadata.buildBefore || !metadata.buildAfter))) {
+      !answered || (update && (!metadata.buildBefore || !metadata.buildAfter))) {
     return {
       ok: false,
       error: "The game data action failed. Check the approved limits, game files and server audit.",
@@ -397,6 +407,13 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, rea
     return { url: url.href, token: match[2] };
   }
   const record = (entry) => audit(env.OPSCREW_GAME_AUDIT_LOG, redact(entry, current?.token));
+  const dataHelper = (input, timeout) => {
+    const helper = "/usr/local/libexec/opscrew-linuxgsm-data-" + app;
+    return execute(SUDO, ["-n", "-u", user, helper], timeout, JSON.stringify(input) + "\n");
+  };
+  // The update helper takes no input, so a game-update's backup is pinned through the data helper,
+  // which is installed only for config-edit or world-backup.
+  const updatePins = ["config-edit", "world-backup"].some((action) => bounds.allowedActions.includes(action));
   let pending = 0;
   let mutating = false;
   let windowStart = now();
@@ -414,6 +431,14 @@ ${typed ? '    if (action === "config-edit" && globalThis.OpsCrewGameConfig.isTy
       if (!validEdit(bounds, request)) return refuse("Use an approved config file and keys, each value " + CONFIG_VALUE_RULE + ".");
       entry.target = request.path;
       entry.keys = Object.keys(request.updates);
+    }
+    if (action === "world-backup" || action === "game-update") {
+      const refusal = pinRefusal(bounds, action, request);
+      if (refusal !== undefined) return refuse(refusal);
+      if (action === "game-update" && request.pinSeconds !== undefined && !updatePins) {
+        return refuse("This plan can't pin a game update's backup: grant world-backup as well and apply the plan, or send the request without pinSeconds.");
+      }
+      entry.releasePin = request.releasePin;
     }
     const command = request.command;
     if (action === "console-command" &&
@@ -453,11 +478,10 @@ ${query ? QUERY_STATUS : ""}        if (result.ok) {
         const changed = await execute(SUDO, ["-n", SYSTEMCTL, action, unit], action === "restart" ? 125000 : 60000);
         if (changed.code === 0) result = { ok: true, status: 204 };
       } else if (action === "config-edit" || action === "world-backup") {
-        const helper = "/usr/local/libexec/opscrew-linuxgsm-data-" + app;
-        const data = action === "config-edit" ? { action, path: request.path, updates: request.updates } : { action };
+        const data = action === "config-edit" ? { action, path: request.path, updates: request.updates }
+          : { action, pinSeconds: request.pinSeconds, releasePin: request.releasePin };
         const timeout = action === "config-edit" ? 10000 : 16 * 60000;
-        const response = await execute(SUDO, ["-n", "-u", user, helper], timeout, JSON.stringify(data) + "\n");
-        result = dataResult(action, response, entry);
+        result = dataResult(action, await dataHelper(data, timeout), entry, data);
       } else if (action === "game-update") {
         // Only the fixed root wrapper can take the update lock, stop the game, run
         // both stages as the game user and restore the previous service state.
@@ -465,6 +489,13 @@ ${query ? QUERY_STATUS : ""}        if (result.ok) {
         // Outlast the transient unit's RuntimeMaxSec (135 min) and TimeoutStopSec (6 min).
         const response = await execute(SUDO, ["-n", helper], 150 * 60000);
         result = dataResult(action, response, entry);
+        // Also after a failed update, which is when its backup is needed.
+        if (request.pinSeconds !== undefined && result.backupId) {
+          const pin = { action, backupId: result.backupId, pinSeconds: request.pinSeconds };
+          const pinned = dataResult("world-backup", await dataHelper(pin, 60000), entry, pin);
+          if (pinned.ok) result = { ...result, pinnedUntil: pinned.pinnedUntil };
+          else entry.pin = "failed";
+        }
       } else if (action === "console-command") {
         const helper = "/usr/local/libexec/opscrew-linuxgsm-send-" + app;
         const sent = await execute(SUDO, ["-n", "-u", user, helper], 5000, command + "\n");
@@ -523,7 +554,7 @@ ${query ? QUERY_STATUS : ""}        if (result.ok) {
     ws.on("open", () => {
       if (!authorized() || socket !== ws) return;
       delay = 1000;
-      ws.send(JSON.stringify({ type: "hello", app, environment: bounds.environment, actions: bounds.allowedActions${typed ? ", config: CONFIG_HELLO" : ""}${query ? ", ...queryHello(bounds)" : ""} }));
+      ws.send(JSON.stringify({ type: "hello", app, environment: bounds.environment, ...pinHello(bounds, updatePins), actions: bounds.allowedActions${typed ? ", config: CONFIG_HELLO" : ""}${query ? ", ...queryHello(bounds)" : ""} }));
     });
     ws.on("message", async (data, binary) => {
       if (!authorized() || socket !== ws) return;
