@@ -218,7 +218,8 @@ Run it once, from any repository whose app is prepared, with both Cloudflare tok
 token and the registrar's credentials set. It stops, naming the hostnames, while an OpsCrew app in the zone isn't prepared:
 run the prepare in the repository that deploys them, or remove those records from the old account
 if no app uses them. It also stops when it can't read something it needs to tell (a missing
-permission, a damaged mark).
+permission, a damaged mark), and while the app's deploys wait for a
+[database's promotion](databases.md#after-a-promotion) to be published.
 
 The switch plan lists the records the old zone gained since the prepare (copied the same way), the
 nameservers before and after, the registrar, the DNSSEC change, every prepared app, and what it

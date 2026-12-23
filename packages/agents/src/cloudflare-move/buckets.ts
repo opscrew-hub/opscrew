@@ -23,8 +23,6 @@ import {
 } from "@opscrew/core";
 import {
   appDir,
-  checkEnvironmentKey,
-  DEPLOY_PAUSED_VARIABLE,
   portainerStackName,
   portainerTarget,
   processServices,
@@ -49,14 +47,8 @@ import {
   sizeText,
   windowMinutes,
 } from "../retarget/texts";
-import { planFile } from "../runners/words";
 import { portainerClientFor, type StorageLogin } from "../shared";
-import {
-  clearDeployPause,
-  deployPauseOf,
-  setDeployPause,
-  waitForDeploys,
-} from "../shared/deploy-pause";
+import { clearDeployPause, setDeployPause, waitForDeploys } from "../shared/deploy-pause";
 import { codeOf, hintOf } from "../shared/errors";
 import {
   type BucketSize,
@@ -78,8 +70,8 @@ import {
   recordWindowStop,
   writePending,
 } from "./progress";
+import { requireNoPromotion } from "./promotion";
 import {
-  ABORT_COMMAND,
   accountName,
   appCommand,
   appWords,
@@ -719,21 +711,6 @@ async function goForward(
   }
   await endWindow(session, environment);
   return undefined;
-}
-
-/**
- * Refuses the window while a database's promotion pauses the deploys (057): the window ends with a
- * deploy from the branch, whose files still have the database on its old primary's server.
- */
-async function requireNoPromotion(session: MoveSession, environment: MoveEnvironment) {
-  const { plan } = environment;
-  const pause = await deployPauseOf(session.github, plan);
-  if (pause?.reason !== "promote") return;
-  const key = checkEnvironmentKey(plan);
-  throw refusal(
-    `The deploys of ${key} are paused since ${pause.since} for a database's promotion, and ${plan.cicd.branch} may still have that database on its old primary's server: the deploy that ends the maintenance window would start it again.`,
-    `End this move with \`${await appCommand(session, ABORT_COMMAND)}\`, run \`opscrew provision\` until it has resumed the deploys, then start the move again. Or once ${plan.cicd.branch} holds this computer's ${planFile(plan)} and deployment files, remove ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (Settings → Secrets and variables → Actions → Variables) and run \`${await appCommand(session, session.command)}\` again.`,
-  );
 }
 
 /**
