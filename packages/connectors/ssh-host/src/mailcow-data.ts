@@ -151,6 +151,8 @@ const SnapshotsParamsSchema = z.strictObject({
 
 const RestoreParamsSchema = NamedSchema.extend({
   id: SnapshotIdSchema,
+  /** The SHA-256 of the snapshot's `about.json`, so exactly the one approved is restored. */
+  about: z.string().regex(/^[0-9a-f]{64}$/),
   /** The snapshot of what was there before, taken just before this step. */
   safety: SnapshotIdSchema.optional(),
 });
@@ -462,6 +464,8 @@ export function planMailcowRestore(input: {
   hostname: string;
   domain: string;
   id: string;
+  /** The SHA-256 of the snapshot's `about.json`, without its last line break. */
+  about: string;
   safety?: string;
 }): HostPlan {
   const params = RestoreParamsSchema.parse(input);
@@ -491,6 +495,8 @@ ${DATA_FUNCTIONS}
 lock
 is_ours && marked installed || fail "mailcow is not set up on this server yet, so nothing was changed. Run opscrew provision first."
 from="$SNAPSHOTS/$ID"
+[ -f "$from/about.json" ] && [ "$(printf '%s' "$(cat "$from/about.json")" | sha256sum | cut -d ' ' -f 1)" = "$ABOUT" ] ||
+  fail "The snapshot $ID on this server is not the one you approved, so nothing was changed. Run opscrew restore again."
 for file in "$SETTINGS_FILE" $(for set in $SETS; do echo "mailcow-$set.tar.zst"; done); do
   [ -s "$from/$file" ] && [ ! -L "$from/$file" ] ||
     fail "The snapshot $ID has no $file on this server, so nothing was changed."
@@ -703,9 +709,10 @@ ${there}`,
   }
   const parsed = RestoreParamsSchema.safeParse(step.params);
   if (step.id !== "mailcow-restore" || !parsed.success) throw invalidStep(step.id);
-  const { app, hostname, id, safety } = parsed.data;
+  const { app, hostname, id, about, safety } = parsed.data;
   const params = dataParams(app, hostname, {
     ID: id,
+    ABOUT: about,
     SAFETY: safety ?? "",
     KEYS: RESTORED_SETTINGS.join(" "),
   });

@@ -158,6 +158,7 @@ describe("mailServer with the gate open (103)", () => {
     ],
     ["storage", { storage: { files: { dir: "uploads" } } }, "storage"],
     ["the scheduled check", { observability: { check: { enabled: true } } }, "observability.check"],
+    ["restore drills", { snapshots: { drills: {} } }, "snapshots.drills"],
     ["a proxied record", { dns: { ...mailPlan().dns, proxied: true } }, "dns.proxied"],
     ["another domain", { dns: { ...mailPlan().dns, domain: "www.example.com" } }, "dns.domain"],
     [

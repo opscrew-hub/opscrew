@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -65,6 +66,8 @@ const DONE: MailcowFacts = {
 };
 const ID = "20261223T100000Z";
 const SAFETY = "20261224T100000Z";
+const RECORD = '{"id":"x"}';
+const ABOUT = sha256Hex(RECORD);
 const OFFSITE = "OFFSITE_KEY=abcdefghijklmnop\nOFFSITE_RECIPIENT=age1example\n";
 const SNAPSHOTS: DesiredMailcowSnapshots = {
   app: "post",
@@ -163,7 +166,7 @@ describe("the snapshots' step", () => {
 
 describe("planMailcowRestore", () => {
   it("restores, then checks the admin password and opens the ports", () => {
-    const plan = planMailcowRestore({ ...NAMED, id: ID, safety: SAFETY });
+    const plan = planMailcowRestore({ ...NAMED, id: ID, about: ABOUT, safety: SAFETY });
     expect(plan.steps.map((step) => [step.id, step.state])).toEqual([
       ["mailcow-restore", "change"],
       ["mailcow-admin", "change"],
@@ -174,7 +177,7 @@ describe("planMailcowRestore", () => {
   });
 
   it("refuses an id that isn't one", () => {
-    expect(() => planMailcowRestore({ ...NAMED, id: "../x" })).toThrow();
+    expect(() => planMailcowRestore({ ...NAMED, id: "../x", about: ABOUT })).toThrow();
   });
 });
 
@@ -212,7 +215,7 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
   const MAILCOW = "/opt/mailcow-dockerized";
   const STORE = "/srv/apps/post/.snapshots";
   const put = (name: string, text = "x") => h.write(`/state/${name}`, `${text}\n`);
-  const remove = (path: string) => h.run(`rm -rf '${h.posix(path)}'`);
+  const remove = (path: string) => rmSync(h.native(path), { recursive: true, force: true });
   const short = (script: string) => script.replace("WAIT_TRIES='120'", "WAIT_TRIES='2'");
   const mails = () => h.read("/state/volumes/vmail/_data/mail")?.trim();
   const published = () => (h.read("/state/bindings") ?? "").trim().split("\n").filter(Boolean);
@@ -245,11 +248,12 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
   const take = (id = ID) => {
     h.write(`${STORE}/${id}.taking/started`, "");
     const result = h.run(`set -- ${id}.taking\n${mailcowBackupScript("post", NAMED.hostname)}`);
-    if (result.status === 0)
-      h.run(`mv '${h.posix(`${STORE}/${id}`)}.taking' '${h.posix(`${STORE}/${id}`)}'`);
+    h.write(`${STORE}/${id}.taking/about.json`, `${RECORD}\n`);
+    if (result.status === 0) h.run(`mv '${STORE}/${id}.taking' '${STORE}/${id}'`);
     return result;
   };
-  const restorePlan = (id = ID) => planMailcowRestore({ ...NAMED, id, safety: SAFETY }).steps;
+  const restorePlan = (id = ID) =>
+    planMailcowRestore({ ...NAMED, id, about: ABOUT, safety: SAFETY }).steps;
   const restore = (id = ID) =>
     h.run(short(mailcowDataStepScripts(restorePlan(id)[0] as HostStep).apply));
   const access = (step: 1 | 2, input?: string) =>
@@ -281,9 +285,7 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     expect(h.read(`${folder}/mailcow-settings.meta`)).toBe(
       `,"release":"2026-12a","commit":"${COMMIT}","hostname":"mail.example.com","maildir":"Maildir"`,
     );
-    const inside = h.run(
-      `cd '${h.posix(folder)}' && tar -xf mailcow-settings.tar -O files.tar | tar -tf -`,
-    );
+    const inside = h.run(`cd '${folder}' && tar -xf mailcow-settings.tar -O files.tar | tar -tf -`);
     expect(inside.stdout.trim()).toBe("data/conf/postfix/extra.cf");
     expect(h.exists("/srv/apps/post/.mailcow-backup")).toBe(false);
     // No secret in a command, and no mailbox in the log.
@@ -344,7 +346,7 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     withSnapshot();
     // As a snapshot of a mailcow whose admin was made again.
     h.run(
-      `cd '${h.posix(`${STORE}/${ID}`)}' && mkdir x && echo moohoo > x/password && tar -C x -cf mailcow-mariadb.tar.zst . && rm -rf x`,
+      `cd '${STORE}/${ID}' && mkdir x && echo moohoo > x/password && tar -C x -cf mailcow-mariadb.tar.zst . && rm -rf x`,
     );
     ok(restore());
     expect(h.read("/state/password")?.trim()).toBe("moohoo");
@@ -364,6 +366,11 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
       () =>
         h.write(`${MAILCOW}/mailcow.conf`, conf().replace("MAILDIR_SUB=Maildir", "MAILDIR_SUB=")),
       "another folder",
+    ],
+    [
+      "is not the approved one",
+      () => h.write(`${STORE}/${ID}/about.json`, '{"id":"y"}\n'),
+      "not the one you approved",
     ],
     ["lacks a file", () => remove(`${STORE}/${ID}/mailcow-crypt.tar.zst`), "has no mailcow-crypt"],
   ])(
@@ -400,7 +407,7 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     "leaves every port on the server itself when %s, and goes on at the next run",
     (_name, arrange, repair) => {
       withSnapshot();
-      h.run(`rm -f '${h.posix("/state/exposed")}'`);
+      remove("/state/exposed");
       arrange();
       const result = restore();
       expect(result.status).toBe(3);

@@ -148,6 +148,7 @@ export interface MailServerPlanFields {
   gameServer?: unknown;
   dataEncryption?: unknown;
   retarget?: unknown;
+  snapshots?: { drills?: unknown } | undefined;
   portainer?: Switch;
   gitea?: Switch;
   headscale?: Switch;
@@ -257,6 +258,11 @@ export function checkMailServer(plan: MailServerPlanFields, ctx: z.RefinementCtx
   };
   unsupported("dataEncryption", plan.dataEncryption !== undefined, "encrypt a mail server's data");
   unsupported("retarget", plan.retarget !== undefined, "move a mail server to another server");
+  unsupported(
+    "snapshots.drills",
+    plan.snapshots?.drills !== undefined,
+    "run a restore drill of a mail server",
+  );
   unsupported(
     "observability.check.enabled",
     on(plan.observability?.check),

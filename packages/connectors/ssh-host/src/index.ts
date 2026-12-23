@@ -687,6 +687,7 @@ export {
   MAILCOW_SETTINGS_FILE,
   type MailcowRestoreFacts,
   mailcowBackupScript,
+  mailcowSnapshotsStep,
   planMailcowRestore,
   withMailcowSnapshots,
 } from "./mailcow-data";
