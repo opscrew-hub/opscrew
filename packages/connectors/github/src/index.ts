@@ -20,7 +20,18 @@ export {
 export { type GitHubConnector, githubConnector, resolveGitHubToken } from "./connector";
 export type { AddedDeployKey, DeployKey } from "./deploy-keys";
 export type { ImageFacts, ImagePlatform, ImageProvenance, RegistryCredential } from "./ghcr";
-export { GitClient, type GitStatusEntry, parseGitHubRepo } from "./git";
+export {
+  authorizedGitEnv,
+  type GitChange,
+  GitClient,
+  type GitStatusEntry,
+  type GitTreeEntry,
+  gitBasicAuth,
+  isolatedGitEnv,
+  isSubmodule,
+  parseGitHubRepo,
+  plainGitEnv,
+} from "./git";
 export {
   type BranchPolicy,
   type CheckRun,

@@ -7,6 +7,7 @@ import { createFinding } from "../scan/finding";
 import {
   BINARY_EXTENSION,
   basename,
+  isBinaryText,
   isEnvFile,
   isPlaceholderValue,
   lineLocator,
@@ -408,6 +409,40 @@ function filesToScan(context: ScanContext): string[] {
   return [...files].sort();
 }
 
+function keyStoreFinding(file: string): Finding {
+  return createFinding({
+    ruleId: "secrets/private-key",
+    title: "Private key store in the repository",
+    severity: "high",
+    category: "secret",
+    file,
+    evidence: basename(file),
+    description:
+      "A PKCS#12 key store (certificate plus private key) is stored in the repository. Even password-protected stores can be brute-forced offline.",
+    remediation: `Remove "${file}" from the repository, keep it in a secret store, and reissue the certificate if the file was ever committed.`,
+    source: SOURCE,
+    rawMatch: file,
+  });
+}
+
+/**
+ * The secrets in `text`, the content of a file named `file` that need not be on disk, such as an
+ * old version in a Git history. The same rules and skipped files as {@link createSecretsScanner},
+ * without what it says about dotenv files as a whole.
+ */
+export function findSecrets(file: string, text: string): Finding[] {
+  const name = basename(file);
+  if (SKIPPED_FILES.has(name)) return [];
+  if (KEY_CONTAINER.test(name)) return [keyStoreFinding(file)];
+  if (BINARY_EXTENSION.test(name) || isBinaryText(text)) return [];
+  const shape = { packages: new Map(), nextPackages: new Set<string>(), usesSupabase: false };
+  return [
+    ...scanPrivateKeys(file, text),
+    ...scanLines(file, text),
+    ...scanSupabaseKeys(file, text, shape, true, SOURCE),
+  ];
+}
+
 async function scanFile(
   context: ScanContext,
   file: string,
@@ -415,23 +450,7 @@ async function scanFile(
 ): Promise<Finding[]> {
   const name = basename(file);
   if (SKIPPED_FILES.has(name)) return [];
-  if (KEY_CONTAINER.test(name)) {
-    return [
-      createFinding({
-        ruleId: "secrets/private-key",
-        title: "Private key store in the repository",
-        severity: "high",
-        category: "secret",
-        file,
-        evidence: name,
-        description:
-          "A PKCS#12 key store (certificate plus private key) is stored in the repository. Even password-protected stores can be brute-forced offline.",
-        remediation: `Remove "${file}" from the repository, keep it in a secret store, and reissue the certificate if the file was ever committed.`,
-        source: SOURCE,
-        rawMatch: file,
-      }),
-    ];
-  }
+  if (KEY_CONTAINER.test(name)) return [keyStoreFinding(file)];
   if (BINARY_EXTENSION.test(name)) return [];
   const text = await readText(context, file);
   if (text === undefined) return [];

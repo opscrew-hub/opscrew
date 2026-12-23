@@ -1,0 +1,281 @@
+import { existsSync } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { NodeCommandRunner } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
+import { afterEach, describe, expect, it } from "vitest";
+import { createTestPhaseDeps } from "../testing/deps";
+import { type TestFolder, testFolder } from "./__fixtures__/repo";
+import {
+  checkContents,
+  neverSent,
+  type PublishContents,
+  readContents,
+  shownPath,
+  withPublishSource,
+} from "./contents";
+
+let folder: TestFolder;
+afterEach(async () => {
+  if (folder) await rm(folder.outside, { recursive: true, force: true, maxRetries: 5 });
+});
+
+async function depsOf(f: TestFolder) {
+  return createTestPhaseDeps({ root: f.root, env: f.env, runner: new NodeCommandRunner() });
+}
+
+async function read(f: TestFolder): Promise<PublishContents> {
+  return withPublishSource(await depsOf(f), readContents);
+}
+
+async function check(f: TestFolder, base?: string) {
+  return withPublishSource(await depsOf(f), async (source) =>
+    checkContents(source, await readContents(source), base),
+  );
+}
+
+async function refusal(run: Promise<unknown>) {
+  const error = await run.then(
+    () => undefined,
+    (e: unknown) => e as { code: string; message: string; hint: string },
+  );
+  if (error === undefined) throw new Error("expected a refusal");
+  expect(error.message).toMatch(/Nothing was sent or created/);
+  return error;
+}
+
+describe("neverSent", () => {
+  it.each([
+    ".env",
+    "apps/web/.env.production",
+    "prod.env",
+    ".ENV",
+    ".env.keys",
+    ".opscrew/state/terraform.tfstate",
+    "opscrew/secrets.sops.json",
+    "opscrew/environments/staging/secrets.sops.json",
+    "infra/terraform.tfstate",
+    "infra/terraform.tfstate.backup",
+    "infra/.terraform/modules/modules.json",
+    ".config/sops/age/keys.txt",
+    "ssh/id_ed25519",
+    "certs/server.key",
+    "config/master.key",
+    "cert.p12",
+  ])("holds back %s", (path) => {
+    expect(neverSent(path)).toBeDefined();
+  });
+
+  it.each([
+    ".env.example",
+    ".env.local.sample",
+    "example.env",
+    ".env.vault",
+    "src/env.ts",
+    ".envoy/config.yaml",
+    "ssh/id_ed25519.pub",
+    "opscrew/plan.yaml",
+    ".terraform.lock.hcl",
+    "infra/main.tf",
+    "android/app/debug.keystore",
+    "src/keys.ts",
+  ])("lets %s through", (path) => {
+    expect(neverSent(path)).toBeUndefined();
+  });
+});
+
+it("shows characters that could disguise a name", () => {
+  expect(shownPath("a\u001b[2K\u202egpj.exe\nžaba")).toBe("a\\u001b[2K\\u202egpj.exe\\u000ažaba");
+});
+
+describe("a folder without a repository", () => {
+  it("lists exactly what Git would take, holds the rest back, and changes nothing", async () => {
+    folder = await testFolder({
+      ".gitignore": "node_modules/\n*.log\n",
+      "src/čaj i kafa.ts": "export {};\n",
+      "package.json": "{}\n",
+      "node_modules/x/index.js": "x\n",
+      "debug.log": "x\n",
+      ".env": "A=b\n",
+      ".env.example": "A=\n",
+      ".opscrew/state/a.json": "{}\n",
+    });
+    const contents = await read(folder);
+    expect(contents).toMatchObject({ branch: "main", isRepo: false });
+    expect(contents.commit).toBeUndefined();
+    expect(contents.files.map((file) => file.path)).toEqual([
+      ".env.example",
+      ".gitignore",
+      "package.json",
+      "src/čaj i kafa.ts",
+    ]);
+    expect(contents.leftOut).toEqual([
+      { path: ".env", kind: "a .env file" },
+      { path: ".opscrew/state/a.json", kind: "OpsCrew's own folder" },
+    ]);
+    expect(existsSync(join(folder.root, ".git"))).toBe(false);
+    expect(await check(folder)).toEqual({ commits: [], guessesLeftOut: 0, usesLfs: false });
+  });
+
+  it("gives the same tree again, and another once a file changes", async () => {
+    folder = await testFolder({ "a.txt": "1\n" });
+    const first = await read(folder);
+    expect((await read(folder)).tree).toBe(first.tree);
+    await folder.write({ "a.txt": "2\n" });
+    expect((await read(folder)).tree).not.toBe(first.tree);
+  });
+
+  it("stops on a secret in a file without a value or a commit in the message", async () => {
+    const token = fakeSecret("github-token");
+    folder = await testFolder({ "src/api.ts": `const t = "${token}";\n` });
+    const error = await refusal(check(folder));
+    expect(error.message).toContain("- src/api.ts: GitHub token");
+    expect(JSON.stringify(error) + error.message).not.toContain(token);
+  });
+
+  it("refuses an empty folder, a repository inside, and one inside a larger repository", async () => {
+    folder = await testFolder();
+    expect((await refusal(read(folder))).message).toContain("no file here");
+    await folder.write({ "a.txt": "a\n", "lib/b.txt": "b\n" });
+    await folder.git(["init", "-q"], join(folder.root, "lib"));
+    expect((await refusal(read(folder))).message).toContain("lib/ is a Git repository of its own");
+    await folder.git(["init", "-q"], folder.outside);
+    expect((await refusal(read(folder))).message).toContain("part of a larger Git repository");
+  });
+
+  it("treats a repository without commits the same, with its own ignore rules", async () => {
+    folder = await testFolder({ "a.txt": "a\n", "private.txt": "p\n" });
+    await folder.git(["init", "-q", "-b", "trunk"]);
+    await folder.git(["add", "private.txt"]);
+    await mkdir(join(folder.root, ".git/info"), { recursive: true });
+    await folder.write({ ".git/info/exclude": "private.txt\n" });
+    const contents = await read(folder);
+    expect(contents).toMatchObject({ branch: "trunk", isRepo: true });
+    expect(contents.files.map((file) => file.path)).toEqual(["a.txt"]);
+    expect(await folder.git(["diff", "--cached", "--name-only"])).toBe("private.txt");
+  });
+});
+
+describe("a repository's history", () => {
+  async function repo(files: Record<string, string> = { "a.txt": "a\n" }) {
+    folder = await testFolder();
+    await folder.git(["init", "-q"]);
+    return folder.commit("first", files);
+  }
+
+  it("covers the commits the destination doesn't have", async () => {
+    const first = await repo();
+    const second = await folder.commit("second", { "b č.txt": "b\n" });
+    expect((await check(folder)).commits).toEqual([first, second]);
+    expect((await check(folder, first)).commits).toEqual([second]);
+    expect((await read(folder)).files.map((file) => file.path)).toEqual(["a.txt", "b č.txt"]);
+  });
+
+  it("names a secret in an old commit whose file is gone (SC-10203)", async () => {
+    await repo();
+    const token = fakeSecret("gitlab-token");
+    const planted = await folder.commit("oops", { "conf/ž.ts": `const t = "${token}";\n` });
+    await folder.git(["rm", "-q", "conf/ž.ts"]);
+    await folder.git(["commit", "-q", "-m", "removed"]);
+    const error = await refusal(check(folder));
+    expect(error.message).toContain(`- conf/ž.ts, commit ${planted.slice(0, 12)}: GitLab token`);
+    expect(error.message + error.hint).not.toContain(token);
+    expect(error.hint).toContain("history");
+  });
+
+  it("finds one brought in only by a merge, on a side branch, or in a commit's message", async () => {
+    await repo();
+    const token = fakeSecret("github-token");
+    await folder.git(["checkout", "-q", "-b", "side"]);
+    const side = await folder.commit(`fix ${token}`, { "s.txt": "s\n" });
+    await folder.git(["checkout", "-q", "main"]);
+    await folder.commit("main", { "m.txt": "m\n" });
+    await folder.git(["merge", "-q", "--no-commit", "--no-ff", "side"]);
+    const merge = await folder.commit("merge", { "evil.ts": `x = "${token}"\n` });
+    const { message } = await refusal(check(folder));
+    expect(message).toContain(`- evil.ts, commit ${merge.slice(0, 12)}: GitHub token`);
+    expect(message).toContain(`- the commit's message, commit ${side.slice(0, 12)}: GitHub token`);
+    expect(message).not.toContain(token);
+  });
+
+  it("sees the real commits behind replaced ones", async () => {
+    await repo();
+    const bad = await folder.commit("bad", { "k.ts": `x = "${fakeSecret("github-token")}"\n` });
+    await folder.git(["rm", "-q", "k.ts"]);
+    await folder.git(["commit", "-q", "-m", "clean"]);
+    const clean = await folder.git(["commit-tree", "HEAD^{tree}", "-m", "looks clean"]);
+    await folder.git(["replace", bad, clean]);
+    expect((await refusal(check(folder))).message).toContain("k.ts");
+  });
+
+  it("names a file that never leaves, also when the same text has an innocent name", async () => {
+    await repo({ ".env.example": "A=1\n", "a.txt": "a\n" });
+    const bad = await folder.commit("env", { ".env": "A=1\n" });
+    await folder.git(["rm", "-q", ".env"]);
+    await folder.git(["commit", "-q", "-m", "gone"]);
+    const { message } = await refusal(check(folder));
+    expect(message).toContain(`- .env, commit ${bad.slice(0, 12)}: a .env file`);
+    expect(message).not.toContain(".env.example");
+  });
+
+  it("names a committed file the ignore rules match, until a rule lets it in", async () => {
+    await repo({ ".gitignore": "*.dat\n", "public.dat": "x\n" });
+    expect((await refusal(check(folder))).message).toContain("- public.dat");
+    await folder.commit("allow", { ".gitignore": "*.dat\n!public.dat\n" });
+    expect((await check(folder)).commits).toHaveLength(2);
+  });
+
+  it("finds an age key, leaves guesses in test code out, and notices Git LFS", async () => {
+    const guess = `const password = "${fakeSecret("generic-password")}";\n`;
+    await repo({
+      "src/x.test.ts": guess,
+      ".gitattributes": "*.psd filter=lfs diff=lfs merge=lfs -text\n",
+    });
+    expect(await check(folder)).toMatchObject({ guessesLeftOut: 1, usesLfs: true });
+    await folder.commit("key", { "notes.md": `${fakeSecret("age")}\n` });
+    expect((await refusal(check(folder))).message).toContain("notes.md");
+  });
+
+  it("refuses a detached HEAD and a shallow clone", async () => {
+    await repo();
+    await folder.commit("second", { "b.txt": "b\n" });
+    const clone = join(folder.outside, "clone");
+    await folder.git(["clone", "-q", "--depth=1", `file://${folder.root}`, clone]);
+    expect((await refusal(read({ ...folder, root: clone }))).message).toContain("part of its hist");
+    await folder.git(["checkout", "-q", "--detach"]);
+    expect((await refusal(read(folder))).message).toContain("No branch");
+  });
+
+  it("stops at a history too large to check in full", async () => {
+    await repo();
+    const runner = new NodeCommandRunner();
+    const deps = await createTestPhaseDeps({
+      root: folder.root,
+      env: folder.env,
+      runner: {
+        async run(command, args, options) {
+          const result = await runner.run(command, args, options);
+          return args.some((arg) => arg.startsWith("--batch-check"))
+            ? { ...result, stdout: result.stdout.replace(/ \d+/g, " 300000000") }
+            : result;
+        },
+      },
+    });
+    const run = withPublishSource(deps, async (source) =>
+      checkContents(source, await readContents(source)),
+    );
+    expect((await refusal(run)).message).toContain("too much for OpsCrew to check in full");
+  });
+
+  it("refuses an old Git before anything else", async () => {
+    folder = await testFolder({ "a.txt": "a\n" });
+    const deps = await createTestPhaseDeps({
+      root: folder.root,
+      env: folder.env,
+      runner: {
+        run: async () => ({ exitCode: 0, stdout: "git version 2.30.9\n", stderr: "" }),
+      },
+    });
+    expect((await refusal(withPublishSource(deps, readContents))).message).toContain("2.31");
+  });
+});

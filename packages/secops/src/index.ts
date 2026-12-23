@@ -115,8 +115,9 @@ export {
   tableCell,
 } from "./report";
 export { scanDockerfile } from "./rules/config";
-export { createSecretsScanner } from "./rules/secrets";
+export { createSecretsScanner, findSecrets } from "./rules/secrets";
 export { isNotApplicableReason, notApplicableDetail } from "./scan/candidates";
 export { SEVERITY_RANK } from "./scan/finding";
+export { applyIgnores, readScanIgnores } from "./scan/ignore";
 export { runScan } from "./scan/run";
 export { defaultScanners } from "./scanners";
