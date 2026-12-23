@@ -1,0 +1,62 @@
+# Runs chosen tests that need Docker (`OPSCREW_DOCKER_TESTS=1`) on any branch, started by hand. The
+# full check skips them, and the runtimes' own workflows run only their own folders. For example:
+#
+#   gh workflow run docker-tests.yml --ref <branch> \
+#     -f package=@opscrew/iac-templates -f files="src/runtime/agent.docker.test.ts"
+name: Docker tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: The package the tests are in
+        type: choice
+        default: "@opscrew/iac-templates"
+        options:
+          - "@opscrew/iac-templates"
+          - "@opscrew/connector-ssh-host"
+          - "@opscrew/agents"
+          - opscrew
+      files:
+        description: The test files or folders, from the package's folder, with spaces between them
+        type: string
+        required: true
+      arch:
+        description: The runner's architecture
+        type: choice
+        default: amd64
+        options:
+          - amd64
+          - arm64
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Docker tests (${{ inputs.arch }})
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The chosen tests
+        env:
+          OPSCREW_DOCKER_TESTS: "1"
+          PACKAGE: ${{ inputs.package }}
+          FILES: ${{ inputs.files }}
+        run: |
+          set -euo pipefail
+          read -ra files <<< "$FILES"
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::Name at least one test file."; exit 1; }
+          for file in "${files[@]}"; do
+            [[ "$file" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ ]] || { echo "::error::Not a test path: $file"; exit 1; }
+          done
+          pnpm --filter "$PACKAGE" exec vitest run --reporter=verbose "${files[@]}"

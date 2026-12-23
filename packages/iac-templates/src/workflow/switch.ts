@@ -95,7 +95,9 @@ import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
 import { migrationDown, migrationRecord, SCHEMA_DIR } from "./migrations";
 import { portRepair, storageVolumeCheck } from "./servers";
 import {
+  ACTIVE_WORKERS_DIR,
   appFlag,
+  CONTROLLERS_DIR,
   canaryOnServer,
   companionServices,
   environmentName,
@@ -111,6 +113,7 @@ import {
   RELEASE_LOG,
   runbookFilePath,
   said,
+  scaledWorkers,
   serverLogNote,
 } from "./shared";
 import {
@@ -486,8 +489,7 @@ export const RELEASE_RECORD = ".release";
 /** The previous {@link RELEASE_RECORD}, preserved atomically when a new release finishes. */
 export const PREVIOUS_RELEASE_RECORD = ".release.previous";
 
-/** The folder in the app's folder for scaling controllers' runtime files (ADR 0042 D4, D6, D7). */
-export const CONTROLLERS_DIR = ".controllers";
+export { ACTIVE_WORKERS_DIR, CONTROLLERS_DIR, scaledWorkers };
 
 /**
  * The deploy's kept start script in the app's folder (mode 0700, owned by the deploy user;
@@ -507,12 +509,6 @@ export const ACTIVE_COPIES_FILE = `${CONTROLLERS_DIR}/active-copies`;
 export const ACTIVE_COPIES_NOTICE_PREFIX = "opscrew-active-copies:";
 
 /**
- * Per scaled worker on `app` (feature 100), a file of its name with the servers whose copy may run,
- * one per line, `app` included. Without the file every copy of the worker runs.
- */
-export const ACTIVE_WORKERS_DIR = `${CONTROLLERS_DIR}/active-workers`;
-
-/**
  * On a copy server, one empty file per worker the controller stopped there: the copy command
  * writes it with the stop and removes it with the start, so a deploy there knows a worker that is
  * finishing its job from one that was started a moment ago.
@@ -524,12 +520,6 @@ export const IDLE_WORKERS_DIR = `${CONTROLLERS_DIR}/idle-workers`;
  * `<worker>:<server>,<server>/<worker>:<server>`, which needs no quoting in a remote shell.
  */
 export const ACTIVE_WORKERS_NOTICE_PREFIX = "opscrew-active-workers:";
-
-/** The enabled workers of `server` whose copies the controller starts and stops (feature 100). */
-export function scaledWorkers(plan: DeployPlan, server: string = APP_SERVER): string[] {
-  const scaled = new Set((plan.scaling?.workerAutoscale?.workers ?? []).map((w) => w.worker));
-  return processServices(plan, server).filter((name) => scaled.has(name));
-}
 
 /**
  * The shell functions a script on `server` needs to leave the controller's stopped workers alone:

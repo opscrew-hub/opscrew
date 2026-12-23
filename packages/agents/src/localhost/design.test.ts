@@ -21,6 +21,7 @@ import {
   ScriptedRunner,
   type TestPhaseDeps,
 } from "../testing";
+import { addOnDemandCopies } from "../testing/on-demand";
 import { type LocalhostDesignChoice, localhostTarget } from "./design";
 import { resolveLocalImage } from "./image";
 import { localhostHostSettingProblem } from "./preflight";
@@ -271,6 +272,9 @@ describe("a localhost environment beside prod", () => {
     ).toBe(`dev.${app}.localhost`);
     expect((await localSite(qa.paths, second.design.plan)).hostname).toBe(`qa.${app}.localhost`);
     expect((await readArtifact("plan", qa.paths.files.plan)).target.provider).toBe("localhost");
+    // Status and destroy read the address whatever copies the other plan asks for (100, T10016).
+    await addOnDemandCopies(environmentPaths(deps.paths, "dev").files.plan);
+    expect((await localSite(qa.paths, second.design.plan)).hostname).toBe(`qa.${app}.localhost`);
   });
 });
 

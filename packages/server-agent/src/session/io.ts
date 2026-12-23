@@ -12,9 +12,16 @@ export const PROGRESS_FILE = "/run/opscrew/deploy-progress";
 /** Where Compose mounts the deploy's `.deploy-output` (its last 256 KiB), read-only. */
 export const OUTPUT_FILE = "/run/opscrew/deploy-output";
 
+/**
+ * Where Compose mounts the autoscaling controller's `.controllers/active-workers`, read-only, for an
+ * app whose workers scale: per worker, a file with the servers whose copy may run, and nothing else.
+ */
+export const ACTIVE_WORKERS_DIR = "/run/opscrew/active-workers";
+
 /** The agent's only access to files: it reads, never writes. Paths are absolute. */
 export interface AgentFiles {
   readdir(path: string): Promise<string[]>;
+  /** Fails for anything but a regular file. */
   stat(path: string): Promise<{ mtimeMs: number; size: number }>;
   /** The file's text, as UTF-8. */
   readFile(path: string): Promise<string>;

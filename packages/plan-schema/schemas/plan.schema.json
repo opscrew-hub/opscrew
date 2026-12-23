@@ -2103,7 +2103,7 @@
                 "properties": {
                   "metric": {
                     "type": "string",
-                    "enum": ["cpu_percent", "memory_percent", "request_latency_ms"]
+                    "enum": ["cpu_percent", "memory_percent"]
                   },
                   "scaleOutAbove": {
                     "type": "number",

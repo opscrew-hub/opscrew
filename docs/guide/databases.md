@@ -458,7 +458,8 @@ Set `poolSize` (the 20) and `maxClients` (the 100) next to `pooler` in `opscrew/
 - **The pool must fit PostgreSQL.** PostgreSQL takes 100 connections and keeps 3 for its superuser,
   which leaves 97 for the pool and everything that connects directly. Design counts one connection
   for the release command and one for each copy of each worker on each of its servers, and refuses a
-  `poolSize` that doesn't fit beside them, with the numbers and the largest that does.
+  `poolSize` that doesn't fit beside them, with the numbers and the largest that does. With
+  [workers that scale](scaling.md#workers-that-scale-on-their-queue), it checks the default pool too.
 - **What it can't count:** leave room yourself for a worker that opens several connections of its
   own, OpsCrew's monitoring, an app that reads from
   [a standby](#read-replicas-and-a-standby) while its reads go to the primary, and any dashboard or

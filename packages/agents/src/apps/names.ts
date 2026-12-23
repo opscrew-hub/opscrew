@@ -7,6 +7,7 @@ import {
   derivedNames,
   environmentsOf,
   readOptionalArtifact,
+  readOptionalDeployedPlan,
 } from "@opscrew/plan-schema";
 import { appFlag, mayHaveFurtherApps } from "./choice";
 import { appPaths } from "./list";
@@ -23,10 +24,13 @@ export interface AppEnvironmentPlan {
  * Every environment of every app in the repository `paths` belong to (`appsOf`, then each app's
  * `environmentsOf`), each with its plan: an app's prod is listed before it has a plan. `except`
  * is left out, its plan unread (design may be completing one that is not valid as a whole yet).
+ * With `deployed`, plans are read as `destroy` and `status` read them (`readDeployedPlan`), so one
+ * with web copies on demand stops neither.
  */
 export async function repositoryEnvironments(
   paths: ProjectPaths,
   except?: Pick<AppEnvironmentPlan, "app" | "environment">,
+  options: { deployed?: true } = {},
 ): Promise<AppEnvironmentPlan[]> {
   const found: AppEnvironmentPlan[] = [];
   for (const { key } of await appsOf(paths.root)) {
@@ -35,7 +39,11 @@ export async function repositoryEnvironments(
       if (except !== undefined && key === except.app && environment === except.environment) {
         continue;
       }
-      const plan = await readOptionalArtifact("plan", appPaths(paths, key, environment).files.plan);
+      const file = appPaths(paths, key, environment).files.plan;
+      const plan =
+        options.deployed === true
+          ? await readOptionalDeployedPlan(file)
+          : await readOptionalArtifact("plan", file);
       found.push({
         ...(key === undefined ? {} : { app: key }),
         environment,

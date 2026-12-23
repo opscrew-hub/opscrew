@@ -4,6 +4,7 @@
  * the dashboard as `container_event`, rate-limited; one during a deploy is kept for the deploy's
  * `deploy_telemetry`.
  */
+import { constants } from "node:os";
 import type { ContainerEvent, DockerApi } from "../docker/api";
 import { type AgentMessage, LIMITS, PROTOCOL_VERSION } from "../protocol";
 import type { Clock, StopTimer } from "./io";
@@ -15,11 +16,21 @@ type EventMessage = Extract<AgentMessage, { type: "container_event" }>;
 const HOUR_MS = 60 * 60 * 1000;
 
 /**
- * How long after a `kill` a container's death counts as asked for: `docker stop`, `docker compose
- * restart`, `down` or `rm -f` send one, then wait their grace period (10 s unless set) before the
- * death.
+ * How long after a `kill` a container's death counts as asked for, at least: `docker stop`, `docker
+ * compose restart`, `down` or `rm -f` send one, then wait their grace period (10 s unless set)
+ * before the death. A container with a longer one has {@link ContainerWatch.askedFor}.
  */
 const KILL_MS = 2 * 60 * 1000;
+
+/**
+ * The longest stop grace period counted, whatever the container says: the longest a plan gives one,
+ * so a wrong value can't hide crashes for hours. That is a PHP app's: its longest request
+ * (`phpRequestTimeoutSeconds`, up to 3600) and 10 seconds. A worker's `stopGraceSeconds` ends at 600.
+ */
+const LONGEST_GRACE_MS = 3610 * 1000;
+
+/** What Docker may take after the grace period to end the container and say so. */
+const STOP_MARGIN_MS = 30 * 1000;
 
 /** How long the watch waits before it opens Docker's event stream again. */
 const RETRY_MS = 5000;
@@ -64,6 +75,8 @@ export interface WatchDeps {
   limiter: EventLimiter;
   /** Whether a deploy is running now: its restarts are its own. */
   deploying(): boolean;
+  /** Whether autoscaling keeps `service` stopped here; `undefined` when unknown or not scaled. */
+  stoppedByAutoscaling(service: string): Promise<boolean | undefined>;
   /** Reads the env files again where they changed; throws when one can't be read. */
   refresh(): Promise<void>;
   redact(text: string): string;
@@ -74,14 +87,19 @@ export interface WatchDeps {
 /**
  * Follows Docker's events for one connection, from {@link ContainerWatch.start} until
  * {@link ContainerWatch.close}, opening the stream again {@link RETRY_MS} after Docker ends or
- * fails it. A death within {@link KILL_MS} of a `kill` was asked for (a deploy's, a rollback's or
- * the user's own `docker compose`) and is left alone; so is every death while a deploy runs, the
- * last of which is kept in {@link ContainerWatch.death}.
+ * fails it. A death within {@link ContainerWatch.askedFor} of a `kill` was asked for (a deploy's, a rollback's,
+ * autoscaling's or the user's own `docker compose`) and is left alone; so is one of a worker that
+ * autoscaling keeps stopped and Docker doesn't start again, whose `kill` an earlier connection may
+ * have seen, and every death while a deploy runs, the last of which is kept in
+ * {@link ContainerWatch.death}.
  */
 export class ContainerWatch {
   /** The last of the app's containers that stopped by itself while a deploy ran. */
   death: Death | undefined;
-  private readonly kills = new Map<string, number>();
+  /** Per container sent a `kill`, until when its death counts as asked for. */
+  private readonly askedUntil = new Map<string, number>();
+  /** The containers sent their own stop signal, until they die. */
+  private readonly askedToStop = new Set<string>();
   private readonly ooms = new Set<string>();
   private readonly stopped = new AbortController();
   private stopRetry: StopTimer | undefined;
@@ -111,20 +129,28 @@ export class ContainerWatch {
 
   private async handle(event: ContainerEvent): Promise<void> {
     if (event.action === "kill") {
-      this.kills.set(event.id, event.at);
+      const asked = await this.askedFor(event);
+      if (asked.stops) this.askedToStop.add(event.id);
+      const until = event.at + asked.ms;
+      this.askedUntil.set(event.id, Math.max(until, this.askedUntil.get(event.id) ?? 0));
       return;
     }
     if (event.action === "oom") {
       this.ooms.add(event.id);
       return;
     }
-    const killed = this.kills.get(event.id);
-    this.kills.delete(event.id);
+    const askedUntil = this.askedUntil.get(event.id);
+    this.askedUntil.delete(event.id);
+    const askedToStop = this.askedToStop.delete(event.id);
     const oom = this.ooms.delete(event.id);
     // `restart` (docker restart): it runs again, and its death came after the kill.
     if (event.action === "restart") return;
-    if (killed !== undefined && event.at - killed < KILL_MS) return;
+    if (askedUntil !== undefined && event.at < askedUntil) return;
     const inspected = await this.deps.docker.inspect(event.name).catch(() => undefined);
+    // The list alone could hide a crash: it may be written just after this check, or be left as it
+    // was while someone starts the worker by hand. When Docker can't say, a false alarm is better.
+    const staysDown = inspected?.up === undefined ? askedToStop : !inspected.up;
+    if (staysDown && (await this.deps.stoppedByAutoscaling(event.service)) === true) return;
     const oomKilled = oom || inspected?.oomKilled === true;
     const exit = event.exitCode === undefined ? {} : { exitCode: event.exitCode };
     if (this.deps.deploying()) {
@@ -157,6 +183,21 @@ export class ContainerWatch {
     this.deps.outbox.push({ ...message, stderrTail });
   }
 
+  /**
+   * Whether `kill` sent the container its own stop signal, and how long after it the container's
+   * death counts as asked for: its stop grace period, up to {@link LONGEST_GRACE_MS}, and a margin for that signal, never under {@link KILL_MS}. Another signal (a reload's `SIGHUP`)
+   * asks for no stop, so it hides a crash no longer than that.
+   */
+  private async askedFor(kill: ContainerEvent): Promise<{ stops: boolean; ms: number }> {
+    // Read now: a container removed right after its stop can't be inspected at its death.
+    const inspected = await this.deps.docker.inspect(kill.name).catch(() => undefined);
+    const stops =
+      kill.signal === undefined || kill.signal === signalNumber(inspected?.stopSignal ?? "SIGTERM");
+    if (!stops || inspected?.stopGraceSeconds === undefined) return { stops, ms: KILL_MS };
+    const graceMs = Math.min(inspected.stopGraceSeconds * 1000, LONGEST_GRACE_MS);
+    return { stops, ms: Math.max(KILL_MS, graceMs + STOP_MARGIN_MS) };
+  }
+
   /** The container's last stderr lines, each masked; none when an env file can't be read. */
   private async stderrLines(name: string): Promise<string> {
     const lines: string[] = [];
@@ -172,4 +213,24 @@ export class ContainerWatch {
     }
     return lines.join("\n");
   }
+}
+
+/** The real-time signals' first and last numbers, as Docker counts them on Linux. */
+const RTMIN = 34;
+const RTMAX = 64;
+
+/**
+ * A signal's number, from its number or its name as Docker accepts it: in either case, with or
+ * without `SIG`, and the real-time ones counted from either end (`SIGRTMIN+3`, `SIGRTMAX-1`).
+ */
+function signalNumber(signal: string): number | undefined {
+  if (/^\d+$/.test(signal)) return Number(signal);
+  const name = signal.toUpperCase().replace(/^SIG/, "");
+  const realTime = /^(?:RTMIN(?:\+(\d+))?|RTMAX(?:-(\d+))?)$/.exec(name);
+  if (realTime) {
+    return name.startsWith("RTMIN")
+      ? RTMIN + Number(realTime[1] ?? 0)
+      : RTMAX - Number(realTime[2] ?? 0);
+  }
+  return (constants.signals as Partial<Record<string, number>>)[`SIG${name}`];
 }

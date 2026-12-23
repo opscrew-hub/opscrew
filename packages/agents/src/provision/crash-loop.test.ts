@@ -4,15 +4,19 @@ import { dirname, join } from "node:path";
 import {
   CRASH_LOOP_CREDENTIAL_DISCLOSURE,
   type CrashLoopFacts,
+  crashLoopRecipeText,
+  type HostPlan,
   hostPlanHash,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { tempDir } from "@opscrew/core/testing";
 import { KEPT_START_SCRIPT, RELEASE_RECORD } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { ensureDeployKey, PlanRefusedError, recordServerAddress } from "../shared";
+import { readApprovedControllerHashes, recordApprovedControllerHash } from "../status/controllers";
 import {
   createProject,
   createTestPhaseDeps,
@@ -20,17 +24,22 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "../testing";
+import { installedCrashLoopFacts } from "../testing/controllers";
 import {
   applyCloudCrashLoop,
   buildCloudIsolationProbeCommand,
   type CloudCrashLoopContext,
+  type CloudCrashLoopHost,
   cloudCrashLoopPlan,
   crashLoopApprovalDetails,
   crashLoopConfirmPhrase,
+  desiredCrashLoopOf,
+  hadCrashLoopController,
   parseCloudIsolationProbe,
   requireDeployWorkflowSupportsCrashLoop,
   requireValidCrashLoopInstall,
 } from "./crash-loop";
+import { runProvision } from "./run";
 
 const EMPTY_FACTS: CrashLoopFacts = {
   version: null,
@@ -171,6 +180,64 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
       }),
     ).toThrow(/extra web copies.*web-2/i);
   });
+
+  it("refuses worker copies on other servers, and only of workers that run (100, T10016)", () => {
+    const plan = crashLoopCloudPlan();
+    const withWorker = (worker: object) =>
+      ({
+        ...plan,
+        processes: { ...plan.processes, workers: [{ name: "mailer", enabled: true, ...worker }] },
+      }) as unknown as DeployPlan;
+    expect(() => cloudCrashLoopPlan(withWorker({ servers: ["w-2"] }), cleanContext())).toThrow(
+      /workers run on other servers \(w-2\).*Remove scaling\.crashLoopRollback/,
+    );
+    expect(() => cloudCrashLoopPlan(withWorker({}), cleanContext())).not.toThrow();
+    expect(() =>
+      cloudCrashLoopPlan(withWorker({ servers: ["w-2"], enabled: false }), cleanContext()),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ["web", true],
+    ["web", false],
+    ["worker", true],
+    ["worker", false],
+  ])(
+    "stops a provision with a %s copy before anything (--plan-only: %s) (100, T10016)",
+    async (kind, planOnly) => {
+      const base = networked(splitPlan()).plan;
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, ...(kind === "web" ? { servers: ["data"] } : {}) },
+        processes: {
+          ...base.processes,
+          workers:
+            kind === "worker"
+              ? [{ name: "mailer", command: "node mailer.js", source: "user", servers: ["data"] }]
+              : base.processes.workers,
+        },
+        scaling: crashLoopCloudPlan().scaling,
+      });
+      const project = await createProject(plan);
+      const handler = new ScriptedApprovalHandler(() => true);
+      const deps = await createTestPhaseDeps({ root: project.root, approvalHandler: handler });
+      const reached = async () => {
+        throw new Error("nothing may be reached");
+      };
+      await expect(
+        runProvision(deps, {
+          planOnly,
+          services: { engine: reached, remote: () => ({ host: "server", run: reached }) },
+        }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(
+          /^Cannot install the crash-loop rollback controller: .*\(data\).* Nothing was changed\.$/,
+        ),
+      });
+      expect(handler.requests).toEqual([]);
+    },
+  );
 
   it("refuses install when the deploy workflow does not write .release and .controllers/start.sh yet", async () => {
     const plan = crashLoopCloudPlan();
@@ -327,6 +394,12 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
     expect(outcome?.applied).toBe(true);
     expect(outcome?.hash).toBe(expectedHash);
     expect(appliedHashes).toEqual([expectedHash]);
+    // The approved recipe is recorded, so a removal committed before the next run is still seen.
+    const desired = desiredCrashLoopOf(plan);
+    if (desired === undefined) throw new Error("expected the desired controller");
+    expect((await readApprovedControllerHashes(approvedDeps.paths))["crash-loop"]).toBe(
+      sha256Hex(crashLoopRecipeText(plan.app.name, desired)),
+    );
     expect(crashLoopApprovalDetails(plan).join("\n")).toContain(CRASH_LOOP_CREDENTIAL_DISCLOSURE);
   });
 
@@ -363,10 +436,14 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
       ],
     };
 
+    // The committed plan no longer has the setting either: the approved recipe says it was installed.
+    expect(await hadCrashLoopController(deps)).toBe(false);
+    await recordApprovedControllerHash(deps.paths, "crash-loop", "b".repeat(64));
+    expect(await hadCrashLoopController(deps)).toBe(true);
+
     const appliedParams: Array<Record<string, unknown>> = [];
     const outcome = await applyCloudCrashLoop(deps, {
       plan: plain,
-      hadCrashLoop: true,
       services: {
         remote: (host) => ({
           host,
@@ -385,5 +462,89 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
     });
     expect(outcome?.applied).toBe(true);
     expect(appliedParams).toEqual([{ remove: true, apps: plain.app.name, shared: true }]);
+    expect(await hadCrashLoopController(deps)).toBe(false);
+  });
+
+  it("records and clears nothing with planOnly (100, T10016)", async () => {
+    const plan = crashLoopCloudPlan();
+    const plain = testPlan();
+    const project = await createProject(plan);
+    const wfFile = join(project.root, plan.cicd.workflowPath);
+    mkdirSync(dirname(wfFile), { recursive: true });
+    writeFileSync(wfFile, `name: deploy\n# ${RELEASE_RECORD} and ${KEPT_START_SCRIPT}\n`, "utf8");
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ root: project.root, approvalHandler: handler });
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    const recorded = async () => (await readApprovedControllerHashes(deps.paths))["crash-loop"];
+    const run = (target: DeployPlan, crashLoopFacts: CrashLoopFacts, planOnly: boolean) =>
+      applyCloudCrashLoop(deps, {
+        plan: target,
+        planOnly,
+        services: {
+          remote: (host) => ({
+            host,
+            run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+          }),
+        },
+        phase: "provision",
+        command: "opscrew provision",
+        host: {
+          inspectContext: async () => cleanContext({ crashLoopFacts }),
+          apply: async () => {
+            throw new Error("nothing may be applied");
+          },
+        },
+      });
+    const inPlace = installedCrashLoopFacts(cloudCrashLoopPlan(plan, cleanContext()) as HostPlan);
+    const recipe = inPlace.instances[0]?.recipe?.sha256;
+
+    // Already up to date: only a real run records it.
+    await run(plan, inPlace, true);
+    expect(await recorded()).toBeUndefined();
+    await run(plan, inPlace, false);
+    expect(await recorded()).toBe(recipe);
+
+    // Neither a removal that is only shown nor one with nothing to remove clears it.
+    await run(plain, inPlace, true);
+    await run(plain, EMPTY_FACTS, true);
+    expect(await recorded()).toBe(recipe);
+    await run(plain, EMPTY_FACTS, false);
+    expect(await recorded()).toBeUndefined();
+    expect(handler.requests).toEqual([]);
+  });
+
+  it("connects only when a controller may be there, and asks nothing when it is not (100, T10016)", async () => {
+    const plain = testPlan();
+    const project = await createProject(plain);
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ root: project.root, approvalHandler: handler });
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    const connections: string[] = [];
+    const run = (host?: CloudCrashLoopHost) =>
+      applyCloudCrashLoop(deps, {
+        plan: plain,
+        services: {
+          remote: (address) => {
+            connections.push(address);
+            return { host: address, run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) };
+          },
+        },
+        phase: "provision",
+        command: "opscrew provision",
+        ...(host === undefined ? {} : { host }),
+      });
+
+    expect(await run()).toBeUndefined();
+    expect(connections).toEqual([]);
+
+    // Recorded here, but no longer there: looked for once, then forgotten.
+    await recordApprovedControllerHash(deps.paths, "crash-loop", "b".repeat(64));
+    expect(await run({ inspectContext: async () => cleanContext() })).toBeUndefined();
+    expect(connections).toHaveLength(1);
+    expect(await run()).toBeUndefined();
+    expect(connections).toHaveLength(1);
+    expect(handler.requests).toEqual([]);
   });
 });

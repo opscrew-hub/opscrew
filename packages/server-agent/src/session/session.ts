@@ -12,6 +12,7 @@ import type { AgentFiles, Clock } from "./io";
 import { ProgressFollower } from "./progress";
 import type { EnvRedaction } from "./redaction";
 import { Requests } from "./requests";
+import { stoppedByAutoscaling } from "./scaling";
 import { Outbox } from "./send";
 import { deployEnd } from "./telemetry";
 
@@ -22,7 +23,7 @@ const PROGRESS_POLL_MS = 1000;
 export const BINARY_REFUSAL = "That message is binary; send one JSON object as a text message.";
 
 export interface SessionDeps {
-  config: Pick<AgentConfig, "app" | "environment" | "opscrew" | "project" | "services">;
+  config: Pick<AgentConfig, "app" | "environment" | "opscrew" | "project" | "services" | "scaled">;
   /** `hello.agent`. */
   agentVersion: string;
   docker: DockerApi;
@@ -37,10 +38,15 @@ export interface SessionDeps {
 export function startSession(deps: SessionDeps, connection: Connection): SessionHandlers {
   const { config, clock } = deps;
   const outbox = new Outbox(connection, deps.redaction.redact);
+  const scaled = config.scaled ?? [];
+  const stopped = async (service: string) =>
+    scaled.includes(service) ? stoppedByAutoscaling(deps.files, service) : undefined;
   const requests = new Requests({
     docker: deps.docker,
     project: config.project,
     services: config.services,
+    scales: scaled.length > 0,
+    stoppedByAutoscaling: stopped,
     clock,
     outbox,
     refresh: () => deps.redaction.refresh(),
@@ -62,6 +68,7 @@ export function startSession(deps: SessionDeps, connection: Connection): Session
     outbox,
     limiter: deps.limiter,
     deploying: () => progress.deploying(),
+    stoppedByAutoscaling: stopped,
     refresh,
     redact: deps.redaction.redact,
     withoutSplitValue: deps.redaction.withoutSplitValue,

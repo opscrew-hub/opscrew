@@ -13,6 +13,7 @@ import { runtimeDir } from "../runtime-dir";
 import type { RenderContext } from "../types";
 import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { inEnvironment, NIGHTLY, ofApp, withPlan, withProcesses } from "./__fixtures__/plans";
+import { scalingPlan } from "./__fixtures__/scaling";
 import { COMPOSE_PROLOGUE, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import {
   AGENT_TOKEN_SECRET,
@@ -366,13 +367,13 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
   afterEach(() => rmSync(work, { recursive: true, force: true }));
 
   /** The upload's agent lines, `on` the machine through a fake ssh that logs its arguments. */
-  function upload() {
+  function upload(plan?: DeployPlan) {
     const dir = app("").replace(/\/$/, "");
     const ssh = (command: string) => `fake_ssh '${command}'`;
     const script = [
       // As over SSH, the runner's environment stays on the runner: the run's id comes on stdin.
       'fake_ssh() { printf "%s\\n" "$*" >> "$WORK/ssh-args.log"; env -u GITHUB_RUN_ID -u OPSCREW_RUN_ID sh -c "$1"; }',
-      ...asRun(agentUploadLines(dir, ssh)),
+      ...asRun(agentUploadLines(dir, ssh, plan)),
     ];
     return runSh(script, [], {
       WORK: work,
@@ -409,6 +410,23 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
       { WORK: work },
     );
     expect(running.stdout).toBe("b".repeat(64));
+  });
+
+  it("makes the folder of the workers' lists where a worker scales, and keeps what is in it", () => {
+    const list = app(".controllers/active-workers/mailer");
+    write(app("compose.yaml"), "services: {}\n");
+    expect(upload(scalingPlan({ scaled: false })).status).toBe(0);
+    expect(existsSync(app(".controllers"))).toBe(false);
+    const first = upload(scalingPlan());
+    expect(first.status, first.output).toBe(0);
+    expect(readdirSync(app(".controllers/active-workers"))).toEqual([]);
+    if (process.platform !== "win32") {
+      expect(statSync(app(".controllers")).mode & 0o777).toBe(0o700);
+    }
+    write(list, "w-2\n");
+    expect(upload(scalingPlan()).status).toBe(0);
+    expect(read(list)).toBe("w-2\n");
+    expect(steps()).toEqual(["upload running"]);
   });
 
   it("writes .env with the ids alone on a first deploy", () => {

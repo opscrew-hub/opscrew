@@ -56,7 +56,7 @@ interface Harness {
   breakEnv(): Promise<void>;
 }
 
-async function harness(options: { progress?: string } = {}): Promise<Harness> {
+async function harness(options: { progress?: string; scaled?: string[] } = {}): Promise<Harness> {
   const root = await tempDir("agent-session-");
   await mkdir(join(root, "env"));
   await writeFile(join(root, "env", "app.env"), `SESSION_SIGNING=${appSecret}\n`);
@@ -138,6 +138,7 @@ async function harness(options: { progress?: string } = {}): Promise<Harness> {
         opscrew: "0.2.13",
         project: "shop",
         services: SERVICES,
+        ...(options.scaled !== undefined && { scaled: options.scaled }),
       },
       agentVersion: "1.0.0",
       docker,
@@ -348,6 +349,104 @@ describe("status", () => {
       ["cron", "missing"],
     ]);
     expectNoLeak(h);
+  });
+});
+
+describe("status of an app that scales (feature 100)", () => {
+  /** The status reply's services with only their scaling fields. */
+  async function scaling(h: Harness, id: string) {
+    h.message({ v: 1, type: "status", id });
+    await until(() => h.of(id).length > 0);
+    const [reply] = h.of(id);
+    if (reply?.type !== "status") throw new Error("no status");
+    return reply.services.map(({ name, state, running, stoppedByAutoscaling }) => ({
+      name,
+      state,
+      running,
+      stoppedByAutoscaling,
+    }));
+  }
+
+  it("counts each service's running containers and names a planned stop", async () => {
+    const h = await harness({ scaled: ["app", "worker"] });
+    await mkdir(join(h.root, "active-workers"));
+    const list = join(h.root, "active-workers", "worker");
+    const inspected = {
+      json: { RestartCount: 0, State: { StartedAt: iso(BASE) }, HostConfig: { Memory: 0 } },
+    };
+    for (const name of ["shop-app-1", "shop-worker-1", "shop-worker-2"]) {
+      h.engine.route(`/containers/${name}/json`, inspected);
+      h.engine.route(`/containers/${name}/stats`, { json: { memory_stats: {} } });
+    }
+    const workers = (...states: string[]) =>
+      h.engine.route("/containers/json", {
+        json: [
+          container("shop-app-1", "app"),
+          ...states.map((state, i) => container(`shop-worker-${i + 1}`, "worker", { state })),
+        ],
+      });
+    const app = { name: "app", state: "running", running: 1 };
+    const cron = { name: "cron", state: "missing", running: 0 };
+
+    // No list yet: every copy runs, and nothing is claimed.
+    workers("running", "running");
+    expect(await scaling(h, "s1")).toEqual([
+      app,
+      { name: "worker", state: "running", running: 2 },
+      cron,
+    ]);
+    // The stop is sent, and one container still finishes its job.
+    await writeFile(list, "");
+    workers("exited", "running");
+    expect((await scaling(h, "s2"))[1]).toMatchObject({ running: 1, stoppedByAutoscaling: true });
+    workers("exited", "exited");
+    expect((await scaling(h, "s3"))[1]).toEqual({
+      name: "worker",
+      state: "exited",
+      running: 0,
+      stoppedByAutoscaling: true,
+    });
+    // Its container is gone.
+    workers();
+    expect((await scaling(h, "s4"))[1]).toEqual({
+      name: "worker",
+      state: "missing",
+      running: 0,
+      stoppedByAutoscaling: true,
+    });
+    // It should run here, and doesn't.
+    await writeFile(list, "app\nw-2\n");
+    workers("restarting", "exited");
+    expect((await scaling(h, "s5"))[1]).toMatchObject({ running: 0, stoppedByAutoscaling: false });
+    // Half-written.
+    await writeFile(list, "ap");
+    expect((await scaling(h, "s6"))[1]?.stoppedByAutoscaling).toBeUndefined();
+    expectNoLeak(h);
+  });
+
+  it("describes the next container when the newest went since the listing", async () => {
+    const h = await harness({ scaled: ["app"] });
+    // Docker answers 404 for the newer one.
+    h.engine.route("/containers/json", {
+      json: [
+        container("shop-app-1", "app", { created: 100 }),
+        container("shop-app-2", "app", { created: 200 }),
+      ],
+    });
+    h.engine.route("/containers/shop-app-1/json", {
+      json: { RestartCount: 0, State: { StartedAt: iso(BASE) }, HostConfig: { Memory: 0 } },
+    });
+    h.engine.route("/containers/shop-app-1/stats", { json: { memory_stats: {} } });
+    expect((await scaling(h, "s1"))[0]).toEqual({ name: "app", state: "running", running: 1 });
+  });
+
+  it("reads no list for a service that doesn't scale", async () => {
+    const h = await harness({ scaled: ["app"] });
+    await mkdir(join(h.root, "active-workers"));
+    await writeFile(join(h.root, "active-workers", "worker"), "");
+    h.engine.route("/containers/json", { json: [] });
+    expect((await scaling(h, "s1"))[1]).toEqual({ name: "worker", state: "missing", running: 0 });
+    expect(h.files.opened).not.toContain("/run/opscrew/active-workers/worker");
   });
 });
 
