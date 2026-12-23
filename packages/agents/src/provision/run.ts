@@ -1301,6 +1301,7 @@ async function provisionFlow(
         ...(options.passwordLogins !== undefined ? { passwordLogins: options.passwordLogins } : {}),
         phase,
         command,
+        placesServices: phase === "provision",
       }),
     );
   }
@@ -1345,6 +1346,7 @@ async function provisionFlow(
       deployKeyFile: deployKey.privateKeyFile,
       phase,
       command,
+      placesServices: phase === "provision",
       ...(early !== undefined ? { inspected: early } : {}),
       ...(cloudflare !== undefined ? { cloudflare } : {}),
     });
@@ -2173,6 +2175,7 @@ async function provisionFlow(
         deployKeyFile: deployKey.privateKeyFile,
         phase,
         command,
+        placesServices: phase === "provision",
         inspected: handed,
         ...(cloudflare !== undefined ? { cloudflare } : {}),
       });
