@@ -7,6 +7,7 @@ import {
   FakeGitHub,
   FakeSops,
   fakeSharedCloudflare,
+  firstAppLook,
   planJsonFor,
   SERVER_IPV4,
   testPlan,
@@ -160,6 +161,8 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
     project = await deployProject(
       DeployPlanSchema.parse({ ...base, observability: { check: { enabled: true } } }),
     );
+    // Deployed from this computer, which holds its deploy key.
+    await firstAppLook(resolveProjectPaths(project.root, { env: project.env }));
     // The server exists: the infrastructure plan only updates its firewall.
     const engine = new FakeEngine({
       planJson: planJsonFor({ proxied: true }),
