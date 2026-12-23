@@ -2080,8 +2080,8 @@ function copySwitchSteps(
       `- id: ${copyStepId(name)}`,
       `  name: Deploy to copy server ${name}`,
       canary && !isWebCopy
-        ? `  if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true' && inputs.${CANARY_INPUTS.mode} != 'canary'`
-        : "  if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'",
+        ? `  if: ${APP_STARTED} && inputs.${CANARY_INPUTS.mode} != 'canary'`
+        : `  if: ${APP_STARTED}`,
       "  env:",
       `    HOST: ${extraServerHost(plan, server)}`,
       `    IMAGE: ${imageOutput(plan, "image")}`,
