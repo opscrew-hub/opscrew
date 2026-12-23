@@ -435,6 +435,8 @@ describe.skipIf(!findExecutable("git"))("a move with the deploys paused for a pr
   it("--finish says that the old primary's data goes with the old cloud server, never copied", async () => {
     const w = await promotedWorld();
     await w.merge();
+    expect(await w.move()).toMatchObject({ step: "created", done: false });
+    await w.merge();
     expect(await w.move()).toMatchObject({ step: "switched", done: true });
     const warned = await finishWarning(w);
     expect(warned).toContain(
@@ -453,7 +455,7 @@ describe.skipIf(!findExecutable("git"))("a move with the deploys paused for a pr
     const refused = await caught(w.move({ empty: ["db"] }));
     expect(refused.hint).not.toContain("old primary");
     let summary: RetargetSummary | undefined;
-    const done = await w.move({
+    await w.move({
       confirmStart: async (shown) => {
         summary = shown;
         return true;
@@ -461,7 +463,8 @@ describe.skipIf(!findExecutable("git"))("a move with the deploys paused for a pr
     });
     expect(summary).toBeDefined();
     expect(summary?.warnings?.join(" ") ?? "").not.toContain(OLD_PRIMARY);
-    expect(done).toMatchObject({ step: "switched", done: true });
+    await w.merge();
+    expect(await w.move()).toMatchObject({ step: "switched", done: true });
     expect(await finishWarning(w)).not.toContain(OLD_PRIMARY);
   });
 
