@@ -71,6 +71,7 @@ import {
   renderServices,
   STACK_CRONTAB,
 } from "../runtime/components";
+import { appHealthcheck } from "../runtime/healthcheck";
 import {
   caddyfile,
   cloudflaredService,
@@ -78,7 +79,6 @@ import {
   serviceLogging,
   shellQuote,
 } from "../runtime/services";
-import { appHealthcheck } from "../runtime/healthcheck";
 import { runtimeDir } from "../runtime-dir";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
