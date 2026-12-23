@@ -231,7 +231,7 @@ export function poolIssues(plan: PoolCheckFields): PoolIssue[] {
   const cap = webOnDemand ? autoscale.monthlyBudgetCap : workerAutoscale?.monthlyBudgetCap;
   const currency = pool.sizes[0]?.hourlyPrice.currency;
   if (cap !== undefined && currency !== undefined && cap.currency !== currency) {
-    // Converted at a rate of the day, the cap could be passed. With both policies it is the same.
+    // Converted at a fixed rate, the real cost could pass the cap. Both policies have the same cap.
     issue(
       ["scaling", webOnDemand ? "autoscale" : "workerAutoscale", "monthlyBudgetCap", "currency"],
       `must be ${currency}, as the prices of the pool's servers, not ${cap.currency}: write monthlyBudgetCap and each worker's monthlyShare in ${currency}`,
