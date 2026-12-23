@@ -325,14 +325,13 @@ export const GameServerRconSchema = z
     /**
      * The protocol RCON speaks, one of {@link GAME_RCON_PROTOCOLS} (spec FR-9101). Left out, it is
      * `source`, today's behaviour, and nothing writes a default. Read by the game agents through
-     * the bounds manifest once feature 091's agents land; until then the renderer refuses it.
+     * the bounds manifest.
      */
     protocol: GameRconProtocolSchema.optional(),
     /**
      * The game's command set, one of {@link GAME_RCON_DIALECTS} (spec FR-9101): needed for the
      * moderation handlers, and for `rcon` without `console: rcon`. `protocol` must name the
-     * dialect's protocol. Read by the game agents through the bounds manifest once feature 091's
-     * agents land; until then the renderer refuses it.
+     * dialect's protocol. Read by the game agents through the bounds manifest.
      */
     dialect: GameRconDialectSchema.optional(),
   })
@@ -2410,7 +2409,7 @@ export const GameServerAgentSchema = z
      * app's `game.console` replaces it in `opscrew/plan.yaml` when it has `gameServer.agent`.
      */
     console: GameServerConsoleSchema.optional(),
-    /** RCON's port and password variable: required with `console: rcon`, refused otherwise. */
+    /** RCON's port and password variable: required with `console: rcon`; without it, only with a `dialect`. */
     rcon: GameServerRconSchema.optional(),
     /**
      * Relative path of the live world folder inside `/game-data` (for example `"world"`). Required
@@ -2441,8 +2440,7 @@ export const GameServerAgentSchema = z
     /**
      * The typed controls the agent may run (feature 091, spec FR-9140; ADR 0043, Amendment A): at
      * most 32, unique by id, each running a handler whose action `allowedActions` grants. The list
-     * is the grant; `control` is no action. Read by both agents through the bounds manifest once
-     * feature 091's agents land; until then the renderer refuses it.
+     * is the grant; `control` is no action. Read by both agents through the bounds manifest.
      */
     controls: z
       .array(GameControlSchema)
