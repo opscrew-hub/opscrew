@@ -284,44 +284,48 @@ export class Requests {
     return result;
   }
 
-  /** One entry per offered service, from its newest container, or `missing` without one. */
+  /** One entry per offered service. */
   private async services(): Promise<ServiceStatus[]> {
     const { docker, project, services } = this.deps;
     const containers = await docker.containers(project);
     return Promise.all(
-      services.map(async (name): Promise<ServiceStatus> => {
-        const own = containers
-          .filter((container) => container.service === name)
-          .sort((a, b) => b.created - a.created);
-        const newest = own[0];
-        if (newest === undefined) return { ...missing(name), ...(await this.scaling(name, own)) };
-        try {
-          const [inspected, stats] = await Promise.all([
-            docker.inspect(newest.name),
-            docker.stats(newest.name),
-          ]);
-          return {
-            name,
-            state: newest.state,
-            ...(inspected.health !== undefined && { health: inspected.health }),
-            restarts: inspected.restarts,
-            ...(inspected.startedAt !== undefined && { startedAt: inspected.startedAt }),
-            memoryMb: stats.memoryMb,
-            ...(inspected.memoryLimitMb !== undefined && {
-              memoryLimitMb: inspected.memoryLimitMb,
-            }),
-            image: newest.image,
-            ...(await this.scaling(name, own)),
-          };
-        } catch (error) {
-          // Removed between the listing and the inspect: it has no container now.
-          if (error instanceof ContainerGoneError) {
-            return { ...missing(name), ...(await this.scaling(name, own.slice(1))) };
-          }
-          throw error;
-        }
-      }),
+      services.map((name) =>
+        this.service(
+          name,
+          containers
+            .filter((container) => container.service === name)
+            .sort((a, b) => b.created - a.created),
+        ),
+      ),
     );
+  }
+
+  /** `name`'s entry from the newest of `own`, its containers here, or `missing` without one. */
+  private async service(name: string, own: readonly ContainerSummary[]): Promise<ServiceStatus> {
+    const { docker } = this.deps;
+    const newest = own[0];
+    if (newest === undefined) return { ...missing(name), ...(await this.scaling(name, own)) };
+    try {
+      const [inspected, stats] = await Promise.all([
+        docker.inspect(newest.name),
+        docker.stats(newest.name),
+      ]);
+      return {
+        name,
+        state: newest.state,
+        ...(inspected.health !== undefined && { health: inspected.health }),
+        restarts: inspected.restarts,
+        ...(inspected.startedAt !== undefined && { startedAt: inspected.startedAt }),
+        memoryMb: stats.memoryMb,
+        ...(inspected.memoryLimitMb !== undefined && { memoryLimitMb: inspected.memoryLimitMb }),
+        image: newest.image,
+        ...(await this.scaling(name, own)),
+      };
+    } catch (error) {
+      // Removed between the listing and the inspect: the next newest speaks for the service.
+      if (error instanceof ContainerGoneError) return this.service(name, own.slice(1));
+      throw error;
+    }
   }
 
   /** The fields only an app that scales has, for `name` and its containers here. */

@@ -424,6 +424,22 @@ describe("status of an app that scales (feature 100)", () => {
     expectNoLeak(h);
   });
 
+  it("describes the next container when the newest went since the listing", async () => {
+    const h = await harness({ scaled: ["app"] });
+    // Docker answers 404 for the newer one.
+    h.engine.route("/containers/json", {
+      json: [
+        container("shop-app-1", "app", { created: 100 }),
+        container("shop-app-2", "app", { created: 200 }),
+      ],
+    });
+    h.engine.route("/containers/shop-app-1/json", {
+      json: { RestartCount: 0, State: { StartedAt: iso(BASE) }, HostConfig: { Memory: 0 } },
+    });
+    h.engine.route("/containers/shop-app-1/stats", { json: { memory_stats: {} } });
+    expect((await scaling(h, "s1"))[0]).toEqual({ name: "app", state: "running", running: 1 });
+  });
+
   it("reads no list for a service that doesn't scale", async () => {
     const h = await harness({ scaled: ["app"] });
     await mkdir(join(h.root, "active-workers"));
