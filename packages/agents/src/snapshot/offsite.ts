@@ -567,7 +567,8 @@ async function existingBucket(
     );
   }
   const { bucket, provider, region } = made;
-  return { bucket, provider, ...(region === undefined ? {} : { region }) };
+  // R2 has no region: what its record holds is only the setting's default.
+  return { bucket, provider, ...(region === undefined || provider === "r2" ? {} : { region }) };
 }
 
 /** The bucket a state that isn't encrypted names. */
