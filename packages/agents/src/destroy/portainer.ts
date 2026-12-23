@@ -55,6 +55,7 @@ import {
   setPortainerRecordsAddress,
   stateContents,
 } from "../shared";
+import { offsiteCopiesLeft } from "../snapshot/offsite";
 import { serverData } from "./checks";
 import {
   applyCloudflareRemoval,
@@ -776,6 +777,11 @@ export async function destroyPortainer(
     files: await deploymentFiles(deps, plan),
   });
   remaining.push(...bucketStillListed(bucketDeleted));
+  remaining.push(
+    ...(await offsiteCopiesLeft(deps, plan, () =>
+      chooseEngine(deps, options.engine ?? plan.infra.engine, services.engine),
+    )),
+  );
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));
   failIfBucketListed(bucketDeleted);
   return {

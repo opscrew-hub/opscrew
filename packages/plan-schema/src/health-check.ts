@@ -117,6 +117,7 @@ export interface HealthCheckPlanFields {
     readonly strategy: string;
   };
   readonly scaling?: unknown;
+  readonly mailServer?: unknown;
   readonly environment?: { readonly previews?: unknown } | undefined;
   readonly security?:
     | {
@@ -164,7 +165,8 @@ export function checkHealthCheck(plan: HealthCheckPlanFields, ctx: z.RefinementC
     return;
   }
 
-  if (healthCheck === undefined) return;
+  // A mail server's rules are its own (`checkMailServer`): it has a domain, for one.
+  if (healthCheck === undefined || plan.mailServer !== undefined) return;
 
   if (healthPath !== undefined) {
     issue(

@@ -9,7 +9,7 @@ import { commandFlags } from "../environments/choice";
 import { type NetworkLink, readNetwork } from "../network";
 import { readServerAddresses } from "../shared/server-record";
 import { handshakeText, notReadText } from "../status/network";
-import type { VpnServices } from "./servers";
+import { refuseMailNetwork, type VpnServices } from "./servers";
 
 /** A device's link with one server. */
 export interface VpnDeviceLink {
@@ -61,6 +61,7 @@ export async function vpnList(
   } = {},
 ): Promise<VpnListResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  refuseMailNetwork(plan);
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const network = plan.network;
   if (network === undefined || network.devices.length === 0) {

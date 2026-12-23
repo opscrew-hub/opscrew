@@ -21,12 +21,14 @@ import type { MemoryLimit } from "../shared/memory";
 import { isUnpriced } from "../shared/unpriced";
 import { type Components, memoryText } from "./components";
 import { convertMoney } from "./cost";
+import { MAIL_SERVER_BACKUPS_NOTE } from "./mail-server";
 import { requirePostgisArch } from "./postgres-extensions";
 import { type PreviewHost, previewMemoryText } from "./previews";
 import {
   containersText,
   OWN_SERVER_MEMORY_TOLERANCE,
   ownServerFreeDiskGb,
+  runningText,
   sizeFor,
   smallServerWarnings,
 } from "./sizing";
@@ -95,6 +97,11 @@ export function servingAccess(serving: OwnServerServing): OwnServerAccess {
 /** Said wherever OpsCrew designs, documents or removes a deployment on the user's own server. */
 export const OWN_SERVER_BACKUPS_NOTE =
   "OpsCrew snapshots the app's data on your server with `opscrew snapshot`; `opscrew snapshot schedule on` takes them on a schedule and `opscrew snapshot offsite on` keeps an encrypted copy off the server. OpsCrew cannot back up the server itself: those backups are your responsibility.";
+
+/** What an own-server option says of backups: OpsCrew's snapshots of the app, or a mail server's. */
+export function ownBackupsNote(components: Pick<Components, "mailServer">): string {
+  return components.mailServer ? MAIL_SERVER_BACKUPS_NOTE : OWN_SERVER_BACKUPS_NOTE;
+}
 
 /** Why an own-server option has no price. */
 export const OWN_SERVER_PRICE_NOTE = "No server price: you already pay for this server.";
@@ -504,10 +511,10 @@ export function ownServerOption(
             ),
       ];
   const summary = [
-    `${where} (${details}) running ${containers} with Docker Compose behind ${EDGE_PROXIES[sizing.edge].label}.${served}`,
+    `${where} (${details}) ${runningText(sizing)}.${served}`,
     ...memoryLine,
     ...(created !== undefined
-      ? [created.ordered?.priceNote ?? CREATED_SERVER_PRICE_NOTE, OWN_SERVER_BACKUPS_NOTE]
+      ? [created.ordered?.priceNote ?? CREATED_SERVER_PRICE_NOTE, ownBackupsNote(sizing.components)]
       : shares !== undefined
         ? [
             sharedPriceNote(shares.app),
@@ -515,7 +522,7 @@ export function ownServerOption(
             sharedAccessWarning(shares.app),
           ]
         : hostLine === undefined
-          ? [OWN_SERVER_PRICE_NOTE, OWN_SERVER_BACKUPS_NOTE]
+          ? [OWN_SERVER_PRICE_NOTE, ownBackupsNote(sizing.components)]
           : [hostLine]),
   ].join(" ");
 
@@ -534,12 +541,12 @@ export function ownServerOption(
     tradeoffs.push(
       "Ports 80 and 443 stay open, but OpsCrew's filter in Docker's DOCKER-USER chain lets only Cloudflare's addresses through (no Cloudflare Zero Trust needed). It fails closed: if the filter cannot be installed, Docker does not start and the site is down until it is fixed. A Cloudflare Tunnel opens no port at all.",
     );
-  } else if (hasCloudflareDomain(requirements)) {
+  } else if (hasCloudflareDomain(requirements) && !sizing.components.mailServer) {
     tradeoffs.push(
       "DNS only: your server answers everyone on ports 80 and 443, and Cloudflare only answers DNS, so it neither hides nor protects the server. A Cloudflare Tunnel opens no port at all.",
     );
   }
-  if (arch === "arm64") {
+  if (arch === "arm64" && !sizing.components.mailServer) {
     tradeoffs.push("Your server uses arm64, so OpsCrew builds the app image for arm64.");
   }
   tradeoffs.push("A single server: if it fails, the app is down until the server is restored.");
@@ -549,7 +556,9 @@ export function ownServerOption(
     );
   }
   tradeoffs.push(
-    shares !== undefined ? sharedBackupsNote(shares.app) : (hostLine ?? OWN_SERVER_BACKUPS_NOTE),
+    shares !== undefined
+      ? sharedBackupsNote(shares.app)
+      : (hostLine ?? ownBackupsNote(sizing.components)),
   );
 
   const target = {

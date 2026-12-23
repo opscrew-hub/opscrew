@@ -54,6 +54,7 @@ import {
   projectLines,
   readProjectFiles,
   recordDomain,
+  requireMailDomain,
 } from "./project";
 import { formatTime } from "./purchase";
 import { askRegistrars, otherConfiguredRegistrars } from "./registrar-lookup";
@@ -195,6 +196,7 @@ export async function connectDomain(
     throw localhostNotSupported("`opscrew domain connect`");
   }
   if (files.plan !== undefined) requireNoMoveInProgress(files.plan);
+  requireMailDomain(files, domain, "opscrew domain connect");
   const stateFile = connectStatePath(deps.paths);
   const state = await readConnectState(stateFile);
   if (state !== undefined && state.domain !== domain) {

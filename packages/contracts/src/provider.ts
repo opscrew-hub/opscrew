@@ -674,6 +674,26 @@ export interface ProviderControllerTokenDeclaration {
 }
 
 /**
+ * What a provider's own pages say about mail leaving its servers (feature 103), for a mail server.
+ * It is only said to the user before they approve; nothing in the provider's account is changed.
+ */
+export interface ProviderOutgoingMailDeclaration {
+  /**
+   * Outgoing port 25: `open`; `on-request`, closed until the provider opens it, or for some
+   * accounts; `blocked`, with no documented way to open it; `unknown`, not documented.
+   */
+  port25: "open" | "on-request" | "blocked" | "unknown";
+  /** The provider's page on it. */
+  page: string;
+  /** What the provider asks for, or its limits, as one sentence. */
+  requires?: string;
+  /** How a server's reverse DNS is set there, as one sentence; absent when not documented. */
+  reverseDns?: string;
+  /** The provider's page on reverse DNS. */
+  reverseDnsPage?: string;
+}
+
+/**
  * The facts about a cloud server provider that the layers below the registry need (ADR 0041 D1,
  * D13): plain data in `declaration.json` at the package's root, which OpsCrew reads and never
  * runs. There each `pattern` is a {@link RegExpJson}; the generator (`pnpm gen:providers`) builds
@@ -719,6 +739,8 @@ export interface CloudProviderDeclaration<Pattern = RegExpJson> {
   controllerToken?: ProviderControllerTokenDeclaration;
   /** Optional attached block storage for a created storage server (ADR 0029, D16). */
   volume?: ProviderVolumeDeclaration;
+  /** Optional facts on outgoing mail and reverse DNS (feature 103); absent means unknown. */
+  outgoingMail?: ProviderOutgoingMailDeclaration;
 }
 
 /**

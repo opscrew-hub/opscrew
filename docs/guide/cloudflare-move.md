@@ -218,7 +218,8 @@ Run it once, from any repository whose app is prepared, with both Cloudflare tok
 token and the registrar's credentials set. It stops, naming the hostnames, while an OpsCrew app in the zone isn't prepared:
 run the prepare in the repository that deploys them, or remove those records from the old account
 if no app uses them. It also stops when it can't read something it needs to tell (a missing
-permission, a damaged mark).
+permission, a damaged mark), and while the app's deploys wait for a
+[database's promotion](databases.md#after-a-promotion) to be published.
 
 The switch plan lists the records the old zone gained since the prepare (copied the same way), the
 nameservers before and after, the registrar, the DNSSEC change, every prepared app, and what it
@@ -360,7 +361,9 @@ npx opscrew cloudflare move --finish
 ```
 
 Run it in each repository once the switch says the zone is active. It is refused before then, and
-until every environment of the app is prepared. It handles one environment at a time:
+until every environment of the app is prepared. The GitHub token needs
+[Variables: Read and write](security.md#the-github-token), also for an app without a bucket: the finish checks that
+the app's deploys aren't paused. It handles one environment at a time:
 
 1. **The new origin certificate** is issued in the new account, for an app with origin protection.
 2. **The deploy secrets and settings that name the old account** take the new account's values, in
@@ -431,17 +434,16 @@ in the new account. The files are copied with rclone in a one-off container on t
   window fails, OpsCrew starts the app on its own server only; start the copies yourself with
   `docker compose start` in `/srv/apps/<app>` on their servers if you don't run the finish again
   soon.
-  With [automatic scaling](scaling.md) of the web process or of workers, the controller on the app's server would start a stopped
-  copy again within a minute. As an administrator there, stop its timer before the copies, and
-  start it again once the move is finished:
-
-  ```bash
-  sudo systemctl stop opscrew-autoscale@<app>.timer
-  sudo systemctl start opscrew-autoscale@<app>.timer   # after the finish
-  ```
+  Copies that [scale automatically](scaling.md) need nothing from you: the window stops them after
+  it holds the app, so their controller starts none meanwhile, and a worker finishes its job first.
+  They start again with the finish's deploy, or when the window goes back to the old bucket.
 
   OpsCrew looks once more after the copy, and goes back to the old bucket if a copy started
   meanwhile.
+- **The hold.** During the window, nothing else starts, restores or deploys the app: its server says
+  that a move holds it, and `opscrew start` and `opscrew restore` refuse. The hold ends with the
+  window, also when it goes back. If your computer stops in the middle, run the finish again: it
+  ends the hold first.
 - **The snapshots' copies** need no window: the app uploads new copies to the new bucket from the
   finish's deploy, and the copies made since the first copy follow right after. A restore from the
   copy then works from the new account. The new bucket's lifecycle rule counts each copy's age from

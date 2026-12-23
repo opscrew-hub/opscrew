@@ -22,13 +22,14 @@ import { adoptsServers, readCreatedServer } from "../shared/server-record";
 import type { Components, DesignedComponents } from "./components";
 import { costFor, setupFeeTerm } from "./cost";
 import type { HomeDesign } from "./home";
+import { noMailServerSize } from "./mail-server";
 import {
   CREATED_SERVER_PRICE_NOTE,
   noServerCost,
-  OWN_SERVER_BACKUPS_NOTE,
   type OwnServerDesign,
   type OwnServerOptionInput,
   type OwnServerServing,
+  ownBackupsNote,
   ownServerOption,
   servingAccess,
 } from "./own";
@@ -255,6 +256,19 @@ export async function buildCreatedServerOption(
       `No ${noun} size has the ${sizing.vcpus} vCPU, ${memory} GB memory and ${sizing.diskGb} GB disk this app needs, so OpsCrew plans the largest, ${largest.id} (${largest.vcpus} vCPU, ${largest.memoryGb} GB memory, ${largest.diskGb} GB disk). For a bigger one, set target.created.serverType in opscrew/plan.yaml to a custom size (${definition.terraform.descriptions.serverType}) and run \`opscrew design\` again.`,
     );
   }
+  if (
+    sizing.components.mailServer &&
+    offers.some(({ id }) => id === server?.id) &&
+    !meets(server, sizing)
+  ) {
+    const noun = `${definition.displayName} ${definition.serverNoun} size`;
+    throw keep === undefined
+      ? noMailServerSize(`No ${noun} has`)
+      : noMailServerSize(
+          `The ${noun} ${keep} in opscrew/plan.yaml doesn't have`,
+          "Set target.created.serverType there to a bigger size",
+        );
+  }
   const serverType = server.id;
   const custom = !offers.some((offer) => offer.id === serverType);
   const { serverNoun, texts } = definition;
@@ -359,7 +373,7 @@ export async function priceCreated(deps: PhaseDeps, input: CreatedPricing): Prom
       `${option.title} (${option.id}): ${lowerFirst(design.priceNote)} — recommended`,
     ),
   );
-  deps.reporter.info(OWN_SERVER_BACKUPS_NOTE);
+  deps.reporter.info(ownBackupsNote(input.components));
   input.appWarnings();
   return {
     options: [option],

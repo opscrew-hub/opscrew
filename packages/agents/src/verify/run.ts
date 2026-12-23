@@ -71,6 +71,7 @@ import {
   UNKNOWN_ADDRESS_REMEDIATION,
 } from "./checks";
 import { homeChecks } from "./home";
+import { type MailDnsResolver, verifyMailServer } from "./mail-server";
 import { monitoringChecks } from "./monitoring";
 import {
   type DnsResolver,
@@ -98,6 +99,8 @@ import { checkWorkflowMatches } from "./workflow";
 export interface RunVerifyOptions {
   /** DNS lookups (default `node:dns/promises`). */
   resolver?: DnsResolver;
+  /** A mail server's other lookups: MX, TXT, aliases and reverse DNS (default `node:dns/promises`). */
+  mailResolver?: MailDnsResolver;
   /** HTTP client for the site and the GitHub/Cloudflare APIs (default `deps.fetch`). */
   fetch?: FetchLike;
   /** Certificate reader (default `node:tls`). */
@@ -258,6 +261,9 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
         : `An address to check is only for an app in your Portainer behind your own reverse proxy; OpsCrew checks this deployment through its domain${serverless ? "" : " or its server"}. Nothing was checked.`,
       { hint: `Run \`opscrew verify${flag}\` without it.` },
     );
+  }
+  if (plan.mailServer !== undefined) {
+    return verifyMailServer(deps, plan, plan.mailServer, { ...options, flag });
   }
   if (isOwnSwarmPlan(plan)) {
     return verifyOwnSwarm(deps, plan, { own: options.own });

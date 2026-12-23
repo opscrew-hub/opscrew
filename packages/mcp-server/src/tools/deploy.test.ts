@@ -17,6 +17,7 @@ import {
   localPlanHash,
   PlanRefusedError,
   PostgresRecoveryError,
+  type ProvisionResult,
   type ProvisionServices,
   runProvision,
 } from "@opscrew/agents";
@@ -27,6 +28,7 @@ import {
   FakeGitHub,
   FakeSops,
   forbiddenFetch,
+  mailPlan,
   projectRunner,
   readyRemote,
   SERVER_IPV4,
@@ -38,6 +40,7 @@ import {
   ageKeyKind,
   agePostQuantumAvailable,
   findExecutable,
+  OpsCrewError,
 } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
@@ -1209,5 +1212,155 @@ describe.skipIf(!findExecutable("git"))("PostgreSQL maintenance through the depl
     expect(
       (await wrongName.call("opscrew_apply", { postgresRebuildPlanHash: pgHash })).isError,
     ).toBe(true);
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("a mail server (103)", () => {
+  const SETUP = "1a".repeat(32);
+  const MAILCOW = "2b".repeat(32);
+  const RECORDS = "3c".repeat(32);
+  const MX = "4d".repeat(32);
+  const DONE = {
+    dns: true,
+    applied: { mailcow: false, dns: false },
+    later: [] as string[],
+    replaces: [] as { record: string; hash: string }[],
+  };
+
+  /** Provision of a mail server that returns `result`, its host plans saved and described. */
+  function mailProvision(result: Partial<ProvisionResult>): typeof runProvision {
+    return async (phase) => {
+      const hosts = [result.hostPlanHash, ...(result.serverHostPlanHashes ?? [])];
+      for (const hash of hosts) {
+        if (hash === undefined) continue;
+        const file = hostPlanFile(phase.paths, hash);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, JSON.stringify({ steps: [{ id: "step", state: "change" }] }));
+        phase.reporter.info(
+          `Host plan for ${hash === MAILCOW ? "mailcow" : "the server"}: ${hash}`,
+        );
+      }
+      if (result.mailDnsPlanHash !== undefined) {
+        phase.reporter.info(`Mail DNS plan hash: ${result.mailDnsPlanHash}`);
+      }
+      return { applied: false, outputs: {}, mailServer: DONE, ...result };
+    };
+  }
+
+  /** What opscrew_plan answers when provision returns `result`. */
+  async function planned(result: Partial<ProvisionResult>) {
+    const h = await connect({ plan: mailPlan(), tools: { runProvision: mailProvision(result) } });
+    const reply = await h.call("opscrew_plan");
+    expect(reply.isError, textOf(reply)).toBeFalsy();
+    return { text: textOf(reply), data: dataOf(reply) };
+  }
+
+  it("opscrew_plan names mailcow's and the records' pending plans and the command", async () => {
+    const { text, data } = await planned({
+      serverHostPlanHashes: [MAILCOW],
+      mailDnsPlanHash: RECORDS,
+    });
+    const command = `opscrew provision --approve ${MAILCOW} --approve ${RECORDS}`;
+    expect(data).toMatchObject({
+      serverHostPlanHashes: [MAILCOW],
+      mailDnsPlanHash: RECORDS,
+      applyCommand: command,
+    });
+    expect(data).not.toHaveProperty("upToDate");
+    expect(text).toContain(`Host plan for mailcow: ${MAILCOW}`);
+    expect(text).toContain(`Mail DNS plan hash: ${RECORDS}`);
+    expect(text).toContain(command);
+    expect(text).not.toContain("call opscrew_apply with");
+    expect(text).not.toContain("nothing to apply");
+  });
+
+  it("opscrew_plan sends the server's own setup to opscrew_apply, and says what follows", async () => {
+    const later = ["The host plan that installs mailcow follows."];
+    const { text, data } = await planned({
+      hostPlanHash: SETUP,
+      mailServer: { ...DONE, later },
+    });
+    expect(text).toContain(`call opscrew_apply with planHash ${SETUP}`);
+    expect(text).toContain(later[0]);
+    expect(data).toMatchObject({ hostPlanHash: SETUP, later });
+    expect(data).not.toHaveProperty("upToDate");
+  });
+
+  it("opscrew_plan calls it up to date only when nothing at all is left", async () => {
+    const done = await planned({});
+    expect(done.data.upToDate).toBe(true);
+    expect(done.text).toContain("opscrew_verify");
+    expect(done.text).not.toMatch(/GitHub|pull request/);
+    const waiting = await planned({
+      mailServer: { ...DONE, later: ["The host plan that installs mailcow follows."] },
+    });
+    expect(waiting.data).not.toHaveProperty("upToDate");
+    expect(waiting.text).toContain("npx opscrew provision");
+    const foreign = await planned({
+      mailServer: { ...DONE, replaces: [{ record: "MX example.com", hash: MX }] },
+    });
+    expect(foreign.data).not.toHaveProperty("upToDate");
+    expect(foreign.text).toContain(`--approve ${MX} --confirm MX --confirm example.com`);
+  });
+
+  it("opscrew_apply says what was set up, and sends nobody to secrets or a pull request", async () => {
+    const h = await connect({
+      plan: mailPlan(),
+      elicit: approveAll,
+      tools: {
+        runProvision: mailProvision({
+          hostPlanHash: SETUP,
+          hostApplied: true,
+          serverHostPlanHashes: [MAILCOW],
+          mailDnsPlanHash: RECORDS,
+          mailServer: { ...DONE, applied: { mailcow: true, dns: true } },
+        }),
+      },
+    });
+    await h.call("opscrew_plan");
+    const reply = await h.call("opscrew_apply", { planHash: SETUP });
+    const text = textOf(reply);
+    expect(reply.isError, text).toBeFalsy();
+    expect(text).toContain(`Set up mailcow (host plan ${MAILCOW}).`);
+    expect(text).toContain(`Wrote the mail DNS records (plan ${RECORDS}).`);
+    expect(text).toContain("Next: call opscrew_verify");
+    expect(text).not.toMatch(/deploy secrets|pull request|production environment values/);
+    expect(dataOf(reply)).not.toHaveProperty("secretsStored");
+    expect(dataOf(reply)).not.toHaveProperty("nextStep");
+  });
+
+  it("opscrew_apply sends the user to the terminal once they declined mailcow's plan", async () => {
+    const provision = mailProvision({ hostPlanHash: SETUP });
+    const h = await connect({
+      plan: mailPlan(),
+      elicit: (params) =>
+        params.message.includes("Set up mailcow") ? { action: "decline" } : approveAll(params),
+      tools: {
+        runProvision: async (phase, options) => {
+          const result = await provision(phase, options);
+          if (options?.planOnly === true) return result;
+          await phase.approvals.request({
+            kind: "iac-apply",
+            title: "The server",
+            details: "…",
+            planHash: SETUP,
+          });
+          const { approved } = await phase.approvals.request({
+            kind: "host-apply",
+            title: "Set up mailcow",
+            details: MAILCOW,
+            planHash: MAILCOW,
+          });
+          if (approved) return result;
+          throw new OpsCrewError("APPROVAL_REFUSED", "The host plan for mailcow was not approved.");
+        },
+      },
+    });
+    await h.call("opscrew_plan");
+    const text = textOf(await h.call("opscrew_apply", { planHash: SETUP }));
+    expect(text).toContain("The host plan for mailcow was not approved.");
+    expect(text).toContain("`opscrew provision` in a terminal");
+    expect(text).not.toContain("Cloudflare changes are applied");
+    expect(text).not.toContain("opscrew_apply with its hashes");
   });
 });

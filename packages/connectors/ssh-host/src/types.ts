@@ -72,6 +72,11 @@ export const HOST_STEP_IDS = [
   "game-agent",
   "game-migrate",
   "linuxgsm",
+  "mailcow-install",
+  "mailcow-admin",
+  "mailcow-open",
+  "mailcow-snapshots",
+  "mailcow-restore",
   "copy-control",
   "crash-loop",
   "autoscale",
@@ -785,6 +790,11 @@ export const DesiredHostSchema = z
     /** The desired game runs under OpsCrew's native LinuxGSM service. */
     linuxGsm: z.literal(true).optional(),
     /**
+     * The app is a mail server (feature 103), set up by its own host plan (`planMailcow`): it needs
+     * the server to itself, and ufw stays as it is, since mailcow manages the firewall's rules.
+     */
+    mailServer: z.literal(true).optional(),
+    /**
      * Plan-declared extra public TCP/UDP ports (`app.publicPorts`, feature 067) to open in ufw
      * as `<port>/<tcp|udp>` (marked with `opscrew-public-port`). Absent: none.
      */
@@ -1109,6 +1119,21 @@ export interface ApplySecrets {
    * never in the plan, logs or server disk.
    */
   cryptDataKey?: string;
+  /**
+   * mailcow's database, database root and Redis passwords and its API key (`mailcow-install`,
+   * feature 103), each 20 to 128 letters and digits: its installer writes them unquoted.
+   */
+  mailcowDbPassword?: string;
+  mailcowDbRootPassword?: string;
+  mailcowRedisPassword?: string;
+  mailcowApiKey?: string;
+  /** The password that replaces mailcow's published admin password (`mailcow-admin`), as those. */
+  mailcowAdminPassword?: string;
+  /**
+   * The off-server copy's settings and key (`mailcow-snapshots`), `offsite.env` as a deploy writes
+   * it: lines of `NAME=value`.
+   */
+  mailcowOffsiteEnv?: string;
 }
 
 export type SecretName = keyof ApplySecrets;

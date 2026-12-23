@@ -23,6 +23,7 @@ import { appMemoryMb } from "../shared/memory";
 import { hasDeployment, serverAddress } from "../shared/server-address";
 import type { OwnShares, ServerAddress, SharesReference } from "../shared/server-record";
 import { hostKeyFingerprint, keysFor, knownHostsName, type ScannedHostKey } from "../shared/wait";
+import { mailServerAlone } from "./mail-server";
 import { firstAppPaths, readShares } from "./reference";
 
 /** What {@link firstApp} reads with: the second app's paths (for this computer's OpsCrew home). */
@@ -216,6 +217,7 @@ async function sharingProblem(
   name: string,
   second: Pick<DeployPlan, "app" | "gameServer"> | undefined,
 ): Promise<string | undefined> {
+  if (plan.mailServer !== undefined) return mailServerAlone(name);
   const web = webProblem(plan, second);
   if (web !== undefined) return web;
   if (plan.environment?.previews !== undefined) {

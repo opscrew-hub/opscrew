@@ -5,8 +5,12 @@
  * over SFTP, which OpsCrew never creates, empties or deletes. The servers or the Portainer stack
  * upload to it. Only the plan changes here.
  */
+import { join } from "node:path";
+import type { IacEngine } from "@opscrew/contracts";
 import { formatMoney, listText, OpsCrewError } from "@opscrew/core";
 import {
+  backupsRootDir,
+  offsiteExpires,
   offsiteFolder,
   offsiteFolderName,
   offsitePlace,
@@ -31,10 +35,13 @@ import {
 } from "../provision/storage";
 import { planFile } from "../runners/words";
 import {
+  chooseEngine,
+  type EngineFactory,
   HOST_KEY_FINGERPRINT,
   hostKeyFingerprint,
   keyExchangeError,
   scanHostKeys,
+  stateContents,
 } from "../shared";
 import { readValidJson } from "../shared/files";
 import { type SnapshotRun, snapshotRun } from "./run";
@@ -420,12 +427,13 @@ function provisionDoes(to: OffsiteProvider, user: string | undefined): string {
  * provision.
  * @throws OpsCrewError `PHASE_PRECONDITION` for a site, a preview environment, this computer or an
  * environment without data, for R2 without a domain on Cloudflare, and for another bucket while
- * OpsCrew's exists; `INVALID_INPUT` for a flag `--to` doesn't take or needs, a region refused and a
- * value the plan schema refuses; as {@link confirmedHostKey}. Nothing is written then.
+ * OpsCrew's exists or while it can't tell which that is; `INVALID_INPUT` for a flag `--to` doesn't
+ * take or needs, a region refused and a value the plan schema refuses; as {@link confirmedHostKey}. Nothing is written then.
  */
 export async function snapshotOffsiteOn(
   deps: PhaseDeps,
   options: OffsiteOnOptions,
+  services: { engine?: EngineFactory } = {},
 ): Promise<SnapshotSettingChange> {
   const run = await snapshotRun(deps);
   const { plan, flags } = run;
@@ -452,11 +460,11 @@ export async function snapshotOffsiteOn(
   } else {
     const region = regionFor(run, to, options.region);
     const bucket = backupsBucketOf(plan)?.bucket ?? backupsBucketName(plan);
-    await requireSameBucket(run, {
-      provider: to,
-      bucket,
-      ...(region === undefined ? {} : { region }),
-    });
+    await requireSameBucket(
+      run,
+      { provider: to, bucket, ...(region === undefined ? {} : { region }) },
+      () => chooseEngine(deps, plan.infra.engine, services.engine),
+    );
     value = { provider: to, bucket, ...(region === undefined ? {} : { region }), days };
   }
   const after = withSnapshotSetting(plan, "offsite", value, what);
@@ -493,10 +501,10 @@ const CONSOLES: Readonly<Record<BackupsBucketProvider, string>> = {
   digitalocean: "the DigitalOcean control panel (Spaces Object Storage)",
 };
 
-/** A backups bucket as the plan, the backups root's marker or its state names it. */
+/** A backups bucket as the plan or {@link madeBucket} names it. */
 interface KnownBucket {
   bucket: string;
-  /** `s3` when only the state names it, at Hetzner or DigitalOcean (both through S3). */
+  /** `s3` when only a plain state names it, at Hetzner or DigitalOcean (both through S3). */
   provider: BackupsBucketProvider | "s3";
   /** Absent for R2, and where the state does not say. */
   region?: string;
@@ -521,21 +529,50 @@ const StateSchema = z.object({
 
 /**
  * The backups bucket of `run`'s environment that exists or is being created: the plan's
- * `snapshots.offsite` when OpsCrew plans it (`backupsBucketOf`), else the one the backups root's marker or state still names after
- * `snapshot offsite off`; undefined without one.
+ * `snapshots.offsite` when OpsCrew plans it (`backupsBucketOf`), else the one OpsCrew made before
+ * `snapshot offsite off` ({@link madeBucket}); undefined without one.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when it can't be told which bucket that is: another one
+ * could then leave it behind, billed, with nobody knowing of it.
  */
-async function existingBucket(run: SnapshotRun): Promise<KnownBucket | undefined> {
-  const named = (o: { provider: BackupsBucketProvider; bucket: string; region: string }) => ({
-    provider: o.provider,
-    bucket: o.bucket,
-    ...(o.provider === "r2" ? {} : { region: o.region }),
-  });
-  const current = backupsBucketOf(run.plan);
-  if (current !== undefined) return named(current);
-  const marker = await readValidJson(backupsCreateFile(run.deps.paths), MarkerSchema);
-  if (marker !== undefined) return named(marker);
-  const state = await readValidJson(backupsStateFile(run.deps.paths), StateSchema);
-  if (state === undefined) return undefined;
+async function existingBucket(
+  run: SnapshotRun,
+  engine: () => Promise<IacEngine>,
+): Promise<KnownBucket | undefined> {
+  const { deps, plan, environment, flags } = run;
+  const current = backupsBucketOf(plan);
+  if (current !== undefined) {
+    const { provider, bucket, region } = current;
+    return { provider, bucket, ...(provider === "r2" ? {} : { region }) };
+  }
+  const made = await madeBucket(deps, plan, engine);
+  if (made === undefined) return undefined;
+  const records = `${backupsStateFile(deps.paths)}, and ${backupsCreateFile(deps.paths)} if it exists`;
+  const again = `run \`opscrew snapshot offsite on${flags}\` again`;
+  const gone = `If you have deleted that bucket, delete OpsCrew's record of it (${records}), then ${again}.`;
+  if (made.seen === "unreadable") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew has a record of a bucket it made for the copies of ${environment}'s snapshots and can't read it, so it can't tell whether another bucket would leave that one behind. ${NOTHING_CHANGED}`,
+      {
+        hint: `OpsCrew reads it with OpenTofu and the state passphrase in ${deps.paths.files.statePassphrase}: install OpenTofu, or copy that file from the computer that ran \`opscrew provision\`, then ${again}. ${gone}`,
+      },
+    );
+  }
+  if (made.provider === undefined) {
+    const file = `${backupsRootDir(plan)}/terraform.tfvars.json`;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew made a bucket for the copies of ${environment}'s snapshots, and the file that names it (${file}) isn't here, so it can't tell whether another bucket would leave that one behind. ${NOTHING_CHANGED}`,
+      { hint: `Check out the branch with ${file}, then ${again}. ${gone}` },
+    );
+  }
+  const { bucket, provider, region } = made;
+  // R2 has no region: what its record holds is only the setting's default.
+  return { bucket, provider, ...(region === undefined || provider === "r2" ? {} : { region }) };
+}
+
+/** The bucket a state that isn't encrypted names. */
+function bucketIn(state: z.infer<typeof StateSchema>): KnownBucket | undefined {
   for (const resource of state.resources) {
     if (resource.type !== "cloudflare_r2_bucket" && resource.type !== "aws_s3_bucket") continue;
     const attributes = resource.instances[0]?.attributes;
@@ -551,8 +588,12 @@ async function existingBucket(run: SnapshotRun): Promise<KnownBucket | undefined
  * another provider, region or bucket: OpsCrew never moves the copies' bucket.
  * @throws OpsCrewError `PHASE_PRECONDITION` with how to start on another bucket.
  */
-async function requireSameBucket(run: SnapshotRun, wanted: KnownBucket): Promise<void> {
-  const known = await existingBucket(run);
+async function requireSameBucket(
+  run: SnapshotRun,
+  wanted: KnownBucket,
+  engine: () => Promise<IacEngine>,
+): Promise<void> {
+  const known = await existingBucket(run, engine);
   if (known === undefined) return;
   const differs =
     known.bucket !== wanted.bucket ||
@@ -588,6 +629,125 @@ function copiesStayText(plan: Pick<DeployPlan, "app" | "environment">, offsite: 
       // Spaces gets no lifecycle rule: the servers delete the old copies after each upload.
       return `The bucket ${offsite.bucket} and the copies in it stay: OpsCrew never deletes them${offsite.provider === "digitalocean" ? ", and with no more uploads nothing deletes the old ones" : `, and ${STORAGE_NAMES[offsite.provider]} expires each copy after ${offsite.days} days`}. To delete them sooner, empty and delete the bucket in ${CONSOLES[offsite.provider]}.`;
   }
+}
+
+/** What the `backups` root's variables say of its bucket. */
+const BucketValuesSchema = z.object({
+  bucket: z.string(),
+  region: z.string().optional(),
+  days: z.number().optional(),
+  cloudflare_account_id: z.string().optional(),
+});
+
+/** What is known of the bucket OpsCrew made for the off-server copies. */
+interface MadeBucket {
+  bucket: string;
+  /** As {@link KnownBucket}'s; undefined when nothing here names the bucket, which is a guess then. */
+  provider?: BackupsBucketProvider | "s3";
+  /** Absent for R2, and where it isn't known. */
+  region?: string;
+  days?: number;
+  /**
+   * `state`: its state holds it. `unreadable`: the engine can't read the state. `started`: provision
+   * set out to make it and stopped, so it may not be there.
+   */
+  seen: "state" | "unreadable" | "started";
+}
+
+/**
+ * The bucket OpsCrew made for the copies of `plan`'s environment, by its state: also after
+ * `snapshot offsite off`, and after the copies went to the user's own storage. An encrypted state
+ * says only that there is one (`engine` lists it), so the plan, the bucket's infrastructure code or
+ * its marker name it; a state the engine can't read counts as one that holds it. The engine starts
+ * only for a state that is there and isn't plain.
+ */
+async function madeBucket(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  engine: () => Promise<IacEngine>,
+): Promise<MadeBucket | undefined> {
+  const file = backupsStateFile(deps.paths);
+  const state = await readValidJson(file, StateSchema);
+  const named = state === undefined ? undefined : bucketIn(state);
+  const holds =
+    state === undefined
+      ? await stateContents(deps, file, engine)
+      : named === undefined
+        ? "nothing"
+        : "resources";
+  const marker = await readValidJson(backupsCreateFile(deps.paths), MarkerSchema);
+  if (holds === "nothing") return marker && { ...marker, seen: "started" };
+  const values = await readValidJson(
+    join(deps.paths.root, backupsRootDir(plan), "terraform.tfvars.json"),
+    BucketValuesSchema,
+  );
+  const coded: Omit<MadeBucket, "seen"> | undefined = values && {
+    bucket: values.bucket,
+    ...(values.cloudflare_account_id !== undefined
+      ? { provider: "r2" }
+      : values.region === undefined
+        ? {}
+        : {
+            provider: HETZNER_STORAGE_LOCATIONS.includes(values.region)
+              ? "hetzner"
+              : "digitalocean",
+            region: values.region,
+          }),
+    ...(values.days === undefined ? {} : { days: values.days }),
+  };
+  const found = [backupsBucketOf(plan), marker, coded].find(
+    (one) => one !== undefined && (named === undefined || one.bucket === named.bucket),
+  );
+  return {
+    ...(found ?? named ?? { bucket: backupsBucketName(plan) }),
+    seen: holds === "unknown" ? "unreadable" : "state",
+  };
+}
+
+/**
+ * What a teardown of `plan`'s environment leaves of the copies off the server (D9: OpsCrew never
+ * deletes them), each with where it is and how to delete it: the bucket OpsCrew made for them, and
+ * the user's own bucket or folder. Whether that holds a copy isn't known here.
+ */
+export async function offsiteCopiesLeft(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  engine: () => Promise<IacEngine> = () => chooseEngine(deps, plan.infra.engine),
+): Promise<string[]> {
+  const left: string[] = [];
+  const made = await madeBucket(deps, plan, engine);
+  if (made !== undefined) {
+    const { bucket, region, days, seen } = made;
+    const provider = made.provider === "s3" ? undefined : made.provider;
+    const at =
+      provider === undefined
+        ? ""
+        : ` on ${STORAGE_NAMES[provider]}${provider === "r2" || region === undefined ? "" : ` (${region})`}`;
+    const until =
+      provider === undefined
+        ? ""
+        : !offsiteExpires(provider)
+          ? ", and with no more uploads nothing deletes the old ones"
+          : days === undefined
+            ? ""
+            : `, and ${STORAGE_NAMES[provider]} expires each copy after ${days} days`;
+    left.push(
+      seen === "started"
+        ? `The bucket ${bucket}${at}, if it is there: provision stopped while it made it for the off-server copies of the app's snapshots, and OpsCrew never deletes it. Its provider may bill it until it is gone: delete the bucket in ${provider === undefined ? "its provider's console" : CONSOLES[provider]}.`
+        : `The bucket ${bucket}${at} with the off-server copies of the app's snapshots: OpsCrew never deletes them${until}. Its provider may bill the bucket until it is gone: once you no longer need the copies, empty it and delete the bucket in ${provider === undefined ? "its provider's console" : CONSOLES[provider]}.`,
+    );
+  }
+  const offsite = snapshotOffsiteOf(plan);
+  if (offsite?.provider === "s3" || offsite?.provider === "sftp") {
+    left.push(
+      `Any off-server copies of the snapshots in ${offsitePlace(plan, offsite)}: OpsCrew never deletes them, and with no more uploads nothing deletes the old ones. To delete them, ${
+        offsite.provider === "s3"
+          ? `delete the folder ${offsiteFolderName(plan)}/ in the bucket with your provider's console`
+          : "delete that folder on the machine"
+      }.`,
+    );
+  }
+  return left;
 }
 
 /**

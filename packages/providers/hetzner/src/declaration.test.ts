@@ -40,6 +40,14 @@ describe("Hetzner's declaration", () => {
         maxGb: 10240,
         resize: "online",
       },
+      outgoingMail: {
+        port25: "on-request",
+        page: "https://docs.hetzner.com/cloud/servers/faq/",
+        requires:
+          "Ports 25 and 465 are closed; after one month and a paid first invoice you can ask for them to be opened with a limit request, which is decided case by case.",
+        reverseDns:
+          "Set it to the mail server's name on the server's IP address, through the provider's console or API.",
+      },
     });
     expect(definition.offering.loadBalancer).toEqual({
       pricesAsOf: STATIC_LB_PRICES_AS_OF,

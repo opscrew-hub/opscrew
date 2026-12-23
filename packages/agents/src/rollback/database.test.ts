@@ -66,6 +66,8 @@ const KNEX = {
   },
 } as const;
 
+const HELD_READ = readScript("/srv/apps/shop-staging", [".snapshots/.held"]);
+
 /**
  * The environment of `plan` with its app's folder on a fake server (or this computer), and the
  * database step of a rollback from {@link CURRENT} to {@link TARGET} with `options`.
@@ -165,6 +167,10 @@ describe.skipIf(!SH_AVAILABLE)("the database step on a server", () => {
         `.schema/${hex(TARGET)}`,
         `.schema/${hex(CURRENT)}`,
       ]),
+      // Whether something else holds the app, asked again before the approval is left.
+      HELD_READ,
+      // Whether a copy the autoscaler stopped still finishes its job: this app has no controller.
+      expect.stringContaining(".controllers/finishing-copies"),
     ]);
 
     // The one-time approval: the target's hex, the choice and an expiry 30 minutes on.
@@ -172,6 +178,43 @@ describe.skipIf(!SH_AVAILABLE)("the database step on a server", () => {
     expect(await folder.read(ROLLBACK_APPROVAL_FILE)).toBe(`${hex(TARGET)} snapshot ${EXPIRY}\n`);
     await chosen.clear();
     expect(await folder.read(ROLLBACK_APPROVAL_FILE)).toBeUndefined();
+  });
+
+  it("refuses the snapshot while something else holds the app, also once approved", async () => {
+    const { folder, step } = await world(serverPlan({ environment: "staging" }));
+    await folder.snapshot(hex(TARGET), TAKEN);
+    const chosen = await step();
+    await folder.write(".snapshots/.held", "move cloudflare:2026-12-23T10:00:00.000Z\n");
+    for (const refused of [chosen.leave(), step()]) {
+      const error = await failure(refused);
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toBe("A move of the app holds the app. Nothing was changed.");
+      expect(error.hint).toContain("`opscrew status --env staging` names its next command");
+    }
+    expect(await folder.read(ROLLBACK_APPROVAL_FILE)).toBeUndefined();
+    // Keeping the data leaves that to the deploy, which the hold stops too.
+    expect((await step({ database: "keep" })).choice).toBe("keep");
+    // A restore's own hold is the deploy's to judge, as before.
+    await folder.write(".snapshots/.held", "");
+    expect((await step()).choice).toBe("snapshot");
+  });
+
+  it("refuses the snapshot while a copy on another server still finishes its job, also once approved", async () => {
+    const { folder, step } = await world(serverPlan({ environment: "staging" }));
+    await folder.snapshot(hex(TARGET), TAKEN);
+    const chosen = await step();
+    const until = Math.floor(Date.now() / 1000) + 115;
+    await folder.write(".controllers/finishing-copies", `mailer w-3 ${until}\n`);
+    for (const refused of [chosen.leave(), step()]) {
+      const error = await failure(refused);
+      expect(error.message).toContain(
+        "A copy of mailer on server w-3 was told to stop and may still be finishing its job",
+      );
+      expect(error.hint).toContain("at the latest: try again then.");
+    }
+    expect(await folder.read(ROLLBACK_APPROVAL_FILE)).toBeUndefined();
+    await folder.write(".controllers/finishing-copies", "mailer w-3 1\n");
+    expect((await step()).choice).toBe("snapshot");
   });
 
   it("asks a terminal which, with the snapshot first and staging's default", async () => {
@@ -448,10 +491,12 @@ describe.skipIf(!SH_AVAILABLE)("the database step on a server", () => {
       `.schema/${hex(CURRENT)}`,
     ]);
     const write = writeScript("/srv/apps/shop", `${hex(TARGET)} snapshot ${EXPIRY}`);
-    expect(folder.commands.slice(1)).toEqual([
-      `sudo -n sh -c ${shellQuote(read)}`,
-      `sudo -n sh -c ${shellQuote(write)}`,
-    ]);
+    const held = readScript("/srv/apps/shop", [".snapshots/.held"]);
+    // Beside the login's probes and the look for copies that still finish a job.
+    const files = folder.commands.filter((command) => !/echo sudo|finishing-copies/.test(command));
+    expect(files).toEqual(
+      [read, held, held, write].map((script) => `sudo -n sh -c ${shellQuote(script)}`),
+    );
     expect(await folder.read(ROLLBACK_APPROVAL_FILE)).toBe(`${hex(TARGET)} snapshot ${EXPIRY}\n`);
   });
 
@@ -865,7 +910,9 @@ describe.skipIf(!SH_AVAILABLE)("the database step with a database on an extra se
     const { app, data, step } = await split();
     await data.snapshot(hex(TARGET), TAKEN);
     const chosen = await step();
+    // The look at who holds the app still works; what leaves the approval does not.
     app.failWith = 1;
+    app.failIn = ROLLBACK_APPROVAL_FILE;
     await expect(chosen.leave()).rejects.toThrow(
       "OpsCrew could not leave the one-time approval of the database step on the app's server (exit code 1).",
     );

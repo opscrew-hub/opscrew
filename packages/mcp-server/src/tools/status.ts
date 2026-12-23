@@ -46,7 +46,7 @@ import {
  */
 function nextStep(
   have: Record<string, boolean>,
-  input: { appKey: string | undefined; planFile: string; flag: string },
+  input: { appKey: string | undefined; planFile: string; flag: string; mailServer: boolean },
 ): string {
   const app = andApp(input.appKey, "with");
   if (!have.scanReport) return "Call opscrew_scan to check the repository for security problems.";
@@ -54,6 +54,9 @@ function nextStep(
     return `Call opscrew_detect, then opscrew_interview_questions and opscrew_save_requirements${app}.`;
   }
   if (!have.plan) return `Call opscrew_design_options and then opscrew_select_design${app}.`;
+  if (input.mailServer) {
+    return `A mail server needs no code changes: call opscrew_plan, or run \`npx opscrew provision${input.flag}\` in a terminal, to set it up or go on from what is there. Then call opscrew_verify.`;
+  }
   return `Apply the pending code changes from ${input.planFile} (opscrew-adapt skill), then provision with \`npx opscrew provision${input.flag}\` in a terminal.`;
 }
 
@@ -282,6 +285,7 @@ export function registerStatusTool(
                   appKey,
                   planFile: toPosixRelative(paths.root, paths.files.plan),
                   flag,
+                  mailServer: plan?.mailServer !== undefined,
                 });
         const components =
           plan === undefined ? undefined : await componentsOf(phase, plan, options);
@@ -296,8 +300,11 @@ export function registerStatusTool(
             (a) => `  ${a.path}: ${a.exists ? "present" : "missing"}`,
           ),
           ...(read?.notice === undefined ? [] : ["", read.notice]),
-          // A site on Cloudflare's hosting or GitHub Pages has no image: its version instead.
-          ...(plan === undefined || isServerlessProvider(plan.target.provider)
+          // A site on Cloudflare's hosting or GitHub Pages has no image: its version instead. A mail
+          // server has neither.
+          ...(plan === undefined ||
+          plan.mailServer !== undefined ||
+          isServerlessProvider(plan.target.provider)
             ? []
             : [
                 "",

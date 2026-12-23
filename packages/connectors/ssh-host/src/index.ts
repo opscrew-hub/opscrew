@@ -117,6 +117,7 @@ export {
   autoscaleTimerDropInPath,
   autoscaleTimerDropInText,
   autoscaleUndoStep,
+  FINISHING_COPIES_REL,
   inspectAutoscale,
   type PlanAutoscaleOptions,
   parseAutoscaleFacts,
@@ -234,9 +235,6 @@ export {
   type PlanCopyControlOptions,
   planCopyControl,
   renderCopyControlScript,
-  renderSerialCopyRollbackScript,
-  type SerialCopyRollbackResult,
-  SerialCopyRollbackResultSchema,
 } from "./copy-control";
 export {
   CONTROLLER_DECISION_BUNDLE,
@@ -373,6 +371,7 @@ export {
   renderHeaderScript,
   renderUnlockScript,
   UNLOCK_SCRIPT,
+  UNLOCKED_BUT_HELD,
   UNLOCKED_DIR,
   unlockScriptSha256,
 } from "./crypt-files";
@@ -665,6 +664,35 @@ export {
 } from "./linuxgsm";
 export { type DesiredLinuxGsmPorts, linuxGsmUfwComment } from "./linuxgsm-ports";
 export { localExec } from "./local";
+export {
+  askMailcowPassword,
+  type DesiredMailcow,
+  inspectMailcow,
+  type MailcowFacts,
+  MailcowFactsSchema,
+  mailcowBlockers,
+  mailcowRemovalStep,
+  parseMailcowFacts,
+  planMailcow,
+} from "./mailcow";
+export {
+  MAIL_SERVER_HOST_PORTS,
+  MAILCOW_BACKUP_SCRIPT,
+  MAILCOW_DIR,
+  MAILCOW_PROJECT,
+} from "./mailcow-constants";
+export {
+  checkMailcowRestore,
+  type DesiredMailcowSnapshots,
+  inspectMailcowRestore,
+  MAILCOW_SETS,
+  MAILCOW_SETTINGS_FILE,
+  type MailcowRestoreFacts,
+  mailcowBackupScript,
+  mailcowSnapshotsStep,
+  planMailcowRestore,
+  withMailcowSnapshots,
+} from "./mailcow-data";
 export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";
 export { networkFileHashes, networkFilterFileHashes, networkUfwRules } from "./network-files";
@@ -816,6 +844,7 @@ export {
   type DesiredWebAutoscale,
   type DesiredWorkerScaling,
   DesiredWorkerScalingSchema,
+  type HostFinding,
   type HostPlan,
   HostPlanSchema,
   type HostStep,
