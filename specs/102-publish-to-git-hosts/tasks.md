@@ -44,7 +44,7 @@
 
 ## Wave 3: two apps on one server
 
-- [ ] **T10209 A join request from any host.** `shares request`, `export` and `join` work when either
+- [x] **T10209 A join request from any host.** `shares request`, `export` and `join` work when either
   app's repository isn't on GitHub.
   - Depends on: T10206 (the shared reader of `origin` for every platform)
   - Owns: `packages/agents/src/shares/**`, `packages/connectors/ssh-host/src/join.ts`,
