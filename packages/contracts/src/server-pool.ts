@@ -135,9 +135,12 @@ export interface ServerPoolApi {
    * Makes the server, or finishes and returns the one that has the name already, so it is safe to
    * call again. After a lost answer it looks for what it made instead of making a second. It
    * doesn't wait until the server is `ready`: the list says that.
+   *
+   * When the provider refuses the server, the address made for it may stay. The list shows it, the
+   * next create uses it, `delete` removes it, and it costs at most what the slot was approved for.
    * @throws OpsCrewError when no server was made, or none could be found after a lost answer (the
-   * list then shows what is left, such as an address), and when the server that has the name is of
-   * another type or in another location.
+   * list then shows what is left), and when the server that has the name is of another type or in
+   * another location.
    */
   create(request: CreateServerRequest): Promise<CreatedServer>;
   /**

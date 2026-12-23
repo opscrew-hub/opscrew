@@ -278,34 +278,28 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
     }
     if (standing !== undefined) return asAsked(standing, request);
     const address = await addressFor(name);
-    try {
-      const server = await createOnce(
-        async () =>
-          (
-            await client.create(
-              "/servers",
-              {
-                name: nameAtHetzner(name),
-                server_type: serverType,
-                image: declaration.defaultImage,
-                location,
-                labels: labelsOf(name),
-                user_data: request.userData,
-                public_net: { enable_ipv4: true, enable_ipv6: false, ipv4: address.id },
-                start_after_create: true,
-              },
-              z.object({ server: serverSchema }),
-            )
-          ).server,
-        () => findServer(name),
-      );
-      return asAsked(server, request);
-    } catch (error) {
-      // Hetzner made no server, so its address would only cost money. After a lost answer it stays
-      // for the server that may still appear. If this delete fails, the list still shows it.
-      if (isRefused(error)) await client.delete(`/primary_ips/${address.id}`).catch(() => {});
-      throw error;
-    }
+    // When this fails the address stays: the next create uses it, and a delete removes it.
+    const server = await createOnce(
+      async () =>
+        (
+          await client.create(
+            "/servers",
+            {
+              name: nameAtHetzner(name),
+              server_type: serverType,
+              image: declaration.defaultImage,
+              location,
+              labels: labelsOf(name),
+              user_data: request.userData,
+              public_net: { enable_ipv4: true, enable_ipv6: false, ipv4: address.id },
+              start_after_create: true,
+            },
+            z.object({ server: serverSchema }),
+          )
+        ).server,
+      () => findServer(name),
+    );
+    return asAsked(server, request);
   }
 
   function asAsked(server: HetznerServer, { name, serverType }: CreateServerRequest) {
