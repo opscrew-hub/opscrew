@@ -35,9 +35,16 @@ function secretPlanJson() {
                 values: {
                   name: "OpsCrew deploy (shop)",
                   client_secret: SECRET,
-                  tags: ["a", PASSWORD],
                 },
-                sensitive_values: { client_secret: true, tags: [false, true] },
+                sensitive_values: { client_secret: true },
+              },
+              {
+                address: "module.access.terraform_data.list",
+                mode: "managed",
+                type: "terraform_data",
+                name: "list",
+                values: { input: ["a", PASSWORD] },
+                sensitive_values: { input: [false, true] },
               },
             ],
           },

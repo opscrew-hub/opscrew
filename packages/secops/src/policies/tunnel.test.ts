@@ -2180,6 +2180,10 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
             mutate(ownTunnelResources(), type, type === TUNNEL ? "this" : "ssh", (r) => ({
               ...r,
               values: { ...r.values, ...values },
+              // A masked value is a known one.
+              unknown: Object.fromEntries(
+                Object.entries(r.unknown ?? {}).filter(([key]) => !(key in values)),
+              ),
             })),
           ),
         ).map((r) => r.message);
@@ -2240,7 +2244,7 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
           failures.map((r) => r.policyId),
           name,
         ).toEqual(["tunnel-ssh-access"]);
-        expect(failures[0]?.message).toContain("keeps a DNS record for");
+        expect(failures[0]?.message).toMatch(/keeps a (?:wildcard )?DNS record for/);
       }
     });
 

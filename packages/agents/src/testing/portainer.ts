@@ -442,10 +442,10 @@ export function fakeCertificate(seed = "portainer certificate") {
  * `show -json` of the Portainer root `plan` renders (its Cloudflare Tunnels and Access), on a later
  * plan with every id known, in the fake zone provision learns (`example.com`): the app's tunnel in
  * web mode `tunnel` and, when Cloudflare redeploys, the webhook's tunnel with its record, the
- * deploy's Access, and the root's `portainer_hostname` and sensitive `portainer_origin`. No policy
- * fails.
+ * deploy's Access, and the root's `portainer_hostname` and sensitive `portainer_origin` (`origin`).
+ * No policy fails.
  */
-export function portainerPlanJson(plan: DeployPlan) {
+export function portainerPlanJson(plan: DeployPlan, origin = PORTAINER_URL) {
   const resource = (
     module: string,
     type: string,
@@ -531,7 +531,7 @@ export function portainerPlanJson(plan: DeployPlan) {
             { id: "tunnel-webhook", name: `${app}-portainer` },
             [
               {
-                ...route(webhook, PORTAINER_URL),
+                ...route(webhook, origin),
                 path: "^/api/stacks/webhooks/",
                 origin_request: { no_tls_verify: true },
               },
@@ -569,7 +569,7 @@ export function portainerPlanJson(plan: DeployPlan) {
     planned_values: { root_module: { child_modules: modules } },
     resource_changes: [],
     variables: webhookTunnel
-      ? { portainer_hostname: { value: webhook }, portainer_origin: { value: PORTAINER_URL } }
+      ? { portainer_hostname: { value: webhook }, portainer_origin: { value: origin } }
       : {},
     configuration: {
       root_module: {
