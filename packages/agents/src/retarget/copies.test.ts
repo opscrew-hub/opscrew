@@ -79,6 +79,12 @@ async function splitHarness(change: (plan: DeployPlan) => DeployPlan = (plan) =>
   return h;
 }
 
+/** `plan` with the scheduled check on. */
+const checked = (plan: DeployPlan): DeployPlan => ({
+  ...plan,
+  observability: { ...plan.observability, check: { enabled: true } },
+});
+
 /** Adds the copies to the plan on disk, as an edit or an older OpsCrew left it. */
 async function addCopies(h: MoveHarness): Promise<void> {
   const plan = await readArtifact("plan", h.paths.files.plan);
@@ -281,7 +287,11 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other s
         code: "PHASE_PRECONDITION",
         message:
           "opscrew/plan.yaml no longer lists server web-2, but OpsCrew has not taken shop off there yet: what still runs there would keep writing while the data is copied, and those writes would be lost. Nothing was changed.",
-        hint: "Run `opscrew provision`: it takes the app off server web-2. Then run `opscrew retarget --to digitalocean` again.",
+        hint: expect.stringMatching(
+          kind === "own"
+            ? /^Run `opscrew provision`: .+ again\. If server web-2 no longer exists, .+ under ownServers /
+            : /^Run `opscrew provision`: it takes the app off server web-2\. Then run `opscrew retarget --to digitalocean` again\.$/,
+        ),
       });
       expect(h.events.slice(mark)).toEqual([]);
       expect(await moveOnDisk(h)).toBeUndefined();
@@ -320,6 +330,37 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other s
     expect(await run(h)).toMatchObject({ step: "switched" });
   });
 
+  it("leaves the scheduled check on when a copy started since stops the window before it opens", async () => {
+    const h = await splitHarness(checked);
+    let looks = 0;
+    h.hosts.fail = (ip, op) =>
+      ip === DATA_IP && op === "services up?" && ++looks === 2
+        ? { exitCode: 0, stdout: "app|\n", stderr: "" }
+        : undefined;
+    expect((await caught(run(h))).message).toContain("shop still runs on other servers");
+    expect(looks).toBe(2);
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+    expect(h.github.variables.has("OPSCREW_CHECK_PAUSED")).toBe(false);
+    expect(await run(h)).toMatchObject({ step: "switched" });
+    expect(h.github.variables.has("OPSCREW_CHECK_PAUSED")).toBe(true);
+  });
+
+  it("says after a rollback that the scheduled check stays paused, and until when", async () => {
+    const h = await splitHarness(checked);
+    let looks = 0;
+    h.hosts.fail = (ip, op) =>
+      ip === DATA_IP && op === "services up?" && ++looks === 3
+        ? { exitCode: 0, stdout: "app|\n", stderr: "" }
+        : undefined;
+    const { message } = await caught(run(h));
+    expect(message).toMatch(
+      /runs again with its data unchanged\. The scheduled check stays paused until `opscrew retarget --finish` or `opscrew retarget --abort`\.$/,
+    );
+    expect(h.github.variables.has("OPSCREW_CHECK_PAUSED")).toBe(true);
+    // The next window finds it paused.
+    expect(await run(h)).toMatchObject({ step: "switched" });
+  });
+
   it("goes back to the old side when a copy was started again while the data was copied", async () => {
     const h = await splitHarness();
     let looks = 0;
@@ -329,7 +370,7 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other s
         : undefined;
     const error = await caught(run(h));
     expect(error.message).toContain(
-      "The maintenance window failed: shop started again on other servers during the window (app on server data), so what it wrote there may be missing from the copy. The app on the old server on Hetzner Cloud runs again with its data unchanged",
+      "The maintenance window failed: shop started again on other servers during the window (app on server data), so what it wrote there may be missing from the copy. The app on the old server on Hetzner Cloud runs again with its data unchanged, and nothing else changed.",
     );
     expect(looks).toBe(3);
     const steps = h.events.flatMap((e) =>

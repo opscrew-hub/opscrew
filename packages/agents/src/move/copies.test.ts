@@ -46,7 +46,7 @@ describe("a container Docker names only by its image's id", () => {
 
 describe("a server that is gone", () => {
   const GONE =
-    "Only if server data no longer exists (deleted or lost for good, not just turned off or unreachable), take it out of opscrew/plan.yaml (servers, each servers list that names it and network.members) and remove data under servers and ownServers in .opscrew/server.json. Then run `opscrew cloudflare move --finish` again.";
+    "If server data no longer exists, first check in the provider's console that it is deleted or lost for good, not just turned off or unreachable: OpsCrew won't look there any more, and what a copy there still writes would be lost. Only then take it out of opscrew/plan.yaml (servers, each servers list that names it, scaling.autoscale.statelessCopies and network.members) and remove data under servers and ownServers in .opscrew/server.json. Then run `opscrew cloudflare move --finish` again.";
 
   it("gives the way on when the server doesn't answer, over SSH or the private network", async () => {
     const w = await moveWorld({ step: "deployed" });
@@ -81,6 +81,48 @@ describe("a server that is gone", () => {
     });
     await updateServerAddresses(w.deps.paths, ({ servers: _gone, ...rest }) => rest);
     expect(await runningCopies(w.deps, plan, w.services, words)).toEqual([]);
+  });
+});
+
+describe("a server of the user's own that is out of the plan and gone", () => {
+  const WAY =
+    "If server web-2 no longer exists, first check in the provider's console that it is deleted or lost for good, not just turned off or unreachable: OpsCrew won't look there any more, and what a copy there still writes would be lost. Only then remove web-2 under ownServers in .opscrew/server.json instead, and run `opscrew retarget` again.";
+  const own = { host: "203.0.113.40", port: 22, user: "admin", agent: true as const };
+  const abort = { command: "opscrew retarget --abort", restart: "opscrew retarget --to own" };
+
+  it.each([
+    [
+      "at the start",
+      { again: "opscrew retarget" },
+      "Run `opscrew provision`: it takes the app off server web-2. Then run `opscrew retarget` again.",
+    ],
+    [
+      "in a move in progress",
+      { again: "opscrew retarget", abort },
+      "Run `opscrew retarget --abort` first, then `opscrew provision`: it takes the app off server web-2. Then run `opscrew retarget --to own` again.",
+    ],
+  ])("has a way on %s, which works", async (_when, ordinary, provision) => {
+    const w = await moveWorld({ step: "deployed" });
+    await updateServerAddresses(w.deps.paths, (c) => ({ ...c, ownServers: { "web-2": own } }));
+    await expect(requireNoRemovedServers(w.deps, w.plan, ordinary)).rejects.toMatchObject({
+      hint: `${provision} ${WAY}`,
+    });
+    await updateServerAddresses(w.deps.paths, ({ ownServers: _gone, ...rest }) => rest);
+    await requireNoRemovedServers(w.deps, w.plan, ordinary);
+  });
+
+  it("names only the user's own servers: provision removes a cloud server that is gone", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    await updateServerAddresses(w.deps.paths, (c) => ({
+      ...c,
+      servers: { ...c.servers, "web-3": { ipv4: "203.0.113.41" } },
+      ownServers: { "web-2": own },
+    }));
+    await expect(
+      requireNoRemovedServers(w.deps, w.plan, { again: "opscrew retarget" }),
+    ).rejects.toMatchObject({
+      hint: `Run \`opscrew provision\`: it takes the app off server web-3 and server web-2. Then run \`opscrew retarget\` again. ${WAY}`,
+    });
   });
 });
 
