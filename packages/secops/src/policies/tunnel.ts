@@ -939,17 +939,20 @@ export function evaluateTunnelPolicies(
   // that keeps tunnels but not the one OpsCrew puts a deploy hostname on has moved or dropped it.
   const tunnels = resources.filter((r) => r.type === TUNNEL);
   for (const resource of tunnels) {
-    const moduleName = /^module\.([\w-]+)\./.exec(resource.address)?.[1];
-    if (
-      TUNNEL_ADDRESS.test(resource.address) &&
-      (moduleName === undefined || !expected.has(tunnelConfigAddress(moduleName)))
-    ) {
+    if (!TUNNEL_ADDRESS.test(resource.address)) continue;
+    const config = `${moduleOf(resource.address)}${TUNNEL_CONFIG}.this`;
+    const problem = !expected.has(config)
+      ? `${resource.address} is a tunnel OpsCrew doesn't render for this deploy plan.`
+      : resources.some((r) => r.address === config)
+        ? undefined
+        : `The plan keeps ${resource.address} without its routes (${config}), and does not show what the tunnel then serves.`;
+    if (problem !== undefined) {
       results.push(
         high(
           "tunnel-ingress",
           INGRESS_TITLE,
           false,
-          `${resource.address} is a tunnel OpsCrew doesn't render for this deploy plan. ${RENDER_AGAIN}`,
+          `${problem} ${RENDER_AGAIN}`,
           resource.address,
         ),
       );

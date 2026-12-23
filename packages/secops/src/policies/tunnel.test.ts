@@ -1831,6 +1831,21 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       );
     });
 
+    it("fails a tunnel the plan keeps without its config, whose live routes it does not show", () => {
+      const failures = evaluatePlanPolicies(
+        planJson(
+          ownTunnelResources().map((r) =>
+            r.type === TUNNEL_CONFIG ? { ...r, actions: ["delete"], unknown: {} } : r,
+          ),
+        ),
+        ownPlan(),
+      ).filter((r) => r.policyId.startsWith("tunnel-") && !r.passed);
+      expect(failures.map((r) => [r.policyId, r.resource])).toEqual([
+        ["tunnel-ingress", "module.tunnel.cloudflare_zero_trust_tunnel_cloudflared.this"],
+      ]);
+      expect(failures[0]?.message).toContain("without its routes");
+    });
+
     it("fails a tunnel config that does not name its module's tunnel (finding 5)", () => {
       const CONFIG = "module.tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.this";
       const configResult = (resources: Resource[]) =>
