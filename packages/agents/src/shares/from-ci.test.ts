@@ -25,11 +25,13 @@ import { ensureDeployKey, generateEd25519KeyPair } from "../shared/ssh-keys";
 import { ED25519_FINGERPRINT, type ScriptedRunner, SERVER_IPV4 } from "../testing";
 import {
   ANSWERS,
+  designFirst,
   designSecond,
   destroyServices,
   type FirstProject,
   firstProject,
   joinServices,
+  PUBLIC_PORTS,
   provisionSecond,
   REPOSITORY,
   type SecondProject,
@@ -478,12 +480,33 @@ describe("a second app set up from CI, in two project folders that share no OpsC
     );
   });
 
-  // Feature 094's `target.sharedPorts` is not on this branch: the first app's design does not read
-  // the second apps' records into its plan yet.
-  it.todo(
-    "lists the second game's ports in target.sharedPorts on the first app's next design (SC-1, FR-9509; needs 094)",
-  );
-  it.todo(
-    "drops the removed second game's ports from the first app's next design (User Story 3; needs 094)",
-  );
+  it("lists the second app's ports in target.sharedPorts on the first app's next design (SC-1, FR-9509)", async () => {
+    const { first, second, server, plan } = await factsFlow();
+    expect(plan.app.publicPorts).toEqual(PUBLIC_PORTS);
+    expect(server.facts.apps.map((app) => app.record?.publicPorts)).toEqual([
+      ["2466/udp", "2467/udp"],
+    ]);
+    // The second app's project knows no folder of the first app: its last line names the project.
+    expect(second.deps.reporter.text()).toContain(
+      'in the project of "shop", run `opscrew design`, then `opscrew provision`: its plan then lists 2466/udp and 2467/udp in target.sharedPorts',
+    );
+    const { target } = await designFirst(first, server);
+    expect(target).toMatchObject({
+      provider: "hetzner",
+      sharedPorts: PUBLIC_PORTS.map((entry) => ({ app: "landing", ...entry })),
+    });
+  });
+
+  it("drops the removed second app's ports from the first app's next design (User Story 3)", async () => {
+    const { first, second, server } = await factsFlow();
+    expect((await designFirst(first, server)).target).toHaveProperty("sharedPorts");
+    second.engine.changes = [];
+    const { remaining } = await inSecondProject(first, () =>
+      runDestroy(second.deps, { services: destroyServices(second), confirm: async () => true }),
+    );
+    expect(remaining.join("\n")).toContain(
+      'The firewall of "shop"\'s server may still let 2466/udp and 2467/udp in.',
+    );
+    expect((await designFirst(first, server)).target).not.toHaveProperty("sharedPorts");
+  });
 });

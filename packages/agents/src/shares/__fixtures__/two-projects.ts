@@ -12,7 +12,7 @@ import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { RemoteExec } from "@opscrew/contracts";
 import { NodeCommandRunner } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type Architecture, writeArtifact } from "@opscrew/plan-schema";
+import { type Architecture, type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../../context";
 import { runDesign } from "../../design/run";
 import type { DestroyServices } from "../../destroy/types";
@@ -30,14 +30,17 @@ import { inspectOwnServerForDesign } from "../../shared/own-server-design";
 import {
   createTestPhaseDeps,
   ED25519,
+  euCatalog,
   FakeDestroyGitHub,
   fakeSharedCloudflare,
+  makeFacts,
+  makeRequirements,
   OwnEngine,
   ownCloudflare,
   ownRunner,
   PUBLIC_CHANGES,
   ScriptedApprovalHandler,
-  type ScriptedRunner,
+  ScriptedRunner,
   SERVER_IPV4,
   staticSpaFacts,
   type TestPhaseDeps,
@@ -50,6 +53,14 @@ import { firstAppPaths } from "../reference";
 export const DOMAIN = "landing.example.com";
 /** The second app's repository on GitHub (`owner/repo`), as its join request names it. */
 export const REPOSITORY = "example/landing";
+/**
+ * The second app's public ports, beside its site: a game's, as its `opscrew/declared.yaml` sets
+ * them and the first app's `target.sharedPorts` lists them.
+ */
+export const PUBLIC_PORTS = [
+  { port: 2466, protocol: "udp" },
+  { port: 2467, protocol: "udp" },
+] as const;
 /** The second project's clock, as design's tests of a second app set it. */
 const NOW = new Date("2026-11-19T12:00:00.000Z");
 
@@ -151,8 +162,8 @@ export interface SecondProject {
 
 /**
  * The second app `landing` before its interview: a git project whose `origin` is
- * {@link REPOSITORY} on GitHub (pushes go to a bare repository), with a committed Dockerfile and
- * what detection found (a static site); its OpsCrew home `home`; every approval granted; and fakes
+ * {@link REPOSITORY} on GitHub (pushes go to a bare repository), with a committed Dockerfile, what
+ * detection found (a static site) and {@link PUBLIC_PORTS} in its `opscrew/declared.yaml`; its OpsCrew home `home`; every approval granted; and fakes
  * for the engine (its records point at {@link SERVER_IPV4}), GitHub, Cloudflare and `server`.
  */
 export async function secondProject(server: SharedServer, home: string): Promise<SecondProject> {
@@ -199,6 +210,9 @@ export async function secondProject(server: SharedServer, home: string): Promise
     aiEnriched: false,
   };
   await writeArtifact("architecture", deps.paths.files.architecture, architecture);
+  const ports = PUBLIC_PORTS.map((p) => `    - { port: ${p.port}, protocol: ${p.protocol} }`);
+  const declared = ["schemaVersion: 1", "app:", "  publicPorts:", ...ports, ""].join("\n");
+  await writeFile(deps.paths.files.declared, declared);
   const engine = new OwnEngine(PUBLIC_CHANGES, {
     server_ipv4: SERVER_IPV4,
     server_ipv6: null,
@@ -241,6 +255,49 @@ export function joinServices(server: SharedServer): JoinServices {
       apply: (remote, plan, options) => server.apply(remote, plan, options),
     },
   };
+}
+
+/**
+ * `opscrew design` in the first project, provisioned before: it looks at `server` for the other
+ * apps' public ports with the first app's deploy login, and returns the plan it wrote.
+ */
+export async function designFirst(first: FirstProject, server: SharedServer): Promise<DeployPlan> {
+  const { deps } = first;
+  const architecture: Architecture = {
+    schemaVersion: 1,
+    generatedAt: "2026-10-11T10:00:00.000Z",
+    generator: { tool: "opscrew", version: "0.0.0-test" },
+    facts: makeFacts({ name: "shop", port: 3000 }),
+    summary: "A test app.",
+    risks: [],
+    aiEnriched: false,
+  };
+  await writeArtifact("architecture", deps.paths.files.architecture, architecture);
+  await writeArtifact(
+    "requirements",
+    deps.paths.files.requirements,
+    makeRequirements({
+      budgetMonthly: { amount: 40, currency: "EUR" },
+      domain: "shop.example.com",
+      dnsProvider: "cloudflare",
+    }),
+  );
+  const { plan } = await runDesign(
+    { ...deps, runner: new ScriptedRunner(), fetch: cloudflareRanges },
+    {
+      catalog: euCatalog(),
+      github: null,
+      agentGitHub: null,
+      otherApps: {
+        remote: (host) => ({
+          host,
+          run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        }),
+        inspect: (remote) => server.inspect(remote),
+      },
+    },
+  );
+  return plan;
 }
 
 /**
