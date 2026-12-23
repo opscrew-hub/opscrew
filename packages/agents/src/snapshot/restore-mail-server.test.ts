@@ -219,8 +219,9 @@ describe.skipIf(!findExecutable("git"))("opscrew restore of a mail server (FR-10
     await expect(takeSnapshot(s.deps, { skip: ["mailcow-vmail"] })).rejects.toMatchObject({
       code: "INVALID_INPUT",
     });
-    for (const drill of [drillSnapshot(s.deps, ID), snapshotDrillScheduleOn(s.deps)]) {
-      await expect(drill).rejects.toMatchObject({
+    // One after the other: a refusal nobody awaits yet counts as unhandled.
+    for (const drill of [() => drillSnapshot(s.deps, ID), () => snapshotDrillScheduleOn(s.deps)]) {
+      await expect(drill()).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
         message: expect.stringContaining("a second mailcow"),
       });
