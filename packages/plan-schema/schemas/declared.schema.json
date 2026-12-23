@@ -2464,6 +2464,10 @@
       "description": "Set by design, not declared.",
       "not": {}
     },
+    "designOption": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
     "servers": {
       "description": "Set by design, not declared.",
       "not": {}

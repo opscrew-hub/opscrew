@@ -1240,6 +1240,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         const cloudTargetProperties = "serverType" in node && "sharedPorts" in node;
         const buildProperties = "builder" in node && "jvmMaxRamPercentage" in node;
         for (const [key, value] of Object.entries(node)) {
+          // Feature 098: the plan's `designOption`, which the declared app names only to refuse it.
+          if (key === "designOption" && "schemaVersion" in node) continue;
           const linuxGsmField = linuxGsmProperties ? linuxGsmFields[key] : undefined;
           if (linuxGsmField !== undefined) {
             linuxGsmField.push(value);

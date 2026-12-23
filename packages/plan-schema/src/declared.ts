@@ -529,6 +529,7 @@ export const DeclaredAppSchema = z
       "updatedAt",
       "environment",
       "target",
+      "designOption",
       "servers",
       "scaling",
       "deploy",
