@@ -36,6 +36,7 @@ export * from "./errors";
 export * from "./exec";
 export * from "./holds";
 export * from "./http";
+export * from "./key-lines";
 export * from "./key-permissions";
 export * from "./mesh";
 export * from "./oidc";

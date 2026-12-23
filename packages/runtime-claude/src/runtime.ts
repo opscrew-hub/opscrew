@@ -29,7 +29,6 @@ import {
   errorMessage,
   errorText,
   isRecord,
-  lineRedactor,
   modelOutputMismatch,
   PROFILE_TOOLS,
   redactDeep,
@@ -841,7 +840,7 @@ class PhaseRun<T> {
         .join("\n");
     if (part(text) !== content.replace(/\r\n/g, "\n")) return undefined;
     const redact = (value: string) => this.#redact(value);
-    const masked = part(lineRedactor(redact, this.options.redactLines)(text));
+    const masked = part((this.options.redactLines ?? redact)(text));
     const own =
       part(text) === masked
         ? response

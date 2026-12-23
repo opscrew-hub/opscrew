@@ -21,8 +21,8 @@ import type {
 } from "@opscrew/contracts";
 import { sanitizeAgentEnv } from "./env";
 import { findExecutable } from "./exec";
+import { redactKeyLines } from "./key-lines";
 import { isSecretPath, nodeRealpath } from "./policy";
-import { lineRedactor, redactKeyLines } from "./redact";
 import { isRecord } from "./values";
 
 const MAX_OUTPUT_CHARS = 64_000;
@@ -194,7 +194,8 @@ export interface ToolExecutionContext {
   readonly redact?: (text: string) => string;
   /**
    * `redact` that keeps a text's lines (normally `Redactor.redactLines`), applied to a whole file
-   * before a part of it is shown. Without it, the default rules do that before `redact`.
+   * before a part of it is shown. Without it `redact` is, and the lines after a secret of several
+   * lines get other numbers.
    */
   readonly redactLines?: (text: string) => string;
 }
@@ -234,7 +235,7 @@ export async function executeBuiltinTool(
 ): Promise<ToolExecResult> {
   const deniedPaths = deniedPathsFromEnv(ctx.env);
   const redact = ctx.redact ?? ((text: string) => text);
-  const redactFile = ctx.redact === undefined ? redact : lineRedactor(redact, ctx.redactLines);
+  const redactFile = ctx.redactLines ?? redact;
   try {
     switch (tool) {
       case "Read":

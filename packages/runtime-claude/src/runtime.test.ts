@@ -224,6 +224,7 @@ function setup(
     policy: new DefaultToolPolicy(),
     audit,
     redact: redactor.redact,
+    redactLines: redactor.redactLines,
     costLedger: { append: async (entry) => void ledger.push(entry) },
     env: { ANTHROPIC_API_KEY: "test", PATH: "/usr/bin" },
     queryFn,
