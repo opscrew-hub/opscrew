@@ -110,8 +110,9 @@ reference file before giving target-specific or day-2 guidance:
    any `cloudflarePlanHash`, `storagePlanHash`, `backupsPlanHash`, `hostPlanHash`, `stackPlanHash`,
    `pagesPlanHash`, `pagesVerificationPlanHash`, `runnerHostPlanHashes`, `otherPlanHashes`, or
    `postgresRebuildPlanHash` alone when rebuilding Postgres; `opscrew_plan`'s text spells the call
-   out). `plans` lists every plan that waits. Without `upToDate: true` something is left: pass on
-   what `later` says. OpsCrew asks the user in a dialog
+   out). `plans` lists every plan that waits. `later` says what is left for another run: pass it on.
+   `notChecked` names what OpsCrew couldn't look at, which may need nothing: say so, and go on with
+   step 8 unless `opscrew/plan.yaml` changed since the last provision. OpsCrew asks the user in a dialog
    (destroying plans require typing the server/app name); never claim approval yourself. Unless
    `OPSCREW_APP_ENV_FILE` is set, the user still runs `npx opscrew provision` in their terminal
    afterwards to store app secrets.
