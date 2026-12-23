@@ -152,7 +152,7 @@ An owner adds a second native game to their own server, where a first one alread
 - **An old record of a native game, written before `web` existed.** It reads as a web app. The
   finding says to run that app's `opscrew provision` again.
 - **The first app's server can't be reached from its design.** `sharedPorts` keeps its previous
-  value, and design says so. Provision refuses unless `--skip-other-apps-check`.
+  value, and design says so. Provision then refuses or warns, as FR-9427 says.
 - **A second game's ports change** (a new plan before install). Its own old ufw rules go. Other
   games' rules stay.
 - **The first app is a native game without web, and a web app wants to join.** Refused: neither the
@@ -270,7 +270,14 @@ An owner adds a second native game to their own server, where a first one alread
 - **FR-9427:** The first app's provision refuses before any infrastructure change when an active
   record's public port is missing from `sharedPorts`.
   - The message names the app and its ports, and the command to run.
-  - When the server can't be reached, it refuses unless `--skip-other-apps-check`.
+  - When the server can't be reached, it refuses unless `--skip-other-apps-check`, but only when
+    the plan lists ports in `sharedPorts` and the app was deployed before
+    (`deployment.firstDeployAt`). Otherwise it warns and goes on (amended 2026-12-23): a port the
+    plan never listed was never open, so going on closes nothing, and a refusal would block an
+    ordinary app's provision, one that continues a first provision that stopped, and one that
+    opens SSH again.
+  - It also refuses when an active record's port is one of the first app's own ports, naming the
+    app and the port; so does design.
 - **FR-9428:** A second app's provision ends with the next step: `opscrew design`, then `opscrew
   provision`, in the first app's folder, naming the ports. Until the first app's plan lists them,
   the second app's `opscrew status` says its ports aren't open in the cloud firewall yet.
@@ -283,7 +290,8 @@ An owner adds a second native game to their own server, where a first one alread
   - all the apps' memory;
   - the system's reserve;
   - the edge, counted only when an app there serves the web.
-- **FR-9432:** They refuse when the free disk is under `diskGb` plus 10 GB.
+- **FR-9432:** They refuse when the free disk is under `diskGb` plus 10 GB, except for a game that is
+  installed there already.
 - **FR-9433:** The refusal names what fits.
   - On a server OpsCrew created: the cheapest size of the first app's provider at its location
     that holds every app (memory, disk, monthly price), and the first app's folder as the place to

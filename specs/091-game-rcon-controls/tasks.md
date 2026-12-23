@@ -183,7 +183,7 @@ reuse them.
       refusal;
     - **sessions:** a session's second step runs only when the first step's `check` continues; a
       stop ends it with the step's code and sends nothing more;
-    - **bounds:** 5 seconds per command, at most 8 KiB of answer, at most four steps; an oversized
+    - **bounds:** 5 seconds per command, at most 8 KiB of answer (16 KiB for `bercon`), at most four steps; an oversized
       or truncated packet is `malformed` or `oversized`, never an answer;
     - the password is never in a result, an error message or a thrown error's text.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
@@ -303,6 +303,11 @@ reuse them.
   - **Depends:** the founder. Beside wave 2.
   - **Accept also (T9104's report):** if the transcripts show another `identityId` shape, change
     `GAME_CONTROL_HANDLERS["bans.remove"]`'s pattern (today a UUID, `maxLength` 36) and its test.
+  - **Accept also (the review of #457):** the capture also reads a ban list page past the end
+    (`#ban list 2` on a one-page list), since an unban reads until such a page. A later step, with
+    the founder's yes, shows how the game answers a kick that works and one it refuses: an
+    acknowledged kick or ban counts as sent only, because a refusal that comes as a server message
+    can't be told from success yet.
 
 ## Wave 3: the agents on the server
 
