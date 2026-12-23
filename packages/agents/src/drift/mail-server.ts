@@ -7,8 +7,9 @@ import { errorText, isUserFacingError, listText } from "@opscrew/core";
 import { MAILCOW } from "@opscrew/iac-templates";
 import { type DeployPlan, type MailServer, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { mailDnsRecords, planMailDns } from "../domain/mail-dns";
+import { mailDnsRecords, planMailDns, readReplacedRecords } from "../domain/mail-dns";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
+import { serverAddress } from "../shared/server-address";
 import {
   mailSnapshotsOf,
   newerMailcow,
@@ -126,13 +127,19 @@ export async function mailServerDrift(
     const client = sharedCloudflareClient(deps, services ?? {});
     const zone = await client.findZone(mail.domain);
     if (!zone) return out;
+    const address = await serverAddress(deps, plan).catch(() => undefined);
     const plans = await planMailDns(client, {
       app: plan.app.name,
       zoneId: zone.id,
       zoneName: zone.name,
+      mail,
+      address,
       records: mailDnsRecords(mail, facts?.dkim),
+      replaced: await readReplacedRecords(deps.paths),
     });
     for (const change of [plans.main, ...plans.existing].flatMap((p) => p?.changes ?? [])) {
+      // Without the server's address it can't be told whether the record names it.
+      if (change.role === "SPF" && change.edits === true && address === undefined) continue;
       out.push({
         area: "server",
         title: "The mail domain's DNS records",

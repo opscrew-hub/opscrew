@@ -209,6 +209,7 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
       "v=DMARC1",
       "v=DKIM1",
       "ALIAS or ANAME",
+      "don't add a second one: add ip4:",
     ]) {
       expect(text).toContain(record);
     }

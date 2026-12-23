@@ -29,6 +29,15 @@ import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { PlanRefusedError, requestApproval } from "../shared/approvals";
 import { comparable } from "../shared/managed-dns";
+import type { ServerAddress } from "../shared/server-record";
+import {
+  isSpf,
+  type SpfServer,
+  spfAnswer,
+  spfPartsOf,
+  spfWithServer,
+  withoutSpfParts,
+} from "./mail-spf";
 
 /** The Cloudflare calls the mail records need. */
 export type MailDnsClient = Pick<
@@ -184,10 +193,16 @@ const there = (record: CloudflareDnsRecord): RecordThere => ({
 
 const sameHost = (a: string, b: string) => normalizeHostName(a) === normalizeHostName(b);
 
-/** True when the SPF text already lets the domain's own MX hosts send. */
-const allowsMx = (spf: string) => /(?:^|\s)\+?mx(?=\s|$)/i.test(spf);
-
 const isManaged = (record: CloudflareDnsRecord) => record.comment === OPSCREW_MANAGED_COMMENT;
+
+/**
+ * What an SPF record's plan needs to know: the server, and the parts OpsCrew added for it to a
+ * record of the user's before.
+ */
+interface SpfContext {
+  server: SpfServer;
+  own: readonly string[];
+}
 
 /**
  * The change `record` calls for with `found` at its name, or what to say when there is none. At
@@ -197,6 +212,7 @@ function changeFor(
   record: MailDnsRecord,
   found: readonly CloudflareDnsRecord[],
   apex: boolean,
+  spfContext: SpfContext,
 ): { change?: MailDnsChange; managed: boolean; note?: string } {
   const { role, ...wanted } = record;
   const { type, name, content } = wanted;
@@ -205,9 +221,7 @@ function changeFor(
     role === "MX"
       ? found.filter((r) => r.type === "MX")
       : role === "SPF"
-        ? found.filter(
-            (r) => r.type === "TXT" && /^v=spf1(\s|$)/i.test(comparable("TXT", r.content)),
-          )
+        ? found.filter((r) => r.type === "TXT" && isSpf(comparable("TXT", r.content)))
         : role === "DMARC"
           ? found.filter(
               (r) => r.type === "TXT" && /^v=DMARC1\s*(;|$)/i.test(comparable("TXT", r.content)),
@@ -237,13 +251,13 @@ function changeFor(
     if (relevant.length > 1 || spf === undefined) {
       return {
         managed: false,
-        note: `${name} has ${relevant.length} SPF records, and mail servers accept only one: merge them into one that names \`mx\`, or other servers may refuse this server's mail.`,
+        note: `${name} has ${relevant.length} SPF records, and mail servers accept only one: merge them into one that names this server, or other servers may refuse its mail.`,
       };
     }
     const text = comparable("TXT", spf.content);
-    if (allowsMx(text)) return { managed };
     // What else may send for the domain stays allowed.
-    const merged = text.replace(/^v=spf1/i, "v=spf1 mx");
+    const merged = spfWithServer(text, spfContext.server, spfContext.own);
+    if (merged === text) return { managed };
     return {
       change: {
         role,
@@ -291,30 +305,50 @@ function mailBefore(record: MailDnsRecord, found: readonly CloudflareDnsRecord[]
     if (isManaged(r)) return false;
     if (record.role === "MX") return r.type === "MX" && !sameHost(r.content, record.content);
     const text = comparable("TXT", r.content);
-    return r.type === "TXT" && /^v=spf1(\s|$)/i.test(text) && !isNewSpf(text);
+    return r.type === "TXT" && isSpf(text) && !isNewSpf(text);
   });
+}
+
+/** What {@link planMailDns} compares, and with what. */
+export interface MailDnsRequest {
+  app: string;
+  zoneId: string;
+  zoneName: string;
+  mail: Pick<MailServer, "hostname" | "domain">;
+  /** The server's public addresses, which an SPF record of the user's gets. */
+  address: ServerAddress | undefined;
+  records: readonly MailDnsRecord[];
+  /** The records OpsCrew replaced or edited for the mail server before. */
+  replaced: readonly ReplacedRecord[];
+}
+
+/** The parts of SPF records that OpsCrew added for the mail server, by what it kept of them. */
+function ownSpfParts(replaced: readonly ReplacedRecord[], name: string): string[] {
+  const parts = (text: string) => text.split(/\s+/).filter((part) => /^(?:ip4|ip6|a):/.test(part));
+  return replaced
+    .filter((record) => record.role === "SPF" && record.name === name)
+    .flatMap(({ was, now }) => {
+      const before = new Set(was.flatMap(({ content }) => parts(content)));
+      return parts(now).filter((part) => !before.has(part));
+    });
 }
 
 /**
  * Compares `records` with the zone's now, read-only. A new DMARC record is `p=none` when the domain
- * has an SPF or MX record of someone else's, or had one before (`mailBefore`), as FR-10308 says; a
- * new SPF record then ends in `~all`.
+ * has an SPF or MX record of someone else's, or had one before (`replaced`), as FR-10308 says; a new
+ * SPF record then ends in `~all`.
  */
 export async function planMailDns(
   client: Pick<MailDnsClient, "listDnsRecords">,
-  input: {
-    app: string;
-    zoneId: string;
-    zoneName: string;
-    records: readonly MailDnsRecord[];
-    mailBefore?: boolean;
-  },
+  input: MailDnsRequest,
 ): Promise<MailDnsPlans> {
-  const { app, zoneId } = input;
+  const { app, zoneId, mail, replaced } = input;
+  const server: SpfServer = { ...mail, address: input.address };
   const fresh: MailDnsChange[] = [];
   const existing: MailDnsPlan[] = [];
   const notes: string[] = [];
-  let before = input.mailBefore === true;
+  let before = replaced.some(({ role }) => role === "MX" || role === "SPF");
+  let elsewhere: string | undefined;
   let dmarc: NewDmarc | undefined;
   let softSpf = false;
   for (const wanted of input.records) {
@@ -331,8 +365,27 @@ export async function planMailDns(
       record,
       found,
       sameHost(record.name, input.zoneName),
+      { server, own: ownSpfParts(replaced, record.name) },
     );
     if (note !== undefined) notes.push(note);
+    if (record.role === "MX") {
+      elsewhere = found.find(
+        (r) => r.type === "MX" && !sameHost(r.content, mail.hostname),
+      )?.content;
+    }
+    if (record.role === "SPF" && note === undefined && elsewhere !== undefined) {
+      const spf = found.map((r) => comparable(r.type, r.content)).find(isSpf);
+      const text = change?.wanted.content ?? spf ?? "";
+      if (spfAnswer(text, server, true) === "yes" && spfAnswer(text, server, false) !== "yes") {
+        notes.push(
+          `The SPF record of ${record.name} names the host of its MX record (\`mx\`), which is ${elsewhere} now, so it covers this mail server only once the MX record names ${mail.hostname}. To send from this server before that, add ${spfPartsOf(
+            server,
+          )
+            .map((part) => `\`${part}\``)
+            .join(" and ")} to the record.`,
+        );
+      }
+    }
     if (change === undefined) continue;
     if (record.role === "DMARC") dmarc = policy;
     if (record.role === "SPF" && change.current.length === 0) softSpf = before;
@@ -399,18 +452,21 @@ async function keepReplaced(
 ): Promise<void> {
   if (change.current.length === 0) return;
   const kept = await readReplacedRecords(deps.paths);
-  const { role, name } = change;
+  const { role, name, edits } = change;
+  // An SPF record OpsCrew edited before is kept as the user has it, without OpsCrew's parts.
+  const own = edits === true ? ownSpfParts(kept, name) : [];
   const was = change.current.map(({ type, content, priority }) => ({
     type,
-    content,
+    content: withoutSpfParts(content, own),
     ...(priority === undefined ? {} : { priority }),
   }));
   const same = (r: ReplacedRecord) =>
     canonicalJson([r.role, r.name, r.was]) === canonicalJson([role, name, was]);
   const now = mailRecordText(change.wanted);
+  const at = (edits === true ? kept.find(same)?.at : undefined) ?? deps.clock.now().toISOString();
   const next = [
-    ...kept.filter((r) => !same(r)),
-    { role, name, was, now, at: deps.clock.now().toISOString() },
+    ...kept.filter((r) => !same(r) && !(edits === true && r.role === role && r.name === name)),
+    { role, name, was, now, at },
   ];
   const file = replacedRecordsFile(deps.paths);
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
@@ -462,7 +518,7 @@ export function mailRecordWords(mail: Pick<MailServer, "hostname" | "domain">): 
 
 const REPLACED: Record<MailRecordRole, string> = {
   MX: "Mail for this domain goes to the server above now. Once this is applied, new mail arrives at the mail server OpsCrew set up instead, where the mailboxes must exist first; mail already delivered stays where it is.",
-  SPF: "Everything the record allows to send stays allowed; the mail server is added.",
+  SPF: "Everything the record allows to send stays allowed; the mail server is added by its addresses.",
   autodiscover: "Mail programs that look this name up find the new mail server instead.",
   autoconfig: "Mail programs that look this name up find the new mail server instead.",
   DMARC: "",
@@ -518,6 +574,8 @@ export async function syncMailDns(
     mail: Pick<MailServer, "hostname" | "domain">;
     zoneId: string;
     zoneName: string;
+    /** The server's public addresses, when this computer knows them. */
+    address: ServerAddress | undefined;
     dkim: MailDkim | undefined;
     command: string;
     phase: PhaseName;
@@ -525,13 +583,14 @@ export async function syncMailDns(
   },
 ): Promise<MailDnsOutcome> {
   const { client, app, mail, zoneId, zoneName, command } = input;
-  const replaced = await readReplacedRecords(deps.paths);
-  const request = {
+  const request: MailDnsRequest = {
     app,
     zoneId,
     zoneName,
+    mail,
+    address: input.address,
     records: mailDnsRecords(mail, input.dkim),
-    mailBefore: replaced.some(({ role }) => role === "MX" || role === "SPF"),
+    replaced: await readReplacedRecords(deps.paths),
   };
   const plans = await planMailDns(client, request);
   for (const note of plans.notes) deps.reporter.warn(note);
@@ -617,7 +676,7 @@ export async function syncMailDns(
     const written: string[] = [];
     try {
       for (const item of plan.changes) {
-        if (!own) await keepReplaced(deps, item);
+        if (!own || item.edits === true) await keepReplaced(deps, item);
         await writeChange(client, zoneId, item);
         written.push(mailRecordPhrase(item));
       }

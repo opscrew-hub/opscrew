@@ -14,6 +14,7 @@ import {
 } from "./mail-dns";
 
 const MAIL = { hostname: "mail.example.com", domain: "example.com" };
+const ADDRESS = { ipv4: "203.0.113.10", ipv6: "2001:db8::10" };
 const DKIM = { selector: "dkim", value: "v=DKIM1;k=rsa;t=s;s=email;p=MIIB/abc+def" };
 
 /** A zone in memory, with what was written to it. */
@@ -73,6 +74,7 @@ async function sync(
   refuse: string[] = [],
   planOnly = false,
   root?: string,
+  address: { ipv4: string; ipv6?: string } | undefined = ADDRESS,
 ) {
   const { asked, handler } = approver(refuse);
   const deps = await createTestPhaseDeps({
@@ -85,6 +87,7 @@ async function sync(
     mail: MAIL,
     zoneId: "z1",
     zoneName: "example.com",
+    address,
     dkim: DKIM,
     command: "opscrew provision",
     phase: "provision",
@@ -154,7 +157,7 @@ describe("a mail server's DNS records (FR-10308)", () => {
     expect(outcome.left).toEqual(["MX example.com"]);
     expect(client.all.find((r) => r.type === "MX")?.content).toBe("mx1.example.net");
     expect(client.all.find((r) => r.id === "r2")?.content).toBe(
-      '"v=spf1 mx include:example.net ~all"',
+      '"v=spf1 ip4:203.0.113.10 ip6:2001:db8::10 include:example.net ~all"',
     );
     expect(deps.reporter.text()).toContain("mail for the domain keeps going there");
   });
@@ -167,7 +170,7 @@ describe("a mail server's DNS records (FR-10308)", () => {
     expect(client.calls).toEqual([]);
   });
 
-  it("keeps a DMARC record, and an SPF record that already allows the MX hosts", async () => {
+  it("keeps a DMARC record, and an SPF record that names the domain's MX host", async () => {
     const client = zone([
       { type: "TXT", name: "example.com", content: '"v=spf1 a mx ~all"' },
       { type: "TXT", name: "example.com", content: '"google-site-verification=abc"' },
@@ -177,6 +180,9 @@ describe("a mail server's DNS records (FR-10308)", () => {
       app: "post",
       zoneId: "z1",
       zoneName: "example.com",
+      mail: MAIL,
+      address: ADDRESS,
+      replaced: [],
       records: mailDnsRecords(MAIL, DKIM),
     });
     expect(plans.existing).toEqual([]);
@@ -205,12 +211,64 @@ describe("a mail server's DNS records (FR-10308)", () => {
       app: "post",
       zoneId: "z1",
       zoneName: "example.com",
+      mail,
+      address: ADDRESS,
+      replaced: [],
       records: mailDnsRecords(mail, DKIM),
     });
     expect(plans.main?.changes.map((c) => c.role)).not.toContain("MX");
     expect(plans.main?.changes.map((c) => c.role)).not.toContain("SPF");
     expect(plans.notes.join()).toContain("To keep what runs there, put A and AAAA records");
     expect(plans.notes.join()).not.toContain("remove the alias");
+  });
+
+  const EXISTING = {
+    type: "TXT",
+    name: "example.com",
+    content: '"v=spf1 include:example.net ~all"',
+  };
+  const spfAt = (client: ReturnType<typeof zone>) => client.all.find((r) => r.id === "r1")?.content;
+
+  it("puts the server's new address in place of the one it added, and keeps the user's text", async () => {
+    const client = zone([EXISTING]);
+    const { deps } = await sync(client);
+    expect(spfAt(client)).toBe(
+      '"v=spf1 ip4:203.0.113.10 ip6:2001:db8::10 include:example.net ~all"',
+    );
+    const again = await sync(client, [], false, deps.paths.root);
+    expect(again.asked).toEqual([]);
+    const moved = await sync(client, [], false, deps.paths.root, { ipv4: "198.51.100.7" });
+    expect(moved.asked.map((request) => request.confirmPhrase)).toEqual(["SPF example.com"]);
+    expect(spfAt(client)).toBe('"v=spf1 ip4:198.51.100.7 include:example.net ~all"');
+    const kept = (await readReplacedRecords(deps.paths)).filter(({ role }) => role === "SPF");
+    expect(kept.map(({ was }) => was[0]?.content)).toEqual(["v=spf1 include:example.net ~all"]);
+  });
+
+  it("names the server by its host name while its address isn't known", async () => {
+    const client = zone([EXISTING]);
+    const plans = await planMailDns(client, {
+      app: "post",
+      zoneId: "z1",
+      zoneName: "example.com",
+      mail: MAIL,
+      address: undefined,
+      replaced: [],
+      records: mailDnsRecords(MAIL, DKIM),
+    });
+    expect(plans.existing[0]?.changes[0]?.wanted.content).toBe(
+      "v=spf1 a:mail.example.com include:example.net ~all",
+    );
+  });
+
+  it("says that an SPF record with mx doesn't cover the server while the mail goes elsewhere", async () => {
+    const client = zone([
+      { type: "MX", name: "example.com", content: "mx.example.net", priority: 5 },
+      { type: "TXT", name: "example.com", content: '"v=spf1 mx ~all"' },
+    ]);
+    const { deps } = await sync(client, ["MX example.com"]);
+    expect(deps.reporter.text()).toContain(
+      "add `ip4:203.0.113.10` and `ip6:2001:db8::10` to the record",
+    );
   });
 
   it("changes neither of two SPF records, and says why", async () => {
@@ -245,6 +303,7 @@ describe("a mail server's DNS records (FR-10308)", () => {
         mail: MAIL,
         zoneId: "z1",
         zoneName: "example.com",
+        address: ADDRESS,
         dkim: DKIM,
         command: "opscrew provision",
         phase: "provision",

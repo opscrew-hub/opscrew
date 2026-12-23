@@ -77,7 +77,8 @@ setup that stops on the way goes on from there when you run `npx opscrew provisi
 
 A record that is already there and isn't OpsCrew's gets a plan of its own, which you approve by
 typing its name, for example `MX example.com`. Without that approval the record stays as it is. An
-SPF record you have is kept, with the mail server added to it. In a script, run
+SPF record you have is kept, with the mail server's addresses added to it. When the server gets a
+new address, the next `provision` changes them there. In a script, run
 `npx opscrew provision --plan-only` once mailcow is installed: it prints each plan's hash and what
 to add to the command, for example:
 

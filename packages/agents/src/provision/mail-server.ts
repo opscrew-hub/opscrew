@@ -30,6 +30,7 @@ import { setupFeeOf } from "../design/cost";
 import { outgoingMailText } from "../design/mail-server";
 import { resolveCatalog } from "../design/run";
 import { type MailDkim, mailDnsRecords, mailRecordText, syncMailDns } from "../domain/mail-dns";
+import { spfPartsOf } from "../domain/mail-spf";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { refreshRecoveryCopy } from "../secrets";
 import { keyHandoverNote, knownRecipients } from "../secrets/store";
@@ -261,12 +262,14 @@ function sayRecords(
     mail: MailServer;
     dkim: MailDkim | undefined;
     why: string;
+    /** The server's addresses; its own records are among those to set when `hostRecord`. */
     address: ServerAddress | undefined;
+    hostRecord: boolean;
   },
 ): void {
   const { mail, dkim, address } = input;
   const own =
-    address === undefined
+    address === undefined || !input.hostRecord
       ? []
       : [
           `A ${mail.hostname} → ${address.ipv4}`,
@@ -274,10 +277,11 @@ function sayRecords(
         ];
   deps.reporter.warn(
     [
-      `${input.why} Set these records where the DNS of ${mail.domain} is, without a proxy, and keep only one SPF record and the DMARC record you may have:`,
+      `${input.why} Set these records where the DNS of ${mail.domain} is, without a proxy:`,
       ...[...own, ...mailDnsRecords(mail, dkim, "none").map(mailRecordText)].map(
         (line) => `  ${line}`,
       ),
+      `If ${mail.domain} has an SPF record already, don't add a second one: add ${listText(spfPartsOf({ ...mail, address }))} to it, before its last part. Keep a DMARC record you have as it is.`,
       `SPF's ~all and DMARC's p=none only mark and watch, which is right while something else may send mail for ${mail.domain}. If only this server sends for it, set -all and p=quarantine instead.`,
       `If ${mail.domain} itself is an alias (CNAME) there, MX and TXT records can't stand beside it. To keep your website, use the DNS service's ALIAS or ANAME record in its place, or A and AAAA records with the website's addresses.`,
     ].join("\n"),
@@ -561,7 +565,11 @@ export async function provisionMailServer(
 
   const cloudflareZone =
     cloudflare !== undefined && inZone(mail.domain, cloudflare.zoneName) ? cloudflare : undefined;
-  const mailDns = async (dkim: MailDkim | undefined, only: boolean) =>
+  const mailDns = async (
+    dkim: MailDkim | undefined,
+    address: ServerAddress | undefined,
+    only: boolean,
+  ) =>
     cloudflareZone === undefined
       ? undefined
       : syncMailDns(deps, {
@@ -570,6 +578,7 @@ export async function provisionMailServer(
           mail,
           zoneId: cloudflareZone.zoneId,
           zoneName: cloudflareZone.zoneName,
+          address,
           dkim,
           command,
           phase,
@@ -618,7 +627,16 @@ export async function provisionMailServer(
         "The host plan that installs mailcow follows once this infrastructure plan is applied and the server answers SSH: `opscrew provision` then shows it and asks for its approval separately.",
       );
     }
-    const dns = current?.dkim === undefined ? undefined : await mailDns(current.dkim, true);
+    const dns =
+      current?.dkim === undefined
+        ? undefined
+        : await mailDns(
+            current.dkim,
+            ownRun !== undefined
+              ? ownRun.address
+              : await serverAddress(deps, plan, { engine: async () => engine, engineEnv: env }),
+            true,
+          );
     if (cloudflareZone !== undefined && dns === undefined) {
       deps.reporter.info(
         "The plan for the mail domain's DNS records follows once mailcow is set up, because mailcow makes the DKIM key one of them holds.",
@@ -814,7 +832,7 @@ export async function provisionMailServer(
       `OpsCrew could not read mailcow's DKIM key for ${mail.domain}, so no DKIM record is set. It is on mailcow's web page under Configuration, ARC/DKIM keys; run \`${command}\` again to write the record.`,
     );
   }
-  const dns = await mailDns(dkim, false);
+  const dns = await mailDns(dkim, address, false);
   for (const approval of dns?.approvals ?? []) approvals.push(approvalEntry(approval));
   if (dns === undefined) {
     sayRecords(deps, {
@@ -824,7 +842,8 @@ export async function provisionMailServer(
         cloudflare === undefined
           ? "OpsCrew doesn't manage this domain's DNS."
           : `The mail domain is not in the Cloudflare zone ${cloudflare.zoneName}.`,
-      address: cloudflare === undefined ? address : undefined,
+      address,
+      hostRecord: cloudflare === undefined,
     });
   }
   plan = setUp(unrecorded || hostApplied || mailcow?.applied === true || dns?.applied === true);

@@ -10,7 +10,7 @@ import {
 } from "../provision/__fixtures__/mail-server";
 import { mailcowSecretsFile } from "../provision/mailcow-secrets";
 import { runProvision } from "../provision/run";
-import { ED25519_FINGERPRINT } from "../testing";
+import { ED25519_FINGERPRINT, OWN_IPV4 } from "../testing";
 import { runDestroy } from "./run";
 import type { DestroyOptions, DestroyPreview } from "./types";
 
@@ -95,7 +95,7 @@ describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", (
       expect(text).toContain("doesn't put");
     }
     expect(s.zone.all.map((r) => [r.type, r.content])).toEqual([
-      ["TXT", '"v=spf1 mx include:example.net ~all"'],
+      ["TXT", `"v=spf1 ip4:${OWN_IPV4} include:example.net ~all"`],
     ]);
   });
 
