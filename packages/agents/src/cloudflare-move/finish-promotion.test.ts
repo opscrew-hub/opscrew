@@ -152,7 +152,7 @@ it.skipIf(!findExecutable("git"))(
       })),
     };
     const services = {
-      ...w.services,
+      ...w.phaseServices,
       ...fakeClock(),
       engine: async () => engine,
     } as unknown as MoveServices;

@@ -333,6 +333,7 @@ import {
   readServerEdge,
   renewsOriginCertificate,
   requirePreviewCertificate,
+  serverNeedsCertificate,
   tlsWarnings,
 } from "./origin-tls";
 import {

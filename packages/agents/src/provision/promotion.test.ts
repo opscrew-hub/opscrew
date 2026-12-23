@@ -319,14 +319,16 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
     const w = await movingWorld({ second: true });
     await w.promote("db");
     const since = (pauseOf(w) as { since: string }).since;
-    const promoted = await w.promote("db2");
+    const promoted = await w.promoteSecond();
     expect(pauseOf(w)).toMatchObject({ reason: "promote", db: "db", since });
     await w.provision();
     const asked = w.handler.requests.at(-1);
     expect(asked?.title).toContain("the new address of db and db2");
     expect(asked?.details).toContain("OPSCREW_APP_ENV: DATABASE_URL, REPORTS_URL");
     expect(w.github.secrets.get("OPSCREW_APP_ENV")).toBe(appEnvOf(promoted, w.services));
-    expect(stored(w).REPORTS_URL).toContain(`@${w.standbyAddress}:`);
+    const standby2 = w.plan.network?.members.find((member) => member.name === "standby-2");
+    expect(stored(w).DATABASE_URL).toContain(`@${w.standbyAddress}:`);
+    expect(stored(w).REPORTS_URL).toContain(`@${standby2?.address}:`);
     expect(w.github.pulls.at(-1)?.body).toContain("db and db2");
     await w.merge();
     expect((await w.provision()).promotion?.resumed).toBe(true);

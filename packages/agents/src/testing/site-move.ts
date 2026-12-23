@@ -221,8 +221,10 @@ export class SiteGitHub extends FakeGitHub implements RetargetGitHubApi {
     if (this.conclusion === "success" && !skipped) this.deploy(options.runId);
     return {
       id: options.runId,
+      status: "completed" as const,
       conclusion: this.conclusion,
       htmlUrl: `https://github.com/${owner}/${repo}/actions/runs/${options.runId}`,
+      headSha: "0".repeat(40),
     };
   }
 }

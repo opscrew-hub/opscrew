@@ -8,6 +8,7 @@ import {
   checkEnvironmentKey,
   POSTGRES_OWNER,
   portainerStackName,
+  processServices,
   ROLLBACK_INPUTS,
   serviceImageRef,
 } from "@opscrew/iac-templates";

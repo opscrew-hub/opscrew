@@ -329,7 +329,7 @@ describe("rotateSshKey: the deploy key", () => {
       expect(error.code).toBe("PHASE_PRECONDITION");
       expect(error.message).toContain("Nothing was changed.");
       expect(error.hint).toContain("`opscrew promote --to prod`");
-      expect(error.hint).toContain("then run `opscrew rotate deploy-key` again");
+      expect(error.hint).toContain("then run `opscrew rotate deploy-key --env prod` again");
     }
     expect(handler.requests).toEqual([]);
     expect(await w.servers.keys(APP)).toEqual([w.old.publicKeyOpenSsh]);

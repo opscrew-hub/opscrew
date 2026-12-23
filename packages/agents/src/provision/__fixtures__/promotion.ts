@@ -12,7 +12,7 @@ import {
 import type { PhaseDeps } from "../../context";
 import { appEnvOf, scaledWorld, switchWorld } from "../../replica/__fixtures__/switch";
 import { promoteReplica } from "../../replica/promote";
-import { appEnvText, writeRenderedFiles } from "../../shared";
+import { appEnvText, updateServerAddresses, writeRenderedFiles } from "../../shared";
 import { generatedValuesFile } from "../../shared/app-secrets";
 import { deploymentFiles, recordedRenderContext } from "../render";
 import { type RunProvisionOptions, runProvision } from "../run";
@@ -22,11 +22,25 @@ export const SETUP = "opscrew/deploy-setup";
 /** What the disk's edge files hold that a render without Cloudflare can't know. */
 export const RANGE = "192.0.2.0/24";
 
+/** Where the second database runs, then its standby. */
+const SECOND_SERVERS = ["data-2", "standby-2"];
+
+/** `db2`, as `db` but on servers of its own: one address takes one PostgreSQL. */
+function secondDatabase(db: PlanService): PlanService {
+  return {
+    ...db,
+    name: "db2",
+    variable: "REPORTS_URL",
+    server: "data-2",
+    ...(db.replica === undefined ? {} : { replica: { ...db.replica, server: "standby-2" } }),
+  };
+}
+
 /**
  * The app `shop` with `db`'s standby, whose zone is on its way to another Cloudflare account
  * (`step`), as its last provision left it: the files committed and on `main`, the deploy secrets
  * on GitHub. `scaled` adds copies on other servers, `pooled` a pooler and separate logins,
- * `second` another database (`db2`, `REPORTS_URL`) with its standby on the same two servers.
+ * `second` another database (`db2`, `REPORTS_URL`) on `data-2` with its standby on `standby-2`.
  * `values` are further settings the app runs with, `env` further variables of the plan, `change`
  * the last word on the plan, and `generated` further values of the generated ones' file, with
  * `prepare` writing what else this computer holds before the files are rendered.
@@ -50,8 +64,10 @@ export async function movingWorld(
   const current = await readArtifact("plan", w.deps.paths.files.plan);
   const databases = (services: readonly PlanService[]) =>
     services.flatMap((s) =>
-      s.name === "db" && o.second === true ? [s, { ...s, name: "db2", variable: "REPORTS_URL" }] : [s],
+      s.name === "db" && o.second === true ? [s, secondDatabase(s)] : [s],
     );
+  const { network, servers = [] } = current;
+  const [target] = servers.map((server) => server.target);
   const { deployment } = current;
   const standby = deployment.replicas?.db;
   const parsed = DeployPlanSchema.parse({
@@ -64,12 +80,25 @@ export async function movingWorld(
       www: false,
       zone: "example.com",
     },
-    ...(o.second === true && standby !== undefined
+    ...(o.second === true && standby !== undefined && network !== undefined
       ? {
+          servers: [...servers, ...SECOND_SERVERS.map((name) => ({ name, target }))],
+          network: {
+            ...network,
+            members: [
+              ...network.members,
+              ...SECOND_SERVERS.map((name, at) => ({
+                name,
+                address: (network.range ?? "").replace(/\.0\/\d+$/, `.${210 + at}`),
+                port: 51820,
+                publicKey: `${"XY"[at]?.repeat(42)}A=`,
+              })),
+            ],
+          },
           deployment: {
             ...deployment,
-            placement: { ...deployment.placement, db2: "data" },
-            replicas: { db: standby, db2: standby },
+            placement: { ...deployment.placement, db2: "data-2" },
+            replicas: { db: standby, db2: { ...standby, server: "standby-2" } },
           },
         }
       : {}),
@@ -94,6 +123,16 @@ export async function movingWorld(
   });
   const plan = o.change === undefined ? parsed : DeployPlanSchema.parse(o.change(parsed));
   await writeArtifact("plan", w.deps.paths.files.plan, plan);
+  if (o.second === true) {
+    await updateServerAddresses(w.deps.paths, (known) => ({
+      ...known,
+      servers: {
+        ...known.servers,
+        "data-2": { ipv4: "192.0.2.81" },
+        "standby-2": { ipv4: "192.0.2.82" },
+      },
+    }));
+  }
   const passwords = {
     ...w.secrets.db,
     "runtime-password": randomBytes(16).toString("hex"),
@@ -172,6 +211,29 @@ export async function movingWorld(
     w.deps.reporter.lines.length = 0;
     return promoted;
   };
+  /** What a promotion of `db2` leaves, whose servers have no fakes: its plan and the app's settings. */
+  const promoteSecond = async () => {
+    const now = await readArtifact("plan", w.deps.paths.files.plan);
+    const promoted = DeployPlanSchema.parse({
+      ...now,
+      services: now.services.map((s) =>
+        s.name === "db2"
+          ? { ...s, server: "standby-2", replica: { ...s.replica, server: "data-2" } }
+          : s,
+      ),
+      deployment: {
+        ...now.deployment,
+        placement: { ...now.deployment.placement, db2: "standby-2" },
+        replicas: {
+          ...now.deployment.replicas,
+          db2: { server: "data-2", major: 17, fencedAt: w.deps.clock.now().toISOString() },
+        },
+      },
+    });
+    await writeArtifact("plan", w.deps.paths.files.plan, promoted);
+    w.state.app.files.set("app.env", appEnvOf(promoted, services, o.values));
+    return promoted;
+  };
   const provision = (options: RunProvisionOptions = {}) =>
     runProvision(w.deps, {
       ...options,
@@ -182,7 +244,20 @@ export async function movingWorld(
         ...options.services,
       },
     });
-  return { ...w, plan, services, secret, onMain, merge, promote, provision };
+  return {
+    ...w,
+    plan,
+    /** The generated passwords, by service. */
+    services,
+    /** What the phases reach. */
+    phaseServices: w.services,
+    secret,
+    onMain,
+    merge,
+    promote,
+    promoteSecond,
+    provision,
+  };
 }
 
 export type MovingWorld = Awaited<ReturnType<typeof movingWorld>>;
