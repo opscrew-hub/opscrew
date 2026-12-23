@@ -2,6 +2,7 @@ import {
   buildStatusLines,
   cloudflareMoveStatus,
   componentStatusReport,
+  createdCopiesLine,
   formatServerAddress,
   type PhaseDeps,
   phaseStatusLines,
@@ -103,6 +104,8 @@ function scalingStatusLines(plan: DeployPlan): string[] {
       .join("; ");
     lines.push(`Worker copies: ${summary}.`);
   }
+  const onDemand = createdCopiesLine(plan);
+  if (onDemand !== undefined) lines.push(onDemand);
   return lines;
 }
 

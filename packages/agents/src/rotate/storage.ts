@@ -33,7 +33,12 @@ import { serverForNetwork } from "../provision/servers";
 import { providerBucket, requireStorageKey } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
-import { approveAndApplyHostPlan, type HostPlanOutcome, serverWords } from "../shared";
+import {
+  approveAndApplyHostPlan,
+  type HostPlanOutcome,
+  requireNoCreatedCopies,
+  serverWords,
+} from "../shared";
 import { appEnvText, copyServerAppEnv, storageLoginValue } from "../shared/app-env";
 import {
   changeGenerated,
@@ -323,6 +328,10 @@ export async function rotateStorageLinks(
   const expiringFile = storageLinksExpiringFile(deps);
   let staged = await readStagedFile(stagedFile, StagedStorageLinksSchema);
   if (staged === undefined) {
+    await requireNoCreatedCopies(deps, plan, {
+      why: "it does not rotate the storage-links key: copies there would keep the old one",
+      again: options.command ?? "opscrew rotate storage-links",
+    });
     const rand = options.randomBytes ?? nodeRandomBytes;
     const priorExpiring =
       (await readStagedFile(expiringFile, z.array(ExpiringLinkKeySchema))) ?? [];
@@ -490,6 +499,10 @@ export async function rotateStorageSftp(
   const stagedFile = nextStorageSftpFile(deps);
   let staged = await readStagedFile(stagedFile, StagedStorageSftpSchema);
   if (staged === undefined) {
+    await requireNoCreatedCopies(deps, plan, {
+      why: "it does not rotate the storage-sftp key: copies there would keep the old one",
+      again: options.command ?? "opscrew rotate storage-sftp",
+    });
     const pair = generateEd25519KeyPair(
       `opscrew-sftp@${deps.paths.projectId}`,
       options.randomBytes ?? nodeRandomBytes,

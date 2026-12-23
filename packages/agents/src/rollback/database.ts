@@ -25,7 +25,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
-  appCopyServers,
+  appCopies,
   type DeployPlan,
   hasRemoteAppCopies,
   keepSnapshotsOf,
@@ -537,7 +537,7 @@ export async function databaseStep(
     return keep();
   }
   if (hasRemoteAppCopies(plan)) {
-    const copies = listText(appCopyServers(plan));
+    const copies = listText(appCopies(plan).map((copy) => copy.server));
     keepOnly(
       (choice) =>
         `${environment} runs app copies on ${copies}, which would keep serving and writing to the database while OpsCrew ${choice === "snapshot" ? "restores a snapshot" : "runs down migrations"}. Scale back to one server before rolling back the database, or run with \`--database keep\`.`,

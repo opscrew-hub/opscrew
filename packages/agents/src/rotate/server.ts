@@ -50,6 +50,7 @@ import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { APPROVAL_SECONDS } from "../shared/approvals";
+import { requireNoCreatedCopies } from "../shared/created-copies";
 import { codeOf, continued, hintOf } from "../shared/errors";
 import { serverWords } from "../shared/server-address";
 import { READ_TIMEOUT_MS, scriptSaid } from "../snapshot/hosts";
@@ -915,6 +916,12 @@ async function runRotation(
     "rotate credentials",
   );
   const begun = reused !== undefined && reused.step !== "planned";
+  if (!begun) {
+    await requireNoCreatedCopies(deps, plan, {
+      why: `it does not rotate ${listText(named)}: copies there would keep the old values`,
+      again,
+    });
+  }
   await requireNoOtherPause(deps, options.github, plan, {
     own: begun ? reused.hash : undefined,
     again,
