@@ -22,7 +22,7 @@ import {
 } from "../runtime/game-agent";
 import { NATIVE_GAME_URL_PATTERN } from "../runtime/native-game-agent-script";
 import { shellQuote } from "../runtime/services";
-import { MOVE_HELD_TEST, printfFormat, secret } from "./shared";
+import { deploySecretName, MOVE_HELD_TEST, printfFormat, secret } from "./shared";
 
 /** Per-environment bearer token secret for the game-server action agent (ADR 0043 D2). */
 export const GAME_AGENT_TOKEN_SECRET = "OPSCREW_GAME_AGENT_TOKEN";
@@ -31,16 +31,36 @@ export const GAME_AGENT_TOKEN_SECRET = "OPSCREW_GAME_AGENT_TOKEN";
 export const GAME_AGENT_URL_VARIABLE = "OPSCREW_GAME_AGENT_URL";
 
 /**
+ * RCON's password for a native game's agent (feature 091, spec FR-9112): the deploy secret, and
+ * its line in the agent's credentials file.
+ */
+export const GAME_RCON_PASSWORD_SECRET = "OPSCREW_GAME_RCON_PASSWORD";
+
+/**
+ * The generated app variable that holds RCON's password of a native game
+ * (`gameServer.agent.rcon.passwordVar`), which the deploy gives its agent from
+ * {@link GAME_RCON_PASSWORD_SECRET}; `undefined` for every other plan. In Docker the game reads it
+ * from its own environment instead.
+ */
+export function nativeRconVariable(plan: DeployPlan): string | undefined {
+  return linuxGsmOf(plan) === undefined ? undefined : gameServerAgentOf(plan)?.rcon?.passwordVar;
+}
+
+/**
  * Native code and permissions belong to the approved host plan. This single step
  * only replaces the deploy user's credentials. Keep secret values out of argv,
- * remote shell source, and the environment inherited by other tools.
+ * remote shell source, and the environment inherited by other tools. For a plan with
+ * `gameServer.agent.rcon` it also delivers RCON's password, the value of `passwordVar`
+ * ({@link GAME_RCON_PASSWORD_SECRET}, feature 091); every other plan's step stays as it was.
  */
 export function nativeGameAgentStep(
   plan: DeployPlan,
   reach: { env: readonly string[]; prelude: readonly string[] },
   on: (command: string) => string,
 ): string[] {
-  if (linuxGsmOf(plan) === undefined || gameServerAgentOf(plan) === undefined) return [];
+  const agent = gameServerAgentOf(plan);
+  if (linuxGsmOf(plan) === undefined || agent === undefined) return [];
+  const { rcon } = agent;
   const unit = `opscrew-game-agent-${AppNameSchema.parse(plan.app.name)}.service`;
   const dir = appDir(plan);
   const clear = on(`cd ${dir} && rm -f -- ${GAME_AGENT_ENV_FILE}`);
@@ -62,6 +82,9 @@ export function nativeGameAgentStep(
     ...reach.env,
     `    ${GAME_AGENT_URL_VARIABLE}: \${{ vars.${GAME_AGENT_URL_VARIABLE} }}`,
     `    ${GAME_AGENT_TOKEN_SECRET}: ${secret(plan, GAME_AGENT_TOKEN_SECRET)}`,
+    ...(rcon === undefined
+      ? []
+      : [`    ${GAME_RCON_PASSWORD_SECRET}: ${secret(plan, GAME_RCON_PASSWORD_SECRET)}`]),
     "  run: |",
     "    set +x",
     "    set -euo pipefail",
@@ -69,6 +92,13 @@ export function nativeGameAgentStep(
     '    _token="${OPSCREW_GAME_AGENT_TOKEN:-}"',
     "    export -n _url _token",
     "    unset OPSCREW_GAME_AGENT_URL OPSCREW_GAME_AGENT_TOKEN",
+    ...(rcon === undefined
+      ? []
+      : [
+          `    _rcon="\${${GAME_RCON_PASSWORD_SECRET}:-}"`,
+          "    export -n _rcon",
+          `    unset ${GAME_RCON_PASSWORD_SECRET}`,
+        ]),
     ...reach.prelude,
     `    _endpoint=${shellQuote(NATIVE_GAME_URL_PATTERN)}`,
     '    if [[ -z "$_token" ]]; then',
@@ -78,10 +108,20 @@ export function nativeGameAgentStep(
     `      ${clear}`,
     '      echo "::error::Invalid game agent URL or token. Configure the game agent in the dashboard and run the workflow again." >&2',
     "      exit 1",
+    ...(rcon === undefined
+      ? []
+      : [
+          '    elif [[ ! "$_rcon" =~ ^[A-Za-z0-9]{24,128}$ ]]; then',
+          `      ${clear}`,
+          `      echo "::error::RCON's password (the secret ${deploySecretName(plan, GAME_RCON_PASSWORD_SECRET)}) isn't 24 to 128 letters and digits. Leave ${rcon.passwordVar} to OpsCrew, which generates it: run opscrew provision (opscrew game migrate while a move from Docker is not finished), then this workflow again." >&2`,
+          "      exit 1",
+        ]),
     "    else",
-    `      printf 'OPSCREW_GAME_AGENT_URL=%s\\nOPSCREW_GAME_AGENT_TOKEN=%s\\n' "$_url" "$_token" | ${install}`,
+    rcon === undefined
+      ? `      printf 'OPSCREW_GAME_AGENT_URL=%s\\nOPSCREW_GAME_AGENT_TOKEN=%s\\n' "$_url" "$_token" | ${install}`
+      : `      printf 'OPSCREW_GAME_AGENT_URL=%s\\nOPSCREW_GAME_AGENT_TOKEN=%s\\n${GAME_RCON_PASSWORD_SECRET}=%s\\n' "$_url" "$_token" "$_rcon" | ${install}`,
     "    fi",
-    "    unset _url _token",
+    rcon === undefined ? "    unset _url _token" : "    unset _url _token _rcon",
     `    ${on(`systemctl is-active --quiet ${unit}`)}`,
   ];
 }

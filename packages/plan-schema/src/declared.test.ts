@@ -485,6 +485,26 @@ processes:
     expect(result.error?.issues ?? []).toEqual([]);
   });
 
+  it("takes the guide's examples of games that share a server, RCON's port included", async () => {
+    const guide = await readFile(
+      new URL("../../../docs/guide/game-server-agent.md", import.meta.url),
+      "utf8",
+    );
+    const section = guide.split("### Tell OpsCrew about the game's ports")[1]?.split("\n### ")[0];
+    const examples = [...(section ?? "").matchAll(/```yaml\r?\n([\s\S]*?)```/g)].map(
+      ([, text]) => text ?? "",
+    );
+    expect(examples).toHaveLength(2);
+    // It throws on one the schema refuses.
+    for (const example of examples) parseArtifact("declared", example, FILE);
+    expect(parseArtifact("declared", examples[1] ?? "", FILE)).toMatchObject({
+      game: {
+        linuxgsm: { ports: [{}, {}, { name: "rcon", set: "agent", public: false }] },
+        agent: { rcon: { port: 19999, protocol: "bercon" } },
+      },
+    });
+  });
+
   it("accepts app.healthCheck and refuses it together with port, healthPath or maxBodyMb (FR-6805)", () => {
     expect(
       parseArtifact(
