@@ -2154,6 +2154,130 @@
             "monthlyBudgetCap"
           ],
           "additionalProperties": false
+        },
+        "workerAutoscale": {
+          "type": "object",
+          "properties": {
+            "poolMode": {
+              "default": "kept",
+              "type": "string",
+              "enum": ["kept", "on-demand"]
+            },
+            "monthlyBudgetCap": {
+              "type": "object",
+              "properties": {
+                "amount": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "currency": {
+                  "type": "string",
+                  "enum": ["EUR", "USD"]
+                }
+              },
+              "required": ["amount", "currency"],
+              "additionalProperties": false
+            },
+            "workers": {
+              "minItems": 1,
+              "maxItems": 10,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "worker": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]*$"
+                  },
+                  "copies": {
+                    "minItems": 1,
+                    "maxItems": 49,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]{0,14}$"
+                    }
+                  },
+                  "minCopies": {
+                    "default": 1,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 49
+                  },
+                  "maxCopies": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50
+                  },
+                  "cooldownSeconds": {
+                    "default": 300,
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 86400
+                  },
+                  "backlog": {
+                    "type": "object",
+                    "properties": {
+                      "command": {
+                        "type": "string",
+                        "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$"
+                      },
+                      "unit": {
+                        "type": "string",
+                        "enum": ["jobs", "seconds"]
+                      },
+                      "scaleOutAbove": {
+                        "type": "number",
+                        "minimum": 0.000001,
+                        "maximum": 1000000000
+                      },
+                      "scaleInBelow": {
+                        "type": "number",
+                        "minimum": 0.000001
+                      },
+                      "sustainedSeconds": {
+                        "default": 60,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 3600
+                      },
+                      "timeoutSeconds": {
+                        "default": 15,
+                        "type": "integer",
+                        "minimum": 5,
+                        "maximum": 30
+                      }
+                    },
+                    "required": ["command", "unit", "scaleOutAbove", "scaleInBelow"],
+                    "additionalProperties": false
+                  },
+                  "monthlyShare": {
+                    "type": "object",
+                    "properties": {
+                      "amount": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "currency": {
+                        "type": "string",
+                        "enum": ["EUR", "USD"]
+                      }
+                    },
+                    "required": ["amount", "currency"],
+                    "additionalProperties": false
+                  },
+                  "allowScaleInRemoval": {
+                    "default": false,
+                    "type": "boolean"
+                  }
+                },
+                "required": ["worker", "copies", "maxCopies", "backlog", "monthlyShare"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["monthlyBudgetCap", "workers"],
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
