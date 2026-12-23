@@ -12,6 +12,7 @@
 ## Wave 2: Pins & Hardened Renderers
 
 - [ ] **T8603** Pin multi-arch `oven/bun` and `denoland/deno` digests in `packages/iac-templates/src/pins.ts` and implement Node.js cgroup `--max-old-space-size` entrypoint + SC-8601 byte-identical regression test
+  - Accept also (Wave 1 report, 2026-12-23): a health probe for Bun and Deno images, which may hold no `node`; `app.build.probe` gets a value for each (shared: plan-schema).
 - [ ] **T8604** Implement hardened `bun` native runtime renderer + Elysia/Hono fixture + unit & `OPSCREW_DOCKER_TESTS=1` (`amd64`/`arm64`) smoke tests
 - [ ] **T8605** Implement hardened `deno` native runtime renderer (`deno cache --frozen`, baked `DENO_DIR`, scoped `--allow-*`) + Fresh/Oak fixture + unit & `OPSCREW_DOCKER_TESTS=1` (`--network=none`) smoke tests
 
@@ -19,3 +20,4 @@
 
 - [ ] **T8606** Add JS/TS runtime SecOps checks (Deno `--allow-all`/`-A`, uncached runtime imports, `NODE_ENV`) in `packages/secops` + unit tests
 - [ ] **T8607** Wire `jsRuntime` proposal-with-plan-diff and `--set build.jsRuntime=...` in `packages/agents`, and write `docs/guide/js-runtimes.md`
+  - Accept also (Wave 1 report, 2026-12-23): design refuses a framework outside `JS_RUNTIME_MATRIX` for the chosen runtime, and a static site, with a message naming the runtimes that fit; it reads Elysia, Oak and Fresh from `detectJsRuntime`, since `detectProject` does not list them. A Next.js app with `engines.bun` is detected as Bun and must be refused there, with a test.
