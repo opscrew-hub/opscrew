@@ -7,6 +7,7 @@
 import { posix } from "node:path";
 import type { IacEngine } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
+import { usesSharedOriginHeader } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { runAwsRotateSecrets } from "../aws/operations";
 import { runAzureRotateSecrets } from "../azure/operations";
@@ -165,7 +166,8 @@ async function write(
 
 /**
  * Stops `opscrew rotate` of a credential OpsCrew doesn't rotate where a cloud runs the app: `kind`
- * as the command sorts `names`. The app's secrets, the user's tokens and the recovery key go on.
+ * as the command sorts `names`. The app's secrets, the user's tokens, the recovery key and an EC2
+ * server's token for CloudFront go on.
  */
 export function refuseCloudRotation(
   plan: DeployPlan,
@@ -174,6 +176,8 @@ export function refuseCloudRotation(
   flags: string,
 ): void {
   if (["services", "token", "recovery-key"].includes(kind)) return;
+  // CloudFront's token in front of an EC2 server (`rotateEdgeOriginToken`).
+  if (kind === "edge-origin-token" && usesSharedOriginHeader(plan)) return;
   refuseOnCloud(
     plan,
     `rotate ${listText(names)}`,

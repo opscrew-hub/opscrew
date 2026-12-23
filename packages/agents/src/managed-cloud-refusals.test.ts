@@ -5,7 +5,7 @@
  */
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { addonDisable, addonEnable, addonOpen, addonStatus } from "./addons";
 import { controlApp } from "./app-control";
@@ -17,6 +17,7 @@ import { runDns } from "./dns";
 import { nextProjectStep } from "./domain/project";
 import { runDrift } from "./drift";
 import { removeEnvironment, setEnvironment } from "./environments";
+import { withDeploySource } from "./environments/source";
 import {
   describePortainerStatus,
   portainerDisable,
@@ -159,6 +160,31 @@ describe.each(PLACES)("commands OpsCrew doesn't have on $place", ({ place, name,
       message: expect.stringMatching(new RegExp(`on ${name}\\. Nothing was changed\\.$`)),
       hint: expect.stringContaining("Cloudflare dashboard"),
     });
+  });
+});
+
+describe("what works on an EC2 server of AWS and nowhere else at a cloud", () => {
+  it("rotates CloudFront's token, only where CloudFront is in front of the server", async () => {
+    const { plan } = await ec2Project();
+    const kind = "edge-origin-token";
+    expect(() => refuseCloudRotation(plan, kind, [kind], "")).toThrow(/Nothing was changed/);
+    if (plan.target.provider !== "aws") throw new Error("the plan is on AWS");
+    const edge = { service: "cloudfront-acm", monthlyCostUsd: 0, config: {}, purpose: "edge" };
+    const components = { ...plan.target.components, edge } as typeof plan.target.components;
+    const fronted: DeployPlan = { ...plan, target: { ...plan.target, components } };
+    expect(() => refuseCloudRotation(fronted, kind, [kind], "")).not.toThrow();
+  });
+});
+
+describe("another environment deployed with a cloud environment's releases", () => {
+  it("is refused before the plan changes", async () => {
+    const prod = await managedCloudProject("aws");
+    const { root } = prod.deps.paths;
+    await managedCloudProject("gcp", { root, environment: "staging" });
+    const own = await readArtifact("plan", prod.deps.paths.files.plan);
+    await expect(withDeploySource(prod.deps.paths, own, "staging")).rejects.toThrow(
+      "OpsCrew can't deploy prod with staging's releases: staging runs on Google Cloud. Nothing was changed.",
+    );
   });
 });
 

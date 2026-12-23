@@ -19,7 +19,8 @@ npx opscrew snapshot --server                 # the provider's snapshot of the w
 ```
 
 On [AWS](aws.md), [Azure](azure.md) and [Google Cloud](gcp.md), only the first two commands work: they
-take and list the cloud's own backups of the app's managed database.
+take and list the cloud's own backups of the app's managed database. The approval names the account,
+subscription or project the backup is taken in.
 
 Like every command, they take `--app <key>` and `--env <name>` for
 [another app](several-apps.md) or [environment](environments.md).

@@ -540,8 +540,8 @@ export async function credentialInventory(
       changes: mailcowPasswordsText(paths, plan.mailServer),
     });
   }
-  // Where a cloud runs the app, `rotate` takes none of the names above (`refuseCloudRotation`).
-  if (isManagedCloudTarget(plan.target)) made = [];
+  // Where a cloud runs the app, `rotate` takes one of the names above (`refuseCloudRotation`).
+  if (isManagedCloudTarget(plan.target)) made = made.filter((c) => c.kind === "edge-origin-token");
   if (await exists(join(paths.root, copyPath(paths)))) {
     made.push({
       name: "recovery-key",
