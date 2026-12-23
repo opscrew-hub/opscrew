@@ -184,7 +184,8 @@ async function gameScripts(plan: HostPlan, options: ApplyOptions): Promise<strin
     run: async (command, run) => {
       sent.push(command, run?.input ?? "");
       const stdout = command.includes("opscrew-host: privilege") ? "root\n" : "";
-      return { exitCode: 0, stdout, stderr: "" };
+      const config = configIn(`${command}\n${run?.input ?? ""}`);
+      return { exitCode: 0, stdout: `${stdout}${config}`, stderr: config };
     },
   };
   await applyHostPlan(remote, game, {
@@ -250,6 +251,19 @@ class GameServer implements HostAdapterApi {
   }
 }
 
+/** The password players type to join, as the owner wrote it into the game's own config. */
+const WORLD_PASSWORD = fakeSecret("generic-password", "native-games-world");
+
+/** The line of the game's own config a script that reads the config gets, and how often it did. */
+const gameConfig = { line: `serverpassword="${WORLD_PASSWORD}"\n`, served: 0 };
+
+/** {@link gameConfig}'s line when `script` reads the game's own LinuxGSM config, else nothing. */
+function configIn(script: string): string {
+  if (!script.includes("config-lgsm")) return "";
+  gameConfig.served += 1;
+  return gameConfig.line;
+}
+
 /** What the server answers when asked for its proxy: none, since no app there serves the web. */
 const NO_EDGE = "opscrew-edge-read 1\nproxy=none\n--origin--\n--site--\n--end--\n";
 const readsEdge = (command: string | undefined) =>
@@ -260,10 +274,12 @@ function gameRemote(host: string): RemoteExec {
   const ready = readyRemote(host);
   return {
     host,
-    run: async (command, options) =>
-      readsEdge(command)
-        ? { exitCode: 0, stdout: NO_EDGE, stderr: "" }
-        : ready.run(command, options),
+    run: async (command, options) => {
+      if (readsEdge(command)) return { exitCode: 0, stdout: NO_EDGE, stderr: "" };
+      const answer = await ready.run(command, options);
+      const config = configIn(`${command}\n${options?.input ?? ""}`);
+      return { ...answer, stdout: `${answer.stdout}${config}` };
+    },
   };
 }
 
@@ -281,7 +297,10 @@ function runner(): ScriptedRunner {
       const stdout = `${args[args.length - 1]} ssh-ed25519 ${ED25519}\n`;
       return { exitCode: 0, stdout, stderr: "" };
     }
-    return own.run(command, args, options);
+    const answer = await own.run(command, args, options);
+    if (command !== "ssh") return answer;
+    const config = configIn(`${args.join(" ")}\n${options?.input ?? ""}`);
+    return { ...answer, stdout: `${answer.stdout}${config}` };
   });
 }
 
@@ -403,7 +422,22 @@ function namesOf(name: string): RegExp {
   );
 }
 
-/** No step of `name`'s host plans, and no script of its game's, names a part of `other`. */
+/** Commands that hit every game on the server without naming one, so {@link namesOf} misses them. */
+const HITS_EVERY_GAME = [
+  /\bufw\b[^\n;|&]*\b(?:reset|disable)\b/,
+  /\b(?:iptables|ip6tables)\b[^\n;|&]*\s(?:-F|--flush)\b/,
+  /\bnft\s+flush\b/,
+  /\bkillall\b/,
+  /\b(?:opscrew-)?(?:gamesrv|game-agent|linuxgsm)-\*/,
+  /\/(?:gamesrv|game-agent|opscrew-game-agent|srv\/apps|srv\/data)\/\*/,
+  /\brm\s[^\n;|&]*\/(?:srv(?:\/(?:gamesrv|apps|data))?|etc\/opscrew(?:\/(?:gamesrv|game-agent))?|var\/lib\/opscrew-game-agent)\/?["']?(?=\s|$|[;|&])/m,
+  /\bsystemctl\s[^\n;|&]*\b(?:stop|disable|kill|mask|restart)\b[^\n;|&]*\*/,
+];
+
+/**
+ * No step of `name`'s host plans, and no script of its game's, names a part of `other`, and no
+ * script of its game's hits every game there.
+ */
 function expectApart(server: GameServer, name: string, other: string): void {
   const plans = server.of(name);
   expect(plans.length).toBeGreaterThan(0);
@@ -411,6 +445,7 @@ function expectApart(server: GameServer, name: string, other: string): void {
     for (const step of plan.steps) expect(JSON.stringify(step)).not.toMatch(namesOf(other));
     // A game's own steps don't even say the other app's name.
     expect(scripts ?? "").not.toMatch(new RegExp(`\\b${other}\\b`));
+    for (const command of HITS_EVERY_GAME) expect(scripts ?? "").not.toMatch(command);
   }
 }
 
@@ -438,10 +473,12 @@ function expectOwnParts(server: GameServer, name: string, ufwRule: boolean): voi
 
 /**
  * No secret of this computer is in what the worlds said, asked, recorded, saved or committed, nor
- * in a host plan: the cloud token and each world's private deploy key.
+ * in a host plan: the cloud token, each world's private deploy key, and the password in the game's
+ * own config, which the server did hand to the scripts that read it.
  */
 async function expectNoSecret(at: Computer, server: GameServer, ...worlds: World[]) {
-  const secrets = [at.cloudToken];
+  expect(gameConfig.served).toBeGreaterThan(0);
+  const secrets = [at.cloudToken, WORLD_PASSWORD];
   const seen = [JSON.stringify(server.applied.map(({ plan }) => plan))];
   for (const w of worlds) {
     const { deps } = w;
@@ -515,6 +552,35 @@ async function besideFirst(c: Awaited<ReturnType<typeof createdWorld>>) {
   const designed = await runDesign(deps, { ownServer });
   return { second, designed, services: ownServices(second, c.server, SERVER_IPV4) };
 }
+
+describe("the commands that hit every game (N1)", () => {
+  const hits = (script: string) => HITS_EVERY_GAME.some((command) => command.test(script));
+
+  it.each([
+    "ufw --force reset",
+    "ufw disable",
+    "iptables -F",
+    "nft flush ruleset",
+    "killall valheim_server.x86_64",
+    'systemctl stop "opscrew-gamesrv-*"',
+    "systemctl disable --now 'opscrew*'",
+    "rm -rf /srv/gamesrv",
+    'rm -rf --one-file-system -- "/srv/gamesrv/"',
+    "rm -rf /srv/gamesrv/*",
+    "rm -rf /etc/opscrew/game-agent && true",
+  ])("catches %s", (script) => {
+    expect(hits(script)).toBe(true);
+  });
+
+  it.each([
+    'ufw --force delete allow "$r" >/dev/null',
+    "systemctl stop opscrew-gamesrv-world2.service",
+    "rm -rf --one-file-system -- /srv/gamesrv/world2",
+    'pkill -KILL -u "$GAME_USER"',
+  ])("passes %s", (script) => {
+    expect(hits(script)).toBe(false);
+  });
+});
 
 describe.skipIf(!findExecutable("git"))(
   "two native games on a server OpsCrew created (094)",
