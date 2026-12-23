@@ -35,7 +35,7 @@ jobs:
   test:
     name: Tests (${{ matrix.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +79,9 @@ jobs:
         with:
           terraform_version: 1.16.5
           terraform_wrapper: false
+      # The host scripts' tests remove files of OpsCrew's that this machine doesn't have from here,
+      # which fails when the folder can't be searched.
+      - run: sudo chmod 0755 /etc/sudoers.d
       # --only: the typecheck job covers what the tests otherwise wait for.
       - env:
           FILTER: ${{ matrix.filter }}
