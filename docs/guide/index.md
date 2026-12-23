@@ -130,6 +130,7 @@ catalogue. Its schema is
 - [OpsCrew in other AI apps: Claude Desktop, Codex, Grok Build (formerly Cursor), VS Code and Antigravity](mcp-clients.md)
 - [Your provider tokens](tokens.md)
 - [Reporting an OpsCrew bug from your AI app](bug-reports.md)
+- [Driving the CLI from a GUI: event mode](cli-events.md)
 
 ## Contributing
 

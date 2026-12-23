@@ -9,6 +9,7 @@ import {
   POSTGRES_EXTENSIONS,
   ProjectFactsSchema,
   parseArtifact,
+  poolerLimits,
   poolerName,
   postgresExtensions,
   postgresImageVariant,
@@ -199,6 +200,43 @@ describe("DeployPlan components", () => {
     expect(pathsOf(parse({ ...mongodb, options: { pooler: "pgbouncer" } }))).toEqual([
       "services.0.options",
     ]);
+    // Its limits (100), absent unless the plan sets them, and only with the pooler.
+    const pooled = (limits: object) =>
+      parse({ ...postgres, options: { logins: "separate", pooler: "pgbouncer", ...limits } });
+    const limits = { poolSize: 40, maxClients: 40 };
+    expect(pooled(limits).data?.services[0]?.options).toEqual({
+      logins: "separate",
+      pooler: "pgbouncer",
+      ...limits,
+    });
+    const unpooled = parse({ ...postgres, options: { logins: "separate", ...limits } });
+    expect(unpooled.error?.issues.map(({ path, message }) => [path.join("."), message])).toEqual([
+      [
+        "services.0.options.poolSize",
+        "`poolSize` needs `pooler: pgbouncer` under the same options: it is a limit of PgBouncer's; add the pooler or remove `poolSize`.",
+      ],
+      [
+        "services.0.options.maxClients",
+        "`maxClients` needs `pooler: pgbouncer` under the same options: it is a limit of PgBouncer's; add the pooler or remove `maxClients`.",
+      ],
+    ]);
+    // Never fewer clients than the pool, counting the default of the one left out.
+    for (const [set, path, message] of [
+      [{ poolSize: 40, maxClients: 39 }, "maxClients", "`maxClients` is 39, below `poolSize`, 40:"],
+      [
+        { poolSize: 101 },
+        "poolSize",
+        "`maxClients` is 100 (its default), below `poolSize`, 101: PgBouncer would never use the whole pool. Set `maxClients` to 101 or more, or lower `poolSize`.",
+      ],
+      [{ maxClients: 19 }, "maxClients", "`maxClients` is 19, below `poolSize`, 20 (its default):"],
+    ] as const) {
+      expect(pathsOf(pooled(set))).toEqual([`services.0.options.${path}`]);
+      expect(pooled(set).error?.issues[0]?.message).toContain(message);
+    }
+    expect(pathsOf(pooled({ poolSize: 0 }))).toEqual(["services.0.options.poolSize"]);
+    expect(pooled({ maxClients: 900 }).success).toBe(true);
+    expect(pathsOf(pooled({ maxClients: 901 }))).toEqual(["services.0.options.maxClients"]);
+    expect(pathsOf(pooled({ maxClients: 1.5 }))).toEqual(["services.0.options.maxClients"]);
     expect(pathsOf(parse({ ...postgres, kind: "keydb" }))).toEqual(["services.0.kind"]);
     // Redis 8 and Dragonfly take Valkey's modes; Dragonfly also the hashtag locks BullMQ needs.
     expect(pathsOf(parse({ ...postgres, kind: "redis" }))).toEqual(["services.0.options"]);
@@ -506,6 +544,7 @@ describe("postgresPooler", () => {
     });
     expect(plan.services.map(postgresPooler)).toEqual([true, false, false]);
     expect(plan.services.map(poolerName)).toEqual(["db-pooler", "plain-pooler", "queue-pooler"]);
+    expect(plan.services.map(poolerLimits)[0]).toEqual({ poolSize: 20, maxClients: 100 });
   });
 
   it("refuses a worker or service named like a running pooler", async () => {

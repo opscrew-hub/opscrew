@@ -2,7 +2,7 @@
 
 ## Wave 0: PgBouncer's limits (its own pull request, `claude/502-pgbouncer-limits`)
 
-- [ ] T10001 (shared: plan-schema) `poolSize` and `maxClients`
+- [x] T10001 (shared: plan-schema) `poolSize` and `maxClients`
   - **Owns:** `packages/plan-schema/src/components.ts`, its tests and the generated schemas;
     `packages/iac-templates/src/catalog/pooler.ts` and its tests; `packages/agents/src/design/scaling.ts`,
     the design call that checks it, and their tests; `docs/guide/scaling.md`, `docs/guide/databases.md`

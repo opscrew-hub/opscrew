@@ -219,14 +219,18 @@ const QUERY_STATUS = `        if (bounds.query !== undefined && result.ok) {
  *
  * Typed mode (plan.md D8) renders only when `plan` grants a typed `writableConfigs` entry: the
  * config fragment, the typed route, the hello's `config` and the unprivileged running state, with
- * bounds of schema version 2. Without one, the script is byte for byte what it was before feature
- * 089, and loads only version 1 bounds.
+ * bounds of schema version 2. Without one, the script has none of that and loads only version 1
+ * bounds.
  *
  * Query mode (feature 090) renders only when `plan` has `gameServer.agent.query`: the query
  * fragment and `node:dgram`, and with a query in its bounds, `query` in a working `status` reply
  * (one A2S_INFO exchange with `127.0.0.1` on the bounds' port alone, for a running game, reused for
  * 10 seconds) and in the hello. It works with either bounds version, adds no sudo rule, and never
- * changes `ok` or `status`. Without a query, the script is byte for byte what it was before.
+ * changes `ok` or `status`. Without a query, the script has none of that.
+ *
+ * A working `status` reply carries the agent's clock (`at`) and, while the game runs, its process's
+ * start (`startedAt`, feature 101), read as the agent's own user and left out when unknown. An
+ * `exited` game whose unit is still up has `endedByItself: true`.
  */
 export function renderNativeGameAgentScript(plan?: DeployPlan): string {
   const agent = plan === undefined ? undefined : gameServerAgentOf(plan);
@@ -321,8 +325,10 @@ ${typed ? "  if (b.schemaVersion !== 2) throw new Error(STALE_BOUNDS);\n" : ""} 
   return b;
 }
 
+const PIN_END = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+
 // Only report typed, validated fields. Never forward raw game-user process output.
-function dataResult(action, response, entry) {
+function dataResult(action, response, entry, { pinSeconds, releasePin } = {}) {
   const lines = response.stdout.trim().split("\n");
   const parse = (line) => {
     try { return JSON.parse(line); } catch { return undefined; }
@@ -330,17 +336,29 @@ function dataResult(action, response, entry) {
   const before = parse(lines[0]);
   const after = parse(lines[1]);
   const update = action === "game-update";
+  if (action === "world-backup" && before?.ok === false && before.error === BACKUP_RUNNING) {
+    entry.reason = BACKUP_RUNNING;
+    return { ok: false, error: BACKUP_RUNNING };
+  }
   const metadata = {};
   if (before?.ok === true) {
     if (typeof before.backupId === "string" && BACKUP_ID.test(before.backupId)) metadata.backupId = before.backupId;
+    if (pinSeconds !== undefined) {
+      if (typeof before.pinnedUntil === "string" && PIN_END.test(before.pinnedUntil)) metadata.pinnedUntil = before.pinnedUntil;
+      if (typeof before.replacedPin === "string" && BACKUP_ID.test(before.replacedPin)) entry.replacedPin = before.replacedPin;
+    }
+    if (releasePin !== undefined && typeof before.released === "boolean") metadata.released = before.released;
     if (update && typeof before.buildBefore === "string" && BUILD_ID.test(before.buildBefore)) metadata.buildBefore = before.buildBefore;
   }
   if (update && after?.ok === true && typeof after.buildAfter === "string" && BUILD_ID.test(after.buildAfter)) {
     metadata.buildAfter = after.buildAfter;
   }
   Object.assign(entry, metadata);
+  const answered = action === "config-edit" || (releasePin !== undefined
+    ? metadata.released !== undefined
+    : metadata.backupId && (pinSeconds === undefined || metadata.pinnedUntil));
   if (response.code !== 0 || before?.ok !== true || lines.length !== (update ? 2 : 1) ||
-      (action !== "config-edit" && !metadata.backupId) || (update && (!metadata.buildBefore || !metadata.buildAfter))) {
+      !answered || (update && (!metadata.buildBefore || !metadata.buildAfter))) {
     return {
       ok: false,
       error: "The game data action failed. Check the approved limits, game files and server audit.",
@@ -350,7 +368,49 @@ function dataResult(action, response, entry) {
   return { ok: true, ...metadata };
 }
 
-function createAgent({ env, read, execute, audit, WebSocket, now = Date.now }) {
+// What runs beside the game in its unit: LinuxGSM's tmux, its console log's writer, and shells.
+const NOT_THE_GAME = /(?:^|\/)-?(?:tmux|sh|bash|dash|cat|gawk)$/;
+
+// A kernel file's text, or only its first limit bytes: a process sets its own command line, so that
+// can be megabytes long.
+function readKernelFile(file, limit) {
+  if (limit === undefined) return fs.readFileSync(file, "utf8");
+  const fd = fs.openSync(file, "r");
+  try {
+    const bytes = Buffer.alloc(limit);
+    return bytes.toString("utf8", 0, fs.readSync(fd, bytes, 0, limit, 0));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// When the game's own process started (feature 101), from the kernel's world-readable files about
+// the unit's processes. Undefined unless exactly one process of the unit can be the game: with a
+// wrapper or a second process, which one is the game would be a guess.
+function gameStartedAt(controlGroup, unit, readKernel) {
+  try {
+    const group = controlGroup.trim();
+    if (!/^(?:\/[A-Za-z0-9_.@:-]+)+$/.test(group) || group.split("/").includes("..") || path.posix.basename(group) !== unit) return undefined;
+    const pids = readKernel("/sys/fs/cgroup" + group + "/cgroup.procs").trim().split("\n");
+    if (pids.length > 512 || pids.some((pid) => !/^[1-9]\d{0,9}$/.test(pid))) return undefined;
+    const games = pids.filter((pid) => {
+      const program = readKernel("/proc/" + pid + "/cmdline", 4096).split("\0", 1)[0];
+      return program !== "" && !NOT_THE_GAME.test(program);
+    });
+    if (games.length !== 1) return undefined;
+    // Field 22 is the start in clock ticks (100 a second) since the boot; field 2, the name, may
+    // hold spaces and parentheses, so the fields are counted after its last one.
+    const stat = readKernel("/proc/" + games[0] + "/stat");
+    const ticks = /^\d+$/.exec(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
+    const boot = /^btime (\d+)$/m.exec(readKernel("/proc/stat"));
+    return ticks && boot ? new Date((Number(boot[1]) + Math.floor(Number(ticks[0]) / 100)) * 1000).toISOString() : undefined;
+  } catch {
+    // A process that just ended, or a server that hides other users' processes.
+    return undefined;
+  }
+}
+
+function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile }) {
   const bounds = loadBounds(env, read);
   const app = bounds.app;
   const unit = bounds.service;
@@ -364,6 +424,13 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now }) {
     return { url: url.href, token: match[2] };
   }
   const record = (entry) => audit(env.OPSCREW_GAME_AUDIT_LOG, redact(entry, current?.token));
+  const dataHelper = (input, timeout) => {
+    const helper = "/usr/local/libexec/opscrew-linuxgsm-data-" + app;
+    return execute(SUDO, ["-n", "-u", user, helper], timeout, JSON.stringify(input) + "\n");
+  };
+  // The update helper takes no input, so a game-update's backup is pinned through the data helper,
+  // which is installed only for config-edit or world-backup.
+  const updatePins = ["config-edit", "world-backup"].some((action) => bounds.allowedActions.includes(action));
   let pending = 0;
   let mutating = false;
   let windowStart = now();
@@ -381,6 +448,14 @@ ${typed ? '    if (action === "config-edit" && globalThis.OpsCrewGameConfig.isTy
       if (!validEdit(bounds, request)) return refuse("Use an approved config file and keys, each value " + CONFIG_VALUE_RULE + ".");
       entry.target = request.path;
       entry.keys = Object.keys(request.updates);
+    }
+    if (action === "world-backup" || action === "game-update") {
+      const refusal = pinRefusal(bounds, action, request);
+      if (refusal !== undefined) return refuse(refusal);
+      if (action === "game-update" && request.pinSeconds !== undefined && !updatePins) {
+        return refuse("This plan can't pin a game update's backup: grant world-backup as well and apply the plan, or send the request without pinSeconds.");
+      }
+      entry.releasePin = request.releasePin;
     }
     const command = request.command;
     if (action === "console-command" &&
@@ -402,18 +477,28 @@ ${typed ? '    if (action === "config-edit" && globalThis.OpsCrewGameConfig.isTy
           // A oneshot unit with RemainAfterExit may have no live game tasks.
           const tasks = await execute(SYSTEMCTL, ["show", "--property=TasksCurrent", "--value", unit], 4000);
           if (tasks.code === 0 && /^\d+$/.test(tasks.stdout.trim())) {
-            result = { ok: true, status: Number(tasks.stdout) > 0 ? "running" : "exited" };
+            // The unit is up with no process left: nobody stopped it, the game ended by itself.
+            result = Number(tasks.stdout) > 0
+              ? { ok: true, status: "running" }
+              : { ok: true, status: "exited", endedByItself: true };
           }
         }
-${query ? QUERY_STATUS : ""}      } else if (action === "start" || action === "stop" || action === "restart") {
+${query ? QUERY_STATUS : ""}        if (result.ok) {
+          let startedAt;
+          if (result.status === "running") {
+            const group = await execute(SYSTEMCTL, ["show", "--property=ControlGroup", "--value", unit], 4000);
+            if (group.code === 0) startedAt = gameStartedAt(group.stdout, unit, readKernel);
+          }
+          result = { ...result, at: new Date(now()).toISOString(), ...(startedAt ? { startedAt } : {}) };
+        }
+      } else if (action === "start" || action === "stop" || action === "restart") {
         const changed = await execute(SUDO, ["-n", SYSTEMCTL, action, unit], action === "restart" ? 125000 : 60000);
         if (changed.code === 0) result = { ok: true, status: 204 };
       } else if (action === "config-edit" || action === "world-backup") {
-        const helper = "/usr/local/libexec/opscrew-linuxgsm-data-" + app;
-        const data = action === "config-edit" ? { action, path: request.path, updates: request.updates } : { action };
+        const data = action === "config-edit" ? { action, path: request.path, updates: request.updates }
+          : { action, pinSeconds: request.pinSeconds, releasePin: request.releasePin };
         const timeout = action === "config-edit" ? 10000 : 16 * 60000;
-        const response = await execute(SUDO, ["-n", "-u", user, helper], timeout, JSON.stringify(data) + "\n");
-        result = dataResult(action, response, entry);
+        result = dataResult(action, await dataHelper(data, timeout), entry, data);
       } else if (action === "game-update") {
         // Only the fixed root wrapper can take the update lock, stop the game, run
         // both stages as the game user and restore the previous service state.
@@ -421,6 +506,13 @@ ${query ? QUERY_STATUS : ""}      } else if (action === "start" || action === "s
         // Outlast the transient unit's RuntimeMaxSec (135 min) and TimeoutStopSec (6 min).
         const response = await execute(SUDO, ["-n", helper], 150 * 60000);
         result = dataResult(action, response, entry);
+        // Also after a failed update, which is when its backup is needed.
+        if (request.pinSeconds !== undefined && result.backupId) {
+          const pin = { action, backupId: result.backupId, pinSeconds: request.pinSeconds };
+          const pinned = dataResult("world-backup", await dataHelper(pin, 60000), entry, pin);
+          if (pinned.ok) result = { ...result, pinnedUntil: pinned.pinnedUntil };
+          else entry.pin = "failed";
+        }
       } else if (action === "console-command") {
         const helper = "/usr/local/libexec/opscrew-linuxgsm-send-" + app;
         const sent = await execute(SUDO, ["-n", "-u", user, helper], 5000, command + "\n");
@@ -479,7 +571,7 @@ ${query ? QUERY_STATUS : ""}      } else if (action === "start" || action === "s
     ws.on("open", () => {
       if (!authorized() || socket !== ws) return;
       delay = 1000;
-      ws.send(JSON.stringify({ type: "hello", app, environment: bounds.environment, actions: bounds.allowedActions${typed ? ", config: CONFIG_HELLO" : ""}${query ? ", ...queryHello(bounds)" : ""} }));
+      ws.send(JSON.stringify({ type: "hello", app, environment: bounds.environment, ...pinHello(bounds, updatePins), actions: bounds.allowedActions${typed ? ", config: CONFIG_HELLO" : ""}${query ? ", ...queryHello(bounds)" : ""} }));
     });
     ws.on("message", async (data, binary) => {
       if (!authorized() || socket !== ws) return;

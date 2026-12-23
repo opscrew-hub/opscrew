@@ -461,6 +461,7 @@ export async function runAwsDesign(
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
     target: finalTarget,
+    designOption: `aws-${chosenPreset}`,
     processes: { workers: designed.workers, cron: [] },
     services: [],
     externalServices: [],

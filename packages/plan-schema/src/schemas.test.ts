@@ -2053,6 +2053,8 @@ describe("DeployPlan image build, deploy strategy, supply chain and deploy tags"
       dotnetNativeAot?: boolean;
       elixirVersion?: "1.17" | "1.18" | "1.19";
       otpVersion?: "26" | "27" | "28";
+      jsRuntime?: "node" | "bun" | "deno";
+      denoPermissions?: string[];
     }>();
     for (const probe of ["node", "python", "ruby", "php", "wget", "bash", "none"]) {
       expect(DeployPlanSchema.parse(withBuild(plan, { ...build, probe })).app.build?.probe).toBe(

@@ -30,3 +30,7 @@
   - Accept also (from T8503, 2026-12-17): design warns when a Rails app has no `SECRET_KEY_BASE` in its values (no entrypoint fail-fast; Rails refuses to boot without one).
   - Accept also (from the T8503 review, 2026-12-17): a committed `.npmrc` (or `.yarnrc.yml`) holding a literal `_authToken`/`npmAuthToken` is a SecOps finding that names the file and says to move the token to a `buildSecret` value; the Ruby image's `.dockerignore` keeps such a file out of `/app`.
    - Accept also (from the #419 review, 2026-12-17): `packages/agents/src/adapt/build-files.ts` builds a `RubyBuiltApp` from `detectRubyRuntime` and passes it to `renderDockerAssets` as `rubyApp`, as `pythonServedApp` does for 084, so a `rubyRuntime` plan renders once `ENABLED_RUBY_RUNTIMES` opens.
+- [ ] **T8508** (after Wave 3's merge, before 0.2.18) Mount an `NPM_TOKEN` build secret in OpsCrew's own Ruby Dockerfile, so a front end with private npm packages builds without an own Dockerfile
+  - **Owns:** `packages/iac-templates/src/ruby/dockerfile.ts` and its tests, the Ruby part of `packages/agents/src/adapt/build-files.ts`, `docs/guide/ruby-runtimes.md`
+  - **Accept:** the token is mounted only for the front end's install step, as `packages/iac-templates/src/php/build-stage.ts` does, and is in no layer, argument or log. An app that declares no such `buildSecret` value renders the same bytes. The guide drops the limit.
+  - **Effort:** medium.

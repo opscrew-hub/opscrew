@@ -305,9 +305,10 @@ import {
   pythonSettingsOf,
   servedPythonApp,
 } from "./python-runtime";
+import { currentOption, requireCurrentOption } from "./recorded";
 import { releaseCommandNote } from "./release";
 import { resolveRuntime } from "./runtime-version";
-import { withLoadBalancerCost } from "./scaling";
+import { checkPoolSize, withLoadBalancerCost } from "./scaling";
 import { applied, appServerChange, deployedAppServer } from "./server-changes";
 import {
   buildServerlessOption,
@@ -337,12 +338,19 @@ import { designWording } from "./wording";
  */
 export interface RunDesignOptions extends PlacementOptions {
   /**
-   * Interactive picker: receives the options and returns the chosen option id. Ignored when
-   * `optionId` is set; without either, the recommended option is used.
+   * Interactive picker: receives the options, and the id of the one the plan is on now when it
+   * records one, and returns the chosen option id. Ignored when `optionId` is set; without either,
+   * the recommended option is used.
    */
-  choose?: (options: readonly DesignOption[]) => Promise<string>;
+  choose?: (options: readonly DesignOption[], currentId?: string) => Promise<string>;
   /** Option id chosen up front (`opscrew design --option <id>`). */
   optionId?: string;
+  /**
+   * With neither `optionId` nor `choose`: use the option the plan records (`designOption`) instead
+   * of the recommended one, and stop when it is no longer on offer or the plan no longer is on it
+   * (`opscrew design` with no terminal, feature 098). A plan that records none gets the recommended.
+   */
+  reuseRecorded?: boolean;
   /**
    * Repeatable `--set <component>.<field>=<value>`: overrides for managed-cloud targets (e.g. AWS),
    * and on the other targets a Python app's runtime and workers (`build.pythonRuntime`,
@@ -456,6 +464,8 @@ export interface SharedServerDesignInput {
 export interface DesignResult {
   options: DesignOption[];
   chosen: DesignOption;
+  /** True when `chosen` is the option the plan recorded, reused (`reuseRecorded`). */
+  keptRecorded: boolean;
   plan: DeployPlan;
   /** Where prices came from. */
   priceSource: "live" | "static";
@@ -506,7 +516,7 @@ export async function runDesign(
   if (onDisk !== undefined) {
     requireNoMoveInProgress(onDisk.plan, { allowCloudflareMove: true });
   }
-  return runPhase(deps, "design", () => design(deps, options));
+  return runPhase(deps, "design", () => design(deps, options, onDisk?.plan));
 }
 
 export interface PreviewDesignOptions {
@@ -522,6 +532,8 @@ export interface PreviewDesignOptions {
 
 export interface DesignPreview {
   options: DesignOption[];
+  /** The option the plan records, when it is on offer and the plan still is on it (feature 098). */
+  currentId?: string;
   priceSource: "live" | "static";
   warnings: string[];
   facts: ProjectFacts;
@@ -666,7 +678,7 @@ export async function previewDesignOptions(
     previousPlan: previous,
     requirements: inputs.requirements,
   });
-  return priceOptions(deps, inputs, options.catalog, warnings, options.ownServer, {
+  const preview = await priceOptions(deps, inputs, options.catalog, warnings, options.ownServer, {
     previous,
     shared: source?.plan,
     agent: await designAgent(deps, previous, inputs.facts.git),
@@ -679,6 +691,8 @@ export async function previewDesignOptions(
         ? {}
         : storageBasis(read.edits)),
   });
+  const current = currentOption(previous, preview.options, inputs.requirements.provider);
+  return { ...preview, ...(current === undefined ? {} : { currentId: current.id }) };
 }
 
 /**
@@ -1525,7 +1539,47 @@ async function priceOptions(
   };
 }
 
-async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<DesignResult> {
+/**
+ * How this run chooses its option: `optionId`, the caller's picker (told the current one), or with
+ * `reuseRecorded` the option `recorded`, the plan on disk, names. It goes on as a picker because
+ * the recorded option is checked against the options on offer, which each target prices itself.
+ */
+async function optionChoice(
+  deps: PhaseDeps,
+  options: RunDesignOptions,
+  recorded: DeployPlan | undefined,
+  provider: DeployProvider,
+): Promise<{ pick: Pick<RunDesignOptions, "optionId" | "choose">; keptRecorded: boolean }> {
+  const { optionId, choose } = options;
+  if (optionId !== undefined) return { pick: { optionId }, keptRecorded: false };
+  if (choose !== undefined) {
+    return {
+      pick: {
+        choose: (offered) => choose(offered, currentOption(recorded, offered, provider)?.id),
+      },
+      keptRecorded: false,
+    };
+  }
+  const designOption = recorded?.designOption;
+  if (options.reuseRecorded !== true || recorded === undefined || designOption === undefined) {
+    return { pick: {}, keptRecorded: false };
+  }
+  const { root, environment, app } = deps.paths;
+  const command = `opscrew design${await commandFlags(root, environment, app)}`;
+  return {
+    pick: {
+      choose: async (offered) =>
+        requireCurrentOption({ ...recorded, designOption }, offered, provider, command).id,
+    },
+    keptRecorded: true,
+  };
+}
+
+async function design(
+  deps: PhaseDeps,
+  options: RunDesignOptions,
+  recorded: DeployPlan | undefined,
+): Promise<DesignResult> {
   const { paths, reporter } = deps;
   const say = (text: string) => deps.redactor.redact(text);
   const warnings: string[] = [];
@@ -1539,19 +1593,25 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   ) {
     requireDataEncryptionSupported({ provider: inputs.requirements.provider, services: [] });
   }
+  const { pick: chooseBy, keptRecorded } = await optionChoice(
+    deps,
+    options,
+    recorded,
+    inputs.requirements.provider,
+  );
   if (inputs.requirements.provider === "aws") {
     const awsRes = await runAwsDesign(deps, {
       facts: inputs.rawFacts,
       requirements: inputs.requirements,
       ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
-      ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
-      ...(options.choose === undefined ? {} : { choose: options.choose }),
+      ...chooseBy,
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
       ...(options.branch === undefined ? {} : { branch: options.branch }),
     });
     return {
       options: awsRes.options,
       chosen: awsRes.chosen,
+      keptRecorded,
       plan: awsRes.plan,
       priceSource: awsRes.priceSource,
       warnings: awsRes.warnings,
@@ -1563,14 +1623,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       facts: inputs.rawFacts,
       requirements: inputs.requirements,
       ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
-      ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
-      ...(options.choose === undefined ? {} : { choose: options.choose }),
+      ...chooseBy,
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
       ...(options.branch === undefined ? {} : { branch: options.branch }),
     });
     return {
       options: azureRes.options,
       chosen: azureRes.chosen,
+      keptRecorded,
       plan: azureRes.plan,
       priceSource: azureRes.priceSource,
       warnings: azureRes.warnings,
@@ -1582,14 +1642,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       facts: inputs.rawFacts,
       requirements: inputs.requirements,
       ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
-      ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
-      ...(options.choose === undefined ? {} : { choose: options.choose }),
+      ...chooseBy,
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
       ...(options.branch === undefined ? {} : { branch: options.branch }),
     });
     return {
       options: gcpRes.options,
       chosen: gcpRes.chosen,
+      keptRecorded,
       plan: gcpRes.plan,
       priceSource: gcpRes.priceSource,
       warnings: gcpRes.warnings,
@@ -1790,7 +1850,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const budget = requirements.budgetMonthly;
   const now = deps.clock.now();
 
-  const chosen = await pick(designOptions, options);
+  const chosen = await pick(designOptions, chooseBy);
   // Without the chooser (a script, or `--option`), the chosen option's terms it would show.
   if (options.choose === undefined || options.optionId !== undefined) {
     for (const line of await chosenTerms(chosen, preview.catalog)) reporter.info(say(line));
@@ -2244,12 +2304,25 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const costWithLb = withLoadBalancerCost(shaped, shaped.cost);
   const designed: DeployPlan = {
     ...shaped,
+    designOption: chosen.id,
     cost: keepCostTimes(costWithLb, previous?.cost, now.toISOString()),
   };
   const plan =
     whole !== undefined && !answeredLater && samePlan(designed, whole) ? whole : designed;
   // Reject grants the native backend cannot enforce before replacing a working plan.
   if (inputs.declared?.game?.agent?.enabled) checkGameServerAgent(plan);
+  checkPoolSize(plan, {
+    planFile: toPosixRelative(paths.root, paths.files.plan),
+    flags,
+    ...(source === undefined
+      ? {}
+      : {
+          source: {
+            planFile: toPosixRelative(paths.root, environmentPaths(paths, source.name).files.plan),
+            flags: await commandFlags(paths.root, source.name, paths.app),
+          },
+        }),
+  });
   if (shares !== undefined) {
     requireSharedEdge(plan, shares.first, {
       planFile: toPosixRelative(paths.root, paths.files.plan),
@@ -2708,6 +2781,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   return {
     options: designOptions,
     chosen,
+    keptRecorded,
     plan,
     priceSource,
     warnings,
@@ -3786,7 +3860,7 @@ async function chosenTerms(
 
 async function pick(
   designOptions: readonly DesignOption[],
-  options: RunDesignOptions,
+  options: Pick<RunDesignOptions, "optionId" | "choose">,
 ): Promise<DesignOption> {
   let id = options.optionId;
   if (id === undefined && options.choose !== undefined) id = await options.choose(designOptions);

@@ -4,7 +4,7 @@ import type { DesignOption, Question } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { CliContext } from "../context";
 import { CANCEL, ScriptedPrompts } from "./__fixtures__/harness";
-import { chooseOption, RECOMMENDED_MARKER, renderOptionsTable } from "./options";
+import { CURRENT_MARKER, chooseOption, RECOMMENDED_MARKER, renderOptionsTable } from "./options";
 import { formatUsd, printCosts, type RunCost } from "./output";
 import { askQuestions } from "./questions";
 
@@ -165,6 +165,28 @@ describe("renderOptionsTable", () => {
     expect(table).toContain("2 vCPU, 4 GB RAM, 40 GB disk");
     expect(table).toContain("  - Trade-off of cx33.");
     expect(table).toContain("1 EUR = 1.10 USD");
+  });
+
+  it("marks the current choice beside the recommendation, in the table and the prompt", async () => {
+    const prompts = new ScriptedPrompts(["cx33"]);
+    let table = "";
+    const write = (text: string) => {
+      table += text;
+    };
+    await chooseOption(options, { prompts, write, currentId: "cx33" });
+    const row = (type: string) =>
+      table.split("\n").find((line) => line.includes(`${type} (shared)`)) ?? "";
+    expect(row("cx33")).toContain(CURRENT_MARKER);
+    expect(row("cx33")).not.toContain(RECOMMENDED_MARKER);
+    expect(row("cx23")).toContain(RECOMMENDED_MARKER);
+    expect(row("cx23")).not.toContain(CURRENT_MARKER);
+    expect(prompts.calls[0]?.options?.map((choice) => choice.hint)).toEqual([
+      `fits the budget, ${RECOMMENDED_MARKER}`,
+      `over budget, ${CURRENT_MARKER}`,
+    ]);
+    expect(renderOptionsTable(options, undefined, "cx23")).toContain(
+      `${CURRENT_MARKER}, ${RECOMMENDED_MARKER}`,
+    );
   });
 
   it("omits the conversion when the budget is in the price currency", () => {

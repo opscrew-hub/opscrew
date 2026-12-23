@@ -80,8 +80,11 @@ describe("design and PostgreSQL's two logins (047)", () => {
         },
         swarm: true,
       });
-    const kept = on({ options: { logins: "separate", pooler: "pgbouncer" } });
-    expect(kept.components.services[0]).toMatchObject({ version: "17", options: {} });
+    const kept = on({
+      options: { logins: "separate", pooler: "pgbouncer", poolSize: 40, maxClients: 400 },
+    });
+    expect(kept.components.services[0]?.version).toBe("17");
+    expect(kept.components.services[0]?.options).toEqual({});
     expect(kept.lines).toContain(swarmLogins("17"));
     // An older PostgreSQL has one login there too, and no upgrade would change that.
     const old = on({ version: "14", options: {} });

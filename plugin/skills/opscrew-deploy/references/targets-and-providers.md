@@ -249,7 +249,8 @@ terms: no commercial use, the site is public, no security headers).
   step OpsCrew prints: clicking Verify on that page. HTTPS is enforced by a later
   `npx opscrew provision` once GitHub has issued the certificate (`opscrew_status` says when).
 - **Day 2:** `opscrew_status` shows the version running, the one before and the rollback command. A
-  rollback is `npx opscrew rollback` in the user's terminal: on Cloudflare's hosting an earlier
+  rollback is `opscrew_rollback`, approved by the user in a dialog (without dialogs,
+  `npx opscrew rollback` in the user's terminal): on Cloudflare's hosting an earlier
   Worker version with no build, on GitHub Pages a re-run of an earlier run, which rebuilds that
   commit and which GitHub allows for 30 days. On Cloudflare a promoted environment gets its source's
   exact build; GitHub Pages refuses promotion (prod only). `opscrew_secure` says that GitHub Pages

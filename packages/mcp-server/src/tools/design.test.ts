@@ -98,6 +98,30 @@ describe("the design tools show the components", () => {
   });
 });
 
+describe("opscrew_design_options for a saved plan", () => {
+  it.each([
+    ["hetzner", "hetzner-single-"],
+    ["localhost", "localhost"],
+  ])("returns the recorded option as the current one on %s (feature 098)", async (provider, id) => {
+    const call = await connect();
+    await call("opscrew_save_requirements", {
+      answers: { ...ANSWERS, budgetMonthly: "20 EUR", provider },
+    });
+    type Data = { options: { id: string }[]; recommendedId: string; currentId?: string };
+    const before = await call("opscrew_design_options");
+    const { options, currentId } = before.structuredContent as Data;
+    expect(currentId).toBeUndefined();
+    expect(textOf(before)).not.toContain("The saved plan uses");
+    const last = options.at(-1)?.id as string;
+    expect(last).toContain(id);
+
+    expect((await call("opscrew_select_design", { optionId: last })).isError).toBeFalsy();
+    const after = await call("opscrew_design_options");
+    expect((after.structuredContent as Data).currentId).toBe(last);
+    expect(textOf(after)).toContain(`The saved plan uses ${last} now`);
+  });
+});
+
 describe("opscrew_design_options for ordered servers", () => {
   it("shows the ordered VPS price, disk and budget result in text and structured data", async () => {
     const call = await connect();
