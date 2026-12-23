@@ -1562,11 +1562,7 @@ describe.skipIf(!findExecutable("git"))(
         const { deployUser, crashLoop: _before, ...facts } = s.host.facts;
         s.host.facts = {
           ...facts,
-          deployUser: {
-            groups: ["deploy", "docker"],
-            keys: deployUser?.keys ?? [],
-            checkKeys: ["acme/shop"],
-          },
+          deployUser: deployUser === null ? null : { ...deployUser, checkKeys: ["acme/shop"] },
           ...(o.crashLoop === undefined ? {} : { crashLoop: o.crashLoop }),
         };
         const run = await prepareOwnServer(s.deps, {
@@ -1589,6 +1585,8 @@ describe.skipIf(!findExecutable("git"))(
       };
       const recipe = (facts: CrashLoopFacts) => facts.instances[0]?.recipe?.sha256;
 
+      // The server as provision left it, without the controller.
+      await hostPlan(base);
       await hostPlan(withThreshold(4), { planOnly: true });
       expect(await recorded()).toBeUndefined();
       const four = installedCrashLoopFacts((await hostPlan(withThreshold(4))).plan);
