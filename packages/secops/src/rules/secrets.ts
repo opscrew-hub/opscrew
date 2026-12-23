@@ -315,14 +315,26 @@ function scanLines(file: string, text: string): Finding[] {
 
 /** npm's and Yarn's settings files, which may hold a package registry's token. */
 const NPM_SETTINGS = new Set([".npmrc", ".yarnrc.yml"]);
-/** `//registry.example/:_authToken=…` in `.npmrc`, `npmAuthToken: "…"` in `.yarnrc.yml`. */
-const NPM_TOKEN = /^[^#;]*(?:\b|:)(_authToken\s*=|npmAuthToken["']?\s*:)\s*["']?([^\s"'#]+)/;
+/**
+ * A registry's credential: `//registry.example/:_authToken=…`, `_auth=…` or `_password=…` in
+ * `.npmrc`, `npmAuthToken: "…"` or `npmAuthIdent: "…"` in `.yarnrc.yml`.
+ */
+const NPM_TOKEN =
+  /^[^#;]*(?:\b|:)(?:_(?:authToken|auth|password)\s*=|npmAuth(?:Token|Ident)["']?\s*:)\s*["']?([^\s"'#]+)/;
+/** `${NAME:-…}` or `${NAME-…}`: a variable with the value to use when it is not set. */
+const NPM_FALLBACK = /^\$\{\w+:?-(.*)\}$/;
+/** Below this length a fallback is a word such as `none`, not a token. */
+const NPM_FALLBACK_MIN_LENGTH = 8;
 
-/** The registry tokens written in the text of an npm or Yarn settings file, not read from `${…}`. */
+/** The registry credentials written in the text of an npm or Yarn settings file, not read from `${…}`. */
 function npmTokens(text: string): { line: number; secret: string }[] {
   return splitLines(text).flatMap((lineText, index) => {
-    const secret = NPM_TOKEN.exec(lineText)?.[2];
-    if (secret === undefined || secret.includes("${") || isPlaceholderValue(secret)) return [];
+    const value = NPM_TOKEN.exec(lineText)?.[1];
+    if (value === undefined) return [];
+    const fallback = NPM_FALLBACK.exec(value)?.[1];
+    const secret = fallback ?? value;
+    const minLength = fallback === undefined ? 1 : NPM_FALLBACK_MIN_LENGTH;
+    if (secret.includes("${") || isPlaceholderValue(secret, minLength)) return [];
     return [{ line: index + 1, secret }];
   });
 }
@@ -342,7 +354,7 @@ function npmTokenFinding(file: string, line: number, secret: string): Finding {
     line,
     evidence: maskSecret(secret),
     description: `${file} holds a package registry's token. Anyone with a copy of the repository, or of an image built with the file in it, can use it to read your private packages, and to publish when the token may.`,
-    remediation: `Revoke the token at the registry and make a new one. In ${file} read it from a variable (\${NPM_TOKEN}), and give the build its value as a secret: NPM_TOKEN with secret: true and buildSecret: true in opscrew/plan.yaml, mounted in the install step of your own Dockerfile (RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN npm ci).`,
+    remediation: `Revoke the token at the registry and make a new one. In ${file} read it from a variable (\${NPM_TOKEN}), and give the build its value as a secret: NPM_TOKEN with secret: true and buildSecret: true in opscrew/plan.yaml, mounted in the install step of your own Dockerfile (RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN npm ci); the Dockerfile OpsCrew writes for a Ruby runtime mounts it itself.`,
     source: SOURCE,
     rawMatch: secret,
   });
@@ -472,12 +484,20 @@ async function scanFile(
   if (text === undefined) return [];
   const tracked = context.gitTracked?.has(file) === true;
   const tokens = NPM_SETTINGS.has(name) ? npmTokens(text) : [];
+  const lineFindings = scanLines(file, text);
+  const guess = (finding: Finding) => finding.ruleId === "secrets/generic-high-entropy";
   const tokenLines = new Set(tokens.map((token) => token.line));
+  const known = new Set(lineFindings.filter((found) => !guess(found)).map(({ line }) => line));
   const findings = [
     ...scanPrivateKeys(file, text),
-    ...tokens.map(({ line, secret }) => npmTokenFinding(file, line, secret)),
-    // One finding for a token's line, not the generic one too.
-    ...scanLines(file, text).filter(({ line }) => line === undefined || !tokenLines.has(line)),
+    // One finding for a token's line: a known token's own (a GitHub token's), with its severity,
+    // else the registry's; never the generic guess beside it.
+    ...tokens
+      .filter(({ line }) => !known.has(line))
+      .map(({ line, secret }) => npmTokenFinding(file, line, secret)),
+    ...lineFindings.filter(
+      (found) => !(guess(found) && found.line !== undefined && tokenLines.has(found.line)),
+    ),
     ...(supabaseShape === undefined
       ? []
       : scanSupabaseKeys(file, text, supabaseShape, tracked, SOURCE)),
