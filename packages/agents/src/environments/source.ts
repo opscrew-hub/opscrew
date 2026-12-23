@@ -5,6 +5,7 @@ import {
   readArtifact,
   resolveEnvironmentPaths,
 } from "@opscrew/plan-schema";
+import { refuseOnCloud } from "../shared/managed-cloud";
 import { requireBranchFree } from "./branches";
 
 /** `plan.environment.deploySource`: built from main, or promoted from another environment. */
@@ -43,6 +44,13 @@ export async function withDeploySource(
     for (let next: string | undefined = from; next !== undefined; ) {
       const sourcePaths = resolveProjectPaths(root, { env: {}, ...ofApp, environment: next });
       const sourcePlan: DeployPlan = await readArtifact("plan", sourcePaths.files.plan);
+      if (next === from) {
+        refuseOnCloud(
+          sourcePlan,
+          `deploy ${environment} with ${from}'s releases: ${from} runs`,
+          `Deploy ${environment} from a branch: \`opscrew env set ${environment} --from main\`.`,
+        );
+      }
       const source = sourcePlan.environment?.deploySource;
       next = source?.from === "promote" ? source.source : undefined;
       if (next === environment) {

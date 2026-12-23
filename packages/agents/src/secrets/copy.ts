@@ -22,7 +22,12 @@ import {
   writeFileAtomic,
 } from "@opscrew/core";
 import type { RenderedFile } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isManagedCloudTarget,
+  readArtifact,
+  readOptionalArtifact,
+} from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -625,6 +630,8 @@ export interface RecoveryStatus {
    * other keys than `opscrew/.sops.yaml` names (another environment's rotation, 078 FR-7811).
    */
   otherKeys?: string;
+  /** The infrastructure's state on this computer, which the copy doesn't hold; on a cloud only. */
+  stateFile?: string;
   /** The folder the copy is also written to. */
   folder?: string;
   /** The environment's copy in the repository (`copyPath`); absent for prod's, {@link COPY_PATH}. */
@@ -635,6 +642,21 @@ export interface RecoveryStatus {
 function kindOf(recipients: readonly string[]): AgeKeyKind | undefined {
   const kinds = new Set(recipients.map(ageKeyKind));
   return kinds.has("legacy") ? "legacy" : kinds.has("post-quantum") ? "post-quantum" : undefined;
+}
+
+/**
+ * The state of the app's infrastructure on AWS, Azure or Google Cloud (repository path), which
+ * stays beside its files and out of the copy; `undefined` elsewhere.
+ */
+export async function cloudStateFile(deps: Pick<PhaseDeps, "paths">): Promise<string | undefined> {
+  const plan = await readOptionalArtifact("plan", deps.paths.files.plan);
+  if (plan === undefined || !isManagedCloudTarget(plan.target)) return undefined;
+  return `${plan.infra.dir}/terraform.tfstate`;
+}
+
+/** What to do about a state ({@link cloudStateFile}) the copy doesn't hold. */
+export function stateFileNote(file: string): string {
+  return `The infrastructure's state (${file}) is not in the recovery copy: keep a copy of that file yourself, since only with it can OpsCrew change or remove what it made there.`;
 }
 
 /**
@@ -673,6 +695,7 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
     copy = await readTextIfExists(folderCopyPath(folder, await planApp(deps)));
   }
   const path = copyPath(deps.paths);
+  const stateFile = await cloudStateFile(deps);
   const status = {
     behind,
     ...(noLocalFiles
@@ -680,6 +703,7 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
           noLocalFiles: `This computer has no local record of this environment's files; run \`opscrew secrets restore${copyFlags(deps.paths)}\` to bring them here.`,
         }
       : {}),
+    ...(stateFile === undefined ? {} : { stateFile }),
     ...(folder !== undefined ? { folder } : {}),
     ...(path === COPY_PATH ? {} : { path }),
   };
@@ -729,9 +753,11 @@ export function recoveryStatusLines(copy: RecoveryStatus): string[] {
     copy.folder === undefined
       ? "Folder copy: none. Set a folder with `opscrew secrets folder <path>`."
       : `Folder copy: written to ${copy.folder} as well.`;
+  const state = copy.stateFile === undefined ? [] : [stateFileNote(copy.stateFile)];
   if (!copy.exists) {
     return [
       "There is no recovery copy of this app's secrets yet: the first `opscrew provision` makes it.",
+      ...state,
       folder,
     ];
   }
@@ -751,6 +777,7 @@ export function recoveryStatusLines(copy: RecoveryStatus): string[] {
         ? ["Up to date with the files on this computer."]
         : []),
     ...(copy.warning !== undefined ? [`Warning: ${copy.warning}`] : []),
+    ...state,
     folder,
   ];
 }

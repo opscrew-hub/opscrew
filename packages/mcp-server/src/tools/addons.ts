@@ -7,6 +7,7 @@ import {
   addonDisable,
   addonEnable,
   addonStatus,
+  addonsAtCloud,
   describeAddonStatus,
   describeGiteaStatus,
   describeHeadscaleStatus,
@@ -207,7 +208,9 @@ export function registerAddonTools(
           services,
         );
         return {
-          text: statusText(status, plan.app.name, phase.clock.now()),
+          text:
+            (await addonsAtCloud(phase, plan)) ??
+            statusText(status, plan.app.name, phase.clock.now()),
           data: { ...status },
         };
       }),

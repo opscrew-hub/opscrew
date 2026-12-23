@@ -84,6 +84,7 @@ export {
   type CloudRotation,
   type CloudRotationOptions,
   cloudRotationLine,
+  refuseCloudRotation,
   rotateCloudAppSecrets,
 } from "./rotate/cloud";
 export {
@@ -226,6 +227,7 @@ export {
   changeAppValues,
   changePlatformAppValues,
   checkValueChange,
+  cloudValuesNote,
   formatPlainAppValue,
   isBuildValue,
   type RecordedValues,

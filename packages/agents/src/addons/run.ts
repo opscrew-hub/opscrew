@@ -53,6 +53,7 @@ import {
 import { monitoringPassword, monitoringValues } from "../provision/secrets";
 import { approveAndApplyHostPlan, hasDeployment } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
+import { refuseOnCloud, seeOnCloud } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer } from "../shared/own-server";
 import type { HostChangeResult } from "../shared/tunnel-connections";
 import { requireNoOtherApps } from "../shares/guard";
@@ -935,6 +936,7 @@ export async function addonEnable(
     MAIL_SERVER_ALONE,
     "Turn it on from the repository of another app, on that app's server.",
   );
+  refuseOnCloud(plan, `add ${kind} to an app`, seeOnCloud(plan, flag));
   if (kind === "headscale") {
     const res = await headscaleEnable(deps, plan, {
       ...(options.hostname === undefined ? {} : { hostname: options.hostname }),
@@ -1070,6 +1072,11 @@ export async function addonDisable(
   options: AddonDisableOptions = {},
 ): Promise<AddonResult> {
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  refuseOnCloud(
+    plan,
+    `turn ${kind} off for an app, as it never puts it there,`,
+    seeOnCloud(plan, flag),
+  );
   if (kind === "headscale") {
     const res = await headscaleDisable(deps, plan, {
       ...(options.keepData === undefined ? {} : { keepData: options.keepData }),

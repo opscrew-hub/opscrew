@@ -1,11 +1,13 @@
 import { readFile } from "node:fs/promises";
 import {
   COPY_PATH,
+  cloudStateFile,
   recoveryStatus,
   recoveryStatusLines,
   restoreConflictText,
   restoreRecoveryCopy,
   setRecoveryFolder,
+  stateFileNote,
 } from "@opscrew/agents";
 import { AGE_IDENTITY_LINE, errorText, listText, OpsCrewError, plural } from "@opscrew/core";
 import type { Command } from "commander";
@@ -129,6 +131,8 @@ async function restore(ctx: CliContext, flags: RestoreFlags): Promise<void> {
       ? "This computer already has every file in the recovery copy; nothing was written.\n"
       : `Restored ${plural(result.restored.length, "file")} from the recovery copy: ${listText(result.restored)}.\nRun \`opscrew provision${flag}\` next: it reuses them, so nothing is generated again.\n`,
   );
+  const stateFile = await cloudStateFile(deps);
+  if (stateFile !== undefined) ctx.stdout(`${stateFileNote(stateFile)}\n`);
 }
 
 /**

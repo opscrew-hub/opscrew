@@ -2,6 +2,7 @@ import { CLOUDFLARE_TOKEN_PAGE, CLOUDFLARE_TOKEN_PERMISSIONS } from "@opscrew/co
 import type { RegisteredDomain } from "@opscrew/contracts";
 import {
   type DeployPlan,
+  isManagedCloudTarget,
   type Requirements,
   readOptionalArtifact,
   writeArtifact,
@@ -111,7 +112,7 @@ export function projectChanges(files: ProjectFiles, domain: string): ProjectChan
           : []),
       ];
       lines.push(
-        `opscrew/plan.yaml: ${changes.join(" and ")}; this takes effect on the next \`opscrew dns\` or \`opscrew provision\`.`,
+        `opscrew/plan.yaml: ${changes.join(" and ")}; this takes effect on the next ${dnsCommands(plan, "or")}.`,
       );
     }
   }
@@ -163,8 +164,8 @@ export async function approveDomainSwitch(
     details: [
       `${wording.done}, but the project serves the app at ${current}.`,
       ...changes.lines,
-      `The DNS records of ${current} stay until \`opscrew dns\` or \`opscrew provision\` updates them.`,
-      `Refuse to keep ${current}; ${domain} ${wording.stays} and you can switch later with \`opscrew dns --domain ${domain}\`.`,
+      `The DNS records of ${current} stay until ${dnsCommands(files.plan, "or")} updates them.`,
+      `Refuse to keep ${current}; ${domain} ${wording.stays} and you can switch later: ${useDomain(files.plan, domain)}.`,
     ].join("\n"),
   });
   return decision.approved;
@@ -324,6 +325,22 @@ export async function syncPlanRegistration(
   return true;
 }
 
+/** True for an app on AWS, Azure or Google Cloud, whose domain only `opscrew provision` sets up. */
+const atCloud = (plan: DeployPlan | undefined) =>
+  plan !== undefined && isManagedCloudTarget(plan.target);
+
+/** The commands that write the domain's records, joined by `word`. */
+export function dnsCommands(plan: DeployPlan | undefined, word: "and" | "or"): string {
+  return atCloud(plan) ? "`opscrew provision`" : `\`opscrew dns\` ${word} \`opscrew provision\``;
+}
+
+/** How the user serves the app at `domain`, as the middle of a sentence. */
+export function useDomain(plan: DeployPlan | undefined, domain: string): string {
+  return atCloud(plan)
+    ? `set dns.domain to ${domain} in opscrew/plan.yaml and run \`opscrew provision\``
+    : `run \`opscrew dns --domain ${domain}\``;
+}
+
 /** True when the plan's server is running (created and not destroyed). */
 function isDeployed(plan: DeployPlan | undefined): boolean {
   return plan !== undefined && hasDeployment(plan);
@@ -354,7 +371,7 @@ export function nextProjectStep(
       `${files.plan === undefined ? "opscrew/requirements.yaml" : "The plan"} still uses ${keptDomain}. ${domain} ${options.stays}.`,
     );
   }
-  return `${projectStep(files, domain, hostname, keptDomain)} ${zoneTokenNote(domain)}`;
+  return `${projectStep(files, domain, hostname, keptDomain)} ${zoneTokenNote(files.plan, domain)}`;
 }
 
 function projectStep(
@@ -364,7 +381,7 @@ function projectStep(
   keptDomain: string | undefined,
 ): string {
   if (keptDomain !== undefined) {
-    return `To serve the app at ${domain} later, run \`opscrew dns --domain ${domain}\`. It shows the change and asks before applying it.`;
+    return `To serve the app at ${domain} later, ${useDomain(files.plan, domain)}. It shows the change and asks before applying it.`;
   }
   if (files.plan?.mailServer !== undefined) {
     return `Run \`opscrew provision\` to ${isDeployed(files.plan) ? "" : "set the mail server up and "}write the mail server's DNS records at Cloudflare. It shows them and asks before it writes any.`;
@@ -385,6 +402,6 @@ function projectStep(
  * A token limited to the zones that existed before does not cover this (possibly new) zone; said
  * within the project's next step, before the user runs it.
  */
-function zoneTokenNote(domain: string): string {
-  return `If your Cloudflare token is limited to specific zones, first add the zone ${domain} to it at ${CLOUDFLARE_TOKEN_PAGE} (or set it to all zones of the account): \`opscrew dns\` and \`opscrew provision\` need the token's zone permissions (${CLOUDFLARE_TOKEN_PERMISSIONS.join(", ")}) on ${domain} too.`;
+function zoneTokenNote(plan: DeployPlan | undefined, domain: string): string {
+  return `If your Cloudflare token is limited to specific zones, first add the zone ${domain} to it at ${CLOUDFLARE_TOKEN_PAGE} (or set it to all zones of the account): ${dnsCommands(plan, "and")} ${atCloud(plan) ? "needs" : "need"} the token's zone permissions (${CLOUDFLARE_TOKEN_PERMISSIONS.join(", ")}) on ${domain} too.`;
 }

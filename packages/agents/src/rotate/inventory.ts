@@ -19,6 +19,7 @@ import {
 import {
   type CredentialEntry,
   type DeployPlan,
+  isManagedCloudTarget,
   type MailServer,
   monitoringOf,
   type PlanService,
@@ -324,7 +325,7 @@ export async function credentialInventory(
   plan: DeployPlan,
 ): Promise<Credential[]> {
   const { paths } = deps;
-  const made: Omit<Credential, "date">[] = [];
+  let made: Omit<Credential, "date">[] = [];
   /** Dates from the plan itself, by name, for those the record does not have. */
   const madeAt = new Map<string, string>();
 
@@ -539,6 +540,8 @@ export async function credentialInventory(
       changes: mailcowPasswordsText(paths, plan.mailServer),
     });
   }
+  // Where a cloud runs the app, `rotate` takes none of the names above (`refuseCloudRotation`).
+  if (isManagedCloudTarget(plan.target)) made = [];
   if (await exists(join(paths.root, copyPath(paths)))) {
     made.push({
       name: "recovery-key",
@@ -688,33 +691,36 @@ function expiryText(credential: ListedCredential, now: Date): string {
  * `opscrew rotate`'s listing (and `opscrew_credentials`'s) of `credentials` of `app` in `environment`: what OpsCrew made, each
  * by the name the command takes with how it rotates, its date and what else changes; then the
  * user's own tokens with their expiry where the provider gives it. `where.opscrew` is how its
- * commands start: `opscrew`, or `npx opscrew` for Claude Code.
+ * commands start: `opscrew`, or `npx opscrew` for Claude Code; `where.cloud` the cloud that runs
+ * the app.
  */
 export function credentialListLines(
   credentials: readonly ListedCredential[],
-  where: { app: string; environment: string; flag: string; opscrew: string },
+  where: { app: string; environment: string; flag: string; opscrew: string; cloud?: string },
   now: Date,
 ): string[] {
   const made = credentials.filter((c) => c.kind !== "user-token");
   const tokens = credentials.filter((c) => c.kind === "user-token");
   const lines =
-    made.length === 0
-      ? [
-          `OpsCrew has made no credentials for ${where.app} in ${where.environment} yet: \`${where.opscrew} provision${where.flag}\` makes them.`,
-        ]
-      : [
-          `The credentials OpsCrew made for ${where.app} in ${where.environment} (\`${where.opscrew} rotate <name>${where.flag}\` rotates one):`,
-          ...made.flatMap((c) =>
-            c.rotation.mode === "none"
-              ? c.name === MAILCOW_CREDENTIAL
-                ? [`- ${c.name}: ${c.changes}`]
-                : [`- ${c.name}: ${rotationText(c.rotation)}. ${c.changes}`]
-              : [
-                  `- ${c.name}: ${rotationText(c.rotation)}; ${dateText(c.date, now)}.`,
-                  `  ${c.changes}`,
-                ],
-          ),
-        ];
+    made.length === 0 && where.cloud !== undefined
+      ? [`OpsCrew keeps no credential of its own for ${where.app} on ${where.cloud}.`]
+      : made.length === 0
+        ? [
+            `OpsCrew has made no credentials for ${where.app} in ${where.environment} yet: \`${where.opscrew} provision${where.flag}\` makes them.`,
+          ]
+        : [
+            `The credentials OpsCrew made for ${where.app} in ${where.environment} (\`${where.opscrew} rotate <name>${where.flag}\` rotates one):`,
+            ...made.flatMap((c) =>
+              c.rotation.mode === "none"
+                ? c.name === MAILCOW_CREDENTIAL
+                  ? [`- ${c.name}: ${c.changes}`]
+                  : [`- ${c.name}: ${rotationText(c.rotation)}. ${c.changes}`]
+                : [
+                    `- ${c.name}: ${rotationText(c.rotation)}; ${dateText(c.date, now)}.`,
+                    `  ${c.changes}`,
+                  ],
+            ),
+          ];
   if (tokens.length === 0) return lines;
   return [
     ...lines,

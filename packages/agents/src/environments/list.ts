@@ -3,10 +3,12 @@ import {
   type DeployPlan,
   type DeployProvider,
   environmentsOf,
+  isManagedCloudTarget,
   readArtifact,
 } from "@opscrew/plan-schema";
 import { listsHostnames, readCloudflareRecord } from "../provision/shared-cloudflare";
 import { hasDeployment, hasState, readPortainerConnection } from "../shared";
+import { managedDeployed } from "../shared/managed-cloud";
 import { environmentPaths } from "./paths";
 
 /** One environment, as `opscrew env list` shows it. */
@@ -31,10 +33,12 @@ export interface EnvironmentSummary {
  * not destroyed since, an infrastructure state while it was never destroyed (a first apply that
  * stopped half-way records nothing in the plan), its hostnames in OpsCrew's shared Cloudflare
  * rules or its origin certificates (provision applies them before the infrastructure, so the
- * record may be all there is), or what OpsCrew created in a Portainer. A damaged record stops.
+ * record may be all there is), or what OpsCrew created in a Portainer. An app a cloud runs: its state
+ * beside its infrastructure files. A damaged record stops.
  */
 export async function environmentDeployed(paths: ProjectPaths, plan: DeployPlan): Promise<boolean> {
   if (hasDeployment(plan)) return true;
+  if (isManagedCloudTarget(plan.target) && (await managedDeployed(paths, plan))) return true;
   if (plan.deployment.destroyedAt === undefined && (await hasState(paths))) return true;
   const cloudflare = await readCloudflareRecord(paths);
   const certificates = cloudflare?.tls?.origin ?? cloudflare?.tls?.client;

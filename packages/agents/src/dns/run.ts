@@ -14,6 +14,7 @@ import { runPhaseFlow } from "../provision/run";
 import type { ProvisionOptions, ProvisionResult } from "../provision/types";
 import { hasDeployment, hidesServerAddress, writePlan } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
+import { refuseOnCloud } from "../shared/managed-cloud";
 
 export interface DnsOptions extends ProvisionOptions {
   /** New or changed domain, for example `app.example.com`. Defaults to the plan's domain. */
@@ -35,6 +36,11 @@ export async function runDns(deps: PhaseDeps, options: DnsOptions = {}): Promise
     "opscrew dns",
     "`opscrew provision` manages its DNS records with the server",
     `Run \`opscrew provision\`. When ${plan.mailServer?.domain} is not on Cloudflare yet, \`opscrew domain connect <domain>\`, with the domain that holds ${plan.mailServer?.domain}, moves it there first.`,
+  );
+  refuseOnCloud(
+    plan,
+    "change an app's domain with `opscrew dns`",
+    `Set dns.domain (and dns.provider) in ${toPosixRelative(deps.paths.root, deps.paths.files.plan)}, then run \`opscrew provision${await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)}\`: it shows the records and the certificate, and asks before it changes any.`,
   );
   if (webProcessOf(plan) === undefined) {
     const planPath = toPosixRelative(deps.paths.root, deps.paths.files.plan);
