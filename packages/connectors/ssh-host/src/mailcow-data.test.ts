@@ -20,6 +20,7 @@ import {
   planMailcow,
 } from "./mailcow";
 import {
+  checkMailcowRestore,
   type DesiredMailcowSnapshots,
   inspectMailcowRestore,
   MAILCOW_SETS,
@@ -432,14 +433,9 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
       "none of those a user adds",
     ],
     [
-      "a command in a setting",
-      () => editSettings("echo 'TZ=$(touch /srv/ran)' >> mailcow.conf"),
-      "The setting TZ",
-    ],
-    [
-      "a setting that would run another one",
-      () => editSettings(`echo 'WATCHDOG_SUBJECT="\${TZ@P}"' >> mailcow.conf`),
-      "The setting WATCHDOG_SUBJECT",
+      "a NUL byte in its settings, which hides the rest from grep",
+      () => editSettings("printf 'DBPASS=x;id\\n\\000\\n' >> mailcow.conf"),
+      "NUL byte",
     ],
     [
       "a command in the database's password",
@@ -472,6 +468,191 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
     expect(conf()).toContain('WATCHDOG_SUBJECT="Watchdog ALERT"');
     expect(conf()).toContain(body);
     expect(conf()).not.toContain("OTHER");
+  }, 120_000);
+
+  /** The settings the last restore left out. */
+  const leftOut = () => h.read("/etc/opscrew/mailcow/left-out")?.trim();
+  /** Adds `line` to the settings in the snapshot. */
+  const addSetting = (line: string) => editSettings(`cat >> mailcow.conf <<'END'\n${line}\nEND`);
+
+  it.each([
+    ["a space", "WATCHDOG_SUBJECT=Watchdog ALERT"],
+    ["an ampersand", "WATCHDOG_NOTIFY_WEBHOOK=https://hooks.example.com/x?a=1&b=2"],
+    ["a command", "TZ=$(touch /srv/ran)"],
+    ["an expansion that runs one", 'WATCHDOG_SUBJECT="${TZ@P}"'],
+    ["a quote that doesn't end", "WATCHDOG_SUBJECT='Watchdog"],
+  ])(
+    "leaves out a setting with %s, keeps the server's own and names it",
+    (_name, line) => {
+      withSnapshot();
+      addSetting(line);
+      ok(restore());
+      expect(mails()).toBe("of the snapshot");
+      expect(conf()).not.toContain(line);
+      expect(conf()).toContain("TZ=Europe/Berlin");
+      expect(conf()).toContain("SKIP_CLAMD=y");
+      const [name = "", ...rest] = line.split("=");
+      expect(leftOut()).toBe(name);
+      // Its name only: the value may be a secret.
+      expect(`${h.calls().join("\n")}\n${h.read("/var/log/opscrew/mailcow.log")}`).not.toContain(
+        rest.join("="),
+      );
+    },
+    120_000,
+  );
+
+  it.each([
+    ["a comment after it", "SKIP_CLAMD=y # low on memory & slow"],
+    ["double quotes", 'WATCHDOG_SUBJECT="Watchdog ALERT"'],
+    ["single quotes", "WATCHDOG_NOTIFY_WEBHOOK='https://hooks.example.com/x?a=1&b=2'"],
+  ])(
+    "restores a setting with %s as it is",
+    (_name, line) => {
+      withSnapshot();
+      addSetting(line);
+      ok(restore());
+      expect(conf().split("\n")).toContain(line);
+      expect(leftOut()).toBeUndefined();
+    },
+    120_000,
+  );
+
+  it("keeps every setting of the server when the snapshot has none it can take", () => {
+    withSnapshot();
+    editSettings(
+      "grep -E '^(MAILCOW_HOSTNAME|MAILDIR_SUB|DB)' mailcow.conf > kept && echo 'TZ=a b' >> kept && mv kept mailcow.conf",
+    );
+    ok(restore());
+    expect(leftOut()).toBe("TZ");
+    expect(conf()).toContain("TZ=Europe/Berlin");
+    expect(conf()).toContain("SKIP_CLAMD=n");
+    expect(conf()).toContain(`API_KEY=${value("k")}`);
+  }, 120_000);
+
+  it("names no setting the server has as the snapshot does", () => {
+    withSnapshot();
+    addSetting("WATCHDOG_SUBJECT=Watchdog ALERT");
+    h.write(`${MAILCOW}/mailcow.conf`, `${conf()}WATCHDOG_SUBJECT=Watchdog ALERT\n`);
+    ok(restore());
+    expect(conf()).toContain("WATCHDOG_SUBJECT=Watchdog ALERT");
+    expect(leftOut()).toBeUndefined();
+  }, 120_000);
+
+  it.each([`DBPASS='${value("d")}'`, `DBPASS="${value("d")}"  # the database's`])(
+    "takes the database's password written as %s",
+    (line) => {
+      withSnapshot();
+      editSettings(
+        `cat > new <<'END'\n${line}\nEND\ngrep -v '^DBPASS=' mailcow.conf >> new && mv new mailcow.conf`,
+      );
+      ok(restore());
+      expect(conf()).toContain(`DBPASS=${value("d")}\n`);
+    },
+    120_000,
+  );
+
+  it("says in a snapshot's record which settings a restore would leave out", () => {
+    setUp();
+    const own = conf();
+    h.write(
+      `${MAILCOW}/mailcow.conf`,
+      `${own}WATCHDOG_SUBJECT=Watchdog ALERT\nSKIP_CLAMD=y # low on memory\nDBNAME=a;b\nOTHER=a b\n`,
+    );
+    ok(take());
+    const meta = () => h.read(`${STORE}/${ID}/mailcow-settings.meta`);
+    expect(meta()).toContain(',"leftOut":"DBNAME WATCHDOG_SUBJECT"');
+    expect(meta()).not.toContain("ALERT");
+    remove(`${STORE}/${ID}`);
+    h.write(`${MAILCOW}/mailcow.conf`, own);
+    ok(take());
+    expect(meta()).not.toContain("leftOut");
+  }, 120_000);
+
+  /** Whether links can be made here: Git Bash copies instead where Windows allows none. */
+  const links = () => {
+    const at = h.posix("/state/a-link");
+    return h.run(`ln -s nowhere '${at}' && [ -L '${at}' ]`).status === 0;
+  };
+  const downs = () => h.calls().filter((call) => call.startsWith("docker compose down")).length;
+
+  it("unpacks nothing through a folder that leads out of mailcow's, before it stops anything", () => {
+    if (!links()) return;
+    withSnapshot();
+    ok(
+      h.run(
+        `mkdir -p '${h.posix("/state/outside")}' && rm -r '${MAILCOW}/data/conf/postfix' && ln -s '${h.posix("/state/outside")}' '${MAILCOW}/data/conf/postfix'`,
+      ),
+    );
+    const before = downs();
+    const result = restore();
+    expect(result.status).toBe(3);
+    expect(result.stderr).toContain("data/conf/postfix");
+    expect(result.stderr).toContain("nothing was changed");
+    expect(downs()).toBe(before);
+    expect(h.exists("/state/outside/extra.cf")).toBe(false);
+    expect(mails()).toBe("of later");
+    expect(isClosed()).toBe(false);
+  }, 120_000);
+
+  it("starts mailcow again unchanged when such a folder appears while it stops", () => {
+    if (!links()) return;
+    withSnapshot();
+    const before = conf();
+    put("link-on-down");
+    const result = restore();
+    expect(result.status).toBe(3);
+    expect(result.stderr).toContain("data/conf/postfix");
+    expect(result.stderr).toContain("nothing was changed, and mailcow runs again");
+    expect(h.exists("/state/outside/extra.cf")).toBe(false);
+    expect(mails()).toBe("of later");
+    expect(h.exists("/state/volumes/vmail/_data/newer")).toBe(true);
+    expect(conf()).toBe(before);
+    expect(published().length).toBeGreaterThan(0);
+    expect(isClosed()).toBe(false);
+    expect(wasMarked("secured")).toBe(true);
+    expect(wasMarked("restoring")).toBe(false);
+    expect(h.exists("/state/exposed")).toBe(false);
+  }, 120_000);
+
+  it("unpacks through a link that stays in mailcow's folder", () => {
+    if (!links()) return;
+    withSnapshot();
+    ok(
+      h.run(
+        `mv '${MAILCOW}/data/conf/postfix' '${MAILCOW}/data/own' && ln -s ../own '${MAILCOW}/data/conf/postfix'`,
+      ),
+    );
+    ok(restore());
+    expect(h.read(`${MAILCOW}/data/own/extra.cf`)).toContain("= 1");
+  }, 120_000);
+
+  it("checks all of it without a change, before the copy of what is there", async () => {
+    withSnapshot();
+    const remote: RemoteExec = {
+      host: "server",
+      run: async (command, options) => {
+        const script = /^sh -c '([\s\S]*)'$/.exec(command)?.[1]?.replaceAll("'\\''", "'") ?? "";
+        const result = h.run(script, String(options?.input ?? ""));
+        return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+      },
+    };
+    const check = () =>
+      checkMailcowRestore(remote, { ...NAMED, id: ID, about: about(), privilege: "root" });
+    const before = [conf(), downs()];
+    await check();
+    put("unpacked", `${60 * 1024 ** 3}`);
+    await expect(check()).rejects.toMatchObject({
+      message: expect.stringMatching(/needs 65 GiB .*nothing was changed/),
+    });
+    remove("/state/unpacked");
+    addSetting("DBPASS=x;id");
+    await expect(check()).rejects.toMatchObject({
+      message: expect.stringContaining("The setting DBPASS"),
+    });
+    expect([conf(), downs()]).toEqual(before);
+    expect(mails()).toBe("of later");
+    expect(isClosed()).toBe(false);
+    expect(h.exists("/srv/apps/post/.mailcow-restore")).toBe(false);
   }, 120_000);
 
   it("leaves links among the user's files out of a snapshot", () => {

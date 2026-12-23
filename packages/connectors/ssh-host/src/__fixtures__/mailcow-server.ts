@@ -40,6 +40,13 @@ case "$1 $2" in
     [ "$2" = create ] || [ ! -e "$S/fail-up" ] ;;
   'compose down')
     rm -f "$S/bindings"
+    # As a container may leave it: a folder that leads out of mailcow's.
+    if [ -e "$S/link-on-down" ]; then
+      rm "$S/link-on-down"
+      mkdir -p "$S/outside"
+      mv data/conf/postfix "$S/was"
+      ln -s "$S/outside" data/conf/postfix
+    fi
     case "$*" in *' -v'*) rm -f "$S/password" ;; esac ;;
   'compose restart') exit 0 ;;
   'ps '*)

@@ -93,8 +93,22 @@ describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", (
     ]);
     expect(s.handler.requests[0]?.details).not.toContain("v=spf1");
     expect(remaining.join("\n")).toContain(
-      "v=spf1 mx include:example.net -all, which was changed since OpsCrew wrote it",
+      "v=spf1 mx include:example.net -all, which was changed since OpsCrew wrote it: take `mx` out of it",
     );
+  });
+
+  it("names only its own parts of an SPF record that got other senders since", async () => {
+    const s = await deployed({
+      records: [{ type: "TXT", name: "example.com", content: '"v=spf1 include:example.net ~all"' }],
+    });
+    const spf = s.zone.all.find((r) => r.content.includes("v=spf1"));
+    if (spf === undefined) throw new Error("no SPF record");
+    spf.content = `"v=spf1 ip4:${OWN_IPV4} include:example.net include:later.example ~all"`;
+    const { remaining } = await destroy(s);
+    const left = remaining.join("\n");
+    expect(left).toContain(`take \`ip4:${OWN_IPV4}\` out of it`);
+    expect(left).toContain("leave the rest");
+    expect(left).not.toContain("`v=spf1");
   });
 
   it("leaves another TXT record of the domain that OpsCrew wrote", async () => {
@@ -123,7 +137,8 @@ describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", (
     const [dns] = s.handler.requests;
     for (const text of [dns?.details, remaining.join("\n")]) {
       expect(text).toContain("MX example.com → mx.example.net (priority 5)");
-      expect(text).toContain("was `v=spf1 include:example.net ~all` until");
+      expect(text).toContain(`take \`ip4:${OWN_IPV4}\` out of it`);
+      expect(text).not.toContain("`v=spf1 include:example.net ~all`");
       expect(text).toContain("doesn't put");
     }
     expect(s.zone.all.map((r) => [r.type, r.content])).toEqual([
@@ -132,6 +147,8 @@ describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", (
   });
 
   describe("with copies off the server", () => {
+    const LEFT =
+      "Any off-server copies of the snapshots in your bucket post-backups at https://s3.eu-central-1.wasabisys.com (eu-central-1): OpsCrew never deletes them";
     const COPIES =
       "The off-server copies of the snapshots stay in your bucket post-backups at https://s3.eu-central-1.wasabisys.com (eu-central-1): OpsCrew never deletes them";
 
@@ -172,6 +189,7 @@ describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", (
       expect(left).toContain(`the folder ${MAILCOW_DIR} and the Docker volumes`);
       expect(left).toContain("the app's snapshots in /srv/apps/post/.snapshots");
       expect(left).toContain(`\`rm -rf ${MAILCOW_DIR}\``);
+      expect(left).toContain(LEFT);
       expect(s.host.facts.snapshotDirs).toEqual(["post"]);
       bucketUntouched();
     });
@@ -188,6 +206,7 @@ describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", (
       }
       expect(s.host.facts.snapshotDirs).toEqual([]);
       expect(remaining.join("\n")).not.toContain(MAILCOW_DIR);
+      expect(remaining.join("\n")).toContain(LEFT);
       expect(await exists(mailcowSecretsFile(s.deps.paths))).toBe(false);
       bucketUntouched();
     });

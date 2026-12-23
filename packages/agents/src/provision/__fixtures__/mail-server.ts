@@ -142,6 +142,9 @@ export class FakeMailcow {
   snapshots = "none none none 0";
   /** The restore that stopped halfway: `<id> <safety>`. */
   restoring: string | undefined;
+  /** Why the server's own check of the snapshot refuses it, and the settings a restore left out. */
+  refuses: string | undefined;
+  leftOut: string | undefined;
   /** Whether its release holds the snapshot's, and its MAILDIR_SUB. */
   release: "ok" | "older" = "ok";
   maildir = "";
@@ -151,6 +154,8 @@ export class FakeMailcow {
   abouts: string[] = [];
   takes: string[] = [];
   failTake = false;
+  /** What the record of its next snapshot says of the settings. */
+  settings: NonNullable<Parameters<typeof snapshotRecord>[0]["settings"]> = {};
   /** The id `snapshot.sh take manual` gives its snapshot. */
   next = "20261223T120000Z";
   /** The snapshots copied off the server, and what the script says of a copy that failed. */
@@ -178,6 +183,7 @@ export class FakeMailcow {
       ...(this.secured ? ["domain=ready", `dkim=dkim ${this.dkim}`] : []),
       `snapshots=${this.snapshots}`,
       ...(this.restoring === undefined ? [] : [`restoring=${this.restoring}`]),
+      ...(this.leftOut === undefined ? [] : [`leftout=${this.leftOut}`]),
       "",
     ].join("\n");
   }
@@ -222,6 +228,11 @@ export class FakeMailcow {
         stderr: "",
       };
     }
+    if (script.includes("mailcow.restore.try")) {
+      return this.refuses === undefined
+        ? { exitCode: 0, stdout: "", stderr: "" }
+        : { exitCode: 3, stdout: "", stderr: `opscrew: ${this.refuses}\n` };
+    }
     if (script.includes("snapshot_cmd_take manual")) {
       this.takes.push(/--id ([0-9A-Za-z]+)/.exec(script)?.[1] ?? "");
       return this.failTake
@@ -233,7 +244,7 @@ export class FakeMailcow {
     }
     if (/snapshot\.sh\b[^\n]*\btake\b[^\n]*\bmanual\b/.test(script)) {
       if (this.failTake) return { exitCode: 1, stdout: "", stderr: "mailcow does not run.\n" };
-      this.abouts.push(snapshotRecord({ id: this.next }));
+      this.abouts.push(snapshotRecord({ id: this.next, settings: this.settings }));
       return { exitCode: 0, stdout: `${this.next}\n`, stderr: this.offsiteSaid ?? "" };
     }
     if (/snapshot\.sh\b[^\n]*\blist\b/.test(script)) {

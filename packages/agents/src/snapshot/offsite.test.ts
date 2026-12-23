@@ -1,6 +1,11 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { backupsStateFile } from "../provision/storage";
@@ -17,7 +22,7 @@ import {
   unsupportedKexRunner,
 } from "../testing";
 import { stagingPlan } from "./__fixtures__/world";
-import { snapshotOffsiteOff, snapshotOffsiteOn } from "./offsite";
+import { offsiteCopiesLeft, snapshotOffsiteOff, snapshotOffsiteOn } from "./offsite";
 
 const DB = [{ kind: "postgres" as const, name: "db" }];
 
@@ -511,5 +516,59 @@ describe("opscrew snapshot offsite on, to the user's own storage (T2756)", () =>
         /^The copies made so far stay in your bucket shop-backups at .* reads only the folder \/backups\/shop-staging\/backups on backup\.example\.com from now on\.$/,
       ),
     );
+  });
+});
+
+describe("what a teardown leaves of the off-server copies", () => {
+  const OWN = { provider: "s3", endpoint: "https://s3.example.com", bucket: "own" } as const;
+  const withOffsite = (offsite?: NonNullable<DeployPlan["snapshots"]>["offsite"]) =>
+    DeployPlanSchema.parse({
+      ...stagingPlan(DB),
+      ...(offsite === undefined ? {} : { snapshots: { offsite } }),
+    });
+
+  it("names OpsCrew's bucket only once it was made, also after the copy was turned off", async () => {
+    const on = withOffsite({ provider: "digitalocean", bucket: "shop-copies", region: "fra1" });
+    const { deps } = await world(on);
+    expect(await offsiteCopiesLeft(deps, on)).toEqual([]);
+    const state = backupsStateFile(deps.paths);
+    await mkdir(dirname(state), { recursive: true });
+    await writeFile(state, JSON.stringify({ resources: [] }));
+    expect(await offsiteCopiesLeft(deps, on)).toEqual([]);
+    const attributes = { bucket: "shop-copies" };
+    await writeFile(
+      state,
+      JSON.stringify({ resources: [{ type: "aws_s3_bucket", instances: [{ attributes }] }] }),
+    );
+    const [item, ...more] = await offsiteCopiesLeft(deps, on);
+    expect(more).toEqual([]);
+    expect(item).toContain("The bucket shop-copies on DigitalOcean Spaces (fra1) with the");
+    expect(item).toContain("nothing deletes the old ones");
+    expect(item).toContain("in the DigitalOcean control panel (Spaces Object Storage)");
+    const [off] = await offsiteCopiesLeft(deps, withOffsite());
+    expect(off).toContain("The bucket shop-copies with the off-server copies");
+    expect(off).toContain("in its provider's console");
+    // Copies in the user's own bucket since, and the earlier bucket still there.
+    expect(await offsiteCopiesLeft(deps, withOffsite(OWN))).toHaveLength(2);
+  });
+
+  it("says where the copies on the user's own storage are, and how to delete them", async () => {
+    const { deps } = await world(withOffsite(OWN));
+    const [bucket] = await offsiteCopiesLeft(deps, withOffsite(OWN));
+    expect(bucket).toContain("in your bucket own at https://s3.example.com (us-east-1)");
+    expect(bucket).toContain("delete the folder shop-staging/ in the bucket");
+    const [folder] = await offsiteCopiesLeft(
+      deps,
+      withOffsite({
+        provider: "sftp",
+        host: "backup.example.com",
+        user: "shop",
+        path: "/backups",
+        hostKey: HOST_KEY,
+      }),
+    );
+    expect(folder).toContain("in the folder /backups/shop-staging/");
+    expect(folder).toContain("delete that folder on the machine");
+    expect(await offsiteCopiesLeft(deps, withOffsite())).toEqual([]);
   });
 });

@@ -37,6 +37,7 @@ import { fakeUptimeAccount, provisionedUptime, WEBHOOK_URL } from "../check/upti
 import { FakeDnssrv } from "../dnssrv/testing";
 import { mailPlan, mailZone } from "../provision/__fixtures__/mail-server";
 import { mailcowSecretsFile } from "../provision/mailcow-secrets";
+import { backupsStateFile } from "../provision/storage";
 import { applyMarkerFile } from "../provision/takeover";
 import { ensureStatePassphrase, readServerAddresses, recordServerAddress } from "../shared";
 import {
@@ -902,6 +903,16 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
     expect(s.deps.reporter.text()).toContain(stay);
   });
 
+  it("names no bucket of off-server copies that provision never made", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...deployedPlan(),
+      snapshots: { offsite: { provider: "hetzner", bucket: "shop-prod-backups", region: "fsn1" } },
+    });
+    const s = await setup({ plan });
+    const { remaining } = await runDestroy(s.deps, { services: s.services, snapshot: false });
+    expect(remaining.join("\n")).not.toContain("off-server copies");
+  });
+
   it("deletes a mail server with all its mail, and says its copies stay in OpsCrew's bucket (103)", async () => {
     const close = setMailServerEnabledForTests(true);
     try {
@@ -916,6 +927,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
       });
       const s = await setup({ plan });
       await writeFile(mailcowSecretsFile(s.deps.paths), "{}\n");
+      await writeBackupsState(s.deps.paths, "shop-prod-backups");
       let warned: string | undefined;
       const result = await runDestroy(s.deps, {
         services: s.services,
@@ -933,6 +945,9 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
       expect(request).toMatchObject({ allowDestroy: true, confirmPhrase: "shop" });
       expect(request?.details).toContain(stay);
       expect(s.deps.reporter.text()).toContain(stay);
+      expect(result.remaining.join("\n")).toMatch(
+        /The bucket shop-prod-backups on Hetzner Object Storage \(fsn1\) with the off-server copies .*delete the bucket in the Hetzner Console/,
+      );
       // Only the server goes: no plan of the bucket's own, and its passwords open nothing any more.
       expect(result.destroyed).toEqual(deployedResources());
       expect(s.engine.applied.map(({ kind }) => kind)).toEqual(["unprotect", "destroy"]);
@@ -2634,6 +2649,18 @@ async function expectError(promise: Promise<unknown>): Promise<OpsCrewError> {
   );
   expect(error).toBeInstanceOf(OpsCrewError);
   return error as OpsCrewError;
+}
+
+/** The state of the bucket of the off-server copies, as provision leaves it. */
+async function writeBackupsState(paths: Parameters<typeof backupsStateFile>[0], bucket: string) {
+  const file = backupsStateFile(paths);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(
+    file,
+    JSON.stringify({
+      resources: [{ type: "aws_s3_bucket", instances: [{ attributes: { bucket } }] }],
+    }),
+  );
 }
 
 describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => {

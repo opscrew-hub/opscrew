@@ -149,6 +149,28 @@ describe.skipIf(!findExecutable("git"))("opscrew restore of a mail server (FR-10
     expect(s.mailcow.ports).toBe("open");
   });
 
+  it("copies nothing when the server refuses the snapshot, however often it is tried", async () => {
+    const s = await project((p) => {
+      p.mailcow.refuses = `The snapshot ${ID} needs 65 GiB on this server, so nothing was changed.`;
+    });
+    for (let run = 0; run < 2; run++) {
+      await expect(restore(s)).rejects.toMatchObject({
+        message: expect.stringContaining("needs 65 GiB on this server, so nothing was changed"),
+      });
+    }
+    untouched(s);
+  });
+
+  it("names the settings it leaves out, before the approval and after the restore", async () => {
+    const s = await project((p) => {
+      p.mailcow.abouts = [record({ settings: { leftOut: "TZ WATCHDOG_SUBJECT" } })];
+      p.mailcow.leftOut = "WATCHDOG_SUBJECT";
+    });
+    await restore(s);
+    expect(s.handler.requests[0]?.details).toMatch(/TZ and WATCHDOG_SUBJECT .*set them again/);
+    expect(s.deps.reporter.text()).toMatch(/left out the setting WATCHDOG_SUBJECT .*set it again/);
+  });
+
   it("says how to go on after a restore that stopped halfway, and goes on", async () => {
     const s = await project((p) => {
       p.mailcow.failAt = "mailcow-restore";
@@ -402,6 +424,17 @@ describe.skipIf(!findExecutable("git"))("opscrew snapshot of a mail server (FR-1
       id: TAKEN,
       safety: `${TAKEN}before1`,
     });
+  });
+
+  it.each([
+    ["TZ", /would leave out the setting TZ .*single quotes/],
+    ["DBPASS TZ", /can't be restored: .*DBPASS/],
+  ])("says early what a restore would do with %s", async (leftOut, said) => {
+    const s = await project((p) => {
+      p.mailcow.settings = { leftOut };
+    });
+    await takeSnapshot(s.deps);
+    expect(s.deps.reporter.text()).toMatch(said);
   });
 
   it.each<[string, Partial<FakeMailcow>, string | undefined]>([
