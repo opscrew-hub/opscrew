@@ -280,8 +280,13 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
     ).toEqual(plain);
     const step = stepOf({ rcon, controls });
     const { OPSCREW_GAME_RCON_PASSWORD: password, ...env } = step.env;
-    expect(password).toBe(`\${{ secrets.RCON_PASSWORD }}`);
+    expect(password).toBe(`\${{ secrets.OPSCREW_GAME_RCON_PASSWORD }}`);
     expect(env).toEqual(plain.env);
+    // Provision stores what the workflow reads, from the same list.
+    expect(deploySecretNamesFor(planWith({ rcon, controls }))).toEqual([
+      ...deploySecretNamesFor(planWith({})),
+      "OPSCREW_GAME_RCON_PASSWORD",
+    ]);
     // The value goes only into Bash's own printf, piped to the file: no echo, no command's argument,
     // and no other tool's environment.
     const uses = step.run

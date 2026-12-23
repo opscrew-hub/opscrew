@@ -21,10 +21,12 @@ import {
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
+  GAME_RCON_PASSWORD_SECRET,
   githubEnvironment,
   grantHashSecret,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
+  nativeRconVariable,
   OFFSITE_ENV_SECRET,
   PORTAINER_DEPLOY_SECRETS,
   processServices,
@@ -493,6 +495,7 @@ function dbEnvText(
  * PostgreSQL has its own logins (`OPSCREW_RELEASE_DB_ENV`), the workers' beside its pooler
  * (`OPSCREW_WORKER_DB_ENV`), the off-server copy's env file
  * (`OFFSITE_ENV_SECRET`) while `snapshots.offsite` is on (turning it off deletes it as stale),
+ * a native game's RCON password (`GAME_RCON_PASSWORD_SECRET`) while its agent has RCON,
  * each extra server's
  * address and known hosts and, on a server the user owns, the tunnel's service token. In the user's
  * Portainer: the build values and the webhook's.
@@ -518,6 +521,7 @@ export function deploySecretNames(plan: DeployPlan): string[] {
             ...(plan.services.some(postgresLogins) ? [RELEASE_DB_ENV.secret] : []),
             ...(plan.services.some(postgresPooler) ? [WORKER_DB_ENV.secret] : []),
             ...(snapshotOffsiteOf(plan) !== undefined ? [OFFSITE_ENV_SECRET] : []),
+            ...(nativeRconVariable(plan) !== undefined ? [GAME_RCON_PASSWORD_SECRET] : []),
             ...(plan.servers ?? []).flatMap((server) =>
               Object.values(serverDeploySecrets(server.name)),
             ),
@@ -1075,7 +1079,8 @@ export interface ServerReach {
  * With origin TLS, `originTls` is the origin certificate's PEM, then its key's
  * (`OPSCREW_ORIGIN_TLS`). Each of `servers`, the app's extra servers, gets its address and its
  * known hosts lines (`serverDeploySecrets`), which the deploy reaches it with. With the off-server
- * copy on, `offsite` is its env file (`offsiteEnvFile`) as `OFFSITE_ENV_SECRET`.
+ * copy on, `offsite` is its env file (`offsiteEnvFile`) as `OFFSITE_ENV_SECRET`. A native game's
+ * RCON password goes on its own as `GAME_RCON_PASSWORD_SECRET`, which its agent's step reads.
  */
 export function deploySecrets(input: {
   plan: DeployPlan;
@@ -1093,6 +1098,9 @@ export function deploySecrets(input: {
 }): Record<string, string> {
   const release = releaseDbEnvFile(input.plan, input.environment.values.services);
   const workers = workerDbEnvFile(input.plan, input.environment.values.services);
+  const rconVariable = nativeRconVariable(input.plan);
+  const rconPassword =
+    rconVariable === undefined ? undefined : input.environment.values.app[rconVariable];
   const copyEnvs = Object.fromEntries(
     appCopyServers(input.plan).flatMap((server) => {
       const secrets = copyServerEnvSecrets(server);
@@ -1141,6 +1149,7 @@ export function deploySecrets(input: {
       : {}),
     ...(input.basicAuth !== undefined ? { [DEPLOY_SECRETS.basicAuth]: input.basicAuth } : {}),
     ...(input.offsite !== undefined ? { [OFFSITE_ENV_SECRET]: input.offsite } : {}),
+    ...(rconPassword !== undefined ? { [GAME_RCON_PASSWORD_SECRET]: rconPassword } : {}),
   };
 }
 

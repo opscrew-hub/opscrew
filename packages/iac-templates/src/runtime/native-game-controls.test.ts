@@ -108,7 +108,15 @@ function planOf(
                 {
                   path: CONFIG,
                   format: "json",
-                  fields: [{ pointer: "/bindPort", type: "integer", min: 1, max: 65535 }],
+                  fields: [
+                    {
+                      pointer: "/bindPort",
+                      type: "integer",
+                      min: 1,
+                      max: 65535,
+                      access: "read",
+                    },
+                  ],
                 },
               ],
             }

@@ -243,10 +243,12 @@ export {
 export {
   GAME_AGENT_TOKEN_SECRET,
   GAME_AGENT_URL_VARIABLE,
+  GAME_RCON_PASSWORD_SECRET,
   gameAgentRemoval,
   gameAgentRestart,
   gameAgentUploadEnv,
   gameAgentUploadLines,
+  nativeRconVariable,
 } from "./workflow/game-agent";
 export { dockerIgnoreRules } from "./workflow/ignore";
 export { workflowStepPaths } from "./workflow/long-runs";
