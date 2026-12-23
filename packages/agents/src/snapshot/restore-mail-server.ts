@@ -82,7 +82,7 @@ function refuseOptions(run: SnapshotRun, id: string, options: RestoreSnapshotOpt
 function settingsOf(
   run: SnapshotRun,
   about: About,
-): { release: string; commit: string; hostname: string; maildir: string } {
+): { release: string; commit: string; hostname: string; maildir: string; leftOut: string[] } {
   const copied = new Map(
     about.services.flatMap((entry) => ("file" in entry ? [[entry.name, entry] as const] : [])),
   );
@@ -100,7 +100,33 @@ function settingsOf(
     commit: settings.commit,
     hostname: settings.hostname,
     maildir: settings.maildir ?? "",
+    leftOut: settings.leftOut?.split(" ") ?? [],
   };
+}
+
+/** `the setting TZ`, `the settings TZ and LOG_LINES`. */
+const settingsText = (names: readonly string[]) =>
+  `the setting${names.length === 1 ? "" : "s"} ${listText(names)}`;
+
+/** Why a restore leaves settings out, and what keeps them in the next snapshot. */
+const UNSAFE_SETTINGS =
+  "mailcow's scripts run mailcow.conf as commands, and what is written there could start one";
+
+/**
+ * What a mail server's new snapshot can't give back, by its record: named now, while the settings
+ * are still at hand. Their names only: a value may be a secret.
+ */
+export function settingsLeftOutText(about: About | undefined): string | undefined {
+  const names = (about?.services ?? []).flatMap((entry) =>
+    "file" in entry && entry.leftOut !== undefined ? entry.leftOut.split(" ") : [],
+  );
+  if (names.length === 0) return undefined;
+  const them = names.length === 1 ? "its value" : "each value";
+  const fix = `Put ${them} in single quotes in ${MAILCOW_DIR}/mailcow.conf on the server, then take another snapshot.`;
+  const database = names.filter((name) => name.startsWith("DB"));
+  return database.length > 0
+    ? `This snapshot can't be restored: mailcow's own restore needs ${settingsText(database)}, and ${UNSAFE_SETTINGS}. ${fix}`
+    : `A restore of this snapshot would leave out ${settingsText(names)}: ${UNSAFE_SETTINGS}. ${fix}`;
 }
 
 /** Refuses a snapshot that doesn't fit the mailcow on the server, before anything is approved. */
@@ -327,6 +353,11 @@ export async function restoreMailServer(
       : [
           `This computer downloads the copy from the off-server ${bucket.noun} and decrypts it with your key, then sends it to ${shell.words}; the key never leaves this computer.`,
         ]),
+    ...(settings.leftOut.length === 0
+      ? []
+      : [
+          `The restore leaves out ${settingsText(settings.leftOut)} of the snapshot's mailcow.conf (${UNSAFE_SETTINGS}). The server keeps its own; set them again there afterwards if they differ.`,
+        ]),
     "The mail that waited to be sent when the snapshot was taken is sent again, also if it went out since.",
     `Typing ${name} approves it.`,
   ];
@@ -390,6 +421,12 @@ export async function restoreMailServer(
   if (before.dkim === undefined || before.dkim.value !== after.dkim?.value) {
     deps.reporter.warn(
       `The DKIM key of ${mail.domain} is the snapshot's now. Run \`opscrew provision${flags}\` to set its DNS record to it; until then other mail servers may refuse or distrust your mail.`,
+    );
+  }
+  const leftOut = after.settingsLeftOut ?? [];
+  if (leftOut.length > 0) {
+    deps.reporter.warn(
+      `OpsCrew left out ${settingsText(leftOut)} of the snapshot's mailcow.conf: ${UNSAFE_SETTINGS}. The server keeps its own; to change that, set ${leftOut.length === 1 ? "it" : "them"} again in ${MAILCOW_DIR}/mailcow.conf on ${shell.words}, in single quotes, then run \`docker compose up -d\` in that folder.`,
     );
   }
   if (after.overrideAside === true) {

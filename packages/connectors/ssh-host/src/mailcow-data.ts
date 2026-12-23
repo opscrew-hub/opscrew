@@ -130,12 +130,21 @@ const RESTORED_SETTINGS = [
 /** The database's settings, which mailcow's own restore reads from the snapshot's `mailcow.conf`. */
 const DATABASE_SETTINGS = ["DBNAME", "DBUSER", "DBPASS", "DBROOT"];
 
+/** The characters a value may hold without quotes, in a bracket expression. */
+const PLAIN = "[A-Za-z0-9_.,:/@%+=~^#!*?-]*";
+
+/** What may follow a value: spaces, or a comment after one. */
+const AFTER = "( +#.*| *)";
+
 /**
  * What a restored setting's value may be, as an extended regular expression: mailcow's own scripts
- * run `mailcow.conf` as shell commands, so nothing that would start one.
+ * run `mailcow.conf` as shell commands, so nothing that would start one. A restore leaves any other
+ * value out and names the setting.
  */
-const SAFE_VALUE =
-  "('[^']*'|\"([^\"\\\\`$]|\\\\.|\\$\\{[A-Za-z_]+\\}|\\$[A-Za-z_]+)*\"|[A-Za-z0-9_.,:/@%+=~^#!*?-]*) *";
+const SAFE_VALUE = `('[^']*'|"([^"\\\\\`$]|\\\\.|\\$\\{[A-Za-z_]+\\}|\\$[A-Za-z_]+)*"|${PLAIN})${AFTER}`;
+
+/** The same for the database's settings, which mailcow's own restore writes without quotes. */
+const DATABASE_VALUE = `('${PLAIN}'|"${PLAIN}"|${PLAIN})${AFTER}`;
 
 const SnapshotIdSchema = z.string().regex(/^[0-9A-Za-z]{1,80}$/, { message: "must be an id" });
 
@@ -183,6 +192,10 @@ function dataParams(app: string, hostname: string, more: ScriptParams = {}): Scr
     SNAPSHOTS: snapshotsDir(app),
     SETS: MAILCOW_SETS.join(" "),
     SETTINGS_FILE: MAILCOW_SETTINGS_FILE,
+    KEYS: RESTORED_SETTINGS.join(" "),
+    DATABASE: DATABASE_SETTINGS.join(" "),
+    SAFE_VALUE,
+    DATABASE_VALUE,
     ...more,
   });
 }
@@ -239,11 +252,22 @@ read() {
  * `run_tool backup|restore <allowed> [<argument>]`: mailcow's own tool in the root-only `$work`,
  * whose output goes to `$work/log` without the names of the mails. `tool_done <sets>`: nothing in
  * it failed and each data set went through; else its last lines go to the log, and why to `$why`.
- * `setting <file> <KEY>`: a setting of a `mailcow.conf`. `restoring_id`: the snapshot whose
- * restore stopped halfway.
+ * `setting <folder> <KEY>`: a setting of the `mailcow.conf` there. `last_settings <file> <KEYS>`:
+ * the line that counts of each of these settings. `unsafe <file> <value's expression>`: the
+ * settings in it whose value a restore can't take, their lines. `names`: only their names, which
+ * are no secret. `restoring_id`: the snapshot whose restore stopped halfway.
  */
 const DATA_FUNCTIONS = `restoring_id() { cut -d ' ' -f 1 < "$STATE_DIR/restoring"; }
 setting() { (MAILCOW_DIR=$1; conf_value "$2"); }
+last_settings() {
+  awk -F = -v keys="$2" '
+    BEGIN { count = split(keys, key, " "); for (i = 1; i <= count; i++) wanted[key[i]] = 1 }
+    $1 in wanted { last[$1] = $0 }
+    END { for (i = 1; i <= count; i++) if (key[i] in last) print last[key[i]] }
+  ' "$1"
+}
+unsafe() { grep -avE "^[A-Z_]+=$2\\$" "$1" || true; }
+names() { cut -d = -f 1 | tr '\\n' ' ' | sed 's/ $//'; }
 run_tool() {
   cat > "$work/guard.sh" <<'GUARD'
 ${GUARD}
@@ -331,6 +355,10 @@ release=$(git -C "$MAILCOW_DIR" describe --tags --abbrev=0 "$commit" 2>/dev/null
 case "$release" in ''|*[!0-9a-z-]*) release=unknown ;; esac
 printf '%s\\n' "$commit" > "$settings/commit"
 uname -m > "$settings/arch"
+# Said now, and not only at a restore: the settings one can't take from here.
+last_settings "$settings/mailcow.conf" "$DATABASE" > "$work/database"
+last_settings "$settings/mailcow.conf" "$KEYS" > "$work/wanted"
+left=$({ unsafe "$work/database" "$DATABASE_VALUE"; unsafe "$work/wanted" "$SAFE_VALUE"; } | names)
 (
   cd "$MAILCOW_DIR"
   set -f
@@ -360,6 +388,7 @@ tar -C "$settings" -cf "$target/$SETTINGS_FILE" mailcow.conf commit arch files.t
 for set in $SETS; do mv -f "\${made}backup_$set.tar.zst" "$target/mailcow-$set.tar.zst"; done
 printf ',"release":"%s","commit":"%s","hostname":"%s","maildir":"%s"' "$release" "$commit" "$HOST" \\
   "$(conf_value MAILDIR_SUB | tr -cd 'A-Za-z0-9._/-')" > "$target/mailcow-settings.meta"
+[ -z "$left" ] || printf ',"leftOut":"%s"' "$left" >> "$target/mailcow-settings.meta"
 for file in "$target"/mailcow-*; do
   chown deploy:deploy "$file"
   chmod 600 "$file"
@@ -593,9 +622,15 @@ plain_files "$saved/files.tar" && user_files "$saved/files.tar" ||
 # Of a file with a NUL byte grep may print nothing, which would hide what it holds.
 [ "$(tr -d '\\000' < "$saved/mailcow.conf" | wc -c)" -eq "$(wc -c < "$saved/mailcow.conf")" ] ||
   fail "The settings in the snapshot $ID hold a NUL byte, which mailcow never writes, so nothing was changed."
-unsafe=$(grep -aE "^($(printf '%s' "$KEYS $DATABASE" | tr ' ' '|'))=" "$saved/mailcow.conf" | grep -avE "^[A-Z_]+=$SAFE_VALUE\\$" | head -n 1 | cut -d = -f 1)
-[ -z "$unsafe" ] ||
-  fail "The setting $unsafe in the snapshot $ID holds something that could run as a command, so nothing was changed."
+last_settings "$saved/mailcow.conf" "$DATABASE" > "$saved/database"
+bad=$(unsafe "$saved/database" "$DATABASE_VALUE" | head -n 1 | names)
+[ -z "$bad" ] ||
+  fail "The setting $bad in the snapshot $ID holds something that could run as a command, and mailcow's own restore needs it, so nothing was changed."
+# Of the others the server keeps its own, unless the two are the same.
+last_settings "$saved/mailcow.conf" "$KEYS" > "$saved/wanted"
+grep -aE "^[A-Z_]+=$SAFE_VALUE\\$" "$saved/wanted" > "$saved/kept" || true
+unsafe "$saved/wanted" "$SAFE_VALUE" > "$saved/unsafe"
+left=$({ grep -avxFf "$MAILCOW_DIR/mailcow.conf" "$saved/unsafe" || true; } | names)
 [ "$(setting "$saved" MAILCOW_HOSTNAME)" = "$HOST" ] ||
   fail "The snapshot $ID is of another mail server than $HOST, so nothing was changed."
 [ "$(setting "$saved" MAILDIR_SUB)" = "$(conf_value MAILDIR_SUB)" ] ||
@@ -643,8 +678,9 @@ for set in $SETS; do
     fail "OpsCrew could not prepare the snapshot $ID. Check the free disk space. Nothing was changed."
 done
 : > "$folder/.$arch"
-# mailcow's own restore runs this file, for the database's settings alone.
-(umask 077 && grep -aE "^($(printf '%s' "$DATABASE" | tr ' ' '|'))=" "$saved/mailcow.conf" > "$folder/mailcow.conf") ||
+# mailcow's own restore runs this file, for the database's settings alone, and writes them on.
+(umask 077 && sed -E "s/^([A-Z_]+)=['\\"]?([^'\\" ]*)['\\"]?( .*)?\\$/\\1=\\2/" "$saved/database" > "$folder/mailcow.conf") &&
+  [ -s "$folder/mailcow.conf" ] ||
   fail "The snapshot $ID does not say how to open its database, so nothing was changed."
 
 # From here on: every port on the server itself first, and mailcow stopped.
@@ -660,18 +696,19 @@ halt() {
   ports_closed || compose down || true
   fail "$1 The restore is not finished, and mailcow's ports are only on the server itself."
 }
-rm -f "$MAILCOW_DIR/docker-compose.override.yml.restored"
+rm -f "$MAILCOW_DIR/docker-compose.override.yml.restored" "$STATE_DIR/left-out"
 tar -C "$MAILCOW_DIR" -xf "$saved/files.tar" 2>>"$LOG" ||
   halt "OpsCrew could not put back the files you added to mailcow. See $LOG."
 next=$(mktemp "$MAILCOW_DIR/.mailcow.conf.XXXXXX")
 awk -F = -v keys="$KEYS" '
   BEGIN { count = split(keys, key, " "); for (i = 1; i <= count; i++) wanted[key[i]] = 1 }
-  FNR == NR { if ($1 in wanted) saved[$1] = $0; next }
+  FILENAME == ARGV[1] { if ($1 in wanted) saved[$1] = $0; next }
   $1 in saved { if (!($1 in done)) print saved[$1]; done[$1] = 1; next }
   { print }
   END { for (i = 1; i <= count; i++) if ((key[i] in saved) && !(key[i] in done)) print saved[key[i]] }
-' "$saved/mailcow.conf" "$MAILCOW_DIR/mailcow.conf" > "$next" && chmod 600 "$next" && mv -f "$next" "$MAILCOW_DIR/mailcow.conf" ||
+' "$saved/kept" "$MAILCOW_DIR/mailcow.conf" > "$next" && chmod 600 "$next" && mv -f "$next" "$MAILCOW_DIR/mailcow.conf" ||
   halt "OpsCrew could not write mailcow's settings. Check the free disk space."
+[ -z "$left" ] || mark left-out "$left"
 set_conf closed
 # Where Docker will publish the ports is known before anything starts.
 made=yes
@@ -692,7 +729,7 @@ done
 run_tool restore 0
 tool_done "$sets" || halt "mailcow's own restore failed: $why. See $LOG."
 [ "$(sort -u "$work/asked" | grep -c .)" = 4 ] || halt "mailcow's own restore did not ask what OpsCrew expects. See $LOG."
-[ "$(conf_value DBPASS)" = "$(setting "$saved" DBPASS)" ] || halt "mailcow's own restore did not take the database's password over. See $LOG."
+[ "$(conf_value DBPASS)" = "$(setting "$folder" DBPASS)" ] || halt "mailcow's own restore did not take the database's password over. See $LOG."
 # All of it starts anew on the restored data.
 set_conf closed
 compose down --remove-orphans || halt "OpsCrew could not start mailcow again on the restored data. See $LOG."
@@ -816,9 +853,6 @@ ${there}`,
     ID: id,
     ABOUT: about,
     SAFETY: safety ?? "",
-    KEYS: RESTORED_SETTINGS.join(" "),
-    DATABASE: DATABASE_SETTINGS.join(" "),
-    SAFE_VALUE,
   });
   return {
     // Asked for by hand each time: whatever is there is replaced.

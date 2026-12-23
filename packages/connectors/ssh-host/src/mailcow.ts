@@ -135,6 +135,8 @@ export const MailcowFactsSchema = z.strictObject({
   restoring: z.strictObject({ id: z.string(), safety: z.string().optional() }).optional(),
   /** A restore set the snapshot's `docker-compose.override.yml` aside, which opened a port. */
   overrideAside: z.boolean().optional(),
+  /** The settings of the snapshot the last restore left out: their values could run as a command. */
+  settingsLeftOut: z.array(z.string()).optional(),
   /** The snapshots' files on the server, by their SHA-256 (`none`), and their hourly cron line. */
   snapshots: z
     .strictObject({
@@ -223,6 +225,7 @@ if marked installed; then echo installed=true; fi
 if marked secured; then echo secured=true; fi
 if marked restoring; then echo "restoring=$(cat "$STATE_DIR/restoring")"; fi
 if [ -f "$MAILCOW_DIR/docker-compose.override.yml.restored" ]; then echo override=aside; fi
+if marked left-out; then echo "leftout=$(cat "$STATE_DIR/left-out")"; fi
 sum_of() { if [ -f "$1" ] && [ ! -L "$1" ]; then sha256sum < "$1" | cut -d ' ' -f 1; else echo none; fi; }
 echo "snapshots=$(sum_of "$BACKUP_SCRIPT") $(sum_of "$APP_DIR/snapshot.sh") $(sum_of "$APP_DIR/offsite.env") $(crontab -u deploy -l 2>/dev/null | grep -cxF "$CRON_LINE")"
 docker ps -a --filter "label=com.docker.compose.project=$PROJECT" --format 'container={{.Label "com.docker.compose.service"}} {{.State}} {{.Status}}' 2>/dev/null || true
@@ -283,7 +286,9 @@ export function parseMailcowFacts(stdout: string): MailcowFacts {
       const [id = "", safety = "none"] = value.split(" ");
       facts.restoring = { id, ...(safety === "none" ? {} : { safety }) };
     } else if (key === "override") facts.overrideAside = true;
-    else if (key === "snapshots") {
+    else if (key === "leftout") {
+      facts.settingsLeftOut = value.split(" ").filter((name) => /^[A-Z_]+$/.test(name));
+    } else if (key === "snapshots") {
       const [backup = "none", script = "none", offsite = "none", lines = "0"] = value.split(" ");
       facts.snapshots = { backup, script, offsite, scheduled: lines === "1" };
     } else if (key === "folder" || key === "published" || key === "ports") {

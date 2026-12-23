@@ -80,6 +80,11 @@ const ServiceEntrySchema = z.union([
       .optional(),
     hostname: z.string().min(1).max(253).optional(),
     maildir: z.string().max(200).optional(),
+    /** The settings a restore can't take from it, by name, with a space between two. */
+    leftOut: z
+      .string()
+      .regex(/^[A-Z_]+( [A-Z_]+)*$/)
+      .optional(),
   }),
   z.object({ name: z.string().min(1), kind: z.string().min(1), failed: z.literal(true) }),
   z.object({ name: z.string().min(1), kind: z.string().min(1), skipped: z.literal(true) }),

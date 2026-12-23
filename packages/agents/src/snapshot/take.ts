@@ -35,6 +35,7 @@ import {
   stopOnlySizes,
 } from "./portainer";
 import { partWords } from "./restore-checks";
+import { settingsLeftOutText } from "./restore-mail-server";
 import {
   NOTHING_TAKEN,
   requireNoDeployOrMove,
@@ -336,6 +337,8 @@ async function takeOnHosts(
     const listing = await hostListing(run, host);
     listings.push(listing);
     warnNotCopied(run, listing, taken, said.get(host) ?? "");
+    const leftOut = settingsLeftOutText(listing.listing.abouts.find(({ id }) => id === taken));
+    if (leftOut !== undefined) deps.reporter.warn(leftOut);
   }
   return {
     id: taken,
