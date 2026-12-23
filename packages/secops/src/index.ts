@@ -137,11 +137,14 @@ export {
 } from "./ruby-runtime";
 export { scanDockerfile } from "./rules/config";
 export {
-  createSecretsScanner,
   holdsNpmToken,
   isNpmSettingsFile,
+  type NpmToken,
+  npmTokens,
   npmTokenVariable,
-} from "./rules/secrets";
+  yarnDocument,
+} from "./rules/npm-settings";
+export { createSecretsScanner } from "./rules/secrets";
 export { isNotApplicableReason, notApplicableDetail } from "./scan/candidates";
 export { SEVERITY_RANK } from "./scan/finding";
 export { runScan } from "./scan/run";

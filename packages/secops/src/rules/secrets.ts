@@ -15,6 +15,7 @@ import {
   readText,
   splitLines,
 } from "../scan/text";
+import { isNpmSettingsFile, npmTokens, npmTokenVariable } from "./npm-settings";
 import { scanSupabaseKeys } from "./supabase";
 
 const SOURCE = "opscrew-secrets";
@@ -313,66 +314,6 @@ function scanLines(file: string, text: string): Finding[] {
   return findings;
 }
 
-/** npm's, Yarn's and Bun's settings files, which may hold a package registry's token. */
-const NPM_SETTINGS = new Set([".npmrc", ".yarnrc.yml", "bunfig.toml", ".bunfig.toml"]);
-/**
- * A registry's credential: `//registry.example/:_authToken=…`, `_auth=…` or `_password=…` in
- * `.npmrc`, `npmAuthToken: "…"` or `npmAuthIdent: "…"` in `.yarnrc.yml`.
- */
-const NPM_TOKEN =
-  /^[^#;]*(?:\b|:)(?:_(?:authToken|auth|password)\s*=|npmAuth(?:Token|Ident)["']?\s*:)\s*["']?([^\s"'#]+)/;
-/**
- * Bun's: `token = "…"` or `password = "…"`, on a line of its own or in a registry's `{ … }`, and the
- * password in a registry's address (`https://name:password@registry.example`).
- */
-const BUN_TOKEN =
-  /(?:^|[\s,{."'])(?:token|password)["']?\s*=\s*(?:"([^"]*)"|'([^']*)')|:\/\/[^\s:@/"']*:([^\s@/"']+)@/g;
-/** The part of a line of TOML before its comment. */
-const TOML_CODE = /^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^"'#])*/;
-/** A value Bun reads from the environment: `$NPM_TOKEN`. */
-const BUN_VARIABLE = /^\$\{?\w+\}?$/;
-/** `${NAME:-…}` or `${NAME-…}`: a variable with the value to use when it is not set. */
-const NPM_FALLBACK = /^\$\{\w+:?-(.*)\}$/;
-/** Below this length a fallback is a word such as `none`, not a token. */
-const NPM_FALLBACK_MIN_LENGTH = 8;
-
-const isBunSettings = (file: string) => basename(file).endsWith("bunfig.toml");
-
-/** Whether `file` is npm's, Yarn's or Bun's settings file, by its name. */
-export function isNpmSettingsFile(file: string): boolean {
-  return NPM_SETTINGS.has(basename(file));
-}
-
-/** How `file`, a settings file ({@link isNpmSettingsFile}), names the variable NPM_TOKEN. */
-export function npmTokenVariable(file: string): string {
-  return isBunSettings(file) ? "$NPM_TOKEN" : "\${NPM_TOKEN}";
-}
-
-/** The registry credentials written in the text of a settings file, not read from a variable. */
-function npmTokens(file: string, text: string): { line: number; secret: string }[] {
-  const bun = isBunSettings(file);
-  return splitLines(text).flatMap((lineText, index) => {
-    const values = bun
-      ? [...(TOML_CODE.exec(lineText)?.[0] ?? "").matchAll(BUN_TOKEN)].map(
-          ([, double, single, inAddress]) => double ?? single ?? inAddress ?? "",
-        )
-      : [NPM_TOKEN.exec(lineText)?.[1] ?? ""];
-    return values.flatMap((value) => {
-      if (value === "" || (bun && BUN_VARIABLE.test(value))) return [];
-      const fallback = NPM_FALLBACK.exec(value)?.[1];
-      const secret = fallback ?? value;
-      const minLength = fallback === undefined ? 1 : NPM_FALLBACK_MIN_LENGTH;
-      if (secret.includes("${") || isPlaceholderValue(secret, minLength)) return [];
-      return [{ line: index + 1, secret }];
-    });
-  });
-}
-
-/** True when `text`, an npm, Yarn or Bun settings file's, has a registry's token written in it. */
-export function holdsNpmToken(file: string, text: string): boolean {
-  return npmTokens(file, text).length > 0;
-}
-
 function npmTokenFinding(file: string, line: number, secret: string): Finding {
   return createFinding({
     ruleId: "secrets/npm-registry-token",
@@ -475,11 +416,14 @@ function envFinding(context: ScanContext, file: string, text: string): Finding |
   });
 }
 
-/** Files to inspect: the project's files plus committed dotenv files hidden by `.gitignore`. */
+/**
+ * Files to inspect: the project's files plus committed dotenv and package registry settings files
+ * hidden by `.gitignore`.
+ */
 function filesToScan(context: ScanContext): string[] {
   const files = new Set(context.files);
   for (const file of context.gitTracked ?? []) {
-    if (isEnvFile(file)) files.add(file);
+    if (isEnvFile(file) || isNpmSettingsFile(file)) files.add(file);
   }
   return [...files].sort();
 }
