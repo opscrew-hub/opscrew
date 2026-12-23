@@ -258,6 +258,51 @@ describe("a cloud variable of the terminal that differs from the environment's o
     }
   });
 
+  it("is never used for a change after a provision that stopped before the output was there", async () => {
+    const env = {
+      APP_SECRET: "a-new-value",
+      AZURE_KEY_VAULT_URL: "https://kv-other.vault.azure.net",
+      GOOGLE_CLOUD_PROJECT: "another-project",
+    };
+    for (const id of ["azure", "gcp"] as const) {
+      const { deps, plan, cloud, engine, services } = await managedCloudProject(id, {
+        env,
+        outputs: {},
+        edit: withAppSecret,
+      });
+      const changes: (() => Promise<unknown>)[] = [
+        () => rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine }),
+      ];
+      if (id === "gcp") changes.push(() => takeSnapshot(deps, { services }));
+      for (const change of changes) {
+        await expect(change()).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringContaining("Nothing was changed."),
+          hint: expect.stringContaining("Finish `opscrew provision"),
+        });
+      }
+      expect(cloud.calls).toHaveLength(0);
+      expect(asks(deps)).toHaveLength(0);
+    }
+  });
+
+  it("loses to the project the plan names when the outputs name none", async () => {
+    const { deps, plan, cloud, services } = await managedCloudProject("gcp", {
+      env: { GOOGLE_CLOUD_PROJECT: "another-project" },
+      outputs: {},
+      edit: (made) =>
+        made.target.provider === "gcp"
+          ? {
+              ...made,
+              target: { ...made.target, pins: { ...made.target.pins, projectId: "shop-project" } },
+            }
+          : made,
+    });
+    await readLogs(deps, plan, { services });
+    expect(cloud.envs.map((read) => read.GOOGLE_CLOUD_PROJECT)).toEqual(["shop-project"]);
+    expect(deps.reporter.text()).toContain("another-project");
+  });
+
   it("gives a rotation the environment's own Key Vault, named in the approval and bound to it", async () => {
     const rotate = async (vault: string) => {
       const { deps, plan, cloud, engine } = await managedCloudProject("azure", {
