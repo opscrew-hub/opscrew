@@ -631,14 +631,19 @@ if [ "$SERVER_KIND" = "created" ]; then
   done
   [ "$_bad_sw" -eq 0 ] || return 1
 fi
+# The planned size, then what is open against it: a grown file or volume is larger than its mapper.
 if [ "$BACKING" = "file" ]; then
   [ -f "$TARGET" ] || return 1
-  _fsize=$(stat -c %s "$TARGET" 2>/dev/null || echo 0)
-  [ "$_fsize" -ge "$SIZE_BYTES" ] || return 1
+  _bbytes=$(stat -c %s "$TARGET" 2>/dev/null || echo 0)
+  [ "$_bbytes" -ge "$SIZE_BYTES" ] || return 1
+else
+  _bbytes=$(lsblk -bdnro SIZE "$(readlink -f "$TARGET")" 2>/dev/null || true)
+  [ -n "$_bbytes" ] && [ $((SIZE_BYTES - _bbytes)) -le "$GIB" ] || return 1
 fi
 _mbytes=$(lsblk -bdnro SIZE "$MAPPER_DEV" 2>/dev/null || true)
 _fsbytes=$(dumpe2fs -h "$MAPPER_DEV" 2>/dev/null | awk -F: '/^Block count:/ { c = $2 } /^Block size:/ { s = $2 } END { if (c > 0 && s > 0) printf "%.0f\\n", c * s }')
 [ -n "$_mbytes" ] && [ -n "$_fsbytes" ] || return 1
+[ $((_bbytes - _mbytes)) -le "$SLACK" ] || return 1
 [ $((_mbytes - _fsbytes)) -le "$SLACK" ]`;
 
   const applyBody = `${FAIL_FN}${SWAP_SAFE_FN}
@@ -727,7 +732,6 @@ fi
 
 # 3. Backing preparation (file or volume) — never reformat (SC-8104).
 attached_loop=''
-grew_backing=no
 if [ "$BACKING" = "file" ]; then
   install -d -m 0700 "${CRYPT_FILE_DIR}"
   chmod 0700 "${CRYPT_FILE_DIR}"
@@ -757,7 +761,6 @@ if [ "$BACKING" = "file" ]; then
         fail "${CRYPT_FILE_DIR} has $_avail bytes free, not enough to grow $TARGET by $_delta bytes plus 2 GiB, so OpsCrew changed nothing."
       fi
       fallocate -l "$SIZE_BYTES" "$TARGET" || { _KEY=''; fail "fallocate failed while growing $TARGET."; }
-      grew_backing=yes
     elif [ $((_cur - SIZE_BYTES)) -gt "$GIB" ]; then
       _KEY=''
       fail "$TARGET is $_cur bytes, larger than the planned $SIZE_BYTES bytes (shrinking is refused), so OpsCrew changed nothing."
@@ -768,7 +771,8 @@ if [ "$BACKING" = "file" ]; then
   if [ -z "$dev" ]; then
     dev=$(losetup --find --show --nooverlap "$TARGET") || { _KEY=''; fail "losetup could not attach $TARGET."; }
     attached_loop="$dev"
-  elif [ "$grew_backing" = yes ]; then
+  else
+    # The file may have grown in this run, or in one that stopped before this line.
     losetup -c "$dev" || { _KEY=''; fail "losetup -c could not resize loop device $dev."; }
   fi
 else
