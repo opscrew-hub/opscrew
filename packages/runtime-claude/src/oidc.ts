@@ -101,7 +101,7 @@ async function writeTokenAtomically(filePath: string, token: string, seq: number
     await chmod(tmpPath, 0o600).catch(() => {
       // Windows does not support POSIX chmod bits.
     });
-    // The rename keeps the mode, and is the last step: a token that can be read is a finished refresh.
+    // The rename keeps the mode.
     await renameWithRetry(tmpPath, filePath);
   } catch (error) {
     await rm(tmpPath, { force: true }).catch(() => {});
@@ -147,8 +147,14 @@ export async function startAnthropicOidcTokenFile(
 
   let stopped = false;
   let inFlight: Promise<void> | undefined;
+  let due = false;
   const refresh = () => {
-    if (stopped || inFlight !== undefined) return;
+    if (stopped) return;
+    if (inFlight !== undefined) {
+      // Never dropped: the new token can be read just before its refresh ends.
+      due = true;
+      return;
+    }
     inFlight = (async () => {
       try {
         const next = await fetchOnce();
@@ -164,6 +170,10 @@ export async function startAnthropicOidcTokenFile(
         );
       } finally {
         inFlight = undefined;
+        if (due) {
+          due = false;
+          refresh();
+        }
       }
     })();
   };
