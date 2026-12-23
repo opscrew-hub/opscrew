@@ -1086,20 +1086,10 @@ export interface ApplySecrets {
    */
   tailscaleAuthKey?: string;
   /**
-   * Scoped cloud controller token for an on-demand autoscaling pool (`autoscale-pool`, ADR 0042 v2):
-   * delivered only on stdin, verified against `controllerTokenSha256`, stored root-owned `0600`.
+   * The credential of an on-demand pool (`autoscale-pool`), as `poolCredentialText` writes it:
+   * delivered only on stdin and checked against the plan's `controllerTokenSha256`.
    */
   controllerToken?: string;
-  /**
-   * Dedicated OpenTofu state encryption passphrase for the on-demand pool root (`autoscale-pool`,
-   * ADR 0042 v2): never shared with the main root, delivered only on stdin, stored root-owned `0600`.
-   */
-  poolStatePassphrase?: string;
-  /**
-   * Pre-assigned static WireGuard private keys JSON for on-demand pool slots (`autoscale-pool`,
-   * ADR 0042 v2): base64-encoded on stdin, verified against `poolWgKeysSha256`, stored root-owned `0600`.
-   */
-  poolWireguardKeys?: string;
   /**
    * Host-scoped OpsCrew Managed DNS ACME DNS-01 token (`dnssrv-acme-tls`, #203): `dnssrv_acme_*`,
    * delivered only on stdin, verified against `tokenSha256`, and stored strictly in root-owned

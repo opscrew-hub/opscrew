@@ -322,11 +322,7 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
 
   // 5d2. On-demand autoscaling cloud pool (ADR 0042 D5): re-probe controller token isolation read-only
   // so resources added to the pool project after provisioning are flagged as drift.
-  const poolReprobe = await reprobeAutoscalePoolToken(
-    deps,
-    plan,
-    services.poolConnector !== undefined ? { connector: services.poolConnector } : undefined,
-  );
+  const poolReprobe = await reprobeAutoscalePoolToken(deps, plan, { pool: services.serverPool });
   if (poolReprobe?.status === "failed") {
     host = {
       ...host,

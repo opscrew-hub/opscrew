@@ -97,7 +97,7 @@ export interface ComponentStatusOptions {
     | "sharedCloudflare"
     | "github"
     | "otherApps"
-    | "poolConnector"
+    | "serverPool"
     | "provider"
   > & {
     /**
@@ -427,14 +427,9 @@ export async function componentStatusReport(
   const controllers =
     serverless || report.status === undefined || deploys.controllersOutput === undefined
       ? { lines: [] }
-      : await controllerStatusReport(
-          deps,
-          plan,
-          deploys.controllersOutput,
-          options.services?.poolConnector !== undefined
-            ? { connector: options.services.poolConnector }
-            : undefined,
-        );
+      : await controllerStatusReport(deps, plan, deploys.controllersOutput, {
+          pool: options.services?.serverPool,
+        });
   const state = await checkStateReport(deps, plan, options.services?.github);
   const termination = await emailTerminationStatusReport(
     deps,
