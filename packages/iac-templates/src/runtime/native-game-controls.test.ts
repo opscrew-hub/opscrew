@@ -778,8 +778,13 @@ describe("native controls (spec FR-9143 to FR-9146, FR-9162)", () => {
     const status = await a.socket.ask({ requestId: "status-3", action: "status" });
     expect(rconOf(status)).toMatchObject({ state: "refused" });
     expect(received).toEqual(["refused login"]);
+    // The agent's next look writes RCON's settings again; a control waits while it does.
+    a.tick();
+    await vi.waitFor(() => expect(a.stdin).toHaveLength(2));
     a.game.start = String(Number(RESTARTED) + 1);
-    expect(await a.socket.ask(ROSTER())).toMatchObject({ ok: false, code: "login-refused" });
+    await vi.waitFor(async () =>
+      expect(await a.socket.ask(ROSTER())).toMatchObject({ ok: false, code: "login-refused" }),
+    );
     expect(received).toEqual(["refused login", "refused login"]);
   });
 
