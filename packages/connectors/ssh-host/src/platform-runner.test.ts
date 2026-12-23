@@ -186,7 +186,7 @@ describe.each(PLATFORMS)("the platform-runner step (%s)", (platform) => {
       const plan = await planFor(fake, wants(fake, desired(platform)));
       const api: PlatformRunnerCalls = {
         ...platformApi(fake).api,
-        register: () => Promise.reject(new Error("the Git host said no")),
+        register: () => Promise.reject(new OpsCrewError("PROVIDER_ERROR", "the Git host said no")),
       };
       await expect(applyApproved(fake, plan, { platformRunner: api })).rejects.toThrow(
         "the Git host said no",
