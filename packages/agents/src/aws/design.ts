@@ -28,11 +28,7 @@ import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { designWorkers } from "../design/components";
 import { withManagedApp } from "../design/managed-app";
-import {
-  managedPhpBuild,
-  managedPhpNotes,
-  planPhpFieldsNotUsed,
-} from "../design/managed-php";
+import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";

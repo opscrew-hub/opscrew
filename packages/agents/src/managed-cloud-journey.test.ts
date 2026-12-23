@@ -339,8 +339,6 @@ describe.each(MANAGED_CLOUDS)("an app designed and provisioned on %s (#540)", (i
     expect(await readFile(file, "utf8")).toBe(before);
     const again = await runDesign(deps, { optionId: `${id}-balanced` });
     expect(again.plan.app.env).toContainEqual(own);
-    expect(CLOUD_FACTS[id].compute).toBe(
-      (again.plan.target as { compute?: string }).compute,
-    );
+    expect(CLOUD_FACTS[id].compute).toBe((again.plan.target as { compute?: string }).compute);
   });
 });

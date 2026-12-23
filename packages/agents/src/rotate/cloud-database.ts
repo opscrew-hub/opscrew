@@ -5,11 +5,11 @@
  * a database whose password the user, or another computer, set comes to have one kept here.
  */
 import { posix, resolve } from "node:path";
-import { canonicalJson, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import type { IacEngine } from "@opscrew/contracts";
+import { canonicalJson, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { type DeployPlan, readOptionalArtifact } from "@opscrew/plan-schema";
-import { awsValueStore } from "../aws/provision";
 import { loadAwsPlugin, requireAwsTarget, resolveAwsConnector } from "../aws/loader";
+import { awsValueStore } from "../aws/provision";
 import { loadAzurePlugin, resolveAzureConnector } from "../azure/loader";
 import { azureValueStore } from "../azure/provision";
 import type { PhaseDeps } from "../context";
@@ -21,8 +21,8 @@ import {
   recordManagedValues,
   storeManagedValues,
 } from "../provision/managed-values";
-import { requestApproval } from "../shared/approvals";
 import { changeGenerated } from "../shared/app-secrets";
+import { requestApproval } from "../shared/approvals";
 import { chooseEngine } from "../shared/engine";
 import { readOwnId } from "../shared/managed-address";
 import {
@@ -33,11 +33,7 @@ import {
   requireManagedAccount,
   requireSameAccount,
 } from "../shared/managed-cloud";
-import {
-  MANAGED_DATABASE,
-  managedAddresses,
-  managedAppServices,
-} from "../shared/managed-services";
+import { MANAGED_DATABASE, managedAddresses, managedAppServices } from "../shared/managed-services";
 import type { CloudRotation } from "./cloud";
 import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
 
@@ -65,7 +61,10 @@ async function cloudStore(deps: PhaseDeps, plan: DeployPlan, engine: IacEngine) 
   if (provider === "aws") {
     const plugin = await loadAwsPlugin(deps, {});
     const connector = resolveAwsConnector(plugin, deps, {});
-    return { plugin, store: awsValueStore(deps, { plan, target: requireAwsTarget(plan), connector }) };
+    return {
+      plugin,
+      store: awsValueStore(deps, { plan, target: requireAwsTarget(plan), connector }),
+    };
   }
   if (provider === "azure") {
     const plugin = await loadAzurePlugin(deps, {});

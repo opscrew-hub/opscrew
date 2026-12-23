@@ -119,7 +119,9 @@ export async function withManagedApp(
 /** `changes` as far as an earlier plan has them done. */
 function withStatuses(changes: CodeChange[], earlier: DeployPlan | undefined): CodeChange[] {
   return changes.map((change) => {
-    const before = earlier?.codeChanges.find(({ id, path }) => id === change.id && path === change.path);
+    const before = earlier?.codeChanges.find(
+      ({ id, path }) => id === change.id && path === change.path,
+    );
     return before === undefined ? change : { ...change, status: before.status };
   });
 }
@@ -135,7 +137,10 @@ function managedAppVariables(input: ManagedAppInput): AppEnv {
   );
   const read = { ...plan, app: { ...plan.app, env: [...env.values()] } };
   const secret = "\u0000secret\u0000";
-  for (const [name, value] of serviceAppVariables(withManagedServices(read, services), () => secret)) {
+  for (const [name, value] of serviceAppVariables(
+    withManagedServices(read, services),
+    () => secret,
+  )) {
     env.set(name, { name, secret: value.includes(secret), source: "derived" });
   }
   return [...env.values()];

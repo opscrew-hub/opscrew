@@ -209,9 +209,13 @@ export async function gatherManagedValues(
         `${text} here${stored === undefined ? `, and OpsCrew can't tell whether ${plugin.displayName} has ${one ? "it" : "them"}` : ""}. The app needs ${one ? "it" : "them"} to start.`,
       );
     } else {
-      throw new OpsCrewError("INVALID_INPUT", `${text}, and the app needs ${one ? "it" : "them"}. Nothing was changed.`, {
-        hint: `Run \`${input.again}\` in a terminal to type ${one ? "it" : "them"} in, or put NAME=value lines in a file and name it in OPSCREW_APP_ENV_FILE. If the app can do without ${one ? "it" : "one"}, set \`optional: true\` on it under app.env in opscrew/plan.yaml.`,
-      });
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `${text}, and the app needs ${one ? "it" : "them"}. Nothing was changed.`,
+        {
+          hint: `Run \`${input.again}\` in a terminal to type ${one ? "it" : "them"} in, or put NAME=value lines in a file and name it in OPSCREW_APP_ENV_FILE. If the app can do without ${one ? "it" : "one"}, set \`optional: true\` on it under app.env in opscrew/plan.yaml.`,
+        },
+      );
     }
   }
   if (held.length > 0) {
@@ -378,7 +382,8 @@ export async function managedDatabaseValues(
     if (value === undefined) return [];
     const placed = atManagedAddress(name, value, at, rules);
     const database =
-      splitSettingOf(name)?.service === "database" || (placed !== value && value.includes(password));
+      splitSettingOf(name)?.service === "database" ||
+      (placed !== value && value.includes(password));
     return database && typeof placed === "string" ? [{ name, value: placed }] : [];
   });
 }

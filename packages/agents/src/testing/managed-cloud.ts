@@ -301,7 +301,16 @@ export async function managedCloudProject(
   id: ManagedCloudProviderId,
   options: ManagedCloudProjectOptions = {},
 ): Promise<ManagedCloudProject> {
-  const { setFlags, edit, cloud: answers, outputs, deployed, appServices, facts, ...rest } = options;
+  const {
+    setFlags,
+    edit,
+    cloud: answers,
+    outputs,
+    deployed,
+    appServices,
+    facts,
+    ...rest
+  } = options;
   const deps = await createTestPhaseDeps(rest);
   await writeArtifact("architecture", deps.paths.files.architecture, {
     ...ARCHITECTURE,

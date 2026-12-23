@@ -153,8 +153,7 @@ export function atManagedAddress(
   }
   if (host === MANAGED_CACHE && rules.managed.cache !== undefined) {
     if (cache === undefined) return undefined;
-    const login =
-      cache.password === undefined ? "" : `:${encodeURIComponent(cache.password)}@`;
+    const login = cache.password === undefined ? "" : `:${encodeURIComponent(cache.password)}@`;
     // The database's number, which a job library's own address may name.
     const rest = value.slice(url?.[0].length ?? 0);
     return `${tls ? "rediss" : "redis"}://${login}${cache.host}:${cache.port}${rest}`;

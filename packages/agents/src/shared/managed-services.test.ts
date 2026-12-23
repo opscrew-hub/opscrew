@@ -66,7 +66,8 @@ describe("the cloud's database and cache as the app's services (#540)", () => {
 
   it("gives the app its own address, with the scheme the cloud serves", () => {
     const known = { appUrl: "https://shop.a.run.app" };
-    const place = (name: string, value: string) => atManagedAddress(name, value, known, { managed });
+    const place = (name: string, value: string) =>
+      atManagedAddress(name, value, known, { managed });
     expect(place("APP_URL", `http://${MANAGED_APP_HOST}`)).toBe("https://shop.a.run.app");
     expect(place("ALLOWED_HOSTS", MANAGED_APP_HOST)).toBe("shop.a.run.app");
   });

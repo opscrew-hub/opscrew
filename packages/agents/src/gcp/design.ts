@@ -22,11 +22,7 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { withManagedApp } from "../design/managed-app";
-import {
-  managedPhpBuild,
-  managedPhpNotes,
-  planPhpFieldsNotUsed,
-} from "../design/managed-php";
+import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
