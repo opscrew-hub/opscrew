@@ -815,6 +815,68 @@ describe.runIf(SH_AVAILABLE)(
       expect(res.actions).toEqual([]);
     });
 
+    /** A line of actions.log, as the controller writes it. */
+    const logLine = (action: string, time: string) =>
+      `{"time":"${time}","controller":"crash-loop","recipeHash":"${"e".repeat(64)}","action":"${action}","reason":"x","alertOwner":true,"holder":"inv-0"}\n`;
+    const LOG = ".controllers/actions.log";
+    const ALERTED = ".controllers/crash-loop.alerted";
+
+    it("closes an alert that pauses nothing once, when a later release passes its health checks", async () => {
+      for (const action of [
+        "stop-schema-unknown",
+        "stop-invalid-target",
+        "already-rolled-back",
+        "refused-decision",
+      ]) {
+        const res = await runCrashLoopFixture({
+          restartCount: 0,
+          files: { [LOG]: logLine(action, "2026-10-12T10:00:30Z"), [ALERTED]: "key\n" },
+        });
+        expect(res.status, res.stderr).toBe(0);
+        expect(res.actions).toHaveLength(2);
+        expect(res.actions[1]).toMatchObject({
+          controller: "crash-loop",
+          action: "resolved",
+          alertOwner: false,
+          holder: "inv-test-1",
+        });
+        // The same alert is said again should it come back.
+        expect(existsSync(join(res.ctrlDir, "crash-loop.alerted"))).toBe(false);
+        expect(res.runAgain().actions).toHaveLength(2);
+      }
+    });
+
+    it("keeps an alert open for the release it is about, for a rollback, and while disarmed", async () => {
+      const cases: FixtureRunOptions[] = [
+        // The release this alert is about finished before it.
+        { files: { [LOG]: logLine("stop-schema-unknown", "2026-10-12T10:01:30Z") } },
+        { files: { [LOG]: logLine("rollback-once", "2026-10-12T10:00:30Z") } },
+        { files: { [LOG]: logLine("rollback-failed", "2026-10-12T10:00:30Z") } },
+        { files: { [LOG]: logLine("disarmed", "2026-10-12T10:00:30Z") } },
+        ...["stop-schema-unknown", "recipe-changed"].map((action) => ({
+          files: { [LOG]: logLine(action, "2026-10-12T10:00:30Z") },
+          state: { armed: false, disarmed: true, rolledBackReleases: [PREVIOUS_DIGEST] },
+        })),
+      ];
+      for (const options of cases) {
+        const res = await runCrashLoopFixture({ restartCount: 0, ...options });
+        expect(res.status, res.stderr).toBe(0);
+        expect([options, res.actions.length]).toEqual([options, 1]);
+      }
+    });
+
+    it("closes a recipe-changed alert once, when the recipe matches again, also with no new release", async () => {
+      const res = await runCrashLoopFixture({
+        release: null,
+        files: { [LOG]: logLine("recipe-changed", "2026-10-12T10:00:30Z"), [ALERTED]: "key\n" },
+      });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.actions).toHaveLength(2);
+      expect(res.actions[1]).toMatchObject({ action: "resolved", alertOwner: false });
+      expect(existsSync(join(res.ctrlDir, "crash-loop.alerted"))).toBe(false);
+      expect(res.runAgain().actions).toHaveLength(2);
+    });
+
     it("deduplicates repeated alert lines across consecutive 30s ticks", async () => {
       const first = await runCrashLoopFixture({
         restartCount: 4,
@@ -926,7 +988,7 @@ describe.runIf(SH_AVAILABLE)(
       });
     });
 
-    it("rearm script acquires .start.lock, removes paused/alerted markers, and clears disarmed while preserving rolledBackReleases and actions.log", async () => {
+    it("rearm script acquires .start.lock, removes paused/alerted markers, clears disarmed while preserving rolledBackReleases, and adds a resumed line to actions.log", async () => {
       const root = await tempDir("opscrew-crash-loop-rearm-");
       const binDir = join(root, "bin");
       const flockLog = join(root, "flock.log");
@@ -943,7 +1005,9 @@ describe.runIf(SH_AVAILABLE)(
         join(ctrlDir, "crash-loop.state.json"),
         `${JSON.stringify({ disarmed: true, disarmedReason: "rolled back", rolledBackReleases: [CURRENT_DIGEST] })}\n`,
       );
-      writeFileSync(join(ctrlDir, "actions.log"), '{"action":"rollback-once"}\n');
+      const autoscale = `{"time":"2026-10-12T10:03:00Z","controller":"autoscale","recipeHash":"${"f".repeat(64)}","action":"scale-out","reason":"x","holder":"inv-1"}\n`;
+      const before = `${logLine("rollback-once", "2026-10-12T10:02:00Z")}${autoscale}`;
+      writeFileSync(join(ctrlDir, "actions.log"), before);
 
       const rearmStep = planCrashLoopRearm({ app: "shop" }).steps[0];
       if (rearmStep === undefined) throw new Error("expected rearm step");
@@ -975,9 +1039,19 @@ describe.runIf(SH_AVAILABLE)(
         disarmed: false,
         rolledBackReleases: [CURRENT_DIGEST],
       });
-      expect(readFileSync(join(ctrlDir, "actions.log"), "utf8")).toBe(
-        '{"action":"rollback-once"}\n',
-      );
+      const after = readFileSync(join(ctrlDir, "actions.log"), "utf8");
+      expect(after.startsWith(before)).toBe(true);
+      const added = after.slice(before.length).trimEnd().split("\n");
+      expect(added).toHaveLength(1);
+      expect(JSON.parse(added[0] ?? "")).toEqual({
+        time: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
+        controller: "crash-loop",
+        recipeHash: "e".repeat(64),
+        action: "resumed",
+        reason: expect.any(String),
+        alertOwner: false,
+        holder: "rollback-resume",
+      });
     });
   },
 );

@@ -495,6 +495,12 @@ function applyPart(
   const res = spawnSync("sh", ["-s"], {
     input: script
       .slice(0, end)
+      // Of the files it writes as root, only the recipe is there afterwards.
+      .replace(
+        /^write_b64 "\$RECIPE_FILE".*$/m,
+        'printf %s "$RECIPE_B64" | base64 -d > "$RECIPE_FILE"',
+      )
+      .replace(/^ *write_b64 .*$/gm, ":")
       .replace(path, `PATH='${posix(join(fleet.root, "bin"))}':/usr/bin:/bin`)
       .replace(/^IFS= read -r RECIPE_B64$/m, `RECIPE_B64='${recipe}'`)
       .replace(/^IFS= read -r .*$/gm, "")
@@ -1063,6 +1069,61 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
         rmSync(join(fleet.root, "apps/shop", file));
         rmSync(join(fleet.root, "apps/shop/.crypt"), { recursive: true, force: true });
       }
+    },
+    SLOW,
+  );
+
+  it(
+    "closes the last alert of what the new recipe no longer scales, and no other",
+    async () => {
+      const both = { ...WEB, workers: workersOf([{}, { worker: "reports", copies: ["r-2"] }]) };
+      const webAndMailer = { ...WEB, workers: workersOf() };
+      const { workers } = both;
+      const line = (holder: string, alert = true) =>
+        `{"time":"2026-10-12T10:00:00Z","controller":"autoscale","recipeHash":"${"e".repeat(64)}","action":"refused-state","reason":"x","holder":"${holder}"${alert ? ',"alertOwner":true' : ""}}\n`;
+      const other = `{"time":"2026-10-12T10:01:00Z","controller":"crash-loop","recipeHash":"${"f".repeat(64)}","action":"disarmed","reason":"x","alertOwner":true,"holder":"i"}\n`;
+      const installed = 'docker image inspect "$NODE_IMAGE"';
+      const removed = 'if [ "$SHARED" = yes ]; then';
+      const cases: [string, string, DesiredAutoscale | undefined, string | undefined][] = [
+        ["a dropped worker's", line("i:reports"), webAndMailer, "host-plan:reports"],
+        ["all workers dropped", line("i:mailer"), WEB, "host-plan:mailer"],
+        [
+          "the web's",
+          line("i"),
+          DesiredAutoscaleSchema.parse({ ...workersOnly(), workers }),
+          "host-plan",
+        ],
+        ["another worker's", line("i:mailer"), webAndMailer, undefined],
+        ["the web's, still scaled", line("i"), webAndMailer, undefined],
+        ["closed already", line("i:reports") + line("i:reports", false), webAndMailer, undefined],
+        ["everything goes", line("i:mailer"), undefined, "host-plan:mailer"],
+      ];
+      for (const [name, log, next, holder] of cases) {
+        const fleet = await Fleet.create(both);
+        fleet.write("apps/shop/.controllers/actions.log", log + other);
+        applyPart(fleet, next, next === undefined ? removed : installed);
+        const added = fleet.actions.slice(log.trimEnd().split("\n").length + 1);
+        expect([name, added]).toEqual([
+          name,
+          holder === undefined
+            ? []
+            : [
+                {
+                  time: expect.any(String),
+                  controller: "autoscale",
+                  recipeHash: "e".repeat(64),
+                  action: "resolved",
+                  reason: expect.any(String),
+                  holder,
+                  alertOwner: false,
+                },
+              ],
+        ]);
+      }
+      // Without a log there is nothing to close, and none is made.
+      const fresh = await Fleet.create(both);
+      applyPart(fresh, webAndMailer, installed);
+      expect(existsSync(join(fresh.ctrl, "actions.log"))).toBe(false);
     },
     SLOW,
   );
