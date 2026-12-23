@@ -64,6 +64,7 @@ import { tokenFirstSeen } from "../rotate/record-tokens";
 import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import {
   type AppEnvironment,
+  type AssembleAppEnvOptions,
   assembleAppEnv,
   copyServerAppEnv,
   dotenvLine,
@@ -215,6 +216,8 @@ export async function buildAppEnvironment(
      * does not stop: it is that rotation.
      */
     rotating?: true;
+    /** The app's cloud keeps its values (`AssembleAppEnvOptions.store`). */
+    store?: AssembleAppEnvOptions["store"];
   } = {},
 ): Promise<AppEnvironment> {
   // Provision may have changed the infrastructure already, but not the values.
@@ -277,6 +280,7 @@ export async function buildAppEnvironment(
     ...(previous ? { previous } : {}),
     ...(options.storage !== undefined ? { storage: options.storage } : {}),
     ...(options.storageServer !== undefined ? { storageServer: options.storageServer } : {}),
+    ...(options.store !== undefined ? { store: options.store } : {}),
     ...(recorded !== undefined
       ? { kept: { ...recorded.app, ...recorded.build }, hasRecordedValues: true }
       : {}),
@@ -308,6 +312,7 @@ export async function buildAppEnvironment(
     `${JSON.stringify({ ...environment.generated, ...kept })}\n`,
   );
   await registerAppSecrets(deps, plan, environment);
+  if (options.store !== undefined) return environment;
   if (options.portainer === true) reportUnsetStackVariables(deps, environment);
   else reportUnsetVariables(deps, environment);
   return environment;

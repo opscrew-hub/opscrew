@@ -3,9 +3,10 @@
  * #531): the cloud's name, whether the app is deployed there, its account's check and the plain
  * refusal of what OpsCrew doesn't do there.
  */
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type {
+  IacEngine,
   ManagedCloudConnector,
   ManagedCloudProviderDefinition,
   ManagedCloudProviderId,
@@ -171,7 +172,7 @@ export async function requireManagedAccess(
 }
 
 /** {@link requireManagedAccess} for a change, whose approval names the account: it must be known. */
-async function requireManagedAccount(
+export async function requireManagedAccount(
   deps: Pick<PhaseDeps, "redactor" | "reporter">,
   plugin: Pick<ManagedCloudProviderDefinition, "id" | "credentials">,
   connector: Pick<ManagedCloudConnector, "verifyCredentials">,
@@ -429,6 +430,22 @@ export async function writeManagedSecrets(
       },
     );
   }
+}
+
+/**
+ * The outputs of the app's last apply, before this run changes anything: empty without a local
+ * `terraform.tfstate` (none yet, or a remote backend).
+ */
+export async function previousOutputs(
+  engine: Pick<IacEngine, "output">,
+  infraDir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<Record<string, unknown>> {
+  const exists = await stat(join(infraDir, "terraform.tfstate")).then(
+    (info) => info.isFile(),
+    () => false,
+  );
+  return exists ? await engine.output(infraDir, { env }) : {};
 }
 
 /**

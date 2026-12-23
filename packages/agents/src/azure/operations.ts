@@ -30,6 +30,7 @@ import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
+import { managedStoreNames } from "../provision/managed-values";
 import { addressUrl, readManagedAddress, readOwnId } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -231,6 +232,9 @@ export async function runAzureDrift(
 ): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAzurePlugin(deps, options);
+  const connector = resolveAzureConnector(plugin, deps, options);
+  await requireManagedAccess(deps, plugin, connector);
+  const secretNames = await managedStoreNames(deps, plan, connector, target.region);
   /** The files with the domain bound or not: provision binds it once its records are in DNS. */
   const render = (rendered: AzureTarget) =>
     plugin.renderHcl({
@@ -242,12 +246,11 @@ export async function runAzureDrift(
       githubRepo: options.githubRepo,
       branch: plan.cicd.branch,
       containerPort: requireWebProcess(plan, "the Azure render").port,
-      secretNames: plan.app.env.filter((v) => v.secret).map((v) => v.name),
+      secretNames,
       ...managedRenderInputs(plan),
     });
 
   const renders = [target, withBinding(target, false), withBinding(target, true)].map(render);
-  await requireManagedAccess(deps, plugin, resolveAzureConnector(plugin, deps, options));
   return managedDrift(deps, { plan, engine: options.engine, renders });
 }
 

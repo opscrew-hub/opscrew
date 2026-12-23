@@ -51,11 +51,20 @@ import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
+import {
+  gatherManagedValues,
+  hasManagedValues,
+  type ManagedStore,
+  managedBuildInputs,
+  managedValuesText,
+  storeManagedValues,
+} from "../provision/managed-values";
 import { deploymentRenderContext, readRequirements } from "../provision/render";
+import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { provisionCommand, writeManagedSecrets } from "../shared/managed-cloud";
+import { previousOutputs, provisionCommand } from "../shared/managed-cloud";
 import {
   type ManagedDnsRecord,
   type ManagedDnsZone,
@@ -91,6 +100,11 @@ export interface RunAwsProvisionOptions extends AwsPluginOptions {
    * written out-of-band AFTER the approved apply to where the compute reads them (never in state).
    */
   readonly secrets?: readonly AwsAppSecretValue[];
+  /**
+   * How provision asks for the app's values (issue #540). Without it, `secrets` are written as they
+   * are and nothing is gathered. An ec2-compose host's values go with its deploy secrets instead.
+   */
+  readonly valueServices?: Pick<ProvisionServices, "askEnv" | "askEnvBatch">;
   /** The domain's Cloudflare zone, required when the plan's DNS is on Cloudflare. */
   readonly cloudflare?: ManagedDnsZone;
   /** Optional custom AWS endpoint URL (e.g., `http://localhost:4566` for `floci`). */
@@ -160,7 +174,7 @@ export function awsSecretBundleName(plan: DeployPlan, environment: string): stri
  * The store writes of the app's secret values, where the AWS plugin's compute reads them: an SSM
  * `SecureString` parameter `/opscrew/<app>/<env>/<NAME>` each, or with the Secrets Manager bundle
  * one JSON secret `opscrew/<app>/<env>/app-env` holding them all. Refuses a value for a variable
- * the plan doesn't mark secret (the app would never get it). The bundle is written whole: from
+ * that isn't among `names` (the plan's secrets; the app would never get it). The bundle is written whole: from
  * `current` (its JSON now, on rotation) with only these keys changed, or else from these values,
  * which must then hold every one of the app's secrets.
  */
@@ -170,9 +184,9 @@ export function awsSecretWrites(
   environment: string,
   values: readonly AwsAppSecretValue[],
   current?: Readonly<Record<string, string>>,
+  names: readonly string[] = awsSecretNames(plan),
 ): ManagedCloudSecretWrite[] {
   if (values.length === 0) return [];
-  const names = awsSecretNames(plan);
   const undeclared = values.filter((v) => !names.includes(v.name)).map((v) => v.name);
   if (undeclared.length > 0) {
     const one = undeclared.length === 1;
@@ -376,22 +390,6 @@ async function recordOidcProvider(
   return recorded;
 }
 
-/**
- * The outputs of the app's last apply, before this run changes anything: empty without a local
- * `terraform.tfstate` (none yet, or a remote backend).
- */
-async function previousOutputs(
-  engine: IacEngine,
-  infraDir: string,
-  env: Readonly<Record<string, string | undefined>>,
-): Promise<Record<string, unknown>> {
-  const exists = await stat(path.join(infraDir, "terraform.tfstate")).then(
-    (info) => info.isFile(),
-    () => false,
-  );
-  return exists ? await engine.output(infraDir, { env }) : {};
-}
-
 /** Looks up a name's CNAME targets in public DNS (`node:dns/promises`'s `resolveCname`). */
 export type CnameLookup = (name: string) => Promise<string[]>;
 
@@ -560,6 +558,82 @@ export function waitedValidationNames(planJson: unknown): string[] {
     names.push(after.data.domain_name, ...(after.data.subject_alternative_names ?? []));
   }
   return names;
+}
+
+/** Where the app's values go. */
+const STORE = "AWS Secrets Manager or SSM Parameter Store";
+
+/** The app's own address without a domain: plain HTTP only at the load balancer itself. */
+function awsAppUrl(
+  target: AwsTarget,
+  outputs: Readonly<Record<string, unknown>>,
+): string | undefined {
+  const { app_endpoint: address } = outputs;
+  if (typeof address !== "string" || address === "") return undefined;
+  if (address.includes("://")) return address;
+  const plain =
+    target.compute !== "lambda-web" &&
+    target.components.edge?.service !== AWS_CLOUDFRONT_EDGE_SERVICE;
+  return `${plain ? "http" : "https"}://${address}`;
+}
+
+/**
+ * The Secrets Manager bundle's JSON now, each value hidden from anything OpsCrew prints;
+ * `undefined` before its first value.
+ */
+export async function awsBundleValues(
+  deps: Pick<PhaseDeps, "redactor">,
+  connector: Pick<ManagedCloudConnector, "readSecret">,
+  region: string,
+  name: string,
+): Promise<Record<string, string> | undefined> {
+  const text = await connector.readSecret?.({ region, name });
+  if (text === undefined) return undefined;
+  const parsed = z.record(z.string(), z.string()).safeParse(parseJson(text));
+  if (!parsed.success) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${name} doesn't hold the app's secrets as a JSON object of text values, so OpsCrew can't change some of them without losing the others, and left it as it is.`,
+    );
+  }
+  for (const [key, value] of Object.entries(parsed.data)) deps.redactor.addLiteral(value, key);
+  return parsed.data;
+}
+
+/** Where the app's values go: SSM's parameters, or the bundle with its other keys as they are. */
+export function awsValueStore(
+  deps: Pick<PhaseDeps, "redactor" | "paths">,
+  input: { plan: DeployPlan; target: AwsTarget; connector: ManagedCloudConnector },
+): ManagedStore {
+  const { plan, target, connector } = input;
+  const { region } = target;
+  const { environment } = deps.paths;
+  return {
+    provider: "aws",
+    connector,
+    region,
+    store: STORE,
+    writes: async (list) => {
+      const names = list.map(({ name }) => name);
+      const current = awsSecretsBundled(target)
+        ? ((await awsBundleValues(
+            deps,
+            connector,
+            region,
+            awsSecretBundleName(plan, environment),
+          )) ?? {})
+        : undefined;
+      return awsSecretWrites(plan, target, environment, list, current, names);
+    },
+  };
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 /** The host's public address among the outputs, when they name one. */
@@ -856,9 +930,11 @@ export async function runAwsProvision(
   const secretValues = ec2Compose ? [] : (options.secrets ?? []);
   // Each value is hidden from anything OpsCrew prints from here on.
   for (const secret of secretValues) deps.redactor.addLiteral(secret.value, secret.name);
-  const secretWrites = awsSecretWrites(plan, target, deps.paths.environment, secretValues);
+  const gathers = options.valueServices !== undefined && !ec2Compose;
+  // Checks the names of the values given before anything else.
+  if (!gathers) awsSecretWrites(plan, target, deps.paths.environment, secretValues);
   const unset = awsSecretNames(plan).filter((name) => !secretValues.some((v) => v.name === name));
-  if (unset.length > 0 && options.planOnly !== true && !ec2Compose) {
+  if (unset.length > 0 && options.planOnly !== true && !ec2Compose && !gathers) {
     deps.reporter.info(
       `No value given for ${unset.join(", ")} (from the environment variable of the same name), so OpsCrew writes none: AWS keeps any value stored before, and the app needs one before it starts.`,
     );
@@ -875,6 +951,20 @@ export async function runAwsProvision(
       { hint: plugin.credentials.instructions },
     );
   }
+
+  const again = await provisionCommand(deps);
+  const values = await gatherManagedValues(deps, {
+    plan,
+    plugin,
+    connector,
+    region: target.region,
+    appUrl: (outputs) => awsAppUrl(target, outputs),
+    planOnly: options.planOnly === true,
+    ...(gathers ? { services: options.valueServices } : { secrets: secretValues }),
+    again,
+  });
+  /** The names both renders attach: an ec2-compose host's go with its deploy. */
+  const secretNames = ec2Compose ? awsSecretNames(plan) : values.names;
 
   const endpointUrl = options.endpointUrl ?? deps.env.AWS_ENDPOINT_URL;
   const appImage = await awsAppImage(connector, plan, target, deps.paths.environment);
@@ -929,7 +1019,7 @@ export async function runAwsProvision(
     branch: plan.cicd.branch,
     containerPort: web.port,
     healthPath: web.healthPath,
-    secretNames: awsSecretNames(plan),
+    secretNames,
     workers: awsWorkers(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
     ...(appImage === undefined ? {} : { appImage }),
@@ -957,7 +1047,8 @@ export async function runAwsProvision(
         branch: plan.cicd.branch,
         containerPort: web.port,
         healthPath: web.healthPath,
-        secretNames: awsSecretNames(plan),
+        secretNames,
+        ...managedBuildInputs(plan, values),
         workers: awsWorkers(plan),
         ...managedRenderInputs(plan),
         imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "ecr",
@@ -1143,9 +1234,9 @@ export async function runAwsProvision(
     };
   }
 
-  // Secret values are written only after an approved apply, so with secrets the plan is asked
-  // and applied even when it changes nothing.
-  if (planChangesNothing(planSummary) && secretWrites.length === 0) {
+  // The app's values are written only after an approved apply, so with one to write the plan is
+  // asked and applied even when it changes nothing.
+  if (planChangesNothing(planSummary) && !(await hasManagedValues(values, previous))) {
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
     const recorded = await recordOidcProvider(deps, plan, target, createOidcProvider);
     await recordValidatedNames(deps, recorded, rendered);
@@ -1174,7 +1265,7 @@ export async function runAwsProvision(
     ? `${plan.app.name}-${deps.paths.environment}`
     : plan.app.name;
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${await managedValuesText(values, previous, STORE)}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
@@ -1226,24 +1317,22 @@ export async function runAwsProvision(
     }
   }
 
-  let writtenSecretNames: readonly string[] = [];
-  if (secretWrites.length > 0) {
-    deps.reporter.step(
-      `Writing ${options.secrets?.length ?? 0} secret(s) out-of-band to AWS Secrets Manager / SSM (never stored in Terraform state)`,
-    );
-    writtenSecretNames = await writeManagedSecrets(deps, {
-      provider: "aws",
-      connector,
-      region: target.region,
-      store: "AWS Secrets Manager or SSM Parameter Store",
-      writes: secretWrites,
-      names: secretValues.map((secret) => secret.name),
-      action: "aws-secrets-write",
-      hash: planSummary.planHash,
-      detail: (done) => `Wrote ${done.length} secret(s) out-of-band: ${done.join(", ")}`,
-      again: await provisionCommand(deps),
-    });
-  }
+  const writtenSecretNames = await storeManagedValues(deps, {
+    ...(gathers
+      ? awsValueStore(deps, { plan, target, connector })
+      : {
+          provider: "aws",
+          connector,
+          region: target.region,
+          store: STORE,
+          writes: (list) => awsSecretWrites(plan, target, deps.paths.environment, list),
+        }),
+    values,
+    outputs: applyResult.outputs,
+    action: "aws-secrets-write",
+    hash: planSummary.planHash,
+    again,
+  });
 
   deps.reporter.success(
     `Applied AWS plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,

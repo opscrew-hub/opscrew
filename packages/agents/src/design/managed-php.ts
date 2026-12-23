@@ -255,21 +255,14 @@ export function requireManagedPhpTarget(
   };
 }
 
-/** What {@link managedPhpNotes} reads: {@link ManagedPhpInput} and the design's domain. */
-export interface ManagedPhpNotesInput extends ManagedPhpInput {
-  /** The domain the interview answered, when there is one. */
-  readonly domain?: string;
-}
-
 /**
  * A managed design's PHP checks (T8309): {@link requireManagedPhpTarget}, then design's notes on
  * them: the request timeout the compute lowered the 60-second default to, with the figures; for
  * PHP-FPM, Swoole and RoadRunner a stop grace shorter than the user's request timeout plus the 2
- * seconds they need (a request in flight is then cut off when the app is replaced); and for Symfony
- * without a domain, that the user supplies `DEFAULT_URI`.
+ * seconds they need (a request in flight is then cut off when the app is replaced).
  * @throws OpsCrewError as {@link requireManagedPhpTarget} does.
  */
-export function managedPhpNotes(input: ManagedPhpNotesInput): {
+export function managedPhpNotes(input: ManagedPhpInput): {
   lines: string[];
   warnings: string[];
   /** {@link requireManagedPhpTarget}'s result: undefined when the build sets no PHP field. */
@@ -317,21 +310,6 @@ export function managedPhpNotes(input: ManagedPhpNotesInput): {
       );
     }
   }
-  const domain = input.domain?.trim();
-  if (
-    input.facts.frameworks.some((framework) => framework.name === "symfony") &&
-    (domain === undefined || domain === "")
-  ) {
-    const title = row?.title ?? CLOUD_TITLES[input.cloud];
-    // On AWS and Google Cloud a value reaches the app only as a secret; on Azure none does.
-    const yours =
-      input.cloud === "azure"
-        ? "OpsCrew passes no value of yours to an app on Azure, so the domain is the way to set it there."
-        : "Or, after the first deploy, give DEFAULT_URI that URL as one of the app's secrets: set secret: true on DEFAULT_URI in app.env of opscrew/plan.yaml, set DEFAULT_URI to the URL in the environment you run `npx opscrew provision` from, and run it again.";
-    warnings.push(
-      `You supply DEFAULT_URI, the app's address Symfony's router reads: OpsCrew fills it only from a domain, and on ${title} the service's URL is known only once it runs. Give the app a domain in \`opscrew interview\` and run \`opscrew design\` again, and OpsCrew fills DEFAULT_URI and APP_ENV=prod. ${yours}`,
-    );
-  }
   return { lines, warnings, ...(timeout === undefined ? {} : { timeout }) };
 }
 
@@ -370,8 +348,8 @@ function refuse(target: string, reason: string, hint: string): OpsCrewError {
 
 /**
  * The managed computes whose containers take the app's plain environment variables (the
- * renderers' `appEnv`): those of {@link MANAGED_PHP_TARGETS}, and ECS on EC2. Design derives
- * Symfony's `DEFAULT_URI` and `APP_ENV` only there.
+ * renderers' `appEnv`): those of {@link MANAGED_PHP_TARGETS}, and ECS on EC2. The others read them
+ * from the cloud's secret store, with the user's own (#540).
  */
 export const MANAGED_ENV_COMPUTES: Readonly<Record<ManagedPhpCloud, readonly string[]>> = {
   aws: ["ecs-fargate", "ecs-ec2"],
@@ -381,30 +359,16 @@ export const MANAGED_ENV_COMPUTES: Readonly<Record<ManagedPhpCloud, readonly str
 
 /**
  * The plan's variables `env` with Symfony's `APP_ENV` and `DEFAULT_URI` as a managed design plans
- * them (T8311): derived from the domain, on a compute of {@link MANAGED_ENV_COMPUTES}, so
- * {@link managedAppEnv} gives `prod` and `https://<domain>`, as the server path does. The domain
- * gives the value, so it replaces the user's own entry of either (a secret `DEFAULT_URI` set
- * before there was a domain), and `APP_ENV` is never Laravel's `production`. For another app,
- * without a domain, or on another compute, an earlier plan's derived entries go (the compute
- * can't take them, or nothing fills them) and the user's own stay: then the note of
- * {@link managedPhpNotes} says the user supplies `DEFAULT_URI`.
+ * them (T8311): both OpsCrew's, as on a server. The app's address gives `DEFAULT_URI` (its domain,
+ * else the one the cloud gave it, #540), so it replaces the user's own entry of either, and
+ * `APP_ENV` is `prod`, never Laravel's `production`. Another app's `env` is itself.
  */
 export function managedSymfonyEnv(input: {
-  readonly cloud: ManagedPhpCloud;
-  readonly compute: string;
   readonly facts: Pick<ProjectFacts, "frameworks">;
-  readonly domain: string | undefined;
   readonly env: DeployPlan["app"]["env"];
 }): DeployPlan["app"]["env"] {
+  if (phpFrameworkOf(input.facts) !== "symfony") return input.env;
   const names = ["APP_ENV", "DEFAULT_URI"];
-  const applies =
-    phpFrameworkOf(input.facts) === "symfony" &&
-    input.domain !== undefined &&
-    input.domain.trim() !== "" &&
-    MANAGED_ENV_COMPUTES[input.cloud].includes(input.compute);
-  if (!applies) {
-    return input.env.filter((v) => !(names.includes(v.name) && v.source === "derived"));
-  }
   return [
     ...input.env.filter((v) => !names.includes(v.name)),
     ...names.map((name) => ({ name, secret: false, source: "derived" as const })),
@@ -508,18 +472,26 @@ export function managedStopGraceSeconds(plan: DeployPlan): number | undefined {
   return rowOf(plan.target)?.stopGraceSeconds;
 }
 
+function takesPlainEnv(target: DeployPlan["target"]): boolean {
+  return (
+    (target.provider === "aws" || target.provider === "gcp" || target.provider === "azure") &&
+    MANAGED_ENV_COMPUTES[target.provider].includes(target.compute)
+  );
+}
+
 /**
  * The app's plain, non-secret environment variables on a managed cloud, for the renderers'
  * `appEnv` (T8311): a PHP runtime's sizer and Octane settings (`phpRuntimeEnvironment`, as on a
  * server), and each derived variable OpsCrew fills: Symfony's `APP_ENV` (`prod`) and
- * `DEFAULT_URI` (`https://<domain>`). A derived variable the user marked secret is left out (it
- * goes in as a secret).
+ * `DEFAULT_URI` (`https://<domain>`), where the compute takes them ({@link MANAGED_ENV_COMPUTES}).
+ * A derived variable the user marked secret is left out (it goes in as a secret).
  * @throws OpsCrewError `INVALID_INPUT` when one of them is a planned secret's name: a secret never
  * goes in as a plain value.
  */
 export function managedAppEnv(plan: DeployPlan): Record<string, string> {
   const env: Record<string, string> = { ...phpRuntimeEnvironment(plan) };
-  for (const variable of plan.app.env) {
+  const plain = takesPlainEnv(plan.target) ? plan.app.env : [];
+  for (const variable of plain) {
     if (variable.source !== "derived" || variable.secret) continue;
     const value =
       variable.name === "DEFAULT_URI"

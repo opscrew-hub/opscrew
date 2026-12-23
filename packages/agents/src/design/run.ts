@@ -738,6 +738,26 @@ export async function previewDesignOptions(
     previous !== undefined &&
       liveProvider(previous, await mayHaveResources(deps, previous)) !== undefined,
   );
+  const managed = await designManagedCloud(deps, inputs, { preview: true });
+  if (managed !== undefined) {
+    const { options: offered, plan, priceSource } = managed;
+    const on = currentOption(previous, offered, inputs.requirements.provider);
+    return {
+      options: offered,
+      ...(on === undefined ? {} : { currentId: on.id }),
+      priceSource,
+      warnings: [...warnings, ...managed.warnings],
+      facts: inputs.facts,
+      requirements: inputs.requirements,
+      components: {
+        app: { memoryMb: plan.app.memoryMb },
+        processes: plan.processes,
+        services: [],
+        externalServices: [],
+      },
+      lines: [],
+    };
+  }
   // Every preview runs on the preview server, without placement or monitoring.
   const previews = previous?.environment?.previews;
   const initialBranch = previous?.cicd.branch ?? defaultBranchOf(inputs.facts);
@@ -1714,6 +1734,35 @@ async function optionChoice(
   };
 }
 
+/**
+ * The design of the cloud the requirements name; `undefined` when that isn't AWS, Azure or Google
+ * Cloud. With `preview` it writes nothing.
+ */
+async function designManagedCloud(
+  deps: PhaseDeps,
+  inputs: DesignInputs,
+  options: Pick<RunDesignOptions, "optionId" | "choose" | "setFlags" | "branch" | "environment"> & {
+    preview?: true;
+  },
+) {
+  const input = {
+    facts: inputs.rawFacts,
+    requirements: inputs.requirements,
+    ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
+    ...options,
+  };
+  switch (inputs.requirements.provider) {
+    case "aws":
+      return runAwsDesign(deps, input);
+    case "azure":
+      return runAzureDesign(deps, input);
+    case "gcp":
+      return runGcpDesign(deps, input);
+    default:
+      return undefined;
+  }
+}
+
 async function design(
   deps: PhaseDeps,
   options: RunDesignOptions,
@@ -1747,65 +1796,15 @@ async function design(
     recorded,
     inputs.requirements.provider,
   );
-  if (inputs.requirements.provider === "aws") {
-    const awsRes = await runAwsDesign(deps, {
-      facts: inputs.rawFacts,
-      requirements: inputs.requirements,
-      ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
-      ...chooseBy,
-      ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
-      ...(options.branch === undefined ? {} : { branch: options.branch }),
-      ...(options.environment === undefined ? {} : { environment: options.environment }),
-    });
-    return {
-      options: awsRes.options,
-      chosen: awsRes.chosen,
-      keptRecorded,
-      plan: awsRes.plan,
-      priceSource: awsRes.priceSource,
-      warnings: awsRes.warnings,
-      lines: awsRes.lines,
-    };
-  }
-  if (inputs.requirements.provider === "azure") {
-    const azureRes = await runAzureDesign(deps, {
-      facts: inputs.rawFacts,
-      requirements: inputs.requirements,
-      ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
-      ...chooseBy,
-      ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
-      ...(options.branch === undefined ? {} : { branch: options.branch }),
-      ...(options.environment === undefined ? {} : { environment: options.environment }),
-    });
-    return {
-      options: azureRes.options,
-      chosen: azureRes.chosen,
-      keptRecorded,
-      plan: azureRes.plan,
-      priceSource: azureRes.priceSource,
-      warnings: azureRes.warnings,
-      lines: azureRes.lines,
-    };
-  }
-  if (inputs.requirements.provider === "gcp") {
-    const gcpRes = await runGcpDesign(deps, {
-      facts: inputs.rawFacts,
-      requirements: inputs.requirements,
-      ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
-      ...chooseBy,
-      ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
-      ...(options.branch === undefined ? {} : { branch: options.branch }),
-      ...(options.environment === undefined ? {} : { environment: options.environment }),
-    });
-    return {
-      options: gcpRes.options,
-      chosen: gcpRes.chosen,
-      keptRecorded,
-      plan: gcpRes.plan,
-      priceSource: gcpRes.priceSource,
-      warnings: gcpRes.warnings,
-      lines: gcpRes.lines,
-    };
+  const managed = await designManagedCloud(deps, inputs, {
+    ...chooseBy,
+    ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
+    ...(options.branch === undefined ? {} : { branch: options.branch }),
+    ...(options.environment === undefined ? {} : { environment: options.environment }),
+  });
+  if (managed !== undefined) {
+    const { options: offered, chosen, plan, priceSource, warnings: said, lines } = managed;
+    return { options: offered, chosen, keptRecorded, plan, priceSource, warnings: said, lines };
   }
   // `--set build.python*`: a Python app's runtime and workers (084), refused here when malformed.
   // `--set build.elixirVersion` / `build.otpVersion`: an Elixir app's pinned Mix Release versions (087).

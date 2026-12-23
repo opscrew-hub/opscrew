@@ -1,19 +1,21 @@
 /**
  * `opscrew rotate app…` for an app on AWS, Azure or Google Cloud (issue #531): the new values, read
- * from this terminal's environment, replace the app's secrets in the cloud's own store once their
- * plan's hash is approved. OpsCrew generated none of them and keeps none, so there is no undo. The
- * app reads them from its next deploy on.
+ * from this terminal's environment or, for one OpsCrew generates, made here, replace the app's
+ * secrets in the cloud's own store once their plan's hash is approved. OpsCrew keeps no old one, so
+ * there is no undo. The app reads them from its next deploy on.
  */
 import { posix } from "node:path";
 import type { IacEngine } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
-import { usesSharedOriginHeader } from "@opscrew/iac-templates";
+import { PREVIOUS_VALUES, usesSharedOriginHeader } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { runAwsRotateSecrets } from "../aws/operations";
 import { runAzureRotateSecrets } from "../azure/operations";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { runGcpRotateSecrets } from "../gcp/operations";
+import { recordManagedValues } from "../provision/managed-values";
+import { changeGenerated } from "../shared/app-secrets";
 import { readOwnId } from "../shared/managed-address";
 import {
   isCloudHost,
@@ -24,6 +26,8 @@ import {
   refuseOnCloud,
 } from "../shared/managed-cloud";
 import { isAppName } from "./app-values";
+import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
+import { CLOUD_DATABASE, rotateCloudDatabase } from "./cloud-database";
 
 export interface CloudRotationOptions {
   /** `--undo` and `--drop-previous`, refused: no old value is kept. */
@@ -40,8 +44,17 @@ export interface CloudRotation {
   next: string;
 }
 
+/** The secret variables whose values the user gives or OpsCrew generates, not an address of its. */
 const secretsOf = (plan: Pick<DeployPlan, "app">) =>
-  plan.app.env.filter((variable) => variable.secret).map((variable) => variable.name);
+  plan.app.env
+    .filter((variable) => variable.secret && variable.source !== "derived")
+    .map((variable) => variable.name);
+
+const generates = (plan: Pick<DeployPlan, "app">, name: string) =>
+  plan.app.env.some((variable) => variable.name === name && variable.source === "generated");
+
+/** A key that data may be encrypted with: a new one can't read it, so `app` leaves it as it is. */
+const encryptsData = (name: string) => Object.hasOwn(PREVIOUS_VALUES, name);
 
 /** The variables `names` (`app`, `app:<NAME>`) take. */
 function chosen(plan: DeployPlan, names: readonly string[], cloud: string, flags: string) {
@@ -49,7 +62,9 @@ function chosen(plan: DeployPlan, names: readonly string[], cloud: string, flags
   const others = names.filter((name) => !isAppName(name));
   const variables = names
     .filter(isAppName)
-    .flatMap((name) => (name === "app" ? known : name.slice("app:".length)));
+    .flatMap((name) =>
+      name === "app" ? known.filter((one) => !encryptsData(one)) : name.slice("app:".length),
+    );
   const wrong = [...others, ...variables.filter((name) => !known.includes(name))];
   if (wrong.length > 0 || variables.length === 0) {
     const what =
@@ -62,8 +77,8 @@ function chosen(plan: DeployPlan, names: readonly string[], cloud: string, flags
       {
         hint:
           known.length === 0
-            ? `List the app's secret under \`app.env\` in opscrew/plan.yaml (\`name\`, \`secret: true\`, \`source: user\`) and run \`opscrew provision${flags}\`, then this command again. Change a database's password in the cloud's own console.`
-            : `Run \`opscrew rotate app:<NAME>${flags}\` with one of ${listText(known)}. Change a database's password in the cloud's own console.`,
+            ? `List the app's secret under \`app.env\` in opscrew/plan.yaml (\`name\`, \`secret: true\`, \`source: user\`) and run \`opscrew provision${flags}\`, then this command again.`
+            : `Run \`opscrew rotate app:<NAME>${flags}\` with one of ${listText(known)}. \`opscrew rotate ${CLOUD_DATABASE}${flags}\` gives the app's database a new password.`,
       },
     );
   }
@@ -98,11 +113,17 @@ export async function rotateCloudAppSecrets(
       `To go back, set the variable to its old value in this terminal and run \`opscrew rotate app:<NAME>${flags}\`.`,
     );
   }
-  const variables = chosen(plan, names, cloud, flags);
+  const database = names.length === 1 && names[0] === CLOUD_DATABASE;
+  const variables = database ? [] : chosen(plan, names, cloud, flags);
   if (!(await managedDeployed(deps.paths, plan))) {
     throw await noManagedState(deps, plan, "OpsCrew can't tell whether the secrets exist there");
   }
-  const missing = variables.filter((name) => (deps.env[name] ?? "") === "");
+  if (database) {
+    const { engine } = options;
+    return rotateCloudDatabase(deps, plan, { flags, ...(engine === undefined ? {} : { engine }) });
+  }
+  const given = (name: string) => deps.env[name] ?? "";
+  const missing = variables.filter((name) => given(name) === "" && !generates(plan, name));
   if (missing.length > 0) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -112,13 +133,29 @@ export async function rotateCloudAppSecrets(
       },
     );
   }
-  const values = variables.map((name) => ({ name, value: deps.env[name] ?? "" }));
+  const values: { name: string; value: string }[] = [];
+  for (const name of variables) {
+    values.push({ name, value: given(name) || (await newCloudValue(deps, name)) });
+  }
+  for (const name of variables.filter(encryptsData)) {
+    deps.reporter.warn(
+      `What the app encrypted with the ${name} it has now (sessions, cookies, encrypted columns) can't be read with a new one.`,
+    );
+  }
   const rotated = await write(deps, plan, values, options.engine);
+  // What the next provision compares with, so that it never writes an old value back.
+  const generated = values.filter(({ name }) => generates(plan, name));
+  if (generated.length > 0) {
+    await changeGenerated(deps, (kept) => ({
+      ...kept,
+      env: { ...kept.env, ...Object.fromEntries(generated.map((one) => [one.name, one.value])) },
+    }));
+  }
+  await recordManagedValues(deps, plan, values);
+  await forgetCloudCandidates(deps, variables);
   const workflow = posix.basename(plan.cicd.workflowPath);
   const note =
-    plan.target.provider === "azure"
-      ? " On Azure the app reads its secrets from the Key Vault itself; OpsCrew doesn't pass them to it as environment variables."
-      : " `opscrew provision` also writes the values set in its terminal, so don't leave an old one there.";
+    " `opscrew provision` also writes the values set in its terminal, so don't leave an old one there.";
   return {
     hash: rotated.planHash,
     names: variables,
@@ -184,7 +221,7 @@ export function refuseCloudRotation(
     `rotate ${listText(names)}`,
     isCloudHost(plan)
       ? `\`opscrew rotate${flags}\` lists what it rotates here. After a leak of the deploy key, remove its line from /home/deploy/.ssh/authorized_keys on the server; deploys stop until a new key is there and in GitHub.`
-      : `\`opscrew rotate${flags}\` lists what it rotates here. GitHub signs in there without a stored key; change a database's password in the cloud's own console.`,
+      : `\`opscrew rotate${flags}\` lists what it rotates here. GitHub signs in there without a stored key.`,
   );
 }
 
@@ -193,5 +230,5 @@ export function cloudRotationLine(plan: DeployPlan, flags: string): string | und
   const cloud = managedCloudName(plan.target.provider);
   const known = secretsOf(plan);
   if (cloud === undefined || isCloudHost(plan) || known.length === 0) return undefined;
-  return `The app's secrets on ${cloud} (${listText(known)}) are yours: set one to its new value in this terminal, then \`opscrew rotate app:<NAME>${flags}\` writes it there.`;
+  return `The app's secrets on ${cloud} (${listText(known)}) are in its own store: set one to its new value in this terminal, then \`opscrew rotate app:<NAME>${flags}\` writes it there. For one OpsCrew generates it makes the new value itself, and \`opscrew rotate ${CLOUD_DATABASE}${flags}\` gives the app's database a new password.`;
 }

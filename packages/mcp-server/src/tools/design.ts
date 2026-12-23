@@ -6,6 +6,7 @@ import {
   designInspectsServer,
   inspectOwnServerForDesign,
   isUnpriced,
+  managedCloudName,
   type OwnServerDesignInput,
   type OwnServerServices,
   type PhaseDeps,
@@ -194,6 +195,8 @@ function renderOption(option: DesignOption): string {
     ...(t.provider === "portainer" ||
     t.provider === "localhost" ||
     t.provider === "hosting" ||
+    // AWS, Azure and Google Cloud: the summary names the services and the region.
+    managedCloudName(t.provider) !== undefined ||
     isServerlessProvider(t.provider)
       ? []
       : [
@@ -382,11 +385,16 @@ export function registerDesignTools(
             },
           };
         }
-        const provider = requestedProvider(requirements);
-        const providerName = providerProfile(provider).displayName;
+        const cloud = managedCloudName(target);
+        const provider = cloud === undefined ? requestedProvider(requirements) : undefined;
+        const providerName =
+          cloud ?? providerProfile(requestedProvider(requirements)).displayName;
         const first = result.options[0]?.cost;
         const tax = first ? `, ${taxLabel(first.monthly.currency, first.pricesIncludeVat)}` : "";
-        const prices = priceSourceText(phase, provider, result.priceSource);
+        const prices =
+          provider === undefined
+            ? "prices from a dated price list; estimates"
+            : priceSourceText(phase, provider, result.priceSource);
         const text = [
           `Deployment options on ${providerName} (budget ${formatMoney(requirements.budgetMonthly)}/month, ${prices}${tax}):`,
           "",

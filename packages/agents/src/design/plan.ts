@@ -334,35 +334,15 @@ export function withServerThreads(
 }
 
 /**
- * Turns the chosen option into `opscrew/plan.yaml` content: app (name, port, health path, release
- * command, memory limit, environment variable names, and as `sharedPaths` the workspace packages
- * its build uses), target (the option's provider and its default image; for the user's own
- * server its architecture and `input.access`), the components
- * (`input.components`: workers, cron jobs, services and storage), cost, code changes, DNS from the
- * requirements and GitHub Actions + GHCR for CI/CD, with deploy tags and signing as the interview
- * answered. The image's builder comes from `input.build` (Buildpacks and Railpack build an app in a
- * subfolder from that folder), and the deploy strategy from the option's server and SQLite
- * (`deployStrategyFor`). The variables the services and the object storage fill come from the
- * catalog ({@link serviceAppVariables}), a WordPress app off a hosting account always gets its
- * database login's names ({@link WORDPRESS_DATABASE}), and `CRON_SECRET` is generated for route
- * jobs. Host lists and `APP_URL`, a plain PHP app's `APP_ENV` and `APP_DEBUG` (a Symfony app's
- * `APP_ENV`, `prod`, and `DEFAULT_URI`), and the values of
- * the app's example that chose a service ({@link choosingSettings}) are derived; a plain PHP app
- * built by Railpack gets its web root (`app.build.webRoot`). Every documented default is filled by
- * `DeployPlanSchema`.
- * @throws ZodError when the result is not a valid plan (a bug, never user input).
+ * The app's variables as detection and `owner`'s services give them, by name: the user's own, the
+ * keys OpsCrew generates, and what the deployment fills. `hosting`: the app runs on a hosting
+ * account, whose WordPress keeps its own settings; `phpFpm`: OpsCrew's PHP-FPM image builds it.
  */
-export function optionToPlan(option: DesignOption, input: OptionToPlanInput): DeployPlan {
-  const { facts, requirements } = input;
-  const now = input.now.toISOString();
-  const components =
-    input.components ??
-    designComponents({
-      facts,
-      requirements,
-      swarm: input.portainer?.swarm === true || input.ownSwarm === true,
-    }).components;
-
+export function detectedAppEnv(
+  facts: ProjectFacts,
+  components: Pick<Components, "services">,
+  options: { hosting?: boolean; phpFpm?: boolean } = {},
+): Map<string, DeployPlan["app"]["env"][number]> {
   const env = new Map<string, DeployPlan["app"]["env"][number]>();
   for (const variable of facts.envVars) {
     if (variable.name === "PORT") continue;
@@ -408,7 +388,7 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   // OpsCrew's wp-config.php reads WordPress's database login from these (083): the SQL database
   // OpsCrew runs fills them (serviceAppVariables, below), else the user gives them. On a hosting
   // account WordPress keeps its own wp-config.php, whose names the account's database fills.
-  if (input.hosting === undefined && facts.frameworks.some((f) => f.name === "wordpress")) {
+  if (!options.hosting && facts.frameworks.some((f) => f.name === "wordpress")) {
     for (const [name, secret] of WORDPRESS_DATABASE) {
       env.set(name, { name, secret, source: "user" });
     }
@@ -416,7 +396,7 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
     // Bedrock's settings read it, and the image sets WP_SITEURL from it.
     env.set("WP_HOME", derived("WP_HOME", false));
     // OpsCrew's PHP-FPM image sets WP_SITEURL from WP_HOME (Bedrock's `/wp`); Railpack's doesn't.
-    if (input.build?.php?.phpRuntime === "php-fpm") env.delete("WP_SITEURL");
+    if (options.phpFpm) env.delete("WP_SITEURL");
   }
   // A plain PHP app that reads Laravel's names for them gets the same production values.
   if (facts.webRoot !== undefined) {
@@ -439,6 +419,43 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   // A value of the app's example that chose a service (`DB_CONNECTION=pgsql`) stays that value,
   // even where the code has a default: without it, the app would not use the service.
   for (const name of choosingSettings(facts, components)) env.set(name, derived(name, false));
+  return env;
+}
+
+/**
+ * Turns the chosen option into `opscrew/plan.yaml` content: app (name, port, health path, release
+ * command, memory limit, environment variable names, and as `sharedPaths` the workspace packages
+ * its build uses), target (the option's provider and its default image; for the user's own
+ * server its architecture and `input.access`), the components
+ * (`input.components`: workers, cron jobs, services and storage), cost, code changes, DNS from the
+ * requirements and GitHub Actions + GHCR for CI/CD, with deploy tags and signing as the interview
+ * answered. The image's builder comes from `input.build` (Buildpacks and Railpack build an app in a
+ * subfolder from that folder), and the deploy strategy from the option's server and SQLite
+ * (`deployStrategyFor`). The variables the services and the object storage fill come from the
+ * catalog ({@link serviceAppVariables}), a WordPress app off a hosting account always gets its
+ * database login's names ({@link WORDPRESS_DATABASE}), and `CRON_SECRET` is generated for route
+ * jobs. Host lists and `APP_URL`, a plain PHP app's `APP_ENV` and `APP_DEBUG` (a Symfony app's
+ * `APP_ENV`, `prod`, and `DEFAULT_URI`), and the values of
+ * the app's example that chose a service ({@link choosingSettings}) are derived; a plain PHP app
+ * built by Railpack gets its web root (`app.build.webRoot`). Every documented default is filled by
+ * `DeployPlanSchema`.
+ * @throws ZodError when the result is not a valid plan (a bug, never user input).
+ */
+export function optionToPlan(option: DesignOption, input: OptionToPlanInput): DeployPlan {
+  const { facts, requirements } = input;
+  const now = input.now.toISOString();
+  const components =
+    input.components ??
+    designComponents({
+      facts,
+      requirements,
+      swarm: input.portainer?.swarm === true || input.ownSwarm === true,
+    }).components;
+
+  const env = detectedAppEnv(facts, components, {
+    hosting: input.hosting !== undefined,
+    phpFpm: input.build?.php?.phpRuntime === "php-fpm",
+  });
   const { build, serverless, hosting, noWeb, mailServer } = input;
   if (noWeb !== undefined) requireNoWebCron(components.processes.cron);
   // Vercel's cron jobs send the generated secret the app checks (FR-1309).
@@ -710,6 +727,7 @@ function refuseDeepDomain(
   });
 }
 
-function derived(name: string, secret: boolean): DeployPlan["app"]["env"][number] {
+/** A variable the deployment fills. */
+export function derived(name: string, secret: boolean): DeployPlan["app"]["env"][number] {
   return { name, secret, source: "derived" };
 }

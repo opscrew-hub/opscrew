@@ -11,6 +11,7 @@ export * from "./cloudflare-move";
 export * from "./context";
 export * from "./crypt";
 export { readDeclared, withDeclaredFacts } from "./declared";
+export { noWebCheckOf } from "./design/plan";
 export * from "./design";
 export { requireMailServerAvailable } from "./design/mail-server";
 export * from "./destroy";

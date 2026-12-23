@@ -3983,13 +3983,14 @@ async function provisionManagedCloud(
     ...(options.planOnly === true ? { planOnly: true } : {}),
     // A hash that names the cloud's saved plan applies it instead of planning again.
     ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
+    valueServices: options.services ?? {},
   };
   const result =
     plan.target.provider === "aws"
-      ? await runAwsProvision(deps, { ...common, ...awsSecrets(deps, plan) })
+      ? await runAwsProvision(deps, common)
       : plan.target.provider === "azure"
         ? await runAzureProvision(deps, common)
-        : await runGcpProvision(deps, { ...common, ...gcpSecrets(deps, plan) });
+        : await runGcpProvision(deps, common);
   // Then its SSH host key is pinned, its address recorded for the commands that reach it later
   // (status, logs, verify), and the deploy secrets stored in GitHub, before the pull request.
   const serverHost =
@@ -4050,40 +4051,6 @@ async function provisionManagedCloud(
     ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
     ...pr,
   };
-}
-
-/**
- * The app's secret values in the environment, by name: a secret of `app.env` without a value
- * there is left out, and the store keeps any value written before.
- */
-function envSecretValues(deps: PhaseDeps, plan: DeployPlan): { name: string; value: string }[] {
-  return plan.app.env
-    .filter((e) => e.secret)
-    .flatMap((e) => {
-      const value = deps.env[e.name];
-      return value !== undefined && value.length > 0 ? [{ name: e.name, value }] : [];
-    });
-}
-
-/** The app's secret values in the environment, for AWS Systems Manager or Secrets Manager. */
-function awsSecrets(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-): { secrets?: { name: string; value: string }[] } {
-  const secrets = envSecretValues(deps, plan);
-  return secrets.length > 0 ? { secrets } : {};
-}
-
-/** The app's secret values in the environment, for Google Secret Manager. */
-function gcpSecrets(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-): { secrets?: { store: "secret-manager"; name: string; value: string }[] } {
-  const secrets = envSecretValues(deps, plan).map((s) => ({
-    store: "secret-manager" as const,
-    ...s,
-  }));
-  return secrets.length > 0 ? { secrets } : {};
 }
 
 /**

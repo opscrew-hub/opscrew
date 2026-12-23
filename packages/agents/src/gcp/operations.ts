@@ -29,6 +29,7 @@ import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
+import { managedStoreNames } from "../provision/managed-values";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -226,7 +227,10 @@ export async function runGcpDrift(
 ): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
-  const secretNames = plan.app.env.filter((e) => e.secret).map((e) => e.name);
+  const own = await withOwnProject(deps, plan, options.engine);
+  const connector = resolveGcpConnector(plugin, own, options);
+  await requireManagedAccess(own, plugin, connector);
+  const secretNames = await managedStoreNames(deps, plan, connector, target.region);
   const expectedFiles = plugin.renderHcl({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -240,8 +244,6 @@ export async function runGcpDrift(
     ...managedRenderInputs(plan),
   });
 
-  const own = await withOwnProject(deps, plan, options.engine);
-  await requireManagedAccess(own, plugin, resolveGcpConnector(plugin, own, options));
   return managedDrift(own, { plan, engine: options.engine, renders: [expectedFiles] });
 }
 
