@@ -5,7 +5,7 @@
  * Cloudflare or a server provider; a run that stopped goes on when run again.
  */
 
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import {
@@ -17,7 +17,9 @@ import {
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { appEnvOf } from "../replica/__fixtures__/switch";
+import { credentialsRecordFile, keepValueGenerations } from "../rotate/record";
 import { appEnvText, copyServerAppEnv, parseDotenv } from "../shared";
+import { generatedValuesFile } from "../shared/app-secrets";
 import { testPlan } from "../testing";
 import { readAppValues, writeAppValues } from "../values/record";
 import { type MovingWorld, movingWorld, pauseOf, RANGE, SETUP } from "./__fixtures__/promotion";
@@ -313,6 +315,128 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
     await w.provision();
     expect(stored(w)).toMatchObject(values);
     expect(w.handler.requests.at(-1)?.details).not.toContain("leaves");
+  });
+
+  /** Gives `db` new passwords on the servers, as a rotation on another computer does. */
+  async function rotatedElsewhere(w: World) {
+    const old = await readFile(generatedValuesFile(w.deps), "utf8");
+    const swap = (text: string) =>
+      Object.values(w.services.db).reduce(
+        (now, value) => now.replaceAll(value, [...value].reverse().join("")),
+        text,
+      );
+    w.state.app.files.set("app.env", swap(w.state.app.files.get("app.env") ?? ""));
+    /** What `opscrew secrets restore` brings here. */
+    const restore = async () => {
+      await writeFile(generatedValuesFile(w.deps), swap(old));
+      await keepValueGenerations(w.deps, { db: 2 });
+    };
+    /** The rotation's record, as the pulled commit has it. */
+    const pull = () =>
+      writeArtifact("credentials", credentialsRecordFile(w.deps.paths), {
+        schemaVersion: 1,
+        environments: { prod: { db: { rotatedAt: "2026-10-12T08:00:00.000Z", generation: 2 } } },
+      });
+    const oldValues = Object.values(w.services.db);
+    return { restore, pull, oldValues };
+  }
+
+  it.each([
+    { what: "separate logins", options: { pooled: true } },
+    { what: "copies on other servers", options: { scaled: true } },
+    { what: "separate logins and a worker's server", options: { scaled: true, pooled: true } },
+  ])("stores no password another computer has replaced since, with $what", async ({ options }) => {
+    const w = await movingWorld(options);
+    await w.promote();
+    const { restore, pull, oldValues } = await rotatedElsewhere(w);
+    await pull();
+    const secrets = new Map(w.github.secrets);
+    const paused = pauseOf(w);
+    for (const planOnly of [true, false]) {
+      const error = await failure(w.provision({ planOnly }));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("This computer has older values of db");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toContain("opscrew secrets restore");
+    }
+    await expectUntouched(w, secrets);
+    expect(pauseOf(w)).toEqual(paused);
+
+    // With the current passwords here, every secret of the change has them.
+    await restore();
+    await w.provision();
+    const stored = [...w.github.secrets].filter(([name, value]) => secrets.get(name) !== value);
+    expect(stored.length).toBeGreaterThan(1);
+    for (const [name, value] of stored) {
+      for (const old of oldValues) expect(value, name).not.toContain(old);
+    }
+  });
+
+  it("stops when a setting on the server names neither primary as this computer knows them", async () => {
+    // The rotation's commit isn't pulled here, so the record can't tell.
+    const w = await movingWorld({ pooled: true });
+    await w.promote();
+    const { oldValues } = await rotatedElsewhere(w);
+    const secrets = new Map(w.github.secrets);
+    const error = await failure(w.provision());
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("DATABASE_URL");
+    expect(error.message).toContain("Nothing was changed.");
+    expect(error.hint).toContain("opscrew secrets restore");
+    for (const value of oldValues) expect(`${error.message}${error.hint}`).not.toContain(value);
+    await expectUntouched(w, secrets);
+  });
+
+  it("gives a planned value the server doesn't have yet, and only names one OpsCrew fills in", async () => {
+    const made = "made-by-the-provision-before";
+    const w = await movingWorld({
+      values: { STRIPE_SECRET_KEY: "on-the-server" },
+      generated: { env: { CSRF_SECRET: made } },
+      env: [
+        { name: "CSRF_SECRET", secret: true, source: "generated" },
+        { name: "MAIL_HOST", secret: false, source: "derived" },
+        { name: "PUBLIC_NAME", secret: false, source: "user" },
+        { name: "OPTIONAL_NAME", secret: false, source: "user", optional: true },
+        { name: "NEXT_PUBLIC_NAME", secret: false, source: "user" },
+      ],
+    });
+    await w.promote();
+    await writeAppValues(w.deps, w.plan, {
+      app: { SESSION_SECRET: "kept-as-it-is", MAIL_HOST: "mail.old.example.com" },
+      build: {},
+    });
+    await w.provision();
+    expect(stored(w)).toHaveProperty("CSRF_SECRET", made);
+    for (const name of ["MAIL_HOST", "PUBLIC_NAME", "OPTIONAL_NAME", "NEXT_PUBLIC_NAME"]) {
+      expect(stored(w)).not.toHaveProperty(name);
+    }
+    const details = w.handler.requests.at(-1)?.details ?? "";
+    expect(details).toContain(
+      "The app's server doesn't have CSRF_SECRET yet, so this computer's value goes there.",
+    );
+    expect(details).toContain(
+      "MAIL_HOST and PUBLIC_NAME are in the plan, but the app's server doesn't have them yet",
+    );
+    expect(details).not.toContain("OPTIONAL_NAME");
+    expect(details).not.toContain("NEXT_PUBLIC_NAME");
+    expect(`${details}${w.deps.reporter.text()}`).not.toContain(made);
+  });
+
+  it("names a value it keeps that the plan no longer has, and what it can't read on GitHub", async () => {
+    const w = await movingWorld({ values: { OLD_FLAG: "unset-elsewhere" } });
+    await w.promote();
+    await writeAppValues(w.deps, w.plan, {
+      app: { OLD_FLAG: "unset-elsewhere", SESSION_SECRET: "kept-as-it-is" },
+      build: {},
+    });
+    await w.provision();
+    expect(stored(w)).toHaveProperty("OLD_FLAG", "unset-elsewhere");
+    const details = w.handler.requests.at(-1)?.details ?? "";
+    expect(details).toContain(
+      "OLD_FLAG stays: it is on the server and in this computer's record of the app's values, but not in the plan.",
+    );
+    expect(details).toContain("GitHub's secrets can't be read back");
+    expect(details).not.toContain("unset-elsewhere");
   });
 
   it("publishes two databases promoted under one pause together", async () => {

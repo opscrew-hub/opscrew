@@ -180,6 +180,9 @@ describe.skipIf(!findExecutable("git"))("--finish and --abort on a server the us
     const s = await ownMove("old");
     const { plan } = s.session;
     const [db] = plan.services;
+    const primary = { name: "shop-db-1", project: "shop", ports: "", running: false };
+    const { facts } = s.host;
+    s.host.facts = { ...facts, containers: [...facts.containers, primary] };
     s.session.plan = {
       ...plan,
       services: db === undefined ? [] : [{ ...db, name: "db", server: "data" }],
@@ -193,6 +196,13 @@ describe.skipIf(!findExecutable("git"))("--finish and --abort on a server the us
     const warned = name.previews[0]?.dataWarning ?? "";
     expect(warned).toContain("The move copied it to the new side, except /srv/data/shop/db");
     expect(warned).toContain("db runs on the server data since its promotion");
+
+    // A second move leaves a server the old primary was never on.
+    const again = await ownMove("old");
+    again.session.plan = s.session.plan;
+    const second = typed();
+    await removeOldSide(again.session, { confirm: second.confirm });
+    expect(second.previews[0]?.dataWarning).toContain("The move copied it to the new side, where");
   });
 
   it("--abort takes only the app off the new server, recording the abort at the typed name (SC-2304)", async () => {

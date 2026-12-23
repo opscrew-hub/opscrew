@@ -24,6 +24,9 @@ import { moveHarness, OLD_IPV4 } from "../testing";
 import { caught, crashAfter } from "./__fixtures__/assert";
 import { cloudFacts, cloudHosts } from "./network.fakes";
 import { runRetarget } from "./run";
+import { openSession } from "./session";
+import { cloudSide } from "./sides/cloud";
+import { FINISH_COMMAND } from "./texts";
 import type { RetargetOptions, RetargetServices, RetargetSummary } from "./types";
 
 const DATA_IP = "203.0.113.20";
@@ -408,6 +411,58 @@ describe.skipIf(!findExecutable("git"))("a move with the deploys paused for a pr
     expect(summary?.data).toMatchObject([{ owner: "app", key: "/app/uploads", copy: false }]);
     expect(summary?.warnings?.join(" ")).toContain(OLD_PRIMARY);
     expectNothingStored(w);
+  });
+
+  /** What `opscrew retarget --finish` warns about before the old server's typed name. */
+  async function finishWarning(w: World): Promise<string> {
+    const session = await openSession(w.deps, await readArtifact("plan", w.paths.files.plan), {
+      command: FINISH_COMMAND,
+      providers: [w.from, w.to],
+      services: w.services,
+      oldServerOptional: true,
+    });
+    let warned = "";
+    const stop = await caught(
+      cloudSide("old").remove(session, async (preview) => {
+        warned = preview.dataWarning ?? "";
+        return false;
+      }),
+    );
+    expect(stop.message).toContain("nothing was deleted");
+    return warned;
+  }
+
+  it("--finish says that the old primary's data goes with the old cloud server, never copied", async () => {
+    const w = await promotedWorld();
+    await w.merge();
+    expect(await w.move()).toMatchObject({ step: "switched", done: true });
+    const warned = await finishWarning(w);
+    expect(warned).toContain(
+      `The move copied the app's data to the new side, except ${OLD_PRIMARY}`,
+    );
+    expect(warned).toContain("db runs on the server data since its promotion");
+  });
+
+  it("says nothing of an old primary the server being left never had, as in a second move", async () => {
+    const w = await promotedWorld("uploads");
+    const { containers } = w.hosts.docker(OLD_IPV4);
+    for (const [id, container] of containers) {
+      if (container.name === "shop-db-1") containers.delete(id);
+    }
+    await w.merge();
+    const refused = await caught(w.move({ empty: ["db"] }));
+    expect(refused.hint).not.toContain("old primary");
+    let summary: RetargetSummary | undefined;
+    const done = await w.move({
+      confirmStart: async (shown) => {
+        summary = shown;
+        return true;
+      },
+    });
+    expect(summary).toBeDefined();
+    expect(summary?.warnings?.join(" ") ?? "").not.toContain(OLD_PRIMARY);
+    expect(done).toMatchObject({ step: "switched", done: true });
+    expect(await finishWarning(w)).not.toContain(OLD_PRIMARY);
   });
 
   it.each([

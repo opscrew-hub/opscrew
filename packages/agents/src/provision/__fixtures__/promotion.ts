@@ -12,7 +12,7 @@ import {
 import type { PhaseDeps } from "../../context";
 import { appEnvOf, scaledWorld, switchWorld } from "../../replica/__fixtures__/switch";
 import { promoteReplica } from "../../replica/promote";
-import { appEnvText, writeRenderedFiles } from "../../shared";
+import { appEnvText, copyServerAppEnv, parseDotenv, writeRenderedFiles } from "../../shared";
 import { generatedValuesFile } from "../../shared/app-secrets";
 import { updateServerAddresses } from "../../shared/server-record";
 import { deploymentFiles, recordedRenderContext } from "../render";
@@ -151,6 +151,12 @@ export async function movingWorld(
   if (o.pooled === true) {
     w.state.app.files.set("release.db.env", appEnvText(releaseVariables(plan, secret)));
     w.state.app.files.set("worker.db.env", appEnvText(workerVariables(plan, secret)));
+    for (const [server, copy] of "web2" in w ? [["web-2", w.web2] as const, ["w-2", w.w2] as const] : []) {
+      const app = Object.fromEntries(parseDotenv(env));
+      const values = { app, build: {}, services };
+      copy.files.set("app.env", copyServerAppEnv(plan, { values }, server));
+      copy.files.set("worker.db.env", appEnvText(workerVariables(plan, secret, server)));
+    }
   }
   w.github.secrets.set("OPSCREW_APP_ENV", env);
 

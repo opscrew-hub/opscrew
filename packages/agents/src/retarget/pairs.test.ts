@@ -119,6 +119,22 @@ describe.skipIf(!findExecutable("git"))("the maintenance window, for every pair 
     expect(h.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(rotating);
   });
 
+  it("keeps a rollback's pin of the deploys through a move to a Portainer, and starts no workflow", async () => {
+    const h = await pairHarness("hetzner", "portainer", { cache: true });
+    const pinned = JSON.stringify({
+      [checkEnvironmentKey(h.session.plan)]: {
+        reason: "rollback",
+        since: "2026-11-08T09:00:00.000Z",
+        image: `sha256:${"c".repeat(64)}`,
+        commit: "1".repeat(40),
+      },
+    });
+    h.github.variables.set(DEPLOY_PAUSED_VARIABLE, pinned);
+    expect(await maintenanceWindow(h.session, { allowDowntime: true })).toBe("done");
+    expect(h.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(pinned);
+    expect(h.events.filter((e) => e.type === "dispatch")).toEqual([]);
+  });
+
   it("SC-2302: a copy that fails leaves the old side serving with its data unchanged, and empties what it wrote", async () => {
     const h = await pairHarness("own", "portainer", { cache: true });
     const oldCache = cacheFiles(h, h.oldHost);
