@@ -86,6 +86,7 @@ import { fileURLToPath } from "node:url";
 import {
   type AppEnvironment,
   assembleAppEnv,
+  deploySecrets,
   dotenvLine,
   fixedProductionValue,
   type PortainerAccess,
@@ -109,10 +110,12 @@ import {
   portainerSecretVariables,
   portainerStackEnvKeys,
   processServices,
+  RELEASE_DB_ENV,
   type RenderContext,
   renderCompose,
   renderPortainerStack,
   serviceEnvSecret,
+  WORKER_DB_ENV,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -423,6 +426,27 @@ async function toolRun(
   return output;
 }
 
+/** The BuildKit container {@link containerBuilder} made, removed in afterAll. */
+let builder: Promise<string> | undefined;
+
+/**
+ * A builder in a container of its own, as the deploy workflow sets up (`setup-buildx-action`):
+ * Railpack's frontend needs BuildKit's merge operation, which the engine's builder lacks without
+ * the containerd image store.
+ */
+function containerBuilder(): Promise<string> {
+  builder ??= (async () => {
+    const name = `opscrew-test-builder-${Date.now()}-${process.pid}`;
+    const made = await docker(
+      ["buildx", "create", "--name", name, "--driver", "docker-container"],
+      TWO_MINUTES,
+    );
+    if (made.exitCode !== 0) throw new Error(`No builder in a container:\n${tail(made.stderr)}`);
+    return name;
+  })();
+  return builder;
+}
+
 /** `docker buildx build --load` (the engine's builder); fails with the end of the build log. */
 async function buildx(what: string, args: string[]): Promise<void> {
   const started = Date.now();
@@ -638,6 +662,10 @@ describe.skipIf(SKIP !== undefined)(
       for (const name of [...containers]) await removeContainer(name);
       for (const tag of [...images]) await removeImage(tag);
       for (const tag of [...packTags]) await removePackVolumes(tag);
+      if (builder !== undefined) {
+        const name = await builder.catch(() => undefined);
+        if (name !== undefined) await docker(["buildx", "rm", "--force", name], TWO_MINUTES);
+      }
       if (toolsDir !== undefined) await rm(await toolsDir, { recursive: true, force: true });
     }, TWO_MINUTES);
 
@@ -776,6 +804,7 @@ describe.skipIf(SKIP !== undefined)(
           secrets.push("--secret", `id=${name},src=${file}`);
         }
         await buildx(`${example}: the Railpack build`, [
+          ...["--builder", await containerBuilder()],
           ...["-f", path.join(out, "railpack-plan.json")],
           ...["--build-arg", `BUILDKIT_SYNTAX=${steps.frontend}`],
           ...secrets,
@@ -811,6 +840,18 @@ describe.skipIf(SKIP !== undefined)(
         for (const service of plan.services.filter((s) => s.enabled)) {
           const text = secrets[serviceEnvSecret(service.name)];
           if (text !== undefined) await writeFile(path.join(dir, `${service.name}.env`), text);
+        }
+        // The release's and the workers' own database addresses, when PostgreSQL has two logins.
+        const deploy = deploySecrets({
+          plan,
+          host: "",
+          privateKey: "",
+          knownHosts: "",
+          environment: all,
+        });
+        for (const { file: name, secret } of [RELEASE_DB_ENV, WORKER_DB_ENV]) {
+          const text = deploy[secret];
+          if (text !== undefined) await writeFile(path.join(dir, name), text);
         }
         deployment = { kind: "server", project: { name: container, file } };
         composeProjects.set(container, deployment.project);

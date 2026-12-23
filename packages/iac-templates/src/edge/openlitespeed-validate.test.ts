@@ -135,9 +135,9 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
 
   beforeAll(() => {
     work = mkdtempSync(join(tmpdir(), "opscrew-openlitespeed-edge-"));
+    // Docker picks a free subnet; the network is made again with it, because a container gets an
+    // address of its own choice (`--ip`) only on a network whose subnet was given.
     expect(docker(["network", "create", id]).status).toBe(0);
-    // Cloudflare's ranges: the last quarter of the network's first 256 addresses, which Docker gives
-    // none of the test's other containers (it counts up from the start).
     const subnet = docker([
       "network",
       "inspect",
@@ -145,6 +145,11 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
       "--format",
       "{{(index .IPAM.Config 0).Subnet}}",
     ]).stdout.trim();
+    expect(docker(["network", "rm", id]).status).toBe(0);
+    const network = docker(["network", "create", "--subnet", subnet, id]);
+    expect(network.status, network.stderr).toBe(0);
+    // Cloudflare's ranges: the last quarter of the network's first 256 addresses, which Docker gives
+    // none of the test's other containers (it counts up from the start).
     const base = subnet.slice(0, subnet.lastIndexOf("."));
     cloudflare = `${base}.200`;
     const origin = placeholder("shop.example.com");
@@ -331,6 +336,7 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
     const forwarded = (ip?: string) => {
       const headers = "-H 'CF-Connecting-IP: 203.0.113.5' -H 'X-Forwarded-For: 198.51.100.7'";
       const run = curl(`${https("blog.example.com", headers)} > /dev/null && cat /tmp/body`, ip);
+      expect(run.status, run.stderr).toBe(0);
       const sent = JSON.parse(run.stdout) as { headers: Record<string, string> };
       return sent.headers["x-forwarded-for"];
     };
@@ -509,7 +515,10 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
       expect(reloaded.status, reloaded.stderr).toBe(0);
       expect(reloaded.stderr).not.toContain("unknown server variable");
 
-      const fresh = curl(https("blog.example.com")).stdout.toLowerCase();
+      // The reload only signals the main process: until the new one listens, the old one answers.
+      const fresh = curl(
+        `for i in $(seq 1 20); do ${https("blog.example.com")} > /tmp/head; if grep -qi '^set-cookie:' /tmp/head; then break; fi; sleep 1; done; cat /tmp/head`,
+      ).stdout.toLowerCase();
       expect(fresh).toMatch(/^http\/2 200/);
       expect(fresh).toMatch(
         /\nset-cookie: kamal-rollout=\d+-\d+;httponly;samesite=lax;secure; path=\/\r?\n/,

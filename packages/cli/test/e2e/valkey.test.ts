@@ -76,13 +76,26 @@ describe.skipIf(SKIP !== undefined)("Valkey's password on Docker (014)", () => {
     // started without the password file.
     const local = localServerCompose(plan);
     await writeFile(file, local);
-    const doc = parse(local) as { services: Record<string, { command?: string[] }> };
+    const doc = parse(local) as {
+      services: Record<
+        string,
+        { command?: string[]; env_file?: string | (string | { path: string })[] }
+      >;
+    };
     const command = doc.services[queue]?.command ?? [];
     const args = /exec docker-entrypoint\.sh valkey-server \S+ (.*)$/.exec(
       command.at(-1) ?? "",
     )?.[1];
     if (args === undefined)
       throw new Error(`Unexpected command for ${queue}: ${command.join(" ")}`);
+    // Compose reads every service's env files, also when it starts one service: the others' are
+    // empty here.
+    for (const service of Object.values(doc.services)) {
+      for (const entry of [service.env_file ?? []].flat()) {
+        const name = typeof entry === "string" ? entry : entry.path;
+        await writeFile(path.join(dir, name), "", { flag: "a" });
+      }
+    }
     const old = doc.services[queue];
     if (old !== undefined)
       old.command = ["sh", "-c", `exec docker-entrypoint.sh valkey-server ${args}`];

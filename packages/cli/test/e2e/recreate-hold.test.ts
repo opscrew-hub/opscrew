@@ -185,7 +185,8 @@ describe.skipIf(SKIP !== undefined)("a server's recreate under load (014, T1416b
     const step = Object.values(jobs)
       .flatMap((job) => job.steps ?? [])
       .find((s) => s.name?.startsWith("Roll back"));
-    const remote = /<<'REMOTE'\n([\s\S]*?)\nREMOTE\n/.exec(step?.run ?? "")?.[1];
+    // The step puts the values files back with a script of its own first.
+    const remote = /\/rollback\.sh" <<'REMOTE'\n([\s\S]*?)\nREMOTE\n/.exec(step?.run ?? "")?.[1];
     expect(remote, "the rollback's server script").toBeDefined();
     const srv = `${work.replaceAll("\\", "/")}/srv/`;
     script = `${(remote ?? "").replaceAll("/srv/", srv).replaceAll(`-p ${EDGE_PROJECT} `, `-p ${edgeProject} `)}\n`;

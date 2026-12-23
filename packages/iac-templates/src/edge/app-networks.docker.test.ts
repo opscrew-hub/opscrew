@@ -715,6 +715,14 @@ describe.skipIf(SKIP !== undefined)("049 Option B: per-app kamal-proxy isolation
       const composePath = path.join(composeDir, "compose.yaml");
       await writeFile(composePath, stringify(doc, { lineWidth: 0 }));
       await writeFile(path.join(composeDir, ".env"), `APP_IMAGE=${IMAGES.nodeAlpine.ref}\n`);
+      // Compose reads every service's env files, also when it starts one service.
+      for (const service of Object.values(doc.services)) {
+        const files = [service.env_file ?? []].flat() as (string | { path: string })[];
+        for (const entry of files) {
+          const name = typeof entry === "string" ? entry : entry.path;
+          await writeFile(path.join(composeDir, name), "");
+        }
+      }
 
       // Start a 0.2.12-style shared kamal-proxy on edgeNet with alias `kamal-proxy` serving a legacy app.
       const legacyApp = startApp(legacyNet, "legacy-app", "legacy-0212");

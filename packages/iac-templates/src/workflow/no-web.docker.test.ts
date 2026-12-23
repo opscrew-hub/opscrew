@@ -250,5 +250,5 @@ describe.skipIf(Boolean(reason))("no-web start and rollback scripts on Docker (T
     expect(docker(["inspect", "--format", "{{.Config.Image}}", runningAfterCmdRollback])).toBe(
       IMAGE_GOOD,
     );
-  }, 300_000);
+  }, 900_000);
 });

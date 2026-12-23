@@ -86,8 +86,9 @@ async function testDeps(endpoint: string): Promise<{ deps: PhaseDeps; root: stri
     reporter: { info: vi.fn(), step: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() },
     approvals: new ApprovalGate({
       handler: {
-        request: async () => ({
-          approved: false,
+        // The workflow is written before the plan; nothing else is approved.
+        request: async (request) => ({
+          approved: request.kind === "repo-write",
           approver: "tester",
           decidedAt: "2026-12-02T12:00:00.000Z",
         }),
