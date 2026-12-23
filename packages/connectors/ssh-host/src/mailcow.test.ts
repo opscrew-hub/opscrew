@@ -18,6 +18,7 @@ import { inspectHost } from "./inspect";
 import {
   askMailcowPassword,
   type DesiredMailcow,
+  inspectMailcow,
   type MailcowFacts,
   mailcowBlockers,
   mailcowRemovalStep,
