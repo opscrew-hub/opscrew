@@ -3,6 +3,7 @@ import { BUILDPACKS_OFFERS, type DockerStack, detectStack } from "@opscrew/iac-t
 import {
   type AppBuild,
   type DeployPlan,
+  ENABLED_RUBY_RUNTIMES,
   type ImageBuilder,
   isClientExposedEnvName,
   type ProjectFacts,
@@ -13,6 +14,7 @@ import { type CompiledSettings, isCompiledLanguage } from "./compiled-runtime";
 import type { ElixirSettings } from "./elixir-runtime";
 import type { PhpSettings } from "./php-runtime";
 import type { PythonSettings } from "./python-runtime";
+import type { RubySettings } from "./ruby-runtime";
 import { offered, RUNTIME_NAMES, resolveRuntime } from "./runtime-version";
 
 /** A CPU architecture an image is built for. */
@@ -67,6 +69,11 @@ export interface BuilderChoice {
    * compiled-runtime step (`designCompiledBuild`) resolved them (feature 088).
    */
   compiled?: CompiledSettings;
+  /**
+   * For a Ruby app: its Ruby runtime and tuning (`app.build.ruby*`), as design's Ruby step
+   * (`designRubyBuild`) resolved them; a move keeps the plan's.
+   */
+  ruby?: RubySettings;
 }
 
 /**
@@ -128,6 +135,8 @@ export function appBuildOf(choice: BuilderChoice, facts: ProjectFacts): AppBuild
   const railpackPhp = builder === "railpack" && runtime.language === "php";
   // OpsCrew's Dockerfile builds the PHP minor its PHP step chose, and the Elixir minor its Elixir step chose.
   const phpVersion = builder === "generated-dockerfile" ? choice.php?.phpVersion : undefined;
+  // Its Ruby minor too, when the app declares another one or none.
+  const rubyVersion = builder === "generated-dockerfile" ? choice.ruby?.rubyVersion : undefined;
   const elixirVersion =
     builder === "generated-dockerfile" ? choice.elixir?.elixirVersion : undefined;
   return {
@@ -139,7 +148,11 @@ export function appBuildOf(choice: BuilderChoice, facts: ProjectFacts): AppBuild
         ? { language: "php", version: phpVersion }
         : runtime.language === "elixir" && elixirVersion !== undefined
           ? { language: "elixir", version: elixirVersion }
-          : runtime,
+          : runtime.language === "ruby" &&
+              rubyVersion !== undefined &&
+              !`${runtime.version}.`.startsWith(`${rubyVersion}.`)
+            ? { language: "ruby", version: rubyVersion }
+            : runtime,
     probe,
     automatic,
     ...(githubToken === undefined ? {} : { githubToken }),
@@ -161,6 +174,8 @@ export function appBuildOf(choice: BuilderChoice, facts: ProjectFacts): AppBuild
     ...(runtime.language === "elixir" ? choice.elixir : {}),
     // Feature 088: Java/Go/Rust/.NET compiled-runtime build options, which the plan's hash covers.
     ...(isCompiledLanguage(runtime.language) ? choice.compiled : {}),
+    // The Ruby runtime and its tuning, which the plan's hash covers.
+    ...(runtime.language === "ruby" ? choice.ruby : {}),
   };
 }
 
@@ -383,6 +398,14 @@ function userChoiceCheck(
   if (
     builder === "generated-dockerfile" &&
     (language === "php" || language === "elixir" || isCompiledLanguage(language))
+  ) {
+    return { warnings: [] };
+  }
+  // Ruby's (085) needs a runtime, which design's Ruby step checks, once a release takes one.
+  if (
+    builder === "generated-dockerfile" &&
+    language === "ruby" &&
+    ENABLED_RUBY_RUNTIMES.length > 0
   ) {
     return { warnings: [] };
   }

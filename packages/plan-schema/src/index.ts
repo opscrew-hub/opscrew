@@ -141,6 +141,16 @@ export {
   writeArtifact,
 } from "./io";
 export {
+  JS_BUILD_FIELDS,
+  JS_RUNTIME_MATRIX,
+  JS_RUNTIMES,
+  type JsBuildField,
+  type JsFramework,
+  type JsRuntime,
+  JsRuntimeSchema,
+} from "./js-runtime";
+export { ENABLED_JS_RUNTIMES } from "./js-runtime-gate";
+export {
   MIGRATION_TOOLS,
   type Migrations,
   MigrationsSchema,

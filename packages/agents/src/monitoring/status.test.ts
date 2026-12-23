@@ -1,10 +1,11 @@
 /** Monitoring's status, open, verify, secure and drift, against fake servers. */
 import { randomBytes } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { type HostFacts, HostFactsSchema } from "@opscrew/connector-ssh-host";
-import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import type { CommandResult, CommandRunner, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import { fakePpk } from "@opscrew/core/testing";
 import { renderAlloyCompose, renderMonitoringStack } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -437,6 +438,29 @@ describe("addon open monitoring", () => {
     expect(text).toContain(generatedValuesFile(r.prod));
     expect(text).not.toContain(r.password);
     expectNoLeak(r.staging);
+  });
+
+  it("keeps a converted PuTTY key only while the tunnel runs, also when it is stopped (099)", async () => {
+    const r = await repository();
+    // The tunnel converts whatever key file the server's login names.
+    await mkdir(dirname(r.prod.paths.files.deployKey), { recursive: true });
+    await writeFile(r.prod.paths.files.deployKey, fakePpk().text);
+    const folder = join(r.prod.paths.homeDir, "tmp-keys");
+    const stop = new AbortController();
+    let key: string | undefined;
+    const runner: CommandRunner = {
+      async run(_command, args) {
+        key = args[args.indexOf("-i") + 1] as string;
+        expect(await readFile(key, "utf8")).toContain("BEGIN OPENSSH PRIVATE KEY");
+        stop.abort();
+        throw new DOMException("This operation was aborted", "AbortError");
+      },
+    };
+    const deps = { ...r.prod, runner };
+    await addonOpen(deps, r.owner, "monitoring", { signal: stop.signal });
+    expect(key?.startsWith(folder)).toBe(true);
+    expect(await readdir(folder)).toEqual([]);
+    expect(r.prod.reporter.text()).not.toContain("tmp-keys");
   });
 
   it("with public SSH closed and no device, refuses with the command that adds this computer", async () => {

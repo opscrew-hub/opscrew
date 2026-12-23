@@ -144,6 +144,10 @@ password):
 npx opscrew runner host add home --ssh ana@192.168.1.30 --key ~/.ssh/id_ed25519
 ```
 
+`--key` also takes a PuTTY key file (`.ppk`) without a passphrase. For one with a passphrase, load
+the key into your SSH agent and leave `--key` out, or in PuTTYgen load it, clear the passphrase,
+choose **Conversions > Export OpenSSH key** and give that file's path.
+
 OpsCrew sets it up the way it sets up [a server you already have](own-server.md):
 
 1. It shows the machine's SSH host key fingerprint and asks you to confirm it at the first
@@ -347,10 +351,7 @@ and removal tokens, the runner list and the fork pull request policy. See
 
 ## GitLab, Forgejo, and Gitea runners
 
-- **GitLab:** OpsCrew's GitLab connector creates locked, tagged project runners (`POST /user/runners`)
-  and renders `.gitlab-ci.yml` pipelines; automated `gitlab-runner` host-plan installation on servers
-  is planned in a follow-up.
-- **Forgejo & Gitea:** OpsCrew's Forgejo/Gitea connector reads repository runner registration tokens
-  (`GET .../actions/runners/registration-token` on Forgejo; `POST` on Gitea) and renders workflows
-  that target `runs-on: opscrew-<app>-<env>` for `environment.runner: server`; automated
-  `forgejo-runner` / `act_runner` host-plan installation on servers is planned in a follow-up.
+OpsCrew installs a runner only for repositories on GitHub so far. Installing one for GitLab, Forgejo
+and Gitea is being built ([#384](https://github.com/opscrew-hub/opscrew/issues/384)). Until then,
+leave `environment.runner` at its default there: the jobs run on GitLab's own runners, or on the
+runner your Forgejo or Gitea already has.

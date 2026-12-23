@@ -156,6 +156,14 @@ export function resolveOpsCrewHomeDir(options: ResolveHomeDirOptions = {}): stri
   return path.join(path.resolve(options.homedir ?? osHomedir()), ".opscrew");
 }
 
+/**
+ * The per-user file of tokens the user stored with `opscrew credentials set`:
+ * `<homeDir>/credentials.env` (`OPSCREW_HOME`, else `<homedir>/.opscrew`), outside every repository.
+ */
+export function credentialsFile(paths: Pick<ProjectPaths, "homeDir">): string {
+  return path.join(paths.homeDir, "credentials.env");
+}
+
 /** The start of both name rules' messages, worded to follow a name. */
 const NAME_RULE =
   "must be 1-16 lower-case letters, digits or hyphens and start with a letter, and not a name Windows reserves (con, nul, com1…) or one OpsCrew reserves";

@@ -4,6 +4,7 @@ import { ProjectStateStore, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { projectContext, run, type TempProject, tempProject } from "../ui/__fixtures__/harness";
+import { runEvents } from "../ui/events/__fixtures__/client";
 
 /** Lets a test lower the scan's file limit (20,000) so truncation can be tested on a small fixture. */
 const limits = vi.hoisted(() => ({ maxFiles: undefined as number | undefined }));
@@ -160,6 +161,25 @@ describe("opscrew scan", () => {
     expect(bad.errors).toContain("--fail-on must be one of critical, high, medium, low, info");
     const unknown = projectContext(project);
     expect(await run(unknown, "scan", "--nope")).toBe(2);
+  });
+
+  it("ends an invalid --fail-on value in event mode with a result carrying its code and message", async () => {
+    project = await tempProject("static-vite");
+    const { code, lines } = await runEvents(
+      projectContext(project),
+      [],
+      "scan",
+      "--fail-on",
+      "severe",
+    );
+    expect(code).toBe(2);
+    expect(lines.at(-1)).toEqual({
+      type: "result",
+      ok: false,
+      exitCode: 2,
+      code: "INVALID_INPUT",
+      message: '--fail-on must be one of critical, high, medium, low, info, not "severe".',
+    });
   });
 
   it("exits 2 when the scan cannot run", async () => {

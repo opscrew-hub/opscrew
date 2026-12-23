@@ -120,6 +120,24 @@ async function labelled(project: string) {
   };
 }
 
+/**
+ * Prints the pass's containers and MySQL's last log lines after a failed provision, before the
+ * cleanup removes them (#379). The log holds no password: OpsCrew sets both, and the image logs
+ * only a root password it generated itself (`MYSQL_RANDOM_ROOT_PASSWORD`, never set).
+ */
+async function printMysqlLogs(): Promise<void> {
+  for (const project of PROJECTS) {
+    const filter = ["--filter", `label=com.docker.compose.project=${project}`];
+    console.info(`[localhost pass] ${project}:\n${(await docker(["ps", "-a", ...filter])).stdout}`);
+    // By Compose's service, since the app's own name contains "mysql" too.
+    const mysql = [...filter, "--filter", "label=com.docker.compose.service=mysql"];
+    for (const name of await dockerList(["ps", "-a", "--format", "{{.Names}}", ...mysql])) {
+      const log = await docker(["logs", "--timestamps", "--tail", "60", name]);
+      console.info(`[localhost pass] ${name}'s log:\n${log.stdout}${log.stderr}`);
+    }
+  }
+}
+
 /** Whether Docker has a network named exactly `name`, and the containers on it. */
 async function network(name: string): Promise<{ exists: boolean; containers: number }> {
   const inspected = await docker(["network", "inspect", name, "--format", "{{len .Containers}}"]);
@@ -240,7 +258,12 @@ describe.skipIf(SKIP !== undefined)("the localhost target with real Docker", () 
   /** Plans and applies the environment's local stack, as a script does. */
   async function provision(env: string[]): Promise<{ plan: string; apply: string }> {
     const plan = await opscrew("provision", ...env, "--plan-only", "--yes");
-    const apply = await opscrew("provision", ...env, "--approve", planHash(plan), "--yes");
+    const apply = await opscrew("provision", ...env, "--approve", planHash(plan), "--yes").catch(
+      async (error: unknown) => {
+        await printMysqlLogs().catch((failed) => console.warn(`No MySQL log: ${failed}`));
+        throw error;
+      },
+    );
     return { plan, apply };
   }
 

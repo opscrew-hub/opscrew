@@ -673,3 +673,20 @@ within that game's bounds. `deploy` already becomes root through Docker (D7), so
 reach. The design summary, the host plan's approval and the guide say so for every shared server.
 
 The founder confirmed this amendment on 2026-12-18.
+
+## Amendment (2026-12-23, #503): a backup kept through rotation
+
+A client that checks a game after an update needs the backup taken before it. Pruning by count
+alone could remove it during the check.
+
+- **What changes:** a `world-backup` or `game-update` request may pin the backup it takes, for at
+  most 86400 seconds by the agent's clock. Pruning skips a pinned copy and removes the next oldest.
+- **What doesn't:** the pinned copy counts within the approved `maxCount`, so an agent never keeps
+  more copies than the plan approved. `minFreeDiskMb`, the backup before every update and the ban
+  on restoring over live data are unchanged. With `maxCount` 1 a pin is refused.
+- **Its limits:** one pin per agent. It ends by itself, by a release, or when a newer one replaces
+  it. Each change is in the action log.
+- **No new power:** it is an option of two actions a plan already approves, and it deletes nothing
+  those actions couldn't delete before.
+
+The lead decided this amendment on 2026-12-23; it loosens no approved bound.

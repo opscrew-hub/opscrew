@@ -140,7 +140,7 @@ reuse them.
     arguments and permissions, `checkGameRuntime` and `checkGameRcon` for D1's table),
     `src/declared.ts`, their tests, the exports, and the generated schemas.
   - **Reads:** D1, D5; spec FR-9101 to FR-9104, FR-9141, FR-9150 to FR-9156.
-  - **Depends:** T9102 and T9103. Its own pull request.
+  - **Depends:** T9102 and T9103. Its own pull request. No longer waits on T9110 (deferred).
   - **Accept:**
     - each row of D1's table parses, for the plan and the declared app;
     - **refused, one test each, with a message saying what to change:**
@@ -277,6 +277,15 @@ reuse them.
   - **Effort:** medium.
 
 - [ ] T9110 (lead, the founder's live step) Transcripts from a representative Arma Reforger server
+  - **Deferred (the founder, 2026-12-23):** the feature is completed without the capture, and it
+    becomes the feature's live check after the merge. Until then, T9104, T9106 and T9107 build
+    on research.md R4's documented BERCon framing and the synthetic fixtures already in
+    `packages/server-agent/src/game-rcon/__fixtures__/arma-reforger/`, and no merge waits on it.
+    When the capture runs, the steps below still apply. If it differs (the framing, the
+    `#players` or `#ban list` shapes, `identityId`'s pattern), the fix goes forward on `main`
+    under this task, with research.md R4 updated, before the release notes call Arma Reforger
+    verified. The guide (T9115) says plainly that Arma Reforger's RCON is built from its
+    documentation and not yet checked against a live server.
   - **Accept:**
     - the lead posts the steps on the feature's issue: on the founder's existing Arma Reforger test
       server, with RCON on loopback and one client connected, record the raw datagrams of a
@@ -435,6 +444,9 @@ reuse them.
     - **credentials:** generation, delivery, rotation with `opscrew rotate`, `restart-needed`, and
       removal (what stays in the game's config, and how to turn RCON off by hand);
     - **the disclosure,** as Amendment B words it once confirmed;
+    - **Arma Reforger's status (T9110 deferred):** the `arma-reforger` dialect and BERCon are built
+      from the game's documentation and synthetic transcripts and are not yet checked against a
+      live server. The matrix marks them so until T9110 runs;
     - **the check:** `node scripts/linuxgsm-rcon-audit.mjs <info_game.sh> <guide>` lists the parsers
       that read RCON settings and exits 1 when one is missing from the guide's table; it exits 0 on
       the complete fixture and 1 on the fixture with an extra parser. The guide says to run it on

@@ -485,6 +485,7 @@ export async function serverRemote(
         port,
         user: login.user,
         ...(login.keyFile !== undefined ? { keyFile: login.keyFile } : {}),
+        userKey: { homeDir: deps.paths.homeDir, redactor: deps.redactor },
         knownHostsFile: deps.paths.files.knownHosts,
         runner: deps.runner,
         ...options,

@@ -877,8 +877,12 @@ const MYSQL: ServiceSpec = {
     MYSQL_ROOT_PASSWORD: ctx.secretRef(ROOT_PASSWORD.name),
   }),
   // Liveness only: it exits 0 even when the login is refused, so it needs no password. Over TCP,
-  // since the image's first-start server listens on the socket only.
-  healthcheck: () => ({ test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"], startSeconds: 60 }),
+  // since the image's first-start server listens on the socket only. Longer on this computer, where
+  // Docker's virtual machine is slower (#379); a changed value recreates a server's container.
+  healthcheck: ({ plan }) => ({
+    test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"],
+    startSeconds: plan.target.provider === "localhost" ? 180 : 60,
+  }),
   secrets: [PASSWORD, ROOT_PASSWORD],
   address: (ctx) => loginUrl(ctx, "mysql", 3306, "/app"),
   conventionalVariables: (_ctx, url) => ({ DATABASE_URL: url }),

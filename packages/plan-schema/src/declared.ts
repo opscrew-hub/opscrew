@@ -39,6 +39,7 @@ import {
   LinuxGsmConfigSchema,
 } from "./game-server";
 import { HealthCheckSchema } from "./health-check";
+import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
 import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
@@ -133,7 +134,7 @@ const DeclaredVariableSchema = z
       .boolean()
       .optional()
       .describe(
-        "True when the image's build reads it as a BuildKit secret of its name (a PHP app's COMPOSER_AUTH); only with secret: true.",
+        "True when the image's build reads it as a BuildKit secret of its name (a PHP app's COMPOSER_AUTH, a Ruby app's NPM_TOKEN); only with secret: true.",
       ),
     ...byDesign("source"),
   })
@@ -209,6 +210,12 @@ const DeclaredBuildSchema = z
       elixirVersion: "The Elixir minor version of the Mix Release builder image, 1.17 to 1.19.",
       otpVersion: "The Erlang/OTP major version of the Mix Release builder image, 26 to 28.",
     }),
+    ...declaredFields(JS_BUILD_FIELDS, {
+      jsRuntime:
+        "The runtime of the JavaScript app's image; left out, the app builds as it did before.",
+      denoPermissions:
+        'What Deno allows the app: "net", "env", "read" or "write", each alone or with a list, such as "net=0.0.0.0:3000". Only with jsRuntime "deno".',
+    }),
   })
   .superRefine((build, ctx) => {
     // Design fills in what is left out; a rule on a field not declared waits for the plan.
@@ -225,6 +232,9 @@ const DeclaredBuildSchema = z
       ctx.addIssue({ code: "custom", path: [path], message });
     }
     for (const { path, message } of elixirBuildIssues(build)) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of jsBuildIssues(build, "declared")) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });
@@ -529,6 +539,7 @@ export const DeclaredAppSchema = z
       "updatedAt",
       "environment",
       "target",
+      "designOption",
       "servers",
       "scaling",
       "deploy",

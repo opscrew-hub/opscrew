@@ -313,8 +313,8 @@
     },
     {
       "name": "opscrew-snapshots",
-      "description": "Inspect existing data snapshots (read-only) and guide taking or restoring a backup in the terminal.",
-      "text": "Run opscrew_snapshots (read-only) to show existing backups and guide me through the exact terminal command for taking, scheduling, or restoring a snapshot."
+      "description": "Inspect existing data snapshots (read-only), restore or drill one with your approval in a dialog, and guide taking a backup in the terminal.",
+      "text": "Run opscrew_snapshots (read-only) to show existing backups. To restore a snapshot or prove it restores, use opscrew_restore, which I approve by typing the app's name in its dialog (or give me the exact terminal command if dialogs are unsupported); guide me through the exact terminal command for taking or scheduling a snapshot."
     },
     {
       "name": "opscrew-rotate",

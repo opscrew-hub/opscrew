@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fakeSecret, materializeFixture } from "@opscrew/core/testing";
+import { fakePpk, fakeSecret, materializeFixture } from "@opscrew/core/testing";
 import { QuestionSchema, readArtifact } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
@@ -1161,6 +1161,13 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
     const key = refused({ ...STATIC, key: `-----BEGIN OPENSSH PRIVATE KEY----- ${secret}` });
     expect(key.message).toContain("never the key itself");
     expect(key.message).not.toContain(secret);
+    // A PuTTY key file's text too, also pasted on one line.
+    const ppk = fakePpk().text;
+    for (const text of [ppk, ppk.replaceAll("\n", " ")]) {
+      expect(refused({ ...STATIC, key: text }).message).toBe(
+        "server.key must be the path to your SSH key file, never the key itself.",
+      );
+    }
   });
 
   it("keeps the earlier answers when none are given, and checks the domain as for an own server", () => {

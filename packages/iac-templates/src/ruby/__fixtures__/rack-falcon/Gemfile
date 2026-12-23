@@ -1,0 +1,5 @@
+source "https://rubygems.org"
+
+# A plain Rack app on Falcon.
+gem "falcon"
+gem "rack"

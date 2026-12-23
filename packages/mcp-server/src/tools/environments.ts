@@ -293,7 +293,7 @@ export function registerEnvironmentTools(
     {
       title: "Promote to an environment",
       description:
-        "Deploy a source environment's image/build to a promoted environment after user dialog approval. Rollbacks stay in `npx opscrew rollback`.",
+        "Deploy a source environment's image/build to a promoted environment after user dialog approval. Rollbacks: opscrew_rollback.",
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,

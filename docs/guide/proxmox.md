@@ -154,6 +154,9 @@ OpsCrew sets the VM up as a server you own with that access:
   run `npx opscrew provision` again: it reads the new address from the guest agent, and the VM must
   present the host key OpsCrew pinned. Until then, `status`, `logs` and the other commands use the
   address provision recorded. A DHCP reservation for the VM avoids all of this.
+- **Your key:** the interview asks for your private key's path, or `agent`. The VM gets its public
+  half when it is created, from the `.pub` file beside the key, or from the key file itself when it
+  is a PuTTY key file (`.ppk`) without a passphrase.
 - **Reaching it:** after creating the VM, OpsCrew waits for SSH from the computer it runs on and
   pins the VM's host key on first contact. If the VM is on a private network, run OpsCrew, or a
   [self-hosted runner](runners.md), on a computer in that network.

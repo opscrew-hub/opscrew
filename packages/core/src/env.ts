@@ -9,7 +9,13 @@
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 
 /** Secrets whose names have no secret-looking suffix, matched by name. */
-const SECRET_NAMES = new Set(["TF_ENCRYPTION", "OPSCREW_STATE_PASSPHRASE", "OPSCREW_RECOVERY_KEY"]);
+const SECRET_NAMES = new Set([
+  "TF_ENCRYPTION",
+  "OPSCREW_STATE_PASSPHRASE",
+  "OPSCREW_RECOVERY_KEY",
+  // A Slack or Discord webhook address: whoever has it can post to the channel.
+  "OPSCREW_CHECK_WEBHOOK",
+]);
 
 const SECRET_SUFFIXES = [
   "_TOKEN",

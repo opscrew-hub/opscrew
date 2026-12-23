@@ -447,6 +447,9 @@ function isMissingJournalHelper(stderr: string): boolean {
   return (
     stderr.includes(JOURNAL_PERMISSION_NOTICE) ||
     stderr.includes("a password is required") ||
+    // sudo-rs (Ubuntu 26.04): for a login that needs a password, and for one with no rule.
+    stderr.includes("interactive authentication is required") ||
+    stderr.includes("I'm afraid I can't do that") ||
     stderr.includes("command not found")
   );
 }
