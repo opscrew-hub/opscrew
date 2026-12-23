@@ -33,6 +33,7 @@ import { previewServer } from "../previews/host";
 import { providerProfile } from "../providers";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import { gitClient, portainerClientFor } from "../shared";
+import { detectProjectGitPlatform } from "../shared/git-platform";
 import { connectOwnServer } from "../shared/own-server";
 import { hasExtraServers } from "../shared/servers";
 import { deployShell } from "./certificates";
@@ -641,7 +642,9 @@ export function appImageRepository(
       return `${host}/${owner}/${repo}${suffix}`.toLowerCase();
     }
     case "gitlab-ci": {
-      const host = (plan.cicd.registryHost?.trim() || "registry.gitlab.com")
+      // A self-managed instance's registry, as `gitlabContainerImage` names it.
+      const instance = normalizeHost(plan.cicd.host, "gitlab.com").replace(/:\d+$/, "");
+      const host = (plan.cicd.registryHost?.trim() || `registry.${instance}`)
         .replace(/^https?:\/\//i, "")
         .replace(/\/+$/, "");
       return `${host}/${owner}/${repo}${suffix}`.toLowerCase();
@@ -655,6 +658,13 @@ async function resolveImageRepo(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor">,
   plan: DeployPlan,
 ): Promise<string> {
+  // Off GitHub, the name the pipeline builds comes from origin, whose instance the plan may not name.
+  if (plan.cicd.provider !== "github-actions" && plan.target.provider !== "localhost") {
+    const origin = await detectProjectGitPlatform(deps).catch(() => undefined);
+    if (origin?.platform.cicdProvider === plan.cicd.provider) {
+      return origin.platform.containerImage(origin.remote, plan.app.key, plan.cicd.registryHost);
+    }
+  }
   const arch = await readOptionalArtifact("architecture", deps.paths.files.architecture).catch(
     () => undefined,
   );
