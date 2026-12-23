@@ -267,7 +267,7 @@ A catalog template offers `gamesrv.restart-now` (handler `restart`) and `players
   window, since it runs nothing; on TCP it is never repeated (Source bans failing clients).
 - **FR-9132:** **Bounds per session:** a new socket for each request; at most four commands in it
   (the reads that resolve a player, then the one command that acts); 5 seconds per command; at most
-  8 KiB of answer text and 16 parts per command; a window of at most 2 seconds after an
+  8 KiB of answer text (16 KiB for `bercon`, so a full server of 128 players fits; amended 2026-12-23) and 16 parts per command; a window of at most 2 seconds after an
   acknowledgement for server messages; then `@logout` (`bercon`) and close.
 - **FR-9133:** **Legacy replies.** Without the new mode, `console-command` over RCON keeps today's
   reply and audit entry (`delivery: "rcon"`), byte for byte.
