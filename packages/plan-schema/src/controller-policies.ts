@@ -13,7 +13,7 @@ import { CommandLineSchema, onOneServer } from "./enums";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
 import { replicasOn, servicesOn } from "./placement";
 import type { DeployPlan } from "./plan";
-import { poolIssues } from "./pool";
+import { MISSING_POOL, poolIssues } from "./pool";
 import { storageVolumesOf } from "./storage-volumes";
 
 /** Conservative default cooldown (seconds) between scaling actions. */
@@ -590,14 +590,16 @@ function poolInstallIssues(
   plan: Parameters<typeof controllerInstallIssues>[0],
   facts: ControllerInstallFacts,
 ): string[] {
-  const issues = poolIssues({
+  const found = poolIssues({
     ...plan,
     scaling: {
       ...plan.scaling,
       autoscale: AutoscalePolicySchema.optional().safeParse(facts.autoscale).data,
       workerAutoscale: WorkerAutoscalePolicySchema.optional().safeParse(facts.workerAutoscale).data,
     },
-  }).map((i) => `${i.path.join(".")} ${i.message}`);
+  });
+  if (plan.scaling?.pool === undefined) found.push(MISSING_POOL);
+  const issues = found.map((i) => `${i.path.join(".")} ${i.message}`);
   if (facts.controllerTokenProbed !== true) {
     issues.push(
       "On-demand cloud pool installation requires probeControllerToken to verify the controller token is isolated to this app's pool (Constitution Principle I, ADR 0042 D5).",

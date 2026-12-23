@@ -173,12 +173,23 @@ export interface PoolIssue {
   message: string;
 }
 
+/**
+ * What a plan with copies on demand and no pool is told. Only the install says it: `on-demand` is
+ * refused as not built yet, and asking for a pool as well would contradict that. T10008, which
+ * accepts `on-demand`, reports it in {@link poolIssues} too.
+ */
+export const MISSING_POOL: PoolIssue = {
+  path: ["scaling", "pool"],
+  message:
+    'is required with poolMode: "on-demand": name the provider and the location of the servers to create, then run opscrew design, which adds their sizes, prices and addresses',
+};
+
 /** `amount currency` for a refusal. */
 const moneyText = (money: { amount: number; currency: string }) =>
   `${money.amount.toFixed(2)} ${money.currency}`;
 
 /**
- * Checks `scaling.pool` against the plan it is in: present exactly when a policy creates servers,
+ * Checks `scaling.pool` against the plan it is in: present only when a policy creates servers,
  * at a provider that can hold a token to it, one size for each service, one slot for each server,
  * free names and addresses, and a cost within the cap and the shares it can be compared with.
  * Design and the install compare the rest: other currencies, and the environment's fixed cost.
@@ -201,13 +212,8 @@ export function poolIssues(plan: PoolCheckFields): PoolIssue[] {
   }
   const created = createdCopies(plan);
   checkCreatedCopies(plan, issue);
-  if (pool === undefined) {
-    issue(
-      at,
-      'is required with poolMode: "on-demand": name the provider and the location of the servers to create, then run opscrew design, which adds their sizes, prices and addresses',
-    );
-    return issues;
-  }
+  // T10008: report MISSING_POOL here.
+  if (pool === undefined) return issues;
   const refusal = poolProviderRefusal(pool.provider);
   if (refusal !== undefined) issue([...at, "provider"], refusal);
 
