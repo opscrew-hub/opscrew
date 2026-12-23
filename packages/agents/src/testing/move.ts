@@ -78,6 +78,7 @@ import { MemoryReporter, ScriptedRunner } from "./deps";
 import { FakeFirewalls, fakeWantedFirewall } from "./firewalls";
 import { firstAppLook } from "./other-apps";
 import { type FakePortainer, fakeCertificate, fakePortainer } from "./portainer";
+import { FakeRegistry, type PromotedWorkflow } from "./registry";
 import { noProviderSchemas, plainStateResources } from "./state";
 
 export { HOST_KEY, SERVER_IPV4 as OLD_IPV4, SERVER_IPV6 as OLD_IPV6 };
@@ -1203,7 +1204,11 @@ export class FakeMoveGitHub extends FakeGitHub implements RetargetGitHubApi {
   checkFromOutside: (host: string) => boolean = () => true;
   /** The runs wait for a required reviewer first (they tell `onWaiting`). */
   reviewer = false;
-  #digest: string | undefined;
+  /** The app's images on GHCR and the runs that built them. */
+  readonly registry = new FakeRegistry();
+  /** Set for a promoted environment: what its workflow asks of each run. */
+  promoted: PromotedWorkflow | undefined;
+  #inputs: Record<string, string> = {};
 
   constructor(
     readonly events: MoveEvent[],
@@ -1225,16 +1230,34 @@ export class FakeMoveGitHub extends FakeGitHub implements RetargetGitHubApi {
     inputs?: Record<string, string>,
     onAccepted?: () => Promise<void>,
   ) {
+    this.promoted?.check(ref, inputs);
     const given = inputs !== undefined && Object.keys(inputs).length > 0;
-    this.#digest = inputs?.digest || undefined;
+    const digest = inputs?.digest || undefined;
+    this.#inputs = { ...inputs };
     this.runs.push({ workflowFile, ref, ...(given ? { inputs } : {}) });
     this.events.push({
       type: "dispatch",
       ref,
-      ...(this.#digest !== undefined ? { digest: this.#digest } : {}),
+      ...(digest !== undefined ? { digest } : {}),
     });
     await onAccepted?.();
     return { runId: 99, url: "https://github.com/acme/shop/actions/runs/99" };
+  }
+
+  async taggedDigest(_owner: string, _image: string, tag: string) {
+    return this.registry.tags.get(tag);
+  }
+
+  async imageFacts(_owner: string, _image: string, digest: string) {
+    return this.registry.facts.get(digest);
+  }
+
+  async workflowRun(_owner: string, _repo: string, runId: number) {
+    return this.registry.runs.get(runId);
+  }
+
+  async runArtifacts(_owner: string, _repo: string, runId: number) {
+    return this.registry.artifacts.get(runId);
   }
 
   /** Branches deleted with `deleteBranch`, in order. */
@@ -1254,8 +1277,16 @@ export class FakeMoveGitHub extends FakeGitHub implements RetargetGitHubApi {
     if (this.reviewer) await options.onWaiting?.(htmlUrl);
     const host = this.secrets.get("OPSCREW_HOST");
     let conclusion = this.conclusion;
+    const { digest, tag } = this.#inputs;
+    // A promoted environment's workflow checks the image's tag, and skips a paused deploy.
+    if (this.promoted !== undefined && this.registry.tags.get(tag ?? "") !== digest) {
+      conclusion = "failure";
+    }
+    if (this.promoted?.skips(this.variables, this.#inputs) === true) {
+      return { id: options.runId, conclusion, htmlUrl };
+    }
     if (conclusion === "success" && host !== undefined) {
-      const image = this.#digest === undefined ? BUILT_IMAGE : `ghcr.io/acme/shop@${this.#digest}`;
+      const image = digest === undefined ? BUILT_IMAGE : `ghcr.io/acme/shop@${digest}`;
       const started = this.hostsFake.deploy(host, image);
       const checked = started === "deployed" ? this.checkFromOutside(host) : started !== "failed";
       if (!checked) conclusion = "failure";

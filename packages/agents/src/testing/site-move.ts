@@ -37,6 +37,7 @@ import {
 } from "./deploy";
 import { createTestPhaseDeps, ScriptedApprovalHandler } from "./deps";
 import { createPagesProject, fakeGithubPages, PAGES_REPO } from "./pages";
+import { FakeRegistry, type PromotedWorkflow } from "./registry";
 import { sitePlan } from "./serverless";
 import { plainState } from "./state";
 
@@ -196,11 +197,42 @@ export class SiteGitHub extends FakeGitHub implements RetargetGitHubApi {
   deploy: (runId: number) => void = () => undefined;
   /** How the run ends; its deploy job runs only when it succeeds. */
   conclusion = "success";
+  /** The app's images on GHCR, and the runs that built them or the site. */
+  readonly registry = new FakeRegistry();
+  /** Set for a promoted environment: what its workflow asks of each run. */
+  promoted: PromotedWorkflow | undefined;
+  /** The inputs of each run started, in order. */
+  readonly inputs: Record<string, string>[] = [];
+  override async dispatchWorkflow(
+    owner: string,
+    repo: string,
+    workflowFile: string,
+    ref: string,
+    inputs: Record<string, string> = {},
+    onAccepted?: () => Promise<void>,
+  ) {
+    this.promoted?.check(ref, inputs);
+    this.inputs.push(inputs);
+    return super.dispatchWorkflow(owner, repo, workflowFile, ref, inputs, onAccepted);
+  }
+  async taggedDigest(_owner: string, _image: string, tag: string) {
+    return this.registry.tags.get(tag);
+  }
+  async imageFacts(_owner: string, _image: string, digest: string) {
+    return this.registry.facts.get(digest);
+  }
+  async workflowRun(_owner: string, _repo: string, runId: number) {
+    return this.registry.runs.get(runId);
+  }
+  async runArtifacts(_owner: string, _repo: string, runId: number) {
+    return this.registry.artifacts.get(runId);
+  }
   async deleteBranch() {
     return "absent" as const;
   }
   async waitForWorkflowRun(_owner: string, _repo: string, options: { runId: number }) {
-    if (this.conclusion === "success") this.deploy(options.runId);
+    const skipped = this.promoted?.skips(this.variables, this.inputs.at(-1)) === true;
+    if (this.conclusion === "success" && !skipped) this.deploy(options.runId);
     return {
       id: options.runId,
       conclusion: this.conclusion,
