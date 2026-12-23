@@ -218,7 +218,7 @@ describe("the provider catalogue", () => {
     expect(priced.map((entry) => cheapestLine(entry, 30))).toEqual([
       "hetzner cx23 nbg1 5.49 EUR",
       "digitalocean s-1vcpu-2gb fra1 12.00 USD",
-      "contabo V153 EU 5.50 EUR",
+      "contabo V153 EU 6.40 EUR",
       "ovhcloud d2-4 DE1 15.04 EUR",
       "kamatera A-1-2 EU-FR 9.00 USD",
       "linode g6-standard-1 eu-central 12.00 USD",
@@ -226,7 +226,7 @@ describe("the provider catalogue", () => {
       "scaleway DEV1-M fr-par-1 16.17 EUR",
       "upcloud STARTER-2xCPU-2GB de-fra1 8.00 EUR",
       "ionos cube-xs de/fra/1 10.18 EUR",
-      "netcup vps-500-g12.5 NUE 7.29 EUR",
+      "netcup vps-500-g12.5 NUE 8.68 EUR",
       "ovhcloudvps vps-2027-model1 DE 4.49 EUR",
     ]);
 
@@ -234,7 +234,7 @@ describe("the provider catalogue", () => {
     expect(priced.map((entry) => cheapestLine(entry, 20))).toEqual([
       "hetzner cx23 nbg1 5.49 EUR",
       "digitalocean s-1vcpu-2gb fra1 12.00 USD",
-      "contabo V153 EU 5.50 EUR",
+      "contabo V153 EU 6.40 EUR",
       "ovhcloud d2-2 DE1 7.59 EUR",
       "kamatera A-1-2 EU-FR 9.00 USD",
       "linode g6-standard-1 eu-central 12.00 USD",
@@ -242,7 +242,7 @@ describe("the provider catalogue", () => {
       "scaleway DEV1-S fr-par-1 7.27 EUR",
       "upcloud STARTER-1xCPU-2GB de-fra1 6.00 EUR",
       "ionos cube-xs de/fra/1 10.18 EUR",
-      "netcup vps-500-g12.5 NUE 7.29 EUR",
+      "netcup vps-500-g12.5 NUE 8.68 EUR",
       "ovhcloudvps vps-2027-model1 DE 4.49 EUR",
     ]);
   });
@@ -256,6 +256,12 @@ describe("the provider catalogue", () => {
     const v153 = sizes("contabo").find((size) => size.id === "V153");
     expect(v153?.setupFee).toEqual({ amount: 2, currency: "EUR" });
     expect(sizes("contabo").find((size) => size.id === "V154")?.setupFee).toBeUndefined();
+    // Contabo's location fee makes the same plan dearer outside the EU.
+    const v153In = (location: string) =>
+      sizes("contabo").find((size) => size.id === "V153" && size.locations.includes(location));
+    expect(["EU", "US-east", "US-west", "SIN"].map((at) => v153In(at)?.monthly)).toEqual([
+      6.4, 7.95, 7.7, 8.9,
+    ]);
     const cx23 = sizes("hetzner").find((size) => size.id === "cx23");
     expect(cx23).toBeDefined();
     expect(cx23?.setupFee).toBeUndefined();

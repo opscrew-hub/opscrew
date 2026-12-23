@@ -9,13 +9,13 @@ describe("StaticContaboCatalog", () => {
     expect(
       offers.map((o) => [o.id, o.description, o.vcpus, o.memoryGb, o.diskGb, o.monthly.amount]),
     ).toEqual([
-      ["V153", "Cloud VPS 4", 4, 8, 100, 5.5],
-      ["V154", "Cloud VPS 6", 6, 12, 200, 7.5],
-      ["V155", "Cloud VPS 8", 8, 24, 300, 14],
-      ["V156", "Cloud VPS 12", 12, 48, 400, 25],
+      ["V153", "Cloud VPS 4", 4, 8, 100, 6.4],
+      ["V154", "Cloud VPS 6", 6, 12, 200, 8.3],
+      ["V155", "Cloud VPS 8", 8, 24, 300, 15.5],
+      ["V156", "Cloud VPS 12", 12, 48, 400, 27],
     ]);
     expect(offers.map((o) => o.includedSnapshots)).toEqual([1, 2, 3, 3]);
-    // A monthly Cloud VPS 4 costs a setup fee once (a checkout on 2026-11-12); the others none.
+    // A monthly Cloud VPS 4 costs a setup fee once; the others none.
     expect(offers.map((o) => o.setupFee)).toEqual([
       { amount: 2, currency: "EUR" },
       undefined,
@@ -41,7 +41,7 @@ describe("StaticContaboCatalog", () => {
     }
   });
 
-  it("offers every plan in each region OpsCrew uses, at the same price", async () => {
+  it("offers every plan in each region OpsCrew uses, with the region's location fee in the price", async () => {
     const offers = await new StaticContaboCatalog().listOffers();
     expect([...new Set(offers.map((o) => o.location))]).toEqual([
       "EU",
@@ -50,9 +50,12 @@ describe("StaticContaboCatalog", () => {
       "SIN",
     ]);
     expect(offers).toHaveLength(16);
-    expect(offers.filter((o) => o.id === "V153").map((o) => o.monthly.amount)).toEqual([
-      5.5, 5.5, 5.5, 5.5,
-    ]);
+    const prices = (id: string) =>
+      offers.filter((o) => o.id === id).map((o) => `${o.location} ${o.monthly.amount}`);
+    expect(prices("V153")).toEqual(["EU 6.4", "US-east 7.95", "US-west 7.7", "SIN 8.9"]);
+    expect(prices("V154")).toEqual(["EU 8.3", "US-east 10.7", "US-west 10.3", "SIN 12.25"]);
+    expect(prices("V155")).toEqual(["EU 15.5", "US-east 20.25", "US-west 19.5", "SIN 23.35"]);
+    expect(prices("V156")).toEqual(["EU 27", "US-east 35.55", "US-west 34.15", "SIN 41.05"]);
     expect(await new StaticContaboCatalog().listOffers("US-central")).toEqual([]);
   });
 

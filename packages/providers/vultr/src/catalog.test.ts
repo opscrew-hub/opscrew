@@ -12,6 +12,13 @@ describe("VultrCatalog & StaticVultrCatalog", () => {
 
     const extras = await catalog.extras("fra");
     expect(extras.backupPercent).toBe(20);
+    expect(fra.map((o) => [o.id, o.monthly.amount, o.hourly?.amount])).toEqual([
+      ["vc2-1c-1gb", 5, 0.007],
+      ["vc2-1c-2gb", 10, 0.014],
+      ["vc2-2c-4gb", 20, 0.027],
+      ["vc2-4c-8gb", 40, 0.055],
+      ["vc2-6c-16gb", 80, 0.11],
+    ]);
     expect(extras.snapshotPerGbMonth).toEqual({ amount: 0.05, currency: "USD" });
     await expect(catalog.extras("unknown-loc")).rejects.toThrow(/Unknown Vultr region/);
   });
