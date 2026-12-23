@@ -135,7 +135,7 @@ const DATABASE_SETTINGS = ["DBNAME", "DBUSER", "DBPASS", "DBROOT"];
  * run `mailcow.conf` as shell commands, so nothing that would start one.
  */
 const SAFE_VALUE =
-  "('[^']*'|\"([^\"\\\\`$]|\\\\.|\\$\\{?[A-Za-z_]+\\}?)*\"|[A-Za-z0-9_.,:/@%+=~^#!*?-]*) *";
+  "('[^']*'|\"([^\"\\\\`$]|\\\\.|\\$\\{[A-Za-z_]+\\}|\\$[A-Za-z_]+)*\"|[A-Za-z0-9_.,:/@%+=~^#!*?-]*) *";
 
 const SnapshotIdSchema = z.string().regex(/^[0-9A-Za-z]{1,80}$/, { message: "must be an id" });
 

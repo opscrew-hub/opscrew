@@ -437,6 +437,11 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's data on the server", () => {
       "The setting TZ",
     ],
     [
+      "a setting that would run another one",
+      () => editSettings(`echo 'WATCHDOG_SUBJECT="\${TZ@P}"' >> mailcow.conf`),
+      "The setting WATCHDOG_SUBJECT",
+    ],
+    [
       "a command in the database's password",
       () => editSettings("echo 'DBPASS=x;id' >> mailcow.conf"),
       "The setting DBPASS",
