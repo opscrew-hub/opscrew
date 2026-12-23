@@ -15,6 +15,7 @@ import {
   type ControllerActionEntry,
   type ControllerStateSummary,
   controllersCommand,
+  openControllerAlert,
   parseControllersOutput,
 } from "../status/controllers";
 import { serverShell } from "../status/servers";
@@ -27,24 +28,36 @@ export function planScalesCopies(plan: Pick<DeployPlan, "scaling">): boolean {
 /** The mark before the time the recipe was installed, after {@link controllersCommand}'s output. */
 const INSTALLED_MARK = `${CONTROLLERS_MARK}installed`;
 
-/** {@link controllersCommand}, then when the autoscaler's recipe was written (Unix seconds). */
-function autoscalerCommand(plan: DeployPlan): string {
-  return `${controllersCommand(plan)}; echo '${INSTALLED_MARK}'; stat -c %Y .controllers/autoscale.json 2> /dev/null; true`;
+/** The mark before the word that the app is stopped on purpose or held. */
+const HELD_MARK = `${CONTROLLERS_MARK}held`;
+
+/** What the autoscaler itself waits for: `opscrew stop`'s marker, a snapshot's hold and a move's. */
+const HELD_TEST = `[ -e .stopped ] || [ -e .snapshots/.held ] || { [ -e .move.waiting ] && [ "$(head -c 64 .move.waiting 2> /dev/null)" != copied ]; }`;
+
+/**
+ * {@link controllersCommand}, then when the autoscaler's recipe was written (Unix seconds) and
+ * whether the app is stopped on purpose or held.
+ */
+export function autoscalerCommand(plan: DeployPlan): string {
+  return `${controllersCommand(plan)}; echo '${INSTALLED_MARK}'; stat -c %Y .controllers/autoscale.json 2> /dev/null; echo '${HELD_MARK}'; if ${HELD_TEST}; then echo held; fi; true`;
 }
 
 /** What {@link readAutoscalerLog} reads. */
 export interface AutoscalerLog {
   controller?: ControllerStateSummary;
-  /** Its actions, oldest first (the log's last lines). */
+  /** Its actions, oldest first (the log's last lines), without a worker the plan doesn't scale. */
   entries: ControllerActionEntry[];
   /** When its recipe was installed (ISO 8601). */
   installedAt?: string;
+  /** The app is stopped on purpose, or held for a snapshot or a move: its copies wait. */
+  held?: true;
 }
 
 /**
  * The autoscaler's state, the actions in its log and when its recipe was installed, read over
  * `docker`, a shell on the app's server that reaches Docker (`serverShell`); nothing is copied into
- * the audit log (`status` does that).
+ * the audit log (`status` does that). A refusal of a worker the plan no longer scales is left out,
+ * its open alert too: no later line of that worker ends it.
  * @throws OpsCrewError when the server can't be read.
  */
 export async function readAutoscalerLog(
@@ -60,18 +73,31 @@ export async function readAutoscalerLog(
       { hint: "Check that the server is on and reachable over SSH, then try again." },
     );
   }
-  const [state = "", installed = ""] = result.stdout.split(INSTALLED_MARK);
+  const [output = "", held = ""] = result.stdout.split(HELD_MARK);
+  const [state = "", installed = ""] = output.split(INSTALLED_MARK);
   const { controllers, entries } = parseControllersOutput(state, {
     nowMs: deps.clock.now().getTime(),
   });
-  const controller = controllers.find((c) => c.controller === "autoscale");
+  const scaled = scaledCopies(plan);
+  const own = entries.filter((entry) => {
+    const worker = workerOf(entry);
+    return entry.controller === "autoscale" && (worker === undefined || scaled.has(worker));
+  });
+  const read = controllers.find((c) => c.controller === "autoscale");
+  const { openAlert: _any, ...summary } = read ?? {};
+  const openAlert = openControllerAlert(own, "autoscale");
+  const controller =
+    read === undefined
+      ? undefined
+      : ({ ...summary, ...(openAlert === undefined ? {} : { openAlert }) } as typeof read);
   const seconds = /^\s*(\d{1,11})\s*$/.exec(installed)?.[1];
   return {
     ...(controller === undefined ? {} : { controller }),
-    entries: entries.filter((entry) => entry.controller === "autoscale"),
+    entries: own,
     ...(seconds === undefined
       ? {}
       : { installedAt: new Date(Number(seconds) * 1000).toISOString() }),
+    ...(held.trim() === "held" ? { held: true } : {}),
   };
 }
 
