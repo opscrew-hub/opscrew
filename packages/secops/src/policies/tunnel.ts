@@ -34,6 +34,7 @@
  *   Cloudflare move's zone that is not active yet) and no record, a wildcard one included, sends
  *   the hostname to a tunnel. On a Portainer target the root's `portainer_hostname` must be the
  *   webhook's hostname.
+ *   A plan without the hostname's tunnel may keep no other tunnel and no record of the hostname.
  * - `tunnel-ssh-dns`, for each record of such a hostname (in full or relative to the plan's zone):
  *   a proxied CNAME to the tunnel. It must have one unless the root holds the records back.
  *
@@ -935,8 +936,9 @@ export function evaluateTunnelPolicies(
   const recordsHeldBack = rootVariableIsFalse(planJson, "protected_route_records");
   const heldBack = recordsHeldBack && accessApplicationsHeldBack(planJson);
   const dnsRecords = resources.filter((r) => r.type === DNS_RECORD);
-  // A plan with no tunnel at all (a destroy) checks no hostname; forgetting one fails above. A plan
-  // that keeps tunnels but not the one OpsCrew puts a deploy hostname on has moved or dropped it.
+  // A deploy hostname without its tunnel is safe only when the plan leaves nothing that could carry
+  // it: no other tunnel, which it may have moved to, and no record of it. A destroy and a bucket's
+  // root leave neither; forgetting a tunnel fails above.
   const tunnels = resources.filter((r) => r.type === TUNNEL);
   for (const resource of tunnels) {
     if (!TUNNEL_ADDRESS.test(resource.address)) continue;
@@ -960,14 +962,16 @@ export function evaluateTunnelPolicies(
   }
   for (const host of deployHosts(deployPlan)) {
     const tunnel = resources.find((r) => r.address === host.tunnel);
+    const records = dnsRecords.filter((r) => recordNames(r, zone).includes(dnsName(host.name)));
+    const wildcard = dnsRecords.some((r) => wildcardCovers(r, host.name, zone));
     if (tunnel === undefined) {
-      if (tunnels.length > 0) {
+      if (tunnels.length > 0 || records.length > 0 || wildcard) {
         results.push(
           high(
             "tunnel-ssh-access",
             accessTitle(host),
             false,
-            `The plan keeps tunnels but not ${host.tunnel}, which carries ${host.name}: it moves or drops the tunnel in front of ${serviceOf(host)}. ${RENDER_AGAIN}`,
+            `The plan keeps ${tunnels.length > 0 ? "tunnels" : `a DNS record for ${host.name}`} but not ${host.tunnel}, which carries ${host.name}: it moves or drops the tunnel in front of ${serviceOf(host)}. ${RENDER_AGAIN}`,
           ),
         );
       }
@@ -986,8 +990,6 @@ export function evaluateTunnelPolicies(
         );
       }
     }
-    const records = dnsRecords.filter((r) => recordNames(r, zone).includes(dnsName(host.name)));
-    const wildcard = dnsRecords.some((r) => wildcardCovers(r, host.name, zone));
     results.push(accessResult(host, plan, records, wildcard, heldBack));
     for (const record of records) {
       results.push(recordResult(host, record, tunnel));

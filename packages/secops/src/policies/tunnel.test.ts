@@ -1975,6 +1975,44 @@ describe("evaluatePlanPolicies on a tunnel carrying the deploy's SSH (#492)", ()
       }
     });
 
+    it("fails a plan that drops every tunnel but keeps a record of the deploy's hostname", () => {
+      const record = (name: string): Resource => ({
+        module: "dns",
+        type: "cloudflare_dns_record",
+        name: "kept",
+        values: { name, type: "CNAME", content: "elsewhere.example.net", ttl: 1, proxied: true },
+      });
+      const wildcard = `*.${SSH_HOST.slice(SSH_HOST.indexOf(".") + 1)}`;
+      for (const [name, deploy] of [
+        [SSH_HOST, ownPlan()],
+        [wildcard, ownPlan()],
+        [PORTAINER_HOST, portainerPlan()],
+      ] as const) {
+        const failures = evaluatePlanPolicies(planJson([record(name)]), deploy).filter(
+          (r) => !r.passed && r.severity === "high",
+        );
+        expect(
+          failures.map((r) => r.policyId),
+          name,
+        ).toEqual(["tunnel-ssh-access"]);
+        expect(failures[0]?.message).toContain("keeps a DNS record for");
+      }
+    });
+
+    it("checks nothing in a root without tunnels or records, such as a bucket's", () => {
+      const bucket: Resource = {
+        module: "bucket",
+        type: "cloudflare_r2_bucket",
+        name: "this",
+        values: { name: "shop-files" },
+        unknown: { id: true },
+      };
+      const results = evaluatePlanPolicies(planJson([bucket]), ownPlan(), {
+        planKind: "separate-root",
+      });
+      expect(results.filter((r) => r.policyId.startsWith("tunnel-"))).toEqual([]);
+    });
+
     it("passes a plan that destroys them", () => {
       const destroyed = ownTunnelResources().map((r) => ({
         ...r,
