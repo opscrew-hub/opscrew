@@ -728,7 +728,8 @@ Version 2 shipped in 0.2.17 as code and a guide section, but no command installs
 record of the created servers is on `app`: losing a file there deletes servers that serve, or
 leaves servers that cost money and that nothing knows. This replaces points 3 and 4 of version 2,
 the state, mesh and image of D3, and point 7 of the workers' amendment. Points 1, 2 and 5 stay, as
-changed here. Creating servers through the provider's API is no longer a rejected alternative:
+changed here: `probeControllerToken` is now `ServerPoolApi.probe`, which a connector gives through
+`serverPool`, and a provider's `envVar` is now `envVars`, since some need several values. Creating servers through the provider's API is no longer a rejected alternative:
 with the pool's state on `app`, `provision` didn't know those servers either.
 
 1. **One hold.** `.snapshots/.held` says who holds the app: empty for a restore, else

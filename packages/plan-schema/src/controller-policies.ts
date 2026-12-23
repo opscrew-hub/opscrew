@@ -553,8 +553,8 @@ export interface ControllerInstallFacts {
    */
   fullPoolMonthlyCost?: { amount: number; currency: "EUR" | "USD" };
   /**
-   * True only after the provider's read-only `probeControllerToken` confirmed the pool token is
-   * isolated to this app's pool (required with `poolMode: "on-demand"`, ADR 0042 D5).
+   * True only after the provider confirmed that the pool's credential reaches this app's pool and
+   * nothing else (`ServerPoolApi.probe`; required with `poolMode: "on-demand"`, ADR 0042 point 13).
    */
   controllerTokenProbed?: boolean;
 }
@@ -602,7 +602,7 @@ function poolInstallIssues(
   const issues = found.map((i) => `${i.path.join(".")} ${i.message}`);
   if (facts.controllerTokenProbed !== true) {
     issues.push(
-      "On-demand cloud pool installation requires probeControllerToken to verify the controller token is isolated to this app's pool (Constitution Principle I, ADR 0042 D5).",
+      "Installing an on-demand pool requires that its provider confirmed the pool's credential reaches this app's pool and nothing else (Constitution Principle I, ADR 0042).",
     );
   }
   return issues;

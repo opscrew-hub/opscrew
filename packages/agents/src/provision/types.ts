@@ -23,6 +23,7 @@ import type {
   ResourceChange,
   ResourceMove,
   ServerAdoptionApi,
+  ServerPoolApi,
   ServerSnapshotApi,
   VpsConnector,
 } from "@opscrew/contracts";
@@ -310,8 +311,8 @@ export interface ProvisionServices {
    * SSH with its recorded login, `inspectHost` and `applyHostPlan`; fakes in tests).
    */
   runnerMachine?: RunnerHostServices;
-  /** Cloud VPS connector for read-only on-demand pool token isolation re-probes (tests). */
-  poolConnector?: VpsConnector;
+  /** The on-demand pool's calls at its provider (tests; default the provider's). */
+  serverPool?: ServerPoolApi;
 }
 
 /**

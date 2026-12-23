@@ -31,10 +31,21 @@ a complete example that never leaves the test suite is the fixture provider in
     redactor hides every match in logs, reports and audit entries.
   - `agentPolicy`: the provider's own CLIs (`commands`) and config folders (`configDirs`), which
     the agent may never run or read.
+  - `controllerToken` (optional): only when the provider can hold a credential to one app's pool of
+    servers, bills by the hour without a setup fee, and deletes a server at once. `envVars` lists
+    every variable the pool's credential needs, such as `OPSCREW_CONTROLLER_HCLOUD_TOKEN`. The name
+    of a secret one ends in `_TOKEN`, `_SECRET`, `_PASSWORD` or `_SECRET_KEY`: that is how OpsCrew knows
+    to mask it and to keep it from its agent.
 - **`src/definition.ts`:** the provider's definition: its display name, credential variables and
   how they are checked, what it offers (sizes, locations, snapshots, resize, removal, firewall),
   its module, and the texts users see. It imports `declaration.json` and takes the shared fields
   from it.
+- **`serverPool`,** in the definition, exactly when `declaration.json` has `controllerToken`: the
+  calls OpsCrew makes with a pool's own credential, to list, create and delete the pool's servers,
+  to read what an hour of one costs, and to check that the credential reaches nothing else. The
+  contract, with what each provider needs from it, is
+  [`packages/contracts/src/server-pool.ts`](../../packages/contracts/src/server-pool.ts); Hetzner's
+  `src/pool.ts` is the example.
 - **`samples`,** in the definition: plain data the shared test fakes read, so no shared test keeps
   a list of providers:
   - a `location` and a `serverType` from the provider's static price list, with their `monthly`
