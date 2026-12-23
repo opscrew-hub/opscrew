@@ -126,6 +126,43 @@ describe("a server of the user's own that is out of the plan and gone", () => {
   });
 });
 
+describe("a worker whose copies scale on its queue", () => {
+  /** The worker `mailer` with a copy on `data`, which `scaling.workerAutoscale` starts and stops. */
+  const scaled = (plan: DeployPlan) =>
+    ({
+      ...plan,
+      processes: {
+        ...plan.processes,
+        workers: [{ name: "mailer", command: "node mailer.js", source: "user", servers: ["data"] }],
+      },
+      scaling: { workerAutoscale: {} },
+    }) as unknown as DeployPlan;
+
+  it("counts a copy the controller started, not one it stopped", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.data.running.add("mailer");
+    expect(await runningCopies(w.deps, scaled(w.plan), w.services, words)).toEqual([
+      { server: "data", services: ["mailer"] },
+    ]);
+    // Its container stays there, exited: it writes nothing.
+    w.servers.data.running.delete("mailer");
+    expect(await runningCopies(w.deps, scaled(w.plan), w.services, words)).toEqual([]);
+  });
+
+  it("stops the controller's timer first, and says how to start it again", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.data.running.add("mailer");
+    await expect(
+      requireCopiesStopped(w.deps, scaled(w.plan), w.services, words),
+    ).rejects.toMatchObject({
+      hint: "First stop the controller that starts copies by itself, as an administrator on the app's server: `sudo systemctl stop opscrew-autoscale@shop.timer`. Then, as deploy, stop the copies for the move: on server data, run `cd /srv/apps/shop && docker compose stop mailer`. Then run `opscrew cloudflare move --finish` again. The deploy it runs starts the copies again; once the move is finished, start the controller again: `sudo systemctl start opscrew-autoscale@shop.timer`.",
+    });
+    expect(stoppedCopiesNote(scaled(w.plan))).toContain(
+      "Start the controller again too, as an administrator on the app's server: `sudo systemctl start opscrew-autoscale@shop.timer`.",
+    );
+  });
+});
+
 describe("the by-hand stop with automatic scaling", () => {
   /** A copy on `data`, which `scaling.autoscale` starts by itself. */
   const scaled = (plan: DeployPlan) =>

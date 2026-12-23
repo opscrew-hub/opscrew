@@ -69,9 +69,9 @@ infrastructure state still names the old account's pieces, so the next provision
 An app with its own R2 bucket and [copies on other servers](scaling.md) can't start this move: the
 finish's maintenance window stops the app on its own server only, so what the copies upload
 meanwhile would be lost. Scale back first: in `opscrew/plan.yaml`, remove `app.servers`, each
-worker's `servers` and `scaling.autoscale`, and take each server that then runs nothing out of
-`servers`. Run `npx opscrew design` and `npx opscrew provision`, merge the pull request and wait
-for the deploy. Add the copies back after the move. Without a bucket of the app's own on R2,
+worker's `servers`, `scaling.autoscale` and `scaling.workerAutoscale`, and take each server that
+then runs nothing out of `servers`. Run `npx opscrew design` and `npx opscrew provision`, merge the
+pull request and wait for the deploy. Add the copies back after the move. Without a bucket of the app's own on R2,
 copies are no obstacle. A server you took out of `servers` stops the move too until
 `npx opscrew provision` has removed it.
 
@@ -431,7 +431,7 @@ in the new account. The files are copied with rclone in a one-off container on t
   window fails, OpsCrew starts the app on its own server only; start the copies yourself with
   `docker compose start` in `/srv/apps/<app>` on their servers if you don't run the finish again
   soon.
-  With [automatic scaling](scaling.md), the controller on the app's server would start a stopped
+  With [automatic scaling](scaling.md) of the web process or of workers, the controller on the app's server would start a stopped
   copy again within a minute. As an administrator there, stop its timer before the copies, and
   start it again once the move is finished:
 

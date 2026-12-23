@@ -230,7 +230,7 @@ describe.skipIf(!findExecutable("git"))("prepareMove", () => {
         code: "PHASE_PRECONDITION",
         message:
           "shop also runs on server web-2, and the window that moves its R2 bucket to another Cloudflare account stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. Nothing was changed.",
-        hint: `Scale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers and scaling.autoscale, and take each server that then runs nothing out of servers. Run \`opscrew design\`, then \`opscrew provision\`, merge its pull request and wait for the deploy to succeed. Then run \`opscrew cloudflare move --to ${w.fresh.id}\` again; add the copies back after the move.`,
+        hint: `Scale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run \`opscrew design\`, then \`opscrew provision\`, merge its pull request and wait for the deploy to succeed. Then run \`opscrew cloudflare move --to ${w.fresh.id}\` again; add the copies back after the move.`,
       });
       expect(w.requests).toEqual([]);
       expect(w.done()).toEqual([]);

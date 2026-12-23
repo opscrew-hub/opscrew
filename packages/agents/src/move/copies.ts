@@ -77,7 +77,7 @@ export async function requireNoCopiesElsewhere(
   if (!hasRemoteAppCopies(plan)) return;
   const { flags, file } = await placeOf(deps);
   const { abort } = words;
-  const scaleBack = `cale back to one server: in ${file}, remove app.servers, each worker's servers and scaling.autoscale, and take each server that then runs nothing out of servers. Run \`opscrew design${flags}\`, then \`opscrew provision${flags}\`, merge its pull request and wait for the deploy to succeed. Then run \`${abort?.restart ?? words.again}\` again; add the copies back after the move.`;
+  const scaleBack = `cale back to one server: in ${file}, remove app.servers, each worker's servers, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run \`opscrew design${flags}\`, then \`opscrew provision${flags}\`, merge its pull request and wait for the deploy to succeed. Then run \`${abort?.restart ?? words.again}\` again; add the copies back after the move.`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${plan.app.name} also runs on ${listText(appCopyServers(plan).map(serverWords))}, and ${words.what} stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. ${words.ending ?? "Nothing was changed."}`,
@@ -161,7 +161,9 @@ export interface RunningCopy {
  * The app's web process and workers that run on its other servers now, whatever the plan says
  * (read-only, over SSH as deploy): by their names in the plan, or by the app's image, which finds a
  * worker the plan no longer has. A service the plan doesn't have counts too when Docker names its
- * image only by an id, which could be the app's. None, without a connection, for an app on one server.
+ * image only by an id, which could be the app's. A worker's copy that the
+ * worker autoscaler told to stop counts until it has ended its job; a stopped one does not. None,
+ * without a connection, for an app on one server.
  * @throws OpsCrewError when a server can't be reached or its Docker answers with an error, or is
  * no longer in the plan and not removed yet: what runs there is not known then.
  */
@@ -223,11 +225,13 @@ function byHand(plan: DeployPlan, copies: readonly RunningCopy[], verb: "stop" |
 }
 
 /**
- * The command that stops or starts the timer of the controller that starts copies by itself, when
- * the plan has one; it would start a copy the user stopped again within a minute.
+ * The command that stops or starts the timer of the controller that starts copies by itself (of
+ * the web process, workers or both), when the plan has one; it would start a copy the user stopped
+ * again within a minute.
  */
 function controllerCommand(plan: DeployPlan, verb: "stop" | "start"): string | undefined {
-  if (plan.scaling?.autoscale === undefined) return undefined;
+  const { autoscale, workerAutoscale } = plan.scaling ?? {};
+  if (autoscale === undefined && workerAutoscale === undefined) return undefined;
   return `\`sudo systemctl ${verb} ${autoscaleTimer(plan.app.name)}\``;
 }
 

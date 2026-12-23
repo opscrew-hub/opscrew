@@ -544,13 +544,15 @@ offers a snapshot first), so back up your data first and restore it on the new t
 - **An app with [copies on other servers](scaling.md)** (`app.servers`, or a worker's `servers`):
   the maintenance window stops the app on its own server only, so the copies would keep writing
   while the data is copied, and those writes would be lost. Scale back first: in
-  `opscrew/plan.yaml`, remove `app.servers`, each worker's `servers` and `scaling.autoscale`, and
-  take each server that then runs nothing out of `servers`. Run `npx opscrew design` and
+  `opscrew/plan.yaml`, remove `app.servers`, each worker's `servers`, `scaling.autoscale`
+  and `scaling.workerAutoscale`, and take each server that then runs nothing out of `servers`. Run
+  `npx opscrew design` and
   `npx opscrew provision`, merge the pull request and wait for the deploy. Then move, and add the
   copies back afterwards. A move already in progress stops the same way: run
   `npx opscrew retarget --abort` first. The move doesn't start either while a server you took out
   of `servers` has not been removed by `npx opscrew provision` yet. The window also looks at the
-  other servers, twice, and doesn't start while a copy still runs there.
+  other servers, twice, and doesn't start while a copy still runs there. It looks once more after the
+  copy, and rolls back if one started meanwhile.
 - **A move within one cloud provider:** for another size, see
   [Advice on size, cost and upkeep](advise.md#applying-a-proposal). For another location, back up
   the data, run `destroy`, then `interview` with the new location, `design` and `provision`, and

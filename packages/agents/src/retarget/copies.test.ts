@@ -119,7 +119,7 @@ const STOPPED = WHY.replace(
   "OpsCrew takes the move no further, and the app keeps running on the old server on Hetzner Cloud.",
 );
 const SCALE_BACK =
-  "cale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers and scaling.autoscale, and take each server that then runs nothing out of servers. Run `opscrew design`, then `opscrew provision`, merge its pull request and wait for the deploy to succeed. Then run `opscrew retarget --to <target>` again; add the copies back after the move.";
+  "cale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run `opscrew design`, then `opscrew provision`, merge its pull request and wait for the deploy to succeed. Then run `opscrew retarget --to <target>` again; add the copies back after the move.";
 
 describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other servers", () => {
   it.each(["web", "worker"] as const)(

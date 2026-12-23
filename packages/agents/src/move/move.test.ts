@@ -878,7 +878,7 @@ describe("a service's move while the app has copies on other servers (100, decis
     code: "PHASE_PRECONDITION",
     message:
       "shop also runs on server data, and moving db to server data stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. Nothing was changed.",
-    hint: "Scale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers and scaling.autoscale, and take each server that then runs nothing out of servers. Run `opscrew design`, then `opscrew provision`, merge its pull request and wait for the deploy to succeed. Then run `opscrew provision` again; add the copies back after the move.",
+    hint: "Scale back to one server: in opscrew/plan.yaml, remove app.servers, each worker's servers, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run `opscrew design`, then `opscrew provision`, merge its pull request and wait for the deploy to succeed. Then run `opscrew provision` again; add the copies back after the move.",
   };
 
   it.each(["web", "worker"] as const)("does not start with a %s copy", async (kind) => {
