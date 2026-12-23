@@ -26,6 +26,7 @@ import {
   type CryptFacts,
   type CryptMoveItem,
   type CryptMovePlan,
+  cryptFilePath,
   cryptKeyId,
   dataCryptStepScripts,
   type HostFacts,
@@ -480,9 +481,10 @@ export interface ProvisionDataEncryptionResult {
 
 /**
  * Provisions encryption at rest for an environment whose `plan.dataEncryption` is set:
- * 1. Ensures (or reuses) `OPSCREW_DATA_KEY` and `OPSCREW_UNLOCK_SSH_KEY`, registering both with
+ * 1. Inspects the server read-only with `cryptInspectScript`, and stops when it has the container
+ *    while this computer has no key for it: a new one would replace the right one on GitHub.
+ * 2. Ensures (or reuses) `OPSCREW_DATA_KEY` and `OPSCREW_UNLOCK_SSH_KEY`, registering both with
  *    the redactor.
- * 2. Inspects the server read-only with `cryptInspectScript`.
  * 3. Plans and applies the `data-crypt` host plan (supplying the key ONLY at apply time; requiring
  *    `<app>-swap` on own servers with accepted unencrypted swap), then age-encrypts the returned
  *    LUKS2 header backup to `.opscrew/crypt/<env>/header-<UTC>.img.age`.
@@ -500,12 +502,27 @@ export async function provisionDataEncryption(
     throw new Error("provisionDataEncryption requires plan.dataEncryption to be defined.");
   }
   const app = input.plan.app.name;
+  const facts = await inspectDataCrypt(input.remote, app, {
+    rootImage: IMAGES.caddy.ref,
+    // A run that stopped before it wrote the container's config left its file. A volume without
+    // one may be new and empty, so only the config tells that a container is on it.
+    ...(crypt.backing === "file"
+      ? { expected: { backing: "file" as const, target: cryptFilePath(app) } }
+      : {}),
+  });
+  if ((facts.backingPresent || facts.mounted) && (await readDataKey(deps)) === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The encrypted volume of ${app} is on the server, but its key (${DATA_KEY_SECRET_NAME}) isn't on this computer. A new key can't open it, so OpsCrew made none and changed nothing.`,
+      {
+        hint: `Bring the key back with \`opscrew secrets restore\`, or copy its file from the computer that ran \`opscrew provision\`, then run \`${input.command}\` again.`,
+      },
+    );
+  }
   const dataKey = await ensureDataKey(deps, {
     ...(input.randomBytes === undefined ? {} : { randomBytes: input.randomBytes }),
   });
   const unlock = await ensureUnlockKey(deps);
-
-  const facts = await inspectDataCrypt(input.remote, app, { rootImage: IMAGES.caddy.ref });
 
   const dataCryptInput =
     crypt.backing === "volume"
