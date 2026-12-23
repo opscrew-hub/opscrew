@@ -56,16 +56,23 @@ function switchesToProxy(plan: DeployPlan, hostname: string): boolean {
 
 /**
  * Stops `command` before it asks or changes anything when the project is a mail server whose mail
- * domain is not in `domain`: recording it would rename the mail server.
+ * domain is not in `domain`: recording it would rename the mail server. `started` says how to finish
+ * a purchase of `domain` that an earlier run started, instead of the usual next step.
  */
-export function requireMailDomain(files: ProjectFiles, domain: string, command: string): void {
+export function requireMailDomain(
+  files: ProjectFiles,
+  domain: string,
+  command: string,
+  started?: string,
+): void {
   const mail = files.plan?.mailServer;
   if (files.plan === undefined || mail === undefined || insideDomain(mail.domain, domain)) return;
   refuseMailServer(
     files.plan,
     `${command} ${domain}`,
     `its mail domain is ${mail.domain}, and OpsCrew can't rename a mail server`,
-    `Give the domain that holds ${mail.domain}, add further mail domains on mailcow's own web page, or run this in the repository of the app ${domain} is for.`,
+    started ??
+      `Give the domain that holds ${mail.domain}, add further mail domains on mailcow's own web page, or run this in the repository of the app ${domain} is for.`,
   );
 }
 

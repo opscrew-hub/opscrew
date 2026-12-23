@@ -34,7 +34,7 @@ export async function runDns(deps: PhaseDeps, options: DnsOptions = {}): Promise
     plan,
     "opscrew dns",
     "`opscrew provision` manages its DNS records with the server",
-    `Run \`opscrew provision\`. When ${plan.mailServer?.domain} is not on Cloudflare yet, \`opscrew domain connect ${plan.mailServer?.domain}\` moves it there first.`,
+    `Run \`opscrew provision\`. When ${plan.mailServer?.domain} is not on Cloudflare yet, \`opscrew domain connect <domain>\`, with the domain that holds ${plan.mailServer?.domain}, moves it there first.`,
   );
   if (webProcessOf(plan) === undefined) {
     const planPath = toPosixRelative(deps.paths.root, deps.paths.files.plan);
