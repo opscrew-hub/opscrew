@@ -108,30 +108,32 @@ recovery copy holds it. `opscrew rotate` doesn't change mailcow's passwords.
 
 ## Sending mail: port 25 and reverse DNS
 
-Many providers close outgoing port 25 on new servers. OpsCrew says what yours documents before you
-approve anything, and never asks the provider for you:
+Many providers close outgoing port 25 on new servers. Until it is open, the server receives mail but
+can't send any to other mail servers. **Reverse DNS** must lead the server's address back to
+`mail.example.com`, or other mail servers may refuse its mail.
 
-| Provider | Outgoing port 25 |
-|---|---|
-| [Contabo](https://help.contabo.com/en/support/solutions/articles/103000280507-is-there-a-limit-to-how-many-emails-can-be-sent-from-my-server-) | Open, about 25 mails a minute |
-| [DigitalOcean](https://docs.digitalocean.com/support/why-is-smtp-blocked/) | Closed, with no documented way to open it. Ports 465 and 587 are closed too |
-| [Hetzner](https://docs.hetzner.com/cloud/servers/faq/) | Closed. After one month and a paid first invoice you can ask for it with a limit request, decided case by case |
-| [Kamatera](https://www.kamatera.com/faq/answer/do-you-restrict-port-25/) | Open |
-| [Linode](https://techdocs.akamai.com/cloud-computing/docs/send-email) | Closed on some new accounts. A support request opens it and asks for the server's DNS and reverse DNS first |
-| [OVHcloud Public Cloud](https://docs.ovhcloud.com/en/guides/public-cloud/cross-functional/faq-pci) | Closed until support opens it; not possible in Local Zones |
-| [OVHcloud VPS](https://docs.ovhcloud.com/en/guides/bare-metal-cloud/virtual-private-servers/vps-faq) | Open; OVHcloud can close it when it detects spam |
-| [Scaleway](https://www.scaleway.com/en/docs/instances/how-to/send-emails-from-your-instance/) | Closed until you enable SMTP on the server's security group, which may need a validated account |
-| [UpCloud](https://upcloud.com/docs/guides/sending-email-smtp-best-practices/) | Closed until support opens it, after checking your identity and payment; not for trial accounts |
-| [Vultr](https://docs.vultr.com/support/products/compute/why-is-smtp-blocked) | Closed until you open a support ticket |
-| Any other, or your own server | OpsCrew doesn't know: ask whoever provides it |
+OpsCrew says what your provider documents on both before you approve anything. It doesn't ask the
+provider for either, so do that yourself:
 
-**Reverse DNS** must lead the server's address back to `mail.example.com`, or other mail servers may
-refuse its mail. OpsCrew doesn't set it:
+<!-- opscrew:generated outgoing-mail-table -->
+| Provider | Outgoing port 25 | Reverse DNS |
+|---|---|---|
+| [Hetzner Cloud](hetzner.md) | [On request](https://docs.hetzner.com/cloud/servers/faq/). Ports 25 and 465 are closed; after one month and a paid first invoice you can ask for them to be opened with a limit request, which is decided case by case. | Set it to the mail server's name on the server's IP address, through the provider's console or API. |
+| [DigitalOcean](digitalocean.md) | [Closed](https://docs.digitalocean.com/support/why-is-smtp-blocked/). Ports 25, 465 and 587 are closed on every Droplet. | It follows the Droplet's name when that is a full host name, so rename the Droplet to the mail server's name. ([its page](https://docs.digitalocean.com/products/networking/dns/how-to/manage-records/)) |
+| [Contabo](contabo.md) | [Open](https://help.contabo.com/en/support/solutions/articles/103000280507-is-there-a-limit-to-how-many-emails-can-be-sent-from-my-server-). Contabo limits a server to about 25 mails a minute. | Set it to the mail server's name on the server's IP address, through the provider's console or API. |
+| [OVHcloud](ovhcloud.md) | [On request](https://docs.ovhcloud.com/en/guides/public-cloud/cross-functional/faq-pci). Port 25 is closed on Public Cloud instances until support opens it; in Local Zones no mail can be sent. | Ask the provider |
+| [Kamatera](kamatera.md) | [Open](https://www.kamatera.com/faq/answer/do-you-restrict-port-25/). | Ask support for it in a ticket; Kamatera sets conditions, such as the domain's website being hosted there. ([its page](https://www.kamatera.com/faq/answer/do-you-offer-reverse-dns-lookup/)) |
+| [Akamai Cloud (Linode)](linode.md) | [On request](https://techdocs.akamai.com/cloud-computing/docs/send-email). Ports 25, 465 and 587 are closed on some new accounts; a support request opens them, and asks for the server's DNS and reverse DNS first. | Set it to the mail server's name on the server's IP address, through the provider's console or API. |
+| [Vultr](vultr.md) | [On request](https://docs.vultr.com/support/products/compute/why-is-smtp-blocked). Open a support ticket that says what you send mail for. | Set it to the mail server's name on the server's IP address, through the provider's console or API. |
+| [Scaleway](scaleway.md) | [On request](https://www.scaleway.com/en/docs/instances/how-to/send-emails-from-your-instance/). Ports 25, 465 and 587 are closed until SMTP is enabled on the server's security group, which may need a validated account. | Set it to the mail server's name on the server's IP address, through the provider's console or API. ([its page](https://www.scaleway.com/en/docs/instances/how-to/configure-reverse-dns/)) |
+| [UpCloud](upcloud.md) | [On request](https://upcloud.com/docs/guides/sending-email-smtp-best-practices/). Ask support, which verifies your identity and payment first; a trial account can't have it opened. | Set it to the mail server's name on the server's IP address, through the provider's console or API. |
+| [IONOS Cloud](ionos.md) | OpsCrew doesn't know: ask the provider | Ask the provider |
+| [netcup](netcup.md) | OpsCrew doesn't know: ask the provider | Ask the provider |
+| [Proxmox VE](proxmox.md) | OpsCrew doesn't know: ask the provider | Ask the provider |
+| [OVHcloud VPS](ovhcloudvps.md) | [Open](https://docs.ovhcloud.com/en/guides/bare-metal-cloud/virtual-private-servers/vps-faq). OVHcloud can close it when it detects spam from the server. | Set it to the mail server's name on the server's IP address, through the provider's console or API. |
+<!-- /opscrew:generated -->
 
-- At most of these providers you set it on the server's IP address, in the console.
-- At DigitalOcean it follows the Droplet's name: rename the Droplet to `mail.example.com`.
-- At Kamatera you ask support.
-- For any other provider, and for OVHcloud Public Cloud, ask how it is set.
+For a server from anyone else, ask whoever provides it.
 
 Then check everything:
 
