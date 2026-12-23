@@ -916,7 +916,8 @@ async function runRotation(
     "rotate credentials",
   );
   const begun = reused !== undefined && reused.step !== "planned";
-  if (!begun) {
+  // No created copy has a device's own login.
+  if (!begun && (services.length > 0 || app.length > 0)) {
     await requireNoCreatedCopies(deps, plan, {
       why: `it does not rotate ${listText(named)}: copies there would keep the old values`,
       again,
