@@ -198,6 +198,21 @@ describe("checkNpmTokens", () => {
     expect(old.warnings[0]).toContain("Dockerfile doesn't keep it out of the image");
   });
 
+  it("takes a Dockerfile at its word only for the files it names, by their whole path", async () => {
+    const files = { ".npmrc": NPMRC, "apps/web/.npmrc": NPMRC, "it's/bunfig.toml": "" };
+    const step = (...paths: string[]) => `RUN node - ${paths.join(" ")} <<'EOF'\n`;
+    const bun = "RUN rm -f '/out/it'\\''s/bunfig.toml'\n";
+    const says = async (existing: string) =>
+      (await check(files, "emptied", { existing })).warnings[0];
+    const old = "Dockerfile doesn't keep them out of the image";
+    expect(await says(step("'/out/apps/web/.npmrc'") + bun)).toContain(old);
+    expect(await says(step("'/out/.npmrc'") + bun)).toContain(old);
+    expect(await says(step("'/out/.npmrc'", "'/out/apps/web/.npmrc'"))).toContain(old);
+    expect(await says(step("'/out/.npmrc'", "'/out/apps/web/.npmrc'") + bun)).toContain(
+      "takes the token out",
+    );
+  });
+
   it("warns about a password in an address, which stays", async () => {
     const address = `registry=https://ci:${TOKEN}@npm.example.com/\n`;
     const only = await check({ ".npmrc": address }, "emptied");

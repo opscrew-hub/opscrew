@@ -7,7 +7,7 @@ import { holdsNpmToken, npmTokens, yarnDocument } from "@opscrew/secops";
 import { afterEach, describe, expect, it } from "vitest";
 import { facts } from "../js/__fixtures__/facts";
 import { renderDockerAssets } from ".";
-import { blankNpmTokens, withoutNpmTokens } from "./npm-tokens";
+import { blankNpmTokens, takesNpmTokenOut, withoutNpmTokens } from "./npm-tokens";
 
 const EXPRESS = facts({
   packageManager: "npm",
@@ -49,6 +49,9 @@ describe("a Node.js image without jsRuntime, in a repository with a registry's t
       expect(step).toBeGreaterThan(text.lastIndexOf("npm install"));
       expect(step).toBeGreaterThan(text.lastIndexOf("npm ci"));
       expect(text.indexOf(`RUN rm -f '${folder}/bunfig.toml'`)).toBeGreaterThan(step);
+      expect(takesNpmTokenOut(text, ".npmrc") && takesNpmTokenOut(text, "bunfig.toml")).toBe(true);
+      expect(takesNpmTokenOut(text, "web/.npmrc")).toBe(false);
+      expect(takesNpmTokenOut(dockerfile(f, ["web/.npmrc", "a b/.npmrc"]), ".npmrc")).toBe(false);
       expect(text.indexOf(`COPY --from=build --chown=node:node ${folder} ./`)).toBeGreaterThan(
         step,
       );

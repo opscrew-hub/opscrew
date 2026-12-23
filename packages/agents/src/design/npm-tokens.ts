@@ -6,8 +6,8 @@
 import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { escapeRegExp, listText, readTextIfExists } from "@opscrew/core";
-import { blankNpmTokens, detectStack } from "@opscrew/iac-templates";
+import { listText, readTextIfExists } from "@opscrew/core";
+import { blankNpmTokens, detectStack, takesNpmTokenOut } from "@opscrew/iac-templates";
 import type { AppBuild, ProjectFacts } from "@opscrew/plan-schema";
 import {
   holdsNpmToken,
@@ -194,10 +194,7 @@ export async function checkNpmTokens(
     npmTokens(file, texts.get(file) ?? "").some((token) => token.form === form);
   const inImage = (file: string) => (folder === "." ? file : file.slice(folder.length + 1));
   const takenOut =
-    existing === undefined ||
-    files.every((file) =>
-      new RegExp(`^RUN .*/${escapeRegExp(inImage(file))}'`, "m").test(existing),
-    );
+    existing === undefined || files.every((file) => takesNpmTokenOut(existing, inImage(file)));
   if (!takenOut) {
     return {
       refused: [],

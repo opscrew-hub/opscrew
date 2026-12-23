@@ -7,6 +7,7 @@
  * images: the last build stage empties the token once everything is installed, before the image
  * copies its files, and fails when it can't.
  */
+import { escapeRegExp } from "@opscrew/core";
 import { shellQuote } from "../runtime/services";
 
 /**
@@ -138,4 +139,15 @@ export function withoutNpmTokens(files: readonly string[] = [], folder: string):
     ...(others.length === 0 ? [] : [`RUN node - ${at(others)} <<'EOF'`, ...SCRIPT, "EOF"]),
     ...(bun.length === 0 ? [] : [`RUN rm -f ${at(bun)}`]),
   ];
+}
+
+/**
+ * Whether `dockerfile` has the step for `file` ({@link withoutNpmTokens}), a settings file from the
+ * root of the folder the image's files are gathered in: `/app`, or `/out` for Next.js.
+ */
+export function takesNpmTokenOut(dockerfile: string, file: string): boolean {
+  return ["/app", "/out"].some((folder) => {
+    const path = escapeRegExp(shellQuote(`${folder}/${file}`));
+    return new RegExp(`^RUN (?:node -|rm -f)(?: .*)? ${path}(?: |$)`, "m").test(dockerfile);
+  });
 }
