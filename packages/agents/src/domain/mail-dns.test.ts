@@ -55,7 +55,7 @@ const approver = (refuse: string[] = []) => {
         asked.push(request);
         return refuse.some((text) => request.title.includes(text))
           ? { approved: false, approver: "tester", reason: "no" }
-          : { approved: true, approver: "tester" };
+          : { approved: true, approver: "tester", confirmation: request.confirmPhrase };
       },
     },
   };

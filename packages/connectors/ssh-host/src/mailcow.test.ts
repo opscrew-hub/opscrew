@@ -321,6 +321,7 @@ describe.skipIf(!BASH_AVAILABLE)("mailcow's host scripts", () => {
     h.write("/proc/sys/net/ipv6/conf/all/disable_ipv6", "0\n");
     h.write("/etc/os-release", 'ID=ubuntu\nVERSION_ID="24.04"\nPRETTY_NAME="Ubuntu 24.04 LTS"\n');
     h.write("/etc/fstab", "");
+    h.write("/run/opscrew-mailcow.lock", "");
     h.write("/etc/docker/daemon.json", '{"live-restore": true}\n');
     h.write("/state/generate_config.sh", GENERATE);
     put("tag-commit", COMMIT);

@@ -50,6 +50,7 @@ export function mailPlan(o: { cloud?: boolean; dns?: "cloudflare" | "none" } = {
     codeChanges: [],
     deploy: { strategy: "recreate" },
     deployment,
+    security: { ...base.security, httpAllowedFrom: "any" },
     dns:
       o.dns === "none"
         ? { provider: "none", domain: MAIL.hostname, proxied: false }
@@ -161,7 +162,7 @@ export class FakeMailServer extends FakeHostServer {
 /** A Cloudflare zone's DNS records in memory, over the shared client's fake. */
 export function mailZone(records: Omit<CloudflareDnsRecord, "id" | "ttl">[] = []) {
   let next = 1;
-  const all: CloudflareDnsRecord[] = records.map((r) => ({ ttl: 1, ...r, id: `r${next++}` }) as CloudflareDnsRecord);
+  const all: CloudflareDnsRecord[] = records.map((r) => ({ ...r, ttl: 1, id: `r${next++}` }) as CloudflareDnsRecord);
   const client: CloudflareClient = Object.assign(fakeSharedCloudflare(), {
     findZone: async () => ({ id: "z1", name: MAIL.domain, status: "active", nameServers: [] }),
     listDnsRecords: async (_zone: string, filter: { name?: string; type?: string } = {}) =>
