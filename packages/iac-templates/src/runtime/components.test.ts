@@ -751,6 +751,11 @@ describe("cron", () => {
     expect(call("node")).toBe(
       `0 * * * * node -e "fetch('http://app:3000/api/cron/report?full=1',{headers:{Authorization:'Bearer '+process.env.CRON_SECRET}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"`,
     );
+    expect(call("bun")).toBe(call("node").replace("node -e", "bun -e"));
+    // Deno may reach only the app and read only the job's token.
+    expect(call("deno")).toBe(
+      `0 * * * * deno run --no-prompt --no-config --no-lock --allow-net=app:3000 --allow-env=CRON_SECRET "data:application/javascript,fetch('http://app:3000/api/cron/report?full=1',{headers:{Authorization:'Bearer '+Deno.env.get('CRON_SECRET')}}).then(r=>Deno.exit(r.ok?0:1),()=>Deno.exit(1))"`,
+    );
     expect(call("python")).toBe(
       `0 * * * * python -c "import os,urllib.request as u;u.urlopen(u.Request('http://app:3000/api/cron/report?full=1',headers={'Authorization':'Bearer '+os.environ['CRON_SECRET']}))"`,
     );

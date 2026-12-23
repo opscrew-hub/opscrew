@@ -141,6 +141,21 @@ export function runAs(user: string, kept: KeptFolders, planFile: string): string
   return folders.length === 0 ? [`USER ${user}`] : [`USER ${user}`, ...folders, "WORKDIR /app"];
 }
 
+/**
+ * What feature 086's `jsRuntime: "node"` changes in a Node.js image (`nodeHardening` in
+ * `../js/node`). An app without it gets none of this, so its Dockerfile stays as it was (SC-8601).
+ */
+export interface NodeHardening {
+  /** The stages before the build's: the pinned tini. */
+  stages: readonly string[];
+  /** The flags of every `RUN` that installs packages: the npm token's secret mount, or nothing. */
+  installMount: string;
+  /** Lines of the build stage after a Next.js app was gathered into `/out`. */
+  nextBuild: (dir: string) => readonly string[];
+  /** The runtime stage's end, in place of its `USER` and `CMD`: `start` is the server's command. */
+  end: (start: string, kind: "next" | "server") => readonly string[];
+}
+
 /** The first lines of every Dockerfile, with the note when its base is pinned by tag only. */
 export const header = (stack: DockerStack, base: BaseImage) =>
   [
@@ -375,14 +390,19 @@ const TYPESCRIPT_NOTE = `# ${TYPESCRIPT_RUNNERS.join(", ")} stay too when instal
  * The end of a Node.js server's build stage: only production dependencies stay, plus the packages
  * of the migration tool the release command runs (moved to the production dependencies first).
  */
-function jsProdDependencies(facts: ProjectFacts, dir: string, releaseCommand?: string): string[] {
+function jsProdDependencies(
+  facts: ProjectFacts,
+  dir: string,
+  releaseCommand?: string,
+  installMount = "",
+): string[] {
   const needs = releaseNeeds(releaseCommand);
   const prune = atInstallRoot(facts, dir, jsProdInstall(facts, needs !== undefined));
   if (needs === undefined) {
     return [
       "# Only production dependencies go into the image: development ones (TypeScript, test tools)",
       "# stay in this stage.",
-      `RUN ${prune}`,
+      `RUN ${installMount}${prune}`,
     ];
   }
   return [
@@ -390,7 +410,7 @@ function jsProdDependencies(facts: ProjectFacts, dir: string, releaseCommand?: s
     `# stay in this stage. The image keeps ${toolWords(needs)}, which the release command runs.`,
     TYPESCRIPT_NOTE,
     ...releaseToolsHelper(),
-    `RUN ${helperRun("move", dir, needs)} && ${prune}`,
+    `RUN ${installMount}${helperRun("move", dir, needs)} && ${prune}`,
   ];
 }
 
@@ -402,7 +422,7 @@ function jsProdDependencies(facts: ProjectFacts, dir: string, releaseCommand?: s
  * The app folder's files (configuration, migrations) missing from `/out` are copied in, so the
  * command runs from `/app` as it does in the repository.
  */
-function nextReleaseTool(dir: string, releaseCommand?: string): string[] {
+function nextReleaseTool(dir: string, releaseCommand?: string, installMount = ""): string[] {
   const needs = releaseNeeds(releaseCommand, true);
   if (needs === undefined) return [];
   const from = shellQuote(dir === "." ? "/app" : `/app/${dir}`);
@@ -412,7 +432,7 @@ function nextReleaseTool(dir: string, releaseCommand?: string): string[] {
     "# installed, with the app folder's files for its configuration and migrations.",
     TYPESCRIPT_NOTE,
     ...releaseToolsHelper(),
-    `RUN tools="$(${helperRun("versions", dir, needs)})" \\`,
+    `RUN ${installMount}tools="$(${helperRun("versions", dir, needs)})" \\`,
     '  && if [ -n "$tools" ]; then mkdir -p /tmp/release-tools /out/node_modules && cd /tmp/release-tools \\',
     `    && echo '{"private":true}' > package.json && npm install --no-audit --no-fund $tools \\`,
     "    && cp -a /out/node_modules/. node_modules/ && rm -rf /out/node_modules \\",
@@ -492,9 +512,12 @@ export function copy(prefix: string, sources: string[], destination: string): st
     : `${prefix} [${paths.map((path) => JSON.stringify(path)).join(", ")}]`;
 }
 
-/** `COPY --from=build` that switches to the JSON form when a path needs quoting. */
-function copyFromBuild(source: string, destination: string): string {
-  return copy("COPY --from=build --chown=node:node", [source], destination);
+/**
+ * `COPY --from=build` that switches to the JSON form when a path needs quoting; the files are the
+ * `node` user's, or root's (`rootOwned`).
+ */
+function copyFromBuild(source: string, destination: string, rootOwned = false): string {
+  return copy(`COPY --from=build${rootOwned ? "" : " --chown=node:node"}`, [source], destination);
 }
 
 function shellQuote(value: string): string {
@@ -541,12 +564,17 @@ function atInstallRoot(facts: ProjectFacts, dir: string, command: string): strin
 }
 
 /** The start of a JS image's build stage: the whole repository in `/app`, dependencies installed. */
-function jsBuildStage(facts: ProjectFacts, dir: string, base: BaseImage): string[] {
+function jsBuildStage(
+  facts: ProjectFacts,
+  dir: string,
+  base: BaseImage,
+  installMount = "",
+): string[] {
   return [
     `FROM ${base.ref} AS build`,
     "WORKDIR /app",
     "COPY . .",
-    `RUN ${atInstallRoot(facts, dir, jsInstall(facts))}`,
+    `RUN ${installMount}${atInstallRoot(facts, dir, jsInstall(facts))}`,
   ];
 }
 
@@ -603,6 +631,7 @@ export function nextStandaloneDockerfile(
   cron?: PinArch,
   kept: KeptFolders = {},
   buildArgs: readonly string[] = [],
+  hardening?: NodeHardening,
 ): string {
   const dir = appDirectory(facts);
   const atRoot = dir === ".";
@@ -637,7 +666,8 @@ export function nextStandaloneDockerfile(
     header("next-standalone", base),
     ...notes,
     "",
-    ...jsBuildStage(facts, dir, base),
+    ...(hardening?.stages ?? []),
+    ...jsBuildStage(facts, dir, base, hardening?.installMount),
     "ENV NEXT_TELEMETRY_DISABLED=1",
     ...values.lines,
     `RUN ${values.mounts}${build} && mkdir -p ${shellQuote(inApp("public"))}`,
@@ -659,16 +689,19 @@ export function nextStandaloneDockerfile(
     `    && printf '#!/bin/sh\\ncd "%s"\\nexec node "%s" start --hostname "\${HOSTNAME:-0.0.0.0}" --port "\${PORT:-${port}}"\\n' \\`,
     `      ${shellQuote(atRoot ? "/app" : `/app/${dir}`)} "$NEXT_BIN" > /out/opscrew-start.sh; \\`,
     "  fi",
-    ...nextReleaseTool(dir, releaseCommand),
+    ...nextReleaseTool(dir, releaseCommand, hardening?.installMount),
+    ...(hardening?.nextBuild(dir) ?? []),
     "",
     `FROM ${base.ref} AS runtime`,
     "WORKDIR /app",
     ...supercronic(cron, planFile),
     `ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=${port} HOSTNAME=0.0.0.0`,
-    copyFromBuild("/out", "./"),
-    ...runAs(GENERATED_USERS.node.name, kept, planFile),
-    `EXPOSE ${port}`,
-    `CMD ["sh", ${JSON.stringify(NEXT_START_SCRIPT)}]`,
+    copyFromBuild("/out", "./", hardening !== undefined),
+    ...(hardening?.end(`sh ${NEXT_START_SCRIPT}`, "next") ?? [
+      ...runAs(GENERATED_USERS.node.name, kept, planFile),
+      `EXPOSE ${port}`,
+      `CMD ["sh", ${JSON.stringify(NEXT_START_SCRIPT)}]`,
+    ]),
     "",
   ].join("\n");
 }
@@ -688,6 +721,7 @@ export function nodeServerDockerfile(
   cron?: PinArch,
   kept: KeptFolders = {},
   buildArgs: readonly string[] = [],
+  hardening?: NodeHardening,
 ): string {
   const dir = appDirectory(facts);
   const runtime = runtimePackageManager(
@@ -701,23 +735,26 @@ export function nodeServerDockerfile(
     header("node-server", base),
     ...jsFolderNote(facts, dir),
     "",
-    ...jsBuildStage(facts, dir, base),
+    ...(hardening?.stages ?? []),
+    ...jsBuildStage(facts, dir, base, hardening?.installMount),
     ...values.lines,
   ];
   if (facts.build.buildCommand) lines.push(`RUN ${values.mounts}${facts.build.buildCommand}`);
   lines.push(
-    ...jsProdDependencies(facts, dir, releaseCommand),
+    ...jsProdDependencies(facts, dir, releaseCommand, hardening?.installMount),
     "",
     `FROM ${base.ref} AS runtime`,
     "WORKDIR /app",
     ...supercronic(cron, planFile),
     // HOST: servers such as @astrojs/node standalone listen on localhost unless told otherwise.
     `ENV NODE_ENV=production PORT=${port} HOST=0.0.0.0`,
-    "COPY --from=build --chown=node:node /app ./",
+    copyFromBuild("/app", "./", hardening !== undefined),
     ...runtime.lines,
-    ...runAs(GENERATED_USERS.node.name, kept, planFile),
-    `EXPOSE ${port}`,
-    `CMD ["sh", "-c", ${JSON.stringify(runtime.start)}]`,
+    ...(hardening?.end(runtime.start, "server") ?? [
+      ...runAs(GENERATED_USERS.node.name, kept, planFile),
+      `EXPOSE ${port}`,
+      `CMD ["sh", "-c", ${JSON.stringify(runtime.start)}]`,
+    ]),
     "",
   );
   return lines.join("\n");

@@ -1,20 +1,22 @@
 // `buildSecret: true` on an app variable (083 T8314): a secret the image's build reads as a
 // BuildKit secret of its name, as a PHP app's Composer credentials (`COMPOSER_AUTH`) and a Ruby
-// app's npm registry token (`NPM_TOKEN`, 085 T8508).
+// or JavaScript runtime's npm registry token (`NPM_TOKEN`, 085 T8508 and 086 T8603).
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   DeclaredAppSchema,
   DeployPlanSchema,
   type ImageBuilder,
+  JS_RUNTIMES,
   parseArtifact,
   RUBY_RUNTIMES,
   readArtifact,
   serializeArtifact,
 } from "./index";
-import { setEnabledRubyRuntimesForTests } from "./testing";
+import { setEnabledJsRuntimesForTests, setEnabledRubyRuntimesForTests } from "./testing";
 
 setEnabledRubyRuntimesForTests(RUBY_RUNTIMES);
+setEnabledJsRuntimesForTests(JS_RUNTIMES);
 
 const PLAN_FIXTURE = path.resolve(import.meta.dirname, "__fixtures__/plan.yaml");
 const basePlan = () => readArtifact("plan", PLAN_FIXTURE);
@@ -94,7 +96,7 @@ describe("app.env[].buildSecret", () => {
     }
   });
 
-  it("is accepted with OpsCrew's Dockerfile only as a secret it mounts: a PHP app's COMPOSER_AUTH, a Ruby runtime's NPM_TOKEN", async () => {
+  it("is accepted with OpsCrew's Dockerfile only as a secret it mounts: a PHP app's COMPOSER_AUTH, a Ruby or JavaScript runtime's NPM_TOKEN", async () => {
     const base = await basePlan();
     const php = buildFor("generated-dockerfile", "php", { phpRuntime: "php-fpm" });
     const plan = (build: object, variable: object) => ({
@@ -107,11 +109,18 @@ describe("app.env[].buildSecret", () => {
     expect(issuesOf(plan(ruby, COMPOSER_AUTH)).map((issue) => issue.path)).toEqual([
       "app.env.0.buildSecret",
     ]);
+    for (const jsRuntime of JS_RUNTIMES) {
+      const js = buildFor("generated-dockerfile", "node", { jsRuntime, probe: jsRuntime });
+      expect(issuesOf(plan(js, NPM_TOKEN)), jsRuntime).toEqual([]);
+      expect(issuesOf(plan(js, COMPOSER_AUTH)).map((issue) => issue.path)).toEqual([
+        "app.env.0.buildSecret",
+      ]);
+    }
     expect(issuesOf(plan(php, NPM_TOKEN))).toEqual([
       {
         path: "app.env.0.buildSecret",
         message:
-          "is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's COMPOSER_AUTH and a Ruby runtime's NPM_TOKEN, which its install steps mount; build the image with your own Dockerfile, which can mount NPM_TOKEN, or remove buildSecret from NPM_TOKEN",
+          "is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's COMPOSER_AUTH and a Ruby or JavaScript runtime's NPM_TOKEN, which its install steps mount; build the image with your own Dockerfile, which can mount NPM_TOKEN, or remove buildSecret from NPM_TOKEN",
       },
     ]);
     // A client-exposed secret is mounted there without the mark, so the words name no missing step.
@@ -120,14 +129,14 @@ describe("app.env[].buildSecret", () => {
       {
         path: "app.env.0.buildSecret",
         message:
-          "is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's COMPOSER_AUTH and a Ruby runtime's NPM_TOKEN, which its install steps mount; build the image with your own Dockerfile, which can mount NEXT_PUBLIC_MAPS_KEY, or remove buildSecret from NEXT_PUBLIC_MAPS_KEY",
+          "is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's COMPOSER_AUTH and a Ruby or JavaScript runtime's NPM_TOKEN, which its install steps mount; build the image with your own Dockerfile, which can mount NEXT_PUBLIC_MAPS_KEY, or remove buildSecret from NEXT_PUBLIC_MAPS_KEY",
       },
     ]);
     expect(issuesOf(plan(buildFor("generated-dockerfile", "node"), COMPOSER_AUTH))).toEqual([
       {
         path: "app.env.0.buildSecret",
         message:
-          "is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's COMPOSER_AUTH and a Ruby runtime's NPM_TOKEN, which its install steps mount; build the image with your own Dockerfile, which can mount COMPOSER_AUTH, or remove buildSecret from COMPOSER_AUTH",
+          "is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's COMPOSER_AUTH and a Ruby or JavaScript runtime's NPM_TOKEN, which its install steps mount; build the image with your own Dockerfile, which can mount COMPOSER_AUTH, or remove buildSecret from COMPOSER_AUTH",
       },
     ]);
   });

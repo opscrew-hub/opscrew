@@ -46,6 +46,7 @@ import { compiledRuntimeEnvironment, compiledRuntimeLanguageOf } from "../compil
 import { isBuildValue } from "../docker";
 import { caddyMemoryMb } from "../edge";
 import { isElixirPlan } from "../elixir/server";
+import { jsRuntimeEnvironment, jsRuntimeOf } from "../js/server";
 import { PHP_DEPLOY_TIMEOUT_SECONDS, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
 import {
@@ -77,6 +78,7 @@ import {
   serviceLogging,
   shellQuote,
 } from "../runtime/services";
+import { appHealthcheck } from "../runtime/healthcheck";
 import { runtimeDir } from "../runtime-dir";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
@@ -422,16 +424,18 @@ function toSwarmService(
 /**
  * Default HTTP healthcheck for Swarm rolling updates (`order: start-first`) on a web app; a PHP
  * runtime's boot warms its caches first, so its `start_period` is
- * {@link PHP_DEPLOY_TIMEOUT_SECONDS}.
+ * {@link PHP_DEPLOY_TIMEOUT_SECONDS}. A JavaScript runtime's image holds neither wget nor curl, so it
+ * is probed as Compose probes it (`probe`).
  */
 function swarmAppHealthcheck(
   port: number,
   healthPath: string,
   startPeriodSeconds = 30,
+  probe?: readonly string[],
 ): Record<string, unknown> {
   const target = `http://127.0.0.1:${port}${healthPath}`;
   return {
-    test: [
+    test: probe ?? [
       "CMD-SHELL",
       `wget -qO- ${shellQuote(target)} >/dev/null 2>&1 || curl -fsS ${shellQuote(target)} >/dev/null 2>&1`,
     ],
@@ -708,6 +712,7 @@ export function renderSwarmStack(
     ...pythonRuntimeEnvironment(plan),
     ...rubyRuntimeEnvironment(plan),
     ...compiledRuntimeEnvironment(plan),
+    ...jsRuntimeEnvironment(plan),
   };
 
   const backing = renderServices(plan, {
@@ -732,10 +737,13 @@ export function renderSwarmStack(
             appWeb.port,
             appWeb.healthPath,
             phpRuntimeOf(plan) === undefined ? undefined : PHP_DEPLOY_TIMEOUT_SECONDS,
+            jsRuntimeOf(plan) === undefined
+              ? undefined
+              : (appHealthcheck(plan) as { test: string[] } | undefined)?.test,
           ),
         }),
-    // A PHP, Python, Ruby, Elixir or compiled runtime drains its requests on SIGTERM; Swarm's own
-    // 10 s would cut them. No private /tmp (`phpTmpfs`, `pythonTmpfs`, `rubyTmpfs`, `elixirTmpfs`)
+    // A PHP, Python, Ruby, Elixir, compiled or JavaScript runtime drains its requests on SIGTERM;
+    // Swarm's own 10 s would cut them. No private /tmp (`phpTmpfs`, `pythonTmpfs`, `rubyTmpfs`, `elixirTmpfs`)
     // or `read_only` here: `docker stack deploy` ignores a service's `tmpfs:` and gives a tmpfs
     // volume only a size, never the mode, uid and gid the runtime's /tmp needs (docker/cli
     // cli/compose/convert/service.go and volume.go); Spring Boot embedded Tomcat (`java.io.tmpdir`)
@@ -744,6 +752,7 @@ export function renderSwarmStack(
     pythonRuntimeOf(plan) === undefined &&
     rubyRuntimeOf(plan) === undefined &&
     !isElixirPlan(plan) &&
+    jsRuntimeOf(plan) === undefined &&
     compiledRuntimeLanguageOf(plan) === undefined
       ? {}
       : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),

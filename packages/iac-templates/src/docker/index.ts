@@ -2,6 +2,7 @@ import { OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
   isClientExposedEnvName,
+  type JsRuntime,
   type ProjectFacts,
   type RubyRuntime,
 } from "@opscrew/plan-schema";
@@ -17,6 +18,7 @@ import {
   rustDockerfile,
 } from "../compiled";
 import { type ElixirBuiltApp, elixirDockerfile, elixirReleaseCommand } from "../elixir/dockerfile";
+import { nodeHardening } from "../js/node";
 import type { PinArch } from "../pins";
 import { type PythonServedApp, pythonRuntimeDockerfile } from "../python/dockerfile";
 import { NPM_TOKEN, type RubyBuiltApp, rubyDockerfile } from "../ruby/dockerfile";
@@ -57,7 +59,7 @@ export interface DockerAssetOptions {
    * migration tool a Node.js server image keeps, and a further app's `key` the plan the
    * Dockerfile's notes name, and the variables of `env` marked `buildArg: true` the Node.js images'
    * build reads as the client-exposed ones, and the `NPM_TOKEN` marked `buildSecret: true` a Ruby
-   * image's front end installs with. Absent: the version the app declares (else OpsCrew's
+   * image's front end or a JavaScript runtime's image installs with. Absent: the version the app declares (else OpsCrew's
    * default), the detected release command, the first app's plan and no marked variable.
    */
   app?: Pick<DeployPlan["app"], "build" | "releaseCommand" | "key"> &
@@ -129,6 +131,31 @@ export function containerPort(stack: DockerStack, appPort: number): number {
   return stack === "static-spa" ? 8080 : appPort;
 }
 
+/** Whether the plan marks the npm registry's token as a build secret. */
+function mountsNpmToken(options: DockerAssetOptions): boolean {
+  return (options.app?.env ?? []).some(
+    (variable) => variable.name === NPM_TOKEN && variable.buildSecret === true,
+  );
+}
+
+/** Refuses a JavaScript runtime for an app its image can't be built for. */
+function checkJsRuntime(runtime: JsRuntime, stack: DockerStack | undefined, facts: ProjectFacts) {
+  if (stack === "static-spa" || stack?.startsWith("python-")) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `jsRuntime "${runtime}" is only for an app that runs a JavaScript server, and OpsCrew reads this one as ${stack}.`,
+      { hint: "Remove jsRuntime from app.build." },
+    );
+  }
+  if (runtime === "node" && facts.packageManager === "bun") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      'jsRuntime "node" installs packages with npm, pnpm or Yarn, and this app uses Bun.',
+      { hint: 'Set app.build.jsRuntime to "bun", or remove it.' },
+    );
+  }
+}
+
 /** The Dockerfile of a plan that sets `app.build.rubyRuntime` (feature 085). */
 function rubyRuntimeImage(
   facts: ProjectFacts,
@@ -156,9 +183,7 @@ function rubyRuntimeImage(
     planFile: planFilePath({ app: { key: options.app?.key } }, "prod"),
     ...(options.supercronic === undefined ? {} : { cron: options.supercronic }),
     kept: keptFolders(options),
-    npmToken: (options.app?.env ?? []).some(
-      (variable) => variable.name === NPM_TOKEN && variable.buildSecret === true,
-    ),
+    npmToken: mountsNpmToken(options),
     ...(options.resolveImageDigest === undefined
       ? {}
       : { resolveImageDigest: options.resolveImageDigest }),
@@ -257,11 +282,35 @@ function dockerfile(
       kept,
     });
   }
+  const hardening =
+    build?.jsRuntime === "node"
+      ? nodeHardening({ port, planFile, kept, npmToken: mountsNpmToken(options) })
+      : undefined;
   switch (stack) {
     case "next-standalone":
-      return nextStandaloneDockerfile(facts, planFile, port, node(), release, cron, kept, args);
+      return nextStandaloneDockerfile(
+        facts,
+        planFile,
+        port,
+        node(),
+        release,
+        cron,
+        kept,
+        args,
+        hardening,
+      );
     case "node-server":
-      return nodeServerDockerfile(facts, planFile, port, node(), release, cron, kept, args);
+      return nodeServerDockerfile(
+        facts,
+        planFile,
+        port,
+        node(),
+        release,
+        cron,
+        kept,
+        args,
+        hardening,
+      );
     case "static-spa":
       return staticSpaDockerfile(facts, planFile, node(), cron, args);
     case "python-fastapi":
@@ -603,6 +652,8 @@ export function renderDockerAssets(
     ];
   }
   const stack = detectStack(facts);
+  const jsRuntime = options.app?.build?.jsRuntime;
+  if (jsRuntime !== undefined) checkJsRuntime(jsRuntime, stack, facts);
   if (stack === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",

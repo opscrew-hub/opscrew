@@ -395,7 +395,7 @@
             },
             "probe": {
               "type": "string",
-              "enum": ["node", "python", "ruby", "php", "wget", "bash", "none"]
+              "enum": ["node", "bun", "deno", "python", "ruby", "php", "wget", "bash", "none"]
             },
             "automatic": {
               "type": "string",
@@ -7179,7 +7179,7 @@
                 },
                 "probe": {
                   "type": "string",
-                  "enum": ["node", "python", "ruby", "php", "wget", "bash", "none"]
+                  "enum": ["node", "bun", "deno", "python", "ruby", "php", "wget", "bash", "none"]
                 },
                 "automatic": {
                   "type": "string",

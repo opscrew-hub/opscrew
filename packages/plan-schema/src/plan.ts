@@ -1453,21 +1453,26 @@ function checkAppCapAdd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
  * which a PHP app's build stage gives its `composer install` step and nothing else.
  */
 const COMPOSER_AUTH_BUILD_SECRET = "COMPOSER_AUTH";
-/** The same for a Ruby runtime's front end: the npm registry's token, for its install step only. */
+/**
+ * The same for a Ruby runtime's front end and a JavaScript runtime's app: the npm registry's token,
+ * for the install steps only.
+ */
 const NPM_TOKEN_BUILD_SECRET = "NPM_TOKEN";
 
 /** True when OpsCrew's own Dockerfile for `build` mounts the build secret `name`. */
 const mountsBuildSecret = (build: AppBuild, name: string): boolean =>
   build.runtime.language === "php"
     ? name === COMPOSER_AUTH_BUILD_SECRET
-    : build.rubyRuntime !== undefined && name === NPM_TOKEN_BUILD_SECRET;
+    : (build.rubyRuntime !== undefined || build.jsRuntime !== undefined) &&
+      name === NPM_TOKEN_BUILD_SECRET;
 
 /**
  * A variable marked `buildSecret: true` only where the image's build can mount it: never with a
  * serverless target or a hosting account (no image is built), nor a managed cloud (its workflow
  * builds the image without build secrets); never with Buildpacks (no secret mounts); and with
  * OpsCrew's own Dockerfile only as a secret it mounts for the mark: a PHP app's
- * {@link COMPOSER_AUTH_BUILD_SECRET}, a Ruby runtime's {@link NPM_TOKEN_BUILD_SECRET} (a client-exposed secret is mounted there by its name, without it). The
+ * {@link COMPOSER_AUTH_BUILD_SECRET}, a Ruby or
+ * JavaScript runtime's {@link NPM_TOKEN_BUILD_SECRET} (a client-exposed secret is mounted there by its name, without it). The
  * user's own Dockerfile and Railpack get every build secret.
  *
  * Not checked here: a mark on a variable a planned service fills (`DATABASE_URL`). The catalog
@@ -1489,7 +1494,7 @@ function checkBuildSecrets(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
           : build?.builder === "buildpacks"
             ? `is refused with Buildpacks: Buildpacks has no secret mounts, so ${name} would never reach the build; set app.build.builder to "railpack" or "own-dockerfile", or ${remove}`
             : build?.builder === "generated-dockerfile" && !mountsBuildSecret(build, name)
-              ? `is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's ${COMPOSER_AUTH_BUILD_SECRET} and a Ruby runtime's ${NPM_TOKEN_BUILD_SECRET}, which its install steps mount; build the image with your own Dockerfile, which can mount ${name}, or ${remove}`
+              ? `is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's ${COMPOSER_AUTH_BUILD_SECRET} and a Ruby or JavaScript runtime's ${NPM_TOKEN_BUILD_SECRET}, which its install steps mount; build the image with your own Dockerfile, which can mount ${name}, or ${remove}`
               : undefined;
     if (message === undefined) return;
     ctx.addIssue({ code: "custom", path: ["app", "env", index, "buildSecret"], message });
@@ -2532,11 +2537,11 @@ export const AppBuildSchema = z
       }),
     /**
      * How the app service's Compose health check probes the health route, for a tool the image
-     * has: the app's runtime (`node`, `python`, `ruby`, `php`), busybox `wget` (static sites on
-     * Caddy), bash's `/dev/tcp` (images with bash but no interpreter, such as Go, Java, .NET and
+     * has: the app's runtime (`node`, `bun`, `deno`, `python`, `ruby`, `php`), busybox `wget`
+     * (static sites on Caddy), bash's `/dev/tcp` (images with bash but no interpreter, such as Go, Java, .NET and
      * Rust), or `none` (the user's own Dockerfile keeps its own `HEALTHCHECK`). Set by design.
      */
-    probe: z.enum(["node", "python", "ruby", "php", "wget", "bash", "none"]),
+    probe: z.enum(["node", "bun", "deno", "python", "ruby", "php", "wget", "bash", "none"]),
     /**
      * The builder an automatic choice would pick, recorded by design so a failed deploy can name it
      * when the user chose another one.
@@ -3057,7 +3062,7 @@ export const AppVariableSchema = z
     buildArg: z.boolean().optional(),
     /**
      * True when the image's build reads it as a BuildKit secret of its name, as a PHP app's
-     * Composer credentials (`COMPOSER_AUTH`) or a Ruby app's npm registry token (`NPM_TOKEN`): it reaches the build only as that secret mount,
+     * Composer credentials (`COMPOSER_AUTH`) or a Ruby or JavaScript app's npm registry token (`NPM_TOKEN`): it reaches the build only as that secret mount,
      * never as a build argument, an image layer or a log, and the running app does not get it.
      * Only with `secret: true`, and only where a build can mount it ({@link checkBuildSecrets}).
      * Absent means false.

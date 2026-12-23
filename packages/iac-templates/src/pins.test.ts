@@ -135,6 +135,8 @@ describe("pins.ts", () => {
       pgvector: "1.0.0-pg17-trixie",
       postgis: "17-3.7-alpine",
       composer: "2.11.2",
+      bunSlim: "1.4.4-slim",
+      denoBin: "bin-2.9.9",
       debianBookwormSlim: "bookworm-slim",
       roadrunner: "2025.1.15",
       phpExtensionInstaller: "2.13.4",
@@ -169,6 +171,8 @@ describe("pins.ts", () => {
       dotnet9RuntimeDeps: "9.0-noble-chiseled",
       dotnet10RuntimeDeps: "10.0-noble-chiseled",
     });
+    // One Bun installs the packages everywhere: in a Node.js image and in Bun's own.
+    expect(IMAGES.bunSlim.ref).toContain(`oven/bun:${PACKAGE_MANAGERS.bun}-slim@`);
     // Distroless publishes no versioned tags; the digest pins it, update-pins refreshes it.
     expect(parseImageRef(IMAGES.pgvector.ref).repo).toBe("pgvector/pgvector");
     expect(parseImageRef(IMAGES.postgis.ref).repo).toBe("postgis/postgis");
@@ -219,7 +223,9 @@ describe("pins.ts", () => {
         "composer",
         "cloudflared",
         "curl",
+        "bunSlim",
         "debianBookwormSlim",
+        "denoBin",
         "distrolessBase",
         "distrolessCc",
         "distrolessJava17",
