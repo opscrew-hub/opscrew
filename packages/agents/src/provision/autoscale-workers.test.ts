@@ -57,7 +57,7 @@ const CLEAN = {
   copyKeyMisplaced: false,
   hasAlertPath: true,
 };
-const BOTH_NOTICES = `${ACTIVE_COPIES_NOTICE_PREFIX} ${ACTIVE_WORKERS_NOTICE_PREFIX}\n`;
+const BOTH_NOTICES = `${KEPT_START_SCRIPT} ${ACTIVE_COPIES_NOTICE_PREFIX} ${ACTIVE_WORKERS_NOTICE_PREFIX}\n`;
 const COMMAND = 'node queue.js --size "$QUEUE"';
 
 function workersPlan(

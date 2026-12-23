@@ -1058,6 +1058,7 @@ mkdir -p "$R/apps/shop/.snapshots"; : > "$R/apps/shop/.snapshots/.held"`,
       rmSync(join(fleet.root, "apps/shop/.snapshots"), { recursive: true });
 
       fleet.shim("flock", 'echo "lock $*" >> "$R/events"');
+      fleet.set("app", "reports", 0);
       fleet.write("silent-r-2", "");
       const silent = applyPart(fleet, next, INSTALL_WRITES);
       expect(silent.events).toEqual(["lock -w 30 9", "start app reports"]);

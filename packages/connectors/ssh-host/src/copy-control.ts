@@ -933,6 +933,7 @@ export function planCopyControl(options: PlanCopyControlOptions): HostPlan {
       scriptVersion: options.scriptVersion,
       scriptSha256: options.scriptSha256,
       workers: options.workers,
+      stopWorkers: options.stopWorkers,
     },
     options.facts,
     options.otherApps ?? [],
