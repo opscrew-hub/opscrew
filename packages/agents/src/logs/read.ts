@@ -20,7 +20,7 @@ import { hasExtraServers } from "../shared/servers";
 import { cloudflareLogs } from "./cloudflare";
 import { parseSince } from "./commands";
 import { readFailedLogs } from "./failed";
-import { type LogLine, type LogRead, logRead } from "./lines";
+import { type LogLine, type LogRead, lineMasker, logRead, maskedLines } from "./lines";
 import { logPart } from "./parts";
 import { siteDeployRuns } from "./sites";
 import { byTime, dockerLogs, journalLogs, type LogServices } from "./targets";
@@ -179,10 +179,7 @@ export async function readLogs(
   }
   if (isServerlessProvider(target.provider)) {
     const site = await siteDeployRuns(deps, plan);
-    return logRead(
-      deps.redactor.redact(site.first),
-      site.lines.map((line) => ({ ...line, text: deps.redactor.redact(line.text) })),
-    );
+    return logRead(deps.redactor.redact(site.first), maskedLines(site.lines, deps.redactor.redact));
   }
 
   const part = logPart(plan, options.service ?? "app");
@@ -194,8 +191,10 @@ export async function readLogs(
     time: raw.time,
     service: part.service,
     stream: raw.stream,
-    text: deps.redactor.redact(raw.line),
+    text: raw.line,
   });
+  const masked = (lines: readonly ContainerLogLine[]) =>
+    maskedLines(lines.map(line), deps.redactor.redact);
   if (part.systemdUnit !== undefined) {
     const unit = part.systemdUnit;
     const place = await journalLogs(deps, plan, options);
@@ -219,22 +218,23 @@ export async function readLogs(
         `These lines are from the server's systemd journal for ${unit}.`,
       ),
     );
-    if (options.follow !== true) return logRead(first, past.map(line));
+    if (options.follow !== true) return logRead(first, masked(past));
     const follow = async (push: (entry: LogLine) => void, signal: AbortSignal) => {
       const last = past.at(-1);
       const after = last === undefined ? since : sinceAfter(last.time);
       const lastTime = last?.time;
+      const mask = lineMasker(deps.redactor.redact);
       await place.follow(
         unit,
         { tail, ...(after === undefined ? {} : { since: after }) },
         (raw) => {
           if (lastTime !== undefined && raw.time <= lastTime) return;
-          push(line(raw));
+          push(mask(line(raw)));
         },
         signal,
       );
     };
-    return logRead(first, past.map(line), follow, options.signal);
+    return logRead(first, masked(past), follow, options.signal);
   }
   const place = await dockerLogs(deps, plan, { ...options, server: part.server });
   deps.reporter.step(`Reading the lines of ${part.what} ${place.where} (read-only)`);
@@ -268,21 +268,22 @@ export async function readLogs(
   const first = deps.redactor.redact(
     firstLine(past[0]?.time, options.since, note === "" ? undefined : note),
   );
-  if (options.follow !== true) return logRead(first, past.map(line));
+  if (options.follow !== true) return logRead(first, masked(past));
   // Each container goes on after the last line read of it, so no line shows twice.
   const follow = async (push: (line: LogLine) => void, signal: AbortSignal) => {
     await Promise.all(
       containers.map((container, index) => {
         const last = read[index]?.at(-1);
         const after = last === undefined ? since : sinceAfter(last.time);
+        const mask = lineMasker(deps.redactor.redact);
         return place.follow(
           container,
           { tail, ...(after === undefined ? {} : { since: after }) },
-          (raw) => push(line(raw)),
+          (raw) => push(mask(line(raw))),
           signal,
         );
       }),
     );
   };
-  return logRead(first, past.map(line), follow, options.signal);
+  return logRead(first, masked(past), follow, options.signal);
 }

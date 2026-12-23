@@ -1,3 +1,4 @@
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 // Types only: the SDK itself is loaded on the first phase (`loadClaudeAgentSdk`).
 import type {
@@ -28,9 +29,12 @@ import {
   errorMessage,
   errorText,
   isRecord,
+  lineRedactor,
   modelOutputMismatch,
   PROFILE_TOOLS,
   redactDeep,
+  redactKeyLines,
+  redactKeyLinesIn,
   resolveAnthropicOidcConfig,
   type SecretRegistrar,
   STRUCTURED_OUTPUT_TOOL,
@@ -50,6 +54,8 @@ interface RuntimeOptions {
   audit: AuditLog;
   /** Applied to prompts, streamed events, tool results and final text (normally `Redactor.redact`). */
   redact: (text: string) => string;
+  /** {@link redact} that keeps a text's lines (normally `Redactor.redactLines`). */
+  redactLines?: (text: string) => string;
   /** Asked when the policy returns `ask`. Without it, such calls are denied. */
   approvals?: { request(request: ApprovalRequest): Promise<{ approved: boolean }> };
   costLedger?: {
@@ -105,6 +111,9 @@ export const PRE_TOOL_USE_TIMEOUT_SECONDS = 30 * 60;
 
 /** Seconds for the post-tool hooks: redacting one tool result and one audit append. */
 export const POST_TOOL_USE_TIMEOUT_SECONDS = 60;
+
+/** The largest file masked as a whole for a read of a part of it. */
+const MAX_WHOLE_READ_BYTES = 2 * 1024 * 1024;
 
 const UNGATED_ERROR =
   "OpsCrew stopped because a tool ran without passing its safety gate. This usually means " +
@@ -435,7 +444,7 @@ class PhaseRun<T> {
         actor: "agent",
         ...this.#toolFields(input.tool_name, target),
         decision: gate.decision,
-        ...(failed ? { detail: this.#redact(`failed: ${input.error}`) } : {}),
+        ...(failed ? { detail: redactKeyLines(this.#redact(`failed: ${input.error}`)) } : {}),
       });
     } catch {
       // The call already ran; a failed audit write must not break the agent loop.
@@ -448,7 +457,10 @@ class PhaseRun<T> {
     if (input.hook_event_name !== "PostToolUse") return {};
     // Constitution IV: whatever a tool returned (a file read, a grep hit, command output) reaches
     // the model only after redaction, so a hard-coded key in the repository is never sent on.
-    const redacted = redactDeep(input.tool_response, (text) => this.#redact(text));
+    // A part of a file or of a command's output can start inside a key.
+    const redacted =
+      (await this.#maskedRead(input.tool_name, input.tool_response)) ??
+      redactParts(input.tool_response, (text) => this.#redact(text));
     if (redacted === input.tool_response) return {};
     return { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: redacted } };
   };
@@ -802,6 +814,41 @@ class PhaseRun<T> {
     }
   }
 
+  /**
+   * The response of a `Read`, its part of the file taken from the whole file once masked, so a part
+   * that starts inside a key is masked and the lines keep their numbers. `undefined` for any other
+   * response, and when the file is over {@link MAX_WHOLE_READ_BYTES} or no longer the same.
+   */
+  async #maskedRead(tool: string, response: unknown): Promise<unknown> {
+    if (tool !== "Read" || !isRecord(response) || !isRecord(response.file)) return undefined;
+    const { filePath, content, startLine } = response.file;
+    if (typeof filePath !== "string" || typeof content !== "string" || content === "") {
+      return undefined;
+    }
+    let text: string;
+    try {
+      const file = path.resolve(this.request.projectRoot, filePath);
+      if ((await stat(file)).size > MAX_WHOLE_READ_BYTES) return undefined;
+      text = (await readFile(file, "utf8")).replace(/^\uFEFF/, "");
+    } catch {
+      return undefined;
+    }
+    const from = typeof startLine === "number" && startLine > 0 ? startLine - 1 : 0;
+    const part = (whole: string) =>
+      whole
+        .split(/\r?\n/)
+        .slice(from, from + content.split("\n").length)
+        .join("\n");
+    if (part(text) !== content.replace(/\r\n/g, "\n")) return undefined;
+    const redact = (value: string) => this.#redact(value);
+    const masked = part(lineRedactor(redact, this.options.redactLines)(text));
+    const own =
+      part(text) === masked
+        ? response
+        : { ...response, file: { ...response.file, content: masked } };
+    return redactDeep(own, redact);
+  }
+
   #redact(text: string): string {
     return this.options.redact(text);
   }
@@ -943,4 +990,24 @@ function referencesOidcArtifacts(
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
+}
+
+/**
+ * `value` with every string in it redacted, and the lines of a key whose first line is not there
+ * masked: in each string, and across a list of strings (a patch's lines). Returns `value` itself when
+ * nothing changed.
+ */
+function redactParts(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === "string") return redactKeyLines(redact(value));
+  if (Array.isArray(value)) {
+    const items = value.every((item) => typeof item === "string")
+      ? redactKeyLinesIn(value.map(redact))
+      : value.map((item) => redactParts(item, redact));
+    return items.every((item, i) => item === value[i]) ? value : items;
+  }
+  if (!isRecord(value)) return value;
+  const entries = Object.entries(value).map(([key, item]) => [key, redactParts(item, redact)]);
+  return entries.every(([key, item]) => item === value[key as string])
+    ? value
+    : Object.fromEntries(entries);
 }

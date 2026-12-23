@@ -385,6 +385,7 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
     policy: new DefaultToolPolicy({ realpath: nodeRealpath }),
     audit: deps.audit,
     redact: ctx.redactor.redact,
+    redactLines: ctx.redactor.redactLines,
     approvals: deps.approvals,
     env: ctx.env,
     ...(options.model === undefined ? {} : { defaultModel: options.model }),

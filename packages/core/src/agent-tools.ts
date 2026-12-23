@@ -22,6 +22,7 @@ import type {
 import { sanitizeAgentEnv } from "./env";
 import { findExecutable } from "./exec";
 import { isSecretPath, nodeRealpath } from "./policy";
+import { lineRedactor, redactKeyLines } from "./redact";
 import { isRecord } from "./values";
 
 const MAX_OUTPUT_CHARS = 64_000;
@@ -191,6 +192,11 @@ export interface ToolExecutionContext {
   readonly findBin?: (name: string, env: Record<string, string | undefined>) => string | undefined;
   /** Applied to an output before it is cut to its limit, so a cut can never split a secret. */
   readonly redact?: (text: string) => string;
+  /**
+   * `redact` that keeps a text's lines (normally `Redactor.redactLines`), applied to a whole file
+   * before a part of it is shown. Without it, the default rules do that before `redact`.
+   */
+  readonly redactLines?: (text: string) => string;
 }
 
 export interface ToolExecResult {
@@ -228,10 +234,11 @@ export async function executeBuiltinTool(
 ): Promise<ToolExecResult> {
   const deniedPaths = deniedPathsFromEnv(ctx.env);
   const redact = ctx.redact ?? ((text: string) => text);
+  const redactFile = ctx.redact === undefined ? redact : lineRedactor(redact, ctx.redactLines);
   try {
     switch (tool) {
       case "Read":
-        return await runRead(input, ctx.projectRoot, deniedPaths, redact);
+        return await runRead(input, ctx.projectRoot, deniedPaths, redactFile);
       case "Write":
         return await runWrite(input, ctx.projectRoot, deniedPaths);
       case "Edit":
@@ -239,7 +246,7 @@ export async function executeBuiltinTool(
       case "Glob":
         return await runGlob(input, ctx.projectRoot, deniedPaths, redact);
       case "Grep":
-        return await runGrep(input, ctx.projectRoot, deniedPaths, redact);
+        return await runGrep(input, ctx.projectRoot, deniedPaths, redactFile);
       case "Bash":
         return await runBash(input, ctx, redact);
     }
@@ -591,7 +598,9 @@ async function runRead(
   if (raw.includes(0)) {
     return { ok: false, output: `${checked.rel} appears to be a binary file.` };
   }
-  const lines = raw.toString("utf8").split(/\r?\n/);
+  // The whole file first (it is at most MAX_GREP_FILE_BYTES), so a part that starts inside a key is
+  // masked too; the file keeps its lines, so their numbers stay right.
+  const lines = redact(raw.toString("utf8")).split(/\r?\n/);
   const offset =
     typeof input.offset === "number" && Number.isInteger(input.offset) && input.offset > 0
       ? input.offset
@@ -819,11 +828,15 @@ async function runGrep(
     if (!fileInfo.isFile() || fileInfo.size > MAX_GREP_FILE_BYTES) continue;
     const raw = await readFile(full);
     if (raw.includes(0)) continue;
-    const lines = raw.toString("utf8").split(/\r?\n/);
+    const text = raw.toString("utf8");
+    const lines = text.split(/\r?\n/);
+    // Masked as a whole, so a line from inside a key is masked too; only for a file with a match.
+    let shown: string[] | undefined;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i] as string;
       if (regex.test(line)) {
-        hits.push(`${rel}:${i + 1}:${line}`);
+        shown ??= redact(text).split(/\r?\n/);
+        hits.push(`${rel}:${i + 1}:${shown[i] ?? ""}`);
         if (hits.length >= MAX_GREP_MATCHES) break;
       }
     }
@@ -945,7 +958,8 @@ async function runBash(
   if (result.stderr.trim() !== "") parts.push(`stderr:\n${result.stderr.trimEnd()}`);
   if (result.timedOut) parts.push(`(command timed out after ${requestedTimeout}ms)`);
   if (parts.length === 0) parts.push(`(exited with code ${result.exitCode})`);
-  const body = capOutput(parts.join("\n"), redact);
+  // A diff, a search or the end of a file can start inside a key.
+  const body = capOutput(parts.join("\n"), (text) => redactKeyLines(redact(text)));
   if (result.exitCode !== 0 || result.timedOut) {
     return { ok: false, output: `Exit code ${result.exitCode}\n${body}` };
   }
