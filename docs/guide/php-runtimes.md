@@ -571,7 +571,7 @@ In both cases the other way out is a server target, chosen in `npx opscrew inter
   the timeout plus those 2 seconds is more than the container gets. Lower it to the figure the
   warning gives to avoid a cut-off request.
 - **Swoole on Cloud Run** may be killed after Cloud Run's 10 seconds, because it waits longer than
-  that before it stops. Cloud Run has let the requests in progress finish by then.
+  that before it stops. Normally Cloud Run has let the requests in progress finish by then.
 
 ### Symfony's `DEFAULT_URI`
 
