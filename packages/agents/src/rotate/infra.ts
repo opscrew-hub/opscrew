@@ -67,11 +67,11 @@ import {
   describePlan,
   findSavedPlan,
   lastLines,
+  policyInputs,
   ROTATION_PLAN_SUFFIX,
   savedPlanOf,
   writePlanSidecar,
 } from "../provision/plan-apply";
-import { maskSensitivePlanJson } from "../provision/plan-json";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import {
   backupsEngineEnv,
@@ -235,6 +235,8 @@ interface RotationPlanInput {
   approveHashes?: readonly string[];
   /** `opscrew rotate <name> [flags]`. */
   again: string;
+  /** What a stop says stays as it was, once the rotation changed something (default: nothing). */
+  unchanged?: string;
 }
 
 /**
@@ -367,11 +369,20 @@ async function planRotation(
       },
     );
   }
-  const planJson = maskSensitivePlanJson(summary.planJson);
-  const saved = savedPlanOf({ ...summary, planJson }, evaluatePlanPolicies(planJson, plan));
+  const { planJson, options } = await policyInputs(root, plan, { dir, env }, summary.planJson);
+  const saved = savedPlanOf(
+    { ...summary, planJson },
+    evaluatePlanPolicies(planJson, plan, options),
+  );
   const stop = async (message: string, hint: string): Promise<never> => {
     await rm(planFile, { force: true });
-    throw new OpsCrewError("PHASE_PRECONDITION", `${message} Nothing was changed.`, { hint });
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${message} ${input.unchanged ?? "Nothing was changed."}`,
+      {
+        hint,
+      },
+    );
   };
   const replaced = new Set(replace);
   const others = saved.changes.filter((c) => !replaced.has(c.address) && !input.allowed(c));
@@ -682,7 +693,8 @@ const AccountTfvarsSchema = z.looseObject({ cloudflare_account_id: z.string().mi
 
 /**
  * Rotates the Cloudflare Tunnel tokens of `plan`'s environment (`deps.paths`, research R11), with
- * no replacement: after the two-computer guard, a new secret for each tunnel
+ * no replacement: after the two-computer guard and a first try of the refresh-only plan below, with
+ * its policies (so that nothing stops it once the secret is new), a new secret for each tunnel
  * ({@link tunnelModules}; 32 random bytes, never kept) and the rotation's plan shown and approved
  * by its hash (`cloudflare-apply`). Then Cloudflare takes each new secret in place, which changes
  * the tunnel's token while its running connectors stay connected; a refresh-only plan, approved by
@@ -780,8 +792,18 @@ export async function rotateTunnelToken(
       tunnels: tunnels.map((t) => ({ module: t.module, id: t.tunnelId })),
     }),
   );
-  // Before anything changes: the connectors' setup holds no changes of its own.
+  // Before anything changes: the connectors' setup holds no changes of its own, and the plan that
+  // records the new token passes its checks (Portainer's address may have changed since the last
+  // provision).
   await connectors.check();
+  const refresh: RotationPlanInput = {
+    ...setup,
+    refreshOnly: true,
+    label: "tunnel-token",
+    allowed: () => false,
+    again,
+  };
+  await discardSaved((await planRotation(deps, plan, refresh)).planFile);
   const record = toPosixRelative(root, credentialsRecordFile(deps.paths));
   const which = listText(tunnels.map((t) => TUNNEL_WORDS[t.module]));
   const restarts =
@@ -835,11 +857,8 @@ export async function rotateTunnelToken(
       rotated.push({ module: tunnel.module, tunnelId: tunnel.tunnelId, token: next });
     }
     const saved = await planRotation(deps, plan, {
-      ...setup,
-      refreshOnly: true,
-      label: "tunnel-token",
-      allowed: () => false,
-      again,
+      ...refresh,
+      unchanged: "The infrastructure state still holds the old token.",
     });
     await approveRotationPlan(deps, plan, saved, {
       title: `Record the new Cloudflare Tunnel token of ${environment} in the infrastructure state`,
