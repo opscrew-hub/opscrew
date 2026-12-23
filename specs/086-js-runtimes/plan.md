@@ -30,7 +30,9 @@
   sites and the like are refused with them. `node` takes every framework the generated Dockerfile
   starts with Node.
 - **`denoPermissions`:** the grammar applies to each entry, and duplicates of one permission are
-  refused. Path values may not hold `..`. `hrtime` stays only if the Deno version we pin still has
-  the flag: check Deno's own documentation, and drop it from the grammar and FR-8602 otherwise.
+  refused. Path values may not hold `..`. `hrtime` is left out: Deno 2
+  removed the flag (research.md).
 - **Detection:** `detectJsRuntime(root, appDir)` stands alone, like `detectRubyRuntime`. A Bun
   lockfile alone means Bun is the package manager, not the runtime, so it is never enough.
+- **The matrix is design's to check:** the plan holds no framework, so the schema can't refuse
+  Next.js with Bun. Design checks `JS_RUNTIME_MATRIX` (T8607), as with Ruby.
