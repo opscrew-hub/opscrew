@@ -7,9 +7,15 @@ export const AZURE_DEVOPS_SERVICES_HOST = "dev.azure.com";
 const SERVICES_SSH_HOSTS = new Set(["ssh.dev.azure.com", "vs-ssh.visualstudio.com"]);
 const VISUALSTUDIO_SUFFIX = ".visualstudio.com";
 
+/** A slash, a backslash or a control character: never part of a name, only hidden in an escape. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses.
+const NOT_IN_A_NAME = /[/\\\u0000-\u001f\u007f-\u009f]/;
+
+/** The name `segment` spells, or `undefined` for one no project or repository can have. */
 function decode(segment: string): string | undefined {
   try {
-    return decodeURIComponent(segment);
+    const name = decodeURIComponent(segment);
+    return NOT_IN_A_NAME.test(name) ? undefined : name;
   } catch {
     return undefined;
   }

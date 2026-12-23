@@ -47,6 +47,7 @@ export {
 } from "./machine";
 export {
   applyRunnerSettings,
+  checkedRepositoryUrl,
   checkRunnerRepository,
   deleteRegistrations,
   knownPlace,

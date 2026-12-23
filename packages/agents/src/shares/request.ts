@@ -8,11 +8,11 @@
  */
 import { resolve } from "node:path";
 import type { RunReportJoinRequest } from "@opscrew/contracts";
-import { JoinRepositorySchema, type ProjectPaths, writeFileAtomic } from "@opscrew/core";
+import { type ProjectPaths, writeFileAtomic } from "@opscrew/core";
 import { readArtifact, readOptionalArtifact } from "@opscrew/plan-schema";
 import { appNameFor } from "../design/components";
 import { refusedBeforeChange } from "../previews/host";
-import { isPlatform, knownPlace, repositoryUrl } from "../runners/repository";
+import { knownPlace, repositoryName } from "../runners/repository";
 import { requireGitPlatformRemote } from "../shared/git-platform";
 import { ensureDeployKey } from "../shared/ssh-keys";
 import { type FirstAppDeps, firstAppView } from "./first-app";
@@ -69,14 +69,7 @@ export async function joinRequest(deps: FirstAppDeps): Promise<JoinRequest> {
  */
 async function requestRepository(deps: FirstAppDeps): Promise<string> {
   // Without a remote OpsCrew knows, the second one refuses, naming every platform.
-  const place = (await knownPlace(deps)) ?? (await requireGitPlatformRemote(deps));
-  const repository = isPlatform(place) ? repositoryUrl(place) : `${place.owner}/${place.repo}`;
-  if (JoinRepositorySchema.safeParse(repository).success) return repository;
-  throw refusedBeforeChange(
-    "PHASE_PRECONDITION",
-    "A join request can't name the address of this repository's remote named origin: after the host it may hold only names of letters, digits, dots, dashes and underscores.",
-    "Point origin at the repository's own address, with nothing after the repository's name (`git remote set-url origin https://<host>/<path>`), and run the command again. If a name in it has a space or another character, rename that project or repository on the Git host first.",
-  );
+  return repositoryName((await knownPlace(deps)) ?? (await requireGitPlatformRemote(deps)));
 }
 
 /**

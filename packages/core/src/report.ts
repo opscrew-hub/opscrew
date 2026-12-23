@@ -19,6 +19,7 @@ import {
 import { z } from "zod";
 import { OpsCrewError } from "./errors";
 import type { Redactor } from "./redact";
+import { isRepositoryAddress } from "./repository-address";
 import { type CostEntry, writeFileAtomic } from "./state";
 
 /** True when `OPSCREW_ACTIONS_RUN` marks this invocation as an Actions run. */
@@ -59,15 +60,8 @@ const RunReportPlanSchema: z.ZodType<RunReportPlan> = z.object({
 const REPOSITORY_PATTERN = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 
 /**
- * An `https://` address with a host, perhaps a port, and a path of two names or more: no user,
- * password, query or fragment, and nothing a shell reads as more than text.
- */
-const REPOSITORY_ADDRESS_PATTERN =
-  /^https:\/\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::\d{1,5})?(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._-]{1,255}){2,21}$/;
-
-/**
- * A join request's `repository`: `owner/repo` on GitHub, elsewhere its `https://` address. A GitHub
- * repository has no second spelling here.
+ * A join request's `repository`: `owner/repo` on GitHub, elsewhere its `https://` address
+ * ({@link isRepositoryAddress}). A GitHub repository has no second spelling here.
  */
 export const JoinRepositorySchema = z
   .string()
@@ -75,8 +69,7 @@ export const JoinRepositorySchema = z
   .refine(
     (repository) =>
       REPOSITORY_PATTERN.test(repository) ||
-      (REPOSITORY_ADDRESS_PATTERN.test(repository) &&
-        !/^https:\/\/github\.com[/:]/.test(repository)),
+      (isRepositoryAddress(repository) && !/^https:\/\/github\.com[/:]/.test(repository)),
     {
       message:
         "must be owner/repo on GitHub, or the https:// address of a repository elsewhere, without a user name, password, query or fragment",

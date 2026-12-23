@@ -145,8 +145,11 @@ app's server questions with its own login.
    For your own instance on a port other than 443, a repository cloned over SSH doesn't say the
    port: set `GITLAB_HOST`, `FORGEJO_HOST`, `GITEA_HOST` or `AZURE_DEVOPS_HOST` to the host with its
    port, such as `git.example.com:8443`, for every OpsCrew command in that repository. Otherwise
-   OpsCrew takes the address without the port for another repository. A project or repository whose name has a
-   space, as Azure DevOps allows, can't join: rename it first.
+   OpsCrew takes the address without the port for another repository.
+
+   A project or repository on Azure DevOps may have spaces in its name; the request and the plan
+   then show the address with `%20` for each. Other characters than letters, digits, spaces, dots,
+   dashes and underscores can't be named: rename the project or repository first.
 
 4. **In the first app's repository, let it in:**
 
