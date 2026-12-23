@@ -282,15 +282,16 @@ export function probeFor(
 type Decision = Pick<BuilderChoice, "builder" | "reason">;
 
 /**
- * A Node project run with Bun: OpsCrew's Dockerfile would install it with npm and run it on
- * Node.js, which breaks apps that use Bun's runtime, and Buildpacks has no Bun.
+ * A Node project run with Bun: without a JavaScript runtime (086), OpsCrew's Dockerfile would
+ * install it with npm and run it on Node.js, which breaks apps that use Bun's runtime, and
+ * Buildpacks has no Bun.
  */
 export const isBun = (facts: ProjectFacts, language: RuntimeLanguage) =>
   language === "node" && facts.packageManager === "bun";
 
 /** Why a Bun project goes to Railpack. */
 const BUN_REASON =
-  "a Bun project: Railpack builds and runs it with Bun; OpsCrew's Dockerfile and Buildpacks have no Bun";
+  "a Bun project: Railpack builds and runs it with Bun; OpsCrew's Dockerfile does only with app.build.jsRuntime set, and Buildpacks has no Bun";
 
 /**
  * The first secret value the build needs: a variable baked into the frontend at build time

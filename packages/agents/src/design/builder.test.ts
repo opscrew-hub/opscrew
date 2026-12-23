@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { detectProject } from "@opscrew/detect";
 import type { AppBuild, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
+import { setEnabledJsRuntimesForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
 import { makeFacts, nextPostgresFacts, staticSpaFacts } from "../testing";
 import {
@@ -362,7 +363,7 @@ describe("chooseBuilder rules", () => {
 
   describe("a Bun project", () => {
     const BUN_REASON =
-      "a Bun project: Railpack builds and runs it with Bun; OpsCrew's Dockerfile and Buildpacks have no Bun";
+      "a Bun project: Railpack builds and runs it with Bun; OpsCrew's Dockerfile does only with app.build.jsRuntime set, and Buildpacks has no Bun";
 
     it("goes to Railpack, never to OpsCrew's Dockerfile, which would run it on Node.js", () => {
       const facts = nextPostgresFacts({ packageManager: "bun" });
@@ -375,7 +376,7 @@ describe("chooseBuilder rules", () => {
       });
     });
 
-    it("refuses the user's choice of OpsCrew's Dockerfile, with the same reason", () => {
+    it("takes the user's choice of OpsCrew's Dockerfile, or refuses it in a release without Bun", () => {
       const facts = nextPostgresFacts({ packageManager: "bun" });
       const generated = planWith({
         builder: "generated-dockerfile",
@@ -383,9 +384,19 @@ describe("chooseBuilder rules", () => {
         reason: "You chose it.",
         runtime: { language: "node", version: "24" },
       });
-      expect(chooseBuilder(facts, generated, "amd64")).toEqual({
-        refused: `opscrew/plan.yaml sets app.build.builder to generated-dockerfile, but this is ${BUN_REASON}. Set it to railpack, or set app.build.chosen to auto to let OpsCrew choose; plan.yaml was not changed.`,
+      // Design's JavaScript step then asks for the runtime (js-runtime.test.ts).
+      expect(choice(chooseBuilder(facts, generated, "amd64"))).toMatchObject({
+        builder: "generated-dockerfile",
+        chosen: "user",
       });
+      const restore = setEnabledJsRuntimesForTests([]);
+      try {
+        expect(chooseBuilder(facts, generated, "amd64")).toEqual({
+          refused: `opscrew/plan.yaml sets app.build.builder to generated-dockerfile, but this is ${BUN_REASON}. Set it to railpack, or set app.build.chosen to auto to let OpsCrew choose; plan.yaml was not changed.`,
+        });
+      } finally {
+        restore();
+      }
     });
 
     it("keeps the repository's own Dockerfile", () => {

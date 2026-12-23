@@ -229,7 +229,7 @@ describe("checkNpmTokens", () => {
     const bun = "RUN rm -f '/out/it'\\''s/bunfig.toml'\n";
     const says = async (existing: string) =>
       (await check(files, "emptied", { existing })).warnings[0];
-    const old = "Dockerfile doesn't keep them out of the image";
+    const old = "Dockerfile doesn't keep it out of the image";
     expect(await says(step("'/out/apps/web/.npmrc'") + bun)).toContain(old);
     expect(await says(step("'/out/.npmrc'") + bun)).toContain(old);
     expect(await says(step("'/out/.npmrc'", "'/out/apps/web/.npmrc'"))).toContain(old);

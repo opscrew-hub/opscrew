@@ -108,9 +108,9 @@ app:
 Then run, in order:
 
 1. `npx opscrew design` checks your choice and keeps it. When the builder cannot build your app (for
-   example Buildpacks with pnpm, Bun or Rust, OpsCrew's Dockerfile for a Bun project, or a runtime
-   version the builder does not offer), it says why and which builder works, and leaves
-   `plan.yaml` as it is.
+   example Buildpacks with pnpm, Bun or Rust, OpsCrew's Dockerfile for a Bun project without a
+   [JavaScript runtime](js-runtimes.md), or a runtime version the builder does not offer), it says
+   why and what works, and leaves `plan.yaml` as it is.
 2. `npx opscrew adapt` writes OpsCrew's Dockerfile in its pull request, when you chose that one.
 3. `npx opscrew provision` updates the deploy workflow.
 
