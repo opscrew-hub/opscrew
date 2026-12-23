@@ -83,7 +83,7 @@ describe.skipIf(SKIP !== undefined)("Valkey's password on Docker (014)", () => {
       >;
     };
     const command = doc.services[queue]?.command ?? [];
-    const args = /exec docker-entrypoint\.sh valkey-server \S+ (.*)$/.exec(
+    const args = /exec docker-entrypoint\.sh valkey-server --aclfile \S+ (.*)$/.exec(
       command.at(-1) ?? "",
     )?.[1];
     if (args === undefined)

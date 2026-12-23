@@ -23,7 +23,13 @@ import http from "node:http";
 import path from "node:path";
 import { deploymentFiles } from "@opscrew/agents";
 import { NodeCommandRunner } from "@opscrew/core";
-import { EDGE_PROJECT, IMAGES, renderEdgeCompose, siteHosts } from "@opscrew/iac-templates";
+import {
+  EDGE_PROJECT,
+  IMAGES,
+  renderEdgeCompose,
+  START_SWITCHED,
+  siteHosts,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
@@ -138,11 +144,13 @@ describe.skipIf(SKIP !== undefined)("a server's recreate under load (014, T1416b
 
   /**
    * Runs the rendered rollback script from `from` to `to`, as the workflow does after a failed
-   * deploy of `from`: `.env` names `from`, `.env.previous` names `to`.
+   * deploy of `from`: `.env` names `from`, `.env.previous` names `to`, and the start left its
+   * marker that it switched.
    */
   async function recreate(from: string, to: string) {
     await writeFile(path.join(appDir(), ".env"), `APP_IMAGE=${from}\n`);
     await writeFile(path.join(appDir(), ".env.previous"), `APP_IMAGE=${to}\n`);
+    await writeFile(path.join(appDir(), START_SWITCHED), "");
     return runner.run(SH ?? "sh", ["-s", "--", from], {
       input: script,
       env: { ...process.env, MSYS_NO_PATHCONV: "1" },
