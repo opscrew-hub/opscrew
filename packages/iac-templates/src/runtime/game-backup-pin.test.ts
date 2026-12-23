@@ -3,7 +3,7 @@
 // API for the first; for the second the sudo helpers, which run the script's own helper stages.
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import {
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -344,6 +344,37 @@ const CASES: readonly (readonly [string, () => Promise<void>])[] = [
     },
   ],
   [
+    "leaves no partial backup, prunes nothing and keeps the pin when a copy fails midway",
+    async () => {
+      const agent = await harness.start(2);
+      const pinned = await backup(agent, { pinSeconds: 600 });
+      const other = await backup(agent);
+      const before = readFileSync(record(), "utf8");
+      const copy = vi.spyOn(fs, "cpSync").mockImplementation((_from, to) => {
+        mkdirSync(String(to), { recursive: true });
+        writeFileSync(join(String(to), "save"), "half");
+        throw new Error("ENOSPC");
+      });
+      for (const action of ["world-backup", "game-update"]) {
+        tick(61);
+        expect(await agent.ask(action, { pinSeconds: 600 }), action).toMatchObject({ ok: false });
+      }
+      expect(copy).toHaveBeenCalledTimes(2);
+      copy.mockRestore();
+      expect(readdirSync(harness.backups).sort()).toEqual([
+        ".pin.json",
+        pinned.backupId,
+        other.backupId,
+      ]);
+      expect(readFileSync(record(), "utf8")).toBe(before);
+      const later = await backup(agent);
+      expect(copies()).toEqual([pinned.backupId, later.backupId]);
+      expect(readFileSync(join(harness.backups, String(later.backupId), "save"), "utf8")).toBe(
+        "the world",
+      );
+    },
+  ],
+  [
     "pins the backup a game-update takes",
     async () => {
       const agent = await harness.start(2);
@@ -510,6 +541,7 @@ function prepare(create: () => Promise<Harness>) {
     harness = await create();
   });
   afterEach(async () => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllEnvs();
     await harness.close();
@@ -533,6 +565,34 @@ describe.each([
     await backup(agent);
     await backup(agent);
     expect(copies()).not.toContain(oldest.backupId);
+  });
+});
+
+describe("the Docker agent's staging folder for a backup", () => {
+  prepare(dockerHarness);
+  const LEFT = ".pending-0123456789ab";
+
+  it("goes at the next backup when a crash left it, and nothing else does", async () => {
+    const agent = await harness.start(2);
+    const kept = [".pending-other", ".pending-0123456789abc", "x.pending-0123456789ab", "mine"];
+    for (const name of [LEFT, ...kept]) {
+      mkdirSync(join(harness.backups, name));
+      writeFileSync(join(harness.backups, name, "save"), "half");
+    }
+    // A file with the pattern's name isn't the agent's folder.
+    writeFileSync(join(harness.backups, ".pending-ffffffffffff"), "a file");
+    const { backupId } = await backup(agent);
+    expect(readdirSync(harness.backups).sort()).toEqual(
+      [...kept, ".pending-ffffffffffff", backupId].sort(),
+    );
+  });
+
+  it.skipIf(process.platform === "win32")("is never a link", async () => {
+    const agent = await harness.start(2);
+    symlinkSync(harness.world, join(harness.backups, LEFT));
+    await backup(agent);
+    expect(readdirSync(harness.backups)).toContain(LEFT);
+    expect(readFileSync(join(harness.world, "save"), "utf8")).toBe("the world");
   });
 });
 

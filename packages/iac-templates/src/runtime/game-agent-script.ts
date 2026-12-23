@@ -980,6 +980,9 @@ ${GAME_CONFIG_PATCH.slice(1)}
 }
 ${typed ? TYPED_ROUTES : ""}${query ? QUERY_ROUTES : ""}${GAME_BACKUP_PIN}
 
+// A copy in progress, beside the backups: no backup until it is complete and renamed.
+const STAGING = /^\\.pending-[0-9a-f]{12}$/;
+
 function runWorldBackup(bounds) {
   if (!bounds.backupLimits || !bounds.worldDir) {
     throw new Error("Backup limits or worldDir missing from bounds manifest.");
@@ -990,13 +993,25 @@ function runWorldBackup(bounds) {
     throw new Error(\`World directory \${bounds.worldDir} must not be a symlink.\`);
   }
   const backupRoot = resolveBackupRoot();
+  // What a crash left behind: only this agent's own folders, never a link.
+  for (const entry of fs.readdirSync(backupRoot, { withFileTypes: true })) {
+    if (entry.isDirectory() && STAGING.test(entry.name)) {
+      fs.rmSync(path.join(backupRoot, entry.name), { recursive: true, force: true });
+    }
+  }
   const freeMb = freeDiskMb(backupRoot);
   if (freeMb < bounds.backupLimits.minFreeDiskMb) {
     throw new Error(\`Insufficient free disk (\${freeMb} MB < \${bounds.backupLimits.minFreeDiskMb} MB).\`);
   }
   const backupId = \`world-\${new Date().toISOString().replace(/[:.]/g, "-")}-\${randomBytes(3).toString("hex")}\`;
-  const dest = path.join(backupRoot, backupId);
-  fs.cpSync(worldPath, dest, { recursive: true, dereference: false });
+  const staging = path.join(backupRoot, \`.pending-\${randomBytes(6).toString("hex")}\`);
+  try {
+    fs.cpSync(worldPath, staging, { recursive: true, dereference: false });
+    fs.renameSync(staging, path.join(backupRoot, backupId));
+  } catch (err) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw err;
+  }
   const entries = fs.readdirSync(backupRoot).filter((name) => name.startsWith("world-"));
   for (const oldest of backupsToPrune(backupRoot, entries, backupId, bounds.backupLimits.maxCount, Date.now())) {
     fs.rmSync(path.join(backupRoot, oldest), { recursive: true, force: true });
