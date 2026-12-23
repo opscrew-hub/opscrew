@@ -119,10 +119,10 @@ Docker Swarm in Portainer.
   takes a token or the file's path, and the repository's `.env` is never read for tokens. Ships in
   0.2.18.
 - **`098` The recorded design option** ([#403](https://github.com/opscrew-hub/opscrew/issues/403);
-  for 0.2.19): the plan records the chosen design option, so `design` without a terminal keeps it.
+  for 0.2.18): the plan records the chosen design option, so `design` without a terminal keeps it.
   Spec: [098-recorded-design-option/](098-recorded-design-option/).
 - **`099` PuTTY private keys** ([#483](https://github.com/opscrew-hub/opscrew/issues/483); for
-  0.2.19): an unencrypted `.ppk` file works wherever OpsCrew takes an SSH key file. Spec:
+  0.2.18): an unencrypted `.ppk` file works wherever OpsCrew takes an SSH key file. Spec:
   [099-ppk-keys/](099-ppk-keys/).
 - **`100` Workers that scale on their queue** ([#502](https://github.com/opscrew-hub/opscrew/issues/502);
   the founder, 2026-12-23, a priority): a worker opts in to more copies while its backlog is long
@@ -131,7 +131,7 @@ Docker Swarm in Portainer.
   approved extending Principle I's bounded scaling recipe to workers. It amends ADR 0042.
   PgBouncer's `poolSize` and `maxClients` land first, as their own pull request.
 - **`101` The agents' clock, and a backup that rotation keeps** ([#503](https://github.com/opscrew-hub/opscrew/issues/503);
-  for 0.2.18 if it merges before the cut): `at` and `startedAt` in status replies, and one pinned world
+  for 0.2.18): `at` and `startedAt` in status replies, and one pinned world
   backup within the approved count: [101-agent-clock-and-pins/](101-agent-clock-and-pins/).
 - **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
   [#125](https://github.com/opscrew-hub/opscrew/issues/125)
