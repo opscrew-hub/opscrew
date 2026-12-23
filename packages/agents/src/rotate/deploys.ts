@@ -21,7 +21,7 @@ import { codeOf, hintOf, reasonOf } from "../shared/errors";
 /** The GitHub calls that say whether the deploys are paused, and whether a run deployed. */
 export type DeployReads = Pick<GitHubClient, "getRepoVariable" | "runAttemptJobs">;
 
-/** The first run of a workflow GitHub started for a dispatch. */
+/** The attempt of a run whose attempt GitHub didn't say. */
 const FIRST_ATTEMPT = 1;
 
 /**
@@ -72,7 +72,7 @@ export async function followDeploy(
   const next = input.next === undefined ? "" : ` ${input.next}`;
   const { runUrl } = run;
   const jobs = await github.api
-    .runAttemptJobs(github.owner, github.repo, run.runId, FIRST_ATTEMPT)
+    .runAttemptJobs(github.owner, github.repo, run.runId, run.attempt ?? FIRST_ATTEMPT)
     .catch((error: unknown) => {
       throw new OpsCrewError(
         codeOf(error),
@@ -94,13 +94,18 @@ export async function followDeploy(
       },
     );
   }
+  const skipped = job.conclusion === "skipped";
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    job.conclusion === "skipped"
+    skipped
       ? `${input.target}'s deploy run skipped its deploy job (${runUrl}), so ${input.waits}.`
       : `The deploy job of ${input.target}'s deploy run (${runUrl}) ended with ${job.conclusion ?? "no result"}, so ${input.waits}.`,
     {
-      hint: `The deploys were most likely paused when it ran: the run's summary says why, and what ends the pause. End it first.${next}`,
+      hint: `${
+        skipped
+          ? "The deploys were most likely paused when it ran: the run's summary says why, and what ends the pause. End it first."
+          : "Open the run to see what stopped that job, and fix what it says."
+      }${next}`,
     },
   );
 }

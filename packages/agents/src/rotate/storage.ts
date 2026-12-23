@@ -296,12 +296,12 @@ export interface RotateStorageLinksOptions {
    * and waits for the new deploy's health. Returns the health timestamp (defaults to `clock.now()`).
    */
   deploy: (next: { keyId: string; secret: string }) => Promise<Date | undefined>;
-  /** Plan-only mode: stages the next key and prints the plan hash without mutating anything. */
   /**
    * Refuses while the app's deploys are paused ({@link requireDeploysGo}), asked before the new key
    * is made, and again by a run that goes on until its deploy is done.
    */
   checkDeploys?: () => Promise<void>;
+  /** Plan-only mode: stages the next key and prints the plan hash without mutating anything. */
   planOnly?: boolean;
   /** Injected clock for deterministic `until` calculation (defaults to `deps.clock`). */
   clock?: Clock;

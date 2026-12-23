@@ -113,6 +113,8 @@ export class FakeDeployPause {
   /** The deploy job's name in the workflow. */
   deployJob = "Deploy to the server";
   skipsDeploy = false;
+  /** What an attempt's deploy job ended with, where it isn't what `skipsDeploy` says. */
+  readonly attempts = new Map<number, string>();
 
   /** Pauses the deploys of `environment` (`shop/prod`) with `entry`; resumes them without one. */
   pause(environment: string, entry?: Record<string, unknown>): void {
@@ -125,9 +127,10 @@ export class FakeDeployPause {
     }
     return this.variables.get(name);
   }
-  async runAttemptJobs(_owner: string, _repo: string, _runId: number, _attempt: number) {
+  async runAttemptJobs(_owner: string, _repo: string, _runId: number, attempt: number) {
+    const ended = this.attempts.get(attempt) ?? (this.skipsDeploy ? "skipped" : "success");
     return [
-      { name: this.deployJob, conclusion: this.skipsDeploy ? "skipped" : "success" },
+      { name: this.deployJob, conclusion: ended },
       { name: "Report the deploy pause", conclusion: this.skipsDeploy ? "success" : "skipped" },
     ];
   }

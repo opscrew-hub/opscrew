@@ -156,6 +156,8 @@ class FakeGitHub extends FakeDeployPause {
   promoted: PromotedWorkflow | undefined;
   conclusion = "success";
   status: "completed" | "waiting" = "completed";
+  /** The run's attempt that ended. */
+  attempt = 1;
   failSecrets = false;
   /** Runs while a workflow is dispatched: what the servers hold then. */
   onDispatch: () => Promise<void> = async () => {};
@@ -198,6 +200,7 @@ class FakeGitHub extends FakeDeployPause {
       conclusion: this.status === "waiting" ? null : this.conclusion,
       htmlUrl: RUN_URL,
       headSha: "abc1234def",
+      attempt: this.attempt,
     };
   }
 }
@@ -565,6 +568,23 @@ describe("rotateSshKey: the deploy key", () => {
     for (const server of [APP, DATA]) {
       expect(await w.servers.keys(server)).toEqual([await deployKeyNow(w)]);
     }
+  });
+
+  it("reads the attempt that ended, when somebody ran the failed run again", async () => {
+    const w = await split();
+    w.github.attempt = 2;
+    w.github.attempts.set(1, "failure");
+    await w.run("deploy-key");
+    for (const server of [APP, DATA]) {
+      expect(await w.servers.keys(server)).toEqual([await deployKeyNow(w)]);
+    }
+    // One that failed was not paused, so its hint sends nobody to look for a pause.
+    const failed = await split();
+    failed.github.attempts.set(1, "failure");
+    const error = await failure(failed.run("deploy-key"));
+    expect(error.message).toContain("ended with failure");
+    expect(error.hint).toContain("Open the run");
+    expect(error.hint).not.toContain("paused");
   });
 
   it("removes nothing when it can't tell whether the deploy job ran", async () => {

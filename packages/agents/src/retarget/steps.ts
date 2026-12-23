@@ -34,6 +34,7 @@ import type { PhaseDeps } from "../context";
 import { orderPageBackupsText, orderPageProviders } from "../design/backups";
 import { setupFeeOf } from "../design/cost";
 import { followsBranch, onWorkflowBranch, workflowBranch } from "../environments/branches";
+import { commandFlags } from "../environments/choice";
 import { imageInputs } from "../promote/redeploy";
 import { providerProfile, vpsConnector } from "../providers";
 import {
@@ -66,7 +67,7 @@ import {
   writeRenderedFiles,
 } from "../shared";
 import { requireBasicAuthSecret } from "../shared/app-secrets";
-import { requireDeploysRun } from "../shared/deploy-pause";
+import { readableDeployPause, requireDeploysRun } from "../shared/deploy-pause";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
@@ -839,6 +840,13 @@ async function deployFilesProposal(
   const differs = changed
     ? `The deploy files for ${words} differ from those on ${proposal.branch}`
     : `The deploy workflow on ${proposal.branch} is an earlier OpsCrew's, which would run the release command and start the app on ${words} before the move copies its data there`;
+  // A rollback's pin outlives a move to a Portainer, so merging alone deploys nothing there.
+  const pause = promoted ? undefined : await readableDeployPause(session.github, plan);
+  const { root, environment, app } = deps.paths;
+  const merged =
+    pause?.reason === "rollback"
+      ? `\`opscrew rollback\` holds the app at an earlier version, so merging deploys nothing. Pushes deploy to ${words} once you run \`opscrew rollback --resume${await commandFlags(root, environment, app)}\`.`
+      : `once it is merged, every push deploys to ${words}, where the deploy secrets point now.`;
   return {
     step: move.step,
     done: false,
@@ -851,7 +859,7 @@ async function deployFilesProposal(
         : [
             promoted
               ? `${differs}. ${proposal.merge}: the deploys stay paused for the database's promotion, so merging deploys nothing.`
-              : `${differs}. ${proposal.merge}: once it is merged, every push deploys to ${words}, where the deploy secrets point now.`,
+              : `${differs}. ${proposal.merge}: ${merged}`,
             `Then run \`${RUN_COMMAND}\` again to ${promoted ? "end that pause, " : ""}deploy the app there and continue the move (\`${ABORT_COMMAND}\` undoes it).`,
           ],
   };
