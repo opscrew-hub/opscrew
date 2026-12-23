@@ -791,6 +791,9 @@ function statusHint(status: number, code: string | undefined): string {
       if (code === "protected") {
         return "Remove its delete protection in the Hetzner Cloud Console first, then try again.";
       }
+      if (code === "resource_limit_exceeded") {
+        return "Your Hetzner account's limit is reached. Ask for a higher one in the Hetzner Cloud Console (Limits), or delete what you no longer need. Servers and primary IPs each have a limit.";
+      }
       return "Check that the token belongs to the right project and has Read & Write permission.";
     case 404:
       return "It may have been deleted: check the Hetzner Cloud Console and use an id that exists there.";
