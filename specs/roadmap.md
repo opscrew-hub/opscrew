@@ -26,6 +26,10 @@ Docker Swarm in Portainer.
   runners of the last three. [specs/102-publish-to-git-hosts/](102-publish-to-git-hosts/).
   Coordinate with [templates #43](https://github.com/opscrew-hub/templates/issues/43). Left for a
   later feature: repositories encrypted on the user's side, and trust grants for devices.
+- **`103` mailcow on a server of its own**
+  ([#362](https://github.com/opscrew-hub/opscrew/issues/362), 0.2.18). mailcow's own pinned installer
+  on a dedicated server, with DNS records, a safe first login and backups.
+  [specs/103-mailcow-runtime/](103-mailcow-runtime/).
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting

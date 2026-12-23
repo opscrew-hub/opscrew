@@ -2,7 +2,7 @@
 
 ## Wave 0: facts
 
-- [ ] **T10201 Research, official sources only.** For GitHub, GitLab, Forgejo and Gitea: the calls
+- [x] **T10201 Research, official sources only.** For GitHub, GitLab, Forgejo and Gitea: the calls
   and token scopes to create a private repository, and to tell an empty one. For the three runners:
   the current version, assets and SHA-256, how to register for one repository without a token in the
   arguments, how to unregister, and whether outsiders' changes can start jobs. For Git: an
@@ -24,14 +24,14 @@
   - Effort: high
 - [ ] **T10204 The command.** Plan, approval, create, push, `origin`, rerun, and the guide page.
   - Owns: `packages/agents/src/publish/**`, `packages/cli/src/**`, `packages/connectors/github/src/git.ts`, `docs/guide/**`
-  - Accept: FR-10201, FR-10206 to FR-10211, SC-10201, SC-10202, D2, D3, D5
+  - Accept: FR-10201, FR-10206 to FR-10211, SC-10201, SC-10202, D2, D3, D5, D12
   - Effort: high
 
 ## Wave 2: runners
 
 - [ ] **T10205 The host plan step.** Pins, install, registration and removal for the three runners.
   - Owns: `packages/connectors/ssh-host/src/**`, `packages/iac-templates/src/pins.ts`
-  - Accept: FR-10212 to FR-10214, FR-10216, SC-10205, D6 to D8
+  - Accept: FR-10212 to FR-10214, FR-10216, SC-10205, D6 to D11, FR-10219
   - Effort: high
 - [ ] **T10206 Wiring.** Provision, destroy, drift, status and runner machines for the three hosts,
   the visibility check, and the rendered jobs' labels.

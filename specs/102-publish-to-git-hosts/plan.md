@@ -22,8 +22,21 @@
 - **D7, how jobs run:** each runner runs jobs directly on the server as `deploy`, as GitHub's does,
   because the deploy job needs that user's Docker and folders. That is why FR-10213 and FR-10215
   allow only one private project.
-- **D8, a GitLab runner** is created with a runner authentication token, project-scoped, locked and
-  not taking untagged jobs. The older registration tokens are not used.
+- **D8, GitLab:** the runner is created through `POST /user/runners`: project-scoped, locked,
+  `run_untagged: false`, `access_level: ref_protected`. It registers with the shell executor from the
+  environment. Its id is kept, because `gitlab-runner unregister` removes only the manager and the
+  API has to delete the runner. The shell executor ignores `image:` and `services:`, so the jobs
+  rendered for this runner may depend on neither.
+- **D9, Forgejo:** the API registers the runner and gives an id and a token; the deprecated
+  `register` command isn't used. The token goes in an owner-only file named by `token_url`. Host
+  jobs need Node 24, so a pinned Node is unpacked in the runner's folder and used only by it.
+- **D10, Gitea:** the binary is `gitea-runner` (formerly `act_runner`), which brings its own Node.
+  Its registration token is reusable, so it is passed through the environment and never kept.
+- **D11, one pin per runner** (research 3). GitLab advises the runner's version to match the
+  server's; the guide says so, and that a much older self-managed GitLab is untested.
+- **D12, Git's environment:** needs Git 2.31, checked first. The same variables turn off redirects,
+  hooks and credential helpers for that command. Publishing workflow files to GitHub also needs the
+  token's `workflow` permission; a refusal names it.
 
 ## Constitution check
 
