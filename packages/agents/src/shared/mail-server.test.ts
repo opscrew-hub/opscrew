@@ -68,6 +68,7 @@ describe("commands with nothing to do for a mail server (103)", () => {
       });
       const error = await prepareMove(h.deps, {
         services: h.services,
+        to: "New",
         confirmStart: async () => true,
       }).then(
         () => undefined,

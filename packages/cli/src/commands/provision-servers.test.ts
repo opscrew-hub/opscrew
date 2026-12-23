@@ -354,7 +354,7 @@ describe("opscrew provision --confirm for a mail server's DNS (103)", () => {
       expect(await ask({ approve: [hash], confirm: ["MX", "example.com"] })).toBe(true);
       expect(await ask({ approve: [hash], confirm: ["MX"] })).toBe(false);
       await expect(ask({ approve: [hash], confirm: ["MX", "example.net"] })).rejects.toMatchObject({
-        code: "APPROVAL_REFUSED",
+        error: { code: "APPROVAL_REFUSED" },
       });
     } finally {
       close();

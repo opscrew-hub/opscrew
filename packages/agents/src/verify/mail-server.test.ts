@@ -89,7 +89,7 @@ describe.skipIf(!findExecutable("git"))("verify of a mail server (FR-10309, FR-1
         s.mailcow.restoring = "20261223T100000Z 20261223T100000Zbefore1";
       },
     });
-    expect(by("mailcow-restore").detail).toContain("opscrew restore 20261223T100000Z`");
+    expect(by("mailcow-restore").message).toContain("opscrew restore 20261223T100000Z`");
     expect(by("mailcow-ports")).toBeUndefined();
     expect(result.passed).toBe(false);
   });

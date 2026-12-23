@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ResourceChange, ResourceMove, ServerSnapshotApi } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { backupsRootDir, pagesVerificationRootDir, storageRootDir } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import { hidePortainerAddress, PlanRefusedError } from "../shared";
 import {
@@ -14,6 +15,7 @@ import {
   FakeServers,
   fakeWantedFirewall,
   portainerPlan,
+  protectedByAccess,
   ScriptedApprovalHandler,
   testPlan,
 } from "../testing";
@@ -222,6 +224,44 @@ describe("isMovesOnly and describePlan", () => {
     expect(text).toContain("Cost: unchanged (nothing is created, updated or deleted).");
     expect(text).not.toContain("Estimated cost");
   });
+
+  it("says plainly when no policy check covers the plan, else counts the checks (#492)", () => {
+    const saved: SavedPlan = {
+      planHash: "a".repeat(64),
+      planFile: "/plans/x.tfplan",
+      dir: "/infra",
+      engine: { name: "tofu", version: "1.13.1", binary: "/fake/tofu" },
+      createdAt: "2026-10-11T12:00:00.000Z",
+      changes: DNS_UPDATE,
+      counts: { create: 0, update: 1, delete: 0, replace: 0 },
+      hasDestroy: false,
+      policy: [],
+    };
+    const uncovered = describePlan(saved, testPlan(), { costUnchanged: true });
+    expect(uncovered).toContain(
+      "Security policies: no automated policy check covers this plan's resources. Review each one above yourself before you approve.",
+    );
+    expect(uncovered).not.toContain("0 passed, 0 failed");
+
+    const checked = describePlan(
+      {
+        ...saved,
+        policy: [
+          {
+            policyId: "tunnel-ingress",
+            title: "The tunnel routes only where it should",
+            severity: "high",
+            passed: true,
+            message: "Any hostname or path the tunnel does not route gets a 404.",
+          },
+        ],
+      },
+      testPlan(),
+      { costUnchanged: true },
+    );
+    expect(checked).toContain("Security policies: 1 passed, 0 failed.");
+    expect(checked).toContain("  ✓ [high] The tunnel routes only where it should");
+  });
 });
 
 const DNS_UPDATE = [
@@ -233,6 +273,88 @@ const DNS_UPDATE = [
     action: "update" as const,
   },
 ];
+
+describe("cloudflare-access-applied by root and plan kind (issue #492)", () => {
+  const CHECK = "cloudflare-access-applied";
+  const plan = protectedByAccess(testPlan({ deployed: true, domain: "shop.example.com" }));
+  /** What an engine writes for a root that keeps nothing. */
+  const EMPTY = { format_version: "1.2", planned_values: { root_module: {} } };
+  const ACCESS: ResourceChange[] = [
+    "cloudflare_zero_trust_access_application",
+    "cloudflare_zero_trust_access_policy",
+  ].map((type) => ({
+    address: `module.access.${type}.app[0]`,
+    type,
+    name: "app",
+    provider: "registry.opentofu.org/cloudflare/cloudflare",
+    action: "delete",
+  }));
+
+  /** Plans `dir` (below the project) and answers the saved results of the check. */
+  async function planned(
+    dir: string,
+    changes: ResourceChange[],
+    destroy = false,
+    deployPlan = plan,
+  ) {
+    const { deps, options } = await setup({ changes, planJson: EMPTY });
+    const result = await planAndApply(deps, {
+      ...options,
+      deployPlan,
+      dir: join(deps.paths.root, dir),
+      planOnly: true,
+      ...(destroy ? { destroy } : {}),
+    });
+    return result.plan?.policy.filter((r) => r.policyId === CHECK);
+  }
+
+  it("lets a destroy plan of the app's root through", async () => {
+    expect(await planned(plan.infra.dir, ACCESS, true)).toEqual([]);
+  });
+
+  it("lets the bucket roots through", async () => {
+    const bucket: ResourceChange[] = [
+      {
+        address: "cloudflare_r2_bucket.this",
+        type: "cloudflare_r2_bucket",
+        name: "this",
+        provider: "registry.opentofu.org/cloudflare/cloudflare",
+        action: "create",
+      },
+    ];
+    expect(await planned(storageRootDir(plan), bucket)).toEqual([]);
+    expect(await planned(backupsRootDir(plan), bucket)).toEqual([]);
+  });
+
+  it.each([
+    ["lacks Access", DNS_UPDATE],
+    ["deletes Access while the app stays", ACCESS],
+  ])("stops a plan of the app's root that %s", async (_what, changes) => {
+    await expect(planned(plan.infra.dir, changes)).rejects.toThrow(
+      "The plan fails 1 security policy: Cloudflare Access protects the environment's hostnames.",
+    );
+  });
+
+  it.each([
+    ["storage", storageRootDir],
+    ["backups", backupsRootDir],
+    ["GitHub verification", pagesVerificationRootDir],
+  ])("checks an app's root named as its %s root would be", async (_what, rootDir) => {
+    const dir = rootDir(plan);
+    const named = { ...plan, infra: { ...plan.infra, dir } };
+    expect(rootDir(named)).toBe(dir);
+    await expect(planned(dir, DNS_UPDATE, false, named)).rejects.toThrow(
+      "Cloudflare Access protects the environment's hostnames",
+    );
+    expect(await planned(dir, ACCESS, true, named)).toEqual([]);
+  });
+
+  it("checks a root it does not know as the app's", async () => {
+    await expect(planned("opscrew/infra/elsewhere", DNS_UPDATE)).rejects.toThrow(
+      "Cloudflare Access protects the environment's hostnames",
+    );
+  });
+});
 
 describe("planAndApply refusal hint", () => {
   const DNS_DELETE = DNS_UPDATE.map((change) => ({ ...change, action: "delete" as const }));

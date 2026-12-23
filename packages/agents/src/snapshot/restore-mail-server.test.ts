@@ -123,25 +123,24 @@ describe.skipIf(!findExecutable("git"))("opscrew restore of a mail server (FR-10
   });
 
   it("copies and changes nothing without the approval", async () => {
-    const s = await project();
-    s.deps.approvals.request = async () => ({ approved: false }) as never;
+    const s = await project(undefined, { answer: (r) => !r.title.startsWith("Restore") });
     await expect(restore(s)).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
     untouched(s);
   });
 
-  it.each<[string, Partial<FakeMailcow>, string]>([
-    ["is not there", { abouts: [] }, "has no snapshot"],
-    ["lacks a part", { abouts: [record({ without: "mailcow-crypt" })] }, "mailcow-crypt"],
+  it.each<[string, () => Partial<FakeMailcow>, string]>([
+    ["is not there", () => ({ abouts: [] }), "has no snapshot"],
+    ["lacks a part", () => ({ abouts: [record({ without: "mailcow-crypt" })] }), "mailcow-crypt"],
     [
       "is of another mail server",
-      { abouts: [record({ settings: { hostname: "mail.example.net" } })] },
+      () => ({ abouts: [record({ settings: { hostname: "mail.example.net" } })] }),
       "mail.example.net",
     ],
-    ["is of a newer mailcow", { release: "older" }, "runs an older one"],
-    ["keeps mails elsewhere", { maildir: "Maildir" }, "MAILDIR_SUB"],
+    ["is of a newer mailcow", () => ({ release: "older" }), "runs an older one"],
+    ["keeps mails elsewhere", () => ({ maildir: "Maildir" }), "MAILDIR_SUB"],
   ])("refuses a snapshot that %s before anything is asked", async (_what, change, said) => {
     const s = await project((p) => {
-      Object.assign(p.mailcow, change);
+      Object.assign(p.mailcow, change());
     });
     await expect(restore(s)).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
