@@ -7,11 +7,11 @@ import { createFinding } from "../scan/finding";
 import {
   BINARY_EXTENSION,
   basename,
-  isBinaryText,
   isEnvFile,
   isPlaceholderValue,
   lineLocator,
   MAX_LINE_LENGTH,
+  plainText,
   mapConcurrent,
   readText,
   splitLines,
@@ -493,15 +493,27 @@ function scanText(file: string, text: string): Finding[] {
 }
 
 /**
+ * Whether the rules can't read `text`, the content of a file named `file`, because it is binary. A
+ * key store isn't one of these: it is a finding by its name.
+ */
+export function isUncheckedBinary(file: string, text: string): boolean {
+  const name = basename(file);
+  return (
+    !KEY_CONTAINER.test(name) && (BINARY_EXTENSION.test(name) || plainText(text) === undefined)
+  );
+}
+
+/**
  * The secrets in `text`, the content of a file named `file` that need not be on disk, such as an
  * old version in a Git history. The same rules and skipped files as {@link createSecretsScanner},
  * without what it says about dotenv files as a whole.
  */
-export function findSecrets(file: string, text: string): Finding[] {
+export function findSecrets(file: string, raw: string): Finding[] {
   const name = basename(file);
   if (SKIPPED_FILES.has(name)) return [];
   if (KEY_CONTAINER.test(name)) return [keyStoreFinding(file)];
-  if (BINARY_EXTENSION.test(name) || isBinaryText(text)) return [];
+  const text = BINARY_EXTENSION.test(name) ? undefined : plainText(raw);
+  if (text === undefined) return [];
   const shape = { packages: new Map(), nextPackages: new Set<string>(), usesSupabase: false };
   return [...scanText(file, text), ...scanSupabaseKeys(file, text, shape, true, SOURCE)];
 }

@@ -12,7 +12,7 @@ import {
   materialize,
   scanWith,
 } from "../scan/test-utils";
-import { createSecretsScanner, findSecrets, holdsNpmToken } from "./secrets";
+import { createSecretsScanner, findSecrets, holdsNpmToken, isUncheckedBinary } from "./secrets";
 
 let fixture: MaterializedFixture | undefined;
 afterEach(async () => {
@@ -314,6 +314,35 @@ describe("findSecrets (102)", () => {
     expect(JSON.stringify(findSecrets("src/a.ts", token))).not.toContain(token);
     const npm = `//npm.example.com/:_authToken=${fakeSecret("generic-password", "npm")}\n`;
     expect(ids("web/.npmrc", npm)).toEqual(["secrets/npm-registry-token"]);
+  });
+});
+
+describe("UTF-16 text (102)", () => {
+  const token = fakeSecret("github-token");
+  const line = `$t = "${token}" # čaj 語\r\n`;
+
+  it.each([
+    ["with its byte order mark", Buffer.from(`\ufeff${line}`, "utf16le")],
+    ["without it", Buffer.from(line, "utf16le")],
+    ["the other byte order", Buffer.from(`\ufeff${line}`, "utf16le").swap16()],
+  ])("is scanned: %s", async (_what, bytes) => {
+    expect(findSecrets("a.ps1", bytes.toString("utf8")).map((f) => f.ruleId)).toEqual([
+      "secrets/github-token",
+    ]);
+    expect(isUncheckedBinary("a.ps1", bytes.toString("utf8"))).toBe(false);
+    fixture = await materialize("secrets/app");
+    await writeFile(path.join(fixture.dir, "a.ps1"), bytes);
+    const findings = await scanWith(createSecretsScanner(), await contextFor(fixture.dir));
+    expect(findings.filter((f) => f.file === "a.ps1").map((f) => f.ruleId)).toEqual([
+      "secrets/github-token",
+    ]);
+  });
+
+  it("tells which files are binary, and leaves key stores to their own rule", () => {
+    expect(isUncheckedBinary("data", "\u0001\0\0\0\u0002\0\0\0")).toBe(true);
+    expect(isUncheckedBinary("logo.png", "x")).toBe(true);
+    expect(isUncheckedBinary("cert.p12", "\0")).toBe(false);
+    expect(isUncheckedBinary("a.txt", "a")).toBe(false);
   });
 });
 
