@@ -2,6 +2,7 @@
 // rclone, as the copies run it, writes and deletes a test file there; a refusal names what to fix.
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { duplexPair } from "node:stream";
 import { dockerClient } from "@opscrew/connector-docker";
 import { type FakeContainer, FakeDocker } from "@opscrew/connector-docker/testing";
 import { fakePpk, fakeSecret } from "@opscrew/core/testing";
@@ -262,5 +263,35 @@ describe("serverDocker with a PuTTY key file (099)", () => {
     }
     await docker.close();
     expect(await readdir(folder)).toEqual([]);
+  });
+
+  it("puts the user's path back into what ssh says about the converted key", async () => {
+    const d = await deps();
+    await updateServerAddresses(d.paths, (now) => ({ ...now, deployment: { ipv4: SERVER_IPV4 } }));
+    await mkdir(dirname(d.paths.files.deployKey), { recursive: true });
+    await writeFile(d.paths.files.deployKey, fakePpk().text);
+    d.streams = {
+      open: (_command, args) => {
+        // ssh, stopped by the key file it was given.
+        const [stream, remote] = duplexPair();
+        remote.resume();
+        remote.end();
+        return {
+          stream,
+          exit: Promise.resolve({
+            exitCode: 255,
+            stderr: `Load key "${args[args.indexOf("-i") + 1]}": invalid format\n`,
+          }),
+          kill: () => stream.destroy(),
+        };
+      },
+    };
+    const docker = await serverDocker(d, testPlan({ deployed: true }), "app", {});
+    const failed = await docker.client.listContainers([]).catch((error: Error) => error);
+    await docker.close();
+    expect((failed as Error).message).toContain(
+      `Load key "${d.paths.files.deployKey}": invalid format`,
+    );
+    expect((failed as Error).message).not.toContain("tmp-keys");
   });
 });

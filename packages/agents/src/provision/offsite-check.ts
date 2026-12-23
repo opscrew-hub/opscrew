@@ -99,7 +99,17 @@ export async function serverDocker(
         }),
         sudo ? "sudo -n docker system dial-stdio" : "docker system dial-stdio",
       ];
-      return dialStdioTransport(() => streams.open("ssh", args));
+      const named = key?.named;
+      if (named === undefined) return dialStdioTransport(() => streams.open("ssh", args));
+      return dialStdioTransport(() => {
+        const ssh = streams.open("ssh", args);
+        return {
+          stream: ssh.stream,
+          // What ssh says about the key names the user's file, not the converted one.
+          exit: ssh.exit.then((end) => ({ ...end, stderr: named(end.stderr) })),
+          kill: () => ssh.kill(),
+        };
+      });
     })());
   return {
     client: dockerClient(transport),
