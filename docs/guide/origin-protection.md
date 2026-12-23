@@ -90,7 +90,9 @@ certificate.
 - `npx opscrew status` shows both certificates and when they expire.
 - `npx opscrew provision` replaces the origin certificate when fewer than 30 days are left, or when
   the app's proxied hostnames change. `status`, `secure` and `provision` warn 30 days ahead. The old
-  certificate is revoked once your server serves the new one.
+  certificate is revoked once your server serves the new one. An environment that takes only
+  promotions gets the new certificate with one: `provision` says to run
+  `npx opscrew promote --to <environment>`, and says it again until the server has it.
 - `npx opscrew secure` checks from the server itself that a connection without the client
   certificate is refused, that the certificate comes from Cloudflare's Origin CA, and that an
   unknown hostname is refused. It also lists anything missing, such as the token permissions.

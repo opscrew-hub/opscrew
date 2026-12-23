@@ -913,7 +913,10 @@ your server's provider:
    provision after the move.
 2. It gives the GitHub deploy secrets that held the old primary's address the new one, for every
    server that runs the app. That needs its own approval, bound to a hash. The app's other settings in
-   them come from its own server, so that server must answer.
+   them come from its own server, so that server must answer. There are two exceptions, and the
+   approval names each value: a value of yours that this computer has recorded differently replaces
+   the server's, since OpsCrew can't tell which is newer, and one that is neither in the plan nor in
+   this computer's record, as after `npx opscrew values unset`, is left out.
 3. Once the pull request is merged, run it again: it resumes the deploys and starts one.
 
 `npx opscrew provision --plan-only` shows all of it and changes nothing. A run that stopped part way
@@ -943,6 +946,10 @@ ends its pause itself:
 3. Merge that pull request, which deploys nothing either, and run `npx opscrew retarget` again. It
    stores the deploy secrets with the database's new address, resumes the deploys and goes on with the
    move.
+
+The old primary's folder stays on the old server: `retarget` neither copies it nor starts that
+database again, and `npx opscrew retarget --finish` deletes it with the server or the app's other data
+there. If you want its last writes, copy the folder that the move's summary names before you finish.
 
 `retarget` first measures what the app stored on its old server, so that server must answer over SSH.
 While it doesn't, the move stops with nothing changed.

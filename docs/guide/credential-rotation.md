@@ -153,6 +153,11 @@ beside the old one. GitHub's secret is replaced. Then the new key proves itself:
 check run or the preview server's check. Only after that is the old half removed. Nothing is down
 meanwhile.
 
+An environment that takes only [promotions](environments.md#promotion) deploys the version it runs
+now, for a new deploy key as for a site's app secrets and a storage server's keys. When OpsCrew can't
+tell that version, the rotation stops before it changes a server or GitHub, and says to promote one
+first.
+
 On a server you own, the deploy key changes through the server's setup host plan: one with both
 keys, then one with the new key alone, each shown and approved by its hash.
 
