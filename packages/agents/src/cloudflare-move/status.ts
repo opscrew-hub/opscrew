@@ -111,7 +111,7 @@ export async function cloudflareMoveStatus(
   options: { client?: Pick<CloudflareClient, "listZoneRecords"> } = {},
 ): Promise<CloudflareMoveStatus | undefined> {
   const { paths } = deps;
-  const records = await readMoveRecords(paths).catch(() => []);
+  const records = await readMoveRecords(paths, { deployed: true }).catch(() => []);
   const moves = records.flatMap(({ environment, plan }) =>
     plan.cloudflareMove === undefined ? [] : [{ environment, move: plan.cloudflareMove }],
   );

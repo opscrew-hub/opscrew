@@ -11,6 +11,7 @@ import {
   environmentsOf,
   readArtifact,
   readOptionalArtifact,
+  readOptionalDeployedPlan,
 } from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
 import type { PhaseDeps } from "../context";
@@ -77,13 +78,21 @@ export function abortingMove(move: CloudflareMove, step: "started" | "removed"):
 
 /**
  * The plans of the environments of the app `paths` belong to (`environmentsOf`), those that have
- * one, each with its paths (the record is `plan.cloudflareMove`).
+ * one, each with its paths (the record is `plan.cloudflareMove`). With `deployed`, for `status`
+ * only, plans are read as it reads its own (`readDeployedPlan`): the move writes them back, so
+ * it never reads one with a setting left out.
  */
-export async function readMoveRecords(paths: ProjectPaths): Promise<MoveRecordPlan[]> {
+export async function readMoveRecords(
+  paths: ProjectPaths,
+  options: { deployed?: true } = {},
+): Promise<MoveRecordPlan[]> {
   const found: MoveRecordPlan[] = [];
   for (const environment of await environmentsOf(paths.root, paths.app)) {
     const own = environmentPaths(paths, environment);
-    const plan = await readOptionalArtifact("plan", own.files.plan);
+    const plan =
+      options.deployed === true
+        ? await readOptionalDeployedPlan(own.files.plan)
+        : await readOptionalArtifact("plan", own.files.plan);
     if (plan !== undefined) found.push({ environment, paths: own, plan });
   }
   return found;
