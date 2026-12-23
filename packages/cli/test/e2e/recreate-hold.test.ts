@@ -165,6 +165,25 @@ describe.skipIf(SKIP !== undefined)("a server's recreate under load (014, T1416b
     expect(result.stdout.trim()).toBe("restored");
   }
 
+  /**
+   * {@link restored}, with kamal-proxy's own list showing the service paused meanwhile: a pause that
+   * failed silently fails this, however fast the computer is.
+   */
+  async function restoredPaused(from: string, to: string): Promise<void> {
+    let done = false;
+    const paused = (async () => {
+      let seen = false;
+      while (!done && !seen) seen = /paused/i.test((await kamalProxy("list")).stdout);
+      return seen;
+    })();
+    try {
+      await restored(from, to);
+    } finally {
+      done = true;
+    }
+    expect(await paused, "kamal-proxy never listed the app as paused").toBe(true);
+  }
+
   beforeAll(async () => {
     work = await tempDir("opscrew-recreate-");
     const designed = await designedPlan(
@@ -311,18 +330,17 @@ describe.skipIf(SKIP !== undefined)("a server's recreate under load (014, T1416b
         () => httpGet(proxyPort, host, "/", 95_000),
         (answer) => answer.status === 200,
       );
-      await restored(images.v1, images.v2);
-      await restored(images.v2, images.v1);
-      await restored(images.v1, images.v2);
+      await restoredPaused(images.v1, images.v2);
+      await restoredPaused(images.v2, images.v1);
+      await restoredPaused(images.v1, images.v2);
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       const result = await loop.stop();
       console.info(
         `Three recreates on kamal-proxy: ${result.requests} requests, ${result.failures.length} failed, the longest hold took ${(result.slowestMs / 1000).toFixed(1)} s.`,
       );
       expect(result.failures, `${result.requests} requests`).toEqual([]);
-      // kamal-proxy held requests (2.5 to 2.7 s here). Without the pause the slowest request took
-      // 1.1 s, so a pause that failed silently fails this check.
-      expect(result.slowestMs, "no hold").toBeGreaterThan(1_500);
+      // kamal-proxy held requests (1.5 s on a Linux runner, 2.7 s on Docker Desktop).
+      expect(result.slowestMs, "no hold").toBeGreaterThan(1_000);
       expect(await get()).toMatchObject({ status: 200, body: "v2" });
     },
     TEN_MINUTES,
