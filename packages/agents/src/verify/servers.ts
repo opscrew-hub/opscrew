@@ -82,10 +82,20 @@ export async function serverChecks(
     const intent = copyIntent(plan, autoscaler, service, server);
     const alert = autoscaler?.controller?.openAlert;
     const scaled = intent !== "not-scaled" && intent !== "not-installed";
+    if (scaled && autoscaler?.held === true) {
+      return checkResult(
+        id,
+        title,
+        "high",
+        "warn",
+        `${subject} is not running on server ${server}: the app is stopped on purpose, or held for a restore, a rotation, a move or a promotion, and its copies wait with it.`,
+        {
+          remediation: `Run \`opscrew status${flag}\` to see which. If you stopped the app, \`opscrew start${flag}\` starts it again.`,
+        },
+      );
+    }
     const few = tooFew(service);
-    // The copies of an app that is stopped on purpose or held wait with it.
-    const short = few && autoscaler?.held !== true;
-    if (scaled && (alert !== undefined || intent === "gone" || short)) {
+    if (scaled && (alert !== undefined || intent === "gone" || few)) {
       const why =
         alert !== undefined
           ? `, and autoscaling has an open alert since ${formatUtc(alert.time)}: "${deps.redactor.redact(alert.reason)}"`

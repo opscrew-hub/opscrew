@@ -406,14 +406,36 @@ describe("verify's checks of copies autoscaling starts and stops (100)", () => {
     expect(w.check("server-app-worker-jobs")?.status).toBe("fail");
   });
 
-  it("keeps its result for an app stopped on purpose or held for a snapshot or a move", async () => {
-    const w = await scaledWorld({
-      autoscaler: { active: [], workers: jobs(["app"]), held: true },
-      appRunning: [],
-    });
-    expect(w.check("server-data-web-copy")?.status).toBe("pass");
-    expect(w.check("server-data-worker-jobs")?.status).toBe("pass");
-    expect(w.check("server-app-worker-jobs")).toBeUndefined();
+  it("only warns for an app stopped on purpose or held, whatever autoscaling wrote", async () => {
+    const line = { time: "2026-10-28T10:00:00Z", worker: "jobs" };
+    const alert = {
+      ...line,
+      action: "refused-state",
+      reason: 'Worker "jobs" did not start.',
+      alertOwner: true,
+    };
+    const states: FakeAutoscaler[] = [
+      { active: [], workers: jobs(["app"]) },
+      { active: [], workers: jobs(["app"]), actions: [alert] },
+      // The last line says that the copy was started, and nothing says that it was stopped.
+      {
+        active: [],
+        workers: jobs(["app"]),
+        actions: [{ ...line, action: "scale-out", copies: ["app", "data"] }],
+      },
+      // As `opscrew stop` leaves it: the controller changes nothing while the app is stopped.
+      { active: ["data"], workers: jobs(["app", "data"]) },
+    ];
+    for (const autoscaler of states) {
+      const w = await scaledWorld({ autoscaler: { ...autoscaler, held: true }, appRunning: [] });
+      for (const id of ["server-data-web-copy", "server-data-worker-jobs"]) {
+        expect(w.check(id)).toMatchObject({
+          status: "warn",
+          message: expect.stringContaining("its copies wait with it"),
+        });
+      }
+      expect(w.check("server-app-worker-jobs")).toBeUndefined();
+    }
   });
 
   it("ignores the refusal of a worker the plan no longer scales", async () => {
