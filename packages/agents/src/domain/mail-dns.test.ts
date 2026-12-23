@@ -169,7 +169,7 @@ describe("a mail server's DNS records (FR-10308)", () => {
     const client = zone([
       { type: "TXT", name: "example.com", content: '"v=spf1 a mx ~all"' },
       { type: "TXT", name: "example.com", content: '"google-site-verification=abc"' },
-      { type: "TXT", name: "_dmarc.example.com", content: '"v=DMARC1; p=none"' },
+      { type: "TXT", name: "_dmarc.example.com", content: '"v=DMARC1; p=reject"' },
     ]);
     const plans = await planMailDns(client, {
       app: "post",
@@ -183,7 +183,7 @@ describe("a mail server's DNS records (FR-10308)", () => {
       "autoconfig",
       "DKIM",
     ]);
-    expect(plans.notes.join()).toContain("_dmarc.example.com stays as it is: v=DMARC1; p=none");
+    expect(plans.notes.join()).toContain("_dmarc.example.com stays as it is: v=DMARC1; p=reject");
   });
 
   it("changes neither of two SPF records, and says why", async () => {

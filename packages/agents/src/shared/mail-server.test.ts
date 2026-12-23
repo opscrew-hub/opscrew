@@ -6,7 +6,7 @@ import { runAdapt } from "../adapt/run";
 import { adviseWithFlags } from "../advise/run";
 import { controlApp } from "../app-control/run";
 import { prepareMove } from "../cloudflare-move/prepare";
-import { moveHarness, unencrypted } from "../cloudflare-move/session.fakes";
+import { moveHarness, serverPlan, unencrypted } from "../cloudflare-move/session.fakes";
 import { readLogs } from "../logs/read";
 import { promote } from "../promote/run";
 import { mailPlan } from "../provision/__fixtures__/mail-server";
@@ -59,7 +59,12 @@ describe("commands with nothing to do for a mail server (103)", () => {
     "a move to another Cloudflare account stops before it changes either one",
     async () => {
       const h = await moveHarness({
-        plans: () => ({ prod: unencrypted(mailPlan({ cloud: true })) }),
+        plans: () => ({
+          prod: unencrypted({
+            ...mailPlan({ cloud: true }),
+            deployment: serverPlan().deployment,
+          }),
+        }),
       });
       const error = await prepareMove(h.deps, {
         services: h.services,

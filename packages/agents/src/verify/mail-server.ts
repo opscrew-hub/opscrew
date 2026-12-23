@@ -20,7 +20,13 @@ import { outgoingMailText } from "../design/mail-server";
 import { type MailDkim, mailDnsRecords, mailRecordText } from "../domain/mail-dns";
 import { type ServerAddress, serverAddress, writePlanIfChanged } from "../shared";
 import { checkResult, summarizeChecks } from "../shared/check-results";
-import { deployMailShell, readMailcow, unwellContainers } from "../status/mailcow";
+import {
+  deployMailShell,
+  readMailcow,
+  savedPasswordChanged,
+  savedPasswordText,
+  unwellContainers,
+} from "../status/mailcow";
 import { reportChecks } from "./checks";
 import { type DnsResolver, defaultDnsResolver, defaultTlsConnect, type TlsConnect } from "./net";
 import type { RunVerifyOptions, VerifyResult } from "./run";
