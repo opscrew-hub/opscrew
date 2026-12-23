@@ -59,7 +59,9 @@ export function register(program: Command, ctx: CliContext): void {
       });
       return { report, plan: await readArtifact("plan", deps.paths.files.plan), flag };
     }).catch((error: unknown) => {
-      throw error instanceof CliExit && error.exitCode !== 0 ? new CliExit(ERROR_EXIT_CODE) : error;
+      throw error instanceof CliExit && error.exitCode !== 0
+        ? new CliExit(ERROR_EXIT_CODE, error.error)
+        : error;
     });
     if (json) {
       ctx.stdout(`${JSON.stringify(report, null, 2)}\n`);

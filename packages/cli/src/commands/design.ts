@@ -59,8 +59,9 @@ function setHelp(): string {
 
 /**
  * `opscrew design`: prices 2–3 options on the provider chosen in the interview (live when its API
- * token is set, otherwise its dated static price table), lets the user pick one in the terminal (or takes `--option <id>`, or the
- * recommendation when no terminal is available) and writes `opscrew/plan.yaml` (FR-107). For a
+ * token is set, otherwise its dated static price table), lets the user pick one in the terminal (or
+ * takes `--option <id>`; with no terminal, the option the plan records, or the recommendation when
+ * it records none) and writes `opscrew/plan.yaml` (FR-107). For a
  * server the user already owns it first connects (the host key confirmed in the terminal, or
  * `--host-key`, and pinned) and inspects the server read-only, then offers it as the one option,
  * without a price (FR-913). `--env` designs another environment again, from its own answers over
@@ -107,6 +108,7 @@ export function register(program: Command, ctx: CliContext): void {
     const setFlags = flags.set?.map((s) => s.trim()).filter((s) => s.length > 0);
     const result = await runDesign(deps, {
       ...(optionId === undefined ? {} : { optionId }),
+      reuseRecorded: true,
       ...(setFlags !== undefined && setFlags.length > 0 ? { setFlags } : {}),
       ...(flags.encryptData === undefined ? {} : { encryptData: flags.encryptData }),
       ...(ownServer === undefined ? {} : { ownServer }),
@@ -123,10 +125,11 @@ export function register(program: Command, ctx: CliContext): void {
       ...(extraServers === undefined ? {} : { extraServers }),
       ...(interactive
         ? {
-            choose: (options) =>
+            choose: (options, currentId) =>
               chooseOption(options, {
                 prompts,
                 write: ctx.stdout,
+                ...(currentId === undefined ? {} : { currentId }),
                 ...(budget === undefined ? {} : { budget }),
               }),
           }
@@ -137,7 +140,7 @@ export function register(program: Command, ctx: CliContext): void {
       const nextFlag = await commandFlags(ctx.cwd, name, app);
       const others = result.options.filter((option) => option.id !== result.chosen.id);
       ctx.stdout(
-        `\nChose the recommended option, ${result.chosen.id}.${
+        `\n${result.keptRecorded ? "Kept the recorded option" : "Chose the recommended option"}, ${result.chosen.id}.${
           others.length > 0
             ? ` To plan another one, run \`opscrew design${nextFlag} --option <id>\` with one of: ${others.map((o) => o.id).join(", ")}.`
             : ""

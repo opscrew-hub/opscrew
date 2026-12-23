@@ -92,22 +92,39 @@ export class InteractiveApprovalHandler implements ApprovalHandler {
     return answer === true ? decide(true) : decide(false, { reason: DECLINED_BY_USER });
   }
 
-  /** `git config user.name`, falling back to the OS user name; cached after the first call. */
+  /** {@link findApproverName}, cached after the first call. */
   private async approverName(): Promise<string> {
-    if (this.approver !== undefined) return this.approver;
-    let name = "";
-    try {
-      const result = await this.runner.run("git", ["config", "user.name"], {
-        ...(this.options.cwd === undefined ? {} : { cwd: this.options.cwd }),
-      });
-      if (result.exitCode === 0) name = result.stdout.trim();
-    } catch {
-      // git is not installed; fall back to the OS user.
-    }
-    if (name === "") name = (this.options.osUserName ?? osUserName)();
+    const name =
+      this.approver ??
+      (await findApproverName({
+        runner: this.runner,
+        cwd: this.options.cwd,
+        osUserName: this.options.osUserName,
+      }));
     this.approver = name;
     return name;
   }
+}
+
+/**
+ * The name a person's approval is recorded under: `git config user.name` (run in `cwd`), else the
+ * OS user name (`osUserName`, default the account's).
+ */
+export async function findApproverName(options: {
+  runner: CommandRunner;
+  cwd?: string | undefined;
+  osUserName?: (() => string) | undefined;
+}): Promise<string> {
+  let name = "";
+  try {
+    const result = await options.runner.run("git", ["config", "user.name"], {
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    });
+    if (result.exitCode === 0) name = result.stdout.trim();
+  } catch {
+    // git is not installed; fall back to the OS user.
+  }
+  return name === "" ? (options.osUserName ?? osUserName)() : name;
 }
 
 function osUserName(): string {

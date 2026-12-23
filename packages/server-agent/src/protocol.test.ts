@@ -72,6 +72,7 @@ describe("AgentMessageSchema", () => {
         v: 1,
         type: "status",
         id: "r2",
+        at: "2026-11-26T10:00:00.250Z",
         services: [
           {
             name: "shop",
@@ -215,6 +216,12 @@ describe("AgentMessageSchema", () => {
     expect(AgentMessageSchema.safeParse({ ...event, stderrTail: "x".repeat(16385) }).success).toBe(
       false,
     );
+  });
+
+  it("takes a status without the agent's clock, from an older agent, but no bad one (feature 101)", () => {
+    const status = { v: 1, type: "status", id: "a", services: [] };
+    expect(AgentMessageSchema.parse(status)).toEqual(status);
+    expect(AgentMessageSchema.safeParse({ ...status, at: "yesterday" }).success).toBe(false);
   });
 
   it("drops unknown fields", () => {

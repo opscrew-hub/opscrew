@@ -3,7 +3,7 @@ import {
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
 } from "@opscrew/connector-ssh-host";
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
-import { listText } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import { KAMAL_PROXY_MEMORY_MB, managedLoadBalancerCost } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -17,8 +17,10 @@ import {
   isCloudTarget,
   type PlanService,
   type ProjectFacts,
+  poolerLimits,
   postgresPooler,
   webServers,
+  workerServers,
 } from "@opscrew/plan-schema";
 import { providerProfile } from "../providers";
 import type { MemoryLimit } from "../shared/memory";
@@ -130,6 +132,73 @@ export function pgBouncerScaling(plan: DeployPlan, deployed = false): PgBouncerS
     lines,
     warnings,
   };
+}
+
+/**
+ * PostgreSQL's own `max_connections` and `superuser_reserved_connections`, which every PostgreSQL
+ * OpsCrew renders keeps: neither its command nor a settings file sets them.
+ */
+const POSTGRES_CONNECTIONS = { max: 100, reserved: 3 } as const;
+
+/**
+ * Refuses a `poolSize` the plan sets that doesn't fit PostgreSQL's connections beside the direct
+ * ones the plan knows (100, FR-10022): one for the release command and one for each copy of each
+ * enabled worker on each of its servers. A plan without `poolSize` is never refused.
+ * `source`: the environment the plan takes its services and workers from, where `poolSize` and a
+ * worker's `count` are changed; a worker's servers are the plan's own.
+ * @throws OpsCrewError `INVALID_INPUT` with each number counted, what to change and where.
+ */
+export function checkPoolSize(
+  plan: Pick<DeployPlan, "app" | "processes" | "services">,
+  at: { planFile: string; flags: string; source?: { planFile: string; flags: string } },
+): void {
+  const { planFile, flags, source } = at;
+  const file = source?.planFile ?? planFile;
+  const run = (set: string) => `\`opscrew design${set}\``;
+  const again =
+    source === undefined
+      ? `then run ${run(flags)} again`
+      : `then run ${run(source.flags)} and ${run(flags)}`;
+  const fewer =
+    source === undefined
+      ? "(count or servers under processes.workers)"
+      : `(count under processes.workers there, or servers in ${planFile})`;
+  const release = plan.app.releaseCommand === undefined ? 0 : 1;
+  const workers = plan.processes.workers
+    .filter((worker) => worker.enabled)
+    .map((worker) => ({
+      name: worker.name,
+      count: worker.count,
+      servers: workerServers(worker).length,
+    }));
+  const workerCount = workers.reduce((sum, { count, servers }) => sum + count * servers, 0);
+  const { max, reserved } = POSTGRES_CONNECTIONS;
+  const free = max - reserved;
+  const largest = free - release - workerCount;
+  for (const service of plan.services) {
+    if (!service.enabled || service.kind !== "postgres" || !postgresPooler(service)) continue;
+    if (service.options.poolSize === undefined) continue;
+    const { poolSize } = poolerLimits(service);
+    if (poolSize <= largest) continue;
+    const counted = [
+      `${poolSize} for PgBouncer (poolSize)`,
+      ...(release === 0 ? [] : ["1 for the release command"]),
+      ...workers.map(
+        ({ name, count, servers }) =>
+          `${count * servers} for worker ${name}${servers === 1 ? "" : ` (${count} on each of ${servers} servers)`}`,
+      ),
+    ];
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The pool of PostgreSQL ${service.name} is too large: PostgreSQL takes ${max} connections (max_connections) and keeps ${reserved} for its superuser, which leaves ${free}, but the plan needs at least ${poolSize + release + workerCount}: ${listText(counted)}. ${planFile} was not changed.`,
+      {
+        hint:
+          largest < 1
+            ? `In ${file}, run fewer worker copies ${fewer}: they connect to PostgreSQL directly and leave PgBouncer no connection; ${again}.`
+            : `Set poolSize under the options of ${service.name} in ${file} to ${largest} or less${workerCount === 0 ? "" : `, or run fewer worker copies ${fewer}`}, ${again}.`,
+      },
+    );
+  }
 }
 
 /** Where a server runs, for cross-provider and cross-region latency checks. */

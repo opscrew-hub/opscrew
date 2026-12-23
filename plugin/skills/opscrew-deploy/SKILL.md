@@ -141,10 +141,11 @@ reference file before giving target-specific or day-2 guidance:
   in the user's terminal via `npx opscrew values set <NAME>`), and
   `opscrew_secrets_status|restore|rotate|folder` for `opscrew/secrets.sops.json` (never read key
   files). See `references/day2-and-operations.md` for full details.
-- **Rolling back.** To undo a release that deploys fine but is wrong, the user runs
-  `npx opscrew rollback` in their terminal, never a tool; follow the `opscrew-troubleshoot` skill's
+- **Rolling back.** To undo a release that deploys fine but is wrong, call `opscrew_rollback` once
+  the user asks; when the client can't show dialogs it refuses, and the user runs
+  `npx opscrew rollback` in their terminal. Follow the `opscrew-troubleshoot` skill's
   "A release that deploys fine but is wrong" first. On a server or this computer, rollback asks how
-  to treat the database (`--database snapshot|migrations|keep`):
+  to treat the database (in the dialog, or `--database snapshot|migrations|keep`):
   - **snapshot** (default outside prod): restores pre-release data snapshot when migrations changed
     schema/data and losing recent writes is acceptable;
   - **migrations**: runs down migrations when `app.migrations` is set and recent rows must stay;

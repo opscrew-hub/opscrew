@@ -56,7 +56,7 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 ### Git platforms and CI/CD
 
 - [GitHub](https://docs.opscrew.dev/when-deploys-run/): GitHub Actions, GHCR and pull request previews.
-- [GitLab](https://docs.opscrew.dev/gitlab/), on GitLab.com or self-managed: `.gitlab-ci.yml`, the GitLab Container Registry, merge request previews and self-hosted GitLab Runners.
+- [GitLab](https://docs.opscrew.dev/gitlab/), on GitLab.com or self-managed: `.gitlab-ci.yml`, the GitLab Container Registry and merge request previews.
 - [Gitea](https://docs.opscrew.dev/gitea/), including a [Gitea OpsCrew sets up for you](https://docs.opscrew.dev/gitea-self-hosted/), and [Forgejo](https://docs.opscrew.dev/forgejo/).
 - [Bitbucket Cloud](https://docs.opscrew.dev/bitbucket/), with Bitbucket Pipelines.
 - [Azure DevOps](https://docs.opscrew.dev/azure-devops/), Services or Server, with Azure Pipelines and your own container registry.

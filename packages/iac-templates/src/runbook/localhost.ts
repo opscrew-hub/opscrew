@@ -55,7 +55,9 @@ export function renderLocalRunbook(
     "- the ports bound to 127.0.0.1 only;",
     "- certificates from OpsCrew's local CA instead of a public one;",
     `- the image: ${image};`,
-    "- the services' data in Docker volumes.",
+    "- the services' data in Docker volumes;",
+    "- the Compose project named `opscrew-<app>`, and no HSTS header;",
+    "- MySQL, if the app uses it, gets 4 minutes instead of 2 to become healthy on its first start.",
     "",
   ];
   return { path: o.file, content: lines.join("\n"), kind: "doc" };

@@ -3,7 +3,7 @@
 OpsCrew supports **GitLab.com** and **self-managed GitLab** instances alongside GitHub through its
 git platform contract. Repositories on GitLab build images into **GitLab Container Registry**,
 store deploy secrets as **GitLab CI/CD variables** scoped to the app's environment, deploy via
-`.gitlab-ci.yml`, and support **self-hosted GitLab Runners** and **merge-request previews**.
+`.gitlab-ci.yml`, and support **merge-request previews**.
 
 ## What you need
 
@@ -35,7 +35,7 @@ token.
 | Multiline secrets (SSH deploy key, `.env` files) | Stored as `variable_type: file` (`raw: true`) per GitLab's SSH key guidelines, never echoed in logs |
 | Protected environments | Probed automatically; used when available (GitLab Premium/Ultimate) and skipped cleanly on Free |
 | Merge-request previews | Review Apps (`$CI_MERGE_REQUEST_IID` + `environment.on_stop`), excluding forks, invoking the same server-side `opscrew-preview` standing approval |
-| Self-hosted runner | Pinned `gitlab-runner` binary registered with a `glrt-` token passed on stdin, running as `deploy`'s systemd user service |
+| Self-hosted runner | Not installed by OpsCrew yet ([#384](https://github.com/opscrew-hub/opscrew/issues/384)) |
 
 ## Plan fields
 
@@ -125,8 +125,6 @@ and the label job tags the image `opscrew-<env>`.
 ## Self-hosted GitLab Runner
 
 When `environment.runner` is `server` or `host`, OpsCrew tags the environment's build, deploy,
-rollback and label jobs with `opscrew-<app>-<env>` and installs a pinned `gitlab-runner` binary under `/srv/runners/<app>`
-running as the `deploy` user's systemd user service (`opscrew-runner-<app>.service`). The `glrt-`
-authentication token created through GitLab's `POST /user/runners` API is delivered only on
-standard input during registration and is never written to any plan, log, or file in your
-repository. See [Self-hosted runners](runners.md).
+rollback and label jobs with `opscrew-<app>-<env>`. **OpsCrew doesn't install the GitLab Runner
+itself yet** ([#384](https://github.com/opscrew-hub/opscrew/issues/384)), so leave
+`environment.runner` at its default for now: GitLab's own runners then run these jobs.

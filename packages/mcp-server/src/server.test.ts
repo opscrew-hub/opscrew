@@ -182,6 +182,9 @@ describe("createOpscrewMcpServer", () => {
       expect(instructions, rule).toContain(rule);
     }
     expect(instructions.length).toBeLessThan(4_000);
+    // Rollbacks and restores have their dialog tools (096 US4): no longer terminal-only.
+    expect(instructions).not.toContain("npx opscrew rollback");
+    expect(instructions).not.toContain("npx opscrew restore");
     // A provider whose servers are set up by host plans is no move's target (ADR 0029 D15).
     const hostPlan = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
     expect(hostPlan.length).toBeGreaterThan(0);

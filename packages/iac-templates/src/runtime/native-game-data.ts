@@ -1,4 +1,4 @@
-import { GAME_CONFIG_EDIT_CHECKS, GAME_CONFIG_PATCH } from "./game-agent-script";
+import { GAME_BACKUP_PIN, GAME_CONFIG_EDIT_CHECKS, GAME_CONFIG_PATCH } from "./game-agent-script";
 
 /** A key must name exactly one plain assignment, never a comment, section or escape. */
 export const NATIVE_CONFIG_KEY = /^[A-Za-z0-9_.-]{1,128}$/;
@@ -84,9 +84,10 @@ async function editTyped(data, b, input) {
 
 /**
  * Shared by the outbound agent (request validation only) and its fixed game-user
- * helpers. Only --data accepts input. Neither update stage accepts a request. With `typed`
+ * helpers. Only --data accepts input. Neither update stage accepts a request, so the agent pins a
+ * game-update's backup through --data once the update is over (feature 101). With `typed`
  * (bounds with a typed entry, plan.md D8) it also checks typed entries and runs typed requests;
- * without it, the text is byte for byte what it was before feature 089.
+ * without it, the text has none of that.
  */
 export function renderNativeGameData(typed: boolean): string {
   return String.raw`
@@ -94,6 +95,8 @@ const CONFIG_KEY = ${NATIVE_CONFIG_KEY};
 const BACKUP_ID = /^world-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[0-9a-f]{12}$/;
 const BUILD_ID = /^sha256:[0-9a-f]{64}$/;
 ${GAME_CONFIG_EDIT_CHECKS.slice(1)}
+${GAME_BACKUP_PIN.slice(1)}
+
 function requireSafe(ok) {
   if (!ok) throw new Error("Invalid game data or action bounds.");
 }
@@ -218,7 +221,64 @@ function buildId(data, marker) {
   return "sha256:" + hash.digest("hex");
 }
 
-function backup(data, backups, b, updating) {
+// Writes text to target whole: a new temp file beside it, synced, then renamed into place.
+function writeAtomic(target, text, mode) {
+  const temp = target + ".tmp-" + randomBytes(8).toString("hex");
+  const fd = fs.openSync(temp, "wx", mode);
+  try {
+    try {
+      fs.writeFileSync(fd, text);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temp, target);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+// A copy in progress: .pending-<its helper's pid>-<mkdtemp's suffix>. Before 101 it had no pid.
+const STAGING = /^\.pending-(?:([1-9]\d{0,9})-)?[A-Za-z0-9]{6}$/;
+// A helper is killed after 15 minutes (its timeout), so an older folder's pid is another process's.
+// So is one's from an hour ahead, left before the clock was set back.
+const STAGING_MAX_MS = 3600000;
+const BACKUP_RUNNING = "Another backup is still running. Try again when it has finished.";
+
+function running(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
+// One backup at a time, also after an agent restart during an update: two could remove each other's
+// copies. Called once the caller's own staging folder is there, so of two that start together at
+// least one sees the other. Removes what killed helpers left, never a link.
+function claimBackup(root, own) {
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const match = STAGING.exec(entry.name);
+    if (!match || entry.name === own || !entry.isDirectory()) continue;
+    const folder = path.join(root, entry.name);
+    const st = fs.lstatSync(folder, { throwIfNoEntry: false });
+    if (!st) continue;
+    if (Math.abs(Date.now() - st.mtimeMs) <= STAGING_MAX_MS) {
+      if (!match[1]) continue;
+      if (running(Number(match[1]))) throw new Error(BACKUP_RUNNING);
+    }
+    try {
+      fs.rmSync(folder, { recursive: true, force: true });
+    } catch {
+      // Not removable: no reason to fail this backup.
+    }
+  }
+}
+
+// The new backup's id and, with pinSeconds, its pin. An earlier pin goes only once it is complete.
+function backup(data, backups, b, updating, pinSeconds) {
   const limits = b.backupLimits;
   const world = directory(data, b.worldDir);
   requireSafe(path.dirname(data) === path.dirname(backups) && data !== backups);
@@ -228,13 +288,14 @@ function backup(data, backups, b, updating) {
     const st = fs.statfsSync(dir);
     requireSafe(st.bavail * st.bsize >= reserve + required);
   };
-  space(data);
-  space(root);
   const backupId = "world-" + new Date().toISOString().replace(/[:.]/g, "-") + "-" + randomBytes(6).toString("hex");
-  const staging = fs.mkdtempSync(path.join(root, ".pending-"));
+  const staging = fs.mkdtempSync(path.join(root, ".pending-" + process.pid + "-"));
   const copy = path.join(staging, "world");
   let files = 0;
   try {
+    claimBackup(root, path.basename(staging));
+    space(data);
+    space(root);
     fs.cpSync(world, copy, {
       recursive: true, force: false, errorOnExist: true,
       filter(source) {
@@ -248,17 +309,38 @@ function backup(data, backups, b, updating) {
     space(data);
     space(root);
     fs.renameSync(copy, path.join(root, backupId));
+    // Never prune an old copy until a complete replacement is in place.
+    for (const id of backupsToPrune(root, backupId, limits.maxCount, Date.now())) {
+      fs.rmSync(path.join(root, id), { recursive: true });
+    }
+    return { backupId, ...(pinSeconds === undefined ? {} : setPin(root, backupId, pinSeconds, Date.now())) };
   } finally {
+    // Only after pruning and pinning: until then it keeps other backups out.
     fs.rmSync(staging, { recursive: true, force: true });
   }
-  // Never prune an old copy until a complete replacement is in place.
-  const old = fs.readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name !== backupId && BACKUP_ID.test(entry.name))
-    .map((entry) => entry.name).sort();
-  for (const id of old.slice(0, Math.max(0, old.length - limits.maxCount + 1))) {
-    fs.rmSync(path.join(root, id), { recursive: true });
+}
+
+// world-backup with its pin options, and the pin of the backup a game-update has just taken.
+function backupRequest(data, backups, b, input) {
+  const { action, pinSeconds, releasePin } = input;
+  requireSafe(pinRefusal(b, action, input) === undefined);
+  const root = () => directory(backups, b.backupLimits.dir, true);
+  if (action === "game-update") {
+    const { backupId } = input;
+    requireSafe(pinSeconds !== undefined && typeof backupId === "string" && BACKUP_ID.test(backupId));
+    const dir = root();
+    requireSafe(fs.lstatSync(path.join(dir, backupId)).isDirectory());
+    return { ok: true, backupId, ...setPin(dir, backupId, pinSeconds, Date.now()) };
   }
-  return backupId;
+  requireSafe(action === "world-backup");
+  if (releasePin !== undefined) return { ok: true, released: dropPin(root(), releasePin, Date.now()) };
+  try {
+    return { ok: true, ...backup(data, backups, b, false, pinSeconds) };
+  } catch (err) {
+    // The one failure the agent passes on.
+    if (err.message === BACKUP_RUNNING) return { ok: false, error: BACKUP_RUNNING };
+    throw err;
+  }
 }
 
 function runData(env, b, mode, input) {
@@ -268,14 +350,13 @@ function runData(env, b, mode, input) {
   if (mode === "--data") {
     requireSafe(b.allowedActions.includes(input.action));
 ${typed ? '    if (input.action === "config-edit" && Object.hasOwn(input, "request")) return editTyped(data, b, input);\n' : ""}    if (input.action === "config-edit") return editConfig(data, b, input);
-    requireSafe(input.action === "world-backup");
-    return { ok: true, backupId: backup(data, backups, b, false) };
+    return backupRequest(data, backups, b, input);
   }
   requireSafe(b.allowedActions.includes("game-update"));
   const build = buildId(data, b.updateLimits.buildMarkerPath);
   if (mode === "--build-after-update") return { ok: true, buildAfter: build };
   requireSafe(mode === "--backup-before-update");
-  return { ok: true, backupId: backup(data, backups, b, true), buildBefore: build };
+  return { ok: true, ...backup(data, backups, b, true), buildBefore: build };
 }
 
 async function readRequest() {
