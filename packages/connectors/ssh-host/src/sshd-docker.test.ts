@@ -189,7 +189,8 @@ apt-get update -qq >/dev/null
 apt-get install -y -qq --no-install-recommends openssh-server openssh-client cron procps >/dev/null
 useradd --create-home --shell /bin/bash deploy
 install -d -m 0755 /run/sshd
-install -d -m 0755 -o deploy -g deploy /srv/apps
+# As cloud-init leaves them on a server OpsCrew created.
+install -d -m 0750 -o deploy -g deploy /srv/edge /srv/apps
 install -m 0600 /t/pk /root/pk
 # The previews step as OpsCrew applies it on a server it created: as deploy, with the values and
 # the recipe on stdin.

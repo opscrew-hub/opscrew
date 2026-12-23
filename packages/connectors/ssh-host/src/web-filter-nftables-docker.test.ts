@@ -118,6 +118,9 @@ sh /t/back-apply.sh && echo "back: ok"
 sh /t/back-verify.sh && echo "back verify: ok"
 systemd-analyze verify /etc/systemd/system/opscrew-web-filter.service && echo "back unit: ok"
 echo "@@inspect4"; sh /t/inspect.sh; echo "@@end4"
+# The checks restart Docker more often in ten seconds than systemd allows a unit to start (five
+# times), which a server's own reloads don't: the count starts again here.
+systemctl reset-failed docker.service
 # With iptables-nft a flush of the ruleset wipes the IPv4 filter (and Docker's chains) too.
 nft flush ruleset
 sh /t/back-verify.sh 2>/dev/null || echo "ipv4 flushed: failed"
