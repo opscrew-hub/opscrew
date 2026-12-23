@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import { HostFactsSchema, MAILCOW_DIR, MAILCOW_PROJECT } from "@opscrew/connector-ssh-host";
-import { findExecutable } from "@opscrew/core";
+import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -207,6 +207,25 @@ describe.skipIf(!findExecutable("git"))("destroy of a mail server (FR-10314)", (
     refuse = false;
     await runProvision(s.deps, { services: s.services, hostKey: ED25519_FINGERPRINT });
     expect(s.zone.all.some((r) => r.type === "MX")).toBe(true);
+  });
+
+  it("names the records it had deleted when it stops halfway", async () => {
+    const s = await deployed();
+    const { deleteRecord } = s.zone.client;
+    let calls = 0;
+    s.zone.client.deleteRecord = async (zoneId, id) => {
+      calls += 1;
+      if (calls === 3) throw new OpsCrewError("PROVIDER_ERROR", "Cloudflare did not answer.");
+      return deleteRecord(zoneId, id);
+    };
+    const applies = s.host.applies.length;
+    await expect(destroy(s)).rejects.toMatchObject({
+      code: "PROVIDER_ERROR",
+      message:
+        "Cloudflare did not answer. OpsCrew had already deleted MX example.com and CNAME autodiscover.example.com, and nothing else.",
+      hint: expect.stringContaining("again to delete the rest"),
+    });
+    expect(s.host.applies).toHaveLength(applies);
   });
 
   it("deletes nothing when the DNS removal is refused", async () => {

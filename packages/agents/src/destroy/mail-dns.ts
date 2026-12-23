@@ -13,6 +13,7 @@ import type { ApprovalRecord } from "@opscrew/contracts";
 import {
   canonicalJson,
   isUserFacingError,
+  listText,
   normalizeHostName,
   OpsCrewError,
   sha256Hex,
@@ -229,6 +230,17 @@ export async function removeMailDns(
       await client.deleteRecord(plan.zoneId, record.id);
       deleted.push(`${record.type} ${record.name}`);
     }
+  } catch (error) {
+    if (deleted.length === 0) throw error;
+    const gone = `OpsCrew had already deleted ${listText(deleted)}`;
+    if (!(error instanceof OpsCrewError)) {
+      deps.reporter.warn(`${gone}.`);
+      throw error;
+    }
+    throw new OpsCrewError(error.code, `${error.message} ${gone}, and nothing else.`, {
+      hint: `Run \`${command}\` again to delete the rest. To keep the mail server, run \`opscrew provision\`, which writes them again.`,
+      cause: error,
+    });
   } finally {
     await deps.audit.append({
       kind: "provider-call",
