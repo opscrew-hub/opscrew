@@ -32,7 +32,11 @@ import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { requireManagedAccess, takeManagedSnapshot } from "../shared/managed-cloud";
+import {
+  approveManagedRotation,
+  requireManagedAccess,
+  takeManagedSnapshot,
+} from "../shared/managed-cloud";
 import { appRecord } from "../shared/managed-dns";
 import {
   outputsBeforeDestroy,
@@ -235,16 +239,9 @@ export async function runAzureDrift(
       ...managedRenderInputs(plan),
     });
 
+  const renders = [target, withBinding(target, false), withBinding(target, true)].map(render);
   await requireManagedAccess(deps, plugin, resolveAzureConnector(plugin, deps, options));
-  return managedDrift(deps, {
-    plan,
-    engine: options.engine,
-    renders: [
-      render(target),
-      render(withBinding(target, false)),
-      render(withBinding(target, true)),
-    ],
-  });
+  return managedDrift(deps, { plan, engine: options.engine, renders });
 }
 
 export async function runAzureSnapshotList(
@@ -419,29 +416,14 @@ export async function runAzureRotateSecrets(
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
 
-  const canonical = JSON.stringify({
-    app: plan.app.name,
-    environment: deps.paths.environment,
+  const planHash = await approveManagedRotation(deps, {
+    plan,
+    plugin,
+    connector,
     region: target.region,
-    secrets: [...options.secrets]
-      .map((s) => ({ store: s.store, name: s.name }))
-      .sort((a, b) => a.name.localeCompare(b.name)),
+    store: "Azure Key Vault",
+    secrets: options.secrets,
   });
-  const planHash = createHash("sha256").update(canonical).digest("hex");
-
-  const decision = await deps.approvals.request({
-    kind: "remote-exec",
-    title: `Rotate ${options.secrets.length} Azure Key Vault secret(s) for ${plan.app.name} (${target.region})`,
-    details: `Out-of-band update in Azure Key Vault: ${options.secrets.map((s) => s.name).join(", ")}`,
-    planHash,
-  });
-  if (!decision.approved) {
-    throw new OpsCrewError(
-      "PLAN_NOT_APPROVED",
-      `Azure secret rotation was not approved (${decision.reason ?? "declined"}). Nothing was rotated.`,
-    );
-  }
-  await deps.approvals.assertApprovedRemoteExec(planHash);
 
   const res = await connector.writeSecrets({
     region: target.region,

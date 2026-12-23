@@ -4,11 +4,13 @@
  * `opscrew drift` has its own file (`drift/cloud.test.ts`).
  */
 import type { ManagedCloudProviderId } from "@opscrew/contracts";
+import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { renderAdviceReport, runAdvise } from "./advise";
 import { type LogOptions, readLogs } from "./logs";
 import { startMove } from "./retarget/start";
 import { rollback } from "./rollback";
+import { cloudRotationLine, rotateCloudAppSecrets } from "./rotate/cloud";
 import { runSecure } from "./secure";
 import { imageStatusLines } from "./shared/phase-status";
 import {
@@ -423,5 +425,95 @@ describe("opscrew advise with a cloud's own advice on the plan", () => {
     expect(sla?.apply).toMatchObject({
       text: expect.stringContaining("--set database.tier=db-custom-1-3840"),
     });
+  });
+});
+
+/** Where each cloud keeps `APP_SECRET`. */
+const SECRET_AT: Record<ManagedCloudProviderId, { store: string; name: string }> = {
+  aws: { store: "ssm-parameter", name: "/opscrew/shop-api/prod/APP_SECRET" },
+  azure: { store: "key-vault", name: "APP_SECRET" },
+  gcp: { store: "secret-manager", name: "APP_SECRET" },
+};
+
+describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
+  const value = fakeSecret("stripe-live-key", id);
+  const outputs = { key_vault_uri: "https://kv-shop.vault.azure.net/" };
+
+  it("writes the new value to the cloud's store once its hash is approved, never showing it", async () => {
+    const { deps, plan, cloud, engine } = await managedCloudProject(id, {
+      outputs,
+      env: { APP_SECRET: value },
+    });
+    const asked = deps.approvalHandler.requests.length;
+    const rotated = await rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine });
+    const requests = deps.approvalHandler.requests.slice(asked);
+    expect(requests.map((r) => [r.kind, r.planHash])).toEqual([["remote-exec", rotated.hash]]);
+    expect(methods(cloud.calls)).toEqual(["verifyCredentials", "writeSecrets"]);
+    expect(cloud.calls[1]?.input).toMatchObject({ secrets: [{ ...SECRET_AT[id], value }] });
+    expect(rotated.next).toContain("push to main");
+    expect(cloudRotationLine(plan, "")).toContain("APP_SECRET");
+    const shown = `${JSON.stringify(requests)}${JSON.stringify(rotated)}${deps.reporter.text()}${JSON.stringify(deps.audit.entries)}`;
+    expect(shown).not.toContain(value);
+  });
+
+  it("binds the approval to the value", async () => {
+    const hashes: string[] = [];
+    for (const secret of [value, `${value}2`]) {
+      const { deps, plan, engine } = await managedCloudProject(id, {
+        outputs,
+        env: { APP_SECRET: secret },
+      });
+      hashes.push((await rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine })).hash);
+    }
+    expect(new Set(hashes).size).toBe(2);
+  });
+
+  it("writes nothing when it isn't approved", async () => {
+    let approve = true;
+    const { deps, plan, cloud, engine } = await managedCloudProject(id, {
+      outputs,
+      env: { APP_SECRET: value },
+      approvalHandler: new ScriptedApprovalHandler(() => approve),
+    });
+    approve = false;
+    await expect(
+      rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine }),
+    ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(methods(cloud.calls)).not.toContain("writeSecrets");
+  });
+
+  it("refuses a value it doesn't have, another name, an undo and an app not provisioned", async () => {
+    const { deps, plan, cloud } = await managedCloudProject(id, { env: {} });
+    const refusals = [
+      [["app:APP_SECRET"], {}, /APP_SECRET has no value in this terminal/],
+      [["db"], {}, /db is not among the secrets of shop-api/],
+      [["app:PORT"], {}, /PORT is not among the secrets/],
+      [["app"], { undo: true }, /can't undo a rotation/],
+      [["app"], { dropPrevious: true }, /can't drop previous values/],
+    ] as const;
+    for (const [names, options, message] of refusals) {
+      await expect(rotateCloudAppSecrets(deps, plan, names, options)).rejects.toThrow(message);
+    }
+    expect(cloud.calls).toEqual([]);
+    const none = await managedCloudProject(id, {
+      deployed: false,
+      env: { APP_SECRET: value },
+    });
+    await expect(rotateCloudAppSecrets(none.deps, none.plan, ["app"])).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+    });
+  });
+});
+
+describe("opscrew rotate on an EC2 server of AWS", () => {
+  it("names provision, which gives the deploy its values", async () => {
+    const { deps, plan, cloud } = await managedCloudProject("aws", {
+      setFlags: ["compute.service=ec2-compose"],
+      deployed: false,
+    });
+    await expect(rotateCloudAppSecrets(deps, plan, ["app"])).rejects.toMatchObject({
+      hint: expect.stringContaining("opscrew provision"),
+    });
+    expect(cloud.calls).toEqual([]);
   });
 });

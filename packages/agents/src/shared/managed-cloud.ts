@@ -172,6 +172,60 @@ export async function takeManagedSnapshot(
   return taken;
 }
 
+/** New values of the app's secrets at its cloud, and where they go. */
+export interface ManagedRotation {
+  plan: DeployPlan;
+  plugin: Pick<ManagedCloudProviderDefinition, "id" | "credentials">;
+  connector: Pick<ManagedCloudConnector, "verifyCredentials">;
+  region: string;
+  /** The store in words: `AWS SSM Parameter Store`. */
+  store: string;
+  secrets: readonly { name: string; value: string }[];
+}
+
+/**
+ * Asks to replace the app's secrets at its cloud. The approval's hash binds the app, the store,
+ * the secrets' names and each value's fingerprint, so an approval never covers another value; what
+ * it shows is the names alone.
+ * @returns the hash.
+ * @throws OpsCrewError `CREDENTIALS_INVALID`, and `APPROVAL_REFUSED` when it is not approved.
+ */
+export async function approveManagedRotation(
+  deps: PhaseDeps,
+  input: ManagedRotation,
+): Promise<string> {
+  const { plan, plugin, connector, region, store, secrets } = input;
+  for (const secret of secrets) deps.redactor.addLiteral(secret.value, secret.name);
+  await requireManagedAccess(deps, plugin, connector);
+  const { root, environment, app } = deps.paths;
+  const names = secrets.map((secret) => secret.name).sort();
+  const hash = sha256Hex(
+    canonicalJson({
+      rotation: "app",
+      target: plugin.id,
+      app: plan.app.name,
+      environment,
+      region,
+      store,
+      values: secrets
+        .map(({ name, value }) => ({ name, new: sha256Hex(value) }))
+        .sort((a, b) => (a.name < b.name ? -1 : 1)),
+    }),
+  );
+  await requestApproval(deps, {
+    title: `Replace ${names.length === 1 ? "a secret" : `${names.length} secrets`} of ${plan.app.name} on ${NAMES[plugin.id]} (${region})`,
+    details: `Writes the new value of ${names.join(", ")} to ${store}. OpsCrew keeps no copy of the old one. The app goes on with the old value until its next deploy.`,
+    hash,
+    refused: {
+      plan: "secret rotation",
+      unchanged: "Nothing was rotated.",
+      again: `opscrew rotate ${names.map((name) => `app:${name}`).join(" ")}${await commandFlags(root, environment, app)}`,
+    },
+  });
+  await deps.approvals.assertApprovedRemoteExec(hash);
+  return hash;
+}
+
 /**
  * The GitHub repository (`owner/repo`) the deploy role is pinned to, from the app's analysis, and
  * whether it is known: without it `owner/<app>` stands in.

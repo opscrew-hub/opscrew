@@ -1,0 +1,167 @@
+/**
+ * `opscrew rotate app…` for an app on AWS, Azure or Google Cloud (issue #531): the new values, read
+ * from this terminal's environment, replace the app's secrets in the cloud's own store once their
+ * plan's hash is approved. OpsCrew generated none of them and keeps none, so there is no undo. The
+ * app reads them from its next deploy on.
+ */
+import { posix } from "node:path";
+import type { IacEngine } from "@opscrew/contracts";
+import { listText, OpsCrewError } from "@opscrew/core";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { runAwsRotateSecrets } from "../aws/operations";
+import { runAzureRotateSecrets } from "../azure/operations";
+import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
+import { runGcpRotateSecrets } from "../gcp/operations";
+import { readManagedAddress } from "../shared/managed-address";
+import {
+  isCloudHost,
+  managedCloudName,
+  managedDeployed,
+  notOnManagedCloud,
+} from "../shared/managed-cloud";
+import { isAppName } from "./app-values";
+
+export interface CloudRotationOptions {
+  /** `--undo` and `--drop-previous`, refused: no old value is kept. */
+  undo?: boolean;
+  dropPrevious?: boolean;
+  /** Reads the Key Vault's address from the infrastructure's outputs (a fake in tests). */
+  engine?: IacEngine;
+}
+
+/** A finished rotation: the hash it was approved by, the variables and what to do next. */
+export interface CloudRotation {
+  hash: string;
+  names: string[];
+  next: string;
+}
+
+const secretsOf = (plan: Pick<DeployPlan, "app">) =>
+  plan.app.env.filter((variable) => variable.secret).map((variable) => variable.name);
+
+/** The variables `names` (`app`, `app:<NAME>`) take. */
+function chosen(plan: DeployPlan, names: readonly string[], cloud: string, flags: string) {
+  const known = secretsOf(plan);
+  const others = names.filter((name) => !isAppName(name));
+  const variables = names.flatMap((name) => (name === "app" ? known : name.slice("app:".length)));
+  const wrong = [...others, ...variables.filter((name) => !known.includes(name))];
+  if (wrong.length > 0 || variables.length === 0) {
+    const what =
+      wrong.length === 0
+        ? `${plan.app.name} has no secret variable in its plan`
+        : `${listText(wrong)} ${wrong.length === 1 ? "is" : "are"} not among the secrets of ${plan.app.name}`;
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${what}, and on ${cloud} OpsCrew rotates only those. Nothing was changed.`,
+      {
+        hint:
+          known.length === 0
+            ? "Change a database's password in the cloud's own console."
+            : `Run \`opscrew rotate app:<NAME>${flags}\` with one of ${listText(known)}. Change a database's password in the cloud's own console.`,
+      },
+    );
+  }
+  return [...new Set(variables)];
+}
+
+/**
+ * Replaces the app's secrets `names` at its cloud with this terminal's values.
+ * @throws OpsCrewError `INVALID_INPUT`, `PHASE_PRECONDITION` for the refusals, `CREDENTIALS_INVALID`
+ * and `APPROVAL_REFUSED`; then nothing changed.
+ */
+export async function rotateCloudAppSecrets(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  names: readonly string[],
+  options: CloudRotationOptions = {},
+): Promise<CloudRotation> {
+  const { root, environment, app } = deps.paths;
+  const cloud = managedCloudName(plan.target.provider) ?? plan.target.provider;
+  const flags = await commandFlags(root, environment, app);
+  if (isCloudHost(plan)) {
+    throw notOnManagedCloud(
+      plan,
+      "rotate the app's secrets of an EC2 server",
+      `Set the new value where you ran provision (your terminal or .env), then run \`opscrew provision${flags}\`: it gives it to the deploy workflow, and the next deploy writes it on the server.`,
+    );
+  }
+  if (options.undo === true || options.dropPrevious === true) {
+    throw notOnManagedCloud(
+      plan,
+      `${options.undo === true ? "undo a rotation" : "drop previous values"}, as it keeps no old value of a secret,`,
+      `To go back, set the variable to its old value in this terminal and run \`opscrew rotate app:<NAME>${flags}\`.`,
+    );
+  }
+  const variables = chosen(plan, names, cloud, flags);
+  if (!(await managedDeployed(deps.paths, plan))) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This computer holds no state of ${environment}'s resources on ${cloud}, so OpsCrew can't tell whether the secrets exist there. Nothing was changed.`,
+      {
+        hint: `Run \`opscrew provision${flags}\` first, or run the command on the computer that provisioned them.`,
+      },
+    );
+  }
+  const missing = variables.filter((name) => (deps.env[name] ?? "") === "");
+  if (missing.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${listText(missing)} ${missing.length === 1 ? "has" : "have"} no value in this terminal, and OpsCrew makes no value up for a secret you gave it. Nothing was changed.`,
+      {
+        hint: `Set ${missing.length === 1 ? "it to its" : "each to its"} new value as an environment variable here, then run the command again.`,
+      },
+    );
+  }
+  const values = variables.map((name) => ({ name, value: deps.env[name] ?? "" }));
+  const rotated = await write(deps, plan, values, options.engine);
+  const workflow = posix.basename(plan.cicd.workflowPath);
+  const vault =
+    plan.target.provider === "azure"
+      ? " On Azure the app reads its secrets from the Key Vault itself; OpsCrew doesn't pass them to it as environment variables."
+      : "";
+  return {
+    hash: rotated.planHash,
+    names: variables,
+    next: `run the ${workflow} workflow in GitHub (or push to ${plan.cicd.branch}): the app reads the new ${variables.length === 1 ? "value" : "values"} when a deploy starts it again.${vault}`,
+  };
+}
+
+async function write(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  values: readonly { name: string; value: string }[],
+  engine: IacEngine | undefined,
+) {
+  const { provider } = plan.target;
+  if (provider === "aws") return runAwsRotateSecrets(deps, { plan, secrets: values });
+  if (provider === "gcp") {
+    const secrets = values.map((value) => ({ store: "secret-manager" as const, ...value }));
+    return runGcpRotateSecrets(deps, { plan, secrets });
+  }
+  const url =
+    deps.env.AZURE_KEY_VAULT_URL ??
+    (await readManagedAddress(deps, plan, ["key_vault_uri"], engine));
+  if (url === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew doesn't know the address of the app's Key Vault. Nothing was changed.",
+      {
+        hint: "Run the command on the computer that ran `opscrew provision`, with OpenTofu or Terraform there, or set AZURE_KEY_VAULT_URL to the Vault URI the Azure portal shows.",
+      },
+    );
+  }
+  const secrets = values.map((value) => ({ store: "key-vault" as const, ...value }));
+  return runAzureRotateSecrets(
+    { ...deps, env: { ...deps.env, AZURE_KEY_VAULT_URL: url } },
+    { plan, secrets },
+  );
+}
+
+/** What `opscrew rotate`'s listing adds for an app a cloud runs; nothing elsewhere. */
+export function cloudRotationLine(plan: DeployPlan, flags: string): string | undefined {
+  const cloud = managedCloudName(plan.target.provider);
+  const known = secretsOf(plan);
+  if (cloud === undefined || isCloudHost(plan) || known.length === 0) return undefined;
+  return `The app's secrets on ${cloud} (${listText(known)}) are yours: set one to its new value in this terminal, then \`opscrew rotate app:<NAME>${flags}\` writes it there.`;
+}

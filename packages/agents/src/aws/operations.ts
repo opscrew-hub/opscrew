@@ -33,7 +33,11 @@ import type { DriftReport } from "../drift/types";
 import { writePlanIfChanged } from "../shared";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { requireManagedAccess, takeManagedSnapshot } from "../shared/managed-cloud";
+import {
+  approveManagedRotation,
+  requireManagedAccess,
+  takeManagedSnapshot,
+} from "../shared/managed-cloud";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -507,30 +511,16 @@ export async function runAwsRotateSecrets(
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
   const names = options.secrets.map((s) => s.name).sort();
-
-  // Hash only metadata (names, store, region, app) — NEVER secret values!
-  const canonical = JSON.stringify({
-    app: plan.app.name,
-    environment,
+  const planHash = await approveManagedRotation(deps, {
+    plan,
+    plugin,
+    connector,
     region: target.region,
-    store: bundled ? "secrets-manager" : "ssm-parameter",
-    secrets: names,
+    store: bundled
+      ? `AWS Secrets Manager (${awsSecretBundleName(plan, environment)})`
+      : "AWS SSM Parameter Store",
+    secrets: options.secrets,
   });
-  const planHash = createHash("sha256").update(canonical).digest("hex");
-
-  const decision = await deps.approvals.request({
-    kind: "remote-exec",
-    title: `Rotate ${names.length} AWS secret(s) for ${plan.app.name} (${target.region})`,
-    details: `Out-of-band update in AWS ${bundled ? `Secrets Manager (${awsSecretBundleName(plan, environment)})` : "SSM Parameter Store"}: ${names.join(", ")}`,
-    planHash,
-  });
-  if (!decision.approved) {
-    throw new OpsCrewError(
-      "PLAN_NOT_APPROVED",
-      `AWS secret rotation was not approved (${decision.reason ?? "declined"}). Nothing was rotated.`,
-    );
-  }
-  await deps.approvals.assertApprovedRemoteExec(planHash);
 
   const current = bundled ? await currentBundle(deps, connector, plan, target.region) : undefined;
   const res = await connector.writeSecrets({

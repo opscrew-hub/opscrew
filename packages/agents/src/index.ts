@@ -80,6 +80,12 @@ export {
 } from "./rotate/app-site";
 export { dropPreviousNames, isAppName } from "./rotate/app-values";
 export {
+  type CloudRotation,
+  type CloudRotationOptions,
+  cloudRotationLine,
+  rotateCloudAppSecrets,
+} from "./rotate/cloud";
+export {
   type DataKeyGitHub,
   type DataKeyRotation,
   type RotateDataKeyServices,
