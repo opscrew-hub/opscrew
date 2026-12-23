@@ -41,11 +41,12 @@ export async function deployMailShell(
 ): Promise<MailServerShell | undefined> {
   const remote = await deployShell(deps, plan, services);
   if (remote === undefined) return undefined;
+  const host = services.own?.host;
   return {
     remote,
     privilege: "docker",
     rootImage: IMAGES.caddy.ref,
-    apply: services.own?.host?.apply ?? applyHostPlan,
+    apply: host === undefined ? applyHostPlan : (...input) => host.apply(...input),
     words: plan.target.provider === "own" ? "your server" : "the server",
   };
 }

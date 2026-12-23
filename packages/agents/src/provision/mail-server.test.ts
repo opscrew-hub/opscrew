@@ -15,7 +15,6 @@ import {
   ownCloudflare,
   projectRunner,
   ScriptedApprovalHandler,
-  ScriptedRunner,
 } from "../testing";
 import {
   FakeMailcow,
@@ -28,7 +27,7 @@ import {
 } from "./__fixtures__/mail-server";
 import { mailcowSecretsFile } from "./mailcow-secrets";
 import { runProvision } from "./run";
-import type { ProvisionOptions } from "./types";
+import type { ProvisionOptions, ProvisionServices } from "./types";
 
 let close: () => void;
 beforeAll(() => {
@@ -192,14 +191,13 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     expect(s.zone.all).toEqual([]);
   });
 
-  it("does the same on a server OpsCrew creates, over the deploy login", async () => {
-    const plan = mailPlan({ cloud: true });
-    const project = await createProject(plan);
+  /** A mail server on a server OpsCrew creates, reached as `deploy`. */
+  async function cloudProject() {
+    const project = await createProject(mailPlan({ cloud: true }));
     const mailcow = new FakeMailcow();
     const host = new FakeMailServer(mailcow);
     const zone = mailZone();
     const handler = new ScriptedApprovalHandler();
-    const base = projectRunner();
     const deps = await createTestPhaseDeps({
       root: project.root,
       env: {
@@ -207,34 +205,36 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
         OPSCREW_HOME: join(project.root, ".home-opscrew"),
         HCLOUD_TOKEN: fakeSecret("hcloud-token"),
       },
-      runner: new ScriptedRunner((command, args, options) => base.run(command, args, options)),
+      runner: projectRunner(),
       approvalHandler: handler,
     });
     const engine = new FakeEngine();
-    await runProvision(deps, {
-      services: {
-        engine: async () => engine,
-        github: new FakeGitHub(),
-        cloudflare: ownCloudflare(),
-        sharedCloudflare: zone.client,
-        tcpConnect: async () => true,
-        sleep: async () => undefined,
-        own: { host },
-        provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
-        remote: (address) => ({
-          host: address,
-          run: async (command: string, options?: { input?: string }) =>
-            mailcow.answer(command, options?.input) ?? {
-              exitCode: 0,
-              stdout: "ready\n",
-              stderr: "",
-            },
-        }),
-      },
-    });
-    expect(handler.requests.map((r) => r.kind)).toEqual(
-      expect.arrayContaining(["iac-apply", "host-apply"]),
-    );
+    const services: ProvisionServices = {
+      engine: async () => engine,
+      github: new FakeGitHub(),
+      cloudflare: ownCloudflare(),
+      sharedCloudflare: zone.client,
+      tcpConnect: async () => true,
+      sleep: async () => undefined,
+      own: { host },
+      provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+      remote: (address) => ({
+        host: address,
+        run: async (command: string, options?: { input?: string }) =>
+          mailcow.answer(command, options?.input) ?? { exitCode: 0, stdout: "ready\n", stderr: "" },
+      }),
+    };
+    return { deps, engine, handler, host, mailcow, services, zone };
+  }
+
+  it("does the same on a server OpsCrew creates, over the deploy login", async () => {
+    const { deps, handler, host, mailcow, services, zone } = await cloudProject();
+    await runProvision(deps, { services });
+    expect(handler.requests.map((r) => r.kind).filter((kind) => kind !== "repo-write")).toEqual([
+      "iac-apply",
+      "host-apply",
+      "iac-apply",
+    ]);
     expect(host.applies).toHaveLength(1);
     // Root only through Docker, with OpsCrew's own image.
     expect(host.applies[0]?.options).toMatchObject({
@@ -242,5 +242,34 @@ describe.skipIf(!findExecutable("git"))("provision of a mail server (103)", () =
     });
     expect(mailcow).toMatchObject({ ports: "open", published: "refused" });
     expect(zone.all).toHaveLength(6);
+  });
+
+  it("goes on after a stopped setup without creating the server again", async () => {
+    const { deps, engine, host, mailcow, services, zone } = await cloudProject();
+    mailcow.failAt = "mailcow-admin";
+    await expect(runProvision(deps, { services })).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+    });
+    expect(mailcow).toMatchObject({ ports: "closed", published: "accepted" });
+    expect(zone.all).toEqual([]);
+    engine.scenario.changes = [];
+    await runProvision(deps, { services });
+    expect(engine.applied).toHaveLength(1);
+    expect(host.applies.at(-1)?.plan.steps.map(({ id, state }) => [id, state])).toEqual([
+      ["mailcow-install", "in-place"],
+      ["mailcow-admin", "change"],
+      ["mailcow-open", "change"],
+    ]);
+    expect(mailcow).toMatchObject({ ports: "open", published: "refused" });
+    expect(zone.all).toHaveLength(6);
+  });
+
+  it("says with --plan-only that mailcow's plan follows once the server exists", async () => {
+    const { deps, engine, services } = await cloudProject();
+    const result = await runProvision(deps, { services, planOnly: true });
+    expect(result.planHash).toBeDefined();
+    expect(result.serverHostPlanHashes).toBeUndefined();
+    expect(engine.applied).toEqual([]);
+    expect(deps.reporter.text()).toContain("The host plan that installs mailcow follows");
   });
 });

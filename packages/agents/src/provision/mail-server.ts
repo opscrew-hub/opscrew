@@ -141,7 +141,7 @@ function ownMailShell(run: Pick<OwnServerRun, "session" | "facts" | "host">): Ma
   return {
     remote: run.session.remote,
     privilege,
-    apply: run.host.apply,
+    apply: (...input) => run.host.apply(...input),
     words: "your server",
   };
 }

@@ -1,3 +1,4 @@
+import { APP_SERVER } from "@opscrew/plan-schema";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runAdapt } from "../adapt/run";
@@ -7,6 +8,7 @@ import { readLogs } from "../logs/read";
 import { mailPlan } from "../provision/__fixtures__/mail-server";
 import { runRetarget } from "../retarget/run";
 import { rollback } from "../rollback";
+import { hostChecksFor } from "../secure/servers";
 import { createProject, createTestPhaseDeps, ScriptedRunner } from "../testing";
 import { refuseMailServer } from "./mail-server";
 
@@ -46,5 +48,13 @@ describe("commands with nothing to do for a mail server (103)", () => {
       expect(error?.hint).not.toBe("");
     }
     expect(runner.calls).toEqual([]);
+  });
+
+  it("never advises turning ufw on, which would break mailcow", () => {
+    const check = hostChecksFor(mailPlan(), APP_SERVER, undefined).find(({ id }) => id === "ufw");
+    const ran = (exitCode: number) => check?.evaluate({ exitCode, stdout: "", stderr: "" });
+    expect(ran(1)).toMatchObject({ status: "pass" });
+    expect(ran(0)).toMatchObject({ status: "fail" });
+    expect(ran(0)?.remediation).toContain("ufw disable");
   });
 });
