@@ -363,7 +363,7 @@ describe("chooseBuilder rules", () => {
 
   describe("a Bun project", () => {
     const BUN_REASON =
-      "a Bun project: Railpack builds and runs it with Bun; OpsCrew's Dockerfile does only with app.build.jsRuntime set, and Buildpacks has no Bun";
+      "a Bun project: Railpack builds and runs it with Bun; OpsCrew's Dockerfile does only once you choose a JavaScript runtime, and Buildpacks has no Bun";
 
     it("goes to Railpack, never to OpsCrew's Dockerfile, which would run it on Node.js", () => {
       const facts = nextPostgresFacts({ packageManager: "bun" });

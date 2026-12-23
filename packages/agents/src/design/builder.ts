@@ -291,7 +291,7 @@ export const isBun = (facts: ProjectFacts, language: RuntimeLanguage) =>
 
 /** Why a Bun project goes to Railpack. */
 const BUN_REASON =
-  "a Bun project: Railpack builds and runs it with Bun; OpsCrew's Dockerfile does only with app.build.jsRuntime set, and Buildpacks has no Bun";
+  "a Bun project: Railpack builds and runs it with Bun; OpsCrew's Dockerfile does only once you choose a JavaScript runtime, and Buildpacks has no Bun";
 
 /**
  * The first secret value the build needs: a variable baked into the frontend at build time
