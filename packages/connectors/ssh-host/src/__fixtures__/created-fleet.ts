@@ -48,6 +48,7 @@ class Created {
     this.h.write("/srv/apps/shop/.keep", "");
     this.h.write(`${CREATED_RUN_DIR}/.keep`, "");
     this.h.write(CREATED_BOOT_FILE, `${slot.boot}\n`);
+    this.h.write("/var/lib/opscrew-ready", "");
     this.h.write("/state/images", "");
     this.h.stub(
       "docker",

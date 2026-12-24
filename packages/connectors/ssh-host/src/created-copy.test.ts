@@ -1,7 +1,7 @@
 // Feature 100 (T10020): the one command `app` can run on a created server, in a real shell against a
 // fake `docker` (ADR 0042, amendment of 2026-12-23, points 10 and 11).
 import { spawnSync } from "node:child_process";
-import { chmodSync } from "node:fs";
+import { chmodSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -49,6 +49,7 @@ class CreatedServer {
     this.h.write(`${APP}/.keep`, "");
     this.h.write(`${CREATED_RUN_DIR}/.keep`, "");
     this.h.write(CREATED_BOOT_FILE, `${BOOT}\n`);
+    this.h.write("/var/lib/opscrew-ready", "");
     this.h.write("/state/images", (state.images ?? [IMAGE]).map((i) => `${i}\n`).join(""));
     if (state.runs === true) this.h.write("/state/up", "c1\n");
     this.h.stub("flock", '[ ! -f "$S/busy" ]', { log: false });
@@ -120,6 +121,21 @@ describe.skipIf(!SH_OK)("what a created server answers", () => {
     const runs = new CreatedServer("app", { runs: true });
     runs.h.write(`${CREATED_RUN_DIR}/stamp`, `${STAMP}\n`);
     expect(runs.about(IMAGE)).toEqual(["created", "1", BOOT, STAMP, "running", "yes"]);
+  });
+
+  it("answers nothing until its first boot is over, which can end with a restart", () => {
+    const server = new CreatedServer("app");
+    unlinkSync(server.h.native("/var/lib/opscrew-ready"));
+    for (const command of ["about", "load", `put ${STAMP}`, `use ${STAMP} ${IMAGE} start`]) {
+      const res = server.ask(command);
+      expect(res.status, command).toBe(3);
+      expect(res.stderr, command).toContain("first-boot");
+    }
+    server.h.write("/var/lib/opscrew-ready", "");
+    server.h.write("/run/opscrew-reboot-pending", "");
+    expect(server.ask("about").status).toBe(3);
+    unlinkSync(server.h.native("/run/opscrew-reboot-pending"));
+    expect(server.ask("about").status).toBe(0);
   });
 
   it("says that a worker ends its last job, which takes no other", () => {

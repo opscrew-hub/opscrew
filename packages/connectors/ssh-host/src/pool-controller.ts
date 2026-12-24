@@ -19,16 +19,35 @@ import {
 } from "@opscrew/controllers";
 import { APP_WAITS_FNS, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
-import { autoscalePoolTokenFile } from "./autoscale-pool";
+import { autoscalePoolTokenFile, poolSecretsDir } from "./autoscale-pool";
 import { APPS_DIR } from "./constants";
 import { controllerRunFile, controllerRunFns, newRunMark, refusalFns } from "./controller-run";
 import { CRASH_LOOP_USER } from "./crash-loop";
+import {
+  CREATED_SLOTS_SH,
+  type CreatedServer,
+  createdBootId,
+  createdServersList,
+} from "./created-boot";
+import {
+  CREATED_COPIES_SCRIPT,
+  CREATED_SLOTS_FILE,
+  createdCopiesScriptSha256,
+  createdSlotsText,
+  renderCreatedCopiesScript,
+} from "./created-copies";
 import type { AutoscaleFacts } from "./facts";
 import { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
 import { PINNED_IMAGE_RE } from "./privilege";
 import { buildScript } from "./shell";
 import type { StepScripts } from "./steps";
-import { AppNameSchema, type DesiredPool, type HostStep, Sha256Schema } from "./types";
+import {
+  AppNameSchema,
+  type DesiredPool,
+  DesiredPoolSchema,
+  type HostStep,
+  Sha256Schema,
+} from "./types";
 
 export const POOL_CONTROLLER_VERSION = 1;
 
@@ -56,6 +75,16 @@ export function poolDropInPath(app: string): string {
 
 export function poolRecipePath(app: string): string {
   return `${controllersDir(app)}/pool.json`;
+}
+
+/** Root's (0600): the first-boot file of every server, before `app` fills in what is one server's. */
+function firstBootTemplatePath(app: string): string {
+  return `${poolSecretsDir(app)}/first-boot.template`;
+}
+
+/** Root's: each server the pool may have (`./created-copies`). */
+function createdTablePath(app: string): string {
+  return `${controllersDir(app)}/${CREATED_SLOTS_FILE}`;
 }
 
 export function poolTimer(app: string): string {
@@ -118,12 +147,16 @@ AccuracySec=5s
 WantedBy=timers.target
 `;
 
-/** Root's drop-in: the approved hashes, the image, and the credential, which only root can read. */
+/**
+ * Root's drop-in: the approved hashes, the image, and what only root can read: the credential, and
+ * the first-boot file of each of `servers`, which has that server's key.
+ */
 export function poolDropInText(o: {
   app: string;
   recipeSha256: string;
   programSha256: string;
   nodeImage: string;
+  servers: readonly string[];
 }): string {
   return [
     `# ${poolDropInPath(o.app)}`,
@@ -133,6 +166,9 @@ export function poolDropInText(o: {
     `Environment=OPSCREW_POOL_PROGRAM_SHA256=${o.programSha256}`,
     `Environment=OPSCREW_NODE_IMAGE=${o.nodeImage}`,
     `LoadCredential=controller-token:${autoscalePoolTokenFile(o.app)}`,
+    ...o.servers.map(
+      (name) => `LoadCredential=first-boot-${name}:${poolSecretsDir(o.app)}/first-boot-${name}`,
+    ),
     "",
   ].join("\n");
 }
@@ -366,8 +402,12 @@ export function poolControllerHashes() {
     program: POOL_SHA256,
     service: sha256Hex(POOL_SERVICE_TEXT),
     timer: sha256Hex(POOL_TIMER_TEXT),
+    copies: createdCopiesScriptSha256(),
   };
 }
+
+const CreatedServersSchema = DesiredPoolSchema.shape.created.shape.servers;
+const WIREGUARD_KEY = /^[A-Za-z0-9+/]{43}=$/;
 
 const PoolStepParamsSchema = z.strictObject({
   app: AppNameSchema,
@@ -379,16 +419,31 @@ const PoolStepParamsSchema = z.strictObject({
   programSha256: Sha256Schema,
   serviceSha256: Sha256Schema,
   timerSha256: Sha256Schema,
+  copiesSha256: Sha256Schema,
   nodeImage: z.string().regex(PINNED_IMAGE_RE),
+  /** Every server's first-boot file, without what `app` fills in. */
+  firstBoot: z.string().min(1),
+  firstBootSha256: Sha256Schema,
+  /** `[{name, address, service}]` */
+  servers: z.string().min(2),
+  /** Public keys that are given up, with a space between. */
+  retiredKeys: z.string().optional(),
 });
 
 /** Every file of root's the step writes, with its mode, for an app and an approved recipe. */
-function poolFiles(o: { app: string; recipe: string; nodeImage: string }) {
+function poolFiles(o: {
+  app: string;
+  recipe: string;
+  nodeImage: string;
+  firstBoot: string;
+  servers: readonly CreatedServer[];
+}) {
   const dropIn = poolDropInText({
     app: o.app,
     recipeSha256: sha256Hex(o.recipe),
     programSha256: POOL_SHA256,
     nodeImage: o.nodeImage,
+    servers: o.servers.map((server) => server.name),
   });
   return [
     { path: POOL_CONTROLLER_SCRIPT, mode: "755", text: renderPoolScript() },
@@ -397,6 +452,8 @@ function poolFiles(o: { app: string; recipe: string; nodeImage: string }) {
     { path: POOL_TIMER_UNIT, mode: "644", text: POOL_TIMER_TEXT },
     { path: poolDropInPath(o.app), mode: "644", text: dropIn },
     { path: poolRecipePath(o.app), mode: "644", text: o.recipe },
+    { path: CREATED_COPIES_SCRIPT, mode: "755", text: renderCreatedCopiesScript() },
+    { path: firstBootTemplatePath(o.app), mode: "600", text: o.firstBoot },
   ];
 }
 
@@ -406,13 +463,39 @@ export function poolControllerStep(
   options: { app: string; environment: string; nodeImage: string; desired: DesiredPool },
 ): HostStep {
   const { app, desired, nodeImage } = options;
+  const { firstBoot, servers, retiredKeys = [] } = desired.created;
+  if (servers.map((s) => s.name).join() !== desired.slots.map((s) => s.name).join()) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "The pool's servers and their first-boot files aren't the same ones.",
+    );
+  }
   const recipe = poolRecipeText(app, options.environment, desired);
   const hashes = poolControllerHashes();
+  const firstBootSha256 = sha256Hex(firstBoot);
   const installed = facts?.pool;
+  const keys = installed?.keys[app] ?? {};
+  const table = createdSlotsText(
+    servers.map(({ name, address, service }) => ({
+      name,
+      address,
+      service,
+      boot: createdBootId({
+        templateSha256: firstBootSha256,
+        address,
+        service,
+        publicKey: keys[name] ?? "",
+      }),
+    })),
+  );
   const inPlace =
     installed !== undefined &&
     installed.timers[app] === true &&
-    poolFiles({ app, recipe, nodeImage }).every(({ path, mode, text }) => {
+    servers.every(({ name }) => keys[name] !== undefined && !retiredKeys.includes(keys[name])) &&
+    [
+      ...poolFiles({ app, recipe, nodeImage, firstBoot, servers }),
+      { path: createdTablePath(app), mode: "644", text: table },
+    ].every(({ path, mode, text }) => {
       const file = installed.files[path];
       return file?.owner === "root" && file.mode === mode && file.sha256 === sha256Hex(text);
     });
@@ -431,7 +514,7 @@ export function poolControllerStep(
     state: inPlace ? "in-place" : "change",
     reason: inPlace
       ? "The program, its timer and the approved recipe are already in place."
-      : `Installs ${POOL_CONTROLLER_SCRIPT}, its program, a timer that runs it every 60 seconds, and ${poolRecipePath(app)}. It makes only ${desired.slots.map((slot) => slot.name).join(", ")} (${prices.join("; ")}), one at a time, and deletes one once the scaling controller saw its copy stopped.`,
+      : `Installs ${POOL_CONTROLLER_SCRIPT}, its program, a timer that runs it every 60 seconds, and ${poolRecipePath(app)}. It makes only ${desired.slots.map((slot) => slot.name).join(", ")} (${prices.join("; ")}), one at a time, and deletes one once the scaling controller saw its copy stopped. Each gets a key of its own for the app's private network, made on app. It goes only into the data that server starts with, which your provider keeps while the server exists. ${CREATED_COPIES_SCRIPT} keeps their copies on the release and the settings that app runs.`,
     params: {
       app,
       recipe,
@@ -441,18 +524,25 @@ export function poolControllerStep(
       programSha256: hashes.program,
       serviceSha256: hashes.service,
       timerSha256: hashes.timer,
+      copiesSha256: hashes.copies,
       nodeImage,
+      firstBoot,
+      firstBootSha256,
+      servers: JSON.stringify(
+        servers.map(({ name, address, service }) => ({ name, address, service })),
+      ),
+      ...(retiredKeys.length === 0 ? {} : { retiredKeys: retiredKeys.join(" ") }),
     },
   };
 }
 
 /**
  * Read-only part of the autoscaler's inspection: `pool <path> <mode> <owner> <sha256>` for each file
- * of the program that is there, and `pool-timer <app>` for each timer that is on. It needs the
- * snippet's `stat_hash`.
+ * of the program that is there, `pool-timer <app>` for each timer that is on, and `pool-key <app>
+ * <server> <public key>` for each server it can make. It needs the snippet's `stat_hash`.
  */
 export const POOL_INSPECT_SNIPPET = `
-for f in ${POOL_CONTROLLER_SCRIPT} ${POOL_CONTROLLER_PROGRAM} ${POOL_SERVICE_UNIT} ${POOL_TIMER_UNIT} /etc/systemd/system/opscrew-pool@*.service.d/recipe.conf ${APPS_DIR}/*/.controllers/pool.json; do
+for f in ${POOL_CONTROLLER_SCRIPT} ${POOL_CONTROLLER_PROGRAM} ${POOL_SERVICE_UNIT} ${POOL_TIMER_UNIT} /etc/systemd/system/opscrew-pool@*.service.d/recipe.conf ${APPS_DIR}/*/.controllers/pool.json ${APPS_DIR}/*/.controllers/${CREATED_SLOTS_FILE} ${CREATED_COPIES_SCRIPT} ${firstBootTemplatePath("*")}; do
   s=$(stat_hash "$f"); [ -n "$s" ] && echo "pool $f $s"
 done
 for f in /etc/systemd/system/opscrew-pool@*.service.d; do
@@ -460,23 +550,32 @@ for f in /etc/systemd/system/opscrew-pool@*.service.d; do
   a=\${f#/etc/systemd/system/opscrew-pool@}
   a=\${a%.service.d}
   if systemctl is-enabled --quiet "opscrew-pool@$a.timer" 2>/dev/null && systemctl is-active --quiet "opscrew-pool@$a.timer" 2>/dev/null; then echo "pool-timer $a"; fi
+done
+for f in ${poolSecretsDir("*")}/slot-*.pub; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  d=\${f%/*} n=\${f##*/slot-}
+  n=\${n%.pub}
+  if [ "$(stat -c %u:%a "$d/slot-$n.key" 2>/dev/null)" = 0:600 ] && [ "$(stat -c %u:%a "$d/first-boot-$n" 2>/dev/null)" = 0:600 ]; then echo "pool-key \${d##*/} $n $(head -n 1 "$f")"; fi
 done`.trim();
 
 /** Reads the lines of {@link POOL_INSPECT_SNIPPET}; undefined when there are none. */
 export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
   const files: NonNullable<AutoscaleFacts["pool"]>["files"] = {};
   const timers: Record<string, boolean> = {};
+  const keys: Record<string, Record<string, string>> = {};
   for (const line of text.split(/\r?\n/)) {
     const [kind, name = "", mode, owner, sha256] = line.trim().split(/\s+/);
     if (kind === "pool" && mode && owner && sha256 && Sha256Schema.safeParse(sha256).success) {
       files[name] = { mode, owner, sha256 };
     } else if (kind === "pool-timer" && AppNameSchema.safeParse(name).success) {
       timers[name] = true;
+    } else if (kind === "pool-key" && AppNameSchema.safeParse(name).success && mode && owner) {
+      if (WIREGUARD_KEY.test(owner)) keys[name] = { ...keys[name], [mode]: owner };
     }
   }
   return Object.keys(files).length + Object.keys(timers).length === 0
     ? undefined
-    : { files, timers };
+    : { files, timers, keys };
 }
 
 const FAIL_FN = `fail() { echo "$1" >&2; exit "\${2:-1}"; }\n`;
@@ -488,8 +587,10 @@ export function poolControllerStepScripts(step: HostStep): StepScripts {
   const p = parsed.data;
   const hashes = poolControllerHashes();
   let recipe: PoolRecipe | undefined;
+  let servers: CreatedServer[] | undefined;
   try {
     recipe = PoolRecipeSchema.safeParse(JSON.parse(p.recipe)).data;
+    servers = CreatedServersSchema.safeParse(JSON.parse(p.servers)).data;
   } catch {
     // Said below, like any other recipe that isn't one.
   }
@@ -497,17 +598,26 @@ export function poolControllerStepScripts(step: HostStep): StepScripts {
     throw new OpsCrewError("INVALID_INPUT", 'The "pool" step\'s recipe is invalid.');
   }
   if (
+    servers === undefined ||
+    servers.map((s) => s.name).join() !== recipe.slots.map((s) => s.name).join() ||
+    sha256Hex(p.firstBoot) !== p.firstBootSha256 ||
+    (p.retiredKeys ?? "").split(" ").some((key) => key !== "" && !WIREGUARD_KEY.test(key))
+  ) {
+    throw new OpsCrewError("INVALID_INPUT", 'The "pool" step\'s servers are invalid.');
+  }
+  if (
     p.scriptSha256 !== hashes.script ||
     p.programSha256 !== hashes.program ||
     p.serviceSha256 !== hashes.service ||
-    p.timerSha256 !== hashes.timer
+    p.timerSha256 !== hashes.timer ||
+    p.copiesSha256 !== hashes.copies
   ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       'The "pool" step was made by another OpsCrew version. Plan again before applying it.',
     );
   }
-  const files = poolFiles(p);
+  const files = poolFiles({ ...p, servers });
   const scriptParams = {
     CTRL_DIR: controllersDir(p.app),
     LOCK_FILE: `${controllersDir(p.app)}/${POOL_LOCK_FILE}`,
@@ -515,6 +625,12 @@ export function poolControllerStepScripts(step: HostStep): StepScripts {
     SLOTS_FILE: `${controllersDir(p.app)}/${POOL_SLOTS_FILE}`,
     DROPIN_FILE: poolDropInPath(p.app),
     TOKEN_FILE: autoscalePoolTokenFile(p.app),
+    SECRETS_DIR: poolSecretsDir(p.app),
+    TEMPLATE: firstBootTemplatePath(p.app),
+    TEMPLATE_SHA: p.firstBootSha256,
+    TABLE_FILE: createdTablePath(p.app),
+    SERVERS: createdServersList(servers),
+    RETIRE: p.retiredKeys ?? "",
     TIMER_NAME: poolTimer(p.app),
     NODE_IMAGE: p.nodeImage,
     // Each with its mode and hash; no path here has a space or a colon.
@@ -532,7 +648,8 @@ done
     check: buildScript(
       "pool.check",
       scriptParams,
-      `${ready}if [ -z "$wrong" ] && [ -f "$SLOTS_FILE" ] && docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 && systemctl is-enabled --quiet "$TIMER_NAME" 2>/dev/null && systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then
+      `${CREATED_SLOTS_SH}
+${ready}if [ -z "$wrong" ] && slots_right && [ -f "$SLOTS_FILE" ] && docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 && systemctl is-enabled --quiet "$TIMER_NAME" 2>/dev/null && systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then
   echo state=in-place
 else
   echo state=change
@@ -541,7 +658,8 @@ fi`,
     apply: buildScript(
       "pool.apply",
       scriptParams,
-      `${FAIL_FN}[ -f "$TOKEN_FILE" ] && [ ! -L "$TOKEN_FILE" ] || fail "The credential of the servers on demand ($TOKEN_FILE) must be on app first."
+      `${FAIL_FN}${CREATED_SLOTS_SH}
+[ -f "$TOKEN_FILE" ] && [ ! -L "$TOKEN_FILE" ] || fail "The credential of the servers on demand ($TOKEN_FILE) must be on app first."
 [ ! -L "$CTRL_DIR" ] || fail "$CTRL_DIR must not be a symlink."
 install -d -m 0755 -o root -g root "$(dirname "$DROPIN_FILE")"
 install -d -m 0750 -o ${CRASH_LOOP_USER} -g ${CRASH_LOOP_USER} "$(dirname "$CTRL_DIR")" "$CTRL_DIR"
@@ -568,6 +686,8 @@ for item in $FILES; do
   if [ "$(sha256sum "$tmp" | cut -d ' ' -f 1)" != "$sha" ]; then rm -f "$tmp"; fail "$path didn't arrive as approved."; fi
   mv -f "$tmp" "$path"
 done
+# Each server's key stays on app: only its first-boot file has it too.
+(umask 077 && make_slots)
 # A pool that never was has every slot free. One that lost its files doesn't know: it waits.
 if [ "$first" = yes ] && [ ! -e "$SLOTS_FILE" ]; then
   tmp=$(mktemp "$CTRL_DIR/.slots.XXXXXX")
@@ -585,7 +705,9 @@ systemctl enable --now --quiet "$TIMER_NAME"`,
     verify: buildScript(
       "pool.verify",
       scriptParams,
-      `${FAIL_FN}${ready}[ -z "$wrong" ] || fail "Not as approved:$wrong" 5
+      `${FAIL_FN}${CREATED_SLOTS_SH}
+${ready}[ -z "$wrong" ] || fail "Not as approved:$wrong" 5
+slots_right || fail "The first-boot files of the servers on demand aren't as approved." 5
 docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || fail "Pinned Node image $NODE_IMAGE is not present locally." 5
 systemctl is-enabled --quiet "$TIMER_NAME" || fail "$TIMER_NAME is not enabled." 5
 systemctl is-active --quiet "$TIMER_NAME" || fail "$TIMER_NAME is not active." 5`,

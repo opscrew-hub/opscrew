@@ -34,14 +34,32 @@ export const CREATED_RUN_DIR = "/run/opscrew-created";
 /** Which first-boot file made the server, as one SHA-256. */
 export const CREATED_BOOT_FILE = "/etc/opscrew/created.boot";
 
+/** Every server's first boot ends with the first, after a restart that the second announces. */
+const FIRST_BOOT_DONE = "/var/lib/opscrew-ready";
+const FIRST_BOOT_RESTART = "/run/opscrew-reboot-pending";
+
 /** The files a created copy has in the app's folder, as `put` names them. */
 export const CREATED_COPY_FILES = ["compose.yaml", "start.sh", "app.env", "worker.db.env"] as const;
 
 /** `use` ends with this code when the copy didn't get healthy on what it was told to run. */
 export const CREATED_COPY_FAILED_EXIT = 4;
 
+/**
+ * What `app` fills in for each server in the first-boot file, which is a template (`./created-boot`):
+ * only `app` has the servers' keys for the private network.
+ */
+export const CREATED_BOOT_FIELDS = {
+  address: "@@OPSCREW_SLOT_ADDRESS@@",
+  service: "@@OPSCREW_SLOT_SERVICE@@",
+  privateKey: "@@OPSCREW_SLOT_KEY@@",
+  boot: "@@OPSCREW_SLOT_BOOT@@",
+} as const;
+
 /** What a created server runs: `app` for a web copy, or a worker's name. */
-const ServiceSchema = z.string().regex(/^[a-z][a-z0-9-]*$/);
+const ServiceSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9-]*$/)
+  .or(z.literal(CREATED_BOOT_FIELDS.service));
 
 /** The only line in the deploy user's `authorized_keys` on a created server. */
 export function createdCopyKeyLine(publicKey: string, app: string, service: string): string {
@@ -92,6 +110,8 @@ name "$APP" || refuse app
 name "$SERVICE" || refuse service
 APP_DIR="/srv/apps/$APP"
 if [ -L /srv/apps ] || [ -L "$APP_DIR" ] || [ ! -d "$APP_DIR" ]; then refuse app-dir; fi
+# Until its first boot is over nothing starts here: it can end with a restart.
+if [ ! -f ${FIRST_BOOT_DONE} ] || [ -f ${FIRST_BOOT_RESTART} ]; then refuse first-boot 3; fi
 RUN_DIR="${CREATED_RUN_DIR}"
 NEXT="$APP_DIR/.next"
 IDLE="$APP_DIR/${COPY_CONTROL_IDLE_WORKERS_REL}/$SERVICE"

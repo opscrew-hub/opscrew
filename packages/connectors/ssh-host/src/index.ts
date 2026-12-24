@@ -277,6 +277,13 @@ export {
   renderCrashLoopScript,
 } from "./crash-loop";
 export {
+  type CreatedServer,
+  type CreatedServerOptions,
+  type CreatedServerSetup,
+  createdBootId,
+  createdServerSetup,
+} from "./created-boot";
+export {
   CREATED_COPIES_SCRIPT,
   CREATED_COPIES_VERSION,
   CREATED_HOSTS_DIR,
@@ -291,6 +298,7 @@ export {
   TUNNEL_DIR,
 } from "./created-copies";
 export {
+  CREATED_BOOT_FIELDS,
   CREATED_BOOT_FILE,
   CREATED_COPY_SCRIPT,
   CREATED_COPY_VERSION,

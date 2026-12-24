@@ -14,15 +14,80 @@
  * it, and the program deletes only after it wrote that a server leaves and then found it unwanted:
  * one of the two always sees the other.
  *
+ * What a copy runs is `./created-copies`' part: {@link POOL_ROUND} has it bring every copy to the
+ * release and the settings of `app` before the lock, and says what became of each server; a start
+ * under the lock is its `start`, once the image and the files are there.
+ *
  * With `OPSCREW_POOL` unset in root's drop-in, as for another app on the same server, every copy's
  * server is one that stays.
  */
 import { controllerRunFile } from "./controller-run";
 import { COPY_CONTROL_BUSY_EXIT } from "./copy-control";
+import {
+  CREATED_COPIES_SCRIPT,
+  CREATED_HOSTS_DIR,
+  CREATED_NOT_PREPARED_EXIT,
+  CREATED_ROUND_FILE,
+  CREATED_ROUND_SEC,
+} from "./created-copies";
 import { POOL_SLOTS_FILE, POOL_WANTED_FILE, SLOTS_AWK, WANTED_AWK } from "./pool-files";
 
 /** A made server that hasn't answered in this many runs and for this long is given up. */
 const FIRST_BOOT = { runs: 15, seconds: 900 };
+
+/** Reads the clock again; with workers this is also what the controller does after its lock. */
+export const READ_CLOCK_FN = `read_clock() {
+  NOW_PAIR=$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')
+  NOW_ISO=\${NOW_PAIR% *}
+  NOW_SEC=\${NOW_PAIR#* }
+  case "$NOW_SEC" in ''|*[!0-9]*) echo "autoscale: date -u +%s failed" >&2; exit 2 ;; esac
+  NOW_MS="\${NOW_SEC}000"
+}
+`;
+
+/**
+ * Before the app's lock, in every run: the created servers follow what `app` runs, which can take
+ * minutes, and the image and files of a copy about to start get there. It looks for itself whether
+ * the app is stopped or held, so it also runs while the controller only waits (a canary, paused
+ * deploys).
+ */
+export const POOL_ROUND = `# The copies on created servers follow the release and the settings of this server (feature 100).
+CREATED_COPIES="\${OPSCREW_CREATED_COPIES:-${CREATED_COPIES_SCRIPT}}"
+${READ_CLOCK_FN}
+if [ "\${OPSCREW_POOL:-no}" = yes ]; then
+  rm -f "\${CTRL_DIR:?}/${CREATED_ROUND_FILE}"
+  sh "$CREATED_COPIES" "$APP" round ${CREATED_ROUND_SEC} < /dev/null >/dev/null 2>&1 &
+  _pr_pid=$!
+  _pr_sec=0
+  while kill -0 "$_pr_pid" 2>/dev/null; do
+    sleep 1
+    _pr_sec=$((_pr_sec + 1))
+    # A long one isn't taken for a controller that stopped.
+    if [ $((_pr_sec % 240)) -eq 0 ]; then mark_run 0 || true; fi
+  done
+  wait "$_pr_pid" || true
+  read_clock
+fi
+
+`;
+
+/** Right after the lock: a new recipe came meanwhile, so this run ends and the next one reads it. */
+export const POOL_AFTER_LOCK = `[ "$(sha_of "$RECIPE_FILE")" = "$EXPECTED_RECIPE_SHA" ] || exit 0
+
+`;
+
+/** What `copy_ssh` checks a server's host key against: a created one's own file, by its id. */
+export const POOL_HOST_KEYS = `  _cs_hosts=$KNOWN_HOSTS _cs_check=yes
+  if [ "\${OPSCREW_POOL:-no}" = yes ]; then
+    _cs_id=$(printf 'copies\\n%s\\n%s\\nslots\\n%s\\n' "$COPIES_TABLE" "\${WORKER_SERVERS:-}" "$SLOTS" | ADDR="$_cs_addr" awk '
+      $0 == "copies" || $0 == "slots" { part = $0; next }
+      part == "copies" && $2 == ENVIRON["ADDR"] { name = $1 }
+      part == "slots" && $1 == name { print $3; exit }')
+    case "$_cs_id" in "" | - | .* | *[!A-Za-z0-9._-]*) return 1 ;; esac
+    mkdir -p "$CTRL_DIR/${CREATED_HOSTS_DIR}"
+    _cs_hosts="$CTRL_DIR/${CREATED_HOSTS_DIR}/$_cs_id" _cs_check=accept-new
+  fi
+`;
 
 /** Before any copy is looked at: both files, and what every later step says and asks with. */
 export const POOL_SETUP = `# Servers on demand (feature 100): opscrew-pool@<app> makes and deletes them. What it has is in
@@ -34,7 +99,8 @@ WANTED_FILE="$CTRL_DIR/${POOL_WANTED_FILE}"
 SLOTS="" WORDS="" WORDS_KNOWN=no WANTED="" POOL_BUSY=no LEFT_SERVERS="" POOL_HINT=""
 SLOT="" SLOT_ID="" WORD="" WORD_ID="" WORD_AT="" WORD_TRIES=""
 WEB_GONE="" WEB_LEFT="" WEB_READY="" WEB_SPARE="" WEB_NONE=""
-WORKER_FREE="" WORKER_NONE="" WORKER_LEFT=""
+WORKER_FREE="" WORKER_NONE="" WORKER_LEFT="" REPLACED=no REPLACING=no
+ROUND="" FOUND="" FOUND_WHY=""
 
 read_slots() {
   SLOTS=$(awk '${SLOTS_AWK}' "$SLOTS_FILE" 2>/dev/null) || { SLOTS=""; return 1; }
@@ -50,6 +116,13 @@ word_of() { # server; what pool.wanted said of it before this run
   IFS=' ' read -r _so_name WORD WORD_ID WORD_AT WORD_TRIES <<EOL
 $(line_of "$WORDS" "$1")
 EOL
+}
+# FOUND: what this run's round found of server $1, by the id that pool.slots has (./created-copies).
+round_of() {
+  IFS=' ' read -r _so_name _ro_id FOUND FOUND_WHY <<EOL
+$(line_of "$ROUND" "$1")
+EOL
+  if [ "$_ro_id" != "$SLOT_ID" ]; then FOUND="" FOUND_WHY=""; fi
 }
 unwant() { WANTED=$(printf '%s\\n' "$WANTED" | TARGET="$1" awk 'NF && $1 != ENVIRON["TARGET"]'); }
 want() { # server, the rest of its line
@@ -106,7 +179,26 @@ pool_look() {
 pool_seen() {
   SEEN=$2
   [ "$POOL" = yes ] || return 0
+  round_of "$1"
+  if [ "$FOUND" = out ]; then
+    append_action "refused-state" "What runs on $1 isn't on the release and the settings that app runs, so it gets no requests and no jobs. $FOUND_WHY It is tried again every minute." "" true "$EXPECTED_RECIPE_SHA"
+  fi
+  case "$2:$FOUND:$WORD" in
+    silent:gone:new | *:gone:failed) ;;
+    silent:gone:* | stopped:gone:*)
+      # It holds nothing, and what may run there is not what app runs: it goes at once.
+      SEEN=off POOL_BUSY=yes LEFT_SERVERS="$LEFT_SERVERS $1"
+      want "$1" "failed $SLOT_ID"
+      if [ "$2" = silent ]; then _ps_why="hasn't answered for minutes, and it isn't on the release and the settings that app runs"; else _ps_why="was made before the last change of how such servers are made"; fi
+      log_action "scale-in" "The server $1 $_ps_why, so it is deleted. A new one is made when it is needed." "" false "$EXPECTED_RECIPE_SHA"
+      return 0 ;;
+  esac
   case "$2:$WORDS_KNOWN:$WORD" in
+    stopped:yes:failed | running:yes:failed)
+      # Given up by its id: it goes, also when it answers again before it is deleted.
+      if [ "$WORD_ID" = "$SLOT_ID" ]; then SEEN=off POOL_BUSY=yes LEFT_SERVERS="$LEFT_SERVERS $1"; want "$1" "failed $SLOT_ID"
+      elif [ "$2" = stopped ]; then unwant "$1"
+      else want "$1" used; fi ;;
     stopped:*) unwant "$1" ;;
     silent:yes:) SEEN=off ;;
     silent:yes:new | silent:yes:failed)
@@ -116,7 +208,8 @@ pool_seen() {
       if [ "$WORD" = failed ] || [ "$WORD_ID" != "$SLOT_ID" ]; then WORD_AT="" WORD_TRIES=0; fi
       if [ -z "$WORD_AT" ] || [ "$WORD_AT" -gt "$NOW_SEC" ]; then WORD_AT=$NOW_SEC; fi
       WORD_TRIES=$((WORD_TRIES + 1))
-      if [ "$WORD_TRIES" -ge ${FIRST_BOOT.runs} ] && [ $((NOW_SEC - WORD_AT)) -ge ${FIRST_BOOT.seconds} ]; then
+      # Not while this server's own private network is what doesn't work.
+      if [ "$WORD_TRIES" -ge ${FIRST_BOOT.runs} ] && [ $((NOW_SEC - WORD_AT)) -ge ${FIRST_BOOT.seconds} ] && [ "$FOUND" = gone ]; then
         want "$1" "failed $SLOT_ID"
       else
         want "$1" "new $SLOT_ID $WORD_AT $WORD_TRIES"
@@ -167,6 +260,8 @@ if [ "$POOL" = yes ]; then
     exit 0
   fi
   if WORDS=$(awk '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null); then WORDS_KNOWN=yes; else WORDS=""; fi
+  # One that was cut short says nothing.
+  if [ "$(tail -n 1 "$CTRL_DIR/${CREATED_ROUND_FILE}" 2>/dev/null)" = end ]; then ROUND=$(sed '1d; $d' "$CTRL_DIR/${CREATED_ROUND_FILE}"); fi
 fi
 
 `;
@@ -195,8 +290,9 @@ while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
       UNREACHABLE_COPY="\${UNREACHABLE_COPY:-$_c_name}"
       if [ "$POOL" != yes ]; then break; fi ;;
     running)
-      case "$ACTIVE_LIST_FILE_PRESENT:$FILE_ACTIVE_SET" in
-        no:* | *" $_c_name "*) OBSERVED_ACTIVE="\${OBSERVED_ACTIVE:+$OBSERVED_ACTIVE }$_c_name" ;;
+      # Without a list, only one that surely runs what this server runs gets requests.
+      case "$ACTIVE_LIST_FILE_PRESENT:$POOL:$FOUND:$FILE_ACTIVE_SET" in
+        no:no:* | no:yes:current:* | no:yes:old:* | *" $_c_name "*) OBSERVED_ACTIVE="\${OBSERVED_ACTIVE:+$OBSERVED_ACTIVE }$_c_name" ;;
         *) WEB_LEFT="$WEB_LEFT $_c_name" ;;
       esac ;;
     stopped)
@@ -256,6 +352,20 @@ export const POOL_WEB_ACT = `_ask_for=""
 if [ "$DEC_ACTION" = scale-out ]; then _ask_for=$DEC_ENSURE; fi
 pool_forget "$WEB_NONE" "$_ask_for"
 
+# A server made before the last change of how such servers are made serves on, and goes in a quiet
+# moment, one at a time: its copy stops as in a scale-in, and the load asks for a new one.
+if [ "$POOL" = yes ] && [ "$REPLACED" = no ] && [ "$DEC_ACTION" = noop ] && [ -z "$WEB_LEFT$NEW_CPU_HOT_MS$NEW_MEM_HOT_MS" ] && { [ -z "$PREV_LAST_SCALE_MS" ] || [ $(( (NOW_MS - PREV_LAST_SCALE_MS) / 1000 )) -ge "$COOLDOWN_SEC" ]; }; then
+  for _ro_name in $OBSERVED_ACTIVE; do
+    slot_of "$_ro_name"
+    round_of "$_ro_name"
+    if [ "$FOUND" = old ]; then
+      REPLACING=yes DEC_ACTION=scale-in DEC_REMOVE=$_ro_name
+      DEC_REASON="The server $_ro_name was made before the last change of how such servers are made, so it goes. A new one is made when the load asks for it."
+      break
+    fi
+  done
+fi
+
 # A copy that runs without requests: its start never got healthy, or its stop failed. Its server costs
 # money, so it stops too, once the requests it may still have are over.
 stop_left() {
@@ -275,6 +385,23 @@ stop_left() {
 }
 
 `;
+
+/**
+ * Starts the copy on the server in `$<name>`: why it didn't start goes to `$<said>`, and a server
+ * without the image or the files counts as busy, since the next run's round sends them.
+ */
+function startCreated(name: string, code: string, said: string): string {
+  return `    if [ "$POOL" = yes ]; then
+      ${said}=$(sh "$CREATED_COPIES" "$APP" start "$${name}" < /dev/null 2>/dev/null 9>&-) || ${code}=$?
+      if [ "$${code}" = ${CREATED_NOT_PREPARED_EXIT} ]; then ${code}=${COPY_CONTROL_BUSY_EXIT}; fi
+      ${said}=\${${said}%.}
+    else
+`;
+}
+/** Opens the start of a web copy; the start on a server that stays and a `fi` follow. */
+export const POOL_WEB_START = startCreated("DEC_ENSURE", "_start_code", "_start_said");
+/** The same for a worker's copy. */
+export const POOL_WORKER_START = startCreated("1", "_sw_code", "_sw_said");
 
 /** In a scale-out of the web copies, before anything of it is written down. */
 export const POOL_WEB_CLAIM = `    if ! pool_claim "$DEC_ENSURE"; then
@@ -320,4 +447,26 @@ export const POOL_WORKER_LOOK = `  POOL_BUSY=no LEFT_SERVERS="" _ow_gone=no _ow_
 export const POOL_WORKER_ACT = `  _d_ask=""
   if [ "$(json_str "$_d_line" action)" = scale-out ]; then _d_ask=$(json_str "$_d_line" ensureCopy); fi
   pool_forget "$(free_of "$WORKER_NONE")" "$_d_ask"
+  if replace_worker; then put_worker; continue; fi
+`;
+
+/**
+ * A worker's server that an earlier first-boot file made goes in a quiet moment, one in a run: its
+ * copy ends its last job as in a scale-in, and the queue asks for a new one.
+ */
+export const POOL_WORKER_REPLACE = `replace_worker() {
+  if [ "$POOL" != yes ] || [ "$REPLACED" = yes ] || [ "$(json_str "$_d_line" action)" != noop ] || [ -n "$S_DRAIN" ] || [ "$S_SIDE" = high ] || server_left; then return 1; fi
+  if [ -n "$S_SCALED" ] && [ $(( (NOW_MS - S_SCALED) / 1000 )) -lt "$W_COOLDOWN" ]; then return 1; fi
+  for _rw_s in $(printf '%s' "$S_ACTIVE" | tr ',' ' '); do
+    slot_of "$_rw_s"
+    round_of "$_rw_s"
+    if [ "$FOUND" = old ]; then
+      REPLACED=yes REPLACING=yes
+      stop_worker "$_rw_s" "The server $_rw_s was made before the last change of how such servers are made, so worker \\"$W\\" stops there. A new one is made when the queue asks for it."
+      REPLACING=no
+      return 0
+    fi
+  done
+  return 1
+}
 `;

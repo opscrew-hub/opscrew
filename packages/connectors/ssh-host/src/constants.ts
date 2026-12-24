@@ -897,3 +897,6 @@ export const MAX_SCRIPT_BYTES = 100 * 1024;
  */
 export const HOSTNAME_RE =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
+
+/** Default copy proxy port on each remote copy server (`APP_COPY_PROXY_PORT`). */
+export const AUTOSCALE_COPY_PROXY_PORT = 18090;

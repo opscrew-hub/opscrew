@@ -606,6 +606,26 @@ export const DesiredPoolSchema = PoolRecipeSchema.omit({
   controller: true,
   app: true,
   environment: true,
+}).extend({
+  /** What makes each of them one of the app's (T10020). */
+  created: z.strictObject({
+    /** The app's WireGuard interface on `app`. */
+    interface: z.string().regex(/^wg-opscrew\d{1,5}$/),
+    /** Their first-boot file, in which `app` fills in `CREATED_BOOT_FIELDS`. */
+    firstBoot: z.string().min(1),
+    servers: z
+      .array(
+        z.strictObject({
+          name: ServerNameSchema,
+          address: z.string().regex(/^\d{1,3}(?:\.\d{1,3}){3}$/),
+          /** `app`, or a worker's name. */
+          service: z.string().regex(/^[a-z][a-z0-9-]*$/),
+        }),
+      )
+      .min(1),
+    /** Public keys of theirs that are given up: `app` makes new ones (`opscrew rotate network`). */
+    retiredKeys: z.array(z.string().regex(/^[A-Za-z0-9+/]{43}=$/)).optional(),
+  }),
 });
 export type DesiredPool = z.infer<typeof DesiredPoolSchema>;
 

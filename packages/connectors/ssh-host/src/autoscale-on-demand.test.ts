@@ -20,6 +20,7 @@ import {
   planAutoscale,
   renderAutoscaleScript,
 } from "./autoscale";
+import { CREATED_COPIES_SCRIPT } from "./created-copies";
 import { type DesiredAutoscale, DesiredAutoscaleSchema, type DesiredPool } from "./types";
 
 const SLOW = 900_000;
@@ -27,7 +28,15 @@ const SLOW = 900_000;
 function poolOf(...names: string[]): DesiredPool {
   const { schemaVersion, controller, app, environment, ...pool } = RECIPE;
   const [slot] = pool.slots;
-  return { ...pool, slots: names.map((name) => ({ ...slot, name }) as PoolRecipe["slots"][0]) };
+  return {
+    ...pool,
+    slots: names.map((name) => ({ ...slot, name }) as PoolRecipe["slots"][0]),
+    created: {
+      interface: "wg-opscrew4",
+      firstBoot: "#cloud-config\n",
+      servers: names.map((name, i) => ({ name, address: `10.99.0.${12 + i}`, service: "app" })),
+    },
+  };
 }
 
 const WEB_POOL = {
@@ -116,8 +125,23 @@ class Pool {
   get copies(): string[] {
     return (this.file("active-copies") ?? "").split("\n").filter((line) => line !== "");
   }
+  /** Web copies that run what `app` runs. */
   runs(...names: string[]): void {
     for (const name of names) this.fleet.write(name, "true\n");
+    this.stamped(...names);
+  }
+  /** Copies that `app` last saw on its own release. */
+  stamped(...names: string[]): void {
+    for (const name of names) this.fleet.write(`stamped-${name}`, "");
+  }
+  /** What the round before the lock finds of a server, whatever it is; undefined: what it sees. */
+  found(name: string, verdict?: string): void {
+    if (verdict !== undefined) this.fleet.write(`found-${name}`, `${verdict}\n`);
+    else rmSync(join(this.fleet.root, `found-${name}`), { force: true });
+  }
+  has(what: string, yes = true, text = ""): void {
+    if (yes) this.fleet.write(what, text);
+    else rmSync(join(this.fleet.root, what), { force: true });
   }
   silent(name: string, silent = true): void {
     if (silent) this.fleet.write(`silent-${name}`, "");
@@ -307,6 +331,7 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
     async () => {
       const pool = await Pool.create(web(), { "web-2": "ready 12" });
       pool.silent("web-2");
+      pool.found("web-2", "gone");
       // A clock that was put forward: the time alone gives nothing up.
       pool.says(`web-2 new 12 ${T0 - 7200} 3`);
       pool.fleet.run(0);
@@ -325,6 +350,13 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
       pool.slots({ "web-2": "waiting 12" });
       pool.fleet.run(240);
       expect(pool.wanted).toEqual([]);
+      // Nor while the private network of `app` itself doesn't work.
+      pool.found("web-2", "silent");
+      pool.says(`web-2 new 12 ${T0 - 7200} 40`);
+      pool.slots({ "web-2": "ready 12" });
+      pool.fleet.run(270);
+      expect(pool.wanted).toEqual([`web-2 new 12 ${T0 - 7200} 41`]);
+      pool.found("web-2", "gone");
       // The next one under this name counts from its own first look.
       pool.says("web-2 failed 12");
       pool.slots({ "web-2": "ready 14" });
@@ -828,12 +860,172 @@ describe.runIf(SH_AVAILABLE)("workers' copies on servers made on demand", () => 
     async () => {
       const pool = await Pool.create(workers(), { "w-2": "ready 12", "w-3": "ready 13" });
       pool.says("w-2 used", "w-3 used");
+      pool.stamped("w-2");
       pool.silent("w-2");
       for (const at of [0, 300]) {
         expect(pool.fleet.run(at)).toEqual([]);
         expect(pool.wanted).toEqual(["w-2 used"]);
       }
       expect([pool.said, pool.mark]).toEqual([["refused-state!"], "refused"]);
+    },
+    SLOW,
+  );
+});
+
+describe.runIf(SH_AVAILABLE)("the release and the settings of created copies", () => {
+  it(
+    "has every copy brought up to date before it takes the app's lock, also while it only waits",
+    async () => {
+      const pool = await Pool.create(web(), { "web-2": "ready 12" });
+      pool.fleet.run(0);
+      expect(pool.fleet.read("rounds")).toBe("round 600\n");
+      for (const file of ["apps/shop/.controllers/paused", "locked"]) {
+        pool.has(file, true, "{}");
+        pool.fleet.run(60);
+        pool.has(file, false);
+      }
+      expect(pool.fleet.read("rounds")).toBe("round 600\n".repeat(3));
+      // It took minutes, and a new recipe was approved meanwhile: the next run reads that one.
+      const { root } = pool.fleet;
+      const recipe = `${posix(root)}/apps/shop/.controllers/autoscale.json`;
+      pool.has(
+        "in-round.sh",
+        true,
+        `echo ${T0 + 500} > '${posix(root)}/now'; echo >> '${recipe}'\n`,
+      );
+      pool.cpu(95);
+      expect(pool.fleet.run(120)).toEqual([]);
+      expect([pool.wanted, pool.said]).toEqual([[], []]);
+      pool.has("in-round.sh", true, `echo ${T0 + 900} > '${posix(root)}/now'\n`);
+      pool.fleet.run(180);
+      expect(pool.fleet.state).toMatchObject({ lastScaleAtMs: (T0 + 900) * 1000 });
+    },
+    SLOW,
+  );
+
+  it(
+    "starts a copy once its image and files are there, and says why one didn't start",
+    async () => {
+      const pool = await Pool.create(web(), { "web-2": "ready 12" });
+      pool.cpu(95);
+      pool.has("unprepared-web-2");
+      expect(pool.fleet.run(0)).toEqual(["unprepared web-2"]);
+      // The next run's round sends them: this wasn't an attempt.
+      expect([pool.wanted, pool.copies, pool.said]).toEqual([["web-2 used"], [], []]);
+      expect(pool.fleet.state).not.toHaveProperty("lastScaleAtMs");
+      pool.has("unprepared-web-2", false);
+      pool.has("broken-web-2", true, "The new version did not pass its health check.\n");
+      expect(pool.fleet.run(60)).toEqual([]);
+      expect([pool.copies, pool.said]).toEqual([[], ["refused-state!"]]);
+      expect(pool.fleet.actions[0]?.reason).toContain(
+        "Starting copy web-2 failed: The new version did not pass its health check.",
+      );
+      const worker = await Pool.create(workers(), { "w-2": "ready 12" });
+      worker.fleet.backlog("mailer", "echo 50");
+      worker.has("unprepared-w-2");
+      expect(worker.fleet.run(0)).toEqual(["unprepared w-2"]);
+      expect(worker.said).toEqual([]);
+      worker.has("unprepared-w-2", false);
+      worker.has("broken-w-2", true, "Docker didn't start it.\n");
+      worker.fleet.run(60);
+      expect(worker.fleet.actions.at(-1)?.reason).toContain("failed: Docker didn't start it.");
+    },
+    SLOW,
+  );
+
+  it(
+    "gives requests only to a copy on the current release when the list of those that serve is lost",
+    async () => {
+      const pool = await Pool.create(web(), { "web-2": "ready 12", "web-3": "ready 13" });
+      pool.says("web-2 used", "web-3 used");
+      pool.runs("web-2", "web-3");
+      pool.found("web-3", "out its files didn't get there.");
+      pool.fleet.run(0);
+      expect(pool.copies).toEqual(["web-2"]);
+      expect(pool.said).toContain("refused-state!");
+      expect(pool.fleet.actions[0]?.reason).toContain("web-3 isn't on the release");
+      expect(pool.fleet.actions[0]?.reason).toContain("its files didn't get there.");
+    },
+    SLOW,
+  );
+
+  it(
+    "gives up a server at once that is silent for minutes on another release, and asks for a new one",
+    async () => {
+      const pool = await Pool.create(web(true), { "web-2": "ready 12", "w-2": "ready 14" });
+      pool.says("web-2 used", "w-2 used");
+      pool.runs("web-2");
+      pool.fleet.write("apps/shop/.controllers/active-copies", "");
+      pool.fleet.set("w-2", "mailer", 1);
+      pool.fleet.write("apps/shop/.controllers/active-workers/mailer", "app\nw-2\n");
+      for (const name of ["web-2", "w-2"]) {
+        pool.silent(name);
+        pool.found(name, "silent");
+      }
+      pool.fleet.run(0);
+      expect(pool.wanted.toSorted()).toEqual(["w-2 used", "web-2 used"]);
+      for (const name of ["web-2", "w-2"]) pool.found(name, "gone");
+      pool.fleet.run(60);
+      expect(pool.wanted.toSorted()).toEqual(["w-2 failed 14", "web-2 failed 12"]);
+      const reasons = pool.fleet.actions.map((action) => String(action.reason));
+      for (const name of ["web-2", "w-2"]) {
+        expect(
+          reasons.filter((r) => r.startsWith(`The server ${name} hasn't answered`)),
+        ).toHaveLength(1);
+      }
+      // They answer again before they are deleted: they go all the same, and nothing starts there.
+      for (const name of ["web-2", "w-2"]) {
+        pool.silent(name, false);
+        pool.found(name);
+      }
+      expect(pool.fleet.run(120)).toEqual([]);
+      expect(pool.wanted.toSorted()).toEqual(["w-2 failed 14", "web-2 failed 12"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "replaces a server that an earlier first-boot file made in a quiet moment, one at a time",
+    async () => {
+      const desired = web();
+      const pool = await Pool.create(desired, { "web-2": "ready 12", "web-3": "ready 13" });
+      pool.says("web-2 used", "web-3 used");
+      pool.runs("web-2", "web-3");
+      pool.fleet.write("apps/shop/.controllers/active-copies", "web-2\nweb-3\n");
+      for (const name of ["web-2", "web-3"]) pool.found(name, "old");
+      pool.cpu(95);
+      expect(pool.fleet.run(0)).toEqual([]);
+      pool.cpu(50);
+      expect(pool.fleet.run(60)).toEqual(["edge upstreams", "stop web-2"]);
+      expect(pool.copies).toEqual(["web-3"]);
+      expect(pool.fleet.actions.at(-1)?.reason).toContain("made before the last change");
+      // Stopped and made by the earlier file: it goes, and nothing starts there again.
+      pool.found("web-2", "gone");
+      expect(pool.fleet.run(120)).toEqual([]);
+      expect(pool.wanted).toEqual(["web-2 failed 12", "web-3 used"]);
+      pool.slots({ "web-2": "waiting 12", "web-3": "ready 13" });
+      expect(pool.fleet.run(180)).toEqual([]);
+      expect(pool.fleet.run(420)).toEqual(["edge upstreams", "stop web-3"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "ends a worker's last job on such a server, also when the recipe keeps that many",
+    async () => {
+      const pool = await Pool.create(workers([{ copies: ["w-2", "w-3"], minCopies: 2 }]), {
+        "w-2": "ready 12",
+      });
+      pool.says("w-2 used");
+      pool.fleet.set("w-2", "mailer", 1);
+      pool.fleet.write("apps/shop/.controllers/active-workers/mailer", "app\nw-2\n");
+      pool.found("w-2", "old");
+      expect(pool.fleet.run(0)).toEqual(["stop w-2 mailer"]);
+      expect(pool.fleet.actions.at(-1)?.reason).toContain("made before the last change");
+      pool.fleet.set("w-2", "mailer", 0);
+      pool.found("w-2", "gone");
+      pool.fleet.run(60);
+      expect(pool.wanted).toContain("w-2 failed 12");
     },
     SLOW,
   );
@@ -878,7 +1070,10 @@ class Both {
       const up = server?.ready === true && this.answers !== undefined && age >= this.answers;
       this.pool.silent(name, !up);
       // A new server has no copy yet.
-      if (server === undefined) this.pool.fleet.write(name, "false\n");
+      if (server === undefined) {
+        this.pool.fleet.write(name, "false\n");
+        this.pool.has(`stamped-${name}`, false);
+      }
       if (this.pool.fleet.read(name) === "true\n") this.world.serving.add(name);
       else this.world.serving.delete(name);
     }
@@ -1032,7 +1227,7 @@ describe("the controller of a pool on demand in a host plan", () => {
       const step = plan.steps[1];
       if (step === undefined) throw new Error("no step");
       expect(step.params).toMatchObject({
-        onDemand: true,
+        onDemand: "wg-opscrew4",
         scriptVersion: AUTOSCALE_POOL_SCRIPT_VERSION,
       });
       const scripts = autoscaleStepScripts(step);
@@ -1043,7 +1238,13 @@ describe("the controller of a pool on demand in a host plan", () => {
       const script = files[0]?.toString("utf8") ?? "";
       expect(shSyntax(script)).toEqual({ ok: true, stderr: "" });
       expect(script).toContain(`version ${AUTOSCALE_POOL_SCRIPT_VERSION}\n`);
-      expect(files[4]?.toString("utf8")).toContain("\nEnvironment=OPSCREW_POOL=yes\n");
+      const dropIn = files[4]?.toString("utf8");
+      expect(dropIn).toContain("\nEnvironment=OPSCREW_POOL=yes\n");
+      // Root says whether the private network works, before every run, and never stops one.
+      expect(dropIn).toContain(
+        `\nExecStartPre=+-/bin/sh ${CREATED_COPIES_SCRIPT} shop tunnel wg-opscrew4\n`,
+      );
+      expect(dropIn).toContain("\nTimeoutStartSec=2700\n");
       expect(files[6]?.toString("utf8")).toBe(autoscaleRecipeText("shop", each));
     }
   });
@@ -1061,7 +1262,7 @@ describe("the controller of a pool on demand in a host plan", () => {
           copyKeySha256: desired.copyKeySha256,
           nodeImage: desired.nodeImage,
           workers: true,
-          pool,
+          ...(pool ? { pool: { interface: "wg-opscrew4" } } : {}),
         }),
       );
     const facts = (pool: boolean) => ({

@@ -468,11 +468,15 @@ export const AutoscaleFactsSchema = z.object({
       timer: z.object({ enabled: z.boolean(), active: z.boolean() }),
     }),
   ),
-  /** The program for servers on demand: every file of it that is there, and the apps whose timer is on. */
+  /**
+   * The program for servers on demand: every file of it that is there, the apps whose timer is on, and
+   * by app and server the public key of each server that `app` made a key and a first-boot file for.
+   */
   pool: z
     .object({
       files: z.record(z.string(), HashedFileSchema),
       timers: z.record(z.string(), z.boolean()),
+      keys: z.record(z.string(), z.record(z.string(), z.string())),
     })
     .optional(),
 });

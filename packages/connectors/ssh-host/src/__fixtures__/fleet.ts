@@ -253,6 +253,7 @@ export class Fleet {
 esac`,
     );
     const servers = [...(this.desired.workers?.servers ?? []), ...this.web];
+    if (this.pool) this.createdCopies();
     // A copy on demand runs from its start to its stop; the other tests say themselves what runs.
     const keep = (running: boolean) => (this.pool ? `; echo ${running} > "$R/$s"` : "");
     this.shim(
@@ -268,6 +269,9 @@ case "$cmd" in
 esac
 w=\${cmd#* }
 # A deploy at work there: "busy-<server>" holds how often it still says so.
+case "$cmd" in start* | worker-start*)
+  if [ ${this.pool ? "yes" : "no"} = yes ]; then echo "$cmd by ssh on $s" >> "$R/events"; exit 2; fi ;;
+esac
 case "$cmd" in start* | worker-start* | worker-stop*)
   if [ -f "$R/busy-$s" ]; then
     echo "busy $s" >> "$R/events"
@@ -293,6 +297,63 @@ esac`,
     );
   }
 
+  /**
+   * What `./created-copies` says and does here. A copy is on `app`'s release once it was started
+   * (`stamped-<server>`), and another one is given up after three silent minutes. `found-<server>`
+   * says something else of it. `start` ends with 3 while `unprepared-<server>` is there, and with 4 and
+   * the text of `broken-<server>`.
+   */
+  private createdCopies(): void {
+    const scaled = this.desired.workers?.policy.workers ?? [];
+    const works = scaled.flatMap((w) => w.copies.map((name) => `${name}) w=${w.worker} ;;`));
+    this.write(
+      "created-copies.sh",
+      `R='${posix(this.root)}'
+C="$R/apps/$1/.controllers"
+now=$(cat "$R/now")
+case "$2" in
+  round)
+    echo "round $3" >> "$R/rounds"
+    if [ -f "$R/in-round.sh" ]; then sh "$R/in-round.sh"; fi
+    { echo "round $now"
+      sed '1d; $d' "$C/pool.slots" 2>/dev/null | while read -r s state id rest; do
+        case "$state" in ready | spare | down) ;; *) continue ;; esac
+        up=$(cat "$R/$s" 2>/dev/null || echo false)
+        for on in "$R/on/$s"/*; do if [ -f "$on" ] && [ "$(cut -d ' ' -f 1 "$on")" -gt 0 ]; then up=true; fi; done
+        if [ -f "$R/found-$s" ]; then v=$(cat "$R/found-$s")
+        elif [ ! -f "$R/silent-$s" ]; then
+          rm -f "$R/mute-$s"
+          if [ "$up" = true ]; then v=current; else v=stopped; fi
+        elif [ -f "$R/stamped-$s" ]; then v=silent
+        else
+          [ -f "$R/mute-$s" ] || echo "$now" > "$R/mute-$s"
+          v=silent
+          if [ $((now - $(cat "$R/mute-$s"))) -ge 180 ]; then v=gone; fi
+        fi
+        echo "$s $id $v"
+      done
+      echo end
+    } > "$C/created.round" ;;
+  start)
+    s=$3 w=""
+    case "$s" in ${works.join(" ")} esac
+    if [ -f "$R/busy-$s" ]; then
+      echo "busy $s" >> "$R/events"
+      left=$(cat "$R/busy-$s")
+      if [ "$left" -gt 1 ]; then echo $((left - 1)) > "$R/busy-$s"; else rm "$R/busy-$s"; fi
+      exit 75
+    fi
+    if [ -f "$R/refuse-$s" ]; then exit 1; fi
+    if [ -f "$R/unprepared-$s" ]; then echo "unprepared $s" >> "$R/events"; exit 3; fi
+    if [ -f "$R/broken-$s" ]; then cat "$R/broken-$s"; exit 4; fi
+    echo "start $s\${w:+ $w}" >> "$R/events"
+    : > "$R/stamped-$s"
+    if [ -n "$w" ]; then mkdir -p "$R/on/$s"; echo "1 0" > "$R/on/$s/$w"; else echo true > "$R/$s"; fi ;;
+esac
+`,
+    );
+  }
+
   /** One run of the timer, `at` seconds after the first; returns the events it added. */
   run(at: number, expectStatus = 0): string[] {
     this.write("now", `${T0 + at}\n`);
@@ -312,7 +373,12 @@ esac`,
         OPSCREW_BUNDLE_SHA256: CONTROLLER_DECISION_SHA256,
         OPSCREW_COPY_KEY_SHA256: this.desired.copyKeySha256,
         OPSCREW_NODE_IMAGE: NODE_IMAGE,
-        ...(this.pool ? { OPSCREW_POOL: "yes" } : {}),
+        ...(this.pool
+          ? {
+              OPSCREW_POOL: "yes",
+              OPSCREW_CREATED_COPIES: posix(join(this.root, "created-copies.sh")),
+            }
+          : {}),
       },
     });
     expect({ status: res.status, stderr: res.stderr, stdout: res.stdout }).toEqual({
