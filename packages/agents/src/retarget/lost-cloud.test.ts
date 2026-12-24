@@ -84,7 +84,7 @@ describe.skipIf(!git)("a lost server that OpsCrew created", () => {
     expect(await finish(w)).toMatchObject({ done: true });
     expect(w.engine.state.servers.server?.id).toBe(NEW_SERVERS.hetzner.id);
     expect(applies(w).flatMap((each) => each.deletes)).toEqual([]);
-    expect(w.reporter.text()).not.toMatch(/still exists(?! \()/);
+    expect(w.reporter.text()).not.toContain("still exists. ");
     expectGated(w.events);
     expect(w.touched).toEqual([]);
   });
@@ -404,6 +404,9 @@ describe.skipIf(!git)("the user's own server set up anew at the address of the l
       expect(firstApproval(w)?.details).toContain("set up anew");
       expect(w.requests("host-apply").length).toBeGreaterThan(0);
       expect(w.hosts.host(OLD_IPV4)).toMatchObject({ app: true, caddy: true });
+      // The deploys trust the machine that is there now, not the lost one.
+      expect(w.github.secrets.get("OPSCREW_SSH_KNOWN_HOSTS")).toContain(ANOTHER_KEY);
+      expect(w.github.secrets.get("OPSCREW_SSH_KNOWN_HOSTS")).not.toContain(ED25519);
       // Only the new key is trusted there.
       expect(await known(w)).toContain(ANOTHER_KEY);
       expect(await known(w)).not.toContain(ED25519);

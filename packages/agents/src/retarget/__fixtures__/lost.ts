@@ -121,7 +121,11 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   await writeArtifact("plan", h.paths.files.plan, plan);
 
   // What this computer keeps of the deployment.
-  const address: ServerAddress = { ipv4: OLD_IPV4 };
+  const { ipv6 } = h.engine.state.servers.server ?? {};
+  const address: ServerAddress = {
+    ipv4: OLD_IPV4,
+    ...(isCloudProvider(from) && ipv6 !== undefined ? { ipv6 } : {}),
+  };
   await updateServerAddresses(h.paths, (current) => ({
     ...current,
     deployment: address,

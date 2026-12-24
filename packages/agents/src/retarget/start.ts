@@ -50,7 +50,7 @@ import { recordOwnServerAnswers } from "../interview/own-server";
 import { recordPortainerAnswers } from "../interview/portainer";
 import type { NetworkHostFacts } from "../network";
 import { providerProfile, VPS_PROVIDERS, vpsConnector } from "../providers";
-import { readRequirements, requireStorageKey } from "../provision";
+import { forgetDeploySecretsServer, readRequirements, requireStorageKey } from "../provision";
 import { requireNoCloudflareMove } from "../provision/guard";
 import {
   boundHostAdapter,
@@ -1406,6 +1406,8 @@ export async function startMove(
         );
       }
     }
+    // A new side at the lost server's address needs them stored again, with its own host key.
+    if (lost !== undefined) await forgetDeploySecretsServer(deps);
     // The sides' addresses go to the local state, never into opscrew/plan.yaml.
     await startMoveServers(deps, session.servers);
     await saveMove(session, {
