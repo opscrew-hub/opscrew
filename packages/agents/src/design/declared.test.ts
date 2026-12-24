@@ -667,7 +667,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
   it("keeps a declared app's typed writableConfigs unchanged in the plan (FR-8942)", async () => {
     const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
     const typed = {
-      path: "serverfiles/armarserver_config.json",
+      path: "armarserver_config.json",
       format: "json",
       fields: [
         { pointer: "/game/name", access: "read-write", type: "string", maxLength: 64 },
@@ -677,7 +677,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       ],
       requireStopped: true,
     };
-    const legacy = { path: "serverfiles/server.cfg", allowedKeys: ["maxplayers"] };
+    const legacy = { path: "server.cfg", allowedKeys: ["maxplayers"] };
     await writeDeclared(
       deps.paths.files.declared,
       [
@@ -696,6 +696,128 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     expect(plan.gameServer?.agent?.writableConfigs).toEqual([typed, legacy]);
     const saved = await readArtifact("plan", deps.paths.files.plan);
     expect(saved.gameServer?.agent?.writableConfigs).toEqual([typed, legacy]);
+  });
+
+  describe("game.writableConfigs (#559)", () => {
+    const FILE = { path: "server.cfg", allowedKeys: ["motd"] };
+    const OTHER = { path: "other.cfg", allowedKeys: ["maxplayers"] };
+    /** The agent of a user's own choosing, with bounds the declaration never names. */
+    const AGENT = {
+      enabled: true,
+      console: "linuxgsm" as const,
+      dataDir: "island",
+      appDataPath: "/island",
+      allowedActions: ["status" as const, "restart" as const, "world-backup" as const],
+      worldDir: "world",
+      backupLimits: { dir: "copies", maxCount: 3, minFreeDiskMb: 1024 },
+      query: { protocol: "a2s" as const, port: 17777 },
+    };
+
+    /** Designs a native game with `writableConfigs` declared (or left out), over the last plan. */
+    async function nativeDesigns() {
+      const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+      const design = async (writableConfigs?: unknown[]) => {
+        await writeDeclared(
+          deps.paths.files.declared,
+          JSON.stringify({
+            schemaVersion: 1,
+            game: {
+              runtime: "linuxgsm",
+              linuxgsm: { serverScript: "valheimserver" },
+              ...(writableConfigs === undefined ? {} : { writableConfigs }),
+            },
+          }),
+        );
+        return (await runDesign(deps, { catalog: euCatalog() })).plan;
+      };
+      const planWith = async (agent: object) => {
+        const plan = await design();
+        await writeArtifact("plan", deps.paths.files.plan, {
+          ...plan,
+          gameServer: { ...plan.gameServer, agent } as typeof plan.gameServer,
+        });
+      };
+      return { deps, design, planWith };
+    }
+
+    it("creates an agent that allows only status and config-edit in a plan without one", async () => {
+      const { deps, design } = await nativeDesigns();
+      const first = await design([FILE]);
+      expect(first.gameServer?.agent).toEqual({
+        enabled: true,
+        console: "linuxgsm",
+        dataDir: "data",
+        appDataPath: "/game-data",
+        allowedActions: ["status", "config-edit"],
+        writableConfigs: [FILE],
+      });
+      const written = await readFile(deps.paths.files.plan, "utf8");
+      expect(await design([FILE])).toEqual(first);
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(written);
+    });
+
+    it("creates nothing from an empty list, in a fresh plan or a later one", async () => {
+      const { design } = await nativeDesigns();
+      expect((await design([])).gameServer).not.toHaveProperty("agent");
+      expect((await design([])).gameServer).not.toHaveProperty("agent");
+    });
+
+    it("replaces the plan's list, adds config-edit and keeps every other bound", async () => {
+      const { design, planWith } = await nativeDesigns();
+      await planWith(AGENT);
+      const granted = {
+        ...AGENT,
+        allowedActions: [...AGENT.allowedActions, "config-edit"],
+        writableConfigs: [FILE, OTHER],
+      };
+      expect((await design([FILE, OTHER])).gameServer?.agent).toEqual(granted);
+      expect((await design([FILE, OTHER])).gameServer?.agent).toEqual(granted);
+      // A file the template no longer grants is gone.
+      const fewer = { ...granted, writableConfigs: [OTHER] };
+      expect((await design([OTHER])).gameServer?.agent).toEqual(fewer);
+      // Left out, the plan's agent stays as it is.
+      expect((await design()).gameServer?.agent).toEqual(fewer);
+      // Empty, the list and config-edit are gone.
+      expect((await design([])).gameServer?.agent).toEqual(AGENT);
+      expect((await design([])).gameServer?.agent).toEqual(AGENT);
+    });
+
+    it("keeps status when an empty list takes the agent's only action", async () => {
+      const { design, planWith } = await nativeDesigns();
+      await planWith({ ...AGENT, allowedActions: ["config-edit"], writableConfigs: [FILE] });
+      expect((await design([])).gameServer?.agent).toEqual({
+        ...AGENT,
+        allowedActions: ["status"],
+      });
+    });
+
+    it("replaces a disabled agent with one that allows only status and config-edit", async () => {
+      const { design, planWith } = await nativeDesigns();
+      const disabled = { ...AGENT, enabled: false };
+      await planWith(disabled);
+      expect((await design([])).gameServer?.agent).toEqual(disabled);
+      expect((await design([FILE])).gameServer?.agent).toEqual({
+        enabled: true,
+        console: "linuxgsm",
+        dataDir: "data",
+        appDataPath: "/game-data",
+        allowedActions: ["status", "config-edit"],
+        writableConfigs: [FILE],
+      });
+    });
+
+    it("refuses grants the plan or the native agent can't take, leaving plan.yaml as it was", async () => {
+      const { deps, design, planWith } = await nativeDesigns();
+      await planWith(AGENT);
+      const before = await readFile(deps.paths.files.plan, "utf8");
+      await expect(design([{ ...FILE, path: "copies/server.cfg" }])).rejects.toThrow(
+        /backupLimits\.dir must not overlap writableConfigs\[0\]\.path/,
+      );
+      await expect(design([{ ...FILE, allowedKeys: ["max players"] }])).rejects.toThrow(
+        /config key/,
+      );
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+    });
   });
 
   it("refuses game.runtime: linuxgsm in opscrew/declared.yaml on a serverless target", async () => {
