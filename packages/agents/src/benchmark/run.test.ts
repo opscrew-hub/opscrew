@@ -28,10 +28,14 @@ import {
   resumeBenchmark,
   runBenchmark,
 } from "./run";
-import { hostKey, readBenchmarkStore, writeBenchmarkStore } from "./store";
+import { hostKey, type RootImageNote, readBenchmarkStore, writeBenchmarkStore } from "./store";
 
 const RUN = "0123456789ab";
-const ROOT_IMAGE = { server: "app", host: hostKey(SERVER_IPV4), image: SECOND_APP_ROOT_IMAGE };
+const ROOT_IMAGE: RootImageNote = {
+  server: "app",
+  host: hostKey(SERVER_IPV4),
+  image: SECOND_APP_ROOT_IMAGE,
+};
 const clock = { now: () => new Date(BENCHMARK_START * 1000) };
 
 async function world(answer?: () => boolean) {
@@ -354,7 +358,7 @@ describe("a benchmark", () => {
     const { deps, server, options } = await world();
     const older = `docker.io/library/caddy@sha256:${"1".repeat(64)}`;
     const elsewhere = { ...ROOT_IMAGE, host: hostKey("another server") };
-    const keep = (...rootImages: (typeof ROOT_IMAGE)[]) =>
+    const keep = (...rootImages: RootImageNote[]) =>
       writeBenchmarkStore(deps.paths, { pending: [], reports: [], rootImages });
     // Both were on this server before: the notes are of another server.
     server.images.add(SECOND_APP_ROOT_IMAGE).add(older);
