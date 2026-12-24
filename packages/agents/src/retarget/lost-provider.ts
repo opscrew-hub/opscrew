@@ -49,10 +49,12 @@ export async function askProvider(
     id: string | undefined;
     /** False once the move made a new server of that name there: only the id is the lost one's. */
     byName?: boolean | undefined;
+    /** Another server of the app than its own: its name at the provider. */
+    server?: string | undefined;
   },
 ): Promise<ProviderAnswer> {
   const { name, noun } = providerWords(provider);
-  const app = plan.app.name;
+  const app = lost.server ?? plan.app.name;
   const api = services.servers?.[provider] ?? vpsConnector(provider, deps).servers;
   if (api === undefined) {
     return {
@@ -64,7 +66,7 @@ export async function askProvider(
   try {
     const check = services.providers?.[provider];
     await checkProvider(deps, provider, check === undefined ? {} : { provider: check });
-    found = await api.findAppServers(app, [app]);
+    found = await api.findAppServers(plan.app.name, [app]);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     throw new OpsCrewError(

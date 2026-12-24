@@ -4,11 +4,13 @@ import {
   approveLaterHint,
   changesNothing,
   findSavedPlan,
+  giveUpExtraServer,
   HOST_KEY_FINGERPRINT,
   isRemovalLiftRequest,
   knownRecipients,
   mailRecordWords,
   mailServerRest,
+  moveInProgress,
   type PhaseDeps,
   type ProvisionOptions,
   type ProvisionResult,
@@ -53,6 +55,7 @@ import {
   FlagConfirmation,
   formatRequest,
   withAllowDowntime,
+  withServerLost,
   withServerRepair,
 } from "../approval";
 import type { CliContext } from "../context";
@@ -108,6 +111,10 @@ export interface InfraFlags {
   allowDowntime?: boolean;
   /** `--finish-move` (`provision` only): delete a moved service's old copy, and nothing else. */
   finishMove?: boolean;
+  /** `--server-lost <name>` (`provision` only): another server of the app is gone for good. */
+  serverLost?: string;
+  /** `--confirm-off <name>`: a machine at that server's address isn't it. */
+  confirmOff?: string;
   /** `--skip-other-apps-check`: go on without the look for other apps on the server. */
   skipOtherAppsCheck?: boolean;
   /** `--rotate-storage-key`: replace the saved object-storage key instead of reusing it. */
@@ -991,6 +998,69 @@ async function finishMoveCommand(ctx: CliContext, flags: InfraFlags): Promise<vo
   });
 }
 
+/**
+ * `opscrew provision --server-lost <name>`: makes sure that another server of the app than its own
+ * is gone, and forgets it once its name is typed, or given with `--approve <hash> --confirm <name>`
+ * in a script (`giveUpExtraServer`). A terminal then goes on with the ordinary run, which takes the
+ * server out of the deployment, unless a move is under way, which provision waits for.
+ */
+async function serverLostCommand(ctx: CliContext, flags: InfraFlags): Promise<void> {
+  const { serverLost, confirmOff, approve: _hash, confirm: _name, ...ordinary } = flags;
+  const name = serverLost?.trim() ?? "";
+  let goesOn = false;
+  let next = "opscrew provision";
+  await runPhaseCommand(ctx, async () => {
+    if (name === "") {
+      throw new OpsCrewError("INVALID_INPUT", "--confirm-off goes only with --server-lost.", {
+        hint: "Run `opscrew provision --server-lost <name> --confirm-off <name>` for a server that is gone for good, both times with its name.",
+      });
+    }
+    if (flags.planOnly === true || flags.finishMove === true) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `--server-lost asks whether that server is gone and forgets it after you type its name; it plans nothing by itself, so it does not go with ${flags.planOnly === true ? "--plan-only" : "--finish-move"}.`,
+        {
+          hint: `Run \`opscrew provision --server-lost ${name}\` first, then the other command without it.`,
+        },
+      );
+    }
+    const hashes = checkApproveFlags("provision", flags);
+    const environment = await chooseEnvironment(ctx, flags, "provision");
+    next = `opscrew provision${environment.flag}`;
+    const deps = createPhaseDeps(ctx, {
+      ai: false,
+      app: environment.app,
+      environment: environment.name,
+      approveHashes: hashes,
+      wrapApprovals: (base, clock) =>
+        withServerLost(
+          ctx,
+          { names: (flags.confirm ?? []).map((value) => value.trim()), hashes },
+          base,
+          clock,
+        ),
+    });
+    const { provision, retarget } = servicesOf(ctx);
+    await giveUpExtraServer(deps, {
+      name,
+      ...(confirmOff === undefined ? {} : { confirmOff: confirmOff.trim() }),
+      ...(flags.engine === undefined ? {} : { engine: flags.engine }),
+      services: { ...provision, ...retarget },
+    });
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    const moving = moveInProgress(plan) !== undefined || plan.cloudflareMove !== undefined;
+    goesOn = ctx.isInteractive && !moving;
+    if (goesOn) return;
+    printNextSteps(ctx, [
+      moving
+        ? `go on with the move; after it, run \`${next}\` to take that server out of the deployment.`
+        : `run \`${next}\` to take that server out of the deployment.`,
+    ]);
+  });
+  // An error, or a refusal, has set the exit code.
+  if (goesOn) await runInfraCommand(ctx, "provision", ordinary, runProvision);
+}
+
 /** What a run did in the user's Portainer: the stack plan's hash and whether it was applied. */
 function printPortainerOutcome(ctx: CliContext, result: ProvisionResult): void {
   const lines: string[] = [];
@@ -1080,6 +1150,14 @@ export function register(program: Command, ctx: CliContext): void {
       "Once a moved service runs on its new server: delete its old copy and its data on the server it left (asks for the service's name), and nothing else",
     )
     .option(
+      "--server-lost <name>",
+      "Another server of the app than its own (servers in opscrew/plan.yaml) is gone for good: once it is out of the plan, make sure of that, forget it after you type its name, and go on without it. For the app's own server: `opscrew retarget --to <target> --server-lost app`",
+    )
+    .option(
+      "--confirm-off <name>",
+      "With --server-lost: you know that the machine which answers at that server's address isn't your server, or that the server is gone where OpsCrew can't tell. OpsCrew says when it needs this",
+    )
+    .option(
       "--cancel-postgres-rebuild",
       "Restore the staged PostgreSQL release files and resume deployments after their reviewed rollback commit",
     )
@@ -1115,8 +1193,10 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .addOption(skipOtherAppsOption())
     .action((flags: InfraFlags) =>
-      flags.finishMove === true
-        ? finishMoveCommand(ctx, flags)
-        : runInfraCommand(ctx, "provision", flags, runProvision),
+      flags.serverLost !== undefined || flags.confirmOff !== undefined
+        ? serverLostCommand(ctx, flags)
+        : flags.finishMove === true
+          ? finishMoveCommand(ctx, flags)
+          : runInfraCommand(ctx, "provision", flags, runProvision),
     );
 }

@@ -58,6 +58,8 @@ export async function lookInState(
   deps: Pick<PhaseDeps, "paths" | "clock" | "redactor">,
   open: () => Promise<StateEngine>,
   provider: CloudProvider,
+  /** Another server of the app than its own: the module that holds it, `server_<name>`. */
+  extra?: string,
 ): Promise<StateLook> {
   const state = tfstateFile(deps.paths);
   if (!(await exists(state))) return { kind: "unknown" };
@@ -69,7 +71,9 @@ export async function lookInState(
     const server = held.find(
       (each) =>
         each.type !== "terraform_data" &&
-        /^module\.server(?:_previous)?\./.test(each.address) &&
+        (extra === undefined
+          ? /^module\.server(?:_previous)?\./.test(each.address)
+          : each.address.startsWith(`module.${extra}.`)) &&
         isServerOf(provider, each),
     );
     if (server === undefined) return { kind: "unknown" };

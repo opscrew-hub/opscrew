@@ -16,7 +16,7 @@ import {
 } from "../providers";
 import type { OwnServerServices } from "../provision/types";
 import { SshRemoteExec } from "./remote";
-import { ownServerReach, type SshReach, TUNNEL_DOWN_HINT } from "./server-address";
+import { extraLostWay, ownServerReach, type SshReach, TUNNEL_DOWN_HINT } from "./server-address";
 import {
   type OwnServerConnection,
   oldConnectionNotRecorded,
@@ -165,6 +165,8 @@ export interface LoginWords {
    * server's words (a second app's login checks the first app's pin): the message and the hint.
    */
   changedKey?: { message: string; hint: string };
+  /** What to do when the machine doesn't answer because it is gone for good: a sentence. */
+  gone?: string;
 }
 
 /** The words for the user's own server, whose login the interview records. */
@@ -523,6 +525,7 @@ export async function connectExtraServer(
         noun: `server ${name}`,
         fix: `\`opscrew design\` (remove ownServers.${name} from .opscrew/server.json first, so it asks again)`,
         missingKey: `Remove ownServers.${name} from .opscrew/server.json and run \`opscrew design\` again, giving the path of your private key (or \`agent\`).`,
+        gone: extraLostWay(name),
       },
       ...(reach !== undefined ? { reach } : {}),
     },
@@ -603,14 +606,15 @@ async function testLogin(
   { where, words, tunnel }: { where: string; words: LoginWords; tunnel: boolean },
 ): Promise<void> {
   const { noun, fix } = words;
+  const gone = words.gone === undefined ? "" : ` ${words.gone}`;
   const unreachable = (detail: string) =>
     new OpsCrewError(
       "COMMAND_FAILED",
       `OpsCrew could not reach SSH on ${noun} at ${where}. Nothing was changed.`,
       {
         hint: tunnel
-          ? `${OVER_TUNNEL} ${TUNNEL_DOWN_HINT}${detail}`
-          : `Check that ${noun} is on and that this computer can reach it on that port (a firewall or router may block it). If the address or port is wrong, fix them with ${fix}, then try again.${detail}`,
+          ? `${OVER_TUNNEL} ${TUNNEL_DOWN_HINT}${gone}${detail}`
+          : `Check that ${noun} is on and that this computer can reach it on that port (a firewall or router may block it). If the address or port is wrong, fix them with ${fix}, then try again.${gone}${detail}`,
       },
     );
   let result: CommandResult;

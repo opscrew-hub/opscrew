@@ -929,9 +929,17 @@ describe.skipIf(!findExecutable("git"))("abortMove: by target", () => {
       h.deps.interactive = true;
       const without = withoutServer(h.deps, h.services, plan, { r2 });
       // An ordinary abort needs the server, and names the way on without it.
-      const stopped = await abortMove(without.deps, { services: without.services }).catch(
-        (e: unknown) => e,
-      );
+      const silent = (host: string) => ({
+        host,
+        run: async () => ({
+          exitCode: 255,
+          stdout: "",
+          stderr: `ssh: connect to host ${host} port 22: Connection timed out`,
+        }),
+      });
+      const stopped = await abortMove(without.deps, {
+        services: { ...without.services, remote: silent },
+      }).catch((e: unknown) => e);
       expect(String((stopped as OpsCrewError).hint ?? stopped)).toContain("--server-lost app");
       without.lost.touched.length = 0;
 

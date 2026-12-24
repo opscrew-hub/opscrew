@@ -344,6 +344,8 @@ describe.skipIf(!git)("a new server at the lost one's provider", () => {
     w.engine.failApply = () => {
       w.engine.failApply = undefined;
       w.engine.create("server", "kamatera");
+      // An apply that stops still records the outputs of what it made.
+      outputs.servers.kamatera = { ...NEW_SERVERS.kamatera };
       return "Error: timeout while waiting for the server";
     };
     await broken(w, { ...w.lose, to: "kamatera" });

@@ -64,6 +64,7 @@ import { oldSideTarget } from "./layouts";
 import { askOldSide, type LostAnswer } from "./lost-check";
 import { askProvider, endItHint } from "./lost-provider";
 import {
+  EXTRA_LOST_TITLE,
   LOST_FLAG,
   LOST_NAME,
   NOTHING,
@@ -86,14 +87,17 @@ export { LOST_NAME, lostParts, refuseUnsupportedLost } from "./lost-refusals";
 /** Three tries over about a minute before silence counts; a later run asks once. */
 const FULL_TRIES = 3;
 /** The user's own word for a machine at the old address that OpsCrew can't place. */
-const OFF_FLAG = `--confirm-off ${APP_SERVER}`;
+const offFlag = (server: string = LOST_NAME): string => `--confirm-off ${server}`;
 
 /**
  * True for the approval that gives a lost server up (`remote-exec`, by its title). A script grants
  * it with `--approve <hash> --confirm app` together, and no other request that way.
  */
 export function isServerLostRequest(request: Pick<ApprovalRequest, "kind" | "title">): boolean {
-  return request.kind === "remote-exec" && request.title.startsWith(SERVER_LOST_TITLE);
+  return (
+    request.kind === "remote-exec" &&
+    [SERVER_LOST_TITLE, EXTRA_LOST_TITLE].some((title) => request.title.startsWith(title))
+  );
 }
 
 /** True while the recorded move leaves a server that is lost. */
@@ -105,15 +109,19 @@ export function isLostMove(session: { plan: Pick<DeployPlan, "retarget"> }): boo
  * Stops on a `--confirm-off` that confirms nothing: another name, or no move off a lost server.
  * @throws OpsCrewError `INVALID_INPUT`.
  */
-export function requireConfirmOff(name: string | undefined, lost: boolean): void {
+export function requireConfirmOff(
+  name: string | undefined,
+  lost: boolean,
+  server: string = LOST_NAME,
+): void {
   if (name === undefined) return;
-  if (name === LOST_NAME && lost) return;
+  if (name === server && lost) return;
   throw new OpsCrewError(
     "INVALID_INPUT",
     lost
-      ? `--confirm-off ${name}: the lost server's name here is ${LOST_NAME}. ${NOTHING}`
+      ? `--confirm-off ${name}: the lost server's name here is ${server}. ${NOTHING}`
       : `--confirm-off says that a machine isn't the server you gave up, so it needs ${LOST_FLAG}. ${NOTHING}`,
-    { hint: `Use \`${LOST_FLAG} ${OFF_FLAG}\` together.` },
+    { hint: `Use \`--server-lost ${server} ${offFlag(server)}\` together.` },
   );
 }
 
@@ -195,12 +203,22 @@ export async function lookById(
   deps: PhaseDeps,
   provider: CloudProvider,
   open: () => Promise<StateEngine>,
-  how: { confirmedOff?: boolean | undefined; id?: string | undefined },
+  how: {
+    confirmedOff?: boolean | undefined;
+    id?: string | undefined;
+    /** Another server of the app than its own, by its name in the plan. */
+    extra?: string | undefined;
+  },
 ): Promise<LostAnswer> {
   const { name, noun } = providerWords(provider);
   const id = how.id === undefined ? "its id" : `its id (${how.id})`;
   deps.reporter.step(`Looking for the ${noun} at ${name} by its id (it changes nothing)`);
-  const seen = await lookInState(deps, open, provider);
+  const seen = await lookInState(
+    deps,
+    open,
+    provider,
+    how.extra === undefined ? undefined : `server_${how.extra}`,
+  );
   switch (seen.kind) {
     case "there":
       return {
@@ -240,14 +258,14 @@ export async function lookById(
           kind: "lost",
           proof: "silent",
           lines: [
-            `${name}: OpsCrew could not look for the ${noun} by its id (${seen.why}). You say that it is gone (${OFF_FLAG}).`,
+            `${name}: OpsCrew could not look for the ${noun} by its id (${seen.why}). You say that it is gone (${offFlag(how.extra)}).`,
           ],
         };
       }
       return {
         kind: "unclear",
         why: `It could not look for the ${noun} at ${name} by its id: ${seen.why}`,
-        hint: `Try again in a few minutes. If it fails again, look in ${destroyTexts(provider).console}: when no ${noun} of the app is there under any name, run the same command again with \`${OFF_FLAG}\`.`,
+        hint: `Try again in a few minutes. If it fails again, look in ${destroyTexts(provider).console}: when ${how.extra === undefined ? `no ${noun} of the app is` : `that ${noun} isn't`} there under any name, run the same command again with \`${offFlag(how.extra)}\`.`,
       };
   }
 }
@@ -340,10 +358,11 @@ export function notLost(
   answer: Exclude<LostAnswer, { kind: "lost" }>,
   unchanged: string,
   hint = answer.hint,
+  server: string = LOST_NAME,
 ): OpsCrewError {
   const other =
     answer.kind === "unclear" && answer.machine === true
-      ? ` If you know that this isn't your old server, for example because its provider gave the address to someone else, run the same command again with \`${OFF_FLAG}\`.`
+      ? ` If you know that this isn't your old server, for example because its provider gave the address to someone else, run the same command again with \`${offFlag(server)}\`.`
       : "";
   return new OpsCrewError(
     "PHASE_PRECONDITION",

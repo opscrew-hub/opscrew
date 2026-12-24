@@ -131,6 +131,10 @@ export function serverWords(name: string): string {
   return name === APP_SERVER ? "the app's server" : `server ${name}`;
 }
 
+/** What a command that can't reach the extra server `name` says for one that is gone for good. */
+export const extraLostWay = (name: string): string =>
+  `If server ${name} is gone for good, take it out of opscrew/plan.yaml (servers, every servers list and network.members), run \`opscrew design\`, then \`opscrew provision --server-lost ${name}\`.`;
+
 /** True when the plan records an applied deployment that was not destroyed since. */
 export function hasDeployment(plan: Pick<DeployPlan, "deployment">): boolean {
   return plan.deployment.lastApplyAt !== undefined && plan.deployment.destroyedAt === undefined;

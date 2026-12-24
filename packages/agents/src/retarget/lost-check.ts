@@ -85,6 +85,11 @@ export interface LostQuestion {
   tries: number;
   /** `--confirm-off app`: the user says that a machine there OpsCrew can't place isn't theirs. */
   confirmedOff?: boolean;
+  /**
+   * Another server of the app than its own, by its name: only SSH is asked, as visitors never reach
+   * it.
+   */
+  extra?: string;
 }
 
 export type LostAnswer =
@@ -368,7 +373,10 @@ async function askServer(question: LostQuestion, probe: LostProbe): Promise<Find
     const ssh = await askSsh(question, probe, { host, port, words }, recorded);
     findings.push(ssh);
     if (ssh.kind === "answers") return findings;
-    if (publicHosts.some((each) => normalizeHostName(each) === host)) {
+    if (
+      question.extra === undefined &&
+      publicHosts.some((each) => normalizeHostName(each) === host)
+    ) {
       findings.push(await askWeb(question, probe, host, ssh.kind === "other"));
     }
   }
@@ -505,7 +513,7 @@ export async function askOldSide(question: LostQuestion): Promise<LostAnswer> {
   for (let round = 0; round < question.tries; round++) {
     if (round > 0) await sleep(PAUSE_MS);
     const asked =
-      question.target.provider === "portainer"
+      question.target.provider === "portainer" && question.extra === undefined
         ? await askPortainer(question, probe)
         : { findings: await askServer(question, probe), deleted: false };
     const { findings } = asked;
@@ -528,7 +536,10 @@ export async function askOldSide(question: LostQuestion): Promise<LostAnswer> {
     proof: deleted ? "deleted" : "silent",
     lines: [
       ...lines,
-      ...said.map(({ why }) => `${why} You say it isn't your old server (--confirm-off app).`),
+      ...said.map(
+        ({ why }) =>
+          `${why} You say it isn't your old server (--confirm-off ${question.extra ?? APP_SERVER}).`,
+      ),
     ],
   };
 }

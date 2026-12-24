@@ -30,6 +30,8 @@ export const LOST_FLAG = `--server-lost ${LOST_NAME}`;
 export const NOTHING = "Nothing was changed.";
 /** Start of the title of the approval that gives the app's server up. */
 export const SERVER_LOST_TITLE = "The app's server is lost:";
+/** Start of the title of the approval that gives another server of the app up. */
+export const EXTRA_LOST_TITLE = "One of the app's servers is lost:";
 export const refused = (message: string, hint: string): OpsCrewError =>
   new OpsCrewError("PHASE_PRECONDITION", `${message} ${NOTHING}`, { hint });
 

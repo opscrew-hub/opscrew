@@ -704,6 +704,11 @@ const ServerAddressesSchema = z.strictObject({
   servers: z.record(ServerNameSchema, AddressSchema).optional(),
   /** How OpsCrew logs in to each extra server the user owns, by server name. */
   ownServers: z.record(ServerNameSchema, SshLoginSchema).optional(),
+  /**
+   * The extra servers OpsCrew created that the user gave up (`provision --server-lost <name>`,
+   * feature 105), until an apply took what they left out of the state: nothing asks them any more.
+   */
+  lostServers: z.array(ServerNameSchema).min(1).optional(),
   /** The device name this computer has on the app's private network (`vpn add --this-computer`). */
   thisDevice: DeviceNameSchema.optional(),
 });
