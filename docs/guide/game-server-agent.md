@@ -801,7 +801,9 @@ number the format keeps exactly. Narrow `maxLength`, `min` and `max` in the entr
 Add `requireStopped: true` yourself for a file [the game writes back](#restarts-and-files-the-game-rewrites).
 
 When a file fits several formats that read it differently, the command names them, and you choose with
-`--format`. `--json` prints the list for programs. In an AI assistant, the MCP tool
+`--format`. `unturned` and `miniyaml`, the formats of one game each, are found only where no other format
+reads the file. An OpenRA file whose blocks are nested by spaces may show as `yaml`: pass
+`--format miniyaml` for it. A setting whose value a file leaves to the game is listed as text. `--json` prints the list for programs. In an AI assistant, the MCP tool
 `opscrew_game_settings` gives the same list and never grants anything.
 
 ### Files in the home folder
@@ -849,6 +851,8 @@ writableConfigs:
 | `sii` | `.sii`, `.cfg` | `name: value` lines, in a `class : id { … }` block or in none | Euro Truck Simulator 2, American Truck Simulator, Project CARS |
 | `toml` | `.toml` | TOML | Velocity |
 | `lua` | `.lua`, `.cfg` | `Name = { key = value, … }` tables | Just Cause 2, Necesse |
+| `unturned` | `.txt` | `Name Value` lines, and blocks in `{ }` with each brace on a line of its own | Unturned |
+| `miniyaml` | `.yaml` | `Name: Value` lines, nested by tabs or by four spaces | OpenRA |
 
 The agent reads a file as data. It never runs it, follows a line that names another file, or fills in
 a variable.
@@ -872,6 +876,19 @@ can't place exactly:
 - **Lua:** anything but tables of plain values, such as a function, a calculation or a condition. A
   call on one line with plain values in it, such as `Vector3( 1, 2, 3 )`, only reads as `invalid`.
 - **TOML:** a line that isn't TOML.
+- **`unturned`:** what the game reads another way than it looks: a `{` or `[` on the name's own line, a blank
+  or comment line between a name and its bracket, anything else on a bracket's line but a comment, and a
+  line that ends in `\`, which joins the next one. A `//` starts a comment only at the start of a line or
+  after a value in double quotes; in `Name some // text` it is part of the value.
+- **`miniyaml`:** a line two levels deeper than the one before it, or indented by spaces that aren't fours, and
+  a line that a blank or comment line cuts off from its block. OpenRA ends a block at a blank line that isn't
+  indented. A `#` starts a comment anywhere, unless it is written `\#`.
+
+**Unturned's file** is `Servers/<server id>/Config.txt` from Unturned 3.25.8.0. A server that comes from an
+older version, with a `Config.json`, uses `Config_<Difficulty>Difficulty.txt` in the same folder instead, such
+as `Config_NormalDifficulty.txt`. Grant the one that is there: once there is a `Config.txt`, the game reads
+that one and no longer the other. The game rewrites the file at each start and keeps your values, and a
+name without a value uses the game's own default.
 
 INI values follow the same rules as the other formats. A key reads as `invalid` on or right after a
 line that ends in `\`, in a `{ }` over several lines, anywhere after a `//` in an open `{`, on a line
@@ -902,9 +919,10 @@ array, an object or a whole file.
   `/1/ExpRatio` in a file whose objects are named with numbers. A pointer never leads into an array:
   `/game/mods/0/name` reads as `invalid` and can't be changed, so Arma Reforger's `admins` and `mods`
   stay as they are.
-- **YAML, TOML, Lua and `armacfg`:** the names from the top, 1 to 8 of them:
+- **YAML, TOML, Lua, `armacfg`, `unturned` and `miniyaml`:** the names from the top, 1 to 8 of them:
   `/world-settings/default/mob-spawn-range`, `/advanced/compression-threshold`,
-  `/Server/MaxPlayers`, `/Missions/First/difficulty`.
+  `/Server/MaxPlayers`, `/Missions/First/difficulty`, `/Browser/Desc_Hint`. In `unturned`, names match
+  whatever their letter case. In `miniyaml` a name can't hold `:` or `#`.
 - **`sii`:** `/<class>/<name>` (`/server_config/max_players`), or `/<name>` in a file without blocks,
   where the file may have the name in quotes.
 - **XML:** the elements from the root, then the attribute as `@name`, or nothing more for the
@@ -1021,13 +1039,14 @@ takes the list too.
 A field's `state` is one of:
 
 - `set`: the value is there and fits its type and limits. Only this state carries a `value`.
-- `missing`: the file doesn't have it. A patch may add it (below).
+- `missing`: the file doesn't have it, or in `unturned` and `miniyaml` has the name without a value. A patch
+  may add it (below).
 - `invalid`: the value isn't of the field's type, or is outside its limits (too long, out of
   range, not in `enum`, or an integer past 2^53). A patch may overwrite it. In an INI file it is also
   a key on a line the agent leaves as it is ([above](#formats)), or a `|` before a `[` higher up.
 - `ambiguous`: the field appears twice, so the agent can't tell which one the game reads. In JSON,
-  that is a key repeated in any object along the pointer; in YAML, TOML, Lua, `armacfg` and `sii`, a
-  name repeated in its block; in XML, two elements the pointer matches. In INI, it is the key twice
+  that is a key repeated in any object along the pointer; in YAML, TOML, Lua, `armacfg`, `sii`, `unturned`
+  and `miniyaml`, a name repeated in its block; in XML, two elements the pointer matches. In INI, it is the key twice
   in its section, again with other letter case, or present only with other letter case
   (`maxplayers` for a granted `MaxPlayers`). In `cvars`, it is also a setting on a line that holds
   several commands (`a 1; b 2`). Other fields of the file still work.
@@ -1057,8 +1076,8 @@ in memory only, so a revision changes whenever the file changes or the agent res
   A string may hold no control character or line break.
 - The whole patch is refused when one field is refused. Nothing is half-written.
 - A missing field is added when its parent is there: a member of its JSON object or Lua table, a line
-  in its YAML mapping, INI section, TOML table or `armacfg` or `sii` block, or a line at the end of a
-  flat file. A missing INI section is added too, at the end of the file. Any other missing parent is
+  in its YAML mapping, INI section, TOML table or `armacfg`, `sii`, `unturned` or `miniyaml` block, or a line
+  at the end of a flat file. A name without a value gets it on its own line. A missing INI section is added too, at the end of the file. Any other missing parent is
   refused, and so is a missing XML attribute or element: add it by hand once.
 - A patch creates a file that isn't there (see [Files that aren't there yet](#files-that-arent-there-yet)).
 - A patch that changes nothing writes nothing, and returns the same revision with `changed: []`.
@@ -1066,7 +1085,7 @@ in memory only, so a revision changes whenever the file changes or the agent res
   YAML, XML or Lua file would read as something else is quoted or escaped. It refuses a character its
   format can't hold there, so a value can never end early or start another setting. In `cvars` that
   is `"`, `;`, `//`, `\`, `%` and `$`, and a leading `#`; in `armacfg` and `sii`, `\`, `//` and `/*`, and in `sii` also `"`;
-  in a packed INI value, `\`. In `armacfg`, `sii`, Lua and TOML a number stays a number and a text
+  in a packed INI value, `\`. A `miniyaml` value can't be empty. In `armacfg`, `sii`, Lua and TOML a number stays a number and a text
   a text.
 - **INI, properties and `key=value`:** an INI value in double quotes stays in
   quotes. A properties value is escaped as Java reads it, with non-ASCII text as `\uXXXX`. An INI
