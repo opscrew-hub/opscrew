@@ -49,7 +49,11 @@ esac`,
       "native-game-start",
       params,
       `${FAIL_FUNCTION}
-systemctl start "$UNIT" || fail "systemd could not start $UNIT (see: journalctl -u $UNIT)."
+verb=start
+if [ "$(systemctl show -p ActiveState --value "$UNIT")" = active ] && [ "$(systemctl show -p TasksCurrent --value "$UNIT")" = 0 ]; then
+  verb=restart # Its last process ended, but systemd still calls it active: a start does nothing.
+fi
+systemctl "$verb" "$UNIT" || fail "systemd could not start $UNIT (see: journalctl -u $UNIT)."
 state=$(systemctl show -p ActiveState --value "$UNIT")
 tasks=$(systemctl show -p TasksCurrent --value "$UNIT")
 if [ "$state" != active ] || [ "$tasks" = 0 ]; then
@@ -123,13 +127,17 @@ export async function setNativeGame(
     throw failure(result, `${action} the game`);
 }
 
-/** The command that does `action` by hand on that server, for the way its login becomes root. */
+/**
+ * The command that does `action` by hand on that server, for the way its login becomes root. A
+ * start is a `restart`: it also starts a stopped unit, and one that systemd still calls active
+ * after the game ended, which a `start` leaves as it is.
+ */
 export function nativeGameCommand(
   app: string,
   action: "stop" | "start",
   root: { privilege: HostPrivilege | "sudo-password" | "none"; rootImage?: string },
 ): string {
-  const command = `systemctl ${action} ${linuxGsmUnitName(app)}`;
+  const command = `systemctl ${action === "start" ? "restart" : action} ${linuxGsmUnitName(app)}`;
   if (root.privilege === "docker" && root.rootImage !== undefined) {
     return dockerRootCommand(root.rootImage)
       .replace(" -i ", " ")
