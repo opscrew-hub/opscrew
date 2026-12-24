@@ -61,6 +61,7 @@ import {
   type ManagedValue,
   managedBuildInputs,
   managedValuesText,
+  movingToHost,
   type StoreRefusal,
   storeManagedValues,
   tooLong,
@@ -1147,7 +1148,20 @@ export async function runAwsProvision(
       again,
     }),
   );
-  const values = hosts ? hostValues(gathered) : gathered;
+  const values = hosts
+    ? hostValues(gathered)
+    : ec2Compose && runs !== undefined && running !== undefined
+      ? await beforeChanges(deps, () =>
+          movingToHost(deps, gathered, {
+            connector,
+            region,
+            plan,
+            runs: { computeKind: runs.computeKind, workers },
+            running,
+            again,
+          }),
+        )
+      : gathered;
   /** The host's settings, once the outputs have the addresses. */
   const hostSettings = async (outputs: Readonly<Record<string, unknown>>) =>
     hosts && gathered.environment !== undefined

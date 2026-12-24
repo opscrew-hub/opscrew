@@ -207,6 +207,56 @@ export function hostValues(values: ManagedValues): ManagedValues {
 }
 
 /**
+ * `values` for an app that moves to a host without a database or cache of its cloud's: its settings
+ * go with its deploy, and provision gathers them only after the apply, which can delete the service
+ * that alone has those set there by hand. So `keep` records what this computer has no value of, and
+ * the approval names the others whose value there differs.
+ */
+export async function movingToHost(
+  deps: PhaseDeps,
+  values: ManagedValues,
+  input: {
+    connector: Pick<ManagedCloudConnector, "earlierSecrets">;
+    region: string;
+    plan: DeployPlan;
+    runs: { computeKind: string; workers?: readonly string[] };
+    running: RunningVariables;
+    again: string;
+  },
+): Promise<ManagedValues> {
+  const { connector, region, plan, runs, running, again } = input;
+  const there = await connector.earlierSecrets?.({
+    region,
+    appName: plan.app.name,
+    environment: deps.paths.environment,
+    ...runs,
+    // Without a domain now, one there is OpsCrew's own, with the domain before.
+    names: running.names.filter((name) => name !== "DEFAULT_URI"),
+  });
+  const record = await readAppValues(deps);
+  const generated = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  const known = (name: string) => generated?.env?.[name] ?? record?.app[name];
+  const moved = (there ?? []).filter(({ name }) => known(name) === undefined);
+  const others = (there ?? [])
+    .filter(({ name, value }) => ![undefined, value].includes(known(name)))
+    .map(({ name }) => name);
+  const it = others.length === 1 ? "it" : "them";
+  const notes =
+    others.length === 0
+      ? []
+      : [
+          `${listText(others)} ${others.length === 1 ? "has" : "have"} another value on ${running.title} than OpsCrew has for ${it}, and the app gets OpsCrew's on the server. To use ${others.length === 1 ? "the value" : "a value"} there instead, put ${it} in a file as NAME=value, name that file in OPSCREW_APP_ENV_FILE, and run \`${again}\` in a script.`,
+        ];
+  return {
+    ...values,
+    notes: [...(values.notes ?? []), ...notes],
+    keep: async () => {
+      if (moved.length > 0) await recordManagedValues(deps, plan, moved);
+    },
+  };
+}
+
+/**
  * Stops a computer that would give the database of a host's app a password of its own, while the
  * running app has the one of another computer.
  * @throws OpsCrewError `PHASE_PRECONDITION`; nothing changed.
@@ -386,23 +436,11 @@ export async function gatherManagedValues(
   // A plain variable of the terminal (HOME, NODE_ENV) is the terminal's, not the app's. The
   // settings that choose a service (Laravel's) choose the one that stays, too.
   const both = { services: managedPlanServices(managed, facts) };
-  const generated = (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.env;
   const preset = Object.fromEntries(
     plan.app.env.flatMap(({ name, secret, source }) => {
       const value = deps.env[name];
       if ((secret || ofOwn.has(name)) && value !== undefined && value !== "") {
         return [[name, value]];
-      }
-      // One set by hand instead of a generated value, which `keep` recorded: what the app signed or
-      // encrypted with it needs that very value.
-      const kept = record?.app[name];
-      if (
-        source === "generated" &&
-        kept !== undefined &&
-        generated?.[name] === undefined &&
-        !has.includes(name)
-      ) {
-        return [[name, kept]];
       }
       const chooses =
         source === "derived" && !has.includes(name) && record?.app[name] === undefined

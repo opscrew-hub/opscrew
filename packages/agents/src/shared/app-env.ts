@@ -761,7 +761,8 @@ export interface AssembleAppEnvOptions {
   /**
    * The app's values OpsCrew recorded at its last run (`app_values.json`), by name: `ask` offers
    * to keep one the local file has no value of (`keptValueAvailable`), and a variable read from
-   * `dotenvText` takes it when the file has none. Never for a generated, derived or fixed value.
+   * `dotenvText` takes it when the file has none. A generated one takes it only when `previous` has
+   * none; a derived or fixed value never does.
    */
   kept?: Readonly<Record<string, string>>;
   /**
@@ -1010,7 +1011,13 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     } else if (variable.source === "generated") {
       // An injected source wins, so a caller that cannot know new values (drift) sees its marker.
       const generate = options.password ?? (() => newGeneratedValue(variable.name));
-      value = userValue ?? options.previous?.env?.[variable.name] ?? generate();
+      // One in the record alone was set by hand where the app ran before (#540): what the app signed
+      // or encrypted with it needs that very value.
+      value =
+        userValue ??
+        options.previous?.env?.[variable.name] ??
+        keptValues?.[variable.name] ??
+        generate();
       if (userValue === undefined) generatedEnv[variable.name] = value;
     } else if (options.askBatch !== undefined) {
       const keptValue = keptValues?.[variable.name];
