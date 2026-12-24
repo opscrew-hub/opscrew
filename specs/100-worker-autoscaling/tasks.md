@@ -127,7 +127,7 @@
     autoscaler starts a copy while a bucket is copied. Without it, a copy that starts and ends between
     the window's looks isn't seen. The hold ends with the window, also when it rolls back.
   - **Effort:** high.
-- [ ] T10022 Publish a promotion made during a Cloudflare move (after T10014)
+- [x] T10022 Publish a promotion made during a Cloudflare move (after T10014)
   - **Owns:** a new module in `packages/agents/src/provision/`, its call in `run.ts`, the texts in
     `packages/agents/src/{cloudflare-move,replica}/**`, `docs/guide/{cloudflare-move,databases}.md`
   - **Accept:** from #529's review. When the primary's server is lost after the switch of
