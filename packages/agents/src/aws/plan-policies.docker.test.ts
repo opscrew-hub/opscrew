@@ -47,7 +47,7 @@ const facts: ProjectFacts = {
   envVars: [],
   services: [
     { kind: "postgres", evidence: ["DATABASE_URL"], variable: "DATABASE_URL" },
-    { kind: "s3", evidence: ["S3_BUCKET"], variable: "S3_BUCKET" },
+    { kind: "redis", evidence: ["REDIS_URL"], variable: "REDIS_URL" },
   ],
   docker: {},
   healthEndpoint: "/api/health",
@@ -61,10 +61,22 @@ const facts: ProjectFacts = {
  * ec2-compose: its host reads AWS's public Ubuntu image parameter, which the emulator neither has
  * nor accepts (`/aws` names are reserved); provider-aws' plan-time test covers its policies.
  */
-const VARIANTS: ReadonlyArray<{ name: string; optionId: string; setFlags: string[] }> = [
-  { name: "lambda-web", optionId: "aws-lean", setFlags: ["compute.service=lambda-web"] },
+const VARIANTS: ReadonlyArray<{
+  name: string;
+  optionId: string;
+  setFlags: string[];
+  /** Without a database or cache, which neither Lambda nor Lightsail reaches. */
+  alone?: true;
+}> = [
+  {
+    name: "lambda-web",
+    alone: true,
+    optionId: "aws-lean",
+    setFlags: ["compute.service=lambda-web"],
+  },
   {
     name: "lightsail-containers",
+    alone: true,
     optionId: "aws-lean",
     setFlags: ["compute.service=lightsail-containers"],
   },
@@ -77,7 +89,10 @@ const VARIANTS: ReadonlyArray<{ name: string; optionId: string; setFlags: string
   { name: "ecs-ec2", optionId: "aws-balanced", setFlags: ["compute.service=ecs-ec2"] },
 ];
 
-async function testDeps(endpoint: string): Promise<{ deps: PhaseDeps; root: string }> {
+async function testDeps(
+  endpoint: string,
+  services: ProjectFacts["services"],
+): Promise<{ deps: PhaseDeps; root: string }> {
   const root = await mkdtemp(path.join(TMP, "opscrew-aws-policies-"));
   const paths = resolveProjectPaths(root, { homedir: path.join(root, ".home") });
   const audit = new MemoryAuditLog();
@@ -118,8 +133,8 @@ async function testDeps(endpoint: string): Promise<{ deps: PhaseDeps; root: stri
     schemaVersion: 1,
     generatedAt: "2026-12-02T12:00:00.000Z",
     generator: { tool: "opscrew", version: "0.2.13" },
-    facts,
-    summary: "Next.js app with Postgres and uploads.",
+    facts: { ...facts, services },
+    summary: "A Next.js app.",
     risks: [],
     aiEnriched: false,
   });
@@ -190,7 +205,7 @@ describe.skipIf(!RUN)("AWS first-provision policy gate on a real OpenTofu plan (
 
   for (const variant of VARIANTS) {
     it(`passes ${variant.name} with no refusal`, async () => {
-      const { deps, root } = await testDeps(endpoint);
+      const { deps, root } = await testDeps(endpoint, variant.alone ? [] : facts.services);
       roots.push(root);
       const designed = await runAwsDesign(deps, {
         optionId: variant.optionId,
@@ -214,6 +229,12 @@ describe.skipIf(!RUN)("AWS first-provision policy gate on a real OpenTofu plan (
       });
       expect(result.applied).toBe(false);
       expect(blockingPolicyFailures([...result.policyResults])).toEqual([]);
+      // No password or secret has a value in the plan (#540).
+      const planJson = JSON.stringify(result.planSummary.planJson);
+      expect(planJson.includes('"aws_db_instance"')).toBe(variant.alone !== true);
+      expect(
+        planJson.match(/"(?:password|password_wo|auth_token|secret_string)":"[^"]+"/g),
+      ).toBeNull();
     }, 300_000);
   }
 });
