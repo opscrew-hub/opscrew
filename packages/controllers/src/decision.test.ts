@@ -151,6 +151,59 @@ describe("evaluateControllerDecision", () => {
     });
   });
 
+  it("stops the copies above a maximum the plan lowered, whatever the load is", () => {
+    const decide = (active: string[], maxCopies: number, allowScaleInRemoval = true) =>
+      evaluateControllerDecision({
+        controller: "autoscale",
+        policy: {
+          app: "shop",
+          environment: "prod",
+          poolMode: "on-demand",
+          billing: "per-copy",
+          statelessCopies: ["web-2", "web-3"],
+          minCopies: 1,
+          maxCopies,
+          cooldownSeconds: 60,
+          triggers: [
+            { metric: "cpu_percent", scaleOutAbove: 80, scaleInBelow: 30, sustainedSeconds: 60 },
+          ],
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+          allowScaleInRemoval,
+        },
+        state: {
+          activeStatelessCopies: active,
+          lease: { holder: "inv-1", expiresAtMs: NOW + 60_000 },
+        },
+        metrics: { cpu_percent: { value: 95, sustainedSeconds: 600 } },
+        pricing: {
+          billing: "per-copy",
+          provider: "hetzner",
+          serverType: "cpx22",
+          fixedMonthlyCost: 5,
+          unitMonthlyCost: 7,
+          currency: "EUR",
+        },
+        nowMs: NOW,
+        lease: { holder: "inv-1", expiresAtMs: NOW + 60_000 },
+      });
+    expect(decide(["web-2", "web-3"], 1)).toMatchObject({
+      decision: {
+        action: "scale-in",
+        removeCopy: "web-3",
+        reason: expect.stringContaining("maxCopies (1)"),
+      },
+    });
+    expect(decide(["web-2"], 1)).toMatchObject({
+      decision: { action: "scale-in", removeCopy: "web-2" },
+    });
+    // None left, and the load makes no new one.
+    expect(decide([], 1)).toMatchObject({ decision: { action: "noop" } });
+    // Without the right to stop one it stays, and the reason says what to change.
+    expect(decide(["web-2"], 1, false)).toMatchObject({
+      decision: { action: "noop", reason: expect.stringContaining("allowScaleInRemoval") },
+    });
+  });
+
   it("takes the next copy from those that can start now", () => {
     const decide = (available: unknown, active: string[] = []) =>
       evaluateControllerDecision({

@@ -478,6 +478,25 @@ describe("Azure Pipelines (059)", () => {
         message: `can't be used with cicd.provider "${cicd.provider}" yet: its pipeline deploys to the app's server only; move the services to the app's server (remove their server) and remove servers`,
       });
     }
+    // Created servers too (feature 100): nothing but the app's server would get a release.
+    const created = (cicd: Record<string, unknown>) =>
+      basePlan({
+        scaling: { pool: { provider: "hetzner", location: "nbg1", sizes: [], slots: [] } },
+        cicd,
+      });
+    const bitbucket = { provider: "bitbucket-pipelines", registry: "bitbucket-packages" };
+    for (const cicd of [azure(), gitlab, bitbucket]) {
+      expect(issuesOf(created(cicd))).toContainEqual({
+        path: "scaling.pool",
+        message: `can't be used with cicd.provider "${cicd.provider}" yet: its pipeline deploys to the app's server only, so the copies on created servers would keep an old release; deploy with GitHub, Forgejo or Gitea Actions, or remove scaling.pool and poolMode: "on-demand"`,
+      });
+    }
+    const pipelineOf = (cicd: Record<string, unknown>) =>
+      (DeployPlanSchema.safeParse(created(cicd)).error?.issues ?? []).filter((i) =>
+        i.message.includes("its pipeline deploys"),
+      );
+    expect(pipelineOf(forgejo)).toEqual([]);
+
     const serversIssue = DeployPlanSchema.safeParse(servers(forgejo)).error?.issues ?? [];
     expect(serversIssue.map((i) => i.path.join("."))).not.toContain("servers");
 

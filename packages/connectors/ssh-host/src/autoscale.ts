@@ -1379,7 +1379,7 @@ const WebInstallParamsSchema = z.strictObject({
   billing: z.enum(["per-copy", "kept"]),
   statelessCopies: z.string().min(1),
   minCopies: z.number().int().min(1).max(50),
-  maxCopies: z.number().int().min(2).max(50),
+  maxCopies: z.number().int().min(1).max(50),
   cooldownSeconds: z.number().int().min(60).max(86_400),
   triggersJson: z.string().min(2),
   budgetAmount: z.number().finite().positive(),

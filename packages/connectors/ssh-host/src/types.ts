@@ -622,7 +622,8 @@ const WebAutoscaleSchema = z.strictObject({
   billing: z.enum(["per-copy", "kept"]).default("kept"),
   statelessCopies: z.array(ServerNameSchema).min(1),
   minCopies: z.number().int().min(1).max(50),
-  maxCopies: z.number().int().min(2).max(50),
+  /** 1 only with `poolMode: "on-demand"`: no server is then made for a web copy. */
+  maxCopies: z.number().int().min(1).max(50),
   cooldownSeconds: z.number().int().min(60).max(86_400).default(300),
   triggers: z
     .array(
@@ -699,6 +700,13 @@ export const DesiredAutoscaleSchema = z
   .union([WebAutoscaleSchema, WorkersOnlyAutoscaleSchema])
   .superRefine((desired, ctx) => {
     const { pool } = desired;
+    if ("copies" in desired && desired.maxCopies < 2 && desired.poolMode !== "on-demand") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["maxCopies"],
+        message: 'must be at least 2, or poolMode "on-demand"',
+      });
+    }
     if ("copies" in desired && (desired.poolMode === "on-demand") !== (pool !== undefined)) {
       ctx.addIssue({
         code: "custom",

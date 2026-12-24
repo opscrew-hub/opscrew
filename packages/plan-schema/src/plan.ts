@@ -4009,9 +4009,9 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
 const SHARED_HEADER_EDGES: readonly EdgeProviderId[] = ["bunny", "gcore"];
 
 /**
- * GitLab CI's and Azure Pipelines' rules: their pipelines deploy over SSH to the app's server alone
- * (`pipeline-shell.ts`), so a tunnel (unless GitLab's runner deploys on the server), extra servers
- * and an edge's origin header, which they don't deploy, are refused.
+ * GitLab CI's, Azure Pipelines' and Bitbucket's rules: their pipelines deploy over SSH to the app's server alone
+ * (`pipeline-shell.ts`), so a tunnel (unless GitLab's runner deploys on the server), extra servers,
+ * servers a pool creates (100) and an edge's origin header, which they don't deploy, are refused.
  */
 function checkSshPipeline(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider } = plan.cicd;
@@ -4032,6 +4032,13 @@ function checkSshPipeline(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       code: "custom",
       path: ["servers"],
       message: `can't be used with cicd.provider "${provider}" yet: its pipeline deploys to the app's server only; move the services to the app's server (remove their server) and remove servers`,
+    });
+  }
+  if (plan.scaling?.pool !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["scaling", "pool"],
+      message: `can't be used with cicd.provider "${provider}" yet: its pipeline deploys to the app's server only, so the copies on created servers would keep an old release; deploy with GitHub, Forgejo or Gitea Actions, or remove scaling.pool and poolMode: "on-demand"`,
     });
   }
   const edge = activeEdgeProvider(plan);

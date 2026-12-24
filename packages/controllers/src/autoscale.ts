@@ -264,6 +264,35 @@ export function evaluateAutoscaleDecision(
 
   const currentCopies = 1 + validState.activeStatelessCopies.length;
 
+  /** Stops the copy that started last, for `why`. */
+  const scaleIn = (why: string): AutoscaleDecision => {
+    const gate = checkCooldownAndLease(valid, validState, nowMs, lease, "scaling in");
+    if (!gate.ok) return gate.decision;
+    const targetStatelessCopies = validState.activeStatelessCopies.slice(0, -1);
+    const removeCopy = validState.activeStatelessCopies.at(-1) as string;
+    const targetCopies = 1 + targetStatelessCopies.length;
+    return {
+      action: "scale-in",
+      targetCopies,
+      targetStatelessCopies,
+      removeCopy,
+      steps: ["drain-copy", "verify-drained", "remove-copy"],
+      leaseHolder: gate.leaseHolder,
+      reason: `${why}; target copies = ${targetCopies} (drain and remove ${removeCopy}).`,
+    };
+  };
+
+  // Created copies above an approved maximum that was lowered while they ran: the load doesn't matter.
+  if (valid.poolMode === "on-demand" && currentCopies > valid.maxCopies) {
+    if (valid.allowScaleInRemoval) {
+      return scaleIn(`${currentCopies} copies run, above maxCopies (${valid.maxCopies})`);
+    }
+    return {
+      action: "noop",
+      reason: `${currentCopies} copies run, above maxCopies (${valid.maxCopies}), but allowScaleInRemoval is false in the policy.`,
+    };
+  }
+
   // Scale-out if below minCopies (ADR 0042 D3) OR ANY trigger crosses scaleOutAbove and meets sustainedSeconds.
   const belowMinCopies = currentCopies < valid.minCopies;
   const hotTrigger = valid.triggers.find((t) => {
@@ -361,23 +390,7 @@ export function evaluateAutoscaleDecision(
         reason: `Already at minCopies (${valid.minCopies}); keeping copy count at ${currentCopies}.`,
       };
     }
-    const gate = checkCooldownAndLease(valid, validState, nowMs, lease, "scaling in");
-    if (!gate.ok) return gate.decision;
-
-    const removeCopy = validState.activeStatelessCopies[
-      validState.activeStatelessCopies.length - 1
-    ] as string;
-    const targetStatelessCopies = validState.activeStatelessCopies.slice(0, -1);
-    const targetCopies = 1 + targetStatelessCopies.length;
-    return {
-      action: "scale-in",
-      targetCopies,
-      targetStatelessCopies,
-      removeCopy,
-      steps: ["drain-copy", "verify-drained", "remove-copy"],
-      leaseHolder: gate.leaseHolder,
-      reason: `All configured triggers below scale-in thresholds; target copies = ${targetCopies} (drain and remove ${removeCopy}).`,
-    };
+    return scaleIn("All configured triggers below scale-in thresholds");
   }
 
   return {

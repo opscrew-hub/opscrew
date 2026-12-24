@@ -113,6 +113,25 @@ describe("058 controller policy schemas (plan-schema)", () => {
       }),
     ).toThrow(/maxCopies/);
 
+    // Servers on demand may have a maximum of 1: the pool then makes no server for a web copy.
+    const web = {
+      app: "shop",
+      environment: "prod",
+      statelessCopies: ["web-2"],
+      minCopies: 1,
+      triggers: [{ metric: "cpu_percent" as const, scaleOutAbove: 75, scaleInBelow: 30 }],
+      monthlyBudgetCap: { amount: 80, currency: "EUR" as const },
+    };
+    const none = AutoscalePolicySchema.parse({ ...web, poolMode: "on-demand", maxCopies: 1 });
+    expect(none.maxCopies).toBe(1);
+    for (const refused of [
+      { ...web, maxCopies: 1 },
+      { ...web, poolMode: "on-demand", maxCopies: 2, minCopies: 2 },
+      { ...web, poolMode: "on-demand", maxCopies: 0 },
+    ]) {
+      expect(() => AutoscalePolicySchema.parse(refused)).toThrow(/maxCopies/);
+    }
+
     // Rejects primary "app" in statelessCopies
     expect(() =>
       AutoscalePolicySchema.parse({
