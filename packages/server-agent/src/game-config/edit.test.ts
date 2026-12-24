@@ -220,6 +220,21 @@ class MemoryFiles implements GameConfigFiles {
       .filter((name) => !name.includes("/"));
   }
 
+  async folder(root: ConfigRoot, folder: string) {
+    const node = this.nodes.get(`${root}:${folder}`);
+    if (node === undefined) throw errno("ENOENT");
+    if (node.kind !== "folder") throw configPathEscape("a folder on the way is a link");
+    return this.statOf(node);
+  }
+
+  async link(root: ConfigRoot, from: string, to: string) {
+    const node = this.nodes.get(`${root}:${from}`);
+    if (node === undefined) throw errno("ENOENT");
+    if (this.nodes.has(`${root}:${to}`)) throw errno("EEXIST");
+    node.nlink++;
+    this.nodes.set(`${root}:${to}`, node);
+  }
+
   async rename(root: ConfigRoot, from: string, to: string) {
     const node = this.nodes.get(`${root}:${from}`);
     if (node === undefined) throw errno("ENOENT");
@@ -228,6 +243,8 @@ class MemoryFiles implements GameConfigFiles {
   }
 
   async remove(root: ConfigRoot, path: string) {
+    const node = this.nodes.get(`${root}:${path}`);
+    if (node) node.nlink--;
     this.nodes.delete(`${root}:${path}`);
   }
 
@@ -352,6 +369,9 @@ function hooked(
         after("create", root, path, async () => wrap(await files.create(root, path), root, path))(),
       lstat: (root, path) => after("lstat", root, path, () => files.lstat(root, path))(),
       list: (root, folder) => after("list", root, folder, () => files.list(root, folder))(),
+      folder: (root, folder) => after("folder", root, folder, () => files.folder(root, folder))(),
+      link: (root, from, to) =>
+        after("link", root, `${from} -> ${to}`, () => files.link(root, from, to))(),
       rename: (root, from, to) =>
         after("rename", root, `${from} -> ${to}`, () => files.rename(root, from, to))(),
       remove: (root, path) => after("remove", root, path, () => files.remove(root, path))(),
