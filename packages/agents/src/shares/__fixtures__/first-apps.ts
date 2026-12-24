@@ -1,13 +1,17 @@
 /**
- * First apps without a website, each on a Hetzner server OpsCrew created for it (feature 108): a
- * bot with no public port, a bot or Docker game with one, and a native game.
+ * First apps without a website, each on a server OpsCrew created for it (Hetzner's unless named;
+ * feature 108): a bot with no public port, a bot or Docker game with one, and a native game.
  */
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type CloudProvider, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { testPlan } from "../../testing";
 
 /** A bot `name` with no website, and the public UDP `ports` when given. */
-export function botPlan(name = "shop", ports: readonly number[] = []): DeployPlan {
-  const base = testPlan({ deployed: true, postgres: false });
+export function botPlan(
+  name = "shop",
+  ports: readonly number[] = [],
+  provider: CloudProvider = "hetzner",
+): DeployPlan {
+  const base = testPlan({ deployed: true, postgres: false, provider });
   return DeployPlanSchema.parse({
     ...base,
     app: {
@@ -23,8 +27,8 @@ export function botPlan(name = "shop", ports: readonly number[] = []): DeployPla
 }
 
 /** A native Valheim world `name`, reached on 2456 and 2457/udp. */
-export function gamePlan(name = "shop"): DeployPlan {
-  const base = botPlan(name, [2456, 2457]);
+export function gamePlan(name = "shop", provider?: CloudProvider): DeployPlan {
+  const base = botPlan(name, [2456, 2457], provider);
   return DeployPlanSchema.parse({
     ...base,
     gameServer: {

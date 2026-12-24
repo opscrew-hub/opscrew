@@ -111,11 +111,13 @@ export interface FirstProject {
 }
 
 /**
- * The first app `shop` provisioned on a Hetzner server at {@link SERVER_IPV4}, in a repository
+ * The first app `shop` (a site behind Cloudflare's proxy, or `plan`) provisioned on the server OpsCrew created for it at {@link SERVER_IPV4}, in a repository
  * folder and an OpsCrew home of its own: its plan, the server's address, its deploy key (synthetic
  * content, its public half a real one made now) and the server's pinned host key ({@link ED25519}).
  */
-export async function firstProject(): Promise<FirstProject> {
+export async function firstProject(
+  plan: DeployPlan = testPlan({ deployed: true, domain: "shop.example.com" }),
+): Promise<FirstProject> {
   const root = await mkdtemp(join(tmpdir(), "opscrew-shop-"));
   const home = await mkdtemp(join(tmpdir(), "opscrew-shop-home-"));
   const typed: FirstProject["typed"] = {};
@@ -131,11 +133,7 @@ export async function firstProject(): Promise<FirstProject> {
   });
   // Its paths as `firstApp` lays them out for the project a command runs in.
   const paths = firstAppPaths(base.paths, { root, environment: "prod" });
-  await writeArtifact(
-    "plan",
-    paths.files.plan,
-    testPlan({ deployed: true, domain: "shop.example.com" }),
-  );
+  await writeArtifact("plan", paths.files.plan, plan);
   await updateServerAddresses(paths, (current) => ({
     ...current,
     deployment: { ipv4: SERVER_IPV4 },
@@ -161,6 +159,8 @@ export interface ElsewhereProject {
   /** `plan.yaml`'s `cicd`, which the user sets after design. */
   cicd?: Record<string, unknown>;
   gitPlatform?: FakeGitPlatform;
+  /** `false`: a website alone, without {@link PUBLIC_PORTS}. */
+  publicPorts?: false;
 }
 
 /** The second app's project ({@link secondProject}). */
@@ -236,7 +236,7 @@ export async function secondProject(
   await writeArtifact("architecture", deps.paths.files.architecture, architecture);
   const ports = PUBLIC_PORTS.map((p) => `    - { port: ${p.port}, protocol: ${p.protocol} }`);
   const declared = ["schemaVersion: 1", "app:", "  publicPorts:", ...ports, ""].join("\n");
-  await writeFile(deps.paths.files.declared, declared);
+  if (on.publicPorts !== false) await writeFile(deps.paths.files.declared, declared);
   const engine = new OwnEngine(PUBLIC_CHANGES, {
     server_ipv4: SERVER_IPV4,
     server_ipv6: null,
@@ -286,10 +286,16 @@ export function joinServices(server: SharedServer): JoinServices {
 
 /**
  * `opscrew design` in the first project, provisioned before: it looks at `server` for the other
- * apps' public ports with the first app's deploy login, and returns the plan it wrote.
+ * apps' public ports with the first app's deploy login, and returns the plan it wrote. `declared` is
+ * its `opscrew/declared.yaml`: an app without a website says so there.
  */
-export async function designFirst(first: FirstProject, server: SharedServer): Promise<DeployPlan> {
+export async function designFirst(
+  first: FirstProject,
+  server: SharedServer,
+  declared?: string,
+): Promise<DeployPlan> {
   const { deps } = first;
+  if (declared !== undefined) await writeFile(deps.paths.files.declared, declared);
   const architecture: Architecture = {
     schemaVersion: 1,
     generatedAt: "2026-10-11T10:00:00.000Z",
