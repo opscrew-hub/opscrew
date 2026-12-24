@@ -369,7 +369,11 @@ the app's deploys aren't paused. A [database's promotion](databases.md#after-a-p
 the move pauses them: the finish then stops until `npx opscrew provision` has published the promotion
 and resumed them. A [rollback](rollback.md#deploys-pause-after-a-rollback) pauses them too: run
 `npx opscrew rollback --resume` before the finish. In your Portainer, where the finish starts no
-workflow, the rollback's pause can stay, and is still there afterwards. It handles one environment at a time:
+workflow, the rollback's pause can stay, and is still there afterwards. A credential's
+[rotation](credential-rotation.md), a restore of the whole server or PostgreSQL maintenance pauses them too,
+and none of them goes on during a move: preparing and switching refuse while one is unfinished, so
+end it first. If the zone switched with one unfinished, as OpsCrew 0.2.17 allowed, the finish says
+how to end it by hand. It handles one environment at a time:
 
 1. **The new origin certificate** is issued in the new account, for an app with origin protection.
 2. **The deploy secrets and settings that name the old account** take the new account's values, in

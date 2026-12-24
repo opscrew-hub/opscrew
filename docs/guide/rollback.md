@@ -437,7 +437,8 @@ npx opscrew rollback --resume --deploy   # also deploys the branch's latest comm
 [crash-loop rollback](#automatic-rollback-on-a-crash-loop) paused the server too, the same approval
 covers clearing that pause. With
 `--deploy` it also starts the deploy workflow on the branch: it builds the latest commit and
-deploys it, with the release command, and the approval names that commit. When that run waits in
+deploys it, with the release command, and the approval names that commit. When somebody pushes
+again before the run starts, OpsCrew says which commit it builds instead. When that run waits in
 GitHub for a required reviewer, OpsCrew says so with the run's link: it deploys once the reviewer
 approves it. When deploys aren't paused, `--resume` alone says so and changes nothing. A promoted
 environment takes no `--deploy`: run `--resume`, then `opscrew promote --to <env>`.
@@ -605,7 +606,9 @@ Give `--deploy` to both to deploy the branch's latest commit too. The hash cover
 the pause in GitHub, what the server's controller recorded of its own pause, the release running
 there, the controller's recipe, and what `--deploy` deploys. When any of it changed, OpsCrew refuses
 before any change and shows the new hash. When a resume stops halfway, run the same command again on
-the same computer: it does the rest. On another computer, start again with `--plan-only`.
+the same computer: it does the rest. When the change on the server itself was only half done, what is
+left is a new plan, so OpsCrew refuses the old hash and shows a new one to approve. On another
+computer, start again with `--plan-only`.
 
 `npx opscrew rollback --resume --yes` resumes without a hash when only GitHub's setting changes. It
 never approves a change on the server.
@@ -616,7 +619,7 @@ The exit code says how it ended:
 
 | Code | When |
 |---|---|
-| 0 | Rolled back, listed, resumed, or the run waits in GitHub for a required reviewer |
+| 0 | Rolled back, listed, resumed, shown with `--plan-only`, or the run waits in GitHub for a required reviewer |
 | 1 | Refused before any change, or not approved (no `--approve`, or a hash that is no longer this rollback's or resume's) |
 | 2 | Could not run: flags that don't go together, a `--to` that is not a commit or digest, or that matches several versions (or any `--to` on your computer), missing credentials, or a rollback run that failed |
 
@@ -646,7 +649,8 @@ refuses when:
 
 While a rollback run waits for a required reviewer, `opscrew rollback` says so (exit 0) and
 `--resume` refuses. Once the run ended, `opscrew rollback` records it; when the run failed, it puts
-the pause back and goes on with a new rollback, which asks for your approval.
+the pause back and goes on with a new rollback, which asks for your approval. When GitHub doesn't
+say whether the run deployed, OpsCrew keeps the pause and any restored data as they are.
 
 Reading the versions needs access to GitHub Container Registry. GitHub's fine-grained tokens may
 not have it: set `OPSCREW_GHCR_READ_TOKEN` to a classic token with only the `read:packages` scope,
