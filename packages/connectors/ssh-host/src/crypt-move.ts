@@ -774,7 +774,7 @@ if [ "$SIDE" != "$TO" ] && { [ "$DIRECTION" = out ] || [ "$todo" != ' ' ]; }; th
 # Only a deploy brings the files that the new compose.yaml mounts from the app's folder. Docker would
 # make an empty folder of root's in the place of each, which no deploy can replace.
 if [ "$need_switch" = yes ]; then
-  for _file in $(printf '%s' "$_COMPOSE_B64" | base64 -d | sed -n 's|^ *- "{0,1}./([^:" ]*):.*|\1|p' | sort -u); do
+  for _file in $(printf '%s' "$_COMPOSE_B64" | base64 -d | sed -n 's|^ *- "*[.]/\\([^:" ]*\\):.*|\\1|p' | sort -u); do
     if [ ! -e "$APP_DIR/$_file" ] && ! grep -qF "./$_file:" "$APP_DIR/compose.yaml" 2>/dev/null; then
       if [ "$DIRECTION" = in ]; then _now=off _then=on; else _now=on _then=off; fi
       fail "The new version of the app mounts $_file from its folder on the server, which only a deploy brings, so nothing was changed. Turn encryption $_now in the plan and deploy it once with this version, then turn encryption $_then again."
