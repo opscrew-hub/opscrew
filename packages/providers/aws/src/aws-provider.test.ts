@@ -105,7 +105,9 @@ describe("034 @opscrew/provider-aws design, pricing, and overrides (T3404)", () 
     // Neither is made on AWS, so neither has a price, and the design says so.
     expect(out.target.components).not.toHaveProperty("storage");
     expect(out.target.components).not.toHaveProperty("cron");
-    expect(out.warnings.join("\n")).toMatch(/creates no bucket[\s\S]*scheduled jobs/);
+    expect(out.warnings.join("\n")).toMatch(/creates no bucket/);
+    // Design names the app's cron jobs itself.
+    expect(out.warnings.join("\n")).not.toMatch(/scheduled jobs/);
     expect(out.target.components.network?.config.natGateway).toBe(true);
     expect(out.warnings.some((w) => w.includes("NAT Gateway"))).toBe(true);
   });

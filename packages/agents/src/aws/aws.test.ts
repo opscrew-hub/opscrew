@@ -28,6 +28,8 @@ import { DEPLOY_SECRETS, stampMarker } from "@opscrew/iac-templates";
 import {
   type Architecture,
   AwsTargetSchema,
+  type DeclaredApp,
+  DeclaredAppSchema,
   type DeployPlan,
   EnvironmentSchema,
   type ProjectFacts,
@@ -4041,5 +4043,38 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     expect(warned()).toContain(
       "This plan stops serving www.shop.example.com through CloudFront. The www.shop.example.com record OpsCrew wrote at Cloudflare stays: delete it there, or its visitors get CloudFront's 403.",
     );
+  });
+});
+
+describe("the app's cron jobs on AWS (#540)", () => {
+  it("design names the ones that won't run, found and declared, and none that is turned off", async () => {
+    const { deps } = await createTestDeps();
+    const idle = async (facts: ProjectFacts, declared?: DeclaredApp) => {
+      const { warnings } = await runAwsDesign(deps, {
+        facts,
+        ...(declared === undefined ? {} : { declared }),
+        optionId: "aws-balanced",
+        allowWorkspaceFallback: true,
+      });
+      return warnings.filter((one) => /won't run there|scheduled jobs/.test(one));
+    };
+    expect(await idle(sampleFacts())).toEqual([]);
+    const found: ProjectFacts = {
+      ...sampleFacts(),
+      cronJobs: [{ schedule: "0 3 * * *", route: "/api/cron/cleanup", source: "vercel.json" }],
+    };
+    const [text = "", ...more] = await idle(found);
+    // One warning: the provider package doesn't say it a second time.
+    expect(more).toEqual([]);
+    expect(text).toMatch(/^On AWS, OpsCrew runs no scheduled jobs: the cron job cleanup won't run/);
+    expect(deps.reporter.warn).toHaveBeenCalledWith(text);
+    const cleanup = { name: "cleanup", schedule: "@daily", command: "node c.js", enabled: false };
+    const report = { name: "report", schedule: "@daily", command: "node r.js" };
+    const declared = (cron: unknown[]) =>
+      DeclaredAppSchema.parse({ schemaVersion: 1, processes: { cron } });
+    expect(await idle(found, declared([cleanup, report]))).toEqual([
+      expect.stringMatching(/: the cron job report won't run/),
+    ]);
+    expect(await idle(found, declared([cleanup]))).toEqual([]);
   });
 });
