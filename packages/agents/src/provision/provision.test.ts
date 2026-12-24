@@ -42,7 +42,13 @@ import {
   writeArchitecture,
   writeFakeState,
 } from "../testing";
-import { createdServer, FakeServerPool, NO_ANSWER, POOL_RECORD } from "../testing/created-servers";
+import {
+  appWithProgram,
+  createdServer,
+  FakeServerPool,
+  NO_ANSWER,
+  POOL_RECORD,
+} from "../testing/created-servers";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
 import { staleServerFirewallPlanJson } from "./__fixtures__/stale-server-firewall";
 import { findSavedPlan } from "./plan-apply";
@@ -1294,6 +1300,40 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       await runProvision(s.deps, { services: s.services });
       expect(s.pool.deleted).toEqual(["web-9"]);
       expect(s.engine.calls).toContain("apply");
+    });
+
+    it("go on when provision alone runs again after their removal was cut by a restart of app", async () => {
+      const pool = new FakeServerPool(createdServer("web-9", 1));
+      const { app, remote: poolRemote } = appWithProgram(pool);
+      const remote = (host: string): RemoteExec => ({
+        host,
+        run: (command, options) => {
+          const text = `${command}\n${options?.input ?? ""}`;
+          const ofPool = /pool_program:|# opscrew-host: (privilege|autoscale\.inspect|pool\.)/;
+          return (ofPool.test(text) ? poolRemote : readyRemote)(host).run(command, options);
+        },
+      });
+      const s = await setup({
+        plan: testPlan({ deployed: true }),
+        engine: new FakeEngine({ changes: [] }),
+        services: { remote, serverPool: pool },
+      });
+      await writePoolRecord(s.deps.paths, POOL_RECORD);
+      // The program on app doesn't go by the word of the start before: the server stays.
+      pool.keeps.add("1");
+      await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
+        hint: expect.stringContaining("Run `opscrew provision` again"),
+      });
+      expect(await readPoolRecord(s.deps.paths)).toEqual(POOL_RECORD);
+      const removals = () => app.scripts.filter((name) => name === "pool.remove.apply").length;
+      expect([removals(), app.program, app.token]).toEqual([1, true, true]);
+
+      // The same script runs once more, which writes `remove 1` with the present start (ssh-host).
+      pool.keeps.clear();
+      await runProvision(s.deps, { services: s.services });
+      expect([removals(), app.program, app.token]).toEqual([2, false, false]);
+      expect(pool.resources).toEqual([]);
+      expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
     });
 
     it("are named by --plan-only, with a hash that isn't taken for the infrastructure's", async () => {
