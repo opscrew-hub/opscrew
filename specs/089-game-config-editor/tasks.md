@@ -546,3 +546,24 @@ One pull request, `claude/565-config-formats`. The founder confirmed ADR 0043's 
   - **Owns:** the files of T8913 and T8917, for `root` alone.
   - **Accept:** FR-8965, SC-8911, D13; the approval shows the full path.
   - **Effort:** high.
+
+## Wave 6: games nobody described (#565)
+
+One pull request, `claude/565-any-game`, after wave 5 is merged. No change to the safety model (D17).
+
+- [ ] T8919 `list()` in every adapter, the format's detection, and the read from the server
+  - **Owns:** `packages/server-agent/src/game-config/`, a new `packages/agents/src/game-settings/`
+  - **Accept:** FR-8980 to FR-8982; SC-8913. The list and the plan's checks agree on every setting of the
+    fixtures.
+  - **Effort:** high.
+- [ ] T8920 200 settings per file, and reads of named ones
+  - **Owns:** `packages/plan-schema/src/game-server.ts`, `packages/server-agent/src/game-config/edit.ts`,
+    both agents' request checks, SecOps' rule
+  - **Accept:** FR-8985; the bounds manifest and the reply stay below their limits at the extreme.
+  - **Effort:** high.
+- [ ] T8921 The command, the MCP tool, the declaration and the guide
+  - **Owns:** `packages/cli/src/commands/game.ts`, `packages/mcp-server/src/tools/`,
+    `packages/plan-schema/src/declared.ts`, `docs/guide/game-server-agent.md`
+  - **Accept:** FR-8980, FR-8983, FR-8984, SC-8912; the containers test on both runtimes. The JSON's shape goes
+    into `contracts/game-settings.md` here, for the hosted dashboard.
+  - **Effort:** high.

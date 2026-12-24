@@ -63,6 +63,8 @@ Refused with `--ui events`, before anything runs: `--yes`, and the command `opsc
   approval), and `approve`, the exact command that applies them, when the terminal prints one;
   `message`, `hint`, `label` and `approve` are redacted, the hashes are not. The run's output has
   already gone out as `progress` lines, so `result` repeats none of it.
+  When the run was refused because something else is at work on the server, a failure also carries
+  `running`: `what` (such as `benchmark`) and, when known, `app`, `runId` and `endsAt` (UTC).
 - **Plan hashes** (`ask`'s `planHash`, `plans[].hash`) are the bare 64-character lowercase hex
   SHA-256, exactly what `--approve` takes; the examples shorten them.
 

@@ -15,8 +15,8 @@ One pull request, `claude/569-maintenance`. Paths without a package are under `p
   - **Effort:** high.
 - [ ] T10703 The commands
   - **Owns:** `app-control/maintenance.ts`, `packages/cli/src/commands/maintenance.ts`, the MCP tool
-  - **Accept:** FR-10701 to FR-10703, FR-10707, SC-10702; `maintenance page` and FR-10713's checks; copies on other servers and on servers created on
-    demand.
+  - **Accept:** FR-10701 to FR-10703, FR-10707, SC-10702; `maintenance page` and FR-10713's checks; copies on
+    other servers and on servers created on demand.
   - **Effort:** high.
 - [ ] T10704 Deploys, rollbacks, promotions, restores and rotations while closed
   - **Owns:** `packages/iac-templates/src/workflow/`, `snapshot/`, `rotate/`, `promote/`
