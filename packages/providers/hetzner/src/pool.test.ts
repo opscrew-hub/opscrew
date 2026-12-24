@@ -564,6 +564,26 @@ describe("create", () => {
     },
   );
 
+  it.each(["servers", "primary_ips"])(
+    "doesn't say whose the name is when it couldn't look at the %s",
+    async (list) => {
+      const taken = () => {
+        const { pool } = setup({
+          faults: {
+            [`GET /${list}`]: [() => undefined, refusal(403, "forbidden")],
+            [`POST /${list}`]: [refusal(409, "uniqueness_error")],
+          },
+        });
+        return failure(pool.create(web2));
+      };
+      const { message, hint } = await taken();
+      expect(message).toContain("uniqueness_error");
+      expect(hint).not.toContain("isn't the pool's");
+      expect(hint).toContain("couldn't look");
+      expect(hint).toContain("again in a minute");
+    },
+  );
+
   it.each(FOREIGN)(
     "doesn't take a server or an address with %s after a lost answer",
     async (_what, labels) => {

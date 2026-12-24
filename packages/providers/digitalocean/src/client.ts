@@ -27,6 +27,20 @@ const ACTION_POLL_MS = 5_000;
 /** Page where DigitalOcean API tokens are created. */
 export const DIGITALOCEAN_TOKEN_URL = "https://cloud.digitalocean.com/account/api/tokens";
 
+/** The variables that may hold OpsCrew's own token, the first one that is set counting. */
+export const DIGITALOCEAN_TOKEN_ENV = ["DIGITALOCEAN_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN"] as const;
+
+/** The token OpsCrew itself uses, with the variable that holds it. */
+export function readToken(
+  env: Readonly<Record<string, string | undefined>>,
+): { token: string; envVar: string } | undefined {
+  for (const envVar of DIGITALOCEAN_TOKEN_ENV) {
+    const token = env[envVar]?.trim();
+    if (token) return { token, envVar };
+  }
+  return undefined;
+}
+
 /** Least-privilege custom scopes OpsCrew needs (provision, drift, destroy with snapshot). */
 export const DIGITALOCEAN_SCOPES: readonly string[] = [
   "account:read",

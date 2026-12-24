@@ -36,6 +36,15 @@ a complete example that never leaves the test suite is the fixture provider in
     every variable the pool's credential needs, such as `OPSCREW_CONTROLLER_HCLOUD_TOKEN`. The name
     of a secret one ends in `_TOKEN`, `_SECRET`, `_PASSWORD` or `_SECRET_KEY`: that is how OpsCrew knows
     to mask it and to keep it from its agent.
+    Two more fields, both optional, say it in the provider's words:
+    - `place`: what holds the pool alone, as the provider's console names it, for example
+      `data centre` or `sub-account`. One short lower-case noun phrase that starts with a consonant:
+      OpsCrew's texts put "a", "the" or "its" before it and an "s" after it. Without it they say
+      `project`.
+    - `setup`: how to make that place and its credential, in one or two plain sentences without a
+      link. OpsCrew prints them after the console's address when the credential is missing. Without
+      it OpsCrew says to make a new one of the place, with a token in it that can create and delete
+      servers.
 - **`src/definition.ts`:** the provider's definition: its display name, credential variables and
   how they are checked, what it offers (sizes, locations, snapshots, resize, removal, firewall),
   its module, and the texts users see. It imports `declaration.json` and takes the shared fields
