@@ -153,6 +153,8 @@ reviews and merges every pull request; nothing reaches `main` any other way.
 2. Pick a feature the roadmap lists, or an open issue.
 3. **One issue per feature** (Mihailo, 2026-12-09). A feature has exactly one GitHub issue,
    titled `[NNN] <feature>` (`NNN` is the roadmap's feature number).
+   - **No release version in an issue's title** (Mihailo, 2026-12-24), here or in a `[core]` issue:
+     the release it's planned for goes in its body and on the release's own issue.
    - **Its body:** once the spec, plan and tasks are written, it lists the feature's waves with
      their task IDs and links the feature's `tasks.md`.
    - **No other issues for the feature's own work:** no per-task or per-wave issues, no
