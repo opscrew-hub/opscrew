@@ -2,13 +2,16 @@
  * T6804: start script, rollback, hold scripts, CI workflows (all 5 providers) and runbook for
  * apps without a web process (FR-6807, FR-6808, FR-6809).
  */
+import { spawnSync } from "node:child_process";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { noWebCommandPlan, noWebProcessPlan, testContext } from "../__fixtures__/plans";
 import { renderDeployment } from "../render";
 import { renderRunbook } from "../runbook";
 import { renderWorkflow, renderWorkflowFiles } from "./index";
+import { snapshotScript } from "./snapshot-script";
 import {
+  appHoldCommands,
   holdApp,
   holdRequests,
   pauseRequests,
@@ -234,5 +237,47 @@ describe("apps without a web process: runbook", () => {
     const rollback = rollbackCommands(plan).join("\n");
     expect(rollback).not.toContain('keep_failed app "$id" health');
     expect(rollback).not.toContain('keep_failed app "$id" process');
+  });
+});
+
+describe("apps without a web process: every script on the server is one a shell can read", () => {
+  // An app that is one process beside its SQLite database, such as a chat bot, has nothing to
+  // record or hold before a restore. A block without a command is a syntax error, so no snapshot
+  // could be taken or put back.
+  it.each([
+    ["alone", { workers: [], cron: [] }],
+    [
+      "with a worker",
+      {
+        workers: [
+          {
+            name: "jobs",
+            command: "node worker.js",
+            source: "procfile",
+            enabled: true,
+            count: 1,
+            memoryMb: 256,
+          },
+        ],
+        cron: [],
+      },
+    ],
+  ])("for an app %s", (_name, processes) => {
+    const plan = DeployPlanSchema.parse({
+      ...noWebProcessPlan(),
+      processes,
+      storage: { sqlite: { dir: "data" } },
+    });
+    const scripts = {
+      snapshot: snapshotScript(plan),
+      start: switchCommands(plan, []),
+      rollback: rollbackCommands(plan),
+      hold: appHoldCommands(plan),
+    };
+    expect(scripts.snapshot).toContain("snapshot_cmd_restore() {");
+    for (const [name, lines] of Object.entries(scripts)) {
+      const parsed = spawnSync("sh", ["-n"], { input: `${lines.join("\n")}\n`, encoding: "utf8" });
+      expect(parsed, name).toMatchObject({ status: 0, stderr: "" });
+    }
   });
 });
