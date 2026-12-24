@@ -35,6 +35,16 @@ const close = (host: Host, services: string[]) =>
   host.write(".maintenance", `${JSON.stringify({ ...CLOSED, services })}\n`);
 const marker = (host: Host) => JSON.parse(host.read(".maintenance"));
 
+/** Every workflow file and step script of `of`, as one text. */
+const workflow = (of: DeployPlan) =>
+  renderWorkflowFiles(of, {
+    opscrewVersion: "0.2.18",
+    github: { owner: "acme", repo: "shop" },
+    deploySshPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey opscrew-deploy",
+  })
+    .map((file) => file.content)
+    .join("\n");
+
 /** Which of the app's own containers run on `host`. */
 const runs = (host: Host) =>
   ["app", "mailer", "reports"].filter((name) => host.container(name).startsWith("running"));
@@ -106,11 +116,23 @@ describe.skipIf(!SH_OK)("deploys of an app closed for maintenance (107)", () => 
     expect(runs(host)).toEqual([]);
   });
 
+  it("a deploy that can't stop the web again fails, and doesn't say that the app stays closed", () => {
+    const host = new Host({ app: exited() });
+    close(host, ["app"]);
+    const res = host.run(switchCommands(plan(), []), [NEW, "deploy"], { FAKE_STUCK: "1" });
+    expect(host.calls().some((call) => call.includes("kamal-proxy deploy shop "))).toBe(true);
+    expect(res.status).not.toBe(0);
+    expect(res.stdout).not.toContain("opscrew-closed:");
+  });
+
   it("the marker names what the new version runs, for the databases an unlock starts", () => {
     const host = new Host({ app: exited() });
     close(host, ["app"]);
     expect(host.run(switchCommands(plan(), []), [NEW, "deploy"]).status).toBe(0);
     expect(marker(host)).toEqual({ ...CLOSED, services: ["app", "mailer", "reports"] });
+    // The check of the new version let requests in, so kamal-proxy refuses them again.
+    const last = (text: string) => host.calls().findLastIndex((call) => call.includes(text));
+    expect(last("kamal-proxy stop shop ")).toBeGreaterThan(last("kamal-proxy deploy shop "));
     expect(runs(host)).toEqual([]);
   });
 
@@ -206,15 +228,49 @@ describe.skipIf(!SH_OK)("deploys of an app closed for maintenance (107)", () => 
     const res = host.run(switchCommands(plan(), []), [NEW, "deploy"]);
     expect(res.stdout.split("\n")).toContain(`opscrew-closed-marker:${WORD}`);
 
-    const text = renderWorkflowFiles(plan(), {
-      opscrewVersion: "0.2.18",
-      github: { owner: "acme", repo: "shop" },
-      deploySshPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey opscrew-deploy",
-    })
-      .map((file) => file.content)
-      .join("\n");
+    const text = workflow(plan());
     expect(text).toContain("COPY_MARKER: ${{ steps.start.outputs.closed_marker }}");
     expect(text).toContain('sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_MARKER" <<');
     expect(text).toContain('sh -s -- "$IMAGE" "$COPY_MARKER" <<');
+  });
+
+  it.runIf(SIGNALS).each([
+    ["", "", "open"],
+    ["true", WORD, WORD],
+    ["true", "", "unread"],
+    ["true", "a'b/c", "unread"],
+  ])("a copy's step with closed=%j and marker=%j passes %j on", (closed, said, word) => {
+    const line = /^ *(if \[\[ "\$COPY_CLOSED" != true \]\].*)$/m.exec(workflow(plan()))?.[1];
+    const res = spawnSync("bash", ["-c", `set -euo pipefail\n${line}\nprintf %s "$COPY_MARKER"`], {
+      encoding: "utf8",
+      env: { ...process.env, COPY_CLOSED: closed, COPY_MARKER: said },
+    });
+    expect(res).toMatchObject({ status: 0, stdout: word });
+  });
+
+  it.runIf(SIGNALS)("a web copy behind a load balancer gets the page the app's server has", () => {
+    const text = workflow(balanced());
+    const read =
+      /^ *(\S.*) > "\$RUNNER_TEMP\/opscrew-closed\.html" <<'REMOTE'\n([\s\S]*?)\n *REMOTE$/m.exec(
+        text,
+      );
+    const put =
+      /^ *if \[\[ "\$COPY_CLOSED" == true && -s .*\n( *ssh .*) < "\$RUNNER_TEMP.*\n *fi$/m.exec(
+        text,
+      );
+    const command = /'([^']+)'$/.exec(put?.[1] ?? "")?.[1] ?? "";
+    // The app's server: its page is beside the site files or in the page server's folder.
+    const app = new Host({ app: exited() });
+    app.write(".closed-page/page.html", "<h1>Back at 10</h1>");
+    const page = app.run(
+      (read?.[2] ?? "").split("\n").map((line) => line.trim()),
+      [],
+    ).stdout;
+    expect(page).toBe("<h1>Back at 10</h1>");
+    expect(command).toContain("/srv/apps/shop/.closed-page/page.html");
+    const copy = new Host({ app: exited() });
+    const here = command.replaceAll("/srv/apps/shop/", "");
+    copy.run(['cd "$OPSCREW_APPS_DIR/shop"', `printf '%s' '${page}' | { ${here}; }`], []);
+    expect(copy.read(".closed-page/page.html")).toBe(page);
   });
 });

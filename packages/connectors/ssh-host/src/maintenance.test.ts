@@ -84,7 +84,9 @@ describe("runMaintenanceStep (107)", () => {
     const script = (more: object) => renderMaintenanceStep({ ...step, ...more });
     expect(script({})).not.toContain("exit 82");
     expect(script({ marker: null })).toContain("if [ -f .maintenance ]; then exit 82; fi");
-    expect(script({ marker: "99-1" })).toContain(`grep -qF '"runId":"99-1"' .maintenance`);
+    expect(script({ marker: "99-1" })).toContain(
+      `if ! grep -qF '"runId":"99-1"' .maintenance 2> /dev/null; then exit 82; fi`,
+    );
     expect(() => script({ marker: "'; reboot" })).toThrow();
     expect(script({})).toContain("exit 80");
     expect(script({ wakes: true })).not.toContain("exit 80");

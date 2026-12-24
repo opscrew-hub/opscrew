@@ -1564,7 +1564,8 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
 
   it("checks the app with the new values while it is closed for maintenance, and leaves it closed (107)", () => {
     const plan = withSqlite(PLAN);
-    writeFileSync(at(".maintenance"), "{}\n");
+    const closed = { closedAt: "2026-12-24T10:00:00Z", runId: "99-1" };
+    writeFileSync(at(".maintenance"), `${JSON.stringify({ ...closed, services: ["app"] })}\n`);
     approve();
     const result = run([HASH], {}, { plan });
     expect(result.status, result.output).toBe(0);
@@ -1578,7 +1579,20 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     // No request came in, and the worker has its new container, not started.
     expect(calls.filter((call) => /kamal-proxy (pause|resume)/.test(call))).toEqual([]);
     expect(calls).toContain("docker compose up --no-start --no-deps worker");
-    expect(existsSync(at(".maintenance"))).toBe(true);
+    expect(JSON.parse(readFileSync(at(".maintenance"), "utf8"))).toEqual({
+      ...closed,
+      services: ["app", "worker"],
+    });
+  });
+
+  it("stops the app of a closed app again when its check with the new values fails (107)", () => {
+    writeFileSync(at(".maintenance"), "{}\n");
+    approve();
+    expect(run([HASH], { HEALTH_FAIL: "1" }).status).toBe(1);
+    const calls = lines(`${work}/docker.log`);
+    const checked = calls.findLastIndex((call) => call.includes("kamal-proxy deploy shop"));
+    expect(checked).toBeGreaterThan(-1);
+    expect(calls.lastIndexOf("docker compose stop app worker")).toBeGreaterThan(checked);
   });
 
   it("checks that the workers keep running with the new values, as the deploy does", () => {

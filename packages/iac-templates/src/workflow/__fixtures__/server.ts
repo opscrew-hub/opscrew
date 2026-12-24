@@ -57,7 +57,8 @@ export class Host {
       docker: `
 D="$FAKE_CONTAINERS"
 printf '%s\\n' "$*" >> "$D/../docker.log"
-# FAKE_KILL ends the script with a signal once docker is asked what it says; FAKE_UNHEALTHY fails checks.
+# FAKE_KILL ends the script with a signal once docker is asked what it says; FAKE_UNHEALTHY fails checks,
+# and FAKE_STUCK every stop of a service.
 if [ -n "\${FAKE_KILL:-}" ]; then case "$*" in *"$FAKE_KILL"*) kill -TERM "$PPID" ;; esac; fi
 if [ -n "\${FAKE_UNHEALTHY:-}" ]; then case "$*" in *"kamal-proxy deploy"*) exit 1 ;; esac; fi
 running() { [ -f "$D/$1" ] && grep -q '^running ' "$D/$1"; }
@@ -100,6 +101,7 @@ case "$cmd" in
       esac
     done ;;
   stop)
+    if [ -n "\${FAKE_STUCK:-}" ]; then exit 1; fi
     for s in "$@"; do if running "$s"; then sed -i 's/^running /exited /' "$D/$s"; fi; done ;;
   exec) case "$*" in *"kamal-proxy list"*) echo "shop shop-app-1:3000 running" ;; esac ;;
   port) echo "$FAKE_COPY_ADDRESS" ;;

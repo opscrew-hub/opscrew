@@ -622,7 +622,10 @@ describe("opscrew restore --server", () => {
     const DOWN = { exitCode: 255, stdout: "", stderr: "ssh: connect to host: timed out" };
     /** The app's server, closed until the rebuild puts back the image from before. */
     const closedWorld = async (o: { unread?: true; fails?: true } = {}) => {
-      const world = await keyedWorld(stagingPlan([]));
+      const workers = [{ name: "mailer", command: "node mailer.js", source: "user" }];
+      const world = await keyedWorld(
+        stagingPlan([], { fields: { processes: { workers, cron: [] } } }),
+      );
       const provider = fakeServerApi();
       const did: string[] = [];
       let waking = 2;
@@ -637,7 +640,8 @@ describe("opscrew restore --server", () => {
         // The rebuilt server takes a while to answer.
         if (rebuilt && waking-- > 0) return DOWN;
         if (o.fails) return { exitCode: 1, stdout: "", stderr: "" };
-        did.push(command.includes("mktemp .maintenance") ? "close" : "stop");
+        const stopped = /^docker compose stop (.+)$/m.exec(command)?.[1];
+        did.push(command.includes("mktemp .maintenance") ? "close" : `stop ${stopped}`);
         return { exitCode: 0, stdout: "", stderr: "" };
       };
       world.deps.fetch = async () => {
@@ -667,7 +671,7 @@ describe("opscrew restore --server", () => {
       expect(world.handler.requests[0]?.details).toContain(
         "The app is closed for maintenance, and this snapshot may be from before it closed",
       );
-      expect(did.slice(0, 2)).toEqual(["close", "stop"]);
+      expect(did.slice(0, 2)).toEqual(["close", "stop app mailer"]);
     });
 
     it("says how to close it when that fails", async () => {

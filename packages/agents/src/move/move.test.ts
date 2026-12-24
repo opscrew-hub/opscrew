@@ -826,19 +826,24 @@ describe("runMove", () => {
       expect((await planOnDisk(w)).move?.step).toBe(step);
     });
 
-    it("stops nothing when it was closed while the window waited for its approval", async () => {
-      const w = await moveWorld({ step: "deployed" });
-      w.answers.onAsk = () => {
-        w.servers.app.closed = true;
-      };
-      const error = await runMove(w.deps, { plan: w.plan, services: w.services }).catch(
-        (e: unknown) => e,
-      );
-      expect(error).toMatchObject(refusal);
-      expect(w.servers.app.calls.some((c) => /docker compose (stop|up)/.test(c))).toBe(false);
-      expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBeUndefined();
-      expect(w.github.variables.get(CHECK_PAUSED_VARIABLE)).toBeUndefined();
-    });
+    it.each(["before", "after"] as const)(
+      "changes nothing when it was closed while the window waited for its approval, the settings as %s the switch",
+      async (settings) => {
+        const w = await moveWorld({ step: "deployed" });
+        w.servers.app.env = w.env[settings];
+        w.answers.onAsk = () => {
+          w.servers.app.closed = true;
+        };
+        const error = await runMove(w.deps, { plan: w.plan, services: w.services }).catch(
+          (e: unknown) => e,
+        );
+        expect(error).toMatchObject(refusal);
+        expect(w.handler.requests).toHaveLength(1);
+        expect(w.servers.app.calls.some((c) => /docker compose (stop|up)/.test(c))).toBe(false);
+        expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBeUndefined();
+        expect(w.github.variables.get(CHECK_PAUSED_VARIABLE)).toBeUndefined();
+      },
+    );
   });
 
   it("only says what is left once switched", async () => {
