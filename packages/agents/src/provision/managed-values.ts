@@ -133,6 +133,7 @@ export interface ManagedValues {
    * Before the approval, with the plan's changes: where they make the app's database, for the first
    * time or anew, OpsCrew sets its password on it, whatever the record says of the one before. The
    * record on this computer changes with `keep`, so the next run finishes one that stops halfway.
+   * A run that only plans says instead why the apply would stop.
    * @throws OpsCrewError `PHASE_PRECONDITION` when only the cloud's store has the password.
    */
   newDatabase?(changes: PlanSummary["changes"]): void;
@@ -201,10 +202,11 @@ export interface GatherManagedValues {
    */
   leaves?: LeftPlace;
   /**
-   * An apply came before, so the app may have values that nothing here knows: the approval says
-   * where each one it gets came from, unless that is sure to be what the app uses.
+   * The state's addresses. With one, or an output, an apply came before, so the app may have values
+   * that nothing here knows: the approval then says where each one it gets came from, unless that is
+   * sure to be what the app uses.
    */
-  before?: boolean;
+  held?: readonly string[];
   /**
    * What says that the running app has `names` where nothing here can read them. Without a record on
    * this computer, provision then stops instead of making up another value for one.
@@ -215,10 +217,10 @@ export interface GatherManagedValues {
   /** What it has there: none of the plan's variables may get lost, or replaced without a word. */
   running?: RunningVariables | undefined;
   /**
-   * The state has no service that runs the app, though an apply came before: someone deleted it, or
-   * that apply stopped halfway.
+   * The app runs on a server of the state's. With neither this nor `runs` after an apply, someone
+   * deleted the service, or that apply stopped halfway: what was set there by hand is gone.
    */
-  gone?: boolean;
+  server?: boolean;
   /** What the next deploy replaces where the app runs, when OpsCrew can't see what that has. */
   replaced?: string;
   /** The app's own address among the infrastructure's outputs, with its scheme. */
@@ -665,12 +667,14 @@ export async function gatherManagedValues(
   };
   const others = new Set([...(input.running?.replaced ?? []), ...running.filter(gives)]);
   const file = await valuesFileNames(deps);
+  const before = (input.held ?? []).length > 0 || Object.keys(input.outputs ?? {}).length > 0;
+  const gone = before && input.runs === undefined && input.server !== true;
   const sources = valueSources(
     variables.filter(
       ({ name, secret }) => !said.has(name) && !file.has(name) && !(secret && deps.env[name]),
     ),
     {
-      before: input.before === true,
+      before,
       host: input.host === true,
       leaves,
       stored,
@@ -712,7 +716,7 @@ export async function gatherManagedValues(
           ),
           ...removedVariablesText(input.running),
         ]),
-    ...(input.gone === true
+    ...(gone
       ? goneText(
           plan.app.env
             .filter(({ name, source }) => {
@@ -882,13 +886,16 @@ export async function gatherManagedValues(
       const there = unsure?.names ?? held.filter((name) => variablesOf.database.includes(name));
       if (there.length > 0) {
         const names = listText(there);
-        throw new OpsCrewError(
+        const stop = new OpsCrewError(
           "PHASE_PRECONDITION",
           `This plan makes the app's database anew, and this computer doesn't know the password in ${names} at ${plugin.displayName}, so the app couldn't sign in to the new one. Nothing was changed.`,
           {
             hint: `Bring OpsCrew's values here with \`opscrew secrets restore\`, or use the computer that set the app up. If the app uses a database of your own, set ${names} to its address in this terminal. Then run \`${input.again}\` again.`,
           },
         );
+        if (!planOnly) throw stop;
+        deps.reporter.warn(`${stop.message} ${stop.hint}`);
+        return;
       }
       if (password === undefined) return;
       renewed = true;

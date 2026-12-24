@@ -1407,11 +1407,8 @@ export async function runAwsProvision(
             : {}),
       ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind, workers } }),
       running,
-      gone:
-        runs === undefined &&
-        Object.keys(previous).length > 0 &&
-        serverHostOf(previous) === undefined,
-      before: at !== undefined,
+      held,
+      server: at === "host",
       // This computer's record is the only one that can be read of a host's settings.
       unread: async () =>
         (at === "host" || at === "nowhere" || left?.unfinished === true) &&
@@ -1679,6 +1676,7 @@ export async function runAwsProvision(
   await saveManagedPlan(deps, planned, policyResults);
   const deleted = deletedDataTexts(plan, planSummary.changes);
 
+  values.newDatabase?.(planSummary.changes);
   const dnsInput = { plan, target: rendered, zone: options.cloudflare };
   if (options.planOnly === true) {
     for (const text of deleted) deps.reporter.warn(text);
@@ -1700,7 +1698,6 @@ export async function runAwsProvision(
     };
   }
 
-  values.newDatabase?.(planSummary.changes);
   // The app's values are written only after an approved apply, so with one to write the plan is
   // asked and applied even when it changes nothing.
   if (planChangesNothing(planSummary) && !(await hasManagedValues(values, previous))) {

@@ -285,14 +285,11 @@ export async function runGcpProvision(
       connector,
       region,
       outputs,
-      before: held.length > 0 || Object.keys(outputs).length > 0,
+      held,
       unread: async () => earlierServer,
       ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
       running,
-      gone:
-        runs === undefined &&
-        Object.keys(outputs).length > 0 &&
-        !held.some((address) => address.startsWith("google_compute_instance.")),
+      server: held.some((address) => address.startsWith("google_compute_instance.")),
       ...(earlierServer ? { replaced: SERVER_SETTINGS } : {}),
       appUrl: gcpAppUrl,
       planOnly: options.planOnly === true,
@@ -410,6 +407,7 @@ export async function runGcpProvision(
   await saveManagedPlan(deps, planned, policyResults);
   const deleted = deletedDataTexts(plan, planSummary.changes);
 
+  values.newDatabase?.(planSummary.changes);
   const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
   if (options.planOnly === true) {
     for (const text of deleted) deps.reporter.warn(text);
@@ -431,7 +429,6 @@ export async function runGcpProvision(
     };
   }
 
-  values.newDatabase?.(planSummary.changes);
   // The app's values are written only after an approved apply, so with one to write the plan is
   // asked and applied even when it changes nothing.
   const earlier = await options.engine.output(infraDir, { env: deps.env });
