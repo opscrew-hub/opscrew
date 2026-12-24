@@ -664,9 +664,11 @@ const CLOSE_AGAIN_INTERVAL_MS = 5_000;
 
 /**
  * Closes the app again on its server `name`, which came back from an image that may be from before
- * `opscrew maintenance on`: the page and the marker (`was`, as another server or this one had it) first,
- * then its web copy, workers and cron stop. The approval of what rebuilt the server covers it.
- * Nothing on a server without a copy of the app.
+ * `opscrew maintenance on`: `page` and the marker (`was`, as another server or this one had it) first,
+ * then its web copy, workers and cron stop. The approval of what rebuilt the server covers it, and
+ * names the page's hash. Nothing on a server without a copy of the app.
+ * @returns whether what the image brought back can keep the app closed: undefined when the server
+ * doesn't say.
  * @throws the last try's error once the server has had its time to answer.
  */
 export async function closeAgain(
@@ -674,12 +676,12 @@ export async function closeAgain(
   plan: DeployPlan,
   name: string,
   was: ClosedMarker | "unreadable",
+  page: Pick<MaintenancePage, "html" | "sha256">,
   services: Pick<AppControlServices, "remote" | "sleep" | "now" | "randomHex">,
-): Promise<void> {
+): Promise<boolean | undefined> {
   const server = maintenanceServers(plan).find((each) => each.name === name);
-  if (server === undefined) return;
+  if (server === undefined) return true;
   const own = [...(server.web ? ["app"] : []), ...server.workers];
-  const page = await readMaintenancePage(deps.paths, plan);
   const { closedAt, runId, reason } =
     was === "unreadable"
       ? {
@@ -712,7 +714,7 @@ export async function closeAgain(
           lines: stopLines(own),
           closed: true,
         });
-        return true;
+        return docker;
       } catch (error) {
         last = error;
         return undefined;
@@ -726,7 +728,14 @@ export async function closeAgain(
     },
   );
   if (closed === undefined) throw last;
+  const site = name === APP_SERVER ? maintenanceSite(plan) : undefined;
+  const now = await readMaintenance(closed, site, name).catch(() => undefined);
+  return now && canKeepClosed(now);
 }
+
+/** False for a proxy site or programs from before `opscrew maintenance`, until a provision. */
+const canKeepClosed = ({ site, oldPrograms }: MaintenanceFacts): boolean =>
+  site && oldPrograms.length === 0;
 
 /** A shell on one server; `state` says at its error what became of the app. */
 async function reach(
@@ -807,7 +816,7 @@ function requireCanCloseNow(
         { hint: `Start it with \`opscrew start${flags}\` first, then run \`${command}\`.` },
       );
     }
-    if (!proxy.site || proxy.oldPrograms.length > 0) {
+    if (!canKeepClosed(proxy)) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `${proxy.site ? `OpsCrew's programs on server ${name} are` : `The app's site on server ${name} is`} from a version of OpsCrew that can't keep an app closed. ${NOTHING_CHANGED}`,
