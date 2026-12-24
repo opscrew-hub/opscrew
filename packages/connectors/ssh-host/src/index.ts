@@ -107,6 +107,7 @@ export {
   AutoscaleInstallParamsSchema,
   AutoscaleRemoveParamsSchema,
   autoscaleControllersDir,
+  autoscaleCredentialDisclosure,
   autoscaleFileHashes,
   autoscaleRecipePath,
   autoscaleRecipeText,
@@ -834,12 +835,14 @@ export {
   POOL_GONE_FILE,
   poolControllerStep,
   poolDropInPath,
+  poolDropInText,
   poolRecipePath,
   poolRecipeText,
   poolTimer,
   renderPoolScript,
 } from "./pool-controller";
 export { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
+export { hasPoolRelease, poolRehearsed, rehearsalOf } from "./pool-rehearsal";
 export {
   hasPoolProgram,
   POOL_EMPTIED_TEXT,

@@ -42,7 +42,6 @@ async function readings(
     servers: { app: server(reading({ cpus: 2 }), history(past)) },
     prices: [await hetznerTable(), await digitaloceanTable()],
     requirements: makeRequirements({ region: "eu-central" }),
-    onDemand: true,
     ...rest,
   });
 }
@@ -61,12 +60,6 @@ describe("createsOnDemand", () => {
 });
 
 describe("onDemandRules", () => {
-  it("proposes nothing while OpsCrew refuses servers on demand", async () => {
-    const { onDemand: _off, ...rest } = await readings();
-    expect(onDemand(rest)).toEqual([]);
-    expect(onDemand({ ...rest, onDemand: false })).toEqual([]);
-  });
-
   it("gives the expected price, the most it can cost and the price of keeping the server", async () => {
     const given = await readings();
     const [proposal] = onDemand(given);
@@ -96,6 +89,17 @@ describe("onDemandRules", () => {
     expect(why).toContain("about 122 hours a month");
     expect(why).toContain("you can keep the servers instead, at any provider");
     expect(why).not.toContain("retarget");
+    // The plan needs the place of the servers too, or `design` stops.
+    expect(proposal?.apply).toMatchObject({
+      kind: "manual",
+      text: expect.stringContaining("`scaling.pool` to `provider: hetzner` and `location: nbg1`"),
+    });
+    // What it takes besides the plan: a project and a token of its own, and a deploy between two runs.
+    expect(proposal?.apply).toMatchObject({
+      text: expect.stringMatching(
+        /project at Hetzner for these servers alone.*OPSCREW_CONTROLLER_HCLOUD_TOKEN.*`opscrew provision`\. Merge OpsCrew's pull request and let it deploy, then run `opscrew provision` again: it tries one server/,
+      ),
+    });
   });
 
   it("names where it can be done, that nothing has to move, and a move's price, from elsewhere", async () => {
@@ -141,6 +145,12 @@ describe("onDemandRules", () => {
   it("proposes nothing with something in the way of a second copy", async () => {
     const kept = { ...plan, storage: { files: { dir: "uploads" } } } as DeployPlan;
     expect(onDemand(await readings({ plan: kept }))).toEqual([]);
+  });
+
+  it("proposes nothing where the private network is Tailscale alone, which the plan refuses", async () => {
+    const mesh = { provider: "tailscale", tags: ["tag:opscrew-shop"] };
+    const meshOnly = { ...plan, network: { members: [], mesh } } as unknown as DeployPlan;
+    expect(onDemand(await readings({ plan: meshOnly }))).toEqual([]);
   });
 
   it("compares the kept web servers with the same servers on demand", async () => {

@@ -24,9 +24,6 @@ const key = () => randomBytes(32).toString("base64");
 const asOf = "2026-12-23T10:00:00.000Z";
 const eur = (amount: number) => ({ amount, currency: "EUR" as const, asOf });
 
-/** What refuses servers on demand until T10008; these tests look past it. */
-const NOT_BUILT = /^can't be "on-demand" (yet|for workers yet)/;
-
 const WEB = {
   app: "acme-web",
   environment: "prod",
@@ -96,24 +93,21 @@ async function draft(over: { pool?: unknown; scaling?: Draft; plan?: Draft } = {
   };
 }
 
-/** The refusals of such a plan, but for the ones that say on-demand isn't built. */
+/** The refusals of such a plan. */
 async function refusals(over: Parameters<typeof draft>[0] = {}): Promise<string[]> {
   const parsed = DeployPlanSchema.safeParse(await draft(over));
-  return (parsed.error?.issues ?? [])
-    .filter((issue) => !NOT_BUILT.test(issue.message))
-    .map((issue) => `${issue.path.join(".")} ${issue.message}`);
+  return (parsed.error?.issues ?? []).map((issue) => `${issue.path.join(".")} ${issue.message}`);
 }
 
 const pool = (over: Partial<Pool>): { pool: Pool } => ({ pool: { ...POOL, ...over } });
 
 describe("scaling.pool (feature 100)", () => {
-  it("takes a pool for the web copies and a worker, still behind the on-demand refusal", async () => {
-    expect(await refusals()).toEqual([]);
-    const parsed = DeployPlanSchema.safeParse(await draft());
-    expect(parsed.error?.issues.map((i) => i.path.join("."))).toEqual([
-      "scaling.workerAutoscale.poolMode",
-      "scaling.autoscale.poolMode",
-    ]);
+  it("takes a pool for the web copies and a worker, together and each alone", async () => {
+    expect(DeployPlanSchema.parse(await draft()).scaling?.pool).toEqual(POOL);
+    const web = { ...POOL, sizes: POOL.sizes.slice(0, 1), slots: POOL.slots.slice(0, 2) };
+    const workers = { ...POOL, sizes: POOL.sizes.slice(1), slots: POOL.slots.slice(2) };
+    expect(await refusals({ pool: web, scaling: { workerAutoscale: undefined } })).toEqual([]);
+    expect(await refusals({ pool: workers, scaling: { autoscale: undefined } })).toEqual([]);
   });
 
   it("leaves a plan without a pool as it is", async () => {
@@ -121,11 +115,30 @@ describe("scaling.pool (feature 100)", () => {
     expect("scaling" in DeployPlanSchema.parse(rest)).toBe(false);
   });
 
-  it("is refused without copies on demand, and not asked for while they aren't built", async () => {
+  it("is refused without copies on demand, and asked for once with them", async () => {
     const kept = await refusals({ scaling: { autoscale: undefined, workerAutoscale: undefined } });
     expect(kept).toEqual([expect.stringMatching(/^scaling\.pool is only for copies on servers/)]);
-    // T10008 reports it (MISSING_POOL).
-    expect(await refusals({ pool: undefined })).toEqual([]);
+    for (const scaling of [{}, { autoscale: undefined }, { workerAutoscale: undefined }]) {
+      expect(await refusals({ pool: undefined, scaling })).toEqual([
+        expect.stringMatching(
+          /^scaling\.pool is required with poolMode: "on-demand": name the provider and the location .* run opscrew design/,
+        ),
+      ]);
+    }
+  });
+
+  it("is refused in the environment of pull-request previews", async () => {
+    const environment = {
+      name: "preview",
+      previews: { cap: 3, lifetimeDays: 7, domain: "pr.example.com" },
+    };
+    const named = { ...WEB, environment: "preview" };
+    const found = await refusals({ plan: { environment }, scaling: { autoscale: named } });
+    expect(found).toContainEqual(
+      expect.stringMatching(
+        /^scaling\.pool is refused in the environment of pull-request previews: .* use poolMode: "kept"/,
+      ),
+    );
   });
 
   it("takes every provider that declares a token for the pool, and names them for another", async () => {
@@ -278,7 +291,6 @@ describe("scaling.pool (feature 100)", () => {
 });
 
 describe("the most the pool can cost (point 7)", () => {
-  // Past the on-demand refusal: the functions read a plan T10008 will accept.
   const plan = {
     app: {},
     processes: { workers: [{ name: "mailer" }] },

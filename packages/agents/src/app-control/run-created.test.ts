@@ -4,19 +4,13 @@
  */
 import type { CommandResult } from "@opscrew/contracts";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { DATA_IPV4, snapshotWorld, splitStagingPlan } from "../snapshot/__fixtures__/world";
 import { SERVER_IPV4 } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
 import { type FakeServerState, makeFakeHostFactory, otherAppsStub } from "./__fixtures__/hosts";
 import type { AppControlVerb } from "./plan";
 import { controlApp } from "./run";
-
-// A plan with a pool can't be saved until T10008 turns it on.
-vi.mock("@opscrew/plan-schema", async (original) => {
-  const { onDemandArtifacts } = await import("../testing/on-demand-artifacts");
-  return onDemandArtifacts(await original<typeof import("@opscrew/plan-schema")>());
-});
 
 const container = (service: string, at: number) => ({
   id: String(at).repeat(24),

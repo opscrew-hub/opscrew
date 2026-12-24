@@ -58,7 +58,6 @@ import { type ResourceReading, readResources, readServerResources } from "../sta
 import { serverShell } from "../status/servers";
 import { databaseWords, readDatabase } from "./database";
 import { readHistory } from "./history";
-import { ON_DEMAND_BUILT } from "./on-demand";
 import {
   type AutoscalerReading,
   type CanaryReading,
@@ -87,8 +86,6 @@ export interface ReadingsOptions {
   cloudflare?: Pick<CloudflareClient, "verifyToken"> | null;
   /** DNS TXT lookup for email authentication checks (default: `node:dns/promises`). */
   resolveTxt?: TxtResolver;
-  /** Whether OpsCrew can create servers on demand (default: `ON_DEMAND_BUILT`). */
-  onDemand?: boolean;
   /** `--benchmark`: a report fetched elsewhere, beside those kept on this computer. */
   benchmark?: BenchmarkReport;
 }
@@ -689,12 +686,11 @@ async function readServerHistory(
   plan: DeployPlan,
   services: ReadingsOptions["services"],
   flags: string,
-  onDemand: boolean,
 ): Promise<Lines & { histories?: Record<string, ServerHistory> }> {
   const read = await attempt(
     deps,
     `the monitoring stack's ${THRESHOLDS.historyDays} days of figures`,
-    () => readHistory(deps, plan, services, onDemand),
+    () => readHistory(deps, plan, services),
     unreachable(`opscrew status${flags}`),
   );
   const histories = read.value;
@@ -840,7 +836,6 @@ export async function readAdvice(
   const at = deps.clock.now();
   const since = new Date(at.getTime() - THRESHOLDS.historyDays * DAY_MS).toISOString();
   const { services } = options;
-  const onDemand = options.onDemand ?? ON_DEMAND_BUILT;
   const names = isServerlessProvider(plan.target.provider) ? [] : appServers(plan);
   const [requirements, deployedPlan, sharedPreviews, architecture, look] = await Promise.all([
     attempt(deps, "the interview's answers", () => readEnvironmentRequirements(deps.paths)),
@@ -874,7 +869,7 @@ export async function readAdvice(
   ] = await Promise.all([
     priceLists(deps, deployedPlan, requirements.value),
     Promise.all(names.map((name) => readServer(deps, plan, name, services, flags))),
-    readServerHistory(deps, plan, services, flags, onDemand),
+    readServerHistory(deps, plan, services, flags),
     readGitHub(deps, plan, options.github, since),
     readCloudflare(deps, options.cloudflare),
     // Read only: the listing never records a token seen for the first time.
@@ -943,7 +938,6 @@ export async function readAdvice(
       ? {}
       : { benchmarks: benchmarks.benchmarks }),
     ...(benchmarks.leftovers.length === 0 ? {} : { benchmarkLeftovers: benchmarks.leftovers }),
-    ...(onDemand ? { onDemand } : {}),
     notRead: read.flatMap((r) => r.notRead),
     flags,
   };

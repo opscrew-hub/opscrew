@@ -25,7 +25,8 @@ the proxy's plain error, and the next deploy opens the app again.
 - **FR-10702 Closing, in this order:**
   1. the front server answers every request, on every host and path of the app, with 503, `Retry-After`,
      `Cache-Control: no-store` and a small page without outside files. It needs neither the app nor the
-     database;
+     database. One exception: behind a load balancer, the exact path its health check asks for answers
+     200 with the same page, because the check can't be told apart from visitors (review of #579);
   2. the web copies get the time the plan gives them to finish open requests, then stop;
   3. workers and cron stop on every server, servers created on demand included, by `SIGTERM` and their own
      grace time;

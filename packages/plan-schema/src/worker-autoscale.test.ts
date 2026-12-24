@@ -184,13 +184,13 @@ describe("scaling.workerAutoscale (feature 100)", () => {
     expect(found.join("\n")).toMatch(/turned off/);
   });
 
-  it("refuses servers on demand until the controller can create them", async () => {
-    expect((await issues([entry()], { poolMode: "on-demand" })).join("\n")).toMatch(
-      /workerAutoscale\.poolMode: can't be "on-demand" for workers yet: use "kept"/,
-    );
+  it("asks for a pool with servers on demand", async () => {
+    const copies = ["job-2", "job-3"];
+    const found = await issues([{ ...entry(), copies }], { poolMode: "on-demand" });
+    expect(found.join("\n")).toMatch(/scaling\.pool: is required with poolMode: "on-demand"/);
   });
 
-  it("takes created servers for a worker that has none of its own, once they are built", async () => {
+  it("takes created servers for a worker that has none of its own", async () => {
     const check = async (over: Partial<WorkerAutoscalePolicy>, servers?: string[]) => {
       const { scaling, ...rest } = DeployPlanSchema.parse(
         await plan({ workerAutoscale: { monthlyBudgetCap: CAP, workers: [entry()] } }),

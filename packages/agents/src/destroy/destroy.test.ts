@@ -729,7 +729,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
       const pool = new FakeServerPool(createdServer("web-9", 1));
       const { remote } = await recordedApp(s.deps.paths, NO_ANSWER);
       await writePoolRecord(s.deps.paths, POOL_RECORD);
-      return { ...s, pool, services: { ...s.services, remote, serverPool: pool } };
+      return { ...s, pool, services: { ...s.services, remote, serverPool: pool.open } };
     };
 
     it("deletes nothing else while one of them is left", async () => {
@@ -818,7 +818,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
       await recordedApp(s.deps.paths, {});
       await writePoolRecord(s.deps.paths, POOL_RECORD);
       const { app, remote } = appWithProgram(pool, s.events);
-      return { ...s, pool, app, services: { ...s.services, remote, serverPool: pool } };
+      return { ...s, pool, app, services: { ...s.services, remote, serverPool: pool.open } };
     };
     /** What changes something outside this computer. */
     const changes = (events: readonly string[]) =>

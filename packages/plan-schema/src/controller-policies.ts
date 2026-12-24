@@ -13,7 +13,7 @@ import { CommandLineSchema, onOneServer } from "./enums";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
 import { replicasOn, servicesOn } from "./placement";
 import type { DeployPlan } from "./plan";
-import { MISSING_POOL, poolIssues } from "./pool";
+import { poolIssues } from "./pool";
 import { storageVolumesOf } from "./storage-volumes";
 
 /** Conservative default cooldown (seconds) between scaling actions. */
@@ -222,14 +222,7 @@ export type ScaledWorker = z.infer<typeof ScaledWorkerSchema>;
 /** Policy input for workers that scale on their backlog (`scaling.workerAutoscale`, feature 100). */
 export const WorkerAutoscalePolicySchema = z
   .strictObject({
-    poolMode: z
-      .enum(AUTOSCALE_POOL_MODES)
-      .default("kept")
-      // `boolean`, or the refusal would leave "kept" as the only type (T10008 removes it).
-      .refine((mode): boolean => mode !== "on-demand", {
-        message:
-          'can\'t be "on-demand" for workers yet: use "kept", with copies on servers from servers[]',
-      }),
+    poolMode: z.enum(AUTOSCALE_POOL_MODES).default("kept"),
     /** The environment's cap, the same as `scaling.autoscale`'s when the web copies scale too. */
     monthlyBudgetCap: BudgetAmountSchema,
     workers: z
@@ -606,7 +599,6 @@ function poolInstallIssues(
       workerAutoscale: WorkerAutoscalePolicySchema.optional().safeParse(facts.workerAutoscale).data,
     },
   });
-  if (plan.scaling?.pool === undefined) found.push(MISSING_POOL);
   const issues = found.map((i) => `${i.path.join(".")} ${i.message}`);
   if (facts.controllerTokenProbed !== true) {
     issues.push(
