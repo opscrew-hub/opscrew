@@ -351,7 +351,7 @@ describe("managed-cloud design carries the PHP build into the plan and the rende
     });
   }
 
-  it("declared.yaml's PHP fields reach the plan too, and an app without them is as before", async () => {
+  it("declared.yaml's PHP fields reach the plan too, and an app without them gets only Laravel's own settings", async () => {
     const deps = await makeDeps();
     const res = await design("gcp", deps, {
       facts: laravelFacts({ s3: true }),
@@ -365,7 +365,9 @@ describe("managed-cloud design carries the PHP build into the plan and the rende
 
     const plain = await design("gcp", await makeDeps(), { facts: laravelFacts({ s3: true }) });
     expect(plain.plan.app.build).toBeUndefined();
-    expect(managedRenderInputs(plain.plan)).toEqual({});
+    expect(managedRenderInputs(plain.plan)).toEqual({
+      appEnv: { APP_DEBUG: "false", APP_ENV: "production", LOG_CHANNEL: "stderr" },
+    });
   });
 
   it("refuses a planned secret's name as a plain value", async () => {
@@ -413,11 +415,17 @@ describe("managed-cloud design carries the PHP build into the plan and the rende
     });
   }
 
-  it("Symfony without a domain: nothing derived, and the note says the user supplies DEFAULT_URI", async () => {
+  it("Symfony without a domain: OpsCrew fills DEFAULT_URI from the address the cloud gives (#540)", async () => {
     const res = await design("aws", await makeDeps(), { facts: symfonyFacts() });
-    expect(res.plan.app.env.filter((v) => v.source === "derived")).toEqual([]);
-    expect(managedRenderInputs(res.plan)).toEqual({});
-    expect(res.warnings.join("\n")).toContain("You supply DEFAULT_URI");
+    expect(res.plan.app.env).toEqual(
+      expect.arrayContaining([
+        { name: "APP_ENV", secret: false, source: "derived" },
+        { name: "DEFAULT_URI", secret: false, source: "derived" },
+      ]),
+    );
+    // The address isn't known yet, so it is no plain setting of the infrastructure.
+    expect(managedAppEnv(res.plan)).toEqual({ APP_ENV: "prod" });
+    expect(res.warnings.join("\n")).not.toContain("DEFAULT_URI");
   });
 });
 
@@ -453,7 +461,7 @@ describe("an earlier managed plan on the next design (T8311 review)", () => {
     });
   });
 
-  it("B2: moving off ECS drops the derived variables, so provision renders none", async () => {
+  it("B2: off ECS provision renders no plain variable, and the app reads them from the store", async () => {
     const deps = await makeDeps();
     const base = {
       optionId: "aws-balanced",
@@ -470,6 +478,10 @@ describe("an earlier managed plan on the next design (T8311 review)", () => {
       });
       expect(moved.target.compute).toBe(service);
       expect(managedRenderInputs(moved.plan)).toEqual({});
+      expect(moved.plan.app.env.filter((v) => v.source === "derived").map((v) => v.name)).toEqual([
+        "APP_ENV",
+        "DEFAULT_URI",
+      ]);
     }
   });
 
@@ -503,8 +515,12 @@ describe("an earlier managed plan on the next design (T8311 review)", () => {
       allowWorkspaceFallback: true,
     };
     await runGcpDesign(deps, base);
-    await editPlan(deps, secretUri);
+    const mailer = { name: "MAILER_DSN", secret: true, source: "user" as const };
+    await editPlan(deps, (plan) => ({
+      ...plan,
+      app: { ...plan.app, env: [...plan.app.env, mailer] },
+    }));
     const res = await runGcpDesign(deps, base);
-    expect(res.plan.app.env).toEqual([{ name: "DEFAULT_URI", secret: true, source: "user" }]);
+    expect(res.plan.app.env).toContainEqual(mailer);
   });
 });

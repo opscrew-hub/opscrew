@@ -26,11 +26,11 @@ import {
   readArtifact,
   requireWebProcess,
 } from "@opscrew/plan-schema";
-import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
+import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { writePlanIfChanged } from "../shared";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -47,6 +47,7 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
+import { nothingToDestroy } from "../shared/managed-place";
 import { isWordPressSite } from "../shared/wordpress-site";
 import {
   type AwsPluginOptions,
@@ -57,10 +58,12 @@ import {
 import {
   type AwsAppSecretValue,
   awsAppImage,
+  awsBundleValues,
   awsSecretBundleName,
   awsSecretNames,
   awsSecretsBundled,
   awsSecretWrites,
+  awsStoreReader,
   awsWorkers,
   OIDC_PROVIDER_ADDRESS,
   oidcProviderInState,
@@ -287,9 +290,11 @@ export async function runAwsDrift(
   },
 ): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
+  const web = requireWebProcess(plan, "the AWS render");
   const plugin = await loadAwsPlugin(deps, options);
   // As provision renders it: lambda-web's function once the app's image exists.
   const connector = resolveAwsConnector(plugin, deps, options);
+  await requireManagedAccess(deps, plugin, connector);
   const appImage = await awsAppImage(connector, plan, target, deps.paths.environment);
   // An ec2-compose host behind Cloudflare's proxy admits only Cloudflare's current ranges.
   const ec2Compose = target.compute === "ec2-compose";
@@ -305,9 +310,16 @@ export async function runAwsDrift(
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,
-    containerPort: requireWebProcess(plan, "the AWS render").port,
-    healthPath: requireWebProcess(plan, "the AWS render").healthPath,
-    secretNames: awsSecretNames(plan),
+    containerPort: web.port,
+    healthPath: web.healthPath,
+    secretNames: ec2Compose
+      ? awsSecretNames(plan)
+      : await managedStoreNames(
+          deps,
+          plan,
+          awsStoreReader(deps, plan, target, connector),
+          target.region,
+        ),
     workers: awsWorkers(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
     ...(appImage === undefined ? {} : { appImage }),
@@ -320,7 +332,6 @@ export async function runAwsDrift(
     ...probeRenderInputs(plan),
   });
 
-  await requireManagedAccess(deps, plugin, connector);
   return managedDrift(deps, { plan, engine: options.engine, renders: [expectedFiles] });
 }
 
@@ -561,28 +572,14 @@ async function currentBundle(
       `The AWS plugin can't read ${name}, so OpsCrew can't change some of its keys without losing the others. Nothing was rotated. Update the plugin with \`opscrew plugin add aws\` and try again.`,
     );
   }
-  const text = await connector.readSecret({ region, name });
-  if (text === undefined) {
+  const bundle = await awsBundleValues(deps, connector, region, name);
+  if (bundle === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${name} has no value yet, so there is nothing to change some keys of. Nothing was rotated. Run \`opscrew provision\` with all the app's secrets first (each from the environment variable of the same name).`,
     );
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    parsed = undefined;
-  }
-  const bundle = z.record(z.string(), z.string()).safeParse(parsed);
-  if (!bundle.success) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `${name} doesn't hold the app's secrets as a JSON object of text values, so OpsCrew changed nothing. Write all of them with opscrew provision and try again.`,
-    );
-  }
-  for (const [key, value] of Object.entries(bundle.data)) deps.redactor.addLiteral(value, key);
-  return bundle.data;
+  return bundle;
 }
 
 export interface AwsAdviceItem {
@@ -608,7 +605,7 @@ export async function runAwsAdvise(
       severity: "warn",
       title: "Avoid NAT Gateway fixed monthly cost",
       detail:
-        "A NAT Gateway adds ~$32/mo per AZ before traffic. Use public subnets with strict security groups + free S3/DynamoDB Gateway Endpoints (`--set pins.noNat=true`) unless private-subnet egress is required.",
+        "A NAT Gateway adds ~$36.50/mo before traffic. Use public subnets with strict security groups + a free S3 Gateway Endpoint (`--set network.natGateway=false`) unless private-subnet egress is required.",
       estimatedMonthlySavingsUsd: natComponent.monthlyCostUsd,
     });
   }
@@ -877,7 +874,7 @@ export async function runAwsDestroy(
   });
 
   if (planSummary.changes.length === 0) {
-    deps.reporter.info("No AWS resources to destroy.");
+    await nothingToDestroy(deps, plan);
     return { planSummary, destroyed: false, recordsLeft: [] };
   }
   // The outputs that name the domain's records, read before the destroy removes them.
@@ -898,6 +895,7 @@ export async function runAwsDestroy(
     );
   }
   await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
+  await forgetDatabaseLogin(deps, plan);
 
   const applyResult = await options.engine.apply(
     infraDir,

@@ -1,31 +1,18 @@
 # Deploy to Amazon Web Services (AWS)
 
-OpsCrew supports deploying your app to **managed AWS services** (Lambda Web Functions, Lightsail
-Containers, ECS Fargate, EC2 + Docker Compose, RDS PostgreSQL/MySQL, ElastiCache Valkey, S3 +
-CloudFront, and CloudWatch) via an **optional official provider plugin**.
+OpsCrew can deploy your app to **managed AWS services**: ECS on Fargate or EC2, EC2 + Docker
+Compose, Lightsail Containers, Lambda Web Functions, RDS for PostgreSQL or MySQL, ElastiCache for
+Valkey, CloudFront and CloudWatch.
 
-Keeping AWS in a separate plugin keeps the base `opscrew` CLI small and fast for VPS and
-self-hosted users while giving AWS users full managed-services design, OpenTofu HCL generation,
-and security policy enforcement.
+## 1. Choose AWS
 
-## 1. Install the AWS provider plugin
+AWS is part of OpsCrew: there is nothing to install. Choose **Amazon Web Services (AWS)** when
+`npx opscrew interview` asks where the app should run. It is offered to every app with a web
+process, not to a mail server or an app that only runs in the background. It usually costs more than
+a server from the providers above it in the list.
 
-Install the official `@opscrew/provider-aws` plugin once on your computer:
-
-```bash
-npx opscrew plugin add aws
-```
-
-OpsCrew installs only pinned official `@opscrew/provider-*` packages with `--ignore-scripts` and
-verifies npm registry signatures and provenance before loading any code. Check installed plugins at
-any time:
-
-```bash
-npx opscrew plugin list
-```
-
-If you use Claude Code, you can also install the companion guidance plugin `opscrew-aws@opscrew`
-alongside the core `opscrew` plugin.
+If you use Claude Code, you can also install the guidance plugin `opscrew-aws@opscrew` beside the
+`opscrew` plugin.
 
 ## 2. Authenticate to AWS
 
@@ -50,9 +37,18 @@ OpenTofu state through a plan of its own, which you approve by typing the app's 
 in AWS. Delete it in the IAM console once nothing uses it. EC2 + Compose deploys over SSH and
 needs no provider.
 
+The deploy workflow reads the role from the GitHub Actions variable `OPSCREW_AWS_DEPLOY_ROLE_ARN`,
+which you add before the first merge: the deploy setup pull request says where its value comes from.
+Every other environment and [app](several-apps.md) in the repository has a variable of its own, named
+as its deploy secrets are: `OPSCREW_STAGING_AWS_DEPLOY_ROLE_ARN` for staging, for example.
+
+OpsCrew 0.2.17 and older used one name for all of them. The next `npx opscrew provision` of such an
+environment changes its workflow and opens a pull request. Before you merge it, add the variable it
+names, and check that `OPSCREW_AWS_DEPLOY_ROLE_ARN` still has the value of the first app's prod.
+
 ## 3. Choose a preset and customize with `--set`
 
-Run `npx opscrew interview` and select **Amazon Web Services (AWS)**, then run:
+After the interview, run:
 
 ```bash
 npx opscrew design
@@ -63,15 +59,97 @@ cheaper/higher-availability alternatives:
 
 | Preset | Typical compute | Best for |
 | --- | --- | --- |
-| `aws-lean` | Lambda Web Functions (for stateless Node/Python web apps) or EC2 + Compose / Lightsail Containers | Side projects, low-traffic apps, tight budgets |
-| `aws-balanced` | ECS Fargate behind an ALB + RDS Single-AZ + S3/CloudFront | Production SaaS with managed upgrades and zero server patching |
-| `aws-production-ha` | ECS Fargate multi-task + RDS Multi-AZ / Aurora Serverless v2 + ElastiCache Valkey | High-availability workloads with strict uptime needs |
+| `aws-lean` | EC2 + Compose for an app with a database, a cache or workers; otherwise Lightsail Containers, or Lambda Web Functions for an app that reads no environment variable | Side projects, low-traffic apps, tight budgets |
+| `aws-balanced` | ECS Fargate behind an ALB + RDS Single-AZ | Production SaaS with managed upgrades and zero server patching |
+| `aws-production-ha` | ECS Fargate multi-task + RDS Multi-AZ | High-availability workloads with strict uptime needs |
 
 Override any individual component decision with repeatable `--set` flags:
 
 ```bash
 npx opscrew design --option aws-balanced --set compute.service=ec2-compose --set pins.noNat=true
 ```
+
+A later `design` keeps the choices you made with `--set`, and says which. Give another value to change
+one, or remove it from `target.pins` or `target.choices` in `opscrew/plan.yaml`. Another `--option`
+brings its own compute. An app that is deployed also stays on its compute, with its sizes, until you
+give `--set compute=<compute>` or another `--option`: design says which compute it would pick now.
+Moving deletes the service that runs, with its address, once you approve that plan.
+
+**What a change deletes is said twice.** `design` compares its choice with what is deployed, and warns
+in each run when AWS would delete the app's database, cache, bucket or server for it, or make the
+database anew: for MySQL instead of PostgreSQL, or to encrypt it. The approval of `provision`, and
+`provision --plan-only`, name each of them from the plan itself, whatever caused it. A database made
+anew starts empty, and OpsCrew sets its password again. That needs the computer that set the app up,
+or its values from `npx opscrew secrets restore`: without them, that `provision` stops before the
+approval.
+
+**A deployed app stays in its region and its AWS account,** where its network and data are. OpsCrew
+can't move it to another one yet: `design` refuses `--set region=<region>`, and `provision` (also with
+`--plan-only`), `rotate`, `snapshot` and `destroy` stop before anything else when the plan or the
+credentials in your terminal name another place than the one the state on this computer does. OpsCrew
+gives OpenTofu the plan's region itself, so `TF_VAR_aws_region` or a tfvars file doesn't change it. To
+start anew elsewhere, copy the data out yourself and run `npx opscrew destroy` first.
+
+### The app's database and cache
+
+An app that uses PostgreSQL or MySQL gets an RDS database, and one that uses Redis, or a job
+queue on it, an ElastiCache for Valkey cache with one node. Both are in private subnets, where only the app reaches them.
+OpsCrew connects the app to them: it sets `DATABASE_URL`, `REDIS_URL` or your framework's own
+variables.
+
+- **The password is OpsCrew's.** RDS creates the database with a password AWS manages. After the
+  apply you approved, OpsCrew sets one of its own through the RDS API, as the approval says, and
+  writes it to the app's settings. It is never in the infrastructure files or the state. This
+  computer keeps it, and so does the [recovery copy](secrets-recovery.md).
+- **Connections to the database are encrypted when the app's driver does it** from what OpsCrew gives
+  it. Then the database refuses any other. Where OpsCrew can't make the driver use TLS (an app with
+  `DB_HOST` and Node's `pg`, or most MySQL drivers, for example), the database also takes connections
+  without it, only from the app's private network. `design` and the approval say which one
+  it is. `npx opscrew design --set database.requireTls=true` (or `false`) changes it, without a
+  restart. A database that an earlier OpsCrew made stays as it is: to change it, attach a parameter
+  group with `rds.force_ssl` (PostgreSQL) or `require_secure_transport` (MySQL) in the AWS console
+  and restart it.
+- **Its disk has 20 GB**, or what `npx opscrew design --set database.storageGb=<GB>` asks for before
+  OpsCrew makes the database. Later, enlarge it in the RDS console (Modify, then Allocated storage),
+  while the app runs, or turn on its storage autoscaling there: OpsCrew leaves both alone, and
+  `design` refuses another size. AWS can't make a disk smaller.
+- **A MySQL database runs 8.4**, whose sign-in (`caching_sha2_password`) needs TLS or the server's
+  RSA key. Drivers get the key by themselves (PHP's from 7.4.4, Go's, Elixir's MyXQL, Ruby's
+  `trilogy` from 2.11) or use TLS when the server has it (mysqlclient, Ruby's `mysql2`,
+  Connector/J, .NET's). Two need a change, and `design` says so: Node's `mysql`
+  [doesn't support MySQL's sign-in plugins](https://github.com/mysqljs/mysql#connection-flags), so use
+  `mysql2`; PyMySQL and aiomysql need
+  [the `cryptography` package](https://pymysql.readthedocs.io/en/latest/user/installation.html).
+  OpsCrew doesn't pick MySQL 8.0 for them:
+  [AWS ended its standard support](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.html)
+  on July 31, 2026, and charges extra for it since. See
+  [MySQL's own page](https://dev.mysql.com/doc/refman/8.4/en/caching-sha2-pluggable-authentication.html)
+  on the sign-in.
+- **Whose certificate it is, the app doesn't check:** RDS's certificate authority isn't one that
+  drivers know. So for `node-postgres` the address says `sslmode=no-verify`.
+- **The cache takes only connections with TLS.** `REDIS_URL` says so (`rediss://`), and PHP's clients
+  read it from the host. An app that reads only `REDIS_HOST` must turn TLS on in its Redis client, or
+  read `REDIS_URL`: `design` and the pull request say when that's your app.
+- **New password:** `npx opscrew rotate database`. On EC2 + Compose it makes the password, and your
+  next `npx opscrew provision` sets it and gives it to the deploy.
+- **Your own database or cache instead:** remove `components.database` or `components.cache` from
+  `opscrew/plan.yaml` and give the app its address in its variable.
+- **An app that already has a database or a Redis keeps it.** When the app's `DATABASE_URL` or
+  `REDIS_URL` (or `DB_HOST`, `REDIS_HOST`) is set to one that OpsCrew didn't connect it to, it stays,
+  and the approval names it. `npx opscrew design --set database.connect=true` (or `cache.connect=true`)
+  moves the app to the plan's, which starts empty: data, jobs and sessions aren't copied.
+  `database.connect=false` takes that choice back. When OpsCrew can't see where the variable points,
+  on EC2 + Compose from a computer that never deployed the app, say, `provision` stops before it
+  plans anything and asks you to name it.
+- **Migrations:** OpsCrew doesn't run them on AWS. Run them in the app's start command, before the
+  app itself.
+
+Design doesn't offer what OpsCrew can't set up and connect: Aurora, DocumentDB, Keyspaces, a
+database on the instance's own disk, S3 buckets, SES, EventBridge schedules, and a database or cache
+beside Lambda or Lightsail, which don't reach the private network. A plan that names one is refused
+before the apply, and the message says what to do. For files, mail and scheduled jobs, use a service
+of your own and give the app its settings. **An app that already has a bucket of OpsCrew's keeps
+it**, also when you run `design` again.
 
 ## 4. Built-in cost traps & security guardrails
 
@@ -81,7 +159,8 @@ OpenTofu plan and blocks unsafe configurations:
 - **No wildcard IAM or OIDC trust (`aws-iam-least-privilege`, `aws-oidc-strict-sub`):** refuses `*`
   actions/resources and wildcard `sub` claims.
 - **Private encrypted databases (`aws-rds-private`):** refuses `publicly_accessible = true` unless
-  you record an explicit guardrail exception in `opscrew/plan.yaml`.
+  you record an explicit guardrail exception in `opscrew/plan.yaml`. A later `design` keeps the
+  guardrails you took off, with your reasons.
 - **Encrypted private storage (`aws-storage-encrypted-private`):** requires S3 Block Public Access
   and server-side encryption on every bucket.
 - **Zero secrets in Terraform state (`aws-no-secret-in-state`):** OpenTofu creates only empty
@@ -89,7 +168,7 @@ OpenTofu plan and blocks unsafe configurations:
   approval.
 - **Explicit CloudWatch log retention (`aws-cloudwatch-retention`):** every log group carries an
   explicit `retention_in_days` (default 30 days) so logs never grow forever.
-- **Cost traps avoided by default:** NAT Gateways (~$32/month per AZ before traffic) are avoided on
+- **Cost traps avoided by default:** a NAT Gateway (about $36.50/month before traffic) is avoided on
   `lean` and `balanced` in favor of public subnets with strict security groups + free S3 Gateway
   Endpoints; AWS Private CA ($400/month) is blocked in favor of free public ACM certificates.
 
@@ -196,7 +275,13 @@ from the app's own ECR repository, which is empty at first, so the first run cre
 and the rest without the function, and says so. The first deploy then pushes your image, and its
 workflow notes that the function doesn't exist yet. Run `npx opscrew provision` again: it creates
 the function from that image, with its URL and the domain's record. Each later deploy updates the
-function itself, and a later apply keeps the image it deployed.
+function itself, and a later apply keeps the image it deployed. Lambda takes an image whose app never
+starts, so the deploy asks the app's health route: when it answers only with server errors for 2
+minutes, the deploy puts the earlier image back and fails. What the new version changed in a
+database stays changed.
+
+On ECS, a deploy whose new version never starts fails after 10 minutes, and the version before it
+keeps serving; ECS goes on trying the new one until your next deploy.
 
 On Lightsail Containers, the service pulls your image straight from the app's ECR repository. Each
 deploy opens your app's port (`app.port` in `opscrew/plan.yaml`) and serves it at the service's
@@ -204,7 +289,8 @@ default domain, with a health check on your app's health route (`app.healthPath`
 200 to 399 passes). The deploy job sends the deployment and doesn't wait for it: follow the rollout
 in the Lightsail console (Containers, your service, Deployments), or run
 `aws lightsail get-container-service-deployments --service-name opscrew-<app>-<environment>`. Until
-the first deploy, the default domain answers "404 No Such Service".
+the first deploy, the default domain answers "404 No Such Service". When a new version never starts,
+Lightsail keeps the one before it, and the job is green all the same.
 
 On EC2 + Compose, `npx opscrew provision` sets up the deploy as on OpsCrew's servers. After the
 apply it waits for the instance to accept SSH and finish its first boot, pins its SSH host key and
@@ -464,7 +550,8 @@ and EC2 at the instance type's own price (OpsCrew knows the t4g, t3 and t3a type
 type the design says it has no price and leaves the instance out of the estimate). ECS on EC2 is
 priced per instance: the instance, its 30 GiB root volume and, without a NAT Gateway, its public
 IPv4 address. On Fargate each web and worker task has a public IPv4 address without a NAT Gateway,
-and none behind one. Lightsail is priced by its power (nano, micro or small) times its scale.
+and none behind one. The load balancer's price has its own two public IPv4 addresses in it. OpsCrew
+makes one NAT Gateway at most, and none in a network you already have. Lightsail is priced by its power (nano, micro or small) times its scale.
 
 The deploy workflow builds the image on GitHub's standard runner with Docker Buildx, for the
 compute's architecture: an arm64 image through QEMU emulation, which makes the build slower than a
@@ -478,45 +565,107 @@ Changing a running Lambda event function's architecture needs a deploy right aft
 until the workflow pushes an image built for the new architecture, the function still has the old
 image.
 
-## 7. App secrets
+## 7. The app's settings and secrets
 
-`opscrew design` lists the environment variables your code reads in `app.env` in
-`opscrew/plan.yaml`, and marks the ones that look like secrets `secret: true`. On AWS you set every
-one yourself: OpsCrew fills none of them, not even a database URL such as `DATABASE_URL` for the
-RDS database it creates.
+`npx opscrew design` lists every environment variable your code reads in `app.env` in
+`opscrew/plan.yaml`: the ones you give, those OpsCrew generates (a session secret, for example) and
+plain settings.
 
-**On AWS only the `secret: true` variables reach your app for now.** A plain setting (such as
-`LOG_LEVEL`) gets no value on any AWS compute: to have one delivered, mark it `secret: true`.
-
-Running `opscrew design` again keeps your `app.env` as you left it: the variables you removed or
+Running `npx opscrew design` again keeps your `app.env` as you left it: the variables you removed or
 added, and each one's `secret` setting. A variable detection marks as a secret stays one. Only
-variables a later `opscrew analyze` finds that `app.env` lacks are added, including one you
+variables a later `npx opscrew analyze` finds that `app.env` lacks are added, including one you
 removed if your code still reads it.
 
-`npx opscrew provision` reads each secret's value from the environment variable of the same name
-(`DATABASE_URL=… npx opscrew provision`). A secret with no value there is skipped, and AWS keeps
-any value written before; provision names the ones it skipped. OpsCrew writes the values after
-you approve the infrastructure plan, straight to AWS, never into the HCL, the OpenTofu state or
-the workflow:
+`npx opscrew provision` fills them as on a server: from your terminal, from the file you name in
+`OPSCREW_APP_ENV_FILE`, or by asking. When a value the app needs is missing in a script, it stops
+before it changes anything and names it; set `optional: true` on a variable the app can do without.
+The approval lists the names it will write, and the next run writes only what changed. A run that
+stopped between the apply and the values is finished by the next one. On a computer that has none of
+the values, those AWS already has stay as they are. EC2 + Compose is the exception: OpsCrew can't read
+the values on the server, so without this computer's record of them `provision` stops, names those it would
+have to make up, and tells you to bring the record with `npx opscrew secrets restore`.
+
+OpsCrew writes the values after you approve the infrastructure plan, straight to AWS, never into the
+HCL, the OpenTofu state or the workflow:
 
 - **SSM Parameter Store** (`ssm-parameter-store-standard`, the default): one `SecureString`
   parameter each, `/opscrew/<app>/<environment>/<NAME>`.
 - **Secrets Manager** (`secrets-manager-bundle`, on `production-ha`): one JSON secret
-  `opscrew/<app>/<environment>/app-env` holding them all, one key each. OpsCrew writes it whole,
-  so when you set any secret, set them all: provision stops before it changes anything if one is
-  missing.
+  `opscrew/<app>/<environment>/app-env` holding them all, one key each. OpsCrew changes
+  only the keys of this run's values and keeps the others.
+
+**The values move with the app.** After `design` chose the other store, or moved the app to EC2 + Compose,
+`provision` takes along what the store has now, also a value that you rotated on another computer. Only a
+value that you give in your terminal or your values file goes before it. The approval names what moves, the
+Secrets Manager secret when the apply deletes it, and each value in the old store that `app.env` doesn't
+list, which stays behind. When AWS doesn't show OpsCrew the old store's values, or the new store doesn't take
+one, `provision` stops before it plans anything. `rotate` waits until that `provision` is through. AWS keeps a
+deleted secret for 30 days and takes no new one of the same name until then, so an app that left Secrets
+Manager can't go back sooner. After a change between the two stores, deploy right after the apply: until that
+deploy, a copy of the app that AWS starts anew can't read its values. The approval says so too.
+
+**The approval says where a value came from when that isn't sure to be what the app uses.** For an app
+that was provisioned before, it names each value that OpsCrew makes up, and each one that only this
+computer's record has, or that comes from a store that may have an older one. Where the record and a
+store differ, it says which one wins. `provision --plan-only` prints the same lines. If the app already
+has the value, bring the record first: `npx opscrew secrets restore`, or run `provision` on the computer
+that has it.
+
+When an apply stops after it deleted the old service or server and before it made the new one, the next
+`provision` takes the values from this computer's record, since a store may have older ones. Only what the
+record lacks comes from the store, and the approval names it. On a computer without the record, `provision`
+stops: bring the record with `npx opscrew secrets restore`.
 
 Choose with `--set secrets.service=ssm-parameter-store-standard` or `secrets-manager-bundle`. Each
 compute receives them in its own way:
 
-| Compute | How the app gets its secrets |
+| Compute | How the app gets its values |
 | --- | --- |
 | ECS Fargate, ECS on EC2 | As environment variables. The task definition names each parameter, or each key of the secret, and ECS reads the values with the task's execution role as each task starts. Only that role can read them, and only these. |
-| Lambda | Lambda can't fill environment variables from a store, and values there would be readable to anyone who can read the function's settings. So the function reads its secrets itself when it starts, with an AWS SDK call or AWS's Parameters and Secrets Lambda extension. Its environment says where: `OPSCREW_SSM_PARAMETER_PATH` (add `/<NAME>`) or `OPSCREW_SECRETS_MANAGER_SECRET_ID`. Only the function's role can read them. |
+| Lambda | Design picks Lambda by itself only for an app that reads no variable. Lambda can't fill environment variables from a store, and values there would be readable to anyone who can read the function's settings. So the function reads its secrets itself when it starts, with an AWS SDK call or AWS's Parameters and Secrets Lambda extension. Its environment says where: `OPSCREW_SSM_PARAMETER_PATH` (add `/<NAME>`) or `OPSCREW_SECRETS_MANAGER_SECRET_ID`. Only the function's role can read them. |
 | Lightsail Containers | A Lightsail deployment takes its environment as values. The deploy job reads them with the deploy role, which can read only the app's secrets, hides them in the job's log and deletes its copy afterwards. Lightsail keeps them in the deployment, where anyone who can read your container service's deployments can see them. |
-| EC2 + Compose | As on OpsCrew's servers: not through SSM or Secrets Manager. Provision reads the values from `.env` (or asks for them in a terminal) and stores them in the GitHub Actions secret `OPSCREW_APP_ENV`; each deploy writes them to the app's environment file on the instance, readable only by the `deploy` user (see section 5). |
+| EC2 + Compose | As on OpsCrew's servers: not through SSM or Secrets Manager. Provision takes the values as above and stores them in the GitHub Actions secret `OPSCREW_APP_ENV`; each deploy writes them to the app's environment file on the instance, readable only by the `deploy` user (see section 5). |
 
-**Every declared secret needs a value before the app can start.** On ECS a task whose secret has
+**Variables you set outside OpsCrew,** in the AWS console or with its command line, go with the next
+deploy, which sets only what is in `opscrew/plan.yaml` and in the store. Each `provision` compares
+the running app's variables with those and names what differs, never a value. On ECS and Lightsail:
+
+- **In the plan, with no value in the store:** `provision` copies the value to the store. Before the
+  approved apply, which can delete the old service, it also keeps the value on this computer, with
+  the app's other secrets: if the apply stops halfway, run `provision` again on the same computer.
+- **In the plan, with another value in the store:** the store's stays, and the next deploy puts it
+  back. The approval names the variable, and says how to use the value on the service instead: for a
+  secret of yours, set the variable to it in your terminal and run `npx opscrew provision` again.
+- **One that OpsCrew sets itself,** such as Laravel's `APP_ENV` or `LOG_CHANNEL`: the next deploy sets
+  OpsCrew's value, and the approval names the variable. To keep yours, put `source: user` and
+  `secret: true` on it under `app.env`: `provision` then copies the value to the store.
+- **Not in the plan:** `provision` stops and names it. Run `npx opscrew design`, which lists what the
+  app's code reads, or add it to `app.env` yourself. One that OpsCrew set or stored for an earlier
+  plan doesn't stop it: the approval says that the next deploy removes it.
+- **From a file in S3** (`environmentFiles` in an ECS task definition): `provision` stops, because
+  OpsCrew can't read the names in it. List them under `app.env`, set their values in your terminal and
+  take the file out of the task definition.
+
+On Lambda, `provision` stops for each variable you set, because the apply would remove it from the
+function and OpsCrew can't give it back as a variable: put its value in the store and have the app
+read it there.
+
+When the app moves to EC2 + Compose, `provision` keeps what you set on the old service, as it does with the
+store's values: on this computer before the apply, then in `OPSCREW_APP_ENV`. When the app moves from there
+to a store, `provision` takes the values from this computer's record.
+
+For this, the credentials in your terminal need `ecs:DescribeServices` and
+`ecs:DescribeTaskDefinition`, `lightsail:GetContainerServices` or `lambda:GetFunctionConfiguration`,
+and for the store `ssm:GetParametersByPath` with `kms:Decrypt`, or `secretsmanager:GetSecretValue`.
+When AWS refuses one, `provision` stops, names it, and has changed nothing.
+
+**What the store takes:** Parameter Store takes values up to 4 KB, without `{{` in them. Secrets
+Manager takes any text, up to 64 KB for all of the app's values together. OpsCrew checks this before it
+plans anything, and names the variable that doesn't fit. Neither takes an empty value, so an empty one
+counts as missing: set `optional: true` on it and the app starts without it. On EC2 + Compose an empty
+value stays one.
+
+**Every variable in the store needs a value before the app can start.** On ECS a task whose variable has
 no value doesn't start: it stops with an error naming the missing parameter or key, and the
 service keeps trying. The Lightsail deploy stops before it changes anything and names the missing
 secret. If your app doesn't need a variable `opscrew design` listed, remove it from `app.env`.
@@ -551,11 +700,12 @@ task or a deployment starts.
   refuses those commands.
 - **Secrets:** `npx opscrew rotate app:<NAME>` writes a secret's new value to the store of section 7
   once you approve its hash, which also names your AWS account. Set the variable to the new value in
-  your terminal first, and start a deploy afterwards. OpsCrew keeps no old value, so there is no undo.
-  If AWS stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed;
+  your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it
+  makes a new one. OpsCrew keeps no old value, so there is no undo. If AWS stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed;
   run the same command again, which is safe. Provision also
   writes the values set in its terminal, so don't leave an old one there. On EC2 + Compose, change the
-  value where provision reads it and run `npx opscrew provision`.
+  value where provision reads it and run `npx opscrew provision`. `npx opscrew rotate database` gives
+  the app's RDS database a new password (section 3).
 - **The infrastructure's state:** `terraform.tfstate`, beside the files in the app's infrastructure
   folder, stays on the computer that ran `npx opscrew provision`, and the
   [recovery copy](secrets-recovery.md) doesn't hold it. Keep a copy of it yourself. On a computer

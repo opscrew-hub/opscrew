@@ -87,14 +87,10 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
       preset: "balanced",
     });
     expect(target.components.edge?.service).toBe("global-alb-cloud-cdn");
-    const res = applyGcpOverrides(target, [
-      "compute=compute-engine",
-      "observability.logsRetentionDays=90",
-    ]);
+    const res = applyGcpOverrides(target, ["compute=compute-engine"]);
     expect(res.target.compute).toBe("compute-engine");
     expect(res.target.components.compute?.service).toBe("compute-engine");
     expect(res.target.components.edge?.service).toBe("caddy-tls");
-    expect(res.target.observability.logsRetentionDays).toBe(90);
 
     expect(() => applyGcpOverrides(res.target, ["edge.service=global-alb-cloud-cdn"])).toThrow(
       /only targets compute "cloud-run"/,
@@ -151,15 +147,15 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     expect(files.get("iam.tf")).toContain('resource "google_artifact_registry_repository" "app"');
     expect(files.get("iam.tf")).not.toContain('resource "google_service_account_key"');
     expect(files.get("compute.tf")).toContain("INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER");
-    expect(files.get("compute.tf")).toContain("secret_key_ref");
-    expect(files.get("compute.tf")).toContain('"APP_SECRET"');
+    // The deploys attach the secrets, which have no value at the first apply.
+    expect(files.get("compute.tf")).not.toContain("secret_key_ref");
     expect(files.get("database.tf")).toContain('edition           = "ENTERPRISE"');
     expect(files.get("database.tf")).toContain('ssl_mode        = "ENCRYPTED_ONLY"');
     expect(files.get("database.tf")).toContain('resource "google_sql_user" "runtime"');
     expect(files.get("cache.tf")).toContain(
       'resource "google_network_connectivity_service_connection_policy" "memorystore"',
     );
-    expect(files.get("cache.tf")).toContain('resource "google_memorystore_instance" "app"');
+    expect(files.get("cache.tf")).toContain('resource "google_memorystore_instance" "cache"');
     expect(files.get("cache.tf")).not.toContain('resource "google_redis_instance"');
     expect(files.get("secrets.tf")).toContain('"APP_SECRET"');
     expect(files.get("secrets.tf")).not.toContain(
@@ -189,6 +185,16 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     expect(wf.content).toContain("docker.pkg.dev");
     expect(wf.content).not.toContain("ghcr.io");
     expect(wf.content).toContain('environment: "prod"');
+    expect(() =>
+      renderGcpDeployWorkflow({
+        appName: "acme-gcp",
+        environment: "staging",
+        workflowPath: ".github/workflows/opscrew-deploy-staging.yml",
+        target,
+        branch: "main",
+        projectIdVar: "X }} ${{ secrets.TOKEN",
+      }),
+    ).toThrow(/can't be the name of a GitHub variable/);
   });
 
   it("verifies credentials, checks terminalCondition honestly, handles operation polling + finally DELETE + 401 hints", async () => {

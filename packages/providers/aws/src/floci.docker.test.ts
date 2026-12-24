@@ -72,7 +72,7 @@ describe.skipIf(!RUN_DOCKER_TESTS)(
           facts: {
             appKind: "fullstack",
             languages: ["typescript"],
-            services: [{ kind: "s3", evidence: ["S3_BUCKET"], variable: "S3_BUCKET" }],
+            services: [],
           },
           requirements: {
             region: "us-east",
@@ -89,7 +89,20 @@ describe.skipIf(!RUN_DOCKER_TESTS)(
           appName: "floci-demo",
           environment: "prod",
           infraDir: ".",
-          target,
+          // With the bucket of an app that OpsCrew 0.2.17 or before designed.
+          target: {
+            ...target,
+            components: {
+              ...target.components,
+              storage: {
+                service: "s3-cloudfront-oac",
+                why: "fixture",
+                monthlyCostUsd: 0.5,
+                config: {},
+                alternatives: [],
+              },
+            },
+          },
           github: { owner: "acme", repo: "floci-demo", environmentName: "prod" },
           endpointUrl,
           createOidcProvider: true,
@@ -143,6 +156,13 @@ describe.skipIf(!RUN_DOCKER_TESTS)(
         });
         expect(apply.stdout).toContain("Apply complete!");
 
+        // A second plan changes nothing of what the first apply made (#540).
+        const again = await runCmd(tofuBin, ["plan", "-input=false", "-no-color"], {
+          cwd: tmpDir,
+          env,
+        });
+        expect(again.stdout).toContain("No changes.");
+
         const destroy = await runCmd(
           tofuBin,
           ["destroy", "-auto-approve", "-input=false", "-no-color"],
@@ -165,7 +185,7 @@ describe.skipIf(!RUN_DOCKER_TESTS)(
             languages: ["typescript"],
             services: [
               { kind: "postgres", evidence: ["DATABASE_URL"], variable: "DATABASE_URL" },
-              { kind: "s3", evidence: ["S3_BUCKET"], variable: "S3_BUCKET" },
+              { kind: "redis", evidence: ["REDIS_URL"], variable: "REDIS_URL" },
             ],
           },
           requirements: {

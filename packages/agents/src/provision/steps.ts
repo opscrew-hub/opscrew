@@ -273,6 +273,8 @@ export async function publishDeployment(
     recoveryCopy?: RecoveryCopy;
     /** The pull request's paragraph on OpsCrew's agent (`agentPullRequestParagraph`). */
     agentNote?: string | undefined;
+    /** What the app still needs in its own code, for the pull request. */
+    appNote?: string | undefined;
   },
 ): Promise<{ plan: DeployPlan; published: PublishResult }> {
   await writePlanIfChanged(deps, input.plan);
@@ -289,6 +291,7 @@ export async function publishDeployment(
     ...(input.recovery !== undefined ? { recovery: input.recovery } : {}),
     ...(input.recoveryCopy !== undefined ? { recoveryCopy: input.recoveryCopy } : {}),
     ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
+    appNote: input.appNote,
   });
   return { plan: input.plan, published };
 }

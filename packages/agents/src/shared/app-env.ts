@@ -309,6 +309,21 @@ export function publicSplitSetting(name: string): boolean {
   return (setting !== undefined && setting !== "password") || /^REDIS_(?:HOST|PORT)$/.test(name);
 }
 
+/** The service whose split setting the variable `name` holds, and which one. */
+export function splitSettingOf(
+  name: string,
+):
+  | { service: "database"; setting: keyof DatabaseSettings }
+  | { service: "redis"; setting: "host" | "port" | "password" }
+  | undefined {
+  const setting = SPLIT_SETTINGS[name];
+  if (setting !== undefined) return { service: "database", setting };
+  const redis = /^REDIS_(HOST|PORT|PASSWORD)$/.exec(name)?.[1]?.toLowerCase();
+  return redis === undefined
+    ? undefined
+    : { service: "redis", setting: redis as "host" | "port" | "password" };
+}
+
 /** Laravel's `DB_CONNECTION` for each SQL database. */
 const LARAVEL_CONNECTIONS: Readonly<Partial<Record<SelfHostedServiceKind, string>>> = {
   postgres: "pgsql",
@@ -746,9 +761,25 @@ export interface AssembleAppEnvOptions {
   /**
    * The app's values OpsCrew recorded at its last run (`app_values.json`), by name: `ask` offers
    * to keep one the local file has no value of (`keptValueAvailable`), and a variable read from
-   * `dotenvText` takes it when the file has none. Never for a generated, derived or fixed value.
+   * `dotenvText` takes it when the file has none. A generated one takes it only when `previous` has
+   * none; a derived or fixed value never does.
    */
   kept?: Readonly<Record<string, string>>;
+  /**
+   * An app whose values live in its cloud's own store (issue #540). `given` are values set for this
+   * run, which win over the file, the record and a generated one and are never asked for. `held` are
+   * names whose value the store has: one this computer has no value for is neither asked for nor
+   * generated again, and is listed in {@link AppEnvironment.held}. So is one of `stays`, whatever
+   * this computer has recorded or generated: only the file wins over it. A missing value is listed in
+   * {@link AppEnvironment.missing} instead of stopping the run. With `noEmpty` the store takes no
+   * empty value: one of the user's for the app counts as missing.
+   */
+  store?: {
+    given: Readonly<Record<string, string>>;
+    held: ReadonlySet<string>;
+    stays?: ReadonlySet<string>;
+    noEmpty?: boolean;
+  };
   /**
    * A preview environment's env templates instead of values (ADR 0026): each value OpsCrew would
    * generate is the preview server's placeholder in the format it needs (`previewSecret`: a
@@ -817,6 +848,11 @@ export interface AppEnvironment {
    * (the preview server's `values.env`), and the required variables without a value.
    */
   preview?: { values: Record<string, string>; missing: string[] };
+  /** With `store` only: the required variables without a value, and those the store keeps. */
+  missing?: string[];
+  held?: string[];
+  /** What the approval of the deploy secrets says of where the values came from, without them. */
+  notes?: readonly string[];
 }
 
 /**
@@ -836,7 +872,17 @@ export interface AppEnvironment {
 export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<AppEnvironment> {
   const { plan } = options;
   const templates = options.previewTemplates === true;
-  const local = parseDotenv(options.dotenvText ?? "");
+  const unusable = new Set(
+    options.store?.noEmpty === true
+      ? plan.app.env.filter((variable) => !isBuildValue(variable)).map(({ name }) => name)
+      : [],
+  );
+  const usable = ([name, value]: readonly [string, string]) => value !== "" || !unusable.has(name);
+  const local = new Map([...parseDotenv(options.dotenvText ?? "")].filter(usable));
+  const keptValues =
+    options.kept === undefined
+      ? undefined
+      : Object.fromEntries(Object.entries(options.kept).filter(usable));
   const app = new Map<string, string>();
   const own = new Map<string, string>();
   const build = new Map<string, string>();
@@ -844,6 +890,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
   const missing: string[] = [];
   const defaulted: string[] = [];
   const unresolved: string[] = [];
+  const held: string[] = [];
   const newPassword = options.password ?? randomPassword;
   const generatedEnv: Record<string, string> = {};
   const generated: GeneratedValues = { env: generatedEnv };
@@ -889,7 +936,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     value: string | undefined,
     users: boolean,
   ) => {
-    if (value === undefined) {
+    if (value === undefined || !usable([variable.name, value])) {
       (variable.optional === true ? defaulted : missing).push(variable.name);
       return;
     }
@@ -933,6 +980,8 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     // nor a preview's values file, whose generated values the preview server makes.
     const userValue = interactive || templates ? undefined : local.get(variable.name);
     const format = GENERATED_FORMATS.get(variable.name);
+    const inStore = options.store?.held.has(variable.name) === true;
+    const given = options.store?.given[variable.name];
     /** The value is the user's own, which preview templates keep apart. */
     let users = false;
     let value: string | undefined;
@@ -953,13 +1002,33 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       value = userValue ?? fixed;
     } else if (variable.source === "generated" && templates) {
       value = previewSecret(variable.name, format ?? "hex32");
+    } else if (given !== undefined) {
+      value = given;
+    } else if (
+      inStore &&
+      userValue === undefined &&
+      (options.store?.stays?.has(variable.name) === true ||
+        (keptValues?.[variable.name] === undefined &&
+          options.previous?.env?.[variable.name] === undefined))
+    ) {
+      held.push(variable.name);
+      // What this computer generated isn't the app's, but stays here until that is recorded.
+      const own = options.previous?.env?.[variable.name];
+      if (own !== undefined) generatedEnv[variable.name] = own;
+      continue;
     } else if (variable.source === "generated") {
       // An injected source wins, so a caller that cannot know new values (drift) sees its marker.
       const generate = options.password ?? (() => newGeneratedValue(variable.name));
-      value = userValue ?? options.previous?.env?.[variable.name] ?? generate();
+      // One in the record alone was set by hand where the app ran before (#540): what the app signed
+      // or encrypted with it needs that very value.
+      value =
+        userValue ??
+        options.previous?.env?.[variable.name] ??
+        keptValues?.[variable.name] ??
+        generate();
       if (userValue === undefined) generatedEnv[variable.name] = value;
     } else if (options.askBatch !== undefined) {
-      const keptValue = options.kept?.[variable.name];
+      const keptValue = keptValues?.[variable.name];
       pendingQuestions.push({
         variable,
         keptValue,
@@ -975,7 +1044,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       });
       continue;
     } else if (options.ask) {
-      const keptValue = options.kept?.[variable.name];
+      const keptValue = keptValues?.[variable.name];
       const answer = await options.ask({
         name: variable.name,
         secret: variable.secret,
@@ -990,7 +1059,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       else if ("value" in answer) value = answer.value;
     } else {
       // The values file wins; a value it lacks comes from the earlier run's.
-      value = local.get(variable.name) ?? options.kept?.[variable.name];
+      value = local.get(variable.name) ?? keptValues?.[variable.name];
       users = true;
     }
     applyResolvedValue(variable, value, users);
@@ -1030,7 +1099,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     generatedEnv[variable] = kept;
   }
 
-  if (missing.length > 0 && !interactive && !templates) {
+  if (missing.length > 0 && !interactive && !templates && options.store === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `Production values are missing for: ${missing.join(", ")}.`,
@@ -1058,5 +1127,6 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       services: secrets,
     },
     ...(templates ? { preview: { values: sorted(own.entries()), missing } } : {}),
+    ...(options.store === undefined ? {} : { missing, held }),
   };
 }

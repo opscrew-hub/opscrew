@@ -67,11 +67,6 @@ export interface InterviewContext {
    */
   hosting?: boolean;
   /**
-   * Installed or configured optional managed-cloud provider plugins (e.g. `["aws"]`, ADR 0040)
-   * offered by the provider question.
-   */
-  managedProviders?: readonly ManagedCloudProviderId[];
-  /**
    * True when the app has no web process (`opscrew/declared.yaml` sets `app.healthCheck`, or
    * detection says `appKind: "worker"`): skips `domain` and `dnsProvider`, restricts targets to
    * FR-6803's supported servers, and notes why the other targets don't fit.
@@ -95,6 +90,29 @@ export function asksDataCriticality(
 ): boolean {
   return context.mailServer === true || storesData(facts);
 }
+
+/** The provider question's answers for the clouds whose own services run the app (ADR 0040). */
+const MANAGED_CLOUD_OPTIONS: readonly {
+  value: ManagedCloudProviderId;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    value: "aws",
+    label: "Amazon Web Services (AWS)",
+    hint: "AWS's own services run the app and its database; needs an AWS account; usually costs more than a server",
+  },
+  {
+    value: "azure",
+    label: "Microsoft Azure",
+    hint: "Azure's own services run the app and its database; needs an Azure subscription; usually costs more than a server",
+  },
+  {
+    value: "gcp",
+    label: "Google Cloud",
+    hint: "Google Cloud's own services run the app and its database; needs a Google Cloud project; usually costs more than a server",
+  },
+];
 
 /** The provider question's hints for the server-less targets. */
 const SERVERLESS_HINTS: Readonly<Record<ServerlessProvider, string>> = {
@@ -263,33 +281,7 @@ export function buildQuestions(
               : texts.interview.label,
           hint: texts.interview.hint,
         })),
-        ...(!noWeb && context.managedProviders?.includes("aws") === true
-          ? [
-              {
-                value: "aws",
-                label: "Amazon Web Services (AWS)",
-                hint: "managed AWS services (Lambda Web, Lightsail, ECS Fargate, EC2 + Compose, RDS, S3/CloudFront); uses the optional @opscrew/provider-aws plugin (`opscrew plugin add aws`)",
-              },
-            ]
-          : []),
-        ...(!noWeb && context.managedProviders?.includes("azure") === true
-          ? [
-              {
-                value: "azure",
-                label: "Microsoft Azure",
-                hint: "managed Azure services (Container Apps, App Service, VM + Compose, PostgreSQL/MySQL Flexible Server, Azure Managed Redis, Blob Storage, Key Vault); uses the optional @opscrew/provider-azure plugin (`opscrew plugin add azure`)",
-              },
-            ]
-          : []),
-        ...(!noWeb && context.managedProviders?.includes("gcp") === true
-          ? [
-              {
-                value: "gcp",
-                label: "Google Cloud (GCP)",
-                hint: "managed Google Cloud services (Cloud Run, Cloud SQL, Memorystore Redis, Cloud Storage, Secret Manager, Artifact Registry, Direct VPC Egress); uses the optional @opscrew/provider-gcp plugin (`opscrew plugin add gcp`)",
-              },
-            ]
-          : []),
+        ...(noWeb ? [] : MANAGED_CLOUD_OPTIONS),
         ...(noWeb ? [] : (context.serverless ?? [])).map((id) => ({
           value: id,
           label: providerProfile(id).displayName,

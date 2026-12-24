@@ -67,6 +67,9 @@ function attr(hcl: string, name: string): string | undefined {
   return new RegExp(`^\\s*${name}\\s*=\\s*(.+)$`, "m").exec(hcl)?.[1]?.trim();
 }
 
+/** A load balancer and its two public IPv4 addresses. */
+const ALB_MONTH = AWS_UNIT_RATES_USD.albBaseMonthly + 2 * AWS_UNIT_RATES_USD.publicIpv4Monthly;
+
 describe("034 ECS on EC2 has the capacity the design priced (#87)", () => {
   it("launches the ECS-optimized Amazon Linux 2023 AMI for the instance type's architecture", () => {
     expect(attr(block(compute(ec2Target()), 'data "aws_ssm_parameter" "ecs_ami"'), "name")).toBe(
@@ -217,7 +220,7 @@ describe("034 ECS on EC2's price is the capacity the HCL renders (#87)", () => {
         30 * AWS_UNIT_RATES_USD.gp3GbMonthly +
         AWS_UNIT_RATES_USD.publicIpv4Monthly;
       expect(target.components.compute?.monthlyCostUsd).toBeCloseTo(
-        count * perInstance + AWS_UNIT_RATES_USD.albBaseMonthly,
+        count * perInstance + ALB_MONTH,
         1,
       );
     });
@@ -229,10 +232,7 @@ describe("034 ECS on EC2 behind a NAT Gateway pays no public IPv4 per instance (
     const target = ec2Target([], "production-ha");
     const perInstance =
       (EC2_HOURLY["t4g.medium"] ?? Number.NaN) * 730 + 30 * AWS_UNIT_RATES_USD.gp3GbMonthly;
-    expect(target.components.compute?.monthlyCostUsd).toBeCloseTo(
-      2 * perInstance + AWS_UNIT_RATES_USD.albBaseMonthly,
-      1,
-    );
+    expect(target.components.compute?.monthlyCostUsd).toBeCloseTo(2 * perInstance + ALB_MONTH, 1);
   });
 
   it("turning the NAT Gateway on or off reprices the instances' addresses", () => {

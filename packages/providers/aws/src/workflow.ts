@@ -52,6 +52,8 @@ export interface RenderAwsWorkflowInput {
   readonly appName: string;
   readonly environment: string;
   readonly workflowPath: string;
+  /** The GitHub variable with the deploy role's ARN (default: `OPSCREW_AWS_DEPLOY_ROLE_ARN`). */
+  readonly roleArnVar?: string;
   readonly branch: string;
   readonly target: AwsTarget;
   readonly healthUrl?: string;
@@ -67,6 +69,10 @@ export interface RenderAwsWorkflowInput {
   readonly appEnv?: Readonly<Record<string, string>>;
   /** The web container's stop grace, as the HCL's `stopGraceSeconds`. */
   readonly stopGraceSeconds?: number;
+  /** The Dockerfile's path from the repository's root, when it isn't `Dockerfile`. */
+  readonly dockerfile?: string;
+  /** Values the image's build reads and a browser gets anyway, by name. */
+  readonly buildArgs?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -114,6 +120,29 @@ function secretsEnv(secrets: AwsAppSecrets): string {
           ${where}`;
 }
 
+/** `name`, once it can only be a GitHub variable's: anything else could end the expression. */
+function variableName(name: string): string {
+  if (!/^[A-Z][A-Z0-9_]*$/.test(name)) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `${JSON.stringify(name)} can't be the name of a GitHub variable.`,
+    );
+  }
+  return name;
+}
+
+/** The app's health route, for a workflow's `env:`. */
+function checkedHealthPath(healthPath = "/health"): string {
+  // GitHub evaluates `${{ … }}` anywhere in a workflow, `env:` values included.
+  if (healthPath.includes("${{")) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `The app's health route "${healthPath}" holds "\${{", which GitHub Actions would evaluate as an expression. Fix app.healthPath in opscrew/plan.yaml and try again.`,
+    );
+  }
+  return healthPath;
+}
+
 /**
  * The Lightsail rollout: a deployment of the image just pushed to ECR (the service pulls it with
  * its image puller role), with the app's port open and named as the public endpoint, health-checked
@@ -127,13 +156,6 @@ function lightsailDeployStep(
   healthPath: string,
   secrets: AwsAppSecrets,
 ): string {
-  // GitHub evaluates `${{ … }}` anywhere in a workflow, `env:` values included.
-  if (healthPath.includes("${{")) {
-    throw new AwsProviderError(
-      "INVALID_INPUT",
-      `The app's health route "${healthPath}" holds "\${{", which GitHub Actions would evaluate as an expression. Fix app.healthPath in opscrew/plan.yaml and try again.`,
-    );
-  }
   // A Lightsail deployment takes its environment as values: the job reads them with the deploy
   // role's scoped read, keeps them out of its log, and removes the file it hands Lightsail (#87).
   const containers =
@@ -310,6 +332,27 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
           ${wait}`;
 }
 
+/** What the image's build gets beside the repository: lines of the step's `env`, and its flags. */
+function buildInputs(input: {
+  readonly dockerfile?: string;
+  readonly buildArgs?: Readonly<Record<string, string>>;
+}): { env: string; flags: string } {
+  const args = Object.entries(input.buildArgs ?? {}).filter(([name]) =>
+    /^[A-Za-z_]\w*$/.test(name),
+  );
+  const file = input.dockerfile;
+  return {
+    env: [...(file === undefined ? [] : [["DOCKERFILE", file] as const]), ...args]
+      // `${{` in a value is the value's own text, not an expression of GitHub's.
+      .map(
+        ([name, value]) =>
+          `\n          ${name}: ${yamlString(value).replaceAll("${{", "${{ '${{' }}")}`,
+      )
+      .join(""),
+    flags: `${file === undefined ? "" : ' -f "$DOCKERFILE"'}${args.map(([name]) => ` --build-arg ${name}`).join("")}`,
+  };
+}
+
 /** Renders the keyless OIDC GitHub Actions deploy workflow for an AWS managed target. */
 export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedCloudRenderedFile {
   const { appName, environment, branch, target } = input;
@@ -320,11 +363,13 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
       "ec2-compose has no AWS deploy workflow: OpsCrew's server deploy workflow deploys it over SSH, as on OpsCrew's servers (#87).",
     );
   }
+  const roleArnVar = variableName(input.roleArnVar ?? "OPSCREW_AWS_DEPLOY_ROLE_ARN");
   // Refused on a compute that can't take them, as the HCL refuses them.
   checkedEnvironment(target, input.appEnv, input.secretNames);
   // The image is built for the CPU the compute runs, on GitHub's standard (amd64) runner: an arm64
   // image through QEMU, since GitHub bills its arm64 runners for private repositories.
   const arm64 = awsComputeArchitecture(target) === "arm64";
+  const build = buildInputs(input);
   const platform = arm64 ? "linux/arm64" : "linux/amd64";
   const qemuStep = arm64
     ? `      - name: Set up QEMU to build the arm64 image
@@ -339,13 +384,14 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
       ? lightsailDeployStep(
           serviceName,
           input.containerPort ?? 8080,
-          input.healthPath ?? "/health",
+          checkedHealthPath(input.healthPath),
           awsAppSecrets(target, appName, environment, input.secretNames),
         )
       : target.compute === "lambda-web"
         ? `      - name: Update Lambda Web Function revision with built image
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
+          HEALTH_PATH: ${yamlString(checkedHealthPath(input.healthPath))}
         run: |
           set -euo pipefail
           # The function is created by the provision after the first image is in the repository.
@@ -357,11 +403,25 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
             echo "$found" >&2
             exit 1
           fi
-          aws lambda update-function-code \\
-            --function-name "$SERVICE_NAME" \\
-            --image-uri "$IMAGE_URI"
-          aws lambda wait function-updated \\
-            --function-name "$SERVICE_NAME"`
+          PREVIOUS="$(jq -r .Code.ImageUri <<< "$found")"
+          URL="$(aws lambda get-function-url-config --function-name "$SERVICE_NAME" --query FunctionUrl --output text)"
+          use_image() {
+            aws lambda update-function-code --function-name "$SERVICE_NAME" --image-uri "$1" > /dev/null
+            aws lambda wait function-updated --function-name "$SERVICE_NAME"
+          }
+          use_image "$IMAGE_URI"
+          # Lambda takes an image whose app never starts, so ask the app itself before it stays.
+          SECONDS=0
+          while [ "$SECONDS" -lt 120 ]; do
+            STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "\${URL%/}$HEALTH_PATH" || true)"
+            if [ "$STATUS" -ge 100 ] && [ "$STATUS" -lt 500 ]; then
+              exit 0
+            fi
+            sleep 10
+          done
+          use_image "$PREVIOUS"
+          echo "::error title=The new version didn't start::It answered $HEALTH_PATH with $STATUS for 2 minutes, so the version before it runs again. If the new version changed the database, that stays. The function's log group in CloudWatch has what it logged."
+          exit 1`
         : ecsDeployStep(input);
 
   const content = `# Generated by OpsCrew (feature 034): keyless GitHub Actions OIDC deploy to AWS (${target.compute}).
@@ -392,7 +452,7 @@ jobs:
       - name: Configure short-lived AWS credentials via GitHub OIDC
         uses: ${CONFIGURE_AWS_CREDENTIALS}
         with:
-          role-to-assume: \${{ vars.OPSCREW_AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: \${{ vars.${roleArnVar} }}
           aws-region: ${yamlString(target.region)}
 
       - name: Log in to Amazon ECR
@@ -406,12 +466,12 @@ ${qemuStep}      - name: Set up Docker Buildx
         env:
           ECR_REGISTRY: \${{ steps.ecr.outputs.registry }}
           ECR_REPOSITORY: ${yamlString(serviceName)}
-          IMAGE_TAG: \${{ github.sha }}
+          IMAGE_TAG: \${{ github.sha }}${build.env}
         run: |
           set -euo pipefail
           IMAGE_URI="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
           # One platform and no attestation manifest: Lambda accepts only a single image manifest.
-          docker buildx build --platform ${platform} --provenance=false --load -t "$IMAGE_URI" .
+          docker buildx build --platform ${platform} --provenance=false --load${build.flags} -t "$IMAGE_URI" .
           docker push "$IMAGE_URI"
           echo "IMAGE_URI=$IMAGE_URI" >> "$GITHUB_ENV"
 
