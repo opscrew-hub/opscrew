@@ -5,6 +5,7 @@
  * with the move's own plans. And an ordinary move that such a server's rest is still in the way of.
  */
 import { findExecutable } from "@opscrew/core";
+import type { CloudProvider } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { readServerAddresses, updateServerAddresses } from "../shared";
 import { APP, ED25519, freshFacts, type MoveHarness, moveHarness, OLD_IPV4 } from "../testing";
@@ -199,7 +200,7 @@ describe.skipIf(!git)("the app's server and worker1 are both lost", () => {
 
 describe.skipIf(!git)("worker1 is given up while the app moves off a server that runs", () => {
   /** The user gave `worker1` up, and no provision took its rest out of the state since. */
-  const givenUp = async (h: MoveHarness, provider: "hetzner" | "digitalocean" = "hetzner") => {
+  const givenUp = async (h: MoveHarness, provider: CloudProvider = "hetzner") => {
     h.engine.addExtra({ name: "worker1", provider, gone: true });
     await updateServerAddresses(h.paths, (current) => ({ ...current, lostServers: ["worker1"] }));
   };
