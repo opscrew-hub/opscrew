@@ -127,6 +127,28 @@ describe("readLogs on a server OpsCrew created", () => {
     expect(JSON.stringify(deps.audit.entries)).not.toContain(SERVER_IPV4);
   });
 
+  it("masks a key the app printed over several lines, also one cut off by the tail", async () => {
+    const key = fakeSecret("private-key-pem", "logs").split("\n");
+    const printed = [...key.slice(4), "after it", ...key, "last"];
+    const docker = new FakeDocker([
+      container(
+        "shop-app-1",
+        "shop",
+        "app",
+        printed.map((text, i) => at(i, text)),
+      ),
+    ]);
+    const { deps, services } = await cloudServer(docker);
+
+    const lines = await collect(await readLogs(deps, componentPlan(), { services }));
+
+    expect(lines).toHaveLength(printed.length);
+    const shown = lines.map((line) => line.text);
+    expect(key.slice(1, -1).filter((line) => shown.includes(line))).toEqual([]);
+    expect(shown).toContain("after it");
+    expect(shown.at(-1)).toBe("last");
+  });
+
   it("merges a worker's copies by time, and --tail keeps the latest lines of all", async () => {
     const docker = new FakeDocker([
       container("shop-worker-1", "shop", "worker", [at(0, "a0"), at(2, "a2"), at(4, "a4")]),
@@ -278,6 +300,43 @@ describe("readLogs on a server OpsCrew created", () => {
       "Docker on the server could not read the app's logs (exit code 1): Error response from daemon: container is dead.",
     );
     expect(JSON.stringify(error)).not.toContain(token);
+  });
+
+  it("masks Docker's own words before it takes the last line of them", async () => {
+    const lines = fakeSecret("private-key-pem", "docker").split("\n").slice(2, 5);
+    const docker = new FakeDocker([container("shop-app-1", "shop", "app")]);
+    docker.logsFailure = { exitCode: 1, stdout: "", stderr: `${lines.join("\n")}\n` };
+    const { deps, services } = await cloudServer(docker);
+    await expect(readLogs(deps, componentPlan(), { services })).rejects.toThrow(
+      "Docker on the server could not read the app's logs (exit code 1): [REDACTED:private-key-line].",
+    );
+  });
+
+  it("masks a key in the lines it follows, its first line in the lines already read", async () => {
+    const key = fakeSecret("private-key-pem", "follow").split("\n");
+    const docker = new FakeDocker([
+      container("shop-app-1", "shop", "app", [at(0, key[0] as string), at(1, key[1] as string)]),
+    ]);
+    const { deps, services } = await cloudServer(docker);
+    const controller = new AbortController();
+    const read = await readLogs(deps, componentPlan(), {
+      services,
+      follow: true,
+      signal: controller.signal,
+    });
+    const later = [...key.slice(2), "after it"];
+    const seen: string[] = [];
+    for await (const line of read) {
+      seen.push(line.text);
+      if (seen.length === 2) {
+        setTimeout(() => {
+          for (const text of later) docker.log("shop-app-1", at(5, text));
+        }, 10);
+      }
+      if (seen.length === 2 + later.length) controller.abort();
+    }
+    expect(seen.at(-1)).toBe("after it");
+    for (const line of key.slice(1, -1)) expect(seen.join("\n")).not.toContain(line);
   });
 
   it("names a part without a container", async () => {

@@ -3,6 +3,8 @@
  * new ones as they arrive until the caller's signal aborts or it stops iterating.
  */
 
+import { redactKeyLinesIn } from "@opscrew/core";
+
 /** One line of the app's logs. `text` has passed the redactor. */
 export interface LogLine {
   /** When it was logged: Docker's timestamp (RFC 3339, UTC), or a deploy run's creation. */
@@ -11,6 +13,29 @@ export interface LogLine {
   service: string;
   stream: "stdout" | "stderr" | "edge";
   text: string;
+}
+
+/**
+ * `lines` with each text redacted, and the lines of a key the app printed over several masked too,
+ * also when the lines read start inside it.
+ */
+export function maskedLines(
+  lines: readonly LogLine[],
+  redact: (text: string) => string,
+): LogLine[] {
+  const texts = redactKeyLinesIn(lines.map((line) => redact(line.text)));
+  return lines.map((line, i) => ({ ...line, text: texts[i] ?? "" }));
+}
+
+/** {@link maskedLines} for lines that arrive one at a time. */
+export function lineMasker(redact: (text: string) => string): (line: LogLine) => LogLine {
+  let before = "";
+  return (line) => {
+    const text = redact(line.text);
+    const shown = redactKeyLinesIn([before, text])[1] ?? "";
+    before = text;
+    return { ...line, text: shown };
+  };
 }
 
 /** One line as `opscrew logs` shows it: `<time> <service> <text>`. */

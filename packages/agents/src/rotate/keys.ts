@@ -35,9 +35,10 @@ import { deploySecretPlace, type SecretPlace, setSecretAt } from "../provision/s
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { requestApproval } from "../shared/approvals";
+import { followDeploy } from "../shared/deploy-run";
 import { type EngineFactory, infrastructureOutputs } from "../shared/engine";
 import { codeOf, continued } from "../shared/errors";
-import { type DeployReads, followDeploy, requireDeploysGo } from "./deploys";
+import { type DeployReads, requireDeploysGo } from "./deploys";
 import { replaceDeployKeyObject } from "./infra";
 import {
   bareKey,
@@ -100,6 +101,8 @@ export interface SshKeyServices {
   provision?: ProvisionServices;
   /** Tests: the deploy user's shell at a host with a private key file (default ssh). */
   remote?: KeyRemote;
+  /** Tests: the wait between two reads of a deploy job without a conclusion. */
+  sleep?: ProvisionServices["sleep"];
   /** Tests: the IaC engine that replaces the deploy key's copy at the provider. */
   engine?: EngineFactory;
   /** Every `--approve <hash>`: a saved plan of the provider's copy among them is applied. */
@@ -421,6 +424,7 @@ async function prove(
       command: again,
       detail: `${workflowFile} on ${branch}: the proof of the new deploy key (rotation ${input.hash})`,
       waits: "the new deploy key has not proved itself yet",
+      sleep: services.sleep,
     });
     if (run.status === "deployed") return;
     throw new OpsCrewError(

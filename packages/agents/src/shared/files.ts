@@ -5,6 +5,7 @@ import {
   OpsCrewError,
   plural,
   readTextIfExists,
+  redactKeyLines,
   writeFileAtomic,
 } from "@opscrew/core";
 import {
@@ -348,7 +349,8 @@ export async function approveAndWriteRenderedFiles(
   for (const { file, state } of guardedChanged) {
     const current = (await readTextIfExists(join(root, file.path))) ?? "";
     const stateText = describeCopyState(state, current);
-    const patch = unifiedDiff(file.path, current, file.content);
+    // A hunk can start inside a key.
+    const patch = redactKeyLines(unifiedDiff(file.path, current, file.content));
     const artifacts = artifactsOf([file]);
     const approval = await deps.approvals.request({
       kind: "repo-write",

@@ -2,6 +2,7 @@ import { type DeployPlan, type GameServerAction, gameServerAgentOf } from "@opsc
 import { GAME_CONFIG_SCRIPT, GAME_CONTROLS_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
 import {
   GAME_CONFIG_CAPABILITY,
+  GAME_KEY_LINES,
   GAME_QUERY_HELPERS,
   GAME_REDACTOR,
   usesControls,
@@ -534,13 +535,14 @@ const SECRET_PATTERNS = [
   /()opscrew_game_agent_[\w-]+/g,
   /()-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g,
   /(\bBearer\s+)\S+/gi,
-  /((?:password|pass|pw|pwd|secret|token|key|auth|credential|webhook|dsn|cookie|session|salt)[\w.-]*["']?\s*[:=]\s*)[^\r\n]*/gi,
+  /((?:password|pass|pw|pwd|secret|token|key|auth|credential|webhook|dsn|cookie|session|salt)[\w.-]{0,256}["']?\s*[:=]\s*)[^\r\n]*/gi,
 ];
 function redact(value, token) {
   const secretValues = ${controls ? "[token, ...rconPasswords].filter(Boolean)" : "token ? [token] : []"};
 ${GAME_REDACTOR.slice(1)}
   return redactValue(value);
 }
+${GAME_KEY_LINES.slice(1)}
 
 function loadBounds(env, read) {
   const app = env.OPSCREW_GAME_APP;
@@ -761,7 +763,7 @@ ${query ? QUERY_STATUS : ""}${controls ? CONTROLS_STATUS : ""}        if (result
         const tail = await execute(SUDO, ["-n", "-u", user, helper], 5000);
         if (tail.code === 0) {
           const limit = Number.isInteger(request.tail) ? Math.max(1, Math.min(200, request.tail)) : 100;
-          const lines = redact(tail.stdout, token).trimEnd().split(/\r?\n/).slice(-limit)
+          const lines = maskKeyLines(redact(tail.stdout, token).trimEnd().split(/\r?\n/)).slice(-limit)
             .map((line) => line.slice(0, 4096));
           while (lines.length && Buffer.byteLength(JSON.stringify(lines)) > MAX_BYTES - 512) lines.shift();
           result = { ok: true, lines };

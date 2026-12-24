@@ -11,7 +11,7 @@ import { join, posix } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type ContainerLogLine, sinceAfter } from "@opscrew/connector-portainer";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError, type Redactor } from "@opscrew/core";
+import { OpsCrewError, type Redactor, redactOutput } from "@opscrew/core";
 import { appDir, portainerTarget, shellQuote } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -145,7 +145,8 @@ function dockerSaid(result: CommandResult, redactor: Redactor): string {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line !== "" && dockerLogLine("stderr", line) === undefined);
-  const said = redactor.redact(own.at(-1) ?? "").slice(0, 300);
+  const said =
+    redactOutput(own.join("\n"), redactor.redact).split("\n").at(-1)?.slice(0, 300) ?? "";
   return said === "" ? "" : `: ${said}`;
 }
 

@@ -84,7 +84,7 @@ class CliCanaryGitHub extends FakeGitHub implements CanaryGitHubApi {
     return [];
   }
   async runAttemptJobs() {
-    return [];
+    return [{ name: "Deploy to the server", conclusion: "success" }];
   }
   async rerunWorkflowRun() {}
   override async runArtifacts() {

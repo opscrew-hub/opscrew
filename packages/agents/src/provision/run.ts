@@ -2286,13 +2286,15 @@ async function provisionFlow(
           plan.cost.monthly.currency,
         )
       : undefined;
-  const record = deploymentRecord(deps, {
+  const recordOf = deploymentRecord(deps, {
     plan,
     url: outputUrl === undefined ? plan.deployment.url : committableUrl(outputUrl),
     iac: applied,
     approvals,
     setupFee,
   });
+  // With what later steps change in the plan, such as a mesh filter or a move they record.
+  const record = (otherApplied: boolean) => recordOf(otherApplied, plan);
   plan = record(applyUnrecorded);
   await writePlanIfChanged(deps, persisted(plan));
 

@@ -1,7 +1,8 @@
 /**
  * What a rollback binds and records (data-model.md): its approval's hash, and on this computer the
- * environment's last rollback (`rollback.json`) and a run left waiting for a reviewer
- * (`pending-rollback.json`), in the environment's state folder (`.opscrew/…`, gitignored).
+ * environment's last rollback (`rollback.json`), a run left waiting for a reviewer
+ * (`pending-rollback.json`) and an approved `--resume` until it is done (`pending-resume.json`), in
+ * the environment's state folder (`.opscrew/…`, gitignored).
  */
 import { join } from "node:path";
 import { canonicalJson, type ProjectPaths, sha256Hex, writeFileAtomic } from "@opscrew/core";
@@ -161,4 +162,83 @@ export async function writePendingRollback(
     join(paths.stateDir, PENDING_ROLLBACK_FILE),
     `${JSON.stringify(pending, null, 2)}\n`,
   );
+}
+
+/** What a `--resume` changes, each part absent when there is nothing to do for it. */
+const ResumePartsSchema = z.strictObject({
+  /** The environment's key, `<app>/<env>`. */
+  environment: z.string(),
+  /** The repository, `<owner>/<repo>`. */
+  repository: z.string(),
+  /** The entry it removes from `OPSCREW_DEPLOY_PAUSED`. */
+  setting: DeployPauseSchema.optional(),
+  /** The server's controller it re-arms. */
+  server: z
+    .strictObject({
+      hostPlan: z.string(),
+      /** What the server says of the pause; `null` when OpsCrew couldn't read it. */
+      record: z
+        .strictObject({
+          pausedAt: z.string().optional(),
+          from: z.string().optional(),
+          to: z.string().optional(),
+          reason: z.string().optional(),
+          disarmedReason: z.string().optional(),
+          lastRollbackAt: z.string().optional(),
+          rolledBack: z.array(z.string()).optional(),
+          recipe: z.string().optional(),
+          /** The image the server runs. */
+          image: z.string().optional(),
+        })
+        .nullable(),
+    })
+    .optional(),
+  /** What `--deploy` starts: the workflow on its branch, whose newest run built `commit`. */
+  deploy: z
+    .strictObject({
+      workflow: z.string(),
+      branch: z.string(),
+      releaseCommand: z.string().optional(),
+      newestRun: z.number().optional(),
+      commit: z.string().optional(),
+    })
+    .optional(),
+});
+
+export type ResumeParts = z.infer<typeof ResumePartsSchema>;
+
+/** The hash a `--resume` is approved by: SHA-256 of its parts' canonical JSON. */
+export function resumeHash(parts: ResumeParts): string {
+  return sha256Hex(canonicalJson(parts));
+}
+
+/** The file of an approved `--resume` that isn't done yet, in the environment's state folder. */
+export const PENDING_RESUME_FILE = "pending-resume.json";
+
+/** Records the `--resume` just approved, before its first change. */
+export async function writePendingResume(
+  paths: Pick<ProjectPaths, "stateDir">,
+  parts: ResumeParts,
+): Promise<void> {
+  await writeFileAtomic(
+    join(paths.stateDir, PENDING_RESUME_FILE),
+    `${JSON.stringify(parts, null, 2)}\n`,
+  );
+}
+
+/**
+ * Whether `left` is what remains of the unfinished `--resume` approved as `hash` on this computer:
+ * the same parts, but for the setting or the server's part that is done.
+ */
+export async function isRestOfResume(
+  paths: Pick<ProjectPaths, "stateDir">,
+  hash: string,
+  left: ResumeParts,
+): Promise<boolean> {
+  const begun = await readValidJson(join(paths.stateDir, PENDING_RESUME_FILE), ResumePartsSchema);
+  if (begun === undefined || resumeHash(begun) !== hash) return false;
+  const rest = { ...begun };
+  if (left.setting === undefined) delete rest.setting;
+  if (left.server === undefined) delete rest.server;
+  return resumeHash(rest) === resumeHash(left);
 }

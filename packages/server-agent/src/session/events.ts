@@ -5,6 +5,7 @@
  * `deploy_telemetry`.
  */
 import { constants } from "node:os";
+import { redactKeyLines } from "@opscrew/core/key-lines";
 import type { ContainerEvent, DockerApi } from "../docker/api";
 import { type AgentMessage, LIMITS, PROTOCOL_VERSION } from "../protocol";
 import type { Clock, StopTimer } from "./io";
@@ -208,10 +209,10 @@ export class ContainerWatch {
         const text = line.capped ? this.deps.withoutSplitValue(line.text) : line.text;
         lines.push(this.deps.redact(text));
       }
+      return redactKeyLines(lines.join("\n"));
     } catch {
       return "";
     }
-    return lines.join("\n");
   }
 }
 

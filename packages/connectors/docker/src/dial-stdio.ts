@@ -1,7 +1,13 @@
 import { Agent, request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { type Duplex, PassThrough, pipeline, Readable } from "node:stream";
 import type { DockerTransport, StreamProcess } from "@opscrew/contracts";
-import { errorMessage, isUserFacingError, OpsCrewError, Redactor } from "@opscrew/core";
+import {
+  errorMessage,
+  isUserFacingError,
+  OpsCrewError,
+  Redactor,
+  redactOutput,
+} from "@opscrew/core";
 
 /**
  * The `net.Socket` methods Node's keep-alive agent calls on a connection. A process's pipes have
@@ -36,7 +42,7 @@ async function closedConnection(
     // The program never started, and its error says why.
     return failure as Error;
   }
-  const said = redactor.redact(stderr.trim().split("\n").at(-1)?.trim() ?? "");
+  const said = redactOutput(stderr, redactor.redact).trim().split("\n").at(-1)?.trim() ?? "";
   return new OpsCrewError(
     "PROVIDER_ERROR",
     `The connection to Docker closed ${when}: ${(said || errorMessage(error)).replace(/\.$/, "")}.`,

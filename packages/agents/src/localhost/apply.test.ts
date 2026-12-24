@@ -82,6 +82,26 @@ describe("applyLocal's build on this computer", () => {
   });
 });
 
+describe("applyLocal's failed build", () => {
+  it("is redacted before its last lines are taken, a private key over several lines too", async () => {
+    const key = fakeSecret("private-key-pem", "cut");
+    const computer = new FakeComputer();
+    const { script: answer } = computer;
+    computer.script = (script) =>
+      script.includes("docker build")
+        ? { exitCode: 1, stdout: "", stderr: `bad key:\n${key}\nstopped` }
+        : answer(script);
+    const { deps, root } = await localProject(localPlan(), computer);
+    await writeFile(join(root, "Dockerfile"), "FROM node:22-alpine\n");
+    const error = (await runProvision(deps, {
+      services: { localhost: computer.services() },
+    }).catch((e: unknown) => e)) as Error;
+    expect(error.message).toContain("Docker could not build the app's image");
+    expect(error.message).toContain("[REDACTED:pem-private-key]");
+    for (const line of key.split("\n").slice(1, -1)) expect(error.message).not.toContain(line);
+  });
+});
+
 describe("applyLocal's values beside the localhost workflow's (077)", () => {
   it("keeps the values the app ran with for the rollback, never an older copy, and no earlier run's marker", async () => {
     const RUNS = "GREETING=v2-the-app-runs\n";

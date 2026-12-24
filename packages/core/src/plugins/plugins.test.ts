@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { type CommandRunner, MANAGED_CLOUD_CONTRACT_VERSION } from "@opscrew/contracts";
 import { afterEach, describe, expect, it } from "vitest";
+import { fakeSecret } from "../testing";
 import {
+  defaultPluginSignatureVerifier,
   installProviderPlugin,
   listInstalledPlugins,
   loadManagedProviderPlugin,
@@ -334,5 +336,23 @@ describe("034 official provider plugin manager (T3402)", () => {
         "aws",
       ),
     ).toThrow(/mismatched id/);
+  });
+
+  it("masks what npm said before it takes the first line of it", async () => {
+    const line = fakeSecret("private-key-pem", "npm").split("\n")[3] as string;
+    const spec = officialPluginSpec("aws");
+    for (const failing of ["audit", "view"]) {
+      const { verified, detail } = await defaultPluginSignatureVerifier({
+        installDir: "/stage",
+        spec,
+        runNpm: async (args) => ({
+          exitCode: args[0] === failing ? 1 : 0,
+          stdout: '{"invalid":[],"missing":[]}',
+          stderr: `${line}\nmore`,
+        }),
+      });
+      expect(verified).toBe(false);
+      expect(detail).toMatch(/: \[REDACTED:private-key-line\]$/);
+    }
   });
 });

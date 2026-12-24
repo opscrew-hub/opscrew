@@ -567,6 +567,38 @@ describe("logs", () => {
     expectNoLeak(h);
   });
 
+  it("masks a key the app prints over several lines, each container's own, as its lines come", async () => {
+    const body = fakeSecret("private-key-pem", "session").split("\n").slice(1, -1);
+    const full = (i: number) => body[i] as string;
+    const short = `${full(0).slice(1, 22)}Q==`;
+    const mark = "[REDACTED:private-key-line]";
+    const h = await harness();
+    h.engine.route("/containers/json", {
+      json: [container("shop-app-1", "app"), container("shop-app-2", "app")],
+    });
+    h.engine.route("/containers/shop-app-1/logs", {
+      chunks: [frame(stamp(1), full(1)), frame(stamp(9), full(2))],
+    });
+    h.engine.route("/containers/shop-app-2/logs", {
+      chunks: [2, 3, 4, 5, 6, 7].map((s) => frame(stamp(s), `two ${s}`)),
+    });
+
+    h.message({ v: 1, type: "logs", id: "f1", service: "app", follow: true });
+    await until(() => h.streams.length === 2);
+    const stream = h.streams.find((s) => s.path.includes("shop-app-1"));
+    // Each line goes out before the next one comes.
+    stream?.feed.write(frame(stamp(10), short));
+    await until(() => lines(h.of("f1")).length === 9);
+    stream?.feed.write(frame(stamp(11), "ready"));
+    await until(() => lines(h.of("f1")).length === 10);
+    h.message({ v: 1, type: "cancel", id: "f1" });
+    await until(() => finished(h, "f1"));
+
+    const two = [2, 3, 4, 5, 6, 7].map((s) => `two ${s}`);
+    expect(lines(h.of("f1"))).toEqual([mark, ...two, mark, mark, "ready"]);
+    expectNoLeak(h);
+  });
+
   it("ends a follow after 30 minutes with limit", async () => {
     const h = await harness();
     h.message({ v: 1, type: "logs", id: "f1", service: "app", follow: true });

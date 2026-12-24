@@ -86,6 +86,8 @@ export interface GeminiAgentRuntimeOptions {
   audit: AuditLog;
   /** Applied to prompts, streamed events, tool results, audit details and final text. */
   redact: (text: string) => string;
+  /** {@link redact} that keeps a text's lines (normally `lineRedactor(redactor)`). */
+  redactLines?: (text: string) => string;
   /** Asked when the policy returns `ask`. Without it, such calls are denied. */
   approvals?: { request(request: ApprovalRequest): Promise<{ approved: boolean }> };
   costLedger?: {
@@ -511,6 +513,7 @@ class GeminiPhaseRun<T> {
       policy: options.policy,
       audit: options.audit,
       redact: (text) => this.#redact(text),
+      ...(options.redactLines === undefined ? {} : { redactLines: options.redactLines }),
       ...(options.approvals === undefined ? {} : { approvals: options.approvals }),
       emit: (event) => this.#emit(event),
       phase: request.phase,

@@ -26,8 +26,9 @@ const LINE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:
  * each chunk, and a line may span frames. A TTY container answers its raw stream (CRLF), passed
  * as stdout. The two are told apart by the first byte: with timestamps, a raw stream starts with
  * a digit, and a frame with its stream number 0–3 (older Docker labels both answers as raw).
+ * Docker's own error is thrown redacted with `redact`; the lines are not.
  */
-export function logLines(body: Uint8Array): ContainerLogLine[] {
+export function logLines(body: Uint8Array, redact: (text: string) => string): ContainerLogLine[] {
   const out: ContainerLogLine[] = [];
   if (body.length === 0) return out;
   if ((body[0] ?? 0) > 3) {
@@ -57,7 +58,7 @@ export function logLines(body: Uint8Array): ContainerLogLine[] {
     } else if (type === 3) {
       throw new OpsCrewError(
         "PROVIDER_ERROR",
-        `Docker could not read the container's logs: ${payload.toString("utf8").trim().slice(0, 400)}.`,
+        `Docker could not read the container's logs: ${redact(payload.toString("utf8").trim()).slice(0, 400)}.`,
         { hint: "Check the container in Portainer, then try again." },
       );
     }

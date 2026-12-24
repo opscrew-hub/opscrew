@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { duplexPair, Readable } from "node:stream";
 import type { StreamProcess } from "@opscrew/contracts";
 import { NodeStreamRunner, OpsCrewError } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { volumeCarrier } from "./carrier";
 import { dockerClient } from "./client";
@@ -218,6 +219,17 @@ describe("dialStdioTransport", () => {
       "The connection to Docker closed before it answered: deploy@example.com: Permission denied (publickey).",
     );
     expect((error as OpsCrewError).hint).toMatch(/SSH/);
+  });
+
+  it("masks the process's stderr before it takes the last line of it", async () => {
+    const lines = fakeSecret("private-key-pem", "stderr").split("\n").slice(2, 5);
+    const transport = dialStdioTransport(() => failedLogin(`${lines.join("\n")}\n`));
+    const error = await transport
+      .request({ method: "GET", path: "/volumes" })
+      .catch((reason: unknown) => reason);
+    expect((error as OpsCrewError).message).toBe(
+      "The connection to Docker closed before it answered: [REDACTED:private-key-line].",
+    );
   });
 
   it("passes on a program that could not start, and the body's own failure", async () => {

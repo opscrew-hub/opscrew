@@ -251,7 +251,8 @@ export class ForgejoGiteaClient implements GitPlatformClient {
     const apiMessage =
       typeof data === "object" && data !== null && "message" in data
         ? String((data as { message?: unknown }).message ?? "")
-        : text.slice(0, 200);
+        : // Redacted before the cut, so a cut can never split a secret.
+          this.redactor.redact(text).slice(0, 200);
     const safeMsg = this.redactor.redact(apiMessage || `HTTP ${response.status}`);
     if (response.status === 401 || response.status === 403) {
       throw new OpsCrewError(
