@@ -60,8 +60,8 @@ class Created {
   rmi) grep -vxF "$2" "$S/images" > "$S/images.new"; mv "$S/images.new" "$S/images" ;;
   load) [ ! -f "$S/full" ] && sed -n 's/^image //p' >> "$S/images" ;;
   inspect) echo "true 0" ;;
-  stop) rm -f "$S/up" ;;
-  compose) case " $* " in *" stop "*) rm -f "$S/up" ;; esac ;;
+  stop) [ -f "$S/long" ] || rm -f "$S/up" ;;
+  compose) case " $* " in *" stop "*) [ -f "$S/long" ] || rm -f "$S/up" ;; esac ;;
 esac`,
       { log: false },
     );
@@ -72,7 +72,7 @@ esac`,
     if (!this.h.exists("/state/up")) return [];
     return (this.h.read("/state/runs-with") ?? "").split("\n").filter(Boolean);
   }
-  is(what: "broken" | "full", yes = true): void {
+  is(what: "broken" | "full" | "long", yes = true): void {
     if (yes) this.h.write(`/state/${what}`, "");
     else rmSync(this.h.native(`/state/${what}`), { force: true });
   }

@@ -128,7 +128,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
       ...services(s),
       remote: silent,
       own: { ...s.services.own, remote: () => silent("203.0.113.10") },
-      serverPool: pool,
+      serverPool: pool.open,
       sleep: async () => undefined,
     };
     const applies = s.host.applies.length;
@@ -170,7 +170,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
           ...services(s),
           remote: denied,
           own: { ...s.services.own, remote: () => denied("203.0.113.10") },
-          serverPool: pool,
+          serverPool: pool.open,
         },
       }),
     ).rejects.toMatchObject({

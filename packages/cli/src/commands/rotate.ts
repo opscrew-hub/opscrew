@@ -994,6 +994,7 @@ export function register(program: Command, ctx: CliContext): void {
         "  opscrew rotate grant:laptop/cache       a new password for laptop's login to cache",
         "  opscrew rotate recovery-key --key-out <path>   a new age key for the recovery copy",
         "  opscrew rotate hetzner                  after you set a new HCLOUD_TOKEN",
+        "  opscrew rotate controller-token         servers on demand: after you set a new OPSCREW_CONTROLLER_HCLOUD_TOKEN",
         "  opscrew rotate dns-updater              a server at home: after you set a new OPSCREW_DNS_UPDATER_TOKEN",
       ].join("\n"),
     )

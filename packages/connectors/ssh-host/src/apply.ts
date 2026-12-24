@@ -40,6 +40,7 @@ import { hostPlanHash } from "./hash";
 import { probePrivilege, readAppsScript } from "./inspect";
 import { WireGuardKeySchema } from "./network";
 import { linesOf, parseAppRecords } from "./parse";
+import { HOST_PROGRESS_PREFIX } from "./pool-rehearsal";
 import {
   callOptions,
   type HostPrivilege,
@@ -442,6 +443,7 @@ interface Context {
   runnerToken: ApplyOptions["runnerToken"];
   platformRunner: ApplyOptions["platformRunner"];
   verifyLogin: () => Promise<boolean>;
+  onProgress: ApplyOptions["onProgress"];
   deadManSeconds: number;
   recorder: Recorder | null;
   /** The apps whose runner was removed without GitHub unregistering it. */
@@ -481,9 +483,21 @@ function detail(result: CommandResult, redactor: Redactor): string {
   return clipped || `the command exited with code ${result.exitCode}`;
 }
 
-/** Sends `call` to the server. */
-function send(ctx: Context, call: Call, timeoutMs: number): Promise<CommandResult> {
-  return ctx.remote.run(call.command, callOptions(call, timeoutMs));
+/** Sends `call` to the server; `onLine` gets each line of its stdout as it arrives. */
+function send(
+  ctx: Context,
+  call: Call,
+  timeoutMs: number,
+  onLine?: (line: string) => void,
+): Promise<CommandResult> {
+  const options = callOptions(call, timeoutMs);
+  if (onLine === undefined) return ctx.remote.run(call.command, options);
+  return ctx.remote.run(call.command, {
+    ...options,
+    onLine: (stream, line) => {
+      if (stream === "stdout") onLine(line);
+    },
+  });
 }
 
 async function run(
@@ -491,9 +505,10 @@ async function run(
   call: Call,
   timeoutMs: number,
   doing: string,
+  onLine?: (line: string) => void,
 ): Promise<CommandResult> {
   try {
-    return await send(ctx, call, timeoutMs);
+    return await send(ctx, call, timeoutMs, onLine);
   } catch (error) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -513,8 +528,9 @@ async function runOk(
   timeoutMs: number,
   doing: string,
   answered?: (result: CommandResult) => void,
+  onLine?: (line: string) => void,
 ): Promise<CommandResult> {
-  const result = await run(ctx, call, timeoutMs, doing);
+  const result = await run(ctx, call, timeoutMs, doing, onLine);
   answered?.(result);
   if (result.exitCode !== 0) {
     throw new OpsCrewError(
@@ -859,6 +875,13 @@ async function registerPlatformRunner(
   return `${token}\n${id ?? ""}\n${uuid ?? ""}\n`;
 }
 
+/** The steps that say in `opscrew.note=` lines what they left undone (`ApplyResult.notes`). */
+const NOTED_STEPS: ReadonlySet<HostStepId> = new Set([
+  "autoscale",
+  "copy-control",
+  "pool-rehearsal",
+]);
+
 /** Runs one change step; false when the server shows it is already in place. */
 async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Promise<boolean> {
   const own = (script: string, input?: string) =>
@@ -906,7 +929,7 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
       scripts.doing,
       // Also when it fails: what it did before that stays done.
       ({ stdout }) => {
-        if (step.id !== "autoscale" && step.id !== "copy-control") return;
+        if (!NOTED_STEPS.has(step.id)) return;
         for (const [, note = ""] of stdout.matchAll(/^opscrew\.note=(.+)\n/gm)) {
           ctx.notes.push(ctx.redactor.redact(note));
         }
@@ -914,6 +937,12 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
           ctx.droppedWorkers.push(worker);
         }
       },
+      step.id === "pool-rehearsal" && ctx.onProgress !== undefined
+        ? (line) => {
+            if (!line.startsWith(HOST_PROGRESS_PREFIX)) return;
+            ctx.onProgress?.(ctx.redactor.redact(line.slice(HOST_PROGRESS_PREFIX.length)));
+          }
+        : undefined,
     );
     // A runner's removal says whether GitHub unregistered it.
     if (scripts.runnerToken === "remove" && /^runner\.unregistered=false$/m.test(result.stdout)) {
@@ -1174,6 +1203,7 @@ export async function applyHostPlan(
     runnerToken: opts.runnerToken,
     platformRunner: opts.platformRunner,
     verifyLogin: opts.verifyLogin,
+    onProgress: opts.onProgress,
     deadManSeconds,
     recorder: null,
     stillRegistered: [],

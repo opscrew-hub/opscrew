@@ -240,6 +240,7 @@ env_vars = [
   "OPSCREW_OFFSITE_SECRET_ACCESS_KEY",
   "OPSCREW_OFFSITE_SFTP_KEY",
   "OPSCREW_HOME",
+  "OPSCREW_CONTROLLER_HCLOUD_TOKEN",
 ]
 ```
 <!-- /opscrew:generated -->

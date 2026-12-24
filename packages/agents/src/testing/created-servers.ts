@@ -14,9 +14,13 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { recordServerAddress } from "../shared";
 import type { PoolRecord } from "../shared/pool-record";
 
+/** The own id of {@link POOL_RECORD}'s pool. */
+export const POOL_ID = "0a1b2c3d4e5f";
+
 /** The record of the pool `withCreatedCopies` gives a plan (100, T10021). */
 export const POOL_RECORD: PoolRecord = {
   version: 1,
+  poolId: POOL_ID,
   app: "shop",
   environment: "prod",
   provider: "hetzner",
@@ -48,10 +52,19 @@ export function createdServer(name: string, id: number): PoolResource[] {
   ];
 }
 
-/** A provider with `resources`; what `keeps` names is still there after its delete. */
-export class FakeServerPool implements ServerPoolApi {
+/**
+ * The project of a pool at its provider, with `resources`, which carry the pool's id; what `keeps`
+ * names is still there after its delete. `others` is what else the project has with this app's names
+ * and labels: without an id, or with another pool's. The services take {@link FakeServerPool.open}.
+ */
+export class FakeServerPool {
   readonly deleted: string[] = [];
   readonly keeps = new Set<string>();
+  /** The id that `resources` carry. */
+  poolId = POOL_ID;
+  others: readonly PoolResource[] = [];
+  /** The ids it was opened with. */
+  readonly opened: string[] = [];
   lists = 0;
   /** What the provider says of the credential. */
   probed: PoolProbeResult = { ok: true };
@@ -59,6 +72,33 @@ export class FakeServerPool implements ServerPoolApi {
   onList: (count: number) => void = () => undefined;
 
   constructor(public resources: readonly PoolResource[]) {}
+
+  /** The provider's calls for the pool with this id. As the real ones, they reach nothing without it. */
+  readonly open = (poolId: string): ServerPoolApi => {
+    this.opened.push(poolId);
+    const own = poolId === this.poolId;
+    return {
+      list: async () => {
+        const listing = await this.list();
+        return own ? listing : { resources: [] };
+      },
+      delete: async (name) => (own ? this.delete(name) : []),
+      create: async () => {
+        throw new Error("this computer never creates a server on demand");
+      },
+      hourlyPrice: async () => undefined,
+      probe: async () => {
+        const probed = await this.probe();
+        const outside = [...(own ? [] : this.resources), ...this.others];
+        if (!probed.ok || outside.length === 0) return probed;
+        const named = outside.map(({ kind, name, id }) => `${kind} ${name} (id ${id})`).join(", ");
+        return {
+          ok: false,
+          reason: `The project has ${named} with the labels of shop (prod), but without the id of this pool (${poolId}), so this pool didn't make them.`,
+        };
+      },
+    };
+  };
 
   async list(): Promise<PoolListing> {
     this.onList(this.lists);
@@ -70,14 +110,6 @@ export class FakeServerPool implements ServerPoolApi {
     this.deleted.push(name);
     this.resources = this.resources.filter((r) => r.name !== name || this.keeps.has(r.id));
     return this.resources.filter((r) => r.name === name);
-  }
-
-  async create(): Promise<never> {
-    throw new Error("a deletion never creates");
-  }
-
-  async hourlyPrice(): Promise<undefined> {
-    return undefined;
   }
 
   async probe(): Promise<PoolProbeResult> {
@@ -120,7 +152,7 @@ export function appWithProgram(pool: FakeServerPool, events: string[] = []) {
       const lines = [
         `pool ${poolDropInPath("shop")} 644 root ${"a".repeat(64)}`,
         "pool-token shop",
-        "pool-recipe shop hetzner nbg1 web-9 job-9",
+        `pool-recipe shop ${POOL_ID} hetzner nbg1 web-9 job-9`,
       ];
       return { stdout: `${lines.join("\n")}\n` };
     }
