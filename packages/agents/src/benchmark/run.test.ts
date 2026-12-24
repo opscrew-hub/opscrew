@@ -1,6 +1,7 @@
 /** `opscrew benchmark` against a server that answers as a real one did (feature 106, T10603). */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import type { RemoteExec } from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -23,6 +24,7 @@ import {
   type BenchmarkOptions,
   endBenchmark,
   fetchBenchmark,
+  launchBenchmark,
   offerBenchmark,
   parseRunId,
   resumeBenchmark,
@@ -413,6 +415,148 @@ describe("a benchmark", () => {
   });
 });
 
+describe("a benchmark nobody waits for", () => {
+  it("is left at work once it began, and is followed by its record afterwards", async () => {
+    const { deps, server, options } = await world();
+    const offer = await offerBenchmark(deps, options);
+    const { totalSeconds, maxSeconds } = offer.file;
+    const at = (seconds: number) => new Date((BENCHMARK_START + seconds) * 1000).toISOString();
+    expect(await launchBenchmark(deps, offer, options)).toEqual({
+      started: {
+        runId: RUN,
+        planHash: offer.file.hash,
+        startedAt: at(0),
+        endsAt: at(totalSeconds),
+        latestEnd: at(maxSeconds),
+      },
+    });
+    expect(server.working?.run).toBe(RUN);
+    expect(server.calls).not.toContain("benchmark-stop");
+    // The run removes the image too; this computer has no more use for it.
+    expect(server.images.size).toBe(0);
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual([{ runId: RUN, server: "app" }]);
+    await busy(fetchBenchmark(deps, RUN, options));
+    expect((await resumeBenchmark(deps, options))?.report).toMatchObject({
+      runId: RUN,
+      outcome: "completed",
+    });
+  });
+
+  it("is never called started when the server's part is over or never began", async () => {
+    for (const lines of [
+      ["start", "stopped memory", "cleaned", "done"],
+      ["stopped folder", "cleaned", "done"],
+    ]) {
+      const { deps, server, options } = await world();
+      server.change = () => lines.map((line) => `${BENCHMARK_START} ${line}`);
+      const result = await launchBenchmark(deps, await offerBenchmark(deps, options), options);
+      expect(result).toMatchObject({
+        report: { outcome: /memory/.test(lines[1] ?? "") ? "stopped" : "failed" },
+      });
+      expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
+    }
+    // Its log says that it began, and the unit is gone by the next look.
+    const { deps, server, options } = await world();
+    server.onRead = () => {
+      server.onRead = () => {};
+      server.gone = true;
+    };
+    const result = await launchBenchmark(deps, await offerBenchmark(deps, options), options);
+    expect(result).toHaveProperty("report");
+  });
+
+  it("refuses beside another one, and says so when the server goes silent", async () => {
+    const { deps, server, options } = await world();
+    server.refuses = { line: `running ba9876543210 ${BENCHMARK_START + 600}`, exitCode: 75 };
+    const offer = await offerBenchmark(deps, options);
+    const store = await readBenchmarkStore(deps.paths);
+    const pending = [{ runId: "ba9876543210", server: "app" }];
+    await writeBenchmarkStore(deps.paths, { ...store, pending });
+    expect((await busy(launchBenchmark(deps, offer, options))).running.runId).toBe("ba9876543210");
+    // The one at work keeps its record here.
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual(pending);
+    server.refuses = undefined;
+    server.onRead = () => {
+      server.silent = 100;
+    };
+    // The first reading still answers; that the run is at work can't be confirmed any more.
+    await expect(
+      launchBenchmark(deps, await offerBenchmark(deps, options), options),
+    ).rejects.toMatchObject({ hint: expect.stringContaining(`--fetch ${RUN}`) });
+  });
+
+  it("keeps a finished run's record and report when the same id is started again", async () => {
+    const { deps, server, options } = await world();
+    const launch = async () => launchBenchmark(deps, await offerBenchmark(deps, options), options);
+    expect(await launch()).toHaveProperty("started");
+    // It is through, and nobody fetched its report yet.
+    server.working = undefined;
+    const pending = [{ runId: RUN, server: "app" }];
+    server.refuses = { line: "used", exitCode: 77 };
+    await expect(launch()).rejects.toMatchObject({
+      hint: expect.stringContaining(`--fetch ${RUN}`),
+    });
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual(pending);
+    // The connection drops at the start, so OpsCrew removes what that may have left.
+    const offer = await offerBenchmark(deps, options);
+    server.silent = 1;
+    await expect(launchBenchmark(deps, offer, options)).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+    });
+    expect(server.calls.at(-1)).toBe("benchmark-stop");
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual(pending);
+    expect((await resumeBenchmark(deps, options))?.report).toMatchObject({
+      runId: RUN,
+      outcome: "completed",
+    });
+  });
+
+  it("asks again when the server doesn't answer whether the run is at work", async () => {
+    const { deps, server, options } = await world();
+    server.onRead = () => {
+      server.silent = 2;
+    };
+    const waits: number[] = [];
+    const services = {
+      ...options.services,
+      sleep: async (ms: number) => {
+        waits.push(ms);
+      },
+    };
+    const all = { ...options, services };
+    expect(await launchBenchmark(deps, await offerBenchmark(deps, all), all)).toHaveProperty(
+      "started",
+    );
+    expect(waits).toEqual([15_000, 15_000]);
+    expect(server.calls.filter((call) => call === "benchmark-read")).toHaveLength(1);
+  });
+
+  it("stops the run on Ctrl+C while it asks whether the run is at work", async () => {
+    const { deps, server, options } = await world();
+    const controller = new AbortController();
+    const remote = (host: string): RemoteExec => {
+      const exec = server.remote(host);
+      return {
+        ...exec,
+        run: async (command, more) => {
+          const result = await exec.run(command, more);
+          if (server.calls.at(-1) === "benchmark-running") controller.abort();
+          return result;
+        },
+      };
+    };
+    const all = {
+      ...options,
+      services: { ...options.services, remote },
+      signal: controller.signal,
+    };
+    expect(await launchBenchmark(deps, await offerBenchmark(deps, all), all)).toMatchObject({
+      report: { runId: RUN, outcome: "stopped", reason: { code: "asked" } },
+    });
+    expect(server.working).toBeUndefined();
+  });
+});
+
 describe("the user's own server", () => {
   it("needs a login that becomes root, before anything is asked", async () => {
     const deps = await createTestPhaseDeps({ runner: ownRunner(), clock });
@@ -458,6 +602,17 @@ describe("a run started on another computer", () => {
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining("has no report"),
     });
+  });
+
+  it("is reported as cut off when it died without its last words", async () => {
+    const { deps, server, options } = await world();
+    await launchBenchmark(deps, await offerBenchmark(deps, options), options);
+    // Killed right after it began: its log goes no further, and nothing is at work.
+    server.working = undefined;
+    server.logs.set(RUN, (server.logs.get(RUN) ?? []).slice(0, 2));
+    const other = await world();
+    const { report } = await fetchBenchmark(other.deps, RUN, options);
+    expect(report).toMatchObject({ outcome: "failed", reason: { code: "interrupted" } });
   });
 
   it("is stopped by its id, and no other one is", async () => {

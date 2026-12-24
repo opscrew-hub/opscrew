@@ -35,6 +35,12 @@ The run belongs to the server. When your connection drops it goes on, and the ne
 `npx opscrew benchmark` picks it up and prints its report. Ctrl+C stops it and still prints what was
 measured until then.
 
+To start one without waiting for it, as in a job with a time limit, add `--no-wait` to
+`npx opscrew benchmark --approve <hash>`. The command ends once the benchmark is at work on the
+server. It says when the benchmark should end, and names the commands that fetch its report and stop
+it. The benchmark removes everything it brought without your computer. One that is over by then
+gives its report at once.
+
 ## What a live app feels
 
 - **Your apps stay online but answer more slowly** while the tests run. Pick a quiet hour.
@@ -161,7 +167,7 @@ comes is left out, and the report says so. The JSON is described in
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Done, or a finished report fetched |
+| 0 | Done, started with `--no-wait`, or a finished report fetched |
 | 1 | Refused or not approved, something else is at work on the server, the run stopped early or failed (its report is still printed), or something is still left after `--stop` |
 | 2 | An error, such as a server that can't be reached |
 
@@ -174,13 +180,14 @@ comes is left out, and the report says so. The JSON is described in
 | `--check` | Only looks, and says what is there |
 | `--plan-only` | Shows the plan and its hash without running it |
 | `--approve <hash>` | Runs the plan with this hash without asking |
+| `--no-wait` | With `--approve`: ends once the benchmark is at work on the server, instead of following it. Not with `--previous` |
 | `--run-id <id>` | Gives the run the id the plan proposed |
 | `--fetch <id>` | Prints the report of a finished run, within 24 hours |
 | `--stop [id]` | Stops the benchmark at work, or only this one, and removes what is left |
 | `--internet` | Also measures [the internet speed](#the-internet-speed) |
 | `--internet-terms` | Prints what that does and publishes; runs nothing |
 | `--previous <file>` | Compares with this earlier report of the same server |
-| `--json` | Prints the plan, the report or the error as JSON |
+| `--json` | Prints the plan, the start, the report or the error as JSON |
 | `--app <key>`, `--env <name>` | Another [app](several-apps.md) or [environment](environments.md), as every command takes them |
 
 ## The login it uses

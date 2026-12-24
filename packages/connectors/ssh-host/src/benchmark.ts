@@ -381,7 +381,7 @@ export interface BenchmarkReading {
 /** How long one reading waits for news before it answers without any. */
 const READ_WAIT_SECONDS = 50;
 
-/** Waits for a test to end and prints the log from the line `from`. It reads only. */
+/** Waits for the run to begin or a test to end, and prints the log from the line `from`. It reads only. */
 export function readBenchmarkScript(run: string, from: number): string {
   return buildScript(
     "benchmark-read",
@@ -396,8 +396,9 @@ n=0
 dead=''
 while [ "$n" -lt "$WAIT" ]; do
   if [ ! -f "$LOG" ]; then echo "@@gone"; exit 0; fi
-  # Only at the end of a test, so that this login doesn't come in the middle of the next one.
-  if tail -n "+$FROM" "$LOG" | grep -Eq '^[0-9]+ (end|done|stopped|tools)( |$)'; then break; fi
+  # At the start, then only at the end of a test, so that this login doesn't come in the middle of
+  # the next one.
+  if tail -n "+$FROM" "$LOG" | grep -Eq '^[0-9]+ (start|end|done|stopped|tools)( |$)'; then break; fi
   # Nothing of the run is at work and it wrote no last line: there comes no more.
   if working; then dead=''; elif [ -n "$dead" ]; then echo "@@dead"; break; else dead=1; fi
   sleep 2
