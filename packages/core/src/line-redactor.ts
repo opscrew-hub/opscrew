@@ -9,6 +9,11 @@ function eachLine(secret: string, placeholder: string): string {
 /** The end of a key, by which a rule for keys knows where it stops. */
 const KEY_ENDS = /-----END[A-Z0-9 ]*PRIVATE KEY-----|Private-MAC:/;
 
+/** A line that can be a key's first one. */
+const KEY_START = /PRIVATE KEY-----|PuTTY-User-Key-File-/;
+/** How far a rule for keys looks for what makes a line a key's first one. */
+const KEY_START_CHARACTERS = 500;
+
 /**
  * `text` with each match of `pattern` masked line by line. A key without its last line matches up to
  * the end of the text, so of that only the lines that look like a key's are masked: code that names
@@ -18,13 +23,31 @@ function maskBlocks(text: string, pattern: RegExp, placeholder: string): string 
   return text.replace(pattern, (match) => {
     if (!match.includes("\n")) return match;
     if (KEY_ENDS.test(match)) return eachLine(match, placeholder);
-    const lines = match.split("\n");
-    const count = keyLineCount(lines);
-    const own = eachLine(lines.slice(0, count).join("\n"), placeholder);
-    if (count === lines.length) return own;
-    const rest = maskBlocks(lines.slice(count).join("\n"), pattern, placeholder);
-    return `${own}\n${redactKeyLines(rest)}`;
+    return maskCutKeys(match, pattern, placeholder);
   });
+}
+
+/** `text`, which has no key's last line, with the lines of each key in it masked. */
+function maskCutKeys(text: string, pattern: RegExp, placeholder: string): string {
+  const lines = text.split("\n");
+  let offset = 0;
+  /** Up to where the lines belong to the key before. */
+  let masked = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] as string;
+    const start = offset;
+    offset += line.length + 1;
+    if (i < masked) {
+      lines[i] = eachLine(line, placeholder);
+      continue;
+    }
+    if (!KEY_START.test(line)) continue;
+    const at = text.slice(start, start + line.length + KEY_START_CHARACTERS).search(pattern);
+    if (at === -1 || at > line.length) continue;
+    masked = i + keyLineCount(lines, i);
+    lines[i] = line.slice(0, at) + eachLine(line.slice(at), placeholder);
+  }
+  return redactKeyLines(lines.join("\n"));
 }
 
 /**
