@@ -155,7 +155,7 @@ export async function unlistedServersText(
   if (record === undefined || record.emptied === true) return undefined;
   const names = record.servers.map((server) => server.name);
   const { displayName, consoleUrl } = access.provider;
-  return `This computer has ${listText(names)} on record from an earlier setup, and app doesn't have the program that deletes them. They may still run and cost money${poolCostText(record, names)}. ${displayName} lists none of them for this token, and it says the same to a token of another project. So look through your projects at ${displayName} (${consoleUrl}) for these names with ${plan.app.name} in front, or for the pool's id ${poolId}. If one is there, don't approve this: set ${listText(access.envVars)} to a token of its project and run \`${command}\` again.`;
+  return `This computer has ${listText(names)} on record from an earlier setup, and app doesn't have the program that deletes them. They may still run and cost money${poolCostText(record, names)}. ${displayName} lists none of them for this token, and it says the same to a token of another project. So look through your projects at ${displayName} (${consoleUrl}) for these names with ${plan.app.name} in front, or for the pool's id ${poolId}. If one is there, don't approve this: set ${listText(access.envVars)} to a token of its project and run \`${command}\` again. If the last run broke off while it installed the program, none was made yet, and you can go on.`;
 }
 
 /** What the step says when no server of the try can be left. */
