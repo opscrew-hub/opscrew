@@ -222,6 +222,9 @@
       created copies and names `provision`, which needs `app`.
     - From #552's review: taking the pool away starts no copy on a server that is about to be
       deleted, and "The servers on demand are being taken away" opens no alert.
+    - From T10020 (#560): removal also deletes `.controllers/created*`, root's `slot-*`,
+      `first-boot-*` and template files, and the keys of slots that left. Two created servers that
+      died, with no other copy left to tell, are given up too.
   - **Effort:** high.
 - [ ] T10008 Web and worker servers on demand (after T10017 to T10021)
   - **Accept:** decision 9, FR-10010 and point 14. `on-demand` is accepted. The rehearsal also catches
@@ -233,6 +236,11 @@
     install refuses when the pool's project already has servers with this app's labels that neither
     this computer's record nor `app`'s knows. Two projects with the same app name and environment
     would otherwise delete each other's.
+    - From T10020 (#560): `provision` asks for the pool's credential (`planPoolCredential`) before
+      its step and passes `controllerTokenProbed`; a pool in a preview environment is refused; and a
+      first install asks for one approval of the pool's, the network's and the controller's plans,
+      or its text says how many follow.
+    - The whole-install tests cover workers on demand too, not only web copies.
   - **Effort:** high.
 
 ## Wave 3: servers on demand at every hourly provider (for 0.2.18; the founder, 2026-12-23)
@@ -258,6 +266,8 @@ Today only Hetzner declares `controllerToken`. DigitalOcean, IONOS, Kamatera, Li
     each provider gets its "Not tested live" row in `docs/e2e-coverage.md`, as usual. The probe is what protects the
     user until then, so any answer it doesn't expect stops the install. From #552's review: where names
     aren't unique and the list can lag, the package itself rules out a second server for a name.
+    A provider whose first boot is a script, or that has no firewall outside the server, needs its
+    own way to the same closed ports, or stays out (from T10020).
   - **Order (research.md):** Scaleway, OVHcloud and UpCloud, which have a boundary inside the user's
     account; then DigitalOcean with a team of its own for the pool, and IONOS with a data centre of
     its own. Linode, Vultr and Kamatera get no pool of their own: an app there uses a pool at a
