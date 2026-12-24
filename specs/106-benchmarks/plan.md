@@ -73,6 +73,11 @@
     Speedtest's command (its site couldn't be read; its licence is for personal use as far as we know),
     Cloudflare's (no terms for other tools found) and LibreSpeed's public servers (no terms found).
 
+13. **One id per server** in both files (FR-10620): a keyed hash of `/etc/machine-id`, as systemd advises
+    for such ids. It is the same for every app on the server, says nothing about it, and needs no file.
+14. **The four internet tests a day** are counted by the caller: the terminal in the app's private records,
+    the dashboard for its own runs. A count on the server would leave a file there.
+
 ## Tests
 
 Fakes for the commands. Everything the server runs is also run for real in a Docker-gated test (a Debian
