@@ -471,7 +471,9 @@ describe("installing the pool", () => {
     w.on.kept = true;
     await recordApprovedControllerHash(w.deps.paths, "autoscale", "d".repeat(64));
     const shown = await w.install(poolPlan(), { planOnly: true });
-    expect(shown.said).toMatch(/Remove bounded autoscaling controller.*Until then scaling is off/s);
+    expect(shown.said).toMatch(
+      /Until then scaling is off.*Remove the bounded autoscaling controller for shop/s,
+    );
     expect(w.on.kept).toBe(true);
 
     const { error, trail, requests, next, plan } = await w.install(poolPlan());

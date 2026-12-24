@@ -1,6 +1,7 @@
 import {
   AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
+  autoscaleCredentialDisclosure,
 } from "@opscrew/connector-ssh-host";
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";

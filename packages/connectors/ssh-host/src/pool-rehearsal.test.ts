@@ -557,7 +557,7 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
           expect(status).toBe(1);
           expect(stderr).toMatch(/has web-8 \(id 51\) with the names.*othing was deleted/);
         });
-        expect(calls).toEqual([]);
+        expect(calls).toEqual(each === step ? [] : ["scaling: stops"]);
       }
       app.minutes(2);
       expect(app.left).toHaveLength(4);
@@ -574,7 +574,7 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
       app.minutes(1);
       const step = poolRemovalStep(app.facts, "shop", { earlierServers: true }) as HostStep;
       const calls = app.calls(() => expect(app.run(step).stderr).toBe(""));
-      expect([calls, app.left]).toEqual([["cloud: deleted web-9"], []]);
+      expect([calls, app.left]).toEqual([["scaling: stops", "cloud: deleted web-9"], []]);
     },
     SLOW,
   );
@@ -611,7 +611,7 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
         expect([result.stderr, result.status]).toEqual(["", 0]);
         expect(notes(result.stdout).join("\n")).toMatch(/web-9 \(id 41\)/);
       });
-      expect(calls).toEqual([]);
+      expect(calls).toEqual(["scaling: stops"]);
       expect(app.left).toHaveLength(2);
       expect(poolRemovalStep(app.facts, "shop")).toBeUndefined();
     },
@@ -629,7 +629,7 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
       const calls = app.calls(() =>
         expect(app.run(removal).stderr).toMatch(/after this plan was made, so nothing was removed/),
       );
-      expect(calls).toEqual([]);
+      expect(calls).toEqual(["scaling: stops"]);
       expect(poolRemovalStep(app.facts, "shop")).toBeDefined();
     },
     SLOW,
