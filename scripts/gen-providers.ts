@@ -1,8 +1,8 @@
 // Writes the lists of built-in cloud server providers from each provider package's
 // declaration.json (ADR 0041, D3 and D13): the contracts' plain-data copy of the declarations, the
 // registry's imports of the definitions and the registry's dependencies. Then it runs the other
-// generators that read the providers: each package's module, plan-schema's JSON schemas and the
-// CLI's manifests. It reads declarations as data and never runs provider code. Offline and
+// generators that read the providers: each package's module, plan-schema's JSON schemas, the
+// CLI's manifests and the program that makes servers on demand. It reads declarations as data and never runs provider code. Offline and
 // deterministic: its output depends only on the workspace's files.
 // Run `pnpm gen:providers` after adding, removing or changing a cloud server provider.
 import { spawnSync } from "node:child_process";
@@ -38,6 +38,7 @@ const NEXT_STEPS = [
   "pnpm gen:provider-modules",
   "pnpm --filter @opscrew/plan-schema gen:schemas",
   "pnpm --filter opscrew gen:manifests",
+  "pnpm --filter @opscrew/controllers gen:pool-bundle",
 ];
 
 /** A provider package's declaration, at its root (D13). */

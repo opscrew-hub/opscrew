@@ -58,13 +58,27 @@ const PAUSE_REASONS = {
   destroyed: "This environment was destroyed (`opscrew destroy`), and the check skips it.",
 };
 
+/** In {@link CONTROLLER_READ}: the newest open alert, where each controller's newest line counts. */
+const NEWEST_ALERT =
+  "{last[c]=t s c s act; seq[c]=NR} else {delete last[c]; delete seq[c]}}} END {best=0; out=z; for (c in last) if (seq[c]>best) {best=seq[c]; out=last[c]} if (out!=z) print out}";
+
+/**
+ * The same for {@link STANDBY_CHECK_COMMAND}: of the alerts that are open, always the same one, so two
+ * that last, each said again every hour, never take turns on the issue. First a crash loop, then the
+ * servers on demand, which cost money, then the scaling; of one controller `refused-state` first.
+ * - A line that is no alert closes all of its controller's alerts.
+ * - Of a crash loop only the newest counts, and `recipe-changed` ends what its controller said before.
+ * - Another alert is over when its controller said something else an hour and a half after it.
+ */
+const LASTING_ALERT =
+  "{split(t,p,/[^0-9]/); y=p[1]; m=p[2]-3; if (m<0) {m+=12; y--} n=1440*(365*y+int(y/4)-int(y/100)+int(y/400)+int((153*m+2)/5)+p[3])+60*p[4]+p[5]; if (c ~ /^crash/ || (act s was[c]) ~ /^recipe| recipe/) from[c]=NR; was[c]=act; newest[c]=n; k=c s act; at[k]=n; seq[k]=NR; last[k]=t} else {from[c]=NR+1; was[c]=z}}} END {out=z; for (k in last) {split(k,q,s); c=q[1]; n=newest[c]-at[k]; if (seq[k]<from[c] || n>=90 || n<=-90) continue; r=(c ~ /^crash/ ? 1 : c ~ /^pool/ ? 2 : 3) (q[2] ~ /^refused-state/ ? 1 : q[2] ~ /^refused-budget/ ? 2 : 3) s k; if (out==z || r<best) {best=r; out=last[k] s k}} if (out!=z) print out}";
+
 /**
  * Bounded, double-quote-free POSIX awk read of each app's latest unresolved alerting line from
  * `.controllers/actions.log` (ADR 0042 D9). Uses only strict POSIX awk constructs compatible with
  * Debian/Ubuntu mawk as well as gawk.
  */
-const CONTROLLER_READ =
-  "echo scheduled $a controller $(test -f $d.controllers/actions.log && tail -n 200 $d.controllers/actions.log 2>/dev/null | awk -v s=' ' -v Z=Z '{gsub(/\\\\\\042/,z); t=z; c=z; act=z; al=0; if (match($0, /[{,][ \\t]*\\042time\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?Z\\042/)) {t=substr($0,RSTART,RLENGTH); sub(/^.*\\042time\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/(\\.[0-9]+)?Z\\042$/,z,t); t=t Z} if (match($0, /[{,][ \\t]*\\042controller\\042[ \\t]*:[ \\t]*\\042(crash-loop|autoscale)\\042/)) {c=substr($0,RSTART,RLENGTH); sub(/^.*\\042controller\\042[ \\t]*:[ \\t]*\\042/,z,c); sub(/\\042$/,z,c)} if (match($0, /[{,][ \\t]*\\042action\\042[ \\t]*:[ \\t]*\\042[a-z][a-z0-9-]*\\042/)) {act=substr($0,RSTART,RLENGTH); sub(/^.*\\042action\\042[ \\t]*:[ \\t]*\\042/,z,act); sub(/\\042$/,z,act)} if ($0 ~ /[{,][ \\t]*\\042alertOwner\\042[ \\t]*:[ \\t]*true([ \\t]*[,}])/) al=1; if (t!=z && c!=z && act!=z) {if (al || act ~ /^(rollback-once|stop-schema-unknown|stop-invalid-target|disarmed|already-rolled-back|recipe-changed|refused-state|refused-budget)$/) {last[c]=t s c s act; seq[c]=NR} else {delete last[c]; delete seq[c]}}} END {best=0; out=z; for (c in last) if (seq[c]>best) {best=seq[c]; out=last[c]} if (out!=z) print out}');";
+const CONTROLLER_READ = `echo scheduled $a controller $(test -f $d.controllers/actions.log && tail -n 200 $d.controllers/actions.log 2>/dev/null | awk -v s=' ' -v Z=Z '{gsub(/\\\\\\042/,z); t=z; c=z; act=z; al=0; if (match($0, /[{,][ \\t]*\\042time\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?Z\\042/)) {t=substr($0,RSTART,RLENGTH); sub(/^.*\\042time\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/(\\.[0-9]+)?Z\\042$/,z,t); t=t Z} if (match($0, /[{,][ \\t]*\\042controller\\042[ \\t]*:[ \\t]*\\042(crash-loop|autoscale)\\042/)) {c=substr($0,RSTART,RLENGTH); sub(/^.*\\042controller\\042[ \\t]*:[ \\t]*\\042/,z,c); sub(/\\042$/,z,c)} if (match($0, /[{,][ \\t]*\\042action\\042[ \\t]*:[ \\t]*\\042[a-z][a-z0-9-]*\\042/)) {act=substr($0,RSTART,RLENGTH); sub(/^.*\\042action\\042[ \\t]*:[ \\t]*\\042/,z,act); sub(/\\042$/,z,act)} if ($0 ~ /[{,][ \\t]*\\042alertOwner\\042[ \\t]*:[ \\t]*true([ \\t]*[,}])/) al=1; if (t!=z && c!=z && act!=z) {if (al || act ~ /^(rollback-once|stop-schema-unknown|stop-invalid-target|disarmed|already-rolled-back|recipe-changed|refused-state|refused-budget)$/) ${NEWEST_ALERT}');`;
 
 /**
  * Bounded, double-quote-free POSIX awk read of each app's `.stopped` marker (feature 079, T7911).
@@ -128,6 +142,15 @@ export const CHECK_COMMAND = [
 ].join(" ");
 
 /**
+ * What an app with a scaling controller adds before the loop's end: a copy of `RUNS_READ` in
+ * OpsCrew's `@opscrew/connector-ssh-host`. `scheduled <app> runs <the server's clock> <seconds since
+ * it started>`, then for each controller `scheduled <app> run <controller> <when it last ran> <result>
+ * <since>`.
+ */
+const RUNS_READ =
+  "echo scheduled $a runs $(date +%s) $(cut -d. -f1 /proc/uptime 2>/dev/null); for c in crash-loop autoscale pool; do sed -nE '1s/^([0-9]{1,12} [a-z][a-z-]{0,31} [0-9]{1,12})$/scheduled '$a' run '$c' \\1/p' $d.controllers/$c.run 2>/dev/null || true; done;";
+
+/**
  * What an app with a PostgreSQL standby adds before the loop's end: a copy of `STANDBY_READ` in
  * OpsCrew's `@opscrew/connector-ssh-host`. For each such database, `scheduled <app> standby <db>`,
  * then `connected <standby>`, `slot <slot> <wal_status>` and, when all of it was read, `read`. The
@@ -154,8 +177,8 @@ const STANDBY_READ = [
   "done;",
 ].join(" ");
 
-/** {@link CHECK_COMMAND} on a server of an app with a PostgreSQL standby. */
-export const STANDBY_CHECK_COMMAND = `${CHECK_COMMAND.slice(0, -"done".length)}${STANDBY_READ} done`;
+/** {@link CHECK_COMMAND} on a server of an app with a PostgreSQL standby or a scaling controller. */
+export const STANDBY_CHECK_COMMAND = `${CHECK_COMMAND.slice(0, -"done".length).replace("(crash-loop|autoscale)", "(crash-loop|autoscale|pool)").replace(NEWEST_ALERT, LASTING_ALERT)}${RUNS_READ} ${STANDBY_READ} done`;
 
 /**
  * What is wrong with a PostgreSQL standby, as its primary tells it (`stopped`: none is connected;
@@ -181,7 +204,7 @@ export const STANDBY_HINT =
 
 /** The answer's line on the latest unresolved controller alert: time, controller and action. */
 const CONTROLLER_LINE =
-  /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (crash-loop|autoscale) ([a-z][a-z0-9-]{0,39})$/;
+  /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (crash-loop|autoscale|pool) ([a-z][a-z0-9-]{0,39})$/;
 
 /** Fixed sentences for each controller alert action (ADR 0042 D9). */
 export const CONTROLLER_ALERTS = {
@@ -221,6 +244,49 @@ export const CONTROLLER_ALERTS = {
 
 export const CONTROLLER_HINT =
   "To see the controller state and recent actions, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. After an automatic rollback, push a fix and run `npx opscrew rollback --env <env> --resume` to resume deploys and re-arm the controller. Each action stays on the server, in .controllers/actions.log in the app's folder.";
+
+/** The same for `pool`, the program that makes and deletes the servers on demand (feature 100). */
+const POOL_ALERTS = {
+  "refused-state": {
+    title: "has a server on demand that needs a look",
+    what: "couldn't make, check or delete a server on demand for 10 minutes. A server it made costs money until it is deleted.",
+  },
+  "refused-budget": {
+    title: "refused to make a server on demand (its price)",
+    what: "made no server on demand, because its price is above the one you approved, is in another currency or can't be read.",
+  },
+};
+
+const POOL_HINT =
+  "To see which server it is about and why, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. Each action stays on the server, in .controllers/actions.log in the app's folder.";
+
+/** A controller runs every minute or oftener: one that last ran longer ago than this doesn't run. */
+export const CONTROLLER_STALE_SECONDS = 600;
+
+/** On a server that just started, one that last ran longer ago than this doesn't run either. */
+const CONTROLLER_OFF_SECONDS = 86_400;
+
+/** A controller that gives the same reason for doing nothing for longer than this is stuck. */
+export const CONTROLLER_WAITS_SECONDS = 1800;
+
+/**
+ * Why a controller's run did nothing, by the word it leaves in `.controllers/<controller>.run`
+ * (`CONTROLLER_RUN_RESULTS` in OpsCrew's `@opscrew/connector-ssh-host`).
+ */
+export const CONTROLLER_WAITS = {
+  busy: "a deploy, a snapshot or another command has the app's lock",
+  stopped: "the app is stopped on purpose",
+  held: "a restore, a rotation, a move or a promotion holds the app",
+  locked: "the app's encrypted data is locked",
+  canary: "a canary release is running",
+  paused: "deploys are paused",
+  unlisted: "the provider's list of its servers on demand hasn't been read yet",
+  refused: "it refuses to act; its last action says why",
+  failed: "its runs end with an error",
+};
+
+const CONTROLLER_RUN_HINT =
+  "To see when each controller last ran and why it waits, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. `npx opscrew provision` starts a controller's timer again, and `npx opscrew rollback --env <env> --resume` lifts a pause of the deploys.";
 
 /** A scheduled snapshot's id: the hour of its slot, `20261107T030000Z`. */
 const SCHEDULED_ID = /^\d{8}T\d{6}Z$/;
@@ -311,9 +377,12 @@ export async function run(env, io) {
 
   /** Each server's answer to CHECK_COMMAND, read once for its disk and its snapshots. */
   const reads = new Map();
-  /** The servers of an app with a PostgreSQL standby, whose command reads it too. */
+  /** The servers of an app with a PostgreSQL standby or a controller, whose command reads it too. */
   const standbys = new Set(
-    config.environments.flatMap((each) => (each.standbys ?? []).map(({ server }) => server)),
+    config.environments.flatMap((each) => [
+      ...(each.standbys ?? []).map(({ server }) => server),
+      ...(each.controller === undefined ? [] : [each.controller.server]),
+    ]),
   );
   const readAgain = (server) => readServer(server, env, io, standbys.has(server.id));
   const read = (server) => {
@@ -630,6 +699,13 @@ function checksOf(environment, servers, records) {
       server: controllerServer,
       app: environment.controller.app,
     });
+    checks.push({
+      key: `${environment.key}/controller-run/${controllerServer.id}`,
+      kind: "controller-run",
+      environment,
+      server: controllerServer,
+      app: environment.controller.app,
+    });
   }
   const cryptServer =
     environment.crypt === undefined ? undefined : servers.get(environment.crypt.server);
@@ -700,6 +776,7 @@ function describe(key) {
       snapshot: "the scheduled snapshot",
       drill: "the scheduled restore drill",
       controller: "the scaling controller",
+      "controller-run": "the scaling controllers' runs",
       crypt: "the encrypted data lock",
     }[kind] ?? kind;
   return `${appLabel(key)}, ${what} on ${target}`;
@@ -713,6 +790,7 @@ function runCheck(check, config, read, io, lockedEnvs, lockedSnapshots, readAgai
   if (check.kind === "snapshot") return checkSnapshot(check, read, io, lockedSnapshots);
   if (check.kind === "drill") return checkDrill(check, read, io);
   if (check.kind === "controller") return checkController(check, read, io);
+  if (check.kind === "controller-run") return checkControllerRuns(check, read, io);
   if (check.kind === "crypt") {
     return checkCrypt(check, config.intervalMinutes, read, io, lockedEnvs);
   }
@@ -1250,8 +1328,10 @@ async function checkController(check, read, io) {
     return undefined;
   }
   const [, at, controller, action] = match;
-  const desc = Object.hasOwn(CONTROLLER_ALERTS, action)
-    ? CONTROLLER_ALERTS[action]
+  const alerts =
+    controller === "pool" ? { ...CONTROLLER_ALERTS, ...POOL_ALERTS } : CONTROLLER_ALERTS;
+  const desc = Object.hasOwn(alerts, action)
+    ? alerts[action]
     : {
         title: "raised an alert",
         what: "recorded an alert that requires owner attention.",
@@ -1259,7 +1339,81 @@ async function checkController(check, read, io) {
   return {
     title: `OpsCrew check: ${appLabel(check.key)} ${controller} controller ${desc.title} on ${server.id}`,
     what: `The ${controller} controller of ${app} on the server ${server.id} at ${utc(new Date(at))}: ${desc.what}`,
-    hint: CONTROLLER_HINT,
+    hint: controller === "pool" ? POOL_HINT : CONTROLLER_HINT,
+  };
+}
+
+/**
+ * That the app's controllers run, from the mark each run leaves (ADR 0042, "one hold", point 3): a
+ * failure when one last ran over 10 minutes ago or gives the same reason for doing nothing for over
+ * 30, both by the server's own clock. A server that started less than 10 minutes ago says nothing of
+ * one that didn't run since, for a day at most: one that starts again and again never gives it the
+ * time. Not for an app stopped on purpose, whose servers on demand still cost money until `pool`
+ * deleted them, nor for a refusal, which has its own alert ({@link checkController}). Unknown when the
+ * key or the controllers are an older OpsCrew's.
+ */
+async function checkControllerRuns(check, read, io) {
+  const { server, app } = check;
+  const output = await read(server);
+  if (output === undefined) return undefined;
+  const stopped = appStoppedSince(output, app) !== undefined;
+  const lines = output.split("\n").map((line) => line.trim().split(" "));
+  const about = (word) => lines.filter(([, name, what]) => name === app && what === word);
+  const [, , , clock, uptime] = about("runs")[0] ?? [];
+  const now = Number(clock);
+  const runs = about("run")
+    .map(([, , , controller, at, result, since]) => ({
+      controller,
+      at: Number(at),
+      result,
+      since: Number(since),
+    }))
+    .filter(({ controller }) => !stopped || controller === "pool");
+  if (stopped && runs.length === 0) {
+    io.log(`${server.id}: ${app} is stopped on purpose, so its controllers' runs are not checked.`);
+    return null;
+  }
+  if (!(now > 0) || runs.length === 0) {
+    io.log(
+      `::warning::The server ${server.id} doesn't say when ${app}'s controllers last ran. \`npx opscrew provision\` updates its check key and the controllers.`,
+    );
+    return undefined;
+  }
+  // Its timers start a minute after the server, so an old mark is from before.
+  const oldest = now - Math.min(...runs.map(({ at }) => at));
+  if (
+    Number(uptime) < CONTROLLER_STALE_SECONDS &&
+    oldest > CONTROLLER_STALE_SECONDS &&
+    oldest <= CONTROLLER_OFF_SECONDS
+  ) {
+    io.log(
+      `The server ${server.id} started less than ${CONTROLLER_STALE_SECONDS / 60} minutes ago, so the next check looks at ${app}'s controllers.`,
+    );
+    return undefined;
+  }
+  const failures = runs.flatMap(({ controller, at, result, since }) => {
+    const name = `The ${controller} controller of ${app} on the server ${server.id}`;
+    if (now - at > CONTROLLER_STALE_SECONDS) {
+      return {
+        title: `${controller} controller doesn't run`,
+        what: `${name} last ran at ${utc(new Date(at * 1000))}, ${plural(Math.floor((now - at) / 60), "minute")} before the check looked. It should run every minute.`,
+      };
+    }
+    const waits = !["ok", "new", "stopped", "refused"].includes(result);
+    if (!waits || now - since <= CONTROLLER_WAITS_SECONDS) return [];
+    return {
+      title: `${controller} controller has done nothing for over 30 minutes`,
+      what: `${name} has done nothing since ${utc(new Date(since * 1000))}: ${Object.hasOwn(CONTROLLER_WAITS, result) ? CONTROLLER_WAITS[result] : "it doesn't say why"}.`,
+    };
+  });
+  if (failures.length === 0) {
+    io.log(`${server.id}: ${app}'s controllers run.`);
+    return null;
+  }
+  return {
+    title: `OpsCrew check: ${appLabel(check.key)} ${failures[0].title} on ${server.id}`,
+    what: failures.map(({ what }) => what).join(" "),
+    hint: CONTROLLER_RUN_HINT,
   };
 }
 

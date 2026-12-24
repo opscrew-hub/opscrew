@@ -40,6 +40,11 @@ export const WorkerStateSchema = z.strictObject({
     }),
   /** The copy that got its stop signal and hasn't been seen stopped yet. */
   draining: CopyServerSchema.optional(),
+  /**
+   * With servers on demand: where a copy can start now, or its server can be made now, in the order
+   * to take them, `app` included. Absent: every server of the policy, in its order.
+   */
+  available: z.array(CopyServerSchema).optional(),
   /** When this worker's last change was started. */
   scaledAtMs: EpochMsSchema.optional(),
   /** What that change was; a start counts as one even when it failed. */
@@ -183,12 +188,17 @@ function evaluateWorker(
     );
 
   if (belowMin || waking || (reading.value > backlog.scaleOutAbove && held)) {
-    const ensureCopy = order.find((name) => !active.includes(name));
+    const ensureCopy = (state.available ?? order).find(
+      (name) => order.includes(name) && !active.includes(name),
+    );
     if (active.length >= entry.maxCopies || ensureCopy === undefined) {
       return {
         action: "noop",
         worker,
-        reason: `Worker "${worker}" is already at maxCopies (${entry.maxCopies}).`,
+        reason:
+          active.length >= entry.maxCopies
+            ? `Worker "${worker}" is already at maxCopies (${entry.maxCopies}).`
+            : `No server for another copy of worker "${worker}" can be used or made now.`,
       };
     }
     const gate = gated("scaling out");

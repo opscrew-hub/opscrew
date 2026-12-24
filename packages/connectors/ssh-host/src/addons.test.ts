@@ -191,7 +191,7 @@ describe("check-key", () => {
     }
   });
 
-  it("reads a PostgreSQL standby only when asked, in a line inspection and the deploy-key step know", async () => {
+  it("reads a PostgreSQL standby and the controllers' runs only when asked, in a line inspection and the deploy-key step know", async () => {
     const check = ed25519PublicKey();
     const line = checkKeyLine(check, REPOSITORY, undefined, true);
     expect(line).not.toBe(checkKeyLine(check, REPOSITORY));
@@ -214,6 +214,7 @@ describe("check-key", () => {
     expect((await inspectHost(fake)).deployUser).not.toHaveProperty("standbyCheckKeys");
     const withStandby = checkKeyPlan("root", { publicKey: check, standby: true });
     expect(withStandby.steps[0]?.reason).toContain("PostgreSQL primary with a standby");
+    expect(withStandby.steps[0]?.reason).toContain("when each scaling controller last ran");
     await applyApproved(fake, withStandby);
     expect(fake.users.get("deploy")?.keys).toEqual([DEPLOY_KEY, line]);
     const facts = await inspectHost(fake);

@@ -468,6 +468,13 @@ export const AutoscaleFactsSchema = z.object({
       timer: z.object({ enabled: z.boolean(), active: z.boolean() }),
     }),
   ),
+  /** The program for servers on demand: every file of it that is there, and the apps whose timer is on. */
+  pool: z
+    .object({
+      files: z.record(z.string(), HashedFileSchema),
+      timers: z.record(z.string(), z.boolean()),
+    })
+    .optional(),
 });
 export type AutoscaleFacts = z.infer<typeof AutoscaleFactsSchema>;
 
@@ -623,7 +630,7 @@ export const HostFactsSchema = z.object({
       groups: z.array(z.string()),
       keys: z.array(z.string()),
       checkKeys: z.array(z.string()).optional(),
-      /** Those of `checkKeys` whose command also reads a PostgreSQL standby; absent for none. */
+      /** Those of `checkKeys` whose command also reads a standby and the controllers' runs; absent for none. */
       standbyCheckKeys: z.array(z.string()).optional(),
       previewKeys: z.array(z.string()).optional(),
       copyControlKeys: z.array(z.string()).optional(),
