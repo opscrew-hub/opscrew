@@ -23,6 +23,10 @@ takes it out, and deploys work again.
 **US5 (P2): the server is lost after a Cloudflare move's switch.** Today the two commands wait for
 each other for ever. There is a way through.
 
+**US6 (P2): the old server dies during an ordinary move.** After the switch, the move finishes without
+it. Before the data was copied, the move can be aborted without it, and the user starts again with
+`--server-lost app`.
+
 ## Requirements
 
 - **FR-10501** OpsCrew asks whether the server is really gone, and refuses when anything answers: the
@@ -42,10 +46,15 @@ each other for ever. There is a way through.
 - **FR-10508** `opscrew provision` never creates the app's server again by itself when it held data.
 - **FR-10509** Each case that isn't covered is refused before anything changes, with the reason and
   what to do by hand.
+- **FR-10510** No step of an ordinary move that is left once its old server is dead needs that server:
+  `--finish` after the switch, the rest of the move after the data's copy, `--abort` before it.
+- **FR-10511** When OpsCrew can't tell whose machine is at the old address, the user can say that it
+  isn't the old server, with its own typed name. An answer with the recorded host key, or from the
+  app itself, still refuses.
 
 ## Success criteria
 
-- **SC-10501** In the tests, the old side's fake throws on every call after the check, and US1 to US5
+- **SC-10501** In the tests, the old side's fake throws on every call after the check, and US1 to US6
   still finish.
 - **SC-10502** A test for each row of the plan's table of failures runs the command again.
 - **SC-10503** The rendered infrastructure for a lost server passes `tofu validate` for every
