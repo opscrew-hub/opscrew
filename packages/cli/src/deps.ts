@@ -24,6 +24,7 @@ import {
   type RestoreServices,
   type RetargetServices,
   type RollbackServices,
+  type RunBenchmarkServices,
   type RunnerGitHubApi,
   type RunnerHostServices,
   type RunSecureOptions,
@@ -135,6 +136,8 @@ export interface CliServices {
   localhost?: LocalhostServices;
   /** GitHub's runner API, this computer, the signals and the runner's process for `runner start`. */
   localRunner?: LocalRunnerServices;
+  /** The servers' shell, the waits and the run id for `benchmark`. */
+  benchmark?: RunBenchmarkServices;
   /** GitHub and the target's read-only check for `promote`. */
   promote?: PromoteServices;
   /** Server shell and host adapter fakes for `canary`. */

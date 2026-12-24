@@ -6,6 +6,7 @@ import type { DependabotAlerts, DependabotPull, IssueDates } from "@opscrew/conn
 import type { CheckResult, ComputeOffer, ProviderExtras, ProviderId } from "@opscrew/contracts";
 import type { DeployPlan, ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { z } from "zod";
+import type { BenchmarkReport } from "../benchmark/report";
 import type { ReplicationState, SlotReading } from "../replica/readings";
 import type { Credential } from "../rotate/inventory";
 import type { EmailDnsReading } from "../secure/email-dns";
@@ -196,6 +197,12 @@ export const THRESHOLDS = Object.freeze({
   dbIndexRowsPerScan: 5000,
   /** A table flagged for an index had index scans under this share of its full reads. */
   dbIndexScanShare: 0.1,
+  /** A benchmark's writes that wait for the disk, a second, below which a database waits long. */
+  syncedWrites: 100,
+  /** What a host may give to others of the CPU time a benchmark's CPU tests ask for, in percent. */
+  stealPercent: 2,
+  /** One step of a game with 20 steps a second, in ms. */
+  gameStepMs: 50,
 });
 
 /** A session `pg_stat_activity` shows waiting for a lock (R21's first query). */
@@ -394,6 +401,10 @@ export interface Readings {
   };
   /** The scheduled check's issues opened in the period; absent when not read. */
   check?: IssueDates[];
+  /** By server, its benchmark of the last year, while its hardware is the same (feature 106). */
+  benchmarks?: Record<string, BenchmarkReport>;
+  /** The servers on which a benchmark was cut off and left something. */
+  benchmarkLeftovers?: string[];
   /** Each PostgreSQL service read over SSH; absent when there is none to read. */
   databases?: DatabaseReading[];
   /** Each streaming standby as its primary reports it (057); absent when there is none read. */

@@ -6,6 +6,7 @@ import * as advise from "./advise";
 import * as analyze from "./analyze";
 import * as app from "./app";
 import * as appControl from "./app-control";
+import * as benchmark from "./benchmark";
 import * as bugReport from "./bug-report";
 import * as canary from "./canary";
 import * as cloudflare from "./cloudflare";
@@ -77,6 +78,7 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   domain,
   secure,
   reboot,
+  benchmark,
   unlock,
   appControl,
   verify,
