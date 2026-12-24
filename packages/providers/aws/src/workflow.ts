@@ -411,7 +411,8 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
           }
           use_image "$IMAGE_URI"
           # Lambda takes an image whose app never starts, so ask the app itself before it stays.
-          for _ in {1..12}; do
+          SECONDS=0
+          while [ "$SECONDS" -lt 120 ]; do
             STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "\${URL%/}$HEALTH_PATH" || true)"
             if [ "$STATUS" -ge 100 ] && [ "$STATUS" -lt 500 ]; then
               exit 0
