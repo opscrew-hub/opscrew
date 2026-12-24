@@ -193,13 +193,17 @@ describe("PoolClient", () => {
 describe("createOnce", () => {
   const refused = new PoolRequestError("PROVIDER_ERROR", "taken", { status: 409 });
   const lost = new PoolRequestError("PROVIDER_ERROR", "lost");
-  const run = async (error: Error, finds: (string | undefined)[]) => {
+  const run = async (error: Error, finds: (string | Error | undefined)[]) => {
     const slept: number[] = [];
     const outcome = await createOnce({
       create: async () => {
         throw error;
       },
-      find: async () => finds.shift(),
+      find: async () => {
+        const found = finds.shift();
+        if (found instanceof Error) throw found;
+        return found;
+      },
       sleep: async (ms) => {
         slept.push(ms);
       },
@@ -220,6 +224,17 @@ describe("createOnce", () => {
       slept: [5000, 5000, 5000],
       left: 1,
     });
+  });
+
+  // A caller frees the name after a refused create, so it must never take a refused look for one.
+  it("never passes on what a look was answered instead", async () => {
+    const limited = new PoolRequestError("PROVIDER_ERROR", "too many", { status: 429 });
+    const denied = new PoolRequestError("PROVIDER_ERROR", "denied", { status: 403 });
+    const unclear = new OpsCrewError("PROVIDER_ERROR", "the list changed while it was read");
+    expect((await run(lost, [limited, denied, unclear])).outcome).toBe(lost);
+    expect(await run(lost, [limited, "found"])).toMatchObject({ outcome: "found", left: 0 });
+    expect((await run(refused, [denied])).outcome).toBe(refused);
+    expect((await run(lost, [new TypeError("a bug")])).outcome).toBeInstanceOf(TypeError);
   });
 });
 

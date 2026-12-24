@@ -596,14 +596,15 @@ describe("create", () => {
 
   describe("while a server that was made isn't on the list yet", () => {
     /** The first create got no answer, and the list doesn't show what it made. */
-    async function late() {
+    async function late(faults: Setup["faults"] = {}) {
       const ovh = new FakeOvhcloud();
       const { pool } = setup({
         ovh,
-        faults: { [`POST ${SERVERS}`]: [refusal(502, "Server::BadGateway")] },
+        faults: { [`POST ${SERVERS}`]: [refusal(502, "Server::BadGateway")], ...faults },
       });
-      await failure(pool.create(web2));
-      return { ...setup({ ovh }), ovh };
+      const error = await failure(pool.create(web2));
+      ovh.settle();
+      return { ...setup({ ovh }), ovh, error };
     }
 
     it("makes no second one", async () => {
@@ -613,6 +614,17 @@ describe("create", () => {
       expect(made(`POST ${SERVERS}`)).toEqual([]);
       // Another copy doesn't wait for it.
       await pool.create({ ...web2, name: "web-3" });
+    });
+
+    it.each([429, 401, 403])("holds its name when each look for it gets a %i", async (status) => {
+      const refused = () => refusal(status, "Client::Refused");
+      const { pool, ovh, made, error } = await late({
+        [`GET ${SERVERS}`]: [() => undefined, ...Array.from({ length: 12 }, () => refused)],
+      });
+      expect(error.message).toContain("HTTP 502");
+      expect(ovh.names("sshKey")).toEqual([`${PREFIX}-web-2`]);
+      await failure(pool.create(web2));
+      expect(made(`POST ${SERVERS}`)).toEqual([]);
     });
 
     it("returns it once the list shows it", async () => {
@@ -641,6 +653,26 @@ describe("create", () => {
       ovh.settle();
       expect(ovh.names("sshKey")).toEqual([`${PREFIX}-web-2`]);
     });
+  });
+
+  it("keeps the key of a server that is there when its type can't be read", async () => {
+    const ovh = new FakeOvhcloud();
+    const { pool } = setup({
+      ovh,
+      faults: {
+        [`POST ${SERVERS}`]: [
+          () => {
+            const targetSpec = { name: `${PREFIX}-web-2`, sshKeyName: null, flavor: { id: "new" } };
+            ovh.addServer(targetSpec.name, { targetSpec, currentState: null });
+            return refusal(502, "Server::BadGateway");
+          },
+        ],
+        "GET /reference/instance/flavor": [() => undefined, denied("reference/instance/flavor")],
+      },
+    });
+    expect((await failure(pool.create(web2))).message).toContain("HTTP 403");
+    ovh.settle();
+    expect(ovh.names("sshKey")).toEqual([`${PREFIX}-web-2`]);
   });
 
   it("goes on when only the answer about its key was lost", async () => {

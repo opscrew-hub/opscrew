@@ -497,11 +497,11 @@ describe("create", () => {
 
   describe("while a server that was made isn't on the list yet", () => {
     /** The first create got no answer, and the list doesn't show what it made. */
-    async function late() {
+    async function late(more: Setup["faults"] = {}) {
       const ocean = new FakeDigitalOcean();
-      const faults = { [`POST ${DROPLETS}`]: [refusal(502, "server_error")] };
-      await failure(setup({ ocean, faults }).pool.create(web2));
-      return { ...setup({ ocean }), ocean };
+      const faults = { [`POST ${DROPLETS}`]: [refusal(502, "server_error")], ...more };
+      const error = await failure(setup({ ocean, faults }).pool.create(web2));
+      return { ...setup({ ocean }), ocean, error };
     }
 
     it("makes no second one", async () => {
@@ -512,6 +512,17 @@ describe("create", () => {
       expect(made(`POST ${DROPLETS}`)).toEqual([]);
       // Another copy doesn't wait for it.
       await pool.create({ ...web2, name: "web-3" });
+    });
+
+    it.each([429, 401, 403])("holds its name when each look for it gets a %i", async (status) => {
+      const refused = () => refusal(status, "refused");
+      const { pool, ocean, made, error } = await late({
+        [`GET ${DROPLETS}`]: [() => undefined, ...Array.from({ length: 12 }, () => refused)],
+      });
+      expect(error.message).toContain("HTTP 502");
+      expect(ocean.list(KEYS)).toHaveLength(1);
+      await failure(pool.create(web2));
+      expect(made(`POST ${DROPLETS}`)).toEqual([]);
     });
 
     it("returns it once the list shows it", async () => {
