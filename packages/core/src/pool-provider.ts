@@ -72,6 +72,15 @@ export function isPoolRefusal(error: unknown): error is PoolRequestError {
   return error instanceof PoolRequestError && error.refused;
 }
 
+/** What a provider says when it refuses a request. */
+export interface PoolRefusalWords {
+  /** Its own code, such as `permissions_denied`. */
+  code?: string | undefined;
+  message?: string | undefined;
+  /** What to do about it, where the status alone would give the wrong advice. */
+  hint?: string | undefined;
+}
+
 export interface PoolClientOptions
   extends Pick<ServerPoolOptions, "fetch" | "sleep" | "now" | "version"> {
   /** The provider as errors name it: `Scaleway`. */
@@ -86,7 +95,7 @@ export interface PoolClientOptions
   /** Takes every secret out of what the provider answers. */
   redactor: ProviderRedactor;
   /** The provider's own code and words in the body of an error. */
-  readError(body: unknown): { code?: string | undefined; message?: string | undefined };
+  readError(body: unknown): PoolRefusalWords;
 }
 
 export interface PoolRequest {
@@ -219,7 +228,7 @@ export class PoolClient {
   async #statusError(response: Response, request: string): Promise<PoolRequestError> {
     const { provider, redactor, credentialHint, statusPage } = this.#options;
     const { status } = response;
-    let said: ReturnType<PoolClientOptions["readError"]> = {};
+    let said: PoolRefusalWords = {};
     try {
       said = this.#options.readError(await response.json());
     } catch {
@@ -232,13 +241,14 @@ export class PoolClient {
     const message = `${provider} API request ${request} failed (HTTP ${status})${detail === "" ? "" : `: ${detail.replace(/\.$/, "")}`}.`;
     if (status === 401) {
       return new PoolRequestError("CREDENTIALS_INVALID", message, {
-        hint: credentialHint,
+        hint: said.hint ?? credentialHint,
         ...answered,
       });
     }
     return new PoolRequestError("PROVIDER_ERROR", message, {
       hint:
-        status === 429
+        said.hint ??
+        (status === 429
           ? RATE_LIMIT_HINT
           : status === 403
             ? credentialHint
@@ -248,7 +258,7 @@ export class PoolClient {
                 ? "Something else may still be running on it: try again in a minute."
                 : status < 500
                   ? `${provider} refused the request as sent: fix what it named above, then try again.`
-                  : statusPageHint(statusPage),
+                  : statusPageHint(statusPage)),
       ...answered,
     });
   }

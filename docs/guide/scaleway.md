@@ -101,6 +101,40 @@ Scaleway Instances are not resized in place by OpsCrew (`resize: false`; see
   4. Put the data back from the copy: `npx opscrew restore <id> --from offsite --key-file <path>`
      (see [Snapshots and restores](snapshots.md)).
 
+## Servers on demand
+
+OpsCrew can create servers here when your app's load rises and delete them when it falls, also for an
+app that runs somewhere else: see
+[On-demand cloud pool autoscaling](scaling.md#on-demand-cloud-pool-autoscaling-version-2).
+
+- **A project and a key of their own.** In the Scaleway Console:
+  1. Make a new project, for these servers alone.
+  2. Make an IAM application, and a policy for it with one rule: the permission set
+     **`InstancesFullAccess`** on that project. Give it nothing else.
+  3. Make an API key for the application. Set `OPSCREW_CONTROLLER_SCW_SECRET_KEY` to its secret key and
+     `OPSCREW_CONTROLLER_SCW_PROJECT_ID` to the project's ID.
+
+  The key stays on your app's server, so your own key can't be used, nor an owner's or an
+  administrator's. With several apps or environments, see
+  [Two environments, two tokens](scaling.md#two-environments-two-tokens).
+- **What OpsCrew checks,** without changing anything:
+  - The key reaches nothing in any zone but this pool's servers: no Instance resource outside it, no
+    database, Kubernetes cluster, load balancer, secret, DNS zone or other product of yours, and no user
+    or policy of the organization.
+  - It is refused a real server of yours in another project. OpsCrew finds that server with your own
+    `SCW_*` key, so you need one at Scaleway, such as the one your app runs on. Without one it can't show
+    that the key is held to the pool, and stops.
+  - Not checked: Object Storage, which needs another kind of request.
+- **A policy needs up to a minute** to work after you change it. When OpsCrew says that Scaleway refused
+  a new key, wait and run the command again.
+- **Whole hours.** Scaleway bills at least an hour of a server, its disk and its public IPv4 address, and
+  every further hour that starts.
+- **In the console** the servers are named `<app>-<copy>`, such as `shop-auto-1`. The tag
+  `opscrew-pool-id:…` on them and on their disks has the
+  [pool's own id](scaling.md#the-pools-own-id): OpsCrew uses and deletes only what carries it, so don't
+  change or remove that tag. The security group `<app>-<environment>-pool` lets nothing in. It costs
+  nothing, and OpsCrew deletes it with the last server.
+
 ## Rotating credentials
 
 Create a new Scaleway API key at `https://console.scaleway.com/iam/api-keys`, export the updated

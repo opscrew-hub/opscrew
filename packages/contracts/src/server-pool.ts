@@ -12,7 +12,7 @@
  * carries it is listed, used or deleted. A provider puts the app's and the environment's names next
  * to it where it can, for people and so that `probe` can say whose servers it found.
  *
- * **What each provider needs from this contract.** Hetzner is built. The others are what
+ * **What each provider needs from this contract.** Hetzner and Scaleway are built. The others are what
  * `specs/100-worker-autoscaling/research.md` and `specs/035-providers-first-wave/research.md`
  * found in their documentation, for T10012; their live tests may correct it.
  *
@@ -25,11 +25,12 @@
  *   - Gone: both are off the list.
  * - **Scaleway**
  *   - Credential: a secret key and the pool's project id, which each create names.
- *   - Mark: the id in a tag, on the server, its flexible IP and its volumes.
- *   - Comes with a server: a flexible IP and, on Block Storage types, a volume; both outlive it.
- *     The first-boot script is a second call before the first start.
- *   - Price: the public product catalogue. At least one hour is billed.
- *   - Gone: `terminate`, then the address and the volume deleted, and all off the list.
+ *   - Mark: the id in a tag, on the server and its disk.
+ *   - Comes with a server: a local disk, a volume of its own that outlives only a server that never
+ *     ran, and a dynamic address that goes with it. The first boot is a second call before the first
+ *     start. Names aren't unique, so nothing is started before another look at the list.
+ *   - Price: the public product catalogue. A started hour is billed whole.
+ *   - Gone: `terminate`, then both are off the list.
  * - **OVHcloud Public Cloud**
  *   - Credential: a service account's id and secret, and the project id.
  *   - Mark: the id as a part of the instance's name, since instances have no tags.

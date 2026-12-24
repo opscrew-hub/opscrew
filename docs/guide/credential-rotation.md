@@ -257,7 +257,7 @@ The other tokens:
 | `ghcr` | `OPSCREW_GHCR_READ_TOKEN` |
 | `ntfy` | `OPSCREW_CHECK_NTFY_TOKEN` |
 | `dns-updater` | `OPSCREW_DNS_UPDATER_TOKEN` |
-| `controller-token` | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` |
+| `controller-token` | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` at Hetzner; `OPSCREW_CONTROLLER_SCW_SECRET_KEY` and `OPSCREW_CONTROLLER_SCW_PROJECT_ID` at Scaleway |
 
 `dns-updater` is the address updater's token of a [server at home](home-hosting.md): its only copy
 is on the server, which OpsCrew replaces through the server's host plan, approved by its hash (see

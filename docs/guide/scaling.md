@@ -637,8 +637,9 @@ out of the plan altogether, where the command says when a copy may still run.
 
 With `poolMode: on-demand`, OpsCrew creates a server when the load rises and deletes it when the load
 falls, for web copies, for workers or for both. You pay for a created server only while it exists.
-Servers can be created at [Hetzner Cloud](hetzner.md) so far. Your app itself may run at another
-provider, or on a server of your own with a public address.
+Servers can be created at [Hetzner Cloud](hetzner.md#servers-on-demand) and
+[Scaleway](scaleway.md#servers-on-demand). Your app itself may run at another provider, or on a server
+of your own with a public address.
 
 `poolMode: kept`, the default, never creates or deletes a server. The bounds, thresholds and alerts
 work as in the two sections above, and both modes check the same things before they install.
@@ -677,12 +678,16 @@ work as in the two sections above, and both modes check the same things before t
    its address on the app's [private network](private-network.md) to `scaling.pool`, and shows the most
    these servers can cost a month. To choose a type yourself, change `serverType` there and run it again.
 3. **Make a project for these servers alone** at the provider, and a token in it that can create and
-   delete servers (at Hetzner, **Read & Write**). Your own token (`HCLOUD_TOKEN`) can't be used: this
-   one is kept on your app's server, and whoever gets into that server could use it on everything it
-   reaches.
+   delete servers. The token OpsCrew uses for your other servers can't be used: this one is kept on your
+   app's server, and whoever gets into that server could use it on everything it reaches.
+
+   | Provider | What to make | What to set |
+   | --- | --- | --- |
+   | [Hetzner](hetzner.md#servers-on-demand) | A project, and a **Read & Write** token in it | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` |
+   | [Scaleway](scaleway.md#servers-on-demand) | A project, and an API key that has **InstancesFullAccess** on it and nothing else | `OPSCREW_CONTROLLER_SCW_SECRET_KEY`, `OPSCREW_CONTROLLER_SCW_PROJECT_ID` |
 
    ```bash
-   npx opscrew credentials set OPSCREW_CONTROLLER_HCLOUD_TOKEN
+   npx opscrew credentials set OPSCREW_CONTROLLER_HCLOUD_TOKEN   # and each other variable
    ```
 
    Do you want this for a second app or environment too? Then don't store the token: see
@@ -703,8 +708,8 @@ If your app already had a deploy with this plan, steps 4 and 6 are one run.
 
 OpsCrew can't see beforehand whether a token may create servers, whether your account has reached a
 limit, or whether a new server can reach `app`. So the last approval includes one real server, and
-says what it costs. At Hetzner that is at least one started hour of that server, and at most three:
-when every wait takes as long as OpsCrew allows, the server exists for about two and a quarter hours. It
+says what it costs. At Hetzner and Scaleway that is at least one started hour of that server, and at most
+three: when every wait takes as long as OpsCrew allows, the server exists for about two and a quarter hours. It
 costs more only if your provider doesn't delete it or `app` goes off meanwhile. A web copy gets no
 request of a visitor there. A worker may do a few of its jobs, and ends them first. With both web copies
 and workers on demand, the try is a web copy.
@@ -738,8 +743,9 @@ and deletes only what carries it.
 
 ### Two environments, two tokens
 
-Your computer stores one `OPSCREW_CONTROLLER_HCLOUD_TOKEN`, but each app and each environment with
-servers on demand has a project and a token of its own. With more than one of them, store none
+Your computer stores one `OPSCREW_CONTROLLER_HCLOUD_TOKEN` (or what your provider has instead, in the
+table above), but each app and each environment with servers on demand has a project and a token of its
+own. With more than one of them, store none
 (`npx opscrew credentials remove OPSCREW_CONTROLLER_HCLOUD_TOKEN`) and set the variable for the run that
 needs it. In bash or zsh, `read` keeps the token out of your shell's history:
 
@@ -770,16 +776,16 @@ In another shell, store the token before the run with `npx opscrew credentials s
   (744 hours), must fit `monthlyBudgetCap`, and each worker's servers its `monthlyShare`. Otherwise
   design refuses the plan. Write the cap in the currency of the created servers' prices. When your own
   servers are priced in another one, the approval names the exchange rate it used.
-- **A provider may bill whole hours.** At Hetzner a server that runs for ten minutes costs one hour. So
-  a server that isn't needed any more stays until that hour is nearly over, ready for the next rise,
-  and is deleted then.
+- **A provider may bill whole hours.** At Hetzner and Scaleway a server that runs for ten minutes costs
+  one hour. So a server that isn't needed any more stays until that hour is nearly over, ready for the
+  next rise, and is deleted then.
 - **The cap binds OpsCrew, not the token.** Anyone with root on `app` or in its `docker` group (the
   deploy runner too) can create anything that token allows. Set a limit or a spending alert for that
   project at the provider.
 - **If `app` is lost,** the program that deletes created servers is lost with it. Those that exist go
-  on and cost money until you run `npx opscrew provision` or `npx opscrew destroy` with
-  `OPSCREW_CONTROLLER_HCLOUD_TOKEN` set, or delete them in the provider's console. At Hetzner they are
-  named `<app>-<copy>`, such as `shop-auto-1`. After `npx opscrew provision` made `app` anew, the run
+  on and cost money until you run `npx opscrew provision` or `npx opscrew destroy` with their token
+  set, or delete them in the provider's console. They are named `<app>-<copy>`, such as `shop-auto-1`.
+  After `npx opscrew provision` made `app` anew, the run
   that tries a server (step 6 above) deletes the old ones first, and its approval names each with its id.
   Run these on the computer that set the pool up: only its record still has the
   [pool's own id](#the-pools-own-id). Set the token of the same project as before: with one of another
@@ -792,7 +798,7 @@ In another shell, store the token before the run with `npx opscrew credentials s
   refuses a token whose project has anything else in it, also servers of another app with the same name
   and environment: they don't carry this [pool's own id](#the-pools-own-id). It can't see an app that
   has no server there at that moment. Two such apps in one project never delete each other's servers,
-  but one can't make a server while the other has one of the same name.
+  but at Hetzner one can't make a server while the other has one of the same name.
 - **A new server needs a few minutes** before it serves: it starts, installs Docker and gets your app's
   image from `app`. That suits a load that lasts, such as busy hours. For short peaks, use servers you
   keep.
