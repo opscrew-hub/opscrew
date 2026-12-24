@@ -6,7 +6,7 @@
  * core's own zod schemas (`AzureTargetSchema`, `DeployPlanSchema`).
  */
 import type { ManagedCloudCostLine } from "@opscrew/contracts";
-import { OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   type AzurePreset,
   type AzureTarget,
@@ -26,6 +26,7 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices } from "../design/cloud-choices";
+import { cronName, workerName } from "../design/components";
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
@@ -179,6 +180,62 @@ function keptAsDeployed(
     );
   }
   return { choices, lines };
+}
+
+/** What another option than the deployed app's changes there: `target` instead of `earlier`. */
+function movedByOption(earlier: AzureTarget, target: AzureTarget): string | undefined {
+  if (earlier.preset === target.preset) return undefined;
+  const changes: string[] = [];
+  if (earlier.compute !== target.compute) {
+    changes.push(
+      `its compute goes from ${earlier.compute} to ${target.compute}, which gives it another address at Azure and takes it down until its next deploy`,
+    );
+  }
+  const [had, has] = [earlier, target].map(({ components }) => components.database?.config.sku);
+  if (had !== undefined && has !== undefined && had !== has) {
+    changes.push(`its database goes from ${had} to ${has} and restarts`);
+  }
+  if (changes.length === 0) return undefined;
+  return `The app is deployed, and the option azure-${target.preset} changes it: ${changes.join("; ")}. The option azure-${earlier.preset} keeps it as it is.`;
+}
+
+/** The app's workers and cron jobs, found or declared: nothing runs them on Azure. */
+function idleProcesses(
+  { workers, cronJobs }: ProjectFacts,
+  declared: DeclaredApp | undefined,
+): string | undefined {
+  const named = (
+    found: readonly string[],
+    own: readonly { readonly name: string; readonly enabled?: boolean | undefined }[] = [],
+  ) => {
+    const names = new Set(found);
+    for (const { name, enabled } of own) {
+      if (enabled === false) names.delete(name);
+      else names.add(name);
+    }
+    return [...names];
+  };
+  const kinds = [
+    [
+      "worker",
+      named(
+        (workers ?? []).map(({ name }) => workerName(name)),
+        declared?.processes?.workers,
+      ),
+    ],
+    [
+      "cron job",
+      named(
+        (cronJobs ?? []).map((job) => (job.source === "cron.php" ? "cron" : cronName(job.route))),
+        declared?.processes?.cron,
+      ),
+    ],
+  ] as const;
+  const idle = kinds.flatMap(([kind, names]) =>
+    names.length === 0 ? [] : [`the ${kind}${names.length === 1 ? "" : "s"} ${listText(names)}`],
+  );
+  if (idle.length === 0) return undefined;
+  return `On Azure, OpsCrew runs only the web process of an app: ${idle.join(" and ")} won't run there. Run them somewhere else, or choose a server, where OpsCrew runs them too.`;
 }
 
 /**
@@ -350,10 +407,14 @@ export async function runAzureDesign(
     (preset) => designedByPreset.get(preset)?.target,
     extensions,
   );
-  if (earlier?.target.provider === "azure" && (await managedDeployed(deps.paths, earlier))) {
-    const { choices: listed = [] } = earlier.target;
-    const stays = keptAsDeployed(earlier.target, finalTarget, [...listed, ...setFlags]);
-    earlier.target.choices = [...stays.choices, ...listed];
+  const deployed =
+    earlier?.target.provider === "azure" && (await managedDeployed(deps.paths, earlier))
+      ? earlier.target
+      : undefined;
+  if (deployed !== undefined) {
+    const { choices: listed = [] } = deployed;
+    const stays = keptAsDeployed(deployed, finalTarget, [...listed, ...setFlags]);
+    deployed.choices = [...stays.choices, ...listed];
     lines.push(...stays.lines);
     for (const line of stays.lines) deps.reporter.info(line);
   }
@@ -387,6 +448,9 @@ export async function runAzureDesign(
   }
   // Always there, so that a plan without it is known as one from before.
   finalTarget = { ...finalTarget, choices: choices.choices ?? [] };
+  const moved = deployed === undefined ? undefined : movedByOption(deployed, finalTarget);
+  const idle = idleProcesses(rawFacts, rawDeclared);
+  warnings.push(...[moved, idle].filter((one) => one !== undefined));
   const php = managedPhpNotes({
     cloud: "azure",
     compute: finalTarget.compute,

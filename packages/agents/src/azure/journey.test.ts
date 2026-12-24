@@ -481,8 +481,9 @@ az() {
   if [ "$RESTORING" = true ]; then
     case "$*" in
       *"$REFUSES"*)
-        # What it was given may be in what it says.
-        echo "az failed: $(cat "$FAKE/opscrew-settings.json" 2>/dev/null)" >&2
+        # What it was given in a file may be in what it says.
+        echo "az failed" >&2
+        case "$*" in *@*) cat "$FAKE/opscrew-settings.json" >&2 ;; esac
         return 1 ;;
       "webapp config container"*)
         if [ "$REFUSES" = INT ] && [ ! -e "$FAKE/ended" ]; then touch "$FAKE/ended"; kill -INT $$; kill -TERM $$; fi ;;

@@ -117,7 +117,8 @@ const WEBAPP_FUNCTIONS = `          host=$(az webapp show --resource-group "$RG_
           stops() {
             for _ in $(seq 24); do
               if ! answers; then return 0; fi
-              sleep 5
+              sleep 5 &
+              wait "$!"
             done
             return 1
           }
@@ -132,11 +133,13 @@ const WEBAPP_FUNCTIONS = `          host=$(az webapp show --resource-group "$RG_
           }`;
 
 /** Whether a new version of the Container App is ready, and whether it answers, for both steps. */
-const CONTAINER_APP_FUNCTIONS = `          # The app's newest version, the newest that Azure found ready, and the newest one's own address.
+const CONTAINER_APP_FUNCTIONS = `          latest="" ready="" address="" state=""
+          # The app's newest version, the newest that Azure found ready, the newest one's own address,
+          # and whether Azure is still at work on the app.
           look() {
             found=$(az containerapp show --resource-group "$RG_NAME" --name "$CONTAINER_APP" --output tsv \\
-              --query "join('|', [properties.latestRevisionName || '', properties.latestReadyRevisionName || '', properties.latestRevisionFqdn || ''])")
-            IFS='|' read -r latest ready address <<<"$found"
+              --query "join('|', [properties.latestRevisionName || '', properties.latestReadyRevisionName || '', properties.latestRevisionFqdn || '', properties.provisioningState || ''])") || return 1
+            IFS='|' read -r latest ready address state <<<"$found"
           }
           gets_ready() {
             for _ in $(seq 60); do
@@ -224,6 +227,7 @@ ${env}
           set -euo pipefail
           # What runs now, for the step that puts it back. The settings have no secret, only where the
           # vault has it. Nothing is changed before the image is written down.
+          az webapp config appsettings list --resource-group "$RG_NAME" --name "$WEBAPP_NAME" --query "[].name" --output tsv >"$RUNNER_TEMP/opscrew-names"
           az webapp config appsettings list --resource-group "$RG_NAME" --name "$WEBAPP_NAME" --output json >"$RUNNER_TEMP/opscrew-settings.json"
           image=$(az webapp config show --resource-group "$RG_NAME" --name "$WEBAPP_NAME" --query linuxFxVersion --output tsv)
           case "$image" in
@@ -269,27 +273,64 @@ ${env}
           # Without it, the run changed nothing.
           if [ ! -e "$RUNNER_TEMP/opscrew-image" ]; then exit 0; fi
           image=$(cat "$RUNNER_TEMP/opscrew-image")
+          failed="The version before it, $image, couldn't be put back"
+          doing="read its settings"
+          # However this step ends before the app is started, a cancelled run included, it is started.
+          undone() {
+            trap - EXIT
+            trap '' INT TERM
+            az webapp start --resource-group "$RG_NAME" --name "$WEBAPP_NAME" || true
+            echo "::error title=The app may be down::$failed: Azure refused, or the run was cancelled, when it was to $doing. The app may be down until a deploy works: run this workflow again."
+            exit 1
+          }
+          trap undone EXIT INT TERM
+          # In the background, so a cancelled run doesn't wait for Azure before the app is started.
+          ask() {
+            az "$@" &
+            wait "$!"
+          }
           if [ -z "$image" ]; then
-            az webapp start --resource-group "$RG_NAME" --name "$WEBAPP_NAME"
-            echo "::error title=No version ran before it::The app is down until a deploy works."
+            failed="No version ran before it, and the app wasn't started" doing="start the app"
+            ask webapp start --resource-group "$RG_NAME" --name "$WEBAPP_NAME"
+            trap - EXIT INT TERM
+            echo "::error title=No version ran before it::There is nothing to put back. The app may be down until a deploy works."
             exit 0
           fi
-          az webapp stop --resource-group "$RG_NAME" --name "$WEBAPP_NAME"
-          az webapp config appsettings set \\
+          # The settings that only the new version has.
+          names=$(az webapp config appsettings list --resource-group "$RG_NAME" --name "$WEBAPP_NAME" --query "[].name" --output tsv)
+          added=()
+          while IFS= read -r name; do
+            if [ -n "$name" ] && ! grep -qxF -- "$name" "$RUNNER_TEMP/opscrew-names"; then added+=("$name"); fi
+          done <<<"$names"
+          doing="stop the app"
+          ask webapp stop --resource-group "$RG_NAME" --name "$WEBAPP_NAME"
+          doing="give the app its settings back"
+          if [ "\${#added[@]}" -gt 0 ]; then
+            ask webapp config appsettings delete \\
+              --resource-group "$RG_NAME" \\
+              --name "$WEBAPP_NAME" \\
+              --output none \\
+              --setting-names "\${added[@]}"
+          fi
+          # Somebody may have put a value there by hand, so what Azure says of them isn't shown.
+          ask webapp config appsettings set \\
             --resource-group "$RG_NAME" \\
             --name "$WEBAPP_NAME" \\
             --output none \\
-            --settings "@$RUNNER_TEMP/opscrew-settings.json"
-          az webapp config container set \\
+            --settings "@$RUNNER_TEMP/opscrew-settings.json" 2>/dev/null
+          doing="give the app its image back"
+          ask webapp config container set \\
             --resource-group "$RG_NAME" \\
             --name "$WEBAPP_NAME" \\
             --output none \\
             --container-image-name "$image"
 ${WEBAPP_FUNCTIONS}
+          doing="start the app"
           stops || true
-          az webapp start --resource-group "$RG_NAME" --name "$WEBAPP_NAME"
+          ask webapp start --resource-group "$RG_NAME" --name "$WEBAPP_NAME"
+          trap - EXIT INT TERM
           if starts; then
-            echo "::notice title=The version before it runs again::$image, with its settings."
+            echo "::notice title=The version before it runs again::$image, with its settings. What the new version changed in the database stays."
           else
             echo "::error title=The app is down::The version before it, $image, doesn't answer $HEALTH_PATH either: the last answer was with $status. The app is down until a deploy works. ${WEBAPP_LOGS}"
           fi`;
@@ -428,23 +469,56 @@ ${env}
           # Without it, the run changed nothing.
           if [ ! -e "$RUNNER_TEMP/opscrew-version" ]; then exit 0; fi
           IFS=' ' read -r before previous <"$RUNNER_TEMP/opscrew-version" || true
-${CONTAINER_APP_FUNCTIONS}
-          look
-          if [ "$latest" = "$before" ]; then
-            echo "::notice title=Nothing changed::The version before it still runs."
+          if [ -z "$previous" ]; then
+            echo "::error title=No version ran before it::There is nothing to put back. The app may be down until a deploy works."
             exit 0
           fi
-          if [ -z "$previous" ]; then
-            echo "::error title=No version ran before it::The app is down until a deploy works."
+${CONTAINER_APP_FUNCTIONS}
+          # Azure goes on with an update that a cancelled run asked for.
+          settles() {
+            for _ in $(seq 24); do
+              if look && [ "$state" != InProgress ]; then return 0; fi
+              sleep 5
+            done
+            return 1
+          }
+          settled=true
+          if ! settles; then
+            settled=false
+            if [ -z "$latest" ]; then
+              echo "::error title=The version before it wasn't put back::Azure didn't say which version of the app runs. Look at the app, and run this workflow again."
+              exit 1
+            fi
+            echo "::warning title=Azure is still at work::It hadn't finished the app's update after two minutes, so this run goes by how the app was then."
+          fi
+          if [ "$latest" = "$before" ]; then
+            if [ "$settled" = true ]; then
+              echo "::notice title=Nothing changed::The version before it still runs."
+            else
+              echo "::warning title=The version before it still runs::The new version may still replace it once Azure is done. Look at the app then: if it doesn't work, run this workflow again."
+            fi
             exit 0
           fi
           # A copy with everything the earlier one had: its image, its settings and its checks.
-          before=$latest
-          az containerapp revision copy --resource-group "$RG_NAME" --name "$CONTAINER_APP" --from-revision "$previous" --output none
-          if gets_ready && answers; then
-            echo "::notice title=The version before it runs again::$previous, as $latest."
+          before=$latest status=""
+          if ! az containerapp revision copy --resource-group "$RG_NAME" --name "$CONTAINER_APP" --from-revision "$previous" --output none; then
+            why="Azure refused a copy of it"
+          elif gets_ready && answers; then
+            echo "::notice title=The version before it runs again::$previous, as $latest. What the new version changed in the database stays."
+            exit 0
+          elif [ -n "$status" ]; then
+            why="Its copy, $latest, answered $HEALTH_PATH with $status"
           else
-            echo "::error title=The app is down::The version before it, $previous, doesn't answer $HEALTH_PATH either: the last answer was with \${status:-none}. The app is down until a deploy works. ${CONTAINER_APP_LOGS}"
+            why="Its copy, $latest, didn't get ready in ten minutes"
+          fi
+          settles || true
+          # Azure moves the visitors only to a version that got ready.
+          if [ "$ready" = "$previous" ]; then
+            echo "::warning title=The version before it still runs::$previous still has the visitors. $why, so the app's newest version isn't the one that runs, and the next deploy sets that right. ${CONTAINER_APP_LOGS}"
+          elif [ "$ready" = "$before" ]; then
+            echo "::error title=The app may be down::The version before it, $previous, isn't back. $why, so the new version has the visitors until a deploy works. ${CONTAINER_APP_LOGS}"
+          else
+            echo "::error title=The app is down::The version before it, $previous, doesn't work either. $why. The app is down until a deploy works. ${CONTAINER_APP_LOGS}"
           fi`;
   }
 

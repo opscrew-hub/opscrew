@@ -254,7 +254,7 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
         if start(good["secrets"], {**settings, **values}) and keeps_answering(
             good["port"], good["path"]
         ):
-            stop(said + "\\nThe version before it runs again.")
+            stop(said + "\\nThe version before it runs again. What the new version changed in the database stays.")
         stop(
             said
             + "\\nThe version before it doesn't answer either, so the app is down until a deploy works."

@@ -73,6 +73,8 @@ and `target.choices` in `opscrew/plan.yaml`:
 - A deployed app keeps its compute and its database's size too, also when OpsCrew's own choice for the
   preset is another now. `design` says so and names the `--set` that changes it. Another compute gives
   the app another address at Azure, and the app is down until its next deploy.
+- Another preset isn't held back like that: it can change a deployed app's compute and its database's
+  size. `design` warns you and says what changes from what to what.
 - A plan from before OpsCrew kept this list has the settings in its values, and `design` reads them
   there.
 
@@ -139,8 +141,8 @@ kind of compute.
 
 The workflow's run is green only once the new version runs. When it doesn't start, the run fails, says
 why as far as Azure tells, and where to read the app's own lines. The version before it goes back, with
-the settings it had, and the run says whether it answers. When no version ran before, the app is down
-until a deploy works.
+the settings it had, and the run says whether it answers. When no version ran before, there is nothing to
+put back, and the app may be down until a deploy works.
 
 | Compute | What the run waits for | When the new version doesn't start |
 | --- | --- | --- |
@@ -158,6 +160,9 @@ until a deploy works.
   as long as it takes to start: usually a minute or two. Azure would otherwise go on answering with the old
   version, and the run couldn't tell which one it was. When the old one still answers two minutes after the
   stop, the run fails and starts the app again.
+- When Azure refuses a part of putting the version before back, or somebody cancels the run during it, the
+  run starts the app anyway on App Service, and says that the app may be down. On Container Apps, the
+  version before keeps its visitors until a new one gets ready, and the run says which of them has them.
 - To bring the old version back, revert the commit and push.
 
 ### PostgreSQL extensions
@@ -178,6 +183,12 @@ Azure's own SDK, or keep the S3 storage you have and give the app its settings.
   name (`https://<account>.blob.core.windows.net`, the `storage_url` output).
 - There are no storage keys. The app signs in with its managed identity: give Azure's SDK the
   `runtime_client_id` output as the client id. That identity may also create the containers it needs.
+
+### Workers and cron jobs
+
+On Azure, OpsCrew runs only the app's web process. It doesn't run workers (a `Procfile`'s, or a job
+library's) or cron jobs (from `vercel.json`, `cron.php` or `opscrew/declared.yaml`): `design` names the
+ones it found. Run them somewhere else, or choose a server for the app, where OpsCrew runs them too.
 
 ### Message queues
 
