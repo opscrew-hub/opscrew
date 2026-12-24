@@ -26,6 +26,7 @@ import {
   AWS_DATABASE_NAME,
   AWS_DATABASE_USER,
   awsAppServiceOutputs,
+  awsDatabaseDiskGb,
   awsDatabaseEngine,
   requireAwsAppServices,
 } from "../app-services";
@@ -1987,7 +1988,7 @@ ${
 }  db_name                     = "${AWS_DATABASE_NAME}"
   username                    = "${AWS_DATABASE_USER}"
   instance_class              = "${instanceClass}"
-  allocated_storage           = 20
+  allocated_storage           = ${awsDatabaseDiskGb(ctx.target)}
   storage_type                = "gp3"
   storage_encrypted           = ${storageEncrypted}
   multi_az                    = ${multiAz}
@@ -2003,7 +2004,8 @@ ${
   final_snapshot_identifier   = "opscrew-\${var.app_name}-\${var.environment}-final-\${formatdate("YYYYMMDDhhmmss", timestamp())}"
 
   lifecycle {
-    ignore_changes = [final_snapshot_identifier, manage_master_user_password${tls === undefined ? "" : ", engine_version"}]
+    # AWS can't make a disk smaller, so one that was enlarged there stays as it is.
+    ignore_changes = [allocated_storage, final_snapshot_identifier, manage_master_user_password${tls === undefined ? "" : ", engine_version"}]
   }
 }
 `;

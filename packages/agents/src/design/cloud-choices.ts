@@ -14,7 +14,7 @@ import {
   isManagedCloudTarget,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { deployedComputes } from "../shared/cloud-data";
+import { deployedComputes, requireDeployedDisk } from "../shared/cloud-data";
 import { managedDeployed } from "../shared/managed-cloud";
 import {
   type ManagedPlace,
@@ -122,7 +122,7 @@ export interface CloudChoices {
  * change. A deployed app also stays in its region, and its account or project, and on its compute
  * until `--set compute=<compute>` or another preset moves it.
  * @throws OpsCrewError `INVALID_INPUT` when a kept choice no longer fits, naming where it is, and
- * `PHASE_PRECONDITION` for another region or project of a deployed app.
+ * `PHASE_PRECONDITION` for another region, project or database disk of a deployed app.
  */
 export async function applyCloudChoices(
   deps: Pick<PhaseDeps, "paths">,
@@ -187,6 +187,15 @@ export async function applyCloudChoices(
       return field === "service" && chosenIn(flag) !== service ? [component] : [];
     }),
   );
+  const chosen = (path: string) => {
+    const flag = setFlags.findLast((one) => pathOf(one) === path);
+    return flag === undefined ? undefined : chosenIn(flag);
+  };
+  const gb = chosen("database.storageGb");
+  if (gb !== undefined && deployed !== undefined && previous !== undefined) {
+    const service = chosen("database.service") ?? deployed.components.database?.service;
+    await requireDeployedDisk(deps, previous, { gb, service });
+  }
   // Another option names its own compute, which is a new choice too; not one OpsCrew picked for an
   // app that already runs.
   const otherPreset = earlier !== undefined && earlier.preset !== target.preset;

@@ -4,6 +4,7 @@
  * its choice with the state ({@link designLossTexts}). A cloud's part is its resource types here.
  */
 import type { ResourceChange } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
 import type { AwsTarget, AzureTarget, DeployPlan, GcpTarget } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { managedCloudName } from "./managed-cloud";
@@ -162,6 +163,53 @@ export async function designLossTexts(
           ];
     });
   });
+}
+
+/**
+ * How large a deployed database's disk is and where its user enlarges it, for the clouds whose plan
+ * leaves the disk alone: the size in the plan counts only for a database that is made.
+ */
+const DISKS: Readonly<
+  Record<
+    string,
+    {
+      gb: (had: DeployedResource["attributes"]) => unknown;
+      engine: (had: DeployedResource["attributes"]) => unknown;
+      where: string;
+    }
+  >
+> = {
+  aws_db_instance: {
+    gb: ({ allocated_storage }) => allocated_storage,
+    engine: ({ engine }) => engine,
+    where: "in the RDS console (Modify, then Allocated storage)",
+  },
+};
+
+/**
+ * Stops `opscrew design --set database.storageGb=<gb>` for a database that is there with another
+ * size, which the plan wouldn't change. One of another kind than `service` is made anew, with it.
+ */
+export async function requireDeployedDisk(
+  deps: Pick<PhaseDeps, "paths">,
+  previous: Pick<DeployPlan, "infra" | "target">,
+  { gb, service }: { gb: string; service: string | undefined },
+): Promise<void> {
+  const resources = await deployedResources(deps.paths, previous);
+  for (const { type, attributes } of resources) {
+    const disk = DISKS[type];
+    const has = disk?.gb(attributes);
+    if (disk === undefined || typeof has !== "number" || has === Number(gb)) continue;
+    if (engineOf(disk.engine(attributes)) !== engineOf(service)) continue;
+    const cloud = managedCloudName(previous.target.provider) ?? previous.target.provider;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The app's database at ${cloud} has a disk of ${has} GB, and \`--set database.storageGb\` counts only when OpsCrew makes a database.`,
+      {
+        hint: `Enlarge it ${disk.where}, while the app runs: later plans leave the new size alone. ${cloud} can't make it smaller. Then run opscrew design again without that \`--set\`.`,
+      },
+    );
+  }
 }
 
 /** The computes the state has the app on: two of them while a move between them is unfinished. */

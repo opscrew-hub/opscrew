@@ -66,12 +66,34 @@ const PlanSchema = z.object({
   resource_changes: z.array(
     z.object({
       change: z.object({
-        actions: z.array(z.string()),
+        before: z.unknown(),
         after: z.record(z.string(), z.unknown()),
+        after_unknown: z.unknown(),
       }),
     }),
   ),
 });
+
+/** The paths that differ between two values of a plan's JSON, or aren't known before the apply. */
+function differing(before: unknown, after: unknown, unknown: unknown, at = ""): string[] {
+  if (unknown === true) return [`${at} (known after apply)`];
+  const fields = (value: unknown): Record<string, unknown> =>
+    typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  const keys = new Set([before, after, unknown].flatMap((value) => Object.keys(fields(value))));
+  if (keys.size === 0) {
+    return before === after || JSON.stringify(before) === JSON.stringify(after)
+      ? []
+      : [`${at}: ${JSON.stringify(before)} to ${JSON.stringify(after)}`];
+  }
+  return [...keys].flatMap((key) =>
+    differing(
+      fields(before)[key],
+      fields(after)[key],
+      fields(unknown)[key],
+      at === "" ? key : `${at}.${key}`,
+    ),
+  );
+}
 
 /** The database of a plan of an earlier OpsCrew, which didn't say whether it takes TLS only. */
 function withoutTls(plan: DeployPlan): DeployPlan {
@@ -175,13 +197,14 @@ variable "environment" {\n  default = "prod"\n}\n\n${database}`,
           ],
         };
         await writeFile(path.join(dir, "terraform.tfstate"), JSON.stringify(state));
-        return (await change()).actions;
+        const { before, after, after_unknown } = await change();
+        return differing(before, after, after_unknown);
       };
       const [settings] = Array.isArray(after.settings) ? after.settings : [];
       const larger = id === "aws" ? {} : { settings: [{ ...settings, disk_size: 64 }] };
-      expect(await deployed(larger)).toEqual(["no-op"]);
+      expect(await deployed(larger)).toEqual([]);
       // The plan does compare: something else that differs is a change.
-      expect(await deployed({ ...larger, ...resized })).toEqual(["update"]);
+      expect(await deployed({ ...larger, ...resized })).toHaveLength(1);
     },
     600_000,
   );

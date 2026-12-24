@@ -101,6 +101,8 @@ export const AWS_UNIT_RATES_USD = {
   /** RDS db.t4g.micro Single-AZ ($11.68 + $2.30 gp3 20 GB). */
   rdsMicroSingleAzMonthly: 14.0,
   rdsSmallSingleAzMonthly: 28.0,
+  /** Each GB of RDS gp3 storage over those 20, Single-AZ ($0.115/GB-month). */
+  rdsGp3GbMonthly: 0.115,
   /** ElastiCache for Valkey, one cache.t4g.micro node. */
   valkeyNodeMicroMonthly: 9.34,
   /** Secrets Manager single bundled JSON secret ($0.40/mo) vs SSM Parameter Store Standard ($0). */

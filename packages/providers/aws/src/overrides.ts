@@ -106,7 +106,10 @@ function repriceComponent(
       config.instanceClass === "db.t4g.small"
         ? AWS_UNIT_RATES_USD.rdsSmallSingleAzMonthly
         : AWS_UNIT_RATES_USD.rdsMicroSingleAzMonthly;
-    return regionalUsd(base * (config.multiAz === true ? 2 : 1), region);
+    const { storageGb } = config;
+    const more = typeof storageGb === "number" ? Math.max(0, storageGb - 20) : 0;
+    const disk = more * AWS_UNIT_RATES_USD.rdsGp3GbMonthly;
+    return regionalUsd((base + disk) * (config.multiAz === true ? 2 : 1), region);
   }
   return currentUsd;
 }
