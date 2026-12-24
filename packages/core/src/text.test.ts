@@ -4,6 +4,7 @@ import {
   checkHostName,
   durationText,
   escapeRegExp,
+  fewText,
   formatMoney,
   isoDateOr,
   listText,
@@ -123,6 +124,13 @@ describe("formatMoney", () => {
   it("puts the currency's symbol before the amount with two decimals", () => {
     expect(formatMoney({ amount: 6.09, currency: "EUR" })).toBe("€6.09");
     expect(formatMoney({ amount: 6.7, currency: "USD" })).toBe("$6.70");
+  });
+});
+
+describe("fewText", () => {
+  it("names as many as it may, and counts the others", () => {
+    expect(fewText(["a", "b", "c"], 3)).toBe("a, b and c");
+    expect(fewText(["a", "b", "c", "d"], 2)).toBe("a, b and 2 more");
   });
 });
 

@@ -12,6 +12,7 @@ import {
   createOnce,
   DeleteSteps,
   escapeRegExp,
+  fewText,
   inBatches,
   isPoolRefusal,
   keyWithoutServer,
@@ -749,8 +750,7 @@ const keyPart = (publicKey: string) => publicKey.trim().split(/\s+/)[1];
 const nameOf = ({ name, targetSpec }: Thing) => name || targetSpec?.name || undefined;
 
 /** The first of some rights, and how many more there are. */
-const rightsText = (rights: readonly string[]) =>
-  `${rights.slice(0, MAX_RIGHTS).join(", ")}${rights.length > MAX_RIGHTS ? ` and ${rights.length - MAX_RIGHTS} more` : ""}`;
+const rightsText = (rights: readonly string[]) => fewText(rights, MAX_RIGHTS);
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
   return Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>

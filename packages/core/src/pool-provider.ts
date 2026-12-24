@@ -25,7 +25,7 @@ import {
   requestJson,
   statusPageHint,
 } from "./http";
-import { durationText, listText } from "./text";
+import { durationText, fewText, listText } from "./text";
 import { realSleep } from "./time";
 
 /** How long one request may take before it counts as failed (and a read is repeated). */
@@ -485,9 +485,8 @@ export class OutsidePool {
     const others = [...this.#others];
     const said: string[] = [];
     if (others.length > 0) {
-      const more = others.length - MAX_NAMED;
       said.push(
-        `${token} reaches more than the servers of this pool: ${others.slice(0, MAX_NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}. Whoever has it could change or delete them. ${fix}`,
+        `${token} reaches more than the servers of this pool: ${fewText(others, MAX_NAMED)}. Whoever has it could change or delete them. ${fix}`,
       );
     }
     if (this.#namesakes.size > 0) {

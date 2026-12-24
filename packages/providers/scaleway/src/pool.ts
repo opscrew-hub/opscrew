@@ -12,6 +12,7 @@ import {
   changedApiHint,
   createOnce,
   DeleteSteps,
+  fewText,
   inBatches,
   isPoolRefusal,
   listText,
@@ -116,14 +117,11 @@ const instanceThingSchema = z.object({
   project_default: z.boolean().nullish(),
   public: z.boolean().nullish(),
 });
-/** Anything of another product. A DNS zone has no id. */
-const otherThingSchema = z
-  .object({ id: z.string(), name: z.string().nullish(), domain: z.string(), subdomain: z.string() })
-  .partial()
-  .refine((thing) => thing.id !== undefined || thing.domain !== undefined, {
-    message: "has neither an id nor a domain",
-  });
 
+/** A rule of a security group. */
+const ruleSchema = z.object({ direction: z.string(), action: z.string() });
+
+/** Where Scaleway has Instances. */
 const ZONES = [
   "fr-par-1",
   "fr-par-2",
@@ -134,36 +132,29 @@ const ZONES = [
   "pl-waw-1",
   "pl-waw-2",
   "pl-waw-3",
+  "it-mil-1",
 ];
-const REGIONS = ["fr-par", "nl-ams", "pl-waw"];
-const zonesWithout = (...missing: string[]) => ZONES.filter((zone) => !missing.includes(zone));
 
-interface ProbedKind {
+/** A list of the Instance API. Its path has a `*` for the zone. */
+interface InstanceKind {
   what: string;
-  /** Where it is listed, with `*` for each of `places`. */
   path: string;
-  places: readonly string[];
   key: string;
+  /** The pool makes such things itself. */
+  pool?: true;
   query?: Record<string, string>;
 }
-
 const instanceKind = (
   what: string,
   key: string,
-  more: { pool?: true; query?: Record<string, string> } = {},
-) => ({
-  what,
-  path: `/instance/v1/zones/*/${key}`,
-  places: [...ZONES, "it-mil-1"],
-  key,
-  ...more,
-});
+  more: Pick<InstanceKind, "pool" | "query"> = {},
+): InstanceKind => ({ what, path: `/instance/v1/zones/*/${key}`, key, ...more });
 
 const SERVERS = instanceKind("server", "servers", { pool: true });
 
 /**
  * What InstancesFullAccess reaches, by the paths and zones of Scaleway's own SDK (`scaleway-sdk-go`,
- * read on 2026-12-24). `pool`: kinds the pool itself makes.
+ * read on 2026-12-24).
  */
 const INSTANCE_KINDS = [
   SERVERS,
@@ -176,128 +167,77 @@ const INSTANCE_KINDS = [
 ];
 
 /**
- * Scaleway's other products that hold data, run something or cost money, from the same SDK. A key
- * made as the guide says is refused all of them. No API lists what else a key may do.
+ * One list of each other product that Scaleway's documentation has a permission set for that is given
+ * on a project (read on 2026-12-24), with its path in the same SDK. A key made as the guide says is
+ * refused all of them. A permission set is for every zone and region, so one place says enough, unless
+ * the policy has a condition, which no answer shows. Object Storage isn't among them: it takes signed
+ * requests of its own.
  */
-const OTHER_KINDS: readonly ProbedKind[] = [
+const PRODUCTS: readonly { what: string; path: string; needsProject?: true }[] = [
+  { what: "Block Storage volumes", path: "/block/v1/zones/fr-par-1/volumes" },
+  { what: "file systems", path: "/file/v1alpha1/regions/fr-par/filesystems" },
+  { what: "container registries", path: "/registry/v1/regions/fr-par/namespaces" },
+  { what: "databases", path: "/rdb/v1/regions/fr-par/instances" },
   {
-    what: "Block Storage volume",
-    path: "/block/v1/zones/*/volumes",
-    places: ZONES,
-    key: "volumes",
+    what: "serverless databases",
+    path: "/serverless-sqldb/v1alpha1/regions/fr-par/databases",
+    needsProject: true,
   },
+  { what: "Redis clusters", path: "/redis/v1/zones/fr-par-1/clusters" },
+  { what: "MongoDB databases", path: "/mongodb/v1/regions/fr-par/instances" },
+  { what: "OpenSearch databases", path: "/searchdb/v1alpha1/regions/fr-par/deployments" },
+  { what: "data warehouses", path: "/datawarehouse/v1beta1/regions/fr-par/deployments" },
+  { what: "data labs", path: "/datalab/v1beta1/regions/fr-par/datalabs" },
+  { what: "Kafka clusters", path: "/kafka/v1alpha1/regions/fr-par/clusters" },
+  { what: "message queues", path: "/mnq/v1beta1/regions/fr-par/nats-accounts" },
+  { what: "IoT hubs", path: "/iot/v1/regions/fr-par/hubs" },
   {
-    what: "Block Storage snapshot",
-    path: "/block/v1/zones/*/snapshots",
-    places: ZONES,
-    key: "snapshots",
+    what: "autoscaling groups",
+    path: "/autoscaling/v1alpha2/zones/fr-par-1/groups",
+    needsProject: true,
   },
+  { what: "Kubernetes clusters", path: "/k8s/v1/regions/fr-par/clusters" },
+  { what: "serverless containers", path: "/containers/v1/regions/fr-par/namespaces" },
+  { what: "serverless functions", path: "/functions/v1beta1/regions/fr-par/namespaces" },
+  { what: "serverless jobs", path: "/serverless-jobs/v1alpha2/regions/fr-par/job-definitions" },
+  { what: "AI model deployments", path: "/inference/v1/regions/fr-par/deployments" },
+  { what: "quantum sessions", path: "/qaas/v1alpha1/sessions", needsProject: true },
+  { what: "Elastic Metal servers", path: "/baremetal/v1/zones/fr-par-1/servers" },
+  { what: "Apple silicon servers", path: "/apple-silicon/v1alpha1/zones/fr-par-3/servers" },
+  { what: "Dedibox servers", path: "/dedibox/v1/zones/fr-par-1/servers" },
+  { what: "VPCs", path: "/vpc/v2/regions/fr-par/vpcs" },
+  { what: "private networks", path: "/vpc/v2/regions/fr-par/private-networks" },
+  { what: "IPAM addresses", path: "/ipam/v1/regions/fr-par/ips" },
+  { what: "public gateways", path: "/vpc-gw/v2/zones/fr-par-1/gateways" },
+  { what: "InterLinks", path: "/interlink/v1beta1/regions/fr-par/links" },
+  { what: "VPN gateways", path: "/s2s-vpn/v1alpha1/regions/fr-par/vpn-gateways" },
+  { what: "load balancers", path: "/lb/v1/zones/fr-par-1/lbs" },
+  { what: "Edge Services", path: "/edge-services/v1beta1/pipelines" },
+  { what: "DNS zones", path: "/domain/v2beta1/dns-zones" },
+  { what: "web hosting", path: "/webhosting/v1/regions/fr-par/hostings" },
+  { what: "email domains", path: "/transactional-email/v1alpha1/regions/fr-par/domains" },
+  { what: "sent emails", path: "/transactional-email/v1alpha1/regions/fr-par/emails" },
+  { what: "mailboxes", path: "/mailbox/v1alpha1/mailboxes" },
   {
-    what: "database",
-    path: "/rdb/v1/regions/*/instances",
-    places: REGIONS,
-    key: "instances",
+    what: "Cockpit's metrics and logs",
+    path: "/cockpit/v1/regions/fr-par/data-sources",
+    needsProject: true,
   },
-  {
-    what: "database backup",
-    path: "/rdb/v1/regions/*/backups",
-    places: REGIONS,
-    key: "database_backups",
-  },
-  {
-    what: "Redis cluster",
-    path: "/redis/v1/zones/*/clusters",
-    places: zonesWithout("fr-par-3", "nl-ams-3", "pl-waw-3"),
-    key: "clusters",
-  },
-  {
-    what: "MongoDB database",
-    path: "/mongodb/v1/regions/*/instances",
-    places: ["fr-par"],
-    key: "instances",
-  },
-  {
-    what: "serverless database",
-    path: "/serverless-sqldb/v1alpha1/regions/*/databases",
-    places: ["fr-par"],
-    key: "databases",
-  },
-  {
-    what: "file system",
-    path: "/file/v1alpha1/regions/*/filesystems",
-    places: ["fr-par"],
-    key: "filesystems",
-  },
-  {
-    what: "Kubernetes cluster",
-    path: "/k8s/v1/regions/*/clusters",
-    places: REGIONS,
-    key: "clusters",
-  },
-  {
-    what: "container namespace",
-    path: "/containers/v1beta1/regions/*/namespaces",
-    places: REGIONS,
-    key: "namespaces",
-  },
-  {
-    what: "function namespace",
-    path: "/functions/v1beta1/regions/*/namespaces",
-    places: REGIONS,
-    key: "namespaces",
-  },
-  {
-    what: "container registry",
-    path: "/registry/v1/regions/*/namespaces",
-    places: REGIONS,
-    key: "namespaces",
-  },
-  {
-    what: "bare metal server",
-    path: "/baremetal/v1/zones/*/servers",
-    places: zonesWithout("fr-par-3", "nl-ams-3", "pl-waw-1"),
-    key: "servers",
-  },
-  {
-    what: "load balancer",
-    path: "/lb/v1/zones/*/lbs",
-    places: zonesWithout("fr-par-3"),
-    key: "lbs",
-  },
-  {
-    what: "public gateway",
-    path: "/vpc-gw/v2/zones/*/gateways",
-    places: zonesWithout("fr-par-3"),
-    key: "gateways",
-  },
-  {
-    what: "secret",
-    path: "/secret-manager/v1beta1/regions/*/secrets",
-    places: REGIONS,
-    key: "secrets",
-  },
-  {
-    what: "encryption key",
-    path: "/key-manager/v1alpha1/regions/*/keys",
-    places: REGIONS,
-    key: "keys",
-  },
-  { what: "DNS zone", path: "/domain/v2beta1/dns-zones", places: [""], key: "dns_zones" },
-  { what: "SSH key", path: "/iam/v1alpha1/ssh-keys", places: [""], key: "ssh_keys" },
+  { what: "secrets", path: "/secret-manager/v1beta1/regions/fr-par/secrets" },
+  { what: "encryption keys", path: "/key-manager/v1alpha1/regions/fr-par/keys" },
+  { what: "SSH keys", path: "/iam/v1alpha1/ssh-keys" },
 ];
+/** How many of them a reason names. */
+const MAX_PRODUCTS = 10;
 
 /** What only an owner or an administrator of the organization reads. */
-const ORGANIZATION_KINDS: readonly ProbedKind[] = [
-  { what: "users", key: "users" },
-  { what: "applications", key: "applications" },
-  { what: "groups", key: "groups" },
-  { what: "policies", key: "policies" },
-  { what: "API keys", key: "api_keys" },
-].map((kind) => ({
-  ...kind,
-  path: `/iam/v1alpha1/${kind.key.replace("_", "-")}`,
-  places: [""],
-}));
+const ORGANIZATION_KINDS = [
+  { what: "users", path: "/iam/v1alpha1/users" },
+  { what: "applications", path: "/iam/v1alpha1/applications" },
+  { what: "groups", path: "/iam/v1alpha1/groups" },
+  { what: "policies", path: "/iam/v1alpha1/policies" },
+  { what: "API keys", path: "/iam/v1alpha1/api-keys" },
+];
 
 /**
  * The servers a controller creates and deletes at Scaleway, in a project of their own
@@ -414,24 +354,29 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
   const disksOf = (server: ScalewayServer) =>
     Object.values(server.volumes).filter((volume) => volume.volume_type === "l_ssd");
 
+  /** Changes something that may be gone already, which is as good. */
+  async function ifThere(method: "PATCH" | "DELETE", path: string, body?: unknown): Promise<void> {
+    try {
+      await client.send(method, `${zone}/${path}`, z.unknown(), body === undefined ? {} : { body });
+    } catch (error) {
+      if (!isPoolRefusal(error) || error.status !== 404) throw error;
+    }
+  }
+
   /** Tags a server's disk as the server is, so that it is the pool's without the server too. */
   async function tagDisks(server: ScalewayServer): Promise<void> {
-    for (const { id } of disksOf(server)) {
-      const body = { tags: tagsOf(nameOf(server)) };
-      await client.send("PATCH", `${zone}/volumes/${id}`, z.unknown(), { body });
-    }
+    const tags = tagsOf(nameOf(server));
+    for (const { id } of disksOf(server)) await ifThere("PATCH", `volumes/${id}`, { tags });
   }
 
-  /** Deletes a server that never ran, and the disk that Scaleway keeps then. */
+  /** Deletes a stopped server, and the disk that Scaleway keeps then. The disk has the tags first. */
   async function discard(server: ScalewayServer): Promise<void> {
     await tagDisks(server);
-    await client.send("DELETE", `${zone}/servers/${server.id}`, z.unknown());
-    for (const { id } of disksOf(server)) {
-      await client.send("DELETE", `${zone}/volumes/${id}`, z.unknown());
-    }
+    await ifThere("DELETE", `servers/${server.id}`);
+    for (const { id } of disksOf(server)) await ifThere("DELETE", `volumes/${id}`);
   }
 
-  const act = (server: ScalewayServer, action: "poweron" | "terminate") =>
+  const act = (server: ScalewayServer, action: "poweron" | "poweroff" | "terminate") =>
     client.send("POST", `${zone}/servers/${server.id}/action`, z.unknown(), { body: { action } });
 
   /** The group that lets no new connection in, on every server of the pool. */
@@ -464,12 +409,22 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
         find,
         sleep: options.sleep,
       }));
-    if (!group.stateful || group.inbound_default_policy !== "drop") {
+    const rules = await listWhole(
+      client,
+      `${zone}/security_groups/${group.id}/rules`,
+      "rules",
+      ruleSchema,
+    );
+    if (
+      !group.stateful ||
+      group.inbound_default_policy !== "drop" ||
+      rules.some(({ direction, action }) => direction !== "outbound" && action !== "drop")
+    ) {
       throw new OpsCrewError(
         "PROVIDER_ERROR",
         `The security group of the servers on demand at Scaleway (id ${group.id}) was changed: it doesn't refuse new connections any more.`,
         {
-          hint: "Make it stateful with the inbound default policy drop in Scaleway's console, or delete it there: OpsCrew makes a new one.",
+          hint: "In Scaleway's console, make it stateful with the inbound default policy drop and remove its inbound rules, or delete it: OpsCrew makes a new one.",
         },
       );
     }
@@ -582,15 +537,15 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
 
     const standing = await serversOf(name);
     for (const server of standing) {
-      if (server.state === "stopped") {
-        // Its disk outlives it, so that has the tags first.
-        await steps.run(async () => {
-          await tagDisks(server);
-          await client.send("DELETE", `${zone}/servers/${server.id}`, z.unknown());
-        });
-      } else if (server.allowed_actions.includes("terminate")) {
+      const { state, allowed_actions } = server;
+      if (state === "stopped") await steps.run(() => discard(server));
+      else if (allowed_actions.includes("terminate")) {
         await steps.run(() => act(server, "terminate"));
+      } else if (allowed_actions.includes("poweroff")) {
+        // Such as one that was stopped in place. The next delete finds it stopped.
+        await steps.run(() => act(server, "poweroff"));
       }
+      // One that takes neither starts, stops or is locked. It stays on the list, for the next delete.
     }
     let left = await mine();
     if (left.length > 0 && left.every((resource) => resource.kind === "disk")) {
@@ -633,30 +588,31 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
   }
 
   /**
-   * What the pool's key lists of `kind`, with `filter`, everywhere. Nothing when Scaleway refuses the
-   * key: rights are given for a project, never for a zone or a region, so one answer says it for all.
+   * Whether Scaleway lets the pool's key ask for `path`: also when nothing is there, since the key
+   * keeps its rights when something is made later.
    */
-  async function reached<T>(
-    kind: ProbedKind,
-    item: z.ZodType<T>,
-    filter: Record<string, string> = {},
-  ): Promise<T[]> {
+  async function isAllowed(path: string, query: Record<string, string> = {}): Promise<boolean> {
     try {
-      return await listEverywhere(client, kind, item, filter);
+      await client.read(path, z.unknown(), query);
+      return true;
     } catch (error) {
-      if (isDenied(error)) return [];
+      if (isDenied(error)) return false;
       throw error;
     }
   }
 
   /** The servers outside the pool that OpsCrew's own key sees: in every project, or else in its own. */
   async function outsideServers(own: PoolClient, project: string) {
-    const all = (filter: Record<string, string> = {}) =>
-      listEverywhere(own, SERVERS, ownServerSchema, filter);
-    const listed = await all().catch((error: unknown) => {
-      if (isDenied(error)) return all({ project });
-      throw error;
-    });
+    const listed =
+      (await listEverywhere(own, SERVERS, ownServerSchema, {})) ??
+      (await listEverywhere(own, SERVERS, ownServerSchema, { project }));
+    if (listed === undefined) {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        "Scaleway refuses OpsCrew's own Scaleway key the list of servers in its project.",
+        { hint: SCALEWAY_CREDENTIALS_HINT },
+      );
+    }
     return listed.filter((server) => !isPools(server.tags));
   }
 
@@ -692,6 +648,7 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
     const outside = await outsideServers(ownClient, own.projectId);
 
     const found = new OutsidePool();
+    const products = new Set<string>();
     // Without a project, Scaleway may refuse the list to a key that reaches some of them, so each
     // project that is known is asked for as well.
     const projects = [
@@ -700,8 +657,9 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
     ];
     const looks = projects.flatMap((project) => [
       ...INSTANCE_KINDS.map((kind) => async () => {
-        const filter = project === undefined ? undefined : { project };
-        for (const thing of await reached(kind, instanceThingSchema, filter)) {
+        const filter = project === undefined ? {} : { project };
+        const things = await listEverywhere(client, kind, instanceThingSchema, filter);
+        for (const thing of things ?? []) {
           const pools =
             (kind.pool === true && isPools(thing.tags)) ||
             // A disk or a dynamic address of the pool's server, and the group Scaleway itself makes.
@@ -713,16 +671,10 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
           found.add({ what: kind.what, id: thing.id, name }, isNamesake(thing.tags));
         }
       }),
-      ...OTHER_KINDS.map((kind) => async () => {
-        const filter = project === undefined ? undefined : { project_id: project };
-        for (const { id, name, domain, subdomain } of await reached(
-          kind,
-          otherThingSchema,
-          filter,
-        )) {
-          const dnsZone = [subdomain, domain].filter(Boolean).join(".");
-          found.add({ what: kind.what, id, name: name || dnsZone });
-        }
+      ...PRODUCTS.map(({ what, path, needsProject }) => async () => {
+        if (project === undefined && needsProject) return;
+        const query = project === undefined ? {} : { project_id: project };
+        if (await isAllowed(path, query)) products.add(what);
       }),
     ]);
     await inBatches(looks, 4, (look) => look());
@@ -743,6 +695,12 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
     if (manages.length > 0) {
       reasons.push(
         `${SECRET_VAR} can read the ${listText(manages)} of the Scaleway organization, as an owner's or an administrator's key can. ${FIX}`,
+      );
+    }
+    if (products.size > 0) {
+      const named = PRODUCTS.map(({ what }) => what).filter((what) => products.has(what));
+      reasons.push(
+        `Scaleway lets ${SECRET_VAR} list ${fewText(named, MAX_PRODUCTS)}, which a key for this pool has no right to. ${FIX}`,
       );
     }
     const more = found.reason({
@@ -780,22 +738,13 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
 
   /** What of the organizations' own the pool's key reads: nothing, unless it administers one. */
   async function organizationKinds(known: readonly string[]): Promise<string[]> {
-    const organizations = new Set(known);
-    try {
-      const project = await client.read(
-        `/account/v3/projects/${projectId}`,
-        z.object({ organization_id: z.string() }),
-      );
-      organizations.add(project.organization_id);
-    } catch (error) {
-      if (!isHidden(error)) throw error;
-    }
     const read = new Set<string>();
-    for (const organization_id of organizations) {
-      for (const kind of ORGANIZATION_KINDS) {
-        if ((await reached(kind, z.unknown(), { organization_id })).length > 0) read.add(kind.what);
+    for (const organization_id of new Set(known)) {
+      for (const { what, path } of ORGANIZATION_KINDS) {
+        if (await isAllowed(path, { organization_id })) read.add(what);
       }
     }
+    if (await isAllowed(`/account/v3/projects/${projectId}`)) read.add("projects");
     return [...read];
   }
 
@@ -855,17 +804,33 @@ async function listWhole<T>(
   }
 }
 
-/** A kind of thing in each of its zones or regions, the first one alone: it may be refused. */
+/** What there is of `kind` in every zone; undefined when Scaleway refuses the key in all of them. */
 async function listEverywhere<T>(
   client: PoolClient,
-  { path, places, key, query }: ProbedKind,
+  { path, key, query }: InstanceKind,
   item: z.ZodType<T>,
   filter: Record<string, string>,
-): Promise<T[]> {
-  const look = (place: string) =>
-    listWhole(client, path.replace("*", place), key, item, { ...query, ...filter });
-  const [first = "", ...others] = places;
-  return [...(await look(first)), ...(await inBatches(others, 4, look)).flat()];
+): Promise<T[] | undefined> {
+  const lists = await inBatches(ZONES, 4, async (zone) => {
+    try {
+      return await listWhole(client, path.replace("*", zone), key, item, { ...query, ...filter });
+    } catch (error) {
+      if (isDenied(error)) return undefined;
+      throw error;
+    }
+  });
+  const denied = lists.filter((list) => list === undefined).length;
+  if (denied === lists.length) return undefined;
+  if (denied > 0) {
+    throw new OpsCrewError(
+      "PROVIDER_ERROR",
+      `Scaleway answers GET ${path} in some zones and refuses it in others, so it doesn't show what the key reaches.`,
+      {
+        hint: "A new policy can take a minute to work: try again then. If this stays, remove the condition from the key's policy.",
+      },
+    );
+  }
+  return lists.flatMap((list) => list ?? []);
 }
 
 /** The key has no right to it. Scaleway answers nothing else for that. */

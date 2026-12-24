@@ -375,7 +375,7 @@ describe("OutsidePool", () => {
     found.add({ what: "address", id: "ip-1" });
     found.add({ what: "zone", name: "shop.example" });
     expect(found.reason(words)).toBe(
-      "POOL_TOKEN reaches more than the servers of this pool: server db (id 1), address ip-1, zone shop.example. Whoever has it could change or delete them. Make another key.",
+      "POOL_TOKEN reaches more than the servers of this pool: server db (id 1), address ip-1 and zone shop.example. Whoever has it could change or delete them. Make another key.",
     );
     for (let i = 2; i < 12; i += 1) found.add({ what: "server", id: i, name: `s${i}` });
     for (let i = 20; i < 32; i += 1) found.add({ what: "server", id: i, name: `web-${i}` }, true);

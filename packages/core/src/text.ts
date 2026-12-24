@@ -11,6 +11,12 @@ export function orText(items: readonly string[]): string {
   return joinText(items, "or");
 }
 
+/** The first `max` items, and how many more there are: `a, b and 3 more`. */
+export function fewText(items: readonly string[], max: number): string {
+  const more = items.length - max;
+  return more > 0 ? `${items.slice(0, max).join(", ")} and ${more} more` : listText(items);
+}
+
 function joinText(items: readonly string[], word: "and" | "or"): string {
   if (items.length <= 1) return items.join("");
   return `${items.slice(0, -1).join(", ")} ${word} ${items.at(-1)}`;
