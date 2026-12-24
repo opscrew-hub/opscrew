@@ -56,6 +56,14 @@ function answerOf(url: URL, origin: string): object | undefined {
       suffixes: { keyVaultDns: "vault.azure.net", storage: "core.windows.net" },
     };
   }
+  if (url.pathname.endsWith("/.well-known/openid-configuration")) {
+    const at = `${origin}/${ID}`;
+    return {
+      authorization_endpoint: `${at}/oauth2/v2.0/authorize`,
+      issuer: `${at}/v2.0`,
+      token_endpoint: `${at}/oauth2/v2.0/token`,
+    };
+  }
   if (url.pathname.endsWith("/token")) {
     const claims = { aud: origin, appid: ID, oid: ID, tid: ID, sub: ID, exp: 4_000_000_000 };
     return {

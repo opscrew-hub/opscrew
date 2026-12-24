@@ -106,7 +106,11 @@ export class FakeResourceManager {
       const listed = this.#list(low);
       return found(listed ?? this.#read(path));
     }
-    if (method === "PUT") return found(this.#put(path, body));
+    if (method === "PUT") {
+      // azurerm takes only this for a new PostgreSQL server.
+      const status = low.includes("/flexibleservers/") && !this.#resources.has(low) ? 201 : 200;
+      return { status, body: this.#put(path, body) };
+    }
     if (method === "PATCH") {
       const had = this.#resources.get(low);
       return found(
