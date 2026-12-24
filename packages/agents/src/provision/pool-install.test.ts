@@ -168,10 +168,7 @@ describe("preparing an app's pool", () => {
     for (const app of [undefined, null, NOTHING, program()]) {
       const { prepared, error } = await prepare({ app, resources: own, record: true });
       expect(error).toBeUndefined();
-      expect(prepared).toMatchObject({
-        poolId: POOL_ID,
-        listed: expect.stringMatching(/^server web-9 \(cx23, nbg1, id 41\) and address of web-9/),
-      });
+      expect(prepared).toMatchObject({ poolId: POOL_ID, listed: own });
     }
     const theirs = new FakeServerPool(own);
     theirs.poolId = OTHER;
@@ -181,7 +178,7 @@ describe("preparing an app's pool", () => {
 
     const fresh = await prepare();
     expect(fresh.prepared?.poolId).toMatch(/^[0-9a-f]{12}$/);
-    expect(fresh.prepared).not.toHaveProperty("listed");
+    expect(fresh.prepared?.listed).toEqual([]);
     expect(fresh.pool.opened).toEqual([fresh.prepared?.poolId]);
   });
 
@@ -254,6 +251,18 @@ describe("a failed try of a server on demand", () => {
       expect(hint).toContain("`opscrew provision`");
       expect(hint).not.toContain("whole month");
     }
+  });
+
+  it("says what a server costs that still comes after its create got no answer", () => {
+    const listed =
+      "The try of a server on demand failed, so scaling isn't on. Your provider lists nothing of it now, and app looks again every minute. No server could be made for web-9: ";
+    expect(failed(`${listed}no answer (HTTP 504)`).hint).toMatch(
+      /If Hetzner Cloud still makes web-9, it costs money, at most €7\.44 for a whole month.*alert.*`opscrew provision` deletes it/s,
+    );
+    // Whoever may not make a server gets none later either.
+    const refused = failed(`${listed}it may not (HTTP 403)`).hint;
+    expect(refused).toContain("can only read");
+    expect(refused).not.toContain("still makes");
   });
 
   it("points at a token that can only read, which no check before this one sees", () => {

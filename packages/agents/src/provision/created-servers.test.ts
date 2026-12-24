@@ -673,6 +673,86 @@ describe("installing the pool", () => {
       expect(trail).toEqual(["app: pool-rehearsal", "app: autoscale"]);
     });
 
+    // The new program has listed nothing when the run that installs it asks for the try too.
+    it("has one run that installs and tries name them before they go", async () => {
+      const w = await world({ resources: createdServer("web-9", 41) });
+      await writePoolRecord(w.deps.paths, POOL_RECORD);
+      w.on.release = true;
+      const { error, requests, trail } = await w.install(poolPlan());
+      expect(error).toBeUndefined();
+      expect(trail).toContain("app: pool-rehearsal");
+      expect(requests).toHaveLength(4);
+      expect(requests[3]?.details).toMatch(/First it deletes.*web-9 \(id 41\)/s);
+    });
+
+    it("has the approval name one that isn't in the program's list yet", async () => {
+      const w = await world({ resources: createdServer("web-9", 41) });
+      await writePoolRecord(w.deps.paths, POOL_RECORD);
+      const first = await w.install(poolPlan());
+      w.pool.resources = [...createdServer("web-9", 41), ...createdServer("job-9", 51)];
+      Object.assign(w.on, { slots: LISTED, release: true });
+      const { requests } = await w.install(first.plan);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.details).toMatch(
+        /First it deletes.*: job-9 \(id 51\), web-9 \(id 41\)\. It costs/s,
+      );
+    });
+
+    // An empty list of the token's own project says nothing about the servers of the lost `app`.
+    it("has the first approval name the servers on record that nothing lists", async () => {
+      const w = await world();
+      await writePoolRecord(w.deps.paths, POOL_RECORD);
+      const { error, requests, next } = await w.install(poolPlan());
+      expect(requests[0]?.details).toMatch(
+        /has web-9 and job-9 on record.*may still run and cost money, at most €22\.32 for a whole month.*token of another project.*https:\/\/console\.hetzner\.cloud.*id 0a1b2c3d4e5f.*OPSCREW_CONTROLLER_HCLOUD_TOKEN.*`opscrew provision`/s,
+      );
+      // It is the user's choice to go on, and once the program is there it is said no more.
+      expect(error).toBeUndefined();
+      expect([w.on.poolId, next.length]).toEqual([POOL_ID, 1]);
+      const shown = await w.install(poolPlan(), { planOnly: true });
+      expect(shown.said).not.toContain("on record");
+    });
+
+    it("has it name none of them when nothing says that one may run", async () => {
+      const emptied = { ...POOL_RECORD, emptied: true as const };
+      for (const [record, resources] of [
+        [undefined, []],
+        [emptied, []],
+        // These are listed, so the approval that deletes them names them.
+        [POOL_RECORD, createdServer("web-9", 41)],
+      ] as const) {
+        const w = await world({ resources: [...resources] });
+        if (record !== undefined) await writePoolRecord(w.deps.paths, record);
+        const { requests } = await w.install(poolPlan());
+        expect(requests[0]?.details).not.toContain("on record");
+      }
+    });
+
+    it("leaves the record as it was when app has another computer's pool by then", async () => {
+      const message = `OpsCrew stopped while installing the program: The pool on app has the id ${OTHER}, and this plan has ${POOL_ID}: another computer installed that one.`;
+      for (const record of [undefined, { ...POOL_RECORD, emptied: true as const }]) {
+        const w = await world();
+        if (record !== undefined) await writePoolRecord(w.deps.paths, record);
+        const { error, trail } = await w.install(poolPlan(), { cut: { step: "pool", message } });
+        expect(trail).toEqual(["app: autoscale-pool"]);
+        expect(error?.message).toBe(message);
+        expect(error?.hint).toMatch(
+          record === undefined
+            ? /`opscrew provision` again: it takes the pool's id from app.*rotate controller-token/s
+            : /`opscrew provision` again: it says how to go on.*rotate controller-token/s,
+        );
+        expect(await readPoolRecord(w.deps.paths)).toEqual(record);
+        // The next run says what is to do, or goes on with the pool that is there.
+        const linked = withSlotKeys(poolPlan(), KEYS);
+        Object.assign(w.on, { token: true, program: linked, keys: KEYS, poolId: OTHER });
+        const again = await w.install(linked);
+        if (record === undefined) expect(again.error).toBeUndefined();
+        else expect(again.error?.message).toContain(`${POOL_ID} here, and ${OTHER} on app`);
+        const { poolId } = (await readPoolRecord(w.deps.paths)) ?? {};
+        expect(poolId).toBe(record === undefined ? OTHER : POOL_ID);
+      }
+    });
+
     it("is a new one when record and app are both lost, and the old servers are the user's to delete", async () => {
       const w = await world({ resources: createdServer("web-9", 41) });
       const lost = await w.install(poolPlan());

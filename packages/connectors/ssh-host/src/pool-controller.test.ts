@@ -603,7 +603,9 @@ describe("the step that installs it", () => {
     const result = app.run(poolControllerStep(undefined, { ...options, desired: other }));
     expect(result.status).toBe(1);
     expect(result.stderr).toMatch(
-      new RegExp(`has the id ${POOL_ID}, and this plan has ffffffffffff.*Nothing was changed`),
+      new RegExp(
+        `has the id ${POOL_ID}, and this plan has ffffffffffff.*the program there stays as it is`,
+      ),
     );
     expect(app.file("pool.json")).toBe(before);
   });

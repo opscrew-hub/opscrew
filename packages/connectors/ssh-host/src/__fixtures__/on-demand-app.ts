@@ -57,6 +57,8 @@ interface Cloud {
   /** Seconds from a create to a server that runs. */
   runsAfter: number;
   answersAfter: number;
+  /** What an hour of a server costs there now, when it isn't the approved price. */
+  price?: string;
   /** Each created server's folder here, by its name in the pool. */
   roots: Record<string, string>;
 }
@@ -97,7 +99,7 @@ function reply(cloud, method, path, body) {
   if (no !== undefined) return [no.status, { error: { code: no.code, message: no.message } }];
   const [kind, id] = path.split("/");
   if (kind === "pricing") {
-    return [200, { pricing: { currency: "EUR", server_types: [{ name: "cpx22", prices: price("0.0128") }], primary_ips: [{ type: "ipv4", prices: price("0.0008") }] } }];
+    return [200, { pricing: { currency: "EUR", server_types: [{ name: "cpx22", prices: price(cloud.price ?? "0.0128") }], primary_ips: [{ type: "ipv4", prices: price("0.0008") }] } }];
   }
   if (method === "GET") return kind === "servers" ? list("servers", cloud.servers.map((s) => server(cloud, s))) : list("primary_ips", cloud.ips.map(address));
   if (method === "POST") {

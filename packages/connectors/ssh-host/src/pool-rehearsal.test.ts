@@ -1,5 +1,6 @@
 // Feature 100 (T10008): the one server that an install tries before it turns scaling on, with every
 // script that has a part in it (ADR 0042, amendment of 2026-12-23, point 14).
+import type { PoolResource } from "@opscrew/contracts";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
 import { desiredOf, OnDemandApp, POOL_ID } from "./__fixtures__/on-demand-app";
@@ -176,12 +177,45 @@ describe("what the provider still has of the pool, from before app was made anew
     }
   });
 
+  // The program that is installed in the same run has listed nothing yet, or not everything.
+  const server = (name: string, id: string): PoolResource => ({
+    kind: "server",
+    id,
+    name,
+    serverType: "cpx22",
+    location: "nbg1",
+    createdAt: "2026-12-23T10:00:00.000Z",
+    ready: true,
+  });
+  const PROVIDERS: PoolResource[] = [
+    { kind: "address", id: "42", name: "web-9" },
+    server("web-9", "41"),
+    { kind: "address", id: "52", name: "web-8" },
+  ];
+
+  it("is named from the provider's own list too, whatever app has listed by then", () => {
+    const planned = (listed: readonly PoolResource[], text?: string) => {
+      const facts = text === undefined ? undefined : parseAutoscaleFacts(text);
+      const { steps } = planAutoscale({ app: "shop", desired, facts, listed });
+      return steps.find((step) => step.id === "pool-rehearsal")?.reason;
+    };
+    const both = /First it deletes.*: web-9 \(id 41\), what is left of web-8\. It costs/;
+    expect(planned(PROVIDERS)).toMatch(both);
+    // In whatever order the two have it, it is the same plan with the same hash.
+    expect(planned(PROVIDERS.toReversed(), LISTED)).toBe(planned(PROVIDERS));
+    expect(planned([server("web-9", "41")], "pool-listed shop web-9/41 web-8/61")).toMatch(
+      /: web-8 \(id 61\), web-9 \(id 41\)\. It costs/,
+    );
+    expect(planned([])).not.toContain("First it deletes");
+  });
+
   it("isn't deleted, nor named, where the scaling controller uses it", () => {
     const facts = parseAutoscaleFacts(LISTED);
     const timer = { enabled: true, active: true };
     const instance = { app: "shop", dropIn: null, timerDropIn: null, recipe: null, timer };
     const scaling = { ...facts, instances: [instance] };
-    expect(poolRehearsalStep(scaling, "shop", desired)?.reason).not.toContain("First it deletes");
+    const step = poolRehearsalStep(scaling, "shop", desired, PROVIDERS);
+    expect(step?.reason).not.toContain("First it deletes");
   });
 });
 
@@ -269,7 +303,7 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
       app.refuse("POST", "token_readonly", "the token is only allowed to perform GET requests");
       const result = app.run(step);
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("scaling isn't on. Nothing of it is left at your provider");
+      expect(result.stderr).toContain("scaling isn't on. Your provider lists nothing of it now");
       expect(result.stderr).toContain("only allowed to perform GET requests");
       expect(result.stderr).not.toContain("tries again");
       expect(rest(app)).toEqual(NOTHING);
@@ -342,6 +376,44 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
       });
       expect(calls).toEqual(["cloud: made web-9", "cloud: deleted web-9"]);
       app.minutes(10);
+      expect(rest(app)).toEqual(NOTHING);
+    },
+    SLOW,
+  );
+
+  it(
+    "doesn't say that nothing is left when a create got no answer and its server comes later",
+    () => {
+      const { app, step } = web();
+      app.cloud = { ...app.cloud, late: 1000 };
+      const result = app.run(step);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        "scaling isn't on. Your provider lists nothing of it now, and app looks again every minute.",
+      );
+      expect(result.stderr).not.toContain("Nothing of it is left");
+      expect(app.left).toEqual([]);
+      app.minutes(20);
+      expect(app.left).toEqual(["shop-web-9"]);
+      // The next try's approval names it, and it goes first.
+      app.cloud = { ...app.cloud, late: undefined };
+      const next = poolRehearsalStep(app.facts, "shop", app.desired) as HostStep;
+      expect(next.reason).toMatch(/^First it deletes.*web-9 \(id \d+\)/);
+      const calls = app.calls(() => expect(app.run(next).stderr).toBe(""));
+      expect(calls.find((call) => call.startsWith("cloud:"))).toBe("cloud: deleted web-9");
+      expect(rest(app)).toEqual(REHEARSED);
+    },
+    SLOW,
+  );
+
+  it(
+    "says that nothing is left when app asked for no server at all",
+    () => {
+      const { app, step } = web();
+      app.cloud = { ...app.cloud, price: "0.5" };
+      const result = app.run(step);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(/Nothing of it is left at your provider\..*you approved/);
       expect(rest(app)).toEqual(NOTHING);
     },
     SLOW,
@@ -525,7 +597,7 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
         const result = app.run(step);
         expect(result.status).toBe(1);
         expect(result.stderr).toMatch(
-          /scaling isn't on\. Nothing of it is left.*name is already used/,
+          /scaling isn't on\. Your provider lists nothing of it now.*name is already used/,
         );
       });
       expect(calls).toEqual([]);

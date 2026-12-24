@@ -5,6 +5,7 @@ import {
   type ApplyOptions,
   type ApplyResult,
   type AutoscaleFacts,
+  HostApplyError,
   type HostFacts,
   HostFactsSchema,
   type HostPlan,
@@ -37,7 +38,7 @@ import {
 } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
 import { readValidJson } from "../shared/files";
-import { writePoolRecord } from "../shared/pool-record";
+import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { serverAddressesFile, updateServerAddresses } from "../shared/server-record";
 import {
   createTestPhaseDeps,
@@ -872,6 +873,21 @@ describe("the network's keys with servers created on demand (100, T10020)", () =
     await w.rotate();
     expect(w.trail).toEqual(["stop-all", "app: pool", "app: network", "data: network"]);
     expect(w.held()).toEqual(keysOf("-1"));
+  });
+
+  it("leave the record as it was when app has another computer's pool by then", async () => {
+    const w = await pooled();
+    const record = { ...poolRecordFor(await w.plan()), emptied: true as const };
+    await writePoolRecord(w.deps.paths, record);
+    const refused = "The pool on app has the id f0e1d2c3b4a5, and this plan has 0a1b2c3d4e5f";
+    if (w.services.host === undefined) throw new Error("no host");
+    w.services.host.apply = async () => {
+      throw new HostApplyError("COMMAND_FAILED", refused, []);
+    };
+    const error = await failure(w.rotate());
+    expect(error.message).toContain(refused);
+    expect(error.hint).toMatch(/again: it says how to go on/);
+    expect(await readPoolRecord(w.deps.paths)).toEqual(record);
   });
 
   it("stay as they are while a pool that left the plan is half way through its removal", async () => {
