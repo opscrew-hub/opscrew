@@ -6,7 +6,12 @@ import {
   isConfigRefusal,
   lineAt,
   MAX_CONFIG_BYTES,
+  MAX_CONFIG_SETTINGS,
 } from "./adapter";
+import { iniAdapter } from "./ini";
+import { jsonAdapter } from "./json";
+import { keyValueAdapter } from "./keyvalue";
+import { propertiesAdapter } from "./properties";
 
 describe("decodeConfigText", () => {
   it("sets a byte order mark aside and writes it back", () => {
@@ -46,5 +51,28 @@ describe("lineAt", () => {
     expect(lineAt("a\nb\nc", 0)).toBe(1);
     expect(lineAt("a\nb\nc", 2)).toBe(2);
     expect(lineAt("a\r\nb\r\nc", 6)).toBe(3);
+  });
+});
+
+describe("the most settings of a file", () => {
+  it.each([
+    ["json", (names: string[]) => `{${names.map((name) => `"${name}":1`).join(",")}}`],
+    ["ini", (names: string[]) => names.map((name) => `${name}=1\n`).join("")],
+    ["keyvalue", (names: string[]) => names.map((name) => `${name}=1\n`).join("")],
+    ["properties", (names: string[]) => names.map((name) => `${name}=1\n`).join("")],
+  ] as const)("is where a %s file becomes too-large", (format, write) => {
+    const adapters = {
+      json: jsonAdapter,
+      ini: iniAdapter,
+      keyvalue: keyValueAdapter,
+      properties: propertiesAdapter,
+    };
+    const parse = (count: number) => {
+      const names = Array.from({ length: count }, (_, at) => `a${at}`);
+      return adapters[format].parse(new TextEncoder().encode(write(names)));
+    };
+    // A JSON object is an item too.
+    expect("code" in parse(MAX_CONFIG_SETTINGS - 1)).toBe(false);
+    expect(parse(MAX_CONFIG_SETTINGS + 1)).toEqual({ code: "too-large" });
   });
 });

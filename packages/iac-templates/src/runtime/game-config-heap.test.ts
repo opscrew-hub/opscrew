@@ -16,13 +16,13 @@ const full = (unit: string, head = "", tail = "") =>
   head + unit.repeat(Math.floor((SIZE - head.length - tail.length) / unit.length)) + tail;
 /**
  * `count` settings that fill a file of the largest size: just under the cap, which most formats
- * reach with a mark for each name and each value. The `€` makes Node keep two bytes a character.
+ * reach with an item for each name and each value. The `€` makes Node keep two bytes a character.
  */
 const long = (
   unit: (name: string, value: string) => string,
   head = "",
   tail = "",
-  count = 9_900,
+  count = 7_900,
 ): string => {
   const value = `€${"1".repeat(Math.floor((SIZE - 100) / count) - unit("a00000", "").length - 3)}`;
   const units = Array.from({ length: count }, (_, at) => unit(`a${at + 10_000}`, value));
@@ -35,31 +35,26 @@ const CASES: [GameConfigFormat, string, string[], string[]][] = [
     "json",
     "/z",
     [full("1,", '{"z":1,"b":[', "1]}"), full("{},", '{"z":1,"b":[', "1]}"), full("[],", "[")],
-    [long((name, value) => `"${name}":"${value}",`, "{", '"z":1}', 19_900)],
+    [long((name, value) => `"${name}":"${value}",`, "{", '"z":1}')],
   ],
   [
     "ini",
     "/S/z",
     [full("\n", "[S]\nz=1\n"), full("a=\n", "[S]\nz=1\n"), full("[a]\n", "[S]\nz=1\n")],
-    [long((name, value) => `${name}=${value}\n`, "[S]\nz=1\n", "", 19_900)],
+    [long((name, value) => `${name}=${value}\n`, "[S]\nz=1\n")],
   ],
-  [
-    "ini",
-    "/S/O/z",
-    [],
-    [long((name, value) => `${name}="${value}",`, "[S]\nO=(", "z=1)\n", 19_900)],
-  ],
+  ["ini", "/S/O/z", [], [long((name, value) => `${name}="${value}",`, "[S]\nO=(", "z=1)\n")]],
   [
     "properties",
     "/z",
     [full("\n", "z=1\n"), full("a\n", "z=1\n"), full("\\\n", "z=1\n")],
-    [long((name, value) => `${name}=${value}\n`, "z=1\n", "", 19_900)],
+    [long((name, value) => `${name}=${value}\n`, "z=1\n")],
   ],
   [
     "keyvalue",
     "/z",
     [full("\n", "z=1\n"), full("a=\n", "z=1\n")],
-    [long((name, value) => `${name}=${value}\n`, "z=1\n", "", 19_900)],
+    [long((name, value) => `${name}=${value}\n`, "z=1\n")],
   ],
   [
     "cvars",
@@ -114,6 +109,8 @@ const CASES: [GameConfigFormat, string, string[], string[]][] = [
 
 /** Reads and patches each file in argv's folder, printing one reply code or `ok` per line. */
 const DRIVER = `
+// The rest of the agent needs memory too: 6 MiB that stay in use.
+globalThis.inUse = new Array(786_432).fill(0.5);
 const [root, casesFile] = process.argv.slice(2);
 const cases = JSON.parse(fs.readFileSync(casesFile, "utf8"));
 for (const { file, format, pointer } of cases) {

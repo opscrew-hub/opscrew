@@ -619,7 +619,7 @@ it("scans many settings on one long line quickly", () => {
     ["lua", "a={", "b=1,", "}"],
     ["armacfg", " ".repeat(500_000), "a=1;", " ".repeat(400_000)],
   ] as const) {
-    const count = Math.min(9_000, Math.floor(1_000_000 / unit.length));
+    const count = Math.min(7_900, Math.floor(1_000_000 / unit.length));
     const start = performance.now();
     const doc = adapter(id).parse(utf8(`${head}${unit.repeat(count)}${tail}`));
     expect("code" in doc, unit).toBe(false);
