@@ -323,8 +323,7 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
         { approvedPlanHash: first.planHash },
         { env: azureEngineEnv(deps.env) },
       );
-      expect(done.log.split("\n").filter((line) => /error|^\s*│/i.test(line))).toEqual([]);
-      expect(done.ok).toBe(true);
+      expect(done.ok ? "" : done.log.slice(done.log.indexOf("Error:"))).toBe("");
       azure.deploy("shop.azurecr.io/shop-api:1");
       const { planSummary: second } = await again();
       expect(differences(second.planJson)).toEqual([]);

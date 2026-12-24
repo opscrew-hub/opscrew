@@ -211,6 +211,9 @@ export class FakeResourceManager {
         shareDeleteRetentionPolicy: { enabled: true, days: 7 },
       });
     }
+    if (type === "microsoft.storage/storageaccounts/accountmigrations") {
+      return part({ migrationStatus: "None", targetSkuName: "" });
+    }
     if (type === "microsoft.network/privatednszones/soa") {
       return part({
         fqdn: `${String(parent.name)}.`,
