@@ -1,4 +1,4 @@
-import { WorkerAutoscalePolicySchema } from "@opscrew/controllers";
+import { PoolRecipeSchema, WorkerAutoscalePolicySchema } from "@opscrew/controllers";
 import { isRepositoryAddress } from "@opscrew/core";
 import { z } from "zod";
 import {
@@ -79,6 +79,7 @@ export const HOST_STEP_IDS = [
   "mailcow-restore",
   "copy-control",
   "crash-loop",
+  "pool",
   "autoscale",
   "autoscale-pool",
   "grant",
@@ -597,6 +598,18 @@ export const PlanCopiesSchema = z.strictObject({
 export type PlanCopies = z.infer<typeof PlanCopiesSchema>;
 
 /**
+ * The servers an app's pool may have (feature 100): what the program that creates and deletes them
+ * holds itself to, with the app and its environment.
+ */
+export const DesiredPoolSchema = PoolRecipeSchema.omit({
+  schemaVersion: true,
+  controller: true,
+  app: true,
+  environment: true,
+});
+export type DesiredPool = z.infer<typeof DesiredPoolSchema>;
+
+/**
  * Desired bounded autoscaling controller on the app's primary server (`DesiredHost.autoscale`,
  * ADR 0042 Follow-up PR 6). Every bound, price table and date is hashed into `hostPlanHash`.
  */
@@ -667,6 +680,8 @@ const WebAutoscaleSchema = z.strictObject({
   }),
   workers: DesiredWorkerScalingSchema.optional(),
   planCopies: PlanCopiesSchema.optional(),
+  /** The copies' servers are created on demand (`poolMode: "on-demand"`): the pool they come from. */
+  pool: DesiredPoolSchema.optional(),
 });
 
 /** The controller of an app that scales only its workers: no web copy, no edge (feature 100). */
@@ -677,9 +692,30 @@ const WorkersOnlyAutoscaleSchema = WebAutoscaleSchema.pick({
   timerIntervalSec: true,
   nodeImage: true,
   planCopies: true,
+  pool: true,
 }).extend({ workers: DesiredWorkerScalingSchema });
 
-export const DesiredAutoscaleSchema = z.union([WebAutoscaleSchema, WorkersOnlyAutoscaleSchema]);
+export const DesiredAutoscaleSchema = z
+  .union([WebAutoscaleSchema, WorkersOnlyAutoscaleSchema])
+  .superRefine((desired, ctx) => {
+    const { pool } = desired;
+    if ("copies" in desired && (desired.poolMode === "on-demand") !== (pool !== undefined)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["pool"],
+        message: 'must be there with poolMode "on-demand", and only then',
+      });
+    }
+    if (pool === undefined) return;
+    const copies = [
+      ...("copies" in desired ? desired.copies : []),
+      ...(desired.workers?.servers ?? []),
+    ];
+    for (const { name } of copies) {
+      if (pool.slots.some((slot) => slot.name === name)) continue;
+      ctx.addIssue({ code: "custom", path: ["pool", "slots"], message: `must have ${name}` });
+    }
+  });
 export type DesiredAutoscale = z.infer<typeof DesiredAutoscaleSchema>;
 export type DesiredWebAutoscale = z.infer<typeof WebAutoscaleSchema>;
 export type DesiredAutoscaleInput = z.input<typeof DesiredAutoscaleSchema>;

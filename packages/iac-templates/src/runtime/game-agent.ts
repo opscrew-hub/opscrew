@@ -385,7 +385,7 @@ export function checkGameServerAgent(plan: DeployPlan): void {
         "INVALID_INPUT",
         "The native LinuxGSM agent needs GitHub Actions to deliver the dashboard credentials.",
         {
-          hint: "Use GitHub Actions or disable gameServer.agent before provisioning.",
+          hint: "Use GitHub Actions, or go without the agent: set gameServer.agent.enabled to false in the plan, and remove game.agent or game.writableConfigs from opscrew/declared.yaml when it has one.",
         },
       );
     }

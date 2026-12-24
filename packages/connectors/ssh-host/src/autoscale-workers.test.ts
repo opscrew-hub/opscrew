@@ -1,23 +1,24 @@
 // Feature 100 (T10006): the controller scales workers on their backlog, against a fake Docker and SSH.
 import { spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CONTROLLER_DECISION_SCRIPT, CONTROLLER_DECISION_SHA256 } from "@opscrew/controllers";
 import { sha256Hex } from "@opscrew/core";
-import { fakeSecret, tempDir } from "@opscrew/core/testing";
+import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
+import {
+  type Entry,
+  Fleet,
+  NODE_IMAGE,
+  posix,
+  T0,
+  WEB,
+  workersOf,
+  workersOnly,
+} from "./__fixtures__/fleet";
 import { applyApproved, provision, SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
 import {
+  AUTOSCALE_POOL_SCRIPT_VERSION,
   AUTOSCALE_SCRIPT_VERSION,
   AUTOSCALE_WORKERS_SCRIPT_VERSION,
   autoscaleRecipeText,
@@ -31,306 +32,98 @@ import {
 } from "./autoscale";
 import { ALERT_LINE, backlogOverride } from "./autoscale-workers";
 import { CHECK_KEY_COMMAND } from "./constants";
-import { COPY_CONTROL_KNOWN_HOSTS_REL, COPY_CONTROL_PRIVATE_KEY_REL } from "./copy-control";
-import {
-  type DesiredAutoscale,
-  DesiredAutoscaleSchema,
-  type DesiredWebAutoscale,
-  DesiredWorkerScalingSchema,
-  type PlanCopies,
-} from "./types";
+import { type DesiredAutoscale, DesiredAutoscaleSchema, type PlanCopies } from "./types";
 
-const NODE_IMAGE = `node:24-alpine@sha256:${"1".repeat(64)}`;
-const IMAGE = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+describe.skipIf(!SH_AVAILABLE)(
+  "the mark of a run with workers, and refusals that last (T10015)",
+  () => {
+    const mark = (fleet: Fleet) => fleet.read("apps/shop/.controllers/autoscale.run");
 
-const WEB: DesiredWebAutoscale = {
-  environment: "prod",
-  server: "app",
-  billing: "kept",
-  statelessCopies: ["web-2"],
-  minCopies: 1,
-  maxCopies: 2,
-  cooldownSeconds: 300,
-  triggers: [{ metric: "cpu_percent", scaleOutAbove: 70, scaleInBelow: 25, sustainedSeconds: 0 }],
-  monthlyBudgetCap: { amount: 50, currency: "EUR" },
-  allowScaleInRemoval: true,
-  pricing: {
-    billing: "kept",
-    monthlyTotal: 20,
-    currency: "EUR",
-    asOf: "2026-10-12",
-    provider: "hetzner",
-    serverType: "cx22",
+    it(
+      "says ok, why it waited, or refused while a worker is held back",
+      async () => {
+        const fleet = await Fleet.create(workersOnly([{}, { worker: "reports", copies: ["r-2"] }]));
+        for (const worker of ["mailer", "reports"]) {
+          fleet.set("app", worker, 1);
+          fleet.backlog(worker, "echo 5");
+        }
+        fleet.run(0);
+        expect(mark(fleet)).toBe(`${T0} ok ${T0}\n`);
+        fleet.write("apps/shop/.controllers/paused", "{}");
+        fleet.run(60);
+        expect(mark(fleet)).toBe(`${T0 + 60} paused ${T0 + 60}\n`);
+        rmSync(join(fleet.root, "apps/shop/.controllers/paused"));
+        fleet.write("locked", "");
+        fleet.run(120);
+        expect(mark(fleet)).toBe(`${T0 + 120} busy ${T0 + 120}\n`);
+        rmSync(join(fleet.root, "locked"));
+        fleet.backlog("mailer", "exit 1");
+        fleet.run(180);
+        fleet.run(240);
+        expect(mark(fleet)).toBe(`${T0 + 240} refused ${T0 + 180}\n`);
+        fleet.backlog("mailer", "echo 5");
+        fleet.run(300);
+        expect(mark(fleet)).toBe(`${T0 + 300} ok ${T0 + 300}\n`);
+        // The worker's server is busy: nothing changed, and the next run asks again.
+        fleet.backlog("mailer", "echo 50");
+        fleet.write("busy-w-2", "1\n");
+        expect(fleet.run(360)).toEqual(["busy w-2"]);
+        expect(mark(fleet)).toBe(`${T0 + 360} busy ${T0 + 360}\n`);
+      },
+      SLOW,
+    );
+
+    it(
+      "keeps the web part's own answer: a copy whose server is busy, and a refusal",
+      async () => {
+        const fleet = await Fleet.create({ ...WEB, workers: workersOf() });
+        fleet.set("app", "mailer", 1);
+        fleet.backlog("mailer", "echo 5");
+        fleet.write("web-cpu", "95\n");
+        fleet.write("decision", `${JSON.stringify({ action: "refused-state", reason: "x" })}\n`);
+        fleet.run(0);
+        expect(mark(fleet)).toBe(`${T0} refused ${T0}\n`);
+        expect(fleet.actions.filter((a) => a.reason === "x")).toHaveLength(1);
+        fleet.run(60);
+        expect(fleet.actions.filter((a) => a.reason === "x")).toHaveLength(1);
+        fleet.run(3600);
+        expect(fleet.actions.filter((a) => a.reason === "x")).toHaveLength(2);
+      },
+      SLOW,
+    );
+
+    it(
+      "says a worker's lasting refusal once an hour",
+      async () => {
+        const dear = await Fleet.create(workersOnly([{}], 60));
+        dear.set("app", "mailer", 1);
+        dear.backlog("mailer", "echo 50");
+        dear.run(0);
+        dear.run(60);
+        expect(dear.actions).toHaveLength(1);
+        dear.run(3600);
+        expect(dear.actions.map((a) => a.action)).toEqual(["refused-budget", "refused-budget"]);
+        dear.run(3660);
+        expect(dear.actions).toHaveLength(2);
+
+        const deaf = await Fleet.create(workersOnly());
+        deaf.set("app", "mailer", 1);
+        deaf.backlog("mailer", "exit 1");
+        deaf.run(0);
+        deaf.run(300);
+        deaf.run(360);
+        expect(deaf.actions).toHaveLength(1);
+        deaf.run(3900);
+        deaf.run(3960);
+        expect(deaf.actions).toMatchObject([
+          { action: "refused-state", alertOwner: true },
+          { action: "refused-state", alertOwner: true },
+        ]);
+      },
+      SLOW,
+    );
   },
-  copies: [{ name: "web-2", address: "10.99.0.12", sshPort: 22 }],
-  drainSeconds: 0,
-  healthCheckPath: "/healthz",
-  healthCheckIntervalSeconds: 5,
-  primaryHost: "app",
-  copyKeySha256: "e".repeat(64),
-  timerIntervalSec: 60,
-  nodeImage: NODE_IMAGE,
-};
-
-interface Entry {
-  worker?: string;
-  copies?: string[];
-  minCopies?: number;
-  cooldownSeconds?: number;
-  sustainedSeconds?: number;
-  allowScaleInRemoval?: boolean;
-}
-
-function workersOf(entries: Entry[] = [{}], monthlyTotal = 20) {
-  const policies = entries.map((e) => {
-    const copies = e.copies ?? ["w-2"];
-    return {
-      worker: e.worker ?? "mailer",
-      copies,
-      minCopies: e.minCopies ?? 1,
-      maxCopies: 1 + copies.length,
-      cooldownSeconds: e.cooldownSeconds ?? 300,
-      backlog: {
-        // Braces and quotes a naive reader of the recipe would trip over.
-        command: `node -e 'console.log({"worker": "x"}["worker"].length)' "}"`,
-        unit: "jobs",
-        scaleOutAbove: 10,
-        scaleInBelow: 2,
-        sustainedSeconds: e.sustainedSeconds ?? 0,
-        timeoutSeconds: 5,
-      },
-      monthlyShare: { amount: 15, currency: "EUR" },
-      allowScaleInRemoval: e.allowScaleInRemoval ?? true,
-    };
-  });
-  const names = [...new Set(policies.flatMap((p) => p.copies))];
-  return DesiredWorkerScalingSchema.parse({
-    policy: { monthlyBudgetCap: { amount: 50, currency: "EUR" }, workers: policies },
-    costs: {
-      monthlyTotal,
-      workers: Object.fromEntries(policies.map((p) => [p.worker, 10])),
-      currency: "EUR",
-    },
-    costsAsOf: "2026-10-12",
-    servers: names.map((name, i) => ({ name, address: `10.99.0.${20 + i}` })),
-    runs: policies.map((p) => ({
-      worker: p.worker,
-      graceSeconds: 30,
-      command: ["sh", "-c", p.backlog.command],
-    })),
-  });
-}
-
-function workersOnly(entries?: Entry[], monthlyTotal?: number): DesiredAutoscale {
-  return DesiredAutoscaleSchema.parse({
-    environment: "prod",
-    copyKeySha256: "e".repeat(64),
-    nodeImage: NODE_IMAGE,
-    workers: workersOf(entries, monthlyTotal),
-  });
-}
-
-function posix(p: string): string {
-  const flat = p.replaceAll("\\", "/");
-  return /^[A-Za-z]:\//.test(flat) ? `/${flat[0]?.toLowerCase()}${flat.slice(2)}` : flat;
-}
-
-const T0 = 1_760_000_000;
-
-/** The app's server with its copies: `on/<server>/<worker>` holds `<up> <exit code>`. */
-class Fleet {
-  private constructor(
-    readonly root: string,
-    readonly desired: DesiredAutoscale,
-  ) {}
-
-  static async create(desired: DesiredAutoscale): Promise<Fleet> {
-    const fleet = new Fleet(await tempDir("opscrew-workers-"), desired);
-    fleet.install();
-    return fleet;
-  }
-
-  get ctrl(): string {
-    return join(this.root, "apps/shop/.controllers");
-  }
-  write(path: string, text: string): void {
-    const file = join(this.root, path);
-    mkdirSync(join(file, ".."), { recursive: true });
-    writeFileSync(file, text, "utf8");
-  }
-  read(path: string): string {
-    const file = join(this.root, path);
-    return existsSync(file) ? readFileSync(file, "utf8") : "";
-  }
-  set(server: string, worker: string, up: number, code = 0): void {
-    this.write(`on/${server}/${worker}`, `${up} ${code}\n`);
-  }
-  /** What the worker's backlog command does: shell text. */
-  backlog(worker: string, script: string): void {
-    this.write(`backlog/${worker}.sh`, `${script}\n`);
-  }
-  active(worker = "mailer"): string[] | undefined {
-    const file = join(this.ctrl, "active-workers", worker);
-    return existsSync(file)
-      ? readFileSync(file, "utf8")
-          .split("\n")
-          .filter((l) => l !== "")
-      : undefined;
-  }
-  get events(): string[] {
-    return this.read("events")
-      .split("\n")
-      .filter((l) => l !== "");
-  }
-  get actions(): Record<string, unknown>[] {
-    return this.read("apps/shop/.controllers/actions.log")
-      .split("\n")
-      .filter((l) => l !== "")
-      .map((l) => JSON.parse(l) as Record<string, unknown>);
-  }
-  get state(): { workers: Record<string, unknown>[] } & Record<string, unknown> {
-    return JSON.parse(this.read("apps/shop/.controllers/autoscale.state.json"));
-  }
-
-  shim(name: string, body: string): void {
-    this.write(`bin/${name}`, `#!/bin/sh\nR='${posix(this.root)}'\n${body}\n`);
-    chmodSync(join(this.root, "bin", name), 0o755);
-  }
-
-  private install(): void {
-    this.write("autoscale.sh", renderAutoscaleScript({ workers: true }));
-    this.write("bundle.mjs", CONTROLLER_DECISION_SCRIPT);
-    this.write("apps/shop/.controllers/autoscale.json", autoscaleRecipeText("shop", this.desired));
-    this.write(`apps/shop/${COPY_CONTROL_PRIVATE_KEY_REL}`, "DUMMY-TEST-KEY\n");
-    this.write(`apps/shop/${COPY_CONTROL_KNOWN_HOSTS_REL}`, "known\n");
-    this.write("apps/shop/.env", `APP_IMAGE=${IMAGE}\n`);
-    this.write("apps/shop/compose.yaml", "services: {}\n");
-    this.write(
-      "apps/shop/.controllers/start.sh",
-      `echo "edge $*" >> '${posix(this.root)}/events'\n`,
-    );
-    this.write("web-cpu", "50\n");
-    this.write("web-2", "false\n");
-    this.shim(
-      "date",
-      `case "$*" in "-u +%s") exec /usr/bin/date "$@" ;; *+*%s) echo "2026-10-12T10:00:00Z $(cat "$R/now")" ;; *) exec /usr/bin/date "$@" ;; esac`,
-    );
-    this.shim("sleep", 'echo "sleep $1" >> "$R/events"');
-    this.shim("flock", '[ ! -f "$R/locked" ]');
-    this.shim("curl", 'echo "curl" >> "$R/events"');
-    this.shim(
-      "docker",
-      `case "$1" in
-  ps)
-    for a do case "$a" in label=com.docker.compose.service=*) w=\${a#*service=} ;; esac; done
-    case "$*" in *oneoff=False*) ;; *) exit 9 ;; esac
-    if [ -f "$R/on/app/$w" ]; then echo "$w"; fi ;;
-  inspect)
-    for a do id="$a"; done
-    read -r up code < "$R/on/app/$id"
-    if [ "$up" -gt 0 ]; then echo "true 0"; else echo "false $code"; fi ;;
-  rm) echo "rm $3" >> "$R/events" ;;
-  stats) echo "$(cat "$R/web-cpu")% 30%" ;;
-  run) if [ -f "$R/decision" ]; then cat "$R/decision"; else tee "$R/request" | '${posix(process.execPath)}' '${this.root.replaceAll("\\", "/")}/bundle.mjs'; fi ;;
-  compose)
-    for a do last="$a"; done
-    case " $* " in
-      *" run "*)
-        echo "backlog $last" >> "$R/events"
-        cp "$7" "$R/override.json"
-        sh "$R/backlog/$last.sh" ;;
-      *" stop "*) echo "stop app $last" >> "$R/events" ;;
-      *" up "*)
-        echo "start app $last" >> "$R/events"
-        if [ -f "$R/wont-start" ]; then exit 1; fi
-        echo "1 0" > "$R/on/app/$last" ;;
-      *" ps "*) echo web-id ;;
-    esac ;;
-esac`,
-    );
-    const servers = [
-      ...(this.desired.workers?.servers ?? []),
-      { name: "web-2", address: "10.99.0.12" },
-    ];
-    this.shim(
-      "ssh",
-      `case " $* " in *" -n "*) ;; *) cat > /dev/null ;; esac
-for a do case "$a" in deploy@*) to=\${a#deploy@} ;; esac; cmd="$a"; done
-case "$to" in ${servers.map((s) => `${s.address}) s=${s.name} ;;`).join(" ")} *) exit 9 ;; esac
-if [ -f "$R/silent-$s" ]; then exit 255; fi
-case "$cmd" in
-  status) printf '{"app":"shop","running":%s}\\n' "$(cat "$R/web-2")"; exit ;;
-  stats) echo '{"app":"shop","running":true,"cpuPercent":50,"memoryPercent":30}'; exit ;;
-esac
-w=\${cmd#* }
-# A deploy at work there: "busy-<server>" holds how often it still says so.
-case "$cmd" in start* | worker-start* | worker-stop*)
-  if [ -f "$R/busy-$s" ]; then
-    echo "busy $s" >> "$R/events"
-    left=$(cat "$R/busy-$s")
-    if [ "$left" -gt 1 ]; then echo $((left - 1)) > "$R/busy-$s"; else rm "$R/busy-$s"; fi
-    printf '{"app":"shop","worker":"%s","action":"busy"}\\n' "$w"
-    exit 75
-  fi ;;
-esac
-case "$cmd" in start* | worker-st[ao][rp]*) if [ -f "$R/refuse-$s" ]; then cat "$R/refuse-$s" >&2; exit 2; fi ;; esac
-case "$cmd" in
-  "start ${IMAGE}") echo "start web-2" >> "$R/events" ;;
-  stop) echo "stop web-2" >> "$R/events" ;;
-  worker-status*)
-    if [ -f "$R/on/$s/$w" ]; then read -r up code < "$R/on/$s/$w"; else up=0 code=null; fi
-    printf '{"app":"shop","worker":"%s","containers":1,"running":%s,"exitCode":%s}\\n' "$w" "$up" "$code" ;;
-  worker-start*) echo "start $s $w" >> "$R/events"; mkdir -p "$R/on/$s"; echo "1 0" > "$R/on/$s/$w" ;;
-  worker-stop*)
-    echo "stop $s $w" >> "$R/events"
-    if [ -f "$R/stops-at-once" ]; then echo "0 0" > "$R/on/$s/$w"; fi ;;
-  *) exit 2 ;;
-esac`,
-    );
-  }
-
-  /** One run of the timer, `at` seconds after the first; returns the events it added. */
-  run(at: number, expectStatus = 0): string[] {
-    this.write("now", `${T0 + at}\n`);
-    const before = this.events.length;
-    const recipe = this.read("apps/shop/.controllers/autoscale.json");
-    const res = spawnSync("sh", [posix(join(this.root, "autoscale.sh"))], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PATH: `${posix(join(this.root, "bin"))}:${process.env.PATH ?? ""}`,
-        INVOCATION_ID: `run-${at}`,
-        OPSCREW_APP: "shop",
-        OPSCREW_APPS_DIR: posix(join(this.root, "apps")),
-        OPSCREW_UNLOCKED_DIR: posix(join(this.root, "unlocked")),
-        OPSCREW_DECISION_BUNDLE: posix(join(this.root, "bundle.mjs")),
-        OPSCREW_RECIPE_SHA256: sha256Hex(recipe),
-        OPSCREW_BUNDLE_SHA256: CONTROLLER_DECISION_SHA256,
-        OPSCREW_COPY_KEY_SHA256: this.desired.copyKeySha256,
-        OPSCREW_NODE_IMAGE: NODE_IMAGE,
-      },
-    });
-    expect({ status: res.status, stderr: res.stderr, stdout: res.stdout }).toEqual({
-      status: expectStatus,
-      stderr: "",
-      stdout: "",
-    });
-    // A stop on `app` is sent in the background.
-    return this.events
-      .slice(before)
-      .filter((e) => !e.startsWith("backlog ") && !e.startsWith("rm ") && !e.startsWith("sleep "));
-  }
-
-  /** Every file under the app's folder, as one text. */
-  everything(dir = join(this.root, "apps")): string {
-    return readdirSync(dir)
-      .map((name) => {
-        const path = join(dir, name);
-        return statSync(path).isDirectory() ? this.everything(path) : readFileSync(path, "utf8");
-      })
-      .join("\n");
-  }
-}
+);
 
 describe("a plan without scaled workers", () => {
   it("renders a controller without any worker's part, and its recipe and drop-in as before, byte for byte", () => {
@@ -417,7 +210,7 @@ describe("the install step with workers", () => {
     expect(autoscaleStep(facts(AUTOSCALE_WORKERS_SCRIPT_VERSION), "shop", WEB)?.state).toBe(
       "change",
     );
-    expect(autoscaleStep(facts(AUTOSCALE_WORKERS_SCRIPT_VERSION + 1), "shop", WEB)?.state).toBe(
+    expect(autoscaleStep(facts(AUTOSCALE_POOL_SCRIPT_VERSION + 1), "shop", WEB)?.state).toBe(
       "blocked",
     );
   });
@@ -529,6 +322,31 @@ function applyPart(
 }
 
 describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
+  it("scales web copies alone where the recipe has no workers, and refuses workers it can't read", async () => {
+    // Another app of the server has workers, so its script is there for this one too.
+    const fleet = await Fleet.create(WEB);
+    fleet.write("web-cpu", "95\n");
+    expect(fleet.run(0)).toEqual(["start web-2", "curl", "edge upstreams"]);
+    fleet.write("web-cpu", "50\n");
+    expect(fleet.run(60)).toEqual([]);
+    fleet.write("silent-web-2", "");
+    expect(fleet.run(120)).toEqual([]);
+    expect(fleet.actions.map((a) => [a.action, a.alertOwner === true])).toEqual([
+      ["scale-out", false],
+      ["refused-state", false],
+    ]);
+    expect(String(fleet.actions.at(-1)?.reason)).toContain("web-2 did not answer");
+
+    const broken = await Fleet.create({ ...WEB, workers: workersOf() });
+    const recipe = broken.read("apps/shop/.controllers/autoscale.json");
+    const damaged = recipe.replace('"minCopies": 1,\n          "maxCopies"', '"maxCopies"');
+    expect(damaged).not.toBe(recipe);
+    broken.write("apps/shop/.controllers/autoscale.json", damaged);
+    broken.write("web-cpu", "95\n");
+    expect(broken.run(0, 1)).toEqual([]);
+    expect(broken.actions[0]?.reason).toBe("Recipe's workers can't be read.");
+  }, 60_000);
+
   it(
     "starts one copy once the queue is long enough for long enough, and never touches the edge",
     async () => {
@@ -942,13 +760,13 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       damaged.forEach((text, i) => {
         expect(text).not.toBe(good);
         fleet.write("apps/shop/.controllers/autoscale.state.json", text);
-        expect([text, fleet.run(1000 * (i + 1))]).toEqual([text, []]);
+        expect([text, fleet.run(4000 * (i + 1))]).toEqual([text, []]);
         expect(fleet.actions).toHaveLength(i + 1);
         expect(fleet.actions.at(-1)).toMatchObject({ action: "refused-state", alertOwner: true });
         expect(String(fleet.actions.at(-1)?.reason)).toContain("state file");
         expect(fleet.state).toMatchObject({ armed: true, workers: [{ activeCopies: ["app"] }] });
       });
-      const last = 1000 * damaged.length;
+      const last = 4000 * damaged.length;
       expect(fleet.run(last + 60)).toEqual([]);
       expect(fleet.actions).toHaveLength(damaged.length + 1);
       expect(fleet.actions.at(-1)).toMatchObject({ action: "resumed" });
@@ -975,7 +793,7 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
       expect(said(360)).toEqual([]);
       fleet.write("silent-web-2", "");
       expect(said(420)).toEqual([["refused-state", "run-420"]]);
-      expect(said(480)).toEqual([["refused-state", "run-480"]]);
+      expect(said(480)).toEqual([]);
       rmSync(join(fleet.root, "silent-web-2"));
       expect(said(540)).toEqual([
         ["resumed", "run-540"],
