@@ -127,6 +127,7 @@ export {
   usesOriginMtls,
   usesSharedOriginHeader,
   webOnlyFromCloudflare,
+  webPortsOpenTo,
 } from "./predicates";
 export * from "./previews";
 export { PREVIOUS_VALUES, previousValueVariables } from "./previous-values";

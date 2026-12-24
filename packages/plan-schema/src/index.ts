@@ -236,6 +236,8 @@ export {
   type SharedWeb,
   SharedWebSchema,
   serverPublicPortsOf,
+  type WebPortsOpenTo,
+  WebPortsOpenToSchema,
 } from "./public-ports";
 export {
   PYTHON_BUILD_FIELD_KINDS,

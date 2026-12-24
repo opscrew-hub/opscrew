@@ -209,6 +209,13 @@ export const SharedWebSchema = z.enum(["cloudflare"]);
 export type SharedWeb = z.output<typeof SharedWebSchema>;
 
 /**
+ * Whom ports 80 and 443 of a server are open to: everyone (`any`), or only the addresses of the
+ * edge provider named (`deployment.webPortsOpenTo`, spec 108).
+ */
+export const WebPortsOpenToSchema = z.enum(["any", "cloudflare", "bunny", "gcore", "fastly"]);
+export type WebPortsOpenTo = z.output<typeof WebPortsOpenToSchema>;
+
+/**
  * `target.sharedWeb` is only for an app without a website: one that serves the web decides with its
  * own `dns.proxied` (spec 108 D1). A native game serves none, whatever `app.port` says. Called from
  * `DeployPlanObjectSchema`; a mail server refuses it in `checkMailServer`.

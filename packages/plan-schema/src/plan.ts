@@ -96,6 +96,7 @@ import {
   PublicPortsSchema,
   SharedPortsSchema,
   SharedWebSchema,
+  WebPortsOpenToSchema,
 } from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
@@ -3505,11 +3506,12 @@ const DeployPlanFieldsSchema = z.strictObject({
       provisionedBy: z.string().min(1).optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
       /**
-       * `target.sharedWeb` as the last apply left the server's firewall: until `opscrew provision`
-       * ran, the plan's own says only what it will be (spec 108). Absent: the web ports weren't
-       * held to Cloudflare for the other apps' websites.
+       * Whom the last successful apply opened ports 80 and 443 of the server OpsCrew created to:
+       * everyone (`any`), or only the addresses of the edge provider named (spec 108). What the
+       * plan asks is only what the next `opscrew provision` makes of it. Absent: not recorded (an
+       * older OpsCrew's apply), so another app on the server can't tell from here.
        */
-      sharedWeb: SharedWebSchema.optional(),
+      webPortsOpenTo: WebPortsOpenToSchema.optional(),
       /** When the first deploy `opscrew verify` saw succeed started; set once, never updated. */
       firstDeployAt: IsoDateTimeSchema.optional(),
       /** When `opscrew destroy` removed the infrastructure. */

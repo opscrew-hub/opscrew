@@ -1,5 +1,5 @@
 import { edgeProvider } from "@opscrew/edge-providers";
-import { activeEdgeProvider, type DeployPlan } from "@opscrew/plan-schema";
+import { activeEdgeProvider, type DeployPlan, type WebPortsOpenTo } from "@opscrew/plan-schema";
 
 /** True when the plan's DNS is a domain on Cloudflare. */
 export function usesCloudflare(plan: DeployPlan): boolean {
@@ -52,6 +52,16 @@ export function usesCompactEdgeCidrs(plan: DeployPlan): boolean {
   const edgeId = activeEdgeProvider(plan);
   if (edgeId === undefined || plan.security.httpAllowedFrom !== "edge") return false;
   return edgeProvider(edgeId).capabilities.originIpFiltering === "compact-cidrs";
+}
+
+/**
+ * Whom the firewall `plan` renders lets reach ports 80 and 443 (`httpAllowedCidrs`): everyone, or
+ * only the addresses of the edge provider named (spec 108).
+ */
+export function webPortsOpenTo(plan: DeployPlan): WebPortsOpenTo {
+  if (sharesWebFromCloudflare(plan)) return "cloudflare";
+  const edge = activeEdgeProvider(plan);
+  return edge !== undefined && usesCompactEdgeCidrs(plan) ? edge : "any";
 }
 
 /**

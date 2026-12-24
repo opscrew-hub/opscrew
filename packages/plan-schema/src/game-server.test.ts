@@ -1234,7 +1234,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
        * left out, feature 088's optional compiled build fields and feature 086's `jsRuntime` and
        * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
        * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) and
-       * `sharedWeb` (feature 108) left out, and
+       * `sharedWeb`, and the deployment's `webPortsOpenTo` (feature 108) left out, and
        * the declared app's optional `game.writableConfigs` (#559) left out.
        */
       const laterBuildKeys = new Set([
@@ -1271,8 +1271,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             sharedPorts.push(value);
             continue;
           }
-          // Also in `deployment`, as the last apply left it.
-          if ((cloudTargetProperties || "lastApplyAt" in node) && key === "sharedWeb") {
+          // And `deployment.webPortsOpenTo`, whom the last apply opened the web ports to.
+          if (
+            (cloudTargetProperties && key === "sharedWeb") ||
+            ("lastApplyAt" in node && key === "webPortsOpenTo")
+          ) {
             sharedWeb.push(value);
             continue;
           }
@@ -1535,11 +1538,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       expect(portOffset).toHaveLength(2);
       expect(portOffset).toContainEqual({ type: "integer", minimum: 0, maximum: 1000 });
       expect(portOffset).toContainEqual({ description: "Set by design, not declared.", not: {} });
-      // Feature 108: the same two targets' optional sharedWeb, and the deployment's.
+      // Feature 108: the same two targets' optional sharedWeb, and the deployment's webPortsOpenTo.
       expect(sharedWeb).toEqual([
         { type: "string", enum: ["cloudflare"] },
         { type: "string", enum: ["cloudflare"] },
-        { type: "string", enum: ["cloudflare"] },
+        { type: "string", enum: ["any", "cloudflare", "bunny", "gcore", "fastly"] },
       ]);
       expect(sharedPorts).toHaveLength(2);
       expect(sharedPorts[1]).toEqual(sharedPorts[0]);
