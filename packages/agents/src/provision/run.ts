@@ -1800,6 +1800,7 @@ async function provisionFlow(
       hadDeployment,
       files,
       outputs: async () => ({}),
+      beforeInfrastructure: true,
       repository,
       github,
       command,

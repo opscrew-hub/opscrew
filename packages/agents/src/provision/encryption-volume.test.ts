@@ -64,6 +64,8 @@ async function setup(
     encrypted?: boolean;
     /** The server can't be asked about its container. */
     silent?: boolean;
+    /** Only an empty folder of a set-up that never finished is there. */
+    leftFolder?: boolean;
     answer?: (request: ApprovalRequest) => boolean;
   } = {},
 ) {
@@ -83,7 +85,7 @@ async function setup(
     approvalHandler: handler,
   });
   await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
-  const state = { container: true };
+  const state = { container: o.leftFolder !== true };
   const remote = (host: string): RemoteExec => {
     const ready = readyRemote(host);
     return {
@@ -93,8 +95,9 @@ async function setup(
         const says = (stdout: string, exitCode = 0) => ({ exitCode, stdout, stderr: "" });
         if (text.includes("printf 'present")) {
           if (o.silent === true) return says("", 255);
-          return says(state.container ? "present\n" : "absent\n");
+          return says(state.container || o.leftFolder === true ? "present\n" : "absent\n");
         }
+        if (o.silent === true && text.includes("opscrew-host")) return says("", 255);
         if (/opscrew-host: privilege\b/.test(text)) return says("docker\n");
         if (text.includes("data-crypt.inspect")) {
           const yes = state.container ? "yes" : "no";
@@ -158,6 +161,13 @@ describe.skipIf(!findExecutable("git"))("an encrypted app's cloud volume (#536)"
       expect(s.events).not.toContain("apply");
       expect(s.handler.requests.some((request) => request.kind === "iac-apply")).toBe(false);
     }
+  });
+
+  it("goes when all that is left on the server is an empty folder", async () => {
+    const s = await setup({ leftFolder: true });
+    await runProvision(s.deps, { services: s.services });
+    expect(s.events).toEqual(["plan", "apply"]);
+    expect(s.handler.requests.some(isMoveOut)).toBe(false);
   });
 
   it("is only named in a plan-only run, whose move out comes first", async () => {

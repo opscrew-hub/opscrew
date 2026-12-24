@@ -410,6 +410,23 @@ describe("turning encryption off (#536)", () => {
     s.expectOnlyRead();
   });
 
+  it("stops when the server doesn't answer, unless the infrastructure plan comes first", async () => {
+    const s = await server(plain, ENCRYPTED);
+    const services = {
+      remote: (host: string): RemoteExec => ({
+        host,
+        run: async () => ({ exitCode: 255, stdout: "", stderr: "" }),
+      }),
+    };
+    const input = { ...s.local, services };
+    await expect(dataEncryptionStep(s.deps, input)).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+    });
+    expect(
+      await dataEncryptionStep(s.deps, { ...input, beforeInfrastructure: true }),
+    ).toMatchObject({ applied: false, hostPlans: [] });
+  });
+
   it("finishes one that stopped while the volume was taken down, with nothing left to open", async () => {
     const s = await server(plain, {
       ...ENCRYPTED,
