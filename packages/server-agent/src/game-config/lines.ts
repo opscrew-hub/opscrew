@@ -240,6 +240,8 @@ export type LineSpot =
       key: string;
       /** The line index a new line goes before, or `undefined` when the key has no place. */
       at: number | undefined;
+      /** The section to add before the key, at the end of the file (INI only). */
+      section?: string;
     };
 
 /** What a line format adds to the shared read and patch. */
@@ -326,6 +328,8 @@ export function patchLines<Doc extends LineDoc>(
   const insert = new Map<number, string[]>();
   const changed = new Map<number, string>();
   const added: AddedKey[] = [];
+  /** New sections, by their scope: the header and its keys. */
+  const sections = new Map<string, string[]>();
   for (const [pointer, value] of set) {
     const field = fields.find((candidate) => candidate.pointer === pointer);
     if (!field) return { code: "not-granted" };
@@ -344,9 +348,20 @@ export function patchLines<Doc extends LineDoc>(
       edits.set(spot.line, [...others, { start, end, raw: spot.quoted ? `"${text}"` : text }]);
     } else {
       if (spot.at === undefined) return { code: "unsupported-content" };
-      insert.set(spot.at, [...(insert.get(spot.at) ?? []), `${spot.key}=${text}`]);
+      const line = `${spot.key}=${text}`;
+      if (spot.section === undefined) {
+        insert.set(spot.at, [...(insert.get(spot.at) ?? []), line]);
+      } else {
+        sections.set(spot.scope, [...(sections.get(spot.scope) ?? [`[${spot.section}]`]), line]);
+      }
       added.push({ scope: spot.scope, key: spot.key, text });
     }
+  }
+  const end = doc.file.lines.length;
+  for (const lines of sections.values()) {
+    const tail = insert.get(end) ?? [];
+    const last = tail[tail.length - 1] ?? doc.file.lines[end - 1]?.text ?? "";
+    insert.set(end, [...tail, ...(last.trim() === "" ? [] : [""]), ...lines]);
   }
   const replace = new Map<number, string>();
   for (const [index, ofLine] of edits) {

@@ -220,6 +220,21 @@ class MemoryFiles implements GameConfigFiles {
       .filter((name) => !name.includes("/"));
   }
 
+  async folder(root: ConfigRoot, folder: string) {
+    const node = this.nodes.get(`${root}:${folder}`);
+    if (node === undefined) throw errno("ENOENT");
+    if (node.kind !== "folder") throw configPathEscape("a folder on the way is a link");
+    return this.statOf(node);
+  }
+
+  async link(root: ConfigRoot, from: string, to: string) {
+    const node = this.nodes.get(`${root}:${from}`);
+    if (node === undefined) throw errno("ENOENT");
+    if (this.nodes.has(`${root}:${to}`)) throw errno("EEXIST");
+    node.nlink++;
+    this.nodes.set(`${root}:${to}`, node);
+  }
+
   async rename(root: ConfigRoot, from: string, to: string) {
     const node = this.nodes.get(`${root}:${from}`);
     if (node === undefined) throw errno("ENOENT");
@@ -228,6 +243,8 @@ class MemoryFiles implements GameConfigFiles {
   }
 
   async remove(root: ConfigRoot, path: string) {
+    const node = this.nodes.get(`${root}:${path}`);
+    if (node) node.nlink--;
     this.nodes.delete(`${root}:${path}`);
   }
 
@@ -352,6 +369,9 @@ function hooked(
         after("create", root, path, async () => wrap(await files.create(root, path), root, path))(),
       lstat: (root, path) => after("lstat", root, path, () => files.lstat(root, path))(),
       list: (root, folder) => after("list", root, folder, () => files.list(root, folder))(),
+      folder: (root, folder) => after("folder", root, folder, () => files.folder(root, folder))(),
+      link: (root, from, to) =>
+        after("link", root, `${from} -> ${to}`, () => files.link(root, from, to))(),
       rename: (root, from, to) =>
         after("rename", root, `${from} -> ${to}`, () => files.rename(root, from, to))(),
       remove: (root, path) => after("remove", root, path, () => files.remove(root, path))(),
@@ -556,6 +576,103 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
       });
     });
 
+    describe("a file with more than 50 granted fields (FR-8985)", () => {
+      const BIG: GameConfigEntry = {
+        path: "big.json",
+        format: "json",
+        fields: Array.from({ length: 200 }, (_, i) => int(`/k${i}`, 0, 1000)),
+      };
+      const TEXT = JSON.stringify(Object.fromEntries(BIG.fields.map((_, i) => [`k${i}`, i])));
+      const ask = (pointers?: unknown) => ({
+        ...readRequest(BIG.path),
+        ...(pointers === undefined ? {} : { pointers }),
+      });
+      const pointersFrom = (at: number, count = 50) =>
+        BIG.fields.slice(at, at + count).map((field) => field.pointer);
+      async function bigSetup() {
+        const setup = await makeSetup();
+        setup.put(BIG.path, encode(TEXT));
+        return editorFor(setup.files, { entries: [BIG, ARMA] });
+      }
+
+      it("reads the named fields in the order asked, with one revision for an unchanged file", async () => {
+        const editor = await bigSetup();
+        const revisions = new Set<unknown>();
+        for (let at = 0; at < 200; at += 50) {
+          const pointers = pointersFrom(at).reverse();
+          const result = await editor.handle(ask(pointers), STOPPED);
+          const reply = ok(result);
+          revisions.add(reply.revision);
+          expect(reply.fields).toEqual(
+            pointers.map((pointer) => ({
+              pointer,
+              type: "integer",
+              access: "read-write",
+              state: "set",
+              value: Number(pointer.slice(2)),
+            })),
+          );
+          expect(result.audit).toMatchObject({ op: "read", pointers, outcome: "ok" });
+        }
+        expect(revisions.size).toBe(1);
+        const [revision] = revisions as Set<string>;
+        const patched = await editor.handle(
+          patchRequest(revision as string, { "/k199": 7 }, BIG.path),
+          STOPPED,
+        );
+        expect(ok(patched).changed).toEqual(["/k199"]);
+        const after = ok(await editor.handle(ask(["/k199"]), STOPPED));
+        expect(after.revision).not.toBe(revision);
+        expect(after.fields).toMatchObject([{ pointer: "/k199", value: 7 }]);
+        const back = await editor.handle(
+          rollbackRequest(after.revision as string, BIG.path),
+          STOPPED,
+        );
+        expect(ok(back)).toMatchObject({ revision, changed: ["/k199"] });
+      });
+
+      it("asks for names without a list, and refuses a list it can't answer", async () => {
+        const editor = await bigSetup();
+        const unnamed = await editor.handle(ask(), STOPPED);
+        expect(code(unnamed)).toBe("too-many-fields");
+        expect((unnamed.reply as { error: string }).error).toContain(
+          "up to 50 of them in pointers",
+        );
+        for (const [pointers, expected] of [
+          [["/k1", "/other"], "not-granted"],
+          [["/k1", "/k1"], "bad-request"],
+          [pointersFrom(0, 51), "bad-request"],
+          [[], "bad-request"],
+          [["/k1", 2], "bad-request"],
+          ["/k1", "bad-request"],
+          [{ 0: "/k1", length: 1 }, "bad-request"],
+          [null, "bad-request"],
+        ] as const) {
+          const result = await editor.handle(ask(pointers), STOPPED);
+          expect(code(result), JSON.stringify(pointers)).toBe(expected);
+          expect(JSON.stringify(result)).not.toContain("/other");
+        }
+        for (const request of [
+          { ...patchRequest("r1.x", { "/k1": 1 }, BIG.path), pointers: ["/k1"] },
+          { ...rollbackRequest("r1.x", BIG.path), pointers: ["/k1"] },
+        ]) {
+          expect(code(await editor.handle(request, STOPPED))).toBe("bad-request");
+        }
+      });
+
+      it("names fields of a small file too, which still answers in full without a list", async () => {
+        const setup = await armaSetup();
+        const editor = editorFor(setup.files);
+        const all = ok(await editor.handle(readRequest(), STOPPED));
+        expect(all.fields).toHaveLength(ARMA.fields.length);
+        const one = await editor.handle({ ...readRequest(), pointers: ["/bindPort"] }, STOPPED);
+        expect(ok(one).fields).toEqual(
+          (all.fields as { pointer: string }[]).filter((field) => field.pointer === "/bindPort"),
+        );
+        expect(ok(one).revision).toBe(all.revision);
+      });
+    });
+
     it("say that a file runs others, which can override its settings (FR-8970)", async () => {
       const setup = await makeSetup();
       const entry = (path: string): GameConfigEntry => ({
@@ -577,7 +694,7 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
       const setup = await makeSetup();
       setup.put(PALWORLD.path, fixture("ini/aggregate.ini"));
       const reply = ok(await editorFor(setup.files).handle(readRequest(PALWORLD.path), STOPPED));
-      expect(reply.adapter).toBe("ini@1");
+      expect(reply.adapter).toBe("ini@2");
       expect(reply.fields).toEqual([
         {
           pointer: "/~1Script~1Pal.PalGameWorldSettings/OptionSettings",
@@ -1396,7 +1513,7 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
       setup.put(ARK.path, bytes);
       const editor = editorFor(setup.files);
       const read = ok(await editor.handle(readRequest(ARK.path), RUNNING));
-      expect(read).toMatchObject({ requireStopped: true, running: true, adapter: "ini@1" });
+      expect(read).toMatchObject({ requireStopped: true, running: true, adapter: "ini@2" });
       expect(read.fields).toEqual([
         {
           pointer: "/ServerSettings/MaxPlayers",
@@ -1518,7 +1635,7 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
           action: "config-edit",
           op: "read",
           file: PALWORLD.path,
-          adapter: "ini@1",
+          adapter: "ini@2",
           outcome: "ok",
         },
         {
@@ -1526,7 +1643,7 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
           action: "config-edit",
           op: "patch",
           file: PALWORLD.path,
-          adapter: "ini@1",
+          adapter: "ini@2",
           pointers: ["/~1Script~1Pal.PalGameWorldSettings/OptionSettings"],
           outcome: "refused",
           code: "sensitive",
@@ -1536,7 +1653,7 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
           action: "config-edit",
           op: "read",
           file: ARK.path,
-          adapter: "ini@1",
+          adapter: "ini@2",
           outcome: "ok",
         },
         {
