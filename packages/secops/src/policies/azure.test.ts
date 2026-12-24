@@ -264,4 +264,44 @@ describe("038 Azure SecOps plan policies (T3804)", () => {
     ).toHaveLength(2);
     expect(results.filter((r) => !r.passed && r.policyId === "azure-db-private")).toHaveLength(2);
   });
+
+  it("takes a role given by its name, whose id a real plan doesn't know yet (#540)", () => {
+    const passed = (values: object, afterUnknown: Record<string, unknown>) =>
+      evaluatePlanPolicies(
+        makePlanJson([
+          {
+            address: "azurerm_role_assignment.app",
+            type: "azurerm_role_assignment",
+            values: { ...values },
+            afterUnknown: { id: true, scope: true, ...afterUnknown },
+          },
+        ]),
+        azurePlan(),
+      ).find((r) => r.policyId === "azure-rbac-least-privilege")?.passed;
+    const id = { role_definition_id: true };
+    expect(passed({ role_definition_name: "AcrPull" }, id)).toBe(true);
+    expect(passed({ role_definition_name: "Owner" }, id)).toBe(false);
+    expect(passed({ role_definition_name: "Contributor" }, id)).toBe(false);
+    expect(passed({}, id)).toBe(false);
+    expect(passed({}, { role_definition_name: true })).toBe(false);
+  });
+
+  it("reads whether a MySQL server is private from the setting MySQL has (#540)", () => {
+    const passed = (change: object) =>
+      evaluatePlanPolicies(
+        makePlanJson([
+          {
+            address: "azurerm_mysql_flexible_server.app",
+            type: "azurerm_mysql_flexible_server",
+            values: {},
+            ...change,
+          },
+        ]),
+        azurePlan(),
+      ).find((r) => r.policyId === "azure-db-private")?.passed;
+    expect(passed({ values: { public_network_access: "Disabled" } })).toBe(true);
+    expect(passed({ values: { public_network_access: "Enabled" } })).toBe(false);
+    expect(passed({ values: {} })).toBe(false);
+    expect(passed({ afterUnknown: { public_network_access: true } })).toBe(false);
+  });
 });

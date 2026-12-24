@@ -137,7 +137,7 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     expect(byPath.get("network.tf")).toContain('data "azurerm_virtual_network" "existing"');
     expect(byPath.get("iam.tf")).toMatch(/subject\s+=\s+"repo:acme\/web:environment:prod"/);
     expect(byPath.get("iam.tf")).toMatch(/audience\s+=\s+\["api:\/\/AzureADTokenExchange"\]/);
-    expect(byPath.get("cache.tf")).toContain('resource "azurerm_managed_redis" "app"');
+    expect(byPath.get("cache.tf")).toContain("Microsoft.Cache/redisEnterprise@");
     expect(byPath.get("cache.tf")).not.toContain('resource "azurerm_redis_cache"');
     expect(byPath.get("secrets.tf")).toContain('resource "azurerm_key_vault" "app"');
     expect(byPath.get("secrets.tf")).not.toContain('resource "azurerm_key_vault_secret"');

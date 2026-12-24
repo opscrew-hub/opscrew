@@ -58,10 +58,11 @@ describe("083 T8311 the app's plain environment and stop grace on Container Apps
     );
   });
 
-  it("without them, the container app is as before", () => {
+  it("without them, has no grace and only the port of the sample that runs before a deploy", () => {
     const hcl = compute(target(), {});
     expect(hcl).not.toContain("termination_grace_period_seconds");
-    expect(hcl).not.toMatch(/env \{/);
+    expect(hcl.match(/env \{\n\s+name {2}= "(\w+)"/g)).toHaveLength(1);
+    expect(hcl).toContain('"ASPNETCORE_HTTP_PORTS"');
   });
 
   it("refuses a planned secret's name, another compute, a bad name or value, and a bad grace", () => {

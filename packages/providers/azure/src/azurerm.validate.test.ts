@@ -148,6 +148,30 @@ describe.skipIf(!IT_ENABLED)(
       expect(vmResult.valid, JSON.stringify(vmResult.diagnostics, null, 2)).toBe(true);
     }, 600_000);
 
+    it("validates MySQL, and a plan from before the app had its own registry", async () => {
+      const facts = {
+        ...sampleFacts(),
+        services: [
+          { kind: "mysql", evidence: ["mysql2"] },
+          { kind: "redis", evidence: ["ioredis"] },
+        ],
+      } as unknown as ProjectFacts;
+      const { target } = designAzureTarget({ facts, requirements: sampleRequirements() });
+      const before = structuredClone(target);
+      delete before.components.registry;
+      for (const one of [target, before]) {
+        const result = await runTofuValidate(
+          renderAzureHcl({
+            appName: "acme-az",
+            environment: "prod",
+            target: one,
+            github: { owner: "acme", repo: "web", environmentName: "prod" },
+          }),
+        );
+        expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+      }
+    }, 600_000);
+
     it("validates the domain's binding and managed certificate on Container Apps and App Service", async () => {
       const base = designAzureTarget({
         facts: sampleFacts(),
