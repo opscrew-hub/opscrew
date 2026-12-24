@@ -56,6 +56,7 @@ import type { ControllerActionEntry } from "../status/controllers";
 import { readReplica, replicatedServices, streamingRecorded } from "../status/replica";
 import { type ResourceReading, readResources, readServerResources } from "../status/resources";
 import { serverShell } from "../status/servers";
+import { readTuningNeeds, tunable } from "../tuning";
 import { databaseWords, readDatabase } from "./database";
 import { readHistory } from "./history";
 import {
@@ -818,12 +819,46 @@ async function readBenchmarks(
 }
 
 /**
+ * Each server's kernel settings, its counters of lost work watched for some seconds and the limits
+ * nearly reached (feature 106); nothing where OpsCrew can't set them.
+ */
+async function readTuningOf(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  names: readonly string[],
+  services: ReadingsOptions["services"],
+  flags: string,
+): Promise<Lines & { tuning: NonNullable<Readings["tuning"]> }> {
+  if (!tunable(plan)) return { tuning: {}, checked: [], notRead: [] };
+  const read = await Promise.all(
+    names.map((name) =>
+      attempt(
+        deps,
+        `the kernel settings and counters of ${serverWords(name)}`,
+        () => readTuningNeeds(deps, plan, name, services ?? {}),
+        unreachable(`opscrew status${flags}`),
+      ),
+    ),
+  );
+  return {
+    tuning: Object.fromEntries(
+      names.flatMap((name, i) => {
+        const value = read[i]?.value;
+        return value === undefined ? [] : [[name, value]];
+      }),
+    ),
+    checked: read.flatMap((r) => r.checked),
+    notRead: read.flatMap((r) => r.notRead),
+  };
+}
+
+/**
  * Everything advise's rules read about `plan`'s environment, read-only: per server its figures now
  * (as `status` reads them) and its 14 days from the self-hosted stack, `secure`'s host checks, the
  * plan (each server OpsCrew created as provision last rendered it), the interview's answers, the
  * providers' prices, Dependabot's alerts and pull requests, the GitHub and Cloudflare tokens' expiry,
  * the scheduled check's issues, the credentials' dates (names and dates only, nothing
- * recorded) and each PostgreSQL service's statistics, the autoscaler's state and the canary; with what was read (`checked`). Every
+ * recorded) and each PostgreSQL service's statistics, the autoscaler's state, the canary and each server's kernel settings and counters; with what was read (`checked`). Every
  * remote command is fixed and read-only, audited by its reader as `remote-exec`. `flags` are the environment's ` --app …`/
  * ` --env …` for the commands it names.
  */
@@ -866,6 +901,7 @@ export async function readAdvice(
     autoscaler,
     canary,
     benchmarks,
+    tuning,
   ] = await Promise.all([
     priceLists(deps, deployedPlan, requirements.value),
     Promise.all(names.map((name) => readServer(deps, plan, name, services, flags))),
@@ -881,6 +917,7 @@ export async function readAdvice(
     readScaling(deps, plan, services, flags),
     readCanary(deps, plan, services, flags),
     readBenchmarks(deps, names, options),
+    readTuningOf(deps, plan, names, services, flags),
   ]);
   const read: Lines[] = [
     requirements,
@@ -897,6 +934,7 @@ export async function readAdvice(
     autoscaler,
     canary,
     benchmarks,
+    tuning,
   ];
   const readings: Readings = {
     at: at.toISOString(),
@@ -937,6 +975,7 @@ export async function readAdvice(
     ...(Object.keys(benchmarks.benchmarks).length === 0
       ? {}
       : { benchmarks: benchmarks.benchmarks }),
+    ...(Object.keys(tuning.tuning).length === 0 ? {} : { tuning: tuning.tuning }),
     ...(benchmarks.leftovers.length === 0 ? {} : { benchmarkLeftovers: benchmarks.leftovers }),
     notRead: read.flatMap((r) => r.notRead),
     flags,

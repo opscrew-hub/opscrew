@@ -143,6 +143,7 @@ describe.skipIf(process.platform === "win32")("the look at the kernel's counters
   top) if [ "$2" = ${APP} ]; then printf 'PID\\n100\\n101\\n102\\n'; else exit 1; fi ;;
 esac`,
     );
+    for (const app of ["shop", "blog"]) h.write(`/srv/apps/${app}/compose.yaml`, "");
     const limits = {
       somaxconn: 4096,
       synBacklog: 512,
@@ -157,6 +158,7 @@ esac`,
       packetsDropped: 17,
       conntrack: { used: 800, max: 1000 },
       bbr: true,
+      apps: ["blog", "shop"],
       outside: ["mongodb"],
       host: {
         counts: { udpReceive: 2, udpSend: 1, listenOverflows: 0, sent: 2000, resent: 50 },
@@ -196,6 +198,7 @@ esac`,
       compressedSwap: true,
       packetsDropped: 0,
       bbr: false,
+      apps: [],
       outside: [],
       host: { counts: { udpReceive: 0, udpSend: 0, listenOverflows: 0, sent: 0, resent: 0 } },
       containers: [],

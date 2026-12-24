@@ -6,10 +6,16 @@
 import {
   applyHostPlan,
   type DesiredTuning,
+  dropRootImage,
+  type HostPrivilege,
   inspectTuning,
+  lookForTuning,
   planTuning,
   probePrivilege,
+  rootImageMissing,
+  TUNING_LOOK_SECONDS,
   type TuningFacts,
+  type TuningLook,
   tuningDifferences,
 } from "@opscrew/connector-ssh-host";
 import type { CheckResult, PhaseName, RemoteExec } from "@opscrew/contracts";
@@ -20,6 +26,7 @@ import {
   type DeployPlan,
   hostTuning,
   isCloudProvider,
+  type TuningEntry,
   tunedServers,
   tuningPlace,
   tuningThatFits,
@@ -40,6 +47,18 @@ import { serverShell } from "../status/servers";
 
 /** What drift titles a difference in the server's tuning. */
 export const TUNING_TITLE = "The server's tuning (tuning in opscrew/plan.yaml)";
+
+/** True when `a` and `b` are the same setting of the same server or container. */
+export function sameTuningPlace(
+  a: Pick<TuningEntry, "setting" | "server" | "service">,
+  b: Pick<TuningEntry, "setting" | "server" | "service">,
+): boolean {
+  return (
+    a.setting === b.setting &&
+    a.service === b.service &&
+    (a.server ?? APP_SERVER) === (b.server ?? APP_SERVER)
+  );
+}
 
 /** What `plan` asks of the whole server `server`; none when it asks for nothing there. */
 export function desiredTuning(
@@ -102,7 +121,7 @@ async function readTuning(
   plan: DeployPlan,
   name: string,
   services: Pick<ProvisionServices, "remote">,
-): Promise<{ remote: RemoteExec; facts: TuningFacts }> {
+): Promise<{ remote: RemoteExec; privilege: HostPrivilege; facts: TuningFacts }> {
   const { remote } = await serverShell(deps, plan, name, services);
   const privilege = await probePrivilege(remote);
   if (privilege === "none" || privilege === "sudo-password") {
@@ -120,7 +139,37 @@ async function readTuning(
     target: `server ${name}`,
     decision: "allow",
   });
-  return { remote, facts };
+  return { remote, privilege, facts };
+}
+
+/** True when OpsCrew can set kernel settings on `plan`'s servers (`tuning` is refused elsewhere). */
+export function tunable(plan: DeployPlan): boolean {
+  return tuningThatFits(plan, [{ setting: "vm.swappiness", value: 10 }]).kept !== undefined;
+}
+
+/**
+ * The settings of server `name`, and what its kernel's counters do meanwhile, for `advise`
+ * (FR-10612). It changes nothing there: an image the login becomes root in, when that brought it,
+ * is removed again.
+ */
+export async function readTuningNeeds(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  name: string,
+  services: Pick<ProvisionServices, "remote">,
+): Promise<{ facts: TuningFacts; look: TuningLook }> {
+  const image = IMAGES.caddy.ref;
+  const { remote } = await serverShell(deps, plan, name, services);
+  const brought = await rootImageMissing(remote, image);
+  try {
+    deps.reporter.step(
+      `Watching the kernel's counters of ${serverWords(plan, name)} for ${TUNING_LOOK_SECONDS} seconds (read-only)`,
+    );
+    const { facts, privilege } = await readTuning(deps, plan, name, services);
+    return { facts, look: await lookForTuning(remote, privilege, image) };
+  } finally {
+    if (brought) await dropRootImage(remote, image);
+  }
 }
 
 /**

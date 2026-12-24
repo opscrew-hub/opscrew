@@ -6,6 +6,7 @@
  * changes nothing.
  */
 import type { RemoteExec } from "@opscrew/contracts";
+import { APPS_DIR } from "./constants";
 import { type HostPrivilege, readAsRoot, readFailure } from "./privilege";
 import { buildScript } from "./shell";
 
@@ -64,6 +65,8 @@ export interface TuningLook {
   conntrack?: { used: number; max: number };
   /** The kernel has BBR. */
   bbr: boolean;
+  /** The apps OpsCrew set up here, by name. */
+  apps: string[];
   /** Databases that run on the server itself, outside every container. */
   outside: ("postgres" | "mongodb")[];
   /** The server's own network. */
@@ -84,7 +87,7 @@ const FORMAT = [
 export function tuningLookScript(seconds: number = TUNING_LOOK_SECONDS): string {
   return buildScript(
     "tuning.look",
-    { FORMAT, SECONDS_BETWEEN: seconds },
+    { FORMAT, APPS: APPS_DIR, SECONDS_BETWEEN: seconds },
     `space() { readlink "/proc/$1/ns/$2" 2>/dev/null; }
 # Those of the files that are there: some awks stop at one that isn't.
 there() { for file; do if [ -r "$file" ]; then printf '%s ' "$file"; fi; done; }
@@ -155,6 +158,9 @@ for file in $(grep -lxE 'postgres|postmaster|mongod' /proc/[0-9]*/comm 2>/dev/nu
   pid=\${file%/comm}; pid=\${pid##*/}
   if [ "$(space "$pid" pid)" = "$(space 1 pid)" ]; then echo "outside $(cat "$file" 2>/dev/null)"; fi
 done | sort -u
+for folder in "$APPS"/*/; do
+  if [ -d "$folder" ] && [ ! -L "\${folder%/}" ]; then echo "app $(basename "$folder")"; fi
+done
 echo "virtualization $(systemd-detect-virt 2>/dev/null)"
 echo "conntrack $(cat /proc/sys/net/netfilter/nf_conntrack_count /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null | tr '\\n' ' ')"
 if grep -q '^/dev/zram' /proc/swaps 2>/dev/null || [ "$(cat /sys/module/zswap/parameters/enabled 2>/dev/null)" = Y ]; then echo compressed; fi
@@ -281,6 +287,7 @@ export function parseTuningLook(text: string): TuningLook | undefined {
         : Array.from({ length: cpus }, (_, cpu) => softnet(cpu)).reduce((sum, n) => sum + n, 0),
     ...(used === undefined || max === undefined || max === 0 ? {} : { conntrack: { used, max } }),
     bbr: lines.includes("bbr"),
+    apps: after("app").filter((name) => /^[a-z0-9][a-z0-9-]*$/.test(name)),
     outside: [...new Set(outside)],
     host: {
       counts: host.counts ?? {

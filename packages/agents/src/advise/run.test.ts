@@ -184,7 +184,9 @@ describe("runAdvise: one server", () => {
       "the GitHub token's expiry",
       "the credentials' dates",
       "the statistics of PostgreSQL db on server app",
+      "the kernel settings and counters of the app's server",
     ]);
+    expect(report.notProposed).toBeUndefined();
     // No tokens here: the dated static prices, said so.
     const expectedWarnings = CLOUD_TARGET_PROVIDERS.map(({ name, texts }) => {
       const token = texts.design.livePricesVar;
@@ -555,18 +557,28 @@ describe("runAdvise: changes nothing", () => {
     }
     // The server got `status`'s fixed figures command, `secure`'s host checks and the database
     // check's fixed command with its fixed script on standard input (the same from PostgreSQL 13
-    // on), nothing else.
+    // on), and the fixed scripts that read its kernel settings and counters, nothing else.
     const fixed = new Set([
       serverFiguresCommand("shop"),
       databaseCommand("shop", "db"),
       ...[...HOST_CHECKS, ...serverServiceChecks(s.plan)].map((check) => check.command),
     ]);
     expect(s.servers.commands.length).toBeGreaterThan(1);
-    for (const { command, input } of s.servers.commands) {
+    const script = (c: { command: string; input?: string }) =>
+      /# opscrew-host: ([a-z.-]+)/.exec(`${c.command}\n${c.input ?? ""}`)?.[1];
+    const kernel = s.servers.commands.filter((c) => script(c) !== undefined);
+    expect(kernel.map(script)).toEqual([
+      "benchmark-image",
+      "privilege",
+      "tuning.inspect",
+      "tuning.look",
+    ]);
+    const others = s.servers.commands.filter((c) => !kernel.includes(c));
+    for (const { command, input } of others) {
       expect(fixed).toContain(command);
       if (input !== undefined) expect(input).toBe(databaseScript(17));
     }
-    expect(s.servers.commands.filter((c) => c.input !== undefined)).toHaveLength(1);
+    expect(others.filter((c) => c.input !== undefined)).toHaveLength(1);
   });
 
   it("keeps the address of a server the user owns out when reaching it fails", async () => {

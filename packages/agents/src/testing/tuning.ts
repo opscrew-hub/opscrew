@@ -5,7 +5,10 @@ import {
   type HostPlan,
   hostPlanHash,
   isTuningStep,
+  type NetworkCounts,
   type TuningFacts,
+  type TuningLook,
+  type TuningLookContainer,
   tuningOutcome,
   tuningWishes,
 } from "@opscrew/connector-ssh-host";
@@ -82,6 +85,100 @@ function tuningOutput(facts: TuningFacts): string {
   ].join("\n");
 }
 
+/** A network in which nothing was lost. */
+export const quietNetwork = (over: Partial<NetworkCounts> = {}): NetworkCounts => ({
+  udpReceive: 0,
+  udpSend: 0,
+  listenOverflows: 0,
+  sent: 5000,
+  resent: 0,
+  ...over,
+});
+
+/** A virtual server with nothing to tune, but for `over`. */
+export function quietLook(over: Partial<TuningLook> = {}): TuningLook {
+  return {
+    virtualization: "kvm",
+    memoryFree: 0.6,
+    swappedPages: 0,
+    compressedSwap: false,
+    packetsDropped: 0,
+    conntrack: { used: 100, max: 65_536 },
+    bbr: true,
+    apps: ["shop"],
+    outside: [],
+    host: { counts: quietNetwork() },
+    containers: [],
+    ...over,
+  };
+}
+
+/** What the server prints for a look that finds `look`. */
+export function tuningLookOutput(look: TuningLook): string {
+  const network = (
+    id: string,
+    { counts, limits }: Pick<TuningLookContainer, "counts" | "limits">,
+  ) => [
+    ...(counts === undefined
+      ? []
+      : [
+          `counts first ${id} 0 0 0 0 0 0 0`,
+          `counts last ${id} ${counts.udpReceive} 0 ${counts.udpSend} 0 ${counts.listenOverflows} ${counts.sent} ${counts.resent}`,
+        ]),
+    ...(limits === undefined
+      ? []
+      : [
+          `limits ${id} ${limits.somaxconn} ${limits.synBacklog} ${limits.ports.low} ${limits.ports.high} ${limits.ports.used} ${limits.longestQueue ?? 0}`,
+        ]),
+  ];
+  return [
+    ...look.containers.flatMap((container, i) => {
+      const id = String(i).repeat(12);
+      const { project = null, service = null, image, memoryBytes: memory, files } = container;
+      return [
+        `container ${JSON.stringify({ id, pid: 100 + i, project, service, image, memory })}`,
+        ...network(id, container),
+        ...(files === undefined ? [] : [`files ${id} ${files.used} ${files.limit}`]),
+      ];
+    }),
+    ...network("host", look.host),
+    "softnet first 0",
+    `softnet last ${look.packetsDropped.toString(16)}`,
+    "memory first 10000 0 0 0",
+    `memory last 10000 ${Math.round(look.memoryFree * 10_000)} 0 ${look.swappedPages}`,
+    ...look.outside.map((name) => `outside ${name === "mongodb" ? "mongod" : name}`),
+    ...look.apps.map((name) => `app ${name}`),
+    `virtualization ${look.virtualization}`,
+    `conntrack ${look.conntrack === undefined ? "" : `${look.conntrack.used} ${look.conntrack.max}`}`,
+    ...(look.compressedSwap ? ["compressed"] : []),
+    ...(look.bbr ? ["bbr"] : []),
+    "done",
+    "",
+  ].join("\n");
+}
+
+/**
+ * What a server whose login becomes root through Docker prints for the scripts that read its
+ * kernel settings and counters; none for another script.
+ */
+export function tuningAnswer(
+  text: string,
+  { facts, look = quietLook() }: { facts: TuningFacts; look?: TuningLook },
+): string | undefined {
+  switch (/# opscrew-host: ([a-z.-]+)/.exec(text)?.[1]) {
+    case "privilege":
+      return "docker\n";
+    case "benchmark-image":
+      return "there\n";
+    case "tuning.inspect":
+      return tuningOutput(facts);
+    case "tuning.look":
+      return tuningLookOutput(look);
+    default:
+      return undefined;
+  }
+}
+
 /** Servers by address, whose deploy login is root through Docker, as on one OpsCrew created. */
 export class FakeTunedServers {
   readonly applies: { host: string; plan: HostPlan }[] = [];
@@ -96,12 +193,8 @@ export class FakeTunedServers {
     run: async (command, options) => {
       const text = `${command}\n${options?.input ?? ""}`;
       const facts = this.servers[host];
-      if (facts !== undefined && text.includes("# opscrew-host: privilege")) {
-        return { exitCode: 0, stdout: "docker\n", stderr: "" };
-      }
-      if (facts !== undefined && text.includes("# opscrew-host: tuning.inspect")) {
-        return { exitCode: 0, stdout: tuningOutput(facts), stderr: "" };
-      }
+      const stdout = facts === undefined ? undefined : tuningAnswer(text, { facts });
+      if (stdout !== undefined) return { exitCode: 0, stdout, stderr: "" };
       if (this.base !== undefined) return this.base(host).run(command, options);
       return { exitCode: 255, stdout: "", stderr: "ssh: connect timed out" };
     },

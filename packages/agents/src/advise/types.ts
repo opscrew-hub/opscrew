@@ -3,8 +3,14 @@
  * thresholds they apply (data-model.md, contracts/advise.md).
  */
 import type { DependabotAlerts, DependabotPull, IssueDates } from "@opscrew/connector-github";
+import type { TuningFacts, TuningLook } from "@opscrew/connector-ssh-host";
 import type { CheckResult, ComputeOffer, ProviderExtras, ProviderId } from "@opscrew/contracts";
-import type { DeployPlan, ProjectFacts, Requirements } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  type ProjectFacts,
+  type Requirements,
+  TuningEntrySchema,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { BenchmarkReport } from "../benchmark/report";
 import type { ReplicationState, SlotReading } from "../replica/readings";
@@ -75,6 +81,7 @@ const PlanChangeSchema = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("backups"), server: z.string().min(1), enabled: z.literal(true) }),
   z.object({ kind: z.literal("check"), enabled: z.literal(true) }),
+  z.object({ kind: z.literal("tuning"), entries: z.array(TuningEntrySchema).min(1) }),
 ]);
 
 /** A proposal as `--json` and the MCP tool give it. */
@@ -203,6 +210,16 @@ export const THRESHOLDS = Object.freeze({
   stealPercent: 2,
   /** One step of a game with 20 steps a second, in ms. */
   gameStepMs: 50,
+  /** A kernel limit used above this share: nearly reached. */
+  limitNear: 0.75,
+  /** The share of the TCP segments sent again above which a network loses packets. */
+  resentShare: 0.02,
+  /** With fewer TCP segments than this during the look, that share is chance. */
+  resentOf: 1000,
+  /** Swapping with at least this share of the memory free: the kernel swaps too early. */
+  memoryFree: 0.25,
+  /** The memory pages (of 4 KB) moved to or from swap during the look: 1 MB. */
+  swappedPages: 256,
 });
 
 /** A session `pg_stat_activity` shows waiting for a lock (R21's first query). */
@@ -405,6 +422,11 @@ export interface Readings {
   benchmarks?: Record<string, BenchmarkReport>;
   /** The servers on which a benchmark was cut off and left something. */
   benchmarkLeftovers?: string[];
+  /**
+   * By server, its kernel settings and what its counters did while OpsCrew watched (feature 106);
+   * only where OpsCrew can set them.
+   */
+  tuning?: Record<string, { facts: TuningFacts; look: TuningLook }>;
   /** Each PostgreSQL service read over SSH; absent when there is none to read. */
   databases?: DatabaseReading[];
   /** Each streaming standby as its primary reports it (057); absent when there is none read. */
@@ -432,6 +454,8 @@ export interface AdviceReport {
   checked: string[];
   /** What couldn't be read, each with why. */
   notRead: string[];
+  /** The kernel settings that would help and aren't proposed, each with why (FR-10615). */
+  notProposed?: string[];
   /**
    * Monitoring is off and the app's server is one OpsCrew created (Hetzner or DigitalOcean): its
    * 14 days of figures would let advise also propose a smaller server.
