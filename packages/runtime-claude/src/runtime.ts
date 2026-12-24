@@ -27,6 +27,7 @@ import {
   type ToolPolicy,
 } from "@opscrew/contracts";
 import {
+  canonicalJson,
   errorMessage,
   errorText,
   executeBuiltinTool,
@@ -34,9 +35,10 @@ import {
   modelOutputMismatch,
   NodeCommandRunner,
   PROFILE_TOOLS,
+  placeholderProblem,
   redactDeep,
-  redactKeyLines,
   redactKeyLinesIn,
+  redactOutput,
   resolveAnthropicOidcConfig,
   type SecretRegistrar,
   STRUCTURED_OUTPUT_TOOL,
@@ -45,9 +47,15 @@ import {
   validateOidcBaseUrl,
 } from "@opscrew/core";
 import { z } from "zod";
-import { BASH_SERVER, BASH_TOOL, type BashServerSdk, bashServer } from "./bash-tool";
+import { BASH_ENV, BASH_SERVER, BASH_TOOL, type BashServerSdk, bashServer } from "./bash-tool";
 import { type AnthropicOidcTokenFileHandle, startAnthropicOidcTokenFile } from "./oidc";
-import { type ClaudeAgentSdkOptions, type ClaudeSdk, loadClaudeAgentSdk } from "./sdk";
+import {
+  CLAUDE_AGENT_SDK,
+  CLAUDE_AGENT_SDK_VERSION,
+  type ClaudeAgentSdkOptions,
+  type ClaudeSdk,
+  loadClaudeAgentSdk,
+} from "./sdk";
 
 /** The subset of the SDK's `query()` the runtime uses; `typeof query` satisfies it. */
 export type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage>;
@@ -135,6 +143,15 @@ type Gate =
   | { allowed: true; decision: "allow" | "approved" }
   | { allowed: false; decision: "deny" | "refused"; reason: string };
 
+/** The gate's decision on one call, with the call it is for. */
+interface Decided {
+  readonly tool: string;
+  readonly input: unknown;
+  readonly gate: Promise<Gate>;
+  /** Set once OpsCrew's Bash ran it. */
+  used?: true;
+}
+
 /**
  * `AgentRuntime` backed by the Claude Agent SDK (FR-010). Every tool call passes through the tool
  * policy once, in a pre-tool-use hook that nothing auto-approves around (the permission callback
@@ -206,7 +223,8 @@ export class ClaudeAgentRuntime implements AgentRuntime {
 
 /** State and behaviour for one `runPhase` call. */
 class PhaseRun<T> {
-  readonly #gates = new Map<string, Promise<Gate>>();
+  /** The decisions on the calls in progress and on the denied ones, by tool-use id. */
+  readonly #gates = new Map<string, Decided>();
   #sessionId: string | undefined;
   #model: string | undefined;
   #lastText = "";
@@ -388,12 +406,18 @@ class PhaseRun<T> {
       strictMcpConfig: true,
       // Attachments put a file's content into the conversation without a tool call (a path after an
       // `@` in a prompt), so neither the gate nor the redaction would see it.
-      env: { ...sanitizeAgentEnv(env), CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" },
+      env: {
+        ...sanitizeAgentEnv(env),
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+        ...(builtins.includes("Bash") ? BASH_ENV : {}),
+      },
     };
     if (builtins.includes("Bash")) {
       const { createSdkMcpServer, tool } = sdk;
       if (createSdkMcpServer === undefined || tool === undefined) {
-        throw new Error("the Claude Agent SDK cannot hold OpsCrew's Bash tool");
+        throw new Error(
+          `the Claude Agent SDK installed here is not the version OpsCrew needs, ${CLAUDE_AGENT_SDK_VERSION}, so it cannot hold OpsCrew's Bash tool. Run \`npm install ${CLAUDE_AGENT_SDK}@${CLAUDE_AGENT_SDK_VERSION}\` where it is installed (add -g for a global install), then run OpsCrew again`,
+        );
       }
       options.mcpServers = {
         [BASH_SERVER]: bashServer({ createSdkMcpServer, tool }, (input, id, signal) =>
@@ -422,14 +446,21 @@ class PhaseRun<T> {
   // Tool gating
   // -------------------------------------------------------------------------------------------
 
-  /** Runs a `Bash` call the gate allowed; a call without its decision is refused and stops the phase. */
+  /**
+   * Runs a `Bash` call the gate allowed, once: the same command with the same time limit. Any other
+   * call is refused and stops the phase.
+   */
   async #runBash(
     input: Record<string, unknown>,
     toolUseId: string | undefined,
     env: Record<string, string | undefined>,
     ...signals: Array<AbortSignal | undefined>
   ): Promise<ToolExecResult> {
-    const gate = toolUseId === undefined ? undefined : await this.#gates.get(toolUseId);
+    const decided = toolUseId === undefined ? undefined : this.#gates.get(toolUseId);
+    const own =
+      decided?.tool === "Bash" && decided.used !== true && sameCommand(decided.input, input);
+    if (own) decided.used = true;
+    const gate = own ? await decided.gate : undefined;
     if (gate?.allowed !== true) {
       await this.#stopUngated("Bash", describeInput("Bash", input), gate);
       return { ok: false, output: UNGATED_ERROR };
@@ -452,12 +483,11 @@ class PhaseRun<T> {
   ): Promise<HookJSONOutput> => {
     if (input.hook_event_name !== "PreToolUse") return {};
     this.#sessionId ??= input.session_id;
-    const gate = await this.#gate(
-      toolName(input.tool_name),
-      input.tool_input,
-      input.tool_use_id ?? toolUseId,
-      signal,
-    );
+    const tool = toolName(input.tool_name);
+    const id = input.tool_use_id ?? toolUseId;
+    const gate = this.#gates.has(id ?? "")
+      ? await this.#denyRepeatedId(tool, input.tool_input)
+      : await this.#gate(tool, input.tool_input, id, signal);
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -470,7 +500,14 @@ class PhaseRun<T> {
   };
 
   readonly #canUseTool: CanUseTool = async (name, input, { toolUseID }) => {
-    const gate = await this.#gate(toolName(name), input, toolUseID);
+    const tool = toolName(name);
+    const decided = this.#gates.get(toolUseID);
+    const same =
+      decided === undefined ||
+      (decided.tool === tool && canonicalJson(decided.input) === canonicalJson(input));
+    const gate = same
+      ? await this.#gate(tool, input, toolUseID)
+      : await this.#denyRepeatedId(tool, input);
     const decision: PermissionResult = gate.allowed
       ? { behavior: "allow", updatedInput: input }
       : { behavior: "deny", message: gate.reason };
@@ -482,18 +519,23 @@ class PhaseRun<T> {
       return {};
     }
     this.#sessionId ??= input.session_id;
-    const gate = await this.#gates.get(input.tool_use_id);
     const tool = toolName(input.tool_name);
+    const decided = this.#gates.get(input.tool_use_id);
+    const gate = decided?.tool === tool ? await decided.gate : undefined;
     const failed = input.hook_event_name === "PostToolUseFailure";
     const target = describeInput(tool, input.tool_input);
     if (gate?.allowed !== true) return this.#stopUngated(tool, target, gate);
+    // The call ended, so its decision is used up.
+    this.#gates.delete(input.tool_use_id);
     try {
       await this.options.audit.append({
         kind: "tool-call",
         actor: "agent",
         ...this.#toolFields(tool, target),
         decision: gate.decision,
-        ...(failed ? { detail: redactKeyLines(this.#redact(`failed: ${input.error}`)) } : {}),
+        ...(failed
+          ? { detail: redactOutput(`failed: ${input.error}`, (text) => this.#redact(text)) }
+          : {}),
       });
     } catch {
       // The call already ran; a failed audit write must not break the agent loop.
@@ -548,6 +590,18 @@ class PhaseRun<T> {
     return { continue: false, stopReason: UNGATED_ERROR };
   }
 
+  /**
+   * Denies a call whose id another call has that did not end yet or was denied: a decision is for
+   * one call only. The other call keeps its own.
+   */
+  #denyRepeatedId(tool: string, input: unknown): Promise<Gate> {
+    const reason =
+      "This tool call has the same id as another one, so OpsCrew denied it. Make one call at a time.";
+    return this.#deny(tool, describeInput(tool, input), "deny", reason).catch(
+      (): Gate => ({ allowed: false, decision: "deny", reason }),
+    );
+  }
+
   /** Policy decision for one tool call, computed once per tool-use id (hook and callback share it). */
   #gate(
     tool: string,
@@ -557,7 +611,7 @@ class PhaseRun<T> {
   ): Promise<Gate> {
     if (toolUseId !== undefined) {
       const known = this.#gates.get(toolUseId);
-      if (known !== undefined) return known;
+      if (known !== undefined) return known.gate;
     }
     const decided = this.#decide(tool, input).catch(
       (): Gate => ({
@@ -578,7 +632,7 @@ class PhaseRun<T> {
             decided,
             this.#onCancel(signal, () => settled, tool, describeInput(tool, input)),
           ]);
-    if (toolUseId !== undefined) this.#gates.set(toolUseId, pending);
+    if (toolUseId !== undefined) this.#gates.set(toolUseId, { tool, input, gate: pending });
     return pending;
   }
 
@@ -638,12 +692,14 @@ class PhaseRun<T> {
       projectRoot: request.projectRoot,
     });
 
+    if (decision.decision === "deny") {
+      return this.#deny(tool, target, "deny", decision.reason);
+    }
+    const problem = await placeholderProblem(tool, input, () => this.#currentFile(input));
+    if (problem !== undefined) return this.#deny(tool, target, "deny", problem);
     if (decision.decision === "allow") {
       this.#emit({ kind: "tool-call", tool, message: target ? `${tool}: ${target}` : tool });
       return { allowed: true, decision: "allow" };
-    }
-    if (decision.decision === "deny") {
-      return this.#deny(tool, target, "deny", decision.reason);
     }
 
     const approvals = this.options.approvals;
@@ -899,6 +955,16 @@ class PhaseRun<T> {
     return redactDeep(own, redact);
   }
 
+  /** The content of the file a tool call names, or `undefined` without one. */
+  async #currentFile(input: unknown): Promise<string | undefined> {
+    if (!isRecord(input) || typeof input.file_path !== "string") return undefined;
+    try {
+      return await readFile(path.resolve(this.request.projectRoot, input.file_path), "utf8");
+    } catch {
+      return undefined;
+    }
+  }
+
   #redact(text: string): string {
     return this.options.redact(text);
   }
@@ -960,6 +1026,15 @@ function actionsFileContent(tool: string, input: unknown, root: string): string 
     return input.edits.map((edit) => (isRecord(edit) ? text(edit.new_string) : "")).join("\n---\n");
   }
   return undefined;
+}
+
+/** Whether two `Bash` inputs run the same: only these arguments reach the tool. */
+function sameCommand(decided: unknown, input: Record<string, unknown>): boolean {
+  return (
+    isRecord(decided) &&
+    decided.command === input.command &&
+    decided.timeout_ms === input.timeout_ms
+  );
 }
 
 /** The tool's name in the policy, approvals, audit and events: OpsCrew's own Bash is `Bash`. */
@@ -1053,7 +1128,7 @@ function isAbortError(error: unknown): boolean {
  * nothing changed.
  */
 function redactParts(value: unknown, redact: (text: string) => string): unknown {
-  if (typeof value === "string") return redactKeyLines(redact(value));
+  if (typeof value === "string") return redactOutput(value, redact);
   if (Array.isArray(value)) {
     const items = value.every((item) => typeof item === "string")
       ? redactKeyLinesIn(value.map(redact))
