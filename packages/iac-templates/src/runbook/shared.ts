@@ -471,6 +471,27 @@ export function cloudServerLines(plan: DeployPlan, environments?: readonly strin
 }
 
 /**
+ * "Tear it down"'s line for each extra server the user owns, for a native LinuxGSM game whose
+ * services run there (093), as destroy's `removeExtraOwnServers` does it: OpsCrew's parts go and
+ * the services' data stays without `--delete-data`. None for any other app.
+ */
+export function ownServerLines(plan: DeployPlan, environments?: readonly string[]): string[] {
+  if (linuxGsmOf(plan) === undefined) return [];
+  const destroy = opscrew(plan, "destroy", environments);
+  return (plan.servers ?? [])
+    .filter((server) => server.target.provider === "own")
+    .map(({ name }) => {
+      const kept = servicesOn(plan, name)
+        .filter((service) => !("mode" in service.options && service.options.mode === "cache"))
+        .map((service) => `\`${service.name}\``);
+      const lead = `- **The server \`${name}\`:** your own server, so it stays. \`${destroy}\` removes the app's services and its private network from it, and what OpsCrew set up there unless another OpsCrew app still uses it.`;
+      return kept.length === 0
+        ? lead
+        : `${lead} The data of ${kept.join(", ")} there stays unless you add \`--delete-data\`, which deletes it too. OpsCrew takes no snapshot of it first.`;
+    });
+}
+
+/**
  * The last bullet of "Roll back": the fix pushed to the branch, then for a promoted environment
  * deployed by its source and promoted; otherwise a revert the workflow deploys.
  */

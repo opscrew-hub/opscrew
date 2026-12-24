@@ -76,6 +76,26 @@ export function extraOwnServers(plan: DeployPlan): string[] {
   );
 }
 
+/**
+ * The data the plan's services keep on the extra servers the user owns, which only
+ * `--delete-data` deletes, in words: `the MariaDB database on server data`.
+ */
+export function extraOwnData(plan: DeployPlan): string[] {
+  return extraOwnServers(plan).flatMap((name) =>
+    serverData({ services: servicesOn(plan, name), storage: undefined }).map(
+      (item) => `${item} on server ${name}`,
+    ),
+  );
+}
+
+/** The warning about {@link extraOwnData} alone, or `undefined` when there is none. */
+export function extraDataLoss(plan: DeployPlan): string | undefined {
+  const lost = extraOwnData(plan);
+  return lost.length === 0
+    ? undefined
+    : `With \`--delete-data\`, removing the app also deletes ${listText(lost)}. OpsCrew takes no snapshot of your own server, so this cannot be undone unless you have your own backup.`;
+}
+
 const PlanBeforeSchema = z.looseObject({
   resource_changes: z
     .array(
