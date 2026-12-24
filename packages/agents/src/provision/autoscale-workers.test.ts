@@ -32,11 +32,8 @@ import { autoscaleDesignLines, checkPoolSize } from "../design/scaling";
 import { containerDifferences } from "../drift/host";
 import { evaluateAutoscaleDecision } from "../scaling";
 import { appMemoryLimits } from "../shared/memory";
-import {
-  CONTROLLERS_MARK,
-  controllerStatusLines,
-  parseControllersOutput,
-} from "../status/controllers";
+import { CONTROLLERS_MARK, parseControllersOutput } from "../status/controllers";
+import { controllerStatusLines } from "../status/controllers-report";
 import { createProject, createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
 import {

@@ -17,16 +17,18 @@ import {
   CONTROLLER_ALERT_ACTIONS,
   CONTROLLERS_MARK,
   type ControllerActionEntry,
-  controllerStatusLines,
-  controllerStatusReport,
   controllersCommand,
   isControllerAlertAction,
   openControllerAlert,
   parseControllerActionsLog,
   parseControllersOutput,
   recordApprovedControllerHash,
-  syncControllerActionsToAudit,
 } from "./controllers";
+import {
+  controllerStatusLines,
+  controllerStatusReport,
+  syncControllerActionsToAudit,
+} from "./controllers-report";
 
 const NOW = new Date("2026-12-04T20:30:00.000Z");
 const CRASH_HASH = sha256Hex("crash-loop-recipe-v1");

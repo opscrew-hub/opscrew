@@ -58,7 +58,8 @@ import {
   type ServiceContainer,
   serviceContainers,
 } from "./components";
-import { type ControllersStatus, controllerStatusReport } from "./controllers";
+import type { ControllersStatus } from "./controllers";
+import { controllerStatusReport } from "./controllers-report";
 import { type CryptStatus, cryptStatusReport } from "./crypt";
 import { type DeployState, deployStateReport } from "./deploys";
 import { drillStatusReport } from "./drill";

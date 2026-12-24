@@ -8,7 +8,8 @@ import type {
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
-import { CONTROLLERS_MARK, controllerStatusReport } from "../status/controllers";
+import { CONTROLLERS_MARK } from "../status/controllers";
+import { controllerStatusReport } from "../status/controllers-report";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
 import { reprobeAutoscalePoolToken, rotateAutoscaleControllerToken } from "./autoscale-pool";

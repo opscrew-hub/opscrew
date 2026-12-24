@@ -31,8 +31,9 @@ import {
 import { codeOf } from "../shared/errors";
 import { ghcrPackage } from "../shared/github";
 import { mayGoBack } from "../shared/running-release";
+import { sections } from "../shared/server-output";
 import { CONTROLLERS_READ_SNIPPET } from "./controllers";
-import { appServerCommand, sections } from "./resources";
+import { appServerCommand } from "./resources";
 import type { ComponentStatusOptions } from "./run";
 
 /** The environment's deploys as `status` read them (`deploys` in `opscrew_status`'s data). */

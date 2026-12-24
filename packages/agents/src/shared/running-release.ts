@@ -16,8 +16,8 @@ import {
   controllersCommand,
   parseControllersOutput,
 } from "../status/controllers";
-import { asAdmin, sections } from "../status/resources";
 import { reasonOf } from "./errors";
+import { asAdmin, sections } from "./server-output";
 import { loginShell } from "./servers";
 
 /** What the app's server says of its release: the image `.env` names and the controller's record. */
