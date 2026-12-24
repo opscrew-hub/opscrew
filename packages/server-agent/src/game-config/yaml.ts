@@ -42,18 +42,18 @@ interface YamlEntry {
   readonly value: YamlValue | YamlMapping | undefined;
 }
 
-interface YamlMapping {
+export interface YamlMapping {
   /** Per key, by its text: its entries, more than one when it is repeated. */
   readonly entries: ReadonlyMap<string, readonly YamlEntry[]>;
   /** The spaces before each key. */
   readonly indent: string;
 }
 
-interface YamlScan extends Scan {
+export interface YamlScan extends Scan {
   readonly root: YamlMapping;
 }
 
-const isMapping = (value: YamlValue | YamlMapping | undefined): value is YamlMapping =>
+export const isMapping = (value: YamlValue | YamlMapping | undefined): value is YamlMapping =>
   value !== undefined && "entries" in value;
 
 /** A line with something on it, or for a `- ` item the part after its dash. */

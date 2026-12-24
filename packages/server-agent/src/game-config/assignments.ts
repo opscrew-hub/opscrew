@@ -38,7 +38,7 @@ interface Value extends Mark {
   readonly quote: '"' | "'" | "";
 }
 
-interface Block {
+export interface Block {
   /** Per name (in lower case where case doesn't matter): what has it, more than one if repeated. */
   readonly entries: Map<string, Entry[]>;
 }
@@ -51,7 +51,7 @@ interface Entry {
   readonly line?: { readonly start: number; readonly end: number };
 }
 
-interface AssignmentScan extends Scan {
+export interface AssignmentScan extends Scan {
   readonly root: Block;
 }
 
@@ -95,7 +95,7 @@ const NUMBER = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
 const LONG_COMMENT = /--\[=*\[/y;
 const CLOSING: Record<string, string> = { "{": "}", "[": "]", "(": ")" };
 
-const isBlock = (value: Value | Block | undefined): value is Block =>
+export const isBlock = (value: Value | Block | undefined): value is Block =>
   value !== undefined && "entries" in value;
 const newBlock = (): Block => ({ entries: new Map() });
 

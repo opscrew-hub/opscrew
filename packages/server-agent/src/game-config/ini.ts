@@ -43,7 +43,7 @@ export interface IniDoc extends LineDoc {
   ends: Map<string, number | undefined>;
 }
 
-const SECTION = /^\[([^\]]+)\]$/;
+export const SECTION = /^\[([^\]]+)\]$/;
 /** The longest section name: every setting in the section carries it, in a small heap. */
 const MAX_SECTION = 1024;
 // A value stays on its line and keeps its meaning: no control characters or line separators, no

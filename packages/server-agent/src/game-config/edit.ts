@@ -621,7 +621,7 @@ const NOT_REGULAR = new Set(["ELOOP", "EISDIR", "ENXIO"]);
 // ---------------------------------------------------------------------------------------------
 
 /** The adapters, by format (plan.md D3 and D9 to D12). */
-const ADAPTERS: Record<GameConfigFormat, GameConfigAdapter<ParsedConfig>> = {
+export const ADAPTERS: Record<GameConfigFormat, GameConfigAdapter<ParsedConfig>> = {
   json: jsonAdapter,
   ini: iniAdapter,
   properties: propertiesAdapter,
