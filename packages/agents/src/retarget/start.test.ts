@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
-import { botPlan } from "../shares/__fixtures__/first-apps";
 import { createTestPhaseDeps, moveHarness, provisioned, testKeyMaker } from "../testing";
 import { caught, run } from "./__fixtures__/assert";
 import { startMove, targetOf } from "./start";
@@ -88,24 +87,17 @@ describe("startMove: an app with a private network", () => {
 describe.skipIf(!findExecutable("git"))(
   "opscrew retarget of a first app whose firewall still has what other apps needed (108)",
   () => {
-    const ports = { sharedPorts: [{ app: "valheim", port: 2456, protocol: "udp" }] };
-    it.each([
-      ["target.sharedPorts", ports],
-      ["target.sharedWeb", { sharedWeb: "cloudflare" }],
-      ["target.sharedPorts and target.sharedWeb", { ...ports, sharedWeb: "cloudflare" }],
-    ])("%s: stops before any change, naming design and provision", async (left, target) => {
+    it("target.sharedPorts: stops before any change, naming design and provision", async () => {
       const h = await moveHarness();
-      const plan = DeployPlanSchema.parse({
-        // An app without a website: `target.sharedWeb` is only for one.
-        ...botPlan(h.plan.app.name),
-        target: { ...h.plan.target, ...target },
-      });
+      const sharedPorts = [{ app: "valheim", port: 2456, protocol: "udp" }];
+      const plan = DeployPlanSchema.parse({ ...h.plan, target: { ...h.plan.target, sharedPorts } });
       await writeArtifact("plan", h.paths.files.plan, plan);
       const mark = h.events.length;
       const error = await caught(run(h));
       expect(error).toMatchObject({
         code: "PHASE_PRECONDITION",
-        message: `The firewall of shop's server still has what other apps there needed (${left} in opscrew/plan.yaml), and a move doesn't change the old server's firewall. Nothing was changed.`,
+        message:
+          "The firewall of shop's server still has what other apps there needed (target.sharedPorts in opscrew/plan.yaml), and a move doesn't change the old server's firewall. Nothing was changed.",
         hint: `Run \`opscrew design\`, which takes out what no app there needs any more, then \`opscrew provision\`, which changes the firewall. Then run \`opscrew retarget --to ${h.to}\` again.`,
       });
       expect(h.events.slice(mark)).toEqual([]);

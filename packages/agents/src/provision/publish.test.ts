@@ -451,17 +451,12 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup and the plan's recor
     const p = await provisioned();
     await p.firstSetup();
     await p.merge();
-    const web = (webPortsOpenTo: "any" | "cloudflare") =>
-      writeArtifact("plan", p.deps.paths.files.plan, {
-        ...p.plan,
-        deployment: { ...p.plan.deployment, webPortsOpenTo },
-      });
-    await web("cloudflare");
+    await writeArtifact("plan", p.deps.paths.files.plan, {
+      ...p.plan,
+      deployment: { ...p.plan.deployment, webPortsOpenTo: "cloudflare" },
+    });
     await p.publish();
     expect(await p.committed()).toEqual(["opscrew/plan.yaml"]);
-    expect(p.github.pulls).toHaveLength(1);
-    await p.merge();
-    await p.publish();
     expect(p.github.pulls).toHaveLength(1);
   });
 

@@ -1540,9 +1540,9 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       expect(portOffset).toContainEqual({ description: "Set by design, not declared.", not: {} });
       // Feature 108: the same two targets' optional sharedWeb, and the deployment's webPortsOpenTo.
       expect(sharedWeb).toEqual([
-        { type: "string", enum: ["cloudflare"] },
-        { type: "string", enum: ["cloudflare"] },
         { type: "string", enum: ["any", "cloudflare", "bunny", "gcore", "fastly"] },
+        { type: "string", enum: ["cloudflare"] },
+        { type: "string", enum: ["cloudflare"] },
       ]);
       expect(sharedPorts).toHaveLength(2);
       expect(sharedPorts[1]).toEqual(sharedPorts[0]);

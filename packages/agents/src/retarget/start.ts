@@ -337,24 +337,21 @@ function requireAddressedOldSide(plan: DeployPlan): void {
 }
 
 /**
- * Stops when the firewall of the old cloud server still has what other apps there needed
- * (`target.sharedPorts`, `target.sharedWeb`), or opens the web ports to others than the plan asks
- * (`deployment.webPortsOpenTo`): the move renders that server from its plan, without them, so its
- * first plan would change the firewall, which a move never does. No other app runs there any more,
+ * Stops when the firewall of the old cloud server still has other apps' public ports
+ * (`target.sharedPorts`), or opens the web ports to others than the plan asks
+ * (`deployment.webPortsOpenTo`, as a limit that other apps' websites needed before this app had
+ * one): the move renders that server from its plan, without those ports, so its first plan would
+ * change the firewall, which a move never does. No other app runs there any more,
  * or the move had stopped on it (`requireNoOtherApps`).
  */
 function requireNoSharedFirewall(plan: DeployPlan, command: string, flags: string): void {
   const { app, target, deployment } = plan;
   if (!isCloudTarget(target)) return;
   const provision = `\`opscrew provision${flags}\`, which changes the firewall. Then run \`${command}${flags}\` again.`;
-  const left = [
-    ...((target.sharedPorts ?? []).length === 0 ? [] : ["target.sharedPorts"]),
-    ...(target.sharedWeb === undefined ? [] : ["target.sharedWeb"]),
-  ];
-  if (left.length > 0) {
+  if ((target.sharedPorts ?? []).length > 0) {
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
-      `The firewall of ${app.name}'s server still has what other apps there needed (${listText(left)} in opscrew/plan.yaml), and a move doesn't change the old server's firewall.`,
+      `The firewall of ${app.name}'s server still has what other apps there needed (target.sharedPorts in opscrew/plan.yaml), and a move doesn't change the old server's firewall.`,
       `Run \`opscrew design${flags}\`, which takes out what no app there needs any more, then ${provision}`,
     );
   }
