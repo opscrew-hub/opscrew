@@ -402,6 +402,10 @@ describe("a native game as a second app, or as the first (feature 094)", () => {
     web: false as const,
   };
 
+  /** A bot whose server it is: no website and no public port. */
+  const BOT_FIRST = { ...FIRST_HOST, hostnames: [], web: false as const };
+  const CF = { ipv4: ["173.245.48.0/20"] };
+
   it("records the game with web: false and accepts it beside a native first app", async () => {
     const fake = createdServer();
     const hostPlan = plan(await facts(fake), game(fake, { shares: { host: NATIVE_FIRST } }));
@@ -498,12 +502,51 @@ describe("a native game as a second app, or as the first (feature 094)", () => {
     }
   });
 
-  it("blocks a second app with web on a first app without web, naming it", async () => {
+  it("lets a site with DNS only join a first app without a website, a game or a bot (FR-10801)", async () => {
     const fake = createdServer();
-    const hostPlan = plan(await facts(fake), second(fake, { shares: { host: NATIVE_FIRST } }));
-    expect(codes(hostPlan)).toEqual(["first-app-no-web"]);
-    expect(hostPlan.findings[0]?.message).toContain(`"${FIRST}"`);
-    expect(stepOf(hostPlan, "app-record").state).toBe("blocked");
+    const found = await facts(fake);
+    for (const host of [NATIVE_FIRST, BOT_FIRST]) {
+      const hostPlan = plan(found, second(fake, { shares: { host } }));
+      expect(hostPlan.findings, host.app).toEqual([]);
+      expect(stepOf(hostPlan, "app-record").state).toBe("change");
+      expect(stepOf(hostPlan, "app-record").params).not.toHaveProperty("web");
+    }
+  });
+
+  it("lets a site behind Cloudflare join a first app with no website and no public port (FR-10803)", async () => {
+    const fake = createdServer();
+    const hostPlan = plan(
+      await facts(fake),
+      second(fake, { shares: { host: BOT_FIRST }, webFilter: CF }),
+    );
+    expect(hostPlan.findings).toEqual([]);
+    expect(stepOf(hostPlan, "app-record").params).toMatchObject({ access: "web-filter" });
+  });
+
+  it("holds a second site to the first site's way of serving, past the bot whose server it is", async () => {
+    const fake = createdServer();
+    const shares = { host: BOT_FIRST };
+    await applyApproved(fake, plan(await facts(fake), second(fake, { shares, webFilter: CF })), {
+      rootImage: IMAGE,
+    });
+    const found = await facts(fake);
+    const other = { app: "blog", projectId: "blog-1", hostnames: ["blog.example.com"], shares };
+    const direct = plan(found, second(fake, other));
+    expect(codes(direct)).toEqual(["access-mode-conflict"]);
+    expect(direct.findings[0]?.message).toContain('"shop"');
+    expect(codes(plan(found, second(fake, { ...other, webFilter: CF })))).toEqual([]);
+  });
+
+  it("lets an app with no website and no public port join a site behind Cloudflare", async () => {
+    const fake = createdServer();
+    const bot = { hostnames: [], web: false as const };
+    const host = { ...FIRST_HOST, access: "web-filter" as const };
+    const hostPlan = plan(await facts(fake), second(fake, { ...bot, shares: { host } }));
+    expect(hostPlan.findings).toEqual([]);
+    expect(stepOf(hostPlan, "app-record").params).toMatchObject({ web: false });
+    // With a public port it is reached at the server's own address: refused as before.
+    const ported = second(fake, { ...bot, shares: { host }, publicPorts: ["3000/tcp"] });
+    expect(codes(plan(await facts(fake), ported))).toEqual(["access-mode-conflict"]);
   });
 
   it("blocks a public game beside a proxied first app, and a proxied app beside a public game (FR-9424)", async () => {
@@ -520,7 +563,7 @@ describe("a native game as a second app, or as the first (feature 094)", () => {
       found,
       second(fake, { shares: { host: NATIVE_FIRST }, webFilter: { ipv4: ["173.245.48.0/20"] } }),
     );
-    expect(codes(behind)).toEqual(["first-app-no-web", "access-mode-conflict"]);
+    expect(codes(behind)).toEqual(["access-mode-conflict"]);
   });
 
   it("removes a second app's native game in its teardown, as root through Docker, and nothing of the first app's (FR-9418)", async () => {

@@ -9,6 +9,7 @@ import {
   type GameConfigAdapter,
   isConfigRefusal,
   MAX_CONFIG_SETTINGS,
+  patchOfEmpty,
 } from "./adapter";
 import {
   type LineDoc,
@@ -84,6 +85,7 @@ export const keyValueAdapter: GameConfigAdapter<KeyValueDoc> = {
   id: "keyvalue",
   version: 1,
   parse,
+  create: (set, fields) => patchOfEmpty(keyValueAdapter, set, fields),
   read: (doc, fields) => readLines(lineRules, doc, fields),
   patch: (doc, set, fields) => patchLines(lineRules, doc, set, fields),
 };

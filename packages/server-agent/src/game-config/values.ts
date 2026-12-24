@@ -75,6 +75,12 @@ export const SECRET_KEY_SUBSTRINGS = [
   "webhook",
 ] as const;
 
+/** Ordinary words that end in `PASS`, like plan-schema's list. */
+export const ORDINARY_PASS_WORDS: ReadonlySet<string> = new Set([
+  ...["BYPASS", "COMPASS", "ENCOMPASS", "GYROCOMPASS", "ASTROCOMPASS", "TRESPASS", "TREPASS"],
+  ...["OVERPASS", "UNDERPASS", "SURPASS"],
+]);
+
 /** Names of a game's own session settings, not secrets (spec FR-8966), like plan-schema's list. */
 export const HARMLESS_SESSIONS: readonly string[] = [
   "SessionName",
@@ -87,7 +93,8 @@ const HARMLESS_SESSION = new RegExp(`(^|[/.])(?:${HARMLESS_SESSIONS.join("|")})$
 /**
  * True when `name` is secret-shaped: the rule of `@opscrew/plan-schema`'s `isSecretGameConfigKey`
  * (a secret word anywhere, or a name part, split at punctuation and camelCase, that is a secret
- * token or ends in `PASS` or `PW`; {@link HARMLESS_SESSIONS} are not).
+ * token or ends in `PASS` or `PW`; {@link HARMLESS_SESSIONS} and
+ * {@link ORDINARY_PASS_WORDS} are not).
  */
 export function isSecretConfigName(name: string): boolean {
   const lower = name.toLowerCase();
@@ -99,7 +106,12 @@ export function isSecretConfigName(name: string): boolean {
     .split(/[^A-Za-z0-9]+/)
     .filter((part) => part.length > 0)
     .map((part) => part.toUpperCase())
-    .some((part) => SECRET_KEY_TOKENS.has(part) || part.endsWith("PASS") || part.endsWith("PW"));
+    .some(
+      (part) =>
+        SECRET_KEY_TOKENS.has(part) ||
+        (part.endsWith("PASS") && !ORDINARY_PASS_WORDS.has(part)) ||
+        part.endsWith("PW"),
+    );
 }
 
 /**

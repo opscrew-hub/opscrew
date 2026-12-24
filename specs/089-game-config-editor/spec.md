@@ -216,20 +216,20 @@ Some games write their settings file back while running or at shutdown. The plan
 - **FR-8906:** A `read-write` field is refused when its own key (the pointer's last segment, never
   a section or parent name) has one of these name parts, split at punctuation and camelCase, or a
   lowercase part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command`, `cmd`, `file`,
-  `exe`, `dll`, `args` or `filename`, each in the singular or the plural (so `serverport` is caught,
+  `exe`, `dll`, `args`, `filename` or `script`, each in the singular or the plural (so `serverport` is caught,
   `hostname` is not). Such a field may still be granted `read`. ARK's
   `/Script/ShooterGame.ShooterGameMode` section holds editable keys (lead, 2026-12-16).
 
   | Group | Name parts |
   |---|---|
   | Network endpoints | `PORT`, `IP`, `ADDRESS`, `BIND`, `HOST`, `URL`, `URI`, `ENDPOINT`, `RCON`, `QUERY` |
-  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT`, `EXE`, `EXECUTABLE`, `DLL`, `LIBRARY`, `ARG`, `ARGS`, `ARGV` |
+  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT`, `EXE`, `EXECUTABLE`, `DLL`, `LIBRARY`, `ARG`, `ARGS`, `ARGV`, and `OPTIONS` or `OPTS` right after `LAUNCH`, `JAVA`, `JVM` or `STARTUP` |
   | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE`, `FILENAME`, `FS` |
   | Other services | `PROXY`, `DATABASE`, `CONNECTIONSTRING` |
   | Content loaded | `MOD`, `MODS`, `PLUGIN`, `PLUGINS`, `WORKSHOP`, `ADDON`, `MODULE` |
-  | Who the admins are | `ADMIN` as the last word, before a word for a list (`admin_ids`), or as a collection; not in the middle of a sentence (`only_admins_can_pause`) |
+  | Who the admins and moderators are | `ADMIN` or `MODERATOR` as the last word, before a word for a list (`admin_ids`), or as a collection; not in the middle of a sentence (`only_admins_can_pause`) |
 
-  Ordinary words that only end alike stay editable (`support`, `ghosts`, `profile`); the code holds
+  Ordinary words that only end alike stay editable (`support`, `ghosts`, `profile`, `transcript`); the code holds
   their list.
 
   This name check backs up the owner's review of the plan. It is not the security boundary: a
@@ -501,9 +501,11 @@ fields out.
   `SessionName`, `SessionSettings`, `GameSession` (ARK's server name and player limit). `SessionId`,
   `SessionKey` and every other name stay refused. An INI section whose name ends in `GameSession` after
   the game's own name passes too (`/Script/Mordhau.MordhauGameSession`), since Unreal games name theirs
-  so; the keys in it are checked as everywhere. The whole name part `BYPASS` doesn't count as `PASS`
-  either (Unturned's `Bypass_Buildable_Placement`); `lobbypass` and `Bypass_Password` stay refused, and
-  the parameters of dashboard controls keep the old rule.
+  so, and so does one that ends in `SaveSession`; the keys in them are checked as everywhere. Ordinary
+  words that end in PASS don't count as `PASS` when they are a whole name part: `BYPASS` (Unturned's
+  `Bypass_Buildable_Placement`), `COMPASS`, `TRESPASS`, `OVERPASS`, `SURPASS` and a few like them (the
+  code holds the list). `gamepass`, `lobbypass` and `Bypass_Password` stay refused, and the parameters of
+  dashboard controls keep the old rule.
 - **FR-8967 (declarations):** `game.writableConfigs` works for every native game. A plan that comes
   from Docker with `console: rcon` or `attach` becomes a native agent with `console: linuxgsm`; RCON
   stays only where native allows it (controls with a dialect).
@@ -544,7 +546,8 @@ description. A description adds labels, limits and help; it is never needed.
   - A name without a value is only counted, because a stray word, a password too, looks the same. In the
     terminal, `--show-empty` lists such names when the format is certain (something in the file is in a
     block, or `--format` was given); names shaped like a secret stay hidden. The MCP tool gives only the
-    number (review of #578).
+    number (review of #578). A name followed only by `=` signs counts as one without a value; so does
+    `name=` in a file where nothing has a value, since a padded password looks like that.
   - No value is shown, logged or kept, whatever its name. The file is held in memory only.
 - **FR-8983 (the grant):** `--allow <pointer>` (repeatable) or `--allow-all` writes the chosen settings by
   name into the app's `game.writableConfigs`, with their types. `--allow-all` takes every listed one,
@@ -581,7 +584,10 @@ description. A description adds labels, limits and help; it is never needed.
 - **FR-8990 (`miniyaml`, extension `.yaml`):** OpenRA's own format: `Name: Value` lines nested by tabs or by
   four spaces, with `#` comments anywhere on a line unless written `\#`; `\ ` guards a space at either end of a value. A
   pointer is 1 to 8 names. A name repeated in its block is `ambiguous`. A blank or comment line that cuts a block off
-  from its next lines, as the game reads it, is refused with its number. A setting whose block is missing is refused.
+  from its next lines, as the game reads it, is refused with its number. When the top-level
+  block a `read-write` setting stands directly in is missing, or the file is missing or empty, the agent adds
+  that block with the setting, under the bounds of a missing INI section (ADR 0043, the founder, 2026-12-24).
+  A missing deeper block in a file that exists is refused; a new file holds the blocks of its granted settings.
 - The agent's hello announces all four, so older agents are never asked for them.
 - **SC-8912:** for one real file's shape of each format, `--allow-all` gives a plan that passes its checks,
   and every granted setting reads and patches through both agents.

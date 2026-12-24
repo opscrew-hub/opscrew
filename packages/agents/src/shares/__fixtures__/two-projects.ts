@@ -16,6 +16,7 @@ import {
   type Architecture,
   type DeployPlan,
   DeployPlanSchema,
+  readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../../context";
@@ -24,6 +25,7 @@ import type { DestroyServices } from "../../destroy/types";
 import type { InterviewAnswers } from "../../interview/questions";
 import type { SharedServer } from "../../provision/__fixtures__/second-app";
 import { runProvision } from "../../provision/run";
+import { deploymentRecord } from "../../provision/steps";
 import type { ProvisionServices } from "../../provision/types";
 import {
   generateEd25519KeyPair,
@@ -33,6 +35,7 @@ import {
 } from "../../shared";
 import { inspectOwnServerForDesign } from "../../shared/own-server-design";
 import {
+  asProvisioned,
   createTestPhaseDeps,
   ED25519,
   euCatalog,
@@ -45,6 +48,7 @@ import {
   ownCloudflare,
   ownRunner,
   PUBLIC_CHANGES,
+  provisioned,
   ScriptedApprovalHandler,
   ScriptedRunner,
   SERVER_IPV4,
@@ -111,11 +115,14 @@ export interface FirstProject {
 }
 
 /**
- * The first app `shop` provisioned on a Hetzner server at {@link SERVER_IPV4}, in a repository
- * folder and an OpsCrew home of its own: its plan, the server's address, its deploy key (synthetic
- * content, its public half a real one made now) and the server's pinned host key ({@link ED25519}).
+ * The first app `shop` (a site behind Cloudflare's proxy, or `plan`) provisioned on the server
+ * OpsCrew created for it at {@link SERVER_IPV4}, in a repository folder and an OpsCrew home of its
+ * own: its plan, the server's address, its deploy key (synthetic content, its public half a real one
+ * made now) and the server's pinned host key ({@link ED25519}).
  */
-export async function firstProject(): Promise<FirstProject> {
+export async function firstProject(
+  plan: DeployPlan = testPlan({ deployed: true, domain: "shop.example.com" }),
+): Promise<FirstProject> {
   const root = await mkdtemp(join(tmpdir(), "opscrew-shop-"));
   const home = await mkdtemp(join(tmpdir(), "opscrew-shop-home-"));
   const typed: FirstProject["typed"] = {};
@@ -131,11 +138,7 @@ export async function firstProject(): Promise<FirstProject> {
   });
   // Its paths as `firstApp` lays them out for the project a command runs in.
   const paths = firstAppPaths(base.paths, { root, environment: "prod" });
-  await writeArtifact(
-    "plan",
-    paths.files.plan,
-    testPlan({ deployed: true, domain: "shop.example.com" }),
-  );
+  await writeArtifact("plan", paths.files.plan, asProvisioned(plan));
   await updateServerAddresses(paths, (current) => ({
     ...current,
     deployment: { ipv4: SERVER_IPV4 },
@@ -161,6 +164,8 @@ export interface ElsewhereProject {
   /** `plan.yaml`'s `cicd`, which the user sets after design. */
   cicd?: Record<string, unknown>;
   gitPlatform?: FakeGitPlatform;
+  /** `false`: a website alone, without {@link PUBLIC_PORTS}. */
+  publicPorts?: false;
 }
 
 /** The second app's project ({@link secondProject}). */
@@ -236,7 +241,7 @@ export async function secondProject(
   await writeArtifact("architecture", deps.paths.files.architecture, architecture);
   const ports = PUBLIC_PORTS.map((p) => `    - { port: ${p.port}, protocol: ${p.protocol} }`);
   const declared = ["schemaVersion: 1", "app:", "  publicPorts:", ...ports, ""].join("\n");
-  await writeFile(deps.paths.files.declared, declared);
+  if (on.publicPorts !== false) await writeFile(deps.paths.files.declared, declared);
   const engine = new OwnEngine(PUBLIC_CHANGES, {
     server_ipv4: SERVER_IPV4,
     server_ipv6: null,
@@ -286,7 +291,8 @@ export function joinServices(server: SharedServer): JoinServices {
 
 /**
  * `opscrew design` in the first project, provisioned before: it looks at `server` for the other
- * apps' public ports with the first app's deploy login, and returns the plan it wrote.
+ * apps' public ports with the first app's deploy login, and returns the plan it wrote. An app
+ * without a website stays one (its plan's `app.healthCheck`).
  */
 export async function designFirst(first: FirstProject, server: SharedServer): Promise<DeployPlan> {
   const { deps } = first;
@@ -325,6 +331,16 @@ export async function designFirst(first: FirstProject, server: SharedServer): Pr
     },
   );
   return plan;
+}
+
+/** What a successful infrastructure apply in the first project records in its plan. */
+export async function applyFirst(first: FirstProject): Promise<void> {
+  const { deps } = first;
+  const plan = await readArtifact("plan", deps.paths.files.plan);
+  const iac = { planHash: "a".repeat(64), applied: true };
+  const applied = provisioned(plan);
+  const record = deploymentRecord(deps, { plan: applied, url: undefined, iac, approvals: [] });
+  await writeArtifact("plan", deps.paths.files.plan, record(false));
 }
 
 /**

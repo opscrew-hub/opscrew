@@ -660,6 +660,10 @@
                 "required": ["app", "port", "protocol"],
                 "additionalProperties": false
               }
+            },
+            "sharedWeb": {
+              "type": "string",
+              "enum": ["cloudflare"]
             }
           },
           "required": ["provider", "mode", "location", "serverType", "backups"],
@@ -5377,12 +5381,14 @@
                           "armacfg",
                           "sii",
                           "toml",
-                          "lua"
+                          "lua",
+                          "unturned",
+                          "miniyaml"
                         ]
                       },
                       "fields": {
                         "minItems": 1,
-                        "maxItems": 50,
+                        "maxItems": 200,
                         "type": "array",
                         "items": {
                           "oneOf": [
@@ -6051,12 +6057,14 @@
                                   "armacfg",
                                   "sii",
                                   "toml",
-                                  "lua"
+                                  "lua",
+                                  "unturned",
+                                  "miniyaml"
                                 ]
                               },
                               "fields": {
                                 "minItems": 1,
-                                "maxItems": 50,
+                                "maxItems": 200,
                                 "type": "array",
                                 "items": {
                                   "oneOf": [
@@ -6865,6 +6873,10 @@
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
         },
+        "webPortsOpenTo": {
+          "type": "string",
+          "enum": ["any", "cloudflare", "bunny", "gcore", "fastly"]
+        },
         "firstDeployAt": {
           "type": "string",
           "format": "date-time",
@@ -7075,6 +7087,10 @@
                         "required": ["app", "port", "protocol"],
                         "additionalProperties": false
                       }
+                    },
+                    "sharedWeb": {
+                      "type": "string",
+                      "enum": ["cloudflare"]
                     }
                   },
                   "required": ["provider", "mode", "location", "serverType", "backups"],

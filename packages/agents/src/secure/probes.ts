@@ -215,9 +215,12 @@ export async function probeExpectedPorts(
   options: { connect: TcpConnect; timeoutMs?: number },
 ): Promise<CheckResult[]> {
   const timeoutMs = options.timeoutMs ?? 3000;
-  const hasWeb = webProcessOf(plan) !== undefined;
+  // Behind Cloudflare's proxy the cloud firewall lets ports 80/443 in only from Cloudflare: for
+  // this app's site, or the other apps' on a server whose first app has none (108).
+  const cloudflareOnly = webOnlyFromCloudflare(plan);
+  const web = webProcessOf(plan) !== undefined || cloudflareOnly;
   const [ssh, http = false, https = false] = await Promise.all(
-    (hasWeb ? [22, 80, 443] : [22]).map((port) => options.connect(host, port, timeoutMs)),
+    (web ? [22, 80, 443] : [22]).map((port) => options.connect(host, port, timeoutMs)),
   );
   const out: CheckResult[] = [];
   const profile = providerProfile(planProvider(plan));
@@ -268,10 +271,8 @@ export async function probeExpectedPorts(
     });
   }
 
-  if (!hasWeb) return out;
+  if (!web) return out;
 
-  // Behind Cloudflare's proxy the cloud firewall lets ports 80/443 in only from Cloudflare.
-  const cloudflareOnly = webOnlyFromCloudflare(plan);
   for (const [port, open] of [
     [80, http],
     [443, https],

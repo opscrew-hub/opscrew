@@ -3,6 +3,7 @@ import { expandFakeSecrets } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import type { FieldValue, GameConfigAdapter, GameConfigField } from "./adapter";
 import { armacfgAdapter, luaAdapter, siiAdapter, tomlAdapter } from "./assignments";
+import { miniyamlAdapter, unturnedAdapter } from "./blocks";
 import { cvarsAdapter } from "./cvars";
 import { iniAdapter } from "./ini";
 import { keyValueAdapter } from "./keyvalue";
@@ -54,6 +55,16 @@ const FILES: [string, unknown, string[]][] = [
   ],
   ["assignments/necesse.cfg", luaAdapter, ["/SERVER/slots", "/SERVER/language", "/SERVER/new"]],
   ["assignments/velocity.toml", tomlAdapter, ["/motd", "/advanced/kick/message", "/query/new"]],
+  [
+    "blocks/unturned.txt",
+    unturnedAdapter,
+    ["/Browser/Desc_Hint", "/Server/Use_FakeIP", "/Gameplay/Crosshair", "/Zombies/new", "/new"],
+  ],
+  [
+    "blocks/openra.yaml",
+    miniyamlAdapter,
+    ["/Server/Name", "/Server/QuitMessage", "/Player/Color", "/Player/Hotkeys/new", "/Game/new"],
+  ],
 ];
 
 const PARTS = [
@@ -120,6 +131,7 @@ describe("files with a few characters changed", () => {
     const random = seeded(name.length);
     const int = (below: number) => Math.floor(random() * below);
     let changed = 0;
+    let blocks = 0;
     for (let round = 0; round < 1500; round++) {
       let text = whole;
       for (let left = int(4); left > 0; left--) {
@@ -153,14 +165,26 @@ describe("files with a few characters changed", () => {
       const gone = text.slice(head, text.length - tail);
       if (read?.state === "missing") expect(gone, where).toBe("");
       else expect(gone, where).not.toMatch(/\n/);
-      expect(after.split("\n").length - text.split("\n").length, where).toBe(
-        read?.state === "missing" ? 1 : 0,
-      );
+      const lines = after.split("\n").length - text.split("\n").length;
+      // Unturned's and OpenRA's files have names without a value, which get one where they stand.
+      const inPlace = name.startsWith("blocks/") && lines === 0;
+      // OpenRA's file gets a missing top-level block with the setting, at its end (FR-8990).
+      const added = after.startsWith(text) ? after.slice(text.length) : "";
+      const [block, setting] =
+        /^(?:\r?\n){0,2}([^\s:]+):\r?\n(?:\t| {4})([^\s:]+): [^\r\n]+(?:\r?\n)?$/
+          .exec(added)
+          ?.slice(1) ?? [];
+      const newBlock = name === "blocks/openra.yaml" && pointer === `/${block}/${setting}`;
+      if (newBlock) {
+        expect(read?.state, where).toBe("missing");
+        blocks++;
+      } else if (!inPlace) expect(lines, where).toBe(read?.state === "missing" ? 1 : 0);
       const again = adapter.parse(out);
       if ("code" in again) throw new Error(`refuses its own output: ${where}`);
       expect(adapter.read(again, [field]), where).toEqual([{ pointer, state: "set", value }]);
     }
     expect(changed).toBeGreaterThan(50);
+    expect(blocks > 0).toBe(name === "blocks/openra.yaml");
   });
 
   it("covers every fixture folder", () => {

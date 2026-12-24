@@ -12,9 +12,7 @@
  * carries it is listed, used or deleted. A provider puts the app's and the environment's names next
  * to it where it can, for people and so that `probe` can say whose servers it found.
  *
- * **What each provider needs from this contract.** Hetzner is built. The others are what
- * `specs/100-worker-autoscaling/research.md` and `specs/035-providers-first-wave/research.md`
- * found in their documentation, for T10012; their live tests may correct it.
+ * **What each provider needs from this contract.**
  *
  * - **Hetzner Cloud**
  *   - Credential: one token, which Hetzner binds to one project. No project id.
@@ -25,38 +23,35 @@
  *   - Gone: both are off the list.
  * - **Scaleway**
  *   - Credential: a secret key and the pool's project id, which each create names.
- *   - Mark: the id in a tag, on the server, its flexible IP and its volumes.
- *   - Comes with a server: a flexible IP and, on Block Storage types, a volume; both outlive it.
- *     The first-boot script is a second call before the first start.
- *   - Price: the public product catalogue. At least one hour is billed.
- *   - Gone: `terminate`, then the address and the volume deleted, and all off the list.
+ *   - Mark: the id in a tag, on the server and its disk.
+ *   - Comes with a server: a local disk, a volume of its own that outlives only a server that never
+ *     ran, and a dynamic address that goes with it. The first boot is a second call before the first
+ *     start. Names aren't unique, so nothing is started before another look at the list.
+ *   - Price: the public product catalogue. A started hour is billed whole.
+ *   - Gone: `terminate`, then both are off the list.
  * - **OVHcloud Public Cloud**
  *   - Credential: a service account's id and secret, and the project id.
- *   - Mark: the id as a part of the instance's name, since instances have no tags.
- *   - Comes with a server: nothing apart; address and disk are part of it.
+ *   - Mark: the id as a part of the names of the server and of its SSH key: servers have no tags.
+ *   - Comes with a server: an SSH key of its name. OVHcloud gives a key's name once, so a second
+ *     create of the server stops there. Address and disk are part of the server.
  *   - Price: the public catalogue. Billed by the second.
  *   - Gone: `DELETING`, then off the list.
- * - **UpCloud**
- *   - Credential: a sub-account's token, or its name and password. No project id.
- *   - Mark: the id in a label, on the server and its storage.
- *   - Comes with a server: a storage that is kept unless the delete asks for it too; the address
- *     goes with the server. An SSH key is required, so the package makes one and forgets it.
- *   - Price: `GET /price`. A started hour is billed whole.
- *   - Gone: it must be stopped before it is deleted, then off the list.
  * - **DigitalOcean**
  *   - Credential: one token, of a team that has only the pool. No project id.
- *   - Mark: the id in a tag.
- *   - Comes with a server: nothing apart.
+ *   - Mark: the id in a tag, and as a part of the server's name: the tags come after the server.
+ *   - Comes with a server: an SSH key that follows from its name. A second create of the server finds
+ *     the key and stops there. Address and disk are part of the server.
  *   - Price: `GET /v2/sizes`. Billed by the second.
  *   - Gone: off the list.
- * - **IONOS Cloud**
- *   - Credential: a sub-user's token, and the id of the data centre it may edit.
- *   - Mark: the id as a part of the server's and the volume's name, inside that data centre.
- *     Labels are a second call, so something could be left without them.
- *   - Comes with a server: a volume that outlives it; a dynamic address goes with the server. The
- *     volume needs an SSH key or a password, so the package makes one and forgets it.
- *   - Price: no API has it. Billed by the minute.
- *   - Gone: its request is `DONE`, and the server and the volume are off the list.
+ *
+ * **No pool**, since the documentation doesn't rule out that the credential makes itself more access
+ * (point 13):
+ *
+ * - **UpCloud**: a sub-account's token would be held to the pool, but a sub-account may modify its
+ *   own details, its rights among them (https://developers.upcloud.com/1.3/3-accounts/).
+ * - **IONOS Cloud**: a sub-user's token would be held to one data centre, but any token can make
+ *   more tokens of its user, which stay valid when the first one is deleted
+ *   (https://docs.ionos.com/cloud/api-reference/security/authentication/tokens/create-new-tokens).
  *
  * So the contract holds: several credential values by name, an id the package puts where its
  * provider has room for it, addresses and disks as resources of their own, a create of several calls

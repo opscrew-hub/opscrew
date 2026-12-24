@@ -60,7 +60,11 @@ Cloudflare setup to another Cloudflare account instead, see
 - **No other app on a server the move deletes:** a move off a server OpsCrew created ends by
   deleting it, so OpsCrew refuses it while another app runs there. An app that runs on another
   app's server can move off it, and an app can move onto another app's server (see
-  [A second app on another app's server](shared-server.md)).
+  [A second app on another app's server](shared-server.md)). Once the last other app has left, run
+  `npx opscrew design` and `npx opscrew provision` before the move: they take that app's ports, or
+  its limit on ports 80 and 443, out of the server's firewall. Until then the move doesn't start.
+  Nor does it while the plan opens those ports to others than the last provision did: run
+  `npx opscrew provision` first.
 - **Onto another app's server:** that app's repository folder on this computer, where it was
   provisioned. OpsCrew reads its plan and the server's login from it.
 

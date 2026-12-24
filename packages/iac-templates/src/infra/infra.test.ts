@@ -16,6 +16,7 @@ import { adopterProvider, withCreated } from "../__fixtures__/created";
 import { DIRECTIONS, testTarget } from "../__fixtures__/layouts";
 import {
   homePlan,
+  noWebPlan,
   ONE_TIME_PIN_ID,
   testCloudflareAccount,
   testContext,
@@ -832,5 +833,80 @@ describe("renderInfra with target.sharedPorts (feature 094, FR-9425)", () => {
       { port: 2466, protocol: "udp" },
       { port: 2467, protocol: "udp" },
     ]);
+  });
+});
+
+describe("the web ports of a server whose first app has no website (feature 108)", () => {
+  const IPV4 = ["173.245.48.0/20", "103.21.244.0/22"];
+  const IPV6 = ["2400:cb00::/32"];
+  const RANGES = [...IPV4, ...IPV6];
+
+  /** The bot's plan at `provider`, with a public port of its own and `target` changes. */
+  function bot(provider: CloudProvider, target: Record<string, unknown> = {}): DeployPlan {
+    const base = noWebPlan({ provider });
+    return DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, publicPorts: [{ port: 27015, protocol: "udp" }] },
+      target: { ...base.target, ...target },
+    });
+  }
+
+  const text = (files: readonly RenderedFile[], suffix: string) =>
+    files.find((file) => file.path.endsWith(suffix))?.content ?? "";
+  const values = (files: readonly RenderedFile[]) =>
+    JSON.parse(text(files, "/terraform.tfvars.json")) as Record<string, unknown>;
+
+  it("are open to every address at every provider, in its firewall and in the server's", () => {
+    for (const provider of CLOUD_TARGET_PROVIDERS) {
+      const files = renderInfra(bot(provider.id as CloudProvider), testContext());
+      expect(values(files).http_allowed_cidrs, provider.id).toEqual(["0.0.0.0/0", "::/0"]);
+      // The root leaves the module's `web` alone, which is on by default.
+      const main = text(files, "/main.tf");
+      const call = main.slice(main.indexOf('module "server" {'));
+      expect(call.slice(0, call.indexOf("\n}")), provider.id).not.toMatch(/^\s*web\s*=/m);
+      const module = provider.terraform.module.name;
+      const variables = text(files, `/${module}/variables.tf`);
+      expect(variables, provider.id).toMatch(/variable "web" \{[^}]*default\s+= true/);
+      const rules = text(files, `/${module}/main.tf`);
+      // Also what the first boot's script opens in ufw (cloud-init.test.ts renders it).
+      expect(rules, provider.id).toMatch(/web\s+= var\.web/);
+      expect(rules, provider.id).toContain("var.http_allowed_cidrs");
+    }
+  });
+
+  it("let only Cloudflare in with target.sharedWeb, over IPv4 and IPv6, and nothing else changes", () => {
+    for (const provider of CLOUD_TARGET_PROVIDERS) {
+      const id = provider.id as CloudProvider;
+      const before = renderInfra(bot(id), testContext());
+      const after = renderInfra(
+        bot(id, { sharedWeb: "cloudflare" }),
+        testContext({ cloudflareRanges: RANGES }),
+      );
+      expect(values(after), provider.id).toEqual({
+        ...values(before),
+        http_allowed_cidrs: RANGES,
+      });
+      const rest = (files: readonly RenderedFile[]) =>
+        files.filter((file) => !file.path.endsWith("/terraform.tfvars.json"));
+      expect(rest(after), provider.id).toEqual(rest(before));
+    }
+  });
+
+  it("never fall back to every address when Cloudflare's ranges are missing", () => {
+    const plan = bot("hetzner", { sharedWeb: "cloudflare" });
+    for (const cloudflareRanges of [undefined, []]) {
+      expect(() => renderInfra(plan, testContext({ cloudflareRanges }))).toThrow(
+        /target\.sharedWeb/,
+      );
+    }
+  });
+
+  it("render byte for byte as before without the field, whatever the context knows", () => {
+    for (const provider of CLOUD_TARGET_PROVIDERS) {
+      const plan = bot(provider.id as CloudProvider);
+      expect(renderInfra(plan, testContext({ cloudflareRanges: RANGES })), provider.id).toEqual(
+        renderInfra(plan, testContext()),
+      );
+    }
   });
 });

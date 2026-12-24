@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { selfHostedServices } from "../design/sizing";
 import { recordedEdge, siteContext } from "../provision/render";
 import { lastHostSetup, passwordLoginChoice, recordOwnServer } from "../shared";
-import { CF_V4, CF_V6, ownCloudflare, ownPlan, withOtherApp } from "../testing";
+import { CF_V4, CF_V6, filteredFacts, ownCloudflare, ownPlan, withOtherApp } from "../testing";
 import {
   ED25519_FINGERPRINT,
   everythingPrinted,
@@ -389,6 +389,35 @@ describe.skipIf(!findExecutable("git"))("runDrift on a server the user owns", ()
         "web-filter: OpsCrew's web filter is still on the server, although the site is no longer served directly behind Cloudflare's proxy, so visitors who do not come through Cloudflare cannot reach it.",
       );
     });
+  });
+
+  it("a bot beside another app's website: its filter and web rules are no drift, until no app needs them (108)", async () => {
+    const base = ownPlan({ postgres: false });
+    const s = await ownProject({
+      plan: DeployPlanSchema.parse({
+        ...base,
+        app: { name: "shop", healthCheck: { kind: "process" }, env: [] },
+        deploy: { ...base.deploy, strategy: "recreate" },
+        dns: { provider: "none", proxied: false },
+        security: { ...base.security, httpAllowedFrom: "any" },
+      }),
+    });
+    await provisionOwn(s);
+    s.host.facts = withOtherApp({ facts: { ...s.host.facts, webFilter: filteredFacts(CF_V4) } });
+    expect(s.host.facts.apps.find((app) => app.name === "blog")?.record?.access).toBe("web-filter");
+    expect((await runDrift(s.deps, { services: s.services })).host).toEqual({ differences: [] });
+
+    // The website left without them (an earlier OpsCrew's removal).
+    edit(s, (f) => {
+      f.apps = f.apps.filter((app) => app.name !== "blog");
+      f.record = f.record && { ...f.record, apps: ["shop"] };
+    });
+    expect(details(await runDrift(s.deps, { services: s.services }))).toEqual(
+      expect.arrayContaining([
+        "ufw: ufw still lets web traffic in, although no app on this server needs it.",
+        "web-filter: OpsCrew's web filter is still on the server, although no app on it is served directly behind Cloudflare's proxy.",
+      ]),
+    );
   });
 
   it("next steps name the server and the Cloudflare dashboard for own servers, the console otherwise", () => {

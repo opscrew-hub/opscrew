@@ -124,6 +124,37 @@ describe("ScalewayClient", () => {
     expect(actionCalls).toBe(1);
   });
 
+  it("reads every page of the server types and of what is available", async () => {
+    // Scaleway has over a hundred types, and shows 50 of them unless more are asked for.
+    const names = Array.from({ length: 124 }, (_, i) => `TYPE-${i}`);
+    const pages: string[] = [];
+    const client = new ScalewayClient({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+        const { searchParams: query } = url;
+        pages.push(`${url.pathname.split("/").at(-1)} ${query.get("page")}`);
+        const size = Number(query.get("per_page"));
+        const from = (Number(query.get("page")) - 1) * size;
+        const servers = Object.fromEntries(
+          names
+            .slice(from, from + size)
+            .map((name) => [name, { arch: "x86_64", ncpus: 2, ram: 1, availability: "available" }]),
+        );
+        return new Response(JSON.stringify({ servers }), {
+          status: 200,
+          headers: { "x-total-count": String(names.length) },
+        });
+      },
+      sleep: async () => {},
+    });
+    expect(Object.keys((await client.listProductServers("fr-par-1")) ?? {})).toEqual(names);
+    expect(await client.listProductAvailability("fr-par-1")).toMatchObject({
+      "TYPE-0": "available",
+      "TYPE-123": "available",
+    });
+    expect(pages).toEqual(["servers 1", "servers 2", "availability 1", "availability 2"]);
+  });
+
   it("refuses to return a truncated inventory when pagination exceeds maxPages", async () => {
     let pagesFetched = 0;
     const client = new ScalewayClient({

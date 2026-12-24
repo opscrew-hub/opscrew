@@ -1,5 +1,5 @@
 import { edgeProvider } from "@opscrew/edge-providers";
-import { activeEdgeProvider, type DeployPlan } from "@opscrew/plan-schema";
+import { activeEdgeProvider, type DeployPlan, type WebPortsOpenTo } from "@opscrew/plan-schema";
 
 /** True when the plan's DNS is a domain on Cloudflare. */
 export function usesCloudflare(plan: DeployPlan): boolean {
@@ -24,11 +24,21 @@ export function thirdPartyEdgeId(plan: DeployPlan): string | undefined {
 }
 
 /**
+ * True when the server's web ports serve other apps' websites behind Cloudflare's proxy, as this
+ * app has none (`target.sharedWeb: cloudflare`, spec 108).
+ */
+export function sharesWebFromCloudflare(plan: Pick<DeployPlan, "target">): boolean {
+  return "sharedWeb" in plan.target && plan.target.sharedWeb === "cloudflare";
+}
+
+/**
  * True when web traffic may reach the server only through Cloudflare: a proxied Cloudflare domain
  * (with no separate `dns.edge`), or a preview environment's proxied wildcard, with
- * `security.httpAllowedFrom: edge`.
+ * `security.httpAllowedFrom: edge`; or the other apps' websites there are behind it
+ * ({@link sharesWebFromCloudflare}).
  */
 export function webOnlyFromCloudflare(plan: DeployPlan): boolean {
+  if (sharesWebFromCloudflare(plan)) return true;
   return activeEdgeProvider(plan) === "cloudflare" && plan.security.httpAllowedFrom === "edge";
 }
 
@@ -42,6 +52,16 @@ export function usesCompactEdgeCidrs(plan: DeployPlan): boolean {
   const edgeId = activeEdgeProvider(plan);
   if (edgeId === undefined || plan.security.httpAllowedFrom !== "edge") return false;
   return edgeProvider(edgeId).capabilities.originIpFiltering === "compact-cidrs";
+}
+
+/**
+ * Whom the firewall `plan` renders lets reach ports 80 and 443 (`httpAllowedCidrs`): everyone, or
+ * only the addresses of the edge provider named (spec 108).
+ */
+export function webPortsOpenTo(plan: DeployPlan): WebPortsOpenTo {
+  if (sharesWebFromCloudflare(plan)) return "cloudflare";
+  const edge = activeEdgeProvider(plan);
+  return edge !== undefined && usesCompactEdgeCidrs(plan) ? edge : "any";
 }
 
 /**

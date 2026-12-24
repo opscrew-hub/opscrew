@@ -109,6 +109,7 @@ function joinedFacts(before: HostFacts, plan: HostPlan): HostFacts {
         ? {}
         : { previousDeployKey: String(claim.previousDeployKey) }),
       ...(claim.publicPorts === undefined ? {} : { publicPorts: words(claim.publicPorts) }),
+      ...(claim.web === false ? { web: false as const } : {}),
     };
     f.apps = [...f.apps.filter((item) => item.name !== app), { name: app, record }];
   }

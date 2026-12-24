@@ -502,6 +502,25 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     "db_credentials",
     "privateKey",
     "rconpassword",
+    ...["pass", "rconpass", "serverPass", "lobbypass", "LobbyPass", "ByPass"],
+    // Tickets a game sells stay secret-shaped, and so does a compound of an ordinary word.
+    ...[
+      "gamepass",
+      "battlepass",
+      "seasonpass",
+      "multipass",
+      "bandpass",
+      "mycompass",
+      "CompassPass",
+    ],
+    ...[
+      "compass_pass",
+      "Overpass_Token",
+      "Bypass_Password",
+      "bypass_key",
+      "BypassToken",
+      "bypass_pass",
+    ],
   ])("refuses secret-shaped writable config key %j", (badKey) => {
     expect(isSecretGameConfigKey(badKey), badKey).toBe(true);
     const parsed = GameServerAgentSchema.safeParse({
@@ -525,6 +544,9 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     "spawn-protection",
     "white-list",
     "tick-rate",
+    ...["bypass", "BYPASS", "Bypass_X", "rcon_bypass", "Bypass_Buildable_Placement"],
+    ...["compass", "ShowCompass", "SafehouseAllowTrepass", "allow_trespass", "Encompass"],
+    ...["overpass", "UNDERPASS", "surpass", "gyrocompass", "astrocompass"],
   ])("allows safe non-secret config key %j", (goodKey) => {
     expect(isSecretGameConfigKey(goodKey), goodKey).toBe(false);
     const parsed = GameServerAgentSchema.safeParse({
@@ -1224,6 +1246,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const dialects: unknown[] = [];
       const linuxGsmFields: Record<string, unknown[]> = { diskGb: [], ports: [], portOffset: [] };
       const sharedPorts: unknown[] = [];
+      const sharedWeb: unknown[] = [];
       const migrations: unknown[] = [];
       const declaredConfigs: unknown[] = [];
       /**
@@ -1232,7 +1255,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
        * `protocol` and `dialect` (feature 091) left out, `gameServer.migration` (feature 092)
        * left out, feature 088's optional compiled build fields and feature 086's `jsRuntime` and
        * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
-       * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) left out, and
+       * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) and
+       * `sharedWeb`, and the deployment's `webPortsOpenTo` (feature 108) left out, and
        * the declared app's optional `game.writableConfigs` (#559) left out.
        */
       const laterBuildKeys = new Set([
@@ -1267,6 +1291,14 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           }
           if (cloudTargetProperties && key === "sharedPorts") {
             sharedPorts.push(value);
+            continue;
+          }
+          // And `deployment.webPortsOpenTo`, whom the last apply opened the web ports to.
+          if (
+            (cloudTargetProperties && key === "sharedWeb") ||
+            ("lastApplyAt" in node && key === "webPortsOpenTo")
+          ) {
+            sharedWeb.push(value);
             continue;
           }
           if (gameServerProperties && key === "migration") {
@@ -1378,7 +1410,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         properties: {
           format: { enum: [...GAME_CONFIG_FORMATS] },
           requireStopped: { type: "boolean" },
-          fields: { minItems: 1, maxItems: 50, items: { oneOf: expect.any(Array) } },
+          fields: { minItems: 1, maxItems: 200, items: { oneOf: expect.any(Array) } },
         },
       });
       // #559: only the declared app's game gains the list on its own, with the agent's entries.
@@ -1528,6 +1560,12 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       expect(portOffset).toHaveLength(2);
       expect(portOffset).toContainEqual({ type: "integer", minimum: 0, maximum: 1000 });
       expect(portOffset).toContainEqual({ description: "Set by design, not declared.", not: {} });
+      // Feature 108: the same two targets' optional sharedWeb, and the deployment's webPortsOpenTo.
+      expect(sharedWeb).toEqual([
+        { type: "string", enum: ["cloudflare"] },
+        { type: "string", enum: ["any", "cloudflare", "bunny", "gcore", "fastly"] },
+        { type: "string", enum: ["cloudflare"] },
+      ]);
       expect(sharedPorts).toHaveLength(2);
       expect(sharedPorts[1]).toEqual(sharedPorts[0]);
       expect(sharedPorts[0]).toEqual({
@@ -1661,11 +1699,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       ]);
     });
 
-    it("refuses more than 50 fields in one file", () => {
-      const fields = Array.from({ length: 51 }, (_, i) => intField(`/f${i}`));
-      expect(issuesOf(agentWith(typed("json", "a.json", fields.slice(0, 50))))).toEqual([]);
+    it("refuses more than 200 fields in one file (FR-8985)", () => {
+      const fields = Array.from({ length: 201 }, (_, i) => intField(`/f${i}`));
+      expect(issuesOf(agentWith(typed("json", "a.json", fields.slice(0, 200))))).toEqual([]);
       expect(issuesOf(agentWith(typed("json", "a.json", fields)))).toEqual([
-        "writableConfigs.0: fields: may list at most 50 fields in one file; grant fewer fields",
+        "writableConfigs.0: fields: may list at most 200 fields in one file; grant fewer fields",
       ]);
     });
 
@@ -1678,9 +1716,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           typed(
             "json",
             `c${file}.json`,
-            Array.from({ length: GAME_CONFIG_LIMITS.fieldsPerFile }, (_, field) =>
-              intField(pointer(file, field)),
-            ),
+            Array.from({ length: 50 }, (_, field) => intField(pointer(file, field))),
           ),
         );
       // Grow every pointer until the grant reaches the budget: the one before is the most accepted.
@@ -1850,7 +1886,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         const file = format === "json" ? "a.json" : "a.properties";
         expect(pointerIssues(format, file, intField(pointer))).toEqual([
           expect.stringContaining(
-            `writableConfigs.0.fields.0.pointer: names "${pointer.split("/").pop()}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`,
+            `writableConfigs.0.fields.0.pointer: names "${pointer.split("/").pop()}", whose ${part} marks a port, address, command, code, file location, mod, admin, moderator or database that owners may not change; set access: read, or drop this field`,
           ),
         ]);
         expect(pointerIssues(format, file, intField(pointer, { access: "read" }))).toEqual([]);
@@ -2014,6 +2050,95 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
     );
   });
 
+  describe("a name that says what owners may not change, in any form (FR-8906)", () => {
+    it.each([
+      // Plurals, whole words and compounds.
+      ...["/startupCommands", "/paths", "/urls", "/serverIPs", "/hosts", "/Files", "/addresses"],
+      ...["/bindAddresses", "/directories", "/proxies", "/libraries", "/serverports", "/scripts"],
+      // Code, launch options and what is loaded.
+      ...["/gamedll", "/clientDll", "/fs_game", "/fs_basepath", "/javaArgs", "/jvm_args", "/argv"],
+      ...["/addon", "/addons", "/module", "/modules", "/serverExe", "/executable", "/library"],
+      ...["/logFilename", "/world_filename", "/FileNames"],
+      // Whom the server trusts, and what it connects to.
+      ...["/admin", "/adminIds", "/superadmins", "/admins/bob", "/server/Admins/bob/level"],
+      ...["/serverAdmins", "/admin1", "/adminlist", "/admin_ids", "/adminSteamIDs", "/admins_file"],
+      ...["/adminlist/bob", "/admin_users"],
+      ...["/proxy", "/database", "/databases", "/connectionString", "/ConnectionStrings"],
+      ...["/db_connection_string", "/connectionstring"],
+      // Launch options, compounds of script, and moderators like admins.
+      ...[
+        "/launchOptions",
+        "/launch_options",
+        "/launchoptions",
+        "/LaunchOption",
+        "/launchOptions/0",
+      ],
+      ...[
+        "/JavaOptions",
+        "/JVM_OPTIONS",
+        "/java8Options",
+        "/startupOptions",
+        "/serverLaunchOptions",
+      ],
+      ...["/JAVA_OPTS", "/JVM_OPTS", "/javaOpts", "/launchopts", "/STARTUP_OPT", "/JAVA_OPTS/0"],
+      ...["/filterscripts", "/filterscript", "/gamescript", "/startscripts", "/filterscripts/0"],
+      ...["/moderator", "/moderators", "/moderatorIds", "/moderators/bob", "/moderator_list"],
+      ...["/globalModerators", "/moderatorSteamIDs", "/moderators_file"],
+    ])("keeps %j read-only", (pointer) => {
+      expect(gameConfigPointerIssue(pointer, "json", "read-write")).toContain("access: read");
+      expect(gameConfigPointerIssue(pointer, "json", "read")).toBeUndefined();
+    });
+
+    it.each([
+      ...["/maxPlayers", "/slots", "/hostname", "/server_name", "/motd", "/difficulty", "/levels"],
+      ...["/supports", "/reports", "/ghosts", "/profiles", "/teleports", "/viewports", "/sports"],
+      ...["/gameModes", "/modifiers", "/enableModeration", "/bosses", "/classes", "/lives"],
+      ...["/connectionTimeout", "/connections", "/strings", "/cargoSize", "/targets", "/largest"],
+      ...["/chips", "/ships", "/clips", "/administration", "/approximate", "/baseDamage"],
+      ...["/exempt", "/execution", "/models", "/fsaa", "/skills", "/difficultyOffset"],
+      ...["/g_talkingghosts", "/ghost", "/talkingghost", "/only_admins_can_pause_the_game"],
+      ...["/admins_only", "/AdminLogging", "/adminNameColor", "/badminton", "/fastteleport"],
+      // Words that end like a short part, in the singular and the plural.
+      ...["/tips", "/equips", "/trips", "/flipSpeed", "/reflexes", "/indexes", "/complexes"],
+      ...[
+        "/hexes",
+        "/axes",
+        "/passports",
+        "/seaport",
+        "/nadirs",
+        "/empaths",
+        "/hurls",
+        "/headdresses",
+        "/footpaths",
+        "/girls",
+      ],
+      ...["/missiles", "/tiles", "/graphs", "/ghostSpeed", "/crossplaysupport", "/targetSkulls"],
+      ...["/Description", "/serverDescription", "/descriptions", "/Subscription", "/subscriptions"],
+      ...["/Transcript", "/transcripts", "/chatTranscript", "/manuscripts", "/postscript"],
+      ...[
+        "/subscript",
+        "/conscripts",
+        "/nondescript",
+        "/scriptures",
+        "/resources",
+        "/maxResources",
+      ],
+      ...[
+        "/options",
+        "/graphicsOptions",
+        "/gameOptions",
+        "/launch",
+        "/launchDelay",
+        "/startupTime",
+      ],
+      ...["/startupDelayOptions", "/moderators_can_kick", "/ModeratorNameColor", "/moderation"],
+      ...["/moderator/level", "/ModeratorSettings/slots", "/moderate"],
+      ...["/commands/home", "/plugins/0/slots", "/admin/level", "/AdminSettings/slots"],
+    ])("keeps the ordinary setting %j editable", (pointer) => {
+      expect(gameConfigPointerIssue(pointer, "json", "read-write")).toBeUndefined();
+    });
+  });
+
   describe("review #407", () => {
     const props = (pointer: string, extra: Record<string, unknown> = {}) =>
       pointerIssues("properties", "a.properties", intField(pointer, extra));
@@ -2109,7 +2234,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       expect(pointerIssues("json", "a.json", intField(pointer, { access: "read" }))).toEqual([]);
     });
 
-    it.each(["/1/ExpRatio", "/plugins/0/slots", "/supports/1", "/levels/1", "/adminIds", "/7/8"])(
+    it.each(["/1/ExpRatio", "/plugins/0/slots", "/supports/1", "/levels/1", "/7/8"])(
       "keeps %j editable",
       (pointer) => {
         expect(pointerIssues("json", "a.json", intField(pointer))).toEqual([]);
@@ -2158,7 +2283,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       ]);
       expect(issuesOf(agentWith(typed("csv", "a.csv", [intField("/a")])))).toEqual([
         expect.stringContaining(
-          "format must be json (.json, .eco, .config), ini (.ini, .cfg, .conf), properties (.properties), keyvalue (.properties, .ini, .cfg, .conf, .txt), cvars (.cfg, .con), xml (.xml, .conf), yaml (.yml, .yaml, .txt), armacfg (.cfg), sii (.sii, .cfg), toml (.toml) or lua (.lua, .cfg)",
+          "format must be json (.json, .eco, .config), ini (.ini, .cfg, .conf), properties (.properties), keyvalue (.properties, .ini, .cfg, .conf, .txt), cvars (.cfg, .con), xml (.xml, .conf), yaml (.yml, .yaml, .txt), armacfg (.cfg), sii (.sii, .cfg), toml (.toml), lua (.lua, .cfg), unturned (.txt) or miniyaml (.yaml)",
         ),
       ]);
       expect(pointerIssues("json", "a.json", intField("/a", { max: 1.5 }))).toEqual([
@@ -2669,7 +2794,15 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       });
     }
 
-    for (const name of ["adminPassword", "apiKey", "rconPw", "sessionId"]) {
+    for (const name of [
+      "adminPassword",
+      "apiKey",
+      "rconPw",
+      "sessionId",
+      "bypass",
+      "compass",
+      "allowTrespass",
+    ]) {
       it(`refuses the secret-shaped parameter name ${name}`, () => {
         expect(paramIssues({ type: "boolean" }, name)).toEqual([
           expect.stringMatching(
@@ -3582,7 +3715,7 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
         expect(
           gameIssues({ ports: [port("game", 2001, file("a.json", "json", pointer))] }),
         ).toEqual([
-          `linuxgsm.ports.0.set.0.pointer: names "${key}", whose ${part} marks a port, address, command, file location or mod that owners may not change; point this target at the port's own field`,
+          `linuxgsm.ports.0.set.0.pointer: names "${key}", whose ${part} marks a port, address, command, code, file location, mod, admin, moderator or database that owners may not change; point this target at the port's own field`,
         ]);
       }
       // A port part elsewhere in the name isn't enough: the key's own name decides.

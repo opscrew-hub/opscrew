@@ -6,6 +6,7 @@ import {
   type JsonClient,
   jsonClient,
   OpsCrewError,
+  PoolRequestError,
   pollAction,
   RATE_LIMIT_HINT,
   type RequestFailure,
@@ -227,37 +228,6 @@ const wholeMetaSchema = z.looseObject({
 const errorBodySchema = z.looseObject({
   error: z.looseObject({ code: z.string().optional(), message: z.string().optional() }),
 });
-
-/**
- * A request Hetzner refused, or gave no clear answer to. `status` is what it answered, and is
- * absent when no answer came or it couldn't be read: a change may then have been made.
- */
-export class HetznerRequestError extends OpsCrewError {
-  readonly status?: number;
-  /** Hetzner's own code, such as `not_found`. */
-  readonly apiCode?: string;
-
-  constructor(
-    code: OpsCrewError["code"],
-    message: string,
-    options: {
-      hint?: string;
-      cause?: unknown;
-      status?: number | undefined;
-      apiCode?: string | undefined;
-    } = {},
-  ) {
-    super(code, message, options);
-    if (options.status !== undefined) this.status = options.status;
-    if (options.apiCode !== undefined) this.apiCode = options.apiCode;
-  }
-
-  /** True when Hetzner answered that it didn't do it, so nothing was changed. */
-  get refused(): boolean {
-    const { status = 0 } = this;
-    return status >= 400 && status < 500 && status !== 408;
-  }
-}
 
 // --- Client -------------------------------------------------------------------------------------
 
@@ -602,7 +572,7 @@ export class HetznerClient {
       out.push(...(body[key] as T[]));
       const { next_page: next, total_entries: total } = body.meta.pagination;
       if (page > 1 && total !== counted) {
-        throw new HetznerRequestError(
+        throw new PoolRequestError(
           "PROVIDER_ERROR",
           `Hetzner's list ${path} changed while OpsCrew read it.`,
           { hint: "Try again in a minute." },
@@ -611,7 +581,7 @@ export class HetznerClient {
       counted = total;
       if (next === page + 1) continue;
       if (next !== null || (typeof total === "number" && total !== out.length)) {
-        throw new HetznerRequestError(
+        throw new PoolRequestError(
           "PROVIDER_ERROR",
           `Hetzner's list ${path} is not whole: ${out.length} entries read${typeof total === "number" ? ` of ${total}` : ""}.`,
           { hint: "It may have changed while it was read: try again in a minute." },
@@ -628,7 +598,7 @@ export class HetznerClient {
 
   /**
    * Creates something (`POST <path>`) and returns what `schema` keeps of the answer. Sent once,
-   * except after a 429: a lost answer throws a {@link HetznerRequestError} that isn't `refused`.
+   * except after a 429: a lost answer throws a {@link PoolRequestError} that isn't `refused`.
    */
   create<S extends z.ZodType>(path: string, body: unknown, schema: S): Promise<z.infer<S>> {
     return this.#request(path, schema, {}, { method: "POST", body });
@@ -690,17 +660,13 @@ export class HetznerClient {
     });
   }
 
-  async #error(
-    failure: RequestFailure,
-    method: string,
-    path: string,
-  ): Promise<HetznerRequestError> {
+  async #error(failure: RequestFailure, method: string, path: string): Promise<PoolRequestError> {
     switch (failure.kind) {
       case "unreachable": {
         const { timedOut, cause } = failure;
         const within = `did not answer within ${durationText(this.#http.timeoutMs)}`;
         if (!failure.idempotent) {
-          return new HetznerRequestError(
+          return new PoolRequestError(
             "PROVIDER_ERROR",
             timedOut
               ? `The Hetzner Cloud API ${within} (${method} ${path}).`
@@ -712,15 +678,11 @@ export class HetznerClient {
           );
         }
         return timedOut
-          ? new HetznerRequestError(
-              "PROVIDER_ERROR",
-              `The Hetzner Cloud API ${within} (${path}).`,
-              {
-                hint: "Try again in a few minutes; check https://status.hetzner.com/ if it keeps happening.",
-                cause,
-              },
-            )
-          : new HetznerRequestError(
+          ? new PoolRequestError("PROVIDER_ERROR", `The Hetzner Cloud API ${within} (${path}).`, {
+              hint: "Try again in a few minutes; check https://status.hetzner.com/ if it keeps happening.",
+              cause,
+            })
+          : new PoolRequestError(
               "PROVIDER_ERROR",
               `Could not reach the Hetzner Cloud API (${path}).`,
               {
@@ -730,7 +692,7 @@ export class HetznerClient {
             );
       }
       case "invalid-json":
-        return new HetznerRequestError(
+        return new PoolRequestError(
           "PROVIDER_ERROR",
           `Hetzner returned invalid JSON for ${path}.`,
           {
@@ -738,7 +700,7 @@ export class HetznerClient {
           },
         );
       case "unexpected":
-        return new HetznerRequestError(
+        return new PoolRequestError(
           "PROVIDER_ERROR",
           `Hetzner returned an unexpected response for ${path}: ${failure.issues}`,
           { hint: changedApiHint("Hetzner") },
@@ -748,7 +710,7 @@ export class HetznerClient {
     }
   }
 
-  async #statusError(response: Response, path: string): Promise<HetznerRequestError> {
+  async #statusError(response: Response, path: string): Promise<PoolRequestError> {
     let apiMessage: string | undefined;
     let apiCode: string | undefined;
     try {
@@ -764,19 +726,19 @@ export class HetznerClient {
       "[REDACTED]",
     );
     if (status === 401) {
-      return new HetznerRequestError(
+      return new PoolRequestError(
         "CREDENTIALS_INVALID",
         `Hetzner rejected the API token: ${detail}`,
         { hint: this.#tokenHint, ...answered },
       );
     }
     if (status === 429) {
-      return new HetznerRequestError("PROVIDER_ERROR", `Hetzner rate limit reached: ${detail}`, {
+      return new PoolRequestError("PROVIDER_ERROR", `Hetzner rate limit reached: ${detail}`, {
         hint: RATE_LIMIT_HINT,
         ...answered,
       });
     }
-    return new HetznerRequestError(
+    return new PoolRequestError(
       "PROVIDER_ERROR",
       `Hetzner API request ${path} failed (HTTP ${status}): ${detail}`,
       { hint: statusHint(status, apiCode), ...answered },
