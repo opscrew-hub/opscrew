@@ -29,6 +29,14 @@ export interface AppMarker {
   readonly stops: readonly MarkerStops[];
 }
 
+/** What a hold stops, but for the holders {@link HOLD_STOPS} says otherwise of. */
+const HELD_STOPS = [
+  "controllers",
+  "copy-command",
+  "deploys",
+  "app-control",
+] as const satisfies readonly MarkerStops[];
+
 /** Every marker that stops something, and what it stops. */
 export const APP_MARKERS = {
   hold: {
@@ -36,7 +44,7 @@ export const APP_MARKERS = {
     means:
       "a restore, a rotation, a move or a promotion changes the app's data, or it was encrypted and the branch doesn't say so yet",
     // What each holder lets pass: {@link HOLD_STOPS}.
-    stops: ["controllers", "copy-command", "deploys", "app-control"],
+    stops: HELD_STOPS,
   },
   move: {
     file: ".move.waiting",
@@ -166,14 +174,15 @@ export type AppHold =
  * branch may still have the workflow that knows nothing of it, whose deploy would start the app
  * empty. Whatever starts the containers that are there uses the volume, so it passes, and so do the
  * deploys of a plan with encryption: the first one that finishes ends the hold.
+ * It reads no other table's property, so a bundle that doesn't use it leaves both out.
  */
 export const HOLD_STOPS = {
-  restore: APP_MARKERS.hold.stops,
-  rotation: APP_MARKERS.hold.stops,
-  move: APP_MARKERS.hold.stops,
-  promotion: APP_MARKERS.hold.stops,
+  restore: HELD_STOPS,
+  rotation: HELD_STOPS,
+  move: HELD_STOPS,
+  promotion: HELD_STOPS,
   encryption: ["controllers", "copy-command", "deploys"],
-  unknown: APP_MARKERS.hold.stops,
+  unknown: HELD_STOPS,
 } as const satisfies Record<AppHold["by"], readonly MarkerStops[]>;
 
 /**
