@@ -200,3 +200,18 @@ Conflicts for a mixed server: overcommit (PostgreSQL 2, Redis and MongoDB 1) and
 A contributor's benchmark and game-server scripts were the starting point. What they do well (a temporary
 Redis, a synced-write test, CPU steal, saved originals, zram) is kept. What an unattended run needs
 beyond them is in plan.md.
+
+## R7. What the build found (T10602, 2026-12-24)
+
+- **Debian's tools without installing them:** private apt lists, `--download-only`, then `dpkg-deb -x` into the
+  run's own folder: 43 MB to download, 126 MB unpacked, about 7 seconds. `cyclictest` needs `SYS_NICE`.
+- **In the services' own images:** `postgres` has `pgbench`; Valkey and Redis have their `*-benchmark`, and
+  Dragonfly answers to Valkey's; `mongo` has `mongosh`; Kafka's scripts load Redpanda too. `mysql:8.4` has no
+  `mysqlslap`, so MySQL and MariaDB are loaded by Debian's `sysbench`.
+- **`oha`** (MIT, 1.17.0, pinned by SHA-256 for both architectures). Its S3 signing lacks a header that Garage
+  needs, so requests are presigned. Garage stores identical blocks once, so each object is different.
+- **M-Lab's NDT 7:** the Go client publishes no binaries, so `@m-lab/ndt7` 0.1.5 (Apache-2.0, pinned) runs in the
+  pinned Node image. It takes 10 seconds each way and moves about 2.5 to 3.3 GB at 1 Gbit/s. M-Lab allows 40
+  tests a day for one client and recommends 4, asks for informed consent and publishes results with the IP
+  address.
+- **Licences of the other clients:** `nats` Apache-2.0; RabbitMQ's PerfTest MPL 2.0, GPL 2 or Apache 2.0.

@@ -548,6 +548,22 @@ description. A description adds labels, limits and help; it is never needed.
   (`text`), as in a typed entry. Hidden settings and those the format can't place are counted apart. A
   refusal is JSON too, with a stable code, the message and, for several formats, their names: no such file,
   no format reads it, several formats, no login, not a game server.
+- **FR-8987 (a missing INI section):** a patch may set a granted setting whose section isn't in the file. The
+  section goes at the end, after one blank line when the file isn't empty, with the settings of that patch.
+  A read says `missing`. This replaces the refusal for INI sections above; JSON parents stay refused.
+- **FR-8988 (a missing file):** a read of a granted file that isn't there gives each setting as `missing` and
+  `fileMissing: true`, with a revision for "no file". A patch against that revision creates the file, with
+  only the settings of the patch, in the format's plainest form and the owner and mode the game's own files
+  have. The folder must exist, reached without links and owned by the game's user; else `missing-folder`. A
+  file that appears meanwhile answers `stale-revision`. `json`, `xml` and `lua`, which need a structure
+  around a setting, are refused with `missing-file` as before. A rollback removes the created file, while it
+  is still what the agent wrote.
+- **FR-8989 (`unturned`, extension `.txt`):** `Name Value` lines and blocks `Name { … }`, also with the brace on
+  its own line, and `//` comments. A pointer is 1 to 8 names. A name without a value reads as `missing`, and a
+  patch adds the value on its line. Lists in `[ ]` are kept and can't be granted.
+- **FR-8990 (`miniyaml`, extension `.yaml`):** OpenRA's own format: `Name: Value` lines nested by tabs or by
+  four spaces, with `#` comments. A pointer is 1 to 8 names. A name repeated in its block is `ambiguous`.
+- The agent's hello announces all four, so older agents are never asked for them.
 - **SC-8912:** for one real file's shape of each format, `--allow-all` gives a plan that passes its checks,
   and every granted setting reads and patches through both agents.
 - **SC-8913:** no output, log line or file written by the command holds a value from the settings file.
