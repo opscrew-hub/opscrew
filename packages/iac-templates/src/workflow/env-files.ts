@@ -8,10 +8,12 @@ import {
   APP_SERVER,
   appCopyServers,
   type DeployPlan,
+  linuxGsmOf,
   monitoringOf,
   type PlanService,
 } from "@opscrew/plan-schema";
 import { appDir } from "../edge";
+import { hasSupportingServices } from "../runtime/linuxgsm";
 import { servicesRunningOn, standbysOn } from "../runtime/move";
 import { copyServerEnvSecrets } from "./servers";
 import {
@@ -158,7 +160,10 @@ export function maskFileScript(
 ): string {
   const envFiles =
     server === APP_SERVER
-      ? appEnvFiles(plan)
+      ? // A native game's host with nothing in Compose gets only the login (093).
+        linuxGsmOf(plan) !== undefined && !hasSupportingServices(plan)
+        ? [APP_ENV_FILE]
+        : appEnvFiles(plan)
       : [
           ...serviceEnvFiles([...servicesRunningOn(plan, server), ...standbysOn(plan, server)]),
           ...(appCopyServers(plan).includes(server) ? copyServerEnvFiles(plan, server) : []),

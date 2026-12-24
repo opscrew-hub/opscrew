@@ -36,7 +36,24 @@ export function gcpDatabaseMonthlyUsd(config: Config, region: string): number {
     config.tier === "db-f1-micro" && !ha
       ? GCP_UNIT_RATES_USD.cloudSqlMicroMonthly
       : GCP_UNIT_RATES_USD.cloudSqlDedicatedSingleMonthly;
-  return regionalUsd(base * (ha ? 2 : 1), region);
+  const more = typeof config.diskGb === "number" ? Math.max(0, config.diskGb - 10) : 0;
+  return regionalUsd(
+    (base + more * GCP_UNIT_RATES_USD.cloudSqlDiskGbMonthly) * (ha ? 2 : 1),
+    region,
+  );
+}
+
+/** The disk in GB that Cloud SQL makes the database with; a shared core takes less. */
+export function gcpDatabaseDiskGb(target: Pick<GcpTarget, "components">): number {
+  const { diskGb = 10, tier, regionalHa } = target.components.database?.config ?? {};
+  const most = (tier ?? "db-f1-micro") === "db-f1-micro" && regionalHa !== true ? 3054 : 65_536;
+  if (typeof diskGb === "number" && Number.isInteger(diskGb) && diskGb >= 10 && diskGb <= most) {
+    return diskGb;
+  }
+  throw new GcpProviderError(
+    "INVALID_INPUT",
+    `database.diskGb is ${JSON.stringify(diskGb)}, and it can only be a whole number from 10 to ${most}, in GB.`,
+  );
 }
 
 /** A cache's monthly price: its node and its replicas. */
@@ -83,6 +100,7 @@ export function requireGcpAppServices(target: GcpTarget): void {
       `database.requireTls is ${JSON.stringify(requireTls)}, and it can only be true or false.`,
     );
   }
+  gcpDatabaseDiskGb(target);
   for (const [size, sizes, set] of [
     [database?.config.tier, DATABASE_TIERS, "database.tier"],
     [cache?.config.nodeType, CACHE_NODES, "cache.nodeType"],

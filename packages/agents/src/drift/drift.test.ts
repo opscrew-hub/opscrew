@@ -1441,7 +1441,7 @@ describe("renderDriftReport", () => {
     expect(renderDriftReport({ ...clean, notes: undefined })).not.toContain(note);
   });
 
-  it("says what to use instead for a plan with web copies on demand (100, T10016)", async () => {
+  it("asks for the pool of a plan with web copies on demand (100, T10016)", async () => {
     const { deps, services } = await setup();
     const file = deps.paths.files.plan;
     await writeFile(
@@ -1449,7 +1449,7 @@ describe("renderDriftReport", () => {
       `${await readFile(file, "utf8")}scaling:\n  autoscale:\n    app: shop\n    environment: prod\n    poolMode: on-demand\n    statelessCopies: [pool-1, pool-2]\n    minCopies: 1\n    maxCopies: 3\n    triggers:\n      - { metric: cpu_percent, scaleOutAbove: 70, scaleInBelow: 25 }\n    monthlyBudgetCap: { amount: 40, currency: EUR }\n`,
     );
     await expect(runDrift(deps, { services })).rejects.toThrow(
-      /scaling\.autoscale\.poolMode: can't be "on-demand" yet.*Use "kept"/,
+      /scaling\.pool: is required with poolMode: "on-demand": name the provider and the location/,
     );
   });
 

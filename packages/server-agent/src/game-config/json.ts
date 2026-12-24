@@ -3,9 +3,10 @@
  * value's offsets; a patch replaces only the changed values' spans and adds a missing leaf after
  * its object's last member, so every other byte stays.
  */
-import { applyEdits, type Edit, type Node, type ParseError, parseTree } from "jsonc-parser";
+import { applyEdits, type Edit, type Node, parseTree, visit } from "jsonc-parser";
 import {
   type ConfigRefusal,
+  checkEscapes,
   decodeConfigText,
   encodeConfigText,
   type FieldRead,
@@ -14,9 +15,11 @@ import {
   type GameConfigField,
   isConfigRefusal,
   lineAt,
+  MAX_CONFIG_ITEMS,
   type ParsedConfig,
+  TooManyItems,
 } from "./adapter";
-import { formatGameConfigPointer, parseGameConfigPointer } from "./pointer";
+import { parseGameConfigPointer } from "./pointer";
 
 /** A parsed JSON config: its text without the byte order mark, and its tree. */
 export interface JsonConfig extends ParsedConfig {
@@ -46,29 +49,71 @@ type Located =
 
 const UNSUPPORTED: ConfigRefusal = { code: "unsupported-content" };
 
-/** True for the error a recursion too deep for the stack throws. */
-const isStackOverflow = (error: unknown): boolean => error instanceof RangeError;
+/** The most objects and arrays inside each other, the outermost included. */
+const MAX_NESTING = 200;
+
+const STRICT = { disallowComments: true, allowTrailingComma: false, allowEmptyContent: false };
+
+/** Throws {@link TooManyItems} for a run of spaces and tabs that the parser would take in pieces. */
+function checkBlanks(text: string): void {
+  let run = 0;
+  for (let at = 0; at < text.length; at++) {
+    run = text[at] === " " || text[at] === "\t" ? run + 1 : 0;
+    if (run > MAX_CONFIG_ITEMS) throw new TooManyItems();
+  }
+}
+
+/** Why the first pass over a JSON text stops: its first error, or {@link MAX_NESTING}. */
+class NotJson extends Error {
+  constructor(readonly offset: number) {
+    super("not JSON");
+  }
+}
 
 /**
- * Parses text as strict JSON: no comments, no trailing commas, nothing after the value. Nesting
- * too deep for the parser's recursion is refused on line 1.
+ * Parses text as strict JSON: no comments, no trailing commas, nothing after the value. A first
+ * pass, which keeps nothing, refuses more nesting than {@link MAX_NESTING}; more names, values,
+ * escapes or blanks in a row than the agent keeps are `too-large`.
  */
 function parseStrict(text: string): Node | ConfigRefusal {
-  const errors: ParseError[] = [];
-  let root: Node | undefined;
+  let items = 0;
+  const count = () => {
+    if (++items > MAX_CONFIG_ITEMS) throw new TooManyItems();
+  };
+  let depth = 0;
+  const open = (offset: number) => {
+    count();
+    if (++depth > MAX_NESTING) throw new NotJson(offset);
+  };
+  const close = () => {
+    depth--;
+  };
   try {
-    root = parseTree(text, errors, {
-      disallowComments: true,
-      allowTrailingComma: false,
-      allowEmptyContent: false,
-    });
+    checkEscapes(text);
+    checkBlanks(text);
+    visit(
+      text,
+      {
+        onObjectBegin: open,
+        onObjectEnd: close,
+        onObjectProperty: count,
+        onArrayBegin: open,
+        onArrayEnd: close,
+        onLiteralValue: count,
+        onError: (_error, offset) => {
+          throw new NotJson(offset);
+        },
+      },
+      STRICT,
+    );
+    return parseTree(text, [], STRICT) ?? { code: "unsupported-content", line: 1 };
   } catch (error) {
-    if (isStackOverflow(error)) return { code: "unsupported-content", line: 1 };
+    if (error instanceof TooManyItems) return { code: "too-large" };
+    if (error instanceof NotJson) {
+      return { code: "unsupported-content", line: lineAt(text, error.offset) };
+    }
     throw error;
   }
-  const first = errors[0];
-  if (first !== undefined) return { code: "unsupported-content", line: lineAt(text, first.offset) };
-  return root ?? { code: "unsupported-content", line: 1 };
 }
 
 /** The key and value nodes of an object's member. */
@@ -187,52 +232,40 @@ function addMembers(
 }
 
 /**
- * True when every value of `after` equals `before`'s byte for byte, except the values at `patched`
- * pointers and members added at their end whose pointers are in `patched`.
+ * True when every value of `after` equals `before`'s byte for byte, except the values the `patched`
+ * tokens lead to and members they add at an object's end.
  */
 function unchangedExcept(
   before: { text: string; node: Node },
   after: { text: string; node: Node },
-  path: readonly string[],
-  patched: ReadonlySet<string>,
+  patched: readonly (readonly string[])[],
 ): boolean {
-  if (patched.has(formatGameConfigPointer(path))) return true;
+  if (patched.some((tokens) => tokens.length === 0)) return true;
   const { node: a } = before;
   const { node: b } = after;
-  if (a.type !== b.type) return false;
-  if (a.type === "object" || a.type === "array") {
-    const aChildren = a.children ?? [];
-    const bChildren = b.children ?? [];
-    if (bChildren.length < aChildren.length) return false;
-    if (a.type === "array" && bChildren.length !== aChildren.length) return false;
-    return bChildren.every((bChild, index) => {
-      const aChild = aChildren[index];
-      if (a.type === "array") {
-        if (aChild === undefined) return false;
-        const next = [...path, String(index)];
-        return unchangedExcept(
-          { text: before.text, node: aChild },
-          { text: after.text, node: bChild },
-          next,
-          patched,
-        );
-      }
-      const bMember = member(bChild);
-      const next = [...path, bMember.key.value as string];
-      if (aChild === undefined) return patched.has(formatGameConfigPointer(next));
-      const aMember = member(aChild);
-      return (
-        aMember.key.value === bMember.key.value &&
-        unchangedExcept(
-          { text: before.text, node: aMember.value },
-          { text: after.text, node: bMember.value },
-          next,
-          patched,
-        )
-      );
-    });
+  if (patched.length === 0 || a.type !== "object" || b.type !== "object") {
+    return raw(before.text, a) === raw(after.text, b);
   }
-  return raw(before.text, a) === raw(after.text, b);
+  const aChildren = a.children ?? [];
+  const bChildren = b.children ?? [];
+  if (bChildren.length < aChildren.length) return false;
+  return bChildren.every((bChild, index) => {
+    const { key, value } = member(bChild);
+    const inside = patched
+      .filter(([first]) => first === key.value)
+      .map((tokens) => tokens.slice(1));
+    const aChild = aChildren[index];
+    if (aChild === undefined) return inside.some((tokens) => tokens.length === 0);
+    const aMember = member(aChild);
+    return (
+      aMember.key.value === key.value &&
+      unchangedExcept(
+        { text: before.text, node: aMember.value },
+        { text: after.text, node: value },
+        inside,
+      )
+    );
+  });
 }
 
 /** Makes the JSON adapter; tests pass {@link JsonAdapterSteps} to fault its writing step. */
@@ -301,15 +334,9 @@ export function createJsonAdapter(steps: JsonAdapterSteps = {}): GameConfigAdapt
         const read = readField(after, field);
         if (read.state !== "set" || read.value !== set.get(field.pointer)) return UNSUPPORTED;
       }
-      const patched = new Set(set.keys());
-      try {
-        const before = { text: doc.text, node: doc.root };
-        if (!unchangedExcept(before, { text, node: root }, [], patched)) return UNSUPPORTED;
-      } catch (error) {
-        // Nesting the parser took but the comparison's own recursion can't.
-        if (isStackOverflow(error)) return UNSUPPORTED;
-        throw error;
-      }
+      const patched = [...set.keys()].map(parseGameConfigPointer);
+      const before = { text: doc.text, node: doc.root };
+      if (!unchangedExcept(before, { text, node: root }, patched)) return UNSUPPORTED;
       return encodeConfigText(after);
     },
   };

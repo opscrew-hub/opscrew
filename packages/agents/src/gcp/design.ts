@@ -21,7 +21,7 @@ import {
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
-import { applyCloudChoices } from "../design/cloud-choices";
+import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
 import { withDatabaseTls } from "../design/database-tls";
 import { idleProcesses } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
@@ -30,6 +30,7 @@ import { phpSetFlags } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { designLossTexts } from "../shared/cloud-data";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import { type GcpPluginOptions, loadGcpPlugin } from "./loader";
@@ -232,7 +233,7 @@ export async function runGcpDesign(
   if (baseDesign === undefined) {
     throw new OpsCrewError("INTERNAL", `Missing designed preset "${chosenPreset}".`);
   }
-  let finalTarget = baseDesign.target;
+  let finalTarget = withKeptGuardrails(baseDesign.target, previous);
   const warnings: string[] = [...baseDesign.costTrapWarnings];
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
@@ -270,6 +271,9 @@ export async function runGcpDesign(
   });
   finalTarget = tls.target;
   warnings.push(...tls.warnings);
+  if (deployed !== undefined && previous !== undefined) {
+    warnings.push(...(await designLossTexts(deps, previous, finalTarget)));
+  }
   // Before its first provision, the app goes to the project this terminal names.
   const named = (deps.env.GOOGLE_CLOUD_PROJECT ?? deps.env.GCP_PROJECT_ID)?.trim();
   if (finalTarget.pins.projectId === undefined && named && deployed === undefined) {

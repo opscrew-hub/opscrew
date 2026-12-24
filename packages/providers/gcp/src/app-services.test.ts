@@ -67,6 +67,27 @@ const onServer = (target: GcpTarget) =>
   applyGcpOverrides(target, ["compute=compute-engine"]).target;
 
 describe("the database and cache OpsCrew makes on Google Cloud (#540)", () => {
+  it("makes the database with the disk asked for, at its price, and leaves the disk alone since", () => {
+    const { target } = design(["postgres"]);
+    const sized = (gb: number | string, from = target) =>
+      applyGcpOverrides(from, [`database.diskGb=${gb}`]).target;
+    const usd = (one: GcpTarget) => one.components.database?.monthlyCostUsd ?? 0;
+    expect(usd(sized(10))).toBe(usd(target));
+    expect(usd(sized(110)) - usd(target)).toBeCloseTo(17, 1);
+    const ha = design(["postgres"], "production-ha").target;
+    expect(usd(sized(110, ha)) - usd(ha)).toBeCloseTo(34, 1);
+    const file = render(sized(64))("database.tf") ?? "";
+    expect(file).toMatch(/disk_size\s+= 64\n/);
+    expect(file).toMatch(/ignore_changes = \[settings\[0\]\.disk_size\]/);
+    expect(render(target)("database.tf")).toMatch(/disk_size\s+= 10\n/);
+    for (const gb of ["9", "20.5", "70000", "big"]) {
+      expect(() => sized(gb)).toThrow(/diskGb is .*whole number from 10 to 65536/);
+    }
+    // Google's smallest size takes no more.
+    const lean = design(["postgres"], "lean").target;
+    expect(() => sized(4000, lean)).toThrow(/whole number from 10 to 3054/);
+  });
+
   it.each([
     ["postgres", 5432],
     ["mysql", 3306],

@@ -210,13 +210,13 @@ describe("the repository's monitoring server", () => {
     await expect(requireOwnerCopies(staging.deps, after)).resolves.toBeUndefined();
   });
 
-  it("refuses to join an owner whose plan has web copies on demand, which it may write (100)", async () => {
+  it("refuses to join an owner whose plan has web copies on demand without a pool, which it may write (100)", async () => {
     const { servers, prod, staging } = await repository();
     await addOnDemandCopies(prod.deps.paths.files.plan);
     const before = await readFile(prod.deps.paths.files.plan, "utf8");
     await expect(
       monitoringEnable(staging.deps, staging.plan, { services: servers.services() }),
-    ).rejects.toThrow(/can't be "on-demand" yet/);
+    ).rejects.toThrow(/scaling\.pool: is required/);
     expect(await readFile(prod.deps.paths.files.plan, "utf8")).toBe(before);
   });
 

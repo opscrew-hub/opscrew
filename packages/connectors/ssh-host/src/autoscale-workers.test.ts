@@ -17,6 +17,7 @@ import {
   workersOnly,
 } from "./__fixtures__/fleet";
 import { applyApproved, provision, SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
+import { desiredOf } from "./__fixtures__/on-demand-app";
 import {
   AUTOSCALE_POOL_SCRIPT_VERSION,
   AUTOSCALE_SCRIPT_VERSION,
@@ -241,6 +242,38 @@ describe("the install step with workers", () => {
       name: "HostApplyError",
       notes: ["Worker x wasn't started."],
     });
+  });
+
+  it("tells how far the try of a server on demand is while it runs", async () => {
+    const fake = new FakeHost();
+    await provision(fake);
+    const run = fake.run.bind(fake);
+    const secret = fakeSecret("github-token");
+    const lines = ["opscrew.progress=web-9 runs.", `opscrew.progress=x ${secret}`, "other"];
+    const sent: boolean[] = [];
+    fake.run = async (command, options) => {
+      const script = /# opscrew-host: (pool-rehearsal\.\w+)/.exec(command)?.[1];
+      if (script === undefined) return run(command, options);
+      sent.push(options?.onLine !== undefined);
+      if (!script.endsWith("apply")) return { stdout: "state=change\n", stderr: "", exitCode: 0 };
+      for (const line of lines) options?.onLine?.("stdout", line);
+      options?.onLine?.("stderr", "opscrew.progress=not this");
+      return { stdout: `${lines.join("\n")}\nopscrew.note=Done.\n`, stderr: "", exitCode: 0 };
+    };
+    const { steps, ...plan } = planAutoscale({
+      app: "shop",
+      desired: desiredOf([{ name: "web-9", address: "10.99.0.12", service: "app" }]),
+    });
+    const only = { ...plan, steps: steps.filter((step) => step.id === "pool-rehearsal") };
+    const said: string[] = [];
+    const onProgress = (text: string) => said.push(text);
+    expect(await applyApproved(fake, only, { onProgress })).toMatchObject({
+      applied: ["pool-rehearsal"],
+      notes: ["Done."],
+    });
+    expect(said).toEqual(["web-9 runs.", expect.stringMatching(/^x (?!.*opscrew)/)]);
+    expect(said.join()).not.toContain(secret);
+    expect(sent).toEqual([false, true, false]);
   });
 
   it("keeps no log of what a backlog command prints", () => {

@@ -102,6 +102,7 @@ export {
   AutoscaleInstallParamsSchema,
   AutoscaleRemoveParamsSchema,
   autoscaleControllersDir,
+  autoscaleCredentialDisclosure,
   autoscaleFileHashes,
   autoscaleRecipePath,
   autoscaleRecipeText,
@@ -733,6 +734,14 @@ export {
   withMailcowSnapshots,
 } from "./mailcow-data";
 export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
+export {
+  type NativeGameAction,
+  type NativeGameState,
+  nativeGameCommand,
+  nativeGameUnitScripts,
+  readNativeGame,
+  setNativeGame,
+} from "./native-game-unit";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";
 export { networkFileHashes, networkFilterFileHashes, networkUfwRules } from "./network-files";
 export {
@@ -776,12 +785,14 @@ export {
   POOL_GONE_FILE,
   poolControllerStep,
   poolDropInPath,
+  poolDropInText,
   poolRecipePath,
   poolRecipeText,
   poolTimer,
   renderPoolScript,
 } from "./pool-controller";
 export { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
+export { hasPoolRelease, poolRehearsed, rehearsalOf } from "./pool-rehearsal";
 export {
   hasPoolProgram,
   POOL_EMPTIED_TEXT,

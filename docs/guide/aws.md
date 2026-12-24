@@ -75,6 +75,14 @@ brings its own compute. An app that is deployed also stays on its compute, with 
 give `--set compute=<compute>` or another `--option`: design says which compute it would pick now.
 Moving deletes the service that runs, with its address, once you approve that plan.
 
+**What a change deletes is said twice.** `design` compares its choice with what is deployed, and warns
+in each run when AWS would delete the app's database, cache, bucket or server for it, or make the
+database anew: for MySQL instead of PostgreSQL, or to encrypt it. The approval of `provision`, and
+`provision --plan-only`, name each of them from the plan itself, whatever caused it. A database made
+anew starts empty, and OpsCrew sets its password again. That needs the computer that set the app up,
+or its values from `npx opscrew secrets restore`: without them, that `provision` stops before the
+approval.
+
 **A deployed app stays in its region and its AWS account,** where its network and data are. OpsCrew
 can't move it to another one yet: `design` refuses `--set region=<region>`, and `provision` (also with
 `--plan-only`), `rotate`, `snapshot` and `destroy` stop before anything else when the plan or the
@@ -101,6 +109,10 @@ variables.
   restart. A database that an earlier OpsCrew made stays as it is: to change it, attach a parameter
   group with `rds.force_ssl` (PostgreSQL) or `require_secure_transport` (MySQL) in the AWS console
   and restart it.
+- **Its disk has 20 GB**, or what `npx opscrew design --set database.storageGb=<GB>` asks for before
+  OpsCrew makes the database. Later, enlarge it in the RDS console (Modify, then Allocated storage),
+  while the app runs, or turn on its storage autoscaling there: OpsCrew leaves both alone, and
+  `design` refuses another size. AWS can't make a disk smaller.
 - **A MySQL database runs 8.4**, whose sign-in (`caching_sha2_password`) needs TLS or the server's
   RSA key. Drivers get the key by themselves (PHP's from 7.4.4, Go's, Elixir's MyXQL, Ruby's
   `trilogy` from 2.11) or use TLS when the server has it (mysqlclient, Ruby's `mysql2`,
@@ -150,7 +162,8 @@ OpenTofu plan and blocks unsafe configurations:
 - **No wildcard IAM or OIDC trust (`aws-iam-least-privilege`, `aws-oidc-strict-sub`):** refuses `*`
   actions/resources and wildcard `sub` claims.
 - **Private encrypted databases (`aws-rds-private`):** refuses `publicly_accessible = true` unless
-  you record an explicit guardrail exception in `opscrew/plan.yaml`.
+  you record an explicit guardrail exception in `opscrew/plan.yaml`. A later `design` keeps the
+  guardrails you took off, with your reasons.
 - **Encrypted private storage (`aws-storage-encrypted-private`):** requires S3 Block Public Access
   and server-side encryption on every bucket.
 - **Zero secrets in Terraform state (`aws-no-secret-in-state`):** OpenTofu creates only empty
@@ -571,7 +584,9 @@ removed if your code still reads it.
 before it changes anything and names it; set `optional: true` on a variable the app can do without.
 The approval lists the names it will write, and the next run writes only what changed. A run that
 stopped between the apply and the values is finished by the next one. On a computer that has none of
-the values, those AWS already has stay as they are.
+the values, those AWS already has stay as they are. EC2 + Compose is the exception: OpsCrew can't read
+the values on the server, so without this computer's record of them `provision` stops, names those it would
+have to make up, and tells you to bring the record with `npx opscrew secrets restore`.
 
 OpsCrew writes the values after you approve the infrastructure plan, straight to AWS, never into the
 HCL, the OpenTofu state or the workflow:
@@ -581,6 +596,15 @@ HCL, the OpenTofu state or the workflow:
 - **Secrets Manager** (`secrets-manager-bundle`, on `production-ha`): one JSON secret
   `opscrew/<app>/<environment>/app-env` holding them all, one key each. OpsCrew changes
   only the keys of this run's values and keeps the others.
+
+**The values move with the app.** After `design` chose the other store, or moved the app to EC2 + Compose,
+`provision` takes along what the store has now, also a value that you rotated on another computer. Only a
+value that you give in your terminal or your values file goes before it. The approval names what moves, the
+Secrets Manager secret when the apply deletes it, and each value in the old store that `app.env` doesn't
+list, which stays behind. When AWS doesn't show OpsCrew the old store's values, or the new store doesn't take
+one, `provision` stops before it plans anything. `rotate` waits until that `provision` is through. AWS keeps a
+deleted secret for 30 days and takes no new one of the same name until then, so an app that left Secrets
+Manager can't go back sooner.
 
 Choose with `--set secrets.service=ssm-parameter-store-standard` or `secrets-manager-bundle`. Each
 compute receives them in its own way:
@@ -615,6 +639,10 @@ the running app's variables with those and names what differs, never a value. On
 On Lambda, `provision` stops for each variable you set, because the apply would remove it from the
 function and OpsCrew can't give it back as a variable: put its value in the store and have the app
 read it there.
+
+When the app moves to EC2 + Compose, `provision` keeps what you set on the old service, as it does with the
+store's values: on this computer before the apply, then in `OPSCREW_APP_ENV`. When the app moves from there
+to a store, `provision` takes the values from this computer's record.
 
 For this, the credentials in your terminal need `ecs:DescribeServices` and
 `ecs:DescribeTaskDefinition`, `lightsail:GetContainerServices` or `lambda:GetFunctionConfiguration`,

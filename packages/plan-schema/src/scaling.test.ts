@@ -724,7 +724,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     });
   });
 
-  it("refuses scaling.autoscale for undeclared copy, stateful copy, an unmeasured metric, servers on demand, provider LB, or app/env mismatch", async () => {
+  it("refuses scaling.autoscale for undeclared copy, stateful copy, an unmeasured metric, servers on demand without a pool, provider LB, or app/env mismatch", async () => {
     const plan = await basePlan();
     const multiCopy = {
       ...plan,
@@ -794,10 +794,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       },
     });
     expect(onDemand.error?.issues.map(({ path, message }) => [path.join("."), message])).toEqual([
-      [
-        "scaling.autoscale.poolMode",
-        'can\'t be "on-demand" yet: OpsCrew can\'t create servers for web copies. Use "kept", with statelessCopies on servers from app.servers, or remove scaling.autoscale',
-      ],
+      ["scaling.pool", expect.stringMatching(/^is required with poolMode: "on-demand"/)],
     ]);
 
     expect(() =>

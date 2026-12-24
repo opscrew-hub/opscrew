@@ -4,12 +4,12 @@
  * it. `opscrew design` compares the infrastructure's state with its own choice, and the approval
  * takes it from the engine's plan.
  */
-import path from "node:path";
 import type { PlanSummary } from "@opscrew/contracts";
-import { listText, readTextIfExists } from "@opscrew/core";
+import { listText } from "@opscrew/core";
 import type { AzureComputeKind, AzureTarget, DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { deployedResources } from "../shared/managed-place";
 import type { LoadedAzurePlugin } from "./loader";
 
 /** What an app on Azure is made of, as far as losing it means something. */
@@ -62,7 +62,7 @@ export const KEPT_SETTINGS = [
 interface Held {
   readonly type: string;
   readonly name: string;
-  readonly values: unknown;
+  readonly attributes: unknown;
 }
 
 const COMPUTE_TYPES: Readonly<Record<string, AzureComputeKind>> = {
@@ -206,16 +206,16 @@ function partsOf(resources: readonly Held[], to?: AzureComputeKind): AzureParts 
   let database: string | undefined;
   let subnet: Values | undefined;
   let own = false;
-  for (const { type, name, values } of resources) {
+  for (const { type, name, attributes } of resources) {
     const kind = COMPUTE_TYPES[type];
     if (type === "azurerm_virtual_network") own = true;
-    if (type === "azurerm_subnet" && name === "app") subnet = valuesOf(values);
+    if (type === "azurerm_subnet" && name === "app") subnet = valuesOf(attributes);
     const part = partOf({ type, name });
     if (kind !== undefined && kind !== compute) continue;
     if (type === "azurerm_service_plan" && compute !== "app-service") continue;
     if (type === "azurerm_postgresql_flexible_server") database = "flexible-postgres";
     if (type === "azurerm_mysql_flexible_server") database = "flexible-mysql";
-    const known = valuesOf(values);
+    const known = valuesOf(attributes);
     if (part !== undefined) {
       has.add(part);
       const named = NAMES[type];
@@ -276,17 +276,6 @@ export function partsOfTarget(
   };
 }
 
-const StateSchema = z.looseObject({
-  resources: z.array(
-    z.looseObject({
-      mode: z.string().optional(),
-      type: z.string(),
-      name: z.string(),
-      instances: z.array(z.looseObject({ attributes: z.unknown() })).default(() => []),
-    }),
-  ),
-});
-
 /**
  * What the infrastructure's state says is deployed: `plan`'s own values may be of a later design.
  * `undefined` when it can't say (an encrypted state, or nothing of Azure's in it).
@@ -296,22 +285,7 @@ export async function deployedParts(
   plan: Pick<DeployPlan, "infra">,
   to?: AzureComputeKind,
 ): Promise<AzureParts | undefined> {
-  const file = path.join(deps.paths.root, plan.infra.dir, "terraform.tfstate");
-  const text = await readTextIfExists(file);
-  if (text === undefined) return undefined;
-  let json: unknown;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-  const state = StateSchema.safeParse(json);
-  if (!state.success) return undefined;
-  const resources = state.data.resources
-    .filter(({ mode }) => mode !== "data")
-    .flatMap(({ type, name, instances }) =>
-      instances.map(({ attributes }) => ({ type, name, values: attributes })),
-    );
+  const resources = await deployedResources(deps.paths, plan);
   const parts = partsOf(resources, to);
   return parts.has.size === 0 ? undefined : parts;
 }
@@ -614,14 +588,14 @@ export function plannedChanges(
   const at = (side: "before" | "after", actions: readonly string[]) => {
     const known = resources.filter((one) => one[side] !== undefined && one[side] !== null);
     return [
-      ...known.map((one) => ({ type: one.type, name: one.name, values: one[side] })),
+      ...known.map((one) => ({ type: one.type, name: one.name, attributes: one[side] })),
       // Also one whose values the plan's JSON doesn't have.
       ...plan.changes
         .filter(
           ({ address, action }) =>
             actions.includes(action) && !known.some((one) => one.address === address),
         )
-        .map(({ type, name }) => ({ type, name, values: {} })),
+        .map(({ type, name }) => ({ type, name, attributes: {} })),
     ];
   };
   const gets = partsOf(at("after", ["create", "replace", "update"]));
@@ -637,11 +611,3 @@ export function plannedChanges(
     refused: refusedStandby(had, gets, deleted),
   };
 }
-
-/** Whether `plan` makes the database's server, for the first time or anew. */
-export const makesDatabase = ({ changes }: Pick<PlanSummary, "changes">): boolean =>
-  changes.some(
-    ({ type, action }) =>
-      /^azurerm_(?:postgresql|mysql)_flexible_server$/.test(type) &&
-      (action === "create" || action === "replace"),
-  );

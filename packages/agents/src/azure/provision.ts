@@ -68,13 +68,7 @@ import {
 } from "../shared/managed-dns";
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { managedAddresses } from "../shared/managed-services";
-import {
-  deletedParts,
-  deployedParts,
-  makesDatabase,
-  partsOfTarget,
-  plannedChanges,
-} from "./deployed";
+import { deletedParts, deployedParts, partsOfTarget, plannedChanges } from "./deployed";
 import {
   type AzurePluginOptions,
   azureEngineEnv,
@@ -530,7 +524,7 @@ export async function runAzureProvision(
     // asked and applied even when it changes nothing. The binding's round has none left to write.
     const earlier = await options.engine.output(infraDir, { env: deps.env });
     // A new server has a first password that nobody knows, also where the app's stays the same.
-    if (!binding && makesDatabase(planSummary)) values.newDatabase?.();
+    if (options.planOnly !== true) values.newDatabase?.(planSummary.changes);
     const nothing =
       planChangesNothing(planSummary) && (binding || !(await hasManagedValues(values, earlier)));
     const lost = changes.join(" ");

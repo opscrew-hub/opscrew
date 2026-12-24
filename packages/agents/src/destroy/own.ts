@@ -36,6 +36,7 @@ import {
   type DeployPlan,
   giteaOf,
   headscaleOf,
+  servicesOn,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
@@ -162,6 +163,8 @@ import {
   droppedSnapshots,
   type EarlierSnapshots,
   earlierSnapshotsLines,
+  extraDataLoss,
+  extraOwnData,
   extraOwnServers,
   extraProtectionVars,
   extraServersRemaining,
@@ -371,11 +374,19 @@ function createdWords(created: CreatedTarget, name: string): CreatedWords {
 
 /**
  * What deleting the created server deletes with it, for the warning before the typed name; for a
- * server OpsCrew adopted, that it stays on its disk until the server is cancelled.
+ * server OpsCrew adopted, that it stays on its disk until the server is cancelled. Only what is on
+ * that server: with `deleteData`, the data on the user's own extra servers is named after it.
  */
-function createdDataLoss(plan: DeployPlan, vm: CreatedWords): string {
+export function createdDataLoss(plan: DeployPlan, vm: CreatedWords, deleteData: boolean): string {
+  const here = createdServerLoss(plan, vm);
+  const extra = deleteData ? extraDataLoss(plan) : undefined;
+  return extra === undefined ? here : `${here} ${extra}`;
+}
+
+/** {@link createdDataLoss} of the created server alone. */
+function createdServerLoss(plan: DeployPlan, vm: CreatedWords): string {
   const lost = [
-    ...serverData(plan),
+    ...serverData({ ...plan, services: servicesOn(plan, APP_SERVER) }),
     `everything the app stored in ${appDirs(plan.app.name).data} and in its Docker volumes`,
   ];
   if (vm.released) {
@@ -607,7 +618,7 @@ function dataLoss(plan: DeployPlan, facts: HostFacts): string {
   // Every component's data: the named volumes (Kafka's, Redpanda's, SQLite's, the kept folder's)
   // and the data folders alike, since the teardown removes the app's whole Compose project and
   // folder.
-  const lost = serverData(plan);
+  const lost = serverData({ ...plan, services: servicesOn(plan, APP_SERVER) });
   lost.push(
     `everything the app stored in ${appDirs(plan.app.name).data} and in its Docker volumes`,
   );
@@ -642,11 +653,14 @@ function dataLoss(plan: DeployPlan, facts: HostFacts): string {
       `self-hosted Headscale's SQLite database and Noise private key (${headscaleOf(plan)?.hostname})`,
     );
   }
+  // The services' data on the user's extra servers, each named with its server.
+  const extra = extraOwnData(plan);
+  lost.push(...extra);
   const undone =
     snapshots === undefined
       ? "OpsCrew takes no snapshot of your own server"
       : "The app's snapshots go with it";
-  return `Removing the app also deletes its data on your server: ${listText(lost)}.${offsiteCopiesStay(plan)} ${undone}, so this cannot be undone unless you have your own backup.`;
+  return `Removing the app also deletes its data on your ${extra.length === 0 ? "server" : "servers"}: ${listText(lost)}.${offsiteCopiesStay(plan)} ${undone}, so this cannot be undone unless you have your own backup.`;
 }
 
 /** `docker volume rm` for every volume of the Compose project `project`. */
@@ -1169,11 +1183,15 @@ export async function destroyOwnServer(
   const dataWarning =
     vm !== undefined
       ? gone
-        ? undefined
-        : createdDataLoss(plan, vm)
+        ? deleteData === true
+          ? extraDataLoss(plan)
+          : undefined
+        : createdDataLoss(plan, vm, deleteData === true)
       : deleteData && facts !== undefined && hasData
         ? dataLoss(plan, facts)
-        : undefined;
+        : deleteData && removeApp
+          ? extraDataLoss(plan)
+          : undefined;
   /** The created server's resources the teardown deletes (none for any other server). */
   const vmChanges =
     vm === undefined ? [] : resources.filter((change) => change.address.startsWith(CREATED_MODULE));

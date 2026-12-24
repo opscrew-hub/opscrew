@@ -71,6 +71,13 @@ import {
   nativeAgentRemovalStep,
 } from "./native-game-agent";
 import { type HostPrivilege, readAsRoot } from "./privilege";
+import {
+  holdPath,
+  removeRestoreGuard,
+  restoreGuardThere,
+  restoreHolds,
+  verifyNoRestoreGuard,
+} from "./restore-guard";
 import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION } from "./shell";
 import type { StepScripts } from "./steps";
 import {
@@ -1200,7 +1207,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
         "linuxgsm.remove.check",
         scriptParams,
         `${UFW_RULES_FUNCTION}
-if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$PORTS_HELPER_PATH" ] && [ ! -e "$ENV_PATH" ] && [ -z "$(ufw_rules own)" ]; then
+if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && ! ${restoreGuardThere(linuxGsmUnitPath(app))} && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$PORTS_HELPER_PATH" ] && [ ! -e "$ENV_PATH" ] && [ -z "$(ufw_rules own)" ]; then
   if [ "$PURGE_DATA" != "1" ] || { [ ! -e "$HOME_DIR" ] && ! id -u "$GAME_USER" >/dev/null 2>&1; }; then
     echo state=in-place
     exit 0
@@ -1225,6 +1232,8 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 # The ports helper, the agent files and the empty environment file of older versions go too.
 rm -f "$UNIT_PATH" "$JOURNAL_HELPER_PATH" "$JOURNAL_SUDOERS_PATH" "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH" "$PORTS_HELPER_PATH" "$ENV_PATH"
+# So does the drop-in a restore left beside the unit, with its folder when nothing else is there.
+${removeRestoreGuard(linuxGsmUnitPath(app))}
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload >/dev/null 2>&1 || true
 fi
@@ -1267,6 +1276,7 @@ ${linuxGsmUfwVerify(parsed.data.retainPorts !== undefined)}
 [ ! -e "$PORTS_HELPER_PATH" ] || fail "Ports helper $PORTS_HELPER_PATH still exists." 5
 ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null || fail "Service $UNIT_NAME still runs." 5
 [ ! -e "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH still exists." 5
+${verifyNoRestoreGuard(linuxGsmUnitPath(app))}
 [ ! -e "$JOURNAL_HELPER_PATH" ] || fail "Journal helper $JOURNAL_HELPER_PATH still exists." 5
 [ ! -e "$JOURNAL_SUDOERS_PATH" ] || fail "Journal sudoers file $JOURNAL_SUDOERS_PATH still exists." 5
 [ ! -e "$SUDOERS_PATH" ] || fail "Sudoers file $SUDOERS_PATH still exists." 5
@@ -1771,6 +1781,9 @@ if [ "$SEPARATE_AGENT" != "1" ]; then
   rm -f "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH"
 fi
 
+# A restore's drop-in keeps the game stopped only while a restore holds the app: a stale one goes.
+${restoreHolds(data.app)} || ${removeRestoreGuard(linuxGsmUnitPath(data.app))}
+
 ${ports.applyUfw}systemctl daemon-reload
 systemctl enable --now "$UNIT_NAME" || fail "Could not start $UNIT_NAME. Check its journal and retry."`,
     ),
@@ -1793,7 +1806,11 @@ actual_lgsm=$(lgsm_sha)
 [ "$actual_lgsm" = "$LINUXGSM_SHA" ] || fail "linuxgsm.sh SHA-256 mismatch (\${actual_lgsm:-unreadable} != $LINUXGSM_SHA)." 5
 [ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] || fail "LinuxGSM server script $SCRIPT_PATH is missing." 5
 game_ready || fail "LinuxGSM game files are missing or incomplete. Check $HOME_DIR/log and retry." 5${seedVerifyLine}
-systemctl is-active --quiet "$UNIT_NAME" || fail "$UNIT_NAME is not running. Check its journal and retry." 5
+if ! systemctl is-active --quiet "$UNIT_NAME"; then
+  ! ${restoreHolds(data.app)} ||
+    fail "$UNIT_NAME is not running: a restore holds the app, so the game stays stopped until its data is back. Wait until that restore ends, or finish it with opscrew restore <id> --allow-other-version (${holdPath(data.app)} on the server names each snapshot that has to go back), then run the command again." 5
+  fail "$UNIT_NAME is not running. Check its journal and retry." 5
+fi
 [ -f "$UNIT_PATH" ] && [ ! -L "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH is missing." 5
 actual_unit=$(sha256sum "$UNIT_PATH" | awk '{print $1}')
 [ "$actual_unit" = "$UNIT_SHA" ] || fail "Systemd unit SHA-256 mismatch ($actual_unit != $UNIT_SHA)." 5

@@ -507,16 +507,25 @@ granted in one go, and the approved plan still names each one. The safety model 
 
 - **The file is read over the command's own SSH login** and taken apart on the user's computer by the same
   adapters, which get a `list()` beside `read` and `patch`. The agents' scripts don't change for it.
-- **T8919 checks which login may read the file** natively, where it belongs to the game's user. It uses a path
-  that commands already have; a new sudo rule needs the lead first. For servers at a cloud provider it should
-  work with what the app's recovery copy holds (the deploy key and the known host keys), since the hosted
-  dashboard runs it that way. If only an admin's login can read the file, the lead hears it first and tells
-  the dashboard on #565.
+- **The login is the app's deploy login** (checked 2026-12-24). It reads the file in a one-shot container that has
+  no network, no capabilities and a read-only mount, and runs as the game's own user, so it reads what that
+  user can read and nothing else. `drift` already looks at native servers with a container of the same pinned
+  image. No sudo rule and no right of the agent is added. The recovery copy holds the deploy key and the known
+  host keys, so the hosted dashboard can run it for servers at a cloud provider. A Docker game without
+  `gameServer.agent` is refused. A server behind a tunnel uses the admin's login, as `drift` does.
 - **Not as requests to the agent** (`files` and `outline`, the dashboard's second proposal). The agent would
   gain a standing right to look into files no plan names, for a list that is made once per game. The runs
   that make and apply the plan have an SSH login anyway.
 - **No values in the list.** An unknown game may keep a secret under a harmless name. The owner sees values
   after granting, where the agent's checks for sensitive values apply.
+
+### D18. Empty and missing files (#565)
+
+The ADR's third amendment of 2026-12-24 allows both. The new file is written as every patch is, to a
+temporary name, and put in place with a link that fails when the name exists, so no file is ever replaced.
+Which formats can start from nothing is a property of the adapter. The bundled editor has a size limit
+(192 KiB, about 178 used). If the two formats don't fit, the builder shrinks what is there first and asks
+the lead before raising the limit.
 
 ## Shared files
 

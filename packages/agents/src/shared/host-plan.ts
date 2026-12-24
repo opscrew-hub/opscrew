@@ -400,6 +400,7 @@ export async function applyApprovedHostPlan(
       ...(step.runnerToken !== undefined ? { runnerToken: step.runnerToken } : {}),
       ...(step.platformRunner !== undefined ? { platformRunner: step.platformRunner } : {}),
       verifyLogin: step.verifyLogin,
+      onProgress: (text) => deps.reporter.info(text),
       version: deps.version,
       now: () => deps.clock.now(),
     });

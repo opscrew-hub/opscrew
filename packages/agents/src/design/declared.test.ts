@@ -810,6 +810,78 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       });
     });
 
+    it.each([
+      ["rcon", { rcon: { port: 25575, passwordVar: "RCON_PASSWORD" } }],
+      ["attach", {}],
+      [undefined, {}],
+    ] as const)(
+      "gives an agent that comes from Docker with console %s the native console, without its RCON (FR-8967)",
+      async (console, rcon) => {
+        const { deps, design } = await nativeDesigns();
+        await writeDeclared(deps.paths.files.declared, JSON.stringify({ schemaVersion: 1 }));
+        const { plan } = await runDesign(deps, { catalog: euCatalog() });
+        const docker = {
+          enabled: true,
+          dataDir: "island",
+          appDataPath: "/island",
+          allowedActions: ["status" as const, "console-command" as const],
+          ...(console === undefined ? {} : { console }),
+          ...rcon,
+        };
+        await writeArtifact("plan", deps.paths.files.plan, {
+          ...plan,
+          deploy: { ...plan.deploy, strategy: "recreate" },
+          gameServer: { runtime: "docker", agent: docker } as typeof plan.gameServer,
+        });
+        const moved = await design([FILE]);
+        const { rcon: _rcon, ...kept } = docker as typeof docker & { rcon?: unknown };
+        expect(moved.gameServer?.agent).toEqual({
+          ...kept,
+          console: "linuxgsm",
+          allowedActions: ["status", "console-command", "config-edit"],
+          writableConfigs: [FILE],
+        });
+        expect(moved.app.env.map(({ name }) => name)).not.toContain("RCON_PASSWORD");
+      },
+    );
+
+    it("keeps RCON with a dialect, which serves controls natively too (FR-8967)", async () => {
+      const { deps, design } = await nativeDesigns();
+      await writeDeclared(deps.paths.files.declared, JSON.stringify({ schemaVersion: 1 }));
+      const { plan } = await runDesign(deps, { catalog: euCatalog() });
+      const rcon = {
+        port: 19999,
+        passwordVar: "RCON_PASSWORD",
+        protocol: "bercon" as const,
+        dialect: "arma-reforger" as const,
+      };
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...plan,
+        deploy: { ...plan.deploy, strategy: "recreate" },
+        gameServer: {
+          runtime: "docker",
+          agent: { ...AGENT, console: "attach", rcon },
+        } as typeof plan.gameServer,
+      });
+      // Valheim has no such dialect: the plan's own rule refuses it, naming what to do.
+      await expect(design([FILE])).rejects.toThrow(
+        /only for linuxgsm\.serverScript: armarserver.*remove rcon/,
+      );
+      await writeDeclared(
+        deps.paths.files.declared,
+        JSON.stringify({
+          schemaVersion: 1,
+          game: {
+            runtime: "linuxgsm",
+            linuxgsm: { serverScript: "armarserver" },
+            writableConfigs: [FILE],
+          },
+        }),
+      );
+      const moved = (await runDesign(deps, { catalog: euCatalog() })).plan;
+      expect(moved.gameServer?.agent).toMatchObject({ console: "linuxgsm", rcon });
+    });
+
     it("refuses grants the plan or the native agent can't take, leaving plan.yaml as it was", async () => {
       const { deps, design, planWith } = await nativeDesigns();
       await planWith(AGENT);

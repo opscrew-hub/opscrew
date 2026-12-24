@@ -8,13 +8,15 @@
  * A run that stops between the apply and the store is finished by the next one: a value that isn't
  * in OpsCrew's record of what it wrote is written again, and `DATABASE_URL` with the password first.
  */
+import { resolve } from "node:path";
 import type {
   ManagedCloudAppServices,
   ManagedCloudConnector,
   ManagedCloudProviderDefinition,
   ManagedCloudSecretWrite,
+  PlanSummary,
 } from "@opscrew/contracts";
-import { canonicalJson, errorText, listText, OpsCrewError } from "@opscrew/core";
+import { canonicalJson, errorText, listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { isBuildValue, serviceUrlKind } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -31,9 +33,11 @@ import {
   appEnvText,
   assembleAppEnv,
   choosingSettingValue,
+  parseDotenv,
   splitSettingOf,
 } from "../shared/app-env";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import { makesDatabase, replacesDatabase } from "../shared/cloud-data";
 import { readValidJson } from "../shared/files";
 import { writeManagedSecrets } from "../shared/managed-cloud";
 import {
@@ -103,22 +107,28 @@ export interface ManagedValues {
     options?: { recordOnly?: boolean },
   ): Promise<ManagedChanges>;
   /**
-   * The plan makes the database's server, for the first time or anew: OpsCrew sets the password on it
-   * whatever its record says of the one before. The record on this computer changes with `keep`, once
-   * the plan is approved, so a run that stops halfway is finished by the next one.
-   */
-  newDatabase?(): void;
-  /**
    * After the approval and before the apply, which may delete the service that alone has them: keeps
    * the values that move from it on this computer, for the run after one that stops halfway.
    */
   keep(): Promise<void>;
+  /**
+   * The values the running app has already, for an app that leaves where they are: after
+   * {@link keep}, they can go to the new store before the apply takes the old one.
+   */
+  current?(outputs: Readonly<Record<string, unknown>>): Promise<ManagedValue[]>;
   /** Keeps `written` as what the store holds. */
   record(written: readonly ManagedValue[]): Promise<void>;
   /** The services of the plan whose place one of the user's own keeps. */
   readonly own?: readonly OwnService[];
   /** Of the plan's services: whether the app gets its address, for {@link storeManagedValues}. */
   readonly connected?: Readonly<Partial<Record<ManagedService, boolean>>>;
+  /**
+   * Before the approval, with the plan's changes: where they make the app's database, for the first
+   * time or anew, OpsCrew sets its password on it, whatever the record says of the one before. The
+   * record on this computer changes with `keep`, so the next run finishes one that stops halfway.
+   * @throws OpsCrewError `PHASE_PRECONDITION` when only the cloud's store has the password.
+   */
+  newDatabase?(changes: PlanSummary["changes"]): void;
   /** What else the approval says of the app's values. */
   readonly notes?: readonly string[];
   /** All of the app's settings, for a host whose deploy workflow writes them there. */
@@ -145,6 +155,19 @@ export function tooLong(
     : { text: `${long.name} is longer than the ${bytes / 1024} KB that ${store} takes`, hint };
 }
 
+/** A store, or a server, that the app's values leave. */
+export interface LeftPlace {
+  /** What it has, as far as OpsCrew can read it. */
+  values: readonly ManagedValue[];
+  /** Both in a sentence: `SSM Parameter Store`. */
+  from: string;
+  to: string;
+  /** What becomes of the old place. */
+  after: string;
+  /** Only this computer's record can say what it has. */
+  server?: true;
+}
+
 export interface GatherManagedValues {
   plan: DeployPlan;
   plugin: Pick<ManagedCloudProviderDefinition, "displayName" | "appServices">;
@@ -161,6 +184,16 @@ export interface GatherManagedValues {
    * one the app uses.
    */
   unread?: (names: readonly string[]) => Promise<boolean>;
+  /**
+   * Where the app has its values now, when they go elsewhere with this run: all of them go, whatever
+   * the new store has from before.
+   */
+  leaves?: LeftPlace;
+  /**
+   * What says that the running app has `names` where nothing here can read them. Without a record on
+   * this computer, provision then stops instead of making up another value for one.
+   */
+  unreadable?: (names: readonly string[]) => string;
   /** Where the app runs now, for the values that are only there. */
   runs?: { computeKind: string; workers?: readonly string[] };
   /** What it has there: none of the plan's variables may get lost, or replaced without a word. */
@@ -207,10 +240,37 @@ export function hostValues(values: ManagedValues): ManagedValues {
         ...(deployed === undefined ? {} : { deployed }),
       };
     },
-    keep: async () => undefined,
     record: async () => undefined,
   };
 }
+
+/** Without a domain now, one there is OpsCrew's own, with the domain before. */
+const FORMER_DOMAIN = "DEFAULT_URI";
+
+/**
+ * Records `values`, which the running app has, as the app's. What this computer generated for one
+ * of them goes: from then on that says which of the recorded values OpsCrew made up itself.
+ */
+async function takeOver(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  values: readonly ManagedValue[],
+): Promise<RecordedValues | undefined> {
+  if (values.length === 0) return readAppValues(deps);
+  const record = await recordManagedValues(deps, plan, values);
+  const names = new Set(values.map(({ name }) => name));
+  const { env = {} } = (await generatedValues(deps)) ?? {};
+  if (Object.keys(env).some((name) => names.has(name))) {
+    await changeGenerated(deps, (kept) => ({
+      ...kept,
+      env: Object.fromEntries(Object.entries(env).filter(([name]) => !names.has(name))),
+    }));
+  }
+  return record;
+}
+
+const generatedValues = (deps: Pick<PhaseDeps, "paths">) =>
+  readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
 
 /**
  * Stops a computer that would give the database of a host's app a password of its own, while the
@@ -232,9 +292,28 @@ async function requireDatabasePassword(
   );
 }
 
+/** Keeps `password` as the database's, where provision reads it. */
+export function keepDatabasePassword(
+  deps: PhaseDeps,
+  engine: "postgres" | "mysql",
+  password: string,
+): Promise<void> {
+  return changeGenerated(deps, (values) =>
+    engine === "postgres"
+      ? { ...values, dbPassword: password }
+      : {
+          ...values,
+          services: {
+            ...values.services,
+            [MANAGED_DATABASE]: { ...values.services?.[MANAGED_DATABASE], password },
+          },
+        },
+  );
+}
+
 /** Whether this computer gathered the app's values before: it has a record, or generated some. */
 export async function hasGatheredValues(deps: PhaseDeps): Promise<boolean> {
-  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  const kept = await generatedValues(deps);
   return (
     kept?.env !== undefined ||
     (await databasePassword(deps)) !== undefined ||
@@ -244,7 +323,7 @@ export async function hasGatheredValues(deps: PhaseDeps): Promise<boolean> {
 
 /** The database's password as this computer keeps it, if it does. */
 async function databasePassword(deps: PhaseDeps): Promise<string | undefined> {
-  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  const kept = await generatedValues(deps);
   return kept?.dbPassword ?? kept?.services?.[MANAGED_DATABASE]?.password;
 }
 
@@ -285,13 +364,52 @@ export function managedBuildInputs(
 }
 
 /** The plan's variables the store holds: neither the build's, nor `PORT`, nor a plain setting. */
-function storeVariables(plan: DeployPlan) {
+export function storeVariables(plan: DeployPlan) {
   const settings = managedAppEnv(plan);
   return plan.app.env.filter(
     (variable) =>
       variable.name !== "PORT" &&
       !isBuildValue(variable) &&
       !Object.hasOwn(settings, variable.name),
+  );
+}
+
+/** The variables that the values file of a script gives. */
+async function valuesFileNames(deps: PhaseDeps): Promise<ReadonlySet<string>> {
+  const named = deps.interactive ? undefined : deps.env.OPSCREW_APP_ENV_FILE?.trim();
+  if (!named) return new Set();
+  const text = await readTextIfExists(resolve(deps.paths.root, named));
+  return new Set(parseDotenv(text ?? "").keys());
+}
+
+/**
+ * Stops a computer without a record that would make up a value the running app has another of.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming each; nothing changed.
+ */
+async function requireRecord(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: { has: readonly string[]; text: (names: readonly string[]) => string; again: string },
+): Promise<void> {
+  if (await hasGatheredValues(deps)) return;
+  const file = await valuesFileNames(deps);
+  const names = plan.app.env
+    .filter(
+      ({ name, secret, source }) =>
+        source === "generated" &&
+        !input.has.includes(name) &&
+        !file.has(name) &&
+        !(secret && deps.env[name]),
+    )
+    .map(({ name }) => name);
+  if (names.length === 0) return;
+  const one = names.length === 1;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${input.text(names)}, and this computer has no record of the app's values: OpsCrew would give the app ${one ? "a new one" : "new ones"}. Nothing was changed.`,
+    {
+      hint: `Bring the record here with \`opscrew secrets restore\`, or run \`${input.again}\` on the computer that has it. Or set ${listText(names)} to the app's own ${one ? "value" : "values"} in this terminal.`,
+    },
   );
 }
 
@@ -322,17 +440,30 @@ export async function gatherManagedValues(
   const facts = await readFacts(deps);
   const managed = managedAppServices(plugin, plan.target);
   const variables = storeVariables(plan);
-  const stored = await connector.storedSecrets?.({
-    region,
-    appName: plan.app.name,
-    environment,
-    names: variables.map(({ name }) => name),
-  });
+  const { leaves } = input;
+  // What a new store has from before isn't what the app has now.
+  const stored =
+    leaves === undefined
+      ? await connector.storedSecrets?.({
+          region,
+          appName: plan.app.name,
+          environment,
+          names: variables.map(({ name }) => name),
+        })
+      : [];
   const record = await readAppValues(deps);
-  // What only the running app has moves with this run: set there by hand, or where an earlier
-  // OpsCrew kept it.
-  const moving = new Map(
-    stored === undefined
+  const carried = new Map(
+    (leaves?.values ?? [])
+      .filter(
+        ({ name, value }) =>
+          value !== "" && name !== FORMER_DOMAIN && variables.some((one) => one.name === name),
+      )
+      .map(({ name, value }) => [name, value]),
+  );
+  // What only the running app has moves with this run: from the store it leaves, set there by hand,
+  // or where an earlier OpsCrew kept it.
+  const moving = new Map([
+    ...(stored === undefined
       ? []
       : (
           (await connector.earlierSecrets?.({
@@ -342,14 +473,26 @@ export async function gatherManagedValues(
             ...input.runs,
             names: variables
               .map(({ name }) => name)
-              // Without a domain now, one there is OpsCrew's own, with the domain before.
-              .filter((name) => !stored.includes(name) && name !== "DEFAULT_URI"),
+              .filter(
+                (name) => !stored.includes(name) && !carried.has(name) && name !== FORMER_DOMAIN,
+              ),
           })) ?? []
         )
           .filter(({ value }) => value !== "")
-          .map(({ name, value }) => [name, value]),
-  );
+          .map(({ name, value }): [string, string] => [name, value])),
+    ...carried,
+  ]);
   const has = [...new Set([...(stored ?? []), ...moving.keys()])];
+  // What the running app has wins over this computer's. So does the store's for a value OpsCrew
+  // generates, unless the record says that the store has this computer's own.
+  const { env: generated = {} } = (await generatedValues(deps)) ?? {};
+  const stays = new Set([
+    ...moving.keys(),
+    ...plan.app.env
+      .filter(({ name, source }) => source === "generated" && stored?.includes(name) === true)
+      .map(({ name }) => name)
+      .filter((name) => generated[name] === undefined || generated[name] !== record?.app[name]),
+  ]);
   const variablesOf = await filledVariables(plan, managed, facts);
   const running = input.running?.names ?? [];
   const { own: owned, leaving } = await ownServices(deps, {
@@ -372,6 +515,9 @@ export async function gatherManagedValues(
   if (input.host === true && managed.database !== undefined && !keeps("database")) {
     await requireDatabasePassword(deps, input.outputs ?? {});
   }
+  if (input.unreadable !== undefined) {
+    await requireRecord(deps, plan, { has, text: input.unreadable, again: input.again });
+  }
   /** What the app gets the address of. */
   const connected: ManagedCloudAppServices = {
     ...(managed.database === undefined || keeps("database") ? {} : { database: managed.database }),
@@ -392,23 +538,11 @@ export async function gatherManagedValues(
   // A plain variable of the terminal (HOME, NODE_ENV) is the terminal's, not the app's. The
   // settings that choose a service (Laravel's) choose the one that stays, too.
   const both = { services: managedPlanServices(managed, facts) };
-  const generated = (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.env;
   const preset = Object.fromEntries(
     plan.app.env.flatMap(({ name, secret, source }) => {
       const value = deps.env[name];
       if ((secret || ofOwn.has(name)) && value !== undefined && value !== "") {
         return [[name, value]];
-      }
-      // One set by hand instead of a generated value, which `keep` recorded: what the app signed or
-      // encrypted with it needs that very value.
-      const kept = record?.app[name];
-      if (
-        source === "generated" &&
-        kept !== undefined &&
-        generated?.[name] === undefined &&
-        !has.includes(name)
-      ) {
-        return [[name, kept]];
       }
       const chooses =
         source === "derived" && !has.includes(name) && record?.app[name] === undefined
@@ -418,13 +552,25 @@ export async function gatherManagedValues(
     }),
   );
   // A plan alone asks nothing: what is missing is said, and the run that applies stops for it.
-  const assembled = await buildAppEnvironment(
+  const built = await buildAppEnvironment(
     planOnly ? { ...deps, interactive: false } : deps,
     full,
     planOnly ? {} : services,
     MANAGED_APP_HOST,
-    { store: { given: preset, held: new Set(has), noEmpty: input.host !== true } },
+    { store: { given: preset, held: new Set(has), stays, noEmpty: input.host !== true } },
   );
+  // Another computer gave the database a new password since this one wrote its own there.
+  const rotated =
+    connected.database === undefined
+      ? undefined
+      : rotatedPassword(built, {
+          names: variablesOf.database,
+          carried,
+          record: record?.app ?? {},
+        });
+  if (rotated !== undefined) deps.redactor.addLiteral(rotated, "app-env");
+  const assembled =
+    rotated === undefined ? built : withPassword(built, variablesOf.database, rotated);
   const { defaulted } = assembled;
   const given = new Set([
     ...Object.keys(assembled.values.app),
@@ -480,6 +626,12 @@ export async function gatherManagedValues(
   };
   const others = new Set([...(input.running?.replaced ?? []), ...running.filter(gives)]);
   const notes = [
+    ...(leaves === undefined
+      ? []
+      : leftPlaceText(plan, leaves, {
+          moved: moved.map(([name]) => name).filter((name) => carried.has(name)),
+          again: input.again,
+        })),
     ...leaving.map(leavingText),
     ...(input.running === undefined
       ? []
@@ -522,7 +674,7 @@ export async function gatherManagedValues(
   if (staying.length > 0) {
     const it = staying.length === 1 ? "it" : "them";
     deps.reporter.info(
-      `${listText(staying)} ${staying.length === 1 ? "stays" : "stay"} as ${plugin.displayName} has ${it}: this computer has no value for ${it}.`,
+      `${listText(staying)} ${staying.length === 1 ? "stays" : "stay"} as ${plugin.displayName} has ${it}.`,
     );
   }
   if (defaulted.length > 0) {
@@ -647,34 +799,141 @@ export async function gatherManagedValues(
             }),
       };
     },
-    newDatabase: () => {
+    newDatabase: (changes) => {
+      if (!makesDatabase(changes)) return;
+      // An address this computer can't tell from the one of the database that goes.
+      const plans = managedAddresses(input.outputs ?? {}).database?.host.toLowerCase();
+      const unsure = replacesDatabase(changes)
+        ? own.find(
+            ({ service, host }) => service === "database" && (host === undefined || host === plans),
+          )
+        : undefined;
+      if (connected.database === undefined && unsure === undefined) return;
+      const there = unsure?.names ?? held.filter((name) => variablesOf.database.includes(name));
+      if (there.length > 0) {
+        const names = listText(there);
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `This plan makes the app's database anew, and this computer doesn't know the password in ${names} at ${plugin.displayName}, so the app couldn't sign in to the new one. Nothing was changed.`,
+          {
+            hint: `Bring OpsCrew's values here with \`opscrew secrets restore\`, or use the computer that set the app up. If the app uses a database of your own, set ${names} to its address in this terminal. Then run \`${input.again}\` again.`,
+          },
+        );
+      }
       if (password === undefined) return;
       renewed = true;
       if (recorded !== undefined) recorded = withoutLogin(recorded, password);
     },
     keep: async () => {
+      if (rotated !== undefined && connected.database !== undefined) {
+        await keepDatabasePassword(deps, connected.database.engine, rotated);
+      }
       if (renewed) await forgetDatabaseLogin(deps, plan);
-      if (moved.length === 0) return;
       const values = moved.map(([name, value]) => ({ name, value }));
-      recorded = await recordManagedValues(deps, plan, values);
+      recorded = await takeOver(deps, plan, values);
     },
+    current: async (outputs) =>
+      (await complete(outputs)).filter(
+        (one): one is ManagedValue =>
+          typeof one.value === "string" &&
+          one.value === (moving.get(one.name) ?? recorded?.app[one.name]),
+      ),
     record: async (written) => {
       recorded = await recordManagedValues(deps, plan, written, assembled.values.build);
     },
     environment: async (outputs) => {
-      const app = Object.fromEntries(
-        (await placed(Object.entries(assembled.values.app), outputs)).flatMap(({ name, value }) =>
-          typeof value === "string" ? [[name, value]] : [],
+      const app = Object.fromEntries([
+        ...(await placed(Object.entries(assembled.values.app), outputs)).flatMap(
+          ({ name, value }) => (typeof value === "string" ? [[name, value]] : []),
         ),
-      );
+        ...moved,
+      ]);
       return {
         ...assembled,
         appEnv: appEnvText(app),
-        names: assembled.names.filter((name) => Object.hasOwn(app, name) || !planned.has(name)),
+        names: [...new Set([...assembled.names, ...moved.map(([name]) => name)])]
+          .filter((name) => Object.hasOwn(app, name) || !planned.has(name))
+          .sort(),
         values: { ...assembled.values, app },
       };
     },
   };
+}
+
+/** The password in the value of the variable `name`: a URL's, or the framework's own setting. */
+function passwordIn(name: string, value: string): string | undefined {
+  const split = splitSettingOf(name);
+  if (split?.service === "database") return split.setting === "password" ? value : undefined;
+  const found = /^[a-z][a-z0-9+.-]*:\/\/[^:@/]*:([^@/]+)@/i.exec(value)?.[1];
+  try {
+    return found === undefined ? undefined : decodeURIComponent(found);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The database's password that the app has in `carried`, when it isn't this computer's: the record
+ * says that this computer's was there before, so another one changed it since.
+ */
+function rotatedPassword(
+  { values }: Pick<AppEnvironment, "values">,
+  input: {
+    names: readonly string[];
+    carried: ReadonlyMap<string, string>;
+    record: Readonly<Record<string, string>>;
+  },
+): string | undefined {
+  const { names, carried, record } = input;
+  const mine = values.services[MANAGED_DATABASE]?.password;
+  if (mine === undefined || !names.some((name) => record[name]?.includes(mine))) return undefined;
+  const [theirs] = names.flatMap((name) => passwordIn(name, carried.get(name) ?? "") || []);
+  return theirs === mine ? undefined : theirs;
+}
+
+/** `environment` with `password` as its database's, in the variables `names`. */
+function withPassword(
+  environment: AppEnvironment,
+  names: readonly string[],
+  password: string,
+): AppEnvironment {
+  const { values } = environment;
+  const service = values.services[MANAGED_DATABASE];
+  const mine = service?.password ?? password;
+  const app = Object.entries(values.app).map(([name, value]) => [
+    name,
+    !names.includes(name)
+      ? value
+      : value.replaceAll(mine, value === mine ? password : encodeURIComponent(password)),
+  ]);
+  const services = { ...values.services, [MANAGED_DATABASE]: { ...service, password } };
+  return { ...environment, values: { ...values, app: Object.fromEntries(app), services } };
+}
+
+/** What the approval says of a store, or a server, that the app's values leave. */
+function leftPlaceText(
+  plan: Pick<DeployPlan, "app">,
+  { values, from, to, after, server }: LeftPlace,
+  { moved, again }: { moved: readonly string[]; again: string },
+): string[] {
+  // A first provision that stopped halfway, say.
+  if (values.length === 0 && server === undefined) return [];
+  const listed = new Set(["PORT", ...plan.app.env.map(({ name }) => name)]);
+  const others = values.map(({ name }) => name).filter((name) => !listed.has(name));
+  const it = others.length === 1 ? "it" : "them";
+  const [first] = others;
+  return [
+    ...(moved.length === 0
+      ? [`The app's values leave ${from} for ${to}. ${after}`]
+      : [
+          `${listText(moved)} ${moved.length === 1 ? "moves" : "move"} from ${from} to ${to}, with the ${moved.length === 1 ? "value" : "values"} the app has now. ${after}`,
+        ]),
+    ...(first === undefined
+      ? []
+      : [
+          `${listText(others)} ${others.length === 1 ? "is" : "are"} in ${from} too, and opscrew/plan.yaml doesn't list ${it}, so the app won't have ${it} in ${to}. To take ${it} along, list ${it} under app.env in that file (name: ${first}, secret: true, source: user), then run \`${again}\` again.`,
+        ]),
+  ];
 }
 
 /**
@@ -792,7 +1051,7 @@ function elsewhere(host: string): boolean {
 async function connectedHosts(
   deps: Pick<PhaseDeps, "paths">,
 ): Promise<Record<ManagedService, readonly string[]>> {
-  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  const kept = await generatedValues(deps);
   return { database: kept?.managedHosts?.database ?? [], cache: kept?.managedHosts?.cache ?? [] };
 }
 
@@ -804,7 +1063,7 @@ async function ofLeftServers(
   deps: Pick<PhaseDeps, "paths">,
   plan: Pick<DeployPlan, "app" | "environment">,
 ): Promise<(host: string) => boolean> {
-  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  const kept = await generatedValues(deps);
   return (host) => kept?.network !== undefined && isServersAddress(plan, host);
 }
 
@@ -1065,10 +1324,10 @@ function withoutLogin(record: RecordedValues, password: string): RecordedValues 
 }
 
 /**
- * Before the approved destroy, or an apply that replaces the database's server: OpsCrew's record no
- * longer says that the database has its password, so the next provision sets it on the one it makes,
- * whatever the store or the address say. The password itself, and the user's own values, stay on this
- * computer.
+ * Before the approved destroy, or an apply that makes the database anew: OpsCrew's record no longer
+ * says that the database has its password, so the next provision sets it on the one it makes,
+ * whatever the store or the address say. The password itself, and the user's own values, stay on
+ * this computer.
  */
 export async function forgetDatabaseLogin(deps: PhaseDeps, plan: DeployPlan): Promise<void> {
   const [record, password] = await Promise.all([readAppValues(deps), databasePassword(deps)]);

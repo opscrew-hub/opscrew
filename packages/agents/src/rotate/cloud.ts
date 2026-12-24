@@ -10,6 +10,7 @@ import { listText, OpsCrewError } from "@opscrew/core";
 import { PREVIOUS_VALUES, usesSharedOriginHeader } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { runAwsRotateSecrets } from "../aws/operations";
+import { requireAwsStoreInUse } from "../aws/provision";
 import { runAzureRotateSecrets } from "../azure/operations";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -112,6 +113,7 @@ export async function rotateCloudAppSecrets(
   if (isCloudHost(plan) && database && keepsOld) {
     const { engine } = options;
     await requireOwnPlace(deps, plan, { command: `rotate ${CLOUD_DATABASE}` });
+    await requireAwsStoreInUse(deps, plan);
     return rotateHostDatabase(deps, plan, engine === undefined ? {} : { engine });
   }
   if (isCloudHost(plan)) {
@@ -133,6 +135,7 @@ export async function rotateCloudAppSecrets(
     throw await noManagedState(deps, plan, "OpsCrew can't tell whether the secrets exist there");
   }
   await requireOwnPlace(deps, plan, { command: `rotate ${names.join(" ")}` });
+  await requireAwsStoreInUse(deps, plan);
   if (database) {
     const { engine } = options;
     return rotateCloudDatabase(deps, plan, { flags, ...(engine === undefined ? {} : { engine }) });

@@ -25,7 +25,7 @@ import {
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
-import { applyCloudChoices } from "../design/cloud-choices";
+import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
 import { withDatabaseTls } from "../design/database-tls";
 import { idleProcesses } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
@@ -433,13 +433,8 @@ export async function runAzureDesign(
   if (baseDesign === undefined) {
     throw new OpsCrewError("INTERNAL", `Missing designed preset "${chosenPreset}".`);
   }
-  let finalTarget = baseDesign.target;
-  if (previous?.target.provider === "azure") {
-    // What the user took off, with the reasons: a database that is open would close, and Azure does
-    // that only by making it anew.
-    const { guardrails, exceptions } = previous.target;
-    finalTarget = AzureTargetSchema.parse({ ...finalTarget, guardrails, exceptions });
-  }
+  // An open database would otherwise close, and Azure does that only by making it anew.
+  let finalTarget = withKeptGuardrails(baseDesign.target, previous);
   const warnings: string[] = [...baseDesign.costTrapWarnings];
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];

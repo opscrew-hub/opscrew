@@ -539,7 +539,8 @@ const ROTATION_STOP = `if snapshot_rotation_held ${shellQuote("OpsCrew changed n
  * The app's server's `snapshot_cmd_hold` and `snapshot_cmd_resume` (D8), the pieces of the
  * workflow's hold script (`appHoldCommands`): which workers and cron run is recorded while the web
  * runs ({@link recordRunning}), then the app is held ({@link holdApp}); `resume` ends the hold
- * ({@link resumeApp}). `hold` leaves {@link RESTORE_HELD}, which `resume` removes; while a rotation
+ * ({@link resumeApp}). `hold` leaves {@link RESTORE_HELD}, or keeps the one an unfinished restore
+ * left, which `resume` removes; while a rotation
  * holds the app, both refuse ({@link ROTATION_STOP}). `opscrew restore` runs them around its
  * restores. They change no data, so they need no approval; kamal-proxy lets requests through itself
  * after its longest hold, to the stopped app.
@@ -548,7 +549,8 @@ function holdCommands(plan: DeployPlan): string[] {
   return [
     "snapshot_cmd_hold() {",
     `  ${ROTATION_STOP}`,
-    `  (umask 077 && mkdir -p ${SNAPSHOTS_DIR} && : > ${RESTORE_HELD})`,
+    // An unfinished restore's hold names the data that must still go back: it stays as it is.
+    `  if [ ! -f ${RESTORE_HELD} ]; then (umask 077 && mkdir -p ${SNAPSHOTS_DIR} && : > ${RESTORE_HELD}); fi`,
     ...recordRunning(plan).map((line) => `  ${line}`),
     ...holdApp(plan).map((line) => `  ${line}`),
     "}",

@@ -4,17 +4,19 @@
  * waits for the app's health endpoint to answer 200 again. The reboot is a graceful shutdown
  * (never forced) followed by a start. The hash covers the server's boot ID and the other apps on
  * it, so an `--approve <hash>` works once: after the reboot, or once another app joins, it no
- * longer matches. Refuses every target where OpsCrew created no server, and while a deploy or a
- * move runs.
+ * longer matches. Refuses every target where OpsCrew created no server, while a deploy or a move
+ * runs, and while a restore holds the app: its data may be partly changed.
  */
 import { UNLOCKED_BUT_HELD } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, AppServer, ServerSnapshotApi } from "@opscrew/contracts";
 import {
   canonicalJson,
+  describeHold,
   errorText,
   isPlanHash,
   listText,
   OpsCrewError,
+  parseHold,
   sha256Hex,
 } from "@opscrew/core";
 import {
@@ -33,9 +35,11 @@ import { NOTHING_CHANGED } from "../promote/shared";
 import { providerProfile } from "../providers";
 import { type DataEncryptionKey, readDataKey } from "../provision/data-encryption";
 import { provisionedElsewhereHint } from "../shared";
+import { holdUnit } from "../shared/hold-unit";
 import { pollUntil } from "../shared/wait";
 import { otherAppsOnServer } from "../shares/guard";
-import { READ_TIMEOUT_MS } from "../snapshot/hosts";
+import { READ_TIMEOUT_MS, serverHost } from "../snapshot/hosts";
+import { readHold } from "../snapshot/other-hold";
 import { requireNoDeployOrMove, type SnapshotRun, snapshotRun } from "../snapshot/run";
 import { appHealth, type ServerSnapshotServices, serverToSnapshot } from "../snapshot/server";
 import { serverShell } from "../status/servers";
@@ -149,6 +153,25 @@ function noServerToReboot(run: SnapshotRun, which: string): OpsCrewError {
     "PHASE_PRECONDITION",
     `${environment} runs on a managed cloud target, and \`opscrew reboot\` reboots only a server OpsCrew created at a cloud server provider.`,
     "If OpsCrew created a virtual machine there for the app (an EC2 instance, an Azure VM or a Compute Engine VM), reboot it from the provider's console during a quiet moment. Managed services such as containers and functions are updated by the provider and need no reboot.",
+  );
+}
+
+/**
+ * Refuses while a restore holds the app, running or unfinished: a reboot would cut it off, or start
+ * something on data that may be partly changed. A server that doesn't answer refuses nothing, as
+ * the reboot may be what repairs it.
+ * @throws OpsCrewError `PHASE_PRECONDITION` with the commands that finish the restore.
+ */
+async function requireNoRestore(run: SnapshotRun, noun: string): Promise<void> {
+  const text = await serverHost(run, APP_SERVER)
+    .then((app) => readHold(run, app))
+    .catch(() => undefined);
+  const hold = text === undefined ? undefined : parseHold(text);
+  if (hold?.by !== "restore") return;
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `A restore holds the app of ${run.environment}: it runs now, or it didn't finish and the data may be partly changed. So OpsCrew does not reboot the ${noun}.`,
+    `If a restore runs now, wait until it ends. ${describeHold(hold, run.flags, holdUnit(run.plan)).end}`,
   );
 }
 
@@ -280,8 +303,8 @@ async function powerCycle(
  * `--server-name`'s) at its provider, reads its boot ID and the other apps on it, asks for an
  * approval bound to them, then shuts it down gracefully and starts it again, and waits for the
  * app's health endpoint (not for an extra server, a non-web app, or with `wait: false`).
- * @throws OpsCrewError `PHASE_PRECONDITION` where OpsCrew created no server and while a deploy or
- * move runs, `INVALID_INPUT` for an unknown `--server-name`, `CREDENTIALS_MISSING` without the
+ * @throws OpsCrewError `PHASE_PRECONDITION` where OpsCrew created no server and while a deploy, a
+ * move or a restore runs or a restore is unfinished, `INVALID_INPUT` for an unknown `--server-name`, `CREDENTIALS_MISSING` without the
  * provider's token, `APPROVAL_REFUSED` when not approved, `PROVIDER_ERROR` when the provider
  * fails, `COMMAND_FAILED` when the app does not answer after.
  */
@@ -303,6 +326,7 @@ export async function rebootServer(
   const profile = providerProfile(provider);
   const { noun, console: where } = destroyTexts(provider);
 
+  await requireNoRestore(run, noun);
   const { bootId, stopped } = await readServerState(run, which, server, noun, services);
   const beside = await appsBeside(run, which, services);
   const others = "apps" in beside ? beside.apps : undefined;
@@ -398,6 +422,8 @@ export async function rebootServer(
     );
   }
   await deps.approvals.assertApprovedRemoteExec(planHash);
+  // Again after the wait for an answer: a restore may have begun.
+  await requireNoRestore(run, noun);
 
   await powerCycle(run, provider, api, server, planHash);
   let unlocked = false;

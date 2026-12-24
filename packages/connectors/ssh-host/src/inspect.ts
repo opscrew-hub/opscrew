@@ -165,6 +165,7 @@ import {
 export { privilegeProbeScript, probePrivilege };
 
 import { PLATFORM_RUNNERS_LOOP, parsePlatformRunners } from "./platform-runner";
+import { RESTORE_GUARD_FUNCTION } from "./restore-guard";
 import { asDeployUser, asLogin, asRoot, buildScript } from "./shell";
 import {
   SSH_FIREWALL_FUNCTIONS,
@@ -252,7 +253,9 @@ const APP_NAME_FN = `app_name() {
 
 // LinuxGSM starts games via tmux in a oneshot service. MainPID can be zero, so inspect
 // the kernel's membership of the exact active unit instead. Missing evidence grants nothing.
+// A unit with a drop-in could run something else: only a restore's own is accepted.
 const LINUXGSM_PIDS_SNIPPET = `${APP_NAME_FN}
+${RESTORE_GUARD_FUNCTION}
 for file in ${LINUXGSM_SYSTEMD_DIR}/opscrew-gamesrv-*.service; do
   [ -f "$file" ] && [ ! -L "$file" ] || continue
   unit=\${file##*/}
@@ -263,12 +266,13 @@ for file in ${LINUXGSM_SYSTEMD_DIR}/opscrew-gamesrv-*.service; do
   [ "$(head -n 1 "$file")" = '${LINUXGSM_UNIT_HEADER}' ] || continue
   group="/system.slice/$unit"
   props=$(systemctl show --all -p Id -p ActiveState -p FragmentPath -p ControlGroup -p User -p DropInPaths -p NeedDaemonReload "$unit") || continue
-  user=$(printf '%s\\n' "$props" | awk -v unit="$unit" -v file="$file" -v group="$group" '
+  guard=$(restore_guard "$file" "$app")
+  user=$(printf '%s\\n' "$props" | awk -v unit="$unit" -v file="$file" -v group="$group" -v guard="$guard" '
     $0 == "Id=" unit { id=1 }
     $0 == "ActiveState=active" { active=1 }
     $0 == "FragmentPath=" file { fragment=1 }
     $0 == "ControlGroup=" group { cgroup=1 }
-    $0 == "DropInPaths=" { plain=1 }
+    $0 == "DropInPaths=" || (guard != "" && $0 == "DropInPaths=" guard) { plain=1 }
     $0 == "NeedDaemonReload=no" { loaded=1 }
     /^User=gamesrv-[a-z0-9-]+$/ { user=substr($0, 6) }
     END { if (id && active && fragment && cgroup && plain && loaded) print user }')

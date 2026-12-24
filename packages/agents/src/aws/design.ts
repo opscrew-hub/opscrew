@@ -32,7 +32,7 @@ import {
   withDeclaredComponents,
   withDeclaredFacts,
 } from "../declared";
-import { applyCloudChoices } from "../design/cloud-choices";
+import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
 import { designWorkers } from "../design/components";
 import { withDatabaseTls } from "../design/database-tls";
 import { idleProcesses } from "../design/idle-processes";
@@ -42,6 +42,7 @@ import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../desi
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { designLossTexts } from "../shared/cloud-data";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./loader";
@@ -367,7 +368,7 @@ export async function runAwsDesign(
   if (baseDesign === undefined) {
     throw new OpsCrewError("INTERNAL", `Missing designed preset "${chosenPreset}".`);
   }
-  let finalTarget = baseDesign.target;
+  let finalTarget = withKeptGuardrails(baseDesign.target, previous);
   const warnings: string[] = [...baseDesign.costTrapWarnings];
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
@@ -409,6 +410,9 @@ export async function runAwsDesign(
   });
   finalTarget = tls.target;
   warnings.push(...tls.warnings);
+  if (deployed !== undefined && previous !== undefined) {
+    warnings.push(...(await designLossTexts(deps, previous, finalTarget)));
+  }
   const names = running.map((worker) => worker.name);
   if (names.length > 0 && WEB_ONLY_COMPUTES.includes(finalTarget.compute)) {
     throw new OpsCrewError(

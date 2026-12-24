@@ -65,6 +65,7 @@ export function requireAwsAppServices(target: AwsTarget): void {
       `database.requireTls is ${JSON.stringify(requireTls)}, and it can only be true or false.`,
     );
   }
+  awsDatabaseDiskGb(target);
   const { nodeType = "cache.t4g.micro" } = cache?.config ?? {};
   for (const [size, sizes, set] of [
     [
@@ -92,6 +93,23 @@ export function requireAwsAppServices(target: AwsTarget): void {
       },
     );
   }
+}
+
+/** The disk in GB that RDS makes the database with: gp3 takes 20 to 65,536. */
+export function awsDatabaseDiskGb(target: Pick<AwsTarget, "components">): number {
+  const { storageGb = 20 } = target.components.database?.config ?? {};
+  if (
+    typeof storageGb === "number" &&
+    Number.isInteger(storageGb) &&
+    storageGb >= 20 &&
+    storageGb <= 65_536
+  ) {
+    return storageGb;
+  }
+  throw new AwsProviderError(
+    "INVALID_INPUT",
+    `database.storageGb is ${JSON.stringify(storageGb)}, and it can only be a whole number from 20 to 65536, in GB.`,
+  );
 }
 
 /** The database and cache OpsCrew connects the app to. */

@@ -56,6 +56,14 @@ brings its own compute. An app that is deployed also stays on its compute, with 
 give `--set compute=<compute>` or another `--option`: design says which compute it would pick now.
 Moving deletes the service that runs, with its address, once you approve that plan.
 
+**What a change deletes is said twice.** `design` compares its choice with what is deployed, and warns
+in each run when Google Cloud would delete the app's database, cache, bucket or server for it. It also
+says when Google Cloud would refuse the change, such as MySQL instead of PostgreSQL. The approval of
+`provision`, and `provision --plan-only`, name each of them from the plan itself, whatever caused it.
+A database made anew starts empty, and OpsCrew sets its password again. That needs the computer that
+set the app up, or its values from `npx opscrew secrets restore`: without them, that `provision`
+stops before the approval.
+
 **A deployed app stays in its region and its Google Cloud project,** where its network and data are.
 OpsCrew can't move it to another one yet: `design` refuses `--set region=<region>` and
 `--set pins.projectId=<project id>`, and `provision` (also with `--plan-only`), `rotate`, `snapshot`
@@ -105,6 +113,10 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
   it is. `npx opscrew design --set database.requireTls=true` (or `false`) changes it for new
   connections, without a restart. A database that OpsCrew 0.2.17 or older made takes only connections
   with TLS until you set it to `false`.
+- **Its disk has 10 GB**, or what `npx opscrew design --set database.diskGb=<GB>` asks for before
+  OpsCrew makes the database. Google Cloud enlarges it by itself when it fills up. You can also do it
+  in the Google Cloud console (Edit, then Storage): OpsCrew leaves the new size alone, and `design`
+  refuses another.
 - **A MySQL database runs 8.0**, whose new users
   [sign in with `mysql_native_password`](https://docs.cloud.google.com/sql/docs/mysql/features) on Cloud
   SQL: every driver does that without TLS too.
@@ -208,7 +220,7 @@ Every GCP plan is checked deterministically by `@opscrew/secops` before you are 
 - **No secrets in Terraform state:** Blocks `google_secret_manager_secret_version` in HCL; secret values are written out-of-band via OpsCrew's GCP connector after plan-hash approval.
 - **Firewall rules:** Refuses ingress firewall rules exposing ports `22`, `3306`, `5432`, `6379`, or `27017` to `0.0.0.0/0` or `::/0`.
 
-Guardrails cannot be disabled silently — relaxing one requires an explicit reason under `target.exceptions` in `opscrew/plan.yaml`.
+Guardrails cannot be disabled silently — relaxing one requires an explicit reason under `target.exceptions` in `opscrew/plan.yaml`. A later `design` keeps both.
 
 ## 5. Custom domains with Cloudflare
 

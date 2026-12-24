@@ -7,7 +7,7 @@ exports[`non-Elixir plans render byte-for-byte identically after feature 087 (SC
   "Dockerfile": "697ef785c8073723b6ee9770f790e65789ded59fc3874683ebbc29e14dfc607e",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "2c639caf4f7c41882e3addc20f9e489afef50b315a796402192ffff45ab518bf 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "04d0bdaba92551f01bb7deb07b80d45c7744c70d6df30fa3ab6054caf8070370 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "401c3deaf81b587e9ef028bdf83f788b86e77a5f7505727a944e903d14f48dcc 644",
   "opscrew/runtime/compose.yaml": "8236e47ed3b5a06b88a0918c83f21439076c9187334117e593605b7a928cd676",
   "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
 }
@@ -19,7 +19,7 @@ exports[`non-Elixir plans render byte-for-byte identically after feature 087 (SC
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "81b091cd138d89464847f5c29f589f87eb68a5d5e808c78d24ba13936eda3b80 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "04d0bdaba92551f01bb7deb07b80d45c7744c70d6df30fa3ab6054caf8070370 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "401c3deaf81b587e9ef028bdf83f788b86e77a5f7505727a944e903d14f48dcc 644",
   "opscrew/runtime/compose.yaml": "38dd762f533eaec05df6d91db3e6c09cec730ad6f7b2c0b1eda2d28777aac2a4",
   "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
 }
@@ -32,7 +32,7 @@ exports[`non-Elixir plans render byte-for-byte identically after feature 087 (SC
   "Dockerfile": "e6a4f230f18c4df913b46e20aef0b97dbf7dc9ff69e1a1493bd8dbd59c9e9b66",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "0a1ed0e6bfee0f74a9a28fe9eecac68d9f9363ec0351d589ce3ae78381618bbd 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "04d0bdaba92551f01bb7deb07b80d45c7744c70d6df30fa3ab6054caf8070370 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "401c3deaf81b587e9ef028bdf83f788b86e77a5f7505727a944e903d14f48dcc 644",
   "opscrew/runtime/compose.yaml": "4e329ef3d49d3fbe17b7a5fdaf91122de46545b204572486d3cc971992ca3a60",
   "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
 }

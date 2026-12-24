@@ -143,10 +143,11 @@ cloud scales the app itself, and advise reads from it how long every copy has ru
 proposal is there, with the setting that raises the most copies. When the cloud can't be read, or shows
 no autoscaling of the app, advise lists that under what it could not read.
 
-**Autoscaling isn't proposed as a way to save money yet.** On servers you keep, it saves nothing: a
-server with a stopped copy costs the same. It saves only where OpsCrew creates a server when the
-load needs it and deletes it after, which
-[isn't available yet](scaling.md#on-demand-cloud-pool-autoscaling-version-2).
+**Autoscaling saves money only with
+[servers on demand](scaling.md#on-demand-cloud-pool-autoscaling-version-2),** which OpsCrew creates
+when the load needs them and deletes after. On servers you keep it saves nothing: a server with a
+stopped copy costs the same. Advise proposes servers on demand under [Cost](#cost), for web copies
+only.
 
 ### Cost
 
@@ -155,6 +156,7 @@ load needs it and deletes it after, which
 | **Over budget** | The servers OpsCrew created cost more a month than the budget you gave in the interview. It names the other proposals that each bring them under it, or suggests `opscrew design` when none does |
 | **A cheaper type** | Where the server runs, a type with at least its CPUs, memory and disk costs less |
 | **Another provider** | A server with at least the vCPUs, memory and disk of yours costs less at another provider in your region. It names [`opscrew retarget`](retarget.md), which moves an app on one server with a short maintenance window. It is proposed only when the saving holds whatever VAT you pay, is at least 10% of the current server's monthly price, and pays any setup fee back within 3 months |
+| **Web servers on demand** (`cost.app.servers-on-demand`) | You have several web servers that hold nothing else, or advise proposes a second one. The history covers at least 7 days, its load needed more than one server on half of the days or more and for 18 hours of such a day at most, on average, and paying for those hours saves at least 10%. It shows the expected cost, the most it can cost in a month and the cost of keeping the servers. When your provider can't create servers on demand, it names one that can, and your app stays where it is. It isn't proposed when your private network is Tailscale or Headscale alone, which a created server can't join |
 
 Prices are monthly and before VAT, with the server's IPv4 address and backups when they are on.
 Each price says so and gives its date: live, or the date of OpsCrew's price list.

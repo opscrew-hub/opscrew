@@ -3,7 +3,9 @@
  * (issue #540): its settings go with its deploy, as a server's do, so provision sets the database's
  * password and gives the deploy workflow their addresses. The cloud and GitHub are fakes.
  */
-import type { ManagedCloudConnector } from "@opscrew/contracts";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { ManagedCloudAppServices, ManagedCloudConnector } from "@opscrew/contracts";
 import { DEPLOY_SECRETS } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -18,7 +20,7 @@ import {
   provisionWithValues,
   writeManagedState,
 } from "./testing/managed-cloud";
-import { writeAppValues } from "./values/record";
+import { readAppValues, writeAppValues } from "./values/record";
 
 const HOST = "203.0.113.10";
 const APP_SECRET = "the-users-own-value";
@@ -54,6 +56,7 @@ async function project(
     storedSecrets: async () => {
       throw new Error("a server's app has nothing in the cloud's secret store");
     },
+    storedValues: async () => [],
     setDatabasePassword: async ({ password }) => {
       if (fails) throw new Error("the database is not ready");
       passwords.push(password);
@@ -237,6 +240,7 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
 
     it("keeps the one that computer's terminal names", async () => {
       const { settings, provision } = await earlier(undefined, {
+        AUTH_SECRET: "signed-with-before",
         DATABASE_URL: OWN,
         REDIS_URL: "redis://queue.example.com",
       });
@@ -247,6 +251,7 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
 
     it("keeps what that terminal named in a run that only planned", async () => {
       const { deps, settings, provision } = await earlier(undefined, {
+        AUTH_SECRET: "signed-with-before",
         DATABASE_URL: OWN,
         REDIS_URL: "redis://queue.example.com",
       });
@@ -269,6 +274,97 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
       await expect(
         rotateCloudAppSecrets(deps, await readPlan(), ["database"], { engine }),
       ).rejects.toMatchObject({ message: expect.stringContaining("of your own") });
+    });
+  });
+
+  describe.each<[string, ManagedCloudAppServices]>([
+    ["no database there", {}],
+    ["its database there", { database: { engine: "postgres" } }],
+  ])("that has %s and comes from ECS", (_title, appServices) => {
+    const before = { instance_public_ip: HOST };
+    const SET = { AUTH_SECRET: "signed-by-hand", SENTRY_DSN: "set-by-hand" };
+    /** The app on ECS, with `SET` put there outside OpsCrew. */
+    const moving = async () => {
+      const made = await project(host, {
+        facts: { envVars: Object.keys(SET).map(variable), services: [] },
+        appServices,
+        outputs: {},
+        env: {},
+      });
+      const { deps, cloud, engine } = made;
+      await writeManagedState(deps, await made.readPlan());
+      engine.resources = ["aws_ecs_service.app"];
+      cloud.runningVariables = async () =>
+        Object.keys(SET).map((name) => ({ name, state: "only-there" as const }));
+      cloud.earlierSecrets = async ({ names }) =>
+        Object.entries(SET).flatMap(([name, value]) =>
+          names.includes(name) ? [{ name, value }] : [],
+        );
+      /** The apply deletes the ECS service, and what was set there with it. */
+      const { apply } = engine;
+      const deletes = (run: typeof apply): typeof apply => {
+        return async (...input) => {
+          engine.outputs = appServices.database === undefined ? before : OUTPUTS;
+          engine.resources = [];
+          cloud.earlierSecrets = async () => [];
+          return run(...input);
+        };
+      };
+      engine.apply = deletes(apply);
+      const said = () =>
+        JSON.stringify([
+          (deps.approvalHandler as ScriptedApprovalHandler).requests,
+          deps.audit.entries,
+          deps.reporter.text(),
+        ]);
+      return { ...made, apply, deletes, said };
+    };
+
+    it("keeps what was set there by hand, also in place of a generated value", async () => {
+      const { settings, provision, said } = await moving();
+      await provision();
+      for (const [name, value] of Object.entries(SET)) {
+        expect(settings()).toContain(`${name}=${value}`);
+        expect(said()).not.toContain(value);
+      }
+      // The next run has them from this computer alone.
+      const before = settings();
+      await provision();
+      expect(settings()).toBe(before);
+    });
+
+    it("keeps it when the apply stops halfway, or the terminal closes after it", async () => {
+      const { engine, settings, provision, apply, deletes } = await moving();
+      engine.apply = deletes(async () => ({ ok: false, outputs: {}, log: "the line dropped" }));
+      await expect(provision()).rejects.toThrow(/the line dropped/);
+      engine.apply = apply;
+      await provision({ closes: true });
+      expect(settings()).toBe("");
+      await provision();
+      expect(settings()).toContain(`AUTH_SECRET=${SET.AUTH_SECRET}`);
+      expect(settings()).toContain(`SENTRY_DSN=${SET.SENTRY_DSN}`);
+    });
+
+    it("takes what the service has over this computer's older values", async () => {
+      const { deps, settings, provision, readPlan } = await moving();
+      const older = { AUTH_SECRET: "an-older-one", SENTRY_DSN: "an-older-one" };
+      await writeAppValues(deps, await readPlan(), { app: older, build: {} });
+      await writeFile(
+        join(deps.paths.projectHomeDir, "generated_values.json"),
+        JSON.stringify({ env: { AUTH_SECRET: older.AUTH_SECRET } }),
+      );
+      for (const _run of ["first", "second", "third"]) {
+        await provision();
+        for (const [name, value] of Object.entries(SET)) {
+          expect(settings()).toContain(`${name}=${value}`);
+        }
+      }
+    });
+
+    it("keeps nothing on this computer before the approval", async () => {
+      const { deps, provision } = await moving();
+      await provision({ planOnly: true });
+      expect(await readAppValues(deps)).toBeUndefined();
     });
   });
 

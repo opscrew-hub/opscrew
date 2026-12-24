@@ -907,7 +907,7 @@ jobs:
           }
           snapshot_cmd_hold() {
             if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-            (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+            if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
             docker compose exec -T app-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
             docker compose stop app
           }
@@ -2940,7 +2940,7 @@ jobs:
           }
           snapshot_cmd_hold() {
             if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-            (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+            if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
             docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
             docker compose stop app
           }
@@ -4561,7 +4561,7 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
           }
           snapshot_cmd_hold() {
             if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-            (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+            if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
             docker compose exec -T app-proxy kamal-proxy pause shop-eu-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop-eu-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
             docker compose stop app
           }
@@ -6142,7 +6142,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
           }
           snapshot_cmd_hold() {
             if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-            (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+            if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
             docker compose exec -T app-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
             docker compose stop app
           }
@@ -7736,7 +7736,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
           }
           snapshot_cmd_hold() {
             if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-            (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+            if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
             docker compose exec -T app-proxy kamal-proxy pause shop-dev --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop-dev --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
             docker compose stop app
           }

@@ -215,16 +215,21 @@ Some games write their settings file back while running or at shutdown. The plan
   - The catalog audit records such cases. The rule doesn't change for them.
 - **FR-8906:** A `read-write` field is refused when its own key (the pointer's last segment, never
   a section or parent name) has one of these name parts, split at punctuation and camelCase, or a
-  lowercase part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command` or `cmd`
-  (so `serverport` is caught, `hostname` is not). Such a field may still be granted `read`. ARK's
+  lowercase part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command`, `cmd`, `file`,
+  `exe`, `dll`, `args` or `filename`, each in the singular or the plural (so `serverport` is caught, `hostname` is not). Such a field may still be granted `read`. ARK's
   `/Script/ShooterGame.ShooterGameMode` section holds editable keys (lead, 2026-12-16).
 
   | Group | Name parts |
   |---|---|
   | Network endpoints | `PORT`, `IP`, `ADDRESS`, `BIND`, `HOST`, `URL`, `URI`, `ENDPOINT`, `RCON`, `QUERY` |
-  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT` |
-  | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE` |
-  | Content loaded | `MOD`, `MODS`, `PLUGIN`, `PLUGINS`, `WORKSHOP` |
+  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT`, `EXE`, `EXECUTABLE`, `DLL`, `LIBRARY`, `ARG`, `ARGS`, `ARGV` |
+  | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE`, `FILENAME`, `FS` |
+  | Other services | `PROXY`, `DATABASE`, `CONNECTIONSTRING` |
+  | Content loaded | `MOD`, `MODS`, `PLUGIN`, `PLUGINS`, `WORKSHOP`, `ADDON`, `MODULE` |
+  | Who the admins are | `ADMIN` as the last word, before a word for a list (`admin_ids`), or as a collection; not in the middle of a sentence (`only_admins_can_pause`) |
+
+  Ordinary words that only end alike stay editable (`support`, `ghosts`, `profile`); the code holds
+  their list.
 
   This name check backs up the owner's review of the plan. It is not the security boundary: a
   location field such as `level-name` passes it. Ports and addresses stay plan-bound (firewall,
@@ -548,6 +553,29 @@ description. A description adds labels, limits and help; it is never needed.
   (`text`), as in a typed entry. Hidden settings and those the format can't place are counted apart. A
   refusal is JSON too, with a stable code, the message and, for several formats, their names: no such file,
   no format reads it, several formats, no login, not a game server.
+- **FR-8987 (a missing INI section):** a patch may set a granted setting whose section isn't in the file. The
+  section goes at the end, after one blank line when the file isn't empty, with the settings of that patch.
+  A read says `missing`. This replaces the refusal for INI sections above; JSON parents stay refused.
+- **FR-8988 (a missing file):** a read of a granted file that isn't there gives each setting as `missing` and
+  `fileMissing: true`, with a revision for "no file". A patch against that revision creates the file, with
+  only the settings of the patch, in the format's plainest form and the owner and mode the game's own files
+  have. The folder must exist, reached without links and owned by the game's user; else `missing-folder`. A
+  file that appears meanwhile answers `stale-revision`. `json`, `xml`, `lua` and `sii`, which need a structure
+  around a setting, are refused with `missing-file` as before. A rollback removes the created file, while it
+  is still what the agent wrote.
+- **FR-8989 (`unturned`, extension `.txt`):** `Name Value` lines, and blocks whose `{` stands alone on the line
+  right after the name, as the game's own parser reads them. A pointer is 1 to 8 names. A name without a value reads as
+  `missing`, and a patch adds the value on its line. Lists in `[ ]` are kept and can't be granted.
+  - Names match in any letter case, and one repeated in any case is `ambiguous`.
+  - `//` is a comment only at the start of a line or after a value in double quotes. `\n`, `\t` and `\\` are
+    escapes in unquoted values too.
+  - Refused with the line number: `Name {` on one line, a blank or comment line between a name and its brace, and
+    a `\` that joins the next line.
+- **FR-8990 (`miniyaml`, extension `.yaml`):** OpenRA's own format: `Name: Value` lines nested by tabs or by
+  four spaces, with `#` comments anywhere on a line unless written `\#`; `\ ` guards a space at either end of a value. A
+  pointer is 1 to 8 names. A name repeated in its block is `ambiguous`. A blank or comment line that cuts a block off
+  from its next lines, as the game reads it, is refused with its number. A setting whose block is missing is refused.
+- The agent's hello announces all four, so older agents are never asked for them.
 - **SC-8912:** for one real file's shape of each format, `--allow-all` gives a plan that passes its checks,
   and every granted setting reads and patches through both agents.
 - **SC-8913:** no output, log line or file written by the command holds a value from the settings file.

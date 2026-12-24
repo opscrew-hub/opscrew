@@ -9,11 +9,22 @@ const ownToken = fakeSecret("hcloud-token", "own");
 const rootPassword = fakeSecret("hcloud-token", "root password");
 const USER_DATA = "#!/bin/sh\necho first boot\n";
 
-const POOLS = {
+const POOL_ID = "0a1b2c3d4e5f";
+/** What another project of the user can have too: its app has the same name and environment. */
+const NAMESAKE = {
   "managed-by": "opscrew",
   "opscrew-pool": "shop",
   "opscrew-environment": "prod",
 };
+const POOLS = { ...NAMESAKE, "opscrew-pool-id": POOL_ID };
+/** The labels of a server that isn't this pool's, with the same app, environment and copy. */
+const FOREIGN: [string, Record<string, string>][] = [
+  ["no pool id", { ...NAMESAKE, "opscrew-copy": "web-2" }],
+  [
+    "another pool's id",
+    { ...NAMESAKE, "opscrew-pool-id": "ffffffffffff", "opscrew-copy": "web-2" },
+  ],
+];
 
 interface Item {
   id: number;
@@ -21,6 +32,8 @@ interface Item {
   labels: Record<string, string>;
   [field: string]: unknown;
 }
+
+const NOT_ITS_OWN: typeof FOREIGN = [["no labels", {}], ...FOREIGN];
 
 /** A Hetzner project, as far as a pool's calls see it. Both APIs' hosts read the same lists. */
 class FakeProject {
@@ -207,6 +220,7 @@ function setup({
     credentials: { OPSCREW_CONTROLLER_HCLOUD_TOKEN: poolToken },
     app: "shop",
     environment: "prod",
+    poolId: POOL_ID,
     location: "nbg1",
     redactor,
     sleep: async (ms) => void waits.push(ms),
@@ -248,6 +262,7 @@ describe("hetznerServerPool", () => {
         credentials: { HCLOUD_TOKEN: ownToken },
         app: "shop",
         environment: "prod",
+        poolId: POOL_ID,
         location: "nbg1",
       });
     expect(make).toThrow("OPSCREW_CONTROLLER_HCLOUD_TOKEN is not set");
@@ -260,15 +275,16 @@ describe("hetznerServerPool", () => {
 });
 
 describe("list", () => {
-  it("reads every page, and only what has all the pool's labels", async () => {
+  it("reads every page, and only what has the pool's id", async () => {
     const { pool, project } = setup();
     project.pageSize = 1;
     const first = project.addCopy("web-2");
     project.addCopy("web-3");
     project.add("servers", "shop-web-4");
-    project.add("servers", "shop-web-5", {
-      labels: { ...POOLS, "opscrew-environment": "staging" },
-    });
+    for (const [, labels] of FOREIGN) {
+      project.add("servers", "shop-web-5", { labels });
+      project.add("primary_ips", "shop-web-5", { labels });
+    }
 
     const { resources, readAt } = await pool.list();
 
@@ -292,7 +308,7 @@ describe("list", () => {
   });
 
   it("leaves out what Hetzner lists without the labels, whatever the filter says", async () => {
-    const stray = { id: 9, name: "db", labels: { "opscrew-pool": "shop" }, assignee_id: null };
+    const stray = { id: 9, name: "db", labels: NAMESAKE, assignee_id: null };
     const page = { pagination: { next_page: null, total_entries: 1 } };
     const { pool } = setup({
       faults: {
@@ -532,15 +548,50 @@ describe("create", () => {
     expect(hint).not.toContain("token");
   });
 
-  it("never takes a server without the pool's labels for its own", async () => {
-    const { pool, project } = setup();
-    project.add("servers", "shop-web-2");
-    const error = await failure(pool.create(web2));
-    expect(error.hint).toContain("isn't the pool's");
-    expect(project.names("servers")).toEqual(["shop-web-2"]);
-    expect(await pool.delete("web-2")).toEqual([]);
-    expect(project.names("servers")).toEqual(["shop-web-2"]);
-  });
+  it.each(NOT_ITS_OWN)(
+    "never takes a server with %s for its own, nor deletes it",
+    async (_what, labels) => {
+      const { pool, project, calls } = setup();
+      project.add("servers", "shop-web-2", { labels });
+      const error = await failure(pool.create(web2));
+      expect(error.hint).toContain("isn't the pool's");
+      expect(project.names("servers")).toEqual(["shop-web-2"]);
+      // Only the address it made for its own server.
+      expect(await pool.delete("web-2")).toEqual([]);
+      expect(calls.filter(({ call }) => call.startsWith("DELETE /servers"))).toEqual([]);
+      expect(project.names("servers")).toEqual(["shop-web-2"]);
+      expect(project.names("primary_ips")).toEqual([]);
+    },
+  );
+
+  it.each(FOREIGN)(
+    "doesn't take a server or an address with %s after a lost answer",
+    async (_what, labels) => {
+      const project = new FakeProject();
+      // Made at the same time, under other names: the pool's own request never arrived.
+      const lost = (list: string) => () => {
+        project.add(list, "web-2 of another project", { labels });
+        return refusal(500, "server_error");
+      };
+      const { pool, waits } = setup({
+        project,
+        faults: {
+          "POST /primary_ips": [lost("primary_ips")],
+          "POST /servers": [lost("servers")],
+        },
+      });
+      await failure(pool.create(web2));
+      expect(waits).toEqual([5000, 5000, 5000]);
+      await failure(pool.create(web2));
+      expect(waits).toHaveLength(6);
+      expect((await pool.list()).resources.map((r) => `${r.kind} ${r.name}`)).toEqual([
+        "address web-2",
+      ]);
+      expect(await pool.delete("web-2")).toEqual([]);
+      expect(project.names("servers")).toEqual(["web-2 of another project"]);
+      expect(project.names("primary_ips")).toEqual(["web-2 of another project"]);
+    },
+  );
 
   it("refuses a leftover address that is in use", async () => {
     const { pool, project, made } = setup();
@@ -700,8 +751,8 @@ describe("probe", () => {
 
   it.each([
     ["servers", {}, "server thing"],
-    ["servers", { labels: { ...POOLS, "opscrew-pool": "blog" } }, "server thing"],
-    ["servers", { labels: { ...POOLS, "opscrew-environment": "staging" } }, "server thing"],
+    ["servers", { labels: { ...NAMESAKE, "opscrew-pool": "blog" } }, "server thing"],
+    ["servers", { labels: { ...NAMESAKE, "opscrew-environment": "staging" } }, "server thing"],
     ["primary_ips", {}, "primary IP thing"],
     ["volumes", {}, "volume thing"],
     // Nothing the pool makes: its labels don't excuse it.
@@ -724,14 +775,43 @@ describe("probe", () => {
     project.add(list, "thing", fields as unknown as Partial<Item>);
     const result = await pool.probe({});
     expect(result).toMatchObject({ ok: false });
-    expect(result.ok ? "" : result.reason).toContain(`: ${named}. `);
+    const id = "id" in fields ? "" : " (id 101)";
+    expect(result.ok ? "" : result.reason).toContain(`: ${named}${id}. `);
   });
 
   it("names no more than ten of them", async () => {
     const { pool, project } = setup();
     for (let i = 0; i < 12; i += 1) project.add("volumes", `disk-${i}`);
     const result = await pool.probe({});
-    expect(result.ok ? "" : result.reason).toContain("volume disk-9 and 2 more. ");
+    expect(result.ok ? "" : result.reason).toContain("volume disk-9 (id 110) and 2 more. ");
+  });
+
+  it.each(FOREIGN)(
+    "names each server and address of this app with %s, with its id",
+    async (_what, labels) => {
+      const { pool, project } = setup();
+      project.addCopy("web-3");
+      const { id } = project.add("servers", "shop-web-2", { labels });
+      const ip = project.add("primary_ips", "shop-web-2", { labels });
+      const result = await pool.probe({});
+      const reason = result.ok ? "" : result.reason;
+      expect(reason).toContain(
+        `has server shop-web-2 (id ${id}) and primary IP shop-web-2 (id ${ip.id}) with the labels of shop (prod), but without the id of this pool (${POOL_ID})`,
+      );
+      expect(reason).not.toContain("web-3");
+      expect(reason).not.toContain("holds more than");
+    },
+  );
+
+  it("names them all, whatever else the project holds", async () => {
+    const { pool, project } = setup();
+    for (let i = 0; i < 12; i += 1) project.add("servers", `other-${i}`);
+    const [, labels = {}] = FOREIGN[0] ?? [];
+    for (let i = 0; i < 12; i += 1) project.add("servers", `shop-old-${i}`, { labels });
+    const result = await pool.probe({});
+    const reason = result.ok ? "" : result.reason;
+    expect(reason).toContain("server other-9 (id 110) and 2 more. ");
+    expect(reason).toContain("server shop-old-11 (id 124) with the labels of shop (prod)");
   });
 
   it("refuses OpsCrew's own token without asking Hetzner", async () => {

@@ -15,6 +15,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments";
+import { networked } from "../network/__fixtures__/plans";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { boundHostAdapter, hostPlanFile, parseDotenv, readServerAddresses } from "../shared";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
@@ -50,6 +51,7 @@ import {
   NO_ANSWER,
   POOL_RECORD,
 } from "../testing/created-servers";
+import { withCreatedCopies } from "../testing/on-demand";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
 import { staleServerFirewallPlanJson } from "./__fixtures__/stale-server-firewall";
 import { pendingPlans } from "./pending-plans";
@@ -626,6 +628,31 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     expect(await readFile(deps.paths.files.plan, "utf8")).not.toContain(SERVER_IPV4);
     const secretKey = /DJANGO_SECRET_KEY=(\S+)/.exec(appEnv)?.[1] as string;
     expect(everythingPrinted(deps)).not.toContain(secretKey);
+  });
+
+  it("changes no value when it runs again, nor one the user gave before OpsCrew generates it", async () => {
+    const base = testPlan();
+    const env = (source: "user" | "generated") => [
+      ...base.app.env.filter(({ name }) => name !== "AUTH_SECRET"),
+      { name: "AUTH_SECRET", secret: true, source },
+    ];
+    const plan = { ...base, app: { ...base.app, env: env("user") } };
+    const { deps, github, services, root } = await setup({ plan });
+    const file = join(root, "production.env");
+    await writeFile(file, `STRIPE_SECRET_KEY=${STRIPE}\nAUTH_SECRET=of-the-user\n`);
+    await runProvision(deps, { services });
+    github.openPulls.set(DEPLOY_SETUP_BRANCH, OPEN_PULL);
+    const first = new Map(github.secrets);
+    expect(first.get("OPSCREW_APP_ENV")).toContain("AUTH_SECRET=of-the-user\n");
+    // A later OpsCrew generates it, and the values file is gone.
+    const now = await readArtifact("plan", deps.paths.files.plan);
+    const later = { ...now, app: { ...now.app, env: env("generated") } };
+    await writeArtifact("plan", deps.paths.files.plan, later);
+    await writeFile(file, "");
+    for (const _run of ["second", "third"]) {
+      await runProvision(deps, { services });
+      expect([...github.secrets]).toEqual([...first]);
+    }
   });
 
   it("sets Laravel's production settings and stores its generated key privately, never printed", async () => {
@@ -1265,7 +1292,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       const s = await setup({
         plan: testPlan({ deployed: true }),
         engine: new FakeEngine({ changes }),
-        services: { remote, serverPool: pool },
+        services: { remote, serverPool: pool.open },
         answer: (request) => approve || !request.title.includes("servers on demand"),
       });
       await writePoolRecord(s.deps.paths, POOL_RECORD);
@@ -1350,7 +1377,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       const s = await setup({
         plan: testPlan({ deployed: true }),
         engine: new FakeEngine({ changes: [] }),
-        services: { remote, serverPool: pool },
+        services: { remote, serverPool: pool.open },
       });
       await writePoolRecord(s.deps.paths, POOL_RECORD);
       return { ...s, pool, app };
@@ -1461,6 +1488,31 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       expect(s.pool.deleted).toEqual(["web-9"]);
       expect(await readPoolRecord(s.deps.paths)).toMatchObject({ emptied: true });
     });
+  });
+
+  // Their credential and their project are asked about before anything is changed (100, T10008).
+  it("stops before it changes anything when servers on demand can't be made, and --plan-only says so", async () => {
+    const plan = DeployPlanSchema.parse(
+      withCreatedCopies(networked(testPlan()).plan, { worker: false }),
+    );
+    const token = fakeSecret("hcloud-token", "pool");
+    const stopped = async (env: Record<string, string>, pool: FakeServerPool, message: string) => {
+      const s = await setup({ plan, env, services: { serverPool: pool.open } });
+      await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
+        message: expect.stringContaining(message),
+      });
+      expect(s.engine.calls).not.toContain("apply");
+      expect(s.handler.requests).toEqual([]);
+      expect([pool.deleted, s.github.secrets.size, s.github.pulls]).toEqual([[], 0, []]);
+      const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+      const open = [...(planned.later ?? []), ...(planned.notChecked ?? [])];
+      expect(open).toContainEqual(expect.stringContaining(message));
+    };
+    await stopped({}, new FakeServerPool([]), "token of their own at Hetzner Cloud");
+    // Nothing here has its id, so OpsCrew never takes it for its own because of its names.
+    const theirs = new FakeServerPool([]);
+    theirs.others = createdServer("web-9", 41);
+    await stopped({ OPSCREW_CONTROLLER_HCLOUD_TOKEN: token }, theirs, "server web-9 (id 41)");
   });
 
   it("explains which token is missing and where to create it", async () => {

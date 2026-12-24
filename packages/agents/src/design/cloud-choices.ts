@@ -14,6 +14,7 @@ import {
   isManagedCloudTarget,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { DISK_FIELDS, deployedComputes, requireDeployedDisk } from "../shared/cloud-data";
 import { managedDeployed } from "../shared/managed-cloud";
 import {
   type ManagedPlace,
@@ -108,6 +109,23 @@ function withoutUnreached(target: CloudTarget, deployed: CloudTarget | undefined
 const DELETES =
   "once you approve that plan, it deletes the service that runs now, with its address";
 
+/** The computes that are a server, with a disk the app writes to. */
+const SERVERS: readonly string[] = ["ec2-compose", "compute-engine", "vm-compose"];
+
+/**
+ * `target` with the guardrails the user took off in the earlier plan on its cloud, and the reasons:
+ * otherwise a database opened to the internet, say, closes at a later design. A `--set` still puts
+ * one back.
+ */
+export function withKeptGuardrails<T extends CloudTarget>(
+  target: T,
+  previous: Pick<DeployPlan, "target"> | undefined,
+): T {
+  if (previous?.target.provider !== target.provider) return target;
+  const { guardrails, exceptions } = previous.target as T;
+  return { ...target, guardrails, exceptions };
+}
+
 export interface CloudChoices {
   /** What `plugin.applyOverrides` made of the target; absent when nothing was chosen. */
   readonly overridden?: ReturnType<ApplyOverrides>;
@@ -124,7 +142,7 @@ export interface CloudChoices {
  * change. A deployed app also stays in its region, and its account or project, and on its compute
  * until `--set compute=<compute>` or another preset moves it.
  * @throws OpsCrewError `INVALID_INPUT` when a kept choice no longer fits, naming where it is, and
- * `PHASE_PRECONDITION` for another region or project of a deployed app.
+ * `PHASE_PRECONDITION` for another region, project or database disk of a deployed app.
  */
 export async function applyCloudChoices(
   deps: Pick<PhaseDeps, "paths">,
@@ -189,6 +207,15 @@ export async function applyCloudChoices(
       return field === "service" && chosenIn(flag) !== service ? [component] : [];
     }),
   );
+  const chosen = (path: string) => {
+    const flag = setFlags.findLast((one) => pathOf(one) === path);
+    return flag === undefined ? undefined : chosenIn(flag);
+  };
+  const [gb] = DISK_FIELDS.flatMap((field) => chosen(`database.${field}`) ?? []);
+  if (gb !== undefined && deployed !== undefined && previous !== undefined) {
+    const service = chosen("database.service") ?? deployed.components.database?.service;
+    await requireDeployedDisk(deps, previous, { gb, service });
+  }
   // Another option names its own compute, which is a new choice too; not one OpsCrew picked for an
   // app that already runs.
   const otherPreset = earlier !== undefined && earlier.preset !== target.preset;
@@ -258,10 +285,17 @@ export async function applyCloudChoices(
       `The app stays on ${deployed?.compute}, where it runs. \`--set compute=${target.compute}\` moves it there: ${DELETES}.`,
     );
   }
+  // By the state too: the earlier design may be one that no provision followed.
+  const runsOn =
+    deployed === undefined || previous === undefined
+      ? []
+      : await deployedComputes(deps.paths, previous);
   /** The compute the design moves a deployed app to, if any. */
   const moves = (to: string) => {
-    if (deployed === undefined || to === deployed.compute) return;
-    lines.push(`The app moves from ${deployed.compute} to ${to}: ${DELETES}.`);
+    const from = runsOn.length === 0 ? deployed?.compute : runsOn.find((one) => one !== to);
+    if (from === undefined || from === to) return;
+    const disk = SERVERS.includes(from) ? " and everything on its disk" : "";
+    lines.push(`The app moves from ${from} to ${to}: ${DELETES}${disk}.`);
   };
   // The design's option says the preset.
   const choices = [...kept, ...setFlags].filter((flag) => !/^(pins\.|preset$)/.test(pathOf(flag)));

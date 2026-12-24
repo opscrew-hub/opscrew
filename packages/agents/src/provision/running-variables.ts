@@ -13,6 +13,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { formerAppEnv, managedAppEnv } from "../design/managed-php";
 import { managedCloudName } from "../shared/managed-cloud";
+import { readAppValues } from "../values/record";
 
 /** The compute an app runs on now, which may be another one than its plan's. */
 export interface RunningCompute {
@@ -87,11 +88,12 @@ export async function runningVariables(
   });
   if (there === undefined) {
     const cloud = managedCloudName(plan.target.provider) ?? plan.target.provider;
+    const gone = await goneTexts(deps, input, settings);
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The infrastructure's state on this computer has ${title}, but ${cloud} has none in ${region}, so OpsCrew can't tell what the app has there. Nothing was changed.`,
       {
-        hint: `Check that the credentials in this terminal are for the account, subscription or project the app runs in. If someone deleted the service there, ${await lostText(deps, input, settings)}run \`${programOf(engine)} state rm ${address}\` in ${plan.infra.dir}, then \`${again}\` again, which makes it anew.`,
+        hint: `Check that the credentials in this terminal are for the account, subscription or project the app runs in. If someone deleted the service there, ${gone.lost}run \`${programOf(engine)} state rm ${address}\` in ${plan.infra.dir}, then \`${again}\` again, which makes it anew.${gone.kept}`,
       },
     );
   }
@@ -138,8 +140,11 @@ function programOf({ info }: Pick<IacEngine, "info">): string {
   return /\s/.test(info.binary) ? `"${info.binary}"` : info.binary;
 }
 
-/** What went with a deleted service, for its hint: the plan's variables the store has no value of. */
-async function lostText(
+/**
+ * What went with a deleted service, for its hint: the plan's variables that neither the store nor
+ * OpsCrew's record has, and those the record alone has kept.
+ */
+async function goneTexts(
   deps: Pick<PhaseDeps, "paths">,
   input: {
     plan: DeployPlan;
@@ -147,7 +152,7 @@ async function lostText(
     stored: Pick<ManagedCloudConnector, "storedSecrets">;
   },
   settings: Readonly<Record<string, string>>,
-): Promise<string> {
+): Promise<{ lost: string; kept: string }> {
   const { plan, region, stored } = input;
   const names = plan.app.env
     .filter(
@@ -161,10 +166,21 @@ async function lostText(
       environment: deps.paths.environment,
       names,
     })) ?? [];
-  const lost = names.filter((name) => !held.includes(name));
-  if (lost.length === 0) return "";
+  const record = await readAppValues(deps);
+  const without = names.filter((name) => !held.includes(name));
+  const kept = without.filter((name) => record?.app[name] !== undefined);
+  const lost = without.filter((name) => !kept.includes(name));
   const one = lost.length === 1;
-  return `what was set there is gone with it, and OpsCrew's store has no value for ${listText(lost)}: set ${one ? "it" : "each"} to the app's own value in this terminal first, or the app gets a new one, such as the plan's empty database. Then `;
+  return {
+    lost:
+      lost.length === 0
+        ? ""
+        : `what was set there is gone with it, and OpsCrew's store has no value for ${listText(lost)}: set ${one ? "it" : "each"} to the app's own value in this terminal first, or the app gets a new one, such as the plan's empty database. Then `,
+    kept:
+      kept.length === 0
+        ? ""
+        : ` OpsCrew has kept ${listText(kept)} on this computer, and gives ${kept.length === 1 ? "it" : "them"} to the app again.`,
+  };
 }
 
 /** What the approval says of `names`, whose values there give way to OpsCrew's; none without any. */

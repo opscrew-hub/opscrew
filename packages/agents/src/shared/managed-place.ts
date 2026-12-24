@@ -61,6 +61,8 @@ const StateSchema = z.object({
     .array(
       z.object({
         mode: z.string().optional(),
+        type: z.string().default(""),
+        name: z.string().default(""),
         provider: z.string().default(""),
         instances: z
           .array(z.object({ attributes: z.record(z.string(), z.unknown()).nullish() }))
@@ -181,6 +183,26 @@ const stateFile = (
   paths: Pick<PhaseDeps["paths"], "root">,
   { infra }: Pick<DeployPlan, "infra">,
 ): string => path.join(paths.root, infra.dir, "terraform.tfstate");
+
+/** A resource that the state has, by its type and name, with its attributes. */
+export interface DeployedResource {
+  readonly type: string;
+  readonly name: string;
+  readonly attributes: Readonly<Record<string, unknown>>;
+}
+
+/** What `plan`'s state holds; empty without a state, or for one that can't be read here. */
+export async function deployedResources(
+  paths: Pick<PhaseDeps["paths"], "root">,
+  plan: Pick<DeployPlan, "infra">,
+): Promise<DeployedResource[]> {
+  const { resources } = await readState(paths, plan);
+  return resources
+    .filter(({ mode }) => mode === "managed")
+    .flatMap(({ type, name, instances }) =>
+      instances.map(({ attributes }) => ({ type, name, attributes: attributes ?? {} })),
+    );
+}
 
 /**
  * Where the resources of `plan`'s state are; empty without a state, or for one that can't be read
