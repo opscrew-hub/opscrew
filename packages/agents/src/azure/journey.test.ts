@@ -52,6 +52,8 @@ const UNIQUE = createHash("sha256")
 const SAMPLE = "mcr.microsoft.com/dotnet/samples:aspnetapp";
 /** What somebody gave a setting of the web app in Azure's portal. */
 const USERS_VALUE = "what-only-the-user-knows";
+/** Another run of a bad version would only deploy it again. */
+const AGAIN = /revert the commit and push, or run this workflow again if you cancelled it\./i;
 /** The name Azure gives the server's public address. */
 const SERVER_NAME = "shop-1.westeurope.cloudapp.azure.com";
 
@@ -487,6 +489,9 @@ az() {
         return 1 ;;
       "webapp config container"*)
         if [ "$REFUSES" = INT ] && [ ! -e "$FAKE/ended" ]; then touch "$FAKE/ended"; kill -INT $$; kill -TERM $$; fi ;;
+      "webapp stop"*)
+        # The run is cancelled before Azure has the stop.
+        if [ "$REFUSES" = "INT before the stop" ]; then kill -INT $$; command sleep 3; fi ;;
     esac
   fi
   revision() { local name; name=$(of --"$1" "\${@:2}"); sed -n "\${name##*--}p" "$STATE/revisions"; }
@@ -1133,6 +1138,7 @@ describe("a new version that doesn't start on Azure (#540)", () => {
     "webapp config appsettings set",
     "webapp config container set",
     "INT",
+    "INT before the stop",
   ])(
     "starts App Service also when putting the version back ends at %s, and says so",
     async (refuses) => {
@@ -1144,6 +1150,7 @@ describe("a new version that doesn't start on Azure (#540)", () => {
         /^::error title=The app may be down::.*couldn't be put back.*may be down until a deploy works/m,
       );
       expect(deployed.log).not.toMatch(/runs again::/);
+      expect(deployed.log).toMatch(AGAIN);
       // The settings can hold what somebody put there by hand.
       expect(deployed.log).not.toContain(USERS_VALUE);
       expect(askedOf(deployed, "webapp").at(-1)).toBe("start");
@@ -1187,6 +1194,7 @@ describe("a new version that doesn't start on Azure (#540)", () => {
     const { log } = await run("next", { cancelled: true, busy: true });
     expect(log).toMatch(/^::warning title=Azure is still at work::/m);
     expect(log).toMatch(/still runs::.*may still replace it/);
+    expect(log).toMatch(AGAIN);
     expect(log).not.toMatch(/Nothing changed|The app is down/);
   });
 
