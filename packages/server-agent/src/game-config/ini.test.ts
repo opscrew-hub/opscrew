@@ -83,7 +83,7 @@ function patched(text: string, set: Record<string, FieldValue>, granted = fields
 describe("iniAdapter reading", () => {
   it("identifies itself", () => {
     expect(iniAdapter.id).toBe("ini");
-    expect(iniAdapter.version).toBe(1);
+    expect(iniAdapter.version).toBe(2);
   });
 
   it("reads globals and sections", () => {
@@ -280,9 +280,69 @@ describe("iniAdapter patching", () => {
     });
   });
 
-  it("refuses a missing section", () => {
-    expect(patch(ark(), { "/GameSession/MaxPlayers": 10 })).toEqual({
-      code: "unsupported-content",
+  describe("a missing section (FR-8987)", () => {
+    const int = (pointer: string): GameConfigField => ({
+      pointer,
+      access: "read-write",
+      type: "integer",
+      min: 0,
+      max: 99,
+    });
+    const GAME = "/~1Script~1Insurgency.INSGameMode";
+    const granted = [int(`${GAME}/A`), int(`${GAME}/B`), int("/Other/C"), int("/S/d"), int("/g")];
+
+    it.each([
+      ["", "[/Script/Insurgency.INSGameMode]\nA=1\nB=2\n"],
+      ["[S]\na=1\n", "[S]\na=1\n\n[/Script/Insurgency.INSGameMode]\nA=1\nB=2\n"],
+      ["[S]\na=1", "[S]\na=1\n\n[/Script/Insurgency.INSGameMode]\nA=1\nB=2"],
+      ["[S]\r\na=1\r\n", "[S]\r\na=1\r\n\r\n[/Script/Insurgency.INSGameMode]\r\nA=1\r\nB=2\r\n"],
+      ["; note\n\n", "; note\n\n[/Script/Insurgency.INSGameMode]\nA=1\nB=2\n"],
+    ])("goes at the end of %j with the patch's keys", (before, after) => {
+      const doc = parsed(before);
+      expect(iniAdapter.read(doc, granted.slice(0, 1))).toMatchObject([{ state: "missing" }]);
+      expect(patched(before, { [`${GAME}/A`]: 1, [`${GAME}/B`]: 2 }, granted)).toBe(after);
+    });
+
+    it("goes after the keys the same patch adds, one section after the other", () => {
+      const set = { "/Other/C": 3, "/S/d": 4, [`${GAME}/A`]: 1 };
+      expect(patched("[S]\na=1\n", set, granted)).toBe(
+        "[S]\na=1\nd=4\n\n[Other]\nC=3\n\n[/Script/Insurgency.INSGameMode]\nA=1\n",
+      );
+    });
+
+    it("is one section for names that differ only in letter case", () => {
+      const both = [int("/Other/C"), int("/OTHER/D")];
+      expect(patched("", { "/Other/C": 1, "/OTHER/D": 2 }, both)).toBe("[Other]\nC=1\nD=2\n");
+      expect(patched("[other]\n", { "/Other/C": 1 }, both)).toBe("[other]\nC=1\n");
+    });
+
+    it.each(["[S]\na=1\\", "[S]\na={\n", "; note \\\n", "a=1|[Other]\n", "a=1 | [other] b=2\n"])(
+      "is refused where the end of %j may not start one",
+      (before) => {
+        expect(patch(before, { "/Other/C": 1 }, granted)).toEqual({ code: "unsupported-content" });
+      },
+    );
+
+    it.each(["a[b", "a{b", 'a"b', " a", "a ", "a|[b", "a\\", "x".repeat(257)])(
+      "is refused for the name %j, or reads back as granted",
+      (name) => {
+        const field = int(`/${name}/C`);
+        const out = patch("[S]\na=1\n", { [field.pointer]: 1 }, [field]);
+        if ("code" in out) expect(out).toEqual({ code: "unsupported-content" });
+        else {
+          expect(decode(out)).toBe(`[S]\na=1\n\n[${name}]\nC=1\n`);
+          expect(iniAdapter.read(parsed(decode(out)), [field])).toMatchObject([
+            { state: "set", value: 1 },
+          ]);
+        }
+      },
+    );
+
+    it("isn't added for one member of a packed value", () => {
+      const member = int("/Other/Options/C");
+      expect(patch("", { "/Other/Options/C": 1 }, [member])).toEqual({
+        code: "unsupported-content",
+      });
     });
   });
 

@@ -674,7 +674,7 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
       const setup = await makeSetup();
       setup.put(PALWORLD.path, fixture("ini/aggregate.ini"));
       const reply = ok(await editorFor(setup.files).handle(readRequest(PALWORLD.path), STOPPED));
-      expect(reply.adapter).toBe("ini@1");
+      expect(reply.adapter).toBe("ini@2");
       expect(reply.fields).toEqual([
         {
           pointer: "/~1Script~1Pal.PalGameWorldSettings/OptionSettings",
@@ -1493,7 +1493,7 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
       setup.put(ARK.path, bytes);
       const editor = editorFor(setup.files);
       const read = ok(await editor.handle(readRequest(ARK.path), RUNNING));
-      expect(read).toMatchObject({ requireStopped: true, running: true, adapter: "ini@1" });
+      expect(read).toMatchObject({ requireStopped: true, running: true, adapter: "ini@2" });
       expect(read.fields).toEqual([
         {
           pointer: "/ServerSettings/MaxPlayers",
@@ -1615,7 +1615,7 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
           action: "config-edit",
           op: "read",
           file: PALWORLD.path,
-          adapter: "ini@1",
+          adapter: "ini@2",
           outcome: "ok",
         },
         {
@@ -1623,7 +1623,7 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
           action: "config-edit",
           op: "patch",
           file: PALWORLD.path,
-          adapter: "ini@1",
+          adapter: "ini@2",
           pointers: ["/~1Script~1Pal.PalGameWorldSettings/OptionSettings"],
           outcome: "refused",
           code: "sensitive",
@@ -1633,7 +1633,7 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
           action: "config-edit",
           op: "read",
           file: ARK.path,
-          adapter: "ini@1",
+          adapter: "ini@2",
           outcome: "ok",
         },
         {

@@ -28,6 +28,7 @@ import {
   GAME_RCON_PROTOCOLS,
 } from "@opscrew/plan-schema";
 import {
+  GAME_CONFIG_ADAPTERS,
   GAME_CONFIG_SCRIPT,
   GAME_QUERY_PROTOCOLS_SPOKEN,
   GameQuerySampleSchema,
@@ -1779,9 +1780,20 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
     expect(agent.CONFIG_CAPABILITY).toEqual(GAME_CONFIG_CAPABILITY);
     expect(GAME_CONFIG_CAPABILITY).toEqual({
       protocol: 1,
-      formats: Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
+      formats: { ...Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])), ini: 2 },
       readPointers: 50,
+      newFiles: ["ini", "properties", "keyvalue", "cvars", "yaml", "armacfg", "toml"],
     });
+  });
+
+  it("announces the adapters' versions, and the formats that start from nothing", () => {
+    const adapters = Object.values(GAME_CONFIG_ADAPTERS);
+    expect(GAME_CONFIG_CAPABILITY.formats).toEqual(
+      Object.fromEntries(adapters.map(({ id, version }) => [id, version])),
+    );
+    expect(GAME_CONFIG_CAPABILITY.newFiles).toEqual(
+      adapters.filter(({ create }) => create !== undefined).map(({ id }) => id),
+    );
   });
 
   it("answers up to 50 named fields of a file with 200, and asks for names otherwise (FR-8985)", async () => {

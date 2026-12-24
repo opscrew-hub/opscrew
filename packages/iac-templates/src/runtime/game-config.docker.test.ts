@@ -329,8 +329,12 @@ function scenario(
         type: "hello",
         config: {
           protocol: 1,
-          formats: Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
+          formats: {
+            ...Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
+            ini: 2,
+          },
           readPointers: 50,
+          newFiles: ["ini", "properties", "keyvalue", "cvars", "yaml", "armacfg", "toml"],
         },
       });
     }, 600_000);

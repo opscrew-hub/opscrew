@@ -1533,8 +1533,12 @@ describe("native typed config-edit (feature 089)", () => {
       type: "hello",
       config: {
         protocol: 1,
-        formats: Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
+        formats: {
+          ...Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
+          ini: 2,
+        },
         readPointers: 50,
+        newFiles: ["ini", "properties", "keyvalue", "cvars", "yaml", "armacfg", "toml"],
       },
     });
     // An envelope field doesn't make it a bad request.
@@ -1756,6 +1760,27 @@ describe("native typed config-edit (feature 089)", () => {
     });
   });
 
+  it("reads and creates a granted file that isn't there, and undoes that (FR-8988)", async () => {
+    const plan = typedPlan({
+      path: "Saved/Game.ini",
+      format: "ini",
+      fields: [{ pointer: "/Rules/Lives", type: "integer", min: 0, max: 9 }],
+    });
+    const a = agent(plan);
+    const file = "Saved/Game.ini";
+    expect(await a.ask({ op: "read", file })).toMatchObject({ ok: false, code: "missing-folder" });
+    mkdirSync(join(a.data, "Saved"));
+    const read = await a.ask({ op: "read", file });
+    expect(read).toMatchObject({ ok: true, fileMissing: true, fields: [{ state: "missing" }] });
+    const set = { "/Rules/Lives": 3 };
+    const patch = await a.ask({ op: "patch", file, revision: read?.revision, set });
+    expect(patch).toMatchObject({ ok: true, changed: ["/Rules/Lives"] });
+    expect(a.text(file)).toBe("[Rules]\nLives=3\n");
+    const undone = await a.ask({ op: "rollback", file, revision: patch?.revision });
+    expect(undone).toMatchObject({ ok: true, revision: read?.revision });
+    expect(readdirSync(join(a.data, "Saved"))).toEqual([]);
+  });
+
   it("returns only typed, validated fields of the helper's output", async () => {
     const a = agent();
     const read = await a.ask({ op: "read", file: ARMA });
@@ -1801,6 +1826,7 @@ describe("native typed config-edit (feature 089)", () => {
       ["string with a line break", line(withField(0, { value: "a\nb" })), 0],
       ["another pointer", line(withField(0, { pointer: "/rcon/password" })), 0],
       ["unknown state", line(withField(0, { state: "private-output" })), 0],
+      ["a missing json file", line({ ...good, reply: { ...good.reply, fileMissing: true } }), 0],
       ["fewer fields", line({ ...good, reply: { ...good.reply, fields: fields.slice(1) } }), 0],
       ["another adapter", line({ ...good, adapter: "ini@1" }), 0],
       ["another file", line({ ...good, reply: { ...good.reply, file: "other.json" } }), 0],
