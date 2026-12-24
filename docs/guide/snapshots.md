@@ -185,6 +185,11 @@ Data is restored under the version it was taken with:
   app stays stopped and no version runs on data that doesn't match. The message names each
   server's copy from just before (`opscrew restore <id>`). Once the cause is fixed, restore it:
   that starts the app again.
+- **In your Portainer,** any later restore that succeeds starts what OpsCrew stopped. After one with
+  `--only`, the app starts once every service the failed restore left partly changed is back; until
+  then the message names the ones left. What you stopped yourself stays stopped, and OpsCrew says
+  so: `opscrew restart` starts everything in the app's stack again. (`opscrew start` doesn't: the
+  stack itself still counts as running.)
 
 ## What a release snapshot gives you
 

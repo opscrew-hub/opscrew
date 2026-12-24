@@ -606,7 +606,7 @@ describe.skipIf(!SH_AVAILABLE)(
       await w.restore(other);
       expect(appContainer(w).state).toBe("exited");
       expect(w.deps.reporter.text()).toContain(
-        `The app stays stopped: a rollback that did not end marked its data (/snapshots/.restored). Run \`${WAY_OUT}\`.`,
+        `The app stays stopped. A rollback that did not end marked its data (/snapshots/.restored). Run \`${WAY_OUT}\`.`,
       );
 
       await w.restore(SAVED);

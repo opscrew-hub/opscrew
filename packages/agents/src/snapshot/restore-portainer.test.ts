@@ -117,7 +117,7 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
 
   it("starts a service that a failed put-back left stopped", async () => {
     const { world, restore } = await stored();
-    const mend = breaking(world, "/kafka.tar var/lib");
+    const mend = breaking(world, "find /var/lib/kafka/data");
     await failure(restore(ID));
     expect(container(world, "kafka")?.state).toBe("exited");
     mend();
@@ -176,7 +176,7 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
 
   it("never starts the app on data an earlier restore left partly changed", async () => {
     const { world, restore } = await stored();
-    const mend = breaking(world, "/kafka.tar var/lib");
+    const mend = breaking(world, "find /var/lib/kafka/data");
     await failure(restore(ID));
     mend();
     // This time only the snapshot itself can't be put back; the copy from just before can.
@@ -206,6 +206,45 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
     expect(failed.message).toContain("holds what an earlier restore left partly changed");
     expect(failed.hint).toMatch(new RegExp(`opscrew restore ${SAVED}( --env staging)?\``));
     expect(failed.hint).not.toContain("20261011T120001Z");
+  });
+
+  it("starts a queue's Valkey that a failed put-back left stopped, which its copy needs running", async () => {
+    const world = await portainerWorld(
+      stagingPlan([{ kind: "valkey", name: "cache", mode: "queue" }], {
+        base: portainerPlan({ deployed: true }),
+      }),
+    );
+    world.probe.version = RUNNING;
+    const id = `${STACK}-cache`.padEnd(64, "0");
+    const kafka = container(world, "kafka");
+    if (kafka === undefined) throw new Error("no kafka");
+    const cache = {
+      ...kafka,
+      id,
+      labels: { ...kafka.labels, "com.docker.compose.service": "cache" },
+      binds: [`${STACK}_cache_data:/data`],
+    };
+    world.docker.containers.set(id, cache);
+    world.store(ID, {
+      ...record(),
+      services: [{ name: "cache", kind: "valkey", file: "cache.rdb", size: 4 }],
+    });
+    // A copy asks Valkey itself, so it fails while it doesn't run.
+    const start = world.docker.onStart;
+    world.docker.onStart = (each) =>
+      (each.cmd[2] ?? "").includes("--rdb") && cache.state !== "running"
+        ? { exitCode: 1 }
+        : start?.(each);
+    const mend = breaking(world, "appendonlydir");
+    const restore = () => restoreSnapshot(world.deps, ID, { services: world.services });
+    await failure(restore());
+    expect(cache.state).toBe("exited");
+    mend();
+
+    await restore();
+
+    expect(cache.state).toBe("running");
+    expect(container(world, "app")?.state).toBe("running");
   });
 
   it("does not say an app the user stopped runs again when a restore fails", async () => {

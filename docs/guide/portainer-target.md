@@ -344,7 +344,10 @@ interview says the data matters, design proposes both.
 - **Scheduled snapshots and those before a release** copy only the services copied while they run
   (the databases, Valkey, Redis, Dragonfly and SQLite): stopping another service needs Docker on
   the host, which the stack has no access to. A snapshot by hand copies every service.
-- **`npx opscrew restore <id>`** puts a snapshot back through Portainer's API.
+- **`npx opscrew restore <id>`** puts a snapshot back through Portainer's API. OpsCrew notes what it
+  stops, for a restore or a snapshot, in the file `.stopped-by-opscrew` in the snapshots volume, so
+  a later one starts it again if this one is cut short (see
+  [When a restore fails](snapshots.md#when-a-restore-fails)). Never edit that file by hand.
 - **The [scheduled check](alerts.md)** doesn't reach your Portainer: `npx opscrew status` shows the
   last snapshot and its result, and the last [restore drills](#restore-drills).
 
