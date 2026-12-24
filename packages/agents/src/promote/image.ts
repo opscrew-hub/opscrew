@@ -117,6 +117,12 @@ function cannotTell(
       );
     case "unfinished":
     case "unrecorded":
+      if ("wentBack" in release) {
+        return refusal(
+          `${why}.`,
+          `Deploy a fixed release to ${source}, then run \`${command}\` again.`,
+        );
+      }
       return refusal(
         `${why}.`,
         `Look at ${source}'s last deploy run and \`opscrew status --env ${source}\`. Once a deploy of ${source} succeeded, run \`${command}\` again.`,
@@ -209,6 +215,7 @@ export async function chooseImage(
     const crashed =
       release.state === "other" ||
       release.state === "unsettled" ||
+      (release.state === "unfinished" && release.wentBack !== undefined) ||
       (release.state === "labelled" && release.crashed !== undefined);
     if (release.state === "labelled" && !crashed) return { digest: requested, rollback: false };
     // Still the target's own way back, whatever became of it on the source; the approval says it.
@@ -254,6 +261,14 @@ export async function chooseImage(
           : `Let a deploy of ${source} finish, ${again}.`,
     },
   );
+}
+
+/** What `chosen.release` says, as a clause; absent when the source simply runs the labelled image. */
+export function releaseWords(chosen: ChosenImage, source: string): string | undefined {
+  const { release, label } = chosen;
+  if (release === undefined) return undefined;
+  if (release.state !== "labelled") return releaseText(source, label, release);
+  return release.crashed && crashText(`${source}'s`, chosen.digest, release.crashed);
 }
 
 /** What the approval says of the image: whose it is and how OpsCrew knows. */

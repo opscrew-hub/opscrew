@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { canonicalJson, type ProjectPaths, sha256Hex, writeFileAtomic } from "@opscrew/core";
 import { z } from "zod";
 import { readValidJson } from "../shared";
+import type { RunningRelease } from "../shared/running-release";
 
 /** What the `promote` approval binds: both environments, the image and the target's plan. */
 export interface PromotionParts {
@@ -13,10 +14,10 @@ export interface PromotionParts {
   /** SHA-256 of the target plan's canonical JSON. */
   targetPlanHash: string;
   /**
-   * What makes the image more than the labelled one the source runs (#557): nobody could check that
-   * it does (`unchecked`), or it crashed there (`crashed`).
+   * What makes the image more than the labelled one the source runs (#557): what the source's
+   * server said (`RunningRelease`'s state), and whether the image crashed there.
    */
-  sourceRelease?: "unchecked" | "crashed";
+  sourceRelease?: { state: RunningRelease["state"]; crashed: boolean };
   /** Required check-run names explicitly overridden via `--override-check` (sorted). */
   overriddenChecks?: string[];
 }

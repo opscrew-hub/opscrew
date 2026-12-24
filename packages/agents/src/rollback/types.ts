@@ -77,6 +77,8 @@ export interface VersionList {
   release?: string;
   /** How the server differs from the label, for the approval's hash; absent when it doesn't. */
   checked?: UncertainRelease["state"];
+  /** Which release the default version passes over, and why, in one sentence. */
+  skipped?: string;
   /** The digests its crash-loop rollback took back; absent when none is known. */
   tookBack?: readonly string[];
   /** The digest `opscrew-<env>-previous` names, even when that image is not listed. */

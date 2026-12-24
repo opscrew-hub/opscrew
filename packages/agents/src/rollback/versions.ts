@@ -224,11 +224,16 @@ export async function listVersions(
   const running = versions.find((version) => version.digest === runningDigest);
   /** The version it would go back to, had the controller not taken it back. */
   let skipped: Version | undefined;
-  if (running !== undefined) {
+  // A newer image whose deploy never finished: the way back is the last healthy deploy's.
+  const healthy = versions.find((version) => version.digest === labelled);
+  const unfinished = release.state === "unfinished" || release.state === "unrecorded";
+  if (running === undefined) {
+    // One it doesn't list (another CPU's, or deleted) has no place among them.
+    if (unfinished && healthy !== undefined && !tookBack.includes(healthy.digest)) {
+      healthy.marks.push("previous");
+    }
+  } else {
     running.marks.push("running");
-    // A newer image whose deploy never finished: the way back is the last healthy deploy's.
-    const healthy = versions.find((version) => version.digest === labelled);
-    const unfinished = release.state === "unfinished" || release.state === "unrecorded";
     const target =
       unfinished &&
       healthy !== undefined &&
@@ -240,20 +245,18 @@ export async function listVersions(
     const usual = previousOf(versions, running, previousDigest);
     skipped = target !== healthy && usual !== target ? usual : undefined;
   }
-  const notes = [
-    ...(release.state === "labelled" ? [] : [releaseNote(environment, labelled, release)]),
-    ...(skipped === undefined
-      ? []
-      : [
-          `The version to go back to skips ${shortDigest(skipped.digest)}, which ${environment}'s crash-loop rollback took back.`,
-        ]),
-  ];
   return {
     versions,
     leftOut,
     ...(runningDigest !== undefined ? { running: runningDigest } : {}),
-    ...(notes.length === 0 ? {} : { release: notes.join(" ") }),
-    ...(release.state === "labelled" ? {} : { checked: release.state }),
+    ...(release.state === "labelled"
+      ? {}
+      : { release: releaseNote(environment, labelled, release), checked: release.state }),
+    ...(skipped === undefined
+      ? {}
+      : {
+          skipped: `The version to go back to skips ${shortDigest(skipped.digest)}, which ${environment}'s crash-loop rollback took back.`,
+        }),
     ...(tookBack.length === 0 ? {} : { tookBack }),
     ...(previousDigest !== undefined ? { previous: previousDigest } : {}),
   };

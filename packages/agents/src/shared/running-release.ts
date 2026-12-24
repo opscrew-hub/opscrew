@@ -118,9 +118,11 @@ export type RunningRelease = (
   /**
    * The server was given `digest`, not the labelled image, and nothing says that its deploy
    * succeeded: it runs still, or failed. `checked` when it passed the checks on the server, so
-   * only the check from outside or the label is missing.
+   * only the check from outside or the label is missing. `wentBack` when the controller went back
+   * from the labelled image, but to another one than `digest`, and this login can't read
+   * whether the deploy of `digest` (maybe the labelled one again) finished.
    */
-  | { state: "unfinished"; digest: string; checked: boolean }
+  | { state: "unfinished"; digest: string; checked: boolean; wentBack?: Crash }
   /**
    * The server names `digest`, not the labelled image, and has no record of any finished deploy,
    * as after an older OpsCrew's deploys; its controller never went back from the labelled one.
@@ -279,8 +281,20 @@ function judge(
   // The label names it after a healthy deploy, so only a new deploy of one that was taken back
   // needs the server's record.
   if (digest === label && !labelTookBack) return { state: "labelled", ...crashed };
+  // Where the controller went from the label's release.
+  const to =
+    label !== undefined && labelTookBack
+      ? digestIn(actionOn(read, label, WENT_BACK)?.to ?? crashLoop?.pause?.toDigest)
+      : undefined;
   if (finished === "unreadable") {
-    return { state: "unread", why: "this login can't read .release in the app's folder" };
+    if (label === undefined || !labelTookBack) {
+      return { state: "unread", why: "this login can't read .release in the app's folder" };
+    }
+    // The controller's own record is enough: its rollback passed its checks before it paused.
+    const wentBack = wentBackFrom(deps, read, label);
+    return digest !== label && digest === to
+      ? { state: "other", digest, wentBack, ...crashed }
+      : { state: "unfinished", digest, checked: false, wentBack };
   }
   const checked = finished?.digest === digest;
   if (digest === label) {
@@ -291,9 +305,6 @@ function judge(
   if (finished === undefined && !labelTookBack) return { state: "unrecorded", digest };
   // Only the controller's own rollback leaves a finished release without its label. Any other is
   // a deploy whose check from outside or label is still to come, or failed.
-  const to = labelTookBack
-    ? digestIn(actionOn(read, label, WENT_BACK)?.to ?? crashLoop?.pause?.toDigest)
-    : undefined;
   if (!labelTookBack || !checked || (to !== undefined && to !== digest)) {
     return { state: "unfinished", digest, checked };
   }
@@ -330,6 +341,9 @@ export function releaseText(
     case "unsettled":
       return `${environment}'s crash-loop rollback from ${named} ${release.failed ? "failed" : "has not finished"}, so OpsCrew can't tell which release ${environment} runs`;
     case "unfinished":
+      if (release.wentBack !== undefined) {
+        return `${crashText(`${environment}'s`, named, release.wentBack)}, ${environment}'s server names ${words(release.digest)} now, and this login can't read whether that one's deploy finished (.release in the app's folder)`;
+      }
       return release.checked
         ? `${environment}'s server runs ${words(release.digest)}, but its deploy has not labelled it: its last steps still run, or one of them failed, and ${names}`
         : `${environment}'s server was given ${words(release.digest)} and has no record that its deploy finished: it still runs, or it failed, and ${names}`;

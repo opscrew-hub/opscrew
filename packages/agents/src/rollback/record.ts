@@ -46,17 +46,19 @@ export interface ImageRollbackParts {
   database?: DatabaseBinding;
   /** How the server's release differs from the label's, or that nobody could ask it (#557). */
   release?: string;
+  /** True when the crash-loop rollback once took the target back. */
+  tookBack?: true;
 }
 
 /**
  * The rollback's approval hash: SHA-256 of the canonical `{ environment, current, target,
- * targetPlanHash }`, with `database` and `release` when there is one (`canonicalJson` leaves out an
+ * targetPlanHash }`, with `database`, `release` and `tookBack` when there is one (`canonicalJson` leaves out an
  * undefined member), so a change of any of them needs a new approval.
  */
 export function imageRollbackHash(parts: ImageRollbackParts): string {
-  const { environment, current, target, targetPlanHash, database, release } = parts;
+  const { environment, current, target, targetPlanHash, database, release, tookBack } = parts;
   return sha256Hex(
-    canonicalJson({ environment, current, target, targetPlanHash, database, release }),
+    canonicalJson({ environment, current, target, targetPlanHash, database, release, tookBack }),
   );
 }
 

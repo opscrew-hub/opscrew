@@ -5,6 +5,7 @@ import {
   type ProjectPaths,
   sha256Hex,
   toPosixRelative,
+  upperFirst,
 } from "@opscrew/core";
 import {
   type DeployPlan,
@@ -50,6 +51,7 @@ import {
   type ImageBuild,
   imageFactsOf,
   imageReference,
+  releaseWords,
 } from "./image";
 import { requireOnGitHub } from "./platforms";
 import {
@@ -418,12 +420,9 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
         { label, repository: ghcrImageFor(`${github.owner}/${github.repo}`, plan.app.key) },
       ),
   });
-  const { digest } = chosen;
-  const { release } = chosen;
+  const { digest, release } = chosen;
   const unread =
     !chosen.rollback && (release?.state === "unread" || release?.state === "unrecorded");
-  // Of a rollback too: its approval says that the image crashed on the source.
-  const crashed = release !== undefined && !unread && (chosen.rollback || "crashed" in release);
   deps.reporter.step("Checking where the image was built (its build provenance)");
   const environments = await environmentsOf(deps.paths.root, deps.paths.app);
   // One read of GHCR's record of the image gives both its provenance and its CPUs.
@@ -468,8 +467,9 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     source,
     digest,
     targetPlanHash,
-    ...(unread ? { sourceRelease: "unchecked" as const } : {}),
-    ...(crashed ? { sourceRelease: "crashed" as const } : {}),
+    ...(release === undefined
+      ? {}
+      : { sourceRelease: { state: release.state, crashed: "crashed" in release } }),
     ...(overriddenChecks.length > 0 ? { overriddenChecks } : {}),
   });
   const details = promotionDetails({
@@ -495,9 +495,10 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
   ].join("");
   const later = `${command} --digest ${digest}${checkFlags} --approve ${hash}`;
   if (options.approveHash !== undefined && options.approveHash.toLowerCase() !== hash) {
+    const now = releaseWords(chosen, source);
     throw new OpsCrewError(
       "PLAN_NOT_APPROVED",
-      `The promotion you approved (${options.approveHash}) is not this one: the image, an environment or ${target}'s plan changed since you reviewed it${unread ? `, or ${source}'s server answered then and doesn't now` : crashed ? `, or the image crashed on ${source} since` : ""}. ${NOTHING}`,
+      `The promotion you approved (${options.approveHash}) is not this one: the image, an environment or ${target}'s plan changed since you reviewed it.${now === undefined ? "" : ` ${upperFirst(now)}.`} ${NOTHING}`,
       { hint: `Review the promotion above; to deploy it, run: ${later}` },
     );
   }
