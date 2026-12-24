@@ -219,7 +219,8 @@ describe.skipIf(reason !== undefined)("the rebuild's look on Docker (T4508)", ()
   afterAll(() => {
     if (reason !== undefined) return;
     spawnSync("docker", ["rm", "-fv", NAME], { stdio: "ignore" });
-    for (const id of preparedContainers) spawnSync("docker", ["rm", "-f", id], { stdio: "ignore" });
+    for (const id of preparedContainers)
+      spawnSync("docker", ["rm", "-f", "-v", id], { stdio: "ignore" });
     docker(["volume", "rm", VOLUME]);
   }, HOOK_MS);
 

@@ -68,7 +68,7 @@ const pulled: string[] = [];
 let dir: string | undefined;
 
 afterAll(() => {
-  spawnSync("docker", ["rm", "-f", GARAGE], { encoding: "utf8" });
+  spawnSync("docker", ["rm", "-f", "-v", GARAGE], { encoding: "utf8" });
   if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
   for (const ref of pulled) spawnSync("docker", ["image", "rm", ref], { encoding: "utf8" });
 });
@@ -477,7 +477,25 @@ describe.skipIf(reason !== undefined)("the off-server copy on Docker", { timeout
 
       const restored = runSnap(["restore", id]);
       expect(restored.status, `${restored.stdout}${restored.stderr}`).toBe(0);
-      expect(readFileSync(nestedA)).toEqual(contentA);
+      // The first file is its owner's again (4321, mode 640), which this process may not be: a
+      // container reads it as that owner, as the server's SFTP login or app does.
+      const read = (file: string, user: string) =>
+        Buffer.from(
+          docker([
+            "run",
+            "--rm",
+            "--user",
+            user,
+            "-v",
+            `${storageDir}:/data:ro`,
+            IMAGES.busybox.ref,
+            "base64",
+            file,
+          ]),
+          "base64",
+        );
+      const owner = process.platform === "linux" ? "4321:4321" : "0:0";
+      expect(read("/data/nested/deep/two words.txt", owner)).toEqual(contentA);
       expect(readFileSync(nestedB)).toEqual(contentB);
       const afterMeta = docker([
         "run",

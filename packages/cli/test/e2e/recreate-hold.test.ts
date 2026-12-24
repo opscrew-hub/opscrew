@@ -23,7 +23,13 @@ import http from "node:http";
 import path from "node:path";
 import { deploymentFiles } from "@opscrew/agents";
 import { NodeCommandRunner } from "@opscrew/core";
-import { EDGE_PROJECT, IMAGES, renderEdgeCompose, siteHosts } from "@opscrew/iac-templates";
+import {
+  EDGE_PROJECT,
+  IMAGES,
+  renderEdgeCompose,
+  START_SWITCHED,
+  siteHosts,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
@@ -138,11 +144,13 @@ describe.skipIf(SKIP !== undefined)("a server's recreate under load (014, T1416b
 
   /**
    * Runs the rendered rollback script from `from` to `to`, as the workflow does after a failed
-   * deploy of `from`: `.env` names `from`, `.env.previous` names `to`.
+   * deploy of `from`: `.env` names `from`, `.env.previous` names `to`, and the start left its
+   * marker that it switched.
    */
   async function recreate(from: string, to: string) {
     await writeFile(path.join(appDir(), ".env"), `APP_IMAGE=${from}\n`);
     await writeFile(path.join(appDir(), ".env.previous"), `APP_IMAGE=${to}\n`);
+    await writeFile(path.join(appDir(), START_SWITCHED), "");
     return runner.run(SH ?? "sh", ["-s", "--", from], {
       input: script,
       env: { ...process.env, MSYS_NO_PATHCONV: "1" },
@@ -155,6 +163,25 @@ describe.skipIf(SKIP !== undefined)("a server's recreate under load (014, T1416b
     const result = await recreate(from, to);
     expect(result.exitCode, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout.trim()).toBe("restored");
+  }
+
+  /**
+   * {@link restored}, with kamal-proxy's own list showing the service paused meanwhile: a pause that
+   * failed silently fails this, however fast the computer is.
+   */
+  async function restoredPaused(from: string, to: string): Promise<void> {
+    let done = false;
+    const paused = (async () => {
+      let seen = false;
+      while (!done && !seen) seen = /paused/i.test((await kamalProxy("list")).stdout);
+      return seen;
+    })();
+    try {
+      await restored(from, to);
+    } finally {
+      done = true;
+    }
+    expect(await paused, "kamal-proxy never listed the app as paused").toBe(true);
   }
 
   beforeAll(async () => {
@@ -185,7 +212,8 @@ describe.skipIf(SKIP !== undefined)("a server's recreate under load (014, T1416b
     const step = Object.values(jobs)
       .flatMap((job) => job.steps ?? [])
       .find((s) => s.name?.startsWith("Roll back"));
-    const remote = /<<'REMOTE'\n([\s\S]*?)\nREMOTE\n/.exec(step?.run ?? "")?.[1];
+    // The step puts the values files back with a script of its own first.
+    const remote = /\/rollback\.sh" <<'REMOTE'\n([\s\S]*?)\nREMOTE\n/.exec(step?.run ?? "")?.[1];
     expect(remote, "the rollback's server script").toBeDefined();
     const srv = `${work.replaceAll("\\", "/")}/srv/`;
     script = `${(remote ?? "").replaceAll("/srv/", srv).replaceAll(`-p ${EDGE_PROJECT} `, `-p ${edgeProject} `)}\n`;
@@ -302,18 +330,15 @@ describe.skipIf(SKIP !== undefined)("a server's recreate under load (014, T1416b
         () => httpGet(proxyPort, host, "/", 95_000),
         (answer) => answer.status === 200,
       );
-      await restored(images.v1, images.v2);
-      await restored(images.v2, images.v1);
-      await restored(images.v1, images.v2);
+      await restoredPaused(images.v1, images.v2);
+      await restoredPaused(images.v2, images.v1);
+      await restoredPaused(images.v1, images.v2);
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       const result = await loop.stop();
       console.info(
         `Three recreates on kamal-proxy: ${result.requests} requests, ${result.failures.length} failed, the longest hold took ${(result.slowestMs / 1000).toFixed(1)} s.`,
       );
       expect(result.failures, `${result.requests} requests`).toEqual([]);
-      // kamal-proxy held requests (2.5 to 2.7 s here). Without the pause the slowest request took
-      // 1.1 s, so a pause that failed silently fails this check.
-      expect(result.slowestMs, "no hold").toBeGreaterThan(1_500);
       expect(await get()).toMatchObject({ status: 200, body: "v2" });
     },
     TEN_MINUTES,
