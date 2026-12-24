@@ -59,6 +59,7 @@ import { readableDeployPause } from "../shared/deploy-pause";
 import { reasonOf } from "../shared/errors";
 import { readValidJson } from "../shared/files";
 import { requireOwnServerRecord } from "../shared/own-server";
+import { mayGoBack } from "../shared/running-release";
 import { serverWords } from "../shared/server-address";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import { bucketKeyVariable, readAppValues } from "../values/record";
@@ -595,6 +596,22 @@ async function versionLine(session: MoveSession): Promise<string> {
 }
 
 /**
+ * For an environment that takes only promotions: its server's crash-loop rollback may have gone
+ * back from the version the move starts, which only that server recorded (#557).
+ */
+async function wentBackLines(
+  session: MoveSession,
+  from: DeployPlan["target"],
+  flags: string,
+): Promise<string[]> {
+  const { deps, plan } = session;
+  if (followsBranch(plan) || !(await mayGoBack(deps.paths, { ...plan, target: from }))) return [];
+  return [
+    `The lost server had the crash-loop rollback on, so it may have gone back from that version by itself, and nobody can ask it now. The move starts that version all the same. To run another one, finish the move first (\`${FINISH_COMMAND}${flags}\`). Then \`opscrew rollback --list${flags}\` shows the versions, and \`opscrew rollback --to <version>${flags}\` puts one of them live.`,
+  ];
+}
+
+/**
  * The one approval that gives the lost server up, before anything is created or recorded: a
  * `remote-exec` request bound to the SHA-256 of all it says, with `app` typed. The plans after it
  * are approved by their own hashes as in any move.
@@ -642,6 +659,7 @@ export async function approveLost(
     `Any other app on that server is lost too: this move brings back only ${name}.`,
     "",
     await versionLine(session),
+    ...(await wentBackLines(session, from, flags)),
     price.amount === 0
       ? `It costs nothing extra on ${fresh}.`
       : `It costs ${formatMoney(price)} per month on ${fresh}.${created && proof.proof === "deleted" ? "" : " What you still pay for the lost server, you cancel yourself."}`,

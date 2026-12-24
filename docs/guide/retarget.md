@@ -606,6 +606,10 @@ again, and it asks only for what is left.
   another copy, or `--empty <part>` to go on without a part.
 - **The version:** an app that deploys from a branch starts with the branch's latest version, and one
   that takes [promotions](environments.md) with the version that ran last.
+  With the [crash-loop rollback](rollback.md#automatic-rollback-on-a-crash-loop) on, the lost server
+  may have gone back from that version by itself, and nobody can ask it any more. The approval of an
+  environment that takes promotions says so. To run another version, finish the move, then choose one
+  with `npx opscrew rollback --list` and `npx opscrew rollback --to <version>`.
 
 ### Going on, finishing and aborting
 
