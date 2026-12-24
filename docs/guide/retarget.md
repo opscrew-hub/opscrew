@@ -115,6 +115,9 @@ expected length. Nothing changes until you continue.
      app whose migrations need its existing tables never runs on an empty database. OpsCrew checks that the image is there and the services run. A deploy workflow on
      your branch from an earlier OpsCrew doesn't know this, so OpsCrew proposes the new one in a
      pull request first, as for different deploy files.
+   - On a server, the deploy workflow's runs say `opscrew-deployed: <environment> none waiting`,
+     since nothing is live there before the switch (see
+     [Which version a run put live](when-deploys-run.md#which-version-a-run-put-live)).
    - In Portainer, the app's stacks are planned and approved by hash, as `opscrew provision` does,
      with the exact version the old side runs (the deploy branch is written with it, after your
      approval).

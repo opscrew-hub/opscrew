@@ -302,6 +302,7 @@ jobs:
           VALUES_ONLY: \${{ inputs.values_only && needs.changes.outputs.digest || '' }}
         run: |
           set -euo pipefail
+          printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY" || true
           field() { jq -r --arg key "$KEY" --arg field "$1" '.[$key][$field] // empty' <<< "$PAUSED"; }
           since="$(field since)"
           if [[ "$(field reason)" == rollback ]]; then
@@ -566,6 +567,20 @@ jobs:
             echo "::error::The new version did not answer at $URL."
           fi
           exit 1
+      - name: Say what was deployed
+        if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'
+        env:
+          IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
+          TAG: \${{ needs.build.outputs.tag || needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The commit tag is <commit>, or <commit>-<env> outside prod.
+          commit="\${TAG##*:}"
+          commit="\${commit%%-*}"
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then commit=-; fi
+          digest="\${IMAGE##*@}"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then digest=-; fi
+          printf '%s\\n' "opscrew-deployed: prod $commit $digest" | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Say what the rollback went back to
         if: inputs.rollback
         env:

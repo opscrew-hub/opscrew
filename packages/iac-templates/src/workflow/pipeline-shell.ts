@@ -1,4 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
+import { NOT_DEPLOYED_REASONS } from "@opscrew/core";
 import { APP_SERVER, type DeployPlan, servicesOn, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { initStepsFor } from "../catalog";
 import {
@@ -16,6 +17,7 @@ import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
+import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import {
   DEPLOY_SECRETS,
@@ -180,9 +182,15 @@ function runtimeUploadPaths(plan: DeployPlan, includeAdditions: boolean): string
 /**
  * The image's build, tagged `imageTag`: `OPSCREW_BUILD_ENV`'s lines as build arguments and
  * `OPSCREW_BUILD_SECRETS`' as BuildKit secret mounts, from files that are removed on exit, when
- * `onExit` runs too (the exit has one trap).
+ * `onExit` runs too (the exit has one trap). With `commit`, a shell word, the image says its commit
+ * ({@link COMMIT_LABEL}), which a later rollback to it prints.
  */
-export function dockerBuildLines(plan: DeployPlan, imageTag: string, onExit?: string): string[] {
+export function dockerBuildLines(
+  plan: DeployPlan,
+  imageTag: string,
+  onExit?: string,
+  commit?: string,
+): string[] {
   const dockerfile = plan.app.dockerfile || "Dockerfile";
   const context = plan.app.buildContext || ".";
   const buildEnvVar = deploySecretName(plan, DEPLOY_SECRETS.buildEnv);
@@ -227,7 +235,7 @@ export function dockerBuildLines(plan: DeployPlan, imageTag: string, onExit?: st
     "    esac",
     '  done < "$BUILD_SECRETS_DIR/_secrets"',
     "fi",
-    `docker build --pull -f ${shellQuote(dockerfile)} "$@" -t "${imageTag}" ${shellQuote(context)}`,
+    `docker build --pull -f ${shellQuote(dockerfile)} "$@"${commit === undefined ? "" : ` --label "${COMMIT_LABEL}=${commit}"`} -t "${imageTag}" ${shellQuote(context)}`,
   ];
   return [lines.join("\n")];
 }
@@ -311,7 +319,8 @@ export interface ServerSteps {
    * image is pulled by the switch script), all before anything of the app changes; then the
    * upload, the env files and the switch with `args`, after which `SWITCHED=yes` goes into the
    * `report` file when the switch finished there ({@link START_OUTCOME}), never when a move's
-   * marker held the app. The registry's logout runs on exit.
+   * marker held the app; {@link ServerSteps.deployed} reads `$OUTCOME` after it. The registry's
+   * logout runs on exit.
    */
   toServer(o: {
     before?: string[];
@@ -321,6 +330,8 @@ export interface ServerSteps {
     args: string;
     report: string;
   }): string[];
+  /** Prints the `opscrew-deployed:` line for `image` (a shell word) once the switch finished. */
+  deployed(image: string): string;
   /**
    * A deploy's checks of the image `$APP_IMAGE` (the build's digest of `$APP_IMAGE_BASE`); then
    * the image the server runs now goes into `report` as `PREVIOUS_IMAGE`.
@@ -356,7 +367,9 @@ export function serverSteps(
     localhost: ctx.localhost,
   };
   const initSteps = initStepsFor(plan);
-  const startScript = switchCommands(plan, initSteps, edgeFiles).join("\n");
+  const startScript = switchCommands(plan, initSteps, edgeFiles, {
+    deployedLine: saysDeployed(plan),
+  }).join("\n");
   const targetDir = appDir(plan);
   const targetDockerConfig = dockerConfig(plan);
   const uploadPaths = runtimeUploadPaths(plan, edgeFiles.additions);
@@ -393,7 +406,11 @@ export function serverSteps(
       ...pausedRefusalLines(
         plan,
         { variable: "_paused" },
-        { ciAnnotation: false, stderr: true },
+        {
+          ciAnnotation: false,
+          stderr: true,
+          say: saysDeployed(plan) ? sayNotDeployed(plan, NOT_DEPLOYED_REASONS.paused) : undefined,
+        },
       ).map((line) => `    ${line}`),
       "    ;;",
       "esac",
@@ -465,6 +482,13 @@ export function serverSteps(
       `OUTCOME="$( ${onTarget(`cat ${targetDir}/${START_OUTCOME} 2> /dev/null || true`)})"`,
       `if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> ${report}; fi`,
     ],
+    deployed: (image) =>
+      pipelineDeployedLines(plan, {
+        image,
+        readLabel: onServer
+          ? `docker image inspect --format '{{index .Config.Labels "${COMMIT_LABEL}"}}' ${image}`
+          : `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"${COMMIT_LABEL}\\"}}' '${image.replaceAll('"', "")}'"`,
+      }),
     deployChecks: (report) => [
       'image_digest APP_IMAGE "${APP_IMAGE:-}" "$APP_IMAGE_BASE"',
       runningImageLine,

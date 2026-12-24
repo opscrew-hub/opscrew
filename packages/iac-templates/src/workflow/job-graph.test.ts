@@ -639,7 +639,8 @@ describe("a server environment that follows its branch (S3)", () => {
     const at = (key: string) => steps.findIndex((s) => s.id === key || s.name === key);
     const SAID = "Say what the rollback went back to";
     expect(at("start")).toBeLessThan(at("health"));
-    expect(at(SAID)).toBe(at("health") + 1);
+    expect(at("Say what was deployed")).toBe(at("health") + 1);
+    expect(at(SAID)).toBe(at("health") + 2);
     const said = steps[at(SAID)];
     // No status function: the step runs only while every step before it succeeded.
     expect(said?.if).toBe("inputs.rollback");
@@ -902,10 +903,16 @@ describe("the paused job", { timeout: 180_000 }, () => {
       },
       encoding: "utf8",
     });
+    const out = `${result.stdout}${result.stderr}`;
+    const summary = readFileSync(join(work, "summary"), "utf8");
+    // First the fixed line a program reads (#509), then the words for a person.
+    const line = `opscrew-deployed: ${step?.env?.KEY?.split("/")[1]} none paused\n`;
+    expect(out.slice(0, line.length)).toBe(line);
+    expect(summary.slice(0, line.length)).toBe(line);
     return {
       status: result.status,
-      out: `${result.stdout}${result.stderr}`,
-      summary: readFileSync(join(work, "summary"), "utf8").trim(),
+      out: out.slice(line.length),
+      summary: summary.slice(line.length).trim(),
     };
   }
 
